@@ -447,7 +447,6 @@ jobs:
             --packages-select oasis_mcu \
             --cmake-args \
               -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-              -DCMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH}" \
               -DOASIS_MCU_PROFILE=police
 
       - name: Install OASIS files

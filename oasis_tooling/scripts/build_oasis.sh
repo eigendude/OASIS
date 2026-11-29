@@ -126,17 +126,15 @@ if [[ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]]; then
   MAKE_FLAGS+=" -j${CMAKE_BUILD_PARALLEL_LEVEL}"
 fi
 
-# CMake command-line lists use semicolons, while environment paths use colons
-cmake_prefix_path_cmake="${CMAKE_PREFIX_PATH//:/;}"
-
-# Add CMake flags
+# Use the environment's prefix path, including overlays added by colcon.
+# Clear the cache entry written by earlier versions of this wrapper.
 COLCON_FLAGS+=" \
   --cmake-args \
     -DBUILD_TESTING=ON \
     -DCMAKE_C_COMPILER_LAUNCHER=ccache \
     -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-    -DCMAKE_PREFIX_PATH=${cmake_prefix_path_cmake} \
+    -UCMAKE_PREFIX_PATH \
 "
 
 if [[ -n "${MCU_PROFILE}" ]]; then

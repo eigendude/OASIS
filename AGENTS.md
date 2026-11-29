@@ -60,10 +60,10 @@
   `source oasis_tooling/scripts/env_oasis.sh && source
   "${OASIS_DEPENDS_INSTALL_DIRECTORY}/setup.bash" && cd "${OASIS_DIRECTORY}"`
   Then run:
-  `colcon build --packages-select oasis_drivers_cpp oasis_perception_cpp
-  --cmake-args -DBUILD_TESTING=ON -DCMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH}"`
+  `colcon build --merge-install --packages-select oasis_drivers_cpp
+  oasis_perception_cpp --cmake-args -DBUILD_TESTING=ON`
   followed by:
-  `colcon test --packages-select oasis_drivers_cpp oasis_perception_cpp &&
+  `colcon test --merge-install --packages-select oasis_drivers_cpp oasis_perception_cpp &&
   colcon test-result --verbose`
 - If `ament_cmake` is not found, the ROS/OASIS dependency environment is not
   loaded or has not been built/restored; do not interpret that as a C++ compile
