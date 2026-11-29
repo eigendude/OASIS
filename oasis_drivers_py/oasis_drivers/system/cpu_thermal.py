@@ -123,16 +123,19 @@ def _sensor_sample(
 def read_cpu_thermal() -> CpuThermal:
     """Sample the native thermal state and CPU temperature when available."""
     if sys.platform == "darwin":
+        from oasis_drivers.system.apple_smc import read_cpu_temperature
+
         try:
             # Foundation reports thermal pressure without exposing a die sensor
             state: int = (
                 import_module("Foundation").NSProcessInfo.processInfo().thermalState()
             )
         except (ImportError, AttributeError):
-            return CpuThermal()
+            state = -1
         states: tuple[str, ...] = ("NORMAL", "WARM", "HOT", "CRITICAL")
         return CpuThermal(
-            state=states[state] if 0 <= state < len(states) else "UNKNOWN"
+            temperature=read_cpu_temperature(),
+            state=states[state] if 0 <= state < len(states) else "UNKNOWN",
         )
 
     try:

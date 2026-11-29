@@ -9,12 +9,14 @@
 ################################################################################
 
 import math
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from oasis_drivers.system import apple_smc
 from oasis_drivers.system import cpu_thermal
 from oasis_drivers.system.cpu_thermal import CpuThermal
 from oasis_drivers.system.cpu_thermal import read_cpu_thermal
@@ -115,11 +117,85 @@ def test_amd_warning_only(monkeypatch: pytest.MonkeyPatch) -> None:
     ("state", "expected"),
     [(0, "NORMAL"), (1, "WARM"), (2, "HOT"), (3, "CRITICAL"), (9, "UNKNOWN")],
 )
-def test_macos_pressure_without_temperature(
-    monkeypatch: pytest.MonkeyPatch, state: int, expected: str
+@pytest.mark.parametrize("temperature", [89.5, None])
+def test_macos_temperature_and_pressure(
+    monkeypatch: pytest.MonkeyPatch,
+    state: int,
+    expected: str,
+    temperature: float | None,
 ) -> None:
     monkeypatch.setattr(cpu_thermal.sys, "platform", "darwin")
     foundation: Mock = Mock()
     foundation.NSProcessInfo.processInfo.return_value.thermalState.return_value = state
     monkeypatch.setattr(cpu_thermal, "import_module", lambda name: foundation)
-    assert read_cpu_thermal() == CpuThermal(state=expected)
+    monkeypatch.setattr(apple_smc, "read_cpu_temperature", lambda: temperature)
+    assert read_cpu_thermal() == CpuThermal(temperature, expected)
+
+
+def test_macos_temperature_without_pressure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cpu_thermal.sys, "platform", "darwin")
+    monkeypatch.setattr(cpu_thermal, "import_module", Mock(side_effect=ImportError))
+    monkeypatch.setattr(apple_smc, "read_cpu_temperature", lambda: 50.0)
+    assert read_cpu_thermal() == CpuThermal(50.0)
+
+
+@pytest.mark.parametrize("known_cores", [True, False])
+def test_m2_smc_core_selection(
+    monkeypatch: pytest.MonkeyPatch, known_cores: bool
+) -> None:
+    iokit: Mock = Mock()
+    iokit.IOServiceOpen.return_value = 0
+    reader: apple_smc._M2CoreSensors = object.__new__(apple_smc._M2CoreSensors)
+    reader._task = 1
+    reader._iokit = iokit
+    reader._requests = []
+    values: dict[bytes, float] = {
+        b"Tp1h": 55.0,
+        b"Tp01": 58.75,
+        b"Tp05": math.nan,
+        b"Tp09": 0.0,
+    }
+    seen: list[bytes] = []
+
+    def read_key(
+        library: object, connection: int, request: apple_smc._KeyData
+    ) -> apple_smc._KeyData | None:
+        key: bytes = request.key.to_bytes(4, "big")
+        if request.command == 9:
+            seen.append(key)
+            if key == b"Tp0D":
+                return apple_smc._KeyData(
+                    size=2, data_type=int.from_bytes(b"sp78", "big")
+                )
+            if known_cores and key in values:
+                return apple_smc._KeyData(
+                    size=4, data_type=int.from_bytes(b"flt ", "big")
+                )
+            return None
+        assert request.command == 5
+        assert request.size == 4
+        data: apple_smc._KeyData = apple_smc._KeyData()
+        struct.pack_into("<f", data.payload, 0, values[key])
+        return data
+
+    monkeypatch.setattr(apple_smc, "_call", read_key)
+    assert reader.read() == (58.75 if known_cores else None)
+    assert tuple(seen) == apple_smc._M2_CORE_KEYS
+    if known_cores:
+        values[b"Tp01"] = 42.25
+        assert reader.read() == 55.0
+        assert tuple(seen) == apple_smc._M2_CORE_KEYS
+    assert iokit.IOServiceClose.call_count == iokit.IOServiceOpen.call_count
+    assert iokit.IOObjectRelease.call_count == iokit.IOServiceOpen.call_count
+
+
+def test_unknown_mac_chip(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe: Mock = Mock(return_value=b"Apple M20\n")
+    monkeypatch.setattr(apple_smc.subprocess, "check_output", probe)
+    apple_smc._m2_sensors.cache_clear()
+    try:
+        assert apple_smc.read_cpu_temperature() is None
+        assert apple_smc.read_cpu_temperature() is None
+        probe.assert_called_once()
+    finally:
+        apple_smc._m2_sensors.cache_clear()
