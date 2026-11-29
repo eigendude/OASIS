@@ -42,3 +42,8 @@ OASIS_INSTALL_DIRECTORY="${OASIS_DIRECTORY}/install"
 
 # Directory for OASIS installed data files
 OASIS_DATA_DIRECTORY="${OASIS_INSTALL_DIRECTORY}/share"
+
+if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # PCL uses Homebrew's keg-only OpenMP headers and runtime with Apple Clang
+  export OpenMP_ROOT="${OpenMP_ROOT:-$(brew --prefix libomp)}"
+fi

@@ -59,6 +59,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     glog \
     googletest \
     libepoxy \
+    libomp \
     pcl \
     yaml-cpp
 fi
