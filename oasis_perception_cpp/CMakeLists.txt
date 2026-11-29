@@ -379,6 +379,9 @@ if(TARGET MediaPipe::MediaPipe)
     ${HELLO_WORLD_LIBRARIES}
     rclcpp_components::component
   )
+  set_property(TARGET hello_world hello_world_component APPEND
+    PROPERTY INSTALL_RPATH "${MediaPipe_LIBRARY_DIR}"
+  )
   install(
     TARGETS
       hello_world_component
@@ -926,6 +929,9 @@ if(TARGET MediaPipe::MediaPipe)
   target_link_libraries(pose_landmarker_component PUBLIC
     ${POSE_LANDMARKER_LIBRARIES}
     rclcpp_components::component
+  )
+  set_property(TARGET pose_landmarker pose_landmarker_component APPEND
+    PROPERTY INSTALL_RPATH "${MediaPipe_LIBRARY_DIR}"
   )
   install(
     TARGETS

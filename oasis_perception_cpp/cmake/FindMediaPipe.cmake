@@ -7,6 +7,7 @@
 #
 #   MediaPipe_FOUND        - True if MediaPipe was found
 #   MediaPipe_INCLUDE_DIRS - Directories to add to your include path
+#   MediaPipe_LIBRARY_DIR  - Directory containing the shared libraries
 #   MediaPipe_LIBRARIES    - Libraries needed to link against MediaPipe
 #
 # And it will create the following imported target:
@@ -47,18 +48,18 @@ mark_as_advanced(MediaPipe_MONOLITHIC_LIBRARY)
 
 if (MediaPipe_FOUND)
   # Directory that holds the library
-  get_filename_component(_mp_libdir "${MediaPipe_MONOLITHIC_LIBRARY}" DIRECTORY)
+  get_filename_component(MediaPipe_LIBRARY_DIR "${MediaPipe_MONOLITHIC_LIBRARY}" DIRECTORY)
 
   # Search for your absl_monolithic.so in that same directory
   find_library(Abseil_MONOLITHIC_LIBRARY
     NAMES
       absl_monolithic
     PATHS
-      "${_mp_libdir}"
+      "${MediaPipe_LIBRARY_DIR}"
     NO_DEFAULT_PATH
   )
   if (NOT Abseil_MONOLITHIC_LIBRARY)
-    message(FATAL_ERROR "Found mediapipe in ${_mp_libdir} but could not locate absl_monolithic.so")
+    message(FATAL_ERROR "Found mediapipe in ${MediaPipe_LIBRARY_DIR} but could not locate absl_monolithic.so")
   endif()
 
   mark_as_advanced(Abseil_MONOLITHIC_LIBRARY)
@@ -99,10 +100,8 @@ if (MediaPipe_FOUND)
   #
   add_library(MediaPipe::MediaPipe INTERFACE IMPORTED)
 
-  # Expose include‑paths, link‑libs and rpath
   set_target_properties(MediaPipe::MediaPipe PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${MediaPipe_INCLUDE_DIRS}"
     INTERFACE_LINK_LIBRARIES "${MediaPipe_LIBRARIES}"
-    INTERFACE_LINK_OPTIONS "-Wl,-rpath,${_mp_libdir}"
   )
 endif()
