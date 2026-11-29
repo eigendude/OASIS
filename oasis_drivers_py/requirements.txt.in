@@ -1,4 +1,5 @@
 psutil
+pyobjc-framework-Cocoa; sys_platform == "darwin"
 git+https://github.com/eigendude/pymata-express@master#egg=pymata-express
 pyserial
 telemetrix-aio

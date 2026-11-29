@@ -20,6 +20,8 @@ from std_msgs.msg import Header as HeaderMsg
 
 from oasis_drivers.network.network_utils import NetworkUtils
 from oasis_drivers.ros.float_field import to_ros_float
+from oasis_drivers.system.cpu_thermal import CpuThermal
+from oasis_drivers.system.cpu_thermal import read_cpu_thermal
 from oasis_drivers.system.system_power import read_battery_discharge_watts
 from oasis_drivers.system.system_types import Battery
 from oasis_drivers.system.system_types import DiskPartition
@@ -71,7 +73,7 @@ class SystemMonitor:
         # Read information from psutil
         bootstrap_time = float(psutil.boot_time())
         cpu_utilization = float(psutil.cpu_percent())
-        cpu_temperature = cls._read_cpu_temperature()
+        thermal: CpuThermal = read_cpu_thermal()
         cpu_frequency_ghz = cls._read_cpu_frequency_ghz()
         logical_core_count = psutil.cpu_count(logical=True)
         cpu_logical_core_count = (
@@ -113,7 +115,9 @@ class SystemMonitor:
         telemetry_msg.input_voltage = to_ros_float(input_voltage)
         telemetry_msg.bootstrap_time = bootstrap_time
         telemetry_msg.cpu_utilization = cpu_utilization
-        telemetry_msg.cpu_temperature = to_ros_float(cpu_temperature)
+        telemetry_msg.cpu_temperature = to_ros_float(thermal.temperature)
+        telemetry_msg.cpu_thermal_state = thermal.state
+        telemetry_msg.cpu_thermal_limit = to_ros_float(thermal.limit)
         telemetry_msg.cpu_frequency_ghz = to_ros_float(cpu_frequency_ghz)
         telemetry_msg.cpu_physical_core_count = cpu_physical_core_count
         telemetry_msg.cpu_logical_core_count = cpu_logical_core_count
@@ -159,33 +163,6 @@ class SystemMonitor:
 
         # Publish the message
         telemetry_pub.publish(telemetry_msg)
-
-    @staticmethod
-    def _read_cpu_temperature() -> Optional[float]:
-        sensors_temperatures = getattr(psutil, "sensors_temperatures", None)
-        if sensors_temperatures is None:
-            return None
-
-        for sensor, shwtemps in sensors_temperatures().items():
-            max_temp: float = float(
-                max([float(shwtemp.current) for shwtemp in shwtemps])
-            )
-
-            # Check Intel digital thermal sensor
-            if sensor == "coretemp":
-                # Return the max temp
-                return max_temp
-
-            # Check for Raspberry Pi CPU temperature sensor
-            if sensor == "cpu_thermal":
-                return max_temp
-
-            # Check AMD K8 thermal sensor
-            if sensor == "k8temp":
-                # Return the max temp
-                return max_temp
-
-        return None
 
     @staticmethod
     def _read_cpu_frequency_ghz() -> Optional[float]:

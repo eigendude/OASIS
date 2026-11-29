@@ -45,6 +45,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     mypy \
     paho-mqtt \
     psutil \
+    pyobjc-framework-Cocoa \
     pyserial \
     'git+https://github.com/eigendude/pymata-express@master#egg=pymata-express' \
     telemetrix-aio \
