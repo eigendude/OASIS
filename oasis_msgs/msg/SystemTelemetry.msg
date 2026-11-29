@@ -36,6 +36,15 @@ uint32 cpu_logical_core_count
 # RAM utilization, as a percent
 float32 memory_utilization
 
+# Physical RAM in use (bytes), equal to total minus available
+uint64 memory_used_bytes
+
+# Currently unused physical RAM (bytes), excluding reclaimable caches
+uint64 memory_free_bytes
+
+# Total physical RAM visible to the operating system (bytes)
+uint64 memory_total_bytes
+
 # Disk partitions
 DiskPartition[] disk_partitions
 
