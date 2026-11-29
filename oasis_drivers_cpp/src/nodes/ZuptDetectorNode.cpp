@@ -81,7 +81,7 @@ ZuptDetectorNode::ZuptDetectorNode(const rclcpp::NodeOptions& options)
       create_publisher<geometry_msgs::msg::TwistWithCovarianceStamped>(kZuptTopic, measurement_qos);
   m_imuSubscription = create_subscription<sensor_msgs::msg::Imu>(
       kImuTopic, measurement_qos,
-      [this](const sensor_msgs::msg::Imu::SharedPtr message) { HandleImu(*message); });
+      [this](sensor_msgs::msg::Imu::ConstSharedPtr message) { HandleImu(*message); });
 
   RCLCPP_INFO(get_logger(),
               "ZUPT detector component initialized "

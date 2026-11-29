@@ -161,14 +161,14 @@ AhrsNode::AhrsNode(const rclcpp::NodeOptions& options)
 
   m_gravitySubscription = create_subscription<geometry_msgs::msg::AccelWithCovarianceStamped>(
       kGravityTopic, ReliableSensorQos(kRawGravityQosDepth),
-      [this](const geometry_msgs::msg::AccelWithCovarianceStamped::SharedPtr message)
+      [this](geometry_msgs::msg::AccelWithCovarianceStamped::ConstSharedPtr message)
       { HandleGravity(*message); });
   m_imuGravitySubscription = create_subscription<sensor_msgs::msg::Imu>(
       kImuGravityTopic, ReliableSensorQos(kRawImuGravityQosDepth),
-      [this](const sensor_msgs::msg::Imu::SharedPtr message) { HandleImuGravity(*message); });
+      [this](sensor_msgs::msg::Imu::ConstSharedPtr message) { HandleImuGravity(*message); });
   m_imuSubscription = create_subscription<sensor_msgs::msg::Imu>(
       kImuTopic, ReliableSensorQos(kRawImuQosDepth),
-      [this](const sensor_msgs::msg::Imu::SharedPtr message) { HandleImu(*message); });
+      [this](sensor_msgs::msg::Imu::ConstSharedPtr message) { HandleImu(*message); });
 
   m_tfBroadcaster = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
   m_statusTimer = create_wall_timer(std::chrono::duration<double>(kStatusTimerPeriodSec),
