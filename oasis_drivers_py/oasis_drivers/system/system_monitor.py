@@ -9,6 +9,7 @@
 ################################################################################
 
 import math
+from typing import TYPE_CHECKING
 from typing import List
 from typing import Optional
 
@@ -28,6 +29,10 @@ from oasis_msgs.msg import DiskPartition as DiskPartitionMsg
 from oasis_msgs.msg import NetworkAddress as NetworkAddressMsg
 from oasis_msgs.msg import NetworkInterface as NetworkInterfaceMsg
 from oasis_msgs.msg import SystemTelemetry as SystemTelemetryMsg
+
+
+if TYPE_CHECKING:
+    from psutil._ntuples import svmem
 
 
 class SystemMonitor:
@@ -62,6 +67,7 @@ class SystemMonitor:
         system_power: Optional[float] = None,
         input_voltage: Optional[float] = None,
     ) -> None:
+        """Publish a system telemetry sample."""
         # Read information from psutil
         bootstrap_time = float(psutil.boot_time())
         cpu_utilization = float(psutil.cpu_percent())
@@ -86,7 +92,7 @@ class SystemMonitor:
         else:
             cpu_physical_core_count = cpu_logical_core_count
 
-        memory_utilization = float(psutil.virtual_memory().percent)
+        memory: svmem = psutil.virtual_memory()
         disk_partitions = cls._get_disk_partitions()
         network_interfaces = cls._get_network_interfaces()
         battery = cls._get_battery()
@@ -111,7 +117,10 @@ class SystemMonitor:
         telemetry_msg.cpu_frequency_ghz = to_ros_float(cpu_frequency_ghz)
         telemetry_msg.cpu_physical_core_count = cpu_physical_core_count
         telemetry_msg.cpu_logical_core_count = cpu_logical_core_count
-        telemetry_msg.memory_utilization = memory_utilization
+        telemetry_msg.memory_utilization = float(memory.percent)
+        telemetry_msg.memory_used_bytes = memory.total - memory.available
+        telemetry_msg.memory_free_bytes = memory.free
+        telemetry_msg.memory_total_bytes = memory.total
         for partition in disk_partitions:
             disk_partition_msg = DiskPartitionMsg()
             disk_partition_msg.device_name = partition.device_name
