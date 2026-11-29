@@ -319,11 +319,11 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
         sudo gpasswd --members "${DRIVERS_USER}" oasis-rapl
       fi
 
-      sudo cp "${UDEV_RULE}" "${UDEV_RULE_DIRECTORY}"
+      sudo install -m 0644 "${UDEV_RULE}" "${UDEV_RULE_DIRECTORY}/${FILE_NAME}"
     done
   done
 
-  # Reload udev rules
+  # Apply the rules to connected devices before returning to the caller
   sudo udevadm control --reload-rules
-  sudo udevadm trigger
+  sudo udevadm trigger --action=change --settle
 fi
