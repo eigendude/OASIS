@@ -145,6 +145,18 @@ def test_raw_abn_hostname_resolves_to_airlab_display(
     assert hardware.ssd1305_display.i2c_address == 0x3C
 
 
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        "Office-MacBook-Pro",
+        "Office-MacBook-Pro.local",
+        "Office-MacBook-Pro.LOCAL.",
+    ],
+)
+def test_normalize_macbook_hostname(hostname: str) -> None:
+    assert normalize_hostname(hostname) == "office_macbook_pro"
+
+
 @pytest.mark.parametrize("host_id", ["door", "unknown"])
 def test_hosts_without_driver_hardware_are_empty(host_id: str) -> None:
     hardware: HostHardwareConfig = get_host_hardware_config(host_id, "zone")

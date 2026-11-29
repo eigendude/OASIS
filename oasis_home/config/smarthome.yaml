@@ -1,6 +1,7 @@
-# Map lowercase hostnames (with hyphens replaced by underscores) to HOST_ID
+# Map normalized hostnames (lowercase, no .local suffix or trailing dots,
+# hyphens replaced by underscores) to HOST_ID
 host_id_map:
-  garretts_macbook_pro.local: macbook
+  office_macbook_pro: macbook
   cinder: nas
   megapegasus: oceanplatform
   precision: vision

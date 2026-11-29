@@ -72,7 +72,9 @@ CAMERA_MODEL_CHOICES: dict[str, CAMERA_MODEL] = {
 }
 
 # Default camera name
-DEFAULT_CAMERA_NAME: str = socket.gethostname().lower().replace("-", "_")
+DEFAULT_CAMERA_NAME: str = (
+    socket.gethostname().lower().rstrip(".").removesuffix(".local").replace("-", "_")
+)
 
 #
 # Checkerboard parameters
