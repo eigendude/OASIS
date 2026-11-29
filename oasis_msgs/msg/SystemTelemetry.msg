@@ -21,8 +21,21 @@ float64 bootstrap_time
 # CPU utilization, as a percent
 float32 cpu_utilization
 
+# Thermal states, relative to the device's operating temperature limits
+string THERMAL_UNKNOWN=UNKNOWN
+string THERMAL_NORMAL=NORMAL
+string THERMAL_WARM=WARM
+string THERMAL_HOT=HOT
+string THERMAL_CRITICAL=CRITICAL
+
 # CPU temperature (C), or NaN if unavailable
 float64 cpu_temperature
+
+# Thermal state based on platform-specific thresholds, or UNKNOWN if unavailable
+string cpu_thermal_state
+
+# CPU thermal throttling threshold in degrees Celsius (NaN if unknown)
+float64 cpu_thermal_limit
 
 # CPU frequency (GHz), or NaN if unavailable
 float64 cpu_frequency_ghz
