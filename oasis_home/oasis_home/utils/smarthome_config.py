@@ -19,7 +19,7 @@ from ament_index_python import get_package_share_directory
 def normalize_hostname(hostname: str) -> str:
     """Convert a raw system hostname to the identifier used in OASIS maps"""
 
-    return hostname.replace("-", "_")
+    return hostname.lower().replace("-", "_")
 
 
 class SmarthomeConfig:

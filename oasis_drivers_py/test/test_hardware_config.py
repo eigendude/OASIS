@@ -129,7 +129,7 @@ def test_station_power_meter_parameters_preserve_driver_values() -> None:
 def test_raw_abn_hostname_resolves_to_airlab_display(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    normalized_hostname: str = normalize_hostname("abn-007000")
+    normalized_hostname: str = normalize_hostname("ABN-007000")
     assert normalized_hostname == "abn_007000"
 
     monkeypatch.setattr(SmarthomeConfig, "HOSTNAME", normalized_hostname)
