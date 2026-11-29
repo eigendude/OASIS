@@ -1,5 +1,6 @@
 # Remap raw hostnames to logical HOST_ID
 host_id_map:
+  Garretts_MacBook_Pro.local: macbook
   cinder: nas
   megapegasus: oceanplatform
   precision: vision
