@@ -31,6 +31,7 @@ def generate_launch_description() -> LaunchDescription:
     composable_nodes: list[ComposableNode] = []
     camera_composable_nodes: list[ComposableNode] = []
 
+    Drivers.add_agent_counter(ld, config.HOST_ID)
     Drivers.add_system_monitor(ld, config.HOST_ID)
 
     if config.HOSTNAME == "megapegasus":

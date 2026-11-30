@@ -125,6 +125,19 @@ class DriverDescriptions:
         )
         ld.add_action(driver_container)
 
+    @staticmethod
+    def add_agent_counter(ld: LaunchDescription, host_id: str) -> None:
+        ld.add_action(
+            Node(
+                namespace=ROS_NAMESPACE,
+                package=PYTHON_PACKAGE_NAME,
+                executable="agent_counter",
+                name=f"agent_counter_{host_id}",
+                output="screen",
+                remappings=[("agents", f"{host_id}/agents")],
+            )
+        )
+
     #
     # ACS37800 DC power meters
     #
