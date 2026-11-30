@@ -175,7 +175,7 @@ def get_host_hardware_config(
                 height=32,
                 column_offset=4,
                 # Brownouts have occurred at 0x80
-                contrast=0x70,
+                contrast=0x10,
                 threshold=127,
                 invert_pixels=False,
                 rotation=0,
