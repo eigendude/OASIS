@@ -97,7 +97,7 @@ CLIENT_SET_DIGITAL_MODE = "set_digital_mode"
 
 class LabManagerNode(rclpy.node.Node):
     """
-    A ROS node that manages a LEGO air quality lab.
+    A ROS node that manages a LEGO AI Air Quality Lab.
     """
 
     def __init__(self) -> None:
