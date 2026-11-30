@@ -126,3 +126,14 @@ else
     echo "Network was not ready after ${NETWORK_WAIT_TIMEOUT} seconds; continuing startup." >&2
   fi
 fi
+
+# Callers may also use this script solely to wait for network readiness
+if (( $# > 0 )); then
+  if [[ "${RMW_IMPLEMENTATION:-}" == "rmw_fastrtps_cpp" &&
+        -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" &&
+        -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ]]; then
+    package_share="$(ros2 pkg prefix --share oasis_drivers_py)"
+    export FASTDDS_DEFAULT_PROFILES_FILE="${package_share}/fastdds.xml"
+  fi
+  exec "$@"
+fi

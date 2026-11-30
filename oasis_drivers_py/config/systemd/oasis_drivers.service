@@ -19,7 +19,7 @@ User=ubuntu
 
 # ROS 2 distro and middleware
 Environment=ROS2_DISTRO=@ROS2_DISTRO@
-Environment=RMW_IMPLEMENTATION=rmw_fastrtps_dynamic_cpp
+Environment=RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 
 # Remove ROS 2 log timestamps and logger names to keep lines short and readable
 Environment=RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}]: {message}"
@@ -67,7 +67,7 @@ Environment="OASIS_BNO086_LAUNCH_PREFIX=chrt -f 10"
 #
 
 # Delay launch until the system has been up long enough for ROS nodes to connect
-ExecStart=/bin/bash -c 'set +o nounset && export LD_LIBRARY_PATH="`eval echo "${OPENCV_LIB_DIR}"`" && source `eval echo "${OASIS_ENV}"` && "$(ros2 pkg prefix oasis_drivers_py)/lib/oasis_drivers_py/delay_launch.sh" && ros2 launch oasis_drivers_py drivers_launch.py'
+ExecStart=/bin/bash -c 'set +o nounset && export LD_LIBRARY_PATH="`eval echo "${OPENCV_LIB_DIR}"`" && source `eval echo "${OASIS_ENV}"` && exec "$(ros2 pkg prefix oasis_drivers_py)/lib/oasis_drivers_py/delay_launch.sh" ros2 launch oasis_drivers_py drivers_launch.py'
 
 Restart=on-failure
 

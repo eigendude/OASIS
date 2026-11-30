@@ -58,7 +58,7 @@ setuptools.setup(
     packages=setuptools.find_packages(exclude=["test"]),
     data_files=[
         # Ament resources
-        (os.path.join("share", PACKAGE_NAME), ["package.xml"]),
+        (os.path.join("share", PACKAGE_NAME), ["package.xml", "config/fastdds.xml"]),
         (
             os.path.join("share", "ament_index", "resource_index", "packages"),
             ["resource/" + PACKAGE_NAME],

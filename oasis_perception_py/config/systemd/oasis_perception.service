@@ -19,7 +19,7 @@ User=ubuntu
 
 # ROS 2 distro and middleware
 Environment=ROS2_DISTRO=@ROS2_DISTRO@
-Environment=RMW_IMPLEMENTATION=rmw_fastrtps_dynamic_cpp
+Environment=RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 
 # Remove ROS 2 log timestamps and logger names to keep lines short and readable
 Environment=RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}]: {message}"
@@ -48,7 +48,7 @@ Environment="APRILTAG_LIB_DIR=/opt/ros/${ROS2_DISTRO}/lib/$(dpkg-architecture -q
 
 # Delay launch until the system has been up long enough for ROS nodes to connect
 # Need to run from oasis_perception_cpp for background subtractor to find configs
-ExecStart=/bin/bash -c 'set +o nounset && export LD_LIBRARY_PATH="`eval echo "${OPENCV_LIB_DIR}:${APRILTAG_LIB_DIR}"`" && export PYTHONPATH="`eval echo "${OPENCV_PYTHON_DIR}:${PYTHONPATH:-}"`" && source `eval echo "${OASIS_ENV}"` && "$(ros2 pkg prefix oasis_drivers_py)/lib/oasis_drivers_py/delay_launch.sh" && cd `eval echo "${OASIS_SRC}/oasis_perception_cpp"` && ros2 launch oasis_perception_py perception_launch.py'
+ExecStart=/bin/bash -c 'set +o nounset && export LD_LIBRARY_PATH="`eval echo "${OPENCV_LIB_DIR}:${APRILTAG_LIB_DIR}"`" && export PYTHONPATH="`eval echo "${OPENCV_PYTHON_DIR}:${PYTHONPATH:-}"`" && source `eval echo "${OASIS_ENV}"` && cd `eval echo "${OASIS_SRC}/oasis_perception_cpp"` && exec "$(ros2 pkg prefix oasis_drivers_py)/lib/oasis_drivers_py/delay_launch.sh" ros2 launch oasis_perception_py perception_launch.py'
 
 Restart=on-failure
 
