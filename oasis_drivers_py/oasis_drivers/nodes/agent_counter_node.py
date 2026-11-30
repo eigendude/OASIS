@@ -19,7 +19,7 @@ from std_msgs.msg import UInt64
 from oasis_drivers.process.screen_sessions import count_agent_sessions
 
 
-READ_PERIOD_SECONDS: float = 2.0
+READ_PERIOD_SECONDS: float = 1.0
 
 
 class AgentCounterNode(Node):
