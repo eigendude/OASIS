@@ -28,8 +28,8 @@ Environment=RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}]: {message}"
 # Path configuration
 #
 
-Environment=OASIS_ENV=/home/${USER}/Documents/ros-ws/src/oasis/ros-ws/oasis-${ROS2_DISTRO}/install/setup.bash
-Environment=OPENCV_LIB_DIR=/home/${USER}/Documents/ros-ws/src/oasis/ros-ws/cv/install/lib
+Environment=OASIS_ENV=/home/${USER}/Documents/oasis/ros-ws/oasis-${ROS2_DISTRO}/install/setup.bash
+Environment=OPENCV_LIB_DIR=/home/${USER}/Documents/oasis/ros-ws/cv/install/lib
 
 #
 # Scheduling configuration

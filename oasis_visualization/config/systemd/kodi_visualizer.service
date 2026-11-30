@@ -42,9 +42,9 @@ Environment=WAYLAND_DISPLAY=wayland-0
 # Path configuration
 #
 
-Environment=OASIS_ENV=/home/${USER}/Documents/ros-ws/src/oasis/ros-ws/oasis-${ROS2_DISTRO}/install/setup.bash
-Environment=KODI_BINARY=/home/${USER}/Documents/ros-ws/src/oasis/ros-ws/kodi-${ROS2_DISTRO}/install/bin/kodi
-Environment=OPENCV_LIB_DIR=/home/${USER}/Documents/ros-ws/src/oasis/ros-ws/cv/install/lib
+Environment=OASIS_ENV=/home/${USER}/Documents/oasis/ros-ws/oasis-${ROS2_DISTRO}/install/setup.bash
+Environment=KODI_BINARY=/home/${USER}/Documents/oasis/ros-ws/kodi-${ROS2_DISTRO}/install/bin/kodi
+Environment=OPENCV_LIB_DIR=/home/${USER}/Documents/oasis/ros-ws/cv/install/lib
 
 #
 # Service definition
