@@ -101,7 +101,8 @@ def test_pi_without_firmware_access(
     )
 
 
-def test_missing_cpu_or_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_cpu_or_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(cpu_thermal, "_THERMAL_ROOT", tmp_path)
     fake_sensors(monkeypatch, {"coretemp": [], "nvme": [(84, 60, 80)]})
     assert read_cpu_thermal() == CpuThermal()
     fake_sensors(monkeypatch, {"k8temp": [(45, None, None)]})
@@ -111,6 +112,38 @@ def test_missing_cpu_or_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_amd_warning_only(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_sensors(monkeypatch, {"k10temp": [(85, 80, 80)]})
     assert read_cpu_thermal() == CpuThermal(85, "HOT", None)
+
+
+@pytest.mark.parametrize(
+    ("cooler", "zone_temp", "expected"),
+    [
+        ("Processor", 77000, CpuThermal(77, "NORMAL", 95)),
+        ("Processor", 95000, CpuThermal(95, "HOT", 95)),
+        ("Processor", 100000, CpuThermal(100, "CRITICAL", 95)),
+        ("Fan", 77000, CpuThermal(80)),
+    ],
+)
+def test_k8_cpu_cooling_zone(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cooler: str,
+    zone_temp: int,
+    expected: CpuThermal,
+) -> None:
+    fake_sensors(monkeypatch, {"k8temp": [(80, None, None)]})
+    monkeypatch.setattr(cpu_thermal, "_THERMAL_ROOT", tmp_path)
+    zone: Path = tmp_path / "thermal_zone0"
+    zone.mkdir()
+    (zone / "type").write_text("acpitz")
+    (zone / "temp").write_text(str(zone_temp))
+    (zone / "cdev0").mkdir()
+    (zone / "cdev0" / "type").write_text(cooler)
+    (zone / "cdev0_trip_point").write_text("1")
+    (zone / "trip_point_1_type").write_text("passive")
+    (zone / "trip_point_1_temp").write_text("95000")
+    (zone / "trip_point_0_type").write_text("critical")
+    (zone / "trip_point_0_temp").write_text("100000")
+    assert read_cpu_thermal() == expected
 
 
 @pytest.mark.parametrize(

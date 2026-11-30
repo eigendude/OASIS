@@ -41,6 +41,9 @@ _PI_CPU_THROTTLE: float = 80.0
 # At the default firmware limit of 85 degrees, both CPU and GPU are throttled
 _PI_HARD_LIMIT: float = 85.0
 
+# Linux thermal zones expose temperatures and trip points in millidegrees Celsius
+_THERMAL_ROOT: Path = Path("/sys/class/thermal")
+
 
 @cache
 def _pi_hard_limit() -> float | None:
@@ -120,6 +123,47 @@ def _sensor_sample(
     )
 
 
+def _acpi_processor_sample() -> CpuThermal | None:
+    """Read an ACPI zone whose passive trip is bound to CPU cooling."""
+    zone: Path
+    for zone in _THERMAL_ROOT.glob("thermal_zone*"):
+        try:
+            if (zone / "type").read_text().strip() != "acpitz":
+                continue
+            binding: Path
+            for binding in zone.glob("cdev*_trip_point"):
+                device: Path = zone / binding.name.removesuffix("_trip_point")
+                if (device / "type").read_text().strip() != "Processor":
+                    continue
+                trip: str = binding.read_text().strip()
+                if (zone / f"trip_point_{trip}_type").read_text().strip() != "passive":
+                    continue
+                limit: float = (
+                    int((zone / f"trip_point_{trip}_temp").read_text()) / 1000
+                )
+                if limit <= 0:
+                    continue
+                temperature: float = int((zone / "temp").read_text()) / 1000
+                critical: list[float] = [
+                    int(
+                        kind.with_name(
+                            kind.name.removesuffix("_type") + "_temp"
+                        ).read_text()
+                    )
+                    / 1000
+                    for kind in zone.glob("trip_point_*_type")
+                    if kind.read_text().strip() == "critical"
+                ]
+                if any(0 < threshold <= temperature for threshold in critical):
+                    return CpuThermal(temperature, "CRITICAL", limit)
+                return CpuThermal(
+                    temperature, "HOT" if temperature >= limit else "NORMAL", limit
+                )
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def read_cpu_thermal() -> CpuThermal:
     """Sample the native thermal state and CPU temperature when available."""
     if sys.platform == "darwin":
@@ -154,7 +198,10 @@ def read_cpu_thermal() -> CpuThermal:
                 default=None,
             )
             if hottest is not None:
-                return _sensor_sample(
+                sample: CpuThermal = _sensor_sample(
                     name, hottest.current, hottest.high, hottest.critical
                 )
+                if name == "k8temp" and sample.state == "UNKNOWN":
+                    return _acpi_processor_sample() or sample
+                return sample
     return CpuThermal()
