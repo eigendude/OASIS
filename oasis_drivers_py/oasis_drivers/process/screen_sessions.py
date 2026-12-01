@@ -32,10 +32,11 @@ class AgentCounts:
     general: int = 0
     sleeper: int = 0
     status: int = 0
+    health: int = 0
 
     @property
     def total(self) -> int:
-        return self.general + self.sleeper + self.status
+        return self.general + self.sleeper + self.status + self.health
 
 
 def read_agent_counts() -> AgentCounts:
@@ -63,6 +64,7 @@ def read_agent_counts() -> AgentCounts:
     general: int = 0
     sleeper: int = 0
     status: int = 0
+    health: int = 0
     for line in result.stdout.splitlines():
         match: re.Match[str] | None = AGENT_SESSION.fullmatch(line)
         if match is None:
@@ -74,9 +76,11 @@ def read_agent_counts() -> AgentCounts:
             sleeper += 1
         elif kind == "status":
             status += 1
+        elif kind == "health":
+            health += 1
         else:
             general += 1
-    return AgentCounts(general=general, sleeper=sleeper, status=status)
+    return AgentCounts(general=general, sleeper=sleeper, status=status, health=health)
 
 
 def count_agent_sessions() -> int:

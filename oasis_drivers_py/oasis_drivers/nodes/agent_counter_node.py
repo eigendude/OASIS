@@ -30,6 +30,7 @@ class AgentCounterNode(Node):
         self._general: Publisher = self.create_publisher(UInt64, "agents/general", 1)
         self._sleeper: Publisher = self.create_publisher(UInt64, "agents/sleeper", 1)
         self._status: Publisher = self.create_publisher(UInt64, "agents/status", 1)
+        self._health: Publisher = self.create_publisher(UInt64, "agents/health", 1)
         self.create_timer(READ_PERIOD_SECONDS, self._publish_count)
 
     def _publish_count(self) -> None:
@@ -44,3 +45,4 @@ class AgentCounterNode(Node):
         self._general.publish(UInt64(data=counts.general))
         self._sleeper.publish(UInt64(data=counts.sleeper))
         self._status.publish(UInt64(data=counts.status))
+        self._health.publish(UInt64(data=counts.health))

@@ -139,6 +139,7 @@ class DriverDescriptions:
                     ("agents/general", f"{host_id}/agents/general"),
                     ("agents/sleeper", f"{host_id}/agents/sleeper"),
                     ("agents/status", f"{host_id}/agents/status"),
+                    ("agents/health", f"{host_id}/agents/health"),
                 ],
             )
         )

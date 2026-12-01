@@ -28,6 +28,7 @@ def test_agent_counter_remaps_all_counts_for_host() -> None:
         ("agents/general", "kitchen/agents/general"),
         ("agents/sleeper", "kitchen/agents/sleeper"),
         ("agents/status", "kitchen/agents/status"),
+        ("agents/health", "kitchen/agents/health"),
     ]
 
 
@@ -53,7 +54,9 @@ def test_counts_only_live_marked_sessions(returncode: int) -> None:
     117.oasis-agent-ready-build     (Detached)
     118.oasis-agent-check-status    (Detached)
     119.oasis-agent-sleep-old       (Dead ???)
-19 Sockets in /run/screen/S-ubuntu.
+    120.oasis-agent-health-842      (Detached)
+    121.oasis-agent-healthcare      (Detached)
+21 Sockets in /run/screen/S-ubuntu.
 """
     result: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
         ["screen", "-ls"], returncode, stdout=listing
@@ -61,8 +64,8 @@ def test_counts_only_live_marked_sessions(returncode: int) -> None:
     with patch("subprocess.run", return_value=result) as query:
         counts: AgentCounts = read_agent_counts()
         query.assert_called_once()
-    assert counts == AgentCounts(general=6, sleeper=5, status=2)
-    assert counts.total == 13
+    assert counts == AgentCounts(general=7, sleeper=5, status=2, health=1)
+    assert counts.total == 15
 
 
 def test_no_socket_or_screen_means_zero() -> None:
