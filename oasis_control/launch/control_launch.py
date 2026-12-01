@@ -78,6 +78,10 @@ def generate_launch_description() -> LaunchDescription:
         )
     if hardware.enable_cockpit_visualizer:
         ControlDescriptions.add_cockpit_visualizer(ld, config.HOST_ID)
+    if hardware.estop_panel is not None:
+        ControlDescriptions.add_estop_visualizer(
+            ld, config.HOST_ID, hardware.estop_panel
+        )
     if hardware.enable_oled_visualizer:
         ControlDescriptions.add_oled_visualizer(ld, config.HOST_ID)
 

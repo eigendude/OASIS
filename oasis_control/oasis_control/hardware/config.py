@@ -52,6 +52,23 @@ class MCUManagerConfig:
 
 
 @dataclass(frozen=True)
+class EstopPanelConfig:
+    """Decorative IR-operated LED panel wiring and calibration"""
+
+    # Verified BCM transistor inputs in provisional left, center, right order
+    pair_gpios: tuple[int, int, int]
+
+    # IR voltage below which a press may start, less than release_volts
+    press_volts: float
+
+    # IR voltage above which a release may start, greater than press_volts
+    release_volts: float
+
+    # Nonnegative minimum time in milliseconds on either side of the threshold
+    debounce_ms: int
+
+
+@dataclass(frozen=True)
 class HostHardwareConfig:
     """Complete control-facing hardware configuration for one OASIS host"""
 
@@ -69,3 +86,6 @@ class HostHardwareConfig:
 
     # Optional control manager for the host-attached microcontroller
     mcu_manager: MCUManagerConfig | None = None
+
+    # Optional panel on a host with verified LED connections and an IR bridge
+    estop_panel: EstopPanelConfig | None = None

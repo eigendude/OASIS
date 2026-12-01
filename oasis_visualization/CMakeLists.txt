@@ -30,6 +30,8 @@ find_package(OpenCV REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(Threads REQUIRED)
 
 # cockpit renderer shared library
 add_library(cockpit_renderer SHARED
@@ -133,9 +135,42 @@ target_link_libraries(oled_visualizer PRIVATE
     oled_visualizer_node
 )
 
+# E-stop renderer, GPIO output, ROS component and CLI
+add_library(estop_renderer SHARED src/estop/estop_visualizer.cpp)
+target_include_directories(estop_renderer PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+  $<INSTALL_INTERFACE:include/oasis_visualization>
+)
+
+add_library(estop_led_output SHARED src/gpio/bcm_gpio_lines.cpp src/gpio/led_output.cpp)
+target_include_directories(estop_led_output PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+  $<INSTALL_INTERFACE:include/oasis_visualization>
+)
+target_link_libraries(estop_led_output PRIVATE Threads::Threads)
+
+add_library(estop_visualizer_node SHARED src/nodes/estop_visualizer_node.cpp)
+target_link_libraries(estop_visualizer_node PUBLIC
+  estop_renderer estop_led_output rclcpp::rclcpp ${std_msgs_TARGETS}
+)
+add_library(estop_visualizer_component SHARED src/components/estop_visualizer_component.cpp)
+target_link_libraries(estop_visualizer_component PUBLIC
+  estop_visualizer_node rclcpp_components::component
+)
+rclcpp_components_register_nodes(estop_visualizer_component
+  "OASIS::Visualization::EstopVisualizerNode"
+)
+add_executable(estop_visualizer src/cli/estop_visualizer.cpp)
+target_link_libraries(estop_visualizer PRIVATE estop_visualizer_node)
+
 # Installation
 install(
   TARGETS
+    estop_renderer
+    estop_led_output
+    estop_visualizer
+    estop_visualizer_component
+    estop_visualizer_node
     cockpit_renderer
     cockpit_visualizer
     cockpit_visualizer_component
@@ -151,6 +186,12 @@ install(
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
+install(FILES src/estop/estop_visualizer.hpp
+        DESTINATION include/oasis_visualization/estop)
+install(FILES src/gpio/led_output.hpp
+        DESTINATION include/oasis_visualization/gpio)
+install(FILES src/nodes/estop_visualizer_node.hpp
+        DESTINATION include/oasis_visualization/nodes)
 install(FILES src/oled/oled_visualizer.hpp
         DESTINATION include/oasis_visualization/oled)
 install(FILES src/cockpit/cockpit_visualizer.hpp
@@ -166,7 +207,7 @@ install(FILES src/rotation/rotation_phase_warp.hpp
 ament_export_targets(oasis_visualizationTargets HAS_LIBRARY_TARGET)
 ament_export_dependencies(OpenCV
     rclcpp rclcpp_components
-    sensor_msgs
+    sensor_msgs std_msgs
 )
 
 #
@@ -175,6 +216,11 @@ ament_export_dependencies(OpenCV
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+
+  ament_add_gtest(test_estop_visualizer test/estop/test_estop_visualizer.cpp)
+  target_link_libraries(test_estop_visualizer estop_renderer)
+  ament_add_gtest(test_led_output test/estop/test_led_output.cpp)
+  target_link_libraries(test_led_output estop_led_output)
 
   ament_add_gtest(
     test_oled_visualizer

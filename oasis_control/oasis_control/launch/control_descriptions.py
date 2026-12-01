@@ -13,6 +13,8 @@ from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
+from oasis_control.hardware.config import EstopPanelConfig
+
 
 ################################################################################
 # ROS parameters
@@ -223,6 +225,30 @@ class ControlDescriptions:
             ],
         )
         ld.add_action(train_hud_manager_node)
+
+    @staticmethod
+    def add_estop_visualizer(
+        ld: LaunchDescription, host_id: str, panel: EstopPanelConfig
+    ) -> None:
+        node: Node = Node(
+            namespace=ROS_NAMESPACE,
+            package=VISUALIZATION_PACKAGE_NAME,
+            executable="estop_visualizer",
+            name=f"estop_visualizer_{host_id}",
+            output="screen",
+            parameters=[
+                {
+                    "mode": "helipad",
+                    "verified_gpios": list(panel.pair_gpios),
+                    "mapped_gpios": list(panel.pair_gpios),
+                    "press_volts": panel.press_volts,
+                    "release_volts": panel.release_volts,
+                    "debounce_ms": panel.debounce_ms,
+                }
+            ],
+            remappings=[("ir_volts", f"{host_id}/ir_volts")],
+        )
+        ld.add_action(node)
 
     #
     # OLED visualizer
