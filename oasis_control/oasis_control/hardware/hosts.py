@@ -34,8 +34,8 @@ def get_host_hardware_config(
         # BCM 2/3, 8/9, 12/13 carry I2C1/4/5 and 14/15 carry the UART.
         # Active-high Pi Wedge outputs: BCM 24 (header 18) lights the center
         # pair and BCM 17 (header 11) lights the right pair.
-        # BCM 27 (header 13) is traced to the unresolved left pair and
-        # pulses with BCM 17 to allow a direct wiring comparison
+        # BCM 27 (header 13) is held high while active for the left pair's
+        # wiring check
         return HostHardwareConfig(
             enable_oled_visualizer=True,
             estop_panel=EstopPanelConfig(

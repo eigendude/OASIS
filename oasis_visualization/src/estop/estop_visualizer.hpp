@@ -24,7 +24,7 @@ enum class EstopMode
   Discovery,
   // Crossfade the outer pairs against the center
   Mapped,
-  // Give the center and outer pairs successive half-sine pulses
+  // Alternate center and right half-sine pulses while probing the left pair
   Helipad
 };
 

@@ -114,7 +114,8 @@ Brightness EstopVisualizer::Render(Time now, EstopMode mode) const
     // EffectPrimitives::ComputeAlternatingHalfSine
     const bool center = phase < 0.5;
     const double pulse = std::sin(radians_per_cycle * (center ? phase : phase - 0.5));
-    return center ? Brightness{0.0, pulse, 0.0} : Brightness{pulse, 0.0, pulse};
+    // Hold the left transistor input high for the panel voltage check
+    return {1.0, center ? pulse : 0.0, center ? 0.0 : pulse};
   }
 
   // Shift and halve cosine to span [0, 1]

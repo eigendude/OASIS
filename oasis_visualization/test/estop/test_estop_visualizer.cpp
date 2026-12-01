@@ -159,7 +159,7 @@ TEST(EstopVisualizerTest, UsesCalibratedThresholdsDebounceAndPeriod)
   EXPECT_THROW(EstopVisualizer({1.0F, 1.1F, 200ms, 0ms}), std::invalid_argument);
 }
 
-TEST(EstopVisualizerTest, HelipadAlternatesCenterAndBothOuterPairsAtTheMcuCadence)
+TEST(EstopVisualizerTest, HelipadAlternatesCenterAndRightWhileHoldingLeftHigh)
 {
   EstopConfig config;
   config.period_seconds = EstopConfig::helipad_period_seconds;
@@ -173,7 +173,7 @@ TEST(EstopVisualizerTest, HelipadAlternatesCenterAndBothOuterPairsAtTheMcuCadenc
     const int ms = elapsed % 1200;
     const double pulse = std::sin(std::acos(-1.0) * (ms % 600) / 600.0);
     const auto duty = visualizer.Render(At(550 + elapsed), EstopMode::Helipad);
-    EXPECT_EQ(duty[0], duty[2]);
+    EXPECT_EQ(duty[0], 1.0);
     EXPECT_NEAR(duty[1], ms < 600 ? pulse : 0.0, 1e-12);
     EXPECT_NEAR(duty[2], ms >= 600 ? pulse : 0.0, 1e-12);
   }
