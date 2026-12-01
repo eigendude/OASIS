@@ -20,9 +20,11 @@ from oasis_drivers.process.screen_sessions import count_agent_sessions
 from oasis_drivers.process.screen_sessions import read_agent_counts
 
 
-def test_agent_counter_remaps_all_counts_for_host() -> None:
+def test_agent_monitor_remaps_all_counts_for_host() -> None:
     with patch("oasis_drivers.launch.driver_descriptions.Node") as node:
-        DriverDescriptions.add_agent_counter(LaunchDescription(), "kitchen")
+        DriverDescriptions.add_agent_monitor(LaunchDescription(), "kitchen")
+    assert node.call_args.kwargs["executable"] == "agent_monitor"
+    assert node.call_args.kwargs["name"] == "agent_monitor_kitchen"
     assert node.call_args.kwargs["remappings"] == [
         ("agents", "kitchen/agents"),
         ("agents/general", "kitchen/agents/general"),

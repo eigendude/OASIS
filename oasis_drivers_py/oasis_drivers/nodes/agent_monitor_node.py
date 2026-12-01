@@ -23,9 +23,9 @@ from oasis_drivers.process.screen_sessions import read_agent_counts
 READ_PERIOD_SECONDS: float = 1.0
 
 
-class AgentCounterNode(Node):
+class AgentMonitorNode(Node):
     def __init__(self) -> None:
-        super().__init__("agent_counter")
+        super().__init__("agent_monitor")
         self._publisher: Publisher = self.create_publisher(UInt64, "agents", 1)
         self._general: Publisher = self.create_publisher(UInt64, "agents/general", 1)
         self._sleeper: Publisher = self.create_publisher(UInt64, "agents/sleeper", 1)

@@ -11,12 +11,12 @@
 import rclpy
 from rclpy.executors import ExternalShutdownException
 
-from oasis_drivers.nodes.agent_counter_node import AgentCounterNode
+from oasis_drivers.nodes.agent_monitor_node import AgentMonitorNode
 
 
 def main(args: list[str] | None = None) -> None:
     rclpy.init(args=args)
-    node: AgentCounterNode = AgentCounterNode()
+    node: AgentMonitorNode = AgentMonitorNode()
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

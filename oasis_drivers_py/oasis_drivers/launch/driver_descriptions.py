@@ -126,13 +126,13 @@ class DriverDescriptions:
         ld.add_action(driver_container)
 
     @staticmethod
-    def add_agent_counter(ld: LaunchDescription, host_id: str) -> None:
+    def add_agent_monitor(ld: LaunchDescription, host_id: str) -> None:
         ld.add_action(
             Node(
                 namespace=ROS_NAMESPACE,
                 package=PYTHON_PACKAGE_NAME,
-                executable="agent_counter",
-                name=f"agent_counter_{host_id}",
+                executable="agent_monitor",
+                name=f"agent_monitor_{host_id}",
                 output="screen",
                 remappings=[
                     ("agents", f"{host_id}/agents"),
