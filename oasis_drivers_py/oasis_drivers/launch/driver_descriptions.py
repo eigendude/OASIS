@@ -134,7 +134,12 @@ class DriverDescriptions:
                 executable="agent_counter",
                 name=f"agent_counter_{host_id}",
                 output="screen",
-                remappings=[("agents", f"{host_id}/agents")],
+                remappings=[
+                    ("agents", f"{host_id}/agents"),
+                    ("agents/general", f"{host_id}/agents/general"),
+                    ("agents/sleeper", f"{host_id}/agents/sleeper"),
+                    ("agents/status", f"{host_id}/agents/status"),
+                ],
             )
         )
 

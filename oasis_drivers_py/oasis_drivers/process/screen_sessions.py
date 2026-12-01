@@ -17,16 +17,28 @@ under the same account that runs the OASIS drivers.
 import os
 import re
 import subprocess
+from dataclasses import dataclass
 
 
 AGENT_SESSION: re.Pattern[str] = re.compile(
-    r"\s*\d+\.oasis-agent-\S+\s+(?:\([^)]*\)\s+)?"
+    r"\s*\d+\.oasis-agent-(?P<task>\S+)\s+(?:\([^)]*\)\s+)?"
     r"\((?i:(?:Multi, )?(?:Attached|Detached))\)\s*"
 )
 QUERY_TIMEOUT_SECONDS: float = 1.5
 
 
-def count_agent_sessions() -> int:
+@dataclass(frozen=True)
+class AgentCounts:
+    general: int = 0
+    sleeper: int = 0
+    status: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.general + self.sleeper + self.status
+
+
+def read_agent_counts() -> AgentCounts:
     try:
         result: subprocess.CompletedProcess[str] = subprocess.run(
             ["screen", "-ls"],
@@ -39,15 +51,33 @@ def count_agent_sessions() -> int:
             check=False,
         )
     except FileNotFoundError:
-        return 0
+        return AgentCounts()
 
     # macOS Screen can exit 1 for a valid listing, including an empty one
     if result.returncode == 1 and result.stdout.startswith("No Sockets found in "):
-        return 0
+        return AgentCounts()
     if result.returncode != 1 or not result.stdout.startswith(
         ("There are screens on:", "There is a screen on:")
     ):
         result.check_returncode()
-    return sum(
-        1 for line in result.stdout.splitlines() if AGENT_SESSION.fullmatch(line)
-    )
+    general: int = 0
+    sleeper: int = 0
+    status: int = 0
+    for line in result.stdout.splitlines():
+        match: re.Match[str] | None = AGENT_SESSION.fullmatch(line)
+        if match is None:
+            continue
+        task: str = match["task"]
+        kind: str = task.partition("-")[0]
+        # The original readiness sleepers were named oasis-agent-ready.
+        if kind in ("sleep", "sleeper") or task == "ready":
+            sleeper += 1
+        elif kind == "status":
+            status += 1
+        else:
+            general += 1
+    return AgentCounts(general=general, sleeper=sleeper, status=status)
+
+
+def count_agent_sessions() -> int:
+    return read_agent_counts().total
