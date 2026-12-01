@@ -65,7 +65,11 @@ class MCUDescriptions:
 
     @staticmethod
     def add_telemetrix_bridge(
-        ld: LaunchDescription, hostname: str, mcu_name: str, avr_com_port: str
+        ld: LaunchDescription,
+        hostname: str,
+        mcu_name: str,
+        avr_com_port: str,
+        reset_pwm_pin: int = -1,
     ) -> None:
         telemetrix_node: Node = Node(
             namespace=ROS_NAMESPACE,
@@ -77,6 +81,7 @@ class MCUDescriptions:
             parameters=[
                 {
                     "com_port": avr_com_port,
+                    "reset_pwm_pin": reset_pwm_pin,
                 },
             ],
             remappings=[

@@ -85,6 +85,7 @@ NODE_NAME = "telemetrix_bridge"
 # ROS parameters
 PARAM_COM_PORT = "com_port"
 PARAM_CACHE_PATH = "cache_path"
+PARAM_RESET_PWM_PIN = "reset_pwm_pin"
 PARAM_PING_PERIOD_S = "ping_period_s"
 PARAM_PING_TIMEOUT_S = "ping_timeout_s"
 PARAM_RECONNECT_DELAY_S = "reconnect_delay_s"
@@ -169,6 +170,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         super().__init__(NODE_NAME)
         self.declare_parameter(PARAM_COM_PORT, DEFAULT_COM_PORT)
         self.declare_parameter(PARAM_CACHE_PATH, "")
+        self.declare_parameter(PARAM_RESET_PWM_PIN, -1)
         self.declare_parameter(PARAM_PING_PERIOD_S, DEFAULT_PING_PERIOD_S)
         self.declare_parameter(PARAM_PING_TIMEOUT_S, DEFAULT_PING_TIMEOUT_S)
         self.declare_parameter(PARAM_RECONNECT_DELAY_S, DEFAULT_RECONNECT_DELAY_S)
@@ -190,7 +192,10 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
                 else Path(configured_cache_path)
             )
         )
-        self._config_cache: TelemetrixConfigCache = TelemetrixConfigCache(cache_store)
+        self._reset_pwm_pin: int = int(self.get_parameter(PARAM_RESET_PWM_PIN).value)
+        self._config_cache: TelemetrixConfigCache = TelemetrixConfigCache(
+            cache_store, reset_pwm_pin=self._reset_pwm_pin
+        )
         self._config_cache.load(self.get_logger())
         self._command_gate: TelemetrixCommandGate = TelemetrixCommandGate()
         self._bridge = TelemetrixBridge(self, self._com_port)
@@ -592,7 +597,11 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         self._bridge.digital_write(digital_pin, digital_value)
 
     def _on_pwm_write_cmd(self, msg: PWMWriteCommandMsg) -> None:
-        self._submit_topic_command(lambda: self._execute_pwm_write_cmd(msg))
+        self._command_gate.submit(
+            lambda: self._execute_pwm_write_cmd(msg),
+            wait=False,
+            defer=msg.digital_pin != self._reset_pwm_pin or msg.duty_cycle == 0.0,
+        )
 
     def _execute_pwm_write_cmd(self, msg: PWMWriteCommandMsg) -> None:
         digital_pin: int = msg.digital_pin
@@ -1026,9 +1035,15 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
     def _handle_pwm_write(
         self, request: PWMWriteSvc.Request, response: PWMWriteSvc.Response
     ) -> PWMWriteSvc.Response:
-        return self._submit_service_command(
-            lambda: self._execute_pwm_write(request, response)
+        result: object | None = self._command_gate.submit(
+            lambda: self._execute_pwm_write(request, response),
+            wait=True,
+            defer=request.digital_pin != self._reset_pwm_pin
+            or request.duty_cycle == 0.0,
         )
+        if result is None:
+            self.get_logger().warning("Discarded motor PWM request during reconnect")
+        return response
 
     def _execute_pwm_write(
         self, request: PWMWriteSvc.Request, response: PWMWriteSvc.Response

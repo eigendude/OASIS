@@ -15,12 +15,15 @@ import threading
 import time
 from pathlib import Path
 from typing import List
+from typing import cast
 
 import pytest
 
 from oasis_drivers.telemetrix.command_gate import TelemetrixCommandGate
+from oasis_drivers.telemetrix.telemetrix_bridge import TelemetrixBridge
 from oasis_drivers.telemetrix.telemetrix_config_cache import TelemetrixConfigCache
 from oasis_drivers.telemetrix.telemetrix_config_store import TelemetrixConfigStore
+from oasis_drivers.telemetrix.telemetrix_types import DigitalMode
 
 
 class _Logger:
@@ -377,3 +380,43 @@ def test_cache_reflects_final_deferred_state(tmp_path: Path) -> None:
     assert isinstance(document, dict)
     assert document["helipad_config"] == [3, 7, 8]
     assert document["helipad_mode"] == 2
+
+
+class _PwmBridge:
+    def __init__(self) -> None:
+        self.writes: list[tuple[int, float]] = []
+
+    def set_digital_mode(self, pin: int, mode: DigitalMode) -> None:
+        pass
+
+    def pwm_write(self, pin: int, duty: float) -> None:
+        self.writes.append((pin, duty))
+
+
+def test_station_motor_restarts_at_zero_and_other_pwm_is_restored(
+    tmp_path: Path,
+) -> None:
+    store: TelemetrixConfigStore = TelemetrixConfigStore(tmp_path / "cache.json")
+    previous: TelemetrixConfigCache = TelemetrixConfigCache(store)
+    previous.record_pwm_write(5, 0.15)
+    previous.record_pwm_write(10, 0.33)
+    cache: TelemetrixConfigCache = TelemetrixConfigCache(store, reset_pwm_pin=5)
+    cache.load(_Logger())
+    bridge: _PwmBridge = _PwmBridge()
+    cache.replay(cast(TelemetrixBridge, bridge), _Logger())
+    assert bridge.writes == [(5, 0.0), (10, 0.33)]
+    cache.record_pwm_write(5, 0.14)
+    assert (
+        json.loads((tmp_path / "cache.json").read_text())["pwm_output_values"]["5"]
+        == 0.0
+    )
+
+
+def test_live_only_commands_arriving_during_reconnect_are_discarded() -> None:
+    gate: TelemetrixCommandGate = TelemetrixCommandGate()
+    applied: list[str] = []
+    gate.submit(lambda: applied.append("old traction"), wait=True, defer=False)
+    gate.submit(lambda: applied.append("lights"), wait=False)
+    gate.restore_complete()
+    gate.submit(lambda: applied.append("new traction"), wait=False, defer=False)
+    assert applied == ["lights", "new traction"]

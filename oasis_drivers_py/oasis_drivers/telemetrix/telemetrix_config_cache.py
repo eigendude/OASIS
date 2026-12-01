@@ -36,7 +36,10 @@ class TelemetrixLogger(Protocol):
 
 
 class TelemetrixConfigCache:
-    def __init__(self, store: TelemetrixConfigStore | None = None) -> None:
+    def __init__(
+        self, store: TelemetrixConfigStore | None = None, *, reset_pwm_pin: int = -1
+    ) -> None:
+        self._reset_pwm_pin: int = reset_pwm_pin
         self._lock = threading.Lock()
         self._store: TelemetrixConfigStore | None = store
         self._sampling_interval_ms: Optional[int] = None
@@ -165,6 +168,19 @@ class TelemetrixConfigCache:
             cpu_fan_output_values: Dict[int, float] = dict(self._cpu_fan_output_values)
 
         logger.info(f"Replaying Telemetrix config: {self.dump()}")
+        if self._reset_pwm_pin >= 0:
+            # Stop the actuator before restoring other outputs or accepting work
+            try:
+                bridge.set_digital_mode(self._reset_pwm_pin, DigitalMode.PWM)
+                bridge.pwm_write(self._reset_pwm_pin, 0.0)
+            except Exception as exc:
+                raise RuntimeError(
+                    "Could not stop PWM output during reconnect"
+                ) from exc
+            digital_modes.pop(self._reset_pwm_pin, None)
+            digital_output_values.pop(self._reset_pwm_pin, None)
+            pwm_output_values.pop(self._reset_pwm_pin, None)
+
         failures: bool = False
 
         if memory_reporting_interval_ms is not None:
@@ -469,7 +485,7 @@ class TelemetrixConfigCache:
         self._digital_output_values[pin] = value
 
     def _record_pwm_write(self, pin: int, duty_cycle: float) -> None:
-        self._pwm_output_values[pin] = duty_cycle
+        self._pwm_output_values[pin] = 0.0 if pin == self._reset_pwm_pin else duty_cycle
 
     def _record_servo_write(self, pin: int, position: float) -> None:
         self._servo_output_values[pin] = position

@@ -34,6 +34,7 @@ from oasis_control.managers.sampling_manager import SamplingManager
 from oasis_control.managers.wol_manager import WolManager
 from oasis_control.mcu.mcu_memory_manager import McuMemoryManager
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
+from oasis_drivers.hardware.hosts import STATION_MOTOR_PWM_PIN
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
@@ -53,7 +54,6 @@ SAMPLING_INTERVAL_MS = 100
 
 # Station pin configuration
 VSS_PIN: int = 0  # A0 (orange wire)
-MOTOR_PWM_PIN: int = 5  # D5 (white wire)
 MOTOR_DIR_PIN: int = 4  # D4 (white wire)
 MOTOR_FF1_PIN: int = 8  # D8 (white wire)
 MOTOR_FF2_PIN: int = 7  # D7 (white wire)
@@ -145,7 +145,7 @@ class ConductorManagerNode(rclpy.node.Node):
         self._station_manager: StationManager = StationManager(
             self,
             VSS_PIN,
-            MOTOR_PWM_PIN,
+            STATION_MOTOR_PWM_PIN,
             MOTOR_DIR_PIN,
             MOTOR_FF1_PIN,
             MOTOR_FF2_PIN,

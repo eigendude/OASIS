@@ -167,6 +167,9 @@ class MCUConfig:
     # Linux serial device connected to the MCU
     serial_port: str
 
+    # PWM output forced off at reconnect, or -1 to restore all outputs
+    reset_pwm_pin: int = -1
+
 
 @dataclass(frozen=True)
 class PowerMeterConfig:

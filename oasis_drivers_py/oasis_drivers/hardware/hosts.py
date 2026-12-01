@@ -27,6 +27,9 @@ from oasis_drivers.hardware.config import Ssd1305DisplayConfig
 
 DEFAULT_IMAGE_SIZE: tuple[int, int] = (640, 480)
 
+# White wire from Station conductor D5 to the traction motor driver
+STATION_MOTOR_PWM_PIN: int = 5
+
 
 def get_host_hardware_config(
     host_id: str,
@@ -306,6 +309,7 @@ def get_host_hardware_config(
                 node_name="conductor",
                 implementation=MCUImplementation.TELEMETRIX,
                 serial_port="/dev/ttyACM0",
+                reset_pwm_pin=STATION_MOTOR_PWM_PIN,
             ),
         )
 

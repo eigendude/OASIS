@@ -51,8 +51,10 @@ class TelemetrixCommandGate:
             while self._active_count > 0:
                 self._condition.wait()
 
-    def submit(self, command: Callable[[], object], wait: bool) -> object | None:
-        """Execute a ready command or defer it until restoration completes."""
+    def submit(
+        self, command: Callable[[], object], wait: bool, *, defer: bool = True
+    ) -> object | None:
+        """Execute, enqueue or discard the command according to bridge readiness."""
 
         deferred: _DeferredCommand | None = None
         execute_immediately: bool = False
@@ -60,6 +62,8 @@ class TelemetrixCommandGate:
             if self._stopped_error is not None:
                 raise self._stopped_error
             if not self._ready:
+                if not defer:
+                    return None
                 deferred = _DeferredCommand(command)
                 self._commands.append(deferred)
             else:

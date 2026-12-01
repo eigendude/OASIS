@@ -108,4 +108,5 @@ class DriverNodes:
                 host_id,
                 mcu.node_name,
                 mcu.serial_port,
+                mcu.reset_pwm_pin,
             )
