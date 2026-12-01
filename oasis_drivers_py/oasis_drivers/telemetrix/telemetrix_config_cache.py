@@ -413,11 +413,12 @@ class TelemetrixConfigCache:
             f"cpu_fan:{cpu_fan_output_count}"
         )
 
-    def _update(self, updater: Callable[[], None]) -> None:
+    def _update(self, updater: Callable[[], bool | None]) -> None:
         document: dict[str, object] | None = None
 
         with self._lock:
-            updater()
+            if updater() is False:
+                return
             document = self._to_document_locked()
 
         self._save_document(document)
@@ -484,8 +485,12 @@ class TelemetrixConfigCache:
     def _record_digital_write(self, pin: int, value: bool) -> None:
         self._digital_output_values[pin] = value
 
-    def _record_pwm_write(self, pin: int, duty_cycle: float) -> None:
-        self._pwm_output_values[pin] = 0.0 if pin == self._reset_pwm_pin else duty_cycle
+    def _record_pwm_write(self, pin: int, duty_cycle: float) -> bool:
+        saved_duty: float = 0.0 if pin == self._reset_pwm_pin else duty_cycle
+        if self._pwm_output_values.get(pin) == saved_duty:
+            return False
+        self._pwm_output_values[pin] = saved_duty
+        return True
 
     def _record_servo_write(self, pin: int, position: float) -> None:
         self._servo_output_values[pin] = position

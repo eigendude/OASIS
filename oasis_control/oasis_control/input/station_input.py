@@ -109,6 +109,8 @@ class StationInput:
         # Initialize input state
         self._controller_deadline = 0.0
         self._controller_owner = ""
+        self._last_controller_stamp_ns: int = 0
+        self._last_scene_stamp_ns: int = 0
         self._scene_deadline = 0.0
         self._scene_needs_clear = True
         self._magnitude: float = 0.0
@@ -195,12 +197,17 @@ class StationInput:
                 self._scene_needs_clear = True
         if self._scene_deadline and now >= self._scene_deadline:
             self._scene_deadline = 0.0
+            self._last_scene_stamp_ns = 0
             self._scene_needs_clear = True
             if self._person_cruise.active:
                 self._stop_train()
 
-    def update_autonomous_train_control(self) -> None:
+    def check_command_timeout(self) -> None:
+        # Only a fresh command from the controlling source may renew motor PWM.
         self._expire_commands(time.monotonic())
+
+    def update_autonomous_train_control(self) -> None:
+        self.check_command_timeout()
         if self._kid_mode:
             return
 
@@ -215,13 +222,25 @@ class StationInput:
         self,
         camera_scene_msg: CameraSceneMsg,
         now_sec: float,
+        published_ns: int,
     ) -> None:
         if not self._ready:
             return
 
         now = time.monotonic()
         self._expire_commands(now)
-        self._scene_deadline = now + COMMAND_TIMEOUT_SEC
+        # Camera headers use the Kinect clock. Check transport age with the
+        # DDS publication time, and use frame stamps to reject repeated images.
+        age: float = (time.time_ns() - published_ns) * 1e-9
+        stamp = camera_scene_msg.header.stamp
+        frame_ns: int = stamp.sec * 10**9 + stamp.nanosec
+        if (
+            not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
+            or frame_ns <= self._last_scene_stamp_ns
+        ):
+            return
+        self._last_scene_stamp_ns = frame_ns
+        self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
         if self._scene_needs_clear:
             if camera_scene_msg.bounding_boxes:
                 return
@@ -239,6 +258,8 @@ class StationInput:
             self._enable_person_cruise()
         elif cruise_change is False:
             self._disable_person_cruise()
+        elif self._person_cruise.active:
+            self._apply_hold_speed()
 
     def _on_peripheral_input(self, peripheral_input_msg: PeripheralInputMsg) -> None:
         if not self._ready:
@@ -251,7 +272,8 @@ class StationInput:
             now = time.monotonic()
             self._expire_commands(now)
             stamp = peripheral_input_msg.header.stamp
-            age = time.time() - (stamp.sec + stamp.nanosec * 1e-9)
+            stamp_ns: int = stamp.sec * 10**9 + stamp.nanosec
+            age: float = (time.time_ns() - stamp_ns) * 1e-9
             if not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC:
                 return
             if not self._controller_owner:
@@ -268,8 +290,13 @@ class StationInput:
                 ):
                     return
                 self._controller_owner = peripheral_address
-            if peripheral_address != self._controller_owner:
+                self._last_controller_stamp_ns = 0
+            if (
+                peripheral_address != self._controller_owner
+                or stamp_ns <= self._last_controller_stamp_ns
+            ):
                 return
+            self._last_controller_stamp_ns = stamp_ns
             self._controller_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
             # Look for button states
             a_button: bool = False
@@ -384,7 +411,8 @@ class StationInput:
             self._log_boost_change(x_button)
 
             if self._hold_speed:
-                self.update_autonomous_train_control()
+                if not self._person_cruise.active:
+                    self.update_autonomous_train_control()
                 return
 
             self._apply_train_command(train_command, boost_enabled=x_button)

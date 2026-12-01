@@ -9,6 +9,7 @@
 ################################################################################
 
 import threading
+import time
 from collections.abc import Callable
 from collections.abc import Sequence
 from datetime import datetime
@@ -24,6 +25,7 @@ import rclpy.node
 import rclpy.publisher
 import rclpy.qos
 import rclpy.service
+import rclpy.subscription
 import rclpy.timer
 from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import Vector3 as Vector3Msg
@@ -101,6 +103,7 @@ MCU_STRING_TOPIC = "mcu_string"
 
 # New command topics
 DIGITAL_WRITE_COMMAND_TOPIC = "digital_write_cmd"
+MOTOR_PWM_MAX_AGE_NS: int = 100_000_000
 PWM_WRITE_COMMAND_TOPIC = "pwm_write_cmd"
 SERVO_WRITE_COMMAND_TOPIC = "servo_write_cmd"
 CPU_FAN_WRITE_COMMAND_TOPIC = "cpu_fan_write_cmd"
@@ -596,14 +599,27 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
         self._bridge.digital_write(digital_pin, digital_value)
 
-    def _on_pwm_write_cmd(self, msg: PWMWriteCommandMsg) -> None:
+    def _on_pwm_write_cmd(
+        self, msg: PWMWriteCommandMsg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        live_motor_command: bool = (
+            msg.digital_pin == self._reset_pwm_pin and msg.duty_cycle != 0.0
+        )
+        deadline_ns: Optional[int] = None
+        if live_motor_command:
+            age_ns: int = time.time_ns() - info["source_timestamp"]
+            if not 0 <= age_ns < MOTOR_PWM_MAX_AGE_NS:
+                return
+            deadline_ns = time.monotonic_ns() + MOTOR_PWM_MAX_AGE_NS - age_ns
         self._command_gate.submit(
-            lambda: self._execute_pwm_write_cmd(msg),
+            lambda: self._execute_pwm_write_cmd(msg, deadline_ns),
             wait=False,
-            defer=msg.digital_pin != self._reset_pwm_pin or msg.duty_cycle == 0.0,
+            defer=not live_motor_command,
         )
 
-    def _execute_pwm_write_cmd(self, msg: PWMWriteCommandMsg) -> None:
+    def _execute_pwm_write_cmd(
+        self, msg: PWMWriteCommandMsg, deadline_ns: Optional[int]
+    ) -> None:
         digital_pin: int = msg.digital_pin
         duty_cycle: float = msg.duty_cycle
 
@@ -616,7 +632,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             f"[cmd] Setting PWM on pin {digital_pin} to duty cycle {duty_cycle}"
         )
 
-        self._bridge.pwm_write_async(digital_pin, duty_cycle)
+        self._bridge.pwm_write_async(digital_pin, duty_cycle, deadline_ns=deadline_ns)
 
     def _on_servo_write_cmd(self, msg: ServoWriteCommandMsg) -> None:
         self._submit_topic_command(lambda: self._execute_servo_write_cmd(msg))

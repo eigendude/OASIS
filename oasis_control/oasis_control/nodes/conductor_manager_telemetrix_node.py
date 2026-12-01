@@ -290,14 +290,18 @@ class ConductorManagerNode(rclpy.node.Node):
         self._conductor_state_pub.publish(msg)
 
     def _update_input_state(self) -> None:
-        self._station_input.update_autonomous_train_control()
+        self._station_input.check_command_timeout()
 
     def _on_checkerboard_status(self, checkerboard_status_msg: BoolMsg) -> None:
         checkerboard_visible: bool = bool(checkerboard_status_msg.data)
         self._station_input.update_checkerboard_status(checkerboard_visible)
 
-    def _on_camera_scene(self, camera_scene_msg: CameraSceneMsg) -> None:
-        self._station_input.update_camera_scene(camera_scene_msg, self._now_sec())
+    def _on_camera_scene(
+        self, camera_scene_msg: CameraSceneMsg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        self._station_input.update_camera_scene(
+            camera_scene_msg, self._now_sec(), info["source_timestamp"]
+        )
 
     def _now_sec(self) -> float:
         now = self.get_clock().now()

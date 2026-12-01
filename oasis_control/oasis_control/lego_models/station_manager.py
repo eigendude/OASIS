@@ -13,6 +13,7 @@
 #
 
 import math
+import time
 from typing import Optional
 
 import rclpy.client
@@ -111,6 +112,9 @@ SUBSCRIBE_POWER_METER_1 = "power_meter_1"
 CLIENT_SET_ANALOG_MODE = "set_analog_mode"
 CLIENT_SET_DIGITAL_MODE = "set_digital_mode"
 
+# Repeat live motor duty well inside the firmware's 250 ms timeout.
+MOTOR_PWM_REFRESH_SECS: float = 0.05
+
 # Command publishers
 PUBLISH_MOTOR_DIR_CMD = "digital_write_cmd"
 PUBLISH_MOTOR_PWM_CMD = "pwm_write_cmd"
@@ -195,6 +199,7 @@ class StationManager:
         self._motor_ff2_state: bool = False
         self._motor_ff2_count: int = 0
         self._last_motor_pwm_cmd: Optional[tuple[int, float]] = None
+        self._last_motor_pwm_time: float = 0.0
         self._power_meter_0_current: Optional[float] = None
         self._power_meter_1_current: Optional[float] = None
 
@@ -412,13 +417,19 @@ class StationManager:
         """Publish command for motor PWM"""
         motor_duty_cycle: float = -target_magnitude if reverse else target_magnitude
         motor_pwm_cmd: tuple[int, float] = (self._motor_pwm_pin, motor_duty_cycle)
-        if motor_pwm_cmd != self._last_motor_pwm_cmd:
+        now: float = time.monotonic()
+        refresh: bool = (
+            target_magnitude != 0.0
+            and now - self._last_motor_pwm_time >= MOTOR_PWM_REFRESH_SECS
+        )
+        if motor_pwm_cmd != self._last_motor_pwm_cmd or refresh:
             pwm_cmd = PWMWriteCommandMsg()
             pwm_cmd.digital_pin = self._motor_pwm_pin
             pwm_cmd.duty_cycle = target_magnitude
 
             self._motor_pwm_cmd_pub.publish(pwm_cmd)
             self._last_motor_pwm_cmd = motor_pwm_cmd
+            self._last_motor_pwm_time = now
 
         # Update state
         self._motor_duty_cycle = motor_duty_cycle

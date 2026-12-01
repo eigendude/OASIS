@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import cast
 
 import pytest
@@ -233,7 +234,7 @@ def test_camera_scene_cannot_enable_person_cruise() -> None:
     bounding_box.x_center = 0.9
     camera_scene.bounding_boxes = [bounding_box]
 
-    station_input.update_camera_scene(camera_scene, 1.0)
+    station_input.update_camera_scene(camera_scene, 1.0, time.time_ns())
     station_input.update_autonomous_train_control()
 
     assert not station_input.hold_speed
@@ -256,7 +257,9 @@ def test_timeout_stops_motor_and_requires_neutral(monkeypatch):
     station._on_peripheral_input(drive)
     assert motor.pwm == 0
     station._on_peripheral_input(_input_message())
-    station._on_peripheral_input(drive)
+    station._on_peripheral_input(
+        _input_message([_button("a")], [_trigger("righttrigger", 1.0)])
+    )
     assert motor.pwm > 0
 
 
@@ -279,13 +282,13 @@ def test_camera_timeout_requires_clear_scene(monkeypatch):
     box = BoundingBoxMsg()
     box.x_center = 0.9
     occupied.bounding_boxes = [box]
-    station.update_camera_scene(clear, now[0])
-    station.update_camera_scene(occupied, now[0])
+    station.update_camera_scene(clear, now[0], time.time_ns())
+    station.update_camera_scene(occupied, now[0], time.time_ns())
     assert motor.pwm > 0
     now[0] += 0.3
     station.update_autonomous_train_control()
     assert motor.pwm == 0
-    station.update_camera_scene(occupied, now[0])
+    station.update_camera_scene(occupied, now[0], time.time_ns())
     assert motor.pwm == 0
 
 
@@ -301,16 +304,63 @@ def test_initialization_keeps_controller_and_camera_traction_disarmed() -> None:
     occupied.bounding_boxes = [box]
 
     station._on_peripheral_input(drive)
-    station.update_camera_scene(clear, 1.0)
-    station.update_camera_scene(occupied, 1.1)
+    station.update_camera_scene(clear, 1.0, time.time_ns())
+    station.update_camera_scene(occupied, 1.1, time.time_ns())
     station.update_autonomous_train_control()
     assert motor.events == []
 
     assert station.initialize()
     assert motor.events == [("pwm", 0.0)]
     station._on_peripheral_input(drive)
-    station.update_camera_scene(occupied, 1.2)
+    station.update_camera_scene(occupied, 1.2, time.time_ns())
     assert motor.pwm == 0.0
     station._on_peripheral_input(_input_message())
-    station._on_peripheral_input(drive)
+    station._on_peripheral_input(
+        _input_message([_button("a")], [_trigger("righttrigger", 1.0)])
+    )
     assert motor.pwm > 0.0
+
+
+def test_watchdog_never_renews_manual_cruise_from_cached_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now: list[float] = [100.0]
+    monkeypatch.setattr(
+        "oasis_control.input.station_input.time.monotonic", lambda: now[0]
+    )
+    station, _, motor = _make_station_input()
+    station._on_peripheral_input(_input_message([_button("y")]))
+    assert motor.pwm > 0.0
+    motor.events.clear()
+    now[0] += 0.1
+    station.check_command_timeout()
+    assert motor.events == []
+    station._on_peripheral_input(_input_message())
+    assert motor.events == [("pwm", motor.pwm)]
+    motor.events.clear()
+    now[0] += 0.3
+    station.check_command_timeout()
+    assert motor.pwm == 0.0
+
+
+def test_camera_cruise_renews_only_from_new_scenes() -> None:
+    station, _, motor = _make_station_input()
+    clear: CameraSceneMsg = CameraSceneMsg()
+    occupied: CameraSceneMsg = CameraSceneMsg()
+    box: BoundingBoxMsg = BoundingBoxMsg()
+    box.x_center = 0.9
+    occupied.bounding_boxes = [box]
+    station.update_camera_scene(clear, 1.0, time.time_ns())
+    station.update_camera_scene(occupied, 1.1, time.time_ns())
+    assert motor.pwm > 0.0
+    motor.events.clear()
+    station._on_peripheral_input(_input_message())
+    assert motor.events == []
+    station.update_camera_scene(occupied, 1.2, time.time_ns())
+    assert motor.events == []
+    next_frame: CameraSceneMsg = CameraSceneMsg()
+    next_frame.bounding_boxes = [box]
+    station.update_camera_scene(next_frame, 1.3, time.time_ns() - 500_000_000)
+    assert motor.events == []
+    station.update_camera_scene(next_frame, 1.4, time.time_ns())
+    assert motor.events == [("pwm", motor.pwm)]

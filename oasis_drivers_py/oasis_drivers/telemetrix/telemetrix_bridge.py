@@ -604,7 +604,9 @@ class TelemetrixBridge:
         )
         future.result()
 
-    def pwm_write_async(self, digital_pin: int, duty_cycle: float) -> Future:
+    def pwm_write_async(
+        self, digital_pin: int, duty_cycle: float, *, deadline_ns: Optional[int] = None
+    ) -> Future:
         """
         Queue a PWM write on the Telemetrix asyncio loop.
 
@@ -616,11 +618,14 @@ class TelemetrixBridge:
         # Scale value to integer expected by Telemetrix
         value_int: int = int(duty_cycle * self.PWM_MAX)
 
-        # Create coroutine
-        coroutine: Awaitable[None] = self._board.analog_write(digital_pin, value_int)
+        # Keep the original connection if a new board replaces it before dispatch.
+        write = self._board.analog_write
 
-        # Dispatch to asyncio
-        return asyncio.run_coroutine_threadsafe(_to_coroutine(coroutine), self._loop)
+        async def send() -> None:
+            if deadline_ns is None or time.monotonic_ns() < deadline_ns:
+                await write(digital_pin, value_int)
+
+        return asyncio.run_coroutine_threadsafe(send(), self._loop)
 
     def pwm_write(self, digital_pin: int, duty_cycle: float) -> None:
         """

@@ -167,6 +167,10 @@ class _BoundingBox:
 
 class _CameraScene:
     def __init__(self) -> None:
+        import time
+
+        self.header = _Header()
+        self.header.stamp.sec, self.header.stamp.nanosec = divmod(time.time_ns(), 10**9)
         self.bounding_boxes: list[_BoundingBox] = []
 
 
@@ -1097,6 +1101,7 @@ def _install_rclpy_stub() -> None:
     )
     _set_module_attr(rclpy_service_module, "Service", _Service)
     _set_module_attr(rclpy_subscription_module, "Subscription", _Subscription)
+    _set_module_attr(rclpy_subscription_module, "MessageInfo", dict)
     _set_module_attr(rclpy_task_module, "Future", _Future)
     _set_module_attr(rclpy_time_module, "Time", _TimeHandle)
     _set_module_attr(rclpy_timer_module, "Timer", _Timer)

@@ -10,10 +10,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
 from pathlib import Path
+from typing import Any
 from typing import List
 from typing import cast
 
@@ -412,6 +414,19 @@ def test_station_motor_restarts_at_zero_and_other_pwm_is_restored(
     )
 
 
+def test_motor_pwm_renewals_do_not_rewrite_cached_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = TelemetrixConfigStore(tmp_path / "cache.json")
+    documents: list[dict[str, object]] = []
+    monkeypatch.setattr(store, "save", documents.append)
+    cache = TelemetrixConfigCache(store, reset_pwm_pin=5)
+    for duty in (0.0, 0.15, 0.15, 0.1, 0.0):
+        cache.record_pwm_write(5, duty)
+    assert len(documents) == 1
+    assert documents[0]["pwm_output_values"] == {"5": 0.0}
+
+
 def test_live_only_commands_arriving_during_reconnect_are_discarded() -> None:
     gate: TelemetrixCommandGate = TelemetrixCommandGate()
     applied: list[str] = []
@@ -420,3 +435,27 @@ def test_live_only_commands_arriving_during_reconnect_are_discarded() -> None:
     gate.restore_complete()
     gate.submit(lambda: applied.append("new traction"), wait=False, defer=False)
     assert applied == ["lights", "new traction"]
+
+
+def test_queued_live_pwm_expires_before_serial_write() -> None:
+    writes: list[tuple[int, int]] = []
+
+    class Board:
+        async def analog_write(self, pin: int, value: int) -> None:
+            writes.append((pin, value))
+
+    async def exercise() -> None:
+        bridge: TelemetrixBridge = TelemetrixBridge.__new__(TelemetrixBridge)
+        bridge_any: Any = bridge
+        bridge_any._board = Board()
+        bridge._loop = asyncio.get_running_loop()
+        now: int = time.monotonic_ns()
+        valid = bridge.pwm_write_async(5, 0.5, deadline_ns=now + 100_000_000)
+        stale = bridge.pwm_write_async(5, 0.8, deadline_ns=now)
+        neutral = bridge.pwm_write_async(5, 0.0)
+        await asyncio.gather(
+            *(asyncio.wrap_future(future) for future in (valid, stale, neutral))
+        )
+
+    asyncio.run(exercise())
+    assert writes == [(5, 511), (5, 0)]

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -66,6 +67,7 @@ def _make_station_manager(motor_voltage_reversed: bool = False) -> StationManage
     manager._motor_voltage_stddev = 0.0
     manager._motor_voltage_reversed = motor_voltage_reversed
     manager._last_motor_pwm_cmd = None
+    manager._last_motor_pwm_time = 0.0
     manager._power_meter_0_current = None
     manager._power_meter_1_current = None
     manager_any: Any = manager
@@ -103,6 +105,7 @@ def _make_pwm_station_manager() -> tuple[StationManager, _Publisher, _Publisher]
     manager._motor_dir_pin = 6
     manager._motor_duty_cycle = 0.0
     manager._last_motor_pwm_cmd = None
+    manager._last_motor_pwm_time = 0.0
     manager_any: Any = manager
     manager_any._motor_pwm_cmd_pub = pwm_publisher
     manager_any._motor_dir_cmd_pub = direction_publisher
@@ -224,6 +227,29 @@ def test_back_to_back_duplicate_motor_pwm_publishes_once() -> None:
     assert pwm_publisher.messages[0].digital_pin == 5
     assert pwm_publisher.messages[0].duty_cycle == pytest.approx(0.5)
     assert manager.motor_duty_cycle == pytest.approx(0.5)
+
+
+def test_live_constant_motor_duty_refreshes_and_zero_is_immediate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now: list[float] = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    manager, pwm_publisher, _ = _make_pwm_station_manager()
+    sent: list[float] = []
+    for frame in range(188):
+        now[0] = 100.0 + frame * 0.016
+        count: int = len(pwm_publisher.messages)
+        manager.set_motor_pwm(0.5, False)
+        if len(pwm_publisher.messages) > count:
+            sent.append(now[0])
+    assert len(sent) > 1
+    assert max(b - a for a, b in zip(sent, sent[1:])) <= 0.1
+    assert all(msg.duty_cycle == 0.5 for msg in pwm_publisher.messages)
+    manager.set_motor_pwm(0.0, False)
+    now[0] += 1.0
+    manager.set_motor_pwm(0.0, False)
+    assert len(pwm_publisher.messages) == len(sent) + 1
+    assert pwm_publisher.messages[-1].duty_cycle == 0.0
 
 
 def test_motor_direction_side_effect_resets_duplicate_pwm_cache() -> None:
