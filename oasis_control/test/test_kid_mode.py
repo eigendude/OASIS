@@ -63,6 +63,7 @@ def _make_station_input() -> tuple[StationInput, TrainParkMode, _StationManager]
         park_mode,
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
+    station_input._on_peripheral_input(_input_message())
     return station_input, park_mode, station_manager
 
 
@@ -234,3 +235,51 @@ def test_camera_scene_cannot_enable_person_cruise() -> None:
     assert not station_input.hold_speed
     assert not station_input._person_cruise.active
     assert station_manager.pwm == 0.0
+
+
+def test_timeout_stops_motor_and_requires_neutral(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(
+        "oasis_control.input.station_input.time.monotonic", lambda: now[0]
+    )
+    station, _, motor = _make_station_input()
+    drive = _input_message([_button("a")], [_trigger("righttrigger", 1.0)])
+    station._on_peripheral_input(drive)
+    assert motor.pwm > 0
+    now[0] += 0.3
+    station.update_autonomous_train_control()
+    assert motor.pwm == 0
+    station._on_peripheral_input(drive)
+    assert motor.pwm == 0
+    station._on_peripheral_input(_input_message())
+    station._on_peripheral_input(drive)
+    assert motor.pwm > 0
+
+
+def test_old_drive_frame_cannot_start_motor():
+    station, _, motor = _make_station_input()
+    drive = _input_message([_button("a")], [_trigger("righttrigger", 1.0)])
+    drive.header.stamp.sec -= 2
+    station._on_peripheral_input(drive)
+    assert motor.pwm == 0
+
+
+def test_camera_timeout_requires_clear_scene(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(
+        "oasis_control.input.station_input.time.monotonic", lambda: now[0]
+    )
+    station, _, motor = _make_station_input()
+    clear = CameraSceneMsg()
+    occupied = CameraSceneMsg()
+    box = BoundingBoxMsg()
+    box.x_center = 0.9
+    occupied.bounding_boxes = [box]
+    station.update_camera_scene(clear, now[0])
+    station.update_camera_scene(occupied, now[0])
+    assert motor.pwm > 0
+    now[0] += 0.3
+    station.update_autonomous_train_control()
+    assert motor.pwm == 0
+    station.update_camera_scene(occupied, now[0])
+    assert motor.pwm == 0

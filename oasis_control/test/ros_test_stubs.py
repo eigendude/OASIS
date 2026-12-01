@@ -182,6 +182,10 @@ class _PeripheralInfo:
 
 class _PeripheralInput:
     def __init__(self) -> None:
+        import time
+
+        self.header = _Header()
+        self.header.stamp.sec, self.header.stamp.nanosec = divmod(time.time_ns(), 10**9)
         self.address: str = ""
         self.digital_buttons: list[_DigitalButton] = []
         self.analog_buttons: list[_AnalogButton] = []

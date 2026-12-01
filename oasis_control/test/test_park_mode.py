@@ -81,6 +81,7 @@ def _make_station_input(
         park_mode,
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
+    station_input._on_peripheral_input(_input_message([]))
 
     return station_input, station_manager
 

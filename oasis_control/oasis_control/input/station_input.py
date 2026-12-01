@@ -12,6 +12,7 @@
 # Manager for a LEGO train station's input
 #
 
+import time
 from typing import Dict
 from typing import Optional
 
@@ -54,6 +55,7 @@ MAX_BOOSTED_TRAIN_COMMAND: float = MAX_MOTOR_VOLTAGE / NOMINAL_MOTOR_VOLTAGE
 
 # Motor duty commands below this magnitude are treated as stopped
 MOTOR_EPSILON: float = 0.001
+COMMAND_TIMEOUT_SEC = 0.25
 
 # Unitless duty-cycle delta required before repeating train command debug logs.
 # This reports meaningful speed changes while ignoring controller jitter.
@@ -102,6 +104,10 @@ class StationInput:
         self._joysticks: Dict[str, str] = {}
 
         # Initialize input state
+        self._controller_deadline = 0.0
+        self._controller_owner = ""
+        self._scene_deadline = 0.0
+        self._scene_needs_clear = True
         self._magnitude: float = 0.0
         self._reverse: bool = False  # True if magnitude is in reverse (high DIR pin)
         self._last_y_button: bool = False  # Set to the last value of the Y button
@@ -175,7 +181,21 @@ class StationInput:
             self._stop_train()
             self._node.get_logger().info("Park mode complete; train parked")
 
+    def _expire_commands(self, now: float) -> None:
+        if self._controller_owner and now >= self._controller_deadline:
+            self._controller_owner = ""
+            if not self._person_cruise.active:
+                self._cancel_park_mode()
+                self._stop_train()
+                self._scene_needs_clear = True
+        if self._scene_deadline and now >= self._scene_deadline:
+            self._scene_deadline = 0.0
+            self._scene_needs_clear = True
+            if self._person_cruise.active:
+                self._stop_train()
+
     def update_autonomous_train_control(self) -> None:
+        self._expire_commands(time.monotonic())
         if self._kid_mode:
             return
 
@@ -191,6 +211,13 @@ class StationInput:
         camera_scene_msg: CameraSceneMsg,
         now_sec: float,
     ) -> None:
+        now = time.monotonic()
+        self._expire_commands(now)
+        self._scene_deadline = now + COMMAND_TIMEOUT_SEC
+        if self._scene_needs_clear:
+            if camera_scene_msg.bounding_boxes:
+                return
+            self._scene_needs_clear = False
         if self._kid_mode:
             self._person_cruise.cancel()
             return
@@ -210,6 +237,29 @@ class StationInput:
         peripheral_address: str = peripheral_input_msg.address
 
         if peripheral_address in self._joysticks:
+            now = time.monotonic()
+            self._expire_commands(now)
+            stamp = peripheral_input_msg.header.stamp
+            age = time.time() - (stamp.sec + stamp.nanosec * 1e-9)
+            if not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC:
+                return
+            if not self._controller_owner:
+                if (
+                    any(b.pressed for b in peripheral_input_msg.digital_buttons)
+                    or any(
+                        abs(b.magnitude) > MOTOR_EPSILON
+                        for b in peripheral_input_msg.analog_buttons
+                    )
+                    or any(
+                        abs(stick.y) > MOTOR_EPSILON
+                        for stick in peripheral_input_msg.analog_sticks
+                    )
+                ):
+                    return
+                self._controller_owner = peripheral_address
+            if peripheral_address != self._controller_owner:
+                return
+            self._controller_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
             # Look for button states
             a_button: bool = False
             b_button: bool = False
