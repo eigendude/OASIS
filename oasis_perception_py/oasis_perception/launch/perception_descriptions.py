@@ -64,6 +64,19 @@ class PerceptionDescriptions:
         if not composable_nodes:
             return
 
+        executor_args: list[str] = ["--executor-type", "multi-threaded", "--ros-args"]
+        if host_id == "nas":
+            # Queue Kinect callbacks as events so both images and camera info are served
+            # Isolate the component so its executor shuts down with it
+            executor_args = [
+                "--isolated",
+                "--executor-type",
+                "events-cbg",
+                "--ros-args",
+                "-p",
+                "thread_num:=2",
+            ]
+
         perception_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
             name=f"perception_container_{host_id}",
@@ -76,9 +89,7 @@ class PerceptionDescriptions:
             },
             # Reduce noisy INFO logs when loading components while retaining node logs
             arguments=[
-                "--executor-type",
-                "multi-threaded",
-                "--ros-args",
+                *executor_args,
                 "--log-level",
                 f"{ROS_NAMESPACE}.perception_container_{host_id}:=warn",
             ],
