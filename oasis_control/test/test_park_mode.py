@@ -118,18 +118,29 @@ def _debug_messages(node: rclpy.node.Node) -> list[str]:
     return [text for level, text in logger.messages if level == "debug"]
 
 
-def test_full_normal_command_uses_nominal_voltage_calibration() -> None:
+@pytest.mark.parametrize(("boost", "volts"), [(False, 7.30), (True, 8.45)])
+def test_full_command_voltage_target(boost: bool, volts: float) -> None:
     park_mode: TrainParkMode = TrainParkMode(True, _profile())
     station_input, station_manager = _make_station_input(park_mode)
 
-    station_input._apply_train_command(1.0, boost_enabled=False)
+    station_input._apply_train_command(1.0, boost_enabled=boost)
 
-    expected_duty: float = NOMINAL_MOTOR_VOLTAGE * MOTOR_DUTY_CYCLE_PER_VOLT
+    expected_duty: float = volts * MOTOR_DUTY_CYCLE_PER_VOLT
     assert station_manager.pwm == pytest.approx(expected_duty)
     assert any(
-        f"v={NOMINAL_MOTOR_VOLTAGE:.2f}V" in message
-        for message in _debug_messages(station_input._node)
+        f"v={volts:.2f}V" in message for message in _debug_messages(station_input._node)
     )
+
+
+def test_default_park_voltage_targets() -> None:
+    park_mode: TrainParkMode = TrainParkMode(True, DEFAULT_PARK_MODE_PROFILE)
+    station_input, station_manager = _make_station_input(park_mode)
+    assert park_mode.activate(0.0)
+    for timestamp, volts in ((0.2, 3.905), (0.4, 3.976), (0.6, 3.976), (3.1, 6.59)):
+        station_input.now_sec = timestamp
+        station_input.update_autonomous_train_control()
+        assert station_manager.pwm_reverse
+        assert station_manager.pwm == pytest.approx(volts * MOTOR_DUTY_CYCLE_PER_VOLT)
 
 
 def test_zero_command_preserves_stopped_output_and_logged_voltage() -> None:

@@ -63,7 +63,7 @@ def get_host_hardware_config(
             mcu_manager=MCUManagerConfig(
                 node_name="conductor",
                 implementation=MCUManagerImplementation.CONDUCTOR,
-                input_provider="macbook",
+                input_provider="megapegasus",
                 wol_server_id=host_id,
                 motor_voltage_reversed=True,
                 camera_scene_zone=STATION_CAMERA_SCENE_ZONE,

@@ -15,6 +15,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
+
 
 # Seconds of tolerance for floating-point phase-boundary comparisons
 PROFILE_TIME_EPSILON_SEC: float = 1.0e-12
@@ -22,14 +24,14 @@ PROFILE_TIME_EPSILON_SEC: float = 1.0e-12
 # Default automatic park-mode enable state
 DEFAULT_PARK_MODE_ENABLED: bool = True
 
-# Default unitless fast-preload command
-DEFAULT_PARK_MODE_PRELOAD_COMMAND: float = 0.55
+# Fast-preload voltage target as a fraction of nominal voltage
+DEFAULT_PARK_MODE_PRELOAD_COMMAND: float = 3.905 / NOMINAL_MOTOR_VOLTAGE
 
 # Default fast-preload duration, in seconds
 DEFAULT_PARK_MODE_PRELOAD_SEC: float = 0.2
 
-# Default unitless magnetic-coupler take-up command
-DEFAULT_PARK_MODE_TAKEUP_COMMAND: float = 0.56
+# Magnetic-coupler take-up voltage target as a fraction of nominal voltage
+DEFAULT_PARK_MODE_TAKEUP_COMMAND: float = 3.976 / NOMINAL_MOTOR_VOLTAGE
 
 # Default magnetic-coupler take-up duration, in seconds
 DEFAULT_PARK_MODE_TAKEUP_SEC: float = 0.2
@@ -37,8 +39,8 @@ DEFAULT_PARK_MODE_TAKEUP_SEC: float = 0.2
 # Default take-up hold duration, in seconds
 DEFAULT_PARK_MODE_HOLD_SEC: float = 0.2
 
-# Default unitless final unboosted park command
-DEFAULT_PARK_MODE_COMMAND: float = 0.9
+# Final unboosted park voltage target as a fraction of nominal voltage
+DEFAULT_PARK_MODE_COMMAND: float = 6.59 / NOMINAL_MOTOR_VOLTAGE
 
 # Default final acceleration duration, in seconds
 DEFAULT_PARK_MODE_ACCEL_SEC: float = 2.5

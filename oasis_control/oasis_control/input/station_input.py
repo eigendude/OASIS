@@ -22,6 +22,8 @@ import rclpy.subscription
 import rclpy.task
 
 from oasis_control.input.kid_mode import kid_mode_train_command
+from oasis_control.input.motor_voltage import MAX_MOTOR_VOLTAGE
+from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
@@ -41,13 +43,6 @@ from oasis_msgs.srv import CaptureInput as CaptureInputSvc
 
 # The Kodi controller profile that peripheral input is translated to
 CONTROLLER_PROFILE = "game.controller.default"
-
-# Nominal motor-voltage target measured from the normal full-speed A-button
-# command around the track, in volts
-NOMINAL_MOTOR_VOLTAGE: float = 7.1
-
-# Maximum motor-voltage target allowed while X is pressed, in volts
-MAX_MOTOR_VOLTAGE: float = 8.25
 
 # Duty cycle per volt calibrated from measured 7.00 V. Under load at 7.00 V,
 # in the current train configuration, the voltage sags to around 6.7 V.
