@@ -50,7 +50,9 @@ class _StationManager:
         self.events.append(("pwm", pwm))
 
 
-def _make_station_input() -> tuple[StationInput, TrainParkMode, _StationManager]:
+def _make_station_input(
+    *, initialize: bool = True
+) -> tuple[StationInput, TrainParkMode, _StationManager]:
     node: rclpy.node.Node = rclpy.node.Node("kid_mode_test")
     park_mode: TrainParkMode = TrainParkMode(
         True,
@@ -63,6 +65,8 @@ def _make_station_input() -> tuple[StationInput, TrainParkMode, _StationManager]
         park_mode,
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
+    if initialize:
+        assert station_input.initialize()
     station_input._on_peripheral_input(_input_message())
     return station_input, park_mode, station_manager
 
@@ -283,3 +287,30 @@ def test_camera_timeout_requires_clear_scene(monkeypatch):
     assert motor.pwm == 0
     station.update_camera_scene(occupied, now[0])
     assert motor.pwm == 0
+
+
+def test_initialization_keeps_controller_and_camera_traction_disarmed() -> None:
+    station, _, motor = _make_station_input(initialize=False)
+    drive: PeripheralInputMsg = _input_message(
+        [_button("a")], [_trigger("righttrigger", 1.0)]
+    )
+    clear: CameraSceneMsg = CameraSceneMsg()
+    occupied: CameraSceneMsg = CameraSceneMsg()
+    box: BoundingBoxMsg = BoundingBoxMsg()
+    box.x_center = 0.9
+    occupied.bounding_boxes = [box]
+
+    station._on_peripheral_input(drive)
+    station.update_camera_scene(clear, 1.0)
+    station.update_camera_scene(occupied, 1.1)
+    station.update_autonomous_train_control()
+    assert motor.events == []
+
+    assert station.initialize()
+    assert motor.events == [("pwm", 0.0)]
+    station._on_peripheral_input(drive)
+    station.update_camera_scene(occupied, 1.2)
+    assert motor.pwm == 0.0
+    station._on_peripheral_input(_input_message())
+    station._on_peripheral_input(drive)
+    assert motor.pwm > 0.0

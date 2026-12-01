@@ -103,6 +103,9 @@ class StationInput:
         # Initialize peripheral state
         self._joysticks: Dict[str, str] = {}
 
+        # MCU configuration spins ROS callbacks before the watchdog is running
+        self._ready: bool = False
+
         # Initialize input state
         self._controller_deadline = 0.0
         self._controller_owner = ""
@@ -163,6 +166,8 @@ class StationInput:
         return self._reverse
 
     def initialize(self) -> bool:
+        self._station_manager.set_motor_pwm(0.0, False)
+        self._ready = True
         return True
 
     @property
@@ -211,6 +216,9 @@ class StationInput:
         camera_scene_msg: CameraSceneMsg,
         now_sec: float,
     ) -> None:
+        if not self._ready:
+            return
+
         now = time.monotonic()
         self._expire_commands(now)
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC
@@ -233,6 +241,9 @@ class StationInput:
             self._disable_person_cruise()
 
     def _on_peripheral_input(self, peripheral_input_msg: PeripheralInputMsg) -> None:
+        if not self._ready:
+            return
+
         # Translate parameters
         peripheral_address: str = peripheral_input_msg.address
 

@@ -80,6 +80,7 @@ def _make_station_input(
         cast(StationManager, station_manager),
         park_mode,
     )
+    assert station_input.initialize()
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
     station_input._on_peripheral_input(_input_message([]))
 

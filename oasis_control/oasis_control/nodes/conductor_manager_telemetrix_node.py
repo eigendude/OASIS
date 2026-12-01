@@ -244,10 +244,6 @@ class ConductorManagerNode(rclpy.node.Node):
         if not self._helipad_manager.initialize():
             return False
 
-        # Initialize input
-        if not self._station_input.initialize():
-            return False
-
         # Now that the station manager is initialized, start the publishing timer
         self._publish_timer = self.create_timer(
             timer_period_sec=PUBLISH_STATE_PERIOD_SECS, callback=self._publish_state
@@ -255,6 +251,10 @@ class ConductorManagerNode(rclpy.node.Node):
         self._input_state_timer = self.create_timer(
             timer_period_sec=INPUT_STATE_PERIOD_SECS, callback=self._update_input_state
         )
+
+        # Accept traction commands once the hardware and watchdog are ready
+        if not self._station_input.initialize():
+            return False
 
         # Wake the input host
         if self._wol_manager_input is not None:
