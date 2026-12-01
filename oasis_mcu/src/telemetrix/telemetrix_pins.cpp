@@ -11,6 +11,7 @@
 
 #include "telemetrix_pins.hpp"
 
+#include "motor_pwm_watchdog.hpp"
 #include "telemetrix_reports.hpp"
 
 #include <Arduino.h>
@@ -36,6 +37,7 @@ static const int analogReadPins[16] = {A0, A1, A2,  A3,  A4,  A5,  A6,  A7,
 
 TelemetrixPins::TelemetrixPins()
 {
+  MotorPwmWatchdog::Write(0);
   InitPinStructures();
   SetupAnalogSubsystem();
 }
@@ -196,6 +198,8 @@ void TelemetrixPins::scan_analog_inputs()
 
 void TelemetrixPins::DigitalWrite(uint8_t pin, uint8_t value)
 {
+  if (MotorPwmWatchdog::HandlesPin(pin))
+    return MotorPwmWatchdog::Write(value ? 255 : 0);
 #if defined(ENABLE_DIGITAL)
   digitalWrite(pin, value);
 #endif
@@ -203,6 +207,8 @@ void TelemetrixPins::DigitalWrite(uint8_t pin, uint8_t value)
 
 void TelemetrixPins::AnalogWrite(uint8_t pin, unsigned int value)
 {
+  if (MotorPwmWatchdog::HandlesPin(pin))
+    return MotorPwmWatchdog::Write(value <= 255 ? value : 0);
 #if defined(ENABLE_DIGITAL)
   analogWrite(pin, static_cast<int>(value));
 #endif

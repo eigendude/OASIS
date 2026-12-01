@@ -531,6 +531,13 @@ set(TELEMETRIX_SOURCES
 
 set(TELEMETRIX_DEFINITIONS)
 
+if (OASIS_MCU_PROFILE STREQUAL conductor)
+  set(TELEMETRIX_PROFILE_DIR src/telemetrix/profiles/conductor)
+  list(APPEND TELEMETRIX_SOURCES ${TELEMETRIX_PROFILE_DIR}/motor_pwm_watchdog.cpp)
+else()
+  set(TELEMETRIX_PROFILE_DIR src/telemetrix/profiles/default)
+endif()
+
 set(TELEMETRIX_LIBRARIES
   core
   TaskScheduler
@@ -693,6 +700,7 @@ if (ENABLE_STEPPER)
 endif()
 
 add_library(oasis_mcu_telemetrix ${TELEMETRIX_SOURCES})
+target_include_directories(oasis_mcu_telemetrix PRIVATE ${TELEMETRIX_PROFILE_DIR})
 
 target_compile_definitions(oasis_mcu_telemetrix PRIVATE ${TELEMETRIX_DEFINITIONS})
 

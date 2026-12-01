@@ -11,6 +11,7 @@
 
 #include "telemetrix_commands.hpp"
 
+#include "motor_pwm_watchdog.hpp"
 #include "scheduler/task_scheduler.hpp"
 #include "telemetrix_cpu_fan.hpp"
 #include "telemetrix_dht.hpp"
@@ -133,6 +134,16 @@ static const command_descriptor commandTable[] = {
     (&TelemetrixCommands::set_effect),
 };
 
+uint8_t ReadCommandByte()
+{
+  while (!Serial.available())
+  {
+    MotorPwmWatchdog::CheckFrameTimeout();
+    TaskSchedulerYield();
+  }
+  return static_cast<uint8_t>(Serial.read());
+}
+
 } // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -154,35 +165,35 @@ void TelemetrixCommands::GetNextCommand()
   if (!Serial.available())
     return;
 
+  MotorPwmWatchdog::BeginFrame();
+  const uint8_t packetLength = static_cast<uint8_t>(Serial.read());
+  if (packetLength == 0)
+    return;
+
   // Gate reporters
   m_inCommand = true;
 
   // Clear the command buffer
   memset(commandBuffer, 0, sizeof(commandBuffer));
 
-  // Get the packet length
-  const uint8_t packetLength = static_cast<uint8_t>(Serial.read());
-
-  while (!Serial.available())
-    TaskSchedulerYield();
-
-  // Get the command byte
-  const uint8_t command = static_cast<uint8_t>(Serial.read());
-  const command_descriptor commandEntry = commandTable[command];
-
-  if (packetLength > 1)
+  const uint8_t command = ReadCommandByte();
+  const uint8_t dataLength = packetLength - 1;
+  for (uint8_t i = 0; i < dataLength; ++i)
   {
-    // Get the data for that command
-    for (unsigned int i = 0; i < packetLength - 1; ++i)
-    {
-      // Need this delay or data read is not correct
-      while (!Serial.available())
-        TaskSchedulerYield();
-
-      commandBuffer[i] = static_cast<uint8_t>(Serial.read());
-    }
+    const uint8_t value = ReadCommandByte();
+    if (i < sizeof(commandBuffer))
+      commandBuffer[i] = value;
   }
-  commandEntry.command_func();
+  if (dataLength <= sizeof(commandBuffer) && command < sizeof(commandTable) / sizeof(*commandTable))
+  {
+    const bool wrongMotorLength = MotorPwmWatchdog::HandlesPin(commandBuffer[0]) &&
+                                  ((command == DIGITAL_WRITE && dataLength != 2) ||
+                                   (command == ANALOG_WRITE && dataLength != 3));
+    if (wrongMotorLength)
+      MotorPwmWatchdog::Write(0);
+    else
+      commandTable[command].command_func();
+  }
 
   // Release reporters
   m_inCommand = false;
