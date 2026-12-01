@@ -299,9 +299,10 @@ class ConductorManagerNode(rclpy.node.Node):
     def _on_camera_scene(
         self, camera_scene_msg: CameraSceneMsg, info: rclpy.subscription.MessageInfo
     ) -> None:
-        self._station_input.update_camera_scene(
-            camera_scene_msg, self._now_sec(), info["source_timestamp"]
-        )
+        """Ignore Kinect scenes while person-triggered cruise is disabled."""
+        # self._station_input.update_camera_scene(
+        #     camera_scene_msg, self._now_sec(), info["source_timestamp"]
+        # )
 
     def _now_sec(self) -> float:
         now = self.get_clock().now()
