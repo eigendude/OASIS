@@ -175,7 +175,7 @@ def generate_launch_description() -> LaunchDescription:
             input_topic="image_color",
             input_resolution="qhd",
             output_resolution="sd",
-            image_transport="compressed",
+            image_transport="raw",
             max_width=640,
             max_height=480,
         )
