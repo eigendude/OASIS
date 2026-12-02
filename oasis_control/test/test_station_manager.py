@@ -439,13 +439,19 @@ def test_completed_motor_voltage_pair_publishes_signed_value(
     assert traction_publisher.messages[0].data == pytest.approx(expected_voltage)
 
 
-def test_periodic_state_preserves_fields_without_republishing_scalar_topics() -> None:
+@pytest.mark.parametrize("kid_mode", [False, True])
+def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
+    kid_mode: bool,
+) -> None:
     node: ConductorManagerNode = ConductorManagerNode.__new__(ConductorManagerNode)
     conductor_publisher: _Publisher = _Publisher()
     supply_publisher: _Publisher = _Publisher()
     traction_publisher: _Publisher = _Publisher()
     power_publisher: _Publisher = _Publisher()
     node_any: Any = node
+    kid_mode_publisher: _Publisher = _Publisher()
+    node_any._kid_mode_pub = kid_mode_publisher
+    node_any._station_input = SimpleNamespace(kid_mode=kid_mode)
     node_any._conductor_state_pub = conductor_publisher
     node_any._station_manager = SimpleNamespace(
         supply_voltage=12.3,
@@ -467,6 +473,7 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics() ->
 
     node._publish_state()
 
+    assert [msg.data for msg in kid_mode_publisher.messages] == [kid_mode]
     assert len(conductor_publisher.messages) == 1
     state: Any = conductor_publisher.messages[0]
     assert state.supply_voltage == pytest.approx(12.3)
