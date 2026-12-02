@@ -95,6 +95,7 @@ INPUT_STATE_PERIOD_SECS = 0.05
 
 # Publisher
 PUBLISH_CONDUCTOR_STATE = "conductor_state"
+PUBLISH_KID_MODE: str = "kid_mode"
 
 # Subscribers
 SUBSCRIBE_CAMERA_SCENE = "camera_scene"
@@ -186,6 +187,13 @@ class ConductorManagerNode(rclpy.node.Node):
                 qos_profile=state_qos_profile,
                 event_callbacks=publisher_event_callbacks(),
             )
+        )
+
+        self._kid_mode_pub: rclpy.publisher.Publisher[BoolMsg] = self.create_publisher(
+            msg_type=BoolMsg,
+            topic=PUBLISH_KID_MODE,
+            qos_profile=state_qos_profile,
+            event_callbacks=publisher_event_callbacks(),
         )
 
         # Subscriptions
@@ -288,6 +296,10 @@ class ConductorManagerNode(rclpy.node.Node):
         msg.ram_utilization = self._mcu_memory_manager.ram_utilization
 
         self._conductor_state_pub.publish(msg)
+
+        kid_mode: BoolMsg = BoolMsg()
+        kid_mode.data = self._station_input.kid_mode
+        self._kid_mode_pub.publish(kid_mode)
 
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()
