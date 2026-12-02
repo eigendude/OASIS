@@ -39,7 +39,7 @@ source "${SCRIPT_DIR}/env_oasis.sh"
 #
 
 # Version
-KODI_VERSION="121601b6cd422137bf476c02efd553aa97c6ec56"
+KODI_VERSION="4d23a7cfed293cc03928923c5d7402450e71b827"
 
 # URL
 KODI_URL="https://github.com/garbear/xbmc"
