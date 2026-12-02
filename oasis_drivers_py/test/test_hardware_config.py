@@ -14,6 +14,7 @@ import runpy
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from launch.launch_description import LaunchDescription
@@ -79,6 +80,25 @@ def test_v4l2_hosts_use_the_default_video_device(host_id: str) -> None:
     assert camera.image_format == ("bgr8" if host_id == "bar" else None)
     assert camera.video_device == "/dev/video0"
     assert camera.image_size == (640, 480)
+
+
+@pytest.mark.parametrize(
+    ("hostname", "camera_zones"), [("bar", []), ("cinder", ["hallway"])]
+)
+def test_driver_launch_respects_camera_zones(
+    monkeypatch: pytest.MonkeyPatch, hostname: str, camera_zones: list[str]
+) -> None:
+    monkeypatch.setattr(SmarthomeConfig, "HOSTNAME", hostname)
+    add_camera: Mock = Mock()
+    monkeypatch.setattr(DriverNodes, "add_camera", add_camera)
+    launch_path: Path = Path(__file__).parents[1] / "launch" / "drivers_launch.py"
+    generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
+        "generate_launch_description"
+    ]
+
+    generate()
+
+    assert [call.args[3] for call in add_camera.call_args_list] == camera_zones
 
 
 def test_nas_has_kinect_v2_camera_without_storing_deployment_zone() -> None:

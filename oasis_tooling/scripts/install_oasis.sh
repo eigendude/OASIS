@@ -54,20 +54,11 @@ if \
   ENABLE_PERCEPTION=1
 fi
 
-# Machines with a display
-ENABLE_VISUALIZATION=0
-if \
-  [ "${HOSTNAME}" = "bar" ] || \
-  [ "${HOSTNAME}" = "cinder" ] || \
-  [ "${HOSTNAME}" = "desk" ] || \
-  [ "${HOSTNAME}" = "door" ] || \
-  [ "${HOSTNAME}" = "hallway" ] || \
-  [ "${HOSTNAME}" = "kitchen" ] || \
-  [ "${HOSTNAME}" = "megapegasus" ] || \
-  [ "${HOSTNAME}" = "patio" ] || \
-  [ "${HOSTNAME}" = "substation" ] \
-; then
-  ENABLE_VISUALIZATION=1
+# Read the systemd service policy supplied by the visualization package
+KODI_HOST_CONFIG="${STACK_DIRECTORY}/oasis_visualization/config/kodi.conf"
+KODI_HOST_MODE=
+if [[ "${OSTYPE}" != "darwin"* && -f "${KODI_HOST_CONFIG}" ]]; then
+  KODI_HOST_MODE="$(awk -v host="${HOSTNAME}" '$1 == host { print $2; exit }' "${KODI_HOST_CONFIG}")"
 fi
 
 # Machines with Home Assistant
@@ -86,7 +77,7 @@ for OASIS_PACKAGE in \
     $([ "${ENABLE_DRIVERS}" = "0" ] || echo "oasis_drivers_py") \
     $([ "${ENABLE_HOME}" = "0" ] || echo "oasis_home") \
     $([ "${ENABLE_PERCEPTION}" = "0" ] || echo "oasis_perception_py") \
-    $([ "${ENABLE_VISUALIZATION}" = "0" ] || echo "oasis_visualization") \
+    $([ "${KODI_HOST_MODE}" != "enabled" ] || echo "oasis_visualization") \
 ; do
   # Skip packages that weren't built
   if [ ! -d "${OASIS_DATA_DIRECTORY}/${OASIS_PACKAGE}" ]; then
@@ -220,6 +211,11 @@ fi
 #
 
 if [[ "${OSTYPE}" != "darwin"* ]]; then
+  # Stop Kodi if an earlier revision installed it on a disabled host
+  if [[ "${KODI_HOST_MODE}" == "disabled" && -e "${SYSTEMD_SERVICE_DIRECTORY}/kodi_visualizer.service" ]]; then
+    sudo systemctl disable --now kodi_visualizer.service
+  fi
+
   for OASIS_PACKAGE in "${ENABLED_PACKAGES[@]}"; do
     OASIS_SYSTEMD_DIRECTORY="${OASIS_DATA_DIRECTORY}/${OASIS_PACKAGE}/systemd"
 
