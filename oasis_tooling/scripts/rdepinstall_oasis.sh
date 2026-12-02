@@ -36,8 +36,15 @@ set -o nounset
 # Install OASIS runtime dependencies
 #
 
+# Keep the NumPy build selected for this CPU when resolving transitive requirements
+NUMPY_PYTHON_BIN="python3" "${SCRIPT_DIR}/install_numpy.sh"
+numpy_constraint="$(mktemp "${TMPDIR:-/tmp}/oasis-numpy.XXXXXXXX")"
+trap 'rm -f "${numpy_constraint}"' EXIT
+python3 -c 'import numpy; print(f"numpy=={numpy.__version__}")' > "${numpy_constraint}"
+
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   python3 -m pip install --upgrade \
+    --constraint "${numpy_constraint}" \
     black \
     flake8 \
     isort \
@@ -123,8 +130,11 @@ PYTHON_PACKAGES+=(
   matplotlib
 )
 
-sudo python3 -m pip install \
+# Install into the management account used by the OASIS services. This lets
+# pip reuse the verified system NumPy and leave APT-owned packages in place.
+python3 -m pip install \
+  --user \
   --upgrade \
-  --ignore-installed \
+  --constraint "${numpy_constraint}" \
   --break-system-packages \
   "${PYTHON_PACKAGES[@]}"

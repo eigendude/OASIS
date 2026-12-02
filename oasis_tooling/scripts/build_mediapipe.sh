@@ -772,8 +772,15 @@ echo "Installing MediaPipe Python runtime dependencies"
 NUMPY_PYTHON_BIN="${MEDIAPIPE_PYTHON_BIN}" \
   "${SCRIPT_DIR}/install_numpy.sh"
 
+# Dependencies such as Matplotlib can request NumPy indirectly
+numpy_constraint="$(mktemp "${TMPDIR:-/tmp}/oasis-numpy.XXXXXXXX")"
+trap 'rm -f "${numpy_constraint}"' EXIT
+"${MEDIAPIPE_PYTHON_BIN}" -c 'import numpy; print(f"numpy=={numpy.__version__}")' \
+  > "${numpy_constraint}"
+
 "${MEDIAPIPE_PYTHON_BIN}" -m pip install \
   --upgrade \
+  --constraint "${numpy_constraint}" \
   --break-system-packages \
   -r "${MEDIAPIPE_REQUIREMENTS_FILE}"
 
