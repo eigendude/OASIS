@@ -22,6 +22,7 @@ camera_zones:
   - bar
   - hallway
   - falcon
+  - macbook
   - station
 
 # Map host or zone IDs to camera drivers
@@ -30,6 +31,7 @@ camera_driver_map:
   door: libcamera
   falcon: libcamera
   kitchen: v4l2
+  macbook: avfoundation
   station: libcamera
 
 # Plug ID that controls smart displays

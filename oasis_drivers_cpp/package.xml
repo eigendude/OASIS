@@ -13,12 +13,18 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
+  <depend>camera_info_manager</depend>
+  <depend>image_transport</depend>
+  <depend>pluginlib</depend>
+  <depend>libswscale-dev</depend>
+  <exec_depend>compressed_image_transport</exec_depend>
   <depend>eigen</depend>
   <depend>geometry_msgs</depend>
   <depend>libcec</depend>
   <depend>libudev-dev</depend>
   <depend>nav_msgs</depend>
   <depend>oasis_msgs</depend>
+  <depend>rcl_interfaces</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
   <depend>rcutils</depend>

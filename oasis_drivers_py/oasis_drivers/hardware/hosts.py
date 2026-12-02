@@ -14,6 +14,7 @@ import os
 
 from oasis_drivers.hardware.config import AhrsConfig
 from oasis_drivers.hardware.config import AhrsMountingConfig
+from oasis_drivers.hardware.config import AvFoundationConfig
 from oasis_drivers.hardware.config import Bno086Config
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.config import CameraImplementation
@@ -193,6 +194,19 @@ def get_host_hardware_config(
                 enable_partial_updates=True,
             ),
         )
+    if host_id == "macbook":
+        return HostHardwareConfig(
+            cameras=(
+                CameraConfig(
+                    implementation=CameraImplementation.AVFOUNDATION,
+                    image_size=(1280, 720),
+                    camera_frame_id="camera_link",
+                    jpeg_quality=80,
+                    avfoundation=AvFoundationConfig(),
+                ),
+            )
+        )
+
     if host_id == "nas":
         return HostHardwareConfig(
             cameras=(

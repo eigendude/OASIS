@@ -1,0 +1,99 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#include "nodes/AvFoundationCameraNode.hpp"
+
+namespace OASIS::ROS
+{
+using namespace std::chrono_literals;
+
+AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loader,
+                                               const rclcpp::NodeOptions& options)
+  : Node("avfoundation_camera", options)
+{
+  if (get_parameter("use_sim_time").as_bool())
+    throw std::invalid_argument("AVFoundation acquisition requires use_sim_time=false");
+  m_parameters = add_on_set_parameters_callback(
+      [](const std::vector<rclcpp::Parameter>& params)
+      {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto& p : params)
+          if (p.get_name() == "use_sim_time" && p.as_bool())
+          {
+            result.successful = false;
+            result.reason = "AVFoundation acquisition requires system time";
+          }
+        return result;
+      });
+  rcl_interfaces::msg::ParameterDescriptor startup;
+  startup.read_only = true;
+  auto positive = [&](const char* key, int fallback)
+  {
+    const auto value = declare_parameter(key, fallback, startup);
+    if (value < 1 || value > std::numeric_limits<int>::max())
+      throw std::invalid_argument(std::string(key) + " must be a positive 32-bit integer");
+    return static_cast<int>(value);
+  };
+  Camera::CaptureConfig config{declare_parameter("device_uid", "", startup),
+                               positive("width", 1280), positive("height", 720),
+                               positive("fps", 15),
+                               declare_parameter("pixel_format", "auto", startup)};
+  if (config.pixelFormat != "auto" && config.pixelFormat != "420v" && config.pixelFormat != "420f")
+    throw std::invalid_argument("pixel_format must be auto, 420v or 420f");
+  Camera::PackedSize(config.width, config.height);
+  Camera::BgrSize(config.width, config.height);
+  m_publisher = std::make_unique<CameraPublisher>(*this, config, std::move(loader));
+  m_capture = std::make_unique<Camera::Capture>(
+      config, [this] { return now().nanoseconds(); },
+      [this](const auto& state)
+      {
+        m_state = state;
+        RCLCPP_INFO(get_logger(), "%s", state.c_str());
+      });
+  m_poll = create_wall_timer(100ms, [this] { m_capture->Poll(); });
+  m_status = create_wall_timer(
+      5s,
+      [this]
+      {
+        const auto& s = m_capture->stats;
+        RCLCPP_INFO_STREAM(
+            get_logger(),
+            "state=" << m_state << " captured=" << s.captured << " av_drops=" << s.dropped
+                     << " replaced=" << s.replaced << " invalid_format=" << s.invalidFormat
+                     << " invalid_pts=" << s.invalidTime << " native=" << m_publisher->nativeCount
+                     << " metadata=" << m_publisher->metadataCount
+                     << " info=" << m_publisher->infoCount << " bgr=" << m_publisher->bgrCount
+                     << " conversions=" << m_publisher->conversions
+                     << " last_publish_age_ms=" << m_publisher->ageMs);
+      });
+  m_worker = std::thread(
+      [this]
+      {
+        while (auto frame = m_capture->frames.Take())
+        {
+          try
+          {
+            if (rclcpp::ok())
+              m_publisher->Publish(*frame);
+          }
+          catch (const std::exception& e)
+          {
+            RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Frame publication: %s",
+                                  e.what());
+          }
+        }
+      });
+}
+AvFoundationCameraNode::~AvFoundationCameraNode()
+{
+  m_capture->Stop();
+  m_worker.join();
+  m_capture.reset();
+}
+} // namespace OASIS::ROS

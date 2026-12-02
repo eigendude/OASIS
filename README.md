@@ -10,6 +10,8 @@ In my home I have a Kinect 2 and a bunch of poor quality laptop cameras.
 
 I ported the [Kinect 2 driver](https://github.com/eigendude/oasis_kinect2/) to ROS 2. I also run a background subtractor on all camera feeds courtesy of [bgslibrary](https://github.com/andrewssobral/bgslibrary).
 
+On the MacBook, OASIS publishes native NV12 from the built-in camera and produces BGR or JPEG when requested. [MacBook camera setup and validation](docs/macbook-camera.md)
+
 Kodi is my visual interface. I added [Smart Home support](https://github.com/xbmc/xbmc/pull/21183) so that it can show multiple ROS image topics.
 
 ![Smart Home Camera View](docs/media/Smart_Home_Camera_View.png)

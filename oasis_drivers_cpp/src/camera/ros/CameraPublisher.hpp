@@ -1,0 +1,48 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+
+#include "camera/Frame.hpp"
+
+#include <camera_info_manager/camera_info_manager.hpp>
+#include <image_transport/image_transport.hpp>
+#include <oasis_msgs/msg/nv12_metadata.hpp>
+#include <rclcpp/rclcpp.hpp>
+
+namespace OASIS::ROS
+{
+// Own outside the node so ROS callback-group weak references expire first
+image_transport::PubLoaderPtr MakeCameraPluginLoader();
+std::string CalibrationName(const std::string& uid, const std::string& configured);
+
+// All publications for a single acquired frame share geometry and header
+class CameraPublisher
+{
+public:
+  CameraPublisher(rclcpp::Node& node,
+                  Camera::CaptureConfig config,
+                  image_transport::PubLoaderPtr loader);
+  void Publish(const Camera::Frame& frame);
+  std::atomic<uint64_t> nativeCount{}, bgrCount{}, conversions{}, metadataCount{}, infoCount{};
+  // Last completed publication age in milliseconds
+  std::atomic<double> ageMs{};
+
+private:
+  rclcpp::Node& m_node;
+  Camera::CaptureConfig m_config;
+  std::string m_frameId;
+  std::string m_override;
+  std::unique_ptr<camera_info_manager::CameraInfoManager> m_manager;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr m_nv12;
+  rclcpp::Publisher<oasis_msgs::msg::Nv12Metadata>::SharedPtr m_metadata;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr m_info;
+  image_transport::Publisher m_bgr;
+  Camera::BgrConverter m_converter;
+};
+} // namespace OASIS::ROS

@@ -8,8 +8,12 @@
 #
 ################################################################################
 
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.16)
 project(oasis_drivers_cpp)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  enable_language(OBJCXX)
+endif()
 
 ################################################################################
 # Build configuration
@@ -55,6 +59,46 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(UDEV)
 else()
   message(STATUS "Building portable driver cores and AHRS/ZUPT nodes; Linux I2C, GPIO and udev nodes are unavailable")
+endif()
+
+# NV12 processing and the ROS publication boundary are hardware-independent
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR BUILD_TESTING)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SWSCALE REQUIRED IMPORTED_TARGET libswscale)
+  find_package(camera_info_manager REQUIRED)
+  find_package(rcl_interfaces REQUIRED)
+  find_package(image_transport REQUIRED)
+  find_package(pluginlib REQUIRED)
+
+  add_library(camera_nv12 STATIC src/camera/Nv12.cpp)
+  target_link_libraries(camera_nv12 PUBLIC PkgConfig::SWSCALE)
+
+  add_library(camera_publication STATIC src/camera/ros/CameraPublisher.cpp)
+  target_link_libraries(camera_publication PUBLIC camera_nv12
+    camera_info_manager::camera_info_manager image_transport::image_transport pluginlib::pluginlib
+    ${oasis_msgs_TARGETS} ${rcl_interfaces_TARGETS} ${sensor_msgs_TARGETS} rclcpp::rclcpp)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  add_library(avfoundation_capture STATIC
+    src/camera/avfoundation/Capture.mm
+    src/camera/avfoundation/Sample.mm)
+  set_target_properties(avfoundation_capture PROPERTIES
+    OBJCXX_STANDARD ${CMAKE_CXX_STANDARD} OBJCXX_STANDARD_REQUIRED YES)
+  target_compile_options(avfoundation_capture PRIVATE -fobjc-arc)
+  target_link_libraries(avfoundation_capture PUBLIC camera_nv12
+    "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
+    "-framework AppKit" "-framework Foundation")
+
+  set(camera_plist "${CMAKE_CURRENT_SOURCE_DIR}/src/camera/avfoundation/Info.plist")
+  add_library(avfoundation_node STATIC src/nodes/AvFoundationCameraNode.cpp)
+  target_link_libraries(avfoundation_node PUBLIC camera_publication avfoundation_capture)
+  add_executable(avfoundation_camera src/cli/avfoundation_camera.cpp)
+  target_link_libraries(avfoundation_camera PRIVATE avfoundation_node)
+  target_link_options(avfoundation_camera PRIVATE
+    "LINKER:-sectcreate,__TEXT,__info_plist,${camera_plist}")
+  set_property(TARGET avfoundation_camera APPEND PROPERTY LINK_DEPENDS "${camera_plist}")
+  install(TARGETS avfoundation_camera DESTINATION lib/${PROJECT_NAME})
 endif()
 
 ################################################################################
@@ -567,6 +611,17 @@ if(BUILD_TESTING)
   # The following line skips cpplint (only works in a git repo)
   # Uncomment the line when this package is not in a git repo
   #set(ament_cmake_cpplint_FOUND TRUE)
+
+  ament_add_gtest(test_camera_nv12 test/camera/test_Nv12.cpp)
+  target_link_libraries(test_camera_nv12 camera_nv12)
+  ament_add_gtest(test_camera_publication test/camera/test_CameraPublication.cpp)
+  target_link_libraries(test_camera_publication camera_publication)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    ament_add_gtest(test_avfoundation test/camera/test_AvFoundation.cpp)
+    target_link_libraries(test_avfoundation avfoundation_node)
+    set_tests_properties(test_camera_publication test_avfoundation PROPERTIES
+      ENVIRONMENT "FASTDDS_BUILTIN_TRANSPORTS=UDPv4")
+  endif()
 
   ament_add_gtest(test_i2c_mux_resolver
     test/power_meter/test_I2cMuxResolver.cpp

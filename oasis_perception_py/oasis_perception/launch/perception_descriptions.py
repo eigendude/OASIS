@@ -288,14 +288,17 @@ class PerceptionDescriptions:
         system_id: str,
         camera_model: str,
         input_resolution: str = "",
+        zone_id: str | None = None,
     ) -> None:
-        RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
+        camera_zone: str = zone_id or system_id
+        RESOLUTION_PREFIX: str = f"{input_resolution}/" if input_resolution else ""
 
         # Get camera driver from smarthome configuration
         camera_driver: str = CONFIG.get_camera_driver(system_id)
 
         if camera_driver:
             camera_node: str = {
+                "avfoundation": camera_zone,
                 "libcamera": f"camera_ros_{system_id}",
                 "v4l2": f"v4l2_camera_{system_id}",
             }[camera_driver]
@@ -311,13 +314,13 @@ class PerceptionDescriptions:
                     # Topics
                     (
                         "calibration_image",
-                        f"{system_id}/{RESOLUTION_PREFIX}calibration_image",
+                        f"{camera_zone}/{RESOLUTION_PREFIX}calibration_image",
                     ),
                     (
                         "calibration_status",
-                        f"{system_id}/{RESOLUTION_PREFIX}calibration_status",
+                        f"{camera_zone}/{RESOLUTION_PREFIX}calibration_status",
                     ),
-                    ("image", f"{system_id}/{RESOLUTION_PREFIX}image_raw"),
+                    ("image", f"{camera_zone}/{RESOLUTION_PREFIX}image_raw"),
                     # Services
                     ("camera/set_camera_info", f"{camera_node}/set_camera_info"),
                 ],

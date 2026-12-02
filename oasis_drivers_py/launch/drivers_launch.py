@@ -8,6 +8,9 @@
 #
 ################################################################################
 
+import os
+import sys
+
 from launch.launch_description import LaunchDescription
 from launch_ros.descriptions import ComposableNode
 
@@ -30,6 +33,24 @@ def generate_launch_description() -> LaunchDescription:
     ld: LaunchDescription = LaunchDescription()
     composable_nodes: list[ComposableNode] = []
     camera_composable_nodes: list[ComposableNode] = []
+
+    if (
+        config.HOST_ID == "macbook"
+        and sys.platform == "darwin"
+        and not any(
+            key in os.environ
+            for key in (
+                "FASTDDS_BUILTIN_TRANSPORTS",
+                "FASTDDS_DEFAULT_PROFILES_FILE",
+                "FASTRTPS_DEFAULT_PROFILES_FILE",
+            )
+        )
+    ):
+        from launch.actions import SetEnvironmentVariable
+
+        # The managed macOS Fast DDS shared-memory initializer faults before
+        # node startup. Apply the working UDP transport to this launch tree
+        ld.add_action(SetEnvironmentVariable("FASTDDS_BUILTIN_TRANSPORTS", "UDPv4"))
 
     Drivers.add_agent_monitor(ld, config.HOST_ID)
     Drivers.add_system_monitor(ld, config.HOST_ID)

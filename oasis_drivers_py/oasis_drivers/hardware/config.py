@@ -17,6 +17,9 @@ from enum import Enum
 class CameraImplementation(Enum):
     """Driver implementation used for an installed camera"""
 
+    # Native macOS camera capture
+    AVFOUNDATION = "avfoundation"
+
     # Raspberry Pi libcamera driver exposed by camera_ros
     LIBCAMERA = "libcamera"
 
@@ -58,6 +61,38 @@ class LibcameraConfig:
 
 
 @dataclass(frozen=True)
+class AvFoundationConfig:
+    """Startup controls for one macOS capture session"""
+
+    # Empty selects the built-in camera, otherwise the exact AVFoundation UID
+    device_uid: str = ""
+
+    # Uncompressed CoreVideo output FourCC, or auto for the native range
+    pixel_format: str = "auto"
+
+    # Requested integral frames per second within the selected mode's range
+    fps: int = 15
+
+    # Empty uses macbook for implicit built-in selection or a UID-specific name
+    calibration_name: str = ""
+
+    # Empty uses camera_info_manager's per-name file in ROS_HOME
+    calibration_url: str = ""
+
+    # Empty uses capture metadata, otherwise "601" or "709"
+    matrix_override: str = ""
+
+    # Whether new subscribers can receive the retained image history
+    transient_local: bool = False
+
+    # Number of samples retained by each image publisher, at least one
+    qos_depth: int = 1
+
+    # Request reliable delivery when true, best effort otherwise
+    reliable: bool = True
+
+
+@dataclass(frozen=True)
 class CameraConfig:
     """Configuration for one camera physically installed on a host"""
 
@@ -87,6 +122,9 @@ class CameraConfig:
 
     # Linux device path used by a V4L2 camera
     video_device: str | None = None
+
+    # macOS capture settings
+    avfoundation: AvFoundationConfig | None = None
 
     def image_size_list(self) -> list[int]:
         """Return the immutable image dimensions in the driver API format"""

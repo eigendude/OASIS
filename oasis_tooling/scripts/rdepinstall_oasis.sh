@@ -46,6 +46,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   python3 -m pip install --upgrade \
     --constraint "${numpy_constraint}" \
     black \
+    Deprecated \
     flake8 \
     isort \
     matplotlib \
@@ -54,6 +55,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     psutil \
     pyobjc-framework-Cocoa \
     pyserial \
+    semver \
     'git+https://github.com/eigendude/pymata-express@master#egg=pymata-express' \
     telemetrix-aio \
     tox

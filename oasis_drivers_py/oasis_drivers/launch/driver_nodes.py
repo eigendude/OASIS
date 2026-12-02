@@ -8,6 +8,8 @@
 #
 ################################################################################
 
+import sys
+
 from launch.launch_description import LaunchDescription
 from launch_ros.descriptions import ComposableNode
 
@@ -34,7 +36,11 @@ class DriverNodes:
         if not camera.enabled:
             return
 
-        if camera.implementation is CameraImplementation.LIBCAMERA:
+        if camera.implementation is CameraImplementation.AVFOUNDATION:
+            if sys.platform != "darwin":
+                raise RuntimeError("The AVFoundation camera requires macOS")
+            Drivers.add_avfoundation_camera(ld, zone_id, camera)
+        elif camera.implementation is CameraImplementation.LIBCAMERA:
             if camera.image_format is None or camera.sensor_mode is None:
                 raise ValueError("libcamera format and sensor mode are required")
 

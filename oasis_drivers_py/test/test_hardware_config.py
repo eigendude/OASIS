@@ -10,13 +10,20 @@
 
 from __future__ import annotations
 
+import runpy
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
 import pytest
+from launch.launch_description import LaunchDescription
 
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.config import CameraImplementation
 from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.config import MCUImplementation
 from oasis_drivers.hardware.hosts import get_host_hardware_config
+from oasis_drivers.launch.driver_nodes import DriverNodes
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 from oasis_home.utils.smarthome_config import normalize_hostname
 
@@ -165,3 +172,43 @@ def test_hosts_without_driver_hardware_are_empty(host_id: str) -> None:
     assert hardware.ahrs is None
     assert hardware.mcu is None
     assert hardware.power_meter is None
+
+
+def test_macbook_alias_launches_one_dedicated_camera(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        SmarthomeConfig, "HOSTNAME", normalize_hostname("Office-MacBook-Pro.local")
+    )
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setenv("FASTDDS_BUILTIN_TRANSPORTS", "UDPv4")
+    config: SmarthomeConfig = SmarthomeConfig()
+    assert config.HOST_ID == config.ZONE_ID == "macbook"
+    assert config.get_camera_driver(config.HOST_ID) == "avfoundation"
+    assert config.ZONE_ID in config.CAMERA_ZONES
+    launch_path: Path = Path(__file__).parents[1] / "launch" / "drivers_launch.py"
+    generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
+        "generate_launch_description"
+    ]
+    actions: list[Any] = getattr(generate(), "actions")
+    cameras: list[dict[str, Any]] = [
+        a.kwargs for a in actions if a.kwargs.get("executable") == "avfoundation_camera"
+    ]
+    assert len(cameras) == 1
+    assert cameras[0]["namespace"] == "/oasis/macbook"
+    params: dict[str, Any] = cameras[0]["parameters"][0]
+    assert (params["width"], params["height"], params["fps"]) == (1280, 720, 15)
+    assert params["device_uid"] == ""
+    assert params["frame_id"] == "camera_link"
+    assert params["image_raw.compressed.jpeg_quality"] == 80
+
+
+def test_avfoundation_selection_on_linux_explains_platform_requirement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sys.platform", "linux")
+    hardware: HostHardwareConfig = get_host_hardware_config("macbook", "office")
+    with pytest.raises(RuntimeError, match="requires macOS"):
+        DriverNodes.add_camera(
+            LaunchDescription(), [], hardware.cameras[0], "office", "hallway"
+        )

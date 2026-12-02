@@ -35,6 +35,8 @@ CAMERA_MODEL: str = "fisheye"
 def generate_launch_description() -> LaunchDescription:
     ld: LaunchDescription = LaunchDescription()
 
-    PerceptionDescriptions.add_calibration(ld, HOST_ID, CAMERA_MODEL)
+    PerceptionDescriptions.add_calibration(
+        ld, HOST_ID, CAMERA_MODEL, zone_id=CONFIG.ZONE_ID
+    )
 
     return ld

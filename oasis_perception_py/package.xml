@@ -15,6 +15,9 @@
   <!--<exec_depend>oasis_home</exec_depend>-->
   <!--<exec_depend>oasis_perception_cpp</exec_depend>-->
 
+  <exec_depend>camera_calibration</exec_depend>
+  <exec_depend>image_transport_py</exec_depend>
+
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
   <test_depend>ament_pep257</test_depend>

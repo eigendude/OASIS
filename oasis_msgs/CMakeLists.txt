@@ -70,6 +70,7 @@ rosidl_generate_interfaces(
     msg/MediaItem.msg
     msg/NetworkAddress.msg
     msg/NetworkInterface.msg
+    msg/Nv12Metadata.msg
     msg/PeripheralConstants.msg
     msg/PeripheralInfo.msg
     msg/PeripheralInput.msg

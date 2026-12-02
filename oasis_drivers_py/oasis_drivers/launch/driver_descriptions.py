@@ -16,6 +16,8 @@ from launch_ros.actions import ComposableNodeContainer
 from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 
+from oasis_drivers.hardware.config import AvFoundationConfig
+from oasis_drivers.hardware.config import CameraConfig
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -72,6 +74,40 @@ class DriverDescriptions:
     #
     # Helper function
     #
+
+    @staticmethod
+    def add_avfoundation_camera(
+        ld: LaunchDescription, zone_id: str, camera: CameraConfig
+    ) -> None:
+        config: AvFoundationConfig | None = camera.avfoundation
+        if config is None or camera.image_size is None:
+            raise ValueError("AVFoundation settings and image size are required")
+        parameters: dict[str, Any] = {
+            "device_uid": config.device_uid,
+            "pixel_format": config.pixel_format,
+            "transient_local": config.transient_local,
+            "width": camera.image_size[0],
+            "height": camera.image_size[1],
+            "fps": config.fps,
+            "calibration_name": config.calibration_name,
+            "calibration_url": config.calibration_url,
+            "matrix_override": config.matrix_override,
+            "qos_depth": config.qos_depth,
+            "reliable": config.reliable,
+        }
+        if camera.camera_frame_id is not None:
+            parameters["frame_id"] = camera.camera_frame_id
+        if camera.jpeg_quality is not None:
+            parameters["image_raw.compressed.jpeg_quality"] = camera.jpeg_quality
+        ld.add_action(
+            Node(
+                namespace=f"/{ROS_NAMESPACE}/{zone_id}",
+                package=CPP_PACKAGE_NAME,
+                executable="avfoundation_camera",
+                parameters=[parameters],
+                output="screen",
+            )
+        )
 
     @staticmethod
     def add_driver_components(
