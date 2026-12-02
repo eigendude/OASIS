@@ -346,7 +346,9 @@ def test_watchdog_never_renews_manual_cruise_from_cached_input(
 def test_camera_cruise_renews_only_from_new_scenes() -> None:
     station, _, motor = _make_station_input()
     clear: CameraSceneMsg = CameraSceneMsg()
+    clear.header.stamp.sec = 1
     occupied: CameraSceneMsg = CameraSceneMsg()
+    occupied.header.stamp.sec = 2
     box: BoundingBoxMsg = BoundingBoxMsg()
     box.x_center = 0.9
     occupied.bounding_boxes = [box]
@@ -359,6 +361,7 @@ def test_camera_cruise_renews_only_from_new_scenes() -> None:
     station.update_camera_scene(occupied, 1.2, time.time_ns())
     assert motor.events == []
     next_frame: CameraSceneMsg = CameraSceneMsg()
+    next_frame.header.stamp.sec = 3
     next_frame.bounding_boxes = [box]
     station.update_camera_scene(next_frame, 1.3, time.time_ns() - 500_000_000)
     assert motor.events == []
