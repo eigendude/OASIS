@@ -108,11 +108,9 @@ class HassMqttBridgeNode(rclpy.node.Node):
             topic=PLUG_TOPIC,
             qos_profile=qos_profile,
         )
-        self._rgb_pub: rclpy.publisher.Publisher = self.create_publisher(
-            msg_type=RGBMsg,
-            topic=RGB_TOPIC,
-            qos_profile=qos_profile,
-        )
+        # RGB messages are unkeyed in DDS. One writer per light retains its
+        # latest report even when another light publishes more frequently
+        self._rgb_publishers: dict[str, rclpy.publisher.Publisher] = {}
 
         #
         # ROS services
@@ -266,14 +264,26 @@ class HassMqttBridgeNode(rclpy.node.Node):
         Publish the light's RGB state.
         """
         rgb: Optional[Iterable[int]] = attrs.get("rgb_color")
-        if not (isinstance(rgb, (list, tuple)) and len(rgb) == 3):
+        if attrs.get("state") != "on" or not (
+            isinstance(rgb, (list, tuple)) and len(rgb) == 3
+        ):
             rgb = (0, 0, 0)
 
         msg: RGBMsg = RGBMsg()
         msg.header.stamp = self._get_timestamp(attrs)
         msg.header.frame_id = entity_id
         msg.r, msg.g, msg.b = (c / 255.0 for c in rgb)
-        self._rgb_pub.publish(msg)
+        if entity_id not in self._rgb_publishers:
+            self._rgb_publishers[entity_id] = self.create_publisher(
+                RGBMsg,
+                RGB_TOPIC,
+                rclpy.qos.QoSProfile(
+                    depth=1,
+                    reliability=rclpy.qos.ReliabilityPolicy.RELIABLE,
+                    durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
+                ),
+            )
+        self._rgb_publishers[entity_id].publish(msg)
 
         # Light is activated if any of the RGB values are > 0
         activated = any(c > 0 for c in rgb)
