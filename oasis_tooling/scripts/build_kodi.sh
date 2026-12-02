@@ -226,6 +226,10 @@ else
     -DENABLE_INTERNAL_FFMPEG=ON
     -DENABLE_INTERNAL_SWIG=ON
   )
+  if [[ -r /proc/device-tree/compatible ]] &&
+     grep -zEq '^brcm,bcm(2711|2712)$' /proc/device-tree/compatible; then
+    cmake_args+=(-DFFMPEG_EXTRA_FLAGS=--enable-v4l2-request)
+  fi
 fi
 
 (
