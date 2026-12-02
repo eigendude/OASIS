@@ -454,6 +454,7 @@ class DriverDescriptions:
         libcamera_params: Optional[dict[str, object]] = None,
         camera_frame_id: Optional[str] = None,
         rectify: bool = False,
+        jpeg_backend: Optional[str] = None,
     ) -> None:
         camera_topic_prefix: str = f"/{ROS_NAMESPACE}/{zone_id}"
 
@@ -476,6 +477,9 @@ class DriverDescriptions:
                 f"{camera_topic_prefix}/image_raw/compressed": publisher_qos,
             },
         }
+
+        if jpeg_backend is not None:
+            camera_parameters["jpeg_backend"] = jpeg_backend
 
         if jpeg_quality is not None:
             camera_parameters["jpeg_quality"] = jpeg_quality

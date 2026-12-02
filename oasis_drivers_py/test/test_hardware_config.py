@@ -42,6 +42,7 @@ def test_falcon_hardware_preserves_camera_and_ahrs_configuration(
     assert camera.image_format == "RGB888"
     assert camera.image_size == (1920, 1080)
     assert camera.sensor_mode == "2304:1296"
+    assert camera.jpeg_backend is None
     assert camera.jpeg_quality == 60
     assert camera.camera_frame_id == "camera_link"
     assert camera.libcamera is not None

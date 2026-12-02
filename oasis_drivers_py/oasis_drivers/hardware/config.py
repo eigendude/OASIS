@@ -126,6 +126,9 @@ class CameraConfig:
     # macOS capture settings
     avfoundation: AvFoundationConfig | None = None
 
+    # Optional camera_ros JPEG encoder (software or v4l2)
+    jpeg_backend: str | None = None
+
     def image_size_list(self) -> list[int]:
         """Return the immutable image dimensions in the driver API format"""
 
