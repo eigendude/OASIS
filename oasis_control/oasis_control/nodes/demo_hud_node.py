@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from time import monotonic_ns
+
 import rclpy
 from rclpy.client import Client
 from rclpy.executors import ExternalShutdownException
@@ -19,6 +21,7 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.publisher import Publisher
 from std_msgs.msg import Bool
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from oasis_control.input.button_edges import ButtonEdges
@@ -32,6 +35,7 @@ from oasis_msgs.msg import PeripheralScan
 from oasis_msgs.srv import CaptureInput
 
 
+CAMERAS_ENABLED: str = "cameras_enabled"
 SINGLE_CAMERA: str = "single_camera"
 SINGLE_CAMERA_POSE: str = "single_camera_pose"
 SHOW_SLAM: str = "show_slam"
@@ -48,6 +52,7 @@ class DemoHudNode(Node):
         self._buttons: dict[str, ButtonEdges] = {
             button: ButtonEdges() for button in CAMERA_BUTTONS
         }
+        self.declare_parameter(CAMERAS_ENABLED, False)
         self.declare_parameter(SINGLE_CAMERA, False)
         self.declare_parameter(SINGLE_CAMERA_POSE, False)
         self.declare_parameter(SHOW_SLAM, False)
@@ -60,6 +65,10 @@ class DemoHudNode(Node):
         self._show_slam_pub: Publisher[Bool] = self.create_publisher(
             Bool, SHOW_SLAM, reliable_state_qos()
         )
+        self._view_request: Publisher[String] = self.create_publisher(
+            String, "demo_view_request", reliable_state_qos()
+        )
+        self._requested_at: int = monotonic_ns()
         self.add_post_set_parameters_callback(self._on_parameters)
         self.create_service(Trigger, "toggle_camera_view", self._on_toggle)
         self._capture: Client[CaptureInput.Request, CaptureInput.Response] = (
@@ -100,9 +109,10 @@ class DemoHudNode(Node):
         if pressed is not None:
             self.set_parameters_atomically(
                 [
+                    Parameter(CAMERAS_ENABLED, value=pressed != "left"),
                     Parameter(SINGLE_CAMERA, value=pressed in ("down", "right")),
                     Parameter(SINGLE_CAMERA_POSE, value=pressed == "right"),
-                    Parameter(SHOW_SLAM, value=pressed == "left"),
+                    Parameter(SHOW_SLAM, value=False),
                 ]
             )
 
@@ -118,17 +128,29 @@ class DemoHudNode(Node):
     def _toggle(self) -> bool:
         single: bool = not self.get_parameter(SINGLE_CAMERA).value
         return self.set_parameters_atomically(
-            [Parameter(SINGLE_CAMERA, value=single)]
+            [
+                Parameter(CAMERAS_ENABLED, value=True),
+                Parameter(SINGLE_CAMERA, value=single),
+            ]
         ).successful
 
     def _on_parameters(self, parameters: list[Parameter]) -> None:
         if any(
-            parameter.name in (SINGLE_CAMERA, SINGLE_CAMERA_POSE, SHOW_SLAM)
+            parameter.name
+            in (CAMERAS_ENABLED, SINGLE_CAMERA, SINGLE_CAMERA_POSE, SHOW_SLAM)
             for parameter in parameters
         ):
+            self._requested_at = monotonic_ns()
             self._publish_view()
 
     def _publish_view(self) -> None:
+        if not self.get_parameter(CAMERAS_ENABLED).value:
+            view: str = "video"
+        elif self.get_parameter(SINGLE_CAMERA).value:
+            view = "pose" if self.get_parameter(SINGLE_CAMERA_POSE).value else "single"
+        else:
+            view = "grid_slam" if self.get_parameter(SHOW_SLAM).value else "grid"
+        self._view_request.publish(String(data=f"{self._requested_at} {view}"))
         self._show_slam_pub.publish(Bool(data=self.get_parameter(SHOW_SLAM).value))
         self._single_pose_pub.publish(
             Bool(data=self.get_parameter(SINGLE_CAMERA_POSE).value)
