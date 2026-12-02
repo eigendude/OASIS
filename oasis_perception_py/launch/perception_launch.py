@@ -222,7 +222,7 @@ def generate_launch_description() -> LaunchDescription:
             input_image="image_raw",
             input_resolution="hd",
             output_image="apriltags_image",
-            image_transport="compressed",
+            image_transport="raw",
         )
 
         # Map visualization
@@ -231,7 +231,7 @@ def generate_launch_description() -> LaunchDescription:
             ["falcon"],
             camera_name=SLAM_CAMERA_NAME,
             camera_resolution="hd",
-            image_transport="compressed",
+            image_transport="raw",
         )
 
     PerceptionDescriptions.add_perception_components(ld, HOST_ID, composable_nodes)
