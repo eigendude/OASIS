@@ -241,6 +241,9 @@ apply_dependency_patches() {
 # Keep background subtraction headless on both platforms
 apply_dependency_patches ros-perception/bgslibrary
 
+# Preserve FFmpeg's default when the publisher has no bit rate override
+apply_dependency_patches ros-perception/ffmpeg_image_transport
+
 # Register both libraries with ament and export libfreenect2's static link flags
 apply_dependency_patches depends/libcec
 apply_dependency_patches depends/libfreenect2
