@@ -32,12 +32,10 @@ HOST_ID: str = CONFIG.HOST_ID
 # Zone configuration
 ZONE_ID: str = CONFIG.ZONE_ID
 
-# Base image topics used by the MacBook Demo HUD
+# Camera inputs for the MacBook Demo HUD's local pose overlays
 DEMO_CAMERAS: dict[str, str] = {
     "macbook": "/oasis/macbook/image_raw",
     "hallway": "/oasis/hallway/sd/image_color",
-    "falcon": "/oasis/falcon/sd/image_raw",
-    "station": "/oasis/station/image_raw",
 }
 
 # TODO: Select camera name from configuration
