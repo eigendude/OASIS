@@ -38,6 +38,8 @@ Environment=OPENCV_LIB_DIR=/home/${USER}/Documents/oasis/ros-ws/cv/install/lib
 # Delay launch until the system has been up long enough for ROS nodes to connect
 ExecStart=/bin/bash -c 'set +o nounset && export LD_LIBRARY_PATH="`eval echo "${OPENCV_LIB_DIR}"`" && source `eval echo "${OASIS_ENV}"` && exec "$(ros2 pkg prefix oasis_drivers_py)/lib/oasis_drivers_py/delay_launch.sh" ros2 launch oasis_control control_launch.py'
 
+# Let ROS launch shut down its nodes and release hardware such as LED GPIOs.
+KillSignal=SIGINT
 Restart=on-failure
 
 [Install]
