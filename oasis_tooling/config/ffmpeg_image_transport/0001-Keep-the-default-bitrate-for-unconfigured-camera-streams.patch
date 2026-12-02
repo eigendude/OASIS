@@ -1,0 +1,22 @@
+Subject: [PATCH] Keep the encoder default when the bit rate is unspecified
+
+The transport uses -1 for an unspecified bit rate. Passing it to libx264
+prevents the first subscriber from opening the encoder on Ubuntu. Keep
+the encoder's default and continue to forward explicit rates.
+
+diff --git a/src/ffmpeg_publisher.cpp b/src/ffmpeg_publisher.cpp
+index 0f23a98..753f95a 100644
+--- a/src/ffmpeg_publisher.cpp
++++ b/src/ffmpeg_publisher.cpp
+@@ -139,7 +139,10 @@ void FFMPEGPublisher::declareParameter(NodeType node, const ParameterDefinition
+   } else if (n == "max_b_frames") {
+     encoder_.setMaxBFrames(v.get<int>());
+   } else if (n == "bit_rate") {
+-    encoder_.setBitRate(v.get<int>());
++    const int bitrate = v.get<int>();
++    if (bitrate >= 0) {
++      encoder_.setBitRate(bitrate);
++    }
+   } else if (n == "gop_size") {
+     encoder_.setGOPSize(v.get<int>());
+   } else if (n == "cv_bridge_target_format") {

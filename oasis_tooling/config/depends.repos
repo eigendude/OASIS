@@ -55,7 +55,7 @@ repositories:
   ros-perception/ffmpeg_image_transport:
     type: git
     url: https://github.com/ros-misc-utilities/ffmpeg_image_transport.git
-    version: release
+    version: cbeeb46a18dc5ce86ba51ebe00411a31605dcaa0
   ros-perception/ffmpeg_image_transport_msgs:
     type: git
     url: https://github.com/ros-misc-utilities/ffmpeg_image_transport_msgs.git
