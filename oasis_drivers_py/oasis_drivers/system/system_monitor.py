@@ -175,14 +175,19 @@ class SystemMonitor:
 
     @staticmethod
     def _get_disk_partitions() -> List[DiskPartition]:
-        disk_partitions = []
+        disk_partitions: List[DiskPartition] = []
 
         for partition in psutil.disk_partitions():
-            mount_point = str(partition.mountpoint)
-            disk_usage = psutil.disk_usage(mount_point)
+            mount_point: str = str(partition.mountpoint)
 
             # Skip snap mounts
             if mount_point.startswith("/snap"):
+                continue
+
+            try:
+                disk_usage = psutil.disk_usage(mount_point)
+            except OSError:
+                # A listed mount may disappear or deny access to this process
                 continue
 
             disk_partitions.append(

@@ -183,8 +183,11 @@ def read_cpu_thermal() -> CpuThermal:
         )
 
     try:
-        from psutil import sensors_temperatures
-
+        sensors_temperatures = getattr(
+            import_module("psutil"), "sensors_temperatures", None
+        )
+        if sensors_temperatures is None:
+            return CpuThermal()
         readings: dict[str, list[shwtemp]] = sensors_temperatures()
     except (ImportError, OSError):
         return CpuThermal()
