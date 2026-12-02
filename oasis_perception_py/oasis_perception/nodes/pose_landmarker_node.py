@@ -57,6 +57,7 @@ NODE_NAME = "pose_landmarker"
 # Parameters
 IMAGE_TRANSPORT_PARAM = "image_transport"
 IMAGE_TRANSPORT_DEFAULT = "compressed"
+IMAGE_TRANSPORT_CONFIG_PARAM = "image_transport_config"
 PUBLISH_POSE_IMAGE_PARAM = "publish_pose_image"
 PUBLISH_POSE_IMAGE_DEFAULT = True
 LAZY_INPUT_PARAM = "lazy_input"
@@ -131,12 +132,25 @@ class PoseLandmarkerNode(rclpy.node.Node):
         # Declare parameters
         self.declare_parameter(LAZY_INPUT_PARAM, False)
         self.declare_parameter(IMAGE_TRANSPORT_PARAM, IMAGE_TRANSPORT_DEFAULT)
+        self.declare_parameter(IMAGE_TRANSPORT_CONFIG_PARAM, "")
         self.declare_parameter(PUBLISH_POSE_IMAGE_PARAM, PUBLISH_POSE_IMAGE_DEFAULT)
 
         image_transport_param: str = (
             self.get_parameter(IMAGE_TRANSPORT_PARAM).get_parameter_value().string_value
         )
         image_transport: str = image_transport_param or IMAGE_TRANSPORT_DEFAULT
+        transport_config: str = (
+            self.get_parameter(IMAGE_TRANSPORT_CONFIG_PARAM)
+            .get_parameter_value()
+            .string_value
+        )
+        config_path: str = (
+            os.path.join(
+                get_package_share_directory(PACKAGE_NAME), "config", transport_config
+            )
+            if transport_config
+            else ""
+        )
         self._publish_pose_image_enabled: bool = (
             self.get_parameter(PUBLISH_POSE_IMAGE_PARAM)
             .get_parameter_value()
@@ -174,7 +188,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
         # Create an ImageTransport object using this node's name and the
         # configured transport. Keep it for publishing the annotated image.
         self._image_transport: ImageTransport = ImageTransport(
-            self.get_name(), image_transport=image_transport
+            self.get_name(),
+            image_transport=image_transport,
+            launch_params_filepath=config_path,
         )
 
         # Subscribe directly to the raw image. PoseLandmarker does not use

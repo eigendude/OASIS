@@ -64,6 +64,11 @@ setuptools.setup(
                 "launch/perception_launch.py",
             ],
         ),
+        # Camera publisher configuration
+        (
+            os.path.join("share", PACKAGE_NAME, "config"),
+            ["config/hallway_pose_transport.yaml"],
+        ),
         # Systemd services
         (
             os.path.join("share", PACKAGE_NAME, "systemd"),
