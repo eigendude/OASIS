@@ -31,6 +31,7 @@ from rclpy.qos import HistoryPolicy
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rclpy.qos import qos_profile_default
+from rclpy.subscription import Subscription
 from rclpy.timer import Timer
 from sensor_msgs.msg import Image as ImageMsg
 from std_msgs.msg import Header as HeaderMsg
@@ -58,6 +59,8 @@ IMAGE_TRANSPORT_PARAM = "image_transport"
 IMAGE_TRANSPORT_DEFAULT = "compressed"
 PUBLISH_POSE_IMAGE_PARAM = "publish_pose_image"
 PUBLISH_POSE_IMAGE_DEFAULT = True
+LAZY_INPUT_PARAM = "lazy_input"
+DEMAND_CHECK_SECONDS = 0.25
 
 # Subscribers
 IMAGE_SUB_TOPIC = "image"
@@ -126,6 +129,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
         self.get_logger().info("Pose landmarker node initializing")
 
         # Declare parameters
+        self.declare_parameter(LAZY_INPUT_PARAM, False)
         self.declare_parameter(IMAGE_TRANSPORT_PARAM, IMAGE_TRANSPORT_DEFAULT)
         self.declare_parameter(PUBLISH_POSE_IMAGE_PARAM, PUBLISH_POSE_IMAGE_DEFAULT)
 
@@ -176,17 +180,13 @@ class PoseLandmarkerNode(rclpy.node.Node):
         # Subscribe directly to the raw image. PoseLandmarker does not use
         # CameraInfo, and the image_transport camera sync path can fail before
         # this node's callback is reached.
-        image_qos: QoSProfile = QoSProfile(
+        self._image_topic: str = self.resolve_topic_name(IMAGE_SUB_TOPIC)
+        self._image_qos: QoSProfile = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
-        self._image_subscription = self.create_subscription(
-            ImageMsg,
-            self.resolve_topic_name(IMAGE_SUB_TOPIC),
-            self._image_callback,
-            image_qos,
-        )
+        self._image_subscription: Subscription | None = None
 
         # Publishers
         self._scene_pub = self.create_publisher(
@@ -209,6 +209,36 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         # Initialize MediaPipe pose detector for live-stream processing
         self._detector = self.initialize_detector()
+
+        if self.get_parameter(LAZY_INPUT_PARAM).value:
+            self.create_timer(DEMAND_CHECK_SECONDS, self._update_input_demand)
+        else:
+            self._subscribe_to_image()
+
+    def _subscribe_to_image(self) -> None:
+        self._image_subscription = self.create_subscription(
+            ImageMsg,
+            self._image_topic,
+            self._image_callback,
+            self._image_qos,
+        )
+
+    def _update_input_demand(self) -> None:
+        image_readers: int = (
+            self._pose_image_pub.get_num_subscribers()
+            if self._publish_pose_image_enabled
+            else 0
+        )
+        needed: bool = bool(
+            image_readers
+            or self._scene_pub.get_subscription_count()
+            or self._pose_landmarks_pub.get_subscription_count()
+        )
+        if needed and self._image_subscription is None:
+            self._subscribe_to_image()
+        elif not needed and self._image_subscription is not None:
+            self.destroy_subscription(self._image_subscription)
+            self._image_subscription = None
 
     def initialize_detector(self) -> vision.PoseLandmarker:
         # Get model_asset_path as needed
