@@ -306,7 +306,7 @@ def get_host_hardware_config(
             cameras=(
                 CameraConfig(
                     implementation=CameraImplementation.LIBCAMERA,
-                    image_format="BGR888",
+                    image_format="YUV420",
                     image_size=DEFAULT_IMAGE_SIZE,
                     # Raspberry Pi Camera Module V2 full sensor resolution
                     sensor_mode="3280:2464",

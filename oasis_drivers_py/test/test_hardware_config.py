@@ -115,7 +115,7 @@ def test_station_requests_v4l2_jpeg_for_the_imx219() -> None:
     (camera,) = hardware.cameras
     assert camera.implementation is CameraImplementation.LIBCAMERA
     assert camera.jpeg_backend == "v4l2"
-    assert camera.image_format == "BGR888"
+    assert camera.image_format == "YUV420"
     assert camera.image_size == (640, 480)
     assert camera.sensor_mode == "3280:2464"
 
