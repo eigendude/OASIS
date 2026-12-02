@@ -31,6 +31,7 @@ from rclpy.qos import HistoryPolicy
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rclpy.qos import qos_profile_default
+from rclpy.subscription import Subscription
 from rclpy.timer import Timer
 from sensor_msgs.msg import CompressedImage as CompressedImageMsg
 from sensor_msgs.msg import Image as ImageMsg
@@ -60,6 +61,8 @@ IMAGE_TRANSPORT_DEFAULT = "raw"
 IMAGE_TRANSPORT_CONFIG_PARAM = "image_transport_config"
 PUBLISH_POSE_IMAGE_PARAM = "publish_pose_image"
 PUBLISH_POSE_IMAGE_DEFAULT = True
+LAZY_INPUT_PARAM = "lazy_input"
+DEMAND_CHECK_SECONDS = 0.25
 
 # Subscribers
 IMAGE_SUB_TOPIC = "image"
@@ -128,6 +131,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
         self.get_logger().info("Pose landmarker node initializing")
 
         # Declare parameters
+        self.declare_parameter(LAZY_INPUT_PARAM, False)
         self.declare_parameter(IMAGE_TRANSPORT_PARAM, IMAGE_TRANSPORT_DEFAULT)
         self.declare_parameter(IMAGE_TRANSPORT_CONFIG_PARAM, "")
         self.declare_parameter(PUBLISH_POSE_IMAGE_PARAM, PUBLISH_POSE_IMAGE_DEFAULT)
@@ -184,9 +188,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
         self._cv_bridge: cv_bridge.CvBridge = cv_bridge.CvBridge()
 
         # Subscribe to images without requiring synchronized camera info
-        image_topic: str = self.resolve_topic_name(IMAGE_SUB_TOPIC)
+        self._image_topic: str = self.resolve_topic_name(IMAGE_SUB_TOPIC)
         self._compressed: bool = image_transport == "compressed"
-        image_qos: QoSProfile = QoSProfile(
+        self._image_qos: QoSProfile = QoSProfile(
             reliability=(
                 ReliabilityPolicy.BEST_EFFORT
                 if self._compressed
@@ -195,12 +199,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1 if self._compressed else 10,
         )
-        self._image_subscription = self.create_subscription(
-            CompressedImageMsg if self._compressed else ImageMsg,
-            f"{image_topic}/compressed" if self._compressed else image_topic,
-            self._image_callback,
-            image_qos,
-        )
+        self._image_subscription: Subscription | None = None
 
         # Publishers
         self._scene_pub = self.create_publisher(
@@ -233,6 +232,42 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         # Initialize MediaPipe pose detector for live-stream processing
         self._detector = self.initialize_detector()
+
+        if self.get_parameter(LAZY_INPUT_PARAM).value:
+            self.create_timer(DEMAND_CHECK_SECONDS, self._update_input_demand)
+        else:
+            self._subscribe_to_image()
+
+    def _subscribe_to_image(self) -> None:
+        self._image_subscription = self.create_subscription(
+            CompressedImageMsg if self._compressed else ImageMsg,
+            (
+                f"{self._image_topic}/compressed"
+                if self._compressed
+                else self._image_topic
+            ),
+            self._image_callback,
+            self._image_qos,
+        )
+
+    def _update_input_demand(self) -> None:
+        image_readers: int = 0
+        if self._publish_pose_image_enabled:
+            image_readers = (
+                self._pose_image_pub.get_subscription_count()
+                if self._compressed
+                else self._pose_image_pub.get_num_subscribers()
+            )
+        needed: bool = bool(
+            image_readers
+            or self._scene_pub.get_subscription_count()
+            or self._pose_landmarks_pub.get_subscription_count()
+        )
+        if needed and self._image_subscription is None:
+            self._subscribe_to_image()
+        elif not needed and self._image_subscription is not None:
+            self.destroy_subscription(self._image_subscription)
+            self._image_subscription = None
 
     def initialize_detector(self) -> vision.PoseLandmarker:
         # Get model_asset_path as needed
