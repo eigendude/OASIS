@@ -208,6 +208,7 @@ def generate_launch_description() -> LaunchDescription:
             input_resolution="sd",
             image_transport="raw",
             image_transport_config="hallway_pose_transport.yaml",
+            rgb_overlay=True,
         )
 
     # Rendering pipeline

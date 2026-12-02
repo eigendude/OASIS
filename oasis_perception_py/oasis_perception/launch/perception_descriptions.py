@@ -826,6 +826,7 @@ class PerceptionDescriptions:
         input_resolution: str,
         image_transport: str,
         image_transport_config: str = "",
+        rgb_overlay: bool = False,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
 
@@ -839,6 +840,7 @@ class PerceptionDescriptions:
                 {
                     "image_transport": image_transport,
                     "image_transport_config": image_transport_config,
+                    "rgb_overlay": rgb_overlay,
                 }
             ],
             remappings=[
