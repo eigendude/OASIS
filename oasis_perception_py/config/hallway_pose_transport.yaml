@@ -6,4 +6,4 @@
   ros__parameters:
     image_transport: raw
     oasis.hallway.sd.pose_image.ffmpeg.cv_bridge_target_format: rgb8
-    oasis.hallway.sd.pose_image.ffmpeg.encoder_av_options: "tune:zerolatency"
+    oasis.hallway.sd.pose_image.ffmpeg.encoder: h264_vaapi
