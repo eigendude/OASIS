@@ -50,7 +50,8 @@ repositories:
   ros-perception/camera_ros:
     type: git
     url: https://github.com/christianrauch/camera_ros.git
-    version: main
+    # Base for the Linux control and V4L2 JPEG patches
+    version: 9e94b5b6d6cacbe77dc893d54735f06b4a2fd16f
   ros-perception/ffmpeg_encoder_decoder:
     type: git
     url: https://github.com/ros-misc-utilities/ffmpeg_encoder_decoder.git
