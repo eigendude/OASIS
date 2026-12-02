@@ -35,12 +35,13 @@ done
 
 drivers_pid=
 control_pid=
+perception_pid=
 stop_requested=false
 
 stop_launchers() {
   trap '' INT TERM
   local pid
-  for pid in "$drivers_pid" "$control_pid"; do
+  for pid in "$drivers_pid" "$control_pid" "$perception_pid"; do
     if [[ -n "$pid" ]]; then
       if [[ ${OASIS_SUPERVISED:-0} == 1 ]]; then
         kill -INT "$pid" 2>/dev/null || true
@@ -90,6 +91,10 @@ ROS_LOG_DIR="${log_root}/drivers" launch_ros oasis_drivers_py drivers_launch.py 
 drivers_pid=$!
 ROS_LOG_DIR="${log_root}/control" launch_ros oasis_control control_launch.py &
 control_pid=$!
+if [[ "$OSTYPE" == darwin* ]]; then
+  ROS_LOG_DIR="${log_root}/perception" launch_ros oasis_perception_py perception_launch.py &
+  perception_pid=$!
+fi
 set +m
 
 # Bash 3.2 has no wait -n. An empty control launch may finish immediately.
@@ -97,6 +102,10 @@ while [[ "$stop_requested" == false ]]; do
   if [[ -n "$control_pid" ]] && ! kill -0 "$control_pid" 2>/dev/null; then
     check_exit_status oasis_control "$control_pid"
     control_pid=
+  fi
+  if [[ -n "$perception_pid" ]] && ! kill -0 "$perception_pid" 2>/dev/null; then
+    check_exit_status oasis_perception_py "$perception_pid"
+    perception_pid=
   fi
   if ! kill -0 "$drivers_pid" 2>/dev/null; then
     check_exit_status oasis_drivers_py "$drivers_pid"

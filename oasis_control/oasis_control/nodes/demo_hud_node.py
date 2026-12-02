@@ -33,7 +33,8 @@ from oasis_msgs.srv import CaptureInput
 
 
 SINGLE_CAMERA: str = "single_camera"
-UP_BUTTON: str = "up"
+SINGLE_CAMERA_POSE: str = "single_camera_pose"
+CAMERA_BUTTONS: tuple[str, ...] = ("down", "right", "up")
 CONTROLLER_PROFILE: str = "game.controller.default"
 
 # Kodi's volatile property reader needs a fresh value after a skin reload
@@ -43,10 +44,16 @@ STATE_REFRESH_SECONDS: float = 1.0
 class DemoHudNode(Node):
     def __init__(self) -> None:
         super().__init__("demo_hud")
-        self._up: ButtonEdges = ButtonEdges()
+        self._buttons: dict[str, ButtonEdges] = {
+            button: ButtonEdges() for button in CAMERA_BUTTONS
+        }
         self.declare_parameter(SINGLE_CAMERA, False)
+        self.declare_parameter(SINGLE_CAMERA_POSE, False)
         self._state: Publisher[Bool] = self.create_publisher(
             Bool, SINGLE_CAMERA, reliable_state_qos()
+        )
+        self._single_pose_pub: Publisher[Bool] = self.create_publisher(
+            Bool, SINGLE_CAMERA_POSE, reliable_state_qos()
         )
         self.add_post_set_parameters_callback(self._on_parameters)
         self.create_service(Trigger, "toggle_camera_view", self._on_toggle)
@@ -73,15 +80,25 @@ class DemoHudNode(Node):
                 request.peripheral_address = device.address
                 request.controller_profile = CONTROLLER_PROFILE
                 self._capture.call_async(request)
-        self._up.keep_connected(connected)
+        for edges in self._buttons.values():
+            edges.keep_connected(connected)
 
     def _on_input(self, report: PeripheralInput) -> None:
+        pressed: str | None = None
         button: DigitalButton
         for button in report.digital_buttons:
-            if button.name == UP_BUTTON:
-                if self._up.pressed(report.address, bool(button.pressed)):
-                    self._toggle()
-                return
+            edges: ButtonEdges | None = self._buttons.get(button.name)
+            if edges is not None and edges.pressed(
+                report.address, bool(button.pressed)
+            ):
+                pressed = button.name
+        if pressed is not None:
+            self.set_parameters_atomically(
+                [
+                    Parameter(SINGLE_CAMERA, value=pressed != "up"),
+                    Parameter(SINGLE_CAMERA_POSE, value=pressed == "right"),
+                ]
+            )
 
     def _on_toggle(
         self, _request: Trigger.Request, response: Trigger.Response
@@ -99,10 +116,16 @@ class DemoHudNode(Node):
         ).successful
 
     def _on_parameters(self, parameters: list[Parameter]) -> None:
-        if any(parameter.name == SINGLE_CAMERA for parameter in parameters):
+        if any(
+            parameter.name in (SINGLE_CAMERA, SINGLE_CAMERA_POSE)
+            for parameter in parameters
+        ):
             self._publish_view()
 
     def _publish_view(self) -> None:
+        self._single_pose_pub.publish(
+            Bool(data=self.get_parameter(SINGLE_CAMERA_POSE).value)
+        )
         self._state.publish(Bool(data=self.get_parameter(SINGLE_CAMERA).value))
 
 
