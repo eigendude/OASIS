@@ -897,6 +897,10 @@ def _install_oasis_msgs_stub() -> None:
         oasis_msgs_module = _make_package("oasis_msgs")
         oasis_msgs_msg_module = ModuleType("oasis_msgs.msg")
         oasis_msgs_srv_module = ModuleType("oasis_msgs.srv")
+        _set_module_attr(oasis_msgs_msg_module, "DiskPartition", _Message)
+        _set_module_attr(oasis_msgs_msg_module, "NetworkAddress", _Message)
+        _set_module_attr(oasis_msgs_msg_module, "NetworkInterface", _Message)
+        _set_module_attr(oasis_msgs_msg_module, "SystemTelemetry", _Message)
 
     _set_module_attr(oasis_msgs_msg_module, "AnalogReading", _AnalogReading)
     _set_module_attr(oasis_msgs_msg_module, "AnalogReadings", _AnalogReadings)

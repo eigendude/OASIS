@@ -11,6 +11,7 @@ isort
 mypy
 numpy
 pillow
+psutil
 pytest
 PyYAML
 types-paho-mqtt

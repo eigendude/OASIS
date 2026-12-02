@@ -25,6 +25,7 @@ pycodestyle==2.15.0
 pydocstyle==6.3.0
 pyflakes==4.1.0
 Pygments==2.21.0
+psutil==7.2.2
 pytest==9.2.0
 pytokens==0.4.1
 PyYAML==6.0.4
