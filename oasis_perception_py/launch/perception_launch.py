@@ -186,6 +186,7 @@ def generate_launch_description() -> LaunchDescription:
             input_topic="image_color",
             input_resolution="sd",
             image_transport="raw",
+            image_transport_config="hallway_pose_transport.yaml",
         )
 
     # Rendering pipeline
