@@ -32,6 +32,7 @@ from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rclpy.qos import qos_profile_default
 from rclpy.timer import Timer
+from sensor_msgs.msg import CompressedImage as CompressedImageMsg
 from sensor_msgs.msg import Image as ImageMsg
 from std_msgs.msg import Header as HeaderMsg
 
@@ -55,7 +56,7 @@ NODE_NAME = "pose_landmarker"
 
 # Parameters
 IMAGE_TRANSPORT_PARAM = "image_transport"
-IMAGE_TRANSPORT_DEFAULT = "compressed"
+IMAGE_TRANSPORT_DEFAULT = "raw"
 IMAGE_TRANSPORT_CONFIG_PARAM = "image_transport_config"
 PUBLISH_POSE_IMAGE_PARAM = "publish_pose_image"
 PUBLISH_POSE_IMAGE_DEFAULT = True
@@ -93,7 +94,7 @@ class PreparedFrame:
 
     timestamp_ms: int
     header: HeaderMsg
-    image_msg: ImageMsg
+    image_msg: ImageMsg | CompressedImageMsg
     mp_image: MediapipeImage
 
 
@@ -163,6 +164,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         # Detector scheduling state. At most one detection is in MediaPipe and
         # at most one newest prepared frame waits locally.
+        self._stopping: bool = False
         self._detector_lock = Lock()
         self._detector_busy: bool = False
         self._pending_frame: PreparedFrame | None = None
@@ -181,25 +183,21 @@ class PoseLandmarkerNode(rclpy.node.Node):
         # Initialize cv_bridge to convert between ROS and OpenCV images
         self._cv_bridge: cv_bridge.CvBridge = cv_bridge.CvBridge()
 
-        # Create an ImageTransport object using this node's name and the
-        # configured transport. Keep it for publishing the annotated image.
-        self._image_transport: ImageTransport = ImageTransport(
-            self.get_name(),
-            image_transport=image_transport,
-            launch_params_filepath=config_path,
-        )
-
-        # Subscribe directly to the raw image. PoseLandmarker does not use
-        # CameraInfo, and the image_transport camera sync path can fail before
-        # this node's callback is reached.
+        # Subscribe to images without requiring synchronized camera info
+        image_topic: str = self.resolve_topic_name(IMAGE_SUB_TOPIC)
+        self._compressed: bool = image_transport == "compressed"
         image_qos: QoSProfile = QoSProfile(
-            reliability=ReliabilityPolicy.RELIABLE,
+            reliability=(
+                ReliabilityPolicy.BEST_EFFORT
+                if self._compressed
+                else ReliabilityPolicy.RELIABLE
+            ),
             history=HistoryPolicy.KEEP_LAST,
-            depth=10,
+            depth=1 if self._compressed else 10,
         )
         self._image_subscription = self.create_subscription(
-            ImageMsg,
-            self.resolve_topic_name(IMAGE_SUB_TOPIC),
+            CompressedImageMsg if self._compressed else ImageMsg,
+            f"{image_topic}/compressed" if self._compressed else image_topic,
             self._image_callback,
             image_qos,
         )
@@ -210,10 +208,20 @@ class PoseLandmarkerNode(rclpy.node.Node):
             self.resolve_topic_name(CAMERA_SCENE_TOPIC),
             qos_profile_default,
         )
-        self._pose_image_pub = self._image_transport.advertise(
-            base_topic=self.resolve_topic_name(POSE_IMAGE_TOPIC),
-            queue_size=10,
-        )
+        pose_topic: str = self.resolve_topic_name(POSE_IMAGE_TOPIC)
+        if self._compressed:
+            self._pose_image_pub = self.create_publisher(
+                CompressedImageMsg, f"{pose_topic}/compressed", 1
+            )
+        else:
+            self._image_transport: ImageTransport = ImageTransport(
+                self.get_name(),
+                image_transport=image_transport,
+                launch_params_filepath=config_path,
+            )
+            self._pose_image_pub = self._image_transport.advertise(
+                base_topic=pose_topic, queue_size=10
+            )
         self._pose_landmarks_pub = self.create_publisher(
             PoseLandmarksArrayMsg,
             POSE_LANDMARKS_TOPIC,
@@ -246,7 +254,10 @@ class PoseLandmarkerNode(rclpy.node.Node):
         return vision.PoseLandmarker.create_from_options(options)
 
     def stop(self) -> None:
-        self.get_logger().info("Pose landmarker node shutting down")
+        with self._detector_lock:
+            self._stopping = True
+            self._pending_frame = None
+        self._detector.close()
         if self._render_timer is not None:
             self._render_timer.cancel()
             self._render_timer = None
@@ -254,7 +265,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
             self._pending_render_job = None
         self.destroy_node()
 
-    def _image_callback(self, image_msg: ImageMsg) -> None:
+    def _image_callback(self, image_msg: ImageMsg | CompressedImageMsg) -> None:
         frame = self._prepare_frame(image_msg)
         if frame is None:
             return
@@ -291,7 +302,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
         header.stamp = TimeMsg(sec=secs, nanosec=nsecs)
         return header
 
-    def _prepare_frame(self, image_msg: ImageMsg) -> PreparedFrame | None:
+    def _prepare_frame(
+        self, image_msg: ImageMsg | CompressedImageMsg
+    ) -> PreparedFrame | None:
         if not image_msg.data:
             self.get_logger().error("Received empty image message")
             return None
@@ -331,7 +344,10 @@ class PoseLandmarkerNode(rclpy.node.Node):
             self._stamp_map.pop(oldest_timestamp_ms, None)
 
         try:
-            self._detector.detect_async(frame.mp_image, frame.timestamp_ms)
+            with self._detector_lock:
+                if self._stopping:
+                    return False
+                self._detector.detect_async(frame.mp_image, frame.timestamp_ms)
         except Exception as err:
             self._stamp_map.pop(frame.timestamp_ms, None)
             self.get_logger().error("MediaPipe detect_async failed: " + str(err))
@@ -390,13 +406,23 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         raise ValueError(f"Unsupported image encoding: {encoding}")
 
-    def _ros_image_to_mediapipe_image(self, image_msg: ImageMsg) -> MediapipeImage:
+    def _ros_image_to_mediapipe_image(
+        self, image_msg: ImageMsg | CompressedImageMsg
+    ) -> MediapipeImage:
         """
         Create a MediaPipe image from a ROS Image message.
 
         If the incoming encoding is supported by MediaPipe, a zero-copy NumPy view
         is created. Otherwise, the byte layout is converted for MediaPipe.
         """
+
+        if isinstance(image_msg, CompressedImageMsg):
+            pixels: np.ndarray = cv2.imdecode(
+                np.frombuffer(image_msg.data, dtype=np.uint8), cv2.IMREAD_COLOR_RGB
+            )
+            if pixels is None:
+                raise ValueError("Invalid compressed camera frame")
+            return MediapipeImage(image_format=MediapipeImageFormat.SRGB, data=pixels)
 
         encoding: str = image_msg.encoding.lower()
         dtype, channels = self._get_numpy_encoding_info(encoding)
@@ -444,6 +470,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         The output_image is a mediapipe.Image. We convert it to a NumPy array.
         """
+        if self._stopping or not self.context.ok():
+            return
+
         # Log detected poses
         if result.pose_landmarks:
             # Log the number of detected poses
@@ -597,9 +626,14 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         # Convert the annotated image back to a ROS Image message
         try:
-            ros_image_msg = self._cv_bridge.cv2_to_imgmsg(
-                annotated_image, encoding="bgr8"
-            )
+            if self._compressed:
+                ros_image_msg = self._cv_bridge.cv2_to_compressed_imgmsg(
+                    annotated_image
+                )
+            else:
+                ros_image_msg = self._cv_bridge.cv2_to_imgmsg(
+                    annotated_image, encoding="bgr8"
+                )
         except Exception as err:
             # If conversion fails, we can’t publish an image header, so bail
             self.get_logger().error(

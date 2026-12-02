@@ -9,6 +9,7 @@
 ################################################################################
 
 from launch.launch_description import LaunchDescription
+from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
 
@@ -31,6 +32,14 @@ HOST_ID: str = CONFIG.HOST_ID
 # Zone configuration
 ZONE_ID: str = CONFIG.ZONE_ID
 
+# Base image topics used by the MacBook Demo HUD
+DEMO_CAMERAS: dict[str, str] = {
+    "macbook": "/oasis/macbook/image_raw",
+    "hallway": "/oasis/hallway/sd/image_color",
+    "falcon": "/oasis/falcon/sd/image_raw",
+    "station": "/oasis/station/image_raw",
+}
+
 # TODO: Select camera name from configuration
 SLAM_CAMERA_NAME: str = (
     "imx708_wide__base_axi_pcie_120000_rp1_i2c_80000_imx708_1a_1920x1080_2304x1296_BGGR_PISP_COMP1_RAW"
@@ -48,6 +57,20 @@ def generate_launch_description() -> LaunchDescription:
     ld = LaunchDescription()
 
     composable_nodes: list[ComposableNode] = []
+
+    if HOST_ID == "macbook":
+        for camera, source in DEMO_CAMERAS.items():
+            ld.add_action(
+                Node(
+                    namespace=f"/oasis/macbook/demo/{camera}",
+                    package="oasis_perception_py",
+                    executable="pose_landmarker",
+                    name=f"demo_pose_{camera}",
+                    output="screen",
+                    parameters=[{"image_transport": "compressed"}],
+                    remappings=[("image", source)],
+                )
+            )
 
     # Vision pipeline
     if HOST_ID == "vision":

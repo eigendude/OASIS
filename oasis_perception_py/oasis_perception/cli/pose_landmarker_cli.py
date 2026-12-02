@@ -14,6 +14,7 @@
 
 import rclpy
 from oasis_perception.nodes.pose_landmarker_node import PoseLandmarkerNode
+from rclpy.executors import ExternalShutdownException
 
 
 ################################################################################
@@ -21,14 +22,14 @@ from oasis_perception.nodes.pose_landmarker_node import PoseLandmarkerNode
 ################################################################################
 
 
-def main(args=None) -> None:
+def main(args: list[str] | None = None) -> None:
     rclpy.init(args=args)
 
-    node = PoseLandmarkerNode()
+    node: PoseLandmarkerNode = PoseLandmarkerNode()
 
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.stop()
