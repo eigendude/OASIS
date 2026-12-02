@@ -140,8 +140,6 @@ class UpsServerNode(rclpy.node.Node):
         # shut down.
         self.destroy_node()
 
-        self.get_logger().info("UPS server deinitialized")
-
     def _monitor_loop(self) -> None:
         # Loop state
         ups_connected: bool = False

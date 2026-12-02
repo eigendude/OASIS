@@ -13,8 +13,11 @@ Launch the slam_resolution_relay node to mirror SLAM outputs between
 resolution namespaces.
 """
 
+from contextlib import suppress
+
 import rclpy
 from oasis_perception.nodes.slam_resolution_relay_node import SlamResolutionRelayNode
+from rclpy.executors import ExternalShutdownException
 
 
 ################################################################################
@@ -22,14 +25,12 @@ from oasis_perception.nodes.slam_resolution_relay_node import SlamResolutionRela
 ################################################################################
 
 
-def main(args=None) -> None:
-    rclpy.init(args=args)
-
-    node = SlamResolutionRelayNode()
-
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.stop()
+def main(args: list[str] | None = None) -> None:
+    with suppress(KeyboardInterrupt, ExternalShutdownException), rclpy.init(args=args):
+        node: SlamResolutionRelayNode = SlamResolutionRelayNode()
+        # The finally block owns teardown even if another caller shuts down ROS
+        node.context.untrack_node(node)
+        try:
+            rclpy.spin(node)
+        finally:
+            node.stop()

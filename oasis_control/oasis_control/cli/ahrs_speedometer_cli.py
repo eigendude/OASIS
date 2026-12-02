@@ -12,9 +12,10 @@
 ROS entry point for the AHRS speedometer node
 """
 
-from typing import Optional
+from contextlib import suppress
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 
 from oasis_control.nodes.ahrs_speedometer_node import AhrsSpeedometerNode
 
@@ -24,15 +25,12 @@ from oasis_control.nodes.ahrs_speedometer_node import AhrsSpeedometerNode
 ################################################################################
 
 
-def main(args: Optional[list[str]] = None) -> None:
-    rclpy.init(args=args)
-
-    node: AhrsSpeedometerNode = AhrsSpeedometerNode()
-
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.stop()
-        rclpy.shutdown()
+def main(args: list[str] | None = None) -> None:
+    with suppress(KeyboardInterrupt, ExternalShutdownException), rclpy.init(args=args):
+        node: AhrsSpeedometerNode = AhrsSpeedometerNode()
+        # The finally block owns teardown even if another caller shuts down ROS
+        node.context.untrack_node(node)
+        try:
+            rclpy.spin(node)
+        finally:
+            node.stop()

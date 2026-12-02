@@ -120,7 +120,6 @@ class SlamResolutionRelayNode(Node):
             self._point_cloud_publishers[system_id] = cloud_pub
 
     def stop(self) -> None:
-        self.get_logger().info("Shutting down slam_resolution_relay")
         self.destroy_node()
 
     @staticmethod

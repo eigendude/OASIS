@@ -8,6 +8,8 @@
 #
 ################################################################################
 
+from contextlib import suppress
+
 import rclpy
 from rclpy.executors import ExternalShutdownException
 
@@ -15,11 +17,11 @@ from oasis_drivers.nodes.usbc_detector_node import UsbcDetectorNode
 
 
 def main(args: list[str] | None = None) -> None:
-    with rclpy.init(args=args):
+    with suppress(KeyboardInterrupt, ExternalShutdownException), rclpy.init(args=args):
         node: UsbcDetectorNode = UsbcDetectorNode()
+        # The finally block owns teardown even if another caller shuts down ROS
+        node.context.untrack_node(node)
         try:
             rclpy.spin(node)
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass
         finally:
             node.destroy_node()

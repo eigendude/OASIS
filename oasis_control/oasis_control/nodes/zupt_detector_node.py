@@ -117,8 +117,6 @@ class ZuptDetectorNode(rclpy.node.Node):
     def stop(self) -> None:
         """Destroy the node."""
 
-        self.get_logger().info("ZUPT detector node deinitialized")
-
         self.destroy_node()
 
     def _read_detector_config(self) -> ZuptDetectorConfig:

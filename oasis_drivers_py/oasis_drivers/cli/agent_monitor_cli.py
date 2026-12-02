@@ -8,6 +8,8 @@
 #
 ################################################################################
 
+from contextlib import suppress
+
 import rclpy
 from rclpy.executors import ExternalShutdownException
 
@@ -15,12 +17,11 @@ from oasis_drivers.nodes.agent_monitor_node import AgentMonitorNode
 
 
 def main(args: list[str] | None = None) -> None:
-    rclpy.init(args=args)
-    node: AgentMonitorNode = AgentMonitorNode()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+    with suppress(KeyboardInterrupt, ExternalShutdownException), rclpy.init(args=args):
+        node: AgentMonitorNode = AgentMonitorNode()
+        # The finally block owns teardown even if another caller shuts down ROS
+        node.context.untrack_node(node)
+        try:
+            rclpy.spin(node)
+        finally:
+            node.destroy_node()

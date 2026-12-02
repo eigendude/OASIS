@@ -12,6 +12,7 @@
 
 import subprocess
 
+from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.node import Node
 from rclpy.publisher import Publisher
 from std_msgs.msg import UInt64
@@ -41,8 +42,12 @@ class AgentMonitorNode(Node):
                 f"Cannot query Screen sessions: {exc}", throttle_duration_sec=60.0
             )
             return
-        self._publisher.publish(UInt64(data=counts.total))
-        self._general.publish(UInt64(data=counts.general))
-        self._sleeper.publish(UInt64(data=counts.sleeper))
-        self._status.publish(UInt64(data=counts.status))
-        self._health.publish(UInt64(data=counts.health))
+        try:
+            self._publisher.publish(UInt64(data=counts.total))
+            self._general.publish(UInt64(data=counts.general))
+            self._sleeper.publish(UInt64(data=counts.sleeper))
+            self._status.publish(UInt64(data=counts.status))
+            self._health.publish(UInt64(data=counts.health))
+        except rclpy_implementation.RCLError:
+            if self.context.ok():
+                raise

@@ -14,7 +14,6 @@ from typing import List
 from typing import Optional
 
 import psutil
-import rclpy.publisher
 from builtin_interfaces.msg import Time as TimeMsg
 from std_msgs.msg import Header as HeaderMsg
 
@@ -63,13 +62,12 @@ class SystemMonitor:
     @classmethod
     def read_psutil(
         cls,
-        telemetry_pub: rclpy.publisher.Publisher,
         timestamp: TimeMsg,
         frame_id: str,
         system_power: Optional[float] = None,
         input_voltage: Optional[float] = None,
-    ) -> None:
-        """Publish a system telemetry sample."""
+    ) -> SystemTelemetryMsg:
+        """Collect a system telemetry sample."""
         # Read information from psutil
         bootstrap_time = float(psutil.boot_time())
         cpu_utilization = float(psutil.cpu_percent())
@@ -161,8 +159,7 @@ class SystemMonitor:
             telemetry_msg.battery_percent = math.nan
             telemetry_msg.battery_remaining_mins = math.nan
 
-        # Publish the message
-        telemetry_pub.publish(telemetry_msg)
+        return telemetry_msg
 
     @staticmethod
     def _read_cpu_frequency_ghz() -> Optional[float]:

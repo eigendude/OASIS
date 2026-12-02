@@ -62,8 +62,6 @@ class WolServerNode(rclpy.node.Node):
         # shut down.
         self.destroy_node()
 
-        self.get_logger().info("WoL server deinitialized")
-
     def _handle_get_mac_address(
         self, request: GetMACAddressSvc.Request, response: GetMACAddressSvc.Response
     ) -> GetMACAddressSvc.Response:

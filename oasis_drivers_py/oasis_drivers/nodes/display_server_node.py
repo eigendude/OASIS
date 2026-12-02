@@ -79,8 +79,6 @@ class DisplayServerNode(rclpy.node.Node):
         self.get_logger().info("Display server initialized")
 
     def stop(self) -> None:
-        self.get_logger().info("Display server deinitialized")
-
         # Destroy the node explicitly. Problems can occur when the garbage
         # collector automatically destroys the node object after ROS has
         # shut down.

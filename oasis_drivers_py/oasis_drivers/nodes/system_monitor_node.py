@@ -12,6 +12,7 @@ import rclpy.node
 import rclpy.publisher
 import rclpy.qos
 from builtin_interfaces.msg import Time as TimeMsg
+from rclpy.impl.implementation_singleton import rclpy_implementation
 
 from oasis_drivers.system.input_voltage import InputVoltageReader
 from oasis_drivers.system.system_monitor import SystemMonitor
@@ -67,8 +68,6 @@ class SystemMonitorNode(rclpy.node.Node):
         self.get_logger().info("System monitor initialized")
 
     def stop(self) -> None:
-        self.get_logger().info("System monitor deinitialized")
-
         # Destroy the node explicitly. Problems can occur when the garbage
         # collector automatically destroys the node object after ROS has
         # shut down.
@@ -77,10 +76,15 @@ class SystemMonitorNode(rclpy.node.Node):
     def _read_psutil(self) -> None:
         timestamp: TimeMsg = self.get_clock().now().to_msg()
         frame_id: str = NODE_NAME  # TODO
-        SystemMonitor.read_psutil(
-            self._telemetry_pub,
+        sample: SystemTelemetryMsg = SystemMonitor.read_psutil(
             timestamp,
             frame_id,
             system_power=self._system_power.read(),
             input_voltage=self._input_voltage.read(),
         )
+        try:
+            self._telemetry_pub.publish(sample)
+        except rclpy_implementation.RCLError:
+            # A signal can invalidate the context while collecting the sample
+            if self.context.ok():
+                raise

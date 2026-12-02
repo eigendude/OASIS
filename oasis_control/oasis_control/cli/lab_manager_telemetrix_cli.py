@@ -8,7 +8,10 @@
 #
 ################################################################################
 
+from contextlib import suppress
+
 import rclpy
+from rclpy.executors import ExternalShutdownException
 
 from oasis_control.nodes.lab_manager_telemetrix_node import LabManagerNode
 
@@ -18,14 +21,13 @@ from oasis_control.nodes.lab_manager_telemetrix_node import LabManagerNode
 ################################################################################
 
 
-def main(args=None) -> None:
-    rclpy.init(args=args)
-
-    node = LabManagerNode()
-    if node.initialize():
-        rclpy.spin(node)
-
-        # Destroy the node explicitly. Problems can occur when the garbage
-        # collector automatically destroys the node object after ROS has
-        # shut down.
-        node.destroy_node()
+def main(args: list[str] | None = None) -> None:
+    with suppress(KeyboardInterrupt, ExternalShutdownException), rclpy.init(args=args):
+        node: LabManagerNode = LabManagerNode()
+        # The finally block owns teardown even if another caller shuts down ROS
+        node.context.untrack_node(node)
+        try:
+            if node.initialize():
+                rclpy.spin(node)
+        finally:
+            node.destroy_node()

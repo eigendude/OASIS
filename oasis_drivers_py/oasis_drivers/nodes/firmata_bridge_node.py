@@ -195,8 +195,6 @@ class FirmataBridgeNode(rclpy.node.Node, FirmataCallback):
         """Stop the bridge and cleanup ROS resources"""
         self._bridge.deinitialize()
 
-        self.get_logger().info("Firmata bridge deinitialized")
-
         # Destroy the node explicitly. Problems can occur when the garbage
         # collector automatically destroys the node object after ROS has
         # shut down.

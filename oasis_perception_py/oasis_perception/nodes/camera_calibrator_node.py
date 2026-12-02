@@ -468,7 +468,6 @@ class CameraCalibratorNode(rclpy.node.Node):
         )
 
     def stop(self) -> None:
-        self.get_logger().info("Stopping camera calibrator node...")
         self.destroy_node()
 
     def queue_monocular(self, msg: ImageMsg) -> None:

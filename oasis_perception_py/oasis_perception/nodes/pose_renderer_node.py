@@ -104,7 +104,6 @@ class PoseRendererNode(rclpy.node.Node):
         self.get_logger().info(f"PoseRendererNode initialized for zones: {zone_ids}")
 
     def stop(self) -> None:
-        self.get_logger().info("PoseRendererNode shutting down...")
         self.destroy_node()
 
     def _on_pose(

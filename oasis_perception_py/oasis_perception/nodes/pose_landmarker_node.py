@@ -230,7 +230,6 @@ class PoseLandmarkerNode(rclpy.node.Node):
         return vision.PoseLandmarker.create_from_options(options)
 
     def stop(self) -> None:
-        self.get_logger().info("Pose landmarker node shutting down")
         if self._render_timer is not None:
             self._render_timer.cancel()
             self._render_timer = None

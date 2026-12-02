@@ -10,9 +10,10 @@
 
 """ROS entry point for the train HUD manager node."""
 
-from typing import Optional
+from contextlib import suppress
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 
 from oasis_control.nodes.train_hud_node import TrainHudNode
 
@@ -22,15 +23,12 @@ from oasis_control.nodes.train_hud_node import TrainHudNode
 ################################################################################
 
 
-def main(args: Optional[list[str]] = None) -> None:
-    rclpy.init(args=args)
-
-    node: TrainHudNode = TrainHudNode()
-
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+def main(args: list[str] | None = None) -> None:
+    with suppress(KeyboardInterrupt, ExternalShutdownException), rclpy.init(args=args):
+        node: TrainHudNode = TrainHudNode()
+        # The finally block owns teardown even if another caller shuts down ROS
+        node.context.untrack_node(node)
+        try:
+            rclpy.spin(node)
+        finally:
+            node.destroy_node()

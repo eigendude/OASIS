@@ -186,8 +186,6 @@ class AhrsSpeedometerNode(rclpy.node.Node):
     def stop(self) -> None:
         """Destroy the node."""
 
-        self.get_logger().info("AHRS speedometer node deinitialized")
-
         self.destroy_node()
 
     def _handle_imu(self, message: ImuMsg) -> None:

@@ -552,7 +552,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         failed_count: int = self._command_gate.fail_deferred(
             RuntimeError("Telemetrix bridge stopped before command execution")
         )
-        if failed_count > 0:
+        if failed_count > 0 and self.context.ok():
             self.get_logger().warning(
                 f"Failed {failed_count} deferred commands during shutdown"
             )
@@ -565,8 +565,6 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             and reconnect_thread is not threading.current_thread()
         ):
             reconnect_thread.join()
-
-        self.get_logger().info("Telemetrix bridge deinitialized")
 
         # Destroy the node explicitly. Problems can occur when the garbage
         # collector automatically destroys the node object after ROS has

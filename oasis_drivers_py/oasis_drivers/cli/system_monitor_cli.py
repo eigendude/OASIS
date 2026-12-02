@@ -30,7 +30,10 @@
 #   - Network addresses
 #
 
+from contextlib import suppress
+
 import rclpy
+from rclpy.executors import ExternalShutdownException
 
 from oasis_drivers.nodes.system_monitor_node import SystemMonitorNode
 
@@ -40,14 +43,12 @@ from oasis_drivers.nodes.system_monitor_node import SystemMonitorNode
 ################################################################################
 
 
-def main(args=None) -> None:
-    rclpy.init(args=args)
-
-    monitor = SystemMonitorNode()
-
-    try:
-        rclpy.spin(monitor)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        monitor.stop()
+def main(args: list[str] | None = None) -> None:
+    with suppress(KeyboardInterrupt, ExternalShutdownException), rclpy.init(args=args):
+        monitor: SystemMonitorNode = SystemMonitorNode()
+        # The finally block owns teardown even if another caller shuts down ROS
+        monitor.context.untrack_node(monitor)
+        try:
+            rclpy.spin(monitor)
+        finally:
+            monitor.stop()
