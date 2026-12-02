@@ -1,0 +1,224 @@
+Support contiguous full-range YUV420 camera buffers for V4L2 JPEG input.
+
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+index 157b3ca..66f4916 100644
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -37,6 +37,7 @@
+ #include <memory>
+ #include <opencv2/core/mat.hpp>
+ #include <opencv2/imgcodecs.hpp>
++#include <opencv2/imgproc.hpp>
+ #include <optional>
+ #include <rcl/context.h>
+ #include <rcl_interfaces/msg/floating_point_range.hpp>
+@@ -264,6 +265,27 @@ get_sensor_format(const std::string &format_str)
+   throw std::runtime_error("Invalid sensor_mode. Expected [width]:[height] but got " + format_str);
+ }
+ 
++static void
++copy_yuv420_as_rgb(const libcamera::StreamConfiguration &cfg, uint8_t *data,
++                   sensor_msgs::msg::Image &msg)
++{
++  const int w = cfg.size.width, h = cfg.size.height;
++
++  const size_t luma = size_t(cfg.stride) * h;
++  cv::Mat y(h, w, CV_8UC1, data, cfg.stride);
++  cv::Mat u(h / 2, w / 2, CV_8UC1, data + luma, cfg.stride / 2);
++  cv::Mat v(h / 2, w / 2, CV_8UC1, data + luma + luma / 4, cfg.stride / 2);
++  cv::Mat cb, cr, ycrcb;
++  cv::resize(u, cb, y.size(), 0, 0, cv::INTER_LINEAR);
++  cv::resize(v, cr, y.size(), 0, 0, cv::INTER_LINEAR);
++  cv::merge(std::vector<cv::Mat> {y, cr, cb}, ycrcb);
++  msg.encoding = sensor_msgs::image_encodings::RGB8;
++  msg.step = 3 * w;
++  msg.data.resize(size_t(msg.step) * h);
++  cv::Mat rgb(h, w, CV_8UC3, msg.data.data());
++  cv::cvtColor(ycrcb, rgb, cv::COLOR_YCrCb2RGB);
++}
++
+ // The following function "compressImageMsg" is adapted from "CvImage::toCompressedImageMsg"
+ // (https://github.com/ros-perception/vision_opencv/blob/066793a23e5d06d76c78ca3d69824a501c3554fd/cv_bridge/src/cv_bridge.cpp#L512-L535)
+ // and covered by the BSD-3-Clause licence.
+@@ -533,7 +555,7 @@ CameraNode::findConfiguration()
+   RCLCPP_DEBUG_STREAM(get_logger(), scfg.formats());
+ 
+   // get common pixel formats that are supported by the camera and the node
+-  const libcamera::StreamFormats stream_formats = get_common_stream_formats(scfg.formats());
++  const libcamera::StreamFormats stream_formats = get_common_stream_formats(scfg.formats(), format == "YUV420");
+   const std::vector<libcamera::PixelFormat> common_fmt = stream_formats.pixelformats();
+ 
+   RCLCPP_INFO_STREAM(get_logger(), stream_formats);
+@@ -582,6 +604,9 @@ CameraNode::findConfiguration()
+     RCLCPP_INFO_STREAM(get_logger(), "Sensor mode configuration: " << modecfg.toString());
+   }
+ 
++  if (scfg.pixelFormat == libcamera::formats::YUV420)
++    scfg.colorSpace = libcamera::ColorSpace::Sycc;
++
+   // store selected stream configuration
+   const libcamera::StreamConfiguration selected_scfg = scfg;
+ 
+@@ -607,6 +632,9 @@ CameraNode::findConfiguration()
+     break;
+   }
+ 
++  if (scfg.pixelFormat == libcamera::formats::YUV420 && scfg.colorSpace != libcamera::ColorSpace::Sycc)
++    throw std::runtime_error("YUV420 JPEG requires full-range BT.601 camera output");
++
+   for (size_t i = 0; i < cfg->size(); i++)
+     stream_configs.push_back(cfg->at(i));
+ }
+@@ -730,6 +758,19 @@ CameraNode::setupCamera()
+         throw std::runtime_error("plane file descriptors differ");
+     }
+ 
++    const auto &scfg = stream->configuration();
++    if (scfg.pixelFormat == libcamera::formats::YUV420) {
++      const auto &planes = buffer->planes();
++      const size_t y = size_t(scfg.stride) * scfg.size.height;
++      const size_t uv = y / 4;
++      const bool contiguous = planes.size() == 1 ||
++                              (planes.size() == 3 && planes[0].length == y && planes[1].offset == y &&
++                               planes[1].length == uv && planes[2].offset == y + uv && planes[2].length >= uv);
++      if ((scfg.size.width | scfg.size.height | scfg.stride) & 1U ||
++          !contiguous || planes[0].offset != 0 || buffer_length < y + 2 * uv)
++        throw std::runtime_error("YUV420 requires contiguous Y, U and V in one DMA-BUF");
++    }
++
+     // memory-map the frame buffer planes
+     void *data = mmap(nullptr, buffer_length, PROT_READ, MAP_SHARED, fd, 0);
+     if (data == MAP_FAILED)
+@@ -1019,9 +1060,14 @@ CameraNode::process(libcamera::Request *const request)
+       std::unique_ptr<sensor_msgs::msg::CompressedImage> msg_img_compressed;
+       bool frame_valid = true;
+ 
+-      if (format_type(cfg.pixelFormat) == FormatType::RAW) {
+-        // raw uncompressed image
+-        assert(buffer_info[buffer].size == bytesused);
++      const bool yuv420 = cfg.pixelFormat == libcamera::formats::YUV420;
++      if (yuv420 && (bytesused < size_t(cfg.stride) * cfg.size.height * 3 / 2 ||
++                     bytesused > buffer_info[buffer].size)) {
++        RCLCPP_WARN(get_logger(), "Incomplete YUV420 camera frame");
++        frame_valid = false;
++      }
++      else if (yuv420 || format_type(cfg.pixelFormat) == FormatType::RAW) {
++        assert(yuv420 || buffer_info[buffer].size == bytesused);
+         if (want_jpeg)
+           msg_img_compressed = std::make_unique<sensor_msgs::msg::CompressedImage>();
+         const bool hardware_jpeg = want_jpeg && use_v4l2_jpeg &&
+@@ -1041,11 +1087,17 @@ CameraNode::process(libcamera::Request *const request)
+           msg_img->header = hdr;
+           msg_img->width = cfg.size.width;
+           msg_img->height = cfg.size.height;
+-          msg_img->step = cfg.stride;
+-          msg_img->encoding = get_ros_encoding(cfg.pixelFormat);
+           msg_img->is_bigendian = (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__);
+-          msg_img->data.resize(buffer_info[buffer].size);
+-          memcpy(msg_img->data.data(), buffer_info[buffer].data, buffer_info[buffer].size);
++          if (yuv420) {
++            // Preserve the RGB8 raw topic and software JPEG fallback on demand.
++            copy_yuv420_as_rgb(cfg, static_cast<uint8_t *>(buffer_info[buffer].data), *msg_img);
++          }
++          else {
++            msg_img->encoding = get_ros_encoding(cfg.pixelFormat);
++            msg_img->step = cfg.stride;
++            msg_img->data.resize(buffer_info[buffer].size);
++            memcpy(msg_img->data.data(), buffer_info[buffer].data, buffer_info[buffer].size);
++          }
+         }
+ 
+         if (want_jpeg && !hardware_jpeg) {
+diff --git a/src/format_mapping.cpp b/src/format_mapping.cpp
+index 71c953e..9468f67 100644
+--- a/src/format_mapping.cpp
++++ b/src/format_mapping.cpp
+@@ -81,11 +81,11 @@ format_type(const libcamera::PixelFormat &pixelformat)
+ }
+ 
+ libcamera::StreamFormats
+-get_common_stream_formats(const libcamera::StreamFormats &formats)
++get_common_stream_formats(const libcamera::StreamFormats &formats, bool allow_yuv420)
+ {
+   std::map<libcamera::PixelFormat, std::vector<libcamera::SizeRange>> common_stream_formats;
+   for (const libcamera::PixelFormat &fmt : formats.pixelformats()) {
+-    if (format_type(fmt) != FormatType::NONE) {
++    if (format_type(fmt) != FormatType::NONE || (allow_yuv420 && fmt == cam::YUV420)) {
+       common_stream_formats[fmt] = {formats.range(fmt)};
+     }
+   }
+diff --git a/src/format_mapping.hpp b/src/format_mapping.hpp
+index a86bac7..e098ea6 100644
+--- a/src/format_mapping.hpp
++++ b/src/format_mapping.hpp
+@@ -21,4 +21,4 @@ FormatType
+ format_type(const libcamera::PixelFormat &pixelformat);
+ 
+ libcamera::StreamFormats
+-get_common_stream_formats(const libcamera::StreamFormats &formats);
++get_common_stream_formats(const libcamera::StreamFormats &formats, bool allow_yuv420);
+diff --git a/src/jpeg/V4L2JpegEncoder.cpp b/src/jpeg/V4L2JpegEncoder.cpp
+index 2f1db87..6b02bae 100644
+--- a/src/jpeg/V4L2JpegEncoder.cpp
++++ b/src/jpeg/V4L2JpegEncoder.cpp
+@@ -111,7 +111,14 @@ set_format(int fd, v4l2_buf_type type, uint32_t fourcc,
+   pixels.field = V4L2_FIELD_NONE;
+   pixels.num_planes = 1;
+   if (type == input) {
+-    pixels.colorspace = V4L2_COLORSPACE_SRGB;
++    if (fourcc == V4L2_PIX_FMT_YUV420) {
++      pixels.colorspace = V4L2_COLORSPACE_JPEG;
++      pixels.ycbcr_enc = V4L2_YCBCR_ENC_601;
++      pixels.quantization = V4L2_QUANTIZATION_FULL_RANGE;
++    }
++    else {
++      pixels.colorspace = V4L2_COLORSPACE_SRGB;
++    }
+     pixels.plane_fmt[0].bytesperline = config.stride;
+   }
+   checked_ioctl(fd, VIDIOC_S_FMT, &fmt, "VIDIOC_S_FMT");
+@@ -167,6 +174,8 @@ V4L2JpegEncoder::V4L2JpegEncoder(const libcamera::StreamConfiguration &config)
+     fourcc = V4L2_PIX_FMT_RGB24;
+   else if (config.pixelFormat == libcamera::formats::RGB888)
+     fourcc = V4L2_PIX_FMT_BGR24;
++  else if (config.pixelFormat == libcamera::formats::YUV420)
++    fourcc = V4L2_PIX_FMT_YUV420;
+   else
+     throw std::runtime_error("unsupported camera DMA-BUF format " + config.pixelFormat.toString());
+ 
+@@ -195,10 +204,20 @@ void
+ V4L2JpegEncoder::encode(const libcamera::FrameBuffer &frame, uint8_t quality,
+                         std::vector<uint8_t> &jpeg)
+ {
+-  if (frame.planes().size() != 1 || frame.metadata().planes().size() != 1 ||
+-      frame.planes()[0].offset != 0 || frame.planes()[0].length < input_bytes ||
+-      frame.metadata().planes()[0].bytesused < input_bytes ||
+-      frame.metadata().planes()[0].bytesused > frame.planes()[0].length)
++  const auto &planes = frame.planes();
++  const auto &metadata = frame.metadata().planes();
++  if (planes.empty() || planes.size() != metadata.size() || planes[0].offset != 0)
++    throw std::runtime_error("invalid JPEG input plane metadata");
++  size_t used = 0, length = 0;
++  for (size_t i = 0; i < planes.size(); ++i) {
++    if (planes[i].fd.get() != planes[0].fd.get() || planes[i].offset != length ||
++        metadata[i].bytesused > planes[i].length ||
++        (i + 1 < planes.size() && metadata[i].bytesused != planes[i].length))
++      throw std::runtime_error("JPEG input is not contiguous in one DMA-BUF");
++    used += metadata[i].bytesused;
++    length += planes[i].length;
++  }
++  if (used < input_bytes || length > UINT32_MAX)
+     throw std::runtime_error("camera DMA-BUF cannot supply the negotiated V4L2 input plane");
+   if (quality != last_quality) {
+     v4l2_control value {};
+@@ -212,8 +231,8 @@ V4L2JpegEncoder::encode(const libcamera::FrameBuffer &frame, uint8_t quality,
+   checked_ioctl(fd.get(), VIDIOC_QBUF, &destination.buffer, "VIDIOC_QBUF JPEG capture");
+   QueueBuffer source(input);
+   source.plane.m.fd = frame.planes()[0].fd.get();
+-  source.plane.length = frame.planes()[0].length;
+-  source.plane.bytesused = frame.metadata().planes()[0].bytesused;
++  source.plane.length = length;
++  source.plane.bytesused = used;
+   checked_ioctl(fd.get(), VIDIOC_QBUF, &source.buffer, "VIDIOC_QBUF camera DMA-BUF");
+ 
+   if (!streaming) {

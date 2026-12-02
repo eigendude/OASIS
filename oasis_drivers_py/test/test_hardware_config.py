@@ -110,6 +110,16 @@ def test_nas_has_kinect_v2_camera_without_storing_deployment_zone() -> None:
     assert hardware.cameras[0].implementation is CameraImplementation.KINECT_V2
 
 
+def test_station_requests_v4l2_jpeg_for_the_imx219() -> None:
+    hardware: HostHardwareConfig = get_host_hardware_config("station", "station")
+    (camera,) = hardware.cameras
+    assert camera.implementation is CameraImplementation.LIBCAMERA
+    assert camera.jpeg_backend == "v4l2"
+    assert camera.image_format == "YUV420"
+    assert camera.image_size == (640, 480)
+    assert camera.sensor_mode == "3280:2464"
+
+
 def test_station_power_meter_parameters_preserve_driver_values() -> None:
     hardware: HostHardwareConfig = get_host_hardware_config("airlab", "airlab_zone")
 
