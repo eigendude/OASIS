@@ -67,6 +67,7 @@ class DriverNodes:
                 zone_id,
                 camera.video_device,
                 camera.image_size_list(),
+                output_encoding=camera.image_format,
             )
         elif camera.implementation is CameraImplementation.KINECT_V2:
             Drivers.add_kinect_v2(ld, kinect_v2_zone_id)

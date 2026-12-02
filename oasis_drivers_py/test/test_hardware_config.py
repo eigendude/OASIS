@@ -75,6 +75,7 @@ def test_v4l2_hosts_use_the_default_video_device(host_id: str) -> None:
     assert len(hardware.cameras) == 1
     camera: CameraConfig = hardware.cameras[0]
     assert camera.implementation is CameraImplementation.V4L2
+    assert camera.image_format == ("bgr8" if host_id == "bar" else None)
     assert camera.video_device == "/dev/video0"
     assert camera.image_size == (640, 480)
 
