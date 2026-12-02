@@ -59,6 +59,17 @@ class ControlDescriptions:
         )
         ld.add_action(ahrs_speedometer_node)
 
+    @staticmethod
+    def add_demo_hud(ld: LaunchDescription, host_id: str) -> None:
+        ld.add_action(
+            Node(
+                namespace=f"{ROS_NAMESPACE}/{host_id}",
+                package=CONTROL_PACKAGE_NAME,
+                executable="demo_hud",
+                output="screen",
+            )
+        )
+
     #
     # Home manager
     #
