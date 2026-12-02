@@ -1,0 +1,9 @@
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+
+# image_transport_py owns this publisher in a separate root-namespace node.
+/pose_landmarker_hallway:
+  ros__parameters:
+    image_transport: raw
+    oasis.hallway.sd.pose_image.ffmpeg.cv_bridge_target_format: rgb8
+    oasis.hallway.sd.pose_image.ffmpeg.encoder_av_options: "tune:zerolatency"

@@ -181,6 +181,8 @@ class PoseLandmarkerNode(rclpy.node.Node):
         # CameraInfo, and the image_transport camera sync path can fail before
         # this node's callback is reached.
         self._image_topic: str = self.resolve_topic_name(IMAGE_SUB_TOPIC)
+        rgb_overlay: bool = self.declare_parameter("rgb_overlay", False).value
+        self._rgb_overlay: bool = rgb_overlay and image_transport != "compressed"
         self._image_qos: QoSProfile = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
             history=HistoryPolicy.KEEP_LAST,
@@ -576,8 +578,11 @@ class PoseLandmarkerNode(rclpy.node.Node):
     ) -> None:
         # Convert the mediapipe.Image to a NumPy array
         try:
-            annotated_image: np.ndarray = cv2.cvtColor(
-                output_image.numpy_view(), cv2.COLOR_RGB2BGR
+            pixels: np.ndarray = output_image.numpy_view()
+            annotated_image: np.ndarray = (
+                pixels.copy()
+                if self._rgb_overlay
+                else cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
             )
         except Exception as e:
             self.get_logger().error("Failed to convert mediapipe image: " + str(e))
@@ -589,7 +594,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
         h, w, _ = annotated_image.shape
 
         for i, landmarks in enumerate(result.pose_landmarks or []):
-            draw_pose_landmarks(annotated_image, landmarks)
+            draw_pose_landmarks(annotated_image, landmarks, rgb=self._rgb_overlay)
 
             # Get the last smoothed & padded box in normalized coords
             x0_n, y0_n, x1_n, y1_n = self._bbox_smoothers[i].get_smoothed_box()
@@ -605,14 +610,14 @@ class PoseLandmarkerNode(rclpy.node.Node):
                 annotated_image,
                 (px0, py0),
                 (px1, py1),
-                (255, 255, 0),  # Cyan in BGR
+                (0, 255, 255) if self._rgb_overlay else (255, 255, 0),  # Cyan
                 thickness=3,
             )
 
         # Convert the annotated image back to a ROS Image message
         try:
             ros_image_msg = self._cv_bridge.cv2_to_imgmsg(
-                annotated_image, encoding="bgr8"
+                annotated_image, encoding="rgb8" if self._rgb_overlay else "bgr8"
             )
         except Exception as err:
             # If conversion fails, we can’t publish an image header, so bail

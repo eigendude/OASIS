@@ -26,6 +26,8 @@ CONNECTION_THICKNESS: int = 2
 def draw_pose_landmarks(
     image: np.ndarray,
     landmarks: Sequence[Any],
+    *,
+    rgb: bool = False,
 ) -> None:
     height: int
     width: int
@@ -56,6 +58,6 @@ def draw_pose_landmarks(
             image,
             point,
             LANDMARK_RADIUS,
-            LANDMARK_COLOR,
+            LANDMARK_COLOR[::-1] if rgb else LANDMARK_COLOR,
             thickness=-1,
         )
