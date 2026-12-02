@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import runpy
 from collections.abc import Callable
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 from launch.launch_description import LaunchDescription
+from launch_ros.actions import Node
 
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.config import CameraImplementation
@@ -108,6 +110,16 @@ def test_nas_has_kinect_v2_camera_without_storing_deployment_zone() -> None:
 
     assert len(hardware.cameras) == 1
     assert hardware.cameras[0].implementation is CameraImplementation.KINECT_V2
+
+
+def test_station_requests_v4l2_jpeg_for_the_imx219() -> None:
+    hardware: HostHardwareConfig = get_host_hardware_config("station", "station")
+    (camera,) = hardware.cameras
+    assert camera.implementation is CameraImplementation.LIBCAMERA
+    assert camera.jpeg_backend == "v4l2"
+    assert camera.image_format == "YUV420"
+    assert camera.image_size == (640, 480)
+    assert camera.sensor_mode == "3280:2464"
 
 
 def test_station_power_meter_parameters_preserve_driver_values() -> None:
@@ -212,9 +224,14 @@ def test_macbook_alias_launches_one_dedicated_camera(
     generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
         "generate_launch_description"
     ]
-    actions: list[Any] = getattr(generate(), "actions")
-    cameras: list[dict[str, Any]] = [
-        a.kwargs for a in actions if a.kwargs.get("executable") == "avfoundation_camera"
+    node: Mock = Mock(wraps=Node)
+    monkeypatch.setattr("oasis_drivers.launch.driver_descriptions.Node", node)
+    generate()
+
+    cameras: list[Mapping[str, Any]] = [
+        call.kwargs
+        for call in node.call_args_list
+        if call.kwargs.get("executable") == "avfoundation_camera"
     ]
     assert len(cameras) == 1
     assert cameras[0]["namespace"] == "/oasis/macbook"
