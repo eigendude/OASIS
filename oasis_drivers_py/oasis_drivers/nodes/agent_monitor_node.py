@@ -8,16 +8,22 @@
 #
 ################################################################################
 
-"""Publish the live agent-owned Screen session count."""
+"""Publish ordered agent activity and the last completed check."""
 
+import json
 import subprocess
+from time import time
+from typing import Any
 
 from rclpy.node import Node
 from rclpy.publisher import Publisher
-from std_msgs.msg import UInt64
+from rclpy.qos import DurabilityPolicy
+from rclpy.qos import QoSProfile
+from std_msgs.msg import String
 
-from oasis_drivers.process.screen_sessions import AgentCounts
-from oasis_drivers.process.screen_sessions import read_agent_counts
+from oasis_drivers.process.agent_activity import activity_snapshot
+from oasis_drivers.process.agent_activity import metadata_directory
+from oasis_drivers.process.screen_sessions import read_agent_sessions
 
 
 READ_PERIOD_SECONDS: float = 1.0
@@ -26,23 +32,24 @@ READ_PERIOD_SECONDS: float = 1.0
 class AgentMonitorNode(Node):
     def __init__(self) -> None:
         super().__init__("agent_monitor")
-        self._publisher: Publisher = self.create_publisher(UInt64, "agents", 1)
-        self._general: Publisher = self.create_publisher(UInt64, "agents/general", 1)
-        self._sleeper: Publisher = self.create_publisher(UInt64, "agents/sleeper", 1)
-        self._status: Publisher = self.create_publisher(UInt64, "agents/status", 1)
-        self._health: Publisher = self.create_publisher(UInt64, "agents/health", 1)
-        self.create_timer(READ_PERIOD_SECONDS, self._publish_count)
+        self._activity: Publisher = self.create_publisher(
+            String,
+            "agents/activity",
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
+        self._previous: dict[tuple[int, str], dict[str, Any]] = {}
+        self.create_timer(READ_PERIOD_SECONDS, self._publish_activity)
 
-    def _publish_count(self) -> None:
+    def _publish_activity(self) -> None:
         try:
-            counts: AgentCounts = read_agent_counts()
+            snapshot: dict[str, Any] = activity_snapshot(
+                read_agent_sessions(), metadata_directory(), time(), self._previous
+            )
         except (OSError, subprocess.SubprocessError) as exc:
             self.get_logger().warning(
                 f"Cannot query Screen sessions: {exc}", throttle_duration_sec=60.0
             )
             return
-        self._publisher.publish(UInt64(data=counts.total))
-        self._general.publish(UInt64(data=counts.general))
-        self._sleeper.publish(UInt64(data=counts.sleeper))
-        self._status.publish(UInt64(data=counts.status))
-        self._health.publish(UInt64(data=counts.health))
+        self._activity.publish(
+            String(data=json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")))
+        )

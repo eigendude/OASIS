@@ -135,11 +135,7 @@ class DriverDescriptions:
                 name=f"agent_monitor_{host_id}",
                 output="screen",
                 remappings=[
-                    ("agents", f"{host_id}/agents"),
-                    ("agents/general", f"{host_id}/agents/general"),
-                    ("agents/sleeper", f"{host_id}/agents/sleeper"),
-                    ("agents/status", f"{host_id}/agents/status"),
-                    ("agents/health", f"{host_id}/agents/health"),
+                    ("agents/activity", f"{host_id}/agents/activity"),
                 ],
             )
         )
