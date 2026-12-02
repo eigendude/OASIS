@@ -156,6 +156,7 @@ class ControlDescriptions:
                 ("get_mac_address", f"{wol_server_id}/get_mac_address"),
                 ("configure_effect", f"{mcu_node}/configure_effect"),
                 ("input", f"{input_provider}/input"),
+                ("estop", f"{host_id}/estop"),
                 ("kid_mode", f"{host_id}/kid_mode"),
                 ("mcu_memory", f"{mcu_node}/mcu_memory"),
                 ("mcu_string", f"{mcu_node}/mcu_string"),

@@ -109,7 +109,12 @@ class StationInput:
         # Initialize input state
         self._controller_deadline = 0.0
         self._controller_owner = ""
-        self._last_controller_stamp_ns: int = 0
+        self._report_stamps: dict[str, int] = {}
+        self._b_held: set[str] = set()
+        self._neutral_deadlines: dict[str, float] = {}
+        self._estop: bool = False
+        self._awaiting_neutral: bool = False
+        self._estop_release_stamp_ns: int = 0
         self._last_scene_stamp_ns: int = 0
         self._scene_deadline = 0.0
         self._scene_needs_clear = True
@@ -180,10 +185,16 @@ class StationInput:
     def kid_mode(self) -> bool:
         return self._kid_mode
 
+    @property
+    def estop(self) -> bool:
+        return self._estop
+
     def update_checkerboard_status(
         self,
         checkerboard_visible: bool,
     ) -> None:
+        if self._estop or self._awaiting_neutral:
+            return
         if self._park_mode.update_checkerboard_status(checkerboard_visible):
             self._stop_train()
             self._node.get_logger().info("Park mode complete; train parked")
@@ -208,7 +219,7 @@ class StationInput:
 
     def update_autonomous_train_control(self) -> None:
         self.check_command_timeout()
-        if self._kid_mode:
+        if self._estop or self._awaiting_neutral or self._kid_mode:
             return
 
         if self._park_mode.active:
@@ -241,6 +252,8 @@ class StationInput:
             return
         self._last_scene_stamp_ns = frame_ns
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
+        if self._estop or self._awaiting_neutral:
+            return
         if self._scene_needs_clear:
             if camera_scene_msg.bounding_boxes:
                 return
@@ -261,46 +274,95 @@ class StationInput:
         elif self._person_cruise.active:
             self._apply_hold_speed()
 
-    def _on_peripheral_input(self, peripheral_input_msg: PeripheralInputMsg) -> None:
-        if not self._ready:
-            return
-
-        # Translate parameters
-        peripheral_address: str = peripheral_input_msg.address
-
-        if peripheral_address in self._joysticks:
-            now = time.monotonic()
-            self._expire_commands(now)
-            stamp = peripheral_input_msg.header.stamp
-            stamp_ns: int = stamp.sec * 10**9 + stamp.nanosec
-            age: float = (time.time_ns() - stamp_ns) * 1e-9
-            if not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC:
-                return
-            if not self._controller_owner:
-                if (
-                    any(b.pressed for b in peripheral_input_msg.digital_buttons)
-                    or any(
-                        abs(b.magnitude) > MOTOR_EPSILON
-                        for b in peripheral_input_msg.analog_buttons
-                    )
-                    or any(
-                        abs(stick.y) > MOTOR_EPSILON
-                        for stick in peripheral_input_msg.analog_sticks
-                    )
-                ):
-                    return
-                self._controller_owner = peripheral_address
-                self._last_controller_stamp_ns = 0
-            if (
-                peripheral_address != self._controller_owner
-                or stamp_ns <= self._last_controller_stamp_ns
+    def _update_estop(
+        self, address: str, b_down: bool, previously_seen: bool, stamp_ns: int
+    ) -> None:
+        # Overlapping presses constitute one stop. A newly connected pad can
+        # always stop, but must report B released before it can clear a stop
+        if b_down:
+            if address not in self._b_held and (
+                not self._estop or (not self._b_held and previously_seen)
             ):
-                return
-            self._last_controller_stamp_ns = stamp_ns
-            self._controller_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
+                self._estop = not self._estop
+                self._awaiting_neutral = True
+                self._neutral_deadlines.clear()
+                if self._estop and self._ready:
+                    self._magnitude = 0.0
+                    self._station_manager.set_motor_pwm(0.0, self._reverse)
+                if not self._estop:
+                    self._estop_release_stamp_ns = stamp_ns
+                self._node.get_logger().info(
+                    f"Train E-stop {'engaged' if self._estop else 'cleared'} by {address}"
+                )
+            self._b_held.add(address)
+        else:
+            self._b_held.discard(address)
+
+    def _accept_driver_report(self, msg: PeripheralInputMsg) -> bool:
+        address: str = msg.address
+        now: float = time.monotonic()
+        self._expire_commands(now)
+        stamp_ns: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        age: float = (time.time_ns() - stamp_ns) * 1e-9
+        previous_stamp: int = self._report_stamps.get(address, 0)
+        if (
+            not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
+            or stamp_ns <= previous_stamp
+        ):
+            return False
+        self._report_stamps[address] = stamp_ns
+        deadline: float = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
+        if address == self._controller_owner:
+            self._controller_deadline = deadline
+
+        b_down: bool = any(b.name == "b" and b.pressed for b in msg.digital_buttons)
+        self._update_estop(address, b_down, previous_stamp > 0, stamp_ns)
+        if (
+            not self._ready
+            or self._estop
+            or b_down
+            or stamp_ns <= self._estop_release_stamp_ns
+        ):
+            return False
+        if self._controller_owner and address != self._controller_owner:
+            return False
+
+        if not self._controller_owner or self._awaiting_neutral:
+            neutral: bool = (
+                not any(b.pressed for b in msg.digital_buttons)
+                and not any(
+                    abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons
+                )
+                and not any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
+            )
+            if not self._controller_owner:
+                # An idle supervisor's reports must not claim the driving seat
+                if neutral:
+                    self._neutral_deadlines[address] = deadline
+                    return False
+                if now >= self._neutral_deadlines.pop(address, 0.0):
+                    return False
+                self._controller_owner = address
+                self._controller_deadline = deadline
+                self._neutral_deadlines.clear()
+            elif not neutral:
+                return False
+            if self._awaiting_neutral:
+                self._awaiting_neutral = False
+                self._last_y_button = False
+                self._last_start_button = False
+                self._last_select_button = False
+                if self._park_mode.active:
+                    self._park_mode.activate(self._now_sec())
+        return True
+
+    def _on_peripheral_input(self, peripheral_input_msg: PeripheralInputMsg) -> None:
+        if (
+            peripheral_input_msg.address in self._joysticks
+            and self._accept_driver_report(peripheral_input_msg)
+        ):
             # Look for button states
             a_button: bool = False
-            b_button: bool = False
             x_button: bool = False
             y_button: bool = False
             start_button: bool = False
@@ -316,8 +378,6 @@ class StationInput:
 
                 if digital_button_name == "a":
                     a_button = pressed
-                if digital_button_name == "b":
-                    b_button = pressed
                 if digital_button_name == "x":
                     x_button = pressed
                 if digital_button_name == "y":
@@ -368,12 +428,6 @@ class StationInput:
                     right_trigger = analog_magnitude
 
             self._x_button = x_button
-
-            if b_button:
-                self._cancel_park_mode()
-                self._end_cruise()
-                self._stop_train()
-                return
 
             # Raw controller trigger command, normalized to [-1, 1]
             trigger_command: float = right_trigger - left_trigger
@@ -611,6 +665,12 @@ class StationInput:
                     f"Closing joystick {address} of type {profile}"
                 )
                 del self._joysticks[address]
+                self._b_held.discard(address)
+                self._report_stamps.pop(address, None)
+                self._neutral_deadlines.pop(address, None)
+                if address == self._controller_owner:
+                    self._controller_deadline = 0.0
+                    self._expire_commands(time.monotonic())
 
     def _open_joystick(self, peripheral_address: str, controller_profile: str) -> None:
         # Create message
