@@ -17,9 +17,9 @@ smart_display_zones:
   - hallway
   - oceanplatform
 
-# Zones with camera feeds
+# Zones where OASIS launches cameras and advertises their feeds
+# Bar has an installed webcam and is intentionally excluded
 camera_zones:
-  - bar
   - hallway
   - falcon
   - macbook

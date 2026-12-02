@@ -61,14 +61,15 @@ def generate_launch_description() -> LaunchDescription:
     if config.HOST_ID in config.SMART_DISPLAY_ZONES:
         Drivers.add_display_server(ld, config.ZONE_ID)
 
-    for camera in hardware.cameras:
-        DriverNodes.add_camera(
-            ld,
-            camera_composable_nodes,
-            camera,
-            config.ZONE_ID,
-            config.KINECT_V2_ZONE_ID,
-        )
+    if config.ZONE_ID in config.CAMERA_ZONES:
+        for camera in hardware.cameras:
+            DriverNodes.add_camera(
+                ld,
+                camera_composable_nodes,
+                camera,
+                config.ZONE_ID,
+                config.KINECT_V2_ZONE_ID,
+            )
 
     if hardware.ahrs is not None:
         DriverNodes.add_ahrs(
