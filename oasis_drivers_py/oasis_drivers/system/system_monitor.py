@@ -70,6 +70,8 @@ class SystemMonitor:
         input_voltage: Optional[float] = None,
     ) -> None:
         """Publish a system telemetry sample."""
+        from rclpy.impl.implementation_singleton import rclpy_implementation
+
         # Read information from psutil
         bootstrap_time = float(psutil.boot_time())
         cpu_utilization = float(psutil.cpu_percent())
@@ -161,8 +163,14 @@ class SystemMonitor:
             telemetry_msg.battery_percent = math.nan
             telemetry_msg.battery_remaining_mins = math.nan
 
-        # Publish the message
-        telemetry_pub.publish(telemetry_msg)
+        # SIGTERM can shut down ROS while this sample is being collected
+        try:
+            telemetry_pub.publish(telemetry_msg)
+        except rclpy_implementation.RCLError as exc:
+            if rclpy.ok() or not str(exc).startswith(
+                "Failed to publish: publisher's context is invalid,"
+            ):
+                raise
 
     @staticmethod
     def _read_cpu_frequency_ghz() -> Optional[float]:
