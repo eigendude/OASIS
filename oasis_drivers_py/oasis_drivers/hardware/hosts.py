@@ -309,6 +309,7 @@ def get_host_hardware_config(
                     image_size=DEFAULT_IMAGE_SIZE,
                     # Raspberry Pi Camera Module V2 full sensor resolution
                     sensor_mode="3280:2464",
+                    jpeg_backend="v4l2",
                     libcamera=LibcameraConfig(
                         # 8 ms exposure time, approximately 1/125 second
                         exposure_time_usec=8000,

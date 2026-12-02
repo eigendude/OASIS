@@ -55,6 +55,7 @@ class DriverNodes:
                 camera.image_size_list(),
                 camera.sensor_mode,
                 jpeg_quality=camera.jpeg_quality,
+                jpeg_backend=camera.jpeg_backend,
                 camera_frame_id=camera.camera_frame_id,
                 libcamera_params=libcamera_parameters,
             )
