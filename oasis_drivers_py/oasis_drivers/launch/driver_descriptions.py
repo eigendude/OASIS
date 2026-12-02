@@ -619,7 +619,11 @@ class DriverDescriptions:
 
     @staticmethod
     def add_v4l2_camera(
-        ld: LaunchDescription, zone_id: str, video_device: str, image_size: list[int]
+        ld: LaunchDescription,
+        zone_id: str,
+        video_device: str,
+        image_size: list[int],
+        output_encoding: str | None = None,
     ) -> None:
         video_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
@@ -642,6 +646,7 @@ class DriverDescriptions:
                         {
                             "image_size": image_size,
                             "video_device": video_device,
+                            "output_encoding": output_encoding or "rgb8",
                         },
                     ],
                     remappings=[

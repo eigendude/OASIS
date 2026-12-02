@@ -115,6 +115,7 @@ def get_host_hardware_config(
             cameras=(
                 CameraConfig(
                     implementation=CameraImplementation.V4L2,
+                    image_format="bgr8" if host_id == "bar" else None,
                     image_size=DEFAULT_IMAGE_SIZE,
                     video_device="/dev/video0",
                 ),
