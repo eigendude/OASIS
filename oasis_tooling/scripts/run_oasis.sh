@@ -11,6 +11,9 @@
 
 set -euo pipefail
 
+# No launchers exist yet. A stop during environment setup is a normal exit.
+trap 'exit 0' INT TERM
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${SCRIPT_DIR}/env_oasis.sh"
 
@@ -32,14 +35,18 @@ done
 
 drivers_pid=
 control_pid=
-stop_status=0
+stop_requested=false
 
 stop_launchers() {
   trap '' INT TERM
   local pid
   for pid in "$drivers_pid" "$control_pid"; do
     if [[ -n "$pid" ]]; then
-      kill -INT -- "-$pid" 2>/dev/null || true
+      if [[ ${OASIS_SUPERVISED:-0} == 1 ]]; then
+        kill -INT "$pid" 2>/dev/null || true
+      else
+        kill -INT -- "-$pid" 2>/dev/null || true
+      fi
     fi
   done
   wait
@@ -54,23 +61,39 @@ check_exit_status() {
   fi
 }
 
-trap 'stop_status=130' INT
-trap 'stop_status=143' TERM
+trap 'stop_requested=true' INT TERM
 trap stop_launchers EXIT
 
 # Each launcher maintains a latest symlink under its own log directory
 log_root="${ROS_LOG_DIR:-${ROS_HOME:-${HOME}/.ros}/log}"
 
-# Give each launcher and its nodes a process group for shutdown
-set -m
-ROS_LOG_DIR="${log_root}/drivers" ros2 launch oasis_drivers_py drivers_launch.py &
+# Keep supervised jobs in the runner's group so the supervisor can drain it
+# even if the runner is killed. Bash ignores INT in such background jobs.
+launch_ros() {
+  if [[ ${OASIS_SUPERVISED:-0} == 1 ]]; then
+    exec python3 -c '
+import os
+import signal
+import sys
+
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp("ros2", ["ros2", "launch", "--noninteractive", *sys.argv[1:]])
+' "$@"
+  fi
+  exec ros2 launch "$@"
+}
+
+if [[ ${OASIS_SUPERVISED:-0} != 1 ]]; then
+  set -m
+fi
+ROS_LOG_DIR="${log_root}/drivers" launch_ros oasis_drivers_py drivers_launch.py &
 drivers_pid=$!
-ROS_LOG_DIR="${log_root}/control" ros2 launch oasis_control control_launch.py &
+ROS_LOG_DIR="${log_root}/control" launch_ros oasis_control control_launch.py &
 control_pid=$!
 set +m
 
 # Bash 3.2 has no wait -n. An empty control launch may finish immediately.
-while (( stop_status == 0 )); do
+while [[ "$stop_requested" == false ]]; do
   if [[ -n "$control_pid" ]] && ! kill -0 "$control_pid" 2>/dev/null; then
     check_exit_status oasis_control "$control_pid"
     control_pid=
@@ -83,4 +106,4 @@ while (( stop_status == 0 )); do
   sleep 0.5 || true
 done
 
-exit "$stop_status"
+exit 0
