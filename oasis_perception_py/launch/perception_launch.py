@@ -67,7 +67,7 @@ def generate_launch_description() -> LaunchDescription:
                     executable="pose_landmarker",
                     name=f"demo_pose_{camera}",
                     output="screen",
-                    parameters=[{"image_transport": "compressed"}],
+                    parameters=[{"image_transport": "compressed", "lazy_input": True}],
                     remappings=[("image", source)],
                 )
             )
