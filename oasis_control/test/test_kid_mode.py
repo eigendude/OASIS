@@ -188,7 +188,7 @@ def test_stick_intents_cancel_by_their_difference(
     assert station_manager.direction == (expected_command < 0.0)
 
 
-def test_buttons_and_triggers_have_no_effect_in_kid_mode() -> None:
+def test_drive_buttons_and_triggers_have_no_effect_in_kid_mode() -> None:
     station_input, park_mode, station_manager = _make_station_input()
     _toggle_kid_mode(station_input)
 
@@ -196,7 +196,6 @@ def test_buttons_and_triggers_have_no_effect_in_kid_mode() -> None:
         _input_message(
             [
                 _button("a"),
-                _button("b"),
                 _button("x"),
                 _button("y"),
                 _button("start"),
@@ -278,7 +277,9 @@ def test_camera_timeout_requires_clear_scene(monkeypatch):
     )
     station, _, motor = _make_station_input()
     clear = CameraSceneMsg()
+    clear.header.stamp.sec = 1
     occupied = CameraSceneMsg()
+    occupied.header.stamp.sec = 2
     box = BoundingBoxMsg()
     box.x_center = 0.9
     occupied.bounding_boxes = [box]
@@ -288,6 +289,7 @@ def test_camera_timeout_requires_clear_scene(monkeypatch):
     now[0] += 0.3
     station.update_autonomous_train_control()
     assert motor.pwm == 0
+    occupied.header.stamp.sec = 3
     station.update_camera_scene(occupied, now[0], time.time_ns())
     assert motor.pwm == 0
 
@@ -367,3 +369,50 @@ def test_camera_cruise_renews_only_from_new_scenes() -> None:
     assert motor.events == []
     station.update_camera_scene(next_frame, 1.4, time.time_ns())
     assert motor.events == [("pwm", motor.pwm)]
+
+
+def test_supervisor_can_stop_kid_driver_and_driver_must_neutralize() -> None:
+    station, _, motor = _make_station_input()
+    station._joysticks["supervisor"] = "game.controller.default"
+
+    def supervisor(down: bool) -> PeripheralInputMsg:
+        report: PeripheralInputMsg = _input_message([_button("b", down)])
+        report.address = "supervisor"
+        return report
+
+    station._on_peripheral_input(supervisor(False))
+    _toggle_kid_mode(station)
+    station._on_peripheral_input(_input_message(sticks=[_stick("leftstick", 1.0)]))
+    assert motor.pwm > 0.0
+    stop: PeripheralInputMsg = supervisor(True)
+    station._on_peripheral_input(stop)
+    assert station.estop and station.kid_mode and motor.pwm == 0.0
+    station._on_peripheral_input(_input_message(sticks=[_stick("leftstick", 1.0)]))
+    station._on_peripheral_input(supervisor(True))
+    assert station.estop and motor.pwm == 0.0
+    station._on_peripheral_input(supervisor(False))
+    station._on_peripheral_input(stop)
+    assert station.estop
+    station._on_peripheral_input(_input_message([_button("b")]))
+    assert not station.estop
+    station._on_peripheral_input(supervisor(False))
+    station._on_peripheral_input(_input_message(sticks=[_stick("leftstick", 1.0)]))
+    assert motor.pwm == 0.0
+    station._on_peripheral_input(_input_message())
+    station._on_peripheral_input(_input_message(sticks=[_stick("leftstick", 1.0)]))
+    assert station.kid_mode and motor.pwm > 0.0
+
+
+def test_overlapping_stops_preserve_latch_and_hold_speed() -> None:
+    station, _, motor = _make_station_input()
+    station._on_peripheral_input(_input_message([_button("y")]))
+    station._on_peripheral_input(_input_message([_button("b")]))
+    station._joysticks["other"] = "game.controller.default"
+    other: PeripheralInputMsg = _input_message([_button("b")])
+    other.address = "other"
+    station._on_peripheral_input(other)
+    station._on_peripheral_input(_input_message())
+    station.update_autonomous_train_control()
+    assert station.estop and station.hold_speed and motor.pwm == 0.0
+    station._on_peripheral_input(_input_message([_button("b")]))
+    assert station.estop

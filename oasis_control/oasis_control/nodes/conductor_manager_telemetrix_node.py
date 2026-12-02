@@ -95,6 +95,7 @@ INPUT_STATE_PERIOD_SECS = 0.05
 
 # Publisher
 PUBLISH_CONDUCTOR_STATE = "conductor_state"
+PUBLISH_ESTOP: str = "estop"
 PUBLISH_KID_MODE: str = "kid_mode"
 
 # Subscribers
@@ -192,6 +193,13 @@ class ConductorManagerNode(rclpy.node.Node):
         self._kid_mode_pub: rclpy.publisher.Publisher[BoolMsg] = self.create_publisher(
             msg_type=BoolMsg,
             topic=PUBLISH_KID_MODE,
+            qos_profile=state_qos_profile,
+            event_callbacks=publisher_event_callbacks(),
+        )
+
+        self._estop_pub: rclpy.publisher.Publisher[BoolMsg] = self.create_publisher(
+            msg_type=BoolMsg,
+            topic=PUBLISH_ESTOP,
             qos_profile=state_qos_profile,
             event_callbacks=publisher_event_callbacks(),
         )
@@ -300,6 +308,10 @@ class ConductorManagerNode(rclpy.node.Node):
         kid_mode: BoolMsg = BoolMsg()
         kid_mode.data = self._station_input.kid_mode
         self._kid_mode_pub.publish(kid_mode)
+
+        estop: BoolMsg = BoolMsg()
+        estop.data = self._station_input.estop
+        self._estop_pub.publish(estop)
 
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()

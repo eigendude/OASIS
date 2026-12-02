@@ -277,7 +277,7 @@ def test_park_mode_waits_for_visible_to_interrupted_edge() -> None:
     assert not station_manager.pwm_reverse
 
 
-def test_b_button_cancels_park_mode_and_stops_train() -> None:
+def test_b_button_stops_and_restarts_park_ramp() -> None:
     park_mode: TrainParkMode = TrainParkMode(True, _profile())
     station_input, station_manager = _make_station_input(park_mode)
 
@@ -289,7 +289,19 @@ def test_b_button_cancels_park_mode_and_stops_train() -> None:
         )
     )
 
-    assert not park_mode.active
+    assert station_input.estop
+    assert park_mode.active
+    station_input.now_sec = 10.0
+    station_input.update_checkerboard_status(True)
+    station_input.update_checkerboard_status(False)
+    station_input.update_autonomous_train_control()
+    assert park_mode.active
+    assert station_manager.pwm == 0.0
+    station_input._on_peripheral_input(_input_message([]))
+    station_input._on_peripheral_input(_input_message([_button("b", True)]))
+    assert not station_input.estop
+    station_input._on_peripheral_input(_input_message([]))
+    assert park_mode.active
     assert station_input.magnitude == 0.0
     assert station_manager.pwm == 0.0
 
@@ -370,7 +382,7 @@ def test_reactivation_starts_a_new_ramp() -> None:
     station_input.update_autonomous_train_control()
     assert station_manager.pwm > 0.0
 
-    station_input._on_peripheral_input(_input_message([_button("b", True)]))
+    station_input._on_peripheral_input(_input_message([_button("a", True)]))
     station_input._on_peripheral_input(_input_message([_button("start", False)]))
     station_input.now_sec = 2.0
     station_input._on_peripheral_input(_input_message([_button("start", True)]))
