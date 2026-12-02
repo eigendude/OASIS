@@ -31,6 +31,7 @@
 #
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 
 from oasis_drivers.nodes.system_monitor_node import SystemMonitorNode
 
@@ -40,14 +41,12 @@ from oasis_drivers.nodes.system_monitor_node import SystemMonitorNode
 ################################################################################
 
 
-def main(args=None) -> None:
-    rclpy.init(args=args)
-
-    monitor = SystemMonitorNode()
-
-    try:
-        rclpy.spin(monitor)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        monitor.stop()
+def main(args: list[str] | None = None) -> None:
+    with rclpy.init(args=args):
+        monitor: SystemMonitorNode = SystemMonitorNode()
+        try:
+            rclpy.spin(monitor)
+        except (KeyboardInterrupt, ExternalShutdownException):
+            pass
+        finally:
+            monitor.stop()
