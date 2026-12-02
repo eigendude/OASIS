@@ -98,9 +98,11 @@ class LightingManager:
             srv_name=SET_RGB_SERVICE,
         )
 
-        # Reliable listener QOS profile for subscribers
-        qos_profile: rclpy.qos.QoSProfile = (
-            rclpy.qos.QoSPresetProfiles.SYSTEM_DEFAULT.value
+        # Accept the burst of retained per-light reports when control starts
+        qos_profile: rclpy.qos.QoSProfile = rclpy.qos.QoSProfile(
+            history=rclpy.qos.HistoryPolicy.KEEP_ALL,
+            reliability=rclpy.qos.ReliabilityPolicy.RELIABLE,
+            durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
         )
 
         # Subscribers
@@ -149,7 +151,11 @@ class LightingManager:
             # Light reported all-zero -> remove from active, record OFF time
             if entity_id in self._active_lights:
                 self._active_lights.remove(entity_id)
-            self._last_turned_off[entity_id] = datetime.now()
+            # Replaying an old OFF report must not restart the force-off timer
+            reported_at: datetime = datetime.fromtimestamp(
+                msg.header.stamp.sec + msg.header.stamp.nanosec / 1_000_000_000
+            )
+            self._last_turned_off[entity_id] = min(reported_at, datetime.now())
 
     def _update_active_lights(self) -> None:
         """
