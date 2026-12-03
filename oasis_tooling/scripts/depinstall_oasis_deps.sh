@@ -248,8 +248,9 @@ done
 
 apply_dependency_patches() {
   local repository="$1"
+  local patch_directory="${2:-${repository##*/}}"
   local dependency_patch
-  for dependency_patch in "${CONFIG_DIRECTORY}/${repository##*/}/"*.patch; do
+  for dependency_patch in "${CONFIG_DIRECTORY}/${patch_directory}/"*.patch; do
     patch -p1 --reject-file=/dev/null --no-backup-if-mismatch \
       --directory="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${repository}" \
       < "${dependency_patch}"
@@ -259,12 +260,14 @@ apply_dependency_patches() {
 # Apply the upstream patch on a detached HEAD so master stays clean for vcs import
 (
   cd "${OASIS_DEPENDS_SOURCE_DIRECTORY}/ros-perception/ffmpeg_image_transport"
+  patch_dir="${CONFIG_DIRECTORY}/ffmpeg_image_transport"
   git checkout --detach origin/master
   if ! git -c user.name="OASIS dependency installer" -c user.email=oasis@localhost \
-    am --committer-date-is-author-date "${CONFIG_DIRECTORY}/ffmpeg_image_transport/"*.patch; then
+    am --committer-date-is-author-date "${patch_dir}/0001-Keep-the-default-bitrate-for-unconfigured-camera-streams.patch"; then
     git am --abort
     exit 1
   fi
+  git apply "${patch_dir}/0002-Expose-VAAPI-RGB-conversion.patch"
 )
 
 # Preserve the pixel type for opposite-endian depth images
@@ -272,6 +275,9 @@ apply_dependency_patches ros-perception/vision_opencv
 
 # Keep background subtraction headless on both platforms
 apply_dependency_patches ros-perception/bgslibrary
+
+# Enable packed RGB conversion in the VAAPI encoder on both platforms
+apply_dependency_patches ros-perception/ffmpeg_encoder_decoder ffmpeg_encoder_decoder_common
 
 # Register both libraries with ament and export libfreenect2's static link flags
 apply_dependency_patches depends/libcec

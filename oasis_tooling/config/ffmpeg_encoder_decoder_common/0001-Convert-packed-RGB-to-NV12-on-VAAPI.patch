@@ -1,0 +1,319 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0974fe8..64ddbec 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -51,6 +51,8 @@ pkg_check_modules(LIBAV REQUIRED IMPORTED_TARGET
+     libswscale
+     libavutil)
+ 
++pkg_check_modules(AVFILTER REQUIRED IMPORTED_TARGET libavfilter)
++
+ if(LIBAV_libavcodec_VERSION VERSION_GREATER_EQUAL 60.0.0)
+   add_definitions(-DUSE_AV_FLAGS)
+ endif()
+@@ -62,6 +64,7 @@ endif()
+ add_library(${PROJECT_NAME}
+   SHARED
+   src/encoder.cpp
++  src/vaapi_rgb_converter.cpp
+   src/decoder.cpp
+   src/utils.cpp
+   src/tdiff.cpp)
+@@ -72,6 +75,7 @@ target_include_directories(${PROJECT_NAME}
+     $<INSTALL_INTERFACE:include>)
+ 
+ target_link_libraries(${PROJECT_NAME}
++  PRIVATE PkgConfig::AVFILTER
+   PUBLIC
+     opencv_imgproc
+     PkgConfig::LIBAV
+diff --git a/include/ffmpeg_encoder_decoder/encoder.hpp b/include/ffmpeg_encoder_decoder/encoder.hpp
+index ca7f34d..91a724b 100644
+--- a/include/ffmpeg_encoder_decoder/encoder.hpp
++++ b/include/ffmpeg_encoder_decoder/encoder.hpp
+@@ -40,6 +40,7 @@ extern "C" {
+ 
+ namespace ffmpeg_encoder_decoder
+ {
++class VaapiRgbConverter;
+ /**
+  * \brief Encodes ROS image messages via libav (ffmpeg).
+  * 
+@@ -115,6 +116,12 @@ public:
+    * \param encoder name of the libav encoder, e.g. libx264, hevc_nvenc etc
+    */
+   void setEncoder(const std::string & encoder_name);
++  /// Upload packed RGB and convert to NV12 on a VAAPI device when available
++  void setVaapiRgbConversion(bool enabled)
++  {
++    Lock lock(mutex_);
++    vaapiRgbConversion_ = enabled;
++  }
+   /**
+    * \brief adds AVOption setting to list of options to be applied before opening the encoder
+    * \param key   name of AVOption to set, e.g. "preset"
+@@ -395,6 +402,8 @@ private:
+   // ------ libav state
+   AVCodecContext * codecContext_{nullptr};
+   AVBufferRef * hwDeviceContext_{nullptr};
++  bool vaapiRgbConversion_{false};
++  std::unique_ptr<VaapiRgbConverter> rgbConverter_;
+   AVFrame * frame_{nullptr};
+   AVFrame * hw_frame_{nullptr};
+   AVPacket * packet_{nullptr};
+diff --git a/package.xml b/package.xml
+index 700c71f..6aa305d 100644
+--- a/package.xml
++++ b/package.xml
+@@ -15,6 +15,7 @@
+   <depend>cv_bridge</depend>
+   <depend>ffmpeg</depend>
+   <depend>libavdevice-dev</depend>
++  <depend>libavfilter-dev</depend>
+   <depend>libopencv-imgproc-dev</depend>
+   <depend>rclcpp</depend>
+   <depend>sensor_msgs</depend>
+diff --git a/src/encoder.cpp b/src/encoder.cpp
+index e939deb..dc7d431 100644
+--- a/src/encoder.cpp
++++ b/src/encoder.cpp
+@@ -15,6 +15,8 @@
+ 
+ #include <ffmpeg_encoder_decoder/encoder.hpp>
+ 
++#include "vaapi_rgb_converter.hpp"
++
+ #ifdef USE_CV_BRIDGE_HPP
+ #include <cv_bridge/cv_bridge.hpp>
+ #else
+@@ -53,14 +55,6 @@ void Encoder::setEncoder(const std::string & n)
+ 
+ std::string Encoder::findCodec(const std::string & encoder) { return (utils::find_codec(encoder)); }
+ 
+-static void free_frame(AVFrame ** frame)
+-{
+-  if (*frame) {
+-    av_free(*frame);
+-    *frame = nullptr;
+-  }
+-}
+-
+ void Encoder::closeCodec()
+ {
+   if (codecContext_) {
+@@ -68,9 +62,10 @@ void Encoder::closeCodec()
+     // avcodec_close(codecContext_);
+     codecContext_ = nullptr;
+   }
+-  free_frame(&frame_);
+-  free_frame(&hw_frame_);
+-  free_frame(&wrapperFrame_);
++  av_frame_free(&frame_);
++  av_frame_free(&hw_frame_);
++  av_frame_free(&wrapperFrame_);
++  rgbConverter_.reset();
+ 
+   if (packet_) {
+     av_packet_free(&packet_);  // also unreferences the packet
+@@ -270,6 +265,22 @@ void Encoder::doOpenCodec(int width, int height, const std::string & origEncodin
+   RCLCPP_INFO_STREAM(logger_, "av_source_pixel_format: " << utils::pix(codecContext_->sw_pix_fmt));
+   RCLCPP_INFO_STREAM(logger_, "encoder (hw) format:    " << utils::pix(codecContext_->pix_fmt));
+ 
++  if (
++    vaapiRgbConversion_ && hwDevType == AV_HWDEVICE_TYPE_VAAPI && usesHardwareFrames_ &&
++    codecContext_->sw_pix_fmt == AV_PIX_FMT_NV12 &&
++    (cvBridgeTargetFormat_ == "rgb8" || cvBridgeTargetFormat_ == "bgr8")) {
++    try {
++      auto converter = std::make_unique<VaapiRgbConverter>();
++      auto * pool = converter->initialize(hwDeviceContext_, width, height, timeBase_);
++      av_buffer_unref(&codecContext_->hw_frames_ctx);
++      codecContext_->hw_frames_ctx = pool;
++      rgbConverter_ = std::move(converter);
++      RCLCPP_INFO(logger_, "VAAPI RGB conversion: packed rgba upload -> NV12");
++    } catch (const std::runtime_error & e) {
++      RCLCPP_WARN(logger_, "Using software RGB conversion: %s", e.what());
++    }
++  }
++
+   err = avcodec_open2(codecContext_, codec, NULL);
+   utils::check_for_err("cannot open codec " + encoder_, err);
+ 
+@@ -286,13 +297,11 @@ void Encoder::doOpenCodec(int width, int height, const std::string & origEncodin
+   }
+   frame_->width = width;
+   frame_->height = height;
+-  frame_->format = codecContext_->sw_pix_fmt;
+-  // allocate image for frame
+-  err = av_image_alloc(
+-    frame_->data, frame_->linesize, width, height, static_cast<AVPixelFormat>(frame_->format), 64);
++  frame_->format = rgbConverter_ ? AV_PIX_FMT_RGBA : codecContext_->sw_pix_fmt;
++  err = av_frame_get_buffer(frame_, 64);
+   utils::check_for_err("cannot alloc image", err);
+ 
+-  if (usesHardwareFrames_) {
++  if (usesHardwareFrames_ && !rgbConverter_) {
+     err = av_hwframe_get_buffer(codecContext_->hw_frames_ctx, hw_frame_, 0);
+     utils::check_for_err("cannot get hw frame buffer", err);
+     if (!hw_frame_->hw_frames_ctx) {
+@@ -386,6 +395,14 @@ void Encoder::doEncodeImage(const cv::Mat & img, const Header & header, const rc
+     wrapperFrame_->data, wrapperFrame_->linesize, &(img.data[0]),
+     static_cast<AVPixelFormat>(wrapperFrame_->format), wrapperFrame_->width, wrapperFrame_->height,
+     1 /* alignment, could be better*/);
++  if (rgbConverter_) {
++    wrapperFrame_->linesize[0] = static_cast<int>(img.step[0]);
++  }
++  const int writable = av_frame_make_writable(frame_);
++  if (writable < 0) {
++    RCLCPP_ERROR_STREAM(logger_, "cannot prepare writable encoder input: " << utils::err(writable));
++    return;
++  }
+   sws_scale(
+     swsContext_, wrapperFrame_->data, wrapperFrame_->linesize, 0,  // src
+     codecContext_->height, frame_->data, frame_->linesize);        // dest
+@@ -396,16 +413,24 @@ void Encoder::doEncodeImage(const cv::Mat & img, const Header & header, const rc
+   }
+ 
+   frame_->pts = pts_++;  //
+-  ptsToStamp_.insert(PTSMap::value_type(frame_->pts, {header.stamp, header.frame_id}));
+-
+   int ret;
+-  if (usesHardwareFrames_) {
++  if (rgbConverter_) {
++    try {
++      rgbConverter_->convert(frame_, hw_frame_);
++    } catch (const std::runtime_error & e) {
++      RCLCPP_ERROR(logger_, "VAAPI RGB conversion failed: %s", e.what());
++      return;
++    }
++  } else if (usesHardwareFrames_) {
+     ret = av_hwframe_transfer_data(hw_frame_, frame_, 0);  // from software -> hardware frame
+     utils::check_for_err("error while copying frame to hw", ret);
+     hw_frame_->pts = frame_->pts;
+   }
+ 
+   ret = avcodec_send_frame(codecContext_, usesHardwareFrames_ ? hw_frame_ : frame_);
++  if (ret == 0) {
++    ptsToStamp_.insert(PTSMap::value_type(frame_->pts, {header.stamp, header.frame_id}));
++  }
+   if (measurePerformance_) {
+     t3 = rclcpp::Clock().now();
+     tdiffSendFrame_.update((t3 - t2).seconds());
+diff --git a/src/vaapi_rgb_converter.cpp b/src/vaapi_rgb_converter.cpp
+new file mode 100644
+index 0000000..d712434
+--- /dev/null
++++ b/src/vaapi_rgb_converter.cpp
+@@ -0,0 +1,76 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0
++
++#include "vaapi_rgb_converter.hpp"
++
++#include <ffmpeg_encoder_decoder/utils.hpp>
++#include <sstream>
++#include <stdexcept>
++
++extern "C" {
++#include <libavfilter/buffersink.h>
++#include <libavfilter/buffersrc.h>
++}
++
++namespace ffmpeg_encoder_decoder
++{
++VaapiRgbConverter::~VaapiRgbConverter() { avfilter_graph_free(&graph_); }
++
++AVFilterContext * VaapiRgbConverter::addFilter(
++  const char * name, const char * args, AVBufferRef * device)
++{
++  const AVFilter * filter = avfilter_get_by_name(name);
++  if (!filter) {
++    throw std::runtime_error(std::string("missing FFmpeg filter: ") + name);
++  }
++  auto * ctx = avfilter_graph_alloc_filter(graph_, filter, name);
++  if (!ctx) {
++    throw std::runtime_error(std::string("cannot allocate FFmpeg filter: ") + name);
++  }
++  if (device) {
++    ctx->hw_device_ctx = av_buffer_ref(device);
++    if (!ctx->hw_device_ctx) {
++      throw std::runtime_error("cannot reference VAAPI device");
++    }
++  }
++  utils::check_for_err(name, avfilter_init_str(ctx, args));
++  return ctx;
++}
++
++AVBufferRef * VaapiRgbConverter::initialize(
++  AVBufferRef * device, int width, int height, AVRational time_base)
++{
++  graph_ = avfilter_graph_alloc();
++  if (!graph_) {
++    throw std::runtime_error("cannot allocate VAAPI filter graph");
++  }
++  graph_->nb_threads = 1;
++  std::ostringstream args;
++  args << "video_size=" << width << "x" << height << ":pix_fmt=rgba:time_base=" << time_base.num
++       << "/" << time_base.den << ":pixel_aspect=1/1";
++  source_ = addFilter("buffer", args.str().c_str());
++  auto * upload = addFilter("hwupload", nullptr, device);
++  // Match swscale's default SD matrix and limited-range NV12
++  auto * scale =
++    addFilter("scale_vaapi", "format=nv12:out_color_matrix=smpte170m:out_range=limited");
++  sink_ = addFilter("buffersink", nullptr);
++  utils::check_for_err("link RGB upload", avfilter_link(source_, 0, upload, 0));
++  utils::check_for_err("link VAAPI conversion", avfilter_link(upload, 0, scale, 0));
++  utils::check_for_err("link NV12 output", avfilter_link(scale, 0, sink_, 0));
++  utils::check_for_err("configure VAAPI conversion", avfilter_graph_config(graph_, nullptr));
++  auto * pool = av_buffersink_get_hw_frames_ctx(sink_);
++  auto * ref = pool ? av_buffer_ref(pool) : nullptr;
++  if (!ref) {
++    throw std::runtime_error("missing VAAPI NV12 output surface pool");
++  }
++  return ref;
++}
++
++void VaapiRgbConverter::convert(AVFrame * packed, AVFrame * nv12)
++{
++  av_frame_unref(nv12);
++  utils::check_for_err(
++    "queue packed RGB", av_buffersrc_add_frame_flags(source_, packed, AV_BUFFERSRC_FLAG_KEEP_REF));
++  utils::check_for_err("receive VAAPI NV12 surface", av_buffersink_get_frame(sink_, nv12));
++}
++}  // namespace ffmpeg_encoder_decoder
+diff --git a/src/vaapi_rgb_converter.hpp b/src/vaapi_rgb_converter.hpp
+new file mode 100644
+index 0000000..35b60ae
+--- /dev/null
++++ b/src/vaapi_rgb_converter.hpp
+@@ -0,0 +1,31 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0
++
++#ifndef VAAPI_RGB_CONVERTER_HPP_
++#define VAAPI_RGB_CONVERTER_HPP_
++
++#include <cstdint>
++
++extern "C" {
++#include <libavfilter/avfilter.h>
++#include <libavutil/frame.h>
++}
++
++namespace ffmpeg_encoder_decoder
++{
++class VaapiRgbConverter
++{
++public:
++  ~VaapiRgbConverter();
++  // Configure packed RGB upload and return a reference to the NV12 surface pool
++  AVBufferRef * initialize(AVBufferRef * device, int width, int height, AVRational time_base);
++  void convert(AVFrame * packed, AVFrame * nv12);
++
++private:
++  AVFilterContext * addFilter(const char * name, const char * args, AVBufferRef * device = nullptr);
++  AVFilterGraph * graph_{nullptr};
++  AVFilterContext * source_{nullptr};
++  AVFilterContext * sink_{nullptr};
++};
++}  // namespace ffmpeg_encoder_decoder
++#endif  // VAAPI_RGB_CONVERTER_HPP_
