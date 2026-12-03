@@ -227,8 +227,9 @@ done
 
 apply_dependency_patches() {
   local repository="$1"
+  local patch_directory="${2:-${repository##*/}}"
   local dependency_patch
-  for dependency_patch in "${CONFIG_DIRECTORY}/${repository##*/}/"*.patch; do
+  for dependency_patch in "${CONFIG_DIRECTORY}/${patch_directory}/"*.patch; do
     patch -p1 --reject-file=/dev/null --no-backup-if-mismatch \
       --directory="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${repository}" \
       < "${dependency_patch}"
@@ -237,6 +238,12 @@ apply_dependency_patches() {
 
 # Keep background subtraction headless on both platforms
 apply_dependency_patches ros-perception/bgslibrary
+
+# Preserve FFmpeg's default when the publisher has no bit rate override
+apply_dependency_patches ros-perception/ffmpeg_image_transport
+
+# Forward camera JPEGs through the configured compressed transport publisher
+apply_dependency_patches ros-perception/image_transport_plugins compressed_image_transport
 
 # Register both libraries with ament and export libfreenect2's static link flags
 apply_dependency_patches depends/libcec
@@ -253,7 +260,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     apply_dependency_patches "${repository}"
   done
 else
-  # libcamera can report array-valued controls on Linux
+  # Apply the Linux libcamera driver patches
   apply_dependency_patches ros-perception/camera_ros
 fi
 

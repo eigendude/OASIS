@@ -1,0 +1,228 @@
+Accept camera-supplied JPEGs and request other representations on demand.
+
+diff --git a/image_transport/include/image_transport/camera_publisher.hpp b/image_transport/include/image_transport/camera_publisher.hpp
+index 8eb9e04..c7838df 100644
+--- a/image_transport/include/image_transport/camera_publisher.hpp
++++ b/image_transport/include/image_transport/camera_publisher.hpp
+@@ -38,6 +38,7 @@
+ #include "sensor_msgs/msg/image.hpp"
+ #include "sensor_msgs/msg/camera_info.hpp"
+ 
++#include "image_transport/jpeg_source.hpp"
+ #include "image_transport/node_interfaces.hpp"
+ #include "image_transport/single_subscriber_publisher.hpp"
+ #include "image_transport/visibility_control.hpp"
+@@ -154,6 +155,24 @@ public:
+     sensor_msgs::msg::CameraInfo::UniquePtr info,
+     rclcpp::Time stamp) const;
+ 
++  /// Forward an existing JPEG with its matching calibration. Supply raw pixels
++  /// on demand when other subscribed transports also need this capture.
++  void publish(
++    const sensor_msgs::msg::CompressedImage::ConstSharedPtr & jpeg,
++    const sensor_msgs::msg::CameraInfo & info, const RawImageSource & raw = {}) const
++  {
++    publish([&jpeg]() {return jpeg;}, raw, info);
++  }
++
++  /// Publish a camera-supplied JPEG wherever supported, and raw pixels elsewhere.
++  /// Each nonempty supplier is called synchronously at most once, on demand.
++  /// If JPEG is unavailable, subscribed transports fall back to the raw supplier.
++  /// Both images must carry the acquisition header in info.
++  IMAGE_TRANSPORT_PUBLIC
++  void publish(
++    const JpegSource & jpeg, const RawImageSource & raw,
++    const sensor_msgs::msg::CameraInfo & info) const;
++
+   /*!
+    * \brief Shutdown the advertisements associated with this Publisher.
+    */
+diff --git a/image_transport/include/image_transport/jpeg_source.hpp b/image_transport/include/image_transport/jpeg_source.hpp
+new file mode 100644
+index 0000000..6949f4e
+--- /dev/null
++++ b/image_transport/include/image_transport/jpeg_source.hpp
+@@ -0,0 +1,59 @@
++// Copyright (c) 2026, Garrett Brown
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++//    * Redistributions of source code must retain the above copyright
++//      notice, this list of conditions and the following disclaimer.
++//
++//    * Redistributions in binary form must reproduce the above copyright
++//      notice, this list of conditions and the following disclaimer in the
++//      documentation and/or other materials provided with the distribution.
++//
++//    * Neither the name of the Willow Garage nor the names of its
++//      contributors may be used to endorse or promote products derived from
++//      this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++// POSSIBILITY OF SUCH DAMAGE.
++
++#ifndef IMAGE_TRANSPORT__JPEG_SOURCE_HPP_
++#define IMAGE_TRANSPORT__JPEG_SOURCE_HPP_
++
++#include <functional>
++
++#include "sensor_msgs/msg/compressed_image.hpp"
++#include "sensor_msgs/msg/image.hpp"
++#include "image_transport/visibility_control.hpp"
++
++namespace image_transport
++{
++
++/// Synchronous suppliers for two representations of the same capture.
++/// A null result means that representation is unavailable for this frame.
++using JpegSource = std::function<sensor_msgs::msg::CompressedImage::ConstSharedPtr ()>;
++using RawImageSource = std::function<sensor_msgs::msg::Image::ConstSharedPtr ()>;
++
++/// Optional interface for plugins which can forward a complete JPEG frame.
++/// Kept separate from PublisherPlugin so existing plugin binaries still load.
++class IMAGE_TRANSPORT_PUBLIC JpegPublisherPlugin
++{
++public:
++  virtual ~JpegPublisherPlugin();
++  /// True when the current transport configuration accepts source JPEG bytes.
++  virtual bool acceptsJpeg() const = 0;
++  virtual void publishJpeg(const sensor_msgs::msg::CompressedImage & jpeg) const = 0;
++};
++
++}  // namespace image_transport
++
++#endif  // IMAGE_TRANSPORT__JPEG_SOURCE_HPP_
+diff --git a/image_transport/include/image_transport/publisher.hpp b/image_transport/include/image_transport/publisher.hpp
+index a51d44a..849c883 100644
+--- a/image_transport/include/image_transport/publisher.hpp
++++ b/image_transport/include/image_transport/publisher.hpp
+@@ -39,6 +39,7 @@
+ 
+ #include "image_transport/exception.hpp"
+ #include "image_transport/loader_fwds.hpp"
++#include "image_transport/jpeg_source.hpp"
+ #include "image_transport/node_interfaces.hpp"
+ #include "image_transport/single_subscriber_publisher.hpp"
+ #include "image_transport/visibility_control.hpp"
+@@ -120,6 +121,12 @@ public:
+   IMAGE_TRANSPORT_PUBLIC
+   void publish(sensor_msgs::msg::Image::UniquePtr message) const;
+ 
++  /// Publish a camera-supplied JPEG wherever supported, and raw pixels elsewhere.
++  /// Each nonempty supplier is called synchronously at most once, on demand.
++  /// If JPEG is unavailable, subscribed transports fall back to the raw supplier.
++  IMAGE_TRANSPORT_PUBLIC
++  void publish(const JpegSource & jpeg, const RawImageSource & raw) const;
++
+   /*!
+    * \brief Shutdown the advertisements associated with this Publisher.
+    */
+diff --git a/image_transport/include/image_transport/simple_publisher_plugin.hpp b/image_transport/include/image_transport/simple_publisher_plugin.hpp
+index e65d94a..13244bc 100644
+--- a/image_transport/include/image_transport/simple_publisher_plugin.hpp
++++ b/image_transport/include/image_transport/simple_publisher_plugin.hpp
+@@ -147,6 +147,12 @@ protected:
+ 
+   typedef typename rclcpp::Publisher<M>::SharedPtr PublisherT;
+ 
++  /// Publish an already prepared message on this plugin's advertised topic.
++  void publishTransportMessage(const M & message) const
++  {
++    simple_impl_->pub_->publish(message);
++  }
++
+   //! Generic function for publishing the internal message type.
+   typedef std::function<void (const M &)> PublishFn;
+ 
+diff --git a/image_transport/src/camera_publisher.cpp b/image_transport/src/camera_publisher.cpp
+index 2777d3c..7fe2f97 100644
+--- a/image_transport/src/camera_publisher.cpp
++++ b/image_transport/src/camera_publisher.cpp
+@@ -109,7 +109,7 @@ CameraPublisher::CameraPublisher(
+   impl_->info_pub_ = rclcpp::create_publisher<sensor_msgs::msg::CameraInfo>(
+     parameters_interface,
+     topics_interface,
+-    info_topic, custom_qos);
++    info_topic, custom_qos, pub_options);
+ }
+ 
+ size_t CameraPublisher::getNumSubscribers() const
+@@ -223,6 +223,20 @@ void CameraPublisher::publish(
+   impl_->info_pub_->publish(std::move(info));
+ }
+ 
++void CameraPublisher::publish(
++  const JpegSource & jpeg, const RawImageSource & raw,
++  const sensor_msgs::msg::CameraInfo & info) const
++{
++  if (!impl_ || !impl_->isValid()) {
++    RCLCPP_FATAL(
++      rclcpp::get_logger("image_transport"), "Call to publish() on an invalid CameraPublisher");
++    return;
++  }
++
++  impl_->image_pub_.publish(jpeg, raw);
++  impl_->info_pub_->publish(info);
++}
++
+ void CameraPublisher::shutdown()
+ {
+   if (impl_) {
+diff --git a/image_transport/src/publisher.cpp b/image_transport/src/publisher.cpp
+index 00472ca..079e28f 100644
+--- a/image_transport/src/publisher.cpp
++++ b/image_transport/src/publisher.cpp
+@@ -244,6 +244,43 @@ void Publisher::publish(sensor_msgs::msg::Image::UniquePtr message) const
+   }
+ }
+ 
++JpegPublisherPlugin::~JpegPublisherPlugin() = default;
++
++void Publisher::publish(const JpegSource & jpeg, const RawImageSource & raw) const
++{
++  if (!impl_ || !impl_->isValid()) {
++    RCLCPP_FATAL(
++      rclcpp::get_logger("image_transport"), "Call to publish() on an invalid Publisher");
++    return;
++  }
++
++  std::optional<sensor_msgs::msg::CompressedImage::ConstSharedPtr> encoded;
++  std::optional<sensor_msgs::msg::Image::ConstSharedPtr> pixels;
++  for (const auto & pub : impl_->publishers_) {
++    if (pub->getNumSubscribers() == 0) {
++      continue;
++    }
++    auto * passthrough = dynamic_cast<JpegPublisherPlugin *>(pub.get());
++    if (jpeg && passthrough && passthrough->acceptsJpeg()) {
++      if (!encoded) {
++        encoded = jpeg();
++      }
++      if (*encoded && !(*encoded)->data.empty()) {
++        passthrough->publishJpeg(**encoded);
++        continue;
++      }
++    }
++    if (raw) {
++      if (!pixels) {
++        pixels = raw();
++      }
++      if (*pixels) {
++        pub->publishPtr(*pixels);
++      }
++    }
++  }
++}
++
+ void Publisher::shutdown()
+ {
+   if (impl_) {
