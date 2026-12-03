@@ -94,7 +94,13 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   COLCON_FLAGS+=" --continue-on-error"
 else
   # nanobind uses FindPython; ament uses FindPython3 for its install path
-  COLCON_FLAGS+=" -DPython_EXECUTABLE=${PYTHON_BASE_EXECUTABLE} -DPython3_EXECUTABLE=${PYTHON_BASE_EXECUTABLE}"
+  nanobind_cmake_dir=$(PYTHONPATH="${NANOBIND_DIRECTORY}" \
+    "${PYTHON_BASE_EXECUTABLE}" -m nanobind --cmake_dir)
+  COLCON_FLAGS+=" \
+    -DPython_EXECUTABLE=${PYTHON_BASE_EXECUTABLE} \
+    -DPython3_EXECUTABLE=${PYTHON_BASE_EXECUTABLE} \
+    -Dnanobind_DIR=${nanobind_cmake_dir} \
+  "
 fi
 
 # Uncomment these to force building in serial

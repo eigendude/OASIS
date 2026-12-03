@@ -46,6 +46,10 @@ fi
 # Package definitions
 #
 
+# C++ bindings for rolling cv_bridge, also used with the system Python
+NANOBIND_VERSION=3.1.0
+NANOBIND_DIRECTORY="${BUILD_DIRECTORY}/nanobind"
+
 # libfreenect2 source directory
 LIBFREENECT2_SOURCE_DIRECTORY="${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/libfreenect2"
 
