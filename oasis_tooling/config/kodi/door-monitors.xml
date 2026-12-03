@@ -18,15 +18,15 @@
           <serial>N5H01634SL0</serial>
         </monitorspec>
         <mode>
-          <width>1280</width>
-          <height>720</height>
-          <rate>60.000</rate>
+          <width>2560</width>
+          <height>1440</height>
+          <rate>59.951</rate>
         </mode>
       </monitor>
     </logicalmonitor>
     <logicalmonitor>
-      <x>720</x>
-      <y>80</y>
+      <x>1440</x>
+      <y>1061</y>
       <scale>1</scale>
       <monitor>
         <monitorspec>

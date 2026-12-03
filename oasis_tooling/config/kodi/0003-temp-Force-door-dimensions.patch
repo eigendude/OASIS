@@ -4,6 +4,10 @@ Date: Mon, 10 Jun 2024 02:25:59 -0700
 Subject: [PATCH 3/3] [temp] Force door dimensions
 
 ---
+ xbmc/application/Application.cpp            | 25 ++-------------------
+ xbmc/windowing/wayland/WinSystemWayland.cpp |  2 +-
+ 2 files changed, 3 insertions(+), 24 deletions(-)
+
 diff --git a/xbmc/application/Application.cpp b/xbmc/application/Application.cpp
 index d2535971cd..d866fc6568 100644
 --- a/xbmc/application/Application.cpp
@@ -27,7 +31,7 @@ index d2535971cd..d866fc6568 100644
    // update the window resolution
    const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
 -  CServiceBroker::GetWinSystem()->SetWindowResolution(settings->GetInt(CSettings::SETTING_WINDOW_WIDTH), settings->GetInt(CSettings::SETTING_WINDOW_HEIGHT));
-+  CServiceBroker::GetWinSystem()->SetWindowResolution(720 + 1920, 1280);
++  CServiceBroker::GetWinSystem()->SetWindowResolution(1440 + 1920, 2560);
  
 -  if (CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_startFullScreen && CDisplaySettings::GetInstance().GetCurrentResolution() == RES_WINDOW)
 -  {
@@ -47,61 +51,18 @@ index d2535971cd..d866fc6568 100644
    {
      return false;
 diff --git a/xbmc/windowing/wayland/WinSystemWayland.cpp b/xbmc/windowing/wayland/WinSystemWayland.cpp
+index ce0d4d4700..195362bc39 100644
 --- a/xbmc/windowing/wayland/WinSystemWayland.cpp
 +++ b/xbmc/windowing/wayland/WinSystemWayland.cpp
-@@ -334,6 +334,10 @@
-   }
-   // Assume we're active on startup until someone tells us otherwise
-   m_shellSurfaceState.set(IShellSurface::STATE_ACTIVATED);
-+  // Let the compositor upscale a half-resolution buffer across both displays.
-+  if (!fullScreen && m_viewport)
-+    m_scale = 0.5;
-+
-   // Try with this resolution if compositor does not say otherwise
-   UpdateSizeVariables({res.iWidth, res.iHeight}, m_scale, m_shellSurfaceState, false);
-
-@@ -362,6 +366,9 @@
-
-   // Apply window decorations if necessary
-   m_windowDecorator->SetState(m_configuredSize, m_scale, m_shellSurfaceState);
-+
-+  if (!fullScreen && m_viewport)
-+    ApplyBufferScale();
-
-   // Set initial opaque region and window geometry
-   ApplyOpaqueRegion();
-@@ -688,7 +695,10 @@
-     CLog::LogF(LOGDEBUG, "Directly setting windowed size {}x{} on Kodi request", res.iWidth,
-                res.iHeight);
-     // Kodi is directly setting window size, apply
--    auto updateResult = UpdateSizeVariables({res.iWidth, res.iHeight}, m_scale, m_shellSurfaceState, false);
-+    CSizeInt size{res.iWidth, res.iHeight};
-+    if (!fullScreen && m_viewport)
-+      size = m_surfaceSize;
-+    auto updateResult = UpdateSizeVariables(size, m_scale, m_shellSurfaceState, false);
-     ApplySizeUpdate(updateResult);
-   }
-
-@@ -820,7 +830,10 @@
+@@ -731,7 +731,7 @@ void CWinSystemWayland::ProcessMessages()
      }
    }
-
+ 
 -  if (lastConfigureMessage)
-+  if (m_viewport && CDisplaySettings::GetInstance().GetCurrentResolution() == RES_WINDOW)
-+    newScale = m_scale;
-+
 +  if (lastConfigureMessage && CDisplaySettings::GetInstance().GetCurrentResolution() != RES_WINDOW)
    {
      if (skippedConfigures > 0)
      {
-@@ -1272,6 +1285,7 @@
-
-   auto& seatInst = newSeatEmplace.first->second;
-   m_seatInputProcessing->AddSeat(seatInst.get());
-+  m_seatInputProcessing->SetCoordinateScale(m_scale);
-   m_windowDecorator->AddSeat(seatInst.get());
- }
-
 -- 
 2.43.0
 
