@@ -169,7 +169,6 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
 
   brew install \
     boost \
-    boost-python3 \
     glew \
     glfw \
     googletest \
