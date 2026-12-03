@@ -207,6 +207,10 @@ echo "Downloading ROS 2 source code..."
   vcs import --force "${ROS2_SOURCE_DIRECTORY}" < ros2.repos
 )
 
+# Allow camera publishers to supply their native JPEG alongside lazy raw pixels
+patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros-perception/image_common" \
+  < "${CONFIG_DIRECTORY}/image_common/0001-Allow-camera-supplied-JPEG-frames.patch"
+
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros/class_loader" \
     < "${CONFIG_DIRECTORY}/class_loader/0001-Keep-console-bridge-alive-through-loader-teardown.patch"

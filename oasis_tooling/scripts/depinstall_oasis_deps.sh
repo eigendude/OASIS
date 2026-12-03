@@ -279,6 +279,9 @@ apply_dependency_patches ros-perception/bgslibrary
 # Enable packed RGB conversion in the VAAPI encoder on both platforms
 apply_dependency_patches ros-perception/ffmpeg_encoder_decoder ffmpeg_encoder_decoder_common
 
+# Forward camera JPEGs through the configured compressed transport publisher
+apply_dependency_patches ros-perception/image_transport_plugins compressed_image_transport
+
 # Register both libraries with ament and export libfreenect2's static link flags
 apply_dependency_patches depends/libcec
 apply_dependency_patches depends/libfreenect2
