@@ -18,6 +18,7 @@ from launch.launch_description import LaunchDescription
 
 from oasis_drivers.hardware.kinect import intel_gpu_index
 from oasis_drivers.hardware.kinect import kinect_opencl_device
+from oasis_drivers.hardware.kinect import supports_opencl_registration
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions
 
 
@@ -44,16 +45,39 @@ def test_device_indices_include_unavailable_and_cpu_devices() -> None:
     assert intel_gpu_index(report) == 3
 
 
-@pytest.mark.parametrize("device", [None, 2])
-def test_kinect_launch_sets_both_backends(device: int | None) -> None:
+@pytest.mark.parametrize(
+    ("device", "registration", "depth_method", "reg_method"),
+    [
+        (None, True, "cpu", "cpu"),
+        (2, False, "opencl", "cpu"),
+        (2, True, "opencl", "opencl"),
+    ],
+)
+def test_kinect_launch_sets_both_backends(
+    device: int | None, registration: bool, depth_method: str, reg_method: str
+) -> None:
     prefix: str = "oasis_drivers.launch.driver_descriptions"
-    with patch(f"{prefix}.kinect_opencl_device", return_value=device):
-        with patch(f"{prefix}.Node") as node:
-            DriverDescriptions.add_kinect_v2(Mock(spec=LaunchDescription), "hallway")
+    with (
+        patch(f"{prefix}.kinect_opencl_device", return_value=device),
+        patch(f"{prefix}.supports_opencl_registration", return_value=registration),
+        patch(f"{prefix}.Node") as node,
+    ):
+        DriverDescriptions.add_kinect_v2(Mock(spec=LaunchDescription), "hallway")
     settings: dict[str, str | int] = node.call_args.kwargs["parameters"][0]
-    method: str = "cpu" if device is None else "opencl"
-    assert settings["depth_method"] == settings["reg_method"] == method
-    assert settings.get("depth_device") == settings.get("reg_device") == device
+    assert settings["depth_method"] == depth_method
+    assert settings["reg_method"] == reg_method
+    assert settings.get("depth_device") == device
+    assert settings.get("reg_device") == (device if reg_method == "opencl" else None)
+
+
+def test_registration_uses_the_installed_package_version(tmp_path: Path) -> None:
+    manifest: Path = tmp_path / "share/kinect2_registration/package.xml"
+    with patch.dict("os.environ", AMENT_PREFIX_PATH=str(tmp_path)):
+        assert not supports_opencl_registration()
+        manifest.parent.mkdir(parents=True)
+        for version, supported in (("0.0.1", False), ("0.0.2", True), ("0.1.0", True)):
+            manifest.write_text(f"<package><version>{version}</version></package>")
+            assert supports_opencl_registration() == supported
 
 
 def test_launch_handles_missing_sdk_and_icd(tmp_path: Path) -> None:

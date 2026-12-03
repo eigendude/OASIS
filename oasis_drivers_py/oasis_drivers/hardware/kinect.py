@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -40,18 +41,36 @@ def intel_gpu_index(report: str) -> int | None:
     return None
 
 
+def _installed_file(relative: str) -> Path | None:
+    prefixes: str = os.environ.get("AMENT_PREFIX_PATH", "")
+    for prefix in filter(None, prefixes.split(os.pathsep)):
+        path: Path = Path(prefix) / relative
+        if path.is_file():
+            return path
+    return None
+
+
+def supports_opencl_registration() -> bool:
+    """The 0.0.2 backend reads each registered frame into host-owned pixels"""
+
+    manifest: Path | None = _installed_file("share/kinect2_registration/package.xml")
+    if manifest is None:
+        return False
+    try:
+        version: str = ET.parse(manifest).findtext("version", default="")
+        parts: tuple[int, ...] = tuple(map(int, version.split(".")))
+    except (OSError, ET.ParseError, ValueError):
+        return False
+    return len(parts) == 3 and parts >= (0, 0, 2)
+
+
 def kinect_opencl_device() -> int | None:
     """Check the installed SDK and the devices visible to the launch user"""
 
     if sys.platform != "linux":
         return None
-    for prefix in filter(
-        None, os.environ.get("AMENT_PREFIX_PATH", "").split(os.pathsep)
-    ):
-        header: Path = Path(prefix) / "include/libfreenect2/config.h"
-        if header.is_file():
-            break
-    else:
+    header: Path | None = _installed_file("include/libfreenect2/config.h")
+    if header is None:
         return None
     try:
         if (

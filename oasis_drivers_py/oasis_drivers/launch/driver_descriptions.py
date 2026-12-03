@@ -19,6 +19,7 @@ from launch_ros.descriptions import ComposableNode
 from oasis_drivers.hardware.config import AvFoundationConfig
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.kinect import kinect_opencl_device
+from oasis_drivers.hardware.kinect import supports_opencl_registration
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -346,14 +347,15 @@ class DriverDescriptions:
     @staticmethod
     def add_kinect_v2(ld: LaunchDescription, zone_id: str) -> None:
         device: int | None = kinect_opencl_device()
-        method: str = "cpu" if device is None else "opencl"
         parameters: dict[str, str | int] = {
             "base_name": zone_id,
-            "depth_method": method,
-            "reg_method": method,
+            "depth_method": "cpu",
+            "reg_method": "cpu",
         }
         if device is not None:
-            parameters.update(depth_device=device, reg_device=device)
+            parameters.update(depth_method="opencl", depth_device=device)
+            if supports_opencl_registration():
+                parameters.update(reg_method="opencl", reg_device=device)
         kinect2_bridge_node: Node = Node(
             namespace=ROS_NAMESPACE,
             package="kinect2_bridge",
