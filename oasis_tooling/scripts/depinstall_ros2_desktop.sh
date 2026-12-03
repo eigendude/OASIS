@@ -207,8 +207,11 @@ echo "Downloading ROS 2 source code..."
   vcs import --force "${ROS2_SOURCE_DIRECTORY}" < ros2.repos
 )
 
-# Use the Homebrew Qt bindings and native Ogre build settings on macOS
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros/class_loader" \
+    < "${CONFIG_DIRECTORY}/class_loader/0001-Keep-console-bridge-alive-through-loader-teardown.patch"
+
+  # Use the Homebrew Qt bindings and native Ogre build settings on macOS
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros-visualization/python_qt_binding" \
     < "${CONFIG_DIRECTORY}/python_qt_binding/0001-Select-PyQt-for-the-SIP-bindings-on-macOS.patch"
   patch \
