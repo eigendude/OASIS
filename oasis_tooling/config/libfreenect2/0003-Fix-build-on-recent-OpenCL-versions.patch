@@ -1,0 +1,42 @@
+From 24e33b0f8df65b0ed2f82b00ea0c91e616f1213a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jean-Micha=C3=ABl=20Celerier?=
+ <jeanmichael.celerier@gmail.com>
+Date: Tue, 9 Apr 2024 19:35:38 -0400
+Subject: [PATCH] Fix build on recent OpenCL versions
+
+---
+ src/opencl_depth_packet_processor.cpp     | 2 ++
+ src/opencl_kde_depth_packet_processor.cpp | 2 ++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/src/opencl_depth_packet_processor.cpp b/src/opencl_depth_packet_processor.cpp
+index d8db14d..2083394 100644
+--- a/src/opencl_depth_packet_processor.cpp
++++ b/src/opencl_depth_packet_processor.cpp
+@@ -251,7 +251,9 @@ public:
+     newIrFrame();
+     newDepthFrame();
+ 
++#if !defined(CL_ICDL_VERSION)
+     const int CL_ICDL_VERSION = 2;
++#endif
+     typedef cl_int (*icdloader_func)(int, size_t, void*, size_t*);
+ #ifdef _MSC_VER
+ #pragma warning(push)
+diff --git a/src/opencl_kde_depth_packet_processor.cpp b/src/opencl_kde_depth_packet_processor.cpp
+index 98dbdff..a0d1769 100644
+--- a/src/opencl_kde_depth_packet_processor.cpp
++++ b/src/opencl_kde_depth_packet_processor.cpp
+@@ -259,7 +259,9 @@ public:
+     newIrFrame();
+     newDepthFrame();
+ 
++#if !defined(CL_ICDL_VERSION)
+     const int CL_ICDL_VERSION = 2;
++#endif
+     typedef cl_int (*icdloader_func)(int, size_t, void*, size_t*);
+ #ifdef _MSC_VER
+ #pragma warning(push)
+-- 
+2.54.0 (Apple Git-157)
+
