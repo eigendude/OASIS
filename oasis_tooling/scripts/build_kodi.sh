@@ -148,14 +148,41 @@ else
   OASIS_SOURCE_OUTPUTS=(--exclude=/cmake/addons/addons/ --exclude=/cmake/addons/.success
     --exclude=/tools/depends/target/binary-addons/native/
     --exclude=/tools/depends/target/binary-addons/.installed-native)
-  OASIS_SOURCE_KEY="$(
+  # Serialize source preparation, the incremental build, and installation.
+  mkdir -p "${KODI_DIRECTORY}"
+  exec 9>"${KODI_DIRECTORY}/build.lock"
+  flock 9
+
+  patch_key="$(git hash-object -- "${patch_paths[@]}" | git hash-object --stdin)"
+  source_key="${KODI_URL} ${KODI_VERSION} ${patch_key}"
+  OASIS_SOURCE_COMPAT_PATHS=(CMakeLists.txt cmake tools/depends version.txt xbmc/addons/kodi-dev-kit)
+  OASIS_SOURCE_KEEP_EDITS=true prepare_git_source "${KODI_SOURCE_DIR}" \
+    "${KODI_URL}.git" "${KODI_VERSION}" "${patch_paths[@]}"
+
+  # Repeatedly sourcing the environment can prepend the same OpenCV prefix.
+  CMAKE_PREFIX_PATH="$(printf '%s' "${CMAKE_PREFIX_PATH}" | awk -v RS=: \
+    'length && !seen[$0]++ {printf "%s%s", sep, $0; sep=":"}')"
+
+  # ExternalProject stamps do not track changes to Kodi's dependency recipes.
+  # Keep their build tree across app-only pin changes when the inputs match.
+  dependency_key="$(
     {
-      printf '%s\0' "${KODI_INSTALL_DIR}" "${CMAKE_PREFIX_PATH}" "${CC:-}" "${CXX:-}" \
-        "${CFLAGS:-}" "${CXXFLAGS:-}" "${CPPFLAGS:-}" "${LDFLAGS:-}" "${CMAKE_GENERATOR:-}"
-      git hash-object -- "${SCRIPT_DIR}/build_kodi.sh" ${CMAKE_TOOLCHAIN_FILE:+"${CMAKE_TOOLCHAIN_FILE}"}
+      set -e
+      git -C "${KODI_SOURCE_DIR}" ls-tree HEAD -- "${OASIS_SOURCE_COMPAT_PATHS[@]}"
+      printf '%s\0' "${KODI_URL}" "${patch_key}" "${CMAKE_PREFIX_PATH}" "${APP_RENDER_SYSTEM}" \
+        "${ENABLE_LLD}" "${CC:-}" "${CXX:-}" "${CFLAGS:-}" "${CXXFLAGS:-}" "${CPPFLAGS:-}" \
+        "${LDFLAGS:-}" "${CMAKE_GENERATOR:-}" "${CMAKE_TOOLCHAIN_FILE:-}"
+      if [[ -n "${CMAKE_TOOLCHAIN_FILE:-}" ]]; then
+        git hash-object -- "${CMAKE_TOOLCHAIN_FILE}"
+      fi
     } | git hash-object --stdin
   )"
-  prepare_git_source "${KODI_SOURCE_DIR}" "${KODI_URL}.git" "${KODI_VERSION}" "${patch_paths[@]}"
+  previous_build="${KODI_DIRECTORY}/build/.oasis-last-build"
+  if [[ ! -e "${KODI_BUILD_DIR}" && -f "${previous_build}/.oasis-dependency-key" &&
+        "$(cat "${previous_build}/.oasis-dependency-key")" == "${dependency_key}" ]]; then
+    ln -s "$(cd "${previous_build}" && pwd -P)" "${KODI_BUILD_DIR}"
+    echo "Reusing Kodi build tree $(readlink "${KODI_BUILD_DIR}")"
+  fi
 fi
 
 # Use physical paths even when the workspace is reached through a symlink
@@ -217,7 +244,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     -DENABLE_INTERNAL_CROSSGUID=ON
   )
 else
-  KODI_CMAKE=cmake
+  KODI_CMAKE="$(PATH="${CMAKE_BIN_DIRECTORY}:${PATH}" command -v cmake)"
   cmake_args=(
     -DAPP_RENDER_SYSTEM="${APP_RENDER_SYSTEM}"
     -DCMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH}"
@@ -237,18 +264,44 @@ fi
     export PATH="${CMAKE_BIN_DIRECTORY}:${PATH}"
     export PKG_CONFIG_PATH="${KODI_DEPENDS_DIR}/${KODI_DEPENDS_TARGET}/lib/pkgconfig"
   fi
-  echo "Configuring Kodi..."
-  "${KODI_CMAKE}" -S "${KODI_SOURCE_DIR}" -B "${KODI_BUILD_DIR}" \
-    "${cmake_args[@]}" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="${KODI_INSTALL_DIR}" \
-    -DENABLE_CEC=OFF \
-    -DENABLE_LLD="${ENABLE_LLD}" \
-    -DENABLE_ROS2=ON \
-    -DENABLE_TESTING=OFF \
-    -DTARBALL_DIR="${KODI_DOWNLOAD_DIR}" \
-    -DOpenCV_DIR="${OpenCV_DIR}" \
+  cmake_args+=(
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_INSTALL_PREFIX="${KODI_INSTALL_DIR}"
+    -DENABLE_CEC=OFF
+    -DENABLE_LLD="${ENABLE_LLD}"
+    -DENABLE_ROS2=ON
+    -DENABLE_TESTING=OFF
+    -DTARBALL_DIR="${KODI_DOWNLOAD_DIR}"
+    -DOpenCV_DIR="${OpenCV_DIR}"
     -DOpenCV_ROOT="${OpenCV_ROOT}"
+  )
+  if [[ "${OSTYPE}" != "darwin"* ]]; then
+    # Make reruns CMake for changes to its own recorded configure dependencies.
+    configure_key="$(
+      {
+        printf '%s\0' "${source_key}" "${KODI_SOURCE_DIR}" "${cmake_args[@]}" \
+          "${CC:-}" "${CXX:-}" "${CFLAGS:-}" "${CXXFLAGS:-}" "${CPPFLAGS:-}" \
+          "${LDFLAGS:-}" "${CMAKE_GENERATOR:-}" "${CMAKE_TOOLCHAIN_FILE:-}" "${PKG_CONFIG_PATH}" "${PATH}"
+        command -v "${KODI_CMAKE}"
+        "${KODI_CMAKE}" --version
+        if [[ -n "${CMAKE_TOOLCHAIN_FILE:-}" ]]; then
+          git hash-object -- "${CMAKE_TOOLCHAIN_FILE}"
+        fi
+      } | git hash-object --stdin
+    )"
+    if [[ -f Makefile && -f CMakeCache.txt &&
+          "$(cat .oasis-configure-key 2>/dev/null || :)" == "${configure_key} $(git hash-object CMakeCache.txt)" ]]; then
+      echo "Reusing Kodi CMake configuration"
+      exit 0
+    fi
+    rm -f .oasis-configure-key
+  fi
+  echo "Configuring Kodi..."
+  "${KODI_CMAKE}" -S "${KODI_SOURCE_DIR}" -B "${KODI_BUILD_DIR}" "${cmake_args[@]}"
+  if [[ "${OSTYPE}" != "darwin"* ]]; then
+    printf '%s %s\n' "${configure_key}" "$(git hash-object CMakeCache.txt)" > .oasis-configure-key.tmp
+    mv .oasis-configure-key.tmp .oasis-configure-key
+  fi
 )
 
 #
@@ -260,10 +313,12 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   addon_dir="${KODI_BUILD_DIR}/addons"
   addon_args=(INSTALL_PREFIX="${addon_dir}")
 else
+  printf '%s\n' "${dependency_key}" > "${KODI_BUILD_DIR}/.oasis-dependency-key"
+  ln -sfnT "${KODI_BUILD_DIR##*/}" "${previous_build}"
   echo "Building Kodi..."
   make -C "${KODI_BUILD_DIR}" -j"${KODI_BUILD_JOBS}"
   echo "Installing Kodi..."
-  make -C "${KODI_BUILD_DIR}" install
+  "${KODI_CMAKE}" --install "${KODI_BUILD_DIR}"
 
   addon_dir="${KODI_INSTALL_DIR}/share/kodi/addons"
   addon_args=(PREFIX="${KODI_INSTALL_DIR}" EXTRA_CMAKE_ARGS="-DAPP_RENDER_SYSTEM=gl")
