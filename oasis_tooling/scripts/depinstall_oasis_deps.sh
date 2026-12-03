@@ -35,8 +35,12 @@ ROSDEP_IGNORE_KEYS=" \
   launch_testing_ros \
   libavfilter-dev \
   libcamera \
+  libopencv-core \
   libopencv-dev \
+  libopencv-imgcodecs \
+  libopencv-imgproc \
   libopencv-imgproc-dev \
+  nanobind-dev \
   python_cmake_module \
   python3-matplotlib \
   python3-numpy \
@@ -84,9 +88,6 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
     # Needed for ROS message generation
     python3-lark
-
-    # C++ headers and CMake package for the cv_bridge Python extension
-    nanobind-dev
 
     # Needed by cv_bridge, dev dependency of tracetools package in ros2_tracing stack
     liblttng-ust-dev
@@ -168,6 +169,10 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
   sudo apt install -y --no-install-recommends "${APT_PACKAGES[@]}"
 
+  # Keep build-only headers outside the system Python installation
+  "${PYTHON_BASE_EXECUTABLE}" -m pip install --no-deps --upgrade \
+    --target "${NANOBIND_DIRECTORY}" "nanobind==${NANOBIND_VERSION}"
+
   # NumPy is needed by cv_bridge's CMake configure step.
   NUMPY_PYTHON_BIN="python3" \
     "${SCRIPT_DIR}/install_numpy.sh"
@@ -198,7 +203,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     yaml-cpp \
     zstd
 
-  "${PYTHON_VENV_DIRECTORY}/bin/python3" -m pip install nanobind
+  "${PYTHON_VENV_DIRECTORY}/bin/python3" -m pip install "nanobind==${NANOBIND_VERSION}"
 fi
 
 #
