@@ -72,6 +72,7 @@ jobs:
             ]);
 
             await setHash('ROS2_DESKTOP_HASH', [
+              'oasis_tooling/config/class_loader/**',
               'oasis_tooling/config/python_qt_binding/**',
               'oasis_tooling/config/ros2/**',
               'oasis_tooling/config/rviz/**',

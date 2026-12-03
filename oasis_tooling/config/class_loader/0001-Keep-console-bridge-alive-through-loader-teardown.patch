@@ -1,0 +1,45 @@
+From 2853151adee7fb0e4fe204b3baa560f700ca3686 Mon Sep 17 00:00:00 2001
+From: Tobias Fischer <info@tobiasfischer.info>
+Date: Sat, 28 Nov 2026 12:30:53 +1000
+Subject: [PATCH] Keep console_bridge's output handler alive until the class
+ loaders are destroyed (#252)
+
+~ClassLoader() logs through CONSOLE_BRIDGE_logDebug. ClassLoaders still held by
+MultiLibraryClassLoader live in the function-local static of
+getClassLoaderPtrVectorImpl() and are destroyed at exit. On macOS console_bridge's
+output handler (also a function-local static, with a mutex) can be destroyed before
+that, so the log call locks a destroyed mutex, throws std::system_error from a
+destructor and the process aborts on exit (e.g. every rqt exit).
+
+ClassLoaderDependency already constructs class_loader's own statics first so that
+they outlive class_loader_ptrs_; construct console_bridge's output handler there too.
+
+Signed-off-by: Tobias Fischer <info@tobiasfischer.info>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/multi_library_class_loader.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/multi_library_class_loader.cpp b/src/multi_library_class_loader.cpp
+index 36f4aa0..eda4771 100644
+--- a/src/multi_library_class_loader.cpp
++++ b/src/multi_library_class_loader.cpp
+@@ -36,6 +36,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "console_bridge/console.h"
++
+ namespace class_loader
+ {
+ 
+@@ -57,6 +59,9 @@ protected:
+     class_loader::impl::getCurrentlyLoadingLibraryName();
+     class_loader::impl::getCurrentlyActiveClassLoader();
+     class_loader::impl::hasANonPurePluginLibraryBeenOpened();
++    // ~ClassLoader() logs through console_bridge, so its output handler (a function-local
++    // static in console_bridge) has to outlive `class_loader_ptrs_` as well
++    console_bridge::getLogLevel();
+   }
+ };
+ 
