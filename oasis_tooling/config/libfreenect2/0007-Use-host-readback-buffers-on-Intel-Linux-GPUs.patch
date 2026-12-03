@@ -1,0 +1,60 @@
+Use the SDK host pool for Intel NEO depth and IR readbacks.
+
+--- a/src/opencl_depth_packet_processor.cpp
++++ b/src/opencl_depth_packet_processor.cpp
+@@ -142,10 +142,10 @@
+ class OpenCLFrame: public Frame
+ {
+ private:
+-  OpenCLBuffer *buffer;
++  Buffer *buffer;
+ 
+ public:
+-  OpenCLFrame(OpenCLBuffer *buffer)
++  OpenCLFrame(Buffer *buffer)
+     : Frame(512, 424, 4, (unsigned char*)-1)
+     , buffer(buffer)
+   {
+@@ -245,8 +245,8 @@
+     deviceInitialized = initDevice(deviceId);
+ 
+     input_buffer_allocator = new PoolAllocator(new OpenCLAllocator(context, queue, true));
+-    ir_buffer_allocator = new PoolAllocator(new OpenCLAllocator(context, queue, false));
+-    depth_buffer_allocator = new PoolAllocator(new OpenCLAllocator(context, queue, false));
++    ir_buffer_allocator = newOutputPool();
++    depth_buffer_allocator = newOutputPool();
+ 
+     newIrFrame();
+     newDepthFrame();
+@@ -642,17 +642,29 @@
+     LOG_INFO << "OpenCL program built successfully";
+     programBuilt = true;
+     return true;
++  }
++
++  Allocator *newOutputPool()
++  {
++#ifdef __linux__
++    // Intel NEO rejects a read into a pointer mapped from another CL buffer.
++    // Use the SDK's host pool for readback and retain its frame lifetime.
++    if(deviceInitialized && device.getInfo<CL_DEVICE_VENDOR_ID>() == 0x8086 &&
++       (device.getInfo<CL_DEVICE_TYPE>() & CL_DEVICE_TYPE_GPU))
++      return new PoolAllocator();
++#endif
++    return new PoolAllocator(new OpenCLAllocator(context, queue, false));
+   }
+ 
+   void newIrFrame()
+   {
+-    ir_frame = new OpenCLFrame(static_cast<OpenCLBuffer *>(ir_buffer_allocator->allocate(IMAGE_SIZE * sizeof(cl_float))));
++    ir_frame = new OpenCLFrame(ir_buffer_allocator->allocate(IMAGE_SIZE * sizeof(cl_float)));
+     ir_frame->format = Frame::Float;
+   }
+ 
+   void newDepthFrame()
+   {
+-    depth_frame = new OpenCLFrame(static_cast<OpenCLBuffer *>(depth_buffer_allocator->allocate(IMAGE_SIZE * sizeof(cl_float))));
++    depth_frame = new OpenCLFrame(depth_buffer_allocator->allocate(IMAGE_SIZE * sizeof(cl_float)));
+     depth_frame->format = Frame::Float;
+   }
+ 
