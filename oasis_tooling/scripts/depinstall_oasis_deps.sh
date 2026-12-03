@@ -52,6 +52,12 @@ set +o nounset
 source "${ROS2_DESKTOP_DIRECTORY}/install/setup.bash"
 set -o nounset
 
+# Rolling cv_bridge exports ament_ros_defaults from the ROS desktop underlay
+if [[ ! -f "${ROS2_INSTALL_DIRECTORY}/share/ament_cmake_ros_core/cmake/ament_cmake_ros_coreConfig.cmake" ]]; then
+  echo "Rebuild the ROS desktop underlay with ament_cmake_ros_core before installing cv_bridge" >&2
+  exit 1
+fi
+
 #
 # Setup ROS 2 sources
 #
@@ -77,6 +83,9 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
     # Needed for ROS message generation
     python3-lark
+
+    # C++ headers and CMake package for the cv_bridge Python extension
+    nanobind-dev
 
     # Needed by cv_bridge, dev dependency of tracetools package in ros2_tracing stack
     liblttng-ust-dev
@@ -184,6 +193,8 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     theora \
     yaml-cpp \
     zstd
+
+  "${PYTHON_VENV_DIRECTORY}/bin/python3" -m pip install nanobind
 fi
 
 #
@@ -213,7 +224,7 @@ fi
 vcs import --force "${OASIS_DEPENDS_SOURCE_DIRECTORY}" < "${PACKAGE_DIRECTORY}/config/depends.repos"
 
 # vcs import fetches branch updates but leaves existing local branches in place
-for dependency in depends/ORB_SLAM_OASIS ros-perception/camera_ros ros-perception/oasis_kinect2; do
+for dependency in depends/ORB_SLAM_OASIS ros-perception/oasis_kinect2 ros-perception/vision_opencv; do
   repo_dir="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${dependency}"
   if git -C "${repo_dir}" symbolic-ref --quiet HEAD > /dev/null; then
     git -C "${repo_dir}" merge --ff-only '@{upstream}'

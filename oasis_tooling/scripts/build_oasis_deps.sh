@@ -87,10 +87,14 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     -UBoost_DIR -Uboost_*_DIR \
     ${ROS2_PYTHON_CMAKE_ARGS} \
     -Dpybind11_DIR=$(python3 -m pybind11 --cmakedir) \
+    -Dnanobind_DIR=$("${PYTHON_VENV_DIRECTORY}/bin/python3" -m nanobind --cmake_dir) \
   "
 
   # Report independent package failures in the same build pass
   COLCON_FLAGS+=" --continue-on-error"
+else
+  # nanobind uses FindPython; ament uses FindPython3 for its install path
+  COLCON_FLAGS+=" -DPython_EXECUTABLE=${PYTHON_BASE_EXECUTABLE} -DPython3_EXECUTABLE=${PYTHON_BASE_EXECUTABLE}"
 fi
 
 # Uncomment these to force building in serial
