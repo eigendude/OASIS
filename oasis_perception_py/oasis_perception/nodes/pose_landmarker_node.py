@@ -80,7 +80,7 @@ POSE_LANDMARKS_TOPIC = "pose_landmarks"
 # Number of poses to detect
 NUM_POSES = 5
 
-# Maximum timestamp/header pairs retained for in-flight MediaPipe results
+# Maximum source frames retained for in-flight MediaPipe results
 STAMP_MAP_MAX_SIZE = 4
 
 
@@ -93,12 +93,14 @@ class PreparedFrame:
     header: Original ROS header used for publishing result messages
     image_msg: Source image backing any zero-copy NumPy or MediaPipe views
     mp_image: MediaPipe image in an encoding accepted by the detector
+    overlay_rgb: Writable RGB pixels owned by this frame when drawing in RGB
     """
 
     timestamp_ms: int
     header: HeaderMsg
     image_msg: ImageMsg | CompressedImageMsg
     mp_image: MediapipeImage
+    overlay_rgb: np.ndarray | None
 
 
 @dataclass
@@ -107,12 +109,12 @@ class RenderJob:
     Annotated pose image render work queued outside the detector result path.
 
     result: MediaPipe pose result used for landmark overlay drawing
-    output_image: MediaPipe RGB image returned with the detector result
+    image: Owned RGB pixels or MediaPipe callback image for this timestamp
     header: Original ROS header used for the annotated image message
     """
 
     result: vision.PoseLandmarkerResult
-    output_image: MediapipeImage
+    image: np.ndarray | MediapipeImage
     header: HeaderMsg
 
 
@@ -181,8 +183,8 @@ class PoseLandmarkerNode(rclpy.node.Node):
         self._pending_render_job: RenderJob | None = None
         self._dropped_render_jobs: int = 0
 
-        # Map from timestamp_ms -> original header
-        self._stamp_map: dict[int, HeaderMsg] = {}
+        # Match asynchronous results to their header and writable overlay pixels
+        self._stamp_map: dict[int, tuple[HeaderMsg, np.ndarray | None]] = {}
 
         # Initialize cv_bridge to convert between ROS and OpenCV images
         self._cv_bridge: cv_bridge.CvBridge = cv_bridge.CvBridge()
@@ -294,6 +296,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
         with self._detector_lock:
             self._stopping = True
             self._pending_frame = None
+            self._stamp_map.clear()
         self._detector.close()
         if self._render_timer is not None:
             self._render_timer.cancel()
@@ -353,7 +356,19 @@ class PoseLandmarkerNode(rclpy.node.Node):
             return None
 
         try:
-            mp_image = self._ros_image_to_mediapipe_image(image_msg)
+            image_format, pixels = self._mediapipe_pixels(image_msg)
+            overlay_rgb: np.ndarray | None = None
+            if (
+                self._rgb_overlay
+                and self._publish_pose_image_enabled
+                and image_format == MediapipeImageFormat.SRGB
+            ):
+                # A BGR conversion owns its writable RGB array. A direct RGB
+                # view still shares the source message and needs private storage.
+                if not pixels.flags.owndata or not pixels.flags.writeable:
+                    pixels = pixels.copy()
+                overlay_rgb = pixels
+            mp_image = MediapipeImage(image_format=image_format, data=pixels)
         except Exception as err:
             self.get_logger().error("Image conversion failed: " + str(err))
             return None
@@ -363,6 +378,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
             header=image_msg.header,
             image_msg=image_msg,
             mp_image=mp_image,
+            overlay_rgb=overlay_rgb,
         )
 
     def _submit_prepared_frame(self, frame: PreparedFrame) -> bool:
@@ -374,19 +390,17 @@ class PoseLandmarkerNode(rclpy.node.Node):
             return False
 
         self._last_submitted_timestamp_ms = frame.timestamp_ms
-        self._stamp_map[frame.timestamp_ms] = frame.header
-
-        while len(self._stamp_map) > STAMP_MAP_MAX_SIZE:
-            oldest_timestamp_ms: int = next(iter(self._stamp_map))
-            self._stamp_map.pop(oldest_timestamp_ms, None)
-
         try:
             with self._detector_lock:
                 if self._stopping:
                     return False
+                self._stamp_map[frame.timestamp_ms] = (frame.header, frame.overlay_rgb)
+                while len(self._stamp_map) > STAMP_MAP_MAX_SIZE:
+                    self._stamp_map.pop(next(iter(self._stamp_map)))
                 self._detector.detect_async(frame.mp_image, frame.timestamp_ms)
         except Exception as err:
-            self._stamp_map.pop(frame.timestamp_ms, None)
+            with self._detector_lock:
+                self._stamp_map.pop(frame.timestamp_ms, None)
             self.get_logger().error("MediaPipe detect_async failed: " + str(err))
             return False
 
@@ -443,11 +457,11 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         raise ValueError(f"Unsupported image encoding: {encoding}")
 
-    def _ros_image_to_mediapipe_image(
+    def _mediapipe_pixels(
         self, image_msg: ImageMsg | CompressedImageMsg
-    ) -> MediapipeImage:
+    ) -> tuple[MediapipeImageFormat, np.ndarray]:
         """
-        Create a MediaPipe image from a ROS Image message.
+        Prepare the pixel array and format passed to MediaPipe.
 
         If the incoming encoding is supported by MediaPipe, a zero-copy NumPy view
         is created. Otherwise, the byte layout is converted for MediaPipe.
@@ -459,7 +473,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
             )
             if pixels is None:
                 raise ValueError("Invalid compressed camera frame")
-            return MediapipeImage(image_format=MediapipeImageFormat.SRGB, data=pixels)
+            return MediapipeImageFormat.SRGB, pixels
 
         encoding: str = image_msg.encoding.lower()
         dtype, channels = self._get_numpy_encoding_info(encoding)
@@ -484,15 +498,13 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         if encoding in {"rgb8", "rgba8", "bgra8", "mono8", "mono16"}:
             mp_format = self._get_mediapipe_image_format(encoding)
-            return MediapipeImage(image_format=mp_format, data=np_view)
+            return mp_format, np_view
 
         # Convert unsupported byte layouts such as BGR to RGB byte order for
         # MediaPipe's sRGB input format.
         if encoding == "bgr8":
             rgb_image: np.ndarray = cv2.cvtColor(np_view, cv2.COLOR_BGR2RGB)
-            return MediapipeImage(
-                image_format=MediapipeImageFormat.SRGB, data=rgb_image
-            )
+            return MediapipeImageFormat.SRGB, rgb_image
 
         raise ValueError(f"Unsupported image encoding for MediaPipe: {encoding}")
 
@@ -504,8 +516,6 @@ class PoseLandmarkerNode(rclpy.node.Node):
     ) -> None:
         """
         Called asynchronously when the detector finishes processing a frame.
-
-        The output_image is a mediapipe.Image. We convert it to a NumPy array.
         """
         if self._stopping or not self.context.ok():
             return
@@ -522,18 +532,24 @@ class PoseLandmarkerNode(rclpy.node.Node):
                 self._pose_count = 0
                 self.get_logger().debug("No poses detected")
 
-        header: HeaderMsg | None = self._stamp_map.pop(timestamp_ms, None)
-        if header is None:
-            header = self._make_header_from_timestamp(timestamp_ms)
+        with self._detector_lock:
+            source = self._stamp_map.pop(timestamp_ms, None)
+        header, overlay_rgb = (
+            source
+            if source is not None
+            else (self._make_header_from_timestamp(timestamp_ms), None)
+        )
 
         self._publish_pose_messages(result, header)
         self._submit_pending_frame_or_mark_idle()
-        self._queue_render_job(result, output_image, header)
+        self._queue_render_job(
+            result, overlay_rgb if overlay_rgb is not None else output_image, header
+        )
 
     def _queue_render_job(
         self,
         result: vision.PoseLandmarkerResult,
-        output_image: MediapipeImage,
+        image: np.ndarray | MediapipeImage,
         header: HeaderMsg,
     ) -> None:
         if not self._publish_pose_image_enabled:
@@ -541,7 +557,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         render_job: RenderJob = RenderJob(
             result=result,
-            output_image=output_image,
+            image=image,
             header=header,
         )
 
@@ -565,7 +581,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         self._publish_image(
             render_job.result,
-            render_job.output_image,
+            render_job.image,
             render_job.header,
         )
 
@@ -623,17 +639,20 @@ class PoseLandmarkerNode(rclpy.node.Node):
     def _publish_image(
         self,
         result: vision.PoseLandmarkerResult,
-        output_image: MediapipeImage,
+        image: np.ndarray | MediapipeImage,
         header: HeaderMsg,
     ) -> None:
-        # Convert the mediapipe.Image to a NumPy array
         try:
-            pixels: np.ndarray = output_image.numpy_view()
-            annotated_image: np.ndarray = (
-                pixels.copy()
-                if self._rgb_overlay
-                else cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
-            )
+            annotated_image: np.ndarray
+            if isinstance(image, np.ndarray):
+                annotated_image = image
+            else:
+                pixels: np.ndarray = image.numpy_view()
+                annotated_image = (
+                    pixels.copy()
+                    if self._rgb_overlay
+                    else cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
+                )
         except Exception as e:
             self.get_logger().error("Failed to convert mediapipe image: " + str(e))
             return
