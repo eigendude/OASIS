@@ -258,6 +258,9 @@ apply_dependency_patches() {
   done
 }
 
+# Preserve the pixel type for opposite-endian depth images
+apply_dependency_patches ros-perception/vision_opencv
+
 # Keep background subtraction headless on both platforms
 apply_dependency_patches ros-perception/bgslibrary
 

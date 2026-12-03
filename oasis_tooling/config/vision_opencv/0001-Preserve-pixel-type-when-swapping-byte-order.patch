@@ -1,0 +1,61 @@
+diff --git a/cv_bridge/src/cv_bridge.cpp b/cv_bridge/src/cv_bridge.cpp
+index f41c2f1..7eb12e1 100644
+--- a/cv_bridge/src/cv_bridge.cpp
++++ b/cv_bridge/src/cv_bridge.cpp
+@@ -388,7 +388,8 @@ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)
+   // Otherwise, reinterpret the data as bytes and switch the channels accordingly
+   mat = cv::Mat(source.height, source.width, CV_MAKETYPE(CV_8U, num_channels * byte_depth),
+       const_cast<uchar *>(source.data.data()), source.step);
+-  cv::Mat mat_swap(source.height, source.width, mat.type());
++  cv::Mat mat_swap(source.height, source.width, source_type);
++  cv::Mat swap_bytes(mat_swap.rows, mat_swap.cols, mat.type(), mat_swap.data, mat_swap.step);
+ 
+   std::vector<int> fromTo;
+   fromTo.reserve(num_channels * byte_depth);
+@@ -398,10 +399,7 @@ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)
+       fromTo.push_back(byte_depth * i + byte_depth - 1 - j);
+     }
+   }
+-  cv::mixChannels(std::vector<cv::Mat>(1, mat), std::vector<cv::Mat>(1, mat_swap), fromTo);
+-
+-  // Interpret mat_swap back as the proper type
+-  mat_swap.reshape(num_channels);
++  cv::mixChannels(std::vector<cv::Mat>(1, mat), std::vector<cv::Mat>(1, swap_bytes), fromTo);
+ 
+   return mat_swap;
+ }
+diff --git a/cv_bridge/test/test_endian.cpp b/cv_bridge/test/test_endian.cpp
+index 33223c8..080232e 100644
+--- a/cv_bridge/test/test_endian.cpp
++++ b/cv_bridge/test/test_endian.cpp
+@@ -27,8 +27,30 @@ TEST(CvBridgeTest, endianness)
+   // Make sure the values are still the same
+   cv_bridge::CvImageConstPtr img =
+     cv_bridge::toCvShare(std::make_shared<sensor_msgs::msg::Image>(msg));
++  ASSERT_EQ(img->image.type(), CV_32SC2);
+   EXPECT_EQ(img->image.at<cv::Vec2i>(0, 0)[0], 1);
+   EXPECT_EQ(img->image.at<cv::Vec2i>(0, 0)[1], 2);
+   // Make sure we cannot share data
+   EXPECT_NE(img->image.data, &msg.data[0]);
+ }
++
++TEST(CvBridgeTest, oppositeEndianDepth)
++{
++  sensor_msgs::msg::Image msg;
++  msg.width = 2;
++  msg.height = 1;
++  msg.step = 6;  // two depth samples followed by row padding
++  msg.is_bigendian = std::endian::native == std::endian::little;
++  if (msg.is_bigendian) {
++    msg.data = {0x12, 0x34, 0xab, 0xcd, 0, 0};
++  } else {
++    msg.data = {0x34, 0x12, 0xcd, 0xab, 0, 0};
++  }
++  for (const auto encoding : {"16UC1", "mono16"}) {
++    msg.encoding = encoding;
++    const auto image = cv_bridge::toCvCopy(msg, "mono16");
++    ASSERT_EQ(image->image.type(), CV_16UC1);
++    EXPECT_EQ(image->image.at<uint16_t>(0, 0), 0x1234);
++    EXPECT_EQ(image->image.at<uint16_t>(0, 1), 0xabcd);
++  }
++}
