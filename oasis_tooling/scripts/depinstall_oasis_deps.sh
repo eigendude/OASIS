@@ -135,15 +135,6 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     v4l-utils
   )
 
-  # Needed for OpenNI (only enabled on x86_64)
-  if [[ ${PLATFORM_ARCH} == x86_64 ]]; then
-    APT_PACKAGES+=(
-      default-jdk
-      libudev-dev
-      libusb-1.0-0-dev
-    )
-  fi
-
   # Needed for OpenCL support for oasis_kinect2
   APT_PACKAGES+=(
     clinfo
@@ -203,7 +194,13 @@ fi
 # Ensure a clean slate for source code without deleting directories
 mkdir -p "${OASIS_DEPENDS_SOURCE_DIRECTORY}"
 if [[ -d "${OASIS_DEPENDS_SOURCE_DIRECTORY}" ]]; then
-  find "${OASIS_DEPENDS_SOURCE_DIRECTORY}" -name .git -type d | while read -r git_dir; do
+  # Retired checkouts may contain user edits. Keep the entire tree in place
+  retired_openni="${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/OpenNI2"
+  if [[ -d "${retired_openni}" ]]; then
+    touch "${retired_openni}/COLCON_IGNORE"
+  fi
+  find "${OASIS_DEPENDS_SOURCE_DIRECTORY}" -path "${retired_openni}" -prune -o \
+    -name .git -type d -print | while IFS= read -r git_dir; do
     repo_dir="$(dirname "${git_dir}")"
     git -C "${repo_dir}" reset --hard HEAD
     git -C "${repo_dir}" clean -fdx
@@ -247,7 +244,6 @@ apply_dependency_patches depends/libfreenect2
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   for repository in \
-    depends/OpenNI2 \
     depends/pangolin \
     ros-perception/apriltag_ros \
     ros-perception/ffmpeg_encoder_decoder \
@@ -284,18 +280,6 @@ cp -v \
   "${CONFIG_DIRECTORY}/libfreenect2/colcon.pkg" \
   "${CONFIG_DIRECTORY}/libfreenect2/package.xml" \
   "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/libfreenect2"
-
-# OpenNI
-cp -v \
-  "${CONFIG_DIRECTORY}/OpenNI2/CMakeLists.txt" \
-  "${CONFIG_DIRECTORY}/OpenNI2/package.xml" \
-  "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/OpenNI2"
-
-# The existing non-macOS OpenNI configuration targets x86_64
-if [[ "${OSTYPE}" != "darwin"* && ${PLATFORM_ARCH} != x86_64 ]]; then
-  echo "Disabling OpenNI on ${PLATFORM_ARCH}"
-  touch "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/OpenNI2/COLCON_IGNORE"
-fi
 
 # ORB_SLAM_OASIS
 cp -v \

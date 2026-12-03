@@ -47,6 +47,11 @@ set -o nounset
 MAKE_FLAGS="${MAKEFLAGS:-}"
 COLCON_FLAGS="--merge-install"
 
+# An existing workspace may be built before its next dependency install
+if [[ -d "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/OpenNI2" ]]; then
+  touch "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/OpenNI2/COLCON_IGNORE"
+fi
+
 if [[ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]]; then
   MAKE_FLAGS+=" -j${CMAKE_BUILD_PARALLEL_LEVEL}"
 fi

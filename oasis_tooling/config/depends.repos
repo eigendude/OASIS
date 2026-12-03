@@ -13,11 +13,6 @@ repositories:
     type: git
     url: https://github.com/OpenKinect/libfreenect2.git
     version: master
-  # Requires: default-jdk libudev-dev libusb-1.0-0-dev
-  depends/OpenNI2:
-    type: git
-    url: https://github.com/structureio/OpenNI2.git
-    version: master
   depends/ORB_SLAM_OASIS:
     type: git
     url: https://github.com/eigendude/ORB_SLAM_OASIS.git
