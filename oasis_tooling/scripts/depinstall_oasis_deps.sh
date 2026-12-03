@@ -33,6 +33,7 @@ ROSDEP_IGNORE_KEYS=" \
   launch_testing \
   launch_testing_ament_cmake \
   launch_testing_ros \
+  libavfilter-dev \
   libcamera \
   libopencv-dev \
   libopencv-imgproc-dev \
@@ -97,6 +98,9 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     libconsole-bridge-dev
     libspdlog-dev
     libtinyxml2-dev
+
+    # FFmpeg filter headers have no Ubuntu rosdep key
+    libavfilter-dev
 
     # Needed for image_view
     libavif-dev
@@ -226,7 +230,8 @@ vcs import --force "${OASIS_DEPENDS_SOURCE_DIRECTORY}" < "${PACKAGE_DIRECTORY}/c
 
 # vcs import fetches branch updates but leaves existing local branches in place
 for dependency in depends/ORB_SLAM_OASIS depends/libfreenect2 \
-  ros-perception/oasis_kinect2 ros-perception/vision_opencv; do
+  ros-perception/image_transport_plugins ros-perception/oasis_kinect2 \
+  ros-perception/vision_opencv; do
   repo_dir="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${dependency}"
   if git -C "${repo_dir}" symbolic-ref --quiet HEAD > /dev/null; then
     git -C "${repo_dir}" merge --ff-only '@{upstream}'
