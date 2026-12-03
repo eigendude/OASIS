@@ -827,6 +827,7 @@ class PerceptionDescriptions:
         image_transport: str,
         image_transport_config: str = "",
         rgb_overlay: bool = False,
+        additional_env: dict[str, str] | None = None,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
 
@@ -836,6 +837,7 @@ class PerceptionDescriptions:
             executable="pose_landmarker",
             name=f"pose_landmarker_{zone_id}",
             output="screen",
+            additional_env=additional_env,
             parameters=[
                 {
                     "image_transport": image_transport,

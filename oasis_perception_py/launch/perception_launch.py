@@ -106,6 +106,18 @@ def generate_launch_description() -> LaunchDescription:
             max_height=480,
         )
 
+        # Keep pose coordinates aligned with the unrectified SD image
+        PerceptionDescriptions.add_pose_landmarker(
+            ld,
+            "falcon",
+            input_topic="image_raw",
+            input_resolution="sd",
+            image_transport="raw",
+            rgb_overlay=True,
+            # Receive SD frames from the local Fast DDS scaler on Precision
+            additional_env={"FASTDDS_BUILTIN_TRANSPORTS": "UDPv4"},
+        )
+
         # Image rectification
         PerceptionDescriptions.add_image_rectifier(
             composable_nodes,
@@ -128,17 +140,6 @@ def generate_launch_description() -> LaunchDescription:
             input_resolution="hd",
             image_transport="raw",
         )
-
-        """
-        # Pose landmarking
-        PerceptionDescriptions.add_pose_landmarker(
-            ld,
-            "falcon",
-            input_topic="image_rect",
-            input_resolution="sd",
-            image_transport="raw",
-        )
-        """
 
         # Monocular SLAM
         PerceptionDescriptions.add_monocular_slam(
