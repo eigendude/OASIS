@@ -23,7 +23,8 @@ def intel_gpu_index(report: str) -> int | None:
     # Both Kinect backends enumerate every device in platform order
     devices: dict[str, dict[str, str]] = {}
     for key, prop, value in re.findall(
-        r"^\[([^\]/]+/\d+)\]\s+(CL_DEVICE_(?:VENDOR_ID|TYPE|AVAILABLE))[^\S\n]+(.+)$",
+        r"^\[([^\]/]+/\d+)\][ \t]+(CL_DEVICE_(?:VENDOR_ID|TYPE|AVAILABLE|COMPILER_AVAILABLE))"
+        r"[ \t]+(.+)$",
         report,
         flags=re.MULTILINE,
     ):
@@ -33,6 +34,7 @@ def intel_gpu_index(report: str) -> int | None:
             properties.get("CL_DEVICE_VENDOR_ID", "").lower() == "0x8086"
             and "CL_DEVICE_TYPE_GPU" in properties.get("CL_DEVICE_TYPE", "")
             and properties.get("CL_DEVICE_AVAILABLE") == "CL_TRUE"
+            and properties.get("CL_DEVICE_COMPILER_AVAILABLE") == "CL_TRUE"
         ):
             return index
     return None

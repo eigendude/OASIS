@@ -155,7 +155,7 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     ocl-icd-opencl-dev
     opencl-clhpp-headers
   )
-  if [[ ${PLATFORM_ARCH} == i*86 ]] || [[ ${PLATFORM_ARCH} == x86_64 ]]; then
+  if [[ "${ARCH}" == amd64 ]]; then
     # Intel OpenCL implementation
     APT_PACKAGES+=(
       intel-opencl-icd

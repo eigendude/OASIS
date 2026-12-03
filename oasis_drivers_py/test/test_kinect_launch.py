@@ -8,6 +8,8 @@
 #
 ################################################################################
 
+import subprocess
+from pathlib import Path
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -15,6 +17,7 @@ import pytest
 from launch.launch_description import LaunchDescription
 
 from oasis_drivers.hardware.kinect import intel_gpu_index
+from oasis_drivers.hardware.kinect import kinect_opencl_device
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions
 
 
@@ -36,6 +39,8 @@ def test_device_indices_include_unavailable_and_cpu_devices() -> None:
 [INTEL/1] CL_DEVICE_TYPE CL_DEVICE_TYPE_GPU
 [INTEL/1] CL_DEVICE_AVAILABLE CL_TRUE
 """
+    assert intel_gpu_index(report) is None
+    report += "[INTEL/1] CL_DEVICE_COMPILER_AVAILABLE CL_TRUE\n"
     assert intel_gpu_index(report) == 3
 
 
@@ -49,3 +54,21 @@ def test_kinect_launch_sets_both_backends(device: int | None) -> None:
     method: str = "cpu" if device is None else "opencl"
     assert settings["depth_method"] == settings["reg_method"] == method
     assert settings.get("depth_device") == settings.get("reg_device") == device
+
+
+def test_launch_handles_missing_sdk_and_icd(tmp_path: Path) -> None:
+    header: Path = tmp_path / "include/libfreenect2/config.h"
+    with (
+        patch("oasis_drivers.hardware.kinect.sys.platform", "linux"),
+        patch.dict("os.environ", AMENT_PREFIX_PATH=str(tmp_path)),
+        patch("subprocess.check_output") as clinfo,
+    ):
+        assert kinect_opencl_device() is None
+        header.parent.mkdir(parents=True)
+        header.write_text("/* #undef LIBFREENECT2_WITH_OPENCL_SUPPORT */")
+        assert kinect_opencl_device() is None
+        clinfo.assert_not_called()
+        header.write_text("#define LIBFREENECT2_WITH_OPENCL_SUPPORT\n")
+        clinfo.side_effect = subprocess.TimeoutExpired("clinfo", 5)
+        assert kinect_opencl_device() is None
+        clinfo.assert_called_once()
