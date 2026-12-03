@@ -18,6 +18,7 @@ from launch_ros.descriptions import ComposableNode
 
 from oasis_drivers.hardware.config import AvFoundationConfig
 from oasis_drivers.hardware.config import CameraConfig
+from oasis_drivers.hardware.kinect import kinect_opencl_device
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -344,17 +345,22 @@ class DriverDescriptions:
 
     @staticmethod
     def add_kinect_v2(ld: LaunchDescription, zone_id: str) -> None:
-        # TODO: For now use a separate node for the main Kinect V2 bridge.
-        # Running as a component breaks the legacy image transport code.
+        device: int | None = kinect_opencl_device()
+        method: str = "cpu" if device is None else "opencl"
+        parameters: dict[str, str | int] = {
+            "base_name": zone_id,
+            "depth_method": method,
+            "reg_method": method,
+        }
+        if device is not None:
+            parameters.update(depth_device=device, reg_device=device)
         kinect2_bridge_node: Node = Node(
             namespace=ROS_NAMESPACE,
             package="kinect2_bridge",
             executable="kinect2_bridge",
             name=f"kinect2_bridge_{zone_id}",
             output="screen",
-            parameters=[
-                {"base_name": zone_id, "reg_method": "opencl"},
-            ],
+            parameters=[parameters],
         )
         ld.add_action(kinect2_bridge_node)
 

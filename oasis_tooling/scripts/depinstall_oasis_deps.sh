@@ -225,7 +225,8 @@ fi
 vcs import --force "${OASIS_DEPENDS_SOURCE_DIRECTORY}" < "${PACKAGE_DIRECTORY}/config/depends.repos"
 
 # vcs import fetches branch updates but leaves existing local branches in place
-for dependency in depends/ORB_SLAM_OASIS ros-perception/oasis_kinect2 ros-perception/vision_opencv; do
+for dependency in depends/ORB_SLAM_OASIS depends/libfreenect2 \
+  ros-perception/oasis_kinect2 ros-perception/vision_opencv; do
   repo_dir="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${dependency}"
   if git -C "${repo_dir}" symbolic-ref --quiet HEAD > /dev/null; then
     git -C "${repo_dir}" merge --ff-only '@{upstream}'
@@ -299,6 +300,13 @@ cp -v \
   "${CONFIG_DIRECTORY}/libfreenect2/colcon.pkg" \
   "${CONFIG_DIRECTORY}/libfreenect2/package.xml" \
   "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/libfreenect2"
+
+# Build the optional depth pipeline on Linux x86. The Kinect launch
+# selects it only when the installed ICD reports an available Intel GPU
+if [[ "${OSTYPE}" == linux* && "${ARCH}" == amd64 ]]; then
+  sed -i 's/-DENABLE_OPENCL=OFF/-DENABLE_OPENCL=ON/' \
+    "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/libfreenect2/colcon.pkg"
+fi
 
 # ORB_SLAM_OASIS
 cp -v \
