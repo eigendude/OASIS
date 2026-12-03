@@ -239,7 +239,8 @@ apply_dependency_patches() {
 # Keep background subtraction headless on both platforms
 apply_dependency_patches ros-perception/bgslibrary
 
-# Preserve FFmpeg's default when the publisher has no bit rate override
+# Enable optional VAAPI RGB conversion and preserve the encoder's default bit rate
+apply_dependency_patches ros-perception/ffmpeg_encoder_decoder ffmpeg_encoder_decoder_common
 apply_dependency_patches ros-perception/ffmpeg_image_transport
 
 # Forward camera JPEGs through the configured compressed transport publisher
