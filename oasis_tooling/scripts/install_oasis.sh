@@ -281,6 +281,9 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       if [ -e "${SYSTEMD_TIMER}" ]; then
         echo "Enabling ${TIMER_FILE}"
         sudo systemctl enable "${TIMER_FILE}"
+        if [[ "${TIMER_FILE}" == "autoupdate.timer" ]]; then
+          sudo systemctl start "${TIMER_FILE}"
+        fi
       else
         # Otherwise enable the service (unless it's a template unit)
         if [[ "${SERVICE_FILE}" == *@.service ]]; then

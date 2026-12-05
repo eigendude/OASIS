@@ -1,18 +1,12 @@
 [Unit]
-Description=PackageKit automatic updater
-After=network-online.target packagekit.service
+Description=Upgrade installed APT packages
+Wants=network-online.target
+After=network-online.target apt-daily.service apt-daily-upgrade.service
 
 [Service]
 Type=oneshot
-
-# If PackageKit is wedged, this clears it before we try updating.
-ExecStartPre=/usr/bin/systemctl restart packagekit.service
-ExecStartPre=/usr/bin/pkcon refresh force
-
-ExecStart=/usr/bin/pkcon update -y
-
-# PackageKit and pkcon treat "no updates" as a "special exit code" (5)
-SuccessExitStatus=5
-
-# Don't hang forever
+Environment=DEBIAN_FRONTEND=noninteractive
+ExecStartPre=/usr/bin/apt-get --error-on=any -o Acquire::Retries=3 update
+ExecStart=/usr/bin/apt-get --assume-yes --with-new-pkgs \
+    -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold upgrade
 TimeoutStartSec=30min
