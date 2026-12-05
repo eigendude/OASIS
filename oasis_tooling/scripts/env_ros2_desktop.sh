@@ -79,9 +79,11 @@ done
 export ROS_DISTRO="${ROS2_DISTRO}"
 export ROS_VERSION=2
 
+export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
+
 if [[ "${OSTYPE}" == "darwin"* ]]; then
-  # Use Cyclone DDS for the native macOS build and runtime environment
-  export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
+  # Fast DDS shared memory fails to initialize on macOS
+  export FASTDDS_BUILTIN_TRANSPORTS="${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}"
 fi
 
 # Ensure runtime-built tools can find freshly-built shared libs during colcon
