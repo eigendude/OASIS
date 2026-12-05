@@ -26,6 +26,7 @@ source "${SCRIPT_DIR}/env_kodi.sh"
 
 # Directory where systemd services are installed
 SYSTEMD_SERVICE_DIRECTORY="/etc/systemd/system/"
+ZENOH_SERVICE="oasis_zenoh.service"
 
 # Directory for udev rules
 UDEV_RULE_DIRECTORY="/etc/udev/rules.d"
@@ -211,6 +212,11 @@ fi
 #
 
 if [[ "${OSTYPE}" != "darwin"* ]]; then
+  # Disable the router enabled by earlier installs
+  if [[ -e "${SYSTEMD_SERVICE_DIRECTORY}/${ZENOH_SERVICE}" ]]; then
+    sudo systemctl disable --now "${ZENOH_SERVICE}"
+  fi
+
   # Stop Kodi if an earlier revision installed it on a disabled host
   if [[ "${KODI_HOST_MODE}" == "disabled" && -e "${SYSTEMD_SERVICE_DIRECTORY}/kodi_visualizer.service" ]]; then
     sudo systemctl disable --now kodi_visualizer.service
@@ -266,6 +272,10 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
       # Get timer filename
       TIMER_FILE="$(basename -- "${SYSTEMD_TIMER}")"
+
+      if [[ "${SERVICE_FILE}" == "${ZENOH_SERVICE}" ]]; then
+        continue
+      fi
 
       # Enable systemd timer if present
       if [ -e "${SYSTEMD_TIMER}" ]; then
