@@ -172,6 +172,10 @@ cmake_args=(
 )
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # CMake 3.31 runs install_name_tool even when matching timestamps skip the
+  # copy. Recopy files so each RPATH edit starts from the build artifact.
+  export CMAKE_INSTALL_ALWAYS=ON
+
   # Stale system-protoc output shadows the bundled compatible headers
   for protobuf_file in "${OPENCV_BUILD_DIR}/modules/dnn/"*.pb.cc \
     "${OPENCV_BUILD_DIR}/modules/dnn/"*.pb.h; do

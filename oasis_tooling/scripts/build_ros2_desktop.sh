@@ -60,6 +60,10 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     exit 1
   fi
 
+  # CMake 3.31 runs install_name_tool even when matching timestamps skip the
+  # copy. Recopy files so each RPATH edit starts from the build artifact.
+  export CMAKE_INSTALL_ALWAYS=ON
+
   # Keep yaml-0.1 include and library paths valid across Homebrew upgrades
   export PKG_CONFIG_YAML_0_1_PREFIX="$(brew --prefix libyaml)"
 
