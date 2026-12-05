@@ -29,8 +29,10 @@ set -u
 export FASTDDS_DEFAULT_PROFILES_FILE="${FASTDDS_DEFAULT_PROFILES_FILE:-${OASIS_INSTALL_DIRECTORY}/share/oasis_drivers_py/fastdds.xml}"
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
-  # Match the native OASIS runtime because Fast DDS shared memory fails on macOS
-  export FASTDDS_BUILTIN_TRANSPORTS="${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}"
+  # Keep Fast DDS sends from blocking while Kodi removes camera subscriptions
+  if [[ "${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}" == UDPv4 ]]; then
+    export FASTDDS_BUILTIN_TRANSPORTS="UDPv4?non_blocking=true"
+  fi
 
   # Use the local Kodi checkout's Debug build when present
   documents_directory="$(cd "${STACK_DIRECTORY}/.." && pwd -P)"
