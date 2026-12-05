@@ -20,6 +20,8 @@ import psutil
 from oasis_drivers.process.screen_sessions import session_role
 
 
+CODEX_MAX_AGE_SECONDS: float = 5.0
+
 DEFAULT_EMOJI: dict[str, str] = {
     "general": "🧑‍💻",
     "sleeper": "🛏️",
@@ -123,8 +125,17 @@ def activity_snapshot(
             }
         active.append(entry)
     active.sort(key=lambda entry: (entry["started"], entry["id"]))
-    return {
+    snapshot: dict[str, Any] = {
         "stamp": now,
         "active": active,
         "last": _entry(directory / "last.json", completed=True),
     }
+    codex: dict[str, Any] | None = _read_json(directory / "codex.json")
+    if codex is not None and _number(codex.get("stamp")):
+        age: float = now - codex["stamp"]
+        fields: tuple[str, ...] = ("rss_kib", "thinking")
+        if 0 <= age <= CODEX_MAX_AGE_SECONDS and all(
+            type(codex.get(key)) is int and codex[key] >= 0 for key in fields
+        ):
+            snapshot["codex"] = {key: codex[key] for key in fields}
+    return snapshot

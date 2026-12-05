@@ -195,3 +195,13 @@ def test_snapshot_keeps_custom_icon_until_screen_exits(tmp_path: Path) -> None:
             activity_snapshot(sessions, tmp_path, 8.0, previous)["active"][0]["emoji"]
             == "❤️"
         )
+
+
+def test_codex_activity_expires_when_its_watcher_stops(tmp_path: Path) -> None:
+    record: Path = tmp_path / "codex.json"
+    record.write_text(json.dumps({"stamp": 100, "rss_kib": 1024, "thinking": 2}))
+    assert activity_snapshot([], tmp_path, 101, {})["codex"] == {
+        "rss_kib": 1024,
+        "thinking": 2,
+    }
+    assert "codex" not in activity_snapshot([], tmp_path, 110, {})
