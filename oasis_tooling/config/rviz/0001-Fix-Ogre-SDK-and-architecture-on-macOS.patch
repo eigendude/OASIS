@@ -8,6 +8,8 @@ as an unrelated argument.
 
 Vendor Ogre's pinned zziplib dependency on macOS so its requested ZIP
 archive support remains available without an unavailable Homebrew formula.
+Give zziplib Bash explicitly because its pkg-config generation needs it
+even with tests and documentation disabled.
 
 Keep loader-relative runtime paths so installed plugins can find Ogre and
 their sibling plugins after leaving the vendor build directory.
@@ -20,7 +22,7 @@ diff --git a/rviz_ogre_vendor/CMakeLists.txt b/rviz_ogre_vendor/CMakeLists.txt
 index 2fa32541..4512b141 100644
 --- a/rviz_ogre_vendor/CMakeLists.txt
 +++ b/rviz_ogre_vendor/CMakeLists.txt
-@@ -34,13 +34,36 @@ else()
+@@ -34,13 +34,37 @@ else()
  endif()
  
  set(OGRE_CMAKE_ARGS)
@@ -41,6 +43,7 @@ index 2fa32541..4512b141 100644
 +    VCS_URL https://github.com/gdraheim/zziplib.git
 +    VCS_VERSION v0.13.71
 +    CMAKE_ARGS
++      -DBASH:FILEPATH=/bin/bash
 +      -DBUILD_SHARED_LIBS:BOOL=OFF
 +      -DBUILD_STATIC_LIBS:BOOL=ON
 +      -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON
@@ -59,7 +62,7 @@ index 2fa32541..4512b141 100644
  endif()
  
  ament_vendor(ogre_vendor
-@@ -75,6 +98,10 @@ ament_vendor(ogre_vendor
+@@ -75,6 +99,10 @@ ament_vendor(ogre_vendor
    PATCHES patches
  )
  
