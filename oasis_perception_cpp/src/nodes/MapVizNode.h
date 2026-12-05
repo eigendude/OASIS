@@ -88,7 +88,6 @@ private:
   std_msgs::msg::Header m_backgroundHeader;
   std::mutex m_backgroundMutex;
 
-  apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr m_latestDetectionsMsg;
   std::mutex m_detectionsMutex;
   bool m_warnedOutputEncoding{false};
 };

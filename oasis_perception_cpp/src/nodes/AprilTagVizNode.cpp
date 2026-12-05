@@ -39,7 +39,7 @@ using namespace OASIS;
 AprilTagVizNode::AprilTagVizNode(rclcpp::Node& node)
   : m_node(node),
     m_logger(node.get_logger()),
-    m_visualizer(node.get_logger(), node.get_clock()),
+    m_visualizer(node.get_logger()),
     m_overlayPublisher(std::make_unique<image_transport::Publisher>()),
     m_imageSubscription(std::make_unique<image_transport::Subscriber>())
 {
