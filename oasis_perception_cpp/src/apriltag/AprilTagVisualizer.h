@@ -9,13 +9,11 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <memory>
-#include <string>
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
-#include <cv_bridge/cv_bridge.hpp>
 #include <opencv2/core.hpp>
-#include <rclcpp/clock.hpp>
 #include <rclcpp/logger.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <std_msgs/msg/header.hpp>
@@ -28,46 +26,22 @@ class AprilTagGenerator;
 class AprilTagVisualizer
 {
 public:
-  AprilTagVisualizer(const rclcpp::Logger& logger, const rclcpp::Clock::SharedPtr& clock);
+  explicit AprilTagVisualizer(const rclcpp::Logger& logger);
   ~AprilTagVisualizer();
 
-  void SetOverlayMode(const std::string& overlayMode);
-  void SetAlpha(double alpha);
-
   sensor_msgs::msg::Image::SharedPtr ProcessImage(const sensor_msgs::msg::Image& imageMsg);
-  sensor_msgs::msg::Image::SharedPtr ProcessDetections(
-      const apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr& msg);
-  bool RenderDetections(cv::Mat& image,
-                        const std_msgs::msg::Header& header,
-                        const std::string& encoding,
-                        const apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr& msg);
+  void ProcessDetections(const apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr& msg);
+  void RenderDetections(cv::Mat& image, const std_msgs::msg::Header& cameraHeader);
 
 private:
-  static std::array<double, 2> Project(const std::array<double, 9>& homography,
-                                       const std::array<double, 2>& pointInCamera);
-
-  static sensor_msgs::msg::Image::SharedPtr CreateOutputMessage(
-      const std_msgs::msg::Header& latestHeader,
-      const std::string& latestEncoding,
-      const cv::Mat& mergedImage);
-
   static std::array<cv::Point2f, 4> ToCvCorners(
       const std::array<apriltag_msgs::msg::Point, 4>& corners);
 
-  void OverlayTag(const cv::Mat& tagImage, const std::array<cv::Point2f, 4>& corners);
+  void DrawTag(cv::Mat& image, const apriltag_msgs::msg::AprilTagDetection& tag);
 
   rclcpp::Logger m_logger;
-  rclcpp::Clock::SharedPtr m_clock;
-
   std::unique_ptr<AprilTagGenerator> m_tagGenerator;
-
-  cv::Mat m_latestImage;
-  cv::Mat m_overlayImage;
-  cv::Mat m_overlayMask;
-  cv::Mat m_mergedImage;
-
-  std_msgs::msg::Header m_latestHeader;
-  std::string m_latestEncoding;
+  std::deque<apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr> m_detectionHistory;
 };
 
 } // namespace OASIS

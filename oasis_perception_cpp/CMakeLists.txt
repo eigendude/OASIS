@@ -965,6 +965,13 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_lint_auto REQUIRED)
 
+  if(TARGET apriltag_viz_component)
+    ament_add_gtest(test_AprilTagOverlay test/apriltag/test_AprilTagOverlay.cpp)
+    if(TARGET test_AprilTagOverlay)
+      target_link_libraries(test_AprilTagOverlay apriltag_viz_component)
+    endif()
+  endif()
+
   ament_add_gtest(test_CheckerboardDetector
     test/calibration/test_CheckerboardDetector.cpp
     src/calibration/CheckerboardDetector.cpp

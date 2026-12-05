@@ -10,15 +10,20 @@
 
 #include "apriltag/AprilTagGenerator.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <map>
 #include <memory>
-#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include <cv_bridge/cv_bridge.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/logging.hpp>
-#include <sensor_msgs/image_encodings.hpp>
+#include <rclcpp/time.hpp>
 
 using namespace OASIS;
 
@@ -26,6 +31,13 @@ namespace
 {
 // Drawing colours
 const cv::Scalar OUTLINE_COLOR(255, 255, 0, 255); // Aqua in BGRA
+
+// Keep outlines through brief detector misses without freezing the camera image
+constexpr auto TAG_HOLD = std::chrono::milliseconds(500);
+
+// Bound retained arrays even when camera timestamps stall or jump backwards.
+// At 15 fps the hold window contains about eight frames.
+constexpr size_t MAX_DETECTION_ARRAYS = 64;
 
 constexpr int OUTLINE_THICKNESS = 16;
 
@@ -81,22 +93,10 @@ std::vector<cv::Point> CreateOutline(const std::array<cv::Point2f, 4>& corners,
   return outline;
 }
 
-std::vector<cv::Point> CreateOutline(const std::array<apriltag_msgs::msg::Point, 4>& corners,
-                                     float offsetDistance)
-{
-  std::array<cv::Point2f, 4> cvCorners{};
-  for (std::size_t i = 0; i < cvCorners.size(); ++i)
-  {
-    cvCorners[i].x = static_cast<float>(corners[i].x);
-    cvCorners[i].y = static_cast<float>(corners[i].y);
-  }
-  return CreateOutline(cvCorners, offsetDistance);
-}
 } // namespace
 
-AprilTagVisualizer::AprilTagVisualizer(const rclcpp::Logger& logger,
-                                       const rclcpp::Clock::SharedPtr& clock)
-  : m_logger(logger), m_clock(clock), m_tagGenerator(std::make_unique<AprilTagGenerator>(logger))
+AprilTagVisualizer::AprilTagVisualizer(const rclcpp::Logger& logger)
+  : m_logger(logger), m_tagGenerator(std::make_unique<AprilTagGenerator>(logger))
 {
 }
 
@@ -105,131 +105,57 @@ AprilTagVisualizer::~AprilTagVisualizer() = default;
 sensor_msgs::msg::Image::SharedPtr AprilTagVisualizer::ProcessImage(
     const sensor_msgs::msg::Image& imageMsg)
 {
-  cv_bridge::CvImagePtr cvImage;
-
   try
   {
-    cvImage = cv_bridge::toCvCopy(imageMsg);
+    auto output = cv_bridge::toCvCopy(imageMsg);
+    RenderDetections(output->image, imageMsg.header);
+    return output->toImageMsg();
   }
   catch (const cv_bridge::Exception& exception)
   {
     RCLCPP_ERROR(m_logger, "cv_bridge exception: %s", exception.what());
     return nullptr;
   }
-
-  m_latestImage = cvImage->image;
-  m_latestHeader = imageMsg.header;
-  m_latestEncoding = imageMsg.encoding;
-
-  m_mergedImage = m_latestImage.clone();
-  if (!m_overlayImage.empty() && !m_overlayMask.empty())
-    m_overlayImage.copyTo(m_mergedImage, m_overlayMask);
-
-  return CreateOutputMessage(m_latestHeader, m_latestEncoding, m_mergedImage);
 }
 
-sensor_msgs::msg::Image::SharedPtr AprilTagVisualizer::ProcessDetections(
+void AprilTagVisualizer::ProcessDetections(
     const apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr& msg)
 {
-  if (!msg || m_latestImage.empty())
-    return {};
+  if (!msg || msg->detections.empty())
+    return;
 
-  m_overlayImage = cv::Mat::zeros(m_latestImage.size(), m_latestImage.type());
-  m_overlayMask = cv::Mat::zeros(m_latestImage.size(), CV_8UC1);
+  if (m_detectionHistory.size() == MAX_DETECTION_ARRAYS)
+    m_detectionHistory.pop_front();
+  m_detectionHistory.push_back(msg);
+}
 
-  for (const apriltag_msgs::msg::AprilTagDetection& detection : msg->detections)
+void AprilTagVisualizer::RenderDetections(cv::Mat& image, const std_msgs::msg::Header& cameraHeader)
+{
+  using Array = apriltag_msgs::msg::AprilTagDetectionArray;
+  const rclcpp::Time frameTime(cameraHeader.stamp);
+  std::vector<const Array*> recent;
+  for (const auto& msg : m_detectionHistory)
   {
-    const std::vector<cv::Point> outline =
-        CreateOutline(detection.corners, static_cast<float>(OUTLINE_THICKNESS));
+    const auto age =
+        (frameTime - rclcpp::Time(msg->header.stamp)).to_chrono<std::chrono::nanoseconds>();
+    if (msg->header.frame_id == cameraHeader.frame_id && age >= age.zero() && age <= TAG_HOLD)
+      recent.push_back(msg.get());
+  }
 
-    if (!outline.empty())
+  // Detector and image callbacks can arrive in either order. Select by capture
+  // time and keep all occurrences of an ID in its newest eligible array.
+  std::stable_sort(recent.begin(), recent.end(), [](const Array* lhs, const Array* rhs)
+                   { return rclcpp::Time(lhs->header.stamp) > rclcpp::Time(rhs->header.stamp); });
+  std::map<std::pair<std::string_view, int32_t>, const Array*> latest;
+  for (const Array* msg : recent)
+  {
+    for (const auto& detection : msg->detections)
     {
-      cv::polylines(m_overlayImage, outline, true, OUTLINE_COLOR, OUTLINE_THICKNESS, cv::LINE_AA);
-      cv::polylines(m_overlayMask, outline, true, cv::Scalar(255), OUTLINE_THICKNESS, cv::LINE_AA);
-
-      const int32_t detectionId = detection.id;
-      const cv::Mat tagImage = m_tagGenerator->Generate(detection.family, detectionId);
-      if (!tagImage.empty())
-      {
-        OverlayTag(tagImage, ToCvCorners(detection.corners));
-      }
+      const auto key = std::pair<std::string_view, int32_t>{detection.family, detection.id};
+      if (latest.try_emplace(key, msg).first->second == msg)
+        DrawTag(image, detection);
     }
   }
-
-  m_mergedImage = m_latestImage.clone();
-  if (!m_overlayImage.empty() && !m_overlayMask.empty())
-    m_overlayImage.copyTo(m_mergedImage, m_overlayMask);
-
-  return CreateOutputMessage(m_latestHeader, m_latestEncoding, m_mergedImage);
-}
-
-bool AprilTagVisualizer::RenderDetections(
-    cv::Mat& image,
-    const std_msgs::msg::Header& header,
-    const std::string& encoding,
-    const apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr& msg)
-{
-  if (!msg || image.empty())
-    return false;
-
-  m_latestImage = image;
-  m_latestHeader = header;
-  m_latestEncoding = encoding;
-
-  m_overlayImage = cv::Mat::zeros(m_latestImage.size(), m_latestImage.type());
-  m_overlayMask = cv::Mat::zeros(m_latestImage.size(), CV_8UC1);
-
-  for (const apriltag_msgs::msg::AprilTagDetection& detection : msg->detections)
-  {
-    const std::vector<cv::Point> outline =
-        CreateOutline(detection.corners, static_cast<float>(OUTLINE_THICKNESS));
-
-    if (!outline.empty())
-    {
-      cv::polylines(m_overlayImage, outline, true, OUTLINE_COLOR, OUTLINE_THICKNESS, cv::LINE_AA);
-      cv::polylines(m_overlayMask, outline, true, cv::Scalar(255), OUTLINE_THICKNESS, cv::LINE_AA);
-
-      const int32_t detectionId = detection.id;
-      const cv::Mat tagImage = m_tagGenerator->Generate(detection.family, detectionId);
-      if (!tagImage.empty())
-      {
-        OverlayTag(tagImage, ToCvCorners(detection.corners));
-      }
-    }
-  }
-
-  if (!m_overlayImage.empty() && !m_overlayMask.empty())
-    m_overlayImage.copyTo(image, m_overlayMask);
-
-  return true;
-}
-
-std::array<double, 2> AprilTagVisualizer::Project(const std::array<double, 9>& homography,
-                                                  const std::array<double, 2>& pointInCamera)
-{
-  std::array<double, 2> pointInImage{};
-
-  const auto z = homography[3 * 2 + 0] * pointInCamera[0] +
-                 homography[3 * 2 + 1] * pointInCamera[1] + homography[3 * 2 + 2];
-
-  for (std::size_t index = 0; index < 2; ++index)
-  {
-    pointInImage[index] =
-        (homography[3 * index + 0] * pointInCamera[0] +
-         homography[3 * index + 1] * pointInCamera[1] + homography[3 * index + 2]) /
-        z;
-  }
-
-  return pointInImage;
-}
-
-sensor_msgs::msg::Image::SharedPtr AprilTagVisualizer::CreateOutputMessage(
-    const std_msgs::msg::Header& latestHeader,
-    const std::string& latestEncoding,
-    const cv::Mat& mergedImage)
-{
-  cv_bridge::CvImage output(latestHeader, latestEncoding, mergedImage);
-  return output.toImageMsg();
 }
 
 std::array<cv::Point2f, 4> AprilTagVisualizer::ToCvCorners(
@@ -244,18 +170,22 @@ std::array<cv::Point2f, 4> AprilTagVisualizer::ToCvCorners(
   return cvCorners;
 }
 
-void AprilTagVisualizer::OverlayTag(const cv::Mat& tagImage,
-                                    const std::array<cv::Point2f, 4>& corners)
+void AprilTagVisualizer::DrawTag(cv::Mat& image, const apriltag_msgs::msg::AprilTagDetection& tag)
 {
-  if (tagImage.empty() || m_overlayImage.empty() || m_overlayMask.empty())
+  const auto corners = ToCvCorners(tag.corners);
+  cv::polylines(image, CreateOutline(corners, static_cast<float>(OUTLINE_THICKNESS)), true,
+                OUTLINE_COLOR, OUTLINE_THICKNESS, cv::LINE_AA);
+
+  const cv::Mat tagImage = m_tagGenerator->Generate(tag.family, tag.id);
+  if (tagImage.empty())
     return;
 
   cv::Mat tagColor;
-  if (m_overlayImage.channels() == 4)
+  if (image.channels() == 4)
     cv::cvtColor(tagImage, tagColor, cv::COLOR_GRAY2BGRA);
-  else if (m_overlayImage.channels() == 3)
+  else if (image.channels() == 3)
     cv::cvtColor(tagImage, tagColor, cv::COLOR_GRAY2BGR);
-  else if (m_overlayImage.channels() == 1)
+  else if (image.channels() == 1)
     tagColor = tagImage;
   else
     return;
@@ -268,18 +198,16 @@ void AprilTagVisualizer::OverlayTag(const cv::Mat& tagImage,
       cv::Point2f(static_cast<float>(tagColor.cols - 1), static_cast<float>(tagColor.rows - 1)),
       cv::Point2f(static_cast<float>(tagColor.cols - 1), 0.0F), cv::Point2f(0.0F, 0.0F)};
 
-  const cv::Mat homography = cv::getPerspectiveTransform(sourceCorners.data(), corners.data());
+  const auto bounds = cv::boundingRect(cv::Mat(corners)) & cv::Rect(cv::Point(), image.size());
+  if (bounds.empty())
+    return;
 
-  cv::Mat warpedTag = cv::Mat::zeros(m_overlayImage.size(), m_overlayImage.type());
-  cv::Mat warpedMask = cv::Mat::zeros(m_overlayImage.size(), CV_8UC1);
+  auto localCorners = corners;
+  for (auto& corner : localCorners)
+    corner -= cv::Point2f(bounds.tl());
 
-  cv::Mat tagMask(tagColor.size(), CV_8UC1, cv::Scalar(255));
-
-  cv::warpPerspective(tagColor, warpedTag, homography, m_overlayImage.size(), cv::INTER_NEAREST,
-                      cv::BORDER_CONSTANT);
-  cv::warpPerspective(tagMask, warpedMask, homography, m_overlayImage.size(), cv::INTER_NEAREST,
-                      cv::BORDER_CONSTANT);
-
-  warpedTag.copyTo(m_overlayImage, warpedMask);
-  cv::bitwise_or(m_overlayMask, warpedMask, m_overlayMask);
+  const cv::Mat homography = cv::getPerspectiveTransform(sourceCorners.data(), localCorners.data());
+  cv::Mat tile = image(bounds);
+  cv::warpPerspective(tagColor, tile, homography, tile.size(), cv::INTER_NEAREST,
+                      cv::BORDER_TRANSPARENT);
 }

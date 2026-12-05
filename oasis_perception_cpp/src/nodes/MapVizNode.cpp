@@ -75,7 +75,7 @@ MapVizNode::MapVizNode(rclcpp::Node& node)
     m_logger(node.get_logger()),
     m_mapImagePublisher(std::make_unique<image_transport::Publisher>()),
     m_imageSubscriber(std::make_shared<image_transport::SubscriberFilter>()),
-    m_aprilTagVisualizer(m_logger, m_node.get_clock())
+    m_aprilTagVisualizer(m_logger)
 {
   m_node.declare_parameter<std::string>(SYSTEM_ID_PARAMETER.data(), DEFAULT_SYSTEM_ID.data());
   m_node.declare_parameter<std::string>(SETTINGS_FILE_PARAMETER.data(),
@@ -271,7 +271,7 @@ void MapVizNode::OnDetections(const apriltag_msgs::msg::AprilTagDetectionArray::
     return;
 
   std::scoped_lock lock(m_detectionsMutex);
-  m_latestDetectionsMsg = msg;
+  m_aprilTagVisualizer.ProcessDetections(msg);
 }
 
 void MapVizNode::OnPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& msg)
@@ -320,19 +320,6 @@ void MapVizNode::OnPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
     return;
   }
 
-  apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr detectionsMsg;
-  {
-    std::scoped_lock lock(m_detectionsMutex);
-    if (m_latestDetectionsMsg != nullptr)
-    {
-      const rclcpp::Time detectionsTime(m_latestDetectionsMsg->header.stamp);
-      const double detectionsDeltaSeconds = std::abs((pointCloudTime - detectionsTime).seconds());
-
-      if (detectionsDeltaSeconds <= MAX_SYNC_INTERVAL_SECONDS)
-        detectionsMsg = m_latestDetectionsMsg;
-    }
-  }
-
   sensor_msgs::msg::Image::SharedPtr outputMsg;
   {
     std::scoped_lock lock(m_mapStateMutex);
@@ -350,10 +337,10 @@ void MapVizNode::OnPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
 
     const cv::Mat* publishImage = &m_imageBuffer;
 
-    if (detectionsMsg != nullptr)
+    if (backgroundReady)
     {
-      m_aprilTagVisualizer.RenderDetections(m_imageBuffer, msg->header,
-                                            sensor_msgs::image_encodings::BGR8, detectionsMsg);
+      std::scoped_lock detectionsLock(m_detectionsMutex);
+      m_aprilTagVisualizer.RenderDetections(m_imageBuffer, backgroundHeader);
     }
 
     std::string publishEncoding = sensor_msgs::image_encodings::BGR8;
