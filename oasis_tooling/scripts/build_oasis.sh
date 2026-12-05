@@ -143,6 +143,10 @@ fi
 
 # macOS flags
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # CMake 3.31 runs install_name_tool even when matching timestamps skip the
+  # copy. Recopy files so each RPATH edit starts from the build artifact.
+  export CMAKE_INSTALL_ALWAYS=ON
+
   COLCON_FLAGS+=" \
     -DCMAKE_INSTALL_RPATH=${OASIS_INSTALL_DIRECTORY}/lib;${OASIS_DEPENDS_INSTALL_DIRECTORY}/lib;${ROS2_INSTALL_DIRECTORY}/lib;${OPENCV_INSTALL_DIR}/lib \
     -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
