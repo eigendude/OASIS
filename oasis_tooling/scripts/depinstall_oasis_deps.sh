@@ -213,7 +213,7 @@ fi
 vcs import --force "${OASIS_DEPENDS_SOURCE_DIRECTORY}" < "${PACKAGE_DIRECTORY}/config/depends.repos"
 
 # vcs import fetches branch updates but leaves existing local branches in place
-for dependency in depends/ORB_SLAM_OASIS ros-perception/oasis_kinect2; do
+for dependency in depends/ORB_SLAM_OASIS ros-perception/camera_ros ros-perception/oasis_kinect2; do
   repo_dir="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${dependency}"
   if git -C "${repo_dir}" symbolic-ref --quiet HEAD > /dev/null; then
     git -C "${repo_dir}" merge --ff-only '@{upstream}'
@@ -251,9 +251,6 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   do
     apply_dependency_patches "${repository}"
   done
-else
-  # libcamera can report array-valued controls on Linux
-  apply_dependency_patches ros-perception/camera_ros
 fi
 
 # Disable image_view on systems with <= 4GiB memory
