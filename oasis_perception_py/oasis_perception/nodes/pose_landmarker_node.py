@@ -9,6 +9,7 @@
 ################################################################################
 
 import os
+import sys
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any
@@ -61,6 +62,7 @@ IMAGE_TRANSPORT_DEFAULT = "raw"
 IMAGE_TRANSPORT_CONFIG_PARAM = "image_transport_config"
 PUBLISH_POSE_IMAGE_PARAM = "publish_pose_image"
 PUBLISH_POSE_IMAGE_DEFAULT = True
+USE_GPU_PARAM = "use_gpu"
 LAZY_INPUT_PARAM = "lazy_input"
 DEMAND_CHECK_SECONDS = 0.25
 
@@ -159,6 +161,8 @@ class PoseLandmarkerNode(rclpy.node.Node):
             .get_parameter_value()
             .bool_value
         )
+
+        self._use_gpu: bool = self.declare_parameter(USE_GPU_PARAM, True).value
 
         # Pose detection state
         self._pose_count: int = 0
@@ -280,7 +284,18 @@ class PoseLandmarkerNode(rclpy.node.Node):
             "mediapipe",
             "pose_landmarker.task",
         )
-        base_options = python.BaseOptions(model_asset_path=model_path)
+        if self._use_gpu and sys.platform.startswith("linux"):
+            # The perception service has no graphical login session
+            os.environ.setdefault("EGL_PLATFORM", "surfaceless")
+
+        delegate: python.BaseOptions.Delegate = (
+            python.BaseOptions.Delegate.GPU
+            if self._use_gpu
+            else python.BaseOptions.Delegate.CPU
+        )
+        base_options: python.BaseOptions = python.BaseOptions(
+            model_asset_path=model_path, delegate=delegate
+        )
         options = vision.PoseLandmarkerOptions(
             base_options=base_options,
             running_mode=vision.RunningMode.LIVE_STREAM,
@@ -290,7 +305,21 @@ class PoseLandmarkerNode(rclpy.node.Node):
             min_tracking_confidence=0.4,
             result_callback=self._result_callback,
         )
-        return vision.PoseLandmarker.create_from_options(options)
+        try:
+            detector: vision.PoseLandmarker = vision.PoseLandmarker.create_from_options(
+                options
+            )
+        except RuntimeError as err:
+            if not self._use_gpu:
+                raise
+            self.get_logger().warning(
+                f"MediaPipe GPU initialization failed, using CPU: {err}"
+            )
+            self._use_gpu = False
+            base_options.delegate = python.BaseOptions.Delegate.CPU
+            detector = vision.PoseLandmarker.create_from_options(options)
+        self.get_logger().info(f"MediaPipe pose delegate: {base_options.delegate.name}")
+        return detector
 
     def stop(self) -> None:
         with self._detector_lock:
@@ -368,7 +397,13 @@ class PoseLandmarkerNode(rclpy.node.Node):
                 if not pixels.flags.owndata or not pixels.flags.writeable:
                     pixels = pixels.copy()
                 overlay_rgb = pixels
-            mp_image = MediapipeImage(image_format=image_format, data=pixels)
+            if self._use_gpu and image_format == MediapipeImageFormat.SRGB:
+                # Metal uploads camera frames through a four-channel CVPixelBuffer
+                pixels = cv2.cvtColor(pixels, cv2.COLOR_RGB2RGBA)
+                image_format = MediapipeImageFormat.SRGBA
+            mp_image: MediapipeImage = MediapipeImage(
+                image_format=image_format, data=pixels
+            )
         except Exception as err:
             self.get_logger().error("Image conversion failed: " + str(err))
             return None
@@ -476,6 +511,11 @@ class PoseLandmarkerNode(rclpy.node.Node):
             return MediapipeImageFormat.SRGB, pixels
 
         encoding: str = image_msg.encoding.lower()
+        if self._use_gpu and encoding in {"rgba8", "bgra8", "mono8", "mono16"}:
+            return MediapipeImageFormat.SRGBA, self._cv_bridge.imgmsg_to_cv2(
+                image_msg, desired_encoding="rgba8"
+            )
+
         dtype, channels = self._get_numpy_encoding_info(encoding)
 
         # Build a NumPy view on top of the ROS image buffer to avoid copies.
@@ -649,7 +689,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
             else:
                 pixels: np.ndarray = image.numpy_view()
                 annotated_image = (
-                    pixels.copy()
+                    pixels[:, :, :3].copy()
                     if self._rgb_overlay
                     else cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
                 )

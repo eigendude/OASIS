@@ -223,6 +223,9 @@ fi
 
 if [[ "${MEDIAPIPE_ENABLE_GPU}" != "1" ]]; then
   MEDIAPIPE_BAZEL_FLAGS+=(--define=MEDIAPIPE_DISABLE_GPU=1)
+elif [[ "${OSTYPE}" == linux* ]]; then
+  # Offscreen Mesa EGL configurations expose pixel buffers without window surfaces
+  MEDIAPIPE_BAZEL_FLAGS+=('--per_file_copt=gl_context_egl\.cc$@-DMEDIAPIPE_OMIT_EGL_WINDOW_BIT')
 fi
 
 # MediaPipe 0.10.35 only provides dependency lockfiles through Python 3.12.

@@ -9,14 +9,18 @@ from unittest.mock import patch
 import cv_bridge
 import numpy as np
 import pytest
+from mediapipe.tasks.python.vision.core.image import Image as MediapipeImage
+from mediapipe.tasks.python.vision.core.image import ImageFormat
 from oasis_perception.nodes.pose_landmarker_node import PoseLandmarkerNode
 from sensor_msgs.msg import Image
 
 
 @pytest.mark.parametrize("encoding", ["bgr8", "rgb8"])
-def test_rgb_overlay_follows_submitted_timestamp(encoding: str) -> None:
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_rgb_overlay_follows_submitted_timestamp(encoding: str, use_gpu: bool) -> None:
     node: PoseLandmarkerNode = object.__new__(PoseLandmarkerNode)
     node._context = Mock()
+    node._use_gpu = use_gpu
     node._detector_lock = Lock()
     node._render_lock = Lock()
     node._rgb_overlay = node._publish_pose_image_enabled = True
@@ -42,6 +46,16 @@ def test_rgb_overlay_follows_submitted_timestamp(encoding: str) -> None:
         msg.data = (bytes([sec, 2, 9]) * 40 + b"pad!") * 24
         messages.append(msg)
         node._image_callback(msg)
+        if sec == 1:
+            image: MediapipeImage = node._detector.detect_async.call_args.args[0]
+            assert image.image_format == (
+                ImageFormat.SRGBA if use_gpu else ImageFormat.SRGB
+            )
+            if use_gpu:
+                rgba: tuple[int, int, int, int] = (
+                    (9, 2, sec, 255) if encoding == "bgr8" else (sec, 2, 9, 255)
+                )
+                assert tuple(image.numpy_view()[0, 0]) == rgba
 
     with patch.object(node, "_publish_pose_messages"):
         # The second frame was replaced while the first was in MediaPipe
@@ -65,3 +79,24 @@ def test_rgb_overlay_follows_submitted_timestamp(encoding: str) -> None:
                 == (bytes([sec, 2, 9]) * 40 + b"pad!") * 24
             )
     assert not node._stamp_map
+
+
+@pytest.mark.parametrize(
+    ("encoding", "data", "expected"),
+    [
+        ("rgba8", bytes([17, 31, 47, 255]), (17, 31, 47, 255)),
+        ("bgra8", bytes([47, 31, 17, 255]), (17, 31, 47, 255)),
+        ("mono8", bytes([123]), (123, 123, 123, 255)),
+        ("mono16", bytes([255, 255]), (255, 255, 255, 255)),
+    ],
+)
+def test_gpu_accepts_raw_camera_encodings(
+    encoding: str, data: bytes, expected: tuple[int, int, int, int]
+) -> None:
+    node: PoseLandmarkerNode = object.__new__(PoseLandmarkerNode)
+    node._use_gpu = True
+    node._cv_bridge = cv_bridge.CvBridge()
+    msg: Image = Image(height=1, width=1, step=len(data), encoding=encoding, data=data)
+    image_format, pixels = node._mediapipe_pixels(msg)
+    assert image_format == ImageFormat.SRGBA
+    assert tuple(pixels[0, 0]) == expected

@@ -12,6 +12,8 @@ After=network.target
 #
 
 User=ubuntu
+# Access the GPU render node on headless Linux hosts
+SupplementaryGroups=render
 
 #
 # ROS 2 configuration
