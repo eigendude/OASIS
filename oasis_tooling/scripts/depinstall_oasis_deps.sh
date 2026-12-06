@@ -234,6 +234,17 @@ apply_dependency_patches() {
   done
 }
 
+# Apply the upstream patch on a detached HEAD so master stays clean for vcs import
+(
+  cd "${OASIS_DEPENDS_SOURCE_DIRECTORY}/ros-perception/ffmpeg_image_transport"
+  git checkout --detach origin/master
+  if ! git -c user.name="OASIS dependency installer" -c user.email=oasis@localhost \
+    am --committer-date-is-author-date "${CONFIG_DIRECTORY}/ffmpeg_image_transport/"*.patch; then
+    git am --abort
+    exit 1
+  fi
+)
+
 # Keep background subtraction headless on both platforms
 apply_dependency_patches ros-perception/bgslibrary
 

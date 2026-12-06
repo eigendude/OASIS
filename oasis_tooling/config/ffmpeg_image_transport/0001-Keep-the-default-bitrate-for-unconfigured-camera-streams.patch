@@ -1,0 +1,31 @@
+From 66ce8f74ec8510c540405855dd2a8fc1ec7f62d2 Mon Sep 17 00:00:00 2001
+From: Garrett Brown <eigendebugger@gmail.com>
+Date: Tue, 1 Dec 2026 20:16:01 -0800
+Subject: [PATCH] Keep the encoder default when bit_rate is unspecified
+
+The publisher uses -1 for an unspecified bit rate. Forwarding that
+sentinel to libx264 can prevent the encoder from opening when the first
+subscriber connects. Leave the encoder default in place for -1 and
+continue forwarding explicit rates, including zero.
+
+Signed-off-by: Garrett Brown <eigendebugger@gmail.com>
+---
+ src/ffmpeg_publisher.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/ffmpeg_publisher.cpp b/src/ffmpeg_publisher.cpp
+index 4709bcd..543f5c0 100644
+--- a/src/ffmpeg_publisher.cpp
++++ b/src/ffmpeg_publisher.cpp
+@@ -139,7 +139,10 @@ void FFMPEGPublisher::declareParameter(NodeType node, const ParameterDefinition
+   } else if (n == "max_b_frames") {
+     encoder_.setMaxBFrames(v.get<int>());
+   } else if (n == "bit_rate") {
+-    encoder_.setBitRate(v.get<int>());
++    const int bitrate = v.get<int>();
++    if (bitrate >= 0) {
++      encoder_.setBitRate(bitrate);
++    }
+   } else if (n == "gop_size") {
+     encoder_.setGOPSize(v.get<int>());
+   } else if (n == "cv_bridge_target_format") {

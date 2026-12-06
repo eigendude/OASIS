@@ -85,6 +85,7 @@ jobs:
               'oasis_tooling/config/bgslibrary/**',
               'oasis_tooling/config/depends.repos',
               'oasis_tooling/config/ffmpeg_encoder_decoder/**',
+              'oasis_tooling/config/ffmpeg_image_transport/**',
               'oasis_tooling/config/i2cdevlib/**',
               'oasis_tooling/config/image_pipeline/**',
               'oasis_tooling/config/image_transport_plugins/**',
