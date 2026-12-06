@@ -156,9 +156,11 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     opencl-clhpp-headers
   )
   if [[ "${ARCH}" == amd64 ]]; then
-    # Intel OpenCL implementation
+    # Intel GPU depth processing and VAAPI JPEG decoding
     APT_PACKAGES+=(
       intel-opencl-icd
+      libjpeg-dev
+      libva-dev
     )
   else
     # Portable OpenCL implementation
@@ -325,10 +327,11 @@ cp -v \
   "${CONFIG_DIRECTORY}/libfreenect2/package.xml" \
   "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/libfreenect2"
 
-# Build the optional depth pipeline on Linux x86. The Kinect launch
-# selects it only when the installed ICD reports an available Intel GPU
+# Enable GPU depth processing and hardware JPEG decoding on x86 Linux.
+# libfreenect2 falls back to TurboJPEG if VAAPI cannot initialize
 if [[ "${OSTYPE}" == linux* && "${ARCH}" == amd64 ]]; then
-  sed -i 's/-DENABLE_OPENCL=OFF/-DENABLE_OPENCL=ON/' \
+  sed -i -e 's/-DENABLE_OPENCL=OFF/-DENABLE_OPENCL=ON/' \
+    -e 's/-DENABLE_VAAPI=OFF/-DENABLE_VAAPI=ON/' \
     "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/libfreenect2/colcon.pkg"
 fi
 

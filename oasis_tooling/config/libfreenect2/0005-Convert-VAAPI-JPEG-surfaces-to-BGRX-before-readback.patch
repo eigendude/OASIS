@@ -1,0 +1,165 @@
+Select a VA decode surface matching the JPEG sampling factors. Convert its
+full-range YUV planes to BGRX on the video processor before readback.
+On Intel iHD, requesting BGRX from vaGetImage on the decode surface can
+return unconverted planes, despite a successful return code.
+
+diff --git a/src/vaapi_rgb_packet_processor.cpp b/src/vaapi_rgb_packet_processor.cpp
+index 255cbb8..c1cf892 100644
+--- a/src/vaapi_rgb_packet_processor.cpp
++++ b/src/vaapi_rgb_packet_processor.cpp
+@@ -33,6 +33,7 @@
+ #include <fcntl.h>
+ #include <va/va.h>
+ #include <va/va_drm.h>
++#include <va/va_vpp.h>
+ #include "libfreenect2/logging.h"
+ #include "libfreenect2/allocator.h"
+ 
+@@ -172,6 +173,10 @@ public:
+   VADisplay display;
+   VAConfigID config;
+   VASurfaceID surface;
++  VAConfigID vpp_config;
++  VAContextID vpp_context;
++  VASurfaceID bgr_surface;
++  VABufferID vpp_params;
+   VAContextID context;
+ 
+   VABufferID pic_param_buf;
+@@ -196,6 +201,10 @@ public:
+   Allocator *image_allocator;
+ 
+   VaapiRgbPacketProcessorImpl():
++    drm_fd(-1), display(NULL), config(VA_INVALID_ID), surface(VA_INVALID_ID),
++    vpp_config(VA_INVALID_ID), vpp_context(VA_INVALID_ID), bgr_surface(VA_INVALID_ID),
++    vpp_params(VA_INVALID_ID), context(VA_INVALID_ID), pic_param_buf(VA_INVALID_ID),
++    iq_buf(VA_INVALID_ID), huff_buf(VA_INVALID_ID), slice_param_buf(VA_INVALID_ID),
+     frame(NULL),
+     buffer_allocator(NULL),
+     image_allocator(NULL)
+@@ -227,18 +236,18 @@ public:
+     delete frame;
+     delete buffer_allocator;
+     delete image_allocator;
+-    if (good && !jpeg_first_packet) {
+-      CALL_VA(vaDestroyBuffer(display, pic_param_buf));
+-      CALL_VA(vaDestroyBuffer(display, iq_buf));
+-      CALL_VA(vaDestroyBuffer(display, huff_buf));
+-      CALL_VA(vaDestroyBuffer(display, slice_param_buf));
+-    }
+-    if (good) {
+-      CALL_VA(vaDestroyContext(display, context));
+-      CALL_VA(vaDestroySurfaces(display, &surface, 1));
+-      CALL_VA(vaDestroyConfig(display, config));
+-      CALL_VA(vaTerminate(display));
+-    }
++    if (vpp_params != VA_INVALID_ID) CALL_VA(vaDestroyBuffer(display, vpp_params));
++    if (vpp_context != VA_INVALID_ID) CALL_VA(vaDestroyContext(display, vpp_context));
++    if (bgr_surface != VA_INVALID_ID) CALL_VA(vaDestroySurfaces(display, &bgr_surface, 1));
++    if (vpp_config != VA_INVALID_ID) CALL_VA(vaDestroyConfig(display, vpp_config));
++    if (pic_param_buf != VA_INVALID_ID) CALL_VA(vaDestroyBuffer(display, pic_param_buf));
++    if (iq_buf != VA_INVALID_ID) CALL_VA(vaDestroyBuffer(display, iq_buf));
++    if (huff_buf != VA_INVALID_ID) CALL_VA(vaDestroyBuffer(display, huff_buf));
++    if (slice_param_buf != VA_INVALID_ID) CALL_VA(vaDestroyBuffer(display, slice_param_buf));
++    if (context != VA_INVALID_ID) CALL_VA(vaDestroyContext(display, context));
++    if (surface != VA_INVALID_ID) CALL_VA(vaDestroySurfaces(display, &surface, 1));
++    if (config != VA_INVALID_ID) CALL_VA(vaDestroyConfig(display, config));
++    if (display) CALL_VA(vaTerminate(display));
+     if (drm_fd >= 0)
+       close(drm_fd);
+     jpeg_destroy_decompress(&dinfo);
+@@ -292,22 +301,56 @@ public:
+     }
+     CHECK_COND(vld_entrypoint < num_entrypoints);
+ 
+-    VAConfigAttrib attr;
+-    attr.type = VAConfigAttribRTFormat;
+-    CHECK_VA(vaGetConfigAttributes(display, VAProfileJPEGBaseline, VAEntrypointVLD, &attr, 1));
+-	unsigned int rtformat = VA_RT_FORMAT_YUV444;
+-    if ((attr.value & rtformat) == 0) {
+-      LOG_WARNING << "YUV444 not supported by libva, chroma will be halved";
++    CHECK_VA(vaCreateConfig(display, VAProfileJPEGBaseline, VAEntrypointVLD, NULL, 0, &config));
++    CHECK_VA(vaCreateContext(display, config, WIDTH, HEIGHT, 0, NULL, 0, &context));
++
++    // vaGetImage can copy native YUV planes without converting the pixels.
++    // Convert JPEG's full-range BT.601 samples before reading back BGRX.
++    VAConfigAttrib rgb_format = { VAConfigAttribRTFormat, VA_RT_FORMAT_RGB32 };
++    CHECK_VA(vaCreateConfig(display, VAProfileNone, VAEntrypointVideoProc, &rgb_format, 1, &vpp_config));
++    VASurfaceAttrib pixel_format = {};
++    pixel_format.type = VASurfaceAttribPixelFormat;
++    pixel_format.flags = VA_SURFACE_ATTRIB_SETTABLE;
++    pixel_format.value.type = VAGenericValueTypeInteger;
++    pixel_format.value.value.i = VA_FOURCC_BGRX;
++    CHECK_VA(vaCreateSurfaces(display, VA_RT_FORMAT_RGB32, WIDTH, HEIGHT, &bgr_surface, 1, &pixel_format, 1));
++    CHECK_VA(vaCreateContext(display, vpp_config, WIDTH, HEIGHT, 0, &bgr_surface, 1, &vpp_context));
++    return true;
++  }
++
++  bool createDecodeSurface(const jpeg_decompress_struct &jpeg)
++  {
++    // A JPEG decoder writes the native chroma planes of the camera bitstream.
++    CHECK_COND(jpeg.num_components == 3 && jpeg.jpeg_color_space == JCS_YCbCr);
++    const int h = jpeg.comp_info[0].h_samp_factor;
++    const int v = jpeg.comp_info[0].v_samp_factor;
++    CHECK_COND((h == 1 || h == 2) && (v == 1 || v == 2));
++    for (int i = 1; i < 3; ++i)
++      CHECK_COND(jpeg.comp_info[i].h_samp_factor == 1 && jpeg.comp_info[i].v_samp_factor == 1);
++    unsigned int rtformat = VA_RT_FORMAT_YUV444;
++    unsigned int fourcc = VA_FOURCC_444P;
++    if (h == 2 && v == 2) {
+       rtformat = VA_RT_FORMAT_YUV420;
++      fourcc = VA_FOURCC_IMC3;
++    } else if (h == 2 || v == 2) {
++      rtformat = VA_RT_FORMAT_YUV422;
++      fourcc = h == 2 ? VA_FOURCC_422H : VA_FOURCC_422V;
+     }
+-    CHECK_COND((attr.value & rtformat) != 0);
+-
+-    CHECK_VA(vaCreateConfig(display, VAProfileJPEGBaseline, VAEntrypointVLD, &attr, 1, &config));
+-
+-    /* Create surface and context */
+-    CHECK_VA(vaCreateSurfaces(display, rtformat, WIDTH, HEIGHT, &surface, 1, NULL, 0));
+-
+-    CHECK_VA(vaCreateContext(display, config, WIDTH, HEIGHT, 0, &surface, 1, &context));
++    VASurfaceAttrib format = {};
++    format.type = VASurfaceAttribPixelFormat;
++    format.flags = VA_SURFACE_ATTRIB_SETTABLE;
++    format.value.type = VAGenericValueTypeInteger;
++    format.value.value.i = fourcc;
++    CHECK_VA(vaCreateSurfaces(display, rtformat, WIDTH, HEIGHT, &surface, 1, &format, 1));
++    LOG_INFO << "VAAPI JPEG chroma sampling " << h << "x" << v << ", full-range VPP to BGRX";
++    VAProcPipelineParameterBuffer pipeline = {};
++    pipeline.surface = surface;
++    pipeline.surface_color_standard = VAProcColorStandardBT601;
++    pipeline.input_color_properties.color_range = VA_SOURCE_RANGE_FULL;
++    pipeline.output_color_standard = VAProcColorStandardSRGB;
++    pipeline.output_color_properties.color_range = VA_SOURCE_RANGE_FULL;
++    CHECK_VA(vaCreateBuffer(display, vpp_context, VAProcPipelineParameterBufferType,
++                            sizeof(pipeline), 1, &pipeline, &vpp_params));
+ 
+     return true;
+   }
+@@ -411,7 +454,7 @@ public:
+       CHECK_COND(dinfo.image_width == WIDTH && dinfo.image_height == HEIGHT);
+ 
+       jpeg_first_packet = false;
+-      if (!createParameters(dinfo, vb->data))
++      if (!createDecodeSurface(dinfo) || !createParameters(dinfo, vb->data))
+         return false;
+ 
+       jpeg_header_size = len - dinfo.src->bytes_in_buffer;
+@@ -433,9 +476,12 @@ public:
+     CHECK_VA(vaEndPicture(display, context));
+ 
+     /* Sync surface */
+-    CHECK_VA(vaSyncSurface(display, surface));
++    CHECK_VA(vaBeginPicture(display, vpp_context, bgr_surface));
++    CHECK_VA(vaRenderPicture(display, vpp_context, &vpp_params, 1));
++    CHECK_VA(vaEndPicture(display, vpp_context));
++    CHECK_VA(vaSyncSurface(display, bgr_surface));
+ 
+-    if (!frame->draw(display, surface))
++    if (!frame->draw(display, bgr_surface))
+       return false;
+ 
+     CHECK_VA(vaMapBuffer(display, vb->id, (void**)&vb->data));
