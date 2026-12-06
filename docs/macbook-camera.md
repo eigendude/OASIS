@@ -24,6 +24,7 @@ colcon build --merge-install --packages-select oasis_home oasis_drivers_cpp \
   oasis_drivers_py oasis_perception_cpp oasis_perception_py --cmake-args -DBUILD_TESTING=ON
 source install/setup.bash
 
+export FASTDDS_DEFAULT_PROFILES_FILE="$(ros2 pkg prefix --share oasis_drivers_py)/fastdds.xml"
 ros2 run oasis_drivers_cpp avfoundation_camera --list-devices
 ros2 run oasis_drivers_cpp avfoundation_camera --list-modes
 # An optional UID after --list-modes restricts the listing to that device.
@@ -57,7 +58,9 @@ codesign -dvv --entitlements - "$camera_bin"
 
 The managed macOS Fast DDS build uses its bundled Boost headers throughout.
 With the default transport, local camera subscribers use shared memory and
-remote subscribers use UDP over IPv4.
+remote subscribers use UDP over IPv4. The macOS profile reserves an 8 MiB
+shared-memory segment so the sender can keep more than one 720p BGR frame
+in flight.
 
 ```bash
 ros2 topic info -v /oasis/macbook/image_raw

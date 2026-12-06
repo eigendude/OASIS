@@ -10,6 +10,7 @@
 
 import glob
 import os
+import sys
 import xml.etree.ElementTree
 from typing import Any
 
@@ -24,6 +25,9 @@ PACKAGE_MANIFEST: str = os.path.join(SCRIPT_DIRECTORY, "package.xml")
 tree: Any = xml.etree.ElementTree.parse(PACKAGE_MANIFEST)
 root: Any = tree.getroot()
 
+FASTDDS_PROFILE: str = (
+    "config/macos/fastdds.xml" if sys.platform == "darwin" else "config/fastdds.xml"
+)
 CAMERA_INFO_FILES: list[str] = sorted(
     glob.glob(os.path.join("config", "camera_info", "*.yaml"))
 )
@@ -58,7 +62,7 @@ setuptools.setup(
     packages=setuptools.find_packages(exclude=["test"]),
     data_files=[
         # Ament resources
-        (os.path.join("share", PACKAGE_NAME), ["package.xml", "config/fastdds.xml"]),
+        (os.path.join("share", PACKAGE_NAME), ["package.xml", FASTDDS_PROFILE]),
         (
             os.path.join("share", "ament_index", "resource_index", "packages"),
             ["resource/" + PACKAGE_NAME],

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (C) 2026 Garrett Brown. SPDX-License-Identifier: Apache-2.0 -->
+<profiles xmlns="http://www.eprosima.com">
+  <participant profile_name="oasis" is_default_profile="true">
+    <rtps>
+      <!-- Fast DDS sizes its SHM segment at twice the larger socket buffer.
+           An 8 MiB segment holds two complete 1280x720 BGR frames. -->
+      <sendSocketBufferSize>4194304</sendSocketBufferSize>
+      <propertiesPolicy>
+        <properties>
+          <!-- Fleet services ship their ROS message definitions locally. -->
+          <property>
+            <name>fastdds.type_propagation</name>
+            <value>registration_only</value>
+          </property>
+        </properties>
+      </propertiesPolicy>
+    </rtps>
+  </participant>
+</profiles>
