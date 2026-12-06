@@ -18,6 +18,9 @@ set -o nounset
 # Harware access setup
 ################################################################################
 
+# Keep the service account's Fast DDS shared memory across its last logout
+sudo loginctl enable-linger "$(id -un)"
+
 # Grant the user permission to open serial devices
 sudo usermod -a -G dialout ${USER}
 

@@ -113,8 +113,6 @@ def generate_launch_description() -> LaunchDescription:
             image_transport="raw",
             rgb_overlay=True,
             additional_env={
-                # Receive SD frames from the local Fast DDS scaler on Precision
-                "FASTDDS_BUILTIN_TRANSPORTS": "UDPv4",
                 # The Quadro detects poses with native Nouveau GL on Mesa 25.2
                 "NOUVEAU_USE_ZINK": "0",
             },
