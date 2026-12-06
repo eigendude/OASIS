@@ -344,7 +344,7 @@ class DriverDescriptions:
     #
 
     @staticmethod
-    def add_kinect_v2(ld: LaunchDescription, zone_id: str) -> None:
+    def add_kinect_v2(composable_nodes: list[ComposableNode], zone_id: str) -> None:
         device: int | None = kinect_opencl_device()
         method: str = "cpu" if device is None else "opencl"
         parameters: dict[str, str | int] = {
@@ -354,49 +354,15 @@ class DriverDescriptions:
         }
         if device is not None:
             parameters.update(depth_device=device, reg_device=device)
-        kinect2_bridge_node: Node = Node(
-            namespace=ROS_NAMESPACE,
-            package="kinect2_bridge",
-            executable="kinect2_bridge",
-            name=f"kinect2_bridge_{zone_id}",
-            output="screen",
-            parameters=[parameters],
-        )
-        ld.add_action(kinect2_bridge_node)
-
-        # This was moved to the oasis_perception_py launchfile
-        if False:
-            kinect2_container: ComposableNodeContainer = ComposableNodeContainer(
+        composable_nodes.append(
+            ComposableNode(
                 namespace=ROS_NAMESPACE,
-                name=f"kinect2_container_{zone_id}",
-                package="rclcpp_components",
-                executable="component_container",
-                output="screen",
-                arguments=["--executor-type", "multi-threaded"],
-                additional_env={
-                    "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
-                },
-                composable_node_descriptions=[
-                    # TODO: Composable nodes seem to break when not using the modern image_transport API
-                    # ComposableNode(
-                    #     package="kinect2_bridge",
-                    #     plugin="kinect2_bridge::Kinect2BridgeComponent",
-                    #     name=f"kinect2_bridge_{zone_id}",
-                    # ),
-                    ComposableNode(
-                        namespace=ROS_NAMESPACE,
-                        package="kinect2_bridge",
-                        plugin="kinect2_bridge::Kinect2DownscalerComponent",
-                        name=f"kinect2_downscaler_{zone_id}",
-                        parameters=[
-                            {
-                                "base_name": zone_id,
-                            },
-                        ],
-                    ),
-                ],
+                package="kinect2_bridge",
+                plugin="kinect2_bridge::Kinect2BridgeComponent",
+                name=f"kinect2_bridge_{zone_id}",
+                parameters=[parameters],
             )
-            ld.add_action(kinect2_container)
+        )
 
     #
     # MMC5983MA 3-axis magnetometer driver
