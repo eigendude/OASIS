@@ -1,0 +1,94 @@
+diff --git a/xbmc/application/Application.cpp b/xbmc/application/Application.cpp
+index ce06e2e..0dee001 100644
+--- a/xbmc/application/Application.cpp
++++ b/xbmc/application/Application.cpp
+@@ -457,43 +457,16 @@ bool CApplication::CreateGUI()
+     return false;
+   }
+ 
+-  // Retrieve the matching resolution based on GUI settings
+-  bool sav_res = false;
+-  CDisplaySettings::GetInstance().SetCurrentResolution(CDisplaySettings::GetInstance().GetDisplayResolution());
+-  CLog::Log(LOGINFO, "Checking resolution {}",
+-            CDisplaySettings::GetInstance().GetCurrentResolution());
+-  if (!CServiceBroker::GetWinSystem()->GetGfxContext().IsValidResolution(CDisplaySettings::GetInstance().GetCurrentResolution()))
+-  {
+-    CLog::Log(LOGINFO, "Setting safe mode {}", RES_DESKTOP);
+-    // defer saving resolution after window was created
+-    CDisplaySettings::GetInstance().SetCurrentResolution(RES_DESKTOP);
+-    sav_res = true;
+-  }
+-
+-  // update the window resolution
+-  const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
+-  CServiceBroker::GetWinSystem()->SetWindowResolution(settings->GetInt(CSettings::SETTING_WINDOW_WIDTH), settings->GetInt(CSettings::SETTING_WINDOW_HEIGHT));
+-
+-  if (CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_startFullScreen && CDisplaySettings::GetInstance().GetCurrentResolution() == RES_WINDOW)
+-  {
+-    // defer saving resolution after window was created
+-    CDisplaySettings::GetInstance().SetCurrentResolution(RES_DESKTOP);
+-    sav_res = true;
+-  }
+-
+-  if (!CServiceBroker::GetWinSystem()->GetGfxContext().IsValidResolution(CDisplaySettings::GetInstance().GetCurrentResolution()))
+-  {
+-    // Oh uh - doesn't look good for starting in their wanted screenmode
+-    CLog::Log(LOGERROR, "The screen resolution requested is not valid, resetting to a valid mode");
+-    CDisplaySettings::GetInstance().SetCurrentResolution(RES_DESKTOP);
+-    sav_res = true;
+-  }
++  // Bar's Dell is at (0, 0) and the laptop panel starts at (1024, 119)
++  CDisplaySettings::GetInstance().SetCurrentResolution(RES_WINDOW);
++  CServiceBroker::GetWinSystem()->SetWindowResolution(1024 + 1280, 119 + 800);
+   if (!InitWindow())
+   {
+     return false;
+   }
+ 
+   // Set default screen saver mode
++  const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
+   auto screensaverModeSetting = std::static_pointer_cast<CSettingString>(settings->GetSetting(CSettings::SETTING_SCREENSAVER_MODE));
+   // Can only set this after windowing has been initialized since it depends on it
+   if (CServiceBroker::GetWinSystem()->GetOSScreenSaver())
+@@ -507,9 +480,6 @@ bool CApplication::CreateGUI()
+     screensaverModeSetting->SetDefault("screensaver.xbmc.builtin.dim");
+   }
+ 
+-  if (sav_res)
+-    CDisplaySettings::GetInstance().SetCurrentResolution(RES_DESKTOP, true);
+-
+   m_pGUI = std::make_unique<CGUIComponent>();
+   m_pGUI->Init();
+ 
+diff --git a/xbmc/windowing/wayland/WinSystemWayland.cpp b/xbmc/windowing/wayland/WinSystemWayland.cpp
+index ac83a2f..a57c5b8 100644
+--- a/xbmc/windowing/wayland/WinSystemWayland.cpp
++++ b/xbmc/windowing/wayland/WinSystemWayland.cpp
+@@ -758,7 +758,15 @@ void CWinSystemWayland::ApplyOpaqueRegion()
+ 
+ void CWinSystemWayland::ApplyWindowGeometry()
+ {
+-  m_shellSurface->SetWindowGeometry(m_windowDecorator->GetWindowGeometry());
++  auto geometry = m_windowDecorator->GetWindowGeometry();
++  if (geometry.Width() == 2304 && geometry.Height() == 919)
++  {
++    // Mutter places the laptop rectangle on the primary output. The rest of
++    // the Kodi surface extends left and above it onto the Dell.
++    geometry.x1 += 1024;
++    geometry.y1 += 119;
++  }
++  m_shellSurface->SetWindowGeometry(geometry);
+ }
+ 
+ void CWinSystemWayland::ProcessMessages()
+@@ -885,6 +893,10 @@ void CWinSystemWayland::ApplyShellSurfaceState(IShellSurface::StateBitset state)
+ 
+ void CWinSystemWayland::OnConfigure(std::uint32_t serial, CSizeInt size, IShellSurface::StateBitset state)
+ {
++  // Keep the spanning window's requested size when Mutter suggests one panel
++  if (!state.test(IShellSurface::STATE_FULLSCREEN))
++    size = {};
++
+   if (m_shellSurfaceInitializing)
+   {
+     CLog::LogF(LOGDEBUG, "Initial configure serial {}: size {}x{} state {}", serial, size.Width(),
