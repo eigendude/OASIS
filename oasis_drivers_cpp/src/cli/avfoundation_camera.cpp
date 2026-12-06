@@ -23,11 +23,6 @@ int main(int argc, char** argv)
                                  argc == 3 ? argv[2] : "");
       return 0;
     }
-    // The managed arm64 Fast DDS shared-memory initializer can fault before
-    // rcl_node_init returns. Respect operator-provided transport profiles.
-    if (!std::getenv("FASTDDS_DEFAULT_PROFILES_FILE") &&
-        !std::getenv("FASTRTPS_DEFAULT_PROFILES_FILE"))
-      setenv("FASTDDS_BUILTIN_TRANSPORTS", "UDPv4", 0);
     rclcpp::init(argc, argv);
     auto loader = OASIS::ROS::MakeCameraPluginLoader();
     auto node = std::make_shared<OASIS::ROS::AvFoundationCameraNode>(loader);

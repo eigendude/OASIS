@@ -212,6 +212,9 @@ patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros-perception/image_common" \
   < "${CONFIG_DIRECTORY}/image_common/0001-Allow-camera-supplied-JPEG-frames.patch"
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" \
+    < "${CONFIG_DIRECTORY}/fastdds/0001-Use-bundled-Boost-headers-for-all-macOS-targets.patch"
+
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros/class_loader" \
     < "${CONFIG_DIRECTORY}/class_loader/0001-Keep-console-bridge-alive-through-loader-teardown.patch"
 

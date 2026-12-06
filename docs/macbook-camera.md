@@ -55,14 +55,11 @@ codesign --verify --strict "$camera_bin"
 codesign -dvv --entitlements - "$camera_bin"
 ```
 
-The managed arm64 Fast DDS installation faulted in its Boost shared-memory
-allocator during node creation. The dedicated executable and the MacBook
-drivers launch default Fast DDS to UDPv4. Explicit transport environment
-settings and XML profiles take precedence. Set the same transport in separate
-shells used for ROS CLI tools, subscribers, or calibration.
+The managed macOS Fast DDS build uses its bundled Boost headers throughout.
+With the default transport, local camera subscribers use shared memory and
+remote subscribers use UDP over IPv4.
 
 ```bash
-export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 ros2 topic info -v /oasis/macbook/image_raw
 ros2 topic echo /oasis/macbook/image_nv12_metadata --once
 ros2 topic echo /oasis/macbook/image_nv12 --once --field step
@@ -242,7 +239,6 @@ loader and exited cleanly in these tests.
 
 ```bash
 # From the managed workspace used in the build instructions
-export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 colcon test --merge-install --packages-select oasis_drivers_cpp oasis_perception_cpp \
   --ctest-args -R '^test_'
 colcon test-result --verbose

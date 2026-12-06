@@ -215,7 +215,6 @@ def test_macbook_alias_launches_one_dedicated_camera(
         SmarthomeConfig, "HOSTNAME", normalize_hostname("Office-MacBook-Pro.local")
     )
     monkeypatch.setattr("sys.platform", "darwin")
-    monkeypatch.setenv("FASTDDS_BUILTIN_TRANSPORTS", "UDPv4")
     config: SmarthomeConfig = SmarthomeConfig()
     assert config.HOST_ID == config.ZONE_ID == "macbook"
     assert config.get_camera_driver(config.HOST_ID) == "avfoundation"

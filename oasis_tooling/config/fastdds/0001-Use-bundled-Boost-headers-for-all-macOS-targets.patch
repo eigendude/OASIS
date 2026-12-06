@@ -1,0 +1,15 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 689a5f1d8..e22cf4d9b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -262,6 +262,10 @@ eprosima_find_thirdparty(TinyXML2 tinyxml2)
+ find_package(foonathan_memory REQUIRED)
+ message(STATUS "Found foonathan_memory: ${foonathan_memory_DIR}")
+ find_package(ThirdpartyBoost REQUIRED)
++if(APPLE)
++    # All object libraries must use the same Boost.Interprocess layout.
++    include_directories(BEFORE "${THIRDPARTY_BOOST_INCLUDE_DIR}")
++endif()
+ 
+ if(ANDROID)
+     if((ANDROID_PLATFORM LESS_EQUAL 23) OR (ANDROID_NATIVE_API_LEVEL LESS_EQUAL 23))

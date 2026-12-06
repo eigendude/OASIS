@@ -30,9 +30,7 @@ export FASTDDS_DEFAULT_PROFILES_FILE="${FASTDDS_DEFAULT_PROFILES_FILE:-${OASIS_I
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   # Keep Fast DDS sends from blocking while Kodi removes camera subscriptions
-  if [[ "${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}" == UDPv4 ]]; then
-    export FASTDDS_BUILTIN_TRANSPORTS="UDPv4?non_blocking=true"
-  fi
+  export FASTDDS_BUILTIN_TRANSPORTS="${FASTDDS_BUILTIN_TRANSPORTS:-DEFAULT?non_blocking=true}"
 
   # Use the local Kodi checkout's Debug build when present
   documents_directory="$(cd "${STACK_DIRECTORY}/.." && pwd -P)"

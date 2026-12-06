@@ -619,8 +619,6 @@ if(BUILD_TESTING)
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     ament_add_gtest(test_avfoundation test/camera/test_AvFoundation.cpp)
     target_link_libraries(test_avfoundation avfoundation_node)
-    set_tests_properties(test_camera_publication test_avfoundation PROPERTIES
-      ENVIRONMENT "FASTDDS_BUILTIN_TRANSPORTS=UDPv4")
   endif()
 
   ament_add_gtest(test_i2c_mux_resolver
