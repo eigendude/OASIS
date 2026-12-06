@@ -234,7 +234,7 @@ vcs import --force "${OASIS_DEPENDS_SOURCE_DIRECTORY}" < "${PACKAGE_DIRECTORY}/c
 
 # vcs import fetches branch updates but leaves existing local branches in place
 for dependency in depends/ORB_SLAM_OASIS \
-  ros-perception/image_transport_plugins ros-perception/oasis_kinect2 \
+  ros-perception/camera_ros ros-perception/image_transport_plugins \
   ros-perception/vision_opencv; do
   repo_dir="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${dependency}"
   if git -C "${repo_dir}" symbolic-ref --quiet HEAD > /dev/null; then
