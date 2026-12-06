@@ -296,6 +296,9 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   do
     apply_dependency_patches "${repository}"
   done
+else
+  # Apply the Linux libcamera driver patches
+  apply_dependency_patches ros-perception/camera_ros
 fi
 
 # Disable image_view on systems with <= 4GiB memory
