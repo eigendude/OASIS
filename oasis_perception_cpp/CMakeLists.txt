@@ -452,6 +452,28 @@ rclcpp_components_register_node(
 )
 
 #
+# Image previews for remote camera controls
+#
+
+add_library(image_preview_publisher SHARED
+  src/image/ImagePreview.cpp
+  src/nodes/ImagePreviewPublisher.cpp
+)
+target_link_libraries(image_preview_publisher PRIVATE
+  cv_bridge::cv_bridge
+  ${OpenCV_LIBS}
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${sensor_msgs_TARGETS}
+)
+install(TARGETS image_preview_publisher DESTINATION lib)
+rclcpp_components_register_node(
+  image_preview_publisher
+  PLUGIN "oasis_perception::ImagePreviewPublisher"
+  EXECUTABLE image_preview_publisher_node
+)
+
+#
 # map_viz
 #
 

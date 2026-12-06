@@ -1,0 +1,119 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#include "image/ImagePreview.h"
+
+#include <chrono>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <cv_bridge/cv_bridge.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
+#include <sensor_msgs/image_encodings.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
+#include <sensor_msgs/msg/image.hpp>
+
+namespace oasis_perception
+{
+class ImagePreviewPublisher final : public rclcpp::Node
+{
+public:
+  explicit ImagePreviewPublisher(const rclcpp::NodeOptions& options)
+    : Node("image_preview_publisher", options)
+  {
+    const auto topics =
+        declare_parameter<std::vector<std::string>>("topics", std::vector<std::string>{});
+    m_bounds.width = declare_parameter<int>("max_width", 200);
+    m_bounds.height = declare_parameter<int>("max_height", 120);
+    const int fps = declare_parameter<int>("frames_per_second", 5);
+    if (topics.empty() || fps < 1 || m_bounds.width < 1 || m_bounds.height < 1)
+      throw std::invalid_argument(
+          "Image previews require topics, positive dimensions and frame rate");
+
+    for (const auto& topic : topics)
+      m_feeds.push_back(
+          {topic, create_publisher<Compressed>("preview/" + topic + "/compressed", 1), {}});
+
+    // The timer takes the newest sample directly. The input subscriptions must
+    // not be dispatched by the executor at the full sensor rate
+    m_inputGroup = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+    const auto period = std::chrono::duration<double>(1.0 / fps / m_feeds.size());
+    m_timer = create_wall_timer(period, [this] { PublishNext(); });
+  }
+
+private:
+  using Image = sensor_msgs::msg::Image;
+  using Compressed = sensor_msgs::msg::CompressedImage;
+  struct Feed
+  {
+    std::string topic;
+    rclcpp::Publisher<Compressed>::SharedPtr output;
+    rclcpp::Subscription<Image>::SharedPtr input;
+  };
+
+  void PublishNext()
+  {
+    Feed& feed = m_feeds[m_next];
+    m_next = (m_next + 1) % m_feeds.size();
+    if (feed.output->get_subscription_count() == 0)
+    {
+      feed.input.reset();
+      return;
+    }
+    if (!feed.input)
+    {
+      rclcpp::SubscriptionOptions options;
+      options.callback_group = m_inputGroup;
+      feed.input = create_subscription<Image>(
+          feed.topic, rclcpp::QoS(1).best_effort(), [](Image::ConstSharedPtr) {}, options);
+      return;
+    }
+
+    rclcpp::MessageInfo info;
+    if (!feed.input->take(m_image, info))
+      return;
+    try
+    {
+      namespace enc = sensor_msgs::image_encodings;
+      const bool depth = m_image.encoding == enc::TYPE_16UC1;
+      const bool lossless = depth || m_image.encoding == enc::MONO16;
+      const bool color = enc::isColor(m_image.encoding);
+      const auto source = cv_bridge::toCvShare(m_image, {}, color ? enc::BGR8 : m_image.encoding);
+      const cv::Mat preview = OASIS::IMAGE::ResizePreview(source->image, m_bounds, depth);
+      auto msg = std::make_unique<Compressed>();
+      msg->header = m_image.header;
+      msg->format = m_image.encoding + (lossless ? "; png compressed" : "; jpeg compressed");
+      if (color)
+        msg->format += " bgr8";
+      if (cv::imencode(lossless ? ".png" : ".jpg", preview, msg->data,
+                       lossless ? m_pngOptions : m_jpegOptions))
+        feed.output->publish(std::move(msg));
+    }
+    catch (const std::exception& e)
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Preview of %s failed: %s",
+                           feed.topic.c_str(), e.what());
+    }
+  }
+
+  cv::Size m_bounds;
+  const std::vector<int> m_jpegOptions{cv::IMWRITE_JPEG_QUALITY, 75};
+  const std::vector<int> m_pngOptions{cv::IMWRITE_PNG_COMPRESSION, 1};
+  std::vector<Feed> m_feeds;
+  size_t m_next{};
+  Image m_image;
+  rclcpp::CallbackGroup::SharedPtr m_inputGroup;
+  rclcpp::TimerBase::SharedPtr m_timer;
+};
+} // namespace oasis_perception
+
+RCLCPP_COMPONENTS_REGISTER_NODE(oasis_perception::ImagePreviewPublisher)

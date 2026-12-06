@@ -206,6 +206,39 @@ def generate_launch_description() -> LaunchDescription:
             output_transports=("raw", "compressed"),
         )
 
+        """
+        preview_topics: list[str] = [
+            f"{resolution}/{image}"
+            for resolution in ("hd", "qhd")
+            for image in (
+                "image_color",
+                "image_color_rect",
+                "image_mono",
+                "image_mono_rect",
+                "image_depth_rect",
+            )
+        ] + [
+            f"sd/{image}"
+            for image in (
+                "image_color",
+                "image_color_rect",
+                "image_depth",
+                "image_depth_rect",
+                "image_ir",
+                "image_ir_rect",
+            )
+        ]
+        ld.add_action(
+            Node(
+                namespace=f"/oasis/{ZONE_ID}",
+                package="oasis_perception_cpp",
+                executable="image_preview_publisher_node",
+                parameters=[{"topics": preview_topics}],
+                output="screen",
+            )
+        )
+        """
+
         PerceptionDescriptions.add_pose_landmarker(
             ld,
             ZONE_ID,
