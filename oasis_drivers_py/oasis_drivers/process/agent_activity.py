@@ -138,4 +138,7 @@ def activity_snapshot(
             type(codex.get(key)) is int and codex[key] >= 0 for key in fields
         ):
             snapshot["codex"] = {key: codex[key] for key in fields}
+            unread: Any = codex.get("unread")
+            if type(unread) is int and unread >= 0:
+                snapshot["codex"]["unread"] = unread
     return snapshot
