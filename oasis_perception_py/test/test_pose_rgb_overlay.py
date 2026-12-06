@@ -12,15 +12,16 @@ import pytest
 from mediapipe.tasks.python.vision.core.image import Image as MediapipeImage
 from mediapipe.tasks.python.vision.core.image import ImageFormat
 from oasis_perception.nodes.pose_landmarker_node import PoseLandmarkerNode
+from sensor_msgs.msg import CompressedImage
 from sensor_msgs.msg import Image
+from std_msgs.msg import Header
 
 
-@pytest.mark.parametrize("encoding", ["bgr8", "rgb8"])
-@pytest.mark.parametrize("use_gpu", [False, True])
-def test_rgb_overlay_follows_submitted_timestamp(encoding: str, use_gpu: bool) -> None:
+@pytest.fixture
+def pose_node() -> PoseLandmarkerNode:
     node: PoseLandmarkerNode = object.__new__(PoseLandmarkerNode)
     node._context = Mock()
-    node._use_gpu = use_gpu
+    node._use_gpu = False
     node._detector_lock = Lock()
     node._render_lock = Lock()
     node._rgb_overlay = node._publish_pose_image_enabled = True
@@ -32,9 +33,23 @@ def test_rgb_overlay_follows_submitted_timestamp(encoding: str, use_gpu: bool) -
     node._detector = Mock()
     node._cv_bridge = cv_bridge.CvBridge()
     node._pose_image_pub = Mock()
+    node._pose_image_pub.get_num_subscribers.return_value = 1
+    node._pose_landmarks_pub = Mock()
+    node._scene_pub = Mock()
     smoother: Mock = Mock()
+    smoother.update.return_value = (0.1, 0.1, 0.9, 0.9)
     smoother.get_smoothed_box.return_value = (0.1, 0.1, 0.9, 0.9)
     node._bbox_smoothers = [smoother]
+    return node
+
+
+@pytest.mark.parametrize("encoding", ["bgr8", "rgb8"])
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_rgb_overlay_follows_submitted_timestamp(
+    pose_node: PoseLandmarkerNode, encoding: str, use_gpu: bool
+) -> None:
+    node: PoseLandmarkerNode = pose_node
+    node._use_gpu = use_gpu
     result: Mock = Mock()
     result.pose_landmarks = [[SimpleNamespace(x=0.5, y=0.5, z=0.0)]]
     callback_image: Mock = Mock()
@@ -79,6 +94,93 @@ def test_rgb_overlay_follows_submitted_timestamp(encoding: str, use_gpu: bool) -
                 == (bytes([sec, 2, 9]) * 40 + b"pad!") * 24
             )
     assert not node._stamp_map
+
+
+def test_no_image_readers_preserves_inference_and_pose_metadata(
+    pose_node: PoseLandmarkerNode,
+) -> None:
+    node: PoseLandmarkerNode = pose_node
+    node._pose_image_pub.get_num_subscribers.return_value = 0
+    msg: Image = Image(height=2, width=1, step=4, encoding="rgb8")
+    msg.data = bytes([1, 2, 3, 99, 4, 5, 6, 99])
+    msg.header.stamp.sec = 1
+    node._image_callback(msg)
+    image: MediapipeImage = node._detector.detect_async.call_args.args[0]
+    assert image.numpy_view().tolist() == [[[1, 2, 3]], [[4, 5, 6]]]
+    assert node._stamp_map[1000][1] is None
+    result: Mock = Mock()
+    result.pose_landmarks = [[SimpleNamespace(x=0.5, y=0.5, z=0.0)]]
+    node._result_callback(result, image, 1000)
+
+    assert node._pending_render_job is None
+    assert not node._detector_busy
+    assert node._scene_pub.publish.call_args.args[0].header == msg.header
+    assert len(node._scene_pub.publish.call_args.args[0].bounding_boxes) == 1
+    assert node._pose_landmarks_pub.publish.call_args.args[0].header == msg.header
+    assert len(node._pose_landmarks_pub.publish.call_args.args[0].poses) == 1
+    node._pose_image_pub.publish.assert_not_called()
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_render_drops_disconnected_readers_and_resumes_on_a_fresh_result(
+    pose_node: PoseLandmarkerNode, compressed: bool
+) -> None:
+    node: PoseLandmarkerNode = pose_node
+    node._compressed = compressed
+    node._rgb_overlay = not compressed
+    readers: Mock = (
+        node._pose_image_pub.get_subscription_count
+        if compressed
+        else node._pose_image_pub.get_num_subscribers
+    )
+    result: Mock = Mock()
+    result.pose_landmarks = [[SimpleNamespace(x=0.5, y=0.5, z=0.0)]]
+    pixels: np.ndarray = np.zeros((24, 40, 3), dtype=np.uint8)
+    header: Header = Header()
+    header.stamp.sec = 1
+    readers.return_value = 1
+    node._queue_render_job(result, pixels, header)
+    assert node._pending_render_job is not None
+
+    readers.return_value = 0
+    with patch.object(node, "_publish_image") as render:
+        node._render_pending_image()
+        render.assert_not_called()
+        node._queue_render_job(result, pixels, header)
+        assert node._pending_render_job is None
+
+    header.stamp.sec = 2
+    readers.return_value = 1
+    node._queue_render_job(result, pixels, header)
+    node._render_pending_image()
+    published: Image | CompressedImage = node._pose_image_pub.publish.call_args.args[0]
+    assert published.header.stamp.sec == 2 and published.data
+    assert isinstance(published, CompressedImage if compressed else Image)
+
+
+def test_disconnect_while_drawing_skips_message_packing(
+    pose_node: PoseLandmarkerNode,
+) -> None:
+    node: PoseLandmarkerNode = pose_node
+    result: Mock = Mock()
+    result.pose_landmarks = [[SimpleNamespace(x=0.5, y=0.5, z=0.0)]]
+    pixels: np.ndarray = np.zeros((24, 40, 3), dtype=np.uint8)
+    node._queue_render_job(result, pixels, Header())
+
+    def disconnect(*args: object, **kwargs: object) -> None:
+        node._pose_image_pub.get_num_subscribers.return_value = 0
+
+    with (
+        patch(
+            "oasis_perception.nodes.pose_landmarker_node.draw_pose_landmarks",
+            side_effect=disconnect,
+        ) as draw,
+        patch.object(node._cv_bridge, "cv2_to_imgmsg") as pack,
+    ):
+        node._render_pending_image()
+    draw.assert_called_once()
+    pack.assert_not_called()
+    node._pose_image_pub.publish.assert_not_called()
 
 
 @pytest.mark.parametrize(

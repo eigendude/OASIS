@@ -258,16 +258,17 @@ class PoseLandmarkerNode(rclpy.node.Node):
             self._image_qos,
         )
 
+    def _has_pose_image_readers(self) -> bool:
+        if not self._publish_pose_image_enabled:
+            return False
+        if self._compressed:
+            return self._pose_image_pub.get_subscription_count() > 0
+        # image_transport counts matched readers across all enabled transports
+        return self._pose_image_pub.get_num_subscribers() > 0
+
     def _update_input_demand(self) -> None:
-        image_readers: int = 0
-        if self._publish_pose_image_enabled:
-            image_readers = (
-                self._pose_image_pub.get_subscription_count()
-                if self._compressed
-                else self._pose_image_pub.get_num_subscribers()
-            )
         needed: bool = bool(
-            image_readers
+            self._has_pose_image_readers()
             or self._scene_pub.get_subscription_count()
             or self._pose_landmarks_pub.get_subscription_count()
         )
@@ -389,8 +390,8 @@ class PoseLandmarkerNode(rclpy.node.Node):
             overlay_rgb: np.ndarray | None = None
             if (
                 self._rgb_overlay
-                and self._publish_pose_image_enabled
                 and image_format == MediapipeImageFormat.SRGB
+                and self._has_pose_image_readers()
             ):
                 # A BGR conversion owns its writable RGB array. A direct RGB
                 # view still shares the source message and needs private storage.
@@ -401,8 +402,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
                 # Metal uploads camera frames through a four-channel CVPixelBuffer
                 pixels = cv2.cvtColor(pixels, cv2.COLOR_RGB2RGBA)
                 image_format = MediapipeImageFormat.SRGBA
+            # MediaPipe reads packed rows from the pointer without a stride
             mp_image: MediapipeImage = MediapipeImage(
-                image_format=image_format, data=pixels
+                image_format=image_format, data=np.ascontiguousarray(pixels)
             )
         except Exception as err:
             self.get_logger().error("Image conversion failed: " + str(err))
@@ -592,16 +594,10 @@ class PoseLandmarkerNode(rclpy.node.Node):
         image: np.ndarray | MediapipeImage,
         header: HeaderMsg,
     ) -> None:
-        if not self._publish_pose_image_enabled:
-            return
-
-        render_job: RenderJob = RenderJob(
-            result=result,
-            image=image,
-            header=header,
-        )
-
         with self._render_lock:
+            if not self._has_pose_image_readers():
+                self._pending_render_job = None
+                return
             if self._pending_render_job is not None:
                 self._dropped_render_jobs += 1
                 if self._dropped_render_jobs % 100 == 0:
@@ -609,14 +605,16 @@ class PoseLandmarkerNode(rclpy.node.Node):
                         "Dropped "
                         f"{self._dropped_render_jobs} pending pose render jobs"
                     )
-            self._pending_render_job = render_job
+            self._pending_render_job = RenderJob(
+                result=result, image=image, header=header
+            )
 
     def _render_pending_image(self) -> None:
         with self._render_lock:
             render_job: RenderJob | None = self._pending_render_job
             self._pending_render_job = None
 
-        if render_job is None:
+        if render_job is None or not self._has_pose_image_readers():
             return
 
         self._publish_image(
@@ -722,6 +720,10 @@ class PoseLandmarkerNode(rclpy.node.Node):
                 (0, 255, 255) if self._rgb_overlay else (255, 255, 0),  # Cyan
                 thickness=3,
             )
+
+        # The last reader can disconnect while the overlay is being drawn
+        if not self._has_pose_image_readers():
+            return
 
         # Convert the annotated image back to a ROS Image message
         try:
