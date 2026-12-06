@@ -321,7 +321,7 @@ else
   "${KODI_CMAKE}" --install "${KODI_BUILD_DIR}"
 
   addon_dir="${KODI_INSTALL_DIR}/share/kodi/addons"
-  addon_args=(PREFIX="${KODI_INSTALL_DIR}" EXTRA_CMAKE_ARGS="-DAPP_RENDER_SYSTEM=gl")
+  addon_args=(PREFIX="${KODI_INSTALL_DIR}" EXTRA_CMAKE_ARGS="-DAPP_RENDER_SYSTEM=${APP_RENDER_SYSTEM}")
 fi
 
 echo "Building Kodi add-ons..."
@@ -329,7 +329,9 @@ addons=(peripheral.joystick screensaver.matrixtrails)
 # The launchers also apply to CMake projects configured by ExternalProject
 addon_build="${KODI_DEPENDS_SRC}/target/binary-addons/native"
 if [[ "${OSTYPE}" != "darwin"* && -f "${addon_build}/Makefile" &&
-      -f "${addon_build}/CMakeCache.txt" && -f "${addon_build}/../.installed-native" ]]; then
+      -f "${addon_build}/CMakeCache.txt" && -f "${addon_build}/../.installed-native" ]] &&
+    grep -Fxq "set(APP_RENDER_SYSTEM ${APP_RENDER_SYSTEM})" \
+      "${addon_build}/build/depends/lib/kodi/KodiConfig.cmake"; then
   # The outer Make stamp cannot detect deleted add-on libraries or resources
   cmake --build "${addon_build}" --target build-addons --parallel "${KODI_BUILD_JOBS}"
 else
