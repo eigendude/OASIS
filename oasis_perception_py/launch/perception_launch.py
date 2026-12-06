@@ -192,21 +192,23 @@ def generate_launch_description() -> LaunchDescription:
         )
 
     # Hallway pipeline
-    if ZONE_ID == "hallway":
+    if ZONE_ID == CONFIG.KINECT_V2_ZONE_ID:
         PerceptionDescriptions.add_image_downscaler(
             composable_nodes,
-            ["hallway"],
+            [ZONE_ID],
             input_topic="image_color",
             input_resolution="qhd",
             output_resolution="sd",
             image_transport="raw",
             max_width=640,
             max_height=480,
+            output_camera_info="color_camera_info",
+            output_transports=("raw", "compressed"),
         )
 
         PerceptionDescriptions.add_pose_landmarker(
             ld,
-            "hallway",
+            ZONE_ID,
             input_topic="image_color",
             input_resolution="sd",
             image_transport="raw",

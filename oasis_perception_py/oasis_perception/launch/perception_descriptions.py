@@ -458,9 +458,11 @@ class PerceptionDescriptions:
         output_height: int = -1,
         max_width: int = -1,
         max_height: int = -1,
+        output_camera_info: str | None = None,
+        output_transports: tuple[str, ...] = (),
     ) -> None:
-        RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
-        RESOLUTION_SUFFIX = f"_{output_resolution}" if output_resolution else ""
+        RESOLUTION_PREFIX: str = f"{input_resolution}/" if input_resolution else ""
+        RESOLUTION_SUFFIX: str = f"_{output_resolution}" if output_resolution else ""
 
         size_params: dict[str, Any] = {}
         if output_width > 0:
@@ -472,43 +474,41 @@ class PerceptionDescriptions:
         if max_height > 0:
             size_params["max_height"] = max_height
 
-        composable_nodes.extend(
-            [
+        for system_id in system_ids:
+            output_prefix: str = f"{system_id}/{output_resolution}"
+            output_image: str = f"{output_prefix}/{input_topic}"
+            parameters: dict[str, Any] = {
+                "system_id": system_id,
+                "image_transport": image_transport,
+                "output_resolution": output_resolution,
+                **size_params,
+            }
+            if output_transports:
+                parameters[f"{output_image.replace('/', '.')}.enable_pub_plugins"] = [
+                    f"image_transport/{transport}" for transport in output_transports
+                ]
+            remappings: list[tuple[str, str]] = [
+                (f"{system_id}_image", f"{system_id}/{RESOLUTION_PREFIX}{input_topic}"),
+                (f"{system_id}_image_{output_resolution}", output_image),
+            ]
+            if output_camera_info:
+                # CameraPublisher derives this sibling from the remapped image topic
+                remappings.append(
+                    (
+                        f"{output_prefix}/camera_info",
+                        f"{output_prefix}/{output_camera_info}",
+                    )
+                )
+            composable_nodes.append(
                 ComposableNode(
                     namespace=ROS_NAMESPACE,
                     package=CPP_PACKAGE_NAME,
                     plugin="oasis_perception::ImageDownscalerComponent",
                     name=f"image_downscaler_{system_id}{RESOLUTION_SUFFIX}",
-                    parameters=[
-                        {
-                            "system_id": system_id,
-                            "image_transport": image_transport,
-                            "output_resolution": output_resolution,
-                            **size_params,
-                        }
-                    ],
-                    remappings=[
-                        (
-                            f"{system_id}_camera_info",
-                            f"{system_id}/{RESOLUTION_PREFIX}camera_info",
-                        ),
-                        (
-                            f"{system_id}_camera_info_{output_resolution}",
-                            f"{system_id}/{output_resolution}/camera_info",
-                        ),
-                        (
-                            f"{system_id}_image",
-                            f"{system_id}/{RESOLUTION_PREFIX}{input_topic}",
-                        ),
-                        (
-                            f"{system_id}_image_{output_resolution}",
-                            f"{system_id}/{output_resolution}/{input_topic}",
-                        ),
-                    ],
+                    parameters=[parameters],
+                    remappings=remappings,
                 )
-                for system_id in system_ids
-            ]
-        )
+            )
 
     #
     # Image rectifier
