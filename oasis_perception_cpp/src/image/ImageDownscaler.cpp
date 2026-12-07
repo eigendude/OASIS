@@ -9,7 +9,9 @@
 #include "ImageDownscaler.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -28,6 +30,38 @@ using namespace IMAGE;
 namespace
 {
 constexpr double SCALE_EPSILON = 1e-6;
+
+sensor_msgs::msg::Image::SharedPtr ResizeImage(const cv_bridge::CvImage& source, cv::Size size)
+{
+  if (sensor_msgs::image_encodings::isPlanar(source.encoding))
+  {
+    // Let cv_bridge translate planar storage height to ROS pixel height
+    cv::Mat resized;
+    cv::resize(source.image, resized, size, 0.0, 0.0, cv::INTER_AREA);
+    return cv_bridge::CvImage(source.header, source.encoding, resized).toImageMsg();
+  }
+
+  if (size.empty() || static_cast<size_t>(size.width) >
+                          std::numeric_limits<uint32_t>::max() / source.image.elemSize())
+    throw std::length_error("Invalid dimensions for resized ROS image");
+
+  const size_t stride = static_cast<size_t>(size.width) * source.image.elemSize();
+  if (static_cast<size_t>(size.height) > std::numeric_limits<size_t>::max() / stride)
+    throw std::length_error("Resized ROS image exceeds addressable memory");
+
+  // OpenCV writes packed pixels directly into the published frame's storage
+  auto message = std::make_shared<sensor_msgs::msg::Image>();
+  message->header = source.header;
+  message->encoding = source.encoding;
+  message->width = size.width;
+  message->height = size.height;
+  message->step = static_cast<uint32_t>(stride);
+  message->is_bigendian = std::endian::native == std::endian::big;
+  message->data.resize(stride * size.height);
+  cv::Mat destination(size, source.image.type(), message->data.data(), stride);
+  cv::resize(source.image, destination, size, 0.0, 0.0, cv::INTER_AREA);
+  return message;
+}
 } // namespace
 
 ImageDownscaler::ImageDownscaler(std::shared_ptr<rclcpp::Node> node,
@@ -158,11 +192,7 @@ void ImageDownscaler::ReceiveImage(
     return;
   }
 
-  cv::Mat resizedImage;
-  cv::resize(image, resizedImage, cv::Size(targetWidth, targetHeight), 0.0, 0.0, cv::INTER_AREA);
-
-  const cv_bridge::CvImage downscaledImage(cvImagePtr->header, cvImagePtr->encoding, resizedImage);
-  const sensor_msgs::msg::Image::SharedPtr downscaledMessage = downscaledImage.toImageMsg();
+  const auto downscaledMessage = ResizeImage(*cvImagePtr, cv::Size(targetWidth, targetHeight));
 
   //
   // Get downscaled camera info
