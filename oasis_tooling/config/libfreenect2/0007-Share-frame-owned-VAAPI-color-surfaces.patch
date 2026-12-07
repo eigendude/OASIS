@@ -1,0 +1,746 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5f92fdf..517f885 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -207,6 +207,7 @@ IF(ENABLE_VAAPI)
+ 
+     LIST(APPEND SOURCES
+       src/vaapi_rgb_packet_processor.cpp
++      src/vaapi_surface_pool.cpp
+     )
+     LIST(APPEND LIBRARIES
+       ${VAAPI_LIBRARIES}
+@@ -511,5 +512,11 @@ IF(BUILD_TESTING AND NOT BUILD_SHARED_LIBS AND TurboJPEG_FOUND)
+   ADD_EXECUTABLE(test_color_packet tests/color_packet.cpp)
+   TARGET_LINK_LIBRARIES(test_color_packet freenect2)
+   ADD_TEST(NAME color_packet COMMAND test_color_packet)
++  IF(LIBFREENECT2_WITH_VAAPI_SUPPORT AND LIBFREENECT2_WITH_CXX11_SUPPORT)
++    ADD_EXECUTABLE(test_va_surfaces tests/va_surfaces.cpp)
++    TARGET_LINK_LIBRARIES(test_va_surfaces freenect2)
++    ADD_TEST(NAME va_surfaces COMMAND test_va_surfaces)
++    SET_TESTS_PROPERTIES(va_surfaces PROPERTIES SKIP_RETURN_CODE 77)
++  ENDIF()
+ ENDIF()
+ ament_package()
+diff --git a/include/internal/libfreenect2/async_packet_processor.h b/include/internal/libfreenect2/async_packet_processor.h
+index 54f911f..1bab0a7 100644
+--- a/include/internal/libfreenect2/async_packet_processor.h
++++ b/include/internal/libfreenect2/async_packet_processor.h
+@@ -59,7 +59,10 @@ public:
+ 
+   virtual ~AsyncPacketProcessor()
+   {
+-    shutdown_ = true;
++    {
++      libfreenect2::lock_guard l(packet_mutex_);
++      shutdown_ = true;
++    }
+     packet_condition_.notify_one();
+ 
+     thread_.join();
+@@ -72,10 +75,11 @@ public:
+ 
+     if(locked)
+     {
++      const bool available = !current_packet_available_ && !shutdown_;
+       packet_mutex_.unlock();
++      return available;
+     }
+-
+-    return locked;
++    return false;
+   }
+ 
+   virtual bool good()
+@@ -130,7 +134,12 @@ private:
+ 
+     while(!shutdown_)
+     {
+-      WAIT_CONDITION(packet_condition_, packet_mutex_, l);
++      while (!shutdown_ && !current_packet_available_)
++      {
++        WAIT_CONDITION(packet_condition_, packet_mutex_, l);
++      }
++      if (shutdown_)
++        break;
+ 
+       if(current_packet_available_)
+       {
+@@ -150,6 +159,8 @@ private:
+         current_packet_available_ = false;
+       }
+     }
++    if (current_packet_available_)
++      releaseBuffer(current_packet_);
+   }
+ };
+ 
+diff --git a/include/internal/libfreenect2/rgb_packet_processor.h b/include/internal/libfreenect2/rgb_packet_processor.h
+index ea7aa63..9823d05 100644
+--- a/include/internal/libfreenect2/rgb_packet_processor.h
++++ b/include/internal/libfreenect2/rgb_packet_processor.h
+@@ -34,6 +34,7 @@
+ 
+ #include <libfreenect2/config.h>
+ #include <libfreenect2/color_packet_listener.hpp>
++#include <libfreenect2/vaapi_frame.hpp>
+ #include <libfreenect2/threading.h>
+ #include <libfreenect2/frame_listener.hpp>
+ #include <libfreenect2/packet_processor.h>
+@@ -70,8 +71,8 @@ public:
+ protected:
+   virtual void decode(const RgbPacket &packet) = 0;
+   libfreenect2::FrameListener *listener_;
+-private:
+   mutex listener_mutex_;
++private:
+   ColorPacketListener *packet_listener_;
+ };
+ 
+@@ -129,6 +130,8 @@ public:
+ protected:
+   virtual Allocator *getAllocator();
+ private:
++  friend VADisplay getVaapiDisplay(const PacketPipeline &pipeline);
++  friend bool setVaapiSurfaceOutput(PacketPipeline &pipeline, bool enabled);
+   VaapiRgbPacketProcessorImpl *impl_;
+ };
+ #endif //LIBFREENECT2_WITH_VAAPI_SUPPORT
+diff --git a/include/libfreenect2/vaapi_frame.hpp b/include/libfreenect2/vaapi_frame.hpp
+new file mode 100644
+index 0000000..c67c478
+--- /dev/null
++++ b/include/libfreenect2/vaapi_frame.hpp
+@@ -0,0 +1,44 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++
++#ifndef LIBFREENECT2_VAAPI_FRAME_HPP_
++#define LIBFREENECT2_VAAPI_FRAME_HPP_
++
++#include <libfreenect2/config.h>
++#ifdef LIBFREENECT2_WITH_VAAPI_SUPPORT
++#include <libfreenect2/frame_listener.hpp>
++#include <va/va.h>
++
++namespace libfreenect2
++{
++class PacketPipeline;
++
++/** VA display borrowed from the selected JPEG decoder, or NULL */
++LIBFREENECT2_API VADisplay getVaapiDisplay(const PacketPipeline& pipeline);
++
++/** Enable 1920x1080 ARGB output while stopped. Returns false if unsupported.
++ * The decoder may still supply host frames when the surface pool is busy.
++ */
++LIBFREENECT2_API bool setVaapiSurfaceOutput(PacketPipeline& pipeline, bool enabled);
++
++/** Frame-owned VA_FOURCC_ARGB output from full-range JPEG VPP. On little-endian
++ * hardware its bytes are B,G,R,A. The producer has synchronized the surface.
++ * Retain this frame until the consumer has released the surface back to VA.
++ */
++class LIBFREENECT2_API VaapiSurfaceFrame : public Frame
++{
++public:
++  virtual ~VaapiSurfaceFrame();
++  virtual VADisplay display() const = 0; ///< Borrowed VA display
++  virtual VASurfaceID surface() const = 0; ///< Stable ID in the decoder's pool
++  /** Populate packed BGRX data from this capture once the surface is VA-owned */
++  virtual bool readBGRX() = 0;
++  /** Prevent reuse and readback if a consumer cannot return ownership to VA */
++  virtual void quarantine() = 0;
++
++protected:
++  VaapiSurfaceFrame();
++};
++} // namespace libfreenect2
++#endif
++#endif
+diff --git a/src/vaapi_rgb_packet_processor.cpp b/src/vaapi_rgb_packet_processor.cpp
+index eeabf12..6e5a59d 100644
+--- a/src/vaapi_rgb_packet_processor.cpp
++++ b/src/vaapi_rgb_packet_processor.cpp
+@@ -25,6 +25,8 @@
+  */
+ 
+ #include <libfreenect2/rgb_packet_processor.h>
++#include <libfreenect2/packet_pipeline.h>
++#include "vaapi_surface_pool.h"
+ 
+ #include <cstring>
+ #include <cstdio> //jpeglib.h does not include stdio.h
+@@ -160,8 +162,9 @@ public:
+     VaapiBuffer *vb = static_cast<VaapiBuffer *>(b);
+     if (vb->data) {
+       CALL_VA(vaUnmapBuffer(display, vb->id));
+-      CALL_VA(vaDestroyBuffer(display, vb->id));
+     }
++    if (vb->id != VA_INVALID_ID)
++      CALL_VA(vaDestroyBuffer(display, vb->id));
+     delete vb;
+   }
+ };
+@@ -177,6 +180,10 @@ public:
+   VAContextID vpp_context;
+   VASurfaceID bgr_surface;
+   VABufferID vpp_params;
++  VaapiSurfacePool *surface_pool;
++  VAContextID argb_context;
++  VABufferID argb_params;
++  bool surface_output;
+   VAContextID context;
+ 
+   VABufferID pic_param_buf;
+@@ -203,7 +210,8 @@ public:
+   VaapiRgbPacketProcessorImpl():
+     drm_fd(-1), display(NULL), config(VA_INVALID_ID), surface(VA_INVALID_ID),
+     vpp_config(VA_INVALID_ID), vpp_context(VA_INVALID_ID), bgr_surface(VA_INVALID_ID),
+-    vpp_params(VA_INVALID_ID), context(VA_INVALID_ID), pic_param_buf(VA_INVALID_ID),
++    vpp_params(VA_INVALID_ID), surface_pool(NULL), argb_context(VA_INVALID_ID),
++    argb_params(VA_INVALID_ID), surface_output(false), context(VA_INVALID_ID), pic_param_buf(VA_INVALID_ID),
+     iq_buf(VA_INVALID_ID), huff_buf(VA_INVALID_ID), slice_param_buf(VA_INVALID_ID),
+     frame(NULL),
+     buffer_allocator(NULL),
+@@ -236,6 +244,8 @@ public:
+     delete frame;
+     delete buffer_allocator;
+     delete image_allocator;
++    if (argb_params != VA_INVALID_ID) CALL_VA(vaDestroyBuffer(display, argb_params));
++    if (argb_context != VA_INVALID_ID) CALL_VA(vaDestroyContext(display, argb_context));
+     if (vpp_params != VA_INVALID_ID) CALL_VA(vaDestroyBuffer(display, vpp_params));
+     if (vpp_context != VA_INVALID_ID) CALL_VA(vaDestroyContext(display, vpp_context));
+     if (bgr_surface != VA_INVALID_ID) CALL_VA(vaDestroySurfaces(display, &bgr_surface, 1));
+@@ -247,9 +257,12 @@ public:
+     if (context != VA_INVALID_ID) CALL_VA(vaDestroyContext(display, context));
+     if (surface != VA_INVALID_ID) CALL_VA(vaDestroySurfaces(display, &surface, 1));
+     if (config != VA_INVALID_ID) CALL_VA(vaDestroyConfig(display, config));
+-    if (display) CALL_VA(vaTerminate(display));
+-    if (drm_fd >= 0)
+-      close(drm_fd);
++    if (surface_pool)
++      surface_pool->releaseOwner();
++    else {
++      if (display) CALL_VA(vaTerminate(display));
++      if (drm_fd >= 0) close(drm_fd);
++    }
+     jpeg_destroy_decompress(&dinfo);
+   }
+ 
+@@ -318,6 +331,22 @@ public:
+     return true;
+   }
+ 
++  bool setSurfaceOutput(bool enabled)
++  {
++    surface_output = false;
++    if (!enabled)
++      return true;
++    if (!surface_pool)
++      surface_pool = new VaapiSurfacePool(display, drm_fd);
++    if (!surface_pool->initialize())
++      return false;
++    if (argb_context == VA_INVALID_ID)
++      CHECK_VA(vaCreateContext(display, vpp_config, WIDTH, HEIGHT, 0, surface_pool->ids,
++                               VaapiSurfacePool::Count, &argb_context));
++    surface_output = true;
++    return true;
++  }
++
+   bool createDecodeSurface(const jpeg_decompress_struct &jpeg)
+   {
+     // A JPEG decoder writes the native chroma planes of the camera bitstream.
+@@ -343,14 +372,19 @@ public:
+     format.value.value.i = fourcc;
+     CHECK_VA(vaCreateSurfaces(display, rtformat, WIDTH, HEIGHT, &surface, 1, &format, 1));
+     LOG_INFO << "VAAPI JPEG chroma sampling " << h << "x" << v << ", full-range VPP to BGRX";
++    return createVppParameters(vpp_context, vpp_params);
++  }
++
++  bool createVppParameters(VAContextID vpp, VABufferID &params)
++  {
+     VAProcPipelineParameterBuffer pipeline = {};
+     pipeline.surface = surface;
+     pipeline.surface_color_standard = VAProcColorStandardBT601;
+     pipeline.input_color_properties.color_range = VA_SOURCE_RANGE_FULL;
+     pipeline.output_color_standard = VAProcColorStandardSRGB;
+     pipeline.output_color_properties.color_range = VA_SOURCE_RANGE_FULL;
+-    CHECK_VA(vaCreateBuffer(display, vpp_context, VAProcPipelineParameterBufferType,
+-                            sizeof(pipeline), 1, &pipeline, &vpp_params));
++    CHECK_VA(vaCreateBuffer(display, vpp, VAProcPipelineParameterBufferType,
++                            sizeof(pipeline), 1, &pipeline, &params));
+ 
+     return true;
+   }
+@@ -445,7 +479,22 @@ public:
+     return true;
+   }
+ 
+-  bool decompress(unsigned char *buf, size_t len, VaapiBuffer *vb)
++  bool convert(VAContextID vpp, VABufferID &params, VASurfaceID target)
++  {
++    if (params == VA_INVALID_ID && !createVppParameters(vpp, params))
++      return false;
++    CHECK_VA(vaBeginPicture(display, vpp, target));
++    // Always close a begun picture, including a failed parameter submission.
++    VAStatus submitted = vaRenderPicture(display, vpp, &params, 1);
++    VAStatus ended = vaEndPicture(display, vpp);
++    CHECK_VA(submitted);
++    CHECK_VA(ended);
++    CHECK_VA(vaSyncSurface(display, target));
++    return true;
++  }
++
++  bool decompress(unsigned char *buf, size_t len, VaapiBuffer *vb,
++                  VaapiSurfaceFrame *&gpu_frame)
+   {
+     if (jpeg_first_packet) {
+       jpeg_mem_src(&dinfo, buf, len);
+@@ -462,7 +511,14 @@ public:
+     }
+     /* Grab the packet buffer for VAAPI backend */
+     CHECK_VA(vaUnmapBuffer(display, vb->id));
++    vb->data = NULL;
++    bool rendered = render(len, vb, gpu_frame);
++    CHECK_VA(vaMapBuffer(display, vb->id, (void**)&vb->data));
++    return rendered;
++  }
+ 
++  bool render(size_t len, VaapiBuffer *vb, VaapiSurfaceFrame *&gpu_frame)
++  {
+     /* The only parameter that changes after the first packet */
+     VASliceParameterBufferJPEGBaseline *slice;
+     CHECK_VA(vaMapBuffer(display, slice_param_buf, (void**)&slice));
+@@ -475,17 +531,19 @@ public:
+     CHECK_VA(vaRenderPicture(display, context, va_bufs, 5));
+     CHECK_VA(vaEndPicture(display, context));
+ 
+-    /* Sync surface */
+-    CHECK_VA(vaBeginPicture(display, vpp_context, bgr_surface));
+-    CHECK_VA(vaRenderPicture(display, vpp_context, &vpp_params, 1));
+-    CHECK_VA(vaEndPicture(display, vpp_context));
+-    CHECK_VA(vaSyncSurface(display, bgr_surface));
+-
+-    if (!frame->draw(display, bgr_surface))
++    if (surface_output)
++      gpu_frame = surface_pool->tryAcquire();
++    if (gpu_frame && !convert(argb_context, argb_params, gpu_frame->surface()))
++    {
++      gpu_frame->quarantine();
++      delete gpu_frame;
++      gpu_frame = NULL;
++      surface_output = false;
++    }
++    if (!gpu_frame && (!convert(vpp_context, vpp_params, bgr_surface) ||
++                       !frame->draw(display, bgr_surface)))
+       return false;
+ 
+-    CHECK_VA(vaMapBuffer(display, vb->id, (void**)&vb->data));
+-
+     return true;
+   }
+ };
+@@ -512,24 +570,46 @@ void VaapiRgbPacketProcessor::decode(const RgbPacket &packet)
+ 
+   impl_->startTiming();
+ 
+-  impl_->frame->timestamp = packet.timestamp;
+-  impl_->frame->sequence = packet.sequence;
+-  impl_->frame->exposure = packet.exposure;
+-  impl_->frame->gain = packet.gain;
+-  impl_->frame->gamma = packet.gamma;
+-
+   unsigned char *buf = packet.jpeg_buffer;
+   size_t len = packet.jpeg_buffer_length;
+   VaapiBuffer *vb = static_cast<VaapiBuffer *>(packet.memory);
+-  impl_->good = impl_->decompress(buf, len, vb);
++  VaapiSurfaceFrame *gpu_frame = NULL;
++  impl_->good = impl_->decompress(buf, len, vb, gpu_frame);
+ 
+   impl_->stopTiming(LOG_INFO);
+ 
+-  if (!impl_->good)
+-    impl_->frame->status = 1;
++  Frame *output = gpu_frame ? static_cast<Frame *>(gpu_frame) : impl_->frame;
++  output->timestamp = packet.timestamp;
++  output->sequence = packet.sequence;
++  output->exposure = packet.exposure;
++  output->gain = packet.gain;
++  output->gamma = packet.gamma;
++  output->status = impl_->good ? 0 : 1;
++  if (listener_->onNewFrame(Frame::Color, output))
++  {
++    if (!gpu_frame)
++      impl_->newFrame();
++  }
++  else
++    delete gpu_frame;
++}
++
++VADisplay getVaapiDisplay(const PacketPipeline &pipeline)
++{
++  const VaapiRgbPacketProcessor *va =
++      dynamic_cast<const VaapiRgbPacketProcessor *>(pipeline.getRgbPacketProcessor());
++  return va ? va->impl_->display : NULL;
++}
+ 
+-  if (listener_->onNewFrame(Frame::Color, impl_->frame))
+-    impl_->newFrame();
++bool setVaapiSurfaceOutput(PacketPipeline &pipeline, bool enabled)
++{
++  VaapiRgbPacketProcessor *va =
++      dynamic_cast<VaapiRgbPacketProcessor *>(pipeline.getRgbPacketProcessor());
++  if (!va)
++    return false;
++  // USB stop can leave a decoder callback finishing on its worker.
++  lock_guard guard(va->listener_mutex_);
++  return va->impl_->setSurfaceOutput(enabled);
+ }
+ 
+ Allocator *VaapiRgbPacketProcessor::getAllocator()
+diff --git a/src/vaapi_surface_pool.cpp b/src/vaapi_surface_pool.cpp
+new file mode 100644
+index 0000000..a770b20
+--- /dev/null
++++ b/src/vaapi_surface_pool.cpp
+@@ -0,0 +1,159 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++
++#include "vaapi_surface_pool.h"
++
++#include <cstring>
++#include <vector>
++
++#include <unistd.h>
++
++namespace libfreenect2
++{
++VaapiSurfaceFrame::VaapiSurfaceFrame()
++  : Frame(
++        VaapiSurfacePool::Width, VaapiSurfacePool::Height, 4, reinterpret_cast<unsigned char*>(-1))
++{
++  data = NULL;
++  format = Frame::BGRX;
++}
++VaapiSurfaceFrame::~VaapiSurfaceFrame()
++{
++}
++
++class VaapiSurfacePool::SurfaceFrame : public VaapiSurfaceFrame
++{
++public:
++  SurfaceFrame(VaapiSurfacePool& pool, unsigned slot) : pool_(pool), slot_(slot) {}
++  ~SurfaceFrame() { pool_.release(slot_); }
++  VADisplay display() const { return pool_.display; }
++  VASurfaceID surface() const { return pool_.ids[slot_]; }
++  void quarantine()
++  {
++    lock_guard frame_guard(read_mutex_);
++    lock_guard guard(pool_.lock_);
++    pool_.poisoned_[slot_] = true;
++  }
++
++  bool readBGRX()
++  {
++    lock_guard frame_guard(read_mutex_);
++    {
++      lock_guard guard(pool_.lock_);
++      if (pool_.poisoned_[slot_])
++        return false;
++    }
++    if (data)
++      return true;
++    const size_t row = width * bytes_per_pixel;
++    std::vector<unsigned char> storage(row * height);
++    VAImageFormat fmt = {};
++    fmt.fourcc = VA_FOURCC_ARGB;
++    fmt.byte_order = VA_LSB_FIRST;
++    fmt.bits_per_pixel = fmt.depth = 32;
++    VAImage image = {};
++    if (vaCreateImage(display(), &fmt, width, height, &image) != VA_STATUS_SUCCESS)
++      return false;
++    const size_t stride = image.pitches[0], offset = image.offsets[0];
++    bool ok =
++        image.num_planes == 1 && image.format.fourcc == fmt.fourcc && stride >= row &&
++        offset <= image.data_size && image.data_size - offset >= row &&
++        height - 1 <= (image.data_size - offset - row) / stride &&
++        vaGetImage(display(), surface(), 0, 0, width, height, image.image_id) == VA_STATUS_SUCCESS;
++    void* mapped = NULL;
++    if (ok && vaMapBuffer(display(), image.buf, &mapped) == VA_STATUS_SUCCESS)
++    {
++      ok = mapped != NULL;
++      if (ok)
++        for (size_t y = 0; y < height; ++y)
++          std::memcpy(&storage[y * row], static_cast<unsigned char*>(mapped) + offset + y * stride,
++                      row);
++      ok = vaUnmapBuffer(display(), image.buf) == VA_STATUS_SUCCESS && ok;
++    }
++    else
++      ok = false;
++    ok = vaDestroyImage(display(), image.image_id) == VA_STATUS_SUCCESS && ok;
++    if (ok)
++    {
++      storage_.swap(storage);
++      data = &storage_[0];
++    }
++    return ok;
++  }
++
++private:
++  VaapiSurfacePool& pool_;
++  unsigned slot_;
++  mutex read_mutex_;
++  std::vector<unsigned char> storage_;
++};
++
++VaapiSurfacePool::VaapiSurfacePool(VADisplay display, int fd)
++  : display(display), fd_(fd), references_(1)
++{
++  for (unsigned i = 0; i < Count; ++i)
++  {
++    ids[i] = VA_INVALID_SURFACE;
++    busy_[i] = poisoned_[i] = false;
++  }
++}
++
++bool VaapiSurfacePool::initialize()
++{
++  if (ids[0] != VA_INVALID_SURFACE)
++    return true;
++  VASurfaceAttrib pixel = {};
++  pixel.type = VASurfaceAttribPixelFormat;
++  pixel.flags = VA_SURFACE_ATTRIB_SETTABLE;
++  pixel.value.type = VAGenericValueTypeInteger;
++  pixel.value.value.i = VA_FOURCC_ARGB;
++  VASurfaceID surfaces[Count];
++  if (vaCreateSurfaces(display, VA_RT_FORMAT_RGB32, Width, Height, surfaces, Count, &pixel, 1) !=
++      VA_STATUS_SUCCESS)
++    return false;
++  std::memcpy(ids, surfaces, sizeof(ids));
++  return true;
++}
++
++VaapiSurfaceFrame* VaapiSurfacePool::tryAcquire()
++{
++  lock_guard guard(lock_);
++  for (unsigned i = 0; i < Count; ++i)
++  {
++    if (!busy_[i] && !poisoned_[i])
++    {
++      SurfaceFrame* frame = new SurfaceFrame(*this, i);
++      busy_[i] = true;
++      ++references_;
++      return frame;
++    }
++  }
++  return NULL;
++}
++
++void VaapiSurfacePool::release(unsigned slot)
++{
++  bool last;
++  {
++    lock_guard guard(lock_);
++    if (slot < Count)
++      busy_[slot] = false;
++    last = --references_ == 0;
++  }
++  if (last)
++    delete this;
++}
++
++void VaapiSurfacePool::releaseOwner()
++{
++  release(Count);
++}
++
++VaapiSurfacePool::~VaapiSurfacePool()
++{
++  if (ids[0] != VA_INVALID_SURFACE)
++    vaDestroySurfaces(display, ids, Count);
++  vaTerminate(display);
++  close(fd_);
++}
++} // namespace libfreenect2
+diff --git a/src/vaapi_surface_pool.h b/src/vaapi_surface_pool.h
+new file mode 100644
+index 0000000..943cb76
+--- /dev/null
++++ b/src/vaapi_surface_pool.h
+@@ -0,0 +1,40 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++
++#ifndef LIBFREENECT2_VAAPI_SURFACE_POOL_H_
++#define LIBFREENECT2_VAAPI_SURFACE_POOL_H_
++#include <libfreenect2/threading.h>
++#include <libfreenect2/vaapi_frame.hpp>
++
++namespace libfreenect2
++{
++// One reference from the decoder and one from every outstanding frame retain
++// the originating VA display and all surface IDs across component teardown.
++class VaapiSurfacePool
++{
++public:
++  enum
++  {
++    Count = 3,
++    Width = 1920,
++    Height = 1080
++  };
++  VaapiSurfacePool(VADisplay display, int fd);
++  bool initialize();
++  VaapiSurfaceFrame* tryAcquire();
++  void releaseOwner();
++  VADisplay display;
++  VASurfaceID ids[Count];
++
++private:
++  class SurfaceFrame;
++  ~VaapiSurfacePool();
++  void release(unsigned slot);
++  mutex lock_;
++  int fd_;
++  unsigned references_;
++  bool busy_[Count];
++  bool poisoned_[Count];
++};
++} // namespace libfreenect2
++#endif
+diff --git a/tests/va_surfaces.cpp b/tests/va_surfaces.cpp
+new file mode 100644
+index 0000000..ff627c3
+--- /dev/null
++++ b/tests/va_surfaces.cpp
+@@ -0,0 +1,130 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <vector>
++
++#include <libfreenect2/packet_pipeline.h>
++#include <libfreenect2/rgb_packet_processor.h>
++#include <libfreenect2/vaapi_frame.hpp>
++#include <turbojpeg.h>
++
++using namespace libfreenect2;
++
++struct Queued : FrameListener
++{
++  std::vector<std::unique_ptr<Frame>> frames;
++  bool onNewFrame(Frame::Type, Frame* f) override
++  {
++    frames.emplace_back(f);
++    return true;
++  }
++};
++
++std::vector<unsigned char> jpegBars(unsigned order)
++{
++  std::vector<unsigned char> bgr(1920 * 1080 * 3);
++  const unsigned char colors[][3] = {{16, 48, 192}, {32, 216, 88}, {200, 80, 40}, {128, 144, 72}};
++  for (unsigned y = 0; y < 1080; ++y)
++    for (unsigned x = 0; x < 1920; ++x)
++      std::memcpy(&bgr[(y * 1920 + x) * 3], colors[(x / 480 + order) % 4], 3);
++  unsigned char* jpeg = nullptr;
++  unsigned long n = 0;
++  tjhandle compressor = tjInitCompress();
++  if (tjCompress2(compressor, bgr.data(), 1920, 0, 1080, TJPF_BGR, &jpeg, &n, TJSAMP_422, 92, 0))
++    return {};
++  std::vector<unsigned char> bytes(jpeg, jpeg + n);
++  tjFree(jpeg);
++  tjDestroy(compressor);
++  return bytes;
++}
++
++void emit(RgbPacketProcessor& decoder, unsigned seq, const std::vector<unsigned char>& jpeg)
++{
++  RgbPacket p{};
++  decoder.allocateBuffer(p, 2 * 1024 * 1024);
++  p.jpeg_buffer = p.memory->data + 8;
++  p.jpeg_buffer_length = jpeg.size();
++  p.sequence = seq;
++  p.timestamp = seq * 266;
++  std::memcpy(p.jpeg_buffer, jpeg.data(), jpeg.size());
++  decoder.process(p);
++  decoder.releaseBuffer(p);
++}
++
++int main()
++{
++  std::unique_ptr<CpuPacketPipeline> owner(new CpuPacketPipeline);
++  CpuPacketPipeline& pipeline = *owner;
++  auto* decoder = pipeline.getRgbPacketProcessor();
++  if (!getVaapiDisplay(pipeline))
++    return 77;
++  Queued input;
++  decoder->setFrameListener(&input);
++  auto jpeg = jpegBars(0), next = jpegBars(1);
++  if (jpeg.empty() || next.empty())
++    return 1;
++  // The existing VPP/BGRX host fallback is the pixel reference.
++  emit(*decoder, 1, jpeg);
++  if (input.frames.size() != 1 || !input.frames[0]->data)
++    return 2;
++  std::vector<unsigned char> expected(input.frames[0]->data,
++                                      input.frames[0]->data + 1920 * 1080 * 4);
++  input.frames.clear();
++  if (!setVaapiSurfaceOutput(pipeline, true))
++    return 3;
++  emit(*decoder, 2, jpeg);
++  if (input.frames.size() != 1)
++    return 4;
++  auto* first = dynamic_cast<VaapiSurfaceFrame*>(input.frames[0].get());
++  if (!first || first->display() != getVaapiDisplay(pipeline) || first->data ||
++      first->sequence != 2 || first->timestamp != 532)
++    return 5;
++  emit(*decoder, 3, next);
++  if (input.frames.size() != 2)
++    return 6;
++  auto* second = dynamic_cast<VaapiSurfaceFrame*>(input.frames[1].get());
++  if (!second || second->surface() == first->surface() || !first->readBGRX())
++    return 7;
++  for (unsigned i = 0; i < 1920 * 1080; ++i)
++    for (unsigned c = 0; c < 3; ++c)
++      if (std::abs(int(expected[4 * i + c]) - int(first->data[4 * i + c])) > 2)
++        return 8;
++  emit(*decoder, 4, next);
++  emit(*decoder, 5, next);
++  if (input.frames.size() != 4 || !dynamic_cast<VaapiSurfaceFrame*>(input.frames[2].get()) ||
++      !input.frames[3]->data || dynamic_cast<VaapiSurfaceFrame*>(input.frames[3].get()))
++    return 9;
++  const auto released = first->surface();
++  second->quarantine();
++  if (second->readBGRX())
++    return 9;
++  input.frames.clear();
++  emit(*decoder, 4, jpeg);
++  if (input.frames.size() != 1)
++    return 10;
++  auto* reused = dynamic_cast<VaapiSurfaceFrame*>(input.frames[0].get());
++  if (!reused || reused->surface() != released)
++    return 11;
++  input.frames.clear();
++  setVaapiSurfaceOutput(pipeline, false);
++  emit(*decoder, 5, next);
++  if (input.frames.size() != 1 || !input.frames[0]->data ||
++      dynamic_cast<VaapiSurfaceFrame*>(input.frames[0].get()))
++    return 12;
++  input.frames.clear();
++  if (!setVaapiSurfaceOutput(pipeline, true))
++    return 13;
++  emit(*decoder, 6, jpeg);
++  if (input.frames.size() != 1)
++    return 14;
++  auto* retained = dynamic_cast<VaapiSurfaceFrame*>(input.frames[0].get());
++  if (!retained)
++    return 15;
++  decoder->setFrameListener(nullptr);
++  owner.reset();
++  if (!retained->readBGRX())
++    return 16;
++  std::puts("VA surface reuse, fallback, ownership and quarantine passed");
++}
