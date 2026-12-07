@@ -1,0 +1,534 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 66db707..5f92fdf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -333,6 +333,9 @@ IF(ENABLE_OPENCL)
+     # Diabling it for all should be harmless. The flag is the same for GCC/Clang/ICC.
+     IF(UNIX AND NOT APPLE)
+       SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-exceptions")
++      # These files call user code and do not include OpenCL headers.
++      SET_SOURCE_FILES_PROPERTIES(src/rgb_packet_processor.cpp tests/color_packet.cpp
++        PROPERTIES COMPILE_FLAGS "-fexceptions")
+     ENDIF()
+   ENDIF(OpenCL_FOUND)
+ ENDIF(ENABLE_OPENCL)
+@@ -503,4 +506,10 @@ ENDFOREACH()
+ 
+ CMAKE_POLICY(SET CMP0057 NEW)
+ FIND_PACKAGE(ament_cmake REQUIRED)
++IF(BUILD_TESTING AND NOT BUILD_SHARED_LIBS AND TurboJPEG_FOUND)
++  ENABLE_TESTING()
++  ADD_EXECUTABLE(test_color_packet tests/color_packet.cpp)
++  TARGET_LINK_LIBRARIES(test_color_packet freenect2)
++  ADD_TEST(NAME color_packet COMMAND test_color_packet)
++ENDIF()
+ ament_package()
+diff --git a/include/internal/libfreenect2/rgb_packet_processor.h b/include/internal/libfreenect2/rgb_packet_processor.h
+index 5974a61..ea7aa63 100644
+--- a/include/internal/libfreenect2/rgb_packet_processor.h
++++ b/include/internal/libfreenect2/rgb_packet_processor.h
+@@ -33,6 +33,8 @@
+ #include <stdint.h>
+ 
+ #include <libfreenect2/config.h>
++#include <libfreenect2/color_packet_listener.hpp>
++#include <libfreenect2/threading.h>
+ #include <libfreenect2/frame_listener.hpp>
+ #include <libfreenect2/packet_processor.h>
+ 
+@@ -63,9 +65,14 @@ public:
+   RgbPacketProcessor();
+   virtual ~RgbPacketProcessor();
+ 
++  virtual void process(const RgbPacket &packet);
+   virtual void setFrameListener(libfreenect2::FrameListener *listener);
+ protected:
++  virtual void decode(const RgbPacket &packet) = 0;
+   libfreenect2::FrameListener *listener_;
++private:
++  mutex listener_mutex_;
++  ColorPacketListener *packet_listener_;
+ };
+ 
+ /** Class for dumping the JPEG information, eg to file. */
+@@ -74,7 +81,7 @@ class DumpRgbPacketProcessor : public RgbPacketProcessor
+ public:
+   DumpRgbPacketProcessor();
+   virtual ~DumpRgbPacketProcessor();
+-  virtual void process(const libfreenect2::RgbPacket &packet);
++  virtual void decode(const libfreenect2::RgbPacket &packet);
+ };
+ 
+ #ifdef LIBFREENECT2_WITH_TURBOJPEG_SUPPORT
+@@ -86,7 +93,7 @@ class TurboJpegRgbPacketProcessor : public RgbPacketProcessor
+ public:
+   TurboJpegRgbPacketProcessor();
+   virtual ~TurboJpegRgbPacketProcessor();
+-  virtual void process(const libfreenect2::RgbPacket &packet);
++  virtual void decode(const libfreenect2::RgbPacket &packet);
+   virtual const char *name() { return "TurboJPEG"; }
+ private:
+   TurboJpegRgbPacketProcessorImpl *impl_; ///< Decoder implementation.
+@@ -101,7 +108,7 @@ class VTRgbPacketProcessor : public RgbPacketProcessor
+ public:
+   VTRgbPacketProcessor();
+   virtual ~VTRgbPacketProcessor();
+-  virtual void process(const libfreenect2::RgbPacket &packet);
++  virtual void decode(const libfreenect2::RgbPacket &packet);
+   virtual const char *name() { return "VideoToolbox"; }
+ private:
+   VTRgbPacketProcessorImpl *impl_;
+@@ -118,7 +125,7 @@ public:
+   virtual ~VaapiRgbPacketProcessor();
+   virtual bool good();
+   virtual const char *name() { return "VAAPI"; }
+-  virtual void process(const libfreenect2::RgbPacket &packet);
++  virtual void decode(const libfreenect2::RgbPacket &packet);
+ protected:
+   virtual Allocator *getAllocator();
+ private:
+@@ -136,7 +143,7 @@ public:
+   virtual ~TegraJpegRgbPacketProcessor();
+   virtual bool good();
+   virtual const char *name() { return "TegraJPEG"; }
+-  virtual void process(const libfreenect2::RgbPacket &packet);
++  virtual void decode(const libfreenect2::RgbPacket &packet);
+ private:
+   TegraJpegRgbPacketProcessorImpl *impl_;
+ };
+diff --git a/include/libfreenect2/color_packet_listener.hpp b/include/libfreenect2/color_packet_listener.hpp
+new file mode 100644
+index 0000000..9457fe7
+--- /dev/null
++++ b/include/libfreenect2/color_packet_listener.hpp
+@@ -0,0 +1,40 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++
++#ifndef LIBFREENECT2_COLOR_PACKET_LISTENER_HPP_
++#define LIBFREENECT2_COLOR_PACKET_LISTENER_HPP_
++
++#include <cstddef>
++#include <stdint.h>
++
++#include <libfreenect2/config.h>
++
++namespace libfreenect2
++{
++/** Sensor-native 1920x1080 JPEG, before any pixel orientation changes */
++struct ColorPacketView
++{
++  const unsigned char* data; ///< Borrowed SOI through EOI, valid during callback
++  size_t size; ///< JPEG size in bytes, excluding USB padding
++  uint32_t timestamp; ///< Sensor clock in 0.125 millisecond ticks
++  uint32_t sequence; ///< Sensor frame counter, wraps at 32 bits
++  float exposure; ///< Sensor exposure, typically 0.5 to 60
++  float gain; ///< Sensor gain, typically 1.0 to 1.5
++  float gamma; ///< Sensor gamma, typically 1.0 to 6.4
++};
++
++/** Optional second base for the registered color FrameListener */
++class LIBFREENECT2_API ColorPacketListener
++{
++public:
++  virtual ~ColorPacketListener();
++
++  /** Called synchronously before decode on the RGB worker. Return true for
++   * decoded pixels from this capture. Copy any bytes needed after returning.
++   * Do not change the device listener or stop the device from its callback.
++   */
++  virtual bool onColorPacket(const ColorPacketView& packet) = 0;
++};
++} // namespace libfreenect2
++
++#endif
+diff --git a/src/rgb_packet_processor.cpp b/src/rgb_packet_processor.cpp
+index 554e27e..b5d64a5 100644
+--- a/src/rgb_packet_processor.cpp
++++ b/src/rgb_packet_processor.cpp
+@@ -27,7 +27,7 @@
+ /** @file rgb_packet_processor.cpp Implementation of generic color packet processors. */
+ 
+ #include <libfreenect2/rgb_packet_processor.h>
+-#include <libfreenect2/async_packet_processor.h>
++#include <libfreenect2/logging.h>
+ 
+ #include <cstring>
+ #include <fstream>
+@@ -36,8 +36,59 @@
+ namespace libfreenect2
+ {
+ 
++ColorPacketListener::~ColorPacketListener() {}
++
++namespace
++{
++unsigned read16(const unsigned char *p)
++{
++  return (static_cast<unsigned>(p[0]) << 8) | p[1];
++}
++
++// Check the camera's baseline frame and scan headers without decoding pixels.
++// USB assembly separately verifies the footer, sequence, size, and padding.
++bool isColorJpeg(const unsigned char *p, size_t size)
++{
++  if (!p || size < 4 || read16(p) != 0xffd8 || read16(p + size - 2) != 0xffd9)
++    return false;
++
++  bool have_frame = false;
++  for (size_t pos = 2; pos < size - 2;)
++  {
++    if (p[pos++] != 0xff)
++      return false;
++    while (pos < size - 2 && p[pos] == 0xff)
++      ++pos;
++    if (size - pos < 5)
++      return false;
++    unsigned marker = p[pos++];
++    size_t length = read16(p + pos);
++    if (length < 2 || length > size - 2 - pos)
++      return false;
++    if (marker == 0xc0)
++    {
++      if (have_frame || length != 17 || p[pos + 2] != 8 ||
++          read16(p + pos + 3) != 1080 || read16(p + pos + 5) != 1920 ||
++          p[pos + 7] != 3)
++        return false;
++      have_frame = true;
++    }
++    else if (marker == 0xda)
++    {
++      return have_frame && length == 12 && p[pos + 2] == 3 &&
++             pos + length < size - 2;
++    }
++    else if (marker != 0xc4 && marker != 0xdb && marker != 0xdd &&
++             marker != 0xfe && (marker < 0xe0 || marker > 0xef))
++      return false;
++    pos += length;
++  }
++  return false;
++}
++}
++
+ RgbPacketProcessor::RgbPacketProcessor() :
+-    listener_(0)
++    listener_(0), packet_listener_(0)
+ {
+ }
+ 
+@@ -47,13 +98,43 @@ RgbPacketProcessor::~RgbPacketProcessor()
+ 
+ void RgbPacketProcessor::setFrameListener(libfreenect2::FrameListener *listener)
+ {
++  lock_guard lock(listener_mutex_);
+   listener_ = listener;
++  packet_listener_ = dynamic_cast<ColorPacketListener *>(listener);
++}
++
++void RgbPacketProcessor::process(const RgbPacket &packet)
++{
++  // Unregistering a listener waits for both synchronous callbacks to finish.
++  lock_guard lock(listener_mutex_);
++  if (!listener_)
++    return;
++  if (packet_listener_)
++  {
++    if (!isColorJpeg(packet.jpeg_buffer, packet.jpeg_buffer_length))
++      return;
++    const ColorPacketView view = {
++      packet.jpeg_buffer, packet.jpeg_buffer_length, packet.timestamp,
++      packet.sequence, packet.exposure, packet.gain, packet.gamma
++    };
++    try
++    {
++      if (!packet_listener_->onColorPacket(view))
++        return;
++    }
++    catch (...)
++    {
++      LOG_ERROR << "Color packet listener threw an exception";
++      return;
++    }
++  }
++  decode(packet);
+ }
+ 
+ DumpRgbPacketProcessor::DumpRgbPacketProcessor() {}
+ DumpRgbPacketProcessor::~DumpRgbPacketProcessor() {}
+ 
+-void DumpRgbPacketProcessor::process(const RgbPacket &packet)
++void DumpRgbPacketProcessor::decode(const RgbPacket &packet)
+ {
+   Frame *frame = new Frame(1, 1, 1920*1080*4);
+   frame->sequence = packet.sequence;
+diff --git a/src/tegra_jpeg_rgb_packet_processor.cpp b/src/tegra_jpeg_rgb_packet_processor.cpp
+index 23dd067..cb1d9b6 100644
+--- a/src/tegra_jpeg_rgb_packet_processor.cpp
++++ b/src/tegra_jpeg_rgb_packet_processor.cpp
+@@ -279,7 +279,7 @@ bool TegraJpegRgbPacketProcessor::good()
+   return impl_->good;
+ }
+ 
+-void TegraJpegRgbPacketProcessor::process(const RgbPacket &packet)
++void TegraJpegRgbPacketProcessor::decode(const RgbPacket &packet)
+ {
+   if (listener_ == NULL)
+     return;
+diff --git a/src/turbo_jpeg_rgb_packet_processor.cpp b/src/turbo_jpeg_rgb_packet_processor.cpp
+index 5fdb615..91b4b0e 100644
+--- a/src/turbo_jpeg_rgb_packet_processor.cpp
++++ b/src/turbo_jpeg_rgb_packet_processor.cpp
+@@ -83,7 +83,7 @@ TurboJpegRgbPacketProcessor::~TurboJpegRgbPacketProcessor()
+   delete impl_;
+ }
+ 
+-void TurboJpegRgbPacketProcessor::process(const RgbPacket &packet)
++void TurboJpegRgbPacketProcessor::decode(const RgbPacket &packet)
+ {
+   if(impl_->decompressor != 0 && listener_ != 0)
+   {
+diff --git a/src/vaapi_rgb_packet_processor.cpp b/src/vaapi_rgb_packet_processor.cpp
+index c1cf892..eeabf12 100644
+--- a/src/vaapi_rgb_packet_processor.cpp
++++ b/src/vaapi_rgb_packet_processor.cpp
+@@ -505,7 +505,7 @@ bool VaapiRgbPacketProcessor::good()
+   return impl_->good;
+ }
+ 
+-void VaapiRgbPacketProcessor::process(const RgbPacket &packet)
++void VaapiRgbPacketProcessor::decode(const RgbPacket &packet)
+ {
+   if (listener_ == 0)
+     return;
+diff --git a/src/vt_rgb_packet_processor.cpp b/src/vt_rgb_packet_processor.cpp
+index c6838a3..a3f3def 100644
+--- a/src/vt_rgb_packet_processor.cpp
++++ b/src/vt_rgb_packet_processor.cpp
+@@ -118,7 +118,7 @@ VTRgbPacketProcessor::~VTRgbPacketProcessor()
+   delete impl_;
+ }
+ 
+-void VTRgbPacketProcessor::process(const RgbPacket &packet)
++void VTRgbPacketProcessor::decode(const RgbPacket &packet)
+ {
+   if (listener_ != 0) {
+     impl_->startTiming();
+diff --git a/tests/color_packet.cpp b/tests/color_packet.cpp
+new file mode 100644
+index 0000000..8116399
+--- /dev/null
++++ b/tests/color_packet.cpp
+@@ -0,0 +1,213 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++
++#include <algorithm>
++#include <cstdio>
++
++#include <libfreenect2/color_packet_listener.hpp>
++#include <libfreenect2/rgb_packet_processor.h>
++#include <turbojpeg.h>
++#ifdef LIBFREENECT2_WITH_CXX11_SUPPORT
++#include <future>
++#endif
++#include <stdexcept>
++#include <vector>
++
++using namespace libfreenect2;
++
++namespace
++{
++void require(bool ok, const char* message)
++{
++  if (!ok)
++    throw std::runtime_error(message);
++}
++
++class CountingDecoder : public TurboJpegRgbPacketProcessor
++{
++public:
++  int calls;
++  CountingDecoder() : calls(0) {}
++
++  void decode(const RgbPacket& packet)
++  {
++    ++calls;
++    TurboJpegRgbPacketProcessor::decode(packet);
++  }
++};
++
++class RawListener : public FrameListener
++{
++public:
++  unsigned frames;
++  uint32_t sequence;
++  RawListener() : frames(0), sequence(0) {}
++
++  bool onNewFrame(Frame::Type type, Frame* frame)
++  {
++    require(type == Frame::Color && frame->status == 0, "invalid decoded frame");
++    require(frame->width == 1920 && frame->height == 1080, "decoded size");
++    sequence = frame->sequence;
++    ++frames;
++    return false;
++  }
++};
++
++class BothListeners : public RawListener, public ColorPacketListener
++{
++public:
++  bool pixels;
++  unsigned packets;
++  const RgbPacket& input;
++  std::vector<unsigned char> bytes;
++  BothListeners(const RgbPacket& input) : pixels(false), packets(0), input(input) {}
++
++  bool onColorPacket(const ColorPacketView& view)
++  {
++    require(view.data == input.jpeg_buffer && view.size == input.jpeg_buffer_length,
++            "packet allocation or extent");
++    require(view.timestamp == input.timestamp && view.sequence == input.sequence &&
++                view.gamma == input.gamma && view.gain == input.gain &&
++                view.exposure == input.exposure,
++            "packet metadata");
++    bytes.assign(view.data, view.data + view.size);
++    ++packets;
++    return pixels;
++  }
++};
++
++class FailingListener : public BothListeners
++{
++public:
++  explicit FailingListener(const RgbPacket& input) : BothListeners(input) {}
++  bool onColorPacket(const ColorPacketView&)
++  {
++    throw std::runtime_error("injected publication failure");
++  }
++};
++
++#ifdef LIBFREENECT2_WITH_CXX11_SUPPORT
++class BlockingListener : public RawListener, public ColorPacketListener
++{
++public:
++  std::promise<void> entered;
++  std::promise<void> release;
++  bool onColorPacket(const ColorPacketView&)
++  {
++    entered.set_value();
++    release.get_future().wait();
++    return true;
++  }
++};
++
++void verifyUnregister(CountingDecoder& decoder, const RgbPacket& input)
++{
++  BlockingListener listener;
++  decoder.setFrameListener(&listener);
++  auto worker = std::async(std::launch::async, [&] { decoder.process(input); });
++  listener.entered.get_future().wait();
++  std::promise<void> removing;
++  auto detach = std::async(std::launch::async,
++                           [&]
++                           {
++                             removing.set_value();
++                             decoder.setFrameListener(NULL);
++                           });
++  removing.get_future().wait();
++  const bool blocked =
++      detach.wait_for(std::chrono::milliseconds(25)) == std::future_status::timeout;
++  listener.release.set_value();
++  worker.get();
++  detach.get();
++  require(blocked && listener.frames == 1, "unregister raced active callback");
++}
++#endif
++
++void run()
++{
++  std::vector<unsigned char> pixels(1920 * 1080 * 3, 127);
++  tjhandle compressor = tjInitCompress();
++  unsigned char* jpeg = NULL;
++  unsigned long size = 0;
++  require(compressor && tjCompress2(compressor, &pixels[0], 1920, 0, 1080, TJPF_BGR, &jpeg, &size,
++                                    TJSAMP_422, 90, 0) == 0,
++          "JPEG fixture");
++  std::vector<unsigned char> original(jpeg, jpeg + size);
++  tjFree(jpeg);
++  tjDestroy(compressor);
++
++  std::vector<unsigned char> capture(original);
++  RgbPacket input = {};
++  input.jpeg_buffer = &capture[0];
++  input.jpeg_buffer_length = capture.size();
++  input.sequence = 23;
++  input.timestamp = 1234;
++  input.exposure = 4.5f;
++  input.gain = 1.2f;
++  input.gamma = 2.0f;
++
++  CountingDecoder decoder;
++  BothListeners mixed(input);
++  decoder.setFrameListener(&mixed);
++  decoder.process(input);
++  require(mixed.packets == 1 && decoder.calls == 0 && mixed.frames == 0, "native-only decode");
++  std::fill(capture.begin(), capture.end(), 0x55);
++  require(mixed.bytes == original, "JPEG changed after packet reuse");
++  std::copy(original.begin(), original.end(), capture.begin());
++  ++input.sequence;
++  mixed.pixels = true;
++  decoder.process(input);
++  require(mixed.packets == 2 && decoder.calls == 1 && mixed.frames == 1 &&
++              mixed.sequence == input.sequence && mixed.bytes == original,
++          "mixed delivery");
++
++  capture[0] = 0;
++  decoder.process(input);
++  std::copy(original.begin(), original.end(), capture.begin());
++  capture.back() = 0;
++  decoder.process(input);
++  std::copy(original.begin(), original.end(), capture.begin());
++  capture[4] = 0xff;
++  capture[5] = 0xff;
++  decoder.process(input);
++  std::copy(original.begin(), original.end(), capture.begin());
++  const unsigned char sof[] = {0xff, 0xc0};
++  std::vector<unsigned char>::iterator frame =
++      std::search(capture.begin(), capture.end(), sof, sof + 2);
++  require(frame != capture.end() && capture.end() - frame > 9, "fixture frame header");
++  frame[8] = 0;
++  decoder.process(input);
++  require(mixed.packets == 2 && decoder.calls == 1, "malformed JPEG dispatched");
++  std::copy(original.begin(), original.end(), capture.begin());
++
++  FailingListener failure(input);
++  decoder.setFrameListener(&failure);
++  decoder.process(input);
++  require(decoder.calls == 1, "decode after publication failure");
++
++  RawListener raw;
++  decoder.setFrameListener(&raw);
++  decoder.process(input);
++  require(decoder.calls == 2 && raw.frames == 1, "legacy listener decode");
++  decoder.setFrameListener(NULL);
++  decoder.process(input);
++  require(decoder.calls == 2, "decode after listener removed");
++#ifdef LIBFREENECT2_WITH_CXX11_SUPPORT
++  verifyUnregister(decoder, input);
++#endif
++}
++} // namespace
++
++int main()
++{
++  try
++  {
++    run();
++  }
++  catch (const std::exception& error)
++  {
++    std::fprintf(stderr, "%s\n", error.what());
++    return 1;
++  }
++  return 0;
++}
