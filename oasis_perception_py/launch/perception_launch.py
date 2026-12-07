@@ -206,7 +206,6 @@ def generate_launch_description() -> LaunchDescription:
             output_transports=("raw", "compressed"),
         )
 
-        """
         preview_topics: list[str] = [
             f"{resolution}/{image}"
             for resolution in ("hd", "qhd")
@@ -237,7 +236,6 @@ def generate_launch_description() -> LaunchDescription:
                 output="screen",
             )
         )
-        """
 
         PerceptionDescriptions.add_pose_landmarker(
             ld,
