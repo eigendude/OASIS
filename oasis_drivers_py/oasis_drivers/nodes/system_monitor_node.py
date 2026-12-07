@@ -75,10 +75,14 @@ class SystemMonitorNode(rclpy.node.Node):
     def _read_psutil(self) -> None:
         timestamp: TimeMsg = self.get_clock().now().to_msg()
         frame_id: str = NODE_NAME  # TODO
+        input_voltage: float | None = self._input_voltage.read()
+        system_power: float | None = self._input_voltage.rail_power_watts
+        if system_power is None:
+            system_power = self._system_power.read()
         SystemMonitor.read_psutil(
             self._telemetry_pub,
             timestamp,
             frame_id,
-            system_power=self._system_power.read(),
-            input_voltage=self._input_voltage.read(),
+            system_power=system_power,
+            input_voltage=input_voltage,
         )

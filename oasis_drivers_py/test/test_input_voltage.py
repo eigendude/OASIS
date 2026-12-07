@@ -18,7 +18,7 @@ import pytest
 from oasis_drivers.system.input_voltage import InputVoltageReader
 
 
-COMMAND: list[str] = ["vcgencmd", "pmic_read_adc", "EXT5V_V"]
+COMMAND: list[str] = ["vcgencmd", "pmic_read_adc"]
 
 
 @pytest.fixture
@@ -127,3 +127,32 @@ def test_failed_sample_on_supported_hardware_recovers(
     assert reader.read() == 4.7
     assert reader.read() is None
     assert reader.read() == 4.6
+
+
+def test_rail_power_requires_a_complete_fresh_sample(run: Mock) -> None:
+    rails: list[bytes] = (
+        b"3V7_WL_SW 3V3_SYS 1V8_SYS DDR_VDD2 DDR_VDDQ 1V1_SYS 0V8_SW "
+        b"VDD_CORE 3V3_DAC 3V3_ADC 0V8_AON HDMI"
+    ).split()
+    voltage: bytes = b"EXT5V_V volt(24)=4.7V\n"
+    output: bytes = voltage + b"".join(
+        rail + b"_V volt(1)=2.5V\n" + rail + b"_A current(2)=0.1A\n" for rail in rails
+    )
+    run.side_effect = [
+        reading(output),
+        reading(output.replace(b"HDMI_A current(2)=0.1A\n", b"")),
+        reading(output.replace(b"0.1A", b"0.1V")),
+        reading(output + b"HDMI_A current(2)=0.1A\n"),
+        reading(output.replace(b"0.1A", b"0A")),
+        subprocess.TimeoutExpired(COMMAND, 0.2),
+    ]
+    reader: InputVoltageReader = InputVoltageReader()
+    assert reader.read() == 4.7
+    assert reader.rail_power_watts == pytest.approx(3.0)
+    for _ in range(3):
+        assert reader.read() == 4.7
+        assert reader.rail_power_watts is None
+    assert reader.read() == 4.7
+    assert reader.rail_power_watts == 0.0
+    assert reader.read() is None
+    assert reader.rail_power_watts is None
