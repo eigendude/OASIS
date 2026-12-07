@@ -264,9 +264,8 @@ apply_dependency_patches() {
   local patch_directory="${2:-${repository##*/}}"
   local dependency_patch
   for dependency_patch in "${CONFIG_DIRECTORY}/${patch_directory}/"*.patch; do
-    patch -p1 --reject-file=/dev/null --no-backup-if-mismatch \
-      --directory="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${repository}" \
-      < "${dependency_patch}"
+    echo "Applying ${patch_directory}/${dependency_patch##*/}"
+    git -C "${OASIS_DEPENDS_SOURCE_DIRECTORY}/${repository}" apply "${dependency_patch}"
   done
 }
 
@@ -282,9 +281,6 @@ apply_dependency_patches() {
   fi
   git apply "${patch_dir}/0002-PR-67-Expose-VAAPI-RGB-conversion.patch"
 )
-
-# Preserve the pixel type for opposite-endian depth images
-apply_dependency_patches ros-perception/vision_opencv
 
 # Keep background subtraction headless on both platforms
 apply_dependency_patches ros-perception/bgslibrary
@@ -367,7 +363,7 @@ if (( $(echo "${PHYSICAL_MEMORY_GB} <= 4" | bc -l) )); then
 fi
 
 # vision_opencv
-echo "Patching vision_opencv..."
+echo "Disabling vision_opencv's OpenCV tests..."
 touch "${OASIS_DEPENDS_SOURCE_DIRECTORY}/ros-perception/vision_opencv/opencv_tests/COLCON_IGNORE"
 
 #
