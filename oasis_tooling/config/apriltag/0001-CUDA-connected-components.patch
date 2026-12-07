@@ -1,0 +1,428 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a62fa6e..a7aab88 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -77,6 +77,15 @@ set(APRILTAG_SRCS apriltag.c apriltag_pose.c apriltag_quad_thresh.c)
+ # Library
+ file(GLOB TAG_FILES ${CMAKE_CURRENT_SOURCE_DIR}/tag*.c ${CMAKE_CURRENT_SOURCE_DIR}/aruco/tag*.c)
+ add_library(${PROJECT_NAME} ${APRILTAG_SRCS} ${COMMON_SRC} ${TAG_FILES})
++option(WITH_CUDA_COMPONENTS "Use CUDA for thresholding and connected components" OFF)
++if(WITH_CUDA_COMPONENTS)
++    enable_language(CUDA)
++    find_package(CUDAToolkit REQUIRED)
++    add_subdirectory(cuda)
++    target_compile_definitions(${PROJECT_NAME} PRIVATE APRILTAG_CUDA_COMPONENTS)
++    target_sources(${PROJECT_NAME} PRIVATE $<TARGET_OBJECTS:apriltag_cuda>)
++    target_link_libraries(${PROJECT_NAME} PRIVATE CUDA::cudart)
++endif()
+ set_property(TARGET ${PROJECT_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)
+ 
+ if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT APPLE AND NOT CMAKE_C_SIMULATE_ID MATCHES "MSVC")
+diff --git a/apriltag_quad_thresh.c b/apriltag_quad_thresh.c
+index 3ad0443..0d3cf1a 100644
+--- a/apriltag_quad_thresh.c
++++ b/apriltag_quad_thresh.c
+@@ -1860,7 +1860,7 @@ zarray_t* fit_quads(apriltag_detector_t *td, int w, int h, zarray_t* clusters, i
+     return quads;
+ }
+ 
+-zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
++static zarray_t *cpu_clusters(apriltag_detector_t *td, image_u8_t *im)
+ {
+     ////////////////////////////////////////////////////////
+     // step 1. threshold the image, creating the edge image.
+@@ -1955,6 +1955,49 @@ zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
+ 
+ 
+     image_u8_destroy(threshim);
++    unionfind_destroy(uf);
++    return clusters;
++}
++
++#ifdef APRILTAG_CUDA_COMPONENTS
++#include "cuda/components.h"
++
++static zarray_t *cuda_clusters(apriltag_detector_t *td, image_u8_t *im)
++{
++    uint32_t *edges;
++    unsigned count;
++    if (td->debug || td->qtp.deglitch ||
++        !apriltag_cuda_edges(im->buf, im->stride, im->width, im->height,
++                             td->qtp.min_white_black_diff, &edges, &count)) return NULL;
++    zarray_t *clusters = zarray_create(sizeof(zarray_t *));
++    zarray_t *group = NULL;
++    const int dx[] = {1, 0, -1, 1}, dy[] = {0, 1, 1, 1};
++    for (unsigned i = 0; i < count; ++i) {
++        const uint32_t edge = edges[i], pixel = edge >> 4;
++        if (edge & 8u) {
++            group = zarray_create(sizeof(struct pt));
++            zarray_add(clusters, &group);
++        }
++        const unsigned d = edge & 3;
++        const int gradient = (edge & 4) ? 255 : -255;
++        struct pt pt = {.x = 2 * (pixel % im->width) + dx[d],
++                        .y = 2 * (pixel / im->width) + dy[d],
++                        .gx = gradient * dx[d], .gy = gradient * dy[d]};
++        zarray_add(group, &pt);
++    }
++    free(edges);
++    return clusters;
++}
++#endif
++
++zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
++{
++    const int w = im->width, h = im->height;
++    zarray_t *clusters = NULL;
++#ifdef APRILTAG_CUDA_COMPONENTS
++    clusters = cuda_clusters(td, im);
++#endif
++    if (!clusters) clusters = cpu_clusters(td, im);
+     timeprofile_stamp(td->tp, "make clusters");
+ 
+     ////////////////////////////////////////////////////////
+@@ -2004,7 +2047,6 @@ zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
+ 
+     timeprofile_stamp(td->tp, "fit quads to clusters");
+ 
+-    unionfind_destroy(uf);
+ 
+     for (int i = 0; i < zarray_size(clusters); i++) {
+         zarray_t *cluster;
+diff --git a/cuda/CMakeLists.txt b/cuda/CMakeLists.txt
+new file mode 100644
+index 0000000..610705c
+--- /dev/null
++++ b/cuda/CMakeLists.txt
+@@ -0,0 +1,5 @@
++add_library(apriltag_cuda OBJECT components.cu)
++# The parent project's warnings target its C compiler.
++set_property(TARGET apriltag_cuda PROPERTY COMPILE_OPTIONS "")
++set_target_properties(apriltag_cuda PROPERTIES CUDA_STANDARD 14 CUDA_STANDARD_REQUIRED ON
++  POSITION_INDEPENDENT_CODE ON)
+diff --git a/cuda/components.cu b/cuda/components.cu
+new file mode 100644
+index 0000000..f5db2f0
+--- /dev/null
++++ b/cuda/components.cu
+@@ -0,0 +1,301 @@
++/* Copyright (C) 2013-2016, The Regents of The University of Michigan.
++All rights reserved.
++This software was developed in the APRIL Robotics Lab under the
++direction of Edwin Olson, ebolson@umich.edu. This software may be
++available under alternative licensing terms; contact the address above.
++Redistribution and use in source and binary forms, with or without
++modification, are permitted provided that the following conditions are met:
++1. Redistributions of source code must retain the above copyright notice, this
++   list of conditions and the following disclaimer.
++2. Redistributions in binary form must reproduce the above copyright notice,
++   this list of conditions and the following disclaimer in the documentation
++   and/or other materials provided with the distribution.
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
++ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
++ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++The views and conclusions contained in the software and documentation are those
++of the authors and should not be interpreted as representing official policies,
++either expressed or implied, of the Regents of The University of Michigan.
++*/
++// SPDX-License-Identifier: BSD-2-Clause
++#include "components.h"
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <cuda_runtime.h>
++#include <mutex>
++#include <thrust/sort.h>
++#include <thrust/system/cuda/execution_policy.h>
++
++namespace {
++struct cluster_edge {
++  uint32_t lo, hi, pixel, direction;
++};
++struct Region {
++  unsigned parent, size;
++};
++template <class T> struct Buffer {
++  T *data = nullptr;
++  size_t capacity = 0;
++  Buffer() = default;
++  Buffer(const Buffer &) = delete;
++  ~Buffer() { cudaFree(data); }
++  bool reserve(size_t count) {
++    if (capacity >= count)
++      return true;
++    T *next = nullptr;
++    if (cudaMalloc(&next, count * sizeof(T)) != cudaSuccess)
++      return false;
++    cudaFree(data);
++    data = next;
++    capacity = count;
++    return true;
++  }
++};
++
++struct Workspace {
++  std::mutex mutex;
++  cudaStream_t stream = nullptr;
++  Buffer<uint8_t> input, mask;
++  Buffer<uchar2> extrema;
++  Buffer<unsigned int> parents;
++  Buffer<Region> nodes;
++  Buffer<cluster_edge> edges;
++  Buffer<unsigned> edgeCount, packed;
++  ~Workspace() {
++    if (stream)
++      cudaStreamDestroy(stream);
++  }
++};
++
++__global__ void tileExtrema(const uint8_t *src, uchar2 *out, int w, int tw, int th) {
++  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
++  if (x >= tw || y >= th)
++    return;
++  int lo = 255, hi = 0;
++  for (int j = 0; j < 4; ++j)
++    for (int i = 0; i < 4; ++i) {
++      int v = src[(4 * y + j) * w + 4 * x + i];
++      lo = min(lo, v);
++      hi = max(hi, v);
++    }
++  out[y * tw + x] = make_uchar2(lo, hi);
++}
++
++__global__ void thresholdTiles(const uint8_t *src, uint8_t *mask, const uchar2 *extrema,
++                               unsigned int *parents, Region *nodes, int w, int h, int contrast) {
++  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
++  if (x >= w || y >= h)
++    return;
++  int tw = w / 4, th = h / 4;
++  int tx = min(x / 4, tw - 1), ty = min(y / 4, th - 1);
++  int lo = 255, hi = 0;
++  for (int j = max(0, ty - 1); j <= min(th - 1, ty + 1); ++j)
++    for (int i = max(0, tx - 1); i <= min(tw - 1, tx + 1); ++i) {
++      uchar2 v = extrema[j * tw + i];
++      lo = min(lo, int(v.x));
++      hi = max(hi, int(v.y));
++    }
++  int id = y * w + x;
++  // The reference thresholds partial edge tiles even when their contrast is
++  // low.
++  mask[id] =
++      (x < tw * 4 && y < th * 4 && hi - lo < contrast) ? 127 : (src[id] > (hi + lo) / 2 ? 255 : 0);
++  parents[id] = id;
++  nodes[id].size = 0;
++}
++
++__device__ unsigned root(unsigned *parents, unsigned a) {
++  unsigned b;
++  while ((b = atomicAdd(parents + a, 0u)) != a) {
++    unsigned grand = atomicAdd(parents + b, 0u);
++    atomicMin(parents + a, grand);
++    a = grand;
++  }
++  return a;
++}
++
++__device__ void join(unsigned *parents, unsigned a, unsigned b) {
++  for (;;) {
++    a = root(parents, a);
++    b = root(parents, b);
++    if (a == b)
++      return;
++    unsigned hi = max(a, b), lo = min(a, b);
++    if (atomicCAS(parents + hi, hi, lo) == hi)
++      return;
++  }
++}
++
++__global__ void connectEdges(const uint8_t *mask, unsigned *parents, int w, int h) {
++  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
++  if (x < 1 || x >= w - 1 || y >= h)
++    return;
++  int p = y * w + x;
++  int v = mask[p], left = mask[p - 1];
++  if (v == 127)
++    return;
++  if (v == left)
++    join(parents, p, p - 1);
++  if (y == 0)
++    return;
++  int above = mask[p - w], ul = mask[p - w - 1], ur = mask[p - w + 1];
++  // Match the reference's 4-connected dark and 8-connected light regions,
++  // including its border.
++  if (v == above && (x == 1 || left != ul || ul != above))
++    join(parents, p, p - w);
++  if (v == 255) {
++    if (v == ul && (x == 1 || (left != ul && above != ul)))
++      join(parents, p, p - w - 1);
++    if (v == ur && above != ur)
++      join(parents, p, p - w + 1);
++  }
++}
++
++__global__ void flatten(unsigned *parents, Region *nodes, int count) {
++  int p = blockIdx.x * blockDim.x + threadIdx.x;
++  if (p >= count)
++    return;
++  unsigned r = root(parents, p);
++  nodes[p].parent = r;
++  if (r != static_cast<unsigned>(p))
++    atomicAdd(&nodes[r].size, 1u);
++}
++// Adjacent black and white components of at least 25 pixels form a quad
++// boundary.
++__device__ bool boundary(const uint8_t *mask, const Region *nodes, int a, int b) {
++  return mask[a] + mask[b] == 255 && nodes[nodes[a].parent].size >= 24 &&
++         nodes[nodes[b].parent].size >= 24;
++}
++
++__global__ void collectEdges(const uint8_t *mask, const Region *nodes, int w, int h,
++                             cluster_edge *edges, unsigned capacity, unsigned *count) {
++  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
++  if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1)
++    return;
++  int p = y * w + x;
++  if (mask[p] == 127 || nodes[nodes[p].parent].size < 24)
++    return;
++  const int offsets[] = {1, w, w - 1, w + 1};
++  for (unsigned d = 0; d < 4; ++d) {
++    int q = p + offsets[d];
++    if (!boundary(mask, nodes, p, q))
++      continue;
++    // A down-right edge from the preceding pixel already covers this diagonal
++    // midpoint.
++    if (d == 2 && x > 1 && boundary(mask, nodes, p - 1, p + w))
++      continue;
++    unsigned i = atomicAdd(count, 1u);
++    if (i < capacity) {
++      unsigned a = nodes[p].parent, b = nodes[q].parent;
++      edges[i] = {min(a, b), max(a, b), static_cast<unsigned>(p), d | (mask[p] == 0 ? 4u : 0u)};
++    }
++  }
++}
++__global__ void packEdges(const cluster_edge *edges, unsigned *packed, unsigned n) {
++  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
++  if (i >= n)
++    return;
++  auto e = edges[i];
++  bool first = !i || e.lo != edges[i - 1].lo || e.hi != edges[i - 1].hi;
++  packed[i] = (e.pixel << 4) | e.direction | (first ? 8u : 0u);
++}
++
++struct EdgeOrder {
++  __host__ __device__ bool operator()(const cluster_edge &a, const cluster_edge &b) {
++    if (a.hi != b.hi)
++      return a.hi < b.hi;
++    if (a.lo != b.lo)
++      return a.lo < b.lo;
++    if (a.pixel != b.pixel)
++      return a.pixel < b.pixel;
++    return (a.direction & 3) < (b.direction & 3);
++  }
++};
++} // namespace
++
++extern "C" int apriltag_cuda_edges(const uint8_t *src, int src_stride, int w, int h, int contrast,
++                                   uint32_t **edges, unsigned *total) {
++  if (w < 4 || h < 4 || w >= 32768 || h >= 32768 || static_cast<unsigned>(w * h) > (1u << 28))
++    return 0;
++  static Workspace work;
++  std::lock_guard<std::mutex> lock(work.mutex);
++  int count = w * h, tw = w / 4, th = h / 4;
++  if (!work.stream && cudaStreamCreateWithFlags(&work.stream, cudaStreamNonBlocking) != cudaSuccess)
++    return 0;
++  auto stream = work.stream;
++  if (!work.input.reserve(count) || !work.mask.reserve(count) || !work.extrema.reserve(tw * th) ||
++      !work.parents.reserve(count) || !work.nodes.reserve(count))
++    return 0;
++  if (cudaMemcpy2DAsync(work.input.data, w, src, src_stride, w, h, cudaMemcpyHostToDevice,
++                        stream) != cudaSuccess)
++    return 0;
++  dim3 block(32, 8), grid((w + 31) / 32, (h + 7) / 8);
++  tileExtrema<<<dim3((tw + 31) / 32, (th + 7) / 8), block, 0, stream>>>(
++      work.input.data, work.extrema.data, w, tw, th);
++  thresholdTiles<<<grid, block, 0, stream>>>(work.input.data, work.mask.data, work.extrema.data,
++                                             work.parents.data, work.nodes.data, w, h, contrast);
++  connectEdges<<<grid, block, 0, stream>>>(work.mask.data, work.parents.data, w, h);
++  flatten<<<(count + 255) / 256, 256, 0, stream>>>(work.parents.data, work.nodes.data, count);
++  bool ready = cudaGetLastError() == cudaSuccess && work.edgeCount.reserve(1) &&
++               work.edges.reserve(std::max(1024, count / 8));
++  unsigned found = 0;
++  while (ready) {
++    ready = cudaMemsetAsync(work.edgeCount.data, 0, sizeof(found), stream) == cudaSuccess;
++    if (!ready)
++      break;
++    collectEdges<<<grid, block, 0, stream>>>(work.mask.data, work.nodes.data, w, h, work.edges.data,
++                                             work.edges.capacity, work.edgeCount.data);
++    ready = cudaGetLastError() == cudaSuccess &&
++            cudaMemcpyAsync(&found, work.edgeCount.data, sizeof(found), cudaMemcpyDeviceToHost,
++                            stream) == cudaSuccess;
++    if (cudaStreamSynchronize(stream) != cudaSuccess)
++      return 0;
++    if (!ready || found <= work.edges.capacity)
++      break;
++    ready = work.edges.reserve(found);
++  }
++  if (!ready) {
++    cudaStreamSynchronize(stream);
++    return 0;
++  }
++  *edges = nullptr;
++  *total = found;
++  if (found) {
++    try {
++      thrust::sort(thrust::cuda::par.on(stream), work.edges.data, work.edges.data + found,
++                   EdgeOrder{});
++    } catch (const std::exception &) {
++      cudaStreamSynchronize(stream);
++      return 0;
++    }
++    if (!work.packed.reserve(found))
++      return 0;
++    packEdges<<<(found + 255) / 256, 256, 0, stream>>>(work.edges.data, work.packed.data, found);
++    size_t bytes = static_cast<size_t>(found) * sizeof(uint32_t);
++    auto *host = static_cast<uint32_t *>(std::malloc(bytes));
++    if (!host)
++      return 0;
++    bool copied = cudaGetLastError() == cudaSuccess &&
++                  cudaMemcpyAsync(host, work.packed.data, bytes, cudaMemcpyDeviceToHost, stream) ==
++                      cudaSuccess;
++    if (cudaStreamSynchronize(stream) != cudaSuccess || !copied) {
++      std::free(host);
++      return 0;
++    }
++    *edges = host;
++  }
++  static std::once_flag log;
++  std::call_once(log, [] {
++    std::fprintf(stderr, "AprilTag CUDA threshold, connected components and "
++                         "gradient boundaries active\n");
++  });
++  return 1;
++}
+diff --git a/cuda/components.h b/cuda/components.h
+new file mode 100644
+index 0000000..9e0ba91
+--- /dev/null
++++ b/cuda/components.h
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: BSD-2-Clause
++#pragma once
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++// Each malloc-owned edge packs the row-major pixel index above four low bits:
++// direction (0..3), gradient sign (4) and start of a new connected boundary (8).
++int apriltag_cuda_edges(const uint8_t *src, int stride, int width, int height, int contrast,
++                        uint32_t **edges, unsigned *count);
++#ifdef __cplusplus
++}
++#endif

@@ -83,6 +83,7 @@ jobs:
             ]);
 
             await setHash('OASIS_DEPENDS_HASH', [
+              'oasis_tooling/config/apriltag/**',
               'oasis_tooling/config/apriltag_ros/**',
               'oasis_tooling/config/bgslibrary/**',
               'oasis_tooling/config/camera_ros/**',

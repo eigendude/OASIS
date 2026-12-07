@@ -310,6 +310,9 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     apply_dependency_patches "${repository}"
   done
 else
+  # Optional CUDA front end for the reference AprilTag detector
+  apply_dependency_patches ros-perception/apriltag
+
   # Apply the Linux libcamera driver patches
   apply_dependency_patches ros-perception/camera_ros
 fi
