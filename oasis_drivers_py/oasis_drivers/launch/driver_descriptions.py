@@ -459,6 +459,15 @@ class DriverDescriptions:
         if camera_frame_id is not None:
             camera_parameters["frame_id"] = camera_frame_id
 
+        if zone_id == "falcon":
+            # Falcon's Pi 5 encodes H.264 on the CPU at 1080p15
+            prefix: str = f"{zone_id}.image_raw.ffmpeg"
+            camera_parameters[f"{prefix}.encoder_av_options"] = (
+                "preset:ultrafast,tune:zerolatency,crf:29,x264-params:threads=2"
+            )
+            camera_parameters[f"{prefix}.gop_size"] = 15
+            camera_parameters[f"{prefix}.cv_bridge_target_format"] = "rgb8"
+
         # Merge explicit libcamera params from top-level; explicit wins
         if libcamera_params:
             camera_parameters.update(libcamera_params)

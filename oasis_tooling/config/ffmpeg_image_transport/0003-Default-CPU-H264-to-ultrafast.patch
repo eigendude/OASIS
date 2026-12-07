@@ -1,0 +1,62 @@
+From bbf3a25b505c56a7f5f4f93e4e5c1659accf6b6b Mon Sep 17 00:00:00 2001
+From: Garrett Brown <eigendebugger@gmail.com>
+Date: Mon, 7 Dec 2026 14:24:24 -0800
+Subject: [PATCH] Default CPU H.264 to ultrafast and zero latency
+
+---
+ src/ffmpeg_publisher.cpp | 19 ++++++++++++-------
+ 1 file changed, 12 insertions(+), 7 deletions(-)
+
+diff --git a/src/ffmpeg_publisher.cpp b/src/ffmpeg_publisher.cpp
+index 3e3ad81..6ec2a74 100644
+--- a/src/ffmpeg_publisher.cpp
++++ b/src/ffmpeg_publisher.cpp
+@@ -25,14 +25,16 @@ using ParameterValue = ParameterDefinition::ParameterValue;
+ using ParameterDescriptor = ParameterDefinition::ParameterDescriptor;
+ using ParameterType = rcl_interfaces::msg::ParameterType;
+ 
+-static const ParameterDefinition params[] = {
++static const ParameterDefinition encoderParam =
+   {ParameterValue("libx264"),
+    ParameterDescriptor()
+      .set__name("encoder")
+      .set__type(ParameterType::PARAMETER_STRING)
+      .set__description("ffmpeg encoder to use, see ffmpeg supported encoders")
+      .set__read_only(false),
+-   ""},
++   ""};
++
++static const ParameterDefinition params[] = {
+   {ParameterValue(""),
+    ParameterDescriptor()
+      .set__name("encoder_av_options")
+@@ -134,10 +136,7 @@ void FFMPEGPublisher::declareParameter(NodeType node, const ParameterDefinition
+   // transport scoped parameter (e.g. image_raw.compressed.format)
+   const auto v = definition.declare(node, paramNamespace_);
+   const auto & n = definition.descriptor.name;
+-  if (n == "encoder") {
+-    encoder_.setEncoder(v.get<std::string>());
+-    RCLCPP_INFO_STREAM(logger_, "using libav encoder: " << v.get<std::string>());
+-  } else if (n == "encoder_av_options") {
++  if (n == "encoder_av_options") {
+     handleAVOptions(v.get<std::string>());
+   } else if (n == "pixel_format") {
+     encoder_.setAVSourcePixelFormat(v.get<std::string>());
+@@ -231,7 +230,13 @@ FFMPEGPublisher::QoSType FFMPEGPublisher::initialize(
+   std::replace(param_base_name.begin(), param_base_name.end(), '/', '.');
+   paramNamespace_ = param_base_name + "." + getTransportName() + ".";
+ 
+-  for (const auto & p : params) {
++  const auto encoder = encoderParam.declare(node, paramNamespace_).get<std::string>();
++  encoder_.setEncoder(encoder);
++  RCLCPP_INFO_STREAM(logger_, "using libav encoder: " << encoder);
++  for (auto p : params) {
++    if (encoder == "libx264" && p.descriptor.name == "encoder_av_options") {
++      p.defaultValue = ParameterValue("preset:ultrafast,tune:zerolatency");
++    }
+     declareParameter(node, p);
+   }
+   // bump queue size to 2 * distance between keyframes
+-- 
+2.54.0 (Apple Git-157)
+

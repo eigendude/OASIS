@@ -72,37 +72,22 @@ def generate_launch_description() -> LaunchDescription:
 
     # Vision pipeline
     if HOST_ID == "vision":
-        # Ingestion: Single source, fanout to nodes
-        PerceptionDescriptions.add_image_downscaler(
-            composable_nodes,
-            ["falcon"],
-            input_topic="image_raw",
-            input_resolution="",
-            output_resolution="hd",
-            image_transport="compressed",
-            max_width=1920,
-            max_height=1080,
-        )
-        PerceptionDescriptions.add_image_downscaler(
-            composable_nodes,
-            ["falcon"],
-            input_topic="image_raw",
-            input_resolution="",
-            output_resolution="hd720",
-            image_transport="compressed",
-            max_width=1280,
-            max_height=720,
-        )
-        PerceptionDescriptions.add_image_downscaler(
-            composable_nodes,
-            ["falcon"],
-            input_topic="image_raw",
-            input_resolution="",
-            output_resolution="sd",
-            image_transport="compressed",
-            max_width=640,
-            max_height=480,
-        )
+        # Use Falcon's low-latency camera JPEG feed
+        for resolution, width, height in (
+            ("hd", 1920, 1080),
+            ("hd720", 1280, 720),
+            ("sd", 640, 480),
+        ):
+            PerceptionDescriptions.add_image_downscaler(
+                composable_nodes,
+                ["falcon"],
+                input_topic="image_raw",
+                input_resolution="",
+                output_resolution=resolution,
+                image_transport="compressed",
+                max_width=width,
+                max_height=height,
+            )
 
         # Keep pose coordinates aligned with the unrectified SD image
         PerceptionDescriptions.add_pose_landmarker(

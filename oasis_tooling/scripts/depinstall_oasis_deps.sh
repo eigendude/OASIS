@@ -280,6 +280,7 @@ apply_dependency_patches() {
     exit 1
   fi
   git apply "${patch_dir}/0002-PR-67-Expose-VAAPI-RGB-conversion.patch"
+  git apply "${patch_dir}/0003-Default-CPU-H264-to-ultrafast.patch"
 )
 
 # Keep background subtraction headless on both platforms

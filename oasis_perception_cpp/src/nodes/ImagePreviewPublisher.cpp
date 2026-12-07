@@ -61,7 +61,7 @@ public:
         const auto encoder =
             declare_parameter<std::string>(parameterPrefix + ".ffmpeg.encoder", "libx264");
         const std::string encoderOptions =
-            encoder == "libx264" ? "preset:veryfast,tune:zerolatency,x264-params:threads=1" : "";
+            encoder == "libx264" ? "preset:ultrafast,tune:zerolatency,x264-params:threads=1" : "";
         declare_parameter<std::string>(parameterPrefix + ".ffmpeg.encoder_av_options",
                                        encoderOptions);
 
