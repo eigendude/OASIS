@@ -29,12 +29,12 @@ SCRIPT_DIR="$(cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd -P)"
 source "${SCRIPT_DIR}/env_cmake.sh"
 source "${SCRIPT_DIR}/env_oasis_deps.sh"
 
-LIBCAMERA_TAG="v0.6.0+rpt20251127"
+LIBCAMERA_TAG="v0.8.0+rpt20261104"
 LIBCAMERA_URL="https://github.com/raspberrypi/libcamera.git"
 
 LIBCAMERA_DIRECTORY="$(realpath "${BUILD_DIRECTORY}")/libcamera"
 LIBCAMERA_SOURCE_DIR="${LIBCAMERA_DIRECTORY}/src"
-LIBCAMERA_BUILD_DIR="${LIBCAMERA_DIRECTORY}/build"
+LIBCAMERA_BUILD_DIR="${LIBCAMERA_DIRECTORY}/build-${LIBCAMERA_TAG}"
 
 #
 # Prepare libcamera
@@ -65,8 +65,8 @@ if [[ -f "${LIBCAMERA_BUILD_DIR}/meson-private/coredata.dat" ]]; then
   meson_setup_args+=(--reconfigure)
 fi
 
-# Use the pinned libpisp wrap. The installed v1.3.0 pkg-config file
-# omits the include root required by the PiSP pipeline.
+# Use the pinned libpisp wrap so warm builds select the same PiSP source
+# revision as a fresh build.
 meson "${meson_setup_args[@]}" "${LIBCAMERA_BUILD_DIR}" "${LIBCAMERA_SOURCE_DIR}" \
   --prefix "$(realpath -m "${OASIS_DEPENDS_INSTALL_DIRECTORY}")" \
   --libdir lib \
@@ -75,7 +75,7 @@ meson "${meson_setup_args[@]}" "${LIBCAMERA_BUILD_DIR}" "${LIBCAMERA_SOURCE_DIR}
   --force-fallback-for=libpisp \
   -Dpipelines=all \
   -Dipas=rpi/vc4,rpi/pisp \
-  -Dv4l2=true \
+  -Dv4l2=enabled \
   -Dgstreamer=enabled \
   -Dtest=false \
   -Dlc-compliance=disabled \
