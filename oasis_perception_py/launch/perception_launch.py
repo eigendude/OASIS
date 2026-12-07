@@ -227,13 +227,13 @@ def generate_launch_description() -> LaunchDescription:
                 "image_ir_rect",
             )
         ]
-        ld.add_action(
-            Node(
+        composable_nodes.append(
+            ComposableNode(
                 namespace=f"/oasis/{ZONE_ID}",
                 package="oasis_perception_cpp",
-                executable="image_preview_publisher_node",
-                parameters=[{"topics": preview_topics}],
-                output="screen",
+                plugin="oasis_perception::ImagePreviewPublisher",
+                name="hallway_preview",
+                parameters=[{"topics": preview_topics, "enable_h264": True}],
             )
         )
 

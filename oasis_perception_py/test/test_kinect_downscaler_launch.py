@@ -38,9 +38,25 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration() -> None:
     host_id: str = container.call_args.args[1]
     components: list[ComposableNode] = container.call_args.args[2]
     assert host_id == "nas"
-    assert len(components) == 1
-    request: Any = get_composable_node_load_request(components[0], LaunchContext())
-    assert request.plugin_name == "oasis_perception::ImageDownscalerComponent"
+    requests: list[Any] = [
+        get_composable_node_load_request(component, LaunchContext())
+        for component in components
+    ]
+    request: Any = next(
+        request
+        for request in requests
+        if request.plugin_name == "oasis_perception::ImageDownscalerComponent"
+    )
+    preview: Any = next(
+        request
+        for request in requests
+        if request.plugin_name == "oasis_perception::ImagePreviewPublisher"
+    )
+    assert preview.node_namespace == "/oasis/hallway"
+    assert preview.node_name == "hallway_preview"
+    assert any(
+        p.name == "enable_h264" and p.value.bool_value for p in preview.parameters
+    )
     assert request.node_namespace == "/oasis"
     assert request.node_name == "image_downscaler_hallway_sd"
     assert "hallway_image:=hallway/qhd/image_color" in request.remap_rules

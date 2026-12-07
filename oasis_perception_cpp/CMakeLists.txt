@@ -461,6 +461,7 @@ add_library(image_preview_publisher SHARED
 )
 target_link_libraries(image_preview_publisher PRIVATE
   cv_bridge::cv_bridge
+  image_transport::image_transport
   ${OpenCV_LIBS}
   rclcpp::rclcpp
   rclcpp_components::component

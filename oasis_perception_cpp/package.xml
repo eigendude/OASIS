@@ -24,6 +24,7 @@
   <depend>cv_bridge</depend>
   <depend>geometry_msgs</depend>
   <depend>image_transport</depend>
+  <exec_depend>ffmpeg_image_transport</exec_depend>
   <depend>liblttng-ust-dev</depend>
   <depend>libopencv-dev</depend>
   <depend>oasis_msgs</depend>

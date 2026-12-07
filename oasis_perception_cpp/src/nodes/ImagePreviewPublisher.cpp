@@ -8,6 +8,7 @@
 
 #include "image/ImagePreview.h"
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <stdexcept>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include <cv_bridge/cv_bridge.hpp>
+#include <image_transport/image_transport.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
@@ -39,9 +41,36 @@ public:
       throw std::invalid_argument(
           "Image previews require topics, positive dimensions and frame rate");
 
+    const bool enableH264 = declare_parameter<bool>("enable_h264", false);
+    if (enableH264 && (m_bounds.width < 2 || m_bounds.height < 2))
+      throw std::invalid_argument("H.264 previews require bounds of at least two pixels");
+
+    // H.264 4:2:0 needs even dimensions. Keep them fixed if a source changes size
+    m_videoSize = {m_bounds.width & ~1, m_bounds.height & ~1};
     for (const auto& topic : topics)
-      m_feeds.push_back(
-          {topic, create_publisher<Compressed>("preview/" + topic + "/compressed", 1), {}});
+    {
+      const std::string output = "preview/" + topic;
+      Feed feed{topic, create_publisher<Compressed>(output + "/compressed", 1), {}, {}};
+      if (enableH264)
+      {
+        std::string parameterPrefix = output;
+        std::replace(parameterPrefix.begin(), parameterPrefix.end(), '/', '.');
+        declare_parameter<std::vector<std::string>>(
+            parameterPrefix + ".enable_pub_plugins", {"image_transport/ffmpeg"},
+            rcl_interfaces::msg::ParameterDescriptor{}, true);
+        const auto encoder =
+            declare_parameter<std::string>(parameterPrefix + ".ffmpeg.encoder", "libx264");
+        const std::string encoderOptions =
+            encoder == "libx264" ? "preset:veryfast,tune:zerolatency,x264-params:threads=1" : "";
+        declare_parameter<std::string>(parameterPrefix + ".ffmpeg.encoder_av_options",
+                                       encoderOptions);
+
+        // Send a keyframe once per target second so new readers can start promptly
+        declare_parameter<int>(parameterPrefix + ".ffmpeg.gop_size", fps);
+        feed.videoOutput = image_transport::create_publisher(*this, output, rclcpp::QoS{1});
+      }
+      m_feeds.push_back(std::move(feed));
+    }
 
     // The timer takes the newest sample directly. The input subscriptions must
     // not be dispatched by the executor at the full sensor rate
@@ -58,13 +87,16 @@ private:
     std::string topic;
     rclcpp::Publisher<Compressed>::SharedPtr output;
     rclcpp::Subscription<Image>::SharedPtr input;
+    image_transport::Publisher videoOutput;
   };
 
   void PublishNext()
   {
     Feed& feed = m_feeds[m_next];
     m_next = (m_next + 1) % m_feeds.size();
-    if (feed.output->get_subscription_count() == 0)
+    const bool compressedRequested = feed.output->get_subscription_count() != 0;
+    const bool videoRequested = feed.videoOutput.getNumSubscribers() != 0;
+    if (!compressedRequested && !videoRequested)
     {
       feed.input.reset();
       return;
@@ -89,14 +121,24 @@ private:
       const bool color = enc::isColor(m_image.encoding);
       const auto source = cv_bridge::toCvShare(m_image, {}, color ? enc::BGR8 : m_image.encoding);
       const cv::Mat preview = OASIS::IMAGE::ResizePreview(source->image, m_bounds, depth);
-      auto msg = std::make_unique<Compressed>();
-      msg->header = m_image.header;
-      msg->format = m_image.encoding + (lossless ? "; png compressed" : "; jpeg compressed");
-      if (color)
-        msg->format += " bgr8";
-      if (cv::imencode(lossless ? ".png" : ".jpg", preview, msg->data,
-                       lossless ? m_pngOptions : m_jpegOptions))
-        feed.output->publish(std::move(msg));
+      if (compressedRequested)
+      {
+        auto msg = std::make_unique<Compressed>();
+        msg->header = m_image.header;
+        msg->format = m_image.encoding + (lossless ? "; png compressed" : "; jpeg compressed");
+        if (color)
+          msg->format += " bgr8";
+        if (cv::imencode(lossless ? ".png" : ".jpg", preview, msg->data,
+                         lossless ? m_pngOptions : m_jpegOptions))
+          feed.output->publish(std::move(msg));
+      }
+      if (videoRequested)
+      {
+        const cv::Mat frame = OASIS::IMAGE::MakeVideoPreview(preview, m_videoSize);
+        auto msg = std::make_unique<Image>();
+        cv_bridge::CvImage(m_image.header, enc::BGR8, frame).toImageMsg(*msg);
+        feed.videoOutput.publish(std::move(msg));
+      }
     }
     catch (const std::exception& e)
     {
@@ -106,6 +148,7 @@ private:
   }
 
   cv::Size m_bounds;
+  cv::Size m_videoSize;
   const std::vector<int> m_jpegOptions{cv::IMWRITE_JPEG_QUALITY, 75};
   const std::vector<int> m_pngOptions{cv::IMWRITE_PNG_COMPRESSION, 1};
   std::vector<Feed> m_feeds;
