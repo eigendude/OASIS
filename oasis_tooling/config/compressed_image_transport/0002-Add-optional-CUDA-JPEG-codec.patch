@@ -1,0 +1,835 @@
+Subject: [PATCH] compressed_image_transport: Accelerate JPEG encoding and decoding
+
+diff --git a/compressed_image_transport/CMakeLists.txt b/compressed_image_transport/CMakeLists.txt
+index 1bb1461..316ca37 100644
+--- a/compressed_image_transport/CMakeLists.txt
++++ b/compressed_image_transport/CMakeLists.txt
+@@ -26,6 +26,7 @@ include_directories(include)
+ add_library(
+   ${PROJECT_NAME}
+   SHARED
++  src/jpeg_codec.cpp
+   src/compressed_publisher.cpp
+   src/compressed_subscriber.cpp
+ )
+@@ -41,6 +42,19 @@ target_link_libraries(${PROJECT_NAME}
+   ${sensor_msgs_TARGETS}
+ )
+ 
++option(WITH_NVJPEG "Accelerate JPEG encoding and decoding with CUDA" OFF)
++if(WITH_NVJPEG)
++  find_path(NVJPEG_INCLUDE_DIR nvjpeg.h REQUIRED)
++  find_path(CUDART_INCLUDE_DIR cuda_runtime_api.h REQUIRED)
++  find_library(NVJPEG_LIBRARY nvjpeg REQUIRED)
++  find_library(CUDART_LIBRARY cudart REQUIRED)
++  target_sources(${PROJECT_NAME} PRIVATE src/nvjpeg_accelerator.cpp)
++  target_include_directories(${PROJECT_NAME} PRIVATE ${NVJPEG_INCLUDE_DIR} ${CUDART_INCLUDE_DIR})
++  target_link_libraries(${PROJECT_NAME} ${NVJPEG_LIBRARY} ${CUDART_LIBRARY})
++else()
++  target_sources(${PROJECT_NAME} PRIVATE src/software_only.cpp)
++endif()
++
+ install(TARGETS ${PROJECT_NAME}
+   ARCHIVE DESTINATION lib
+   LIBRARY DESTINATION lib
+@@ -58,6 +72,10 @@ if(BUILD_TESTING)
+   ament_lint_auto_find_test_dependencies()
+ 
+   find_package(ament_cmake_gtest REQUIRED)
++  ament_add_gtest(test_jpeg_codec test/test_jpeg_codec.cpp)
++  target_include_directories(test_jpeg_codec PRIVATE src)
++  target_link_libraries(test_jpeg_codec ${PROJECT_NAME})
++
+   ament_add_gtest(test_jpeg_passthrough test/test_jpeg_passthrough.cpp)
+   target_link_libraries(test_jpeg_passthrough ${PROJECT_NAME})
+ 
+diff --git a/compressed_image_transport/include/compressed_image_transport/compressed_publisher.hpp b/compressed_image_transport/include/compressed_image_transport/compressed_publisher.hpp
+index eadc34f..76f85b7 100644
+--- a/compressed_image_transport/include/compressed_image_transport/compressed_publisher.hpp
++++ b/compressed_image_transport/include/compressed_image_transport/compressed_publisher.hpp
+@@ -30,6 +30,7 @@
+ #ifndef COMPRESSED_IMAGE_TRANSPORT__COMPRESSED_PUBLISHER_HPP_
+ #define COMPRESSED_IMAGE_TRANSPORT__COMPRESSED_PUBLISHER_HPP_
+ 
++#include <memory>
+ #include <string>
+ #include <vector>
+ #include <unordered_set>
+@@ -47,6 +48,8 @@
+ namespace compressed_image_transport
+ {
+ 
++class JpegCodec;
++
+ using CompressedImage = sensor_msgs::msg::CompressedImage;
+ 
+ /// Publisher plugin of the compressed transport.
+@@ -90,6 +93,7 @@ protected:
+   rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_base_interface_;
+ 
+ private:
++  std::shared_ptr<JpegCodec> codec_;
+   std::vector<std::string> parameters_;
+   std::unordered_set<std::string> deprecated_parameters_;
+ 
+diff --git a/compressed_image_transport/include/compressed_image_transport/compressed_subscriber.hpp b/compressed_image_transport/include/compressed_image_transport/compressed_subscriber.hpp
+index 773ce29..c5d9b23 100644
+--- a/compressed_image_transport/include/compressed_image_transport/compressed_subscriber.hpp
++++ b/compressed_image_transport/include/compressed_image_transport/compressed_subscriber.hpp
+@@ -30,6 +30,7 @@
+ #ifndef COMPRESSED_IMAGE_TRANSPORT__COMPRESSED_SUBSCRIBER_HPP_
+ #define COMPRESSED_IMAGE_TRANSPORT__COMPRESSED_SUBSCRIBER_HPP_
+ 
++#include <memory>
+ #include <string>
+ #include <vector>
+ 
+@@ -46,6 +47,8 @@
+ namespace compressed_image_transport
+ {
+ 
++class JpegCodec;
++
+ /// Subscriber plugin of the compressed transport.
+ /**
+  * Subscribes to the \<base_topic\>/compressed topic and decompresses the images.
+@@ -80,6 +83,7 @@ protected:
+   rclcpp::node_interfaces::NodeParametersInterface::SharedPtr node_param_interface_;
+ 
+ private:
++  std::shared_ptr<JpegCodec> codec_;
+   std::vector<std::string> parameters_;
+ 
+   int imdecodeFlagFromConfig();
+diff --git a/compressed_image_transport/src/compressed_publisher.cpp b/compressed_image_transport/src/compressed_publisher.cpp
+index 229a306..0b77d16 100644
+--- a/compressed_image_transport/src/compressed_publisher.cpp
++++ b/compressed_image_transport/src/compressed_publisher.cpp
+@@ -41,6 +41,7 @@
+ #include <pluginlib/class_list_macros.hpp>
+ 
+ #include "compressed_image_transport/compression_common.hpp"
++#include "jpeg_codec.hpp"
+ 
+ namespace enc = sensor_msgs::image_encodings;
+ 
+@@ -136,6 +137,7 @@ void CompressedPublisher::advertiseImpl(
+   rclcpp::QoS custom_qos,
+   rclcpp::PublisherOptions options)
+ {
++  codec_ = std::make_shared<JpegCodec>(node_interfaces.get_node_logging_interface()->get_logger());
+   node_param_interface_ = node_interfaces.get_node_parameters_interface();
+   node_base_interface_ = node_interfaces.get_node_base_interface();
+   using Base = image_transport::SimplePublisherPlugin<sensor_msgs::msg::CompressedImage>;
+@@ -217,10 +219,6 @@ void CompressedPublisher::publish(
+     // JPEG Compression
+     case JPEG:
+       {
+-        params.reserve(2);
+-        params.emplace_back(cv::IMWRITE_JPEG_QUALITY);
+-        params.emplace_back(cfg_jpeg_quality);
+-
+         // Update ros message format header
+         compressed->format += "; jpeg compressed ";
+ 
+@@ -249,14 +247,14 @@ void CompressedPublisher::publish(
+               targetFormat);
+ 
+             // Compress image
+-            if (cv::imencode(".jpg", cv_ptr->image, compressed->data, params)) {
++            if (codec_->encode(cv_ptr->image, cfg_jpeg_quality, compressed->data)) {
+               float cRatio = static_cast<float>(cv_ptr->image.rows * cv_ptr->image.cols *
+                 cv_ptr->image.elemSize() / compressed->data.size());
+               RCLCPP_DEBUG(logger_,
+                 "Compressed Image Transport - Codec: jpg, Compression Ratio: 1:%.2f (%lu bytes)",
+                 cRatio, compressed->data.size());
+             } else {
+-              RCLCPP_ERROR(logger_, "cv::imencode (jpeg) failed on input image");
++              RCLCPP_ERROR(logger_, "JPEG encoding failed on input image");
+             }
+           } catch (cv_bridge::Exception & e) {
+             RCLCPP_ERROR(logger_, "%s", e.what());
+diff --git a/compressed_image_transport/src/compressed_subscriber.cpp b/compressed_image_transport/src/compressed_subscriber.cpp
+index f2dd8a9..ab67e85 100644
+--- a/compressed_image_transport/src/compressed_subscriber.cpp
++++ b/compressed_image_transport/src/compressed_subscriber.cpp
+@@ -43,6 +43,7 @@
+ #include <rclcpp/parameter_events_filter.hpp>
+ 
+ #include "compressed_image_transport/compression_common.hpp"
++#include "jpeg_codec.hpp"
+ 
+ namespace enc = sensor_msgs::image_encodings;
+ 
+@@ -76,6 +77,7 @@ void CompressedSubscriber::subscribeImpl(
+   rclcpp::QoS custom_qos,
+   rclcpp::SubscriptionOptions options)
+ {
++  codec_ = std::make_shared<JpegCodec>(node_interfaces.get_node_logging_interface()->get_logger());
+   node_param_interface_ = node_interfaces.get_node_parameters_interface();
+   logger_ = node_interfaces.get_node_logging_interface()->get_logger();
+   using Base = image_transport::SimpleSubscriberPlugin<CompressedImage>;
+@@ -106,7 +108,7 @@ void CompressedSubscriber::internalCallback(
+   // Decode color/mono image
+   try {
+     const auto & compressed_data = static_cast<const std::vector<unsigned char> &>(message->data);
+-    cv_ptr->image = cv::imdecode(compressed_data, cfg_imdecode_flag);
++    cv_ptr->image = codec_->decode(compressed_data, cfg_imdecode_flag);
+ 
+     // Assign image encoding string
+     const size_t split_pos = message->format.find(';');
+diff --git a/compressed_image_transport/src/jpeg_accelerator.hpp b/compressed_image_transport/src/jpeg_accelerator.hpp
+new file mode 100644
+index 0000000..70a34d6
+--- /dev/null
++++ b/compressed_image_transport/src/jpeg_accelerator.hpp
+@@ -0,0 +1,60 @@
++// Copyright (c) 2026, Garrett Brown
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++//    * Redistributions of source code must retain the above copyright
++//      notice, this list of conditions and the following disclaimer.
++//
++//    * Redistributions in binary form must reproduce the above copyright
++//      notice, this list of conditions and the following disclaimer in the
++//      documentation and/or other materials provided with the distribution.
++//
++//    * Neither the name of the copyright holder nor the names of its
++//      contributors may be used to endorse or promote products derived from
++//      this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++// POSSIBILITY OF SUCH DAMAGE.
++//
++// SPDX-License-Identifier: BSD-3-Clause
++
++#ifndef JPEG_ACCELERATOR_HPP_
++#define JPEG_ACCELERATOR_HPP_
++
++#include <memory>
++#include <vector>
++
++#include <opencv2/core/mat.hpp>
++
++namespace compressed_image_transport
++{
++
++// Each transport instance owns its accelerator. An empty result asks the codec
++// to retry that frame in software.
++class JpegAccelerator
++{
++public:
++  virtual ~JpegAccelerator() = default;
++  virtual const char * name() const = 0;
++  virtual bool encode(const cv::Mat & image, int quality, std::vector<unsigned char> & data) = 0;
++  virtual cv::Mat decode(const std::vector<unsigned char> & data) = 0;
++};
++
++// Software-only builds return null. If the selected device backend cannot
++// initialize, its factory throws std::runtime_error.
++std::unique_ptr<JpegAccelerator> makeJpegAccelerator();
++
++}  // namespace compressed_image_transport
++
++#endif  // JPEG_ACCELERATOR_HPP_
+diff --git a/compressed_image_transport/src/jpeg_codec.cpp b/compressed_image_transport/src/jpeg_codec.cpp
+new file mode 100644
+index 0000000..04ef587
+--- /dev/null
++++ b/compressed_image_transport/src/jpeg_codec.cpp
+@@ -0,0 +1,102 @@
++// Copyright (c) 2026, Garrett Brown
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++//    * Redistributions of source code must retain the above copyright
++//      notice, this list of conditions and the following disclaimer.
++//
++//    * Redistributions in binary form must reproduce the above copyright
++//      notice, this list of conditions and the following disclaimer in the
++//      documentation and/or other materials provided with the distribution.
++//
++//    * Neither the name of the copyright holder nor the names of its
++//      contributors may be used to endorse or promote products derived from
++//      this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++// POSSIBILITY OF SUCH DAMAGE.
++//
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "jpeg_codec.hpp"
++
++#include <stdexcept>
++#include <utility>
++
++#include <opencv2/imgcodecs.hpp>
++#include <rclcpp/logging.hpp>
++
++namespace compressed_image_transport
++{
++
++JpegCodec::JpegCodec(rclcpp::Logger logger)
++: logger_(std::move(logger))
++{
++}
++
++JpegAccelerator * JpegCodec::accelerator()
++{
++  // Idle advertisements and camera-supplied JPEGs allocate no device resources.
++  std::call_once(initialize_, [this] {
++      try {
++        accelerator_ = makeJpegAccelerator();
++      } catch (const std::runtime_error & error) {
++        RCLCPP_WARN(logger_, "%s, using OpenCV for JPEG", error.what());
++      }
++    });
++  return accelerator_.get();
++}
++
++void JpegCodec::report(
++  std::once_flag & first, const char * action, const cv::Mat & image, const char * backend)
++{
++  std::call_once(first, [&] {
++      RCLCPP_INFO(logger_, "%s %dx%d JPEG using %s", action, image.cols, image.rows, backend);
++    });
++}
++
++bool JpegCodec::encode(const cv::Mat & image, int quality, std::vector<unsigned char> & data)
++{
++  if (image.type() == CV_8UC1 || image.type() == CV_8UC3) {
++    if (auto * backend = accelerator()) {
++      if (backend->encode(image, quality, data)) {
++        report(first_encode_, "Encoded", image, backend->name());
++        return true;
++      }
++      std::call_once(encode_failure_, [&] {
++          RCLCPP_WARN(logger_, "%s encode failed, retrying with OpenCV", backend->name());
++        });
++    }
++  }
++  return cv::imencode(".jpg", image, data, {cv::IMWRITE_JPEG_QUALITY, quality});
++}
++
++cv::Mat JpegCodec::decode(const std::vector<unsigned char> & data, int flags)
++{
++  if (flags == cv::IMREAD_UNCHANGED && data.size() >= 2 && data[0] == 0xff && data[1] == 0xd8) {
++    if (auto * backend = accelerator()) {
++      cv::Mat image = backend->decode(data);
++      if (!image.empty()) {
++        report(first_decode_, "Decoded", image, backend->name());
++        return image;
++      }
++      std::call_once(decode_failure_, [&] {
++          RCLCPP_WARN(logger_, "%s decode failed, retrying with OpenCV", backend->name());
++        });
++    }
++  }
++  return cv::imdecode(data, flags);
++}
++
++}  // namespace compressed_image_transport
+diff --git a/compressed_image_transport/src/jpeg_codec.hpp b/compressed_image_transport/src/jpeg_codec.hpp
+new file mode 100644
+index 0000000..5a56527
+--- /dev/null
++++ b/compressed_image_transport/src/jpeg_codec.hpp
+@@ -0,0 +1,67 @@
++// Copyright (c) 2026, Garrett Brown
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++//    * Redistributions of source code must retain the above copyright
++//      notice, this list of conditions and the following disclaimer.
++//
++//    * Redistributions in binary form must reproduce the above copyright
++//      notice, this list of conditions and the following disclaimer in the
++//      documentation and/or other materials provided with the distribution.
++//
++//    * Neither the name of the copyright holder nor the names of its
++//      contributors may be used to endorse or promote products derived from
++//      this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++// POSSIBILITY OF SUCH DAMAGE.
++//
++// SPDX-License-Identifier: BSD-3-Clause
++
++#ifndef JPEG_CODEC_HPP_
++#define JPEG_CODEC_HPP_
++
++#include <memory>
++#include <mutex>
++#include <vector>
++
++#include <rclcpp/logger.hpp>
++
++#include "jpeg_accelerator.hpp"
++
++namespace compressed_image_transport
++{
++
++class JpegCodec
++{
++public:
++  explicit JpegCodec(rclcpp::Logger logger);
++  bool encode(const cv::Mat & image, int quality, std::vector<unsigned char> & data);
++  // Non-JPEG inputs and modes that honor EXIF orientation use OpenCV.
++  cv::Mat decode(const std::vector<unsigned char> & data, int flags);
++
++private:
++  JpegAccelerator * accelerator();
++  void report(
++    std::once_flag & first, const char * action, const cv::Mat & image,
++    const char * backend);
++
++  rclcpp::Logger logger_;
++  std::unique_ptr<JpegAccelerator> accelerator_;
++  std::once_flag initialize_, first_encode_, first_decode_, encode_failure_, decode_failure_;
++};
++
++}  // namespace compressed_image_transport
++
++#endif  // JPEG_CODEC_HPP_
+diff --git a/compressed_image_transport/src/nvjpeg_accelerator.cpp b/compressed_image_transport/src/nvjpeg_accelerator.cpp
+new file mode 100644
+index 0000000..730cfec
+--- /dev/null
++++ b/compressed_image_transport/src/nvjpeg_accelerator.cpp
+@@ -0,0 +1,263 @@
++// Copyright (c) 2026, Garrett Brown
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++//    * Redistributions of source code must retain the above copyright
++//      notice, this list of conditions and the following disclaimer.
++//
++//    * Redistributions in binary form must reproduce the above copyright
++//      notice, this list of conditions and the following disclaimer in the
++//      documentation and/or other materials provided with the distribution.
++//
++//    * Neither the name of the copyright holder nor the names of its
++//      contributors may be used to endorse or promote products derived from
++//      this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++// POSSIBILITY OF SUCH DAMAGE.
++//
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include <cuda_runtime_api.h>
++#include <nvjpeg.h>
++
++#include <cstddef>
++#include <mutex>
++#include <stdexcept>
++
++#include "jpeg_accelerator.hpp"
++
++namespace compressed_image_transport
++{
++namespace
++{
++
++// ROS may run successive callbacks, or destroy the plugin, on different threads.
++// CUDA's current device is thread-local. Restore the caller's device on exit.
++class ScopedDevice
++{
++public:
++  explicit ScopedDevice(int device)
++  {
++    if (cudaGetDevice(&previous_) == cudaSuccess) {
++      switched_ = previous_ != device;
++      ready_ = !switched_ || cudaSetDevice(device) == cudaSuccess;
++    }
++  }
++
++  ~ScopedDevice()
++  {
++    if (ready_ && switched_) {
++      cudaSetDevice(previous_);
++    }
++  }
++
++  bool ready() const {return ready_;}
++
++private:
++  int previous_ = 0;
++  bool ready_ = false;
++  bool switched_ = false;
++};
++
++class NvJpegAccelerator final : public JpegAccelerator
++{
++public:
++  bool initialize()
++  {
++    return cudaGetDevice(&device_) == cudaSuccess &&
++           cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking) == cudaSuccess &&
++           nvjpegCreateSimple(&handle_) == NVJPEG_STATUS_SUCCESS;
++  }
++
++  ~NvJpegAccelerator() override
++  {
++    if (!stream_) {
++      return;
++    }
++    ScopedDevice device(device_);
++    if (pixels_) {cudaFree(pixels_);}
++    if (parameters_) {nvjpegEncoderParamsDestroy(parameters_);}
++    if (encoder_) {nvjpegEncoderStateDestroy(encoder_);}
++    if (decoder_) {nvjpegJpegStateDestroy(decoder_);}
++    if (handle_) {nvjpegDestroy(handle_);}
++    cudaStreamDestroy(stream_);
++  }
++
++  const char * name() const override {return "CUDA (nvJPEG)";}
++  bool encode(const cv::Mat & image, int quality, std::vector<unsigned char> & data) override;
++  cv::Mat decode(const std::vector<unsigned char> & data) override;
++
++private:
++  bool prepareImage(int width, int height, int channels, nvjpegImage_t & view);
++  bool submitEncode(const cv::Mat & image, int quality, const nvjpegImage_t & view, size_t & size);
++
++  // Drain partially queued work on failure before any host buffer can be freed.
++  bool finish(bool submitted) const
++  {
++    return cudaStreamSynchronize(stream_) == cudaSuccess && submitted;
++  }
++
++  std::mutex mutex_;
++  int device_ = 0;
++  cudaStream_t stream_ = nullptr;
++  nvjpegHandle_t handle_ = nullptr;
++  nvjpegJpegState_t decoder_ = nullptr;
++  nvjpegEncoderState_t encoder_ = nullptr;
++  nvjpegEncoderParams_t parameters_ = nullptr;
++  unsigned char * pixels_ = nullptr;
++  size_t capacity_ = 0;
++};
++
++bool NvJpegAccelerator::prepareImage(int width, int height, int channels, nvjpegImage_t & view)
++{
++  // Bound reusable storage to 64 megapixels of mono8 or interleaved BGR8.
++  constexpr size_t max_pixels = 64 * 1024 * 1024;
++  if (width <= 0 || height <= 0 || static_cast<size_t>(height) > max_pixels / width) {
++    return false;
++  }
++  const size_t pitch = static_cast<size_t>(width) * channels;
++  const size_t size = pitch * height;
++  if (size > capacity_) {
++    void * larger = nullptr;
++    if (cudaMalloc(&larger, size) != cudaSuccess) {
++      return false;
++    }
++    if (pixels_) {cudaFree(pixels_);}
++    pixels_ = static_cast<unsigned char *>(larger);
++    capacity_ = size;
++  }
++  view.channel[0] = pixels_;
++  view.pitch[0] = pitch;
++  return true;
++}
++
++cv::Mat NvJpegAccelerator::decode(const std::vector<unsigned char> & data)
++{
++  std::lock_guard<std::mutex> lock(mutex_);
++  ScopedDevice device(device_);
++  if (!device.ready() || (!decoder_ &&
++    nvjpegJpegStateCreate(handle_, &decoder_) != NVJPEG_STATUS_SUCCESS))
++  {
++    return {};
++  }
++
++  int channels = 0;
++  nvjpegChromaSubsampling_t sampling;
++  int widths[NVJPEG_MAX_COMPONENT] = {};
++  int heights[NVJPEG_MAX_COMPONENT] = {};
++  nvjpegImage_t view{};
++  const auto status = nvjpegGetImageInfo(handle_, data.data(), data.size(), &channels,
++      &sampling, widths, heights);
++  if (status != NVJPEG_STATUS_SUCCESS || (channels != 1 && channels != 3) ||
++    !prepareImage(widths[0], heights[0], channels, view))
++  {
++    return {};
++  }
++
++  cv::Mat image(heights[0], widths[0], channels == 1 ? CV_8UC1 : CV_8UC3);
++  const auto format = channels == 1 ? NVJPEG_OUTPUT_Y : NVJPEG_OUTPUT_BGRI;
++  const bool decoded = nvjpegDecode(handle_, decoder_, data.data(), data.size(), format,
++      &view, stream_) == NVJPEG_STATUS_SUCCESS;
++  const bool copied = decoded && cudaMemcpy2DAsync(image.data, image.step, pixels_, view.pitch[0],
++      view.pitch[0], image.rows, cudaMemcpyDeviceToHost, stream_) == cudaSuccess;
++  return finish(copied) ? image : cv::Mat{};
++}
++
++bool NvJpegAccelerator::submitEncode(
++  const cv::Mat & image, int quality, const nvjpegImage_t & view, size_t & size)
++{
++  const bool gray = image.channels() == 1;
++  const auto sampling = gray ? NVJPEG_CSS_GRAY : NVJPEG_CSS_420;
++  if (!encoder_ && nvjpegEncoderStateCreate(handle_, &encoder_, stream_) != NVJPEG_STATUS_SUCCESS) {
++    return false;
++  }
++  if (!parameters_ &&
++    nvjpegEncoderParamsCreate(handle_, &parameters_, stream_) != NVJPEG_STATUS_SUCCESS)
++  {
++    return false;
++  }
++  if (nvjpegEncoderParamsSetQuality(parameters_, quality, stream_) != NVJPEG_STATUS_SUCCESS ||
++    nvjpegEncoderParamsSetSamplingFactors(parameters_, sampling, stream_) != NVJPEG_STATUS_SUCCESS)
++  {
++    return false;
++  }
++  if (cudaMemcpy2DAsync(pixels_, view.pitch[0], image.data, image.step, view.pitch[0], image.rows,
++    cudaMemcpyHostToDevice, stream_) != cudaSuccess)
++  {
++    return false;
++  }
++
++  nvjpegImage_t source = view;
++  if (gray) {
++    // nvJPEG 12.0 accepts grayscale output from planar BGR input. Use the
++    // same mono plane for each channel so the upload and allocation stay mono.
++    for (int plane = 1; plane < 3; ++plane) {
++      source.channel[plane] = source.channel[0];
++      source.pitch[plane] = source.pitch[0];
++    }
++  }
++  const auto format = gray ? NVJPEG_INPUT_BGR : NVJPEG_INPUT_BGRI;
++  if (nvjpegEncodeImage(handle_, encoder_, parameters_, &source, format,
++    image.cols, image.rows, stream_) != NVJPEG_STATUS_SUCCESS)
++  {
++    return false;
++  }
++  return nvjpegEncodeRetrieveBitstream(handle_, encoder_, nullptr, &size, stream_) ==
++         NVJPEG_STATUS_SUCCESS;
++}
++
++bool NvJpegAccelerator::encode(
++  const cv::Mat & image, int quality, std::vector<unsigned char> & data)
++{
++  // CUDA 12.0 can emit incorrect JPEGs below 25 pixels in either dimension.
++  constexpr int min_extent = 25;
++  if (image.cols < min_extent || image.rows < min_extent) {
++    return false;
++  }
++  std::lock_guard<std::mutex> lock(mutex_);
++  ScopedDevice device(device_);
++  nvjpegImage_t view{};
++  if (!device.ready() || !prepareImage(image.cols, image.rows, image.channels(), view)) {
++    return false;
++  }
++
++  size_t size = 0;
++  if (!finish(submitEncode(image, quality, view, size)) || size == 0) {
++    return false;
++  }
++
++  std::vector<unsigned char> encoded(size);
++  if (!finish(nvjpegEncodeRetrieveBitstream(handle_, encoder_, encoded.data(), &size, stream_) ==
++    NVJPEG_STATUS_SUCCESS) || size == 0 || size > encoded.size())
++  {
++    return false;
++  }
++  encoded.resize(size);
++  data.swap(encoded);
++  return true;
++}
++
++}  // namespace
++
++std::unique_ptr<JpegAccelerator> makeJpegAccelerator()
++{
++  auto backend = std::make_unique<NvJpegAccelerator>();
++  if (!backend->initialize()) {
++    throw std::runtime_error("CUDA (nvJPEG) is unavailable");
++  }
++  return backend;
++}
++
++}  // namespace compressed_image_transport
+diff --git a/compressed_image_transport/src/software_only.cpp b/compressed_image_transport/src/software_only.cpp
+new file mode 100644
+index 0000000..fa105b0
+--- /dev/null
++++ b/compressed_image_transport/src/software_only.cpp
+@@ -0,0 +1,42 @@
++// Copyright (c) 2026, Garrett Brown
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++//    * Redistributions of source code must retain the above copyright
++//      notice, this list of conditions and the following disclaimer.
++//
++//    * Redistributions in binary form must reproduce the above copyright
++//      notice, this list of conditions and the following disclaimer in the
++//      documentation and/or other materials provided with the distribution.
++//
++//    * Neither the name of the copyright holder nor the names of its
++//      contributors may be used to endorse or promote products derived from
++//      this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++// POSSIBILITY OF SUCH DAMAGE.
++//
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "jpeg_accelerator.hpp"
++
++namespace compressed_image_transport
++{
++
++std::unique_ptr<JpegAccelerator> makeJpegAccelerator()
++{
++  return nullptr;
++}
++
++}  // namespace compressed_image_transport
+diff --git a/compressed_image_transport/test/test_jpeg_codec.cpp b/compressed_image_transport/test/test_jpeg_codec.cpp
+new file mode 100644
+index 0000000..add35b7
+--- /dev/null
++++ b/compressed_image_transport/test/test_jpeg_codec.cpp
+@@ -0,0 +1,85 @@
++// Copyright (c) 2026, Garrett Brown
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++//    * Redistributions of source code must retain the above copyright
++//      notice, this list of conditions and the following disclaimer.
++//
++//    * Redistributions in binary form must reproduce the above copyright
++//      notice, this list of conditions and the following disclaimer in the
++//      documentation and/or other materials provided with the distribution.
++//
++//    * Neither the name of the copyright holder nor the names of its
++//      contributors may be used to endorse or promote products derived from
++//      this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++// POSSIBILITY OF SUCH DAMAGE.
++//
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include <gtest/gtest.h>
++
++#include <vector>
++
++#include <opencv2/imgcodecs.hpp>
++#include <rclcpp/logging.hpp>
++
++#include "jpeg_codec.hpp"
++
++namespace compressed_image_transport
++{
++
++TEST(JpegCodecTest, EncodesPaddedBgrAtConfiguredQuality)
++{
++  JpegCodec codec(rclcpp::get_logger("codec_test"));
++  cv::Mat backing(99, 333, CV_8UC3, cv::Scalar::all(0));
++  cv::Mat image = backing(cv::Rect(5, 1, 319, 97));
++  cv::RNG rng(17);
++  rng.fill(image, cv::RNG::UNIFORM, 0, 256);
++  image(cv::Rect(15, 15, 80, 60)).setTo(cv::Scalar(15, 55, 215));
++
++  std::vector<unsigned char> low, high;
++  ASSERT_TRUE(codec.encode(image, 25, low));
++  ASSERT_TRUE(codec.encode(image, 95, high));
++  EXPECT_GT(high.size(), low.size());
++  const cv::Mat reference = cv::imdecode(high, cv::IMREAD_UNCHANGED);
++  ASSERT_EQ(reference.size(), image.size());
++  ASSERT_EQ(reference.type(), image.type());
++  for (int channel = 0; channel < 3; ++channel) {
++    EXPECT_NEAR(reference.at<cv::Vec3b>(45, 59)[channel],
++      image.at<cv::Vec3b>(45, 59)[channel], 3);
++  }
++  const cv::Mat decoded = codec.decode(high, cv::IMREAD_UNCHANGED);
++  ASSERT_EQ(decoded.size(), reference.size());
++  EXPECT_EQ(decoded.type(), reference.type());
++}
++
++TEST(JpegCodecTest, PreservesMonoAndLosslessInput)
++{
++  JpegCodec codec(rclcpp::get_logger("codec_test"));
++  cv::Mat mono(91, 177, CV_8UC1);
++  cv::RNG rng(29);
++  rng.fill(mono, cv::RNG::UNIFORM, 0, 256);
++  std::vector<unsigned char> data;
++  ASSERT_TRUE(codec.encode(mono, 95, data));
++  const cv::Mat decoded = cv::imdecode(data, cv::IMREAD_UNCHANGED);
++  ASSERT_EQ(decoded.type(), CV_8UC1);
++  ASSERT_EQ(decoded.size(), mono.size());
++  EXPECT_LT(cv::norm(decoded, mono, cv::NORM_L1) / mono.total(), 4);
++  ASSERT_TRUE(cv::imencode(".png", mono, data));
++  EXPECT_EQ(cv::norm(codec.decode(data, cv::IMREAD_UNCHANGED), mono, cv::NORM_INF), 0);
++}
++
++}  // namespace compressed_image_transport
