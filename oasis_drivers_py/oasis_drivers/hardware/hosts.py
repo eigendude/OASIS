@@ -127,8 +127,8 @@ def get_host_hardware_config(
                 CameraConfig(
                     implementation=CameraImplementation.LIBCAMERA,
                     enabled=True,
-                    # TODO: This is inverted and produces BGR888 images
-                    image_format="RGB888",
+                    # Feed the ISP planes directly to the software JPEG encoder
+                    image_format="YUV420",
                     image_size=(1920, 1080),
                     # 2×2 binned 16:9 mode with full field of view that scales
                     # cleanly to 1080p

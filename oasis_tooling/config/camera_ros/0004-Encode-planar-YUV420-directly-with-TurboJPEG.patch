@@ -1,0 +1,136 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e41b232..9d75b73 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -25,6 +25,7 @@ foreach(PKGDEP IN LISTS PACKAGE_DEPENDENCIES)
+   find_package(${PKGDEP} REQUIRED)
+ endforeach()
+ pkg_check_modules(libcamera REQUIRED libcamera>=0.1)
++pkg_check_modules(TurboJPEG REQUIRED IMPORTED_TARGET libturbojpeg>=2.0)
+ 
+ # new param callbacks need at least 17.0.0
+ if(${rclcpp_VERSION} VERSION_GREATER_EQUAL "17")
+@@ -78,7 +79,7 @@ target_link_libraries(
+ set_property(TARGET param PROPERTY POSITION_INDEPENDENT_CODE ON)
+ 
+ # composable ROS2 node
+-add_library(camera_component SHARED src/CameraNode.cpp src/jpeg/V4L2JpegEncoder.cpp)
++add_library(camera_component SHARED src/CameraNode.cpp src/jpeg/V4L2JpegEncoder.cpp src/jpeg/PlanarJpegEncoder.cpp)
+ rclcpp_components_register_node(camera_component PLUGIN "camera::CameraNode" EXECUTABLE "camera_node")
+ target_link_libraries(camera_component PUBLIC
+   rclcpp::rclcpp
+@@ -91,7 +92,7 @@ target_link_libraries(camera_component PUBLIC
+ )
+ target_include_directories(camera_component PUBLIC ${libcamera_INCLUDE_DIRS})
+ target_link_libraries(camera_component PUBLIC ${libcamera_LINK_LIBRARIES})
+-target_link_libraries(camera_component PRIVATE utils param)
++target_link_libraries(camera_component PRIVATE utils param PkgConfig::TurboJPEG)
+ 
+ ament_export_targets(camera_componentTargets HAS_LIBRARY_TARGET)
+ ament_export_dependencies(${PACKAGE_DEPENDENCIES})
+diff --git a/package.xml b/package.xml
+index 1465a64..d492e63 100644
+--- a/package.xml
++++ b/package.xml
+@@ -18,6 +18,7 @@
+   <depend>image_transport</depend>
+   <exec_depend>compressed_image_transport</exec_depend>
+   <depend>cv_bridge</depend>
++  <depend>libturbojpeg</depend>
+ 
+   <exec_depend>ros2launch</exec_depend>
+   <exec_depend>ament_index_python</exec_depend>
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+index a3837a4..88b430e 100644
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -1,5 +1,6 @@
+ #include "ParameterHandler.hpp"
+ #include "format_mapping.hpp"
++#include "jpeg/PlanarJpegEncoder.hpp"
+ #include "jpeg/V4L2JpegEncoder.hpp"
+ #include "libcamera_version_utils.hpp"
+ #include "pretty_print.hpp"
+@@ -1063,6 +1064,19 @@ CameraNode::publishFrame(const libcamera::FrameBuffer &buffer, const std_msgs::m
+     if (use_v4l2_jpeg && encodeHardwareJpeg(buffer, encoded->data))
+       return encoded;
+ 
++    if (yuv420) {
++      try {
++        encode_yuv420_jpeg(static_cast<const uint8_t *>(mapped.data), cfg.size.width,
++                           cfg.size.height, cfg.stride, jpeg_quality, encoded->data);
++        RCLCPP_INFO_ONCE(get_logger(), "JPEG encoder software: camera YUV420 planes -> TurboJPEG");
++      }
++      catch (const std::runtime_error &e) {
++        RCLCPP_ERROR_STREAM_THROTTLE(get_logger(), *get_clock(), 5000, "YUV420 JPEG encode failed: " << e.what());
++        return {};
++      }
++      return encoded;
++    }
++
+     try {
+       compressImageMsg(*raw(), *encoded, {cv::IMWRITE_JPEG_QUALITY, jpeg_quality});
+     }
+diff --git a/src/jpeg/PlanarJpegEncoder.cpp b/src/jpeg/PlanarJpegEncoder.cpp
+new file mode 100644
+index 0000000..b9047ab
+--- /dev/null
++++ b/src/jpeg/PlanarJpegEncoder.cpp
+@@ -0,0 +1,35 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: MIT
++
++#include "PlanarJpegEncoder.hpp"
++
++#include <cstddef>
++#include <memory>
++#include <stdexcept>
++#include <turbojpeg.h>
++
++namespace camera
++{
++void
++encode_yuv420_jpeg(const uint8_t *y, int width, int height, int stride, int quality,
++                   std::vector<uint8_t> &jpeg)
++{
++  // Each camera request runs on its own thread
++  thread_local const std::unique_ptr<void, decltype(&tjDestroy)> encoder(tjInitCompress(), &tjDestroy);
++  if (!encoder)
++    throw std::runtime_error(tjGetErrorStr2(nullptr));
++
++  const size_t y_bytes = static_cast<size_t>(stride) * height;
++  const uint8_t *planes[] = {y, y + y_bytes, y + y_bytes + y_bytes / 4};
++  const int strides[] = {stride, stride / 2, stride / 2};
++
++  unsigned char *output = nullptr;
++  unsigned long size = 0;
++  const int result = tjCompressFromYUVPlanes(encoder.get(), planes, width, strides, height,
++                                             TJSAMP_420, &output, &size, quality, 0);
++  const std::unique_ptr<unsigned char, decltype(&tjFree)> buffer(output, &tjFree);
++  if (result < 0)
++    throw std::runtime_error(tjGetErrorStr2(encoder.get()));
++  jpeg.assign(buffer.get(), buffer.get() + size);
++}
++} // namespace camera
+diff --git a/src/jpeg/PlanarJpegEncoder.hpp b/src/jpeg/PlanarJpegEncoder.hpp
+new file mode 100644
+index 0000000..250004a
+--- /dev/null
++++ b/src/jpeg/PlanarJpegEncoder.hpp
+@@ -0,0 +1,16 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++#include <cstdint>
++#include <vector>
++
++namespace camera
++{
++// Encode contiguous full-range BT.601 Y, Cb and Cr planes. Chroma has
++// half the luma stride and half the height.
++void
++encode_yuv420_jpeg(const uint8_t *y, int width, int height, int stride, int quality,
++                   std::vector<uint8_t> &jpeg);
++} // namespace camera
