@@ -26,6 +26,7 @@ source "${SCRIPT_DIR}/env_kodi.sh"
 
 # Directory where systemd services are installed
 SYSTEMD_SERVICE_DIRECTORY="/etc/systemd/system/"
+FALCON_CPU_CAP_SERVICE="oasis_falcon_cpu_cap.service"
 ZENOH_SERVICE="oasis_zenoh.service"
 
 # Directory for udev rules
@@ -252,8 +253,19 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     done
   done
 
+  if [[ "${HOSTNAME}" == "falcon" ]]; then
+    sudo install -m 0644 \
+      "${SCRIPT_DIR}/../config/systemd/${FALCON_CPU_CAP_SERVICE}" \
+      "${SYSTEMD_SERVICE_DIRECTORY}"
+  fi
+
   # Make updated service files take effect
   sudo systemctl daemon-reload
+
+  if [[ "${HOSTNAME}" == "falcon" ]]; then
+    sudo systemctl restart "${FALCON_CPU_CAP_SERVICE}"
+    sudo systemctl enable "${FALCON_CPU_CAP_SERVICE}"
+  fi
 
   for OASIS_PACKAGE in "${ENABLED_PACKAGES[@]}"; do
     OASIS_SYSTEMD_DIRECTORY="${OASIS_DATA_DIRECTORY}/${OASIS_PACKAGE}/systemd"

@@ -1,0 +1,23 @@
+# Copyright (C) 2026 Garrett Brown
+# This file is part of OASIS - https://github.com/eigendude/OASIS
+# SPDX-License-Identifier: Apache-2.0
+
+[Unit]
+Description=OASIS Falcon CPU frequency cap
+ConditionHost=falcon
+After=systemd-modules-load.service
+Before=oasis_drivers.service oasis_perception.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=oasis-falcon-cpu-cap
+RuntimeDirectoryMode=0700
+Environment=CPU_FREQ_MAX=/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq
+
+# CPUFreq limits are expressed in kHz
+ExecStart=/bin/sh -ec 'cat "$$CPU_FREQ_MAX" > "$$RUNTIME_DIRECTORY/previous-max-khz"; echo 1600000 > "$$CPU_FREQ_MAX"'
+ExecStop=/bin/sh -ec 'cat "$$RUNTIME_DIRECTORY/previous-max-khz" > "$$CPU_FREQ_MAX"'
+
+[Install]
+WantedBy=multi-user.target

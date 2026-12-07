@@ -26,6 +26,7 @@ source "${SCRIPT_DIR}/env_oasis.sh"
 
 # Directory where systemd services are installed
 SYSTEMD_SERVICE_DIRECTORY="/etc/systemd/system/"
+FALCON_CPU_CAP_SERVICE="oasis_falcon_cpu_cap.service"
 
 # Directory for udev rules
 UDEV_RULE_DIRECTORY="/etc/udev/rules.d"
@@ -68,6 +69,11 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       sudo rm -f "${SYSTEMD_SERVICE_DIRECTORY}/${TIMER_FILE}"
     done
   done
+
+  if [[ -f "${SYSTEMD_SERVICE_DIRECTORY}/${FALCON_CPU_CAP_SERVICE}" ]]; then
+    sudo systemctl disable --now "${FALCON_CPU_CAP_SERVICE}"
+    sudo rm -f "${SYSTEMD_SERVICE_DIRECTORY}/${FALCON_CPU_CAP_SERVICE}"
+  fi
 
   # Make updated service files take effect
   sudo systemctl daemon-reload
