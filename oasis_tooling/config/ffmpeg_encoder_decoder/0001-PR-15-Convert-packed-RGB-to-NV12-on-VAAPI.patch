@@ -1,3 +1,24 @@
+From cf0fd0721521457a2845b7667a3aa40cdf91629a Mon Sep 17 00:00:00 2001
+From: Garrett Brown <eigendebugger@gmail.com>
+Date: Sat, 5 Dec 2026 17:21:05 -0800
+Subject: [PATCH] Convert packed RGB to NV12 with VAAPI
+
+Add an opt-in VAAPI filter graph that uploads RGBA and feeds NV12
+hardware frames to the encoder. Use an explicit RGBA upload to preserve
+channel order and fall back to software conversion if setup fails.
+
+Signed-off-by: Garrett Brown <eigendebugger@gmail.com>
+---
+ CMakeLists.txt                             |  4 ++
+ include/ffmpeg_encoder_decoder/encoder.hpp |  9 +++
+ package.xml                                |  1 +
+ src/encoder.cpp                            | 63 ++++++++++++------
+ src/vaapi_rgb_converter.cpp                | 76 ++++++++++++++++++++++
+ src/vaapi_rgb_converter.hpp                | 31 +++++++++
+ 6 files changed, 165 insertions(+), 19 deletions(-)
+ create mode 100644 src/vaapi_rgb_converter.cpp
+ create mode 100644 src/vaapi_rgb_converter.hpp
+
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 0974fe8..64ddbec 100644
 --- a/CMakeLists.txt
@@ -28,7 +49,7 @@ index 0974fe8..64ddbec 100644
      opencv_imgproc
      PkgConfig::LIBAV
 diff --git a/include/ffmpeg_encoder_decoder/encoder.hpp b/include/ffmpeg_encoder_decoder/encoder.hpp
-index ca7f34d..91a724b 100644
+index 93040cc..49f824d 100644
 --- a/include/ffmpeg_encoder_decoder/encoder.hpp
 +++ b/include/ffmpeg_encoder_decoder/encoder.hpp
 @@ -40,6 +40,7 @@ extern "C" {
@@ -52,7 +73,7 @@ index ca7f34d..91a724b 100644
    /**
     * \brief adds AVOption setting to list of options to be applied before opening the encoder
     * \param key   name of AVOption to set, e.g. "preset"
-@@ -395,6 +402,8 @@ private:
+@@ -411,6 +418,8 @@ private:
    // ------ libav state
    AVCodecContext * codecContext_{nullptr};
    AVBufferRef * hwDeviceContext_{nullptr};
@@ -74,7 +95,7 @@ index 700c71f..6aa305d 100644
    <depend>rclcpp</depend>
    <depend>sensor_msgs</depend>
 diff --git a/src/encoder.cpp b/src/encoder.cpp
-index e939deb..dc7d431 100644
+index accf3c1..90a3e9e 100644
 --- a/src/encoder.cpp
 +++ b/src/encoder.cpp
 @@ -15,6 +15,8 @@
@@ -115,7 +136,7 @@ index e939deb..dc7d431 100644
  
    if (packet_) {
      av_packet_free(&packet_);  // also unreferences the packet
-@@ -270,6 +265,22 @@ void Encoder::doOpenCodec(int width, int height, const std::string & origEncodin
+@@ -276,6 +271,22 @@ void Encoder::doOpenCodec(int width, int height, const std::string & origEncodin
    RCLCPP_INFO_STREAM(logger_, "av_source_pixel_format: " << utils::pix(codecContext_->sw_pix_fmt));
    RCLCPP_INFO_STREAM(logger_, "encoder (hw) format:    " << utils::pix(codecContext_->pix_fmt));
  
@@ -138,7 +159,7 @@ index e939deb..dc7d431 100644
    err = avcodec_open2(codecContext_, codec, NULL);
    utils::check_for_err("cannot open codec " + encoder_, err);
  
-@@ -286,13 +297,11 @@ void Encoder::doOpenCodec(int width, int height, const std::string & origEncodin
+@@ -292,13 +303,11 @@ void Encoder::doOpenCodec(int width, int height, const std::string & origEncodin
    }
    frame_->width = width;
    frame_->height = height;
@@ -155,7 +176,7 @@ index e939deb..dc7d431 100644
      err = av_hwframe_get_buffer(codecContext_->hw_frames_ctx, hw_frame_, 0);
      utils::check_for_err("cannot get hw frame buffer", err);
      if (!hw_frame_->hw_frames_ctx) {
-@@ -386,6 +395,14 @@ void Encoder::doEncodeImage(const cv::Mat & img, const Header & header, const rc
+@@ -401,6 +410,14 @@ void Encoder::doEncodeImage(const cv::Mat & img, const Header & header, const rc
      wrapperFrame_->data, wrapperFrame_->linesize, &(img.data[0]),
      static_cast<AVPixelFormat>(wrapperFrame_->format), wrapperFrame_->width, wrapperFrame_->height,
      1 /* alignment, could be better*/);
@@ -170,7 +191,7 @@ index e939deb..dc7d431 100644
    sws_scale(
      swsContext_, wrapperFrame_->data, wrapperFrame_->linesize, 0,  // src
      codecContext_->height, frame_->data, frame_->linesize);        // dest
-@@ -396,16 +413,24 @@ void Encoder::doEncodeImage(const cv::Mat & img, const Header & header, const rc
+@@ -411,16 +428,24 @@ void Encoder::doEncodeImage(const cv::Mat & img, const Header & header, const rc
    }
  
    frame_->pts = pts_++;  //

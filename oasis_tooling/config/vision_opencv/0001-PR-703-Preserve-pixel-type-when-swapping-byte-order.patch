@@ -1,5 +1,23 @@
+From 77154182c21b3026907c1bf3d885ddc5caeaccf2 Mon Sep 17 00:00:00 2001
+From: Garrett Brown <eigendebugger@gmail.com>
+Date: Sat, 5 Dec 2026 17:41:01 -0800
+Subject: [PATCH] cv_bridge: Preserve the pixel type when swapping byte order
+
+Allocate the output with the source image type and swap channels through
+a byte view. This preserves the pixel depth and channel count when the
+incoming byte order differs from the host's.
+
+Check the output type and values for padded 16UC1 and mono16 images and
+the existing multichannel case.
+
+Signed-off-by: Garrett Brown <eigendebugger@gmail.com>
+---
+ cv_bridge/src/cv_bridge.cpp    |  8 +++-----
+ cv_bridge/test/test_endian.cpp | 22 ++++++++++++++++++++++
+ 2 files changed, 25 insertions(+), 5 deletions(-)
+
 diff --git a/cv_bridge/src/cv_bridge.cpp b/cv_bridge/src/cv_bridge.cpp
-index f41c2f1..7eb12e1 100644
+index 66ab90f..f185d01 100644
 --- a/cv_bridge/src/cv_bridge.cpp
 +++ b/cv_bridge/src/cv_bridge.cpp
 @@ -388,7 +388,8 @@ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)

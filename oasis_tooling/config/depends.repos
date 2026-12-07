@@ -48,8 +48,7 @@ repositories:
   ros-perception/ffmpeg_encoder_decoder:
     type: git
     url: https://github.com/ros-misc-utilities/ffmpeg_encoder_decoder.git
-    # Includes portable bit-rate logging on LP64 platforms
-    version: da09f5d23eb5ab182ba76c399d371b5aaddda9e1
+    version: master
   ros-perception/ffmpeg_image_transport:
     type: git
     url: https://github.com/ros-misc-utilities/ffmpeg_image_transport.git
@@ -61,11 +60,11 @@ repositories:
   ros-perception/image_pipeline:
     type: git
     url: https://github.com/ros-perception/image_pipeline.git
-    version: lyrical
+    version: rolling
   ros-perception/image_transport_plugins:
     type: git
     url: https://github.com/ros-perception/image_transport_plugins.git
-    version: lyrical
+    version: rolling
   ros-perception/imu_pipeline:
     type: git
     url: https://github.com/ros-perception/imu_pipeline.git
@@ -85,7 +84,7 @@ repositories:
   ros-perception/ros2_v4l2_camera:
     type: git
     url: https://gitlab.com/boldhearts/ros2_v4l2_camera.git
-    version: lyrical
+    version: rolling
   ros-perception/vision_opencv:
     type: git
     url: https://github.com/ros-perception/vision_opencv.git

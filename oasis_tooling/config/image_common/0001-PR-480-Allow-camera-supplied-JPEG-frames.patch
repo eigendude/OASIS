@@ -1,4 +1,18 @@
-Accept camera-supplied JPEGs and request other representations on demand.
+From 270aa76930a1d9e70235b6e7e8a6f13e21bdaf99 Mon Sep 17 00:00:00 2001
+From: Garrett Brown <eigendebugger@gmail.com>
+Date: Sat, 5 Dec 2026 20:03:56 -0800
+Subject: [PATCH] image_transport: Allow camera-supplied JPEG frames
+
+(cherry picked from commit ddfab377ec1a0edb8f3ecf1d9753f897f9893fc3)
+---
+ .../image_transport/camera_publisher.hpp      | 19 ++++++
+ .../include/image_transport/jpeg_source.hpp   | 59 +++++++++++++++++++
+ .../include/image_transport/publisher.hpp     |  7 +++
+ .../simple_publisher_plugin.hpp               |  6 ++
+ image_transport/src/camera_publisher.cpp      | 16 ++++-
+ image_transport/src/publisher.cpp             | 37 ++++++++++++
+ 6 files changed, 143 insertions(+), 1 deletion(-)
+ create mode 100644 image_transport/include/image_transport/jpeg_source.hpp
 
 diff --git a/image_transport/include/image_transport/camera_publisher.hpp b/image_transport/include/image_transport/camera_publisher.hpp
 index 8eb9e04..c7838df 100644

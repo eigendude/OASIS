@@ -209,7 +209,7 @@ echo "Downloading ROS 2 source code..."
 
 # Allow camera publishers to supply their native JPEG alongside lazy raw pixels
 patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros-perception/image_common" \
-  < "${CONFIG_DIRECTORY}/image_common/0001-Allow-camera-supplied-JPEG-frames.patch"
+  < "${CONFIG_DIRECTORY}/image_common/0001-PR-480-Allow-camera-supplied-JPEG-frames.patch"
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" \

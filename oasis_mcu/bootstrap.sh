@@ -299,7 +299,7 @@ patch \
   --reject-file="/dev/null" \
   --no-backup-if-mismatch \
   --directory="${TOOLCHAIN_DIR}" \
-  < "${PATCH_DIR}/Arduino-CMake-Toolchain/0001-Add-variable-ARDUINO_BOARD_RAM_SIZE.patch"
+  < "${PATCH_DIR}/Arduino-CMake-Toolchain/0001-PR-55-Add-variable-ARDUINO_BOARD_RAM_SIZE.patch"
 patch \
   -p1 \
   --reject-file="/dev/null" \

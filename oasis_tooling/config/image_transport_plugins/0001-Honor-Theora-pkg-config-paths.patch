@@ -3,9 +3,10 @@ Date: Sun, 22 Nov 2026 22:20:00 -0800
 Subject: [PATCH] Honor Theora pkg config paths
 
 diff --git a/theora_image_transport/CMakeLists.txt b/theora_image_transport/CMakeLists.txt
+index d3d2a73..1099e72 100644
 --- a/theora_image_transport/CMakeLists.txt
 +++ b/theora_image_transport/CMakeLists.txt
-@@ -55,13 +55,17 @@
+@@ -55,14 +55,18 @@ target_compile_definitions(${LIBRARY_NAME} PRIVATE
  target_include_directories(${LIBRARY_NAME} PRIVATE
    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
    "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>"
@@ -15,6 +16,7 @@ diff --git a/theora_image_transport/CMakeLists.txt b/theora_image_transport/CMak
 +  ${PC_THEORADEC_INCLUDE_DIRS}
  )
  target_link_libraries(${LIBRARY_NAME}
+   ament_cmake_ros_core::ament_ros_defaults
    opencv_imgproc
 -  ${PC_OGG_LIBRARIES}
 -  ${PC_THEORA_LIBRARIES}
@@ -27,7 +29,7 @@ diff --git a/theora_image_transport/CMakeLists.txt b/theora_image_transport/CMak
    "${cpp_typesupport_target}"
    ${sensor_msgs_TARGETS}
    cv_bridge::cv_bridge
-@@ -77,11 +81,17 @@
+@@ -79,12 +83,18 @@ target_compile_definitions(ogg_saver PRIVATE
    ${PC_THEORAENC_CFLAGS_OTHER}
    ${PC_THEORADEC_CFLAGS_OTHER}
  )
@@ -38,6 +40,7 @@ diff --git a/theora_image_transport/CMakeLists.txt b/theora_image_transport/CMak
 +  ${PC_THEORADEC_INCLUDE_DIRS}
 +)
  target_link_libraries(ogg_saver
+   ament_cmake_ros_core::ament_ros_defaults
 -  ${PC_THEORA_LIBRARY}
 -  ${PC_OGG_LIBRARY}
 -  ${PC_THEORAENC_LIBRARIES}

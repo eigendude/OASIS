@@ -238,9 +238,17 @@ fi
 vcs import --force "${OASIS_DEPENDS_SOURCE_DIRECTORY}" < "${PACKAGE_DIRECTORY}/config/depends.repos"
 
 # vcs import fetches branch updates but leaves existing local branches in place
-for dependency in depends/ORB_SLAM_OASIS depends/libfreenect2 \
-  ros-perception/camera_ros ros-perception/image_transport_plugins \
-  ros-perception/vision_opencv; do
+for dependency in \
+  depends/ORB_SLAM_OASIS \
+  depends/libfreenect2 \
+  ros-perception/camera_ros \
+  ros-perception/ffmpeg_encoder_decoder \
+  ros-perception/image_pipeline \
+  ros-perception/image_transport_plugins \
+  ros-perception/oasis_kinect2 \
+  ros-perception/ros2_v4l2_camera \
+  ros-perception/vision_opencv
+do
   repo_dir="${OASIS_DEPENDS_SOURCE_DIRECTORY}/${dependency}"
   if git -C "${repo_dir}" symbolic-ref --quiet HEAD > /dev/null; then
     git -C "${repo_dir}" merge --ff-only '@{upstream}'
@@ -268,11 +276,11 @@ apply_dependency_patches() {
   patch_dir="${CONFIG_DIRECTORY}/ffmpeg_image_transport"
   git checkout --detach origin/master
   if ! git -c user.name="OASIS dependency installer" -c user.email=oasis@localhost \
-    am --committer-date-is-author-date "${patch_dir}/0001-Keep-the-default-bitrate-for-unconfigured-camera-streams.patch"; then
+    am --committer-date-is-author-date "${patch_dir}/0001-PR-66-Keep-the-default-bitrate-for-unconfigured-camera-streams.patch"; then
     git am --abort
     exit 1
   fi
-  git apply "${patch_dir}/0002-Expose-VAAPI-RGB-conversion.patch"
+  git apply "${patch_dir}/0002-PR-67-Expose-VAAPI-RGB-conversion.patch"
 )
 
 # Preserve the pixel type for opposite-endian depth images
@@ -282,7 +290,7 @@ apply_dependency_patches ros-perception/vision_opencv
 apply_dependency_patches ros-perception/bgslibrary
 
 # Enable packed RGB conversion in the VAAPI encoder on both platforms
-apply_dependency_patches ros-perception/ffmpeg_encoder_decoder ffmpeg_encoder_decoder_common
+apply_dependency_patches ros-perception/ffmpeg_encoder_decoder
 
 # Forward camera JPEGs through the configured compressed transport publisher
 apply_dependency_patches ros-perception/image_transport_plugins compressed_image_transport
@@ -292,10 +300,10 @@ apply_dependency_patches depends/libcec
 apply_dependency_patches depends/libfreenect2
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  apply_dependency_patches ros-perception/ffmpeg_encoder_decoder ffmpeg_encoder_decoder/macos
   for repository in \
     depends/pangolin \
     ros-perception/apriltag_ros \
-    ros-perception/ffmpeg_encoder_decoder \
     ros-perception/image_pipeline \
     ros-perception/image_transport_plugins
   do
