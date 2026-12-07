@@ -1,9 +1,8 @@
-From 270aa76930a1d9e70235b6e7e8a6f13e21bdaf99 Mon Sep 17 00:00:00 2001
+From ddfab377ec1a0edb8f3ecf1d9753f897f9893fc3 Mon Sep 17 00:00:00 2001
 From: Garrett Brown <eigendebugger@gmail.com>
 Date: Sat, 5 Dec 2026 20:03:56 -0800
 Subject: [PATCH] image_transport: Allow camera-supplied JPEG frames
 
-(cherry picked from commit ddfab377ec1a0edb8f3ecf1d9753f897f9893fc3)
 ---
  .../image_transport/camera_publisher.hpp      | 19 ++++++
  .../include/image_transport/jpeg_source.hpp   | 59 +++++++++++++++++++
@@ -15,10 +14,10 @@ Subject: [PATCH] image_transport: Allow camera-supplied JPEG frames
  create mode 100644 image_transport/include/image_transport/jpeg_source.hpp
 
 diff --git a/image_transport/include/image_transport/camera_publisher.hpp b/image_transport/include/image_transport/camera_publisher.hpp
-index 8eb9e04..c7838df 100644
+index f391b91..5be0252 100644
 --- a/image_transport/include/image_transport/camera_publisher.hpp
 +++ b/image_transport/include/image_transport/camera_publisher.hpp
-@@ -38,6 +38,7 @@
+@@ -41,6 +41,7 @@
  #include "sensor_msgs/msg/image.hpp"
  #include "sensor_msgs/msg/camera_info.hpp"
  
@@ -26,7 +25,7 @@ index 8eb9e04..c7838df 100644
  #include "image_transport/node_interfaces.hpp"
  #include "image_transport/single_subscriber_publisher.hpp"
  #include "image_transport/visibility_control.hpp"
-@@ -154,6 +155,24 @@ public:
+@@ -146,6 +147,24 @@ public:
      sensor_msgs::msg::CameraInfo::UniquePtr info,
      rclcpp::Time stamp) const;
  
@@ -117,10 +116,10 @@ index 0000000..6949f4e
 +
 +#endif  // IMAGE_TRANSPORT__JPEG_SOURCE_HPP_
 diff --git a/image_transport/include/image_transport/publisher.hpp b/image_transport/include/image_transport/publisher.hpp
-index a51d44a..849c883 100644
+index 736cc15..7f0be87 100644
 --- a/image_transport/include/image_transport/publisher.hpp
 +++ b/image_transport/include/image_transport/publisher.hpp
-@@ -39,6 +39,7 @@
+@@ -41,6 +41,7 @@
  
  #include "image_transport/exception.hpp"
  #include "image_transport/loader_fwds.hpp"
@@ -128,7 +127,7 @@ index a51d44a..849c883 100644
  #include "image_transport/node_interfaces.hpp"
  #include "image_transport/single_subscriber_publisher.hpp"
  #include "image_transport/visibility_control.hpp"
-@@ -120,6 +121,12 @@ public:
+@@ -112,6 +113,12 @@ public:
    IMAGE_TRANSPORT_PUBLIC
    void publish(sensor_msgs::msg::Image::UniquePtr message) const;
  
@@ -142,11 +141,11 @@ index a51d44a..849c883 100644
     * \brief Shutdown the advertisements associated with this Publisher.
     */
 diff --git a/image_transport/include/image_transport/simple_publisher_plugin.hpp b/image_transport/include/image_transport/simple_publisher_plugin.hpp
-index e65d94a..13244bc 100644
+index 389673e..cb837c0 100644
 --- a/image_transport/include/image_transport/simple_publisher_plugin.hpp
 +++ b/image_transport/include/image_transport/simple_publisher_plugin.hpp
-@@ -147,6 +147,12 @@ protected:
- 
+@@ -139,6 +139,12 @@ protected:
+   /// Shared pointer to the internal rclcpp publisher for transport message type M.
    typedef typename rclcpp::Publisher<M>::SharedPtr PublisherT;
  
 +  /// Publish an already prepared message on this plugin's advertised topic.
@@ -159,10 +158,10 @@ index e65d94a..13244bc 100644
    typedef std::function<void (const M &)> PublishFn;
  
 diff --git a/image_transport/src/camera_publisher.cpp b/image_transport/src/camera_publisher.cpp
-index 2777d3c..7fe2f97 100644
+index f5a0fad..7fb5928 100644
 --- a/image_transport/src/camera_publisher.cpp
 +++ b/image_transport/src/camera_publisher.cpp
-@@ -109,7 +109,7 @@ CameraPublisher::CameraPublisher(
+@@ -99,7 +99,7 @@ CameraPublisher::CameraPublisher(
    impl_->info_pub_ = rclcpp::create_publisher<sensor_msgs::msg::CameraInfo>(
      parameters_interface,
      topics_interface,
@@ -171,7 +170,7 @@ index 2777d3c..7fe2f97 100644
  }
  
  size_t CameraPublisher::getNumSubscribers() const
-@@ -223,6 +223,20 @@ void CameraPublisher::publish(
+@@ -213,6 +213,20 @@ void CameraPublisher::publish(
    impl_->info_pub_->publish(std::move(info));
  }
  
@@ -193,10 +192,10 @@ index 2777d3c..7fe2f97 100644
  {
    if (impl_) {
 diff --git a/image_transport/src/publisher.cpp b/image_transport/src/publisher.cpp
-index 00472ca..079e28f 100644
+index 77fe5f4..8fdc61b 100644
 --- a/image_transport/src/publisher.cpp
 +++ b/image_transport/src/publisher.cpp
-@@ -244,6 +244,43 @@ void Publisher::publish(sensor_msgs::msg::Image::UniquePtr message) const
+@@ -235,6 +235,43 @@ void Publisher::publish(sensor_msgs::msg::Image::UniquePtr message) const
    }
  }
  

@@ -29,6 +29,10 @@ fi
 # Import ROS 2 paths and config
 source "${SCRIPT_DIR}/env_ros2_desktop.sh"
 
+# Upstream branch used by the camera-supplied JPEG patch
+IMAGE_COMMON_BRANCH="rolling"
+IMAGE_COMMON_SOURCE_DIRECTORY="${ROS2_SOURCE_DIRECTORY}/ros-perception/image_common"
+
 # rosdep keys to ignore
 ROSDEP_IGNORE_KEYS=" \
   fastcdr \
@@ -200,16 +204,29 @@ echo "Downloading ROS 2 source code..."
 (
   cd "${ROS2_SOURCE_DIRECTORY}"
 
-  # Get ROS 2 source defintions
+  # Get ROS 2 source definitions
   wget --timestamping "https://raw.githubusercontent.com/ros2/ros2/${ROS2_DISTRO}/ros2.repos"
 
-  # Import ROS 2 sources
-  vcs import --force "${ROS2_SOURCE_DIRECTORY}" < ros2.repos
+  # Override only image_common while keeping the downloaded manifest as-is
+  python3 - "${IMAGE_COMMON_BRANCH}" <<'PY' | \
+    vcs import --force "${ROS2_SOURCE_DIRECTORY}"
+import sys
+
+import yaml
+
+with open("ros2.repos", encoding="utf-8") as manifest_file:
+    manifest: dict[str, dict[str, dict[str, str]]] = yaml.safe_load(manifest_file)
+manifest["repositories"]["ros-perception/image_common"]["version"] = sys.argv[1]
+yaml.safe_dump(manifest, sys.stdout, sort_keys=False)
+PY
 )
 
+# Use the fetched branch tip even when the local branch is behind
+git -C "${IMAGE_COMMON_SOURCE_DIRECTORY}" checkout --detach "origin/${IMAGE_COMMON_BRANCH}"
+
 # Allow camera publishers to supply their native JPEG alongside lazy raw pixels
-patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros-perception/image_common" \
-  < "${CONFIG_DIRECTORY}/image_common/0001-PR-480-Allow-camera-supplied-JPEG-frames.patch"
+git -C "${IMAGE_COMMON_SOURCE_DIRECTORY}" apply \
+  "${CONFIG_DIRECTORY}/image_common/0001-PR-480-Allow-camera-supplied-JPEG-frames.patch"
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" \
