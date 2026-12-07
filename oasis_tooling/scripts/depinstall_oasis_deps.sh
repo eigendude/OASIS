@@ -85,6 +85,7 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     cmake
     git
     ros-dev-tools
+    python3-pip
 
     # Needed for ROS message generation
     python3-lark
@@ -124,28 +125,26 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     libxrandr-dev
     swig
 
-    # Needed for libcamera according to https://github.com/christian-nils/libcamera_cmake
-    cmake
-    git
-    libboost-dev
+    # Pinned libcamera, its PiSP pipeline, cam, Python and GStreamer bindings
+    libatomic1
     libevent-dev
     libglib2.0-dev
     libgnutls28-dev
     libgstreamer-plugins-base1.0-dev
-    libqt5core5a
-    libqt5gui5
-    libqt5widgets5
-    libtiff5-dev
+    libjpeg-dev
+    libssl-dev
+    libtiff-dev
+    libyaml-dev
     meson
     ninja-build
+    nlohmann-json3-dev
     openssl
+    pkg-config
     pybind11-dev
-    python3
+    python3-dev
     python3-jinja2
-    python3-pip
     python3-ply
     python3-yaml
-    qtbase5-dev
     v4l-utils
   )
 
@@ -217,10 +216,14 @@ mkdir -p "${OASIS_DEPENDS_SOURCE_DIRECTORY}"
 if [[ -d "${OASIS_DEPENDS_SOURCE_DIRECTORY}" ]]; then
   # Retired checkouts may contain user edits. Keep the entire tree in place
   retired_openni="${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/OpenNI2"
+  retired_libcamera="${OASIS_DEPENDS_SOURCE_DIRECTORY}/ros-perception/oasis_libcamera_cmake"
+  if [[ -d "${retired_libcamera}" ]]; then
+    touch "${retired_libcamera}/COLCON_IGNORE"
+  fi
   if [[ -d "${retired_openni}" ]]; then
     touch "${retired_openni}/COLCON_IGNORE"
   fi
-  find "${OASIS_DEPENDS_SOURCE_DIRECTORY}" -path "${retired_openni}" -prune -o \
+  find "${OASIS_DEPENDS_SOURCE_DIRECTORY}" \( -path "${retired_openni}" -o -path "${retired_libcamera}" \) -prune -o \
     -name .git -type d -print | while IFS= read -r git_dir; do
     repo_dir="$(dirname "${git_dir}")"
     git -C "${repo_dir}" reset --hard HEAD
@@ -384,7 +387,6 @@ else
   for unsupported_backend in \
     depends/i2cdevlib \
     ros-perception/camera_ros \
-    ros-perception/oasis_libcamera_cmake \
     ros-perception/ros2_v4l2_camera
   do
     echo "Disabling ${unsupported_backend} on macOS"

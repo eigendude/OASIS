@@ -3,7 +3,6 @@ repositories:
     type: git
     url: https://github.com/jrowberg/i2cdevlib.git
     version: master
-  # See https://github.com/christian-nils/libcamera_cmake for dependencies
   depends/libcec:
     type: git
     url: https://github.com/Pulse-Eight/libcec.git
@@ -71,10 +70,6 @@ repositories:
     type: git
     url: https://github.com/ros-perception/imu_pipeline.git
     version: ros2
-  ros-perception/oasis_libcamera_cmake:
-    type: git
-    url: https://github.com/eigendude/oasis_libcamera_cmake.git
-    version: main
   ros-perception/oasis_kinect2:
     type: git
     url: https://github.com/eigendude/oasis_kinect2.git

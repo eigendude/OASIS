@@ -52,6 +52,17 @@ if [[ -d "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/OpenNI2" ]]; then
   touch "${OASIS_DEPENDS_SOURCE_DIRECTORY}/depends/OpenNI2/COLCON_IGNORE"
 fi
 
+retired_libcamera="${OASIS_DEPENDS_SOURCE_DIRECTORY}/ros-perception/oasis_libcamera_cmake"
+if [[ -d "${retired_libcamera}" ]]; then
+  touch "${retired_libcamera}/COLCON_IGNORE"
+fi
+
+if [[ "${OSTYPE}" == linux* ]]; then
+  "${SCRIPT_DIR}/build_libcamera.sh"
+  export LD_LIBRARY_PATH="${OASIS_DEPENDS_INSTALL_DIRECTORY}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+  export PKG_CONFIG_PATH="${OASIS_DEPENDS_INSTALL_DIRECTORY}/lib/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+fi
+
 if [[ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]]; then
   MAKE_FLAGS+=" -j${CMAKE_BUILD_PARALLEL_LEVEL}"
 fi

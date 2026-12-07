@@ -95,6 +95,8 @@ jobs:
               'oasis_tooling/config/ORB_SLAM_OASIS/**',
               'oasis_tooling/config/pangolin/**',
               'oasis_tooling/scripts/*oasis_deps.sh',
+              'oasis_tooling/scripts/build_libcamera.sh',
+              'oasis_tooling/scripts/env_common.sh',
             ]);
 
             await setHash('MEDIAPIPE_HASH', [
