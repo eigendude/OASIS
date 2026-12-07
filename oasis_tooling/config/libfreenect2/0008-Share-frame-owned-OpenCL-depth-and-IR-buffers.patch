@@ -1,0 +1,800 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 517f885..150f766 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -317,6 +317,7 @@ IF(ENABLE_OPENCL)
+ 
+     LIST(APPEND SOURCES
+       src/opencl_depth_packet_processor.cpp
++      src/opencl_depth_pool.cpp
+       src/opencl_kde_depth_packet_processor.cpp
+     )
+ 
+@@ -519,4 +520,14 @@ IF(BUILD_TESTING AND NOT BUILD_SHARED_LIBS AND TurboJPEG_FOUND)
+     SET_TESTS_PROPERTIES(va_surfaces PROPERTIES SKIP_RETURN_CODE 77)
+   ENDIF()
+ ENDIF()
++IF(BUILD_TESTING AND NOT BUILD_SHARED_LIBS AND LIBFREENECT2_WITH_CXX11_SUPPORT AND LIBFREENECT2_WITH_OPENCL_SUPPORT)
++  ENABLE_TESTING()
++  ADD_EXECUTABLE(test_opencl_depth_frames tests/opencl_depth_frames.cpp)
++  IF(UNIX AND NOT APPLE)
++    SET_SOURCE_FILES_PROPERTIES(tests/opencl_depth_frames.cpp PROPERTIES COMPILE_FLAGS "-fexceptions")
++  ENDIF()
++  TARGET_LINK_LIBRARIES(test_opencl_depth_frames freenect2)
++  ADD_TEST(NAME opencl_depth_frames COMMAND test_opencl_depth_frames)
++  SET_TESTS_PROPERTIES(opencl_depth_frames PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
++ENDIF()
+ ament_package()
+diff --git a/include/internal/libfreenect2/depth_packet_processor.h b/include/internal/libfreenect2/depth_packet_processor.h
+index ad74ed1..b88244f 100644
+--- a/include/internal/libfreenect2/depth_packet_processor.h
++++ b/include/internal/libfreenect2/depth_packet_processor.h
+@@ -34,6 +34,7 @@
+ 
+ #include <libfreenect2/config.h>
+ #include <libfreenect2/libfreenect2.hpp>
++#include <libfreenect2/opencl_depth_frame.hpp>
+ #include <libfreenect2/frame_listener.hpp>
+ #include <libfreenect2/packet_processor.h>
+ 
+@@ -173,7 +174,8 @@ class OpenCLDepthPacketProcessorImpl;
+ class OpenCLDepthPacketProcessor : public DepthPacketProcessor
+ {
+ public:
+-  OpenCLDepthPacketProcessor(const int deviceId = -1);
++  OpenCLDepthPacketProcessor(const int deviceId = -1, void *va_display = NULL);
++  void setFrameListener(FrameListener *listener);
+   virtual ~OpenCLDepthPacketProcessor();
+   virtual void setConfiguration(const libfreenect2::DepthPacketProcessor::Config &config);
+ 
+@@ -189,6 +191,8 @@ public:
+ protected:
+   virtual Allocator *getAllocator();
+ private:
++  friend bool getOpenCLDepthDevice(const PacketPipeline &, cl_context *, cl_device_id *);
++  friend bool setOpenCLDepthFrames(PacketPipeline &, bool);
+   OpenCLDepthPacketProcessorImpl *impl_;
+ };
+ 
+diff --git a/include/internal/libfreenect2/rgb_packet_processor.h b/include/internal/libfreenect2/rgb_packet_processor.h
+index 9823d05..4d73f17 100644
+--- a/include/internal/libfreenect2/rgb_packet_processor.h
++++ b/include/internal/libfreenect2/rgb_packet_processor.h
+@@ -125,6 +125,7 @@ public:
+   VaapiRgbPacketProcessor();
+   virtual ~VaapiRgbPacketProcessor();
+   virtual bool good();
++  void *display() const;
+   virtual const char *name() { return "VAAPI"; }
+   virtual void decode(const libfreenect2::RgbPacket &packet);
+ protected:
+diff --git a/include/libfreenect2/opencl_depth_frame.hpp b/include/libfreenect2/opencl_depth_frame.hpp
+new file mode 100644
+index 0000000..b321265
+--- /dev/null
++++ b/include/libfreenect2/opencl_depth_frame.hpp
+@@ -0,0 +1,42 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++
++#ifndef LIBFREENECT2_OPENCL_DEPTH_FRAME_HPP_
++#define LIBFREENECT2_OPENCL_DEPTH_FRAME_HPP_
++#include <libfreenect2/config.h>
++#ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
++#include <libfreenect2/frame_listener.hpp>
++#ifdef __APPLE__
++#include <OpenCL/cl.h>
++#else
++#include <CL/cl.h>
++#endif
++
++namespace libfreenect2
++{
++class PacketPipeline;
++/** Borrow the standard OpenCL depth decoder's context and selected device */
++LIBFREENECT2_API bool getOpenCLDepthDevice(const PacketPipeline& pipeline,
++                                           cl_context* context,
++                                           cl_device_id* device);
++/** Configure output while stopped. Only enable after initializing consumers
++ * with the decoder context. Exhausted pools drop the whole capture.
++ */
++LIBFREENECT2_API bool setOpenCLDepthFrames(PacketPipeline& pipeline, bool enabled);
++
++/** Device-resident 512x424 floats in native SDK orientation and units.
++ * Hold this Frame through completion of the last consumer command. A retained
++ * cl_mem by itself does not reserve this capture's slot against reuse.
++ */
++class LIBFREENECT2_API OpenCLDepthFrame : public Frame
++{
++public:
++  virtual ~OpenCLDepthFrame();
++  virtual cl_mem buffer() const = 0; ///< Borrowed device buffer
++  virtual cl_event ready() const = 0; ///< Producer event for consumer wait lists
++protected:
++  OpenCLDepthFrame();
++};
++} // namespace libfreenect2
++#endif
++#endif
+diff --git a/src/opencl_depth_packet_processor.cpp b/src/opencl_depth_packet_processor.cpp
+index b1292fe..a62f4a7 100644
+--- a/src/opencl_depth_packet_processor.cpp
++++ b/src/opencl_depth_packet_processor.cpp
+@@ -48,6 +48,13 @@
+ #endif //LIBFREENECT2_OPENCL_ICD_LOADER_IS_OLD
+ 
+ #include <CL/cl.hpp>
++#include <libfreenect2/packet_pipeline.h>
++#include "opencl_depth_pool.h"
++#if defined(LIBFREENECT2_WITH_VAAPI_SUPPORT) && defined(__has_include)
++#if __has_include(<CL/cl_va_api_media_sharing_intel.h>)
++#include <CL/cl_va_api_media_sharing_intel.h>
++#endif
++#endif
+ 
+ #ifndef REG_OPENCL_FILE
+ #define REG_OPENCL_FILE ""
+@@ -169,6 +176,10 @@ public:
+   DepthPacketProcessor::Parameters params;
+ 
+   Frame *ir_frame, *depth_frame;
++  OpenCLDepthPool *pool;
++  bool output_device_frames;
++  mutex frame_mutex;
++  cl::Event ir_ready, depth_ready;
+   Allocator *input_buffer_allocator;
+   Allocator *ir_buffer_allocator;
+   Allocator *depth_buffer_allocator;
+@@ -231,8 +242,8 @@ public:
+   int count;
+ #endif
+ 
+-  OpenCLDepthPacketProcessorImpl(const int deviceId = -1)
+-    : deviceInitialized(false)
++  OpenCLDepthPacketProcessorImpl(const int deviceId, void *va_display)
++    : pool(NULL), output_device_frames(false), deviceInitialized(false)
+     , programBuilt(false)
+     , programInitialized(false)
+     , runtimeOk(true)
+@@ -242,7 +253,7 @@ public:
+     setenv("OCL_STRICT_CONFORMANCE", "0", 0);
+ #endif
+ 
+-    deviceInitialized = initDevice(deviceId);
++    deviceInitialized = initDevice(deviceId, va_display);
+ 
+     input_buffer_allocator = new PoolAllocator(new OpenCLAllocator(context, queue, true));
+     ir_buffer_allocator = newOutputPool();
+@@ -281,6 +292,7 @@ public:
+ 
+   ~OpenCLDepthPacketProcessorImpl()
+   {
++    if (pool) pool->release(NULL);
+     delete ir_frame;
+     delete depth_frame;
+     delete input_buffer_allocator;
+@@ -422,7 +434,40 @@ public:
+     return selected;
+   }
+ 
+-  bool initDevice(const int deviceId)
++  cl_context mediaContext(void *display)
++  {
++#ifdef CL_CONTEXT_VA_API_DISPLAY_INTEL
++    cl_platform_id platform = NULL;
++    if (!display || clGetDeviceInfo(device(), CL_DEVICE_PLATFORM, sizeof(platform), &platform, NULL))
++      return NULL;
++    clGetDeviceIDsFromVA_APIMediaAdapterINTEL_fn get_devices =
++        reinterpret_cast<clGetDeviceIDsFromVA_APIMediaAdapterINTEL_fn>(
++            clGetExtensionFunctionAddressForPlatform(platform, "clGetDeviceIDsFromVA_APIMediaAdapterINTEL"));
++    cl_uint count = 0;
++    if (!get_devices || get_devices(platform, CL_VA_API_DISPLAY_INTEL, display,
++         CL_PREFERRED_DEVICES_FOR_VA_API_INTEL, 0, NULL, &count) != CL_SUCCESS || !count)
++      return NULL;
++    std::vector<cl_device_id> matches(count);
++    if (get_devices(platform, CL_VA_API_DISPLAY_INTEL, display, CL_PREFERRED_DEVICES_FOR_VA_API_INTEL,
++                    count, &matches[0], NULL) != CL_SUCCESS)
++      return NULL;
++    for (cl_uint i = 0; i < count; ++i)
++    {
++      if (matches[i] != device())
++        continue;
++      const cl_context_properties props[] = {
++        CL_CONTEXT_PLATFORM, reinterpret_cast<cl_context_properties>(platform),
++        CL_CONTEXT_VA_API_DISPLAY_INTEL, reinterpret_cast<cl_context_properties>(display),
++        CL_CONTEXT_INTEROP_USER_SYNC, CL_TRUE, 0
++      };
++      cl_int err;
++      return clCreateContext(props, 1, &matches[i], NULL, NULL, &err);
++    }
++#endif
++    return NULL;
++  }
++
++  bool initDevice(const int deviceId, void *va_display)
+   {
+     if(!readProgram(sourceCode))
+     {
+@@ -448,7 +493,11 @@ public:
+     }
+     LOG_INFO << "selected device: " << deviceString(device);
+ 
+-    CHECK_CL_PARAM(context = cl::Context(device, NULL, NULL, NULL, &err));
++    cl_context shared = mediaContext(va_display);
++    if (shared)
++      context = cl::Context(shared);
++    else
++      CHECK_CL_PARAM(context = cl::Context(device, NULL, NULL, NULL, &err));
+ 
+     if(!initBuffers())
+       return false;
+@@ -551,14 +600,50 @@ public:
+     return true;
+   }
+ 
+-  bool run(const DepthPacket &packet)
++  bool setOutput(bool enabled)
++  {
++    if (output_device_frames == enabled)
++      return true;
++    if (enabled && !pool)
++    {
++      OpenCLDepthPool *candidate = new OpenCLDepthPool();
++      if (!deviceInitialized || !candidate->initialize(context()))
++      {
++        candidate->release(NULL);
++        return false;
++      }
++      pool = candidate;
++    }
++    if (!enabled && programInitialized)
++    {
++      CHECK_CL_RETURN(kernel_processPixelStage1.setArg(7, buf_ir));
++      CHECK_CL_RETURN(kernel_processPixelStage2.setArg(4, buf_depth));
++      CHECK_CL_RETURN(kernel_filterPixelStage2.setArg(3, buf_filtered));
++    }
++    output_device_frames = enabled;
++    return true;
++  }
++
++  bool run(const DepthPacket &packet, OpenCLDepthPool::Slot *slot)
+   {
+     std::vector<cl::Event> eventWrite(1), eventPPS1(1), eventFPS1(1), eventPPS2(1), eventFPS2(1);
+     cl::Event eventReadIr, eventReadDepth;
+ 
++    // Kernel arguments capture a buffer at enqueue. Choose this capture's
++    // outputs before submitting any work and retain shared intermediates only
++    // between kernels on the same in-order producer queue.
++    if (slot)
++    {
++      CHECK_CL_RETURN(kernel_processPixelStage1.setArg(7, sizeof(slot->ir), &slot->ir));
++      if (config.EnableEdgeAwareFilter)
++        CHECK_CL_RETURN(kernel_filterPixelStage2.setArg(3, sizeof(slot->depth), &slot->depth));
++      else
++        CHECK_CL_RETURN(kernel_processPixelStage2.setArg(4, sizeof(slot->depth), &slot->depth));
++    }
+     CHECK_CL_RETURN(queue.enqueueWriteBuffer(buf_packet, CL_FALSE, 0, buf_packet_size, packet.buffer, NULL, &eventWrite[0]));
+     CHECK_CL_RETURN(queue.enqueueNDRangeKernel(kernel_processPixelStage1, cl::NullRange, cl::NDRange(IMAGE_SIZE), cl::NullRange, &eventWrite, &eventPPS1[0]));
+-    CHECK_CL_RETURN(queue.enqueueReadBuffer(buf_ir, CL_FALSE, 0, buf_ir_size, ir_frame->data, &eventPPS1, &eventReadIr));
++    if (!slot)
++      CHECK_CL_RETURN(queue.enqueueReadBuffer(buf_ir, CL_FALSE, 0, buf_ir_size, ir_frame->data, &eventPPS1, &eventReadIr));
+ 
+     if(config.EnableBilateralFilter)
+     {
+@@ -580,6 +665,16 @@ public:
+       eventFPS2[0] = eventPPS2[0];
+     }
+ 
++    if (slot)
++    {
++      ir_ready = eventPPS1[0];
++      depth_ready = eventFPS2[0];
++      CHECK_CL_RETURN(queue.flush());
++      // The async USB worker can reuse the packet as soon as process returns.
++      CHECK_CL_RETURN(eventWrite[0].wait());
++      return true;
++    }
++
+     CHECK_CL_RETURN(queue.enqueueReadBuffer(config.EnableEdgeAwareFilter ? buf_filtered : buf_depth, CL_FALSE, 0, buf_depth_size, depth_frame->data, &eventFPS2, &eventReadDepth));
+     CHECK_CL_RETURN(eventReadIr.wait());
+     CHECK_CL_RETURN(eventReadDepth.wait());
+@@ -731,8 +826,8 @@ public:
+   }
+ };
+ 
+-OpenCLDepthPacketProcessor::OpenCLDepthPacketProcessor(const int deviceId) :
+-  impl_(new OpenCLDepthPacketProcessorImpl(deviceId))
++OpenCLDepthPacketProcessor::OpenCLDepthPacketProcessor(const int deviceId, void *va_display) :
++  impl_(new OpenCLDepthPacketProcessorImpl(deviceId, va_display))
+ {
+ }
+ 
+@@ -792,8 +887,33 @@ bool OpenCLDepthPacketProcessor::good()
+   return impl_->deviceInitialized && impl_->runtimeOk;
+ }
+ 
++void OpenCLDepthPacketProcessor::setFrameListener(FrameListener *listener)
++{
++  lock_guard guard(impl_->frame_mutex);
++  DepthPacketProcessor::setFrameListener(listener);
++}
++
++bool getOpenCLDepthDevice(const PacketPipeline &pipeline, cl_context *context, cl_device_id *device)
++{
++  OpenCLDepthPacketProcessor *proc = dynamic_cast<OpenCLDepthPacketProcessor *>(pipeline.getDepthPacketProcessor());
++  if (!proc || !proc->good() || !context || !device)
++    return false;
++  *context = proc->impl_->context();
++  *device = proc->impl_->device();
++  return true;
++}
++bool setOpenCLDepthFrames(PacketPipeline &pipeline, bool enabled)
++{
++  OpenCLDepthPacketProcessor *proc = dynamic_cast<OpenCLDepthPacketProcessor *>(pipeline.getDepthPacketProcessor());
++  if (!proc)
++    return false;
++  lock_guard guard(proc->impl_->frame_mutex);
++  return proc->impl_->setOutput(enabled);
++}
++
+ void OpenCLDepthPacketProcessor::process(const DepthPacket &packet)
+ {
++  lock_guard guard(impl_->frame_mutex);
+   if (!listener_)
+     return;
+ 
+@@ -804,6 +924,9 @@ void OpenCLDepthPacketProcessor::process(const DepthPacket &packet)
+     return;
+   }
+ 
++  OpenCLDepthPool::Slot *slot = NULL;
++  if (impl_->output_device_frames && !(slot = impl_->pool->reserve()))
++    return;
+   impl_->startTiming();
+ 
+   impl_->ir_frame->timestamp = packet.timestamp;
+@@ -811,7 +934,19 @@ void OpenCLDepthPacketProcessor::process(const DepthPacket &packet)
+   impl_->ir_frame->sequence = packet.sequence;
+   impl_->depth_frame->sequence = packet.sequence;
+ 
+-  impl_->runtimeOk = impl_->run(packet);
++  impl_->runtimeOk = impl_->run(packet, slot);
++  if (!impl_->runtimeOk)
++  {
++    // An error may follow an accepted nonblocking write of host USB storage
++    // or a kernel referencing a slot. Drain before releasing either resource.
++    impl_->queue.finish();
++    if (slot)
++    {
++      impl_->pool->release(slot);
++      impl_->pool->release(slot);
++      slot = NULL;
++    }
++  }
+ 
+   impl_->stopTiming(LOG_INFO);
+ 
+@@ -821,6 +956,16 @@ void OpenCLDepthPacketProcessor::process(const DepthPacket &packet)
+     impl_->depth_frame->status = 1;
+   }
+ 
++  if (slot)
++  {
++    OpenCLDepthFrame *ir = impl_->pool->frame(*slot, slot->ir, impl_->ir_ready());
++    OpenCLDepthFrame *depth = impl_->pool->frame(*slot, slot->depth, impl_->depth_ready());
++    ir->timestamp = depth->timestamp = packet.timestamp;
++    ir->sequence = depth->sequence = packet.sequence;
++    if (!listener_->onNewFrame(Frame::Ir, ir)) delete ir;
++    if (!listener_->onNewFrame(Frame::Depth, depth)) delete depth;
++    return;
++  }
+   if(listener_->onNewFrame(Frame::Ir, impl_->ir_frame))
+     impl_->newIrFrame();
+   if(listener_->onNewFrame(Frame::Depth, impl_->depth_frame))
+diff --git a/src/opencl_depth_pool.cpp b/src/opencl_depth_pool.cpp
+new file mode 100644
+index 0000000..b90e849
+--- /dev/null
++++ b/src/opencl_depth_pool.cpp
+@@ -0,0 +1,101 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++
++#include "opencl_depth_pool.h"
++
++#include <cstring>
++
++namespace libfreenect2
++{
++OpenCLDepthFrame::OpenCLDepthFrame()
++  : Frame(512, 424, sizeof(float), reinterpret_cast<unsigned char*>(-1))
++{
++  data = NULL;
++  format = Float;
++}
++OpenCLDepthFrame::~OpenCLDepthFrame()
++{
++}
++
++class OpenCLDepthPool::Output : public OpenCLDepthFrame
++{
++public:
++  Output(OpenCLDepthPool& pool, Slot& slot, cl_mem buffer, cl_event done)
++    : pool_(pool), slot_(slot), buffer_(buffer), ready_(done)
++  {
++    clRetainEvent(ready_);
++  }
++  ~Output()
++  {
++    clReleaseEvent(ready_);
++    pool_.release(&slot_);
++  }
++  cl_mem buffer() const { return buffer_; }
++  cl_event ready() const { return ready_; }
++
++private:
++  OpenCLDepthPool& pool_;
++  Slot& slot_;
++  cl_mem buffer_;
++  cl_event ready_;
++};
++
++OpenCLDepthPool::OpenCLDepthPool() : references_(1)
++{
++  std::memset(slots_, 0, sizeof(slots_));
++}
++bool OpenCLDepthPool::initialize(cl_context context)
++{
++  for (size_t i = 0; i < Count; ++i)
++  {
++    cl_int err;
++    slots_[i].ir =
++        clCreateBuffer(context, CL_MEM_READ_WRITE, 512 * 424 * sizeof(float), NULL, &err);
++    if (err != CL_SUCCESS)
++      return false;
++    slots_[i].depth =
++        clCreateBuffer(context, CL_MEM_READ_WRITE, 512 * 424 * sizeof(float), NULL, &err);
++    if (err != CL_SUCCESS)
++      return false;
++  }
++  return true;
++}
++OpenCLDepthPool::Slot* OpenCLDepthPool::reserve()
++{
++  lock_guard guard(lock_);
++  for (size_t i = 0; i < Count; ++i)
++    if (!slots_[i].references)
++    {
++      slots_[i].references = 2;
++      references_ += 2;
++      return &slots_[i];
++    }
++  return NULL;
++}
++OpenCLDepthFrame* OpenCLDepthPool::frame(Slot& slot, cl_mem buffer, cl_event ready)
++{
++  return new Output(*this, slot, buffer, ready);
++}
++void OpenCLDepthPool::release(Slot* slot)
++{
++  bool last;
++  {
++    lock_guard guard(lock_);
++    if (slot)
++      --slot->references;
++    last = --references_ == 0;
++  }
++  if (last)
++    delete this;
++}
++OpenCLDepthPool::~OpenCLDepthPool()
++{
++  for (size_t i = 0; i < Count; ++i)
++  {
++    if (slots_[i].ir)
++      clReleaseMemObject(slots_[i].ir);
++    if (slots_[i].depth)
++      clReleaseMemObject(slots_[i].depth);
++  }
++}
++} // namespace libfreenect2
+diff --git a/src/opencl_depth_pool.h b/src/opencl_depth_pool.h
+new file mode 100644
+index 0000000..3498010
+--- /dev/null
++++ b/src/opencl_depth_pool.h
+@@ -0,0 +1,37 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++
++#ifndef LIBFREENECT2_OPENCL_DEPTH_POOL_H_
++#define LIBFREENECT2_OPENCL_DEPTH_POOL_H_
++#include <libfreenect2/opencl_depth_frame.hpp>
++#include <libfreenect2/threading.h>
++namespace libfreenect2
++{
++// Each reservation holds two references, one for IR and one for depth.
++class OpenCLDepthPool
++{
++public:
++  struct Slot
++  {
++    cl_mem ir, depth;
++    unsigned references;
++  };
++  OpenCLDepthPool();
++  bool initialize(cl_context context);
++  Slot* reserve();
++  OpenCLDepthFrame* frame(Slot& slot, cl_mem buffer, cl_event ready);
++  void release(Slot* slot);
++
++private:
++  class Output;
++  ~OpenCLDepthPool();
++  enum
++  {
++    Count = 3
++  };
++  Slot slots_[Count];
++  mutex lock_;
++  unsigned references_;
++};
++} // namespace libfreenect2
++#endif
+diff --git a/src/packet_pipeline.cpp b/src/packet_pipeline.cpp
+index e5d7ca3..6df4311 100644
+--- a/src/packet_pipeline.cpp
++++ b/src/packet_pipeline.cpp
+@@ -148,7 +148,14 @@ OpenGLPacketPipeline::~OpenGLPacketPipeline() { }
+ #ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
+ OpenCLPacketPipeline::OpenCLPacketPipeline(const int deviceId) : deviceId(deviceId)
+ {
+-  comp_->initialize(getDefaultRgbPacketProcessor(), new OpenCLDepthPacketProcessor(deviceId));
++  RgbPacketProcessor *rgb = getDefaultRgbPacketProcessor();
++  void *display = NULL;
++#ifdef LIBFREENECT2_WITH_VAAPI_SUPPORT
++  VaapiRgbPacketProcessor *va = dynamic_cast<VaapiRgbPacketProcessor *>(rgb);
++  if (va)
++    display = va->display();
++#endif
++  comp_->initialize(rgb, new OpenCLDepthPacketProcessor(deviceId, display));
+ }
+ 
+ OpenCLPacketPipeline::~OpenCLPacketPipeline() { }
+diff --git a/src/vaapi_rgb_packet_processor.cpp b/src/vaapi_rgb_packet_processor.cpp
+index 6e5a59d..fced9ef 100644
+--- a/src/vaapi_rgb_packet_processor.cpp
++++ b/src/vaapi_rgb_packet_processor.cpp
+@@ -594,11 +594,13 @@ void VaapiRgbPacketProcessor::decode(const RgbPacket &packet)
+     delete gpu_frame;
+ }
+ 
++void *VaapiRgbPacketProcessor::display() const { return impl_->display; }
++
+ VADisplay getVaapiDisplay(const PacketPipeline &pipeline)
+ {
+   const VaapiRgbPacketProcessor *va =
+       dynamic_cast<const VaapiRgbPacketProcessor *>(pipeline.getRgbPacketProcessor());
+-  return va ? va->impl_->display : NULL;
++  return va ? va->display() : NULL;
+ }
+ 
+ bool setVaapiSurfaceOutput(PacketPipeline &pipeline, bool enabled)
+diff --git a/tests/opencl_depth_frames.cpp b/tests/opencl_depth_frames.cpp
+new file mode 100644
+index 0000000..e9962c5
+--- /dev/null
++++ b/tests/opencl_depth_frames.cpp
+@@ -0,0 +1,212 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-only
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <numeric>
++#include <stdexcept>
++#include <vector>
++
++#include <libfreenect2/depth_packet_processor.h>
++#include <libfreenect2/opencl_depth_frame.hpp>
++#include <libfreenect2/packet_pipeline.h>
++#include <libfreenect2/protocol/response.h>
++
++using namespace libfreenect2;
++
++struct Capture : FrameListener
++{
++  std::vector<float> ir, depth;
++  unsigned calls = 0;
++  bool onNewFrame(Frame::Type type, Frame* f) override
++  {
++    if (!f || !f->data || f->format != Frame::Float || f->status || f->width != 512 ||
++        f->height != 424 || f->bytes_per_pixel != 4)
++      throw std::runtime_error("Invalid host output");
++    std::vector<float>& out = type == Frame::Ir ? ir : depth;
++    out.resize(f->width * f->height);
++    std::memcpy(out.data(), f->data, out.size() * sizeof(float));
++    ++calls;
++    return false;
++  }
++};
++
++// Use a deterministic input stream of 11-bit samples with the Kinect subframe
++// layout. A real SDK decoder can process this fixture without a USB device.
++void packetPixels(std::vector<unsigned char>& bytes, uint32_t seed)
++{
++  uint32_t state = seed;
++  for (auto& b : bytes)
++  {
++    state = state * 1664525u + 1013904223u;
++    b = static_cast<unsigned char>(state >> 24);
++  }
++}
++
++
++struct Leased : FrameListener
++{
++  std::vector<std::unique_ptr<Frame>> frames;
++  std::vector<cl_mem> irSlots, depthSlots;
++  bool onNewFrame(Frame::Type type, Frame* f) override
++  {
++    auto* surface = dynamic_cast<OpenCLDepthFrame*>(f);
++    if (!surface || !surface->buffer() || !surface->ready() || f->data != nullptr)
++      throw std::runtime_error("expected a frame-owned GPU buffer and event");
++    (type == Frame::Ir ? irSlots : depthSlots).push_back(surface->buffer());
++    frames.emplace_back(f);
++    return true;
++  }
++};
++
++std::vector<float> readFrame(cl_command_queue queue, Frame& input)
++{
++  OpenCLDepthFrame& frame = dynamic_cast<OpenCLDepthFrame&>(input);
++  cl_event ready = frame.ready();
++  cl_context buffer_context = nullptr, queue_context = nullptr, event_context = nullptr;
++  auto mem = frame.buffer();
++  if (clGetMemObjectInfo(mem, CL_MEM_CONTEXT, sizeof(buffer_context), &buffer_context, nullptr) ||
++      clGetCommandQueueInfo(queue, CL_QUEUE_CONTEXT, sizeof(queue_context), &queue_context,
++                            nullptr) ||
++      clGetEventInfo(ready, CL_EVENT_CONTEXT, sizeof(event_context), &event_context, nullptr) ||
++      buffer_context != queue_context || event_context != queue_context)
++    throw std::runtime_error("incompatible consumer, frame, and ready event");
++  std::vector<float> result(512 * 424);
++  if (clEnqueueReadBuffer(queue, mem, CL_TRUE, 0, result.size() * sizeof(float), result.data(), 1,
++                          &ready, nullptr))
++    throw std::runtime_error("failed to read producer buffer on independent queue");
++  return result;
++}
++
++int main()
++{
++  cl_uint platformCount = 0;
++  if (clGetPlatformIDs(0, nullptr, &platformCount) != CL_SUCCESS || !platformCount)
++    return 77;
++  std::vector<cl_platform_id> platforms(platformCount);
++  if (clGetPlatformIDs(platformCount, platforms.data(), nullptr) != CL_SUCCESS)
++    return 1;
++  bool gpuAvailable = false;
++  for (auto platform : platforms)
++  {
++    cl_uint count = 0;
++    if (clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 0, nullptr, &count) == CL_SUCCESS && count)
++      gpuAvailable = true;
++  }
++  if (!gpuAvailable)
++    return 77;
++  std::unique_ptr<OpenCLPacketPipeline> owner(new OpenCLPacketPipeline);
++  OpenCLPacketPipeline& sdk = *owner;
++  auto* proc = sdk.getDepthPacketProcessor();
++  if (!proc || !proc->good())
++    return 77;
++  Freenect2Device::Config config;
++  config.EnableEdgeAwareFilter = false;
++  config.EnableBilateralFilter = false;
++  proc->setConfiguration(config);
++  std::vector<unsigned char> p0(sizeof(protocol::P0TablesResponse), 0);
++  std::vector<float> x(512 * 424, 0.0f), z(x.size(), 2000.f);
++  std::vector<short> lookup(2048);
++  std::iota(lookup.begin(), lookup.end(), -1024);
++  proc->loadP0TablesFromCommandResponse(p0.data(), p0.size());
++  proc->loadXZTables(x.data(), z.data());
++  proc->loadLookupTable(lookup.data());
++  Capture host;
++  proc->setFrameListener(&host);
++  std::vector<unsigned char> bytes(512 * 424 * 11 / 8 * 10);
++  DepthPacket p = {};
++  p.buffer = bytes.data();
++  p.buffer_length = bytes.size();
++  p.timestamp = 101;
++  p.sequence = 42;
++  std::vector<float> ir1, depth1;
++  for (unsigned i = 0; i < 3; ++i)
++  {
++    packetPixels(bytes, 71 + (i % 2));
++    proc->process(p);
++    if (host.calls != 2 * (i + 1))
++      return 2;
++    size_t valid =
++        std::count_if(host.depth.begin(), host.depth.end(), [](float v) { return v > 0; });
++    std::printf("capture %u, positive depth pixels %zu, max IR %.1f\n", i, valid,
++                *std::max_element(host.ir.begin(), host.ir.end()));
++    if (!valid || valid == host.depth.size())
++      return 3;
++    if (i == 0)
++    {
++      ir1 = host.ir;
++      depth1 = host.depth;
++    }
++    else if (i == 1 && (ir1 == host.ir || depth1 == host.depth))
++      return 4;
++    else if (i == 2 && (ir1 != host.ir || depth1 != host.depth))
++      return 5;
++    ++p.sequence;
++    ++p.timestamp;
++  }
++  cl_context context = nullptr;
++  cl_device_id gpu = nullptr;
++  if (!getOpenCLDepthDevice(sdk, &context, &gpu) || !context || !gpu)
++    return 6;
++  if (!setOpenCLDepthFrames(sdk, true))
++    return 7;
++  Leased leased;
++  proc->setFrameListener(&leased);
++  cl_int status;
++  cl_command_queue consumer = clCreateCommandQueue(context, gpu, 0, &status);
++  if (status)
++    return 8;
++  packetPixels(bytes, 71);
++  proc->process(p);
++  for (int i = 0; i < 12; ++i)
++  {
++    ++p.sequence;
++    ++p.timestamp;
++    packetPixels(bytes, 72);
++    proc->process(p);
++  }
++  // The pool drops captures while every slot is held by the stalled consumer.
++  if (leased.irSlots.size() < 2 || leased.irSlots.size() >= 13 ||
++      leased.depthSlots.size() != leased.irSlots.size())
++    return 9;
++  if (readFrame(consumer, *leased.frames.at(0)) != ir1 ||
++      readFrame(consumer, *leased.frames.at(1)) != depth1)
++    return 10;
++  const auto returnedIr = leased.irSlots.front(), returnedDepth = leased.depthSlots.front();
++  leased.frames.erase(leased.frames.begin(), leased.frames.begin() + 2);
++  const auto held = leased.frames.size();
++  ++p.sequence;
++  proc->process(p);
++  if (leased.frames.size() != held + 2 || leased.irSlots.back() != returnedIr ||
++      leased.depthSlots.back() != returnedDepth)
++    return 11;
++  leased.frames.clear();
++  if (!setOpenCLDepthFrames(sdk, false))
++    return 12;
++  proc->setFrameListener(&host);
++  packetPixels(bytes, 71);
++  proc->process(p);
++  if (host.ir != ir1 || host.depth != depth1)
++    return 13;
++  // Verify the alternate kernel argument and that both frame leases outlive
++  // the decoder and its CL queue.
++  config.EnableEdgeAwareFilter = true;
++  config.EnableBilateralFilter = true;
++  proc->setConfiguration(config);
++  proc->process(p);
++  if (!setOpenCLDepthFrames(sdk, true))
++    return 14;
++  proc->setFrameListener(&leased);
++  proc->process(p);
++  proc->setFrameListener(nullptr);
++  owner.reset();
++  if (leased.frames.size() != 2 || leased.frames[0]->sequence != p.sequence ||
++      leased.frames[1]->timestamp != p.timestamp ||
++      readFrame(consumer, *leased.frames[0]) != host.ir ||
++      readFrame(consumer, *leased.frames[1]) != host.depth)
++    return 15;
++  leased.frames.clear();
++  clReleaseCommandQueue(consumer);
++}
