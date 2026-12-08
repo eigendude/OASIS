@@ -8,7 +8,12 @@
 #
 ################################################################################
 
+from launch.actions import DeclareLaunchArgument
+from launch.actions import OpaqueFunction
+from launch.launch_context import LaunchContext
 from launch.launch_description import LaunchDescription
+from launch.substitutions import EnvironmentVariable
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
@@ -51,6 +56,60 @@ print(f"Launching perception on {HOSTNAME} in zone {ZONE_ID}")
 ################################################################################
 
 
+def launch_falcon_scalers(context: LaunchContext) -> list[LaunchDescription]:
+    stream: str = LaunchConfiguration("falcon_stream").perform(context)
+    video: bool = stream in ("h264", "hevc")
+    nodes: list[ComposableNode] = []
+    PerceptionDescriptions.add_image_downscaler(
+        nodes,
+        ["falcon"],
+        input_topic="image_raw",
+        input_resolution="",
+        output_resolution="hd",
+        image_transport="ffmpeg" if video else "compressed",
+        max_width=1920,
+        max_height=1080,
+        transport_parameters=(
+            {
+                "falcon.image_raw.ffmpeg.decoders.h264": "h264_cuvid",
+                "falcon.image_raw.ffmpeg.decoders.hevc": "hevc_cuvid",
+                "falcon.image_raw.ffmpeg.output_encoding": "bgr8",
+                "falcon.image_raw.ffmpeg.decoder_av_options": "flags:+low_delay",
+            }
+            if video
+            else None
+        ),
+        transport_remappings=(
+            [
+                ("falcon/image_raw/ffmpeg", f"falcon/image_raw/{stream}"),
+                ("falcon/camera_info", f"falcon/image_raw/{stream}/camera_info"),
+            ]
+            if video
+            else None
+        ),
+        intra_process=True,
+    )
+
+    # Reuse the decoded HD camera pair for both smaller images
+    for resolution, width, height in (("hd720", 1280, 720), ("sd", 640, 360)):
+        PerceptionDescriptions.add_image_downscaler(
+            nodes,
+            ["falcon"],
+            input_topic="image_raw",
+            input_resolution="hd",
+            output_resolution=resolution,
+            image_transport="raw",
+            max_width=width,
+            max_height=height,
+            intra_process=True,
+        )
+
+    # Keep the decoder lifecycle independent of the in-memory SLAM atlas
+    ld: LaunchDescription = LaunchDescription()
+    PerceptionDescriptions.add_perception_components(ld, "falcon_scalers", nodes)
+    return [ld]
+
+
 def generate_launch_description() -> LaunchDescription:
     ld = LaunchDescription()
 
@@ -72,22 +131,17 @@ def generate_launch_description() -> LaunchDescription:
 
     # Vision pipeline
     if HOST_ID == "vision":
-        # Use Falcon's low-latency camera JPEG feed
-        for resolution, width, height in (
-            ("hd", 1920, 1080),
-            ("hd720", 1280, 720),
-            ("sd", 640, 480),
-        ):
-            PerceptionDescriptions.add_image_downscaler(
-                composable_nodes,
-                ["falcon"],
-                input_topic="image_raw",
-                input_resolution="",
-                output_resolution=resolution,
-                image_transport="compressed",
-                max_width=width,
-                max_height=height,
+        ld.add_action(
+            DeclareLaunchArgument(
+                "falcon_stream",
+                default_value=EnvironmentVariable(
+                    "OASIS_FALCON_STREAM", default_value="compressed"
+                ),
+                choices=["compressed", "h264", "hevc"],
+                description="Falcon camera transport on the Wi-Fi link",
             )
+        )
+        ld.add_action(OpaqueFunction(function=launch_falcon_scalers))
 
         # Keep pose coordinates aligned with the unrectified SD image
         PerceptionDescriptions.add_pose_landmarker(

@@ -460,6 +460,9 @@ class PerceptionDescriptions:
         max_height: int = -1,
         output_camera_info: str | None = None,
         output_transports: tuple[str, ...] = (),
+        transport_parameters: dict[str, str] | None = None,
+        transport_remappings: list[tuple[str, str]] | None = None,
+        intra_process: bool = False,
     ) -> None:
         RESOLUTION_PREFIX: str = f"{input_resolution}/" if input_resolution else ""
         RESOLUTION_SUFFIX: str = f"_{output_resolution}" if output_resolution else ""
@@ -482,6 +485,7 @@ class PerceptionDescriptions:
                 "image_transport": image_transport,
                 "output_resolution": output_resolution,
                 **size_params,
+                **(transport_parameters or {}),
             }
             if output_transports:
                 parameters[f"{output_image.replace('/', '.')}.enable_pub_plugins"] = [
@@ -490,6 +494,7 @@ class PerceptionDescriptions:
             remappings: list[tuple[str, str]] = [
                 (f"{system_id}_image", f"{system_id}/{RESOLUTION_PREFIX}{input_topic}"),
                 (f"{system_id}_image_{output_resolution}", output_image),
+                *(transport_remappings or []),
             ]
             if output_camera_info:
                 # CameraPublisher derives this sibling from the remapped image topic
@@ -505,6 +510,7 @@ class PerceptionDescriptions:
                     package=CPP_PACKAGE_NAME,
                     plugin="oasis_perception::ImageDownscalerComponent",
                     name=f"image_downscaler_{system_id}{RESOLUTION_SUFFIX}",
+                    extra_arguments=[{"use_intra_process_comms": intra_process}],
                     parameters=[parameters],
                     remappings=remappings,
                 )
