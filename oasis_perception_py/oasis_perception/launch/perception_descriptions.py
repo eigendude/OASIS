@@ -46,6 +46,16 @@ PYTHON_PACKAGE_NAME: str = "oasis_perception_py"
 # Component containers need logger names because one process can host many nodes
 COMPONENT_CONSOLE_OUTPUT_FORMAT: str = "[{severity}] [{name}]: {message}"
 
+# Give each component its own callback queue and two executor threads
+COMPONENT_EXECUTOR_ARGS: tuple[str, ...] = (
+    "--isolated",
+    "--executor-type",
+    "events-cbg",
+    "--ros-args",
+    "-p",
+    "thread_num:=2",
+)
+
 
 ################################################################################
 # Node descriptions
@@ -59,27 +69,16 @@ class PerceptionDescriptions:
 
     @staticmethod
     def add_perception_components(
-        ld: LaunchDescription, host_id: str, composable_nodes: list[ComposableNode]
+        ld: LaunchDescription,
+        container_id: str,
+        composable_nodes: list[ComposableNode],
     ) -> None:
         if not composable_nodes:
             return
 
-        executor_args: list[str] = ["--executor-type", "multi-threaded", "--ros-args"]
-        if host_id == "nas":
-            # Queue Kinect callbacks as events so both images and camera info are served
-            # Isolate the component so its executor shuts down with it
-            executor_args = [
-                "--isolated",
-                "--executor-type",
-                "events-cbg",
-                "--ros-args",
-                "-p",
-                "thread_num:=2",
-            ]
-
         perception_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
-            name=f"perception_container_{host_id}",
+            name=f"perception_container_{container_id}",
             package="rclcpp_components",
             executable="component_container",
             output="screen",
@@ -89,9 +88,9 @@ class PerceptionDescriptions:
             },
             # Reduce noisy INFO logs when loading components while retaining node logs
             arguments=[
-                *executor_args,
+                *COMPONENT_EXECUTOR_ARGS,
                 "--log-level",
-                f"{ROS_NAMESPACE}.perception_container_{host_id}:=warn",
+                f"{ROS_NAMESPACE}.perception_container_{container_id}:=warn",
             ],
             composable_node_descriptions=[],
         )
@@ -102,7 +101,7 @@ class PerceptionDescriptions:
                 actions=[
                     LoadComposableNodes(
                         target_container=(
-                            f"/{ROS_NAMESPACE}/perception_container_{host_id}"
+                            f"/{ROS_NAMESPACE}/perception_container_{container_id}"
                         ),
                         composable_node_descriptions=composable_nodes,
                     )
@@ -427,7 +426,7 @@ class PerceptionDescriptions:
             executable="component_container",
             output="screen",
             output_format="{line}",
-            arguments=["--executor-type", "multi-threaded"],
+            arguments=list(COMPONENT_EXECUTOR_ARGS),
             additional_env={
                 "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
             },

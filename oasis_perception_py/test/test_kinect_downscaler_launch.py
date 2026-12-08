@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 from launch.launch_context import LaunchContext
 from launch.launch_description import LaunchDescription
 from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
@@ -23,10 +24,15 @@ from oasis_perception.launch.perception_descriptions import PerceptionDescriptio
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
-def test_hallway_downscaler_uses_separate_sd_color_calibration() -> None:
+@pytest.mark.parametrize(
+    ("hostname", "host_id"), [("cinder", "nas"), ("hallway", "hallway")]
+)
+def test_hallway_downscaler_uses_separate_sd_color_calibration(
+    hostname: str, host_id: str
+) -> None:
     launch_path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     with (
-        patch.object(SmarthomeConfig, "HOSTNAME", "cinder"),
+        patch.object(SmarthomeConfig, "HOSTNAME", hostname),
         patch.object(PerceptionDescriptions, "add_perception_components") as container,
     ):
         generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
@@ -35,9 +41,8 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration() -> None:
         generate()
 
     container.assert_called_once()
-    host_id: str = container.call_args.args[1]
     components: list[ComposableNode] = container.call_args.args[2]
-    assert host_id == "nas"
+    assert container.call_args.args[1] == host_id
     requests: list[Any] = [
         get_composable_node_load_request(component, LaunchContext())
         for component in components
