@@ -76,7 +76,8 @@ ros2 launch oasis_perception_py calibration_launch.py
 ## Startup settings
 
 Host defaults live in `oasis_drivers.hardware.hosts` and `AvFoundationConfig`.
-Driver settings accept ROS startup overrides and are read-only afterward.
+Driver settings accept ROS startup overrides. The table identifies settings
+that can be changed while the driver runs.
 The compressed plugin also exposes its own codec settings.
 
 | ROS parameter | Default | Meaning |
@@ -91,6 +92,7 @@ The compressed plugin also exposes its own codec settings.
 | `image_raw.compressed.jpeg_quality` | 80 | JPEG quality, 1–100. |
 | `reliable`, `transient_local`, `qos_depth` | true, false, 1 | Image, metadata and CameraInfo delivery. The default is reliable, volatile, keep last one. |
 | `image_raw.enable_pub_plugins` | raw and compressed | Enabled image_transport publisher plugin IDs, prefixed with `image_transport/`. |
+| `log_statistics` | false | Log camera counters every five seconds at INFO. This setting can be changed while the driver runs. |
 | `use_sim_time` | false | Enabling simulated time is rejected at startup and during operation. |
 
 ```bash
@@ -152,8 +154,9 @@ Session control runs on the CLI main thread. Sleep, wake, interruption,
 persistent format change, disconnect and a four-second delivery stall cause
 a controlled stop/reopen with the selected UID. Recoverable errors get five
 retries at 1, 2, 4, 8 and 8 seconds. Thirty seconds of healthy capture restores
-the budget. The five-second status log reports captured frames, AV drops,
-replacements, invalid format/PTS, outputs, conversions and last publication age.
+the budget. Set `log_statistics` to true to log captured frames, AV drops,
+replacements, invalid format/PTS, outputs, conversions and last publication age
+every five seconds.
 The BGR count measures frames submitted to image_transport, including when
 JPEG is its sole subscriber.
 An empty calibration-file warning on first launch is expected.

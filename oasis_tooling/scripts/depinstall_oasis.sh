@@ -88,6 +88,9 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       libconsole-bridge-dev
       liblttng-ust-dev
       libspdlog-dev
+
+      # Needed by pluginlib via image_transport
+      libtinyxml2-dev
     )
   fi
 

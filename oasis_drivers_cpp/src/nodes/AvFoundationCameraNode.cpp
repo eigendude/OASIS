@@ -57,10 +57,14 @@ AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loa
         RCLCPP_INFO(get_logger(), "%s", state.c_str());
       });
   m_poll = create_wall_timer(100ms, [this] { m_capture->Poll(); });
+  declare_parameter("log_statistics", false);
   m_status = create_wall_timer(
       5s,
       [this]
       {
+        if (!get_parameter("log_statistics").as_bool())
+          return;
+
         const auto& s = m_capture->stats;
         RCLCPP_INFO_STREAM(
             get_logger(),
