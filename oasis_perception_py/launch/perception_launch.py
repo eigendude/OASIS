@@ -135,7 +135,7 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 "falcon_stream",
                 default_value=EnvironmentVariable(
-                    "OASIS_FALCON_STREAM", default_value="compressed"
+                    "OASIS_FALCON_STREAM", default_value="h264"
                 ),
                 choices=["compressed", "h264", "hevc"],
                 description="Falcon camera transport on the Wi-Fi link",
