@@ -471,6 +471,11 @@ class DriverDescriptions:
             camera_parameters[f"{prefix}.gop_size"] = 15
             camera_parameters[f"{prefix}.cv_bridge_target_format"] = "rgb8"
 
+        if zone_id == "station":
+            # The Pi 4 imports the camera planes directly into its video encoder
+            camera_parameters["planar_video"] = True
+            camera_parameters["h264_backend"] = "v4l2"
+
         # Merge explicit libcamera params from top-level; explicit wins
         if libcamera_params:
             camera_parameters.update(libcamera_params)

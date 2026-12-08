@@ -216,9 +216,17 @@ def generate_launch_description() -> LaunchDescription:
             input_topic="image_raw",
             input_resolution="",
             output_resolution="sd",
-            image_transport="compressed",
+            image_transport="ffmpeg",
             max_width=640,
             max_height=480,
+            transport_parameters={
+                "station.image_raw.ffmpeg.decoders.h264": "h264",
+                "station.image_raw.ffmpeg.output_encoding": "bgr8",
+            },
+            transport_remappings=[
+                ("station/image_raw/ffmpeg", "station/image_raw/h264"),
+                ("station/camera_info", "station/image_raw/h264/camera_info"),
+            ],
         )
 
         # Checkerboard detection
