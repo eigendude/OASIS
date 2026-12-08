@@ -1,0 +1,344 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9d75b73..e1f3e09 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -19,12 +19,14 @@ set(PACKAGE_DEPENDENCIES
+   "diagnostic_msgs"
+   "camera_info_manager"
+   "image_transport"
++  "ffmpeg_image_transport_msgs"
+   "cv_bridge"
+ )
+ foreach(PKGDEP IN LISTS PACKAGE_DEPENDENCIES)
+   find_package(${PKGDEP} REQUIRED)
+ endforeach()
+ pkg_check_modules(libcamera REQUIRED libcamera>=0.1)
++pkg_check_modules(VideoCodec REQUIRED IMPORTED_TARGET libavcodec libavutil)
+ pkg_check_modules(TurboJPEG REQUIRED IMPORTED_TARGET libturbojpeg>=2.0)
+ 
+ # new param callbacks need at least 17.0.0
+@@ -79,20 +81,21 @@ target_link_libraries(
+ set_property(TARGET param PROPERTY POSITION_INDEPENDENT_CODE ON)
+ 
+ # composable ROS2 node
+-add_library(camera_component SHARED src/CameraNode.cpp src/jpeg/V4L2JpegEncoder.cpp src/jpeg/PlanarJpegEncoder.cpp)
++add_library(camera_component SHARED src/CameraNode.cpp src/jpeg/V4L2JpegEncoder.cpp src/jpeg/PlanarJpegEncoder.cpp src/video/PlanarVideoEncoder.cpp)
+ rclcpp_components_register_node(camera_component PLUGIN "camera::CameraNode" EXECUTABLE "camera_node")
+ target_link_libraries(camera_component PUBLIC
+   rclcpp::rclcpp
+   rclcpp_components::component
+   ${sensor_msgs_TARGETS}
+   ${diagnostic_msgs_TARGETS}
++  ${ffmpeg_image_transport_msgs_TARGETS}
+   camera_info_manager::camera_info_manager
+   image_transport::image_transport
+   cv_bridge::cv_bridge
+ )
+ target_include_directories(camera_component PUBLIC ${libcamera_INCLUDE_DIRS})
+ target_link_libraries(camera_component PUBLIC ${libcamera_LINK_LIBRARIES})
+-target_link_libraries(camera_component PRIVATE utils param PkgConfig::TurboJPEG)
++target_link_libraries(camera_component PRIVATE utils param PkgConfig::TurboJPEG PkgConfig::VideoCodec)
+ 
+ ament_export_targets(camera_componentTargets HAS_LIBRARY_TARGET)
+ ament_export_dependencies(${PACKAGE_DEPENDENCIES})
+diff --git a/package.xml b/package.xml
+index d492e63..77387c9 100644
+--- a/package.xml
++++ b/package.xml
+@@ -18,6 +18,8 @@
+   <depend>image_transport</depend>
+   <exec_depend>compressed_image_transport</exec_depend>
+   <depend>cv_bridge</depend>
++  <depend>ffmpeg_image_transport_msgs</depend>
++  <depend>ffmpeg</depend>
+   <depend>libturbojpeg</depend>
+ 
+   <exec_depend>ros2launch</exec_depend>
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+index 88b430e..0dec79a 100644
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -4,6 +4,8 @@
+ #include "jpeg/V4L2JpegEncoder.hpp"
+ #include "libcamera_version_utils.hpp"
+ #include "pretty_print.hpp"
++#include "video/PlanarVideoEncoder.hpp"
++#include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
+ #include <algorithm>
+ #include <camera_info_manager/camera_info_manager.hpp>
+ #include <cassert>
+@@ -127,6 +129,23 @@ private:
+ 
+   // compression quality parameter
+   std::atomic_uint8_t jpeg_quality;
++  using Packet = ffmpeg_image_transport_msgs::msg::FFMPEGPacket;
++  struct VideoStream
++  {
++    std::string codec;
++    std::string encoder_name;
++    rclcpp::Publisher<Packet>::SharedPtr publisher;
++    rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr info_publisher;
++    std::unique_ptr<PlanarVideoEncoder> encoder;
++    int64_t pts = 0;
++    std::chrono::steady_clock::time_point retry_after {};
++  };
++  std::vector<VideoStream> video_streams;
++  std::mutex video_mutex;
++  std::optional<uint32_t> last_video_sequence;
++  int video_fps = 15;
++  int video_bitrate = 6000000;
++  void publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs::msg::CameraInfo &info);
+   bool use_v4l2_jpeg = false;
+   std::mutex jpeg_mutex;
+   std::unique_ptr<V4L2JpegEncoder> jpeg_encoder;
+@@ -443,6 +462,18 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
+ 
+   // publisher for raw and compressed image
+   pub_camera = image_transport::create_camera_publisher(*this, "~/image_raw", rclcpp::QoS(1), pubopts);
++  if (declare_parameter<bool>("planar_video", false, param_descr_ro)) {
++    video_fps = declare_parameter<int>("video_fps", 15, param_descr_ro);
++    video_bitrate = declare_parameter<int>("video_bitrate", 6000000, param_descr_ro);
++    if (video_fps <= 0 || video_bitrate <= 0 || format != "YUV420")
++      throw std::invalid_argument("planar_video requires YUV420 and positive video_fps and video_bitrate");
++    for (const auto &codec : {std::string("h264"), std::string("hevc")}) {
++      const auto topic = pub_camera.getTopic() + "/" + codec;
++      auto publisher = create_publisher<Packet>(topic, rclcpp::QoS(1), pubopts);
++      auto info_publisher = create_publisher<sensor_msgs::msg::CameraInfo>(topic + "/camera_info", rclcpp::QoS(1), pubopts);
++      video_streams.push_back({codec, codec == "h264" ? "libx264" : "libx265", publisher, info_publisher, nullptr});
++    }
++  }
+   pub_diagnostics =
+     this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 1);
+ 
+@@ -839,6 +870,9 @@ CameraNode::stopCamera()
+   for (std::thread &thread : request_threads)
+     thread.join();
+   request_threads.clear();
++  for (auto &video : video_streams)
++    video.encoder.reset();
++  last_video_sequence.reset();
+   jpeg_encoder.reset();
+   retry_jpeg_after = {};
+ 
+@@ -979,6 +1013,53 @@ CameraNode::encodeHardwareJpeg(const libcamera::FrameBuffer &frame, std::vector<
+   }
+ }
+ 
++void
++CameraNode::publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs::msg::CameraInfo &info)
++{
++  // Recycle this request if the previous frame is still being encoded
++  std::unique_lock lock(video_mutex, std::try_to_lock);
++  if (!lock.owns_lock())
++    return;
++  const uint32_t sequence = buffer.metadata().sequence;
++  // A request worker can wake after the next request has already published
++  if (last_video_sequence && int32_t(sequence - *last_video_sequence) <= 0)
++    return;
++  last_video_sequence = sequence;
++  const auto &cfg = stream->configuration();
++  for (auto &video : video_streams) {
++    if (!video.publisher->get_subscription_count()) {
++      video.encoder.reset();
++      video.retry_after = {};
++      continue;
++    }
++    if (std::chrono::steady_clock::now() < video.retry_after)
++      continue;
++    try {
++      if (!video.encoder) {
++        video.encoder = std::make_unique<PlanarVideoEncoder>(video.encoder_name, cfg.size.width,
++                                                             cfg.size.height, video_fps, video_bitrate);
++        video.pts = 0;
++        RCLCPP_INFO_STREAM(get_logger(), "PiSP YUV420 planes -> " << video.encoder_name << " at " << video_bitrate << " bit/s");
++      }
++      auto packet = std::make_unique<Packet>();
++      packet->header = info.header;
++      packet->encoding = video.codec;
++      packet->width = cfg.size.width;
++      packet->height = cfg.size.height;
++      packet->pts = video.pts++;
++      packet->flags = video.encoder->encode(static_cast<uint8_t *>(buffer_info.at(&buffer).data),
++                                            cfg.stride, packet->pts, packet->data);
++      video.publisher->publish(std::move(packet));
++      video.info_publisher->publish(info);
++    }
++    catch (const std::exception &e) {
++      video.encoder.reset();
++      video.retry_after = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++      RCLCPP_ERROR_STREAM(get_logger(), video.encoder_name << ": " << e.what());
++    }
++  }
++}
++
+ void
+ CameraNode::publishFrame(const libcamera::FrameBuffer &buffer, const std_msgs::msg::Header &header)
+ {
+@@ -1094,6 +1175,8 @@ CameraNode::publishFrame(const libcamera::FrameBuffer &buffer, const std_msgs::m
+   auto info = cim.getCameraInfo();
+   info.header = header;
+   pub_camera.publish(jpeg, raw, info);
++  if (yuv420 && !video_streams.empty())
++    publishVideo(buffer, info);
+   if (use_v4l2_jpeg && !jpeg_requested) {
+     std::lock_guard lock(jpeg_mutex);
+     jpeg_encoder.reset();
+diff --git a/src/video/PlanarVideoEncoder.cpp b/src/video/PlanarVideoEncoder.cpp
+new file mode 100644
+index 0000000..9ab57b5
+--- /dev/null
++++ b/src/video/PlanarVideoEncoder.cpp
+@@ -0,0 +1,115 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: MIT
++
++#include "PlanarVideoEncoder.hpp"
++
++extern "C"
++{
++#include <libavcodec/avcodec.h>
++#include <libavutil/opt.h>
++}
++
++#include <stdexcept>
++
++namespace
++{
++// Allow one extra bit per 12 target bits to give x264 some peak headroom
++constexpr int kX264PeakHeadroomDivisor = 12;
++
++// Buffer 400 ms at the target bitrate to limit keyframe bursts over Wi-Fi
++constexpr int kX264VbvDurationMs = 400;
++
++void
++check(int status, const char *operation)
++{
++  if (status < 0) {
++    char error[AV_ERROR_MAX_STRING_SIZE];
++    av_strerror(status, error, sizeof(error));
++    throw std::runtime_error(std::string(operation) + ": " + error);
++  }
++}
++} // namespace
++
++namespace camera
++{
++PlanarVideoEncoder::PlanarVideoEncoder(const std::string &name, int width, int height, int fps, int bitrate)
++{
++  const AVCodec *codec = avcodec_find_encoder_by_name(name.c_str());
++  if (!codec)
++    throw std::runtime_error("FFmpeg encoder unavailable: " + name);
++
++  context_ = avcodec_alloc_context3(codec);
++  if (!context_)
++    throw std::bad_alloc();
++  try {
++    context_->width = width;
++    context_->height = height;
++    context_->time_base = {1, fps};
++    context_->framerate = {fps, 1};
++    context_->pix_fmt = AV_PIX_FMT_YUV420P;
++    context_->color_range = AVCOL_RANGE_JPEG;
++    context_->colorspace = AVCOL_SPC_BT470BG;
++    context_->color_primaries = AVCOL_PRI_BT709;
++    context_->color_trc = AVCOL_TRC_IEC61966_2_1;
++    context_->bit_rate = bitrate;
++    if (name == "libx264") {
++      context_->rc_max_rate = context_->bit_rate + bitrate / kX264PeakHeadroomDivisor;
++      context_->rc_buffer_size = context_->bit_rate * kX264VbvDurationMs / 1000;
++    }
++    context_->gop_size = fps;
++    context_->max_b_frames = 0;
++    context_->thread_count = 2;
++    check(av_opt_set(context_->priv_data, "preset", "ultrafast", 0), "preset");
++    check(av_opt_set(context_->priv_data, "tune", "zerolatency", 0), "tune");
++    if (name == "libx265")
++      check(av_opt_set(context_->priv_data, "x265-params", "pools=2:frame-threads=1:repeat-headers=1", 0), "x265-params");
++    check(avcodec_open2(context_, codec, nullptr), "open encoder");
++    packet_ = av_packet_alloc();
++    if (!packet_)
++      throw std::bad_alloc();
++  }
++  catch (...) {
++    avcodec_free_context(&context_);
++    throw;
++  }
++}
++
++PlanarVideoEncoder::~PlanarVideoEncoder()
++{
++  av_packet_free(&packet_);
++  avcodec_free_context(&context_);
++}
++
++bool
++PlanarVideoEncoder::encode(uint8_t *y, int stride, int64_t pts, std::vector<uint8_t> &data)
++{
++  // A non-reference-counted frame borrows the camera mapping for send_frame.
++  // FFmpeg takes its own reference-counted copy if it needs to retain pixels.
++  AVFrame *frame = av_frame_alloc();
++  if (!frame)
++    throw std::bad_alloc();
++  frame->width = context_->width;
++  frame->height = context_->height;
++  frame->format = context_->pix_fmt;
++  frame->color_range = context_->color_range;
++  frame->colorspace = context_->colorspace;
++  frame->color_trc = context_->color_trc;
++  frame->color_primaries = context_->color_primaries;
++  frame->pts = pts;
++  const size_t luma = size_t(stride) * frame->height;
++  frame->data[0] = y;
++  frame->data[1] = y + luma;
++  frame->data[2] = y + luma + luma / 4;
++  frame->linesize[0] = stride;
++  frame->linesize[1] = frame->linesize[2] = stride / 2;
++  const int status = avcodec_send_frame(context_, frame);
++  av_frame_free(&frame);
++  check(status, "send frame");
++  av_packet_unref(packet_);
++  check(avcodec_receive_packet(context_, packet_), "receive low-latency packet");
++  if (packet_->pts != pts)
++    throw std::runtime_error("video encoder delayed a frame");
++  data.assign(packet_->data, packet_->data + packet_->size);
++  return packet_->flags & AV_PKT_FLAG_KEY;
++}
++} // namespace camera
+diff --git a/src/video/PlanarVideoEncoder.hpp b/src/video/PlanarVideoEncoder.hpp
+new file mode 100644
+index 0000000..055400c
+--- /dev/null
++++ b/src/video/PlanarVideoEncoder.hpp
+@@ -0,0 +1,32 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <vector>
++
++struct AVCodecContext;
++struct AVPacket;
++
++namespace camera
++{
++class PlanarVideoEncoder
++{
++public:
++  PlanarVideoEncoder(const std::string &name, int width, int height, int fps, int bitrate);
++  ~PlanarVideoEncoder();
++  PlanarVideoEncoder(const PlanarVideoEncoder &) = delete;
++  PlanarVideoEncoder &
++  operator=(const PlanarVideoEncoder &) = delete;
++
++  // Encode one contiguous full-range sYCC I420 frame, honoring its luma stride
++  bool
++  encode(uint8_t *y, int stride, int64_t pts, std::vector<uint8_t> &data);
++
++private:
++  AVCodecContext *context_ = nullptr;
++  AVPacket *packet_ = nullptr;
++};
++} // namespace camera
