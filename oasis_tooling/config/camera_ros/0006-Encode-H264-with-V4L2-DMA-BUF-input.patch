@@ -1,0 +1,522 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e1f3e09..2f161f1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -81,7 +81,7 @@ target_link_libraries(
+ set_property(TARGET param PROPERTY POSITION_INDEPENDENT_CODE ON)
+ 
+ # composable ROS2 node
+-add_library(camera_component SHARED src/CameraNode.cpp src/jpeg/V4L2JpegEncoder.cpp src/jpeg/PlanarJpegEncoder.cpp src/video/PlanarVideoEncoder.cpp)
++add_library(camera_component SHARED src/CameraNode.cpp src/video/V4L2Encoder.cpp src/jpeg/PlanarJpegEncoder.cpp src/video/PlanarVideoEncoder.cpp)
+ rclcpp_components_register_node(camera_component PLUGIN "camera::CameraNode" EXECUTABLE "camera_node")
+ target_link_libraries(camera_component PUBLIC
+   rclcpp::rclcpp
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+index 0dec79a..d86c94b 100644
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -1,10 +1,10 @@
+ #include "ParameterHandler.hpp"
+ #include "format_mapping.hpp"
+ #include "jpeg/PlanarJpegEncoder.hpp"
+-#include "jpeg/V4L2JpegEncoder.hpp"
+ #include "libcamera_version_utils.hpp"
+ #include "pretty_print.hpp"
+ #include "video/PlanarVideoEncoder.hpp"
++#include "video/V4L2Encoder.hpp"
+ #include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
+ #include <algorithm>
+ #include <camera_info_manager/camera_info_manager.hpp>
+@@ -137,6 +137,7 @@ private:
+     rclcpp::Publisher<Packet>::SharedPtr publisher;
+     rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr info_publisher;
+     std::unique_ptr<PlanarVideoEncoder> encoder;
++    std::unique_ptr<V4L2Encoder> hardware_encoder;
+     int64_t pts = 0;
+     std::chrono::steady_clock::time_point retry_after {};
+   };
+@@ -148,7 +149,7 @@ private:
+   void publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs::msg::CameraInfo &info);
+   bool use_v4l2_jpeg = false;
+   std::mutex jpeg_mutex;
+-  std::unique_ptr<V4L2JpegEncoder> jpeg_encoder;
++  std::unique_ptr<V4L2Encoder> jpeg_encoder;
+   std::chrono::steady_clock::time_point retry_jpeg_after {};
+ 
+   bool
+@@ -467,11 +468,17 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
+     video_bitrate = declare_parameter<int>("video_bitrate", 6000000, param_descr_ro);
+     if (video_fps <= 0 || video_bitrate <= 0 || format != "YUV420")
+       throw std::invalid_argument("planar_video requires YUV420 and positive video_fps and video_bitrate");
+-    for (const auto &codec : {std::string("h264"), std::string("hevc")}) {
++    const auto backend = declare_parameter<std::string>("h264_backend", "libx264", param_descr_ro);
++    if (backend != "libx264" && backend != "v4l2")
++      throw std::invalid_argument("h264_backend must be libx264 or v4l2");
++    for (const std::string codec : {"h264", "hevc"}) {
++      if (backend == "v4l2" && codec == "hevc")
++        continue;
+       const auto topic = pub_camera.getTopic() + "/" + codec;
+       auto publisher = create_publisher<Packet>(topic, rclcpp::QoS(1), pubopts);
+       auto info_publisher = create_publisher<sensor_msgs::msg::CameraInfo>(topic + "/camera_info", rclcpp::QoS(1), pubopts);
+-      video_streams.push_back({codec, codec == "h264" ? "libx264" : "libx265", publisher, info_publisher, nullptr});
++      video_streams.push_back({codec, codec == "h264" ? backend : "libx265", publisher, info_publisher,
++                               nullptr, nullptr});
+     }
+   }
+   pub_diagnostics =
+@@ -870,8 +877,10 @@ CameraNode::stopCamera()
+   for (std::thread &thread : request_threads)
+     thread.join();
+   request_threads.clear();
+-  for (auto &video : video_streams)
++  for (auto &video : video_streams) {
+     video.encoder.reset();
++    video.hardware_encoder.reset();
++  }
+   last_video_sequence.reset();
+   jpeg_encoder.reset();
+   retry_jpeg_after = {};
+@@ -998,8 +1007,8 @@ CameraNode::encodeHardwareJpeg(const libcamera::FrameBuffer &frame, std::vector<
+   const auto &config = stream->configuration();
+   try {
+     if (first_frame)
+-      jpeg_encoder = std::make_unique<V4L2JpegEncoder>(config);
+-    jpeg_encoder->encode(frame, jpeg_quality, jpeg);
++      jpeg_encoder = std::make_unique<V4L2Encoder>(config);
++    jpeg_encoder->encodeJpeg(frame, jpeg_quality, jpeg);
+     if (first_frame)
+       RCLCPP_INFO_STREAM(get_logger(), "JPEG encoder v4l2: " << jpeg_encoder->device()
+                                                              << ", " << config.toString() << " DMA-BUF -> JPEG");
+@@ -1029,17 +1038,21 @@ CameraNode::publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs
+   for (auto &video : video_streams) {
+     if (!video.publisher->get_subscription_count()) {
+       video.encoder.reset();
++      video.hardware_encoder.reset();
+       video.retry_after = {};
+       continue;
+     }
+     if (std::chrono::steady_clock::now() < video.retry_after)
+       continue;
+     try {
+-      if (!video.encoder) {
+-        video.encoder = std::make_unique<PlanarVideoEncoder>(video.encoder_name, cfg.size.width,
+-                                                             cfg.size.height, video_fps, video_bitrate);
++      const bool first_frame = !video.encoder && !video.hardware_encoder;
++      if (first_frame) {
++        if (video.encoder_name == "v4l2")
++          video.hardware_encoder = std::make_unique<V4L2Encoder>(cfg, video_fps, video_bitrate);
++        else
++          video.encoder = std::make_unique<PlanarVideoEncoder>(video.encoder_name, cfg.size.width,
++                                                              cfg.size.height, video_fps, video_bitrate);
+         video.pts = 0;
+-        RCLCPP_INFO_STREAM(get_logger(), "PiSP YUV420 planes -> " << video.encoder_name << " at " << video_bitrate << " bit/s");
+       }
+       auto packet = std::make_unique<Packet>();
+       packet->header = info.header;
+@@ -1047,13 +1060,25 @@ CameraNode::publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs
+       packet->width = cfg.size.width;
+       packet->height = cfg.size.height;
+       packet->pts = video.pts++;
+-      packet->flags = video.encoder->encode(static_cast<uint8_t *>(buffer_info.at(&buffer).data),
+-                                            cfg.stride, packet->pts, packet->data);
++      if (video.hardware_encoder) {
++        packet->flags = video.hardware_encoder->encodeH264(buffer, packet->data);
++        if (first_frame)
++          RCLCPP_INFO_STREAM(get_logger(), "H.264 encoder v4l2: " << video.hardware_encoder->device()
++                                            << ", " << cfg.toString() << " DMA-BUF -> H.264");
++      }
++      else {
++        packet->flags = video.encoder->encode(static_cast<uint8_t *>(buffer_info.at(&buffer).data),
++                                              cfg.stride, packet->pts, packet->data);
++        if (first_frame)
++          RCLCPP_INFO_STREAM(get_logger(), "PiSP YUV420 planes -> " << video.encoder_name
++                                            << " at " << video_bitrate << " bit/s");
++      }
+       video.publisher->publish(std::move(packet));
+       video.info_publisher->publish(info);
+     }
+     catch (const std::exception &e) {
+       video.encoder.reset();
++      video.hardware_encoder.reset();
+       video.retry_after = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+       RCLCPP_ERROR_STREAM(get_logger(), video.encoder_name << ": " << e.what());
+     }
+diff --git a/src/jpeg/V4L2JpegEncoder.hpp b/src/jpeg/V4L2JpegEncoder.hpp
+deleted file mode 100644
+index f41aff0..0000000
+--- a/src/jpeg/V4L2JpegEncoder.hpp
++++ /dev/null
+@@ -1,40 +0,0 @@
+-// Copyright (C) 2026 Garrett Brown
+-// SPDX-License-Identifier: MIT
+-
+-#pragma once
+-
+-#include <cstddef>
+-#include <cstdint>
+-#include <libcamera/base/unique_fd.h>
+-#include <libcamera/framebuffer.h>
+-#include <libcamera/stream.h>
+-#include <string>
+-#include <vector>
+-
+-namespace camera
+-{
+-// One synchronous JPEG stream. The caller owns the camera buffer until encode
+-// returns and serializes calls for the lifetime of this stream.
+-class V4L2JpegEncoder
+-{
+-public:
+-  explicit V4L2JpegEncoder(const libcamera::StreamConfiguration &configuration);
+-  ~V4L2JpegEncoder();
+-
+-  void
+-  encode(const libcamera::FrameBuffer &frame, uint8_t quality,
+-         std::vector<uint8_t> &jpeg);
+-  const std::string &
+-  device() const
+-  { return device_name; }
+-
+-private:
+-  std::string device_name;
+-  libcamera::UniqueFD fd;
+-  uint32_t input_bytes = 0;
+-  std::size_t capture_size = 0;
+-  uint8_t *capture_data = nullptr;
+-  int last_quality = -1;
+-  bool streaming = false;
+-};
+-} // namespace camera
+diff --git a/src/jpeg/V4L2JpegEncoder.cpp b/src/video/V4L2Encoder.cpp
+similarity index 61%
+rename from src/jpeg/V4L2JpegEncoder.cpp
+rename to src/video/V4L2Encoder.cpp
+index 6b02bae..077649d 100644
+--- a/src/jpeg/V4L2JpegEncoder.cpp
++++ b/src/video/V4L2Encoder.cpp
+@@ -1,7 +1,13 @@
+ // Copyright (C) 2026 Garrett Brown
+ // SPDX-License-Identifier: MIT
+ 
+-#include "V4L2JpegEncoder.hpp"
++#include "V4L2Encoder.hpp"
++
++extern "C"
++{
++#include <libavcodec/bsf.h>
++#include <libavutil/opt.h>
++}
+ 
+ #include <cerrno>
+ #include <chrono>
+@@ -65,7 +71,7 @@ supports(int fd, v4l2_buf_type type, uint32_t fourcc)
+ }
+ 
+ libcamera::UniqueFD
+-discover(uint32_t input_fourcc, std::string &name)
++discover(uint32_t input_fourcc, uint32_t capture_fourcc, std::string &name)
+ {
+   libcamera::UniqueFD fallback;
+   for (const auto &entry : std::filesystem::directory_iterator("/dev")) {
+@@ -79,12 +85,14 @@ discover(uint32_t input_fourcc, std::string &name)
+       continue;
+     const auto caps = cap.capabilities & V4L2_CAP_DEVICE_CAPS ? cap.device_caps : cap.capabilities;
+     constexpr auto required = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
+-    if ((caps & required) != required || !supports(fd.get(), capture, V4L2_PIX_FMT_JPEG) ||
++    if ((caps & required) != required || !supports(fd.get(), capture, capture_fourcc) ||
+         !supports(fd.get(), input, input_fourcc))
+       continue;
+     const std::string card(reinterpret_cast<const char *>(cap.card));
+     const auto device_name = entry.path().string() + " (" + card + ")";
+-    if (card == "bcm2835-codec-encode_image") {
++    const auto *preferred = capture_fourcc == V4L2_PIX_FMT_JPEG
++                              ? "bcm2835-codec-encode_image" : "bcm2835-codec-encode";
++    if (card == preferred) {
+       name = device_name;
+       return fd;
+     }
+@@ -94,7 +102,7 @@ discover(uint32_t input_fourcc, std::string &name)
+     }
+   }
+   if (!fallback.isValid())
+-    throw std::runtime_error("no accessible streaming V4L2 M2M device supports this input and JPEG capture");
++    throw std::runtime_error("no accessible streaming V4L2 M2M device supports the requested encoder formats");
+   return fallback;
+ }
+ 
+@@ -138,7 +146,7 @@ request_buffer(int fd, v4l2_buf_type type)
+   request.count = 1;
+   checked_ioctl(fd, VIDIOC_REQBUFS, &request, "VIDIOC_REQBUFS");
+   if (request.count == 0)
+-    throw std::runtime_error("V4L2 returned no JPEG queue buffers");
++    throw std::runtime_error("V4L2 returned no encoder queue buffers");
+ }
+ 
+ void
+@@ -152,21 +160,50 @@ dequeue(int fd, QueueBuffer &queue)
+       until - std::chrono::steady_clock::now());
+     pollfd wait {fd, static_cast<short>(queue.buffer.type == input ? POLLOUT : POLLIN), 0};
+     if (remaining.count() <= 0)
+-      throw std::runtime_error("V4L2 JPEG completion timed out");
++      throw std::runtime_error("V4L2 encoder completion timed out");
+     const int rc = poll(&wait, 1, static_cast<int>(remaining.count()));
+     if (rc < 0 && errno != EINTR)
+       throw std::system_error(errno, std::generic_category(), "poll");
+     if (wait.revents & (POLLERR | POLLHUP | POLLNVAL))
+-      throw std::runtime_error("V4L2 JPEG queue reported a device error");
++      throw std::runtime_error("V4L2 encoder queue reported a device error");
+   }
+   if (queue.buffer.index != 0 || (queue.buffer.flags & V4L2_BUF_FLAG_ERROR))
+-    throw std::runtime_error("V4L2 failed to process the JPEG frame");
++    throw std::runtime_error("V4L2 failed to process the camera frame");
++}
++void
++check_av(int result, const char *operation)
++{
++  if (result >= 0)
++    return;
++  char error[AV_ERROR_MAX_STRING_SIZE];
++  av_strerror(result, error, sizeof(error));
++  throw std::runtime_error(std::string(operation) + ": " + error);
++}
++
++void
++set_control(int fd, uint32_t id, int value)
++{
++  v4l2_control control {};
++  control.id = id;
++  control.value = value;
++  checked_ioctl(fd, VIDIOC_S_CTRL, &control, "VIDIOC_S_CTRL encoder");
+ }
+ } // namespace
+ 
+ namespace camera
+ {
+-V4L2JpegEncoder::V4L2JpegEncoder(const libcamera::StreamConfiguration &config)
++V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config)
++  : V4L2Encoder(config, V4L2_PIX_FMT_JPEG, 0, 0)
++{
++}
++
++V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config, int fps, int bitrate)
++  : V4L2Encoder(config, V4L2_PIX_FMT_H264, fps, bitrate)
++{
++}
++
++V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config,
++                         uint32_t capture_fourcc, int fps, int bitrate)
+ {
+   // libcamera names RGB formats by their DRM FourCC, V4L2 by byte order
+   uint32_t fourcc;
+@@ -179,9 +216,39 @@ V4L2JpegEncoder::V4L2JpegEncoder(const libcamera::StreamConfiguration &config)
+   else
+     throw std::runtime_error("unsupported camera DMA-BUF format " + config.pixelFormat.toString());
+ 
+-  fd = discover(fourcc, device_name);
++  fd = discover(fourcc, capture_fourcc, device_name);
+   input_bytes = set_format(fd.get(), input, fourcc, config);
+-  set_format(fd.get(), capture, V4L2_PIX_FMT_JPEG, config);
++  set_format(fd.get(), capture, capture_fourcc, config);
++  if (capture_fourcc == V4L2_PIX_FMT_H264) {
++    v4l2_streamparm timing {};
++    timing.type = input;
++    timing.parm.output.timeperframe.numerator = 1;
++    timing.parm.output.timeperframe.denominator = fps;
++    checked_ioctl(fd.get(), VIDIOC_S_PARM, &timing, "VIDIOC_S_PARM encoder");
++    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_BITRATE, bitrate);
++    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_GOP_SIZE, fps);
++    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_H264_I_PERIOD, fps);
++    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_HEADER_MODE,
++                V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
++    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER, 1);
++
++    // The Pi 4 firmware omits VUI. Signal the camera's full-range sYCC.
++    AVBSFContext *metadata = nullptr;
++    const AVBitStreamFilter *filter = av_bsf_get_by_name("h264_metadata");
++    if (!filter)
++      throw std::runtime_error("H.264 metadata filter is unavailable");
++    check_av(av_bsf_alloc(filter, &metadata), "allocate H.264 metadata filter");
++    h264_metadata.reset(metadata);
++    metadata->par_in->codec_id = AV_CODEC_ID_H264;
++    check_av(av_opt_set_int(metadata->priv_data, "video_full_range_flag", 1, 0), "signal full range");
++    check_av(av_opt_set_int(metadata->priv_data, "colour_primaries", AVCOL_PRI_BT709, 0),
++             "signal sYCC primaries");
++    check_av(av_opt_set_int(metadata->priv_data, "transfer_characteristics", AVCOL_TRC_IEC61966_2_1, 0),
++             "signal sYCC transfer");
++    check_av(av_opt_set_int(metadata->priv_data, "matrix_coefficients", AVCOL_SPC_BT470BG, 0),
++             "signal BT.601 matrix");
++    check_av(av_bsf_init(metadata), "initialize H.264 metadata filter");
++  }
+   request_buffer(fd.get(), input);
+   request_buffer(fd.get(), capture);
+   QueueBuffer out(capture);
+@@ -190,45 +257,73 @@ V4L2JpegEncoder::V4L2JpegEncoder(const libcamera::StreamConfiguration &config)
+   void *mapping = mmap(nullptr, capture_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                        fd.get(), out.plane.m.mem_offset);
+   if (mapping == MAP_FAILED)
+-    throw std::system_error(errno, std::generic_category(), "mmap JPEG capture");
++    throw std::system_error(errno, std::generic_category(), "mmap encoder capture");
+   capture_data = static_cast<uint8_t *>(mapping);
+ }
+ 
+-V4L2JpegEncoder::~V4L2JpegEncoder()
++V4L2Encoder::~V4L2Encoder()
+ {
+   // Closing the V4L2 context cancels even a partially queued request
+   munmap(capture_data, capture_size);
+ }
+ 
+ void
+-V4L2JpegEncoder::encode(const libcamera::FrameBuffer &frame, uint8_t quality,
++V4L2Encoder::encodeJpeg(const libcamera::FrameBuffer &frame, uint8_t quality,
+                         std::vector<uint8_t> &jpeg)
++{
++  if (quality != last_quality) {
++    set_control(fd.get(), V4L2_CID_JPEG_COMPRESSION_QUALITY, quality);
++    last_quality = quality;
++  }
++  encode(frame, jpeg);
++  if (jpeg.size() < 2 || jpeg[0] != 0xff || jpeg[1] != 0xd8)
++    throw std::runtime_error("V4L2 returned a payload without a JPEG start marker");
++}
++
++bool
++V4L2Encoder::encodeH264(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &video)
++{
++  const bool keyframe = encode(frame, video) & V4L2_BUF_FLAG_KEYFRAME;
++  if (keyframe) {
++    const auto free_packet = [](AVPacket *packet) { av_packet_free(&packet); };
++    std::unique_ptr<AVPacket, decltype(free_packet)> packet(av_packet_alloc(), free_packet);
++    if (!packet)
++      throw std::bad_alloc();
++    check_av(av_new_packet(packet.get(), video.size()), "allocate H.264 packet");
++    std::memcpy(packet->data, video.data(), video.size());
++    check_av(av_bsf_send_packet(h264_metadata.get(), packet.get()), "submit H.264 metadata packet");
++    check_av(av_bsf_receive_packet(h264_metadata.get(), packet.get()), "read H.264 metadata packet");
++    video.assign(packet->data, packet->data + packet->size);
++  }
++  return keyframe;
++}
++
++void
++V4L2Encoder::freeMetadata(AVBSFContext *metadata)
++{
++  av_bsf_free(&metadata);
++}
++
++uint32_t
++V4L2Encoder::encode(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &data)
+ {
+   const auto &planes = frame.planes();
+   const auto &metadata = frame.metadata().planes();
+   if (planes.empty() || planes.size() != metadata.size() || planes[0].offset != 0)
+-    throw std::runtime_error("invalid JPEG input plane metadata");
++    throw std::runtime_error("invalid encoder input plane metadata");
+   size_t used = 0, length = 0;
+   for (size_t i = 0; i < planes.size(); ++i) {
+     if (planes[i].fd.get() != planes[0].fd.get() || planes[i].offset != length ||
+         metadata[i].bytesused > planes[i].length ||
+         (i + 1 < planes.size() && metadata[i].bytesused != planes[i].length))
+-      throw std::runtime_error("JPEG input is not contiguous in one DMA-BUF");
++      throw std::runtime_error("encoder input is not contiguous in one DMA-BUF");
+     used += metadata[i].bytesused;
+     length += planes[i].length;
+   }
+   if (used < input_bytes || length > UINT32_MAX)
+     throw std::runtime_error("camera DMA-BUF cannot supply the negotiated V4L2 input plane");
+-  if (quality != last_quality) {
+-    v4l2_control value {};
+-    value.id = V4L2_CID_JPEG_COMPRESSION_QUALITY;
+-    value.value = quality;
+-    checked_ioctl(fd.get(), VIDIOC_S_CTRL, &value, "VIDIOC_S_CTRL JPEG quality");
+-    last_quality = quality;
+-  }
+-
+   QueueBuffer destination(capture);
+-  checked_ioctl(fd.get(), VIDIOC_QBUF, &destination.buffer, "VIDIOC_QBUF JPEG capture");
++  checked_ioctl(fd.get(), VIDIOC_QBUF, &destination.buffer, "VIDIOC_QBUF encoder capture");
+   QueueBuffer source(input);
+   source.plane.m.fd = frame.planes()[0].fd.get();
+   source.plane.length = length;
+@@ -238,7 +333,7 @@ V4L2JpegEncoder::encode(const libcamera::FrameBuffer &frame, uint8_t quality,
+   if (!streaming) {
+     auto input_type = input;
+     auto capture_type = capture;
+-    checked_ioctl(fd.get(), VIDIOC_STREAMON, &capture_type, "VIDIOC_STREAMON JPEG capture");
++    checked_ioctl(fd.get(), VIDIOC_STREAMON, &capture_type, "VIDIOC_STREAMON encoder capture");
+     checked_ioctl(fd.get(), VIDIOC_STREAMON, &input_type, "VIDIOC_STREAMON camera input");
+     streaming = true;
+   }
+@@ -246,11 +341,10 @@ V4L2JpegEncoder::encode(const libcamera::FrameBuffer &frame, uint8_t quality,
+   dequeue(fd.get(), source);
+   if (destination.plane.bytesused > capture_size ||
+       destination.plane.data_offset >= destination.plane.bytesused)
+-    throw std::runtime_error("V4L2 returned an invalid JPEG payload length");
++    throw std::runtime_error("V4L2 returned an invalid encoded payload length");
+   const auto *first = capture_data + destination.plane.data_offset;
+   const auto *last = capture_data + destination.plane.bytesused;
+-  if (last - first < 2 || first[0] != 0xff || first[1] != 0xd8)
+-    throw std::runtime_error("V4L2 returned a payload without a JPEG start marker");
+-  jpeg.assign(first, last);
++  data.assign(first, last);
++  return destination.buffer.flags;
+ }
+ } // namespace camera
+diff --git a/src/video/V4L2Encoder.hpp b/src/video/V4L2Encoder.hpp
+new file mode 100644
+index 0000000..f938049
+--- /dev/null
++++ b/src/video/V4L2Encoder.hpp
+@@ -0,0 +1,52 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <libcamera/base/unique_fd.h>
++#include <libcamera/framebuffer.h>
++#include <libcamera/stream.h>
++#include <memory>
++#include <string>
++#include <vector>
++
++struct AVBSFContext;
++
++namespace camera
++{
++// One synchronous hardware encoder stream. The caller owns the camera buffer until encode
++// returns and serializes calls for the lifetime of this stream.
++class V4L2Encoder
++{
++public:
++  explicit V4L2Encoder(const libcamera::StreamConfiguration &configuration);
++  V4L2Encoder(const libcamera::StreamConfiguration &configuration, int fps, int bitrate);
++  ~V4L2Encoder();
++
++  void
++  encodeJpeg(const libcamera::FrameBuffer &frame, uint8_t quality,
++         std::vector<uint8_t> &jpeg);
++  bool encodeH264(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &video);
++  const std::string &
++  device() const
++  { return device_name; }
++
++private:
++  V4L2Encoder(const libcamera::StreamConfiguration &configuration,
++              uint32_t capture_fourcc, int fps, int bitrate);
++  uint32_t encode(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &data);
++
++  static void freeMetadata(AVBSFContext *metadata);
++
++  std::unique_ptr<AVBSFContext, decltype(&freeMetadata)> h264_metadata {nullptr, freeMetadata};
++  std::string device_name;
++  libcamera::UniqueFD fd;
++  uint32_t input_bytes = 0;
++  std::size_t capture_size = 0;
++  uint8_t *capture_data = nullptr;
++  int last_quality = -1;
++  bool streaming = false;
++};
++} // namespace camera
