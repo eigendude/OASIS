@@ -460,7 +460,10 @@ class DriverDescriptions:
             camera_parameters["frame_id"] = camera_frame_id
 
         if zone_id == "falcon":
-            # Falcon's Pi 5 encodes H.264 on the CPU at 1080p15
+            # Direct video topics encode PiSP planes on subscriber demand
+            camera_parameters["planar_video"] = True
+
+            # Keep the generic FFmpeg transport available to existing clients
             prefix: str = f"{zone_id}.image_raw.ffmpeg"
             camera_parameters[f"{prefix}.encoder_av_options"] = (
                 "preset:ultrafast,tune:zerolatency,crf:29,x264-params:threads=2"
