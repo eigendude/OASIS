@@ -1,0 +1,90 @@
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -146,6 +146,7 @@
+   std::optional<uint32_t> last_video_sequence;
+   int video_fps = 15;
+   int video_bitrate = 6000000;
++  int v4l2_h264_gop_size = 0;
+   void publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs::msg::CameraInfo &info);
+   bool use_v4l2_jpeg = false;
+   std::mutex jpeg_mutex;
+@@ -471,6 +472,12 @@
+     const auto backend = declare_parameter<std::string>("h264_backend", "libx264", param_descr_ro);
+     if (backend != "libx264" && backend != "v4l2")
+       throw std::invalid_argument("h264_backend must be libx264 or v4l2");
++    if (backend == "v4l2") {
++      // Number of frames between independently decodable pictures
++      v4l2_h264_gop_size = declare_parameter<int>("v4l2_h264_gop_size", video_fps, param_descr_ro);
++      if (v4l2_h264_gop_size < 1)
++        throw std::invalid_argument("v4l2_h264_gop_size must be positive");
++    }
+     for (const std::string codec : {"h264", "hevc"}) {
+       if (backend == "v4l2" && codec == "hevc")
+         continue;
+@@ -1048,7 +1055,7 @@
+       const bool first_frame = !video.encoder && !video.hardware_encoder;
+       if (first_frame) {
+         if (video.encoder_name == "v4l2")
+-          video.hardware_encoder = std::make_unique<V4L2Encoder>(cfg, video_fps, video_bitrate);
++          video.hardware_encoder = std::make_unique<V4L2Encoder>(cfg, video_fps, video_bitrate, v4l2_h264_gop_size);
+         else
+           video.encoder = std::make_unique<PlanarVideoEncoder>(video.encoder_name, cfg.size.width,
+                                                               cfg.size.height, video_fps, video_bitrate);
+--- a/src/video/V4L2Encoder.cpp
++++ b/src/video/V4L2Encoder.cpp
+@@ -193,17 +193,17 @@
+ namespace camera
+ {
+ V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config)
+-  : V4L2Encoder(config, V4L2_PIX_FMT_JPEG, 0, 0)
+-{
+-}
+-
+-V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config, int fps, int bitrate)
+-  : V4L2Encoder(config, V4L2_PIX_FMT_H264, fps, bitrate)
++  : V4L2Encoder(config, V4L2_PIX_FMT_JPEG, 0, 0, 0)
++{
++}
++
++V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config, int fps, int bitrate, int gop_size)
++  : V4L2Encoder(config, V4L2_PIX_FMT_H264, fps, bitrate, gop_size)
+ {
+ }
+ 
+ V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config,
+-                         uint32_t capture_fourcc, int fps, int bitrate)
++                         uint32_t capture_fourcc, int fps, int bitrate, int gop_size)
+ {
+   // libcamera names RGB formats by their DRM FourCC, V4L2 by byte order
+   uint32_t fourcc;
+@@ -226,8 +226,8 @@
+     timing.parm.output.timeperframe.denominator = fps;
+     checked_ioctl(fd.get(), VIDIOC_S_PARM, &timing, "VIDIOC_S_PARM encoder");
+     set_control(fd.get(), V4L2_CID_MPEG_VIDEO_BITRATE, bitrate);
+-    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_GOP_SIZE, fps);
+-    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_H264_I_PERIOD, fps);
++    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_GOP_SIZE, gop_size);
++    set_control(fd.get(), V4L2_CID_MPEG_VIDEO_H264_I_PERIOD, gop_size);
+     set_control(fd.get(), V4L2_CID_MPEG_VIDEO_HEADER_MODE,
+                 V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
+     set_control(fd.get(), V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER, 1);
+--- a/src/video/V4L2Encoder.hpp
++++ b/src/video/V4L2Encoder.hpp
+@@ -22,7 +22,7 @@
+ {
+ public:
+   explicit V4L2Encoder(const libcamera::StreamConfiguration &configuration);
+-  V4L2Encoder(const libcamera::StreamConfiguration &configuration, int fps, int bitrate);
++  V4L2Encoder(const libcamera::StreamConfiguration &configuration, int fps, int bitrate, int gop_size);
+   ~V4L2Encoder();
+ 
+   void
+@@ -35,7 +35,7 @@
+ 
+ private:
+   V4L2Encoder(const libcamera::StreamConfiguration &configuration,
+-              uint32_t capture_fourcc, int fps, int bitrate);
++              uint32_t capture_fourcc, int fps, int bitrate, int gop_size);
+   uint32_t encode(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &data);
+ 
+   static void freeMetadata(AVBSFContext *metadata);
