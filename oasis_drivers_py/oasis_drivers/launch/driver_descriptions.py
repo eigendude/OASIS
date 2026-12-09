@@ -472,9 +472,10 @@ class DriverDescriptions:
             camera_parameters[f"{prefix}.cv_bridge_target_format"] = "rgb8"
 
         if zone_id == "station":
-            # The Pi 4 V4L2 encoder intermittently corrupts checkerboard frames
+            # Independent hardware-encoded frames keep the checkerboard intact
             camera_parameters["planar_video"] = True
-            camera_parameters["h264_backend"] = "libx264"
+            camera_parameters["h264_backend"] = "v4l2"
+            camera_parameters["v4l2_h264_gop_size"] = 1
 
         # Merge explicit libcamera params from top-level; explicit wins
         if libcamera_params:
