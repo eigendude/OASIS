@@ -238,6 +238,31 @@ def generate_launch_description() -> LaunchDescription:
             image_transport="raw",
         )
 
+        """
+        # Reuse the local Station JPEG relay for Falcon's battery gauge
+        ld.add_action(
+            Node(
+                namespace="/oasis/station",
+                package="oasis_perception_py",
+                executable="battery_gauge",
+                # Measured on Station at 15 Hz. Allow one exposure of edge
+                # timing uncertainty on either side of the measured range.
+                parameters=[
+                    {
+                        "flash_min_period_s": 0.86,
+                        "flash_max_period_s": 1.08,
+                        "flash_min_phase_s": 0.39,
+                    }
+                ],
+                output="screen",
+                remappings=[
+                    ("image/compressed", "sd/image_raw/compressed"),
+                    ("visual_battery_state", "/oasis/falcon/visual_battery_state"),
+                ],
+            )
+        )
+        """
+
     # Hallway pipeline
     if ZONE_ID == CONFIG.KINECT_V2_ZONE_ID:
         PerceptionDescriptions.add_image_downscaler(
