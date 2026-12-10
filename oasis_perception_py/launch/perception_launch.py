@@ -287,7 +287,7 @@ def generate_launch_description() -> LaunchDescription:
         PerceptionDescriptions.add_pose_landmarker(
             ld,
             ZONE_ID,
-            input_topic="image_color",
+            input_topic="image_color_rect",
             input_resolution="sd",
             image_transport="raw",
             image_transport_config="hallway_pose_transport.yaml",
