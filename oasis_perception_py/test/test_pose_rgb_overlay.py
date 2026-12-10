@@ -202,3 +202,32 @@ def test_gpu_accepts_raw_camera_encodings(
     image_format, pixels = node._mediapipe_pixels(msg)
     assert image_format == ImageFormat.SRGBA
     assert tuple(pixels[0, 0]) == expected
+
+
+def test_masked_pose_preserves_hd_color_and_renders_on_its_source_frame(
+    pose_node: PoseLandmarkerNode,
+) -> None:
+    n: PoseLandmarkerNode = pose_node
+    rng: np.random.Generator = np.random.default_rng(42)
+    rgb: np.ndarray = rng.integers(0, 256, (1080, 1920, 3), dtype=np.uint8)
+    z: np.ndarray = np.full(rgb.shape[:2], 1800, dtype=np.uint16)
+    z[:, :500] = 0
+    color: Image = n._cv_bridge.cv2_to_imgmsg(rgb, encoding="rgb8")
+    depth: Image = n._cv_bridge.cv2_to_imgmsg(z, encoding="16UC1")
+    color.header.frame_id = depth.header.frame_id = "rgb_optical"
+    color.header.stamp.sec = depth.header.stamp.sec = 1
+    n._image_callback(color, depth)
+    infer: MediapipeImage = n._detector.detect_async.call_args.args[0]
+    assert infer.numpy_view().shape == (240, 426, 3)
+    assert not infer.numpy_view()[:, :109].any()
+    result: Mock = Mock()
+    result.pose_landmarks = [[SimpleNamespace(x=0.5, y=0.5, z=0.0)]]
+    n._result_callback(result, infer, 1000)
+    with patch.object(n._pose_image_pub, "publish") as publish:
+        n._render_pending_image()
+    output: Image = publish.call_args.args[0]
+    actual: np.ndarray = n._cv_bridge.imgmsg_to_cv2(output)
+    assert actual.shape == rgb.shape and output.header == color.header
+    assert not actual[:50, :500].any()
+    assert np.array_equal(actual[:50, 500:], rgb[:50, 500:])
+    assert actual[540, 960].tolist() == [255, 138, 0]

@@ -833,6 +833,7 @@ class PerceptionDescriptions:
         image_transport_config: str = "",
         rgb_overlay: bool = False,
         additional_env: dict[str, str] | None = None,
+        lazy_input: bool = False,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
 
@@ -848,6 +849,7 @@ class PerceptionDescriptions:
                     "image_transport": image_transport,
                     "image_transport_config": image_transport_config,
                     "rgb_overlay": rgb_overlay,
+                    "lazy_input": lazy_input,
                 }
             ],
             remappings=[

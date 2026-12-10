@@ -25,6 +25,9 @@ from mediapipe import Image as MediapipeImage  # type: ignore[attr-defined]
 from mediapipe import ImageFormat as MediapipeImageFormat  # type: ignore[attr-defined]
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
+from message_filters import ApproximateTimeSynchronizer
+from message_filters import Subscriber
+from oasis_perception.src.pose.depth_mask import prepare_masked_pose
 from oasis_perception.utils.bounding_box_smoother import BoundingBoxSmoother
 from oasis_perception.utils.pose_drawing import draw_pose_landmarks
 from rclpy.logging import LoggingSeverity
@@ -65,6 +68,9 @@ PUBLISH_POSE_IMAGE_DEFAULT = True
 USE_GPU_PARAM = "use_gpu"
 LAZY_INPUT_PARAM = "lazy_input"
 DEMAND_CHECK_SECONDS = 0.25
+
+# Maximum color/depth capture skew at the Kinect's 30 Hz depth cadence
+DEPTH_SYNC_SLOP_SECONDS: float = 1.0 / 30
 
 # Subscribers
 IMAGE_SUB_TOPIC = "image"
@@ -209,6 +215,15 @@ class PoseLandmarkerNode(rclpy.node.Node):
         )
         self._image_subscription: Subscription | None = None
 
+        self._depth_topic: str = self.declare_parameter(
+            "registered_depth_topic", ""
+        ).value
+        self._depth_subscription: Subscription | None = None
+        if self._depth_topic and (image_transport != "raw" or not self._rgb_overlay):
+            raise ValueError(
+                "Registered depth masking requires raw input and rgb_overlay"
+            )
+
         # Publishers
         self._scene_pub = self.create_publisher(
             CameraSceneMsg,
@@ -247,6 +262,20 @@ class PoseLandmarkerNode(rclpy.node.Node):
             self._subscribe_to_image()
 
     def _subscribe_to_image(self) -> None:
+        if self._depth_topic:
+            qos: QoSProfile = QoSProfile(
+                depth=2, reliability=ReliabilityPolicy.BEST_EFFORT
+            )
+            color: Subscriber = Subscriber(self, ImageMsg, self._image_topic, qos)
+            depth: Subscriber = Subscriber(self, ImageMsg, self._depth_topic, qos)
+            sync: ApproximateTimeSynchronizer = ApproximateTimeSynchronizer(
+                [color, depth], queue_size=4, slop=DEPTH_SYNC_SLOP_SECONDS
+            )
+            sync.registerCallback(self._image_callback)
+            self._image_subscription = color.sub
+            self._depth_subscription = depth.sub
+            return
+
         self._image_subscription = self.create_subscription(
             CompressedImageMsg if self._compressed else ImageMsg,
             (
@@ -277,6 +306,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
         elif not needed and self._image_subscription is not None:
             self.destroy_subscription(self._image_subscription)
             self._image_subscription = None
+            if self._depth_subscription is not None:
+                self.destroy_subscription(self._depth_subscription)
+                self._depth_subscription = None
 
     def initialize_detector(self) -> vision.PoseLandmarker:
         # Get model_asset_path as needed
@@ -335,8 +367,12 @@ class PoseLandmarkerNode(rclpy.node.Node):
             self._pending_render_job = None
         self.destroy_node()
 
-    def _image_callback(self, image_msg: ImageMsg | CompressedImageMsg) -> None:
-        frame = self._prepare_frame(image_msg)
+    def _image_callback(
+        self,
+        image_msg: ImageMsg | CompressedImageMsg,
+        depth_msg: ImageMsg | None = None,
+    ) -> None:
+        frame = self._prepare_frame(image_msg, depth_msg)
         if frame is None:
             return
 
@@ -373,7 +409,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
         return header
 
     def _prepare_frame(
-        self, image_msg: ImageMsg | CompressedImageMsg
+        self,
+        image_msg: ImageMsg | CompressedImageMsg,
+        depth_msg: ImageMsg | None = None,
     ) -> PreparedFrame | None:
         if not image_msg.data:
             self.get_logger().error("Received empty image message")
@@ -388,7 +426,18 @@ class PoseLandmarkerNode(rclpy.node.Node):
         try:
             image_format, pixels = self._mediapipe_pixels(image_msg)
             overlay_rgb: np.ndarray | None = None
-            if (
+            if depth_msg is not None:
+                if (
+                    image_format != MediapipeImageFormat.SRGB
+                    or depth_msg.encoding != "16UC1"
+                    or depth_msg.header.frame_id != image_msg.header.frame_id
+                ):
+                    raise ValueError(
+                        "Expected RGB and registered depth in the same optical frame"
+                    )
+                depth_mm: np.ndarray = self._cv_bridge.imgmsg_to_cv2(depth_msg)
+                overlay_rgb, pixels = prepare_masked_pose(pixels, depth_mm)
+            elif (
                 self._rgb_overlay
                 and image_format == MediapipeImageFormat.SRGB
                 and self._has_pose_image_readers()

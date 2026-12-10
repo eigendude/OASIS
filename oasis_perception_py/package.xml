@@ -17,6 +17,7 @@
 
   <exec_depend>camera_calibration</exec_depend>
   <exec_depend>image_transport_py</exec_depend>
+  <exec_depend>message_filters</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
