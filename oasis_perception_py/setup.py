@@ -64,6 +64,11 @@ setuptools.setup(
                 "launch/perception_launch.py",
             ],
         ),
+        # Falcon battery gauge calibration
+        (
+            os.path.join("share", PACKAGE_NAME, "config"),
+            ["config/falcon_battery_gauge.npz"],
+        ),
         # Systemd services
         (
             os.path.join("share", PACKAGE_NAME, "systemd"),
@@ -84,6 +89,7 @@ setuptools.setup(
     install_requires=[],
     entry_points={
         "console_scripts": [
+            "battery_gauge = oasis_perception.cli.battery_gauge_cli:main",
             "camera_calibrator = oasis_perception.cli.camera_calibrator_cli:main",
             "pose_landmarker = oasis_perception.cli.pose_landmarker_cli:main",
             "pose_renderer = oasis_perception.cli.pose_renderer_cli:main",
