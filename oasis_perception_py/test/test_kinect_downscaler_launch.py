@@ -34,12 +34,17 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
     with (
         patch.object(SmarthomeConfig, "HOSTNAME", hostname),
         patch.object(PerceptionDescriptions, "add_perception_components") as container,
+        patch.object(PerceptionDescriptions, "add_pose_landmarker") as pose,
     ):
         generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
             "generate_launch_description"
         ]
         generate()
 
+    pose.assert_called_once()
+    assert pose.call_args.kwargs["landmarks_only"] is True
+    assert pose.call_args.kwargs["input_resolution"] == "sd"
+    assert pose.call_args.kwargs["input_topic"] == "image_color_rect"
     container.assert_called_once()
     components: list[ComposableNode] = container.call_args.args[2]
     assert container.call_args.args[1] == host_id

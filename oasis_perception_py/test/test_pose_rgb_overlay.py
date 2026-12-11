@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import patch
 
-import cv2
 import cv_bridge
 import numpy as np
 import pytest
@@ -22,8 +21,6 @@ from std_msgs.msg import Header
 def pose_node() -> PoseLandmarkerNode:
     node: PoseLandmarkerNode = object.__new__(PoseLandmarkerNode)
     node._context = Mock()
-    node._depth_worker = None
-    node._latest_depth_overlay = None
     node._use_gpu = False
     node._detector_lock = Lock()
     node._render_lock = Lock()
@@ -117,11 +114,31 @@ def test_no_image_readers_preserves_inference_and_pose_metadata(
 
     assert node._pending_render_job is None
     assert not node._detector_busy
+    assert node._scene_pub is not None
     assert node._scene_pub.publish.call_args.args[0].header == msg.header
     assert len(node._scene_pub.publish.call_args.args[0].bounding_boxes) == 1
     assert node._pose_landmarks_pub.publish.call_args.args[0].header == msg.header
     assert len(node._pose_landmarks_pub.publish.call_args.args[0].poses) == 1
     node._pose_image_pub.publish.assert_not_called()
+
+
+def test_landmarks_only_skips_boxes_and_image_queue(
+    pose_node: PoseLandmarkerNode,
+) -> None:
+    pose_node._publish_pose_image_enabled = False
+    pose_node._scene_pub = None
+    result: Mock = Mock()
+    result.pose_landmarks = [[SimpleNamespace(x=0.1, y=0.2, z=0.3)]]
+    header: Header = Header()
+    header.frame_id = "hallway_ir_optical_frame"
+    header.stamp.sec = 1
+    pose_node._stamp_map[1000] = (header, None)
+    with patch.object(pose_node, "_queue_render_job") as queue:
+        pose_node._result_callback(result, Mock(), 1000)
+    assert pose_node._pose_landmarks_pub.publish.call_args.args[0].header == header
+    assert isinstance(pose_node._bbox_smoothers[0], Mock)
+    pose_node._bbox_smoothers[0].update.assert_not_called()
+    queue.assert_not_called()
 
 
 @pytest.mark.parametrize("compressed", [False, True])
@@ -205,75 +222,3 @@ def test_gpu_accepts_raw_camera_encodings(
     image_format, pixels = node._mediapipe_pixels(msg)
     assert image_format == ImageFormat.SRGBA
     assert tuple(pixels[0, 0]) == expected
-
-
-@pytest.mark.parametrize("encoding", ["rgb8", "bgr8"])
-@pytest.mark.parametrize("use_gpu", [False, True])
-def test_pose_renders_on_registered_depth_with_masked_color_for_inference(
-    pose_node: PoseLandmarkerNode,
-    encoding: str,
-    use_gpu: bool,
-) -> None:
-    n: PoseLandmarkerNode = pose_node
-    n._use_gpu = use_gpu
-    rng: np.random.Generator = np.random.default_rng(42)
-    rgb: np.ndarray = rng.integers(0, 256, (1080, 1920, 3), dtype=np.uint8)
-    z: np.ndarray = np.full(rgb.shape[:2], 1800, dtype=np.uint16)
-    z[:, :500] = 0
-    z[:, 1100:1500] = 3600
-    z[:, 1500:] = 6000
-    source: np.ndarray = (
-        rgb if encoding == "rgb8" else cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    )
-    color: Image = n._cv_bridge.cv2_to_imgmsg(source, encoding=encoding)
-    depth: Image = n._cv_bridge.cv2_to_imgmsg(z, encoding="16UC1")
-    color.header.frame_id = depth.header.frame_id = "rgb_optical"
-    color.header.stamp.sec = depth.header.stamp.sec = 1
-    n._depth_worker = Mock()
-    n._image_callback(color, depth)
-    infer: MediapipeImage = n._detector.detect_async.call_args.args[0]
-    assert infer.numpy_view().shape == (240, 426, 4 if use_gpu else 3)
-    masked: np.ndarray = rgb.copy()
-    masked[z == 0] = 0
-    np.testing.assert_array_equal(
-        infer.numpy_view()[:, :, :3],
-        cv2.resize(masked, (426, 240), interpolation=cv2.INTER_AREA),
-    )
-    result: Mock = Mock()
-    result.pose_landmarks = [[SimpleNamespace(x=0.5, y=0.5, z=0.0)]]
-    n._result_callback(result, infer, 1000)
-    with (
-        patch.object(n._pose_image_pub, "publish") as publish,
-        patch.object(
-            n._cv_bridge,
-            "cv2_to_imgmsg",
-            side_effect=AssertionError("repacked HD pixels"),
-        ),
-    ):
-        n._render_depth_image(depth)
-        assert publish.call_count == 1
-    output: Image = publish.call_args.args[0]
-    actual: np.ndarray = n._cv_bridge.imgmsg_to_cv2(output)
-    assert actual.shape == rgb.shape and output.header == color.header
-    assert not actual[:50, :500].any()
-    assert np.all(actual[:50, 500:1100] == [42, 120, 142])
-    assert np.all(actual[:50, 1100:1500] == [122, 209, 81])
-    assert np.all(actual[:50, 1500:] == [253, 231, 37])
-    assert actual[540, 960].tolist() == [255, 138, 0]
-    assert n._pending_render_job is None
-
-    # Depth keeps its own timestamp and refreshes between detector results.
-    for sec, nsec, frame_id, has_pose in (
-        (1, 150_000_000, "rgb_optical", True),
-        (1, 150_000_001, "rgb_optical", False),
-        (0, 999_999_999, "rgb_optical", False),
-        (1, 10_000_000, "different_optical", False),
-    ):
-        depth.header.stamp.sec = sec
-        depth.header.stamp.nanosec = nsec
-        depth.header.frame_id = frame_id
-        n._render_depth_image(depth)
-        rendered: Image = n._pose_image_pub.publish.call_args.args[0]
-        assert rendered.header == depth.header
-        pixels: np.ndarray = n._cv_bridge.imgmsg_to_cv2(rendered)
-        assert (pixels[540, 960].tolist() == [255, 138, 0]) == has_pose

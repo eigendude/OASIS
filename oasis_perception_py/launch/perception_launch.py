@@ -290,10 +290,10 @@ def generate_launch_description() -> LaunchDescription:
             input_topic="image_color_rect",
             input_resolution="sd",
             image_transport="raw",
-            image_transport_config="hallway_pose_transport.yaml",
-            rgb_overlay=True,
             lazy_input=True,
+            landmarks_only=True,
         )
+
         ld.add_action(
             Node(
                 namespace=f"/oasis/{ZONE_ID}/hd",
@@ -301,14 +301,8 @@ def generate_launch_description() -> LaunchDescription:
                 executable="pose_landmarker",
                 name="pose_landmarker_hallway_hd",
                 output="screen",
-                parameters=[
-                    {
-                        "registered_depth_topic": "image_depth_rect",
-                        "rgb_overlay": True,
-                        "lazy_input": True,
-                    }
-                ],
-                remappings=[("image", "image_color_rect")],
+                parameters=[{"lazy_input": True, "landmarks_only": True}],
+                remappings=[("image", "pose_input/image_color_rect")],
             )
         )
 
