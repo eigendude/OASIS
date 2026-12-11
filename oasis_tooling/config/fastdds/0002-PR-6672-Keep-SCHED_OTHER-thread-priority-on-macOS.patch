@@ -1,0 +1,87 @@
+From fb68f25a2ffd7012aba6927ae1f56a28bc7516c0 Mon Sep 17 00:00:00 2001
+From: Maurice <mauricepurnawan@gmail.com>
+Date: Sat, 5 Dec 2026 19:45:19 +0800
+Subject: [PATCH 1/2] Keep the SCHED_OTHER thread priority on macOS
+
+On macOS, sched_priority is the thread's scheduling priority for SCHED_OTHER (15..47, default 31), not a value that must be zero as on Linux. Setting it to zero moved every Fast DDS thread to the lowest priority, so under CPU load the receive and event threads were starved for seconds.
+
+Signed-off-by: Maurice <mauricepurnawan@gmail.com>
+---
+ src/cpp/utils/threading/threading_osx.ipp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpp/utils/threading/threading_osx.ipp b/src/cpp/utils/threading/threading_osx.ipp
+index 9f3b7cef1..86c964f80 100644
+--- a/src/cpp/utils/threading/threading_osx.ipp
++++ b/src/cpp/utils/threading/threading_osx.ipp
+@@ -89,8 +89,11 @@ static void configure_current_thread_scheduler(
+ 
+         //
+         // Sched OTHER has a nice value, that we pull from the priority parameter.
+-        // - Requires priorty value to be zero (0).
++        // - Unlike on Linux, sched_priority is the thread's scheduling priority here, and zero (0) is the lowest one.
++        //   Keep the current priority, or use the default (middle of the range) when coming from another class.
+         //
++        param.sched_priority = (current_class == SCHED_OTHER) ? current_param.sched_priority :
++                (sched_get_priority_min(SCHED_OTHER) + sched_get_priority_max(SCHED_OTHER)) / 2;
+         result = pthread_setschedparam(self_tid, sched_class, &param);
+         if (0 == result && change_priority)
+         {
+
+From 8c15980791387d2f1cdf10771882d5ed5c704ffa Mon Sep 17 00:00:00 2001
+From: Maurice <mauricepurnawan@gmail.com>
+Date: Sat, 5 Dec 2026 20:54:31 +0800
+Subject: [PATCH 2/2] Apply uncrustify to threading_osx.ipp
+
+Signed-off-by: Maurice <mauricepurnawan@gmail.com>
+---
+ src/cpp/utils/threading/threading_osx.ipp | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/src/cpp/utils/threading/threading_osx.ipp b/src/cpp/utils/threading/threading_osx.ipp
+index 86c964f80..97c91e90c 100644
+--- a/src/cpp/utils/threading/threading_osx.ipp
++++ b/src/cpp/utils/threading/threading_osx.ipp
+@@ -102,13 +102,17 @@ static void configure_current_thread_scheduler(
+             result = setpriority(PRIO_PROCESS, tid, sched_priority);
+             if (0 != result)
+             {
+-                THREAD_EPROSIMA_LOG_ERROR(thread_name, "Problem to set priority of thread with id [" << tid << "," << thread_name << "] to value " << sched_priority << ". Error '" << strerror(
++                THREAD_EPROSIMA_LOG_ERROR(thread_name,
++                        "Problem to set priority of thread with id [" << tid << "," << thread_name << "] to value "
++                                                                      << sched_priority << ". Error '" << strerror(
+                             result) << "'");
+             }
+         }
+         else if (0 != result)
+         {
+-            THREAD_EPROSIMA_LOG_ERROR(thread_name, "Problem to set scheduler of thread with id [" << self_tid << "," << thread_name << "] to value " << sched_class << ". Error '" << strerror(
++            THREAD_EPROSIMA_LOG_ERROR(thread_name,
++                    "Problem to set scheduler of thread with id [" << self_tid << "," << thread_name << "] to value "
++                                                                   << sched_class << ". Error '" << strerror(
+                         result) << "'");
+         }
+     }
+@@ -122,7 +126,10 @@ static void configure_current_thread_scheduler(
+         result = pthread_setschedparam(self_tid, sched_class, &param);
+         if (0 != result)
+         {
+-            THREAD_EPROSIMA_LOG_ERROR(thread_name, "Problem to set scheduler of thread with id [" << self_tid << "," << thread_name << "] to value " << sched_class << " with priority " << param.sched_priority << ". Error '" << strerror(
++            THREAD_EPROSIMA_LOG_ERROR(thread_name,
++                    "Problem to set scheduler of thread with id [" << self_tid << "," << thread_name << "] to value "
++                                                                   << sched_class << " with priority "
++                                                                   << param.sched_priority << ". Error '" << strerror(
+                         result) << "'");
+         }
+     }
+@@ -142,7 +149,9 @@ static void configure_current_thread_affinity(
+                         1);
+         if (0 != result)
+         {
+-            THREAD_EPROSIMA_LOG_ERROR(thread_name, "Problem to set affinity of thread with id [" << self_tid << "," << thread_name << "] to value " << affinity << ". Error '" << strerror(
++            THREAD_EPROSIMA_LOG_ERROR(thread_name,
++                    "Problem to set affinity of thread with id [" << self_tid << "," << thread_name << "] to value "
++                                                                  << affinity << ". Error '" << strerror(
+                         result) << "'");
+         }
+     }

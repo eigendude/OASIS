@@ -231,6 +231,8 @@ git -C "${IMAGE_COMMON_SOURCE_DIRECTORY}" apply \
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" \
     < "${CONFIG_DIRECTORY}/fastdds/0001-Use-bundled-Boost-headers-for-all-macOS-targets.patch"
+  git -C "${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" apply \
+    "${CONFIG_DIRECTORY}/fastdds/0002-PR-6672-Keep-SCHED_OTHER-thread-priority-on-macOS.patch"
 
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros/class_loader" \
     < "${CONFIG_DIRECTORY}/class_loader/0001-Keep-console-bridge-alive-through-loader-teardown.patch"
