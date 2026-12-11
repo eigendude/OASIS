@@ -11,6 +11,7 @@
 from launch.launch_description import LaunchDescription
 from launch_ros.descriptions import ComposableNode
 
+from oasis_drivers.hardware.config import CameraImplementation
 from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.hosts import get_host_hardware_config
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions as Drivers
@@ -92,6 +93,10 @@ def generate_launch_description() -> LaunchDescription:
         camera_composable_nodes,
         log_level="info",
         container_name=f"camera_container_{config.HOST_ID}",
+        has_kinect=any(
+            camera.enabled and camera.implementation is CameraImplementation.KINECT_V2
+            for camera in hardware.cameras
+        ),
     )
 
     return ld

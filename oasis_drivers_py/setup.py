@@ -62,7 +62,10 @@ setuptools.setup(
     packages=setuptools.find_packages(exclude=["test"]),
     data_files=[
         # Ament resources
-        (os.path.join("share", PACKAGE_NAME), ["package.xml", FASTDDS_PROFILE]),
+        (
+            os.path.join("share", PACKAGE_NAME),
+            ["package.xml", FASTDDS_PROFILE, "config/fastdds-kinect.xml"],
+        ),
         (
             os.path.join("share", "ament_index", "resource_index", "packages"),
             ["resource/" + PACKAGE_NAME],

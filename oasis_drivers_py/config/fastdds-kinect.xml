@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (C) 2026 Garrett Brown. SPDX-License-Identifier: Apache-2.0 -->
+<profiles xmlns="http://www.eprosima.com">
+  <participant profile_name="oasis_kinect" is_default_profile="true">
+    <rtps>
+      <!-- Fast DDS uses twice the socket buffer for its shared-memory segment.
+           32 MiB accommodates concurrent HD depth and color frame fragments. -->
+      <sendSocketBufferSize>16777216</sendSocketBufferSize>
+      <propertiesPolicy>
+        <properties>
+          <!-- Fleet services ship their ROS message definitions locally. -->
+          <property>
+            <name>fastdds.type_propagation</name>
+            <value>registration_only</value>
+          </property>
+        </properties>
+      </propertiesPolicy>
+    </rtps>
+  </participant>
+</profiles>

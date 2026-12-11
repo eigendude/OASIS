@@ -46,8 +46,9 @@ def test_device_indices_include_unavailable_and_cpu_devices() -> None:
 
 
 @pytest.mark.parametrize(("device", "method"), [(None, "cpu"), (2, "opencl")])
+@pytest.mark.parametrize("profile", ["", "/share/fastdds.xml", "/custom.xml"])
 def test_nas_launch_loads_one_bridge_with_selected_backends(
-    device: int | None, method: str
+    device: int | None, method: str, profile: str
 ) -> None:
     launch_path: Path = Path(__file__).parents[1] / "launch" / "drivers_launch.py"
     generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
@@ -56,6 +57,12 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
     prefix: str = "oasis_drivers.launch.driver_descriptions"
     with (
         patch.object(SmarthomeConfig, "HOSTNAME", "cinder"),
+        patch.dict(
+            "os.environ",
+            FASTDDS_DEFAULT_PROFILES_FILE=profile,
+            FASTRTPS_DEFAULT_PROFILES_FILE="",
+        ),
+        patch(f"{prefix}.get_package_share_directory", return_value="/share"),
         patch(f"{prefix}.kinect_opencl_device", return_value=device),
         patch(f"{prefix}.Node") as standalone,
         patch(f"{prefix}.ComposableNode") as component,
@@ -68,6 +75,13 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
     )
     container.assert_called_once()
     assert container.call_args.kwargs["name"] == "camera_container_nas"
+    environment: dict[str, str] = container.call_args.kwargs["additional_env"]
+    if profile == "/custom.xml":
+        assert "FASTDDS_DEFAULT_PROFILES_FILE" not in environment
+    else:
+        assert (
+            environment["FASTDDS_DEFAULT_PROFILES_FILE"] == "/share/fastdds-kinect.xml"
+        )
     assert container.call_args.kwargs["composable_node_descriptions"] == [
         component.return_value
     ]

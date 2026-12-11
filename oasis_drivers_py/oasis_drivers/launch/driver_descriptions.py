@@ -8,9 +8,12 @@
 #
 ################################################################################
 
+import os
+from pathlib import Path
 from typing import Any
 from typing import Optional
 
+from ament_index_python import get_package_share_directory
 from launch.launch_description import LaunchDescription
 from launch_ros.actions import ComposableNodeContainer
 from launch_ros.actions import Node
@@ -118,6 +121,7 @@ class DriverDescriptions:
         log_level: Optional[str] = None,
         launch_prefix: Optional[str] = None,
         container_name: Optional[str] = None,
+        has_kinect: bool = False,
     ) -> None:
         if not composable_nodes:
             return
@@ -146,6 +150,19 @@ class DriverDescriptions:
             for configured_log_level in effective_log_levels:
                 container_arguments.extend(["--log-level", configured_log_level])
 
+        environment: dict[str, str] = {
+            "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
+        }
+        if has_kinect:
+            share: Path = Path(get_package_share_directory(PYTHON_PACKAGE_NAME))
+            profile: str | None = os.environ.get(
+                "FASTDDS_DEFAULT_PROFILES_FILE"
+            ) or os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE")
+            if not profile or Path(profile) == share / "fastdds.xml":
+                environment["FASTDDS_DEFAULT_PROFILES_FILE"] = str(
+                    share / "fastdds-kinect.xml"
+                )
+
         driver_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
             name=resolved_container_name,
@@ -155,9 +172,7 @@ class DriverDescriptions:
             output_format="{line}",
             prefix=launch_prefix,
             arguments=container_arguments,
-            additional_env={
-                "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
-            },
+            additional_env=environment,
             composable_node_descriptions=composable_nodes,
         )
         ld.add_action(driver_container)
