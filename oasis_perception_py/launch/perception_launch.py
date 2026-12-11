@@ -301,7 +301,9 @@ def generate_launch_description() -> LaunchDescription:
                 executable="pose_landmarker",
                 name="pose_landmarker_hallway_hd",
                 output="screen",
-                parameters=[{"lazy_input": True, "landmarks_only": True}],
+                parameters=[
+                    {"lazy_input": True, "landmarks_only": True, "use_lite_model": True}
+                ],
                 remappings=[("image", "pose_input/image_color_rect")],
             )
         )

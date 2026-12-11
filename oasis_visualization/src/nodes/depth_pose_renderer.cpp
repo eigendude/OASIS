@@ -30,9 +30,12 @@ using namespace std::chrono_literals;
 
 namespace
 {
-// A 30 Hz camera spans five capture intervals in 150 ms. Keep a few more
-// results so early or out-of-order inference cannot hide a compatible pose
-constexpr size_t POSE_HISTORY = 8;
+// Bound retained HD buffers even if the source overruns the render thread
+constexpr size_t MAX_BUFFERED_IMAGES = 10;
+// Cover the display delay and the grace period at up to 30 pose results/s
+constexpr size_t POSE_HISTORY = 16;
+// Half of one 15 Hz color interval, for matching independent depth and RGB
+constexpr auto MAX_POSE_LEAD = 34ms;
 constexpr auto DEMAND_INTERVAL = 200ms;
 
 std::chrono::nanoseconds CaptureTime(const builtin_interfaces::msg::Time& stamp)
@@ -52,6 +55,9 @@ public:
     m_maxAge = std::chrono::milliseconds{declare_parameter<int>("max_pose_age_ms", 150)};
     if (m_maxAge < 0ms)
       throw std::invalid_argument("max_pose_age_ms must be nonnegative");
+    m_delay = std::chrono::milliseconds{declare_parameter<int>("presentation_delay_ms", 85)};
+    if (m_delay < 0ms || m_delay > 250ms)
+      throw std::invalid_argument("presentation_delay_ms must be between 0 and 250");
     m_output = image_transport::create_publisher(*this, "pose_image", rclcpp::QoS(1));
     m_demand = create_wall_timer(DEMAND_INTERVAL, [this] { UpdateSubscriptions(); });
     m_worker = std::thread([this] { RenderFrames(); });
@@ -71,6 +77,14 @@ private:
   using Image = sensor_msgs::msg::Image;
   using Poses = oasis_msgs::msg::PoseLandmarksArray;
 
+  using Clock = std::chrono::steady_clock;
+
+  struct BufferedImage
+  {
+    Clock::time_point due;
+    Image::UniquePtr image;
+  };
+
   struct Overlay
   {
     std::chrono::nanoseconds stamp;
@@ -87,7 +101,7 @@ private:
         m_images.reset();
         m_poses.reset();
         std::lock_guard lock(m_mutex);
-        m_pending.reset();
+        m_imagesByDeadline.clear();
         m_overlays.clear();
       }
     }
@@ -96,21 +110,27 @@ private:
       const auto qos = rclcpp::QoS(1).best_effort();
       m_poses = create_subscription<Poses>("pose_landmarks", qos,
                                            [this](Poses::ConstSharedPtr msg) { SavePose(*msg); });
-      m_images = create_subscription<Image>("image", qos,
-                                            [this](Image::UniquePtr image)
-                                            {
-                                              {
-                                                std::lock_guard lock(m_mutex);
-                                                m_pending = std::move(image);
-                                              }
-                                              m_ready.notify_one();
-                                            });
+      m_images = create_subscription<Image>(
+          "image", qos,
+          [this](Image::UniquePtr image)
+          {
+            {
+              std::lock_guard lock(m_mutex);
+              // Preserve the oldest deadline under overload
+              if (m_imagesByDeadline.size() == MAX_BUFFERED_IMAGES)
+                m_imagesByDeadline.pop_back();
+              m_imagesByDeadline.push_back({Clock::now() + m_delay, std::move(image)});
+            }
+            m_ready.notify_one();
+          });
     }
   }
 
   void SavePose(const Poses& message)
   {
-    if (message.header.frame_id.empty())
+    // An isolated missed detection must not erase a still-fresh skeleton.
+    // SelectPose expires the last positive result in capture time.
+    if (message.header.frame_id.empty() || message.poses.empty())
       return;
     auto overlay = std::make_shared<Overlay>();
     overlay->stamp = CaptureTime(message.header.stamp);
@@ -131,15 +151,16 @@ private:
   std::shared_ptr<const Overlay> SelectPose(const std_msgs::msg::Header& header) const
   {
     const auto stamp = CaptureTime(header.stamp);
-    std::shared_ptr<const Overlay> newest;
+    std::shared_ptr<const Overlay> closest;
     for (const auto& overlay : m_overlays)
     {
       const auto age = stamp - overlay->stamp;
-      if (overlay->frame == header.frame_id && age >= 0ns && age <= m_maxAge &&
-          (!newest || overlay->stamp > newest->stamp))
-        newest = overlay;
+      if (overlay->frame != header.frame_id || age < -MAX_POSE_LEAD || age > m_maxAge)
+        continue;
+      if (!closest || std::chrono::abs(age) < std::chrono::abs(stamp - closest->stamp))
+        closest = overlay;
     }
-    return newest;
+    return closest;
   }
 
   void RenderFrames()
@@ -150,10 +171,23 @@ private:
       std::shared_ptr<const Overlay> overlay;
       {
         std::unique_lock lock(m_mutex);
-        m_ready.wait(lock, [this] { return m_stopping || m_pending; });
+        m_ready.wait(lock, [this] { return m_stopping || !m_imagesByDeadline.empty(); });
         if (m_stopping)
           return;
-        image = std::move(m_pending);
+        const auto now = Clock::now();
+        const auto due = m_imagesByDeadline.front().due;
+        if (now < due)
+        {
+          m_ready.wait_until(lock, due);
+          continue;
+        }
+
+        // After a slow render, submit only the freshest frame that is due
+        do
+        {
+          image = std::move(m_imagesByDeadline.front().image);
+          m_imagesByDeadline.pop_front();
+        } while (!m_imagesByDeadline.empty() && m_imagesByDeadline.front().due <= now);
         overlay = SelectPose(image->header);
       }
 
@@ -186,13 +220,14 @@ private:
   }
 
   std::chrono::milliseconds m_maxAge{};
+  std::chrono::milliseconds m_delay{};
   image_transport::Publisher m_output;
   rclcpp::Subscription<Image>::SharedPtr m_images;
   rclcpp::Subscription<Poses>::SharedPtr m_poses;
   rclcpp::TimerBase::SharedPtr m_demand;
   std::mutex m_mutex;
   std::condition_variable m_ready;
-  Image::UniquePtr m_pending;
+  std::deque<BufferedImage> m_imagesByDeadline;
   std::deque<std::shared_ptr<const Overlay>> m_overlays;
   bool m_stopping{false};
   std::thread m_worker;

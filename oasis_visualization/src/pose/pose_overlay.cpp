@@ -25,9 +25,9 @@ constexpr std::pair<size_t, size_t> CONNECTIONS[]{
     {16, 18}, {16, 20}, {16, 22}, {18, 20}, {11, 23}, {12, 24}, {23, 24}, {23, 25}, {24, 26},
     {25, 27}, {26, 28}, {27, 29}, {28, 30}, {29, 31}, {30, 32}, {27, 31}, {28, 32}};
 
-// Pixel sizes and RGB colors match the existing pose landmarker overlay
+// Stroke width and joint radius are in output pixels. Colors use RGB order.
 constexpr int JOINT_RADIUS = 4;
-constexpr int LIMB_THICKNESS = 2;
+constexpr int LIMB_THICKNESS = 5;
 const cv::Scalar JOINT_COLOR{255, 138, 0};
 const cv::Scalar LIMB_COLOR{255, 255, 255};
 } // namespace

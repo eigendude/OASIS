@@ -286,10 +286,11 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
     def initialize_detector(self) -> vision.PoseLandmarker:
         # Get model_asset_path as needed
-        model_path = os.path.join(
+        use_lite: bool = self.declare_parameter("use_lite_model", False).value
+        model_path: str = os.path.join(
             get_package_share_directory(PACKAGE_NAME),
             "mediapipe",
-            "pose_landmarker.task",
+            "pose_landmarker_lite.task" if use_lite else "pose_landmarker.task",
         )
         if self._use_gpu and sys.platform.startswith("linux"):
             # The perception service has no graphical login session

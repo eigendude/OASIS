@@ -77,7 +77,7 @@ protected:
         }));
   }
 
-  void Pose(unsigned ms, const std::string& frame, bool visible = true)
+  void Pose(unsigned ms, const std::string& frame, bool visible = true, float x = 0.25f)
   {
     auto msg = std::make_unique<Poses>();
     msg->header.frame_id = frame;
@@ -86,7 +86,7 @@ protected:
     {
       auto& joints = msg->poses.emplace_back().landmarks;
       joints.resize(2);
-      joints[0].x = 0.25f;
+      joints[0].x = x;
       joints[0].y = 0.5f;
       joints[1].x = 0.75f;
       joints[1].y = 0.5f;
@@ -131,6 +131,9 @@ protected:
       EXPECT_EQ(m_rendered->data.at(limb), 255);
       EXPECT_EQ(m_rendered->data.at(limb + 1), 255);
       EXPECT_EQ(m_rendered->data.at(limb + 2), 255);
+      EXPECT_EQ(m_rendered->data.at(limb + 2 * m_rendered->step), 255)
+          << "The white limb must extend at least two pixels either side of its center";
+      EXPECT_EQ(m_rendered->data.at(limb - 2 * m_rendered->step), 255);
       EXPECT_EQ(m_rendered->data.back(), 23);
     }
     else
@@ -154,17 +157,42 @@ TEST_F(DepthPoseRendererTest, DepthAdvancesWithOrWithoutACompatiblePose)
   Connect();
   Frame(90, false);
   Pose(110, "optical");
-  Frame(100, false);
+  Frame(100, true);
   Frame(120, true);
   Pose(121, "other");
   Frame(125, true);
   Pose(190, "optical", false);
   Frame(130, true);
-  Frame(191, false);
+  Frame(191, true);
   Pose(200, "optical");
   Pose(195, "optical", false);
   Frame(350, true);
   Frame(351, false);
+}
+
+TEST_F(DepthPoseRendererTest, DepthWaitsForLatePoseAndChoosesClosestCapture)
+{
+  Connect();
+  Pose(60, "optical", true, 0.0f);
+  m_images->publish(MakeFrame(100));
+  m_executor.spin_all(1s);
+  std::this_thread::sleep_for(15ms);
+  Pose(105, "optical");
+  ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
+  EXPECT_EQ(m_rendered->header.stamp.nanosec, 100000000u);
+  const auto joint = 16 * m_rendered->step + 16 * 3;
+  EXPECT_EQ(m_rendered->data.at(joint + 1), 138);
+}
+
+TEST_F(DepthPoseRendererTest, BriefMissDoesNotFlashAndDepartedPoseExpires)
+{
+  Connect();
+  Pose(100, "optical");
+  Pose(167, "optical", false);
+  Frame(200, true);
+  Frame(251, false);
+  Pose(400, "optical");
+  Frame(310, false);
 }
 
 TEST_F(DepthPoseRendererTest, InputsFollowReaderAndReconnectWithoutOldSkeleton)
