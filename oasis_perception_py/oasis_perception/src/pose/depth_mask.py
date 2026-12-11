@@ -8,11 +8,12 @@ import numpy as np
 # Maximum height of the depth-masked image sent to the pose detector, in pixels
 INFERENCE_HEIGHT: int = 240
 
+# White point for the Kinect depth preview, in millimeters
+DEPTH_WHITE_MM: int = 4500
 
-def prepare_masked_pose(
-    rgb: np.ndarray, depth_mm: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return full-size masked RGB and a proportional copy for inference."""
+
+def prepare_masked_inference(rgb: np.ndarray, depth_mm: np.ndarray) -> np.ndarray:
+    """Mask invalid depth in RGB and scale proportionally for inference."""
     if depth_mm.dtype != np.uint16 or depth_mm.shape != rgb.shape[:2]:
         raise ValueError(
             "Expected a registered 16-bit depth map matching the color image"
@@ -25,9 +26,15 @@ def prepare_masked_pose(
     width: int
     height, width = depth_mm.shape
     if height <= INFERENCE_HEIGHT:
-        return masked, masked
+        return masked
     size: tuple[int, int] = (
         max(1, width * INFERENCE_HEIGHT // height),
         INFERENCE_HEIGHT,
     )
-    return masked, cv2.resize(masked, size, interpolation=cv2.INTER_AREA)
+    return cv2.resize(masked, size, interpolation=cv2.INTER_AREA)
+
+
+def render_registered_depth(depth_mm: np.ndarray) -> np.ndarray:
+    """Convert depth to a grayscale RGB canvas for colored landmarks."""
+    gray: np.ndarray = cv2.convertScaleAbs(depth_mm, alpha=255.0 / DEPTH_WHITE_MM)
+    return cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)

@@ -27,7 +27,8 @@ from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 from message_filters import ApproximateTimeSynchronizer
 from message_filters import Subscriber
-from oasis_perception.src.pose.depth_mask import prepare_masked_pose
+from oasis_perception.src.pose.depth_mask import prepare_masked_inference
+from oasis_perception.src.pose.depth_mask import render_registered_depth
 from oasis_perception.utils.bounding_box_smoother import BoundingBoxSmoother
 from oasis_perception.utils.pose_drawing import draw_pose_landmarks
 from rclpy.logging import LoggingSeverity
@@ -436,7 +437,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
                         "Expected RGB and registered depth in the same optical frame"
                     )
                 depth_mm: np.ndarray = self._cv_bridge.imgmsg_to_cv2(depth_msg)
-                overlay_rgb, pixels = prepare_masked_pose(pixels, depth_mm)
+                pixels = prepare_masked_inference(pixels, depth_mm)
+                if self._has_pose_image_readers():
+                    overlay_rgb = render_registered_depth(depth_mm)
             elif (
                 self._rgb_overlay
                 and image_format == MediapipeImageFormat.SRGB

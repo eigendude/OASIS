@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import patch
 
+import cv2
 import cv_bridge
 import numpy as np
 import pytest
@@ -204,7 +205,7 @@ def test_gpu_accepts_raw_camera_encodings(
     assert tuple(pixels[0, 0]) == expected
 
 
-def test_masked_pose_preserves_hd_color_and_renders_on_its_source_frame(
+def test_pose_renders_on_registered_depth_with_masked_color_for_inference(
     pose_node: PoseLandmarkerNode,
 ) -> None:
     n: PoseLandmarkerNode = pose_node
@@ -212,6 +213,8 @@ def test_masked_pose_preserves_hd_color_and_renders_on_its_source_frame(
     rgb: np.ndarray = rng.integers(0, 256, (1080, 1920, 3), dtype=np.uint8)
     z: np.ndarray = np.full(rgb.shape[:2], 1800, dtype=np.uint16)
     z[:, :500] = 0
+    z[:, 1100:1500] = 3600
+    z[:, 1500:] = 6000
     color: Image = n._cv_bridge.cv2_to_imgmsg(rgb, encoding="rgb8")
     depth: Image = n._cv_bridge.cv2_to_imgmsg(z, encoding="16UC1")
     color.header.frame_id = depth.header.frame_id = "rgb_optical"
@@ -219,7 +222,12 @@ def test_masked_pose_preserves_hd_color_and_renders_on_its_source_frame(
     n._image_callback(color, depth)
     infer: MediapipeImage = n._detector.detect_async.call_args.args[0]
     assert infer.numpy_view().shape == (240, 426, 3)
-    assert not infer.numpy_view()[:, :109].any()
+    masked: np.ndarray = rgb.copy()
+    masked[z == 0] = 0
+    np.testing.assert_array_equal(
+        infer.numpy_view(),
+        cv2.resize(masked, (426, 240), interpolation=cv2.INTER_AREA),
+    )
     result: Mock = Mock()
     result.pose_landmarks = [[SimpleNamespace(x=0.5, y=0.5, z=0.0)]]
     n._result_callback(result, infer, 1000)
@@ -229,5 +237,7 @@ def test_masked_pose_preserves_hd_color_and_renders_on_its_source_frame(
     actual: np.ndarray = n._cv_bridge.imgmsg_to_cv2(output)
     assert actual.shape == rgb.shape and output.header == color.header
     assert not actual[:50, :500].any()
-    assert np.array_equal(actual[:50, 500:], rgb[:50, 500:])
+    assert np.all(actual[:50, 500:1100] == 102)
+    assert np.all(actual[:50, 1100:1500] == 204)
+    assert np.all(actual[:50, 1500:] == 255)
     assert actual[540, 960].tolist() == [255, 138, 0]
