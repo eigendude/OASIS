@@ -129,6 +129,9 @@ class CameraConfig:
     # Optional camera_ros JPEG encoder (software or v4l2)
     jpeg_backend: str | None = None
 
+    # Publish on-demand Kinect Viridis depth views and the native pose overlay
+    publish_viridis: bool = False
+
     def image_size_list(self) -> list[int]:
         """Return the immutable image dimensions in the driver API format"""
 

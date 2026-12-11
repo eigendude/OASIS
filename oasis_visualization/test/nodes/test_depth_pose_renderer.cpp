@@ -1,0 +1,217 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#include <algorithm>
+#include <chrono>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include <ament_index_cpp/has_resource.hpp>
+#include <gtest/gtest.h>
+#include <oasis_msgs/msg/pose_landmarks_array.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_components/component_manager.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
+#include <sensor_msgs/msg/image.hpp>
+
+namespace
+{
+using Image = sensor_msgs::msg::Image;
+using Poses = oasis_msgs::msg::PoseLandmarksArray;
+using namespace std::chrono_literals;
+
+class DepthPoseRendererTest : public testing::Test
+{
+protected:
+  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void TearDownTestSuite() { rclcpp::shutdown(); }
+
+  void SetUp() override
+  {
+    const auto resources = m_manager.get_component_resources("oasis_visualization");
+    const auto component =
+        std::find_if(resources.begin(), resources.end(), [](const auto& resource)
+                     { return resource.first == "oasis_visualization::DepthPoseRenderer"; });
+    ASSERT_NE(component, resources.end()) << "DepthPoseRenderer must be loadable in a container";
+    const auto factory = m_manager.create_component_factory(*component);
+    ASSERT_TRUE(factory);
+    rclcpp::NodeOptions options;
+    options.use_intra_process_comms(true);
+    options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test"});
+    m_renderer = factory->create_node_instance(options);
+    m_executor.add_node(m_renderer.get_node_base_interface());
+    m_executor.add_node(m_camera);
+    m_images = m_camera->create_publisher<Image>("image", rclcpp::QoS(1).best_effort());
+    m_poses = m_camera->create_publisher<Poses>("pose_landmarks", 1);
+  }
+
+  template<typename Predicate>
+  bool SpinUntil(Predicate ready)
+  {
+    const auto deadline = std::chrono::steady_clock::now() + 4s;
+    do
+    {
+      m_executor.spin_some();
+      if (ready())
+        return true;
+      std::this_thread::sleep_for(2ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+  }
+
+  void Connect()
+  {
+    m_output = m_camera->create_subscription<Image>(
+        "pose_image", 1, [this](Image::ConstSharedPtr image) { m_rendered = std::move(image); });
+    ASSERT_TRUE(SpinUntil(
+        [this]
+        {
+          return m_images->get_intra_process_subscription_count() == 1 &&
+                 m_poses->get_intra_process_subscription_count() == 1;
+        }));
+  }
+
+  void Pose(unsigned ms, const std::string& frame, bool visible = true)
+  {
+    auto msg = std::make_unique<Poses>();
+    msg->header.frame_id = frame;
+    msg->header.stamp.nanosec = ms * 1000000;
+    if (visible)
+    {
+      auto& joints = msg->poses.emplace_back().landmarks;
+      joints.resize(2);
+      joints[0].x = 0.25f;
+      joints[0].y = 0.5f;
+      joints[1].x = 0.75f;
+      joints[1].y = 0.5f;
+    }
+    m_poses->publish(std::move(msg));
+    // Drain discovery notifications and the newly ready intra-process callback
+    m_executor.spin_all(1s);
+  }
+
+  static Image::UniquePtr MakeFrame(unsigned ms)
+  {
+    auto msg = std::make_unique<Image>();
+    msg->header.frame_id = "optical";
+    msg->header.stamp.nanosec = ms * 1000000;
+    msg->encoding = "rgb8";
+    msg->height = 33;
+    msg->width = 65;
+    msg->step = 200;
+    msg->data.assign(msg->height * msg->step, 23);
+    return msg;
+  }
+
+  void Frame(unsigned ms, bool skeleton)
+  {
+    SCOPED_TRACE(ms);
+    auto msg = MakeFrame(ms);
+    const auto header = msg->header;
+    const auto* pixels = msg->data.data();
+    m_rendered.reset();
+    m_images->publish(std::move(msg));
+    ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
+    EXPECT_EQ(m_rendered->header, header);
+    if (m_images->get_intra_process_subscription_count() == 1)
+      EXPECT_EQ(m_rendered->data.data(), pixels) << "Sole intra-process owner can draw in place";
+    const size_t joint = 16 * m_rendered->step + 16 * 3;
+    const size_t limb = 16 * m_rendered->step + 32 * 3;
+    if (skeleton)
+    {
+      EXPECT_EQ(m_rendered->data.at(joint), 255);
+      EXPECT_EQ(m_rendered->data.at(joint + 1), 138);
+      EXPECT_EQ(m_rendered->data.at(joint + 2), 0);
+      EXPECT_EQ(m_rendered->data.at(limb), 255);
+      EXPECT_EQ(m_rendered->data.at(limb + 1), 255);
+      EXPECT_EQ(m_rendered->data.at(limb + 2), 255);
+      EXPECT_EQ(m_rendered->data.back(), 23);
+    }
+    else
+      EXPECT_TRUE(std::all_of(m_rendered->data.begin(), m_rendered->data.end(),
+                              [](auto v) { return v == 23; }));
+  }
+
+  rclcpp_components::ComponentManager m_manager;
+  rclcpp_components::NodeInstanceWrapper m_renderer;
+  std::shared_ptr<rclcpp::Node> m_camera = std::make_shared<rclcpp::Node>(
+      "camera", "/depth_pose_test", rclcpp::NodeOptions().use_intra_process_comms(true));
+  rclcpp::executors::SingleThreadedExecutor m_executor;
+  rclcpp::Publisher<Image>::SharedPtr m_images;
+  rclcpp::Publisher<Poses>::SharedPtr m_poses;
+  rclcpp::Subscription<Image>::SharedPtr m_output;
+  Image::ConstSharedPtr m_rendered;
+};
+
+TEST_F(DepthPoseRendererTest, DepthAdvancesWithOrWithoutACompatiblePose)
+{
+  Connect();
+  Frame(90, false);
+  Pose(110, "optical");
+  Frame(100, false);
+  Frame(120, true);
+  Pose(121, "other");
+  Frame(125, true);
+  Pose(190, "optical", false);
+  Frame(130, true);
+  Frame(191, false);
+  Pose(200, "optical");
+  Pose(195, "optical", false);
+  Frame(350, true);
+  Frame(351, false);
+}
+
+TEST_F(DepthPoseRendererTest, InputsFollowReaderAndReconnectWithoutOldSkeleton)
+{
+  EXPECT_EQ(m_images->get_subscription_count(), 0u);
+  EXPECT_EQ(m_poses->get_subscription_count(), 0u);
+  Connect();
+  Pose(100, "optical");
+  Frame(101, true);
+  m_output.reset();
+  ASSERT_TRUE(SpinUntil(
+      [this]
+      {
+        return m_images->get_subscription_count() == 0 && m_poses->get_subscription_count() == 0;
+      }));
+  Connect();
+  Frame(105, false);
+}
+
+TEST_F(DepthPoseRendererTest, AnotherReaderRetainsOriginalViridisPixels)
+{
+  Connect();
+  Image::ConstSharedPtr original;
+  auto other = m_camera->create_subscription<Image>("image", rclcpp::QoS(1).best_effort(),
+                                                    [&original](Image::ConstSharedPtr frame)
+                                                    { original = std::move(frame); });
+  Pose(100, "optical");
+  Frame(101, true);
+  ASSERT_TRUE(original);
+  EXPECT_TRUE(
+      std::all_of(original->data.begin(), original->data.end(), [](auto v) { return v == 23; }));
+}
+
+TEST_F(DepthPoseRendererTest, CompressedReaderAloneRequestsAndReceivesFrames)
+{
+  if (!ament_index_cpp::is_resource_available("packages", "compressed_image_transport"))
+    GTEST_SKIP() << "Compressed transport plugin unavailable";
+  using Compressed = sensor_msgs::msg::CompressedImage;
+  Compressed::ConstSharedPtr result;
+  auto reader = m_camera->create_subscription<Compressed>(
+      "pose_image/compressed", 1,
+      [&result](Compressed::ConstSharedPtr frame) { result = std::move(frame); });
+  ASSERT_TRUE(SpinUntil([this] { return m_images->get_intra_process_subscription_count() == 1; }));
+  m_images->publish(MakeFrame(10));
+  ASSERT_TRUE(SpinUntil([&result] { return result != nullptr; }));
+  EXPECT_EQ(result->header.frame_id, "optical");
+  EXPECT_EQ(result->header.stamp.nanosec, 10000000u);
+  EXPECT_FALSE(result->data.empty());
+}
+} // namespace

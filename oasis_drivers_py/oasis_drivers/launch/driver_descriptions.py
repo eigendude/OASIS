@@ -359,11 +359,16 @@ class DriverDescriptions:
     #
 
     @staticmethod
-    def add_kinect_v2(composable_nodes: list[ComposableNode], zone_id: str) -> None:
+    def add_kinect_v2(
+        composable_nodes: list[ComposableNode],
+        zone_id: str,
+        publish_viridis: bool = False,
+    ) -> None:
         device: int | None = kinect_opencl_device()
         method: str = "cpu" if device is None else "opencl"
         parameters: dict[str, str | int] = {
             "base_name": zone_id,
+            "publish_viridis": publish_viridis,
             "depth_method": method,
             "reg_method": method,
         }
@@ -376,8 +381,45 @@ class DriverDescriptions:
                 plugin="kinect2_bridge::Kinect2BridgeComponent",
                 name=f"kinect2_bridge_{zone_id}",
                 parameters=[parameters],
+                extra_arguments=[{"use_intra_process_comms": publish_viridis}],
             )
         )
+
+        if publish_viridis:
+            # The HD depth is registered to rectified RGB. Resize in that same
+            # optical frame for inference, preserving normalized joint coordinates.
+            composable_nodes.append(
+                ComposableNode(
+                    namespace=f"/{ROS_NAMESPACE}/{zone_id}",
+                    package="image_proc",
+                    plugin="image_proc::ResizeNode",
+                    name="resize_pose_color",
+                    remappings=[
+                        ("image/image_raw", "qhd/image_color_rect"),
+                        ("resize/image_raw", "hd/pose_input/image_color_rect"),
+                    ],
+                    parameters=[{"scale_width": 0.5, "scale_height": 0.5}],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
+            )
+            composable_nodes.extend(
+                ComposableNode(
+                    namespace=f"/{ROS_NAMESPACE}/{zone_id}/{resolution}",
+                    package="oasis_visualization",
+                    plugin="oasis_visualization::DepthPoseRenderer",
+                    name="depth_pose_renderer",
+                    remappings=[("image", "image_depth_rect_viridis")],
+                    parameters=[
+                        {
+                            "pose_image.ffmpeg.cv_bridge_target_format": "rgb8",
+                            "pose_image.ffmpeg.encoder": "h264_vaapi",
+                            "pose_image.ffmpeg.vaapi_rgb_conversion": True,
+                        }
+                    ],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
+                for resolution in ("sd", "hd")
+            )
 
     #
     # MMC5983MA 3-axis magnetometer driver

@@ -213,6 +213,7 @@ def get_host_hardware_config(
             cameras=(
                 CameraConfig(
                     implementation=CameraImplementation.KINECT_V2,
+                    publish_viridis=True,
                 ),
             )
         )

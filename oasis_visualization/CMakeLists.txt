@@ -26,12 +26,36 @@ endif()
 #
 
 find_package(ament_cmake REQUIRED)
+find_package(image_transport REQUIRED)
+find_package(oasis_msgs REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(Threads REQUIRED)
+
+# Depth-driven pose overlay for colorized camera images
+add_library(depth_pose_visualizer_component SHARED
+  src/nodes/depth_pose_renderer.cpp
+  src/pose/pose_overlay.cpp
+)
+target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
+target_include_directories(depth_pose_visualizer_component PRIVATE src)
+target_link_libraries(depth_pose_visualizer_component PRIVATE
+  image_transport::image_transport
+  ${oasis_msgs_TARGETS}
+  ${OpenCV_LIBRARIES}
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${sensor_msgs_TARGETS}
+  Threads::Threads
+)
+rclcpp_components_register_node(depth_pose_visualizer_component
+  PLUGIN "oasis_visualization::DepthPoseRenderer"
+  EXECUTABLE depth_pose_renderer_node
+)
+install(TARGETS depth_pose_visualizer_component LIBRARY DESTINATION lib)
 
 # cockpit renderer shared library
 add_library(cockpit_renderer SHARED
@@ -216,6 +240,18 @@ ament_export_dependencies(OpenCV
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_index_cpp REQUIRED)
+
+  ament_add_gtest(test_depth_pose_renderer test/nodes/test_depth_pose_renderer.cpp)
+  if(TARGET test_depth_pose_renderer)
+    target_link_libraries(test_depth_pose_renderer
+      ament_index_cpp::ament_index_cpp
+      ${oasis_msgs_TARGETS}
+      rclcpp::rclcpp
+      rclcpp_components::component_manager
+      ${sensor_msgs_TARGETS}
+    )
+  endif()
 
   ament_add_gtest(test_estop_visualizer test/estop/test_estop_visualizer.cpp)
   target_link_libraries(test_estop_visualizer estop_renderer)

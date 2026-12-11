@@ -82,17 +82,33 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
         assert (
             environment["FASTDDS_DEFAULT_PROFILES_FILE"] == "/share/fastdds-kinect.xml"
         )
-    assert container.call_args.kwargs["composable_node_descriptions"] == [
-        component.return_value
-    ]
-    component.assert_called_once()
-    assert component.call_args.kwargs["package"] == "kinect2_bridge"
     assert (
-        component.call_args.kwargs["plugin"] == "kinect2_bridge::Kinect2BridgeComponent"
+        container.call_args.kwargs["composable_node_descriptions"]
+        == [component.return_value] * 4
     )
-    assert component.call_args.kwargs["namespace"] == "oasis"
-    assert component.call_args.kwargs["name"] == "kinect2_bridge_hallway"
-    settings: dict[str, str | int] = component.call_args.kwargs["parameters"][0]
+    bridge, resize, sd, hd = [call.kwargs for call in component.call_args_list]
+    assert resize["plugin"] == "image_proc::ResizeNode"
+    assert resize["remappings"] == [
+        ("image/image_raw", "qhd/image_color_rect"),
+        ("resize/image_raw", "hd/pose_input/image_color_rect"),
+    ]
+    assert resize["parameters"] == [{"scale_width": 0.5, "scale_height": 0.5}]
+    for renderer, resolution in ((sd, "sd"), (hd, "hd")):
+        assert renderer["package"] == "oasis_visualization"
+        assert renderer["plugin"] == "oasis_visualization::DepthPoseRenderer"
+        assert renderer["namespace"] == f"/oasis/hallway/{resolution}"
+        assert renderer["remappings"] == [("image", "image_depth_rect_viridis")]
+        assert (
+            renderer["extra_arguments"]
+            == bridge["extra_arguments"]
+            == [{"use_intra_process_comms": True}]
+        )
+    assert bridge["package"] == "kinect2_bridge"
+    assert bridge["plugin"] == "kinect2_bridge::Kinect2BridgeComponent"
+    assert bridge["namespace"] == "oasis"
+    assert bridge["name"] == "kinect2_bridge_hallway"
+    settings: dict[str, str | int] = bridge["parameters"][0]
+    assert settings["publish_viridis"] is True
     assert settings["base_name"] == "hallway"
     assert settings["depth_method"] == settings["reg_method"] == method
     assert settings.get("depth_device") == settings.get("reg_device") == device
