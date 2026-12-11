@@ -205,39 +205,57 @@ def test_gpu_accepts_raw_camera_encodings(
     assert tuple(pixels[0, 0]) == expected
 
 
+@pytest.mark.parametrize("encoding", ["rgb8", "bgr8"])
+@pytest.mark.parametrize("use_gpu", [False, True])
 def test_pose_renders_on_registered_depth_with_masked_color_for_inference(
     pose_node: PoseLandmarkerNode,
+    encoding: str,
+    use_gpu: bool,
 ) -> None:
     n: PoseLandmarkerNode = pose_node
+    n._use_gpu = use_gpu
     rng: np.random.Generator = np.random.default_rng(42)
     rgb: np.ndarray = rng.integers(0, 256, (1080, 1920, 3), dtype=np.uint8)
     z: np.ndarray = np.full(rgb.shape[:2], 1800, dtype=np.uint16)
     z[:, :500] = 0
     z[:, 1100:1500] = 3600
     z[:, 1500:] = 6000
-    color: Image = n._cv_bridge.cv2_to_imgmsg(rgb, encoding="rgb8")
+    source: np.ndarray = (
+        rgb if encoding == "rgb8" else cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    )
+    color: Image = n._cv_bridge.cv2_to_imgmsg(source, encoding=encoding)
     depth: Image = n._cv_bridge.cv2_to_imgmsg(z, encoding="16UC1")
     color.header.frame_id = depth.header.frame_id = "rgb_optical"
     color.header.stamp.sec = depth.header.stamp.sec = 1
     n._image_callback(color, depth)
+    retained_depth: np.ndarray | None = n._stamp_map[1000][1]
+    assert retained_depth is not None
+    assert np.shares_memory(retained_depth, np.frombuffer(depth.data, np.uint16))
     infer: MediapipeImage = n._detector.detect_async.call_args.args[0]
-    assert infer.numpy_view().shape == (240, 426, 3)
+    assert infer.numpy_view().shape == (240, 426, 4 if use_gpu else 3)
     masked: np.ndarray = rgb.copy()
     masked[z == 0] = 0
     np.testing.assert_array_equal(
-        infer.numpy_view(),
+        infer.numpy_view()[:, :, :3],
         cv2.resize(masked, (426, 240), interpolation=cv2.INTER_AREA),
     )
     result: Mock = Mock()
     result.pose_landmarks = [[SimpleNamespace(x=0.5, y=0.5, z=0.0)]]
     n._result_callback(result, infer, 1000)
-    with patch.object(n._pose_image_pub, "publish") as publish:
+    with (
+        patch.object(n._pose_image_pub, "publish") as publish,
+        patch.object(
+            n._cv_bridge,
+            "cv2_to_imgmsg",
+            side_effect=AssertionError("repacked HD pixels"),
+        ),
+    ):
         n._render_pending_image()
     output: Image = publish.call_args.args[0]
     actual: np.ndarray = n._cv_bridge.imgmsg_to_cv2(output)
     assert actual.shape == rgb.shape and output.header == color.header
     assert not actual[:50, :500].any()
-    assert np.all(actual[:50, 500:1100] == 102)
-    assert np.all(actual[:50, 1100:1500] == 204)
-    assert np.all(actual[:50, 1500:] == 255)
+    assert np.all(actual[:50, 500:1100] == [42, 120, 142])
+    assert np.all(actual[:50, 1100:1500] == [122, 209, 81])
+    assert np.all(actual[:50, 1500:] == [253, 231, 37])
     assert actual[540, 960].tolist() == [255, 138, 0]

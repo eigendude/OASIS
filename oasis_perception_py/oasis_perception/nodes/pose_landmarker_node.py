@@ -10,6 +10,7 @@
 
 import os
 import sys
+from array import array
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any
@@ -102,14 +103,14 @@ class PreparedFrame:
     header: Original ROS header used for publishing result messages
     image_msg: Source image backing any zero-copy NumPy or MediaPipe views
     mp_image: MediaPipe image in an encoding accepted by the detector
-    overlay_rgb: Writable RGB pixels owned by this frame when drawing in RGB
+    overlay_source: Owned RGB canvas or a registered depth view retained until rendering
     """
 
     timestamp_ms: int
     header: HeaderMsg
     image_msg: ImageMsg | CompressedImageMsg
     mp_image: MediapipeImage
-    overlay_rgb: np.ndarray | None
+    overlay_source: np.ndarray | None
 
 
 @dataclass
@@ -118,7 +119,7 @@ class RenderJob:
     Annotated pose image render work queued outside the detector result path.
 
     result: MediaPipe pose result used for landmark overlay drawing
-    image: Owned RGB pixels or MediaPipe callback image for this timestamp
+    image: RGB canvas, registered depth view or MediaPipe image for this timestamp
     header: Original ROS header used for the annotated image message
     """
 
@@ -425,11 +426,11 @@ class PoseLandmarkerNode(rclpy.node.Node):
             return None
 
         try:
-            image_format, pixels = self._mediapipe_pixels(image_msg)
-            overlay_rgb: np.ndarray | None = None
+            overlay_source: np.ndarray | None = None
             if depth_msg is not None:
                 if (
-                    image_format != MediapipeImageFormat.SRGB
+                    not isinstance(image_msg, ImageMsg)
+                    or image_msg.encoding not in ("bgr8", "rgb8")
                     or depth_msg.encoding != "16UC1"
                     or depth_msg.header.frame_id != image_msg.header.frame_id
                 ):
@@ -437,19 +438,27 @@ class PoseLandmarkerNode(rclpy.node.Node):
                         "Expected RGB and registered depth in the same optical frame"
                     )
                 depth_mm: np.ndarray = self._cv_bridge.imgmsg_to_cv2(depth_msg)
-                pixels = prepare_masked_inference(pixels, depth_mm)
-                if self._has_pose_image_readers():
-                    overlay_rgb = render_registered_depth(depth_mm)
-            elif (
-                self._rgb_overlay
-                and image_format == MediapipeImageFormat.SRGB
-                and self._has_pose_image_readers()
-            ):
-                # A BGR conversion owns its writable RGB array. A direct RGB
-                # view still shares the source message and needs private storage.
-                if not pixels.flags.owndata or not pixels.flags.writeable:
-                    pixels = pixels.copy()
-                overlay_rgb = pixels
+                color: np.ndarray = self._cv_bridge.imgmsg_to_cv2(image_msg)
+                pixels = prepare_masked_inference(color, depth_mm)
+                image_format = MediapipeImageFormat.SRGB
+                if image_msg.encoding == "bgr8":
+                    if self._use_gpu:
+                        pixels = cv2.cvtColor(pixels, cv2.COLOR_BGR2RGBA)
+                        image_format = MediapipeImageFormat.SRGBA
+                    else:
+                        pixels = cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB)
+                # The view keeps its backing buffer alive across the async callback
+                overlay_source = depth_mm
+            else:
+                image_format, pixels = self._mediapipe_pixels(image_msg)
+                if (
+                    self._rgb_overlay
+                    and image_format == MediapipeImageFormat.SRGB
+                    and self._has_pose_image_readers()
+                ):
+                    if not pixels.flags.owndata or not pixels.flags.writeable:
+                        pixels = pixels.copy()
+                    overlay_source = pixels
             if self._use_gpu and image_format == MediapipeImageFormat.SRGB:
                 # Metal uploads camera frames through a four-channel CVPixelBuffer
                 pixels = cv2.cvtColor(pixels, cv2.COLOR_RGB2RGBA)
@@ -467,7 +476,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
             header=image_msg.header,
             image_msg=image_msg,
             mp_image=mp_image,
-            overlay_rgb=overlay_rgb,
+            overlay_source=overlay_source,
         )
 
     def _submit_prepared_frame(self, frame: PreparedFrame) -> bool:
@@ -483,7 +492,10 @@ class PoseLandmarkerNode(rclpy.node.Node):
             with self._detector_lock:
                 if self._stopping:
                     return False
-                self._stamp_map[frame.timestamp_ms] = (frame.header, frame.overlay_rgb)
+                self._stamp_map[frame.timestamp_ms] = (
+                    frame.header,
+                    frame.overlay_source,
+                )
                 while len(self._stamp_map) > STAMP_MAP_MAX_SIZE:
                     self._stamp_map.pop(next(iter(self._stamp_map)))
                 self._detector.detect_async(frame.mp_image, frame.timestamp_ms)
@@ -628,7 +640,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         with self._detector_lock:
             source = self._stamp_map.pop(timestamp_ms, None)
-        header, overlay_rgb = (
+        header, overlay_source = (
             source
             if source is not None
             else (self._make_header_from_timestamp(timestamp_ms), None)
@@ -637,7 +649,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
         self._publish_pose_messages(result, header)
         self._submit_pending_frame_or_mark_idle()
         self._queue_render_job(
-            result, overlay_rgb if overlay_rgb is not None else output_image, header
+            result,
+            overlay_source if overlay_source is not None else output_image,
+            header,
         )
 
     def _queue_render_job(
@@ -734,7 +748,23 @@ class PoseLandmarkerNode(rclpy.node.Node):
     ) -> None:
         try:
             annotated_image: np.ndarray
-            if isinstance(image, np.ndarray):
+            depth_output: ImageMsg | None = None
+            if isinstance(image, np.ndarray) and image.ndim == 2:
+                # Colorize only the frame selected for display, into its final buffer
+                height, width = image.shape
+                step: int = width * 3
+                depth_output = ImageMsg(
+                    height=height,
+                    width=width,
+                    step=step,
+                    encoding="rgb8",
+                    data=array("B", [0]) * (height * step),
+                )
+                annotated_image = np.ndarray(
+                    shape=(height, width, 3), dtype=np.uint8, buffer=depth_output.data
+                )
+                render_registered_depth(image, annotated_image)
+            elif isinstance(image, np.ndarray):
                 annotated_image = image
             else:
                 pixels: np.ndarray = image.numpy_view()
@@ -779,7 +809,10 @@ class PoseLandmarkerNode(rclpy.node.Node):
 
         # Convert the annotated image back to a ROS Image message
         try:
-            if self._compressed:
+            ros_image_msg: ImageMsg | CompressedImageMsg
+            if depth_output is not None:
+                ros_image_msg = depth_output
+            elif self._compressed:
                 ros_image_msg = self._cv_bridge.cv2_to_compressed_imgmsg(
                     annotated_image
                 )
