@@ -22,6 +22,8 @@ from std_msgs.msg import Header
 def pose_node() -> PoseLandmarkerNode:
     node: PoseLandmarkerNode = object.__new__(PoseLandmarkerNode)
     node._context = Mock()
+    node._depth_worker = None
+    node._latest_depth_overlay = None
     node._use_gpu = False
     node._detector_lock = Lock()
     node._render_lock = Lock()
@@ -227,10 +229,8 @@ def test_pose_renders_on_registered_depth_with_masked_color_for_inference(
     depth: Image = n._cv_bridge.cv2_to_imgmsg(z, encoding="16UC1")
     color.header.frame_id = depth.header.frame_id = "rgb_optical"
     color.header.stamp.sec = depth.header.stamp.sec = 1
+    n._depth_worker = Mock()
     n._image_callback(color, depth)
-    retained_depth: np.ndarray | None = n._stamp_map[1000][1]
-    assert retained_depth is not None
-    assert np.shares_memory(retained_depth, np.frombuffer(depth.data, np.uint16))
     infer: MediapipeImage = n._detector.detect_async.call_args.args[0]
     assert infer.numpy_view().shape == (240, 426, 4 if use_gpu else 3)
     masked: np.ndarray = rgb.copy()
@@ -250,7 +250,8 @@ def test_pose_renders_on_registered_depth_with_masked_color_for_inference(
             side_effect=AssertionError("repacked HD pixels"),
         ),
     ):
-        n._render_pending_image()
+        n._render_depth_image(depth)
+        assert publish.call_count == 1
     output: Image = publish.call_args.args[0]
     actual: np.ndarray = n._cv_bridge.imgmsg_to_cv2(output)
     assert actual.shape == rgb.shape and output.header == color.header
@@ -259,3 +260,20 @@ def test_pose_renders_on_registered_depth_with_masked_color_for_inference(
     assert np.all(actual[:50, 1100:1500] == [122, 209, 81])
     assert np.all(actual[:50, 1500:] == [253, 231, 37])
     assert actual[540, 960].tolist() == [255, 138, 0]
+    assert n._pending_render_job is None
+
+    # Depth keeps its own timestamp and refreshes between detector results.
+    for sec, nsec, frame_id, has_pose in (
+        (1, 150_000_000, "rgb_optical", True),
+        (1, 150_000_001, "rgb_optical", False),
+        (0, 999_999_999, "rgb_optical", False),
+        (1, 10_000_000, "different_optical", False),
+    ):
+        depth.header.stamp.sec = sec
+        depth.header.stamp.nanosec = nsec
+        depth.header.frame_id = frame_id
+        n._render_depth_image(depth)
+        rendered: Image = n._pose_image_pub.publish.call_args.args[0]
+        assert rendered.header == depth.header
+        pixels: np.ndarray = n._cv_bridge.imgmsg_to_cv2(rendered)
+        assert (pixels[540, 960].tolist() == [255, 138, 0]) == has_pose

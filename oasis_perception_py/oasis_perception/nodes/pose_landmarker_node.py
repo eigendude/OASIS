@@ -31,6 +31,7 @@ from message_filters import Subscriber
 from oasis_perception.src.pose.depth_mask import prepare_masked_inference
 from oasis_perception.src.pose.depth_mask import render_registered_depth
 from oasis_perception.utils.bounding_box_smoother import BoundingBoxSmoother
+from oasis_perception.utils.latest_frame_worker import LatestFrameWorker
 from oasis_perception.utils.pose_drawing import draw_pose_landmarks
 from rclpy.logging import LoggingSeverity
 from rclpy.qos import HistoryPolicy
@@ -74,6 +75,9 @@ DEMAND_CHECK_SECONDS = 0.25
 # Maximum color/depth capture skew at the Kinect's 30 Hz depth cadence
 DEPTH_SYNC_SLOP_SECONDS: float = 1.0 / 30
 
+# Maximum capture-time difference for reusing a pose on a newer depth frame
+MAX_DEPTH_POSE_AGE_NS: int = 150_000_000
+
 # Subscribers
 IMAGE_SUB_TOPIC = "image"
 
@@ -94,6 +98,19 @@ NUM_POSES = 5
 STAMP_MAP_MAX_SIZE = 4
 
 
+Box = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class DepthOverlay:
+    """Landmarks and normalized boxes from one color capture in its optical frame."""
+
+    stamp_ns: int
+    frame_id: str
+    result: vision.PoseLandmarkerResult
+    boxes: tuple[Box, ...]
+
+
 @dataclass
 class PreparedFrame:
     """
@@ -103,7 +120,7 @@ class PreparedFrame:
     header: Original ROS header used for publishing result messages
     image_msg: Source image backing any zero-copy NumPy or MediaPipe views
     mp_image: MediaPipe image in an encoding accepted by the detector
-    overlay_source: Owned RGB canvas or a registered depth view retained until rendering
+    overlay_source: Owned RGB canvas for result-driven rendering
     """
 
     timestamp_ms: int
@@ -119,7 +136,7 @@ class RenderJob:
     Annotated pose image render work queued outside the detector result path.
 
     result: MediaPipe pose result used for landmark overlay drawing
-    image: RGB canvas, registered depth view or MediaPipe image for this timestamp
+    image: RGB canvas or MediaPipe image for this timestamp
     header: Original ROS header used for the annotated image message
     """
 
@@ -244,7 +261,7 @@ class PoseLandmarkerNode(rclpy.node.Node):
                 launch_params_filepath=config_path,
             )
             self._pose_image_pub = self._image_transport.advertise(
-                base_topic=pose_topic, queue_size=10
+                base_topic=pose_topic, queue_size=1 if self._depth_topic else 10
             )
         self._pose_landmarks_pub = self.create_publisher(
             PoseLandmarksArrayMsg,
@@ -252,11 +269,16 @@ class PoseLandmarkerNode(rclpy.node.Node):
             qos_profile_default,
         )
         self._render_timer: Timer | None = None
-        if self._publish_pose_image_enabled:
+        if self._publish_pose_image_enabled and not self._depth_topic:
             self._render_timer = self.create_timer(0.01, self._render_pending_image)
 
         # Initialize MediaPipe pose detector for live-stream processing
         self._detector = self.initialize_detector()
+
+        self._latest_depth_overlay: DepthOverlay | None = None
+        self._depth_worker: LatestFrameWorker[ImageMsg] | None = None
+        if self._depth_topic and self._publish_pose_image_enabled:
+            self._depth_worker = LatestFrameWorker(self._render_depth_image)
 
         if self.get_parameter(LAZY_INPUT_PARAM).value:
             self.create_timer(DEMAND_CHECK_SECONDS, self._update_input_demand)
@@ -270,6 +292,9 @@ class PoseLandmarkerNode(rclpy.node.Node):
             )
             color: Subscriber = Subscriber(self, ImageMsg, self._image_topic, qos)
             depth: Subscriber = Subscriber(self, ImageMsg, self._depth_topic, qos)
+            if self._depth_worker is not None:
+                # Share the depth subscription with inference, before pairing with RGB
+                depth.registerCallback(self._depth_worker.submit)
             sync: ApproximateTimeSynchronizer = ApproximateTimeSynchronizer(
                 [color, depth], queue_size=4, slop=DEPTH_SYNC_SLOP_SECONDS
             )
@@ -361,6 +386,8 @@ class PoseLandmarkerNode(rclpy.node.Node):
             self._stopping = True
             self._pending_frame = None
             self._stamp_map.clear()
+        if self._depth_worker is not None:
+            self._depth_worker.stop()
         self._detector.close()
         if self._render_timer is not None:
             self._render_timer.cancel()
@@ -447,8 +474,6 @@ class PoseLandmarkerNode(rclpy.node.Node):
                         image_format = MediapipeImageFormat.SRGBA
                     else:
                         pixels = cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB)
-                # The view keeps its backing buffer alive across the async callback
-                overlay_source = depth_mm
             else:
                 image_format, pixels = self._mediapipe_pixels(image_msg)
                 if (
@@ -647,7 +672,25 @@ class PoseLandmarkerNode(rclpy.node.Node):
         )
 
         self._publish_pose_messages(result, header)
+        if self._depth_worker is not None:
+            # Snapshot the boxes before the next detection updates the smoothers
+            stamp = header.stamp
+            overlay: DepthOverlay | None = None
+            if source is not None and result.pose_landmarks:
+                overlay = DepthOverlay(
+                    stamp.sec * 1_000_000_000 + stamp.nanosec,
+                    header.frame_id,
+                    result,
+                    tuple(
+                        self._bbox_smoothers[i].get_smoothed_box()
+                        for i in range(len(result.pose_landmarks))
+                    ),
+                )
+            with self._render_lock:
+                self._latest_depth_overlay = overlay
         self._submit_pending_frame_or_mark_idle()
+        if self._depth_worker is not None:
+            return
         self._queue_render_job(
             result,
             overlay_source if overlay_source is not None else output_image,
@@ -740,11 +783,40 @@ class PoseLandmarkerNode(rclpy.node.Node):
         self._pose_landmarks_pub.publish(pose_array_msg)
         self._scene_pub.publish(scene_msg)
 
+    def _render_depth_image(self, depth: ImageMsg) -> None:
+        try:
+            if self._stopping or not self._has_pose_image_readers():
+                return
+            if depth.encoding != "16UC1":
+                raise ValueError(
+                    f"Expected registered 16-bit depth, got {depth.encoding}"
+                )
+            with self._render_lock:
+                overlay: DepthOverlay | None = self._latest_depth_overlay
+            stamp = depth.header.stamp
+            stamp_ns: int = stamp.sec * 1_000_000_000 + stamp.nanosec
+            if overlay is not None and (
+                overlay.frame_id != depth.header.frame_id
+                or not 0 <= stamp_ns - overlay.stamp_ns <= MAX_DEPTH_POSE_AGE_NS
+            ):
+                overlay = None
+            self._publish_image(
+                overlay.result if overlay is not None else None,
+                self._cv_bridge.imgmsg_to_cv2(depth),
+                depth.header,
+                boxes=overlay.boxes if overlay is not None else (),
+            )
+        except Exception as err:
+            # A bad frame must not take down the render thread
+            if not self._stopping:
+                self.get_logger().error(f"Failed to render registered depth: {err}")
+
     def _publish_image(
         self,
-        result: vision.PoseLandmarkerResult,
+        result: vision.PoseLandmarkerResult | None,
         image: np.ndarray | MediapipeImage,
         header: HeaderMsg,
+        boxes: tuple[Box, ...] | None = None,
     ) -> None:
         try:
             annotated_image: np.ndarray
@@ -782,11 +854,15 @@ class PoseLandmarkerNode(rclpy.node.Node):
         w: int
         h, w, _ = annotated_image.shape
 
-        for i, landmarks in enumerate(result.pose_landmarks or []):
+        for i, landmarks in enumerate(result.pose_landmarks if result else ()):
             draw_pose_landmarks(annotated_image, landmarks, rgb=self._rgb_overlay)
 
             # Get the last smoothed & padded box in normalized coords
-            x0_n, y0_n, x1_n, y1_n = self._bbox_smoothers[i].get_smoothed_box()
+            x0_n, y0_n, x1_n, y1_n = (
+                boxes[i]
+                if boxes is not None
+                else self._bbox_smoothers[i].get_smoothed_box()
+            )
 
             # Convert to pixel coordinates
             px0: int = int(x0_n * w)
