@@ -39,6 +39,8 @@ from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import ConductorState as ConductorStateMsg
+from oasis_msgs.msg import PeripheralInput as PeripheralInputMsg
+from oasis_msgs.msg import TractionState as TractionStateMsg
 
 
 ################################################################################
@@ -95,6 +97,7 @@ INPUT_STATE_PERIOD_SECS = 0.05
 
 # Publisher
 PUBLISH_CONDUCTOR_STATE = "conductor_state"
+PUBLISH_TRACTION_STATE: str = "traction_state"
 PUBLISH_ESTOP: str = "estop"
 PUBLISH_KID_MODE: str = "kid_mode"
 
@@ -166,6 +169,7 @@ class ConductorManagerNode(rclpy.node.Node):
             self,
             self._station_manager,
             self._park_mode,
+            report_traction=self._publish_traction_state,
         )
         self._wol_manager_input: Optional[WolManager] = WolManager(self, INPUT_HOSTNAME)
         self._wol_manager_vision: Optional[WolManager] = WolManager(
@@ -186,6 +190,16 @@ class ConductorManagerNode(rclpy.node.Node):
                 msg_type=ConductorStateMsg,
                 topic=PUBLISH_CONDUCTOR_STATE,
                 qos_profile=state_qos_profile,
+                event_callbacks=publisher_event_callbacks(),
+            )
+        )
+
+        # A passive observer must never backpressure the controller
+        self._traction_state_pub: rclpy.publisher.Publisher[TractionStateMsg] = (
+            self.create_publisher(
+                msg_type=TractionStateMsg,
+                topic=PUBLISH_TRACTION_STATE,
+                qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
                 event_callbacks=publisher_event_callbacks(),
             )
         )
@@ -312,6 +326,37 @@ class ConductorManagerNode(rclpy.node.Node):
         estop: BoolMsg = BoolMsg()
         estop.data = self._station_input.estop
         self._estop_pub.publish(estop)
+
+        self._publish_traction_state(None, False)
+
+    def _publish_traction_state(
+        self, report: Optional[PeripheralInputMsg], accepted: bool
+    ) -> None:
+        # Publish after the control decision. Failure of diagnostics must not
+        # unwind an input callback or prevent the next watchdog check
+        try:
+            station: StationInput = self._station_input
+            state: TractionStateMsg = TractionStateMsg()
+            state.header = HeaderMsg()
+            state.header.stamp = self.get_clock().now().to_msg()
+            if report is not None:
+                state.input_address = report.address
+                state.input_stamp_ns = (
+                    report.header.stamp.sec * 10**9 + report.header.stamp.nanosec
+                )
+            state.input_accepted = accepted
+            state.mode = station.mode
+            state.estop = station.estop
+            state.awaiting_neutral = station.awaiting_neutral
+            state.requested_command = station.requested_command
+            state.target_voltage = station.target_voltage
+            state.duty_cycle = self._station_manager.motor_duty_cycle
+            state.reverse = station.reverse
+            self._traction_state_pub.publish(state)
+        except Exception as error:
+            self.get_logger().warning(
+                f"Traction telemetry failed: {error}", throttle_duration_sec=5.0
+            )
 
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()

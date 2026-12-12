@@ -453,7 +453,17 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
     node_any._kid_mode_pub = kid_mode_publisher
     estop_publisher: _Publisher = _Publisher()
     node_any._estop_pub = estop_publisher
-    node_any._station_input = SimpleNamespace(kid_mode=kid_mode, estop=not kid_mode)
+    traction_state_publisher: _Publisher = _Publisher()
+    node_any._traction_state_pub = traction_state_publisher
+    node_any._station_input = SimpleNamespace(
+        kid_mode=kid_mode,
+        estop=not kid_mode,
+        mode="kid" if kid_mode else "free",
+        reverse=True,
+        requested_command=-0.5,
+        target_voltage=-3.65,
+        awaiting_neutral=False,
+    )
     node_any._conductor_state_pub = conductor_publisher
     node_any._station_manager = SimpleNamespace(
         supply_voltage=12.3,
@@ -477,6 +487,13 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
 
     assert [msg.data for msg in estop_publisher.messages] == [not kid_mode]
     assert [msg.data for msg in kid_mode_publisher.messages] == [kid_mode]
+    snapshot: Any = traction_state_publisher.messages[0]
+    assert snapshot.mode == ("kid" if kid_mode else "free")
+    assert snapshot.estop == (not kid_mode)
+    assert snapshot.reverse and not snapshot.input_accepted
+    assert snapshot.requested_command == -0.5
+    assert snapshot.target_voltage == -3.65
+    assert snapshot.duty_cycle == -0.4
     assert len(conductor_publisher.messages) == 1
     state: Any = conductor_publisher.messages[0]
     assert state.supply_voltage == pytest.approx(12.3)

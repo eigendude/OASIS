@@ -13,6 +13,7 @@
 #
 
 import time
+from collections.abc import Callable
 from typing import Dict
 from typing import Optional
 
@@ -91,6 +92,9 @@ class StationInput:
         node: rclpy.node.Node,
         station_manager: StationManager,
         park_mode: TrainParkMode,
+        report_traction: Optional[
+            Callable[[Optional[PeripheralInputMsg], bool], None]
+        ] = None,
     ) -> None:
         """
         Initialize resources.
@@ -99,6 +103,9 @@ class StationInput:
         self._node = node
         self._station_manager: StationManager = station_manager
         self._park_mode: TrainParkMode = park_mode
+        self._report_traction = report_traction
+        self._requested_command: float = 0.0
+        self._target_voltage: float = 0.0
 
         # Initialize peripheral state
         self._joysticks: Dict[str, str] = {}
@@ -163,6 +170,28 @@ class StationInput:
         ] = self._node.create_client(
             srv_type=CaptureInputSvc, srv_name=CLIENT_CAPTURE_INPUT
         )
+
+    @property
+    def requested_command(self) -> float:
+        return self._requested_command
+
+    @property
+    def target_voltage(self) -> float:
+        return self._target_voltage
+
+    @property
+    def awaiting_neutral(self) -> bool:
+        return self._awaiting_neutral
+
+    @property
+    def mode(self) -> str:
+        if self._kid_mode:
+            return "kid"
+        if self._park_mode.active:
+            return "park"
+        if self._hold_speed:
+            return "hold"
+        return "free"
 
     @property
     def magnitude(self) -> float:
@@ -288,6 +317,8 @@ class StationInput:
                 self._neutral_deadlines.clear()
                 if self._estop and self._ready:
                     self._magnitude = 0.0
+                    self._requested_command = 0.0
+                    self._target_voltage = 0.0
                     self._station_manager.set_motor_pwm(0.0, self._reverse)
                 if not self._estop:
                     self._estop_release_stamp_ns = stamp_ns
@@ -357,119 +388,125 @@ class StationInput:
         return True
 
     def _on_peripheral_input(self, peripheral_input_msg: PeripheralInputMsg) -> None:
-        if (
+        accepted: bool = (
             peripheral_input_msg.address in self._joysticks
             and self._accept_driver_report(peripheral_input_msg)
-        ):
-            # Look for button states
-            a_button: bool = False
-            x_button: bool = False
-            y_button: bool = False
-            start_button: bool = False
-            select_button: bool = False
-            left_trigger: float = 0.0
-            right_trigger: float = 0.0
-            left_y: float = 0.0
-            right_y: float = 0.0
+        )
+        if accepted:
+            self._apply_driver_report(peripheral_input_msg)
+        if self._ready and self._report_traction is not None:
+            self._report_traction(peripheral_input_msg, accepted)
 
-            for digital_button in peripheral_input_msg.digital_buttons:
-                digital_button_name: str = digital_button.name
-                pressed: bool = True if digital_button.pressed else False
+    def _apply_driver_report(self, peripheral_input_msg: PeripheralInputMsg) -> None:
+        # Look for button states
+        a_button: bool = False
+        x_button: bool = False
+        y_button: bool = False
+        start_button: bool = False
+        select_button: bool = False
+        left_trigger: float = 0.0
+        right_trigger: float = 0.0
+        left_y: float = 0.0
+        right_y: float = 0.0
 
-                if digital_button_name == "a":
-                    a_button = pressed
-                if digital_button_name == "x":
-                    x_button = pressed
-                if digital_button_name == "y":
-                    y_button = pressed
-                if digital_button_name == "start":
-                    start_button = pressed
-                if digital_button_name == "back":
-                    select_button = pressed
+        for digital_button in peripheral_input_msg.digital_buttons:
+            digital_button_name: str = digital_button.name
+            pressed: bool = True if digital_button.pressed else False
 
-            select_changed: bool = self._last_select_button != select_button
-            self._last_select_button = select_button
-            if select_changed and select_button:
-                self._kid_mode = not self._kid_mode
-                self._cancel_park_mode()
-                self._end_cruise()
-                self._stop_train()
-                self._node.get_logger().info(
-                    f"Kid mode {'enabled' if self._kid_mode else 'disabled'}"
-                )
-                return
+            if digital_button_name == "a":
+                a_button = pressed
+            if digital_button_name == "x":
+                x_button = pressed
+            if digital_button_name == "y":
+                y_button = pressed
+            if digital_button_name == "start":
+                start_button = pressed
+            if digital_button_name == "back":
+                select_button = pressed
 
-            if self._kid_mode:
-                for analog_stick in peripheral_input_msg.analog_sticks:
-                    stick_name: str = analog_stick.name
+        select_changed: bool = self._last_select_button != select_button
+        self._last_select_button = select_button
+        if select_changed and select_button:
+            self._kid_mode = not self._kid_mode
+            self._cancel_park_mode()
+            self._end_cruise()
+            self._stop_train()
+            self._node.get_logger().info(
+                f"Kid mode {'enabled' if self._kid_mode else 'disabled'}"
+            )
+            return
 
-                    if stick_name == "leftstick":
-                        left_y = analog_stick.y
-                    elif stick_name == "rightstick":
-                        right_y = analog_stick.y
+        if self._kid_mode:
+            for analog_stick in peripheral_input_msg.analog_sticks:
+                stick_name: str = analog_stick.name
 
-                kid_train_command: float = kid_mode_train_command(
-                    left_y,
-                    right_y,
-                )
-                self._apply_train_command(
-                    kid_train_command,
-                    boost_enabled=False,
-                )
-                return
+                if stick_name == "leftstick":
+                    left_y = analog_stick.y
+                elif stick_name == "rightstick":
+                    right_y = analog_stick.y
 
-            for analog_button in peripheral_input_msg.analog_buttons:
-                analog_button_name: str = analog_button.name
-                analog_magnitude: float = analog_button.magnitude
+            kid_train_command: float = kid_mode_train_command(
+                left_y,
+                right_y,
+            )
+            self._apply_train_command(
+                kid_train_command,
+                boost_enabled=False,
+            )
+            return
 
-                if analog_button_name == "lefttrigger":
-                    left_trigger = analog_magnitude
-                elif analog_button_name == "righttrigger":
-                    right_trigger = analog_magnitude
+        for analog_button in peripheral_input_msg.analog_buttons:
+            analog_button_name: str = analog_button.name
+            analog_magnitude: float = analog_button.magnitude
 
-            self._x_button = x_button
+            if analog_button_name == "lefttrigger":
+                left_trigger = analog_magnitude
+            elif analog_button_name == "righttrigger":
+                right_trigger = analog_magnitude
 
-            # Raw controller trigger command, normalized to [-1, 1]
-            trigger_command: float = right_trigger - left_trigger
-            manual_train_command_active: bool = abs(trigger_command) >= MOTOR_EPSILON
+        self._x_button = x_button
 
-            # Zero train command if A or X buttons are not pressed
-            train_command: float = trigger_command
-            if not a_button and not x_button:
-                train_command = 0.0
+        # Raw controller trigger command, normalized to [-1, 1]
+        trigger_command: float = right_trigger - left_trigger
+        manual_train_command_active: bool = abs(trigger_command) >= MOTOR_EPSILON
 
-            # Toggle hold speed when Y button is pressed
-            if self._last_y_button != y_button:
-                self._last_y_button = y_button
-                if y_button:
-                    self._hold_speed = not self._hold_speed
+        # Zero train command if A or X buttons are not pressed
+        train_command: float = trigger_command
+        if not a_button and not x_button:
+            train_command = 0.0
 
-            if self._last_start_button != start_button:
-                self._last_start_button = start_button
-                if start_button:
-                    self._activate_park_mode()
+        # Toggle hold speed when Y button is pressed
+        if self._last_y_button != y_button:
+            self._last_y_button = y_button
+            if y_button:
+                self._hold_speed = not self._hold_speed
 
-            # Disable hold speed if manual train ownership or park mode is active
-            if a_button or manual_train_command_active or self._park_mode.active:
-                self._person_cruise.cancel()
-                self._hold_speed = False
+        if self._last_start_button != start_button:
+            self._last_start_button = start_button
+            if start_button:
+                self._activate_park_mode()
 
-            if a_button or y_button:
-                self._cancel_park_mode()
+        # Disable hold speed if manual train ownership or park mode is active
+        if a_button or manual_train_command_active or self._park_mode.active:
+            self._person_cruise.cancel()
+            self._hold_speed = False
 
-            if self._park_mode.active:
-                self._end_cruise()
+        if a_button or y_button:
+            self._cancel_park_mode()
+
+        if self._park_mode.active:
+            self._end_cruise()
+            self.update_autonomous_train_control()
+            return
+
+        self._log_boost_change(x_button)
+
+        if self._hold_speed:
+            if not self._person_cruise.active:
                 self.update_autonomous_train_control()
-                return
+            return
 
-            self._log_boost_change(x_button)
-
-            if self._hold_speed:
-                if not self._person_cruise.active:
-                    self.update_autonomous_train_control()
-                return
-
-            self._apply_train_command(train_command, boost_enabled=x_button)
+        self._apply_train_command(train_command, boost_enabled=x_button)
 
     def _apply_hold_speed(self) -> None:
         if not self._hold_speed:
@@ -547,6 +584,8 @@ class StationInput:
 
         # Update magnitude
         self._magnitude = motor_duty_command
+        self._requested_command = command
+        self._target_voltage = target_motor_voltage
 
         previous_logged_duty: Optional[float] = self._last_logged_motor_duty_command
         should_log_train_command: bool = previous_logged_duty is None
@@ -608,11 +647,15 @@ class StationInput:
     def _stop_train(self) -> None:
         self._end_cruise()
         self._magnitude = 0.0
+        self._requested_command = 0.0
+        self._target_voltage = 0.0
         self._reverse = False
         self._last_logged_motor_duty_command = None
 
         self._station_manager.set_motor_direction(False)
         self._station_manager.set_motor_pwm(0.0, False)
+        if self._ready and self._report_traction is not None:
+            self._report_traction(None, False)
 
     def _enable_person_cruise(self) -> None:
         self._hold_speed = True

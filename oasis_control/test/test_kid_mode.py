@@ -416,3 +416,43 @@ def test_overlapping_stops_preserve_latch_and_hold_speed() -> None:
     assert station.estop and station.hold_speed and motor.pwm == 0.0
     station._on_peripheral_input(_input_message([_button("b")]))
     assert station.estop
+
+
+def test_passive_traction_reports_preserve_motor_writes_and_b_latch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(StationInput, "_now_sec", lambda self: 1.0)
+    control, _, baseline = _make_station_input()
+    observed, _, motor = _make_station_input()
+    snapshots: list[tuple[str, bool, float, bool]] = []
+
+    def record(report: PeripheralInputMsg | None, accepted: bool) -> None:
+        if report is not None:
+            snapshots.append(
+                (observed.mode, accepted, observed.requested_command, observed.estop)
+            )
+
+    observed._report_traction = record
+    stamp_ns: int = time.time_ns()
+    for message in (
+        _input_message([_button("a")], [_trigger("righttrigger", 0.5)]),
+        _input_message([_button("b")]),
+        _input_message([_button("b")]),
+        _input_message(),
+        _input_message([_button("b")]),
+        _input_message(),
+        _input_message([_button("y")]),
+        _input_message([_button("start")]),
+        _input_message([_button("back")]),
+    ):
+        stamp_ns += 1_000_000
+        message.header.stamp.sec, message.header.stamp.nanosec = divmod(stamp_ns, 10**9)
+        control._on_peripheral_input(message)
+        observed._on_peripheral_input(message)
+        assert motor.events == baseline.events
+        assert control.estop == observed.estop
+        assert control.mode == observed.mode
+    assert snapshots[0] == ("free", True, 0.5, False)
+    assert snapshots[1:4] == [("free", False, 0.0, True)] * 3
+    assert snapshots[4] == ("free", False, 0.0, False)
+    assert [row[0] for row in snapshots[-3:]] == ["hold", "park", "kid"]

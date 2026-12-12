@@ -174,6 +174,7 @@ class ControlDescriptions:
                 ("set_effect", f"{mcu_node}/set_effect"),
                 ("set_sampling_interval", f"{mcu_node}/set_sampling_interval"),
                 ("supply_voltage", f"{host_id}/supply_voltage"),
+                ("traction_state", f"{host_id}/traction_state"),
                 ("traction_power", f"{host_id}/traction_power"),
                 ("traction_voltage", f"{host_id}/traction_voltage"),
                 ("wol", f"{host_id}/wol"),
