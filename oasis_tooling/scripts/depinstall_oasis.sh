@@ -151,6 +151,9 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       libopenblas-dev
       libopenexr-dev
       libswscale-dev
+
+      # Needed by pluginlib via image_transport
+      libtinyxml2-dev
     )
   fi
 
