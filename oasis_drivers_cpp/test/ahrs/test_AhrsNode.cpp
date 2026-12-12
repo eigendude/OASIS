@@ -124,7 +124,10 @@ protected:
 
 TEST_F(AhrsNodeTest, PublishesDirectionalOrientationsAndTransforms)
 {
-  const rclcpp::NodeOptions options = rclcpp::NodeOptions().parameter_overrides({
+  // Keep transforms from other robots on the ROS domain out of this test
+  rclcpp::NodeOptions options;
+  options.arguments({"--ros-args", "-r", "/tf:=/ahrs_direction_test/tf"});
+  options.parameter_overrides({
       rclcpp::Parameter("mounting_calibration_duration_sec", 0.0),
       rclcpp::Parameter("mounting_min_sample_count", static_cast<std::int64_t>(1)),
   });
@@ -146,7 +149,7 @@ TEST_F(AhrsNodeTest, PublishesDirectionalOrientationsAndTransforms)
       "ahrs/odom", rclcpp::QoS(10).best_effort(),
       [&](const nav_msgs::msg::Odometry& message) { odom_messages.push_back(message); });
   const auto tf_subscription = observer->create_subscription<tf2_msgs::msg::TFMessage>(
-      "/tf", rclcpp::QoS(100).best_effort(),
+      "/ahrs_direction_test/tf", rclcpp::QoS(100).best_effort(),
       [&](const tf2_msgs::msg::TFMessage& message) { tf_messages.push_back(message); });
 
   const auto gravity_publisher =
