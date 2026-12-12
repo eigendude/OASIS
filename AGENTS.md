@@ -1,15 +1,15 @@
 # Agent Guidelines
 
-- When adding a new feature, place the implementation in a subfolder of
-  `src/`, creating the subfolder if necessary, instead of the ROS-based
-  `nodes/` folder
+- Put feature implementations in domain-specific subdirectories. In C++, use
+  `src/<domain>/`. In Python, put `<domain>/` directly under the import
+  package, alongside `nodes/`
 - Avoid simply appending large amounts of code into existing files (often node
   files); prefer organizing new functionality into appropriately named
   subdirectories
 - Using ROS dependencies outside of the `nodes/` folder is barely acceptable
   but should be minimized when possible
 - **Keep new classes generic and reusable**: put algorithm/processing code in
-  `src/<domain>/...` with **no ROS types/logging**; expose a small,
+  domain subdirectories with **no ROS types/logging**. Expose a small,
   ROS-agnostic API (e.g., `Update(sample, dt)`, `GetBias()`, `Reset()`). Only
   the ROS `nodes/` layer should translate to/from messages, manage
   parameters/QoS, and do `RCLCPP_*` logging. If ROS-specific support code is
@@ -18,8 +18,9 @@
   (math/filters/estimators/parsers) that can be reused across drivers and
   nodes; keep ROS glue thin and localized
 - **Separate “core” from “integration”**: put algorithms/state
-  machines/data transforms in `src/<area>/...` with no ROS includes when
-  possible; have `nodes/` only adapt parameters/topics/timers to the core API
+  machines/data transforms in domain subdirectories. Keep ROS dependencies
+  in `nodes/` where possible and use nodes to adapt parameters, topics, and
+  timers to the core API
 - **Stable, message-driven APIs**: design core classes around plain
   inputs/outputs (structs, spans, arrays) that map cleanly to messages; avoid
   parameter-heavy constructors or ROS parameter lookups inside the core
