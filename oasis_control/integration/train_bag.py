@@ -1,0 +1,85 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Exercise actual ROS serialization and rosbag2 offline in the OASIS overlay."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from typing import cast
+from unittest.mock import Mock
+
+from rclpy.node import Node
+from rclpy.serialization import serialize_message
+from rclpy.subscription import MessageInfo
+from rosidl_runtime_py.utilities import get_message
+
+from oasis_control.nodes.train_observer_node import subscribe
+from oasis_control.ros.train_bag import TrainBag
+from oasis_control.ros.train_bag import read_bag
+from oasis_control.train import topics
+from oasis_control.train.record import Record
+
+
+def test_observer_only_subscribes_and_writes_native_samples(tmp_path: Path) -> None:
+    # A strict fake has no publishers, clients or input capture methods
+    node: Mock = Mock(spec_set=["create_subscription"])
+    path: Path = tmp_path / "telemetry"
+    bag: TrainBag = TrainBag(path)
+    stamp: int = 1_797_114_167_662_074_925
+    info: MessageInfo = cast(
+        MessageInfo,
+        {
+            "source_timestamp": stamp,
+            "received_timestamp": stamp + 123,
+            "publication_sequence_number": 99,
+            "publisher_gid": {"data": bytes.fromhex("00ff")},
+        },
+    )
+    try:
+        subscribe(cast(Node, node), bag)
+        assert len(node.create_subscription.call_args_list) == len(topics.TOPICS)
+        for call in node.create_subscription.call_args_list:
+            cls, topic, callback, qos = call.args
+            assert call.kwargs["raw"]
+            assert cls is get_message(topics.TOPICS[topic])
+            sample: Any = cls()
+            if topic == topics.TRACTION:
+                sample.input_stamp_ns = stamp - 50
+                sample.requested_command = -0.5
+                sample.reverse = True
+            callback(serialize_message(sample), info)
+        # Simulate losing power after a raw write but before its receipt
+        bag.writer.write(
+            topics.ESTOP,
+            serialize_message(get_message(topics.TOPICS[topics.ESTOP])(data=True)),
+            stamp + 1,
+        )
+    finally:
+        bag.close()
+
+    records: list[Record] = list(read_bag(path))
+    assert [record.topic for record in records[:-1]] == list(topics.TOPICS)
+    assert all(
+        record.source_ns == stamp
+        and record.dds_received_ns == stamp + 123
+        and record.sequence == 99
+        and record.publisher == "00ff"
+        for record in records[:-1]
+    )
+    state: Record = next(
+        record for record in records if record.topic == topics.TRACTION
+    )
+    assert state.message["input_stamp_ns"] == stamp - 50
+    assert state.message["requested_command"] == -0.5
+    assert state.message["reverse"]
+    assert records[-1].source_ns is None
+    assert records[-1].message == {"data": True}
