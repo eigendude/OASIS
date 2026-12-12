@@ -23,7 +23,9 @@ from rclpy.qos import DurabilityPolicy
 from rclpy.qos import HistoryPolicy
 from rclpy.qos import ReliabilityPolicy
 from std_msgs.msg import Bool as BoolMsg
+from std_msgs.msg import Float32 as Float32Msg
 from std_msgs.msg import Header as HeaderMsg
+from std_srvs.srv import SetBool as SetBoolSvc
 
 from oasis_control.input.park_mode import ParkModeLaunchProfile
 from oasis_control.input.park_mode import TrainParkMode
@@ -204,6 +206,16 @@ class ConductorManagerNode(rclpy.node.Node):
             event_callbacks=publisher_event_callbacks(),
         )
 
+        self._motor_study_active_pub = self.create_publisher(
+            BoolMsg, "motor_study_active", state_qos_profile
+        )
+        self._motor_study_command_sub = self.create_subscription(
+            Float32Msg, "motor_study_command", self._on_motor_study_command, 1
+        )
+        self._motor_study_arm_service = self.create_service(
+            SetBoolSvc, "arm_motor_study", self._on_motor_study_arm
+        )
+
         # Subscriptions
         self._checkerboard_status_sub: rclpy.subscription.Subscription[BoolMsg] = (
             self.create_subscription(
@@ -312,6 +324,30 @@ class ConductorManagerNode(rclpy.node.Node):
         estop: BoolMsg = BoolMsg()
         estop.data = self._station_input.estop
         self._estop_pub.publish(estop)
+        self._motor_study_active_pub.publish(
+            BoolMsg(data=self._station_input.motor_study_active)
+        )
+
+    def _on_motor_study_arm(
+        self, request: SetBoolSvc.Request, response: SetBoolSvc.Response
+    ) -> SetBoolSvc.Response:
+        if request.data:
+            response.success = self._station_input.arm_motor_study()
+            response.message = (
+                "armed" if response.success else "station unavailable for study"
+            )
+        else:
+            self._station_input.stop_motor_study()
+            response.success = True
+            response.message = "disarmed"
+        return response
+
+    def _on_motor_study_command(
+        self, msg: Float32Msg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        self._station_input.update_motor_study_command(
+            msg.data, info["source_timestamp"], bytes(info["publisher_gid"])
+        )
 
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()

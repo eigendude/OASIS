@@ -12,6 +12,7 @@
 # Manager for a LEGO train station's input
 #
 
+import math
 import time
 from typing import Dict
 from typing import Optional
@@ -27,6 +28,7 @@ from oasis_control.input.motor_voltage import MAX_MOTOR_VOLTAGE
 from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
+from oasis_control.lego_models.motor_study import MotorStudyLease
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
@@ -99,6 +101,7 @@ class StationInput:
         self._node = node
         self._station_manager: StationManager = station_manager
         self._park_mode: TrainParkMode = park_mode
+        self._motor_study: MotorStudyLease = MotorStudyLease(COMMAND_TIMEOUT_SEC)
 
         # Initialize peripheral state
         self._joysticks: Dict[str, str] = {}
@@ -189,6 +192,58 @@ class StationInput:
     def estop(self) -> bool:
         return self._estop
 
+    @property
+    def motor_study_active(self) -> bool:
+        return self._motor_study.active
+
+    def arm_motor_study(self) -> bool:
+        now: float = time.monotonic()
+        self._expire_commands(now)
+        if (
+            not self._ready
+            or self._estop
+            or self._awaiting_neutral
+            or self._kid_mode
+            or self._controller_owner
+            or self._park_mode.active
+            or self._hold_speed
+            or self._person_cruise.active
+            or self._magnitude != 0.0
+        ):
+            return False
+        return self._motor_study.arm(now, time.time_ns())
+
+    def stop_motor_study(self) -> None:
+        if self._motor_study.disarm():
+            self._magnitude = 0.0
+            self._station_manager.set_motor_pwm(0.0, self._reverse)
+
+    def update_motor_study_command(
+        self, command: float, published_ns: int, publisher: bytes
+    ) -> None:
+        now: float = time.monotonic()
+        self._expire_commands(now)
+        if not self._motor_study.accept(
+            now, time.time_ns(), published_ns, publisher
+        ):
+            return
+        if (
+            self._estop
+            or self._awaiting_neutral
+            or not math.isfinite(command)
+            or abs(command) > 1.0
+            or (
+                self._magnitude != 0.0
+                and command != 0.0
+                and (command < 0.0) != self._reverse
+            )
+        ):
+            self.stop_motor_study()
+            return
+        self._apply_train_command(
+            command, boost_enabled=False, reverse_when_stopped=self._reverse
+        )
+
     def update_checkerboard_status(
         self,
         checkerboard_visible: bool,
@@ -200,6 +255,8 @@ class StationInput:
             self._node.get_logger().info("Park mode complete; train parked")
 
     def _expire_commands(self, now: float) -> None:
+        if self._motor_study.expired(now):
+            self.stop_motor_study()
         if self._controller_owner and now >= self._controller_deadline:
             self._controller_owner = ""
             if not self._person_cruise.active:
@@ -219,7 +276,12 @@ class StationInput:
 
     def update_autonomous_train_control(self) -> None:
         self.check_command_timeout()
-        if self._estop or self._awaiting_neutral or self._kid_mode:
+        if (
+            self._estop
+            or self._awaiting_neutral
+            or self._kid_mode
+            or self._motor_study.active
+        ):
             return
 
         if self._park_mode.active:
@@ -235,7 +297,7 @@ class StationInput:
         now_sec: float,
         published_ns: int,
     ) -> None:
-        if not self._ready:
+        if not self._ready or self._motor_study.active:
             return
 
         now = time.monotonic()
@@ -317,6 +379,18 @@ class StationInput:
 
         b_down: bool = any(b.name == "b" and b.pressed for b in msg.digital_buttons)
         self._update_estop(address, b_down, previous_stamp > 0, stamp_ns)
+        if self._motor_study.active:
+            # Any deliberate gamepad input revokes autonomous ownership.
+            # Neutral reports from an idle emergency-stop supervisor do not.
+            if (
+                b_down
+                or self._estop
+                or any(b.pressed for b in msg.digital_buttons)
+                or any(abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons)
+                or any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
+            ):
+                self.stop_motor_study()
+            return False
         if (
             not self._ready
             or self._estop
