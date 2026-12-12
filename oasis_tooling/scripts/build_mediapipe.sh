@@ -69,6 +69,7 @@ patches=(
   "${CONFIG_DIRECTORY}/mediapipe/0001-Enable-OpenCV-4.patch"
   "${CONFIG_DIRECTORY}/mediapipe/0002-Enable-monolithic-build.patch"
   "${CONFIG_DIRECTORY}/mediapipe/0003-Fix-zlib-download.patch"
+  "${CONFIG_DIRECTORY}/mediapipe/0006-Fix-pffft-download.patch"
 )
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   patches+=(
