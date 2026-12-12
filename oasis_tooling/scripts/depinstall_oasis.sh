@@ -80,22 +80,39 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     ros-dev-tools
   )
 
-  if [[ -d "${STACK_DIRECTORY}/oasis_drivers_cpp" ]] && \
-     [[ ! -f "${STACK_DIRECTORY}/oasis_drivers_cpp/COLCON_IGNORE" ]]; then
-    # Needed for linking rclcpp
-    APT_PACKAGES+=(
-      # Needed by class_loader via rclcpp_components
-      libconsole-bridge-dev
-      liblttng-ust-dev
-      libspdlog-dev
+  package_enabled() {
+    local directory="${STACK_DIRECTORY}/$1"
+    [[ -d "${directory}" && ! -f "${directory}/COLCON_IGNORE" ]]
+  }
 
-      # Needed by pluginlib via image_transport
+  # Any one package may be the only cache miss. The camera tests also load
+  # OpenCV through compressed_image_transport at runtime.
+  if package_enabled oasis_drivers_cpp || package_enabled oasis_perception_cpp ||
+     package_enabled oasis_visualization; then
+    APT_PACKAGES+=(
+      # Needed by ROS logging, image_transport and its plugins
+      libconsole-bridge-dev
+      libspdlog-dev
       libtinyxml2-dev
+
+      # Needed for custom OpenCV build
+      libavcodec-dev
+      libavformat-dev
+      libavif-dev
+      libavutil-dev
+      libgstreamer-plugins-base1.0-dev
+      libgstreamer1.0-dev
+      libopenblas-dev
+      libopenexr-dev
+      libswscale-dev
     )
   fi
 
-  if [[ -d "${STACK_DIRECTORY}/oasis_msgs" ]] && \
-     [[ ! -f "${STACK_DIRECTORY}/oasis_msgs/COLCON_IGNORE" ]]; then
+  if package_enabled oasis_drivers_cpp; then
+    APT_PACKAGES+=(liblttng-ust-dev)
+  fi
+
+  if package_enabled oasis_msgs; then
     # Needed for ROS message generation
     APT_PACKAGES+=(
       python3-lark
@@ -103,14 +120,8 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     )
   fi
 
-  if [[ -d "${STACK_DIRECTORY}/oasis_perception_cpp" ]] && \
-     [[ ! -f "${STACK_DIRECTORY}/oasis_perception_cpp/COLCON_IGNORE" ]]; then
+  if package_enabled oasis_perception_cpp; then
     APT_PACKAGES+=(
-      # Needed by image_transport and plugins
-      libconsole-bridge-dev
-      libspdlog-dev
-      libtinyxml2-dev
-
       # Needed by Pangolin headers when built with libepoxy
       libepoxy-dev
 
@@ -120,37 +131,6 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       libgles-dev
       libgoogle-glog-dev
       libprotobuf-dev
-
-      # Needed for custom OpenCV build
-      libavcodec-dev
-      libavformat-dev
-      libavif-dev
-      libavutil-dev
-      libgstreamer-plugins-base1.0-dev
-      libgstreamer1.0-dev
-      libopenblas-dev
-      libopenexr-dev
-      libswscale-dev
-    )
-  fi
-
-  if [[ -d "${STACK_DIRECTORY}/oasis_visualization" ]] && \
-     [[ ! -f "${STACK_DIRECTORY}/oasis_visualization/COLCON_IGNORE" ]]; then
-    # Needed for linking rclcpp
-    APT_PACKAGES+=(
-      # Needed by class_loader via rclcpp_components
-      libconsole-bridge-dev
-
-      # Needed for custom OpenCV build
-      libavcodec-dev
-      libavformat-dev
-      libavif-dev
-      libavutil-dev
-      libgstreamer-plugins-base1.0-dev
-      libgstreamer1.0-dev
-      libopenblas-dev
-      libopenexr-dev
-      libswscale-dev
     )
   fi
 
