@@ -65,6 +65,13 @@ class PassageDetector:
     def clear(self) -> bool:
         return self._stable is True and self._candidate is True
 
+    def start_run(self) -> None:
+        """Discard previous lap history while preserving the clear baseline."""
+        if not self.clear:
+            raise ValueError("A study must start with a clear gate")
+        self._entry = None
+        self._previous_entry = None
+
     def update(self, visible: bool, stamp: float) -> Optional[Passage]:
         """Consume a time-ordered detector publication; return a complete pass."""
         if not isfinite(stamp):

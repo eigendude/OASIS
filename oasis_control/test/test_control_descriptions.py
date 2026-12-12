@@ -63,6 +63,8 @@ def test_conductor_measurement_remappings_resolve_under_oasis_station() -> None:
     assert f"/{namespace}/{remappings['power_meter_1']}" == (
         "/oasis/station/power/power_meter_1"
     )
+    for name in ("arm_motor_study", "motor_study_active", "motor_study_command"):
+        assert f"/{namespace}/{remappings[name]}" == f"/oasis/station/{name}"
 
 
 def test_train_hud_manager_remappings_resolve_for_ocean_platform() -> None:

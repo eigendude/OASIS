@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 from typing import cast
 
@@ -466,3 +467,36 @@ def test_zero_hold_duration_is_valid() -> None:
         0.55, 0.2, 0.62, 0.4, 0.0, 0.9, 0.5
     )
     assert validated_park_mode_profile(profile) is profile
+
+
+def test_motor_study_uses_station_voltage_limit_and_stops() -> None:
+    park_mode: TrainParkMode = TrainParkMode(True, _profile())
+    station_input, station_manager = _make_station_input(park_mode)
+    assert station_input.arm_motor_study()
+    station_input.update_motor_study_command(0.5, time.time_ns(), b"study")
+    assert station_input.motor_study_active
+    assert station_manager.pwm == pytest.approx(
+        0.5 * NOMINAL_MOTOR_VOLTAGE * MOTOR_DUTY_CYCLE_PER_VOLT
+    )
+    station_input.stop_motor_study()
+    assert not station_input.motor_study_active
+    assert station_manager.pwm == 0.0
+    station_input.update_motor_study_command(0.5, time.time_ns(), b"study")
+    assert station_manager.pwm == 0.0
+
+
+def test_gamepad_estop_revokes_motor_study() -> None:
+    park_mode: TrainParkMode = TrainParkMode(True, _profile())
+    station_input, station_manager = _make_station_input(park_mode)
+    assert station_input.arm_motor_study()
+    station_input.update_motor_study_command(0.5, time.time_ns(), b"study")
+    assert station_manager.pwm > 0.0
+    message: PeripheralInputMsg = _input_message([_button("b", True)])
+    stamp: int = time.time_ns()
+    message.header.stamp.sec = stamp // 10**9
+    message.header.stamp.nanosec = stamp % 10**9
+    station_input._on_peripheral_input(message)
+    assert station_input.estop
+    assert not station_input.motor_study_active
+    assert station_manager.pwm == 0.0
+    assert not station_input.arm_motor_study()

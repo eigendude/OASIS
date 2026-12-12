@@ -18,12 +18,16 @@ import statistics
 import time
 from pathlib import Path
 from typing import Optional
+from typing import TextIO
 
 import rclpy
+import rclpy.client
 import rclpy.node
+import rclpy.publisher
 import rclpy.qos
 import rclpy.subscription
 import rclpy.task
+import rclpy.timer
 from std_msgs.msg import Bool as BoolMsg
 from std_msgs.msg import Float32 as Float32Msg
 from std_msgs.msg import String as StringMsg
@@ -93,13 +97,13 @@ class MotorStudyNode(rclpy.node.Node):
             or not 0 < abs(self._voltage) <= NOMINAL_MOTOR_VOLTAGE
             or self._studs <= 0
             or min(self._gate_m, self._loop_m, self._current_limit) < 0
+            or (self._current_limit > 0.0 and not self._require_meters)
             or not 0 < self._timeout <= self._run_limit <= 600
             or not 0 < self._camera_timeout <= 5
         ):
             raise ValueError("Invalid motor study parameters (motor_id is required)")
 
         self._detector: PassageDetector = PassageDetector(frames)
-        self._frames: int = frames
         self._started: float = time.monotonic()
         self._run_started: Optional[float] = None
         self._last_pass: float = self._started
@@ -125,11 +129,15 @@ class MotorStudyNode(rclpy.node.Node):
         self.success: bool = False
 
         # All commands use the station's normal voltage conversion and watchdog
-        self._command_pub = self.create_publisher(
-            Float32Msg, "motor_study_command", 1
+        self._command_pub: rclpy.publisher.Publisher[Float32Msg] = (
+            self.create_publisher(Float32Msg, "motor_study_command", 1)
         )
-        self._result_pub = self.create_publisher(StringMsg, "motor_study_result", 10)
-        self._arm_client = self.create_client(SetBoolSvc, "arm_motor_study")
+        self._result_pub: rclpy.publisher.Publisher[StringMsg] = (
+            self.create_publisher(StringMsg, "motor_study_result", 10)
+        )
+        self._arm_client: rclpy.client.Client[
+            SetBoolSvc.Request, SetBoolSvc.Response
+        ] = self.create_client(SetBoolSvc, "arm_motor_study")
         sensor_qos: rclpy.qos.QoSProfile = (
             rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value
         )
@@ -154,9 +162,9 @@ class MotorStudyNode(rclpy.node.Node):
             output or f"motor-study-{time.time_ns()}-{os.getpid()}.csv"
         ).expanduser()
         # Never silently overwrite an earlier motor's measurements
-        self._file = path.open("x", encoding="utf-8", newline="")
+        self._file: TextIO = path.open("x", encoding="utf-8", newline="")
         self._writer: Optional[csv.DictWriter] = None
-        self._timer = self.create_timer(0.05, self._tick)
+        self._timer: rclpy.timer.Timer = self.create_timer(0.05, self._tick)
         self.get_logger().info(f"Motor {self._motor_id}; results: {path}")
 
     @staticmethod
@@ -291,8 +299,7 @@ class MotorStudyNode(rclpy.node.Node):
         self._run_started = now
         self._last_pass = now
         # Establish a new lap baseline instead of using pre-run passages
-        self._detector = PassageDetector(self._frames)
-        self._detector.update(True, self._last_camera_stamp)
+        self._detector.start_run()
         self.get_logger().info("Study recording started")
 
     def _tick(self) -> None:
@@ -365,10 +372,7 @@ class MotorStudyNode(rclpy.node.Node):
             if now - self._armed_at > 1.0:
                 self._finish("conductor arm acknowledgement timed out")
                 return
-            if (
-                self._station_active
-                and self._last_active >= self._armed_at
-            ):
+            if self._station_active and self._last_active >= self._armed_at:
                 self._seen_active = True
                 self._begin(now)
             else:
@@ -441,7 +445,9 @@ class MotorStudyNode(rclpy.node.Node):
             self._writer.writeheader()
         self._writer.writerow(row)
         self._file.flush()
-        self._result_pub.publish(StringMsg(data=json.dumps(row, allow_nan=False)))
+        result: StringMsg = StringMsg()
+        result.data = json.dumps(row, allow_nan=False)
+        self._result_pub.publish(result)
         self.get_logger().info(
             f"Pass {self._count}: occlusion={passage.occlusion_seconds:.3f}s"
         )

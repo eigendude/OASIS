@@ -10,9 +10,12 @@
 
 """Tests for the ROS-independent motor study logic."""
 
+from __future__ import annotations
+
 import pytest
 
 from oasis_control.lego_models.motor_study import MotorStudyLease
+from oasis_control.lego_models.motor_study import Passage
 from oasis_control.lego_models.motor_study import PassageDetector
 
 
@@ -26,7 +29,7 @@ def test_passage_debounce_and_lap() -> None:
     assert detector.update(False, 3.0) is None
     assert detector.update(False, 3.1) is None
     assert detector.update(True, 4.0) is None
-    first = detector.update(True, 4.1)
+    first: Passage | None = detector.update(True, 4.1)
     assert first is not None
     assert first.occlusion_seconds == pytest.approx(1.0)
     assert first.gate_speed(0.2) == pytest.approx(0.2)
@@ -35,7 +38,7 @@ def test_passage_debounce_and_lap() -> None:
     assert detector.update(False, 7.0) is None
     assert detector.update(False, 7.1) is None
     assert detector.update(True, 8.0) is None
-    second = detector.update(True, 8.1)
+    second: Passage | None = detector.update(True, 8.1)
     assert second is not None
     assert second.lap_seconds == pytest.approx(4.0)
     assert second.lap_speed(2.0) == pytest.approx(0.5)
@@ -71,3 +74,22 @@ def test_lease_requires_arm_and_expires() -> None:
     assert lease.arm(1.5, 1_500_000_000)
     assert not lease.accept(1.55, 1_550_000_000, 1_490_000_000, b"a")
     assert lease.accept(1.55, 1_550_000_000, 1_540_000_000, b"b")
+
+
+def test_start_run_preserves_clear_gate_but_discards_old_lap() -> None:
+    detector: PassageDetector = PassageDetector(2)
+    detector.update(True, 1.0)
+    detector.update(True, 1.1)
+    detector.update(False, 2.0)
+    detector.update(False, 2.1)
+    detector.update(True, 3.0)
+    detector.update(True, 3.1)
+    detector.start_run()
+    assert detector.clear
+    detector.update(False, 4.0)
+    detector.update(False, 4.1)
+    detector.update(True, 5.0)
+    passage: Passage | None = detector.update(True, 5.1)
+    assert passage is not None
+    assert passage.occlusion_seconds == pytest.approx(1.0)
+    assert passage.lap_seconds is None

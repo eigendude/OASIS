@@ -27,6 +27,7 @@ def install_test_stubs() -> None:
     _install_geometry_msgs_stub()
     _install_sensor_msgs_stub()
     _install_std_msgs_stub()
+    _install_std_srvs_stub()
     _install_oasis_msgs_stub()
     _install_launch_stub()
     _install_launch_ros_stub()
@@ -884,6 +885,17 @@ def _install_std_msgs_stub() -> None:
     _register_module("std_msgs.msg", std_msgs_msg_module)
 
 
+def _install_std_srvs_stub() -> None:
+    if _module_exists("std_srvs.srv"):
+        return
+    package: ModuleType = _make_package("std_srvs")
+    services: ModuleType = ModuleType("std_srvs.srv")
+    _set_module_attr(services, "SetBool", _ServiceType)
+    _set_module_attr(package, "srv", services)
+    _register_module("std_srvs", package)
+    _register_module("std_srvs.srv", services)
+
+
 def _install_oasis_msgs_stub() -> None:
     if (
         _module_exists("oasis_msgs")
@@ -1106,6 +1118,7 @@ def _install_rclpy_stub() -> None:
     _set_module_attr(rclpy_service_module, "Service", _Service)
     _set_module_attr(rclpy_subscription_module, "Subscription", _Subscription)
     _set_module_attr(rclpy_subscription_module, "MessageInfo", dict)
+    _set_module_attr(rclpy_subscription_module, "PublisherGID", dict)
     _set_module_attr(rclpy_task_module, "Future", _Future)
     _set_module_attr(rclpy_time_module, "Time", _TimeHandle)
     _set_module_attr(rclpy_timer_module, "Timer", _Timer)

@@ -17,6 +17,7 @@ from typing import Optional
 import rclpy.node
 import rclpy.publisher
 import rclpy.qos
+import rclpy.service
 import rclpy.subscription
 from rclpy.logging import LoggingSeverity
 from rclpy.qos import DurabilityPolicy
@@ -206,13 +207,17 @@ class ConductorManagerNode(rclpy.node.Node):
             event_callbacks=publisher_event_callbacks(),
         )
 
-        self._motor_study_active_pub = self.create_publisher(
-            BoolMsg, "motor_study_active", state_qos_profile
+        self._motor_study_active_pub: rclpy.publisher.Publisher[BoolMsg] = (
+            self.create_publisher(BoolMsg, "motor_study_active", state_qos_profile)
         )
-        self._motor_study_command_sub = self.create_subscription(
+        self._motor_study_command_sub: rclpy.subscription.Subscription[
+            Float32Msg
+        ] = self.create_subscription(
             Float32Msg, "motor_study_command", self._on_motor_study_command, 1
         )
-        self._motor_study_arm_service = self.create_service(
+        self._motor_study_arm_service: rclpy.service.Service[
+            SetBoolSvc.Request, SetBoolSvc.Response
+        ] = self.create_service(
             SetBoolSvc, "arm_motor_study", self._on_motor_study_arm
         )
 
@@ -324,9 +329,9 @@ class ConductorManagerNode(rclpy.node.Node):
         estop: BoolMsg = BoolMsg()
         estop.data = self._station_input.estop
         self._estop_pub.publish(estop)
-        self._motor_study_active_pub.publish(
-            BoolMsg(data=self._station_input.motor_study_active)
-        )
+        motor_study_active: BoolMsg = BoolMsg()
+        motor_study_active.data = self._station_input.motor_study_active
+        self._motor_study_active_pub.publish(motor_study_active)
 
     def _on_motor_study_arm(
         self, request: SetBoolSvc.Request, response: SetBoolSvc.Response
@@ -345,8 +350,11 @@ class ConductorManagerNode(rclpy.node.Node):
     def _on_motor_study_command(
         self, msg: Float32Msg, info: rclpy.subscription.MessageInfo
     ) -> None:
+        gid: Optional[rclpy.subscription.PublisherGID] = info["publisher_gid"]
+        if gid is None:
+            return
         self._station_input.update_motor_study_command(
-            msg.data, info["source_timestamp"], bytes(info["publisher_gid"])
+            msg.data, info["source_timestamp"], gid["data"]
         )
 
     def _update_input_state(self) -> None:
