@@ -163,9 +163,7 @@ class ClearRecording:
             )
         if metadata["purpose"] == "lap":
             del self.settings["reverse_v"]
-            self.settings.update(
-                movement_limit_ns=LAP_NS, auto_trials=1, cruise_v=RUN_V
-            )
+            self.settings.update(movement_limit_ns=LAP_NS, cruise_v=RUN_V)
         elif metadata.get("campaign_start"):
             self.settings.update(
                 reverse_search_v=[-v for v in LAUNCH],

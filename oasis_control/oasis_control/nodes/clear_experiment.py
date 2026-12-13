@@ -705,7 +705,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         path,
                         {
                             "purpose": experiment,
-                            "auto_trials": batch,
+                            "auto_trials": 1 if experiment == "lap" else batch,
                             "campaign_start": entry,
                             "mode": args.mode,
                             "motor_ids": [args.motor],
