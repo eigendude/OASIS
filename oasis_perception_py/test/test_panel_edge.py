@@ -32,3 +32,11 @@ def test_end_reflection_under_changing_light() -> None:
     for level in (0, 30, 60, 100, 0):
         frame[313:326, 288:296, 1:] = level
         assert locate(frame, 290) in (289, 290)
+
+
+def test_bright_highlight_inside_side_panel() -> None:
+    frame: np.ndarray = np.full((480, 640, 3), 6, np.uint8)
+    frame[285:400, :412, 1:] = 40
+    frame[330:350, :412] = 0
+    frame[300:317, 360:376, 1:] = 82
+    assert locate(frame, 412) in (411, 412)

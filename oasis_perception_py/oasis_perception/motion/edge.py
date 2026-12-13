@@ -40,11 +40,15 @@ def locate(image: np.ndarray, previous: int) -> int | None:
     indices: np.ndarray = np.arange(
         max(35, previous - SEARCH), min(610, previous + SEARCH + 1)
     )
-    for raw in indices[np.argsort(-drop[indices - 3])]:
+    # A highlight inside the panel can be brighter than its trailing edge.
+    # Prefer relative contrast for separate candidates, with a noise floor
+    # of 64 levels, then localize each edge by its raw gradient peak.
+    peaks: np.ndarray = cv2.dilate(drop[None, :], np.ones((1, 9), np.uint8))[0]
+    valid: np.ndarray = (drop >= 6) & (drop == peaks)
+    score: np.ndarray = drop / (line[:-6] + line[6:] + 64)
+    indices = indices[valid[indices - 3]]
+    for raw in indices[np.argsort(-score[indices - 3])]:
         x: int = int(raw)
-        # Six counts on the eight-bit signal is the offline contrast floor
-        if drop[x - 3] < 6:
-            break
         # Exclude the last ten pixels where the end face can reflect light
         stripe: np.ndarray = band[:, x - 33 : x - 10].mean(axis=1)
         dark: float = float(stripe[18:30].min())
