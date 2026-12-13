@@ -1,0 +1,194 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Run directly with generated messages. No StationManager or pin publishers."""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+from collections.abc import Callable
+from typing import cast
+
+import rclpy
+from rclpy.client import Client
+from rclpy.clock import Clock
+from rclpy.clock import ClockType
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.task import Future
+from std_srvs.srv import Trigger
+
+from oasis_control.input.park_mode import TrainParkMode
+from oasis_control.input.station_input import StationInput
+from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.nodes.traction_endpoint import TractionEndpoint
+from oasis_control.nodes.traction_endpoint import load_limits
+from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
+from oasis_control.ros.traction_client import TractionClient
+from oasis_control.traction.control import Operation as Op
+from oasis_msgs.msg import TractionStatus
+
+
+class SimulatedMotor:
+    """Disconnected writer with independently injectable supervision faults."""
+
+    def __init__(self) -> None:
+        self.motor_duty_cycle: float = 0.0
+        self.motor_voltage: float = 0.0
+        self.motor_fault: bool = False
+        self.motor_fault_count: int = 0
+        self.offset_ns: int = -1_000_000
+        self.reverse: bool = False
+
+    @property
+    def motor_feedback_ns(self) -> int:
+        # Emulate a completed ADC scan one millisecond before reception
+        return time.time_ns() + self.offset_ns
+
+    def set_motor_direction(self, reverse: bool) -> None:
+        assert self.motor_duty_cycle == 0
+        self.reverse = reverse
+
+    def set_motor_pwm(self, target_magnitude: float, reverse: bool) -> None:
+        assert self.reverse == reverse
+        self.motor_duty_cycle = -target_magnitude if reverse else target_magnitude
+
+
+def run() -> None:
+    namespace: str = "/sim_" + uuid.uuid4().hex
+    executor: SingleThreadedExecutor = SingleThreadedExecutor()
+    statuses: list[TractionStatus] = []
+    driver_node: Node = Node("driver", namespace=namespace)
+    supervisor_node: Node = Node("supervisor", namespace=namespace)
+    driver: TractionClient = TractionClient(
+        driver_node, lambda s: statuses.append(s), namespace
+    )
+    supervisor: TractionClient = TractionClient(
+        supervisor_node, lambda s: None, namespace
+    )
+    executor.add_node(driver_node)
+    executor.add_node(supervisor_node)
+
+    def wait(predicate: Callable[[], bool]) -> None:
+        deadline: float = time.monotonic() + 3.0
+        while not predicate():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Expected simulated Station response, last status {statuses[-1:]}"
+                )
+            executor.spin_once(timeout_sec=0.01)
+
+    def writers() -> dict[str, str]:
+        return {
+            p.node_name: bytes(p.endpoint_gid).hex()
+            for p in driver_node.get_publishers_info_by_topic(
+                namespace + "/traction_command"
+            )
+        }
+
+    wait(lambda: len(writers()) == 2)
+    ids: dict[str, str] = writers()
+    node: Node = Node(
+        "station",
+        namespace=namespace,
+        parameter_overrides=[
+            Parameter("autonomy.enabled", value=True),
+            Parameter("autonomy.driver_gid", value=ids["driver"]),
+            Parameter("autonomy.supervisor_gid", value=ids["supervisor"]),
+            Parameter("autonomy.acceleration", value=10.0),
+        ],
+    )
+    motor: SimulatedMotor = SimulatedMotor()
+    station: StationInput = StationInput(
+        node,
+        cast(StationManager, motor),
+        TrainParkMode(*load_park_mode_parameters(node)),
+        limits=load_limits(node),
+    )
+    endpoint: TractionEndpoint = TractionEndpoint(
+        node, station, cast(StationManager, motor)
+    )
+    executor.add_node(node)
+    node.create_timer(
+        0.05, endpoint.tick, clock=Clock(clock_type=ClockType.STEADY_TIME)
+    )
+    wait(
+        lambda: driver.publisher.get_subscription_count() == 1
+        and supervisor.publisher.get_subscription_count() == 1
+        and bool(statuses)
+    )
+
+    def send(
+        client: TractionClient, op: Op, token: str, voltage: float = 0.0
+    ) -> TractionStatus:
+        gid: str = ids["driver" if client is driver else "supervisor"]
+        seq: int = client.send(op, token, voltage)
+        wait(lambda: statuses[-1].writer_gid == gid and statuses[-1].sequence == seq)
+        return statuses[-1]
+
+    assert send(supervisor, Op.PERMIT, statuses[-1].epoch).reason == "not_ready"
+    assert station.initialize()
+
+    def drive() -> str:
+        epoch: str = statuses[-1].epoch
+        permit: TractionStatus = send(supervisor, Op.PERMIT, epoch)
+        assert permit.permitted, permit.reason
+        session: str = send(driver, Op.ACQUIRE, epoch).session
+        assert session
+        assert send(driver, Op.HEARTBEAT, session).accepted
+        assert send(driver, Op.SET_VOLTAGE, session, 5.0).limited_voltage == 3.0
+        wait(lambda: statuses[-1].duty_cycle > 0)
+        assert statuses[-1].measured_voltage == 0 and statuses[-1].feedback_fresh
+        return session
+
+    session: str = drive()
+    assert send(driver, Op.CANCEL, session).stop_reason == "cancel"
+    assert motor.motor_duty_cycle == 0
+    assert not send(driver, Op.SET_VOLTAGE, session, 1.0).accepted
+    drive()
+    motor.motor_fault = True
+    wait(lambda: statuses[-1].stop_reason == "driver_fault")
+    motor.motor_fault = False
+    drive()
+    motor.offset_ns = -300_000_000
+    wait(lambda: statuses[-1].stop_reason == "feedback_stale")
+    motor.offset_ns = 100_000_000
+    assert send(supervisor, Op.PERMIT, statuses[-1].epoch).reason == "feedback_stale"
+    motor.offset_ns = -1_000_000
+    drive()
+    wait(lambda: statuses[-1].stop_reason == "supervision_timeout")
+    assert motor.motor_duty_cycle == 0
+    drive()
+    client: Client[Trigger.Request, Trigger.Response] = driver_node.create_client(
+        Trigger, namespace + "/engage_estop"
+    )
+    assert client.wait_for_service(timeout_sec=1.0)
+    for _ in range(2):
+        future: Future[Trigger.Response] = client.call_async(Trigger.Request())
+        wait(future.done)
+        assert future.result().success and station.estop
+        assert not station.control.session and motor.motor_duty_cycle == 0
+    assert send(supervisor, Op.PERMIT, station.control.epoch).reason == "estop"
+    executor.shutdown()
+    for participant in (driver_node, supervisor_node, node):
+        participant.destroy_node()
+    print(
+        "PASS isolated DDS, startup gate, owner, ramps, cancel, replay, fault, stale feedback, expiry and latched E-stop"
+    )
+
+
+if __name__ == "__main__":
+    os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+    os.environ["ROS_STATIC_PEERS"] = ""
+    with rclpy.init(args=[], domain_id=187):
+        run()

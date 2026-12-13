@@ -1,0 +1,173 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Supervised traction endpoints on the existing Station executor."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.node import Node
+from rclpy.publisher import Publisher
+from rclpy.subscription import MessageInfo
+from std_srvs.srv import Trigger
+
+from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
+from oasis_control.input.station_input import StationInput
+from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.traction.control import TIMEOUT_NS
+from oasis_control.traction.control import Command
+from oasis_control.traction.control import Control
+from oasis_control.traction.control import Limits
+from oasis_control.traction.control import Observation
+from oasis_msgs.msg import TractionCommand
+from oasis_msgs.msg import TractionStatus
+
+
+def load_limits(node: Node) -> Limits:
+    """Read once at startup. Misconfiguration leaves manual control available."""
+
+    def param(name: str, default: bool | float | str) -> Any:
+        return node.declare_parameter(
+            "autonomy." + name, default, ParameterDescriptor(read_only=True)
+        ).value
+
+    defaults: Limits = Limits()
+    try:
+        return Limits(
+            enabled=param("enabled", False),
+            driver=param("driver_gid", ""),
+            supervisor=param("supervisor_gid", ""),
+            max_voltage=param("max_voltage", defaults.max_voltage),
+            acceleration=param("acceleration", defaults.acceleration),
+            deceleration=param("deceleration", defaults.deceleration),
+        )
+    except ValueError as error:
+        node.get_logger().error(f"Autonomous traction disabled. {error}")
+        return defaults
+
+
+def decode(msg: TractionCommand, info: MessageInfo) -> Command:
+    """Use publisher identity and write time from the transport only."""
+    gid: Any = info.get("publisher_gid")
+    writer: str = ""
+    if gid and gid.get("implementation_identifier") == "rmw_fastrtps_cpp":
+        data: bytes = bytes(gid.get("data") or b"")
+        if len(data) == 16 and any(data):
+            writer = data.hex()
+    stamp: int = 0
+    if 0 <= msg.header.stamp.nanosec < 10**9:
+        stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+    return Command(
+        msg.operation,
+        msg.token,
+        msg.sequence,
+        msg.voltage,
+        stamp,
+        int(info.get("source_timestamp") or 0),
+        writer,
+    )
+
+
+class TractionEndpoint:
+    """Use the conductor's default mutually exclusive callback group."""
+
+    def __init__(
+        self, node: Node, station: StationInput, motor: StationManager
+    ) -> None:
+        self.node: Node = node
+        self.station: StationInput = station
+        self.motor: StationManager = motor
+        self.control: Control = station.control
+        self.publisher: Publisher[TractionStatus] = node.create_publisher(
+            TractionStatus, "traction_status", 10
+        )
+        node.create_subscription(TractionCommand, "traction_command", self._receive, 10)
+        node.create_service(Trigger, "engage_estop", self._engage)
+
+    def _fresh(self, wall_ns: int) -> bool:
+        stamp: int = self.motor.motor_feedback_ns
+        return stamp > 0 and 0 <= wall_ns - stamp < TIMEOUT_NS
+
+    def _sample(self) -> Observation:
+        now: int = time.monotonic_ns()
+        wall: int = time.time_ns()
+        inhibit: str = self.station.inhibit
+        if not inhibit:
+            if self.node.get_parameter("use_sim_time").value:
+                inhibit = "simulated_clock"
+            elif self.motor.motor_fault:
+                inhibit = "driver_fault"
+            elif not self._fresh(wall):
+                inhibit = "feedback_stale"
+        return Observation(now, wall, inhibit, self.motor.motor_fault_count)
+
+    def _receive(self, msg: TractionCommand, info: MessageInfo) -> None:
+        self.control.receive(decode(msg, info), self._sample())
+        self.publish()
+
+    def _engage(
+        self, request: Trigger.Request, response: Trigger.Response
+    ) -> Trigger.Response:
+        self.station.engage_estop("engage_estop service")
+        self.publish()
+        response.success = self.station.estop
+        response.message = "Station E-stop latched"
+        return response
+
+    def tick(self) -> None:
+        """Check expiry before any output refresh, even with ROS time paused."""
+        self.control.tick(self._sample())
+        if self.control.limits.enabled:
+            self.publish()
+
+    def publish(self) -> None:
+        try:
+            self.publisher.publish(self.snapshot())
+        except Exception as error:
+            self.node.get_logger().warning(
+                f"Traction status failed: {error}", throttle_duration_sec=5.0
+            )
+
+    def snapshot(self) -> TractionStatus:
+        control: Control = self.control
+        msg: TractionStatus = TractionStatus()
+        msg.header.stamp = self.node.get_clock().now().to_msg()
+        msg.enabled = control.limits.enabled
+        msg.owner = control.owner
+        msg.owner_id = (
+            control.limits.driver if control.session else control.manual.owner
+        )
+        msg.mode = self.station.mode
+        msg.estop = self.station.estop
+        msg.awaiting_neutral = self.station.awaiting_neutral
+        msg.permitted = control.permitted
+        msg.epoch = control.epoch
+        msg.session = control.session
+        cmd: Command | None = control.command
+        if cmd is not None:
+            msg.writer_gid = cmd.writer
+            msg.operation = cmd.operation
+            msg.sequence = cmd.sequence
+            msg.command_stamp_ns = cmd.stamp_ns
+        msg.accepted = control.accepted
+        msg.reason = control.reason
+        msg.manual_reason = control.manual.reason
+        msg.stop_reason = control.stop_reason
+        msg.requested_voltage = control.output.request * NOMINAL_MOTOR_VOLTAGE
+        msg.limited_voltage = control.output.limited
+        msg.ramped_voltage = control.output.voltage
+        msg.duty_cycle = self.motor.motor_duty_cycle
+        msg.measured_voltage = self.motor.motor_voltage
+        msg.feedback_fresh = self._fresh(time.time_ns())
+        msg.driver_fault = self.motor.motor_fault
+        return msg

@@ -124,6 +124,9 @@ class ConductorManagerNode(rclpy.node.Node):
         """
         Initialize resources.
         """
+        from oasis_control.nodes.traction_endpoint import TractionEndpoint
+        from oasis_control.nodes.traction_endpoint import load_limits
+
         super().__init__(NODE_NAME)
 
         # Enable debug logging
@@ -170,6 +173,10 @@ class ConductorManagerNode(rclpy.node.Node):
             self._station_manager,
             self._park_mode,
             report_traction=self._publish_traction_state,
+            limits=load_limits(self),
+        )
+        self._traction: TractionEndpoint = TractionEndpoint(
+            self, self._station_input, self._station_manager
         )
         self._wol_manager_input: Optional[WolManager] = WolManager(self, INPUT_HOSTNAME)
         self._wol_manager_vision: Optional[WolManager] = WolManager(
@@ -278,8 +285,13 @@ class ConductorManagerNode(rclpy.node.Node):
         self._publish_timer = self.create_timer(
             timer_period_sec=PUBLISH_STATE_PERIOD_SECS, callback=self._publish_state
         )
+        from rclpy.clock import Clock
+        from rclpy.clock import ClockType
+
         self._input_state_timer = self.create_timer(
-            timer_period_sec=INPUT_STATE_PERIOD_SECS, callback=self._update_input_state
+            timer_period_sec=INPUT_STATE_PERIOD_SECS,
+            callback=self._update_input_state,
+            clock=Clock(clock_type=ClockType.STEADY_TIME),
         )
 
         # Accept traction commands once the hardware and watchdog are ready
@@ -328,6 +340,8 @@ class ConductorManagerNode(rclpy.node.Node):
         self._estop_pub.publish(estop)
 
         self._publish_traction_state(None, False)
+        if not self._traction.control.limits.enabled:
+            self._traction.publish()
 
     def _publish_traction_state(
         self, report: Optional[PeripheralInputMsg], accepted: bool
@@ -360,6 +374,10 @@ class ConductorManagerNode(rclpy.node.Node):
 
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()
+        self._traction.tick()
+
+    def cancel_traction(self) -> None:
+        self._traction.control.revoke("shutdown")
 
     def _on_checkerboard_status(self, checkerboard_status_msg: BoolMsg) -> None:
         checkerboard_visible: bool = bool(checkerboard_status_msg.data)

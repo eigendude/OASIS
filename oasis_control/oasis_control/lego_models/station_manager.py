@@ -177,6 +177,8 @@ class StationManager:
         self._supply_voltage_var: float = 0.0
         self._supply_voltage_initialized: bool = False
         self._supply_voltage_stddev: float = 0.0
+        self._feedback_stamp_ns: int = 0
+        self._feedback_faults: int = 0
         self._motor_voltage_a: float = 0.0
         self._motor_voltage_a_initialized: bool = False
         self._motor_voltage_a_timestamp_sec: Optional[float] = None
@@ -336,6 +338,18 @@ class StationManager:
     @property
     def motor_ff2_count(self) -> int:
         return self._motor_ff2_count
+
+    @property
+    def motor_feedback_ns(self) -> int:
+        return self._feedback_stamp_ns
+
+    @property
+    def motor_fault(self) -> bool:
+        return self._motor_ff1_state or self._motor_ff2_state
+
+    @property
+    def motor_fault_count(self) -> int:
+        return self._motor_ff1_count + self._motor_ff2_count + self._feedback_faults
 
     def initialize(self) -> bool:
         self._node.get_logger().debug("Waiting for station services")
@@ -645,6 +659,30 @@ class StationManager:
 
         for analog_reading_msg in analog_readings_msg.readings:
             self._handle_analog_reading(analog_reading_msg, timestamp_sec)
+
+        # Supervision requires both traction taps in this scan. Preserve the
+        # existing asynchronous voltage estimator and ignore the supply ADC.
+        stamp: TimeMsg = analog_readings_msg.header.stamp
+        ns: int = stamp.sec * 10**9 + stamp.nanosec
+        pins: set[int] = {self._motor_voltage_a_pin, self._motor_voltage_b_pin}
+        taps: list[AnalogReadingMsg] = [
+            r for r in analog_readings_msg.readings if r.analog_pin in pins
+        ]
+        if (
+            ns > self._feedback_stamp_ns
+            and 0 <= stamp.nanosec < 10**9
+            and len(taps) == 2
+            and {r.analog_pin for r in taps} == pins
+            and all(
+                0 <= r.analog_value < 1 and 0 < r.reference_voltage < math.inf
+                for r in taps
+            )
+            and math.isfinite(self.motor_voltage)
+        ):
+            self._feedback_stamp_ns = ns
+        else:
+            self._feedback_stamp_ns = 0
+            self._feedback_faults += 1
 
     def _handle_analog_reading(
         self, analog_reading_msg: AnalogReadingMsg, timestamp_sec: float

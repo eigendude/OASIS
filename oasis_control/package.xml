@@ -17,6 +17,7 @@
   <!--<exec_depend>oasis_home</exec_depend>-->
   <!--<exec_depend>oasis_msgs</exec_depend>-->
   <!--<exec_depend>oasis_visualization</exec_depend>-->
+  <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>rosbag2_py</exec_depend>
   <exec_depend>rosbag2_storage_sqlite3</exec_depend>

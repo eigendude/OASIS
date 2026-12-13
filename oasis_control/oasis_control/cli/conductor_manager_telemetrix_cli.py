@@ -18,14 +18,16 @@ from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManag
 ################################################################################
 
 
-def main(args=None) -> None:
+def main(args: list[str] | None = None) -> None:
     rclpy.init(args=args)
-
-    node = ConductorManagerNode()
-    if node.initialize():
-        rclpy.spin(node)
-
-        # Destroy the node explicitly. Problems can occur when the garbage
-        # collector automatically destroys the node object after ROS has
-        # shut down.
-        node.destroy_node()
+    node: ConductorManagerNode = ConductorManagerNode()
+    try:
+        if node.initialize():
+            rclpy.spin(node)
+    finally:
+        try:
+            if rclpy.ok():
+                node.cancel_traction()
+        finally:
+            node.destroy_node()
+            rclpy.try_shutdown()
