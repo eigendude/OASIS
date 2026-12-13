@@ -10,11 +10,15 @@
 
 """Exercise polling order on the ROS adapter without publishing anything."""
 
+import gc
 from unittest.mock import Mock
 from unittest.mock import patch
 
+import pytest
+
 from oasis_control.nodes.clear_experiment import REPOSITION_INPUTS
 from oasis_control.nodes.clear_experiment import Participant
+from oasis_control.nodes.clear_experiment import _drive_loop
 from oasis_control.train import topics
 from oasis_control.train.clear import REQUIRED
 from oasis_control.train.reposition import MOTION
@@ -65,3 +69,30 @@ def test_queued_board_edge_precedes_zero_status() -> None:
     assert REPOSITION_INPUTS[:3] == (MOTION, topics.CHECKERBOARD, topics.STATUS)
     assert len(REPOSITION_INPUTS) == 1 + len(REQUIRED)
     assert set(REPOSITION_INPUTS) == {MOTION, *REQUIRED}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("mode", ["clear", "reposition"])
+def test_defer_collection_only_during_reposition(enabled: bool, mode: str) -> None:
+    initial: bool = gc.isenabled()
+    participant: Mock = Mock(stopped=0, role=None, experiment=mode)
+    observations: list[bool] = []
+
+    def dispatch(executor: Mock) -> None:
+        observations.append(gc.isenabled())
+        if participant.role:
+            raise RuntimeError("reader failed")
+        participant.role = Mock()
+
+    participant.dispatch.side_effect = dispatch
+    participant.stop.side_effect = lambda reason: observations.append(gc.isenabled())
+    try:
+        (gc.enable if enabled else gc.disable)()
+        with pytest.raises(RuntimeError, match="reader failed"):
+            _drive_loop(participant, Mock(), lambda: "")
+        active: bool = enabled and mode == "clear"
+        assert observations == [enabled, active, active]
+        participant.stop.assert_called_once_with("runtime_error")
+        assert gc.isenabled() == enabled
+    finally:
+        (gc.enable if initial else gc.disable)()

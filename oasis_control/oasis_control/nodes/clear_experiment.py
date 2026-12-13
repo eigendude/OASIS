@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import re
 import signal
 import time
@@ -574,6 +575,37 @@ class Participant:
         )
 
 
+def _drive_loop(
+    participant: Participant,
+    executor: SingleThreadedExecutor,
+    interrupt: Callable[[], str],
+) -> None:
+    # A full cyclic scan took 44–50 ms on Station without the pre-trigger
+    # buffer. Defer it only in this short-lived reposition CLI process
+    # during the bounded role. Reference counting and all clocks stay live.
+    deferred: bool = False
+    try:
+        while not participant.stopped:
+            if (
+                participant.role
+                and participant.experiment == "reposition"
+                and not deferred
+                and gc.isenabled()
+            ):
+                gc.disable()
+                deferred = True
+            participant.dispatch(executor)
+            if reason := interrupt():
+                participant.reason = reason
+            participant.step()
+    finally:
+        try:
+            participant.stop("runtime_error")
+        finally:
+            if deferred:
+                gc.enable()
+
+
 def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     supervising: bool = args.action == "supervise"
     experiment: str = getattr(args, "experiment", "clear")
@@ -637,15 +669,10 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         experiment,
                         batch,
                     )
-                    while not participant.stopped:
-                        participant.dispatch(executor)
-                        if interrupted:
-                            participant.reason = interrupted
-                        participant.step()
+                    _drive_loop(participant, executor, lambda: interrupted)
                 finally:
                     if participant:
                         try:
-                            participant.stop("runtime_error")
                             while time.monotonic_ns() - participant.stopped < POST_NS:
                                 participant.dispatch(executor)
                         finally:
