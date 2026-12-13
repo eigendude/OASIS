@@ -47,6 +47,8 @@ rosidl_generate_interfaces(
     msg/BoundingBox.msg
     msg/CalibrationStatus.msg
     msg/CameraScene.msg
+    msg/CombinedPose.msg
+    msg/CombinedPoseArray.msg
     msg/ConductorState.msg
     msg/CPUFanSpeed.msg
     msg/DigitalButton.msg
