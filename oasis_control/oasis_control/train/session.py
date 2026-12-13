@@ -28,6 +28,7 @@ from oasis_control.train.topics import TOPICS
 
 
 LOCK: str = ".observer.lock"
+WATCH_LOCK: str = ".watch.lock"
 STOP: str = ".stop"
 MANIFEST: str = "manifest.yaml"
 
@@ -39,36 +40,43 @@ def prepare(root: Path) -> None:
         (root / name).mkdir(parents=True, exist_ok=True)
 
 
-def active(root: Path) -> Path | None:
+def destination(root: Path, watch: bool) -> Path:
+    return root / "reports" / "watch" if watch else root / "sessions"
+
+
+def active(root: Path, *, watch: bool = False) -> Path | None:
     """Treat an unlocked file as stale, including after a killed recorder."""
-    if not (root / LOCK).exists():
+    lock: Path = root / (WATCH_LOCK if watch else LOCK)
+    if not lock.exists():
         return None
-    with (root / LOCK).open() as file:
+    with lock.open() as file:
         try:
             fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             name: str = file.read().strip()
             if not name or Path(name).name != name or name == "..":
                 raise RuntimeError("Recorder starting")
-            return root / "sessions" / name
+            return destination(root, watch) / name
     return None
 
 
 @contextmanager
-def recording(root: Path) -> Iterator[Path]:
+def recording(root: Path, *, watch: bool = False) -> Iterator[Path]:
     prepare(root)
-    with (root / LOCK).open("a+") as file:
+    lock: Path = root / (WATCH_LOCK if watch else LOCK)
+    with lock.open("a+") as file:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError(f"A recording is already active in {root}") from exc
+            task: str = "watch" if watch else "recording"
+            raise RuntimeError(f"A {task} is already active in {root}") from exc
         name: str = (
             datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
             + "-"
             + uuid.uuid4().hex[:8]
         )
-        session: Path = root / "sessions" / name
-        session.mkdir()
+        session: Path = destination(root, watch) / name
+        session.mkdir(parents=True)
         file.truncate(0)
         file.write(name)
         file.flush()

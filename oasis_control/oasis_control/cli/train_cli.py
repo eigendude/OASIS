@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Record or reprocess a manual driving session."""
+"""Record, watch or reprocess manual train telemetry."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from oasis_control.cli import watch_cli
 from oasis_control.train import session
 from oasis_control.train.analysis import derive
 from oasis_control.train.passages import DEFAULT_DEBOUNCE
@@ -68,6 +69,7 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument(
                 "--duration", type=float, help="stop after this many seconds"
             )
+    watch_cli.configure(commands)
     replay: argparse.ArgumentParser = commands.add_parser(
         "derive", help="regenerate reports offline without replaying onto ROS"
     )
@@ -168,6 +170,9 @@ def _run(args: argparse.Namespace) -> None:
         _export(directory, output, settings)
         return
     root = args.data_dir.expanduser().resolve()
+    if args.action in ("watch", "mark"):
+        watch_cli.run(root, args)
+        return
     if args.action == "start":
         _start(root, args)
         return
