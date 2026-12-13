@@ -18,6 +18,8 @@ namespace OASIS::ROS
 class AvFoundationCameraNode final : public rclcpp::Node
 {
 public:
+  static constexpr const char* NAME = "avfoundation_camera";
+
   explicit AvFoundationCameraNode(image_transport::PubLoaderPtr loader,
                                   const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
   ~AvFoundationCameraNode() override;

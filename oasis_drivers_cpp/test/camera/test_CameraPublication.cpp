@@ -67,10 +67,11 @@ protected:
     directory = temp;
     Open();
   }
-  void Open()
+  void Open(bool intraProcess = false)
   {
     auto options = rclcpp::NodeOptions().parameter_overrides(
         {rclcpp::Parameter("calibration_url", "file://" + directory + "/camera.yaml")});
+    options.use_intra_process_comms(intraProcess);
     node = std::make_shared<rclcpp::Node>("camera", "/camera_test", options);
     executor.add_node(node);
     publisher = std::make_unique<ROS::CameraPublisher>(*node, Camera::CaptureConfig{"", 64, 48, 15},
@@ -176,6 +177,33 @@ TEST_F(CameraPublication, RawAndCompressedTransportRoundTripsAreLazy)
   EXPECT_EQ(frame.reads, reads + 1);
   EXPECT_EQ(publisher->conversions, before + 1);
   EXPECT_EQ(raw->header, decoded->header);
+}
+
+TEST_F(CameraPublication, DeliversRawFramesToBothInProcessConsumers)
+{
+  Close();
+  Open(true);
+  Image::ConstSharedPtr pose;
+  Image::UniquePtr renderer;
+  const auto qos = rclcpp::SensorDataQoS().keep_last(1);
+  auto poseSub = node->create_subscription<Image>(
+      "image_raw", qos,
+      [&](Image::ConstSharedPtr msg, const rclcpp::MessageInfo& info)
+      {
+        EXPECT_TRUE(info.get_rmw_message_info().from_intra_process);
+        pose = std::move(msg);
+      });
+  auto rendererSub = node->create_subscription<Image>(
+      "image_raw", qos,
+      [&](Image::UniquePtr msg, const rclcpp::MessageInfo& info)
+      {
+        EXPECT_TRUE(info.get_rmw_message_info().from_intra_process);
+        renderer = std::move(msg);
+      });
+  ASSERT_TRUE(Wait([&] { return pose && renderer; }));
+  EXPECT_EQ(pose->header, renderer->header);
+  EXPECT_EQ(pose->encoding, "bgr8");
+  EXPECT_EQ(pose->data, renderer->data);
 }
 
 TEST_F(CameraPublication, CalibrationServicePersistsAndIncompatibleModeClearsIntrinsics)

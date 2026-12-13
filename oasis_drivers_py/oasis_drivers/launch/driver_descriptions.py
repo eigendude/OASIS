@@ -103,13 +103,28 @@ class DriverDescriptions:
             parameters["frame_id"] = camera.camera_frame_id
         if camera.jpeg_quality is not None:
             parameters["image_raw.compressed.jpeg_quality"] = camera.jpeg_quality
+        camera_node: ComposableNode = ComposableNode(
+            namespace=f"/{ROS_NAMESPACE}/{zone_id}",
+            package=CPP_PACKAGE_NAME,
+            plugin="OASIS::ROS::AvFoundationCameraComponent",
+            parameters=[parameters],
+            extra_arguments=[{"use_intra_process_comms": True}],
+        )
+        # The camera executable owns the macOS permission and main run loop.
+        # Perception loads its components into this same process.
         ld.add_action(
-            Node(
-                namespace=f"/{ROS_NAMESPACE}/{zone_id}",
+            ComposableNodeContainer(
+                namespace=ROS_NAMESPACE,
+                name=f"perception_container_{HOST_ID}",
                 package=CPP_PACKAGE_NAME,
                 executable="avfoundation_camera",
-                parameters=[parameters],
+                arguments=["--container"],
+                composable_node_descriptions=[camera_node],
                 output="screen",
+                output_format="{line}",
+                additional_env={
+                    "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
+                },
             )
         )
 

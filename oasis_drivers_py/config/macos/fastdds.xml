@@ -1,11 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Copyright (C) 2026 Garrett Brown. SPDX-License-Identifier: Apache-2.0 -->
 <profiles xmlns="http://www.eprosima.com">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>local_images</transport_id>
+      <type>SHM</type>
+      <!-- Allow several 6.22 MB raw 1080p frames without raising UDP buffers. -->
+      <segment_size>33554432</segment_size>
+    </transport_descriptor>
+    <transport_descriptor>
+      <transport_id>fleet</transport_id>
+      <type>UDPv4</type>
+      <sendBufferSize>4194304</sendBufferSize>
+      <non_blocking_send>true</non_blocking_send>
+    </transport_descriptor>
+  </transport_descriptors>
   <participant profile_name="oasis" is_default_profile="true">
     <rtps>
-      <!-- Fast DDS sizes its SHM segment at twice the larger socket buffer.
-           An 8 MiB segment holds two complete 1280x720 BGR frames. -->
-      <sendSocketBufferSize>4194304</sendSocketBufferSize>
+      <userTransports>
+        <transport_id>local_images</transport_id>
+        <transport_id>fleet</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
       <propertiesPolicy>
         <properties>
           <!-- Fleet services ship their ROS message definitions locally. -->

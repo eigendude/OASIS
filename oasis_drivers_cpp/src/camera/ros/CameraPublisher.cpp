@@ -182,7 +182,7 @@ void CameraPublisher::Publish(const Camera::Frame& frame)
   if (compatible)
   {
     ++conversions;
-    m_bgr.publish(bgr);
+    m_bgr.publish(std::make_unique<Image>(std::move(bgr)));
     ++bgrCount;
   }
   // One million nanoseconds per millisecond
