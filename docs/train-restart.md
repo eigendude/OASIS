@@ -173,35 +173,74 @@ catchers through long boots. The sample spacing is 100 ns. Record the
 actual verified detection floor. No finite sampling rate proves the
 absence of arbitrarily short glitches.
 
-Test every operation in `traction/qualification.py` at idle, after both
-directions and latched. Repeat at different PWM phases. For active cases,
-use the dummy load, establish the scripted fault, measure time to gate
-drop and contact opening, and review the entire transition separately.
-Keep the downstream test feeders isolated. Add negative controls for a
-stuck heartbeat, welded contact, broken sense wire, failed power rail,
-unplugged USB, incomplete serial frame, held manual controls, delayed
-commands and loss of either lease. Test cold and warm boot and adverse
-startup ordering. Stop on missing evidence or an unexpected output.
+The connected-maintenance screen has 26 cases at four initial conditions.
+The earlier 48-case report remains a historical inventory. Its exports
+lack a measured trip interval and cannot pass the current screen.
 
-Retain native scope data, calibration, hardware and software revisions,
-timestamps and the fault/recovery markers. Export synchronized run-length
-CSV files named `OPERATION-STATE.csv` with first line `rate_hz,10000000`
-(or actual higher rate), followed by the exact HEADER in the module.
-Each row covers consecutive samples starting at zero. All channel fields
-are binary. `driver`, `near` and `far` are above-threshold magnitudes.
-`open_a` and `open_b` are independent open indications. `healthy`
-requires no dropped acquisition and working monitors. Inject low and high
-monitor references in `calibrate` and `check`. Use `pre` for the initial
-state, `isolated` after verified inhibit, `test` for the full operation,
-and `post` through at least two seconds after recovery and attempted stale
-replay. Include at least a second each of `pre` and `isolated`.
+### Independent recorder export
+
+Use a separate recording directory for each repetition, hardware revision
+and environmental condition. Exercise the two feeder outputs on contained
+dummy loads with the real track physically isolated for commissioning.
+Keep the sensors in the circuit. Do not simulate active failure by driving
+the train. Repeat at different PWM phases, brownout profiles, cold and warm
+starts and adverse service orderings. Test welded contact simulation,
+sensor open and short, driver faults, incomplete serial frames, delayed
+commands and held controls separately. A failed negative control blocks
+qualification even if the matrix is green.
+
+Keep one immutable native instrument archive per case as
+`OPERATION-STATE.bin`. Include calibration, trip markers, complete analog
+waveforms, operation log, instrument settings and revisions. Beside it
+write the matching `.csv` with three header lines. Replace uppercase
+placeholders with the actual values. The four identities are lowercase
+SHA-256 digests of the as-built manifest, initial software manifest,
+restored software manifest and native archive respectively.
+
+```text
+rate_hz,10000000
+case,OPERATION,STATE,ASSEMBLY,BEFORE,AFTER,NATIVE
+start,count,phase,raw_pwm,dir,gated_pwm,driver,near,far,open_a,open_b,glitch,healthy,estop,inhibit,event
+```
+
+Use the actual simultaneous sample rate. Each row is a run of identical
+samples. Start at zero, count samples and leave no holes. All channel
+fields are binary. Normalize DIR to 1 for reverse. Record the raw direction
+polarity too. `driver`, `near` and `far` indicate differential magnitudes
+over the qualified threshold in either polarity. `open_a` and `open_b`
+are the two independent contactor readbacks. `glitch` is the sticky alarm
+for out-of-window pulses. `healthy` requires working acquisition and probes
+without losses. `estop` includes the persistent stop. `inhibit` is the
+hardware block, independent of the software command. Capture the event
+window on a separate hardware channel. Do not infer it from silence.
+
+| Phase | Evidence required |
+| --- | --- |
+| calibrate | Inject low and high into all six signal monitors together. Keep both contacts open. Independently verify both polarities, channel separation and pulse width. |
+| pre | At least 1 s of the stated initial condition. For forward and reverse, show the requested direction and simultaneous gate, driver and both loaded outputs spanning at least 0.5 s, with the last active sample within 10 ms of the trigger. |
+| trip | Assert event at the maintenance hold request or the actual injected failure. End at verified inhibition. Measure the full delay including detection, gating, contact opening and decay. |
+| isolated | For planned work only, at least 1 s of continuous inhibition before the operation. |
+| test | For planned work only, reassert event for the entire operation including restoration, at least 1 s. For short operations, bracket with the fixture window. An interrupted upload must stay blocked. |
+| post | At least 2 s held quiet through recovery and attempts to replay old commands. For fault cases extend this phase to cover the entire outage and restoration. |
+| idle | At least 1 s with both contacts still open and no output. For clean work observe the release to disarmed idle. Faults, interrupted programming and E-stop retain inhibition. |
+| check | Repeat monitor injections with contacts open. Retain the stop latch throughout. |
+
+For unexpected failures, trigger the fault directly from the starting
+state. Never first issue a maintenance inhibit. Skip `isolated` and `test`.
+Keep independent acquisition alive through boot, controller failure and
+mains loss. Mark the event channel high only in `trip` and `test`.
 
 ```bash
 python3 oasis_control/oasis_control/traction/qualification.py "$capture" > matrix.csv
 ```
 
-Missing traces, discontinuity, unverified levels and single-sample
-excursions block acceptance. The screen cannot verify stimulus timing,
-instrument accuracy, full analog waveforms or safety response time by
-itself. Release only the specific hardware, software and operation tested
-after reviewing the native traces and verifying independent fault handling.
+The checker returns nonzero on missing or rejected evidence. It checks
+file hashes, names, assembly consistency, unique archives and the spans.
+`trip_us` measures the recorded event window. The provisional 250 ms
+screening ceiling is an outer rejection criterion derived from the existing
+control deadline. It does not establish permissible mechanical travel or
+safe driver timing. Define shorter channel limits where required and review
+native transition waveforms, polarities, rebound, channel skew and energy
+against them. Check the stimulus, sensor calibration, repetitions and version
+chain independently. Hashes cannot authenticate the recorder or prove an
+export faithfully reflects the waveform. A screen result never grants access.
