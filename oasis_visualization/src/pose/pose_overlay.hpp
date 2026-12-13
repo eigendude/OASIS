@@ -7,13 +7,22 @@
  */
 #pragma once
 
-#include <span>
+#include <vector>
 
 #include <opencv2/core.hpp>
 
 namespace OASIS::POSE
 {
-// Draw the MediaPipe skeleton on an RGB8 image. Points are in landmark order,
+// Normalized image coordinates in MediaPipe order, grouped by detected person
+struct Person
+{
+  std::vector<cv::Point2f> body; // 33 pose landmarks
+  std::vector<cv::Point2f> face; // 478 face landmarks when detected
+  std::vector<cv::Point2f> leftHand; // 21 anatomical left hand landmarks when detected
+  std::vector<cv::Point2f> rightHand; // 21 anatomical right hand landmarks when detected
+};
+
+// Draw the MediaPipe skeleton on a BGR8 image. Points are in landmark order,
 // normalized left-to-right and top-to-bottom in the same optical frame
-void DrawPose(cv::Mat& rgb, std::span<const cv::Point2f> landmarks);
+void DrawPose(cv::Mat& bgr, const Person& person);
 } // namespace OASIS::POSE

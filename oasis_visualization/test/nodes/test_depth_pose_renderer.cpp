@@ -14,6 +14,7 @@
 
 #include <ament_index_cpp/has_resource.hpp>
 #include <gtest/gtest.h>
+#include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/component_manager.hpp>
@@ -32,6 +33,8 @@ protected:
   static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
+  virtual bool ConfirmNewPose() const { return false; }
+
   void SetUp() override
   {
     const auto resources = m_manager.get_component_resources("oasis_visualization");
@@ -42,6 +45,12 @@ protected:
     const auto factory = m_manager.create_component_factory(*component);
     ASSERT_TRUE(factory);
     rclcpp::NodeOptions options;
+    if (ConfirmNewPose())
+    {
+      options.append_parameter_override("confirm_new_pose", true);
+      options.append_parameter_override("max_pose_age_ms", 300);
+      options.append_parameter_override("presentation_delay_ms", 100);
+    }
     options.use_intra_process_comms(true);
     options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test"});
     m_renderer = factory->create_node_instance(options);
@@ -101,7 +110,7 @@ protected:
     auto msg = std::make_unique<Image>();
     msg->header.frame_id = "optical";
     msg->header.stamp.nanosec = ms * 1000000;
-    msg->encoding = "rgb8";
+    msg->encoding = "bgr8";
     msg->height = 33;
     msg->width = 65;
     msg->step = 200;
@@ -119,15 +128,16 @@ protected:
     m_images->publish(std::move(msg));
     ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
     EXPECT_EQ(m_rendered->header, header);
+    EXPECT_EQ(m_rendered->encoding, "bgr8");
     if (m_images->get_intra_process_subscription_count() == 1)
       EXPECT_EQ(m_rendered->data.data(), pixels) << "Sole intra-process owner can draw in place";
     const size_t joint = 16 * m_rendered->step + 16 * 3;
     const size_t limb = 16 * m_rendered->step + 32 * 3;
     if (skeleton)
     {
-      EXPECT_EQ(m_rendered->data.at(joint), 255);
+      EXPECT_EQ(m_rendered->data.at(joint), 0);
       EXPECT_EQ(m_rendered->data.at(joint + 1), 138);
-      EXPECT_EQ(m_rendered->data.at(joint + 2), 0);
+      EXPECT_EQ(m_rendered->data.at(joint + 2), 255);
       EXPECT_EQ(m_rendered->data.at(limb), 255);
       EXPECT_EQ(m_rendered->data.at(limb + 1), 255);
       EXPECT_EQ(m_rendered->data.at(limb + 2), 255);
@@ -151,6 +161,111 @@ protected:
   rclcpp::Subscription<Image>::SharedPtr m_output;
   Image::ConstSharedPtr m_rendered;
 };
+
+class HallwayPoseTest : public DepthPoseRendererTest
+{
+  bool ConfirmNewPose() const override { return true; }
+};
+
+TEST_F(HallwayPoseTest, ConfirmArrivalBridgeMissAndExpire)
+{
+  Connect();
+  Pose(10, "optical");
+  Pose(10, "optical");
+  Frame(20, false);
+  Pose(77, "optical", false);
+  Pose(143, "optical");
+  Frame(150, false);
+  Pose(210, "optical");
+  Frame(220, true);
+  Pose(310, "optical", false);
+  Frame(430, true);
+  Frame(511, false);
+  Pose(530, "optical");
+  Frame(540, false);
+  Pose(840, "optical");
+  Frame(850, false);
+  Pose(920, "optical");
+  Frame(930, true);
+}
+
+TEST_F(DepthPoseRendererTest, RawWebcamUsesFaceAndHandsFromTheSameCapture)
+{
+  using Combined = oasis_msgs::msg::CombinedPoseArray;
+  auto full = m_camera->create_publisher<Combined>("combined_pose", 1);
+  m_output = m_camera->create_subscription<Image>(
+      "pose_image", 1, [this](Image::ConstSharedPtr image) { m_rendered = std::move(image); });
+  ASSERT_TRUE(SpinUntil(
+      [&]
+      {
+        return full->get_intra_process_subscription_count() == 1 &&
+               m_images->get_intra_process_subscription_count() == 1 &&
+               m_poses->get_intra_process_subscription_count() == 0;
+      }));
+
+  auto frame = MakeFrame(100);
+  frame->data[0] = 19;
+  frame->data[2] = 91;
+  const auto header = frame->header;
+  Combined msg;
+  msg.header = header;
+  auto& person = msg.poses.emplace_back();
+  person.face.resize(478);
+  person.left_hand.resize(21);
+  person.right_hand.resize(21);
+  auto place = [](auto& points, float x, float y)
+  {
+    for (auto& point : points)
+    {
+      point.x = x;
+      point.y = y;
+    }
+  };
+  place(person.body, 0.5f, 0.75f);
+  place(person.face, 0.5f, 0.25f);
+  place(person.left_hand, 0.25f, 0.5f);
+  place(person.right_hand, 0.75f, 0.5f);
+  full->publish(msg);
+  m_images->publish(std::move(frame));
+  ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
+  EXPECT_EQ(m_rendered->header, header);
+  EXPECT_EQ(m_rendered->encoding, "bgr8");
+  EXPECT_EQ(m_rendered->data.at(0), 19);
+  EXPECT_EQ(m_rendered->data.at(2), 91);
+  const auto joint = [this](int x, int y)
+  {
+    const auto offset = y * m_rendered->step + 3 * x;
+    EXPECT_EQ(m_rendered->data.at(offset), 0);
+    EXPECT_EQ(m_rendered->data.at(offset + 1), 138);
+    EXPECT_EQ(m_rendered->data.at(offset + 2), 255);
+  };
+  joint(32, 24);
+  joint(32, 8);
+  joint(16, 16);
+  joint(48, 16);
+  EXPECT_EQ(m_rendered->data.back(), 23);
+  Frame(251, false);
+
+  full.reset();
+  ASSERT_TRUE(SpinUntil([this] { return m_poses->get_intra_process_subscription_count() == 1; }));
+  Pose(400, "optical");
+  Frame(400, true);
+}
+
+TEST_F(DepthPoseRendererTest, LegacyRgbInputProducesBgrWithoutChangingRowPadding)
+{
+  Connect();
+  auto frame = MakeFrame(100);
+  frame->encoding = "rgb8";
+  frame->data[0] = 91;
+  frame->data[2] = 19;
+  m_images->publish(std::move(frame));
+  ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
+  EXPECT_EQ(m_rendered->encoding, "bgr8");
+  EXPECT_EQ(m_rendered->data.at(0), 19);
+  EXPECT_EQ(m_rendered->data.at(2), 91);
+  EXPECT_EQ(m_rendered->data.at(m_rendered->step - 1), 23);
+}
 
 TEST_F(DepthPoseRendererTest, DepthAdvancesWithOrWithoutACompatiblePose)
 {
