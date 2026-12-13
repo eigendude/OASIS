@@ -15,7 +15,7 @@ Prefer the [persistent Station procedure](train-restart.md). A private
 no fixed writers, and the standard two-second dwell. The operator's
 bounded authority is separate from the conductor's lifetime. Do not
 change a running policy, synthesize a writer identity or use this path
-to clear E-stop. Physical output remains subject to qualification.
+to clear E-stop. Use the running bridge and Uno. Defer unqualified resets and uploads.
 
 Before issuing a grant, obtain the current idle epoch, warm the camera,
 confirm a stable calibrated pose, fresh streams, neutral input, no fault

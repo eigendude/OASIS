@@ -1,13 +1,22 @@
 # Station restart safety
 
-**Connected maintenance is unqualified.** On 13 December 2026 the Uno was
-flashed with traction power isolated and both feeders disconnected. Keep
-that state through installation and qualification of the independent gate.
-No command, HUD value, software latch, timer or camera frame establishes
-galvanic isolation. No firmware can enforce an output during its own upload.
+**Ordinary connected operation uses best-effort software protection.**
+Run authorized experiments on a clear, contained path with the single
+conductor, Telemetrix and Uno kept running. After verifying rest, zero
+feedback and revocation, replace only the [campaign clients](train-campaign.md).
+Check a fresh idle epoch and the actual live streams before each grant.
+A genuine E-stop stays latched until the operator clears it. B cannot
+reach the control process while it is down.
 
-See [connected maintenance](train-connected-maintenance.md) for the permanent
-upgrade, maintenance transaction and outstanding commissioning work.
+**Reset and bootloader output remain unverified.** Unintended motor pulses
+are possible on reset, bootloader entry and upload. The new firmware
+cannot enforce inhibition before it runs. Zero requests, a filtered
+voltage near zero and a watchdog test cannot rule out short pulses.
+No independent electrical cutoff or pulse recorder is installed.
+The Uno was flashed under isolation on 13 December 2026. Defer firmware
+work and disruptive restarts during experiments. The historical
+[interlock proposal](train-connected-maintenance.md) and commissioning
+notes below are deferred and do not gate ordinary operation.
 
 ## What requires a stop
 
@@ -15,9 +24,9 @@ upgrade, maintenance transaction and outstanding commissioning work.
 | --- | --- | --- |
 | Prepare, analyze, replace idle campaign clients | One conductor stays up. No local grant means no autonomous authority. | No service restart or feeder change. Check the previous session ended. |
 | Replace a live driver or supervisor | Missing renewal expires. A new writer cannot inherit its predecessor's lease. | Stop, verify rest and revoke before any new grant. Never recover automatically from E-stop. |
-| Restart, crash or update conductor | Shutdown requests zero for manual and autonomous owners when ROS is available. A crash can leave the last PWM active. | Independent isolation until qualified. No hot replacement. |
-| Stop or replace Telemetrix, reconnect USB, restore cache | Best effort zero on orderly stop. D5 is restored at zero before other outputs. Live duty is never queued for replay. A fresh post-restore zero is required. | Same isolation. A serial open can reset the Uno. |
-| Reset, bootload, flash or power-cycle the Uno, reboot Station | The MCU may reset or stay powered across host loss. Neither path proves output off. | Same isolation. Keep driver power and both feeders isolated throughout. |
+| Restart, crash or update conductor | Shutdown requests zero for manual and autonomous owners when ROS is available. A crash can leave the last PWM active. | Avoid routine restarts. A host-only reload needs verified idle, fresh zero, no owner, maintained serial bridge and a startup check. Defer if those conditions cannot be met. |
+| Stop or replace Telemetrix, reconnect USB, restore cache | Best effort zero on orderly stop. D5 is restored at zero before other outputs. Live duty is never queued for replay. A fresh post-restore zero is required. | Defer until isolated. A serial open can reset the Uno. |
+| Reset, bootload, flash or power-cycle the Uno, reboot Station | The MCU may reset or stay powered across host loss. Neither path proves output off. | Defer until isolated. Keep driver power and both feeders isolated throughout. |
 | Work on track, wiring, power, motor, interlock or measurement gear | Software cannot exclude backfeed, a shorted output or welded contacts. | Physical isolation and independent verification regardless of routine software qualification. |
 
 ## Control path
@@ -125,7 +134,7 @@ loss of the sole conductor process, recovery and a real drivers restart.
 ownership, zero and the retained stop. Keep isolation throughout. None
 of these commands clears the stop or issues a test throttle.
 
-## Independent hardware required for connected operation
+## Deferred proposal for independent electrical isolation
 
 Build one commissioning fixture with the physical track disconnected.
 Use a current-limited, fused supply and a representative dummy load. Verify
@@ -163,7 +172,7 @@ backfeed with the actual installation before selecting components.
    Software has no latch-clear operation. A routine maintenance release
    must never acknowledge an emergency stop.
 
-## Pulse qualification
+## Deferred pulse qualification
 
 Use an independent, isolated differential scope and synchronized logic
 acquisition on D4, raw D5, gated PWM, RESET, fault lines, driver OUTA to
