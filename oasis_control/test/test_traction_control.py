@@ -431,3 +431,34 @@ def test_single_preapproved_session() -> None:
     assert rig.send(Op.ACQUIRE)
     assert not rig.send(Op.HEARTBEAT)
     rig.stopped("authorization_consumed")
+
+
+@pytest.mark.parametrize("direction", [0, 1, -1])
+@pytest.mark.parametrize("loss", ["driver", "supervisor", "ros", "stale", "conductor"])
+def test_restart_with_saved_command(direction: int, loss: str) -> None:
+    """Lose one participant after acquiring. Exercise both polarities and idle."""
+    rig: Rig = Rig()
+    rig.reserve()
+    rig.confirm()
+    assert rig.send(Op.SET_VOLTAGE, direction)
+    rig.control.tick(rig.sample(50))
+    assert (rig.station.target_voltage > 0) == (direction > 0)
+    assert (rig.station.target_voltage < 0) == (direction < 0)
+    token: str = rig.control.session
+    epoch: str = rig.control.epoch
+    if loss == "conductor":
+        rig = Rig()
+    elif loss == "ros":
+        rig.control.tick(rig.sample(251))
+    elif loss == "stale":
+        assert not rig.send(Op.SET_VOLTAGE, 1, age=TIMEOUT_NS)
+    else:
+        op: Op = Op.PERMIT if loss == "supervisor" else Op.HEARTBEAT
+        assert not rig.send(op, writer="03" * 16)
+        # The surviving process cannot renew both roles
+        rig.control.tick(rig.sample(251))
+    assert not rig.control.session and not rig.motor.pwm
+    assert not rig.send(Op.PERMIT, token=epoch)
+    assert not rig.send(Op.SET_VOLTAGE, 1, token=token)
+    rig.control.tick(rig.sample(10))
+    assert not rig.motor.pwm and not rig.control.permitted
