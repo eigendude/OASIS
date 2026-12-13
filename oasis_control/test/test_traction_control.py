@@ -1,0 +1,306 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Disconnected Station with synthetic commands, observations and PS5 input."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from test.test_kid_mode import _button
+from test.test_kid_mode import _input_message
+from test.test_kid_mode import _make_station_input
+from test.test_kid_mode import _trigger
+from typing import Any
+
+import pytest
+
+from oasis_control.traction.control import TIMEOUT_NS
+from oasis_control.traction.control import Command
+from oasis_control.traction.control import Limits
+from oasis_control.traction.control import Observation
+from oasis_control.traction.control import Operation as Op
+
+
+# Separate synthetic endpoints and deliberately short ramps for unit tests
+POLICY: Limits = Limits(True, "01" * 16, "02" * 16, 1.5, 20.0, 30.0)
+
+
+class Rig:
+    """Feed both authorizations through the same simulated Station executor."""
+
+    def __init__(self, limits: Limits = POLICY) -> None:
+        self.station, _, self.motor = _make_station_input(limits=limits)
+        self.control = self.station.control
+        self.ns: int = 1_000_000_000
+
+    def sample(self, ms: int = 0) -> Observation:
+        self.ns += ms * 1_000_000 + 1
+        return Observation(self.ns, self.ns, self.station.inhibit)
+
+    def send(
+        self,
+        op: Op,
+        voltage: float = 0,
+        *,
+        token: str | None = None,
+        writer: str = "",
+        age: int = 0,
+    ) -> bool:
+        state: Observation = self.sample()
+        supervisor: bool = op in (Op.PERMIT, Op.WITHDRAW)
+        if token is None:
+            token = (
+                self.control.epoch
+                if supervisor or op == Op.ACQUIRE
+                else self.control.session
+            )
+        gid: str = writer or (POLICY.supervisor if supervisor else POLICY.driver)
+        cmd: Command = Command(op, token, self.ns, voltage, self.ns - age, self.ns, gid)
+        return self.control.receive(cmd, state)
+
+    def drive(self) -> None:
+        assert self.send(Op.PERMIT)
+        assert self.send(Op.ACQUIRE)
+        assert self.control.session and self.motor.pwm == 0
+        assert self.send(Op.SET_VOLTAGE, 4)
+        assert self.motor.pwm == 0
+        self.control.tick(self.sample(50))
+        assert self.motor.pwm > 0
+
+    def stopped(self, reason: str) -> None:
+        assert self.control.owner == "none"
+        assert not self.control.permitted and not self.control.session
+        assert self.motor.pwm == self.station.target_voltage == 0
+        assert self.control.stop_reason == reason
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"max_voltage": 7.31},
+        {"acceleration": 0},
+        {"deceleration": -1},
+        {"acceleration": math.inf},
+        {"max_voltage": math.nan},
+        {"driver": ""},
+        {"driver": "00" * 16},
+        {"driver": POLICY.supervisor},
+    ],
+)
+def test_invalid_startup_policy(policy: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        replace(POLICY, **policy)
+
+
+def test_disabled_and_authorization() -> None:
+    rig: Rig = Rig(Limits())
+    assert not rig.send(Op.PERMIT)
+    assert rig.control.reason == "disabled"
+    rig = Rig()
+    assert not rig.send(Op.ACQUIRE)
+    assert rig.control.reason == "no_supervision"
+    assert not rig.send(Op.PERMIT, writer=POLICY.driver)
+    assert not rig.send(Op.ACQUIRE, writer=POLICY.supervisor)
+    assert not rig.send(Op.PERMIT, writer="other")
+    assert rig.control.reason == "unauthorized"
+    assert not rig.send(Op.PERMIT, token="old")
+    assert rig.control.reason == "wrong_epoch"
+    rig.drive()
+    assert not rig.send(Op.ACQUIRE, writer="other")
+    assert rig.control.owner == "autonomous"
+    assert not rig.send(Op.SET_VOLTAGE, -2, writer="other")
+    rig.stopped("unauthorized")
+
+
+@pytest.mark.parametrize("op", [Op.RELEASE, Op.CANCEL, Op.WITHDRAW])
+def test_immediate_zero_and_no_reuse(op: Op) -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    epoch: str = rig.control.epoch
+    session: str = rig.control.session
+    assert rig.send(op)
+    rig.stopped(op.name.lower())
+    assert epoch != rig.control.epoch
+    assert not rig.send(Op.ACQUIRE, token=epoch)
+    assert not rig.send(Op.SET_VOLTAGE, 1, token=session)
+    rig.drive()
+    assert rig.control.session != session
+    assert not rig.send(Op.HEARTBEAT, token=session)
+    rig.stopped("wrong_session")
+
+
+@pytest.mark.parametrize(
+    ("renew", "reason"),
+    [
+        ((Op.PERMIT, Op.HEARTBEAT), "command_timeout"),
+        ((Op.PERMIT, Op.SET_VOLTAGE), "heartbeat_timeout"),
+        ((Op.SET_VOLTAGE, Op.HEARTBEAT), "supervision_timeout"),
+    ],
+)
+def test_independent_expiry(renew: tuple[Op, Op], reason: str) -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    rig.sample(100)
+    for operation in renew:
+        assert rig.send(operation, 1 if operation == Op.SET_VOLTAGE else 0)
+    rig.control.tick(rig.sample(100))
+    rig.stopped(reason)
+    assert not rig.send(Op.HEARTBEAT)
+    assert not rig.send(Op.SET_VOLTAGE, 1)
+
+
+def test_deadline_includes_transit_and_is_checked_before_renewal() -> None:
+    rig: Rig = Rig()
+    assert rig.send(Op.PERMIT)
+    assert rig.send(Op.ACQUIRE)
+    rig.sample(200)
+    assert rig.send(Op.SET_VOLTAGE, 1, age=190_000_000)
+    assert rig.send(Op.HEARTBEAT)
+    assert rig.send(Op.PERMIT)
+    rig.control.tick(rig.sample(25))
+    assert rig.motor.pwm > 0
+    rig.sample(35)
+    assert not rig.send(Op.SET_VOLTAGE, 1)
+    rig.stopped("command_timeout")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "duplicate",
+        "source",
+        "future",
+        "age",
+        "sequence",
+        "nan",
+        "inf",
+        "unknown",
+        "nonzero",
+        "identity",
+    ],
+)
+def test_invalid_command_revokes_before_next_tick(error: str) -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    cmd: Command | None = rig.control.command
+    assert cmd is not None
+    now: Observation = rig.sample()
+    changes: dict[str, Command] = {
+        "duplicate": cmd,
+        "source": replace(cmd, source_ns=rig.ns - TIMEOUT_NS),
+        "future": replace(cmd, stamp_ns=rig.ns + 1),
+        "age": replace(cmd, stamp_ns=rig.ns - TIMEOUT_NS),
+        "sequence": replace(cmd, stamp_ns=rig.ns, source_ns=rig.ns, sequence=1),
+        "nan": replace(
+            cmd, stamp_ns=rig.ns, source_ns=rig.ns, sequence=rig.ns, voltage=math.nan
+        ),
+        "inf": replace(
+            cmd, stamp_ns=rig.ns, source_ns=rig.ns, sequence=rig.ns, voltage=math.inf
+        ),
+        "unknown": Command(88, cmd.token, rig.ns, 0, rig.ns, rig.ns, cmd.writer),
+        "nonzero": Command(
+            Op.HEARTBEAT, cmd.token, rig.ns, 1, rig.ns, rig.ns, cmd.writer
+        ),
+        "identity": replace(cmd, writer=""),
+    }
+    assert not rig.control.receive(changes[error], now)
+    rig.stopped(rig.control.reason)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "driver_fault",
+        "feedback_stale",
+        "not_ready",
+        "manual_mode",
+        "neutral_required",
+        "estop",
+    ],
+)
+def test_inhibits_block_and_revoke(fault: str) -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    rig.control.tick(replace(rig.sample(), inhibit=fault))
+    rig.stopped(fault)
+    rig.control.tick(rig.sample())
+    assert rig.motor.pwm == 0
+
+
+@pytest.mark.parametrize("jump", [-20_000_000, 20_000_000, 0])
+def test_wall_clock_steps_and_transient_faults(jump: int) -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    rig.control.tick(replace(rig.sample(), wall_ns=rig.ns + jump, faults=int(not jump)))
+    rig.stopped("clock_jump" if jump else "hardware_fault")
+
+
+def test_symmetric_limits_and_reversal_zero_for_one_tick() -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    assert rig.station.target_voltage == pytest.approx(1.0)
+    assert rig.control.output.limited == 1.5
+    rig.control.tick(rig.sample(50))
+    assert rig.station.target_voltage == 1.5
+    assert rig.send(Op.SET_VOLTAGE, -5)
+    assert rig.control.output.limited == -1.5
+    rig.control.tick(rig.sample(25))
+    assert rig.station.target_voltage == pytest.approx(0.75)
+    rig.control.tick(rig.sample(25))
+    assert rig.motor.pwm == 0 and not rig.motor.direction
+    rig.control.tick(rig.sample(25))
+    assert rig.station.target_voltage == pytest.approx(-0.5)
+    assert rig.motor.direction
+    assert rig.send(Op.SET_VOLTAGE, 0)
+    rig.control.tick(rig.sample(25))
+    assert rig.motor.pwm == 0 and rig.control.session
+
+
+def test_takeover_consumes_held_input_and_requires_new_neutral() -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    rig.station._on_peripheral_input(_input_message())
+    assert rig.control.session
+    for _ in range(2):
+        rig.station._on_peripheral_input(
+            _input_message([_button("a")], triggers=[_trigger("righttrigger", 0.5)])
+        )
+        rig.stopped("manual_takeover")
+        assert rig.station.awaiting_neutral
+        assert not rig.send(Op.PERMIT)
+    rig.station._on_peripheral_input(_input_message())
+    assert not rig.station.awaiting_neutral
+    rig.station._on_peripheral_input(
+        _input_message([_button("a")], triggers=[_trigger("righttrigger", 0.5)])
+    )
+    assert rig.control.owner == "manual"
+    assert not rig.send(Op.PERMIT)
+    assert rig.control.reason == "manual_owner"
+    assert rig.motor.pwm > 0
+
+
+@pytest.mark.parametrize("button", [False, True])
+def test_estop_and_only_manual_clear(button: bool) -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    if button:
+        rig.station._on_peripheral_input(_input_message([_button("b")]))
+    else:
+        rig.station.engage_estop("synthetic")
+    rig.stopped("estop")
+    rig.station.engage_estop("repeat")
+    assert rig.station.estop
+    assert not rig.send(Op.PERMIT)
+    rig.station._on_peripheral_input(_input_message())
+    rig.station._on_peripheral_input(_input_message([_button("b")]))
+    assert not rig.station.estop and rig.station.awaiting_neutral
+    assert not rig.send(Op.PERMIT)
+    assert rig.motor.pwm == 0

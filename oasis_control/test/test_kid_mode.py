@@ -24,6 +24,7 @@ from oasis_control.input.station_input import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.input.station_input import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.station_input import StationInput
 from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.traction.control import Limits
 from oasis_msgs.msg import AnalogButton as AnalogButtonMsg
 from oasis_msgs.msg import AnalogStick as AnalogStickMsg
 from oasis_msgs.msg import BoundingBox as BoundingBoxMsg
@@ -52,7 +53,7 @@ class _StationManager:
 
 
 def _make_station_input(
-    *, initialize: bool = True
+    *, initialize: bool = True, limits: Limits = Limits()
 ) -> tuple[StationInput, TrainParkMode, _StationManager]:
     node: rclpy.node.Node = rclpy.node.Node("kid_mode_test")
     park_mode: TrainParkMode = TrainParkMode(
@@ -64,6 +65,7 @@ def _make_station_input(
         node,
         cast(StationManager, station_manager),
         park_mode,
+        limits=limits,
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
     if initialize:

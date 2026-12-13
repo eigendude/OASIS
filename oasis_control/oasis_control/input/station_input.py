@@ -29,6 +29,8 @@ from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.traction.control import Control
+from oasis_control.traction.control import Limits
 from oasis_control.traction.manual import ManualAuthority
 from oasis_control.traction.output import MAX_BOOSTED_TRAIN_COMMAND
 from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
@@ -90,6 +92,8 @@ class StationInput:
         report_traction: Optional[
             Callable[[Optional[PeripheralInputMsg], bool], None]
         ] = None,
+        *,
+        limits: Limits = Limits(),
     ) -> None:
         """
         Initialize resources.
@@ -98,6 +102,7 @@ class StationInput:
         self._node = node
         self.output: Output = Output(station_manager)
         self.manual: ManualAuthority = ManualAuthority()
+        self.control: Control = Control(self.output, self.manual, limits)
         self._park_mode: TrainParkMode = park_mode
         self._report_traction = report_traction
 
@@ -170,7 +175,20 @@ class StationInput:
 
     @property
     def awaiting_neutral(self) -> bool:
-        return self._awaiting_neutral
+        return self._awaiting_neutral or self.control.takeover
+
+    @property
+    def inhibit(self) -> str:
+        """Manual gates that must be clear for a supervised session."""
+        if not self._ready:
+            return "not_ready"
+        if self._estop:
+            return "estop"
+        if self.awaiting_neutral:
+            return "neutral_required"
+        if self.mode != "free" or self._person_cruise.active:
+            return "manual_mode"
+        return ""
 
     @property
     def mode(self) -> str:
@@ -211,7 +229,7 @@ class StationInput:
         self,
         checkerboard_visible: bool,
     ) -> None:
-        if self._estop or self._awaiting_neutral:
+        if self.control.session or self._estop or self.awaiting_neutral:
             return
         if self._park_mode.update_checkerboard_status(checkerboard_visible):
             self._stop_train()
@@ -219,6 +237,8 @@ class StationInput:
 
     def _expire_commands(self, now: float) -> None:
         if self.manual.expire(now):
+            if not self._estop:
+                self.control.stop_reason = "controller_timeout"
             if not self._person_cruise.active:
                 self._cancel_park_mode()
                 self._stop_train()
@@ -236,7 +256,12 @@ class StationInput:
 
     def update_autonomous_train_control(self) -> None:
         self.check_command_timeout()
-        if self._estop or self._awaiting_neutral or self._kid_mode:
+        if (
+            self.control.session
+            or self._estop
+            or self.awaiting_neutral
+            or self._kid_mode
+        ):
             return
 
         if self._park_mode.active:
@@ -269,7 +294,7 @@ class StationInput:
             return
         self._last_scene_stamp_ns = frame_ns
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
-        if self._estop or self._awaiting_neutral:
+        if self.control.session or self._estop or self.awaiting_neutral:
             return
         if self._scene_needs_clear:
             if camera_scene_msg.bounding_boxes:
@@ -300,9 +325,12 @@ class StationInput:
         if self._estop:
             return
         self._estop = True
+        self.control.stop_reason = "estop"
+        active: bool = bool(self.control.session)
+        self.control.revoke("estop")
         self._awaiting_neutral = True
         self.manual.neutral.clear()
-        if self._ready:
+        if self._ready and not active:
             self.output.stop()
         self._node.get_logger().info(f"Train E-stop engaged by {source}")
 
@@ -360,9 +388,13 @@ class StationInput:
             and not any(abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons)
             and not any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
         )
+        if self.control.intervene(neutral):
+            return False
         if not self.manual.accept(
             address, neutral, now, deadline, self._awaiting_neutral
         ):
+            if not neutral and not self.manual.owner and self.control.limits.enabled:
+                self.control.takeover = True
             return False
         if self._awaiting_neutral:
             self._awaiting_neutral = False
