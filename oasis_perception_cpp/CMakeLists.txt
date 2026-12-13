@@ -81,7 +81,7 @@ find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 
-if (ORB_SLAM_OASIS_FOUND)
+if(ORB_SLAM_OASIS_FOUND)
   find_package(DBoW2 REQUIRED)
   find_package(Eigen3 REQUIRED)
   find_package(g2o REQUIRED)
@@ -471,7 +471,7 @@ rclcpp_components_register_node(
 # map_viz
 #
 
-if (ORB_SLAM_OASIS_FOUND)
+if(ORB_SLAM_OASIS_FOUND)
   # Project files
   set(MAP_VIZ_SOURCES
     ${SLAM_RENDERING_SOURCES}
@@ -610,7 +610,7 @@ rclcpp_components_register_node(
 # monocular_slam
 #
 
-if (ORB_SLAM_OASIS_FOUND)
+if(ORB_SLAM_OASIS_FOUND)
   # Project files
   set(MONOCULAR_SLAM_SOURCES
     ${SLAM_RENDERING_SOURCES}
@@ -688,7 +688,7 @@ endif()
 # monocular_inertial_slam
 #
 
-if (ORB_SLAM_OASIS_FOUND)
+if(ORB_SLAM_OASIS_FOUND)
   # Project files
   set(MONOCULAR_INERTIAL_SLAM_SOURCES
     ${SLAM_RENDERING_SOURCES}
@@ -978,7 +978,12 @@ install(
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  find_package(ament_lint_auto REQUIRED)
+  find_package(ament_cmake_clang_format REQUIRED)
+  find_package(ament_cmake_cppcheck REQUIRED)
+  find_package(ament_cmake_flake8 REQUIRED)
+  find_package(ament_cmake_lint_cmake REQUIRED)
+  find_package(ament_cmake_pep257 REQUIRED)
+  find_package(ament_cmake_xmllint REQUIRED)
 
   if(TARGET apriltag_viz_component)
     ament_add_gtest(test_AprilTagOverlay test/apriltag/test_AprilTagOverlay.cpp)
@@ -1013,17 +1018,14 @@ if(BUILD_TESTING)
     )
   endif()
 
-  # Copyright and license must be present in all source files
-  set(ament_cmake_copyright_FOUND TRUE)
-
-  # Skip clang-format lint tests in colcon test
-  set(ament_cmake_clang_format_FOUND TRUE)
-
-  # The following line skips cpplint (only works in a git repo)
-  # Uncomment the line when this package is not in a git repo
-  #set(ament_cmake_cpplint_FOUND TRUE)
-
-  ament_lint_auto_find_test_dependencies()
+  # Use the same C++ and Python style rules as the repository checks
+  ament_clang_format(CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../.clang-format")
+  ament_cppcheck()
+  ament_flake8(CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../tox.ini")
+  # Find modules and their standard arguments must match package name case
+  ament_lint_cmake(--filters=-convention/filename,-package/stdargs)
+  ament_pep257()
+  ament_xmllint()
 endif()
 
 #

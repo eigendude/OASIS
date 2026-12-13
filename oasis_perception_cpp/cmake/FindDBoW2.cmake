@@ -41,12 +41,12 @@ find_package_handle_standard_args(
     DBOW2_LIBRARY
 )
 
-if (DBoW2_FOUND)
+if(DBoW2_FOUND)
   set(DBoW2_FOUND ${DBOW2_FOUND})
   set(DBOW2_INCLUDE_DIRS "${DBOW2_INCLUDE_DIR}")
   set(DBOW2_LIBRARIES "${DBOW2_LIBRARY}")
 
-  if (NOT TARGET DBoW2::DBoW2)
+  if(NOT TARGET DBoW2::DBoW2)
     add_library(DBoW2::DBoW2 UNKNOWN IMPORTED)
 
     set_target_properties(DBoW2::DBoW2 PROPERTIES

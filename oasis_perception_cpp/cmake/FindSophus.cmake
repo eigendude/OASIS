@@ -27,7 +27,7 @@ find_package_handle_standard_args(
     SOPHUS_INCLUDE_DIR
 )
 
-if (Sophus_FOUND)
+if(Sophus_FOUND)
   set(SOPHUS_FOUND ${Sophus_FOUND})
   set(SOPHUS_INCLUDE_DIRS "${SOPHUS_INCLUDE_DIR}")
 endif()
