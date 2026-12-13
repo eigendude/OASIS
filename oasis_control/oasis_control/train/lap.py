@@ -176,7 +176,9 @@ class Lap(RoundTrip):
         return False
 
     def launch(self, now: int) -> str:
-        if not 245 <= self.view.x <= 460:
+        # At x=505 the calibrated travel to the last usable edge (x=35)
+        # is about 190 mm. Keep the full exit within the local 205 mm range.
+        if not 245 <= self.view.x <= 505:
             return "lap_pose_unknown"
         issue: str = super().launch(now)
         if not issue:

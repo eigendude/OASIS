@@ -212,3 +212,17 @@ def test_purpose_and_epoch(tmp_path: Path) -> None:
         issue_lap(tmp_path, g, 40)
     path.with_suffix(".lap").unlink()
     assert not purpose_matches(path, g.line, "lap")
+
+
+@pytest.mark.parametrize("x", [245, 488, 505, 506, 244])
+def test_covered_launch_range(x: int) -> None:
+    t = Circuit()
+    t.rear = x
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    if 245 <= x <= 505:
+        assert t.plan.goal == 2.2 and t.plan.began
+    else:
+        assert t.role.reason == "lap_pose_unknown"
