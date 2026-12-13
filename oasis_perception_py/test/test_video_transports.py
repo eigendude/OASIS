@@ -70,6 +70,8 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     )
     assert detector.node_name == "checkerboard_detector_station"
     assert "image:=station/sd/image_raw" in detector.remap_rules
+    for topic in ("checkerboard_status", "checkerboard_detection"):
+        assert f"{topic}:=station/{topic}" in detector.remap_rules
 
 
 def test_macbook_webcam_shares_raw_input_and_container() -> None:

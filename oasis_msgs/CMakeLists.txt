@@ -47,6 +47,7 @@ rosidl_generate_interfaces(
     msg/BoundingBox.msg
     msg/CalibrationStatus.msg
     msg/CameraScene.msg
+    msg/CheckerboardDetection.msg
     msg/CombinedPose.msg
     msg/CombinedPoseArray.msg
     msg/ConductorState.msg
