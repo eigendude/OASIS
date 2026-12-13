@@ -78,6 +78,8 @@ setuptools.setup(
         (
             os.path.join("share", PACKAGE_NAME, "mediapipe"),
             [
+                "mediapipe/face_landmarker.task",
+                "mediapipe/hand_landmarker.task",
                 "mediapipe/pose_landmarker.task",
                 "mediapipe/pose_landmarker_lite.task",
             ],

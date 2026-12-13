@@ -11,7 +11,7 @@
 
 namespace oasis_perception
 {
-constexpr const char* ROS_COMPONENT_NAME = "pose_landmarker_component";
+constexpr const char* ROS_COMPONENT_NAME = "hello_world_component";
 
 class HelloWorldComponent : public RosComponent
 {

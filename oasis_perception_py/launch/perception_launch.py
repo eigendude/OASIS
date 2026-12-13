@@ -8,6 +8,8 @@
 #
 ################################################################################
 
+import os
+
 from launch.actions import DeclareLaunchArgument
 from launch.actions import OpaqueFunction
 from launch.launch_context import LaunchContext
@@ -309,29 +311,57 @@ def generate_launch_description() -> LaunchDescription:
             )
         )
 
-        PerceptionDescriptions.add_pose_landmarker(
-            ld,
-            ZONE_ID,
-            input_topic="image_color_rect",
-            input_resolution="sd",
-            image_transport="raw",
-            lazy_input=True,
-            landmarks_only=True,
-        )
-
-        ld.add_action(
-            Node(
-                namespace=f"/oasis/{ZONE_ID}/hd",
-                package="oasis_perception_py",
-                executable="pose_landmarker",
-                name="pose_landmarker_hallway_hd",
-                output="screen",
-                parameters=[
-                    {"lazy_input": True, "landmarks_only": True, "use_lite_model": True}
-                ],
-                remappings=[("image", "pose_input/image_color_rect")],
+        # Each resolution owns its graph and publishes in the source frame.
+        # Keep the Python worker selectable for installations without the adapter.
+        backend: str = os.environ.get("OASIS_POSE_BACKEND", "cpp")
+        if backend not in ("cpp", "python"):
+            raise ValueError("OASIS_POSE_BACKEND must be cpp or python")
+        if backend == "python":
+            PerceptionDescriptions.add_pose_landmarker(
+                ld,
+                ZONE_ID,
+                input_topic="image_color_rect",
+                input_resolution="sd",
+                image_transport="raw",
+                lazy_input=True,
+                landmarks_only=True,
             )
-        )
+
+            ld.add_action(
+                Node(
+                    namespace=f"/oasis/{ZONE_ID}/hd",
+                    package="oasis_perception_py",
+                    executable="pose_landmarker",
+                    name="pose_landmarker_hallway_hd",
+                    output="screen",
+                    parameters=[
+                        {
+                            "lazy_input": True,
+                            "landmarks_only": True,
+                            "use_lite_model": True,
+                        }
+                    ],
+                    remappings=[("image", "pose_input/image_color_rect")],
+                )
+            )
+        else:
+            for resolution, source in (
+                ("sd", "image_color_rect"),
+                ("hd", "pose_input/image_color_rect"),
+            ):
+                composable_nodes.append(
+                    ComposableNode(
+                        namespace=f"/oasis/{ZONE_ID}/{resolution}",
+                        package="oasis_perception_cpp",
+                        plugin="oasis_perception::PoseLandmarkerComponent",
+                        name=f"pose_landmarker_{ZONE_ID}_{resolution}",
+                        parameters=[
+                            {"lazy_input": True, "use_lite_model": resolution == "hd"}
+                        ],
+                        remappings=[("image", source)],
+                        extra_arguments=[{"use_intra_process_comms": True}],
+                    )
+                )
 
     # Rendering pipeline
     if HOST_ID == "vision":

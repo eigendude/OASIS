@@ -8,29 +8,19 @@
 
 #include "HelloWorldNode.h"
 
-#include "pose/HelloWorld.h"
-
+#include <oasis_mp/MediaPipe.h>
 #include <rclcpp/node.hpp>
 
 using namespace oasis_perception;
 
-HelloWorldNode::HelloWorldNode(rclcpp::Node& node)
-  : m_node(node), m_helloWorld(std::make_unique<HelloWorld>())
+HelloWorldNode::HelloWorldNode(rclcpp::Node& node) : m_node(node)
 {
 }
-
-HelloWorldNode::~HelloWorldNode() = default;
 
 bool HelloWorldNode::Start()
 {
-  m_helloWorld->Initialize();
-
-  m_helloWorld->Run();
-
+  if (!oasis_mp::OasisMpHelloWorld())
+    return false;
+  RCLCPP_INFO(m_node.get_logger(), "MediaPipe Hello World graph passed");
   return true;
-}
-
-void HelloWorldNode::Stop()
-{
-  // TODO
 }

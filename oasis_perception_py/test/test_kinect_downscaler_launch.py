@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+import os
 import runpy
 from collections.abc import Callable
 from pathlib import Path
@@ -17,6 +18,7 @@ from unittest.mock import patch
 import pytest
 from launch.launch_context import LaunchContext
 from launch.launch_description import LaunchDescription
+from launch_ros.actions import Node
 from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
@@ -34,17 +36,13 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
     with (
         patch.object(SmarthomeConfig, "HOSTNAME", hostname),
         patch.object(PerceptionDescriptions, "add_perception_components") as container,
-        patch.object(PerceptionDescriptions, "add_pose_landmarker") as pose,
+        patch.dict(os.environ, {"OASIS_POSE_BACKEND": "cpp"}),
     ):
         generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
             "generate_launch_description"
         ]
         generate()
 
-    pose.assert_called_once()
-    assert pose.call_args.kwargs["landmarks_only"] is True
-    assert pose.call_args.kwargs["input_resolution"] == "sd"
-    assert pose.call_args.kwargs["input_topic"] == "image_color_rect"
     container.assert_called_once()
     components: list[ComposableNode] = container.call_args.args[2]
     assert container.call_args.args[1] == host_id
@@ -52,6 +50,21 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
         get_composable_node_load_request(component, LaunchContext())
         for component in components
     ]
+    poses: list[Any] = [
+        r
+        for r in requests
+        if r.plugin_name == "oasis_perception::PoseLandmarkerComponent"
+    ]
+    assert [r.node_namespace for r in poses] == [
+        "/oasis/hallway/sd",
+        "/oasis/hallway/hd",
+    ]
+    assert "image:=image_color_rect" in poses[0].remap_rules
+    assert "image:=pose_input/image_color_rect" in poses[1].remap_rules
+    for index, pose in enumerate(poses):
+        values: dict[str, bool] = {p.name: p.value.bool_value for p in pose.parameters}
+        assert values["lazy_input"]
+        assert values["use_lite_model"] == (index == 1)
     request: Any = next(
         request
         for request in requests
@@ -78,3 +91,27 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
         if p.name == "hallway.sd.image_color.enable_pub_plugins"
     )
     assert list(plugins) == ["image_transport/raw", "image_transport/compressed"]
+
+
+def test_hallway_python_pose_workers() -> None:
+    launch_path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    with (
+        patch.object(SmarthomeConfig, "HOSTNAME", "cinder"),
+        patch.object(PerceptionDescriptions, "add_perception_components") as container,
+        patch.dict(os.environ, {"OASIS_POSE_BACKEND": "python"}),
+    ):
+        generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
+            "generate_launch_description"
+        ]
+        description: LaunchDescription = generate()
+
+    components: list[ComposableNode] = container.call_args.args[2]
+    for component in components:
+        request: Any = get_composable_node_load_request(component, LaunchContext())
+        assert request.plugin_name != "oasis_perception::PoseLandmarkerComponent"
+    workers: list[Node] = [
+        action
+        for action in description.entities
+        if isinstance(action, Node) and action.node_executable == "pose_landmarker"
+    ]
+    assert len(workers) == 2

@@ -7,8 +7,6 @@
  */
 #pragma once
 
-#include <memory>
-
 namespace rclcpp
 {
 class Node;
@@ -16,22 +14,16 @@ class Node;
 
 namespace oasis_perception
 {
-class HelloWorld;
-
 class HelloWorldNode
 {
 public:
   HelloWorldNode(rclcpp::Node& node);
-  ~HelloWorldNode();
 
   bool Start();
-  void Stop();
+  void Stop() {}
 
 private:
   // Construction parameters
   rclcpp::Node& m_node;
-
-  // Hello world instance
-  std::unique_ptr<HelloWorld> m_helloWorld;
 };
 } // namespace oasis_perception
