@@ -96,11 +96,16 @@ class Panel:
         edge: int | None = locate(self.view.rectify(pixels), self.x)
         if edge is not None:
             self.x = edge
+        wall = self.view.panel_xyz(edge, PANEL_ROW) if edge is not None else None
+        optical = self.view.optical_xyz(wall) if wall is not None else None
         return {
             "stamp_ns": stamp,
             "x": edge,
-            "mm": (
-                self.view.horizontal_mm(edge, PANEL_ROW) if edge is not None else None
-            ),
+            "mm": wall[0] if wall is not None else None,
+            "wall_y_mm": wall[1] if wall is not None else None,
+            "assumed_face_z_mm": wall[2] if wall is not None else None,
+            "camera_x_mm": float(optical[0]) if optical is not None else None,
+            "camera_y_mm": float(optical[1]) if optical is not None else None,
+            "camera_z_mm": float(optical[2]) if optical is not None else None,
             "fingerprint": zlib.crc32(pixels.tobytes()),
         }

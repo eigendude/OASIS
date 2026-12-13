@@ -58,7 +58,14 @@ def main() -> None:
     parser.add_argument(
         "--seed", type=int, help="Initial near panel edge in rectified pixels"
     )
+    parser.add_argument(
+        "--current-board",
+        type=Path,
+        help="Visible board at the current camera pose, registered to --reference",
+    )
     args: argparse.Namespace = parser.parse_args()
+    if args.current_board and not args.reference:
+        parser.error("--current-board requires --reference")
     if not 1 <= args.seconds <= 300:
         parser.error("choose 1 to 300 seconds")
     if bool(args.reference) != (args.seed is not None) or (
@@ -105,7 +112,28 @@ def main() -> None:
                 board: np.ndarray | None = cv2.imread(str(args.reference))
                 if board is None:
                     raise ValueError("Unreadable empty board reference")
-                tracker = Panel(SideView.calibrate(camera, board), args.seed)
+                view: SideView = SideView.calibrate(camera, board)
+                if args.current_board:
+                    current: np.ndarray | None = cv2.imread(str(args.current_board))
+                    if current is None:
+                        raise ValueError("Unreadable current board reference")
+                    view = view.registered(SideView.calibrate(camera, current))
+                    (root / "registration.json").write_text(
+                        json.dumps(
+                            {
+                                "reference": str(args.reference),
+                                "current": str(args.current_board),
+                                "residual_px": view.residual_px,
+                                "board_mm": view.board_mm,
+                                "seed": args.seed,
+                                "camera_from_board": view.camera_from_board.tolist(),
+                                "face_mm": view.face_mm,
+                                "tracking_pixel_to_board_right_down": view.inverse.tolist(),
+                            }
+                        )
+                        + "\n"
+                    )
+                tracker = Panel(view, args.seed)
             (root / "intrinsics.json").write_text(json.dumps(camera) + "\n")
 
     def image(msg: Image) -> None:

@@ -84,3 +84,24 @@ def test_missing_measurements_and_timing(tmp_path: Path) -> None:
     ]
     with pytest.raises(FileExistsError):
         measure(tmp_path, tmp_path / "board.png", path, 201)
+
+
+def test_side_plane_registration_corrects_a_camera_shift() -> None:
+    camera, board = calibration()
+    original: SideView = SideView.calibrate(camera, board, 200)
+    # A shift of 6 px at 500 mm becomes 10 px at the panel, 300 mm away.
+    shifted: SideView = SideView.calibrate(camera, np.roll(board, 6, axis=0), 200)
+    view: SideView = original.registered(shifted)
+    image: np.ndarray = np.zeros((480, 640, 3), np.uint8)
+    image[310:330, 120:200] = 200
+    assert view.rectify(image)[302, 150, 0] > 180
+    assert view.rectify(image)[325, 150, 0] == 0
+    wall = view.panel_xyz(370, 210)
+    assert wall == pytest.approx((30, 18, 200), abs=1)
+    assert view.optical_xyz(wall) == pytest.approx((30, -12, 300), abs=2)
+    assert np.linalg.det(view.camera_from_board[:3, :3]) == pytest.approx(1)
+    with pytest.raises(ValueError, match="depth"):
+        original.registered(SideView.calibrate(camera, board, 185))
+    assert view.horizontal_mm(240) == pytest.approx(original.horizontal_mm(240))
+    with pytest.raises(ValueError, match="range"):
+        original.registered(SideView.calibrate(camera, np.roll(board, 65, axis=1), 200))

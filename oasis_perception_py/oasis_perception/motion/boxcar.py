@@ -24,7 +24,8 @@ SIZE: tuple[int, int] = (640, 480)
 # Right edge of the camera-facing yellow panel, above the black stripe
 EDGE_ROW: int = 318
 # Four studs of body width put the visible side two studs nearer the lens
-DEFAULT_FACE_MM: float = 185.0 + 2 * 8.0
+TRACK_MM: float = 185.0
+DEFAULT_FACE_MM: float = TRACK_MM + 2 * 8.0
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,10 @@ class SideView:
     residual_px: float
     # Perpendicular distance from lens center to the checkerboard, in mm
     board_mm: float
+    # Right-handed wall frame in mm, x right, y up, z toward the track.
+    # The optical frame of the rectified camera is right, down, forward.
+    camera_from_board: np.ndarray
+    face_mm: float
 
     @classmethod
     def calibrate(
@@ -98,7 +103,52 @@ class SideView:
             raise ValueError("Unreliable board fit or face depth")
         origin: np.ndarray = shift[:, 0] - face_mm * axes[:, 2]
         plane: np.ndarray = p @ np.column_stack((axes[:, :2], origin))
-        return cls(maps, np.linalg.inv(plane), error, distance)
+        extrinsic: np.ndarray = np.eye(4)
+        extrinsic[:3, :3] = axes @ np.diag([1.0, -1.0, -1.0])
+        extrinsic[:3, 3] = shift[:, 0]
+        return cls(maps, np.linalg.inv(plane), error, distance, extrinsic, face_mm)
+
+    def registered(self, current: "SideView") -> "SideView":
+        """Sample today's raw frames in the original side-panel coordinates."""
+        # Map each reference pixel to millimeters on the visible face, then
+        # into the new rectified camera. Projecting at the print itself would
+        # miss the 201 mm difference in depth. Compose the two remaps once.
+        if current.face_mm != self.face_mm:
+            raise ValueError("Panel depth changed between views")
+        transform: np.ndarray = np.linalg.solve(current.inverse, self.inverse)
+        corners: np.ndarray = np.array(
+            [[[0.0, 0.0], [639.0, 0.0], [639.0, 479.0], [0.0, 479.0]]]
+        )
+        projected: np.ndarray = cv2.perspectiveTransform(corners, transform)
+        # Bound extrapolation over the image, then require full coverage
+        # of the local track window used for campaign entry and return.
+        if not np.isfinite(projected).all() or np.max(np.abs(projected - corners)) > 64:
+            raise ValueError("Camera moved outside the local registration range")
+
+        window: np.ndarray = np.array(
+            [[[35.0, 272.0], [510.0, 272.0], [510.0, 380.0], [35.0, 380.0]]]
+        )
+        mapped: np.ndarray = cv2.perspectiveTransform(window, transform)
+        if not (np.all(mapped >= 0) and np.all(mapped < np.array(SIZE) - 1)):
+            raise ValueError("Panel window outside current view")
+
+        def compose(channel: np.ndarray) -> np.ndarray:
+            return cv2.warpPerspective(
+                channel,
+                transform,
+                SIZE,
+                flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                borderValue=-1,
+            )
+
+        return SideView(
+            (compose(current.maps[0]), compose(current.maps[1])),
+            self.inverse,
+            current.residual_px,
+            current.board_mm,
+            current.camera_from_board,
+            current.face_mm,
+        )
 
     def rectify(self, raw: np.ndarray) -> np.ndarray:
         if raw.shape != (SIZE[1], SIZE[0], 3) or raw.dtype != np.uint8:
@@ -107,8 +157,18 @@ class SideView:
 
     def horizontal_mm(self, x: int, row: int = EDGE_ROW) -> float:
         """Return board-parallel position, increasing toward image right."""
+        return self.panel_xyz(x, row)[0]
+
+    def panel_xyz(self, x: int, row: int = EDGE_ROW) -> tuple[float, float, float]:
+        """Intersect a tracking pixel with the assumed side, in wall mm."""
         ray: np.ndarray = self.inverse @ np.array([x, row, 1.0])
-        return float(ray[0] / ray[2])
+        if not np.isfinite(ray).all() or ray[2] <= 0:
+            raise ValueError("Panel intersection behind camera or undefined")
+        return float(ray[0] / ray[2]), -float(ray[1] / ray[2]), self.face_mm
+
+    def optical_xyz(self, point: tuple[float, float, float]) -> np.ndarray:
+        """Transform a wall point into the present rectified camera frame."""
+        return (self.camera_from_board @ np.array([*point, 1.0]))[:3]
 
 
 def side_edge(rectified: np.ndarray) -> int | None:
