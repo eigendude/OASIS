@@ -95,6 +95,12 @@ class TractionEndpoint:
         self.station: StationInput = station
         self.motor: StationManager = motor
         self.control: Control = station.control
+        if self.control.limits.enabled:
+            # On Station, rclpy's first caller lookup blocked for over 250 ms.
+            # Initialize logging before accepting any time-limited requests.
+            node.get_logger().info(
+                "Initializing supervised traction, awaiting authorization"
+            )
         self.placement: Placement = Placement()
         period: float = node.declare_parameter(
             "autonomy.settle_seconds",
