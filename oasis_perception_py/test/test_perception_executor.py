@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+from typing import Any
 from unittest.mock import patch
 
 from launch.launch_description import LaunchDescription
@@ -57,3 +58,15 @@ def test_webcam_pose_joins_the_camera_container() -> None:
     for call in component.call_args_list:
         assert call.kwargs["remappings"] == [("image", "/oasis/macbook/image_raw")]
         assert call.kwargs["extra_arguments"] == [{"use_intra_process_comms": True}]
+
+    renderer: dict[str, Any] = component.call_args_list[1].kwargs["parameters"][0]
+    assert {
+        "image_transport/raw",
+        "image_transport/h264",
+        "image_transport/h265",
+    } <= set(renderer["pose_image.enable_pub_plugins"])
+    assert renderer["pose_image.h264.encoder"] == "h264_videotoolbox"
+    assert renderer["pose_image.h264.encoder_av_options"] == "allow_sw:0,realtime:1"
+    assert renderer["pose_image.h265.gop_size"] == 1
+    for transport in ("h264", "h265"):
+        assert renderer[f"pose_image.{transport}.cv_bridge_target_format"] == "rgb8"
