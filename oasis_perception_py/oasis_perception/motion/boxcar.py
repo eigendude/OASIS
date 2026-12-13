@@ -166,6 +166,13 @@ class SideView:
             raise ValueError("Panel intersection behind camera or undefined")
         return float(ray[0] / ray[2]), -float(ray[1] / ray[2]), self.face_mm
 
+    def left_cell_at_track(self) -> float:
+        """X of the sightline to the left column center at track depth."""
+        camera: np.ndarray = self.camera_from_board
+        center: np.ndarray = -camera[:3, :3].T @ camera[:3, 3]
+        left: float = -CORNERS[0] * PITCH_MM / 2
+        return left + (float(center[0]) - left) * TRACK_MM / self.board_mm
+
     def optical_xyz(self, point: tuple[float, float, float]) -> np.ndarray:
         """Transform a wall point into the present rectified camera frame."""
         return (self.camera_from_board @ np.array([*point, 1.0]))[:3]

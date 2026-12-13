@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 from test.test_clear import DRIVER
 from test.test_clear import SUPERVISOR
 from test.test_reposition import Trip
@@ -25,6 +26,8 @@ from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import Campaign
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
+from oasis_control.train.record import Record
+from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import REVERSE
 
 
@@ -149,7 +152,7 @@ def test_fault_during_recovery_blocks_restart(issue: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "clear,x", [(True, 320), (True, 95), (False, 113), (False, 500)]
+    "clear,x", [(True, 320), (True, 95), (False, 113), (False, 222), (False, 500)]
 )
 def test_unknown_pose_cannot_launch(clear: bool, x: int) -> None:
     rig: Bridge = Bridge(x=x, clear=clear)
@@ -216,3 +219,29 @@ def test_missing_or_overflowing_meter_scan_prevents_retry(count: int) -> None:
     if count == 2:
         plan.load_stop(topics.METERS[1], 40_000_000, 0.1)
     assert plan._unsafe and not plan.retry
+
+
+@pytest.mark.parametrize("overlap", [4.5, 2.0, None, float("nan"), True])
+def test_shallow_covered_entry_needs_sustained_projection(
+    overlap: float | None,
+) -> None:
+
+    plan: Campaign = Campaign("camera", "covered")
+    for i in range(36):
+        stamp = (i + 1) * 66_000_000
+        message = {
+            "stamp_ns": stamp,
+            "x": 222,
+            "mm": -31.84,
+            "fingerprint": i,
+            "recording": True,
+            "left_cell_overlap_mm": overlap if i == 20 else 4.5,
+        }
+        assert not plan.view.update(
+            Record(
+                MOTION, stamp, {"data": json.dumps(message)}, stamp, publisher="camera"
+            ),
+            stamp,
+            False,
+        )
+    assert plan.launch(stamp) == ("" if overlap == 4.5 else "campaign_pose_unknown")

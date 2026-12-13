@@ -51,7 +51,18 @@ train test reposition --mode "$MODE" --approval "$RUN/approval" \
 ```
 
 Use `covered` when starting over the board. The calibrated trailing corner
-must be at rectified x 245–460 for covered entry or 100–210 for clear entry.
+must be at rectified x 245–460 for ordinary covered entry or 100–210 for
+clear entry. With a registered view the intermediate range 211–244 can
+also establish a covered start. Both participants must see at least
+3 mm of horizontal overlap with the first column's center at track depth
+for a full two seconds. The board must independently remain obscured.
+The sightline runs from the measured optical center in the wall frame
+to the outer column at X = −100 mm and intersects the 185 mm track plane.
+This estimates lateral overlap only. It cannot establish occlusion by itself.
+The Station detector also checks alternating brightness in the centers
+of all 63 squares. Inner corners alone can appear even with an outer
+square behind the car. Compare the raw and rectified images before
+using this condition after a geometry change.
 Inspect the actual view against the 48-corner reference and follow the same
 side panel throughout a full lighting cycle. The stripe test can follow a
 small downward shift if the upper corner continues and several dark rows

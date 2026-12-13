@@ -24,6 +24,7 @@ from oasis_control.train.reposition import LOAD_COUNT
 from oasis_control.train.reposition import LOAD_GAP_NS
 from oasis_control.train.reposition import LOAD_LIMIT
 from oasis_control.train.reposition import PROGRESS_MM
+from oasis_control.train.reposition import REST_NS
 from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import STOP_NS
 from oasis_control.train.reposition import RoundTrip
@@ -68,8 +69,18 @@ class Campaign(RoundTrip):
     def launch(self, now: int) -> str:
         # Verified right edge in rectified pixels. Keep the clear start
         # inside the local approach and covered starts near the bridge.
+        # A rotated camera changes which wall column the car overlaps.
+        # Admit a shallow covered start only after a full dwell of geometric
+        # evidence in addition to the independent hidden board requirement.
+        shallow: bool = (
+            210 < self.view.x < 245
+            and self.view.overlap_since > 0
+            and self.view.stamp - self.view.overlap_since >= REST_NS
+        )
         if not (
-            100 <= self.view.x <= 210 if self.start_clear else 245 <= self.view.x <= 460
+            100 <= self.view.x <= 210
+            if self.start_clear
+            else shallow or 245 <= self.view.x <= 460
         ):
             return "campaign_pose_unknown"
         return super().launch(now)

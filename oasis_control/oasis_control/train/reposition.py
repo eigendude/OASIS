@@ -62,6 +62,7 @@ class View:
         self.x: int = 0
         self.mm: float = 0
         self.recording: bool = False
+        self.overlap_since: int = 0
         self.window: deque[tuple[int, int]] = deque()
 
     def update(self, rec: Record, now: int, locked: bool) -> str:
@@ -96,10 +97,18 @@ class View:
                 or not math.isfinite(mm)
                 or abs(mm) > 200
             ):
+                self.overlap_since = 0
                 self.window.clear()
                 return "edge_lost" if locked else ""
             if locked and abs(x - self.x) > 50:
                 return "edge_jump"
+            # Optional calibrated sightline to the first column. Never use
+            # a missing or implausible projection to admit a shallow start.
+            overlap: Any = m.get("left_cell_overlap_mm")
+            if type(overlap) in (float, int) and 3 <= overlap <= 150:
+                self.overlap_since = self.overlap_since or stamp
+            else:
+                self.overlap_since = 0
             self.x = x
             self.mm = mm
             self.window.append((stamp, x))

@@ -42,6 +42,7 @@ def calibration() -> tuple[dict[str, Any], np.ndarray]:
 def test_plane_depth_and_sign() -> None:
     camera, board = calibration()
     view: SideView = SideView.calibrate(camera, board, 200)
+    assert view.left_cell_at_track() == pytest.approx(-63, abs=1)
     assert view.board_mm == pytest.approx(500, abs=2)
     assert view.horizontal_mm(380) - view.horizontal_mm(330) == pytest.approx(
         30, abs=0.25

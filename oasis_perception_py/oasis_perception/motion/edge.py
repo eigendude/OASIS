@@ -102,6 +102,9 @@ class Panel:
             "stamp_ns": stamp,
             "x": edge,
             "mm": wall[0] if wall is not None else None,
+            "left_cell_overlap_mm": (
+                wall[0] - self.view.left_cell_at_track() if wall is not None else None
+            ),
             "wall_y_mm": wall[1] if wall is not None else None,
             "assumed_face_z_mm": wall[2] if wall is not None else None,
             "camera_x_mm": float(optical[0]) if optical is not None else None,
