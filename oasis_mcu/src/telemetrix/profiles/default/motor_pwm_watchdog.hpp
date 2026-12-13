@@ -13,10 +13,20 @@ namespace OASIS
 {
 namespace MotorPwmWatchdog
 {
+constexpr bool DirectionPin(uint8_t)
+{
+  return false;
+}
+inline void Direction(bool)
+{
+}
 // Profiles without a traction motor use ordinary Telemetrix pin writes.
 constexpr bool HandlesPin(uint8_t)
 {
   return false;
+}
+inline void Inhibit()
+{
 }
 inline void BeginFrame()
 {

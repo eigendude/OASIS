@@ -186,11 +186,12 @@ void TelemetrixCommands::GetNextCommand()
   }
   if (dataLength <= sizeof(commandBuffer) && command < sizeof(commandTable) / sizeof(*commandTable))
   {
-    const bool wrongMotorLength = MotorPwmWatchdog::HandlesPin(commandBuffer[0]) &&
+    const bool wrongMotorLength = (MotorPwmWatchdog::HandlesPin(commandBuffer[0]) ||
+                                   MotorPwmWatchdog::DirectionPin(commandBuffer[0])) &&
                                   ((command == DIGITAL_WRITE && dataLength != 2) ||
                                    (command == ANALOG_WRITE && dataLength != 3));
     if (wrongMotorLength)
-      MotorPwmWatchdog::Write(0);
+      MotorPwmWatchdog::Inhibit();
     else
       commandTable[command].command_func();
   }
