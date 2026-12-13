@@ -24,15 +24,22 @@ from oasis_perception.motion.boxcar import SideView
 from oasis_perception.motion.edge import Panel
 from rclpy.node import Node
 from rclpy.publisher import Publisher
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.subscription import Subscription
+from rosidl_runtime_py.convert import message_to_ordereddict
 from sensor_msgs.msg import CameraInfo
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
+
+from oasis_msgs.msg import CheckerboardDetection
 
 
 TOPIC: str = "/oasis/station/sd"
 NS: int = 1_000_000_000
 # Three reliable frames absorb brief disk stalls at the nominal 15 Hz
 QUEUE: int = 3
+# Allow up to three nominal frame periods for the last detector result
+DRAIN_SECONDS: float = 0.2
 
 
 def main() -> None:
@@ -40,6 +47,11 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--topic", default=TOPIC)
+    parser.add_argument(
+        "--detections",
+        default="/oasis/station/checkerboard_detection",
+        help="Stamped corner topic for the same raw camera",
+    )
     parser.add_argument(
         "--reference", type=Path, help="Empty Station board calibration JPEG"
     )
@@ -70,6 +82,7 @@ def main() -> None:
     last: int = 0
     count: int = 0
     longest: int = 0
+    latest_result: int = 0
 
     def info(msg: CameraInfo) -> None:
         nonlocal tracker
@@ -137,6 +150,12 @@ def main() -> None:
         if count == 1 or count % 150 == 0:
             print(count, stamp, "max gap ms", longest / 1e6, flush=True)
 
+    def detection(msg: CheckerboardDetection) -> None:
+        nonlocal latest_result
+        latest_result = msg.header.stamp.sec * NS + msg.header.stamp.nanosec
+        # Keep native stamps even when delivery precedes the camera callback
+        detections.write(json.dumps(message_to_ordereddict(msg)) + "\n")
+
     def trigger(event: String) -> None:
         nonlocal triggered
         if json.loads(event.data).get("phase") == "ready":
@@ -145,7 +164,13 @@ def main() -> None:
     try:
         with (root / "frames.csv").open("x", newline="") as stream, (
             root / "motion.jsonl"
-        ).open("x") as trace:
+        ).open("x") as trace, (root / "checkerboard.jsonl").open("x") as detections:
+            node.create_subscription(
+                CheckerboardDetection,
+                args.detections,
+                detection,
+                qos_profile_sensor_data,
+            )
             if motion:
                 node.create_subscription(
                     String, "/oasis/station/traction_event", trigger, QUEUE
@@ -155,10 +180,17 @@ def main() -> None:
             node.create_subscription(
                 CameraInfo, args.topic + "/camera_info", info, QUEUE
             )
-            node.create_subscription(Image, args.topic + "/image_raw", image, QUEUE)
+            images: Subscription[Image] = node.create_subscription(
+                Image, args.topic + "/image_raw", image, QUEUE
+            )
             end: float = time.monotonic() + args.seconds
             while time.monotonic() < end and not (root / "stop").exists():
                 rclpy.spin_once(node, timeout_sec=0.2)
+            # Stop image and motion output before waiting for trailing metadata
+            node.destroy_subscription(images)
+            deadline: float = time.monotonic() + DRAIN_SECONDS
+            while latest_result < last and time.monotonic() < deadline:
+                rclpy.spin_once(node, timeout_sec=max(0.0, deadline - time.monotonic()))
         if motion and history:
             # Keep the timestamp table aligned with the retained prehistory
             table: Path = root / "frames.csv"
