@@ -105,9 +105,9 @@ class SideView:
             raise ValueError("Expected an unrectified BGR8 Station frame")
         return cv2.remap(raw, *self.maps, cv2.INTER_LINEAR)
 
-    def horizontal_mm(self, x: int) -> float:
+    def horizontal_mm(self, x: int, row: int = EDGE_ROW) -> float:
         """Return board-parallel position, increasing toward image right."""
-        ray: np.ndarray = self.inverse @ np.array([x, EDGE_ROW, 1.0])
+        ray: np.ndarray = self.inverse @ np.array([x, row, 1.0])
         return float(ray[0] / ray[2])
 
 

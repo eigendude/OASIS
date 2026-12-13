@@ -23,13 +23,16 @@ from oasis_perception.motion.boxcar import SideView
 # At 15 fps the clearance reached 34 px/frame. A 50 px search allows
 # moderate variation, but never jumps across the body to its other end
 SEARCH: int = 50
+# Sample higher up the side, above a reflection on the end face that
+# can move the strongest gradient by eight pixels under cycling LEDs
+PANEL_ROW: int = EDGE_ROW - 11
 
 
 def locate(image: np.ndarray, previous: int) -> int | None:
     """Return rectified x in pixels or no evidence for a weak/cropped edge."""
     # Average red and green around the upper yellow side, under coloured LEDs
     band: np.ndarray = image[EDGE_ROW - 6 : EDGE_ROW + 49, :, 1:].mean(axis=2)
-    line: np.ndarray = band[3:10].mean(axis=0)
+    line: np.ndarray = image[PANEL_ROW - 4 : PANEL_ROW + 5, :, 1:].mean(axis=(0, 2))
     # Smooth pixel noise at 1.4 px sigma before measuring a 6 px drop
     line = cv2.GaussianBlur(line[None, :], (7, 1), 1.4)[0]
     drop: np.ndarray = line[:-6] - line[6:]
@@ -65,6 +68,8 @@ class Panel:
         return {
             "stamp_ns": stamp,
             "x": edge,
-            "mm": self.view.horizontal_mm(edge) if edge is not None else None,
+            "mm": (
+                self.view.horizontal_mm(edge, PANEL_ROW) if edge is not None else None
+            ),
             "fingerprint": zlib.crc32(pixels.tobytes()),
         }

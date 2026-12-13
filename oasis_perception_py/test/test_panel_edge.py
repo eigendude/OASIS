@@ -23,3 +23,12 @@ def test_crop_and_contrast() -> None:
     assert locate(frame, 250) is None
     frame[:, :53] = 0
     assert locate(frame, 30) is None
+
+
+def test_end_reflection_under_changing_light() -> None:
+    frame: np.ndarray = np.zeros((480, 640, 3), np.uint8)
+    frame[285:400, :290, 1:] = 40
+    frame[330:350, :290] = 0
+    for level in (0, 30, 60, 100, 0):
+        frame[313:326, 288:296, 1:] = level
+        assert locate(frame, 290) in (289, 290)
