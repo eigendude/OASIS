@@ -67,6 +67,6 @@ def test_webcam_pose_joins_the_camera_container() -> None:
     } <= set(renderer["pose_image.enable_pub_plugins"])
     assert renderer["pose_image.h264.encoder"] == "h264_videotoolbox"
     assert renderer["pose_image.h264.encoder_av_options"] == "allow_sw:0,realtime:1"
-    assert renderer["pose_image.h265.gop_size"] == 1
     for transport in ("h264", "h265"):
+        assert renderer[f"pose_image.{transport}.gop_size"] == 1
         assert renderer[f"pose_image.{transport}.cv_bridge_target_format"] == "rgb8"
