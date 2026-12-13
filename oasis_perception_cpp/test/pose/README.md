@@ -2,8 +2,9 @@
 
 The Hallway launch loads two instances of
 `oasis_perception::PoseLandmarkerComponent` into the perception container.
-On Cinder the HD stream runs the full body, face and hand models on the
-Intel GPU. SD uses the lite body model on the CPU. Each component starts
+On Cinder the HD stream runs MediaPipe's Full body model on the Intel
+GPU. Three CPU graphs process the face and each hand concurrently from
+that same frame. SD uses the Lite body model on the CPU. Each component starts
 reading raw images when either output has a subscriber. Both topics under
 `/oasis/hallway/sd` and `/oasis/hallway/hd` preserve the input image header.
 
@@ -14,7 +15,14 @@ reading raw images when either output has a subscriber. Both topics under
   separate depth origin. The ordering matches the body messages for the
   same image and does not imply stable tracking IDs across frames.
 
-On the MacBook the full Metal landmarker and renderer share
+The `pose_model` parameter chooses `lite`, `full`, or `heavy`. If omitted,
+`use_lite_model` selects Lite or the original Heavy model. With `use_gpu`
+enabled, set `cpu_refinement` to run the three detail graphs on the CPU.
+The [Full model](https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task)
+has SHA-256 `5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1`.
+
+On the MacBook the Heavy model, face and hands run on Metal. The
+landmarker and renderer share
 `/oasis/perception_container_macbook`. Both subscribe to the 1920×1080
 BGR frames on `/oasis/macbook/image_raw`. Kodi consumes the RGB overlay
 on `/oasis/macbook/demo/macbook/pose_image` using raw image transport.
@@ -47,8 +55,8 @@ and accommodates the 3.83 MB two-person input. It only applies to the test.
 )
 ```
 
-To test Metal on the MacBook or WebGPU on Cinder alongside a CPU instance,
-add `--gpu` to the Python command. Check for `GPU Metal` in the Mac log.
+Add `--split --model full` to test Cinder's HD configuration alongside
+the SD CPU instance. For the MacBook add `--gpu` and look for `GPU Metal`.
 On Cinder, set `EGL_PLATFORM=surfaceless` and check the hardware Vulkan
 adapter in the LiteRT log. The build verifies the GPU plugin against the
 pinned LiteRT object ID. Rebuild `oasis_perception_cpp` after installing

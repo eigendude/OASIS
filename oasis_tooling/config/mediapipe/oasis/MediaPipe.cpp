@@ -89,9 +89,12 @@ struct Detector
   std::unique_ptr<vision::pose_landmarker::PoseLandmarker> pose;
   std::unique_ptr<vision::face_landmarker::FaceLandmarker> face;
   std::unique_ptr<vision::hand_landmarker::HandLandmarker> hand;
+  std::unique_ptr<vision::hand_landmarker::HandLandmarker> rightHand;
 
   ~Detector()
   {
+    if (rightHand)
+      rightHand->Close().IgnoreError();
     if (hand)
       hand->Close().IgnoreError();
     if (face)
@@ -101,7 +104,10 @@ struct Detector
   }
 };
 
-Detector* OasisMpCreate(const char* pose, const char* face, const char* hand, int people, bool gpu)
+namespace
+{
+Detector* CreateDetector(
+    const char* pose, const char* face, const char* hand, int people, bool gpu, bool split)
 {
   if (people < 1 || people > MAX_PEOPLE)
     return nullptr;
@@ -114,14 +120,36 @@ Detector* OasisMpCreate(const char* pose, const char* face, const char* hand, in
   if (!detector->pose)
     return nullptr;
   vision::face_landmarker::FaceLandmarkerOptions faceOptions;
-  detector->face =
-      CreateTask<vision::face_landmarker::FaceLandmarker>(std::move(faceOptions), face, gpu);
+  detector->face = CreateTask<vision::face_landmarker::FaceLandmarker>(std::move(faceOptions), face,
+                                                                       gpu && !split);
   if (!detector->face)
     return nullptr;
-  vision::hand_landmarker::HandLandmarkerOptions handOptions;
-  detector->hand =
-      CreateTask<vision::hand_landmarker::HandLandmarker>(std::move(handOptions), hand, gpu);
-  return detector->hand ? detector.release() : nullptr;
+  const auto createHand = [=]
+  {
+    return CreateTask<vision::hand_landmarker::HandLandmarker>(
+        vision::hand_landmarker::HandLandmarkerOptions{}, hand, gpu && !split);
+  };
+  detector->hand = createHand();
+  if (!detector->hand)
+    return nullptr;
+  if (split)
+  {
+    detector->rightHand = createHand();
+    if (!detector->rightHand)
+      return nullptr;
+  }
+  return detector.release();
+}
+} // namespace
+
+Detector* OasisMpCreate(const char* pose, const char* face, const char* hand, int people, bool gpu)
+{
+  return CreateDetector(pose, face, hand, people, gpu, false);
+}
+
+Detector* OasisMpCreateSplit(const char* pose, const char* face, const char* hand, int people)
+{
+  return CreateDetector(pose, face, hand, people, true, true);
 }
 
 void OasisMpDestroy(Detector* detector)
@@ -144,6 +172,13 @@ bool OasisMpFace(Detector* detector, Image crop, Face* output)
 bool OasisMpHand(Detector* detector, Image crop, Hand* output)
 {
   return Copy(detector->hand->Detect(CopyImage(crop)),
+              &vision::hand_landmarker::HandLandmarkerResult::hand_landmarks, *output);
+}
+
+bool OasisMpRightHand(Detector* detector, Image crop, Hand* output)
+{
+  return detector->rightHand &&
+         Copy(detector->rightHand->Detect(CopyImage(crop)),
               &vision::hand_landmarker::HandLandmarkerResult::hand_landmarks, *output);
 }
 } // namespace oasis_mp

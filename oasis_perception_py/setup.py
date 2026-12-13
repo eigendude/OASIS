@@ -80,6 +80,7 @@ setuptools.setup(
                 "mediapipe/face_landmarker.task",
                 "mediapipe/hand_landmarker.task",
                 "mediapipe/pose_landmarker.task",
+                "mediapipe/pose_landmarker_full.task",
                 "mediapipe/pose_landmarker_lite.task",
             ],
         ),

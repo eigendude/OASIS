@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <stdexcept>
 
 using namespace oasis_perception;
@@ -17,6 +18,16 @@ using namespace oasis_perception;
 namespace
 {
 using namespace oasis_mp;
+
+std::string BodyModel(const std::string& model)
+{
+  // The original task file is the Heavy variant
+  if (model == "heavy")
+    return "pose_landmarker.task";
+  if (model == "full" || model == "lite")
+    return "pose_landmarker_" + model + ".task";
+  throw std::invalid_argument("pose_model must be heavy, full or lite");
+}
 
 // Indices in the MediaPipe body model
 constexpr int NOSE = 0;
@@ -99,16 +110,22 @@ std::vector<Point> Refine(Detector* detector,
 }
 } // namespace
 
-PoseLandmarker::PoseLandmarker(const std::string& directory, bool lite, int people, bool gpu)
-  : m_detector(
-        oasis_mp::OasisMpCreate(
-            (directory + (lite ? "/pose_landmarker_lite.task" : "/pose_landmarker.task")).c_str(),
-            (directory + "/face_landmarker.task").c_str(),
-            (directory + "/hand_landmarker.task").c_str(),
-            people,
-            gpu),
-        oasis_mp::OasisMpDestroy)
+PoseLandmarker::PoseLandmarker(const std::string& directory,
+                               const std::string& model,
+                               int people,
+                               PoseBackend backend)
+  : m_detector(nullptr, oasis_mp::OasisMpDestroy),
+    m_split(backend == PoseBackend::GPU_BODY_CPU_DETAILS)
 {
+  const auto body = directory + "/" + BodyModel(model);
+  const auto face = directory + "/face_landmarker.task";
+  const auto hand = directory + "/hand_landmarker.task";
+  if (m_split)
+    m_detector.reset(
+        oasis_mp::OasisMpCreateSplit(body.c_str(), face.c_str(), hand.c_str(), people));
+  else
+    m_detector.reset(oasis_mp::OasisMpCreate(body.c_str(), face.c_str(), hand.c_str(), people,
+                                             backend == PoseBackend::GPU));
   if (!m_detector)
     throw std::runtime_error("Cannot create MediaPipe landmarkers from " + directory);
 }
@@ -139,9 +156,28 @@ std::vector<Person> PoseLandmarker::Detect(oasis_mp::Image image, int64_t timest
     if (!std::isfinite(scale) || scale < 1)
       continue;
     const int radius = std::ceil(std::min<float>(scale, std::max(image.width, image.height)));
-    person.face = Refine(m_detector.get(), OasisMpFace, image, bodies, i, NOSE, radius);
-    person.leftHand = Refine(m_detector.get(), OasisMpHand, image, bodies, i, LEFT_WRIST, radius);
-    person.rightHand = Refine(m_detector.get(), OasisMpHand, image, bodies, i, RIGHT_WRIST, radius);
+    // Each split crop has its own graph. Join both futures before advancing
+    // to the next person or releasing the borrowed frame.
+    const auto face = [&]
+    { return Refine(m_detector.get(), OasisMpFace, image, bodies, i, NOSE, radius); };
+    const auto left = [&]
+    { return Refine(m_detector.get(), OasisMpHand, image, bodies, i, LEFT_WRIST, radius); };
+    if (m_split)
+    {
+      auto faceResult = std::async(std::launch::async, face);
+      auto leftResult = std::async(std::launch::async, left);
+      person.rightHand =
+          Refine(m_detector.get(), OasisMpRightHand, image, bodies, i, RIGHT_WRIST, radius);
+      person.face = faceResult.get();
+      person.leftHand = leftResult.get();
+    }
+    else
+    {
+      person.face = face();
+      person.leftHand = left();
+      person.rightHand =
+          Refine(m_detector.get(), OasisMpHand, image, bodies, i, RIGHT_WRIST, radius);
+    }
   }
   return output;
 }

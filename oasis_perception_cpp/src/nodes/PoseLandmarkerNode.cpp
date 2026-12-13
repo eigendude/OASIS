@@ -43,7 +43,9 @@ PoseLandmarkerNode::~PoseLandmarkerNode() = default;
 bool PoseLandmarkerNode::Start()
 {
   const bool lite = m_node.declare_parameter("use_lite_model", false);
+  const auto model = m_node.declare_parameter<std::string>("pose_model", lite ? "lite" : "heavy");
   const bool gpu = m_node.declare_parameter("use_gpu", false);
+  const bool cpuDetails = m_node.declare_parameter("cpu_refinement", false);
   const int people = m_node.declare_parameter<int>("num_poses", oasis_mp::MAX_PEOPLE);
   const bool lazy = m_node.declare_parameter("lazy_input", false);
   auto directory = m_node.declare_parameter<std::string>("model_directory", "");
@@ -57,7 +59,10 @@ bool PoseLandmarkerNode::Start()
     if (directory.empty())
       directory =
           (ament_index_cpp::get_package_share_path("oasis_perception_py") / "mediapipe").string();
-    m_landmarker = std::make_unique<PoseLandmarker>(directory, lite, people, gpu);
+    const auto backend = !gpu         ? PoseBackend::CPU
+                         : cpuDetails ? PoseBackend::GPU_BODY_CPU_DETAILS
+                                      : PoseBackend::GPU;
+    m_landmarker = std::make_unique<PoseLandmarker>(directory, model, people, backend);
   }
   catch (const std::exception& e)
   {

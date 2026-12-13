@@ -66,6 +66,11 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
         assert values["lazy_input"]
         assert values["use_lite_model"] == (index == 0)
         assert values["use_gpu"] == (host_id == "nas" and index == 1)
+        assert values.get("cpu_refinement", False) == (host_id == "nas" and index == 1)
+        models: list[str] = [
+            p.value.string_value for p in pose.parameters if p.name == "pose_model"
+        ]
+        assert models == (["full"] if host_id == "nas" and index == 1 else [])
     request: Any = next(
         request
         for request in requests

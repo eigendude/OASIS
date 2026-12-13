@@ -450,9 +450,9 @@ class DriverDescriptions:
                     parameters=[
                         {
                             "pose_image.h264.cv_bridge_target_format": "rgb8",
-                            # Full GPU poses arrive about 100 ms after capture.
-                            # Cover two more 10 Hz intervals for a missed result.
-                            "presentation_delay_ms": 100 if resolution == "hd" else 33,
+                            # Buffer one 15 Hz color interval for HD inference.
+                            # Keep a confirmed pose across brief misses.
+                            "presentation_delay_ms": 67 if resolution == "hd" else 33,
                             "max_pose_age_ms": 300 if resolution == "hd" else 150,
                             "confirm_new_pose": resolution == "hd",
                             "pose_image.h264.max_b_frames": 0,

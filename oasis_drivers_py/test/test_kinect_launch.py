@@ -97,7 +97,7 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
         hd_stream: bool = resolution == "hd"
         assert renderer["parameters"] == [
             {
-                "presentation_delay_ms": 100 if hd_stream else 33,
+                "presentation_delay_ms": 67 if hd_stream else 33,
                 "max_pose_age_ms": 300 if hd_stream else 150,
                 "confirm_new_pose": hd_stream,
                 "pose_image.h264.cv_bridge_target_format": "rgb8",

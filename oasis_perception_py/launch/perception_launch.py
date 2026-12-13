@@ -375,19 +375,21 @@ def generate_launch_description() -> LaunchDescription:
                 ("sd", "image_color_rect"),
                 ("hd", "pose_input/image_color_rect"),
             ):
+                pose_params: dict[str, bool | str] = {
+                    "lazy_input": True,
+                    "use_lite_model": resolution == "sd",
+                    "use_gpu": HOST_ID == "nas" and resolution == "hd",
+                }
+                if pose_params["use_gpu"]:
+                    pose_params["pose_model"] = "full"
+                    pose_params["cpu_refinement"] = True
                 composable_nodes.append(
                     ComposableNode(
                         namespace=f"/oasis/{ZONE_ID}/{resolution}",
                         package="oasis_perception_cpp",
                         plugin="oasis_perception::PoseLandmarkerComponent",
                         name=f"pose_landmarker_{ZONE_ID}_{resolution}",
-                        parameters=[
-                            {
-                                "lazy_input": True,
-                                "use_lite_model": resolution == "sd",
-                                "use_gpu": HOST_ID == "nas" and resolution == "hd",
-                            }
-                        ],
+                        parameters=[pose_params],
                         remappings=[("image", source)],
                         extra_arguments=[{"use_intra_process_comms": True}],
                     )

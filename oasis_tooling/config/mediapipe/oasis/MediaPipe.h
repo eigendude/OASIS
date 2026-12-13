@@ -44,10 +44,15 @@ extern "C"
 {
   Detector* OasisMpCreate(
       const char* pose, const char* face, const char* hand, int people, bool gpu);
+  // Split mode runs pose on the GPU and three independent crop graphs
+  // on the CPU. Each graph can process one crop at a time.
+  Detector* OasisMpCreateSplit(const char* pose, const char* face, const char* hand, int people);
   void OasisMpDestroy(Detector* detector);
   // Use increasing milliseconds for the full frame. Crops are independent images.
   bool OasisMpBodies(Detector* detector, Image image, int64_t timeMs, Bodies* output);
   bool OasisMpFace(Detector* detector, Image crop, Face* output);
   bool OasisMpHand(Detector* detector, Image crop, Hand* output);
+  // Split mode only. Safe to call concurrently with OasisMpFace and OasisMpHand
+  bool OasisMpRightHand(Detector* detector, Image crop, Hand* output);
 }
 } // namespace oasis_mp

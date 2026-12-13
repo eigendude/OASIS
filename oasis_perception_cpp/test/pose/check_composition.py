@@ -40,7 +40,7 @@ def spin_until(node: Node, ready: Callable[[], bool]) -> None:
         rclpy.spin_once(node, timeout_sec=0.1)
 
 
-def exercise(node: Node, image_path: str, gpu: bool) -> None:
+def exercise(node: Node, image_path: str, gpu: bool, model: str, split: bool) -> None:
     manager: str = "/pose_test/_container/"
     loader: Any = node.create_client(LoadNode, manager + "load_node")
     unloader: Any = node.create_client(UnloadNode, manager + "unload_node")
@@ -78,8 +78,9 @@ def exercise(node: Node, image_path: str, gpu: bool) -> None:
             load(
                 "PoseLandmarkerComponent",
                 name,
-                use_lite_model=name == "lite",
-                use_gpu=gpu and name == "full",
+                pose_model="lite" if name == "lite" else model,
+                use_gpu=(gpu or split) and name == "full",
+                cpu_refinement=split and name == "full",
                 lazy_input=True,
             )
         )
@@ -179,6 +180,10 @@ def main() -> None:
     parser.add_argument(
         "--gpu", action="store_true", help="Run the full model on the GPU"
     )
+    parser.add_argument("--model", choices=("heavy", "full"), default="heavy")
+    parser.add_argument(
+        "--split", action="store_true", help="Use GPU pose and CPU details"
+    )
     args = parser.parse_args()
     prefix: Path = Path(get_package_prefix("rclcpp_components"))
     binary: Path = prefix / "lib/rclcpp_components/component_container"
@@ -198,7 +203,7 @@ def main() -> None:
             ]
         )
         try:
-            exercise(node, args.image, args.gpu)
+            exercise(node, args.image, args.gpu, args.model, args.split)
         finally:
             node.destroy_node()
             if proc.poll() is None:
