@@ -17,6 +17,7 @@ cc_binary(
         "//conditions:default": [
             "-Wl,--version-script=$(location :exports.lds)",
             "-Wl,-soname,liboasis_mediapipe.so",
+            "-Wl,-rpath,$$ORIGIN",
         ],
     }),
     linkshared = True,

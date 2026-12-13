@@ -28,7 +28,18 @@ std::unique_ptr<Task> CreateTask(Options options, const char* path, bool gpu)
 {
   options.base_options.model_asset_path = path;
   if (gpu)
-    options.base_options.delegate = mediapipe::tasks::core::BaseOptions::GPU;
+  {
+    using Base = mediapipe::tasks::core::BaseOptions;
+    options.base_options.delegate = Base::GPU;
+#if defined(__linux__) && defined(__x86_64__)
+    // The desktop WebGPU delegate needs its own device, without EGL sharing.
+    // Match MediaPipe's desktop vision defaults to avoid FP16 regressions.
+    Base::GpuOptions webgpu;
+    webgpu.backend = Base::GpuOptions::WEBGPU;
+    webgpu.precision = Base::GpuOptions::FP32;
+    options.base_options.delegate_options = webgpu;
+#endif
+  }
   auto task = Task::Create(std::make_unique<Options>(std::move(options)));
   if (!task.ok())
   {

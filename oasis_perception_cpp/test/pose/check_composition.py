@@ -10,9 +10,9 @@
 
 """Exercise both pose graphs in a private ROS domain using the MediaPipe fixture."""
 
+import argparse
 import signal
 import subprocess
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -40,7 +40,7 @@ def spin_until(node: Node, ready: Callable[[], bool]) -> None:
         rclpy.spin_once(node, timeout_sec=0.1)
 
 
-def exercise(node: Node, image_path: str) -> None:
+def exercise(node: Node, image_path: str, gpu: bool) -> None:
     manager: str = "/pose_test/_container/"
     loader: Any = node.create_client(LoadNode, manager + "load_node")
     unloader: Any = node.create_client(UnloadNode, manager + "unload_node")
@@ -79,6 +79,7 @@ def exercise(node: Node, image_path: str) -> None:
                 "PoseLandmarkerComponent",
                 name,
                 use_lite_model=name == "lite",
+                use_gpu=gpu and name == "full",
                 lazy_input=True,
             )
         )
@@ -173,6 +174,12 @@ def exercise(node: Node, image_path: str) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image")
+    parser.add_argument(
+        "--gpu", action="store_true", help="Run the full model on the GPU"
+    )
+    args = parser.parse_args()
     prefix: Path = Path(get_package_prefix("rclcpp_components"))
     binary: Path = prefix / "lib/rclcpp_components/component_container"
     with rclpy.init(args=[]):
@@ -191,7 +198,7 @@ def main() -> None:
             ]
         )
         try:
-            exercise(node, sys.argv[1])
+            exercise(node, args.image, args.gpu)
         finally:
             node.destroy_node()
             if proc.poll() is None:
