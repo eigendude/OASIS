@@ -15,6 +15,9 @@ session and `train stop` to request a clean close. These commands use a
 local file lock and a session-specific stop file. They never signal a
 motor process. Only one recorder can use a given data root at a time.
 
+For independent incident capture and operator notes, see the
+[shadow watch](train-anomaly-detection.md).
+
 ### Describe a run
 
 All metadata is optional. Repeat motor IDs in installation order, preserving
