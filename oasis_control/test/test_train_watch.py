@@ -133,3 +133,18 @@ def test_offline_cli_no_ros_and_open_incidents(
     session.save(folder, {"state": "recording"})
     with pytest.raises(ValueError):
         replay(folder, tmp_path, Thresholds())
+
+
+def test_operator_transitions_stay_outside_incidents(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watch: Watch = Watch(tmp_path, 0, Thresholds())
+    event: str = encode({"phase": "ready", "sequence": 2, "stamp_ns": 25})
+    watch.sample(Record(topics.TRACTION_EVENT, 30, {"data": event}))
+    for ns in (31, 32):
+        watch.sample(Record(topics.STATUS, ns, {"phase": "ready"}))
+    watch.finish()
+    assert capsys.readouterr().out.count("Press and release A") == 1
+    assert not (tmp_path / "incidents.jsonl").read_text()
+    saved: dict[str, Any] = json.loads((tmp_path / "transitions.jsonl").read_text())
+    assert saved["received_ns"] == 30 and saved["message"]["data"] == event

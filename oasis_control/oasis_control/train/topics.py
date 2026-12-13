@@ -18,6 +18,7 @@ IMU: str = f"{INPUT}/imu"
 CHECKERBOARD: str = "/oasis/station/checkerboard_status"
 CONDUCTOR: str = "/oasis/station/conductor_state"
 TRACTION: str = "/oasis/station/traction_state"
+TRACTION_EVENT: str = "/oasis/station/traction_event"
 STATUS: str = "/oasis/station/traction_status"
 ESTOP: str = "/oasis/station/estop"
 KID: str = "/oasis/station/kid_mode"
@@ -51,4 +52,6 @@ TOPICS: dict[str, str] = {
 }
 
 # Idle pins, repeated writes and the optional supervisor may be silent
-EVENT_TOPICS: frozenset[str] = frozenset((DIGITAL, PWM, DIRECTION, STATUS))
+EVENT_TOPICS: frozenset[str] = frozenset(
+    (DIGITAL, PWM, DIRECTION, STATUS, TRACTION_EVENT)
+)

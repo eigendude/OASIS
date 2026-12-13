@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from typing import Any
@@ -158,6 +159,23 @@ class Monitor:
                 msg["data"], record.source_ns, record.received_ns
             ):
                 self._transition(edge)
+        elif topic == topics.TRACTION_EVENT:
+            try:
+                event: dict[str, Any] = json.loads(msg["data"])
+                self.emit(
+                    "traction_event",
+                    topic,
+                    record.received_ns,
+                    record.source_ns,
+                    transition=event,
+                )
+            except (KeyError, ValueError, TypeError):
+                self.emit(
+                    "invalid_traction_event",
+                    topic,
+                    record.received_ns,
+                    record.source_ns,
+                )
         elif topic == topics.STATUS:
             for field in ("owner", "owner_id", "permitted", "reason", "stop_reason"):
                 self._change(record, field, msg[field])

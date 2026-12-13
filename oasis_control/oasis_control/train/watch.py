@@ -20,9 +20,11 @@ from typing import Any
 from typing import TextIO
 
 from oasis_control.train import session
+from oasis_control.train import topics
 from oasis_control.train.clips import Clips
 from oasis_control.train.incidents import Incident
 from oasis_control.train.incidents import Thresholds
+from oasis_control.train.placement import PROMPTS
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
 from oasis_control.train.supervision import TrainDetector
@@ -60,6 +62,7 @@ class Watch:
             "pre_seconds": pre_seconds,
             "post_seconds": post_seconds,
         }
+        self._phase: str = "idle"
         self._counts: Counter[str] = Counter()
         self._incidents: Counter[str] = Counter()
         self._annotations: int = 0
@@ -81,6 +84,14 @@ class Watch:
     def sample(self, record: Record, raw_line: str | None = None) -> None:
         updates: list[Incident] = self.detector.update(record)
         self._counts[record.topic] += 1
+        if record.topic == topics.TRACTION_EVENT:
+            with (self.directory / "transitions.jsonl").open("a") as stream:
+                stream.write(encode(vars(record)) + "\n")
+        if record.topic == topics.STATUS and self._meta["source"] == "live":
+            phase: str = str(record.message.get("phase", "idle"))
+            if phase != self._phase and phase in PROMPTS:
+                print(PROMPTS[phase], flush=True)
+            self._phase = phase
         self.clips.sample(record.received_ns, raw_line or encode(vars(record)) + "\n")
         self._emit(updates)
 

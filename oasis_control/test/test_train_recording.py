@@ -167,7 +167,10 @@ def test_optional_status_keeps_legacy_stream_requirements(
     monkeypatch.delattr(oasis_msgs.msg, "TractionStatus", raising=False)
     assert capture_topics() == topics.TOPICS
     monkeypatch.setattr(oasis_msgs.msg, "TractionStatus", object, raising=False)
-    assert capture_topics().keys() - topics.TOPICS.keys() == {topics.STATUS}
+    assert capture_topics().keys() - topics.TOPICS.keys() == {
+        topics.STATUS,
+        topics.TRACTION_EVENT,
+    }
     assert topics.STATUS not in topics.TOPICS
     msg: dict[str, Any] = {
         "owner": "autonomous",
@@ -177,8 +180,21 @@ def test_optional_status_keeps_legacy_stream_requirements(
         "stop_reason": "",
     }
     summary: dict[str, Any] = derive(
-        [Record(topics.STATUS, 20, msg, 19)], tmp_path, 2, 100, 21
+        [
+            Record(topics.STATUS, 20, msg, 19),
+            Record(
+                topics.TRACTION_EVENT,
+                21,
+                {"data": json.dumps({"stamp_ns": 17, "phase": "ready"})},
+                20,
+            ),
+        ],
+        tmp_path,
+        2,
+        100,
+        22,
     )
     assert summary["samples"][topics.STATUS] == 1
     assert topics.STATUS not in summary["missing_streams"]
     assert summary["event_rows"]["owner"] == 1
+    assert summary["event_rows"]["traction_event"] == 1

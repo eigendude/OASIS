@@ -48,7 +48,10 @@ def test_observer_only_subscribes_and_writes_native_samples(tmp_path: Path) -> N
     try:
         subscribe(cast(Node, node), bag)
         selected: dict[str, str] = capture_topics()
-        assert selected.keys() - {topics.STATUS} == topics.TOPICS.keys()
+        assert (
+            selected.keys() - {topics.STATUS, topics.TRACTION_EVENT}
+            == topics.TOPICS.keys()
+        )
         assert len(node.create_subscription.call_args_list) == len(selected)
         for call in node.create_subscription.call_args_list:
             cls, topic, callback, qos = call.args
