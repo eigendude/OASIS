@@ -124,6 +124,7 @@ class RoundTrip:
         self.since: int = 0
         self.zero: int = 0
         self.rest: int = 0
+        self.clear_stamp: int = 0
         self.origin: float = 0
         self.progress: float = 0
         self.boundary: float | None = None
@@ -167,7 +168,7 @@ class RoundTrip:
         self.vote = ""
         self.origin = self.view.mm
         self.progress = 0
-        self.rest = self.zero = 0
+        self.rest = self.zero = self.clear_stamp = 0
         self.until = now + LEG_NS
         self._enter("forward" if self.forward else "reverse", now)
 
@@ -178,7 +179,9 @@ class RoundTrip:
             return self.phase + "_timeout"
         return ""
 
-    def observe(self, s: dict[str, Any], visible: bool, now: int, wall: int) -> str:
+    def observe(
+        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
+    ) -> str:
         fail: str = self.expired(now)
         if fail or not self.view.recording:
             return fail or "camera_not_recording"
@@ -225,9 +228,23 @@ class RoundTrip:
             elif not self.active and delta > 3:
                 return "motion_before_output"
             return ""
+        powered: bool = bool(request or ramp or s["duty_cycle"])
         if visible != self.forward:
-            return "unstable_board"
-        if request or ramp or s["duty_cycle"]:
+            # At the return edge a single clear report can arrive after
+            # zero duty while the car coasts into view. Keep zero latched.
+            # Count distinct board publications, not status callbacks.
+            if (
+                self.forward
+                or powered
+                or not self.zero
+                or self.rest
+                or elapsed >= FRESH_NS
+                or self.clear_stamp not in (0, board_ns)
+            ):
+                return "unstable_board"
+            self.clear_stamp = board_ns
+            return ""
+        if powered:
             if self.zero or elapsed >= FRESH_NS:
                 return "stop_not_acknowledged"
             return ""

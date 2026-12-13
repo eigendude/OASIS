@@ -398,7 +398,9 @@ class Clearance:
             self.stop("ownership_lost")
             return
         before: float = self.plan.target
-        reason: str = self.plan.observe(s, self.inputs.visible, now, wall)
+        reason: str = self.plan.observe(
+            s, self.inputs.visible, self.inputs.stamps[topics.CHECKERBOARD], now, wall
+        )
         if reason:
             self.stop(reason)
         if before != self.plan.target:

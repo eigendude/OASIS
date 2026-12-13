@@ -233,3 +233,54 @@ def test_camera_queued_at_dispatch(arrival: int, dispatch: int, reason: str) -> 
     )
     assert rig.plan.view.update(rec, rec.received_ns, True) == reason
     assert rig.plan.expired(stamp + 317_000_000) == "camera_timeout"
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_return_edge_keeps_zero_until_stable(supervisor: bool) -> None:
+    rig: Trip = Trip(supervisor, 2)
+    rig.launch()
+    rig.brake()
+    rig.agree()
+    rig.brake()
+    # Reproduce a return stop followed by one clear report during
+    # electrical settling. Many other callbacks observe the same report.
+    rig.status.update(measured_voltage=-1.0, placement_stable=False)
+    rig.data[topics.CHECKERBOARD]["data"] = True
+    decisions: list[Request] = rig.frame()
+    assert rig.plan.clear_stamp == rig.now
+    assert not rig.role.reason and rig.plan.hold and not rig.plan.vote
+    assert decisions and all(not q.voltage for q in decisions)
+    rig.data[topics.CHECKERBOARD]["data"] = False
+    rig.status.update(measured_voltage=0.0)
+    rig.frame()
+    assert rig.plan.rest and not rig.plan.vote
+    rig.status.update(placement_stable=True)
+    rig.agree()
+    assert rig.plan.trial == 2 and rig.plan.target == FORWARD
+
+
+@pytest.mark.parametrize("fault", ["second", "late", "powered", "placement", "held"])
+def test_uncertain_return_ends_batch(fault: str) -> None:
+    rig: Trip = Trip(count=2)
+    rig.launch()
+    rig.brake()
+    rig.agree()
+    rig.brake()
+    if fault == "powered":
+        rig.status.update(requested_voltage=REVERSE, limited_voltage=REVERSE)
+    elif fault == "late":
+        rig.frame()
+    else:
+        rig.status.update(measured_voltage=-1.0)
+    rig.data[topics.CHECKERBOARD]["data"] = True
+    rig.frame()
+    if fault == "placement":
+        rig.data[topics.CHECKERBOARD]["data"] = False
+        rig.status.update(measured_voltage=0.0, placement_stable=False)
+    for _ in range(35):
+        assert all(
+            not q.voltage
+            for q in rig.frame(topics.CHECKERBOARD if fault == "held" else "")
+        )
+    assert rig.role.reason and rig.plan.trial == 1 and not rig.plan.vote
+    assert not rig.frame()

@@ -12,7 +12,8 @@ through the existing neutral interlock. Never use a restart to clear E-stop.
 
 ## Limits and evidence
 
-Use the rebuilt Motor 06 reference car and the calibrated Station straight.
+Use the rebuilt reference car and the calibrated Station straight.
+Record the installed motor number separately for every session.
 Positive is left and downhill. The +2.6 V, 1 V/s forward ramp reproduces
 Live06. Negative is right and uphill. The −2.8 V target is deliberately
 below the magnitude of the −2.9 to −3.5 V manual *measured* reference.
@@ -24,9 +25,15 @@ target. The two-meter shadow monitor cannot engage E-stop.
 The existing conductor remains the sole PWM writer. Both participants
 keep their independent 250 ms leases and the driver refreshes zero during
 the pauses. On the first visibility transition the driver requests zero.
-On return it does the same on first occlusion. Reappearance, uncommanded
-motion, command rejection, a bad stream, loss of ownership or cancellation
-ends the session. Each motion budget is five seconds including the ramp.
+On return it does the same on first occlusion. Once zero duty is acknowledged,
+one distinct clear report during the first 250 ms of the return stop can
+delay evaluation while the car coasts. Both roles keep the target at zero.
+The board must be hidden again before electrical rest begins. A second clear
+report, a late one, or a contradiction before zero acknowledgment aborts.
+The forward stop still aborts on any contradiction. Stable placement at
+Station, a full camera dwell and both independent votes remain mandatory.
+Uncommanded motion, command rejection, a bad stream, loss of ownership or
+cancellation ends the session. Each motion budget is five seconds including the ramp.
 Allow five seconds per stop to collect evidence. Each leg has its own
 displacement bound, 205 mm forward and 120 mm reverse, checked on camera
 observations. Sampling and coasting mean these are abort thresholds,
