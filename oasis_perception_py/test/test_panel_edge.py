@@ -40,3 +40,12 @@ def test_bright_highlight_inside_side_panel() -> None:
     frame[330:350, :412] = 0
     frame[300:317, 360:376, 1:] = 82
     assert locate(frame, 412) in (411, 412)
+
+
+def test_narrow_handle_and_dim_end() -> None:
+    frame: np.ndarray = np.full((480, 640, 3), 16, np.uint8)
+    frame[285:400, :408, 1:] = 42
+    frame[330:350, :408] = 0
+    # A narrow specular highlight beats the true edge on a single row
+    frame[302:312, 360:372, 1:] = 84
+    assert locate(frame, 413) in (407, 408)

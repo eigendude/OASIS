@@ -46,6 +46,13 @@ def locate(image: np.ndarray, previous: int) -> int | None:
     peaks: np.ndarray = cv2.dilate(drop[None, :], np.ones((1, 9), np.uint8))[0]
     valid: np.ndarray = (drop >= 6) & (drop == peaks)
     score: np.ndarray = drop / (line[:-6] + line[6:] + 64)
+    # Interior handles reflect light in a short horizontal band. Prefer
+    # a drop supported lower down the face as well, allowing for tilt.
+    lower: np.ndarray = band[1:10].mean(axis=0)
+    support: np.ndarray = cv2.dilate(
+        (lower[:-6] - lower[6:])[None, :], np.ones((1, 9), np.uint8)
+    )[0]
+    score *= 1 + 0.5 * np.clip(support / np.maximum(drop, 6), 0, 1)
     indices = indices[valid[indices - 3]]
     for raw in indices[np.argsort(-score[indices - 3])]:
         x: int = int(raw)
