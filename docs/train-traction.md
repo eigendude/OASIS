@@ -136,9 +136,13 @@ confirmation are always required after termination.
   conversion uses 0.020527 duty/V and a 0.001 duty deadband. Slew uses
   monotonic elapsed time capped at 50 ms per step. Reversal decelerates
   to zero first and only a later tick may apply opposite duty. A manual
-  reversal also writes zero before changing direction. Separate ROS
-  pin topics have no cross-topic delivery acknowledgment. The original
-  MCU watchdog and refresh logic are unchanged.
+  reversal also writes zero before changing direction. At startup Station
+  commands zero duty and explicitly selects forward before accepting
+  input. The bridge and MCU can outlive a conductor that stopped in
+  reverse. Check differential polarity with the feeders disconnected
+  after a direction fault. A signed duty field only reports software.
+  Separate ROS pin topics have no cross-topic delivery acknowledgment.
+  The original MCU watchdog and refresh logic are unchanged.
 - Requested voltage is the raw autonomous request or the normalized
   manual request times 7.30 V before ordinary boost. Park already includes
   its profile. Limited voltage precedes the ramp and deadband. Ramped

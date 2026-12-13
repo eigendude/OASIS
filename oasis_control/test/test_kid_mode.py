@@ -313,8 +313,11 @@ def test_initialization_keeps_controller_and_camera_traction_disarmed() -> None:
     station.update_autonomous_train_control()
     assert motor.events == []
 
+    # Simulate a restart after a previous conductor stopped in reverse
+    motor.direction = True
     assert station.initialize()
-    assert motor.events == [("pwm", 0.0)]
+    assert motor.events == [("pwm", 0.0), ("direction", False)]
+    assert not motor.direction
     station._on_peripheral_input(drive)
     station.update_camera_scene(occupied, 1.2, time.time_ns())
     assert motor.pwm == 0.0
@@ -322,7 +325,7 @@ def test_initialization_keeps_controller_and_camera_traction_disarmed() -> None:
     station._on_peripheral_input(
         _input_message([_button("a")], [_trigger("righttrigger", 1.0)])
     )
-    assert motor.pwm > 0.0
+    assert motor.pwm > 0.0 and not motor.direction
 
 
 def test_watchdog_never_renews_manual_cruise_from_cached_input(

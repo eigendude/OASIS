@@ -210,7 +210,7 @@ class StationInput:
         return self.output.reverse
 
     def initialize(self) -> bool:
-        self.output.stop()
+        self.output.initialize()
         self._ready = True
         return True
 

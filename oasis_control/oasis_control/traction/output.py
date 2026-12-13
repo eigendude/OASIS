@@ -45,6 +45,14 @@ class Output:
         self.magnitude: float = 0.0
         self.reverse: bool = False
 
+    def initialize(self) -> None:
+        """Synchronize the physical direction command at zero before enabling input."""
+        # The MCU and its bridge can retain reverse across a conductor
+        # restart. Our local default alone says nothing about the pin.
+        self.stop()
+        self.motor.set_motor_direction(False)
+        self.reverse = False
+
     def manual(
         self, command: float, boost: bool, reverse_when_stopped: bool, effective: bool
     ) -> None:
