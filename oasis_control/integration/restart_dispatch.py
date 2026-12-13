@@ -43,7 +43,15 @@ def test_restart_latch_and_old_reports() -> None:
     assert not station._accept_driver_report(report(start + 3, "b"))
     assert not station.estop and station.awaiting_neutral
     assert not station._accept_driver_report(report(start + 4, "a"))
+    assert station.inhibit == "neutral_required"
+    assert not station._accept_driver_report(report(start + 3))
+    assert station.awaiting_neutral
     assert not station._accept_driver_report(report(start + 5))
+    # Passive Station must be eligible for a fresh grant without first
+    # acquiring a manual owner or interpreting any motion-producing input.
+    assert station.inhibit == ""
+    assert not station.manual.owner and not station.control.limits.enabled
+    assert station.magnitude == 0
     assert station._accept_driver_report(report(start + 6, "a"))
     station.engage_estop("service")
     assert not station.shutdown()

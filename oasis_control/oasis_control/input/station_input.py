@@ -420,7 +420,10 @@ class StationInput:
         if not self.control.accept_manual(
             intent, now, deadline, self._awaiting_neutral
         ):
-            if self.control.limits.enabled and self.manual.reason == "neutral":
+            # An ownerless neutral report satisfies the interlock even
+            # while autonomous grants are disabled. It confers no ownership
+            # and must never reach the motion or mode interpreters.
+            if intent.neutral and self.manual.reason == "neutral":
                 self._awaiting_neutral = False
             return False
         if self._awaiting_neutral:
