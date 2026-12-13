@@ -221,3 +221,42 @@ def test_threshold_validation() -> None:
         Thresholds(share_step=1.1)
     with pytest.raises(ValueError):
         Thresholds(far_idle_a=float("nan"))
+
+
+def test_clipped_supply_and_missing_rail_adc_are_distinct() -> None:
+    d: TrainDetector = TrainDetector(START)
+    pins: list[dict[str, float]] = [
+        {"analog_pin": 0, "analog_value": 1.0},
+        {"analog_pin": 3, "analog_value": 0.0},
+        {"analog_pin": 4, "analog_value": 0.2},
+    ]
+    assert not d.update(_record(topics.ADC, 0, readings=pins))
+    assert d.saturated == 1
+    assert not _cycle(d, 0, station=0.1, far=0.04)
+    assert not _cycle(d, 100, station=0.1, far=0.04)
+    assert (
+        d.update(_record(topics.ADC, 200, readings=pins[:-1]))[0].kind
+        == "invalid_telemetry"
+    )
+    for t in range(200, 800, 100):
+        assert not any(
+            e.kind in ("contact_loss", "voltage_loss")
+            for e in _cycle(d, t, rail=0, station=0.1, far=0.04)
+        )
+    assert ("telemetry_gap", topics.ADC) in d.state.active
+
+
+def test_sequence_break_interrupts_pair_persistence() -> None:
+    d: TrainDetector = TrainDetector(START)
+    for t in (0, 100):
+        d.update(_record(topics.TRACTION, t))
+        d.update(_record(topics.CONDUCTOR, t))
+        sample: Record = _record(FAR, t, current=0.05)
+        d.update(Record(FAR, sample.received_ns, sample.message, sequence=t // 100 + 1))
+        d.update(_record(STATION, t, current=0.11))
+    d.update(_record(topics.TRACTION, 200))
+    d.update(_record(topics.CONDUCTOR, 200))
+    sample = _record(FAR, 200, current=0.05)
+    (event,) = d.update(Record(FAR, sample.received_ns, sample.message, sequence=4))
+    assert event.kind == "stream_break"
+    assert d.update(_record(STATION, 200, current=0.11)) == []

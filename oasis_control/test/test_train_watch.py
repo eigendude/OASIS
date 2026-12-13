@@ -65,7 +65,9 @@ def test_independent_watch_lease_and_mark(
 
 
 def test_merged_windows_no_duplicates_and_truncation(tmp_path: Path) -> None:
-    watch: Watch = Watch(tmp_path, SECOND, Thresholds(discovery_ms=20000), 1, 1)
+    watch: Watch = Watch(
+        tmp_path, SECOND, Thresholds(discovery_ms=20000, stale_ms=2000), 1, 1
+    )
     for t in range(1, 9):
         watch.sample(Record(topics.CHECKERBOARD, t * SECOND, {"data": True}))
         if t in (3, 4, 8):

@@ -56,10 +56,13 @@ class Electrical:
         for name in ("contact_loss", "share_shift"):
             self.events.end((name, "feeders"), reason)
 
-    def reset(self) -> None:
+    def lose_voltage(self) -> None:
         self.break_pairs("evidence_lost")
         self.events.end(("voltage_loss", "rail"), "evidence_lost")
         self.voltage = None
+
+    def reset(self) -> None:
+        self.lose_voltage()
         self._drive_start = None
         self._targets.clear()
         self.events.phase = "unknown"
@@ -223,6 +226,7 @@ class Electrical:
             shifted,
             stamp,
             severity="review",
+            count=cfg.share_samples,
             reference_ns=previous.stamp,
             station_fraction=pair.share,
             change=change,

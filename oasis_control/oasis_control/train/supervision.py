@@ -27,11 +27,8 @@ from oasis_control.train.record import Record
 
 
 # Streams used to establish safety evidence. Pin writes are event driven
-REQUIRED: tuple[str, ...] = (
-    topics.TRACTION,
-    topics.CONDUCTOR,
-    topics.INPUT,
-    *topics.METERS,
+REQUIRED: tuple[str, ...] = tuple(
+    name for name in topics.TOPICS if name not in topics.EVENT_TOPICS
 )
 # Match the Station deadband of one thousandth of full travel
 INPUT_EPSILON: float = 0.001
@@ -200,6 +197,8 @@ class TrainDetector:
             self.state.end(("high_current", topic), "evidence_lost")
         elif topic in (topics.TRACTION, topics.CONDUCTOR):
             self.electrical.reset()
+        elif topic == topics.ADC:
+            self.electrical.lose_voltage()
 
     def _advance(self, now: int) -> None:
         if now < self.state.now:
@@ -210,7 +209,7 @@ class TrainDetector:
                 continue
             timeout: int = (
                 self.cfg.idle_controller_ms
-                if topic == topics.INPUT
+                if topic in (topics.INPUT, topics.IMU)
                 else self.cfg.stale_ms
             )
             stamp: int | None = self._last.get(topic)
@@ -240,7 +239,7 @@ class TrainDetector:
         topic: str = record.topic
         now: int = record.received_ns
         self._advance(now)
-        if topic not in REQUIRED and topic != topics.ADC:
+        if topic not in REQUIRED:
             return self.state.changes()
         prev: Record | None = self._previous.get(topic)
         self._previous[topic] = record
@@ -267,7 +266,16 @@ class TrainDetector:
                 sequence=record.sequence,
             )
         try:
-            stamp: int = _stamp(record.message)
+            # Scalar snapshots have no header. Prefer DDS publication time
+            # and use receipt for freshness if the middleware omits it
+            scalar: bool = topic in (
+                topics.CHECKERBOARD,
+                topics.KID,
+                topics.ESTOP,
+                topics.SUPPLY,
+                topics.VOLTAGE,
+            )
+            stamp: int = (record.source_ns or now) if scalar else _stamp(record.message)
             if stamp <= 0 or abs(now - stamp) > self.cfg.stale_ms * MS:
                 raise ValueError("stale sample or clock skew")
             if topic != topics.INPUT and stamp <= self._stamps.get(topic, 0):
@@ -293,6 +301,13 @@ class TrainDetector:
     def _sample(self, topic: str, stamp: int, msg: dict[str, Any]) -> None:
         if topic == topics.INPUT:
             self._controllers.report(msg, stamp)
+        elif topic in (topics.CHECKERBOARD, topics.ESTOP, topics.KID):
+            _flag(msg["data"])
+        elif topic in (topics.SUPPLY, topics.VOLTAGE):
+            _number(msg["data"])
+        elif topic == topics.IMU:
+            # Only continuity is used for the independent input heartbeat
+            return
         elif topic == topics.TRACTION:
             mode: str = msg["mode"]
             if mode not in ("park", "kid", "hold", "free"):
@@ -321,15 +336,22 @@ class TrainDetector:
                     increase=count - old,
                 )
                 self.state.check("counter_reset", name, count < old, stamp)
-            self.electrical.rail(stamp, _number(msg["motor_voltage"]))
+            voltage: float = _number(msg["motor_voltage"])
+            # A freshly republished snapshot can still hold a stale ADC value
+            if not any(
+                (kind, topics.ADC) in self.state.active
+                for kind in ("telemetry_gap", "invalid_telemetry")
+            ):
+                self.electrical.rail(stamp, voltage)
         elif topic == topics.ADC:
             # Known A0 clipping is a quality count, never a voltage input
-            self.saturated += int(
-                any(
-                    r["analog_pin"] == 0 and _number(r["analog_value"]) >= 1.0
-                    for r in msg["readings"]
-                )
-            )
+            readings: dict[int, float] = {
+                r["analog_pin"]: _number(r["analog_value"]) for r in msg["readings"]
+            }
+            self.saturated += int(readings[0] >= 1.0)
+            # A3 and A4 are the normalized negative and positive rail legs
+            if not all(0 <= readings[pin] < 1.0 for pin in (3, 4)):
+                raise ValueError("invalid or clipped differential ADC")
         else:
             self._meter(topic, stamp, msg)
 

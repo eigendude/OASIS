@@ -55,6 +55,7 @@ class Thresholds:
     # Require a rapid redistribution under nearly constant command
     share_window_ms: int = 200
     share_step: float = 0.15
+    share_samples: int = 1
     current_drop: float = 0.40
     target_span_v: float = 0.5
     # Separate per-feeder review threshold in A RMS, not a rated trip point
