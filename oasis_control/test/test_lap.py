@@ -31,6 +31,7 @@ from oasis_control.train.grant import accept
 from oasis_control.train.grant import issue_lap
 from oasis_control.train.grant import purpose_matches
 from oasis_control.train.lap import Lap
+from oasis_control.train.lap import Route
 from oasis_control.train.record import Record
 from oasis_control.train.reposition import MOTION
 
@@ -227,3 +228,36 @@ def test_covered_launch_range(x: int) -> None:
         assert t.plan.goal == 2.2 and t.plan.began
     else:
         assert t.role.reason == "lap_pose_unknown"
+
+
+def test_far_cutout_does_not_advance_section() -> None:
+    # Paired mA from the Motor 01 far-feeder interruption. A median
+    # including unloaded readings previously suggested a spurious return.
+    scans: list[tuple[int, int]] = [
+        (102, 127),
+        (96, 145),
+        (88, 160),
+        (86, 157),
+        (89, 139),
+        (93, 136),
+        (96, 135),
+        (101, 125),
+        (107, 107),
+        (116, 76),
+        (118, 65),
+        (119, 53),
+        (121, 54),
+        (122, 55),
+        (126, 54),
+    ]
+    route: Route = Route()
+    route.stage = 3
+    for i, pair in enumerate(scans, 1):
+        for key, value in zip(topics.METERS, pair):
+            issue = route.sample(key, i * 100_000_000, value / 1000, True)
+            assert route.stage == 3
+            assert issue == (
+                "possible_contact_loss"
+                if i == len(scans) and key == topics.METERS[1]
+                else ""
+            )

@@ -126,7 +126,10 @@ class Route:
             self.idle = self.idle + 1 if station <= 0.14 and far <= 0.060 else 0
             if self.idle >= 4:
                 return "possible_contact_loss"
-            if not cruising or station + far <= 0:
+            # Open pickups shift the ratio toward the unequal idle
+            # offsets. Never let those samples vote for route progress.
+            if self.idle or not cruising or station + far <= 0:
+                self.shares.clear()
                 continue
             share: float = station / (station + far)
             self.shares.append(share)
