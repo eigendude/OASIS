@@ -8,6 +8,8 @@
 
 #include "telemetrix_effects.hpp"
 
+#include "motor_pwm_watchdog.hpp"
+
 #include <Arduino.h>
 
 using namespace OASIS;
@@ -98,6 +100,12 @@ void TelemetrixEffects::ConfigureHelipad(uint8_t instanceId,
   const uint8_t analogPinOffset = 0;
   const uint8_t pwmPinOffset = static_cast<uint8_t>(analogPinCount + digitalPinCount);
 
+  if (MotorPwmWatchdog::DirectionPin(pinData[pwmPinOffset]) ||
+      MotorPwmWatchdog::HandlesPin(pinData[pwmPinOffset]) ||
+      MotorPwmWatchdog::DirectionPin(pinData[pwmPinOffset + 1]) ||
+      MotorPwmWatchdog::HandlesPin(pinData[pwmPinOffset + 1]))
+    return;
+
   instance.irPin = pinData[analogPinOffset];
   instance.pwmPins[0] = pinData[pwmPinOffset];
   instance.pwmPins[1] = pinData[pwmPinOffset + 1];
@@ -170,6 +178,10 @@ void TelemetrixEffects::ConfigureLedThruster(uint8_t instanceId,
   LedThrusterInstance& instance = m_ledThrusterInstances[instanceId];
 
   const uint8_t pwmPinOffset = 0;
+
+  if (MotorPwmWatchdog::DirectionPin(pinData[pwmPinOffset]) ||
+      MotorPwmWatchdog::HandlesPin(pinData[pwmPinOffset]))
+    return;
 
   instance.pwmPin = pinData[pwmPinOffset];
   instance.mode = kLedThrusterDisabledMode;

@@ -20,8 +20,35 @@ namespace
 constexpr uint32_t MOTOR_TIMEOUT_MS = 250;
 uint32_t frameStartedMs = 0;
 volatile bool frameExpired = true;
+volatile bool inhibited = true;
 volatile uint32_t lastMotorFrameMs = 0;
 } // namespace
+
+void OASIS::MotorPwmWatchdog::Inhibit()
+{
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE)
+  {
+    inhibited = true;
+    frameExpired = true;
+    digitalWrite(MOTOR_PIN, LOW);
+    pinMode(MOTOR_PIN, OUTPUT);
+    TIMSK0 &= ~_BV(OCIE0B);
+  }
+}
+
+void OASIS::MotorPwmWatchdog::Direction(bool reverse)
+{
+  // Never change polarity under commanded duty, even if topics reorder
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE)
+  {
+    CheckFrameTimeout();
+    if (frameExpired)
+      return Inhibit();
+    if (TIMSK0 & _BV(OCIE0B))
+      Inhibit();
+    digitalWrite(4, reverse ? HIGH : LOW);
+  }
+}
 
 void OASIS::MotorPwmWatchdog::BeginFrame()
 {
@@ -44,6 +71,10 @@ void OASIS::MotorPwmWatchdog::Write(uint8_t duty)
   {
     CheckFrameTimeout();
     if (frameExpired)
+      inhibited = true;
+    else if (duty == 0)
+      inhibited = false;
+    if (inhibited)
       duty = 0;
     analogWrite(MOTOR_PIN, duty);
     if (duty != 0)
@@ -63,6 +94,7 @@ ISR(TIMER0_COMPB_vect)
   if (millis() - lastMotorFrameMs >= MOTOR_TIMEOUT_MS)
   {
     // A trailing byte from the interrupted frame must not reapply power
+    inhibited = true;
     frameExpired = true;
     digitalWrite(OASIS::MotorPwmWatchdog::MOTOR_PIN, LOW);
     TIMSK0 &= ~_BV(OCIE0B);

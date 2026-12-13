@@ -37,7 +37,7 @@ static const int analogReadPins[16] = {A0, A1, A2,  A3,  A4,  A5,  A6,  A7,
 
 TelemetrixPins::TelemetrixPins()
 {
-  MotorPwmWatchdog::Write(0);
+  MotorPwmWatchdog::Inhibit();
   InitPinStructures();
   SetupAnalogSubsystem();
 }
@@ -199,8 +199,10 @@ void TelemetrixPins::scan_analog_inputs()
 void TelemetrixPins::DigitalWrite(uint8_t pin, uint8_t value)
 {
   if (MotorPwmWatchdog::HandlesPin(pin))
-    return MotorPwmWatchdog::Write(value ? 255 : 0);
+    return MotorPwmWatchdog::Inhibit();
 #if defined(ENABLE_DIGITAL)
+  if (MotorPwmWatchdog::DirectionPin(pin))
+    return MotorPwmWatchdog::Direction(value);
   digitalWrite(pin, value);
 #endif
 }
@@ -208,8 +210,14 @@ void TelemetrixPins::DigitalWrite(uint8_t pin, uint8_t value)
 void TelemetrixPins::AnalogWrite(uint8_t pin, unsigned int value)
 {
   if (MotorPwmWatchdog::HandlesPin(pin))
-    return MotorPwmWatchdog::Write(value <= 255 ? value : 0);
+  {
+    if (value > 255)
+      return MotorPwmWatchdog::Inhibit();
+    return MotorPwmWatchdog::Write(static_cast<uint8_t>(value));
+  }
 #if defined(ENABLE_DIGITAL)
+  if (MotorPwmWatchdog::DirectionPin(pin))
+    return MotorPwmWatchdog::Inhibit();
   analogWrite(pin, static_cast<int>(value));
 #endif
 }
@@ -217,6 +225,8 @@ void TelemetrixPins::AnalogWrite(uint8_t pin, unsigned int value)
 void TelemetrixPins::set_pin_mode_input(uint8_t pin, bool reportingEnabled)
 {
 #if defined(ENABLE_DIGITAL)
+  if (MotorPwmWatchdog::HandlesPin(pin) || MotorPwmWatchdog::DirectionPin(pin))
+    return MotorPwmWatchdog::Inhibit();
   the_digital_pins[pin].pin_mode = INPUT;
   the_digital_pins[pin].reporting_enabled = reportingEnabled;
   pinMode(pin, INPUT);
@@ -226,6 +236,8 @@ void TelemetrixPins::set_pin_mode_input(uint8_t pin, bool reportingEnabled)
 void TelemetrixPins::set_pin_mode_input_pullup(uint8_t pin, bool reportingEnabled)
 {
 #if defined(ENABLE_DIGITAL)
+  if (MotorPwmWatchdog::HandlesPin(pin) || MotorPwmWatchdog::DirectionPin(pin))
+    return MotorPwmWatchdog::Inhibit();
   the_digital_pins[pin].pin_mode = INPUT_PULLUP;
   the_digital_pins[pin].reporting_enabled = reportingEnabled;
   pinMode(pin, INPUT_PULLUP);
@@ -311,6 +323,7 @@ void TelemetrixPins::modify_reporting(uint8_t pin, uint8_t reporting)
 
 void TelemetrixPins::reset_data()
 {
+  MotorPwmWatchdog::Inhibit();
 #if defined(ENABLE_ANALOG) || defined(ENABLE_ANALOG_BATCH)
   previous_millis = 0;
   analog_sampling_interval = 19;
