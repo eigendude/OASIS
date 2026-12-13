@@ -411,13 +411,13 @@ class DriverDescriptions:
                     remappings=[("image", "image_depth_rect_viridis")],
                     parameters=[
                         {
-                            "pose_image.ffmpeg.cv_bridge_target_format": "rgb8",
+                            "pose_image.h264.cv_bridge_target_format": "rgb8",
                             # Allow one depth frame at 30 Hz for pose matching
                             "presentation_delay_ms": 33,
-                            "pose_image.ffmpeg.max_b_frames": 0,
-                            "pose_image.ffmpeg.encoder": encoder,
-                            "pose_image.ffmpeg.encoder_av_options": options,
-                            "pose_image.ffmpeg.vaapi_rgb_conversion": encoder
+                            "pose_image.h264.max_b_frames": 0,
+                            "pose_image.h264.encoder": encoder,
+                            "pose_image.h264.encoder_av_options": options,
+                            "pose_image.h264.vaapi_rgb_conversion": encoder
                             == "h264_vaapi",
                         }
                     ],
@@ -529,21 +529,17 @@ class DriverDescriptions:
         if camera_frame_id is not None:
             camera_parameters["frame_id"] = camera_frame_id
 
-        if zone_id == "falcon":
-            # Direct video topics encode PiSP planes on subscriber demand
+        if zone_id in ("falcon", "station"):
+            # The planar encoder owns /h264 and its synchronized camera info
             camera_parameters["planar_video"] = True
-
-            # Keep the generic FFmpeg transport available to existing clients
-            prefix: str = f"{zone_id}.image_raw.ffmpeg"
-            camera_parameters[f"{prefix}.encoder_av_options"] = (
-                "preset:ultrafast,tune:zerolatency,crf:29,x264-params:threads=2"
-            )
-            camera_parameters[f"{prefix}.gop_size"] = 15
-            camera_parameters[f"{prefix}.cv_bridge_target_format"] = "rgb8"
+            camera_parameters[f"{zone_id}.image_raw.enable_pub_plugins"] = [
+                "image_transport/raw",
+                "image_transport/compressed",
+                "image_transport/h265",
+            ]
 
         if zone_id == "station":
             # Independent hardware-encoded frames keep the checkerboard intact
-            camera_parameters["planar_video"] = True
             camera_parameters["h264_backend"] = "v4l2"
             camera_parameters["v4l2_h264_gop_size"] = 1
 

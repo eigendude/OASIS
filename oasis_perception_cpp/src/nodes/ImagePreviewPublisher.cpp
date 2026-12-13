@@ -41,32 +41,34 @@ public:
       throw std::invalid_argument(
           "Image previews require topics, positive dimensions and frame rate");
 
-    const bool enableH264 = declare_parameter<bool>("enable_h264", false);
-    if (enableH264 && (m_bounds.width < 2 || m_bounds.height < 2))
-      throw std::invalid_argument("H.264 previews require bounds of at least two pixels");
+    const bool enableVideo = declare_parameter<bool>("enable_video", false);
+    if (enableVideo && (m_bounds.width < 2 || m_bounds.height < 2))
+      throw std::invalid_argument("Video previews require bounds of at least two pixels");
 
-    // H.264 4:2:0 needs even dimensions. Keep them fixed if a source changes size
+    // 4:2:0 video needs even dimensions. Keep them fixed if a source changes size
     m_videoSize = {m_bounds.width & ~1, m_bounds.height & ~1};
     for (const auto& topic : topics)
     {
       const std::string output = "preview/" + topic;
       Feed feed{topic, create_publisher<Compressed>(output + "/compressed", 1), {}, {}};
-      if (enableH264)
+      if (enableVideo)
       {
         std::string parameterPrefix = output;
         std::replace(parameterPrefix.begin(), parameterPrefix.end(), '/', '.');
         declare_parameter<std::vector<std::string>>(
-            parameterPrefix + ".enable_pub_plugins", {"image_transport/ffmpeg"},
+            parameterPrefix + ".enable_pub_plugins",
+            {"image_transport/h264", "image_transport/h265"},
             rcl_interfaces::msg::ParameterDescriptor{}, true);
         const auto encoder =
-            declare_parameter<std::string>(parameterPrefix + ".ffmpeg.encoder", "libx264");
+            declare_parameter<std::string>(parameterPrefix + ".h264.encoder", "libx264");
         const std::string encoderOptions =
             encoder == "libx264" ? "preset:ultrafast,tune:zerolatency,x264-params:threads=1" : "";
-        declare_parameter<std::string>(parameterPrefix + ".ffmpeg.encoder_av_options",
+        declare_parameter<std::string>(parameterPrefix + ".h264.encoder_av_options",
                                        encoderOptions);
 
         // Send a keyframe once per target second so new readers can start promptly
-        declare_parameter<int>(parameterPrefix + ".ffmpeg.gop_size", fps);
+        declare_parameter<int>(parameterPrefix + ".h264.gop_size", fps);
+        declare_parameter<int>(parameterPrefix + ".h265.gop_size", fps);
         feed.videoOutput = image_transport::create_publisher(*this, output, rclcpp::QoS{1});
       }
       m_feeds.push_back(std::move(feed));

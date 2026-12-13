@@ -98,11 +98,11 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
         assert renderer["parameters"] == [
             {
                 "presentation_delay_ms": 33,
-                "pose_image.ffmpeg.cv_bridge_target_format": "rgb8",
-                "pose_image.ffmpeg.max_b_frames": 0,
-                "pose_image.ffmpeg.encoder": "h264_vaapi" if hd_stream else "libx264",
-                "pose_image.ffmpeg.vaapi_rgb_conversion": hd_stream,
-                "pose_image.ffmpeg.encoder_av_options": (
+                "pose_image.h264.cv_bridge_target_format": "rgb8",
+                "pose_image.h264.max_b_frames": 0,
+                "pose_image.h264.encoder": "h264_vaapi" if hd_stream else "libx264",
+                "pose_image.h264.vaapi_rgb_conversion": hd_stream,
+                "pose_image.h264.encoder_av_options": (
                     "async_depth:1"
                     if hd_stream
                     else "preset:ultrafast,tune:zerolatency,x264-params:threads=4"

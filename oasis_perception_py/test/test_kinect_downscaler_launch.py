@@ -78,7 +78,11 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
     assert preview.node_namespace == "/oasis/hallway"
     assert preview.node_name == "hallway_preview"
     assert any(
-        p.name == "enable_h264" and p.value.bool_value for p in preview.parameters
+        p.name == "enable_video" and p.value.bool_value for p in preview.parameters
+    )
+    assert any(
+        p.name == "max_height" and p.value.integer_value >= 128
+        for p in preview.parameters
     )
     assert request.node_namespace == "/oasis"
     assert request.node_name == "image_downscaler_hallway_sd"
