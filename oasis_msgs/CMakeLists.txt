@@ -89,7 +89,9 @@ rosidl_generate_interfaces(
     msg/ServoWriteCommand.msg
     msg/SystemTelemetry.msg
     msg/Throttle.msg
+    msg/TractionCommand.msg
     msg/TractionState.msg
+    msg/TractionStatus.msg
     msg/UPSStatus.msg
     msg/UsbDevice.msg
     msg/Vibration.msg
