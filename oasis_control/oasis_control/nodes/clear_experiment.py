@@ -26,6 +26,7 @@ import rclpy
 from rcl_interfaces.srv import GetParameters
 from rclpy.client import Client
 from rclpy.executors import SingleThreadedExecutor
+from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.node import Node
 from rclpy.parameter import parameter_value_to_python
 from rclpy.qos import QoSProfile
@@ -141,6 +142,37 @@ class Participant:
                     qos,
                     raw=True,
                 )
+
+        # These raw subscriptions stay fixed for the participant's lifetime.
+        # Only the one-shot parameter RPC needs an executor. Rebuilding an
+        # executor wait set for every packet starved an already received
+        # feeder sample on Station during READY.
+        self._inputs: tuple[Subscription[Any], ...] = tuple(
+            self.streams[key] for key in REQUIRED
+        ) + tuple(sub for key, sub in self.streams.items() if key not in REQUIRED)
+        self._wait = _rclpy.WaitSet(
+            len(self._inputs), 0, 0, 0, 0, 0, node.context.handle
+        )
+
+    def dispatch(self, executor: SingleThreadedExecutor) -> None:
+        """Process ready safety inputs before recorder-only streams or renewal."""
+        if self.pending is not None and not self.role and not self.stopped:
+            executor.spin_once(timeout_sec=POLL)
+            return
+        # As in rclpy.wait_for_message, wait() clears non-ready handles.
+        # The executor and this wait set never take messages concurrently.
+        self._wait.clear_entities()
+        for sub in self._inputs:
+            self._wait.add_subscription(sub.handle)
+        self._wait.wait(int(POLL * 1e9))
+        for index, sub in enumerate(self._inputs):
+            if not self._wait.is_ready("subscription", index):
+                continue
+            pair: Any = sub.handle.take_message(sub.msg_type, True)
+            if pair is not None:
+                sub.callback(*pair)
+                if self.role and self.role.reason and not self.stopped:
+                    break
 
     def event(self, kind: str, **values: Any) -> None:
         if self.recording:
@@ -415,6 +447,7 @@ class Participant:
         self.event("stop", reason=reason)
 
     def finish(self) -> None:
+        self._wait.destroy_when_not_in_use()
         if time.monotonic_ns() >= self.last_board:
             self.visible = False
         if time.monotonic_ns() >= self.last_output:
@@ -482,7 +515,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         node, supervising, args.mode, approval, recording, prefix
                     )
                     while not participant.stopped:
-                        executor.spin_once(timeout_sec=POLL)
+                        participant.dispatch(executor)
                         if interrupted:
                             participant.reason = interrupted
                         participant.step()
@@ -491,7 +524,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         try:
                             participant.stop("runtime_error")
                             while time.monotonic_ns() - participant.stopped < POST_NS:
-                                executor.spin_once(timeout_sec=POLL)
+                                participant.dispatch(executor)
                         finally:
                             participant.finish()
                     elif recording:
