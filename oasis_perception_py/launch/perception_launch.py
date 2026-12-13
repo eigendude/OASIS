@@ -125,7 +125,15 @@ def generate_launch_description() -> LaunchDescription:
                     executable="pose_landmarker",
                     name=f"demo_pose_{camera}",
                     output="screen",
-                    parameters=[{"image_transport": "compressed", "lazy_input": True}],
+                    # The Mac Metal pose delegate retains an IOSurface per frame.
+                    # Video encoding and decoding use independent hardware paths.
+                    parameters=[
+                        {
+                            "image_transport": "compressed",
+                            "lazy_input": True,
+                            "use_gpu": False,
+                        }
+                    ],
                     remappings=[("image", source)],
                 )
             )
