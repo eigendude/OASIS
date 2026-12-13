@@ -25,6 +25,7 @@ from rclpy.clock import ClockType
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from rclpy.subscription import MessageInfo
 from rclpy.task import Future
 from std_srvs.srv import Trigger
 
@@ -36,6 +37,10 @@ from oasis_control.nodes.traction_endpoint import load_limits
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
 from oasis_control.ros.traction_client import TractionClient
 from oasis_control.traction.control import Operation as Op
+from oasis_msgs.msg import AnalogButton
+from oasis_msgs.msg import AnalogStick
+from oasis_msgs.msg import DigitalButton
+from oasis_msgs.msg import PeripheralInput
 from oasis_msgs.msg import TractionStatus
 
 
@@ -139,15 +144,68 @@ def run() -> None:
     assert send(supervisor, Op.PERMIT, statuses[-1].epoch).reason == "not_ready"
     assert station.initialize()
 
+    station._joysticks["pad"] = "game.controller.default"
+
+    def pad(pressed: bool = False, throttle: float = 0.0) -> None:
+        report: PeripheralInput = PeripheralInput()
+        report.header.stamp = node.get_clock().now().to_msg()
+        report.address = "pad"
+        report.digital_buttons = [
+            DigitalButton(name=name, pressed=int(name == "a" and pressed))
+            for name in ("a", "b", "x", "y", "start", "back")
+        ]
+        report.analog_buttons = [
+            AnalogButton(name="righttrigger", magnitude=throttle),
+            AnalogButton(name="lefttrigger", magnitude=0.0),
+        ]
+        report.analog_sticks = [
+            AnalogStick(name=name) for name in ("leftstick", "rightstick")
+        ]
+        station._on_peripheral_input(report)
+
+    def sensors() -> None:
+        pad()
+        endpoint.visibility(
+            False,
+            cast(
+                MessageInfo,
+                {"publisher_gid": {"data": b"sim"}, "source_timestamp": time.time_ns()},
+            ),
+        )
+
+    node.create_timer(0.035, sensors, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
     def drive() -> str:
-        epoch: str = statuses[-1].epoch
+        wait(lambda: not station.awaiting_neutral)
+        epoch: str = station.control.epoch
         permit: TractionStatus = send(supervisor, Op.PERMIT, epoch)
         assert permit.permitted, permit.reason
-        session: str = send(driver, Op.ACQUIRE, epoch).session
-        assert session
+        pending: TractionStatus = send(driver, Op.ACQUIRE, epoch)
+        session: str = pending.session
+        assert session and pending.phase == "positioning" and pending.owner == "none"
+        pad()
+        pad(True, 0.25)
+        assert motor.motor_duty_cycle > 0 and station.control.owner == "manual"
+        pad()
+        assert motor.motor_duty_cycle == 0
+        until: float = time.monotonic() + 5.0
+        while statuses[-1].phase != "ready":
+            assert time.monotonic() < until, statuses[-1]
+            assert send(supervisor, Op.PERMIT, epoch).accepted
+            assert send(driver, Op.HEARTBEAT, session).accepted
+            end: float = time.monotonic() + 0.06
+            wait(lambda: time.monotonic() >= end)
+        assert statuses[-1].owner == "reserved"
+        pad(True)
+        assert endpoint.initialization.phase == "pressed"
+        pad()
+        assert endpoint.initialization.phase == "confirmed"
+        assert motor.motor_duty_cycle == 0
+        assert send(supervisor, Op.PERMIT, epoch).accepted
         assert send(driver, Op.HEARTBEAT, session).accepted
         assert send(driver, Op.SET_VOLTAGE, session, 5.0).limited_voltage == 3.0
         wait(lambda: statuses[-1].duty_cycle > 0)
+        assert statuses[-1].phase == "running"
         assert statuses[-1].measured_voltage == 0 and statuses[-1].feedback_fresh
         return session
 
@@ -163,7 +221,7 @@ def run() -> None:
     motor.offset_ns = -300_000_000
     wait(lambda: statuses[-1].stop_reason == "feedback_stale")
     motor.offset_ns = 100_000_000
-    assert send(supervisor, Op.PERMIT, statuses[-1].epoch).reason == "feedback_stale"
+    assert not endpoint.snapshot().feedback_fresh
     motor.offset_ns = -1_000_000
     drive()
     wait(lambda: statuses[-1].stop_reason == "supervision_timeout")
@@ -183,7 +241,7 @@ def run() -> None:
     for participant in (driver_node, supervisor_node, node):
         participant.destroy_node()
     print(
-        "PASS isolated DDS, startup gate, owner, ramps, cancel, replay, fault, stale feedback, expiry and latched E-stop"
+        "PASS isolated DDS, manual positioning, A confirmation, ramps, cancel, replay, fault, stale feedback, expiry and latched E-stop"
     )
 
 

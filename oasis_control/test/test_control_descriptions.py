@@ -51,7 +51,12 @@ def test_conductor_measurement_remappings_resolve_under_oasis_station() -> None:
     assert f"/{namespace}/{remappings['supply_voltage']}" == (
         "/oasis/station/supply_voltage"
     )
-    for name in ("traction_command", "traction_status", "engage_estop"):
+    for name in (
+        "traction_command",
+        "traction_event",
+        "traction_status",
+        "engage_estop",
+    ):
         assert remappings[name] == f"station/{name}"
     assert remappings["traction_state"] == "station/traction_state"
     assert f"/{namespace}/{remappings['traction_voltage']}" == (

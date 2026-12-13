@@ -15,12 +15,15 @@ from __future__ import annotations
 import math
 import re
 import secrets
+import time
 from dataclasses import dataclass
 from enum import IntEnum
 
 from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.traction.manual import ManualAuthority
 from oasis_control.traction.output import Output
+from oasis_control.traction.reservation import Authorization
+from oasis_control.traction.reservation import Intent
 
 
 # All three leases expire within Station's existing 250 ms watchdog period
@@ -102,6 +105,8 @@ class Observation:
     inhibit: str = ""
     # Cumulative driver and feedback fault count catches short transients
     faults: int = 0
+    # Transient gate prevents admission and terminates an exclusive lease
+    unavailable: str = ""
 
 
 class Control:
@@ -118,6 +123,8 @@ class Control:
         self._takeover: str = ""
         self.epoch: str = secrets.token_hex(16)
         self.session: str = ""
+        self.gate: Authorization | None = None
+        self._neutral_after: int = 0
         self._permit: int = 0
         self._heartbeat: int = 0
         self._setpoint: int = 0
@@ -127,57 +134,84 @@ class Control:
         self._ramp: float = 0.0
 
     @property
+    def exclusive(self) -> bool:
+        return bool(self.session and self.gate and self.gate.exclusive)
+
+    @property
     def owner(self) -> str:
-        if self.session:
-            return "autonomous"
+        if self.exclusive and self.gate:
+            return "autonomous" if self.gate.running else "reserved"
         return "manual" if self.manual.owner else "none"
 
     @property
     def permitted(self) -> bool:
         return self._permit != 0
 
-    def revoke(self, reason: str) -> None:
-        """Invalidate authority before attempting an immediate software zero."""
-        active: bool = bool(self.session)
+    def _release_output(self, operator: str, wall: int, reason: str) -> None:
+        self._takeover = operator or "*"
+        self._neutral_after = wall
+        self._setpoint = 0
+        self._ramp = 0.0
+        self.stop_reason = reason
+        self.manual.neutral.clear()
+        self.output.stop()
+
+    def revoke(
+        self, reason: str, now: int | None = None, wall: int | None = None
+    ) -> None:
+        """Revoke a request. Only a reserved owner can affect motor output."""
+        active: bool = self.exclusive
+        pending: bool = bool(self.session)
         self.session = ""
         self.epoch = secrets.token_hex(16)
         self._permit = self._heartbeat = self._setpoint = 0
-        self._ramp = 0.0
-        if active:
-            self.stop_reason = reason
-            self.manual.neutral.clear()
-            self.output.stop()
+        if pending and self.gate:
+            if now is None or wall is None:
+                now, wall = time.monotonic_ns(), time.time_ns()
+            if active:
+                self._release_output(self.gate.operator, wall, reason)
+            self.gate.end(reason, now, wall)
 
     @property
     def takeover(self) -> bool:
         return bool(self._takeover)
 
     def disconnect(self, address: str) -> None:
+        if self.session and self.gate and self.gate.operator == address:
+            self.revoke("operator_disconnected")
         self.manual.neutral.pop(address, None)
         if address == self._takeover:
-            self._takeover = ""
+            self._takeover = "*"
         if address == self.manual.owner:
             self.manual.deadline = 0.0
 
     def accept_manual(
-        self, address: str, neutral: bool, now: float, deadline: float, interlock: bool
+        self, intent: Intent, now: float, deadline: float, interlock: bool
     ) -> bool:
-        """Require a fresh neutral from the controller that interrupted a lease."""
-        if not neutral and (self.session or self.permitted):
-            self._takeover = address
-            self.manual.neutral.clear()
-            self.revoke("manual_takeover")
+        """Route input before allowing the manual interpreter to act."""
+        address: str = intent.address
+        if self.session and self.gate:
+            exclusive: bool = self.exclusive
+            reason: str = self.gate.report(intent)
+            if reason:
+                self.revoke(reason, intent.now_ns, intent.wall_ns)
+                if reason == "manual_takeover":
+                    self._takeover = address
+            elif exclusive and not self.exclusive:
+                self._release_output(address, intent.wall_ns, "input_returned")
+            if exclusive:
+                self.manual.reason = reason or "reserved"
+                return False
         if self._takeover:
-            if not neutral or self._takeover != address:
+            if (
+                not intent.neutral
+                or self._takeover not in ("*", address)
+                or intent.stamp_ns <= self._neutral_after
+            ):
                 self.manual.reason = "neutral_required"
                 return False
             self._takeover = ""
-
-        accepted: bool = self.manual.accept(address, neutral, now, deadline, interlock)
-        if self.limits.enabled and not neutral and not self.manual.owner:
-            # Held input before acquisition also blocks a pending supervisor
-            self._takeover = address
-        return accepted
+        return self.manual.accept(address, intent.neutral, now, deadline, interlock)
 
     def _check(self, state: Observation) -> str:
         previous: Observation | None = self._previous
@@ -186,10 +220,10 @@ class Control:
             return "disabled"
         if state.inhibit:
             return state.inhibit
-        if self.manual.owner:
-            return "manual_owner"
-        if self.takeover:
+        if self.takeover and not self.session:
             return "neutral_required"
+        if self.exclusive and state.unavailable:
+            return state.unavailable
         if previous is not None:
             elapsed: int = state.now_ns - previous.now_ns
             skew: int = state.wall_ns - previous.wall_ns - elapsed
@@ -199,12 +233,43 @@ class Control:
                 return "hardware_fault"
         if self.permitted and state.now_ns >= self._permit:
             return "supervision_timeout"
-        if self.session:
-            if state.now_ns >= self._heartbeat:
-                return "heartbeat_timeout"
-            if state.now_ns >= self._setpoint:
-                return "command_timeout"
-        return ""
+        if not self.session:
+            return ""
+        if state.now_ns >= self._heartbeat:
+            return "heartbeat_timeout"
+        if self._setpoint and state.now_ns >= self._setpoint:
+            return "command_timeout"
+        if not self.gate:
+            return "no_authorization"
+        if self.exclusive and self.manual.owner:
+            return "ownership_conflict"
+        available: bool = (
+            not state.unavailable
+            and (self.exclusive or not self.output.limited)
+            and not self.takeover
+            and not self.output.magnitude
+            and not self.output.voltage
+            and (
+                not self.manual.owner
+                or (
+                    self.manual.at_neutral
+                    and state.now_ns * 1e-9 < self.manual.deadline
+                )
+            )
+        )
+        exclusive: bool = self.exclusive
+        reason: str = self.gate.evaluate(state.now_ns, state.wall_ns, available)
+        if not reason and not exclusive and self.exclusive:
+            if not available:
+                return "ownership_conflict"
+            self.manual.owner = ""
+            self.manual.neutral.clear()
+            self.output.stop()
+        if exclusive and not self.exclusive:
+            self._release_output(
+                self.gate.operator, state.wall_ns, "authorization_lost"
+            )
+        return reason
 
     def _validate(self, cmd: Command, state: Observation) -> str:
         if min(cmd.stamp_ns, cmd.source_ns) <= 0 or not (
@@ -232,6 +297,8 @@ class Control:
                 return "wrong_role"
             return "" if cmd.token == self.epoch else "wrong_epoch"
         if cmd.operation == Operation.ACQUIRE:
+            if not self.gate:
+                return "no_authorization"
             if self.session:
                 return "already_owned"
             if cmd.token != self.epoch:
@@ -244,7 +311,14 @@ class Control:
             Operation.CANCEL,
         ):
             return "invalid_operation"
-        return "" if self.session and cmd.token == self.session else "wrong_session"
+        if not self.session or cmd.token != self.session:
+            return "wrong_session"
+        if cmd.operation == Operation.SET_VOLTAGE:
+            if not self.exclusive or not self.gate or not self.gate.authorized_ns:
+                return "confirmation_required"
+            if min(cmd.stamp_ns, cmd.source_ns) <= self.gate.authorized_ns:
+                return "before_confirmation"
+        return ""
 
     def receive(self, cmd: Command, state: Observation) -> bool:
         """Check existing deadlines before considering any renewal."""
@@ -257,16 +331,16 @@ class Control:
                 or self.limits.enabled
                 and cmd.writer in (self.limits.driver, self.limits.supervisor)
             ):
-                self.revoke(self.reason)
+                self.revoke(self.reason, state.now_ns, state.wall_ns)
             return False
         if cmd.writer not in (self.limits.driver, self.limits.supervisor):
             self.reason = "unauthorized"
             if not cmd.writer or (self.session and cmd.token == self.session):
-                self.revoke(self.reason)
+                self.revoke(self.reason, state.now_ns, state.wall_ns)
             return False
         self.reason = self._validate(cmd, state)
         if self.reason:
-            self.revoke(self.reason)
+            self.revoke(self.reason, state.now_ns, state.wall_ns)
             return False
 
         age: int = state.wall_ns - min(cmd.stamp_ns, cmd.source_ns)
@@ -275,11 +349,12 @@ class Control:
         if op == Operation.PERMIT:
             self._permit = deadline
         elif op == Operation.ACQUIRE:
-            self.manual.neutral.clear()
-            self.output.stop()
+            assert self.gate is not None
             self.session = secrets.token_hex(16)
-            self._step_ns = state.now_ns
-            self._heartbeat = self._setpoint = deadline
+            self.gate.begin(
+                self.session, state.now_ns, state.wall_ns, self.manual.owner
+            )
+            self._heartbeat = deadline
         elif op == Operation.SET_VOLTAGE:
             self._setpoint = deadline
             self.output.request = cmd.voltage / NOMINAL_MOTOR_VOLTAGE
@@ -290,7 +365,7 @@ class Control:
         elif op == Operation.HEARTBEAT:
             self._heartbeat = deadline
         else:
-            self.revoke(Operation(op).name.lower())
+            self.revoke(Operation(op).name.lower(), state.now_ns, state.wall_ns)
         self.accepted = True
         self.reason = "accepted"
         return True
@@ -299,9 +374,14 @@ class Control:
         reason: str = self._check(state)
         if reason:
             if self.permitted:
-                self.revoke(reason)
+                self.revoke(reason, state.now_ns, state.wall_ns)
             return
-        if not self.session:
+        if (
+            not self.exclusive
+            or not self.gate
+            or not self.gate.authorized_ns
+            or not self._setpoint
+        ):
             return
 
         dt: float = min(state.now_ns - self._step_ns, STEP_NS) * 1e-9
@@ -317,3 +397,5 @@ class Control:
         step: float = rate * dt
         self._ramp = max(self._ramp - step, min(self._ramp + step, goal))
         self.output.apply(self._ramp, self.output.reverse)
+        if self.output.magnitude and not self.gate.running:
+            self.gate.started(state.now_ns, state.wall_ns)

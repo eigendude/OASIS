@@ -378,10 +378,18 @@ class ConductorManagerNode(rclpy.node.Node):
 
     def cancel_traction(self) -> None:
         self._traction.control.revoke("shutdown")
+        self._traction.publish()
 
-    def _on_checkerboard_status(self, checkerboard_status_msg: BoolMsg) -> None:
-        checkerboard_visible: bool = bool(checkerboard_status_msg.data)
-        self._station_input.update_checkerboard_status(checkerboard_visible)
+    def _on_checkerboard_status(
+        self, checkerboard_status_msg: BoolMsg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        visible: bool = bool(checkerboard_status_msg.data)
+        self._traction.visibility(visible, info)
+        self._park_mode.observe(
+            self._station_input.park_input_enabled,
+            visible,
+            self._station_input.finish_park,
+        )
 
     def _on_camera_scene(
         self, camera_scene_msg: CameraSceneMsg, info: rclpy.subscription.MessageInfo

@@ -12,13 +12,16 @@
 
 from __future__ import annotations
 
+import json
 import time
+from dataclasses import asdict
 from typing import Any
 
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from rclpy.publisher import Publisher
 from rclpy.subscription import MessageInfo
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
@@ -29,6 +32,10 @@ from oasis_control.traction.control import Command
 from oasis_control.traction.control import Control
 from oasis_control.traction.control import Limits
 from oasis_control.traction.control import Observation
+from oasis_control.train.initialization import SETTLE_SECONDS
+from oasis_control.train.initialization import Initialization
+from oasis_control.train.placement import PROMPTS
+from oasis_control.train.placement import Placement
 from oasis_msgs.msg import TractionCommand
 from oasis_msgs.msg import TractionStatus
 
@@ -88,11 +95,35 @@ class TractionEndpoint:
         self.station: StationInput = station
         self.motor: StationManager = motor
         self.control: Control = station.control
+        self.placement: Placement = Placement()
+        period: float = node.declare_parameter(
+            "autonomy.settle_seconds",
+            SETTLE_SECONDS,
+            ParameterDescriptor(read_only=True),
+        ).value
+        self.initialization: Initialization = Initialization(period)
+        self.control.gate = self.initialization
+        motor.feedback_listener = self.initialization.feedback
+        self.events: Publisher[String] = node.create_publisher(
+            String, "traction_event", 20
+        )
+        self._prompt: str = ""
         self.publisher: Publisher[TractionStatus] = node.create_publisher(
             TractionStatus, "traction_status", 10
         )
         node.create_subscription(TractionCommand, "traction_command", self._receive, 10)
         node.create_service(Trigger, "engage_estop", self._engage)
+
+    def visibility(self, visible: bool, info: MessageInfo) -> None:
+        if not self.control.session:
+            return
+        gid: Any = info.get("publisher_gid")
+        writer: bytes = bytes(gid["data"]) if gid else b""
+        source: int = int(info.get("source_timestamp") or 0)
+        if source > self.initialization.opened_wall:
+            self.placement.observe(
+                visible, source, writer, time.monotonic_ns(), time.time_ns()
+            )
 
     def _fresh(self, wall_ns: int) -> bool:
         stamp: int = self.motor.motor_feedback_ns
@@ -102,17 +133,36 @@ class TractionEndpoint:
         now: int = time.monotonic_ns()
         wall: int = time.time_ns()
         inhibit: str = self.station.inhibit
+        unavailable: str = ""
+        if inhibit in ("manual_mode", "neutral_required"):
+            unavailable, inhibit = inhibit, ""
         if not inhibit:
             if self.node.get_parameter("use_sim_time").value:
                 inhibit = "simulated_clock"
             elif self.motor.motor_fault:
                 inhibit = "driver_fault"
             elif not self._fresh(wall):
-                inhibit = "feedback_stale"
-        return Observation(now, wall, inhibit, self.motor.motor_fault_count)
+                unavailable = "feedback_stale"
+            elif self.control.session and not self.placement.fresh(now):
+                unavailable = "placement_stream_timeout"
+        self.initialization.evidence(
+            self.placement.evidence(now), self.motor.motor_voltage
+        )
+        return Observation(
+            now,
+            wall,
+            inhibit,
+            self.motor.motor_fault_count + self.placement.faults,
+            unavailable,
+        )
 
     def _receive(self, msg: TractionCommand, info: MessageInfo) -> None:
-        self.control.receive(decode(msg, info), self._sample())
+        cmd: Command = decode(msg, info)
+        if (
+            self.control.receive(cmd, self._sample())
+            and cmd.operation == TractionCommand.ACQUIRE
+        ):
+            self.placement.reset()
         self.publish()
 
     def _engage(
@@ -132,7 +182,17 @@ class TractionEndpoint:
 
     def publish(self) -> None:
         try:
-            self.publisher.publish(self.snapshot())
+            while self.initialization.events:
+                event: String = String()
+                event.data = json.dumps(asdict(self.initialization.events.pop(0)))
+                self.events.publish(event)
+                self.node.get_logger().info(event.data)
+            status: TractionStatus = self.snapshot()
+            self.publisher.publish(status)
+            if self._prompt != status.prompt:
+                self._prompt = status.prompt
+                if status.prompt:
+                    self.node.get_logger().info(status.prompt)
         except Exception as error:
             self.node.get_logger().warning(
                 f"Traction status failed: {error}", throttle_duration_sec=5.0
@@ -145,8 +205,13 @@ class TractionEndpoint:
         msg.enabled = control.limits.enabled
         msg.owner = control.owner
         msg.owner_id = (
-            control.limits.driver if control.session else control.manual.owner
+            control.limits.driver if control.exclusive else control.manual.owner
         )
+        msg.phase = self.initialization.phase
+        msg.prompt = PROMPTS.get(msg.phase, "")
+        if control.session:
+            msg.operator_address = self.initialization.operator
+            msg.placement_stable = bool(self.placement.evidence(time.monotonic_ns()))
         msg.mode = self.station.mode
         msg.estop = self.station.estop
         msg.awaiting_neutral = self.station.awaiting_neutral

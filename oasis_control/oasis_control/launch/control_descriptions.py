@@ -175,6 +175,7 @@ class ControlDescriptions:
                 ("set_sampling_interval", f"{mcu_node}/set_sampling_interval"),
                 ("supply_voltage", f"{host_id}/supply_voltage"),
                 ("traction_command", f"{host_id}/traction_command"),
+                ("traction_event", f"{host_id}/traction_event"),
                 ("traction_status", f"{host_id}/traction_status"),
                 ("engage_estop", f"{host_id}/engage_estop"),
                 ("traction_state", f"{host_id}/traction_state"),

@@ -18,6 +18,7 @@ class ManualAuthority:
 
     def __init__(self) -> None:
         self.owner: str = ""
+        self.at_neutral: bool = False
         self.deadline: float = 0.0
         self.neutral: dict[str, float] = {}
         self.reason: str = "no_input"
@@ -48,5 +49,6 @@ class ManualAuthority:
         elif interlock and not neutral:
             self.reason = "neutral_required"
             return False
+        self.at_neutral = neutral
         self.reason = "accepted"
         return True

@@ -14,6 +14,7 @@
 
 import math
 import time
+from collections.abc import Callable
 from typing import Optional
 
 import rclpy.client
@@ -177,6 +178,7 @@ class StationManager:
         self._supply_voltage_var: float = 0.0
         self._supply_voltage_initialized: bool = False
         self._supply_voltage_stddev: float = 0.0
+        self.feedback_listener: Optional[Callable[[float], None]] = None
         self._feedback_stamp_ns: int = 0
         self._feedback_faults: int = 0
         self._motor_voltage_a: float = 0.0
@@ -683,6 +685,10 @@ class StationManager:
         else:
             self._feedback_stamp_ns = 0
             self._feedback_faults += 1
+        if self.feedback_listener:
+            self.feedback_listener(
+                self.motor_voltage if self._feedback_stamp_ns else math.nan
+            )
 
     def _handle_analog_reading(
         self, analog_reading_msg: AnalogReadingMsg, timestamp_sec: float

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import replace
 from test.test_kid_mode import _button
 from test.test_kid_mode import _input_message
@@ -27,6 +28,8 @@ from oasis_control.traction.control import Command
 from oasis_control.traction.control import Limits
 from oasis_control.traction.control import Observation
 from oasis_control.traction.control import Operation as Op
+from oasis_control.traction.reservation import Intent
+from oasis_control.train.initialization import Initialization
 from oasis_msgs.msg import PeripheralInput
 
 
@@ -40,10 +43,15 @@ class Rig:
     def __init__(self, limits: Limits = POLICY) -> None:
         self.station, _, self.motor = _make_station_input(limits=limits)
         self.control = self.station.control
-        self.ns: int = 1_000_000_000
+        self.ns: int = time.monotonic_ns()
+        self.condition: int = 0
+        self.voltage: float = 0.0
+        self.policy: Initialization = Initialization(0.001)
+        self.control.gate = self.policy
 
     def sample(self, ms: int = 0) -> Observation:
         self.ns += ms * 1_000_000 + 1
+        self.policy.evidence(self.condition, self.voltage)
         return Observation(self.ns, self.ns, self.station.inhibit)
 
     def send(
@@ -67,10 +75,37 @@ class Rig:
         cmd: Command = Command(op, token, self.ns, voltage, self.ns - age, self.ns, gid)
         return self.control.receive(cmd, state)
 
-    def drive(self) -> None:
+    def pad(
+        self, a: bool = False, clear: bool = True, address: str = "controller"
+    ) -> None:
+        state: Observation = self.sample()
+        intent: Intent = Intent(
+            address, a, clear, state.wall_ns, state.wall_ns, state.now_ns
+        )
+        now: float = state.now_ns * 1e-9
+        assert not self.control.accept_manual(intent, now, now + 0.25, False)
+
+    def reserve(self) -> None:
+        if self.control.takeover:
+            self.pad()
+        self.condition = 0
         assert self.send(Op.PERMIT)
         assert self.send(Op.ACQUIRE)
-        assert self.control.session and self.motor.pwm == 0
+        assert self.policy.phase == "positioning" and self.motor.pwm == 0
+
+    def confirm(self) -> None:
+        self.condition = self.ns
+        self.pad()
+        self.control.tick(self.sample())
+        self.control.tick(self.sample(1))
+        assert self.control.owner == "reserved"
+        self.pad(a=True)
+        self.pad()
+        assert self.policy.phase == "confirmed"
+
+    def drive(self) -> None:
+        self.reserve()
+        self.confirm()
         assert self.send(Op.SET_VOLTAGE, 4)
         assert self.motor.pwm == 0
         self.control.tick(self.sample(50))
@@ -162,7 +197,9 @@ def test_deadline_includes_transit_and_is_checked_before_renewal() -> None:
     rig: Rig = Rig()
     assert rig.send(Op.PERMIT)
     assert rig.send(Op.ACQUIRE)
+    rig.confirm()
     rig.sample(200)
+    rig.pad()
     assert rig.send(Op.SET_VOLTAGE, 1, age=190_000_000)
     assert rig.send(Op.HEARTBEAT)
     assert rig.send(Op.PERMIT)
@@ -283,8 +320,9 @@ def test_takeover_consumes_held_input_and_requires_new_neutral() -> None:
         _input_message([_button("a")], triggers=[_trigger("righttrigger", 0.5)])
     )
     assert rig.control.owner == "manual"
-    assert not rig.send(Op.PERMIT)
-    assert rig.control.reason == "manual_owner"
+    assert rig.send(Op.PERMIT)
+    assert rig.send(Op.ACQUIRE)
+    assert rig.control.owner == "manual"
     assert rig.motor.pwm > 0
 
 
@@ -330,6 +368,8 @@ def test_disconnect_during_takeover_does_not_restore_lease() -> None:
     msg: PeripheralInput = _input_message([_button("a")])
     rig.station._on_peripheral_input(msg)
     rig.control.disconnect(msg.address)
+    assert rig.station.awaiting_neutral
+    rig.station._on_peripheral_input(_input_message())
     assert not rig.station.awaiting_neutral
     assert not rig.send(Op.SET_VOLTAGE, 1.0, token=old)
     rig.stopped("manual_takeover")
@@ -339,12 +379,14 @@ def test_sustained_renewals_then_dropped_heartbeat() -> None:
     rig: Rig = Rig()
     rig.drive()
     for _ in range(20):
+        rig.pad()
         rig.control.tick(rig.sample(50))
         assert rig.motor.pwm > 0
         assert rig.send(Op.PERMIT)
         assert rig.send(Op.HEARTBEAT)
         assert rig.send(Op.SET_VOLTAGE, 1.0)
     for _ in range(2):
+        rig.pad()
         rig.control.tick(rig.sample(100))
         assert rig.send(Op.PERMIT)
         assert rig.send(Op.SET_VOLTAGE, 1.0)

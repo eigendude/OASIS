@@ -36,6 +36,7 @@ from oasis_control.traction.output import MAX_BOOSTED_TRAIN_COMMAND
 from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.traction.output import MOTOR_EPSILON
 from oasis_control.traction.output import Output
+from oasis_control.traction.reservation import Intent
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
@@ -225,13 +226,12 @@ class StationInput:
     def estop(self) -> bool:
         return self._estop
 
-    def update_checkerboard_status(
-        self,
-        checkerboard_visible: bool,
-    ) -> None:
-        if self.control.session or self._estop or self.awaiting_neutral:
-            return
-        if self._park_mode.update_checkerboard_status(checkerboard_visible):
+    @property
+    def park_input_enabled(self) -> bool:
+        return not (self.control.exclusive or self._estop or self.awaiting_neutral)
+
+    def finish_park(self) -> None:
+        if self.park_input_enabled:
             self._stop_train()
             self._node.get_logger().info("Park mode complete; train parked")
 
@@ -257,7 +257,7 @@ class StationInput:
     def update_autonomous_train_control(self) -> None:
         self.check_command_timeout()
         if (
-            self.control.session
+            self.control.exclusive
             or self._estop
             or self.awaiting_neutral
             or self._kid_mode
@@ -294,7 +294,7 @@ class StationInput:
             return
         self._last_scene_stamp_ns = frame_ns
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
-        if self.control.session or self._estop or self.awaiting_neutral:
+        if self.control.exclusive or self._estop or self.awaiting_neutral:
             return
         if self._scene_needs_clear:
             if camera_scene_msg.bounding_boxes:
@@ -326,7 +326,7 @@ class StationInput:
             return
         self._estop = True
         self.control.stop_reason = "estop"
-        active: bool = bool(self.control.session)
+        active: bool = bool(self.control.exclusive)
         self.control.revoke("estop")
         self._awaiting_neutral = True
         self.manual.neutral.clear()
@@ -360,7 +360,8 @@ class StationInput:
         now: float = time.monotonic()
         self._expire_commands(now)
         stamp_ns: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        age: float = (time.time_ns() - stamp_ns) * 1e-9
+        wall_ns: int = time.time_ns()
+        age: float = (wall_ns - stamp_ns) * 1e-9
         previous_stamp: int = self._report_stamps.get(address, 0)
         if (
             not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
@@ -383,14 +384,20 @@ class StationInput:
         ):
             self.manual.reason = "not_ready" if not self._ready else "estop_gate"
             return False
-        neutral: bool = (
-            not any(b.pressed for b in msg.digital_buttons)
-            and not any(abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons)
-            and not any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
+        confirm: bool = any(b.name == "a" and b.pressed for b in msg.digital_buttons)
+        clear: bool = (
+            not any(b.name != "a" and b.pressed for b in msg.digital_buttons)
+            and all(abs(b.magnitude) <= MOTOR_EPSILON for b in msg.analog_buttons)
+            and all(abs(stick.y) <= MOTOR_EPSILON for stick in msg.analog_sticks)
+        )
+        intent: Intent = Intent(
+            address, confirm, clear, stamp_ns, wall_ns, int(now * 1e9)
         )
         if not self.control.accept_manual(
-            address, neutral, now, deadline, self._awaiting_neutral
+            intent, now, deadline, self._awaiting_neutral
         ):
+            if self.control.limits.enabled and self.manual.reason == "neutral":
+                self._awaiting_neutral = False
             return False
         if self._awaiting_neutral:
             self._awaiting_neutral = False

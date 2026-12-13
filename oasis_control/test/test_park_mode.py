@@ -263,13 +263,17 @@ def test_park_mode_waits_for_visible_to_interrupted_edge() -> None:
     station_input.now_sec = 0.5
     station_input.update_autonomous_train_control()
 
-    station_input.update_checkerboard_status(False)
+    park_mode.observe(
+        station_input.park_input_enabled, False, station_input.finish_park
+    )
     assert park_mode.active
     assert station_manager.pwm > 0.0
-    station_input.update_checkerboard_status(True)
+    park_mode.observe(station_input.park_input_enabled, True, station_input.finish_park)
     assert park_mode.active
 
-    station_input.update_checkerboard_status(False)
+    park_mode.observe(
+        station_input.park_input_enabled, False, station_input.finish_park
+    )
     assert not park_mode.active
     assert station_input.magnitude == 0.0
     assert not station_input.reverse
@@ -292,8 +296,10 @@ def test_b_button_stops_and_restarts_park_ramp() -> None:
     assert station_input.estop
     assert park_mode.active
     station_input.now_sec = 10.0
-    station_input.update_checkerboard_status(True)
-    station_input.update_checkerboard_status(False)
+    park_mode.observe(station_input.park_input_enabled, True, station_input.finish_park)
+    park_mode.observe(
+        station_input.park_input_enabled, False, station_input.finish_park
+    )
     station_input.update_autonomous_train_control()
     assert park_mode.active
     assert station_manager.pwm == 0.0
