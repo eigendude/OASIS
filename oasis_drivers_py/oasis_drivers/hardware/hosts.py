@@ -200,7 +200,7 @@ def get_host_hardware_config(
             cameras=(
                 CameraConfig(
                     implementation=CameraImplementation.AVFOUNDATION,
-                    image_size=(1280, 720),
+                    image_size=(1920, 1080),
                     camera_frame_id="camera_link",
                     jpeg_quality=80,
                     avfoundation=AvFoundationConfig(),

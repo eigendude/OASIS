@@ -235,7 +235,7 @@ def test_macbook_alias_launches_one_dedicated_camera(
     assert len(cameras) == 1
     assert cameras[0]["namespace"] == "/oasis/macbook"
     params: dict[str, Any] = cameras[0]["parameters"][0]
-    assert (params["width"], params["height"], params["fps"]) == (1280, 720, 15)
+    assert (params["width"], params["height"], params["fps"]) == (1920, 1080, 15)
     assert params["device_uid"] == ""
     assert params["frame_id"] == "camera_link"
     assert params["image_raw.compressed.jpeg_quality"] == 80
