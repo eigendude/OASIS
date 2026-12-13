@@ -456,3 +456,48 @@ def test_passive_traction_reports_preserve_motor_writes_and_b_latch(
     assert snapshots[1:4] == [("free", False, 0.0, True)] * 3
     assert snapshots[4] == ("free", False, 0.0, False)
     assert [row[0] for row in snapshots[-3:]] == ["hold", "park", "kid"]
+
+
+def test_supervisor_stop_is_idempotent_and_only_b_can_clear() -> None:
+    station, _, motor = _make_station_input()
+    stamp_ns: int = time.time_ns()
+
+    def send(message: PeripheralInputMsg) -> None:
+        nonlocal stamp_ns
+        stamp_ns += 1_000_000
+        message.header.stamp.sec, message.header.stamp.nanosec = divmod(stamp_ns, 10**9)
+        station._on_peripheral_input(message)
+
+    drive: PeripheralInputMsg = _input_message(
+        [_button("a")], [_trigger("lefttrigger", 0.5)]
+    )
+    send(drive)
+    assert station.reverse and motor.pwm > 0
+    owner: str = station._controller_owner
+    deadline: float = station._controller_deadline
+    motor.events.clear()
+    station.engage_estop("supervisor")
+    station.engage_estop("second request")
+    assert station._controller_owner == owner
+    assert station._controller_deadline == deadline
+    assert station.estop and station.awaiting_neutral
+    assert station.requested_command == station.target_voltage == 0
+    assert motor.events == [("pwm", 0.0)]
+    send(_input_message())
+    send(drive)
+    assert station.estop and motor.pwm == 0
+    send(_input_message([_button("b")]))
+    assert not station.estop and station.awaiting_neutral
+    send(drive)
+    assert motor.pwm == 0
+    send(_input_message())
+    send(drive)
+    assert motor.pwm > 0
+
+
+def test_supervisor_stop_before_station_ready() -> None:
+    station, _, motor = _make_station_input(initialize=False)
+    station.engage_estop("supervisor")
+    assert station.estop and not motor.events
+    assert station.initialize()
+    assert station.estop and motor.pwm == 0

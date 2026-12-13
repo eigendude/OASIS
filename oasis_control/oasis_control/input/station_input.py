@@ -303,6 +303,24 @@ class StationInput:
         elif self._person_cruise.active:
             self._apply_hold_speed()
 
+    def engage_estop(self, source: str) -> None:
+        """Latch a stop on the Station executor without taking input ownership.
+
+        A supervisor can receive just this bound callback. Repeated calls
+        cannot release the latch or bypass the neutral interlock.
+        """
+        if self._estop:
+            return
+        self._estop = True
+        self._awaiting_neutral = True
+        self._neutral_deadlines.clear()
+        if self._ready:
+            self._magnitude = 0.0
+            self._requested_command = 0.0
+            self._target_voltage = 0.0
+            self._station_manager.set_motor_pwm(0.0, self._reverse)
+        self._node.get_logger().info(f"Train E-stop engaged by {source}")
+
     def _update_estop(
         self, address: str, b_down: bool, previously_seen: bool, stamp_ns: int
     ) -> None:
@@ -312,19 +330,14 @@ class StationInput:
             if address not in self._b_held and (
                 not self._estop or (not self._b_held and previously_seen)
             ):
-                self._estop = not self._estop
-                self._awaiting_neutral = True
-                self._neutral_deadlines.clear()
-                if self._estop and self._ready:
-                    self._magnitude = 0.0
-                    self._requested_command = 0.0
-                    self._target_voltage = 0.0
-                    self._station_manager.set_motor_pwm(0.0, self._reverse)
-                if not self._estop:
+                if self._estop:
+                    self._estop = False
+                    self._awaiting_neutral = True
+                    self._neutral_deadlines.clear()
                     self._estop_release_stamp_ns = stamp_ns
-                self._node.get_logger().info(
-                    f"Train E-stop {'engaged' if self._estop else 'cleared'} by {address}"
-                )
+                    self._node.get_logger().info(f"Train E-stop cleared by {address}")
+                else:
+                    self.engage_estop(address)
             self._b_held.add(address)
         else:
             self._b_held.discard(address)
