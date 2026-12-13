@@ -46,6 +46,7 @@ class LapView(View):
 
     def __init__(self, writer: str) -> None:
         super().__init__(writer)
+        self.in_range: bool = False
         self.allow_exit: bool = False
         self.away: bool = False
         self.approach: int = 0
@@ -58,7 +59,14 @@ class LapView(View):
                 self.away = True
                 self.window.clear()
             else:
-                return super()._point(m, locked)
+                issue: str = super()._point(m, locked)
+                limit: Any = m.get("exit_mm")
+                self.in_range = (
+                    type(limit) in (float, int)
+                    and -140 <= limit <= -85
+                    and 0 < self.mm - limit <= 200
+                )
+                return issue
         x: Any = m["front_x"]
         mm: Any = m["front_mm"]
         if self.away and x is None and mm is None:
@@ -69,7 +77,7 @@ class LapView(View):
             self.away = False
             self.approach = self.stamp
             self.first_x = self.x = x
-        issue: str = super()._point({"x": x, "mm": mm}, True)
+        issue = super()._point({"x": x, "mm": mm}, True)
         if issue:
             return issue
         self.leftmost = min(self.leftmost, self.x)
@@ -176,9 +184,9 @@ class Lap(RoundTrip):
         return False
 
     def launch(self, now: int) -> str:
-        # At x=505 the calibrated travel to the last usable edge (x=35)
-        # is about 190 mm. Keep the full exit within the local 205 mm range.
-        if not 245 <= self.view.x <= 505:
+        # Check distance to the left crop at the current camera pose.
+        # Leave 5 mm inside the local 205 mm forward travel allowance.
+        if not 245 <= self.view.x <= 565 or not self.view.in_range:
             return "lap_pose_unknown"
         issue: str = super().launch(now)
         if not issue:
@@ -256,6 +264,8 @@ class Lap(RoundTrip):
             return "traction_voltage_lost"
         if not self.exit_time:
             delta: float = self.origin - self.view.mm
+            if delta > 205:
+                return "displacement_limit"
             if delta < self.progress - PROGRESS_MM or (
                 not self.active and delta > PROGRESS_MM
             ):

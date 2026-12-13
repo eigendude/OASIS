@@ -59,6 +59,7 @@ class Circuit(Trial):
                     "x": self.rear,
                     "mm": None if self.rear is None else self.rear * 0.4 - 120,
                     "front_x": self.front,
+                    "exit_mm": -108,
                     "front_mm": None if self.front is None else self.front * 0.4 - 120,
                 }
             )
@@ -214,7 +215,7 @@ def test_purpose_and_epoch(tmp_path: Path) -> None:
     assert not purpose_matches(path, g.line, "lap")
 
 
-@pytest.mark.parametrize("x", [245, 488, 505, 506, 244])
+@pytest.mark.parametrize("x", [245, 488, 521, 530, 531, 244])
 def test_covered_launch_range(x: int) -> None:
     t = Circuit()
     t.rear = x
@@ -222,7 +223,7 @@ def test_covered_launch_range(x: int) -> None:
     t.status.update(phase="confirmed")
     t.frame()
     t.frame()
-    if 245 <= x <= 505:
+    if 245 <= x <= 530:
         assert t.plan.goal == 2.2 and t.plan.began
     else:
         assert t.role.reason == "lap_pose_unknown"

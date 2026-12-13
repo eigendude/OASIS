@@ -56,6 +56,8 @@ class LapPanel(Panel):
     def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
         reading = super().sample(stamp, pixels)
         leading: int | None = front(self.view.rectify(pixels))
+        # First column with enough pixels to verify a trailing stripe.
+        reading["exit_mm"] = self.view.panel_xyz(35, PANEL_ROW)[0]
         reading.update(
             front_x=leading,
             front_mm=(
