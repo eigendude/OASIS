@@ -258,7 +258,7 @@ class Clearance:
                 and not status["duty_cycle"]
                 and not self.inputs.visible
             ):
-                self.stop("repositioned")
+                self.stop(self.plan.success)
             else:
                 self.stop(status["stop_reason"] or "epoch_changed")
             return
@@ -461,7 +461,8 @@ class Clearance:
             if self.session:
                 op: Operation = (
                     Operation.RELEASE
-                    if self.reason in ("checkerboard_clear", "repositioned")
+                    if self.reason
+                    == (self.plan.success if self.plan else "checkerboard_clear")
                     else Operation.CANCEL
                 )
                 return [Request(op, self.session)]

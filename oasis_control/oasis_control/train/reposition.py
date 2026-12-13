@@ -70,8 +70,6 @@ class View:
             m: dict[str, Any] = json.loads(rec.message["data"])
             stamp: int = m["stamp_ns"]
             crc: int = m["fingerprint"]
-            x: int = m["x"]
-            mm: float = m["mm"]
             source: int = rec.source_ns or 0
             # Check continuous delivery at DDS. A queued frame must itself
             # still be fresh at dispatch and again at every voltage renewal
@@ -90,33 +88,39 @@ class View:
             self.crc = crc
             self.until = now + FRESH_NS - (rec.received_ns - stamp)
             self.recording = m["recording"] is True
-            if (
-                type(x) is not int
-                or not 35 <= x < 610
-                or not isinstance(mm, (float, int))
-                or not math.isfinite(mm)
-                or abs(mm) > 200
-            ):
-                self.overlap_since = 0
-                self.window.clear()
-                return "edge_lost" if locked else ""
-            if locked and abs(x - self.x) > 50:
-                return "edge_jump"
-            # Optional calibrated sightline to the first column. Never use
-            # a missing or implausible projection to admit a shallow start.
-            overlap: Any = m.get("left_cell_overlap_mm")
-            if type(overlap) in (float, int) and 3 <= overlap <= 150:
-                self.overlap_since = self.overlap_since or stamp
-            else:
-                self.overlap_since = 0
-            self.x = x
-            self.mm = mm
-            self.window.append((stamp, x))
-            while len(self.window) > 1 and self.window[1][0] <= stamp - REST_NS:
-                self.window.popleft()
-            return ""
+            return self._point(m, locked)
         except (KeyError, ValueError, TypeError, OverflowError):
             return "invalid_camera_sample"
+
+    def _point(self, m: dict[str, Any], locked: bool) -> str:
+        stamp: int = self.stamp
+        x: int = m["x"]
+        mm: float = m["mm"]
+        if (
+            type(x) is not int
+            or not 35 <= x < 610
+            or not isinstance(mm, (float, int))
+            or not math.isfinite(mm)
+            or abs(mm) > 200
+        ):
+            self.overlap_since = 0
+            self.window.clear()
+            return "edge_lost" if locked else ""
+        if locked and abs(x - self.x) > 50:
+            return "edge_jump"
+        # Optional calibrated sightline to the first column. Never use
+        # a missing or implausible projection to admit a shallow start.
+        overlap: Any = m.get("left_cell_overlap_mm")
+        if type(overlap) in (float, int) and 3 <= overlap <= 150:
+            self.overlap_since = self.overlap_since or stamp
+        else:
+            self.overlap_since = 0
+        self.x = x
+        self.mm = mm
+        self.window.append((stamp, x))
+        while len(self.window) > 1 and self.window[1][0] <= stamp - REST_NS:
+            self.window.popleft()
+        return ""
 
     def still(self, after: int = 0) -> bool:
         # Require at least 24 distinct frames in two seconds at nominal 15 Hz
@@ -130,6 +134,8 @@ class View:
 
 class RoundTrip:
     """A camera-confirmed sequence within one exclusively owned session."""
+
+    success: str = "repositioned"
 
     def __init__(self, batch: int, writer: str) -> None:
         if not 0 <= batch <= 5 or not writer:
@@ -235,19 +241,13 @@ class RoundTrip:
             return self.phase + "_timeout"
         return ""
 
-    def observe(
-        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
-    ) -> str:
-        fail: str = self.expired(now)
-        if fail or not self.view.recording:
-            return fail or "camera_not_recording"
+    def _within_limits(self, s: dict[str, Any]) -> bool:
         sign: int = 1 if self.forward else -1
         goal: float = self.goal
         request: float = s["requested_voltage"]
         ramp: float = s["ramped_voltage"]
         measured: float = s["measured_voltage"]
-        elapsed: int = now - self.since
-        if (
+        return not (
             not self._allowed(request)
             or not math.isclose(s["limited_voltage"], request, abs_tol=1e-7)
             or not 0 <= sign * ramp <= abs(goal) + 1e-6
@@ -255,8 +255,21 @@ class RoundTrip:
                 s["duty_cycle"], ramp * MOTOR_DUTY_CYCLE_PER_VOLT, abs_tol=1e-6
             )
             or not -ZERO_VOLTS <= sign * measured <= CEILING
-        ):
+        )
+
+    def observe(
+        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
+    ) -> str:
+        fail: str = self.expired(now)
+        if fail or not self.view.recording:
+            return fail or "camera_not_recording"
+        if not self._within_limits(s):
             return "outside_leg_limits"
+        sign: int = 1 if self.forward else -1
+        elapsed: int = now - self.since
+        request: float = s["requested_voltage"]
+        ramp: float = s["ramped_voltage"]
+        measured: float = s["measured_voltage"]
         delta: float = sign * (self.origin - self.view.mm)
         # Allow 3 mm of jitter, then reject wrong direction or rolling back
         if delta < self.progress - PROGRESS_MM:
@@ -289,6 +302,10 @@ class RoundTrip:
         powered: bool = bool(request or ramp or s["duty_cycle"])
         return self._settle(s, visible, board_ns, now, wall, powered, delta)
 
+    @property
+    def stop_visible(self) -> bool:
+        return self.forward
+
     def _settle(
         self,
         s: dict[str, Any],
@@ -301,12 +318,12 @@ class RoundTrip:
     ) -> str:
         elapsed: int = now - self.since
         measured: float = s["measured_voltage"]
-        if visible != self.forward:
+        if visible != self.stop_visible:
             # At the return edge a single clear report can arrive after
             # zero duty while the car coasts into view. Keep zero latched.
             # Count distinct board publications, not status callbacks.
             if (
-                self.forward
+                self.stop_visible
                 or powered
                 or not self.zero
                 or self.rest
@@ -334,7 +351,7 @@ class RoundTrip:
             return "rest_lost"
         if not self.view.still(self.rest):
             return ""
-        if not self.forward:
+        if not self.stop_visible:
             # Do not use a displaced or inconsistent final pose as a launch
             if not s["placement_stable"] or not 100 <= self.view.x <= 565:
                 return "invalid_final_position"

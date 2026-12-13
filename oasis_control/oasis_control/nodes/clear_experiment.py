@@ -55,8 +55,10 @@ from oasis_control.train.clear import WAIT_NS
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.grant import Grant
+from oasis_control.train.grant import purpose_matches
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import ZERO_VOLTS
+from oasis_control.train.lap import Lap
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
@@ -113,7 +115,7 @@ class Participant:
         self.batch: int = batch
         self.voted: str = ""
         self.required: tuple[str, ...] = (
-            REPOSITION_INPUTS if experiment == "reposition" else REQUIRED
+            REPOSITION_INPUTS if experiment != "clear" else REQUIRED
         )
         self.node: Node = node
         self.prefix: str = prefix
@@ -156,7 +158,7 @@ class Participant:
         for topic, name in {
             **capture_topics(),
             COMMAND: "oasis_msgs/msg/TractionCommand",
-            **({MOTION: "std_msgs/msg/String"} if experiment == "reposition" else {}),
+            **({MOTION: "std_msgs/msg/String"} if experiment != "clear" else {}),
         }.items():
             if topic != topics.STATUS and (self.recording or topic in self.required):
                 cls: type[Any] = get_message(name)
@@ -400,12 +402,16 @@ class Participant:
             if not self.status.enabled:
                 return
             fields = fields[:-2]
-        reposition: bool = self.experiment == "reposition"
+        if self.experiment == "lap" and not local:
+            raise ValueError("Lap requires a single-use local Station grant")
+        if local and not purpose_matches(self.approval, line, self.experiment):
+            raise ValueError("Grant purpose mismatch")
+        reposition: bool = self.experiment != "clear"
         if self.entry:
             if not fields or fields.pop() != self.entry:
                 raise ValueError("Approval does not match campaign entry")
         if len(fields) != (6 if reposition else 4) or fields[:2] != [
-            self.experiment,
+            "reposition" if local else self.experiment,
             self.mode,
         ]:
             raise ValueError("Expected approval for this exact experiment and mode")
@@ -493,9 +499,13 @@ class Participant:
         ):
             raise ValueError("Expected idle, enabled, healthy Station")
         plan: RoundTrip | None = (
-            Campaign(fields[5], self.entry)
-            if self.entry
-            else RoundTrip(self.batch, fields[5]) if reposition else None
+            Lap(fields[5])
+            if self.experiment == "lap"
+            else (
+                Campaign(fields[5], self.entry)
+                if self.entry
+                else RoundTrip(self.batch, fields[5]) if reposition else None
+            )
         )
         self.role = Clearance(self.supervising, driver, supervisor, now, plan)
         self.approved = line
@@ -559,6 +569,12 @@ class Participant:
                 and (
                     not self.approval.exists()
                     or self.approval.read_text().strip() != self.approved
+                    or (
+                        self.entry
+                        and not purpose_matches(
+                            self.approval, self.approved, self.experiment
+                        )
+                    )
                 )
             ):
                 self.reason = "approval_withdrawn"
@@ -620,7 +636,7 @@ def _drive_loop(
         while not participant.stopped:
             if (
                 participant.role
-                and participant.experiment == "reposition"
+                and participant.experiment != "clear"
                 and not deferred
                 and gc.isenabled()
             ):
@@ -648,11 +664,15 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     ):
         raise ValueError("A campaign requires reposition --auto-trials 5")
     if (
-        experiment not in ("clear", "reposition")
+        experiment not in ("clear", "reposition", "lap")
         or not 0 <= batch <= 5
         or (batch and experiment != "reposition")
     ):
         raise ValueError("Invalid experiment approval")
+    # Use the existing Station reservation envelope. Each lap plan only
+    # consumes one forward run and requires a second, purpose-bound record.
+    if experiment == "lap":
+        batch, entry = 5, "covered"
     approval: Path = args.approval.expanduser().absolute()
     if approval.exists():
         raise ValueError("Choose an unused approval path before starting either role")
@@ -721,9 +741,13 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                 if (
                     participant.reason
                     != (
-                        "repositioned"
-                        if experiment == "reposition"
-                        else "checkerboard_clear"
+                        Lap.success
+                        if experiment == "lap"
+                        else (
+                            "repositioned"
+                            if experiment == "reposition"
+                            else "checkerboard_clear"
+                        )
                     )
                     or not participant.zero_requested
                     or not participant.zero_measured

@@ -134,3 +134,41 @@ def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
     grant: Grant = Grant.parse(claimed.read_text(encoding="ascii"), epoch, now)
     claimed.replace(active)
     return grant
+
+
+def _purpose(line: str) -> str:
+    # Bind the narrower client plan to every byte of Station's existing
+    # envelope, including both writers, camera, admission deadline and boot.
+    return "lap-v1 covered forward 1 2.20V 85s " + line
+
+
+def issue_lap(root: Path, grant: Grant, now: int) -> None:
+    """Publish a single-circuit plan before enabling the pinned clients."""
+    private_directory(root)
+    Grant.parse(grant.line, grant.epoch, now)
+    if grant.entry != "covered":
+        raise ValueError("Require a covered standing start")
+    path: Path = root / (grant.epoch + ".lap")
+    if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
+        raise FileExistsError("Epoch already authorized")
+    with path.open("x", encoding="ascii") as out:
+        path.chmod(0o600)
+        out.write(_purpose(grant.line))
+    issue(root, grant, now)
+
+
+def purpose_matches(active: Path, line: str, experiment: str) -> bool:
+    """Legacy reposition authority alone can never admit a circuit."""
+    path: Path = active.with_suffix(".lap")
+    try:
+        info: os.stat_result = path.lstat()
+    except FileNotFoundError:
+        return experiment == "reposition"
+    return (
+        experiment == "lap"
+        and stat.S_ISREG(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and not info.st_mode & 0o077
+        and info.st_size <= 640
+        and path.read_text(encoding="ascii") == _purpose(line)
+    )

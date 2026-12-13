@@ -1,0 +1,272 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""One forward circuit. No inference of a lap from a board pulse alone."""
+
+from __future__ import annotations
+
+from collections import deque
+from statistics import median
+from typing import Any
+
+from oasis_control.train import topics
+from oasis_control.train.campaign import START_NS
+from oasis_control.train.reposition import LOAD_GAP_NS
+from oasis_control.train.reposition import LOAD_LIMIT
+from oasis_control.train.reposition import MARGIN
+from oasis_control.train.reposition import PROGRESS_MM
+from oasis_control.train.reposition import STOP_NS
+from oasis_control.train.reposition import RoundTrip
+from oasis_control.train.reposition import View
+
+
+# Seconds from first authorization, including ramp. The manual reference
+# was 51.39 s. These are abort budgets, not predicted travel times.
+SECOND: int = 1_000_000_000
+LAP_NS: int = 85 * SECOND
+EARLIEST_NS: int = 15 * SECOND
+# The observed forward launch took ~2 s. Allow the full 5 s leg plus a
+# further 3 s to leave the frame from a deeper covered placement.
+EXIT_NS: int = 8 * SECOND
+
+
+class LapView(View):
+    """Only a witnessed left exit permits a missing local coordinate."""
+
+    def __init__(self, writer: str) -> None:
+        super().__init__(writer)
+        self.allow_exit: bool = False
+        self.away: bool = False
+        self.approach: int = 0
+        self.first_x: int = 0
+        self.leftmost: int = 640
+
+    def _point(self, m: dict[str, Any], locked: bool) -> str:
+        if not self.away and not self.approach:
+            if self.allow_exit and self.x <= 90 and m["x"] is None and m["mm"] is None:
+                self.away = True
+                self.window.clear()
+            else:
+                return super()._point(m, locked)
+        x: Any = m["front_x"]
+        mm: Any = m["front_mm"]
+        if self.away and x is None and mm is None:
+            return ""
+        if self.away:
+            if type(x) is not int or not 440 <= x <= 590:
+                return "unexplained_reentry"
+            self.away = False
+            self.approach = self.stamp
+            self.first_x = self.x = x
+        issue: str = super()._point({"x": x, "mm": mm}, True)
+        if issue:
+            return issue
+        self.leftmost = min(self.leftmost, self.x)
+        if self.x - self.leftmost > 9:
+            return "reversed_approach"
+        return ""
+
+
+class Route:
+    """Bound uncertainty with exact ACS scan pairs, never odometry."""
+
+    def __init__(self) -> None:
+        self.pending: dict[str, deque[tuple[int, float]]] = {
+            t: deque() for t in topics.METERS
+        }
+        self.last: int = 0
+        self.idle: int = 0
+        self.shares: deque[float] = deque(maxlen=7)
+        self.stage: int = 0
+        self.last_change: int = 0
+        self.reference: float = 0.0
+
+    def sample(self, topic: str, stamp: int, current: float, cruising: bool) -> str:
+        stream = self.pending[topic]
+        if len(stream) >= 4:
+            return "unpaired_scans"
+        stream.append((stamp, current))
+        left, right = (self.pending[t] for t in topics.METERS)
+        while left and right:
+            a, station = left.popleft()
+            b, far = right.popleft()
+            if a != b or (self.last and not 0 < a - self.last <= LOAD_GAP_NS):
+                return "meter_discontinuity"
+            self.last = a
+            # Both independent RMS channels, including their idle offsets.
+            # Four consecutive scans under drive match the cutout signature.
+            self.idle = self.idle + 1 if station <= 0.14 and far <= 0.060 else 0
+            if self.idle >= 4:
+                return "possible_contact_loss"
+            if not cruising or station + far <= 0:
+                continue
+            share: float = station / (station + far)
+            self.shares.append(share)
+            if len(self.shares) < 7:
+                continue
+            ratio: float = median(self.shares)
+            # Manual lap two went from ~0.62 through 0.30 and back.
+            # Require the ordered excursion and reject a long plateau.
+            if self.stage == 0 and ratio >= 0.55:
+                self.stage = 1
+            elif self.stage == 1 and ratio <= 0.54:
+                self.stage = 2
+            elif self.stage == 2 and ratio <= 0.42:
+                self.stage = 3
+            elif self.stage == 3 and ratio >= 0.50:
+                self.stage = 4
+            if abs(ratio - self.reference) >= 0.035 or not self.last_change:
+                self.last_change = a
+                self.reference = ratio
+            if a - self.last_change >= 14 * SECOND:
+                return "route_progress_uncertain"
+        return ""
+
+
+class Lap(RoundTrip):
+    """A distinct departure, off-camera interval, approach and terminal rest."""
+
+    success: str = "lap_complete"
+
+    def __init__(self, writer: str) -> None:
+        super().__init__(1, writer)
+        self.view: LapView = LapView(writer)
+        self.route: Route = Route()
+        self.began: int = 0
+        self.departed: int = 0
+        self.exit_time: int = 0
+        self.entered: int = 0
+        self.phase_index: int = 0
+        self.loaded: bool = False
+
+    @property
+    def final_vote(self) -> bool:
+        return True
+
+    @property
+    def stop_visible(self) -> bool:
+        return False
+
+    def launch(self, now: int) -> str:
+        if not 245 <= self.view.x <= 460:
+            return "lap_pose_unknown"
+        issue: str = super().launch(now)
+        if not issue:
+            self.began = now
+            self.until = now + LAP_NS
+        return issue
+
+    def _enter(self, phase: str, now: int) -> None:
+        super()._enter(phase, now)
+        row = self.events[-1]
+        row.update(
+            edge="front" if self.view.approach else "rear", section=self.route.stage
+        )
+        if self.view.away:
+            row.update(position_mm=None, x=None, edge=None)
+
+    def load_stop(self, topic: str, stamp: int, current: float) -> str:
+        if self.hold or not self.active:
+            return ""
+        if current >= LOAD_LIMIT[topic]:
+            return "lap_load_limit:" + topic
+        issue = self.route.sample(topic, stamp, current, bool(self.departed))
+        if not self.loaded:
+            self.route.idle = 0
+        return issue
+
+    def _advance(self, now: int) -> str:
+        self._enter(self.success, now)
+        return self.success
+
+    def expired(self, now: int) -> str:
+        issue: str = super().expired(now)
+        if issue or self.hold or not self.began:
+            return issue
+        elapsed: int = now - self.began
+        if elapsed >= START_NS and self.progress < PROGRESS_MM:
+            return "forward_no_progress"
+        if not self.exit_time and elapsed >= EXIT_NS:
+            return "departure_timeout"
+        if self.entered and now - self.entered >= 3 * SECOND:
+            return "arrival_timeout"
+        if (
+            (elapsed >= 25 * SECOND and self.route.stage < 2)
+            or (elapsed >= 48 * SECOND and self.route.stage < 3)
+            or (elapsed >= 76 * SECOND and self.route.stage < 4)
+        ):
+            return "route_progress_uncertain"
+        return ""
+
+    def observe(
+        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
+    ) -> str:
+        fail: str = self.expired(now)
+        if fail or not self.view.recording:
+            return fail or "camera_not_recording"
+        if not self._within_limits(s):
+            return "outside_leg_limits"
+        elapsed: int = now - self.began
+        if self.hold:
+            if visible or not s["placement_stable"] and self.vote:
+                return "unstable_board"
+            powered: bool = bool(
+                s["requested_voltage"] or s["ramped_voltage"] or s["duty_cycle"]
+            )
+            return self._settle(s, visible, board_ns, now, wall, powered, self.progress)
+        if s["ramped_voltage"] > elapsed * 1e-9 + MARGIN:
+            return "excessive_slew"
+        if s["duty_cycle"]:
+            self.active = True
+        if self.active and not s["requested_voltage"]:
+            return "unexpected_zero"
+        if s["measured_voltage"] >= 1.5:
+            self.loaded = True
+        if elapsed >= START_NS and s["measured_voltage"] < 1.5:
+            return "traction_voltage_lost"
+        if not self.exit_time:
+            delta: float = self.origin - self.view.mm
+            if delta < self.progress - PROGRESS_MM or (
+                not self.active and delta > PROGRESS_MM
+            ):
+                return "unexpected_motion"
+            self.progress = max(self.progress, delta)
+            if visible and not self.departed:
+                if not self.active or self.progress < 5:
+                    return "false_departure"
+                self.departed = board_ns
+                self.view.allow_exit = True
+                self._enter("departure", now)
+            if self.view.away:
+                self.exit_time = now
+                self._enter("off_camera", now)
+        if self.phase_index != self.route.stage:
+            self.phase_index = self.route.stage
+            self._enter("feeder_shift", now)
+        if self.view.approach and not self.entered:
+            if not self.exit_time or elapsed < EARLIEST_NS or self.route.stage < 4:
+                return "unexpected_approach"
+            self.entered = now
+            self._enter("approach", now)
+        if self.departed and not visible:
+            # Cut traction on the first new occlusion. Never wait for a
+            # debounce interval under power or resume after a false edge.
+            if (
+                not self.entered
+                or self.view.first_x - self.view.x < 25
+                or board_ns <= self.departed
+            ):
+                return "unverified_return"
+            self.hold = True
+            self.until = now + STOP_NS
+            self._enter("arrival_stop", now)
+        elif self.entered and self.view.x < 245:
+            return "missed_arrival"
+        return ""

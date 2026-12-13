@@ -1,0 +1,212 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Exercise the real lease decisions using isolated manual clocks and scans."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from test.test_clear import DRIVER
+from test.test_clear import STEP
+from test.test_clear import SUPERVISOR
+from test.test_clear import Trial
+
+import pytest
+
+from oasis_control.traction.control import Operation
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.train import topics
+from oasis_control.train.clear import Clearance
+from oasis_control.train.clear import Request
+from oasis_control.train.grant import Grant
+from oasis_control.train.grant import accept
+from oasis_control.train.grant import issue_lap
+from oasis_control.train.grant import purpose_matches
+from oasis_control.train.lap import Lap
+from oasis_control.train.record import Record
+from oasis_control.train.reposition import MOTION
+
+
+class Circuit(Trial):
+    def __init__(self, supervisor: bool = False) -> None:
+        super().__init__(supervisor)
+        self.plan: Lap = Lap("camera")
+        self.role = Clearance(supervisor, DRIVER, SUPERVISOR, self.now, self.plan)
+        self.rear: int | None = 270
+        self.front: int | None = None
+        self.currents(0.15, 0.08)
+
+    def currents(self, station: float, far: float) -> None:
+        for key, value in zip(topics.METERS, (station, far)):
+            self.data[key]["current"] = value
+
+    def frame(self, omit: str = "") -> list[Request]:
+        stamp: int = self.now + STEP
+        if omit != MOTION:
+            reading: str = json.dumps(
+                {
+                    "stamp_ns": stamp,
+                    "recording": True,
+                    "fingerprint": stamp,
+                    "x": self.rear,
+                    "mm": None if self.rear is None else self.rear * 0.4 - 120,
+                    "front_x": self.front,
+                    "front_mm": None if self.front is None else self.front * 0.4 - 120,
+                }
+            )
+            self.role.observe(
+                Record(MOTION, stamp, {"data": reading}, stamp, publisher="camera"),
+                stamp,
+            )
+        return super().frame(omit)
+
+    def start(self) -> None:
+        self.place()
+        self.status.update(phase="confirmed")
+        self.frame()
+        self.frame()
+        assert self.plan.phase == "forward", self.role.reason
+        for i in range(1, 28):
+            v: float = min(2.2, i * 0.08)
+            self.status.update(
+                phase="running",
+                owner="autonomous",
+                requested_voltage=2.2,
+                limited_voltage=2.2,
+                ramped_voltage=v,
+                measured_voltage=v * 0.92,
+                duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+            )
+            self.frame()
+        assert not self.role.reason
+
+    def leave(self) -> None:
+        self.start()
+        for x in (245, 215, 180, 140, 100, 60, None):
+            self.rear = x
+            self.data[topics.CHECKERBOARD]["data"] = x is None or x <= 180
+            self.frame()
+        assert self.plan.view.away and not self.role.reason, self.role.reason
+
+    def approach(self) -> None:
+        self.leave()
+        for a, b in [
+            (0.15, 0.09),
+            (0.11, 0.10),
+            (0.09, 0.18),
+            (0.10, 0.15),
+            (0.14, 0.10),
+        ]:
+            self.currents(a, b)
+            for _ in range(52):
+                self.frame()
+        for x in (545, 524, 493, 460, 425):
+            self.front = x
+            self.frame()
+        assert self.plan.entered and not self.role.reason, self.role.reason
+
+
+@pytest.mark.parametrize("supervising", [True, False])
+def test_standing_lap(supervising: bool) -> None:
+    t = Circuit(supervising)
+    t.approach()
+    t.data[topics.CHECKERBOARD]["data"] = False
+    assert all(not r.voltage for r in t.frame())
+    assert t.plan.hold and not t.plan.vote
+    t.status.update(
+        requested_voltage=0,
+        limited_voltage=0,
+        ramped_voltage=0,
+        duty_cycle=0,
+        measured_voltage=0,
+    )
+    t.front = 397
+    for _ in range(30):
+        t.frame()
+    assert t.plan.vote and not t.role.reason, t.role.reason
+    t.plan.agreed = True
+    t.plan.await_release = supervising
+    if supervising:
+        t.status.update(epoch="new", session="", stop_reason="release")
+    requests = t.frame()
+    assert t.role.reason == "lap_complete"
+    if not supervising:
+        assert requests == [Request(Operation.RELEASE, "token")]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "false_departure",
+        "forward_no_progress",
+        "unverified_return",
+        "unexpected_approach",
+        "missed_arrival",
+        "arrival_timeout",
+        "route_progress_uncertain",
+        "camera_timeout",
+        "manual_takeover",
+        "operator_estop",
+        "possible_contact_loss",
+        "lap_load_limit",
+        "traction_voltage_lost",
+        "stale",
+    ],
+)
+def test_lap_aborts(error: str) -> None:
+    t = Circuit()
+    if error in ("false_departure", "forward_no_progress"):
+        t.start()
+    elif error in ("missed_arrival", "arrival_timeout"):
+        t.approach()
+    else:
+        t.leave()
+    if error in ("false_departure", "unverified_return"):
+        t.data[topics.CHECKERBOARD]["data"] = error == "false_departure"
+    if error == "unexpected_approach":
+        t.front = 510
+    if error == "missed_arrival":
+        for x in (380, 340, 300, 260, 220):
+            t.front = x
+            t.frame()
+    if error == "manual_takeover":
+        t.buttons["a"] = True
+    if error == "operator_estop":
+        t.buttons["b"] = True
+    if error == "possible_contact_loss":
+        t.currents(0.125, 0.055)
+    if error == "lap_load_limit":
+        t.currents(0.46, 0.09)
+    if error == "traction_voltage_lost":
+        t.status["measured_voltage"] = 0
+    omit: str = {"camera_timeout": MOTION, "stale": topics.INPUT}.get(error, "")
+    for _ in range(350):
+        if t.role.reason:
+            break
+        t.frame(omit)
+    assert t.role.reason.startswith(error), t.role.reason
+    assert t.frame() == []
+
+
+def test_purpose_and_epoch(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    g = Grant("12" * 16, 90, "live", DRIVER, SUPERVISOR, "65" * 16, "covered")
+    path = tmp_path / (g.epoch + ".active")
+    assert not purpose_matches(path, g.line, "lap")
+    issue_lap(tmp_path, g, 20)
+    assert accept(tmp_path, g.epoch, 30, True) == g
+    assert purpose_matches(path, g.line, "lap")
+    assert not purpose_matches(path, g.line, "reposition")
+    assert not purpose_matches(path, g.line + " ", "lap")
+    with pytest.raises(FileExistsError):
+        issue_lap(tmp_path, g, 40)
+    path.with_suffix(".lap").unlink()
+    assert not purpose_matches(path, g.line, "lap")

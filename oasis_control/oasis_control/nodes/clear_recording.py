@@ -41,6 +41,7 @@ from oasis_control.train.clear import MOVE_NS
 from oasis_control.train.clear import TARGET
 from oasis_control.train.incidents import Thresholds
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
+from oasis_control.train.lap import LAP_NS
 from oasis_control.train.passages import DEFAULT_DEBOUNCE
 from oasis_control.train.passages import DEFAULT_GAP_NS
 from oasis_control.train.record import encode
@@ -153,13 +154,16 @@ class ClearRecording:
             movement_limit_ns=MOVE_NS,
             physical_rest="unobserved",
         )
-        motion: bool = metadata["purpose"] == "reposition"
+        motion: bool = metadata["purpose"] in ("reposition", "lap")
         if motion:
             self.settings["topics"][MOTION] = "std_msgs/msg/String"
             self.settings.update(
                 target_v=FORWARD, reverse_v=REVERSE, movement_limit_ns=LEG_NS
             )
-        if metadata.get("campaign_start"):
+        if metadata["purpose"] == "lap":
+            del self.settings["reverse_v"]
+            self.settings.update(movement_limit_ns=LAP_NS, auto_trials=1)
+        elif metadata.get("campaign_start"):
             self.settings.update(
                 reverse_search_v=[-v for v in LAUNCH],
                 cruise_v=-CRUISE,
