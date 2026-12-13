@@ -388,13 +388,9 @@ class StationInput:
             and not any(abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons)
             and not any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
         )
-        if self.control.intervene(neutral):
-            return False
-        if not self.manual.accept(
+        if not self.control.accept_manual(
             address, neutral, now, deadline, self._awaiting_neutral
         ):
-            if not neutral and not self.manual.owner and self.control.limits.enabled:
-                self.control.takeover = True
             return False
         if self._awaiting_neutral:
             self._awaiting_neutral = False
@@ -679,9 +675,8 @@ class StationInput:
                 del self._joysticks[address]
                 self._b_held.discard(address)
                 self._report_stamps.pop(address, None)
-                self.manual.neutral.pop(address, None)
+                self.control.disconnect(address)
                 if address == self.manual.owner:
-                    self.manual.deadline = 0.0
                     self._expire_commands(time.monotonic())
 
     def _open_joystick(self, peripheral_address: str, controller_profile: str) -> None:

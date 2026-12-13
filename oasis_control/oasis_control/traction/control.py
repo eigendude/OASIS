@@ -115,7 +115,7 @@ class Control:
         self.accepted: bool = False
         self.reason: str = "no_command"
         self.stop_reason: str = ""
-        self.takeover: bool = False
+        self._takeover: str = ""
         self.epoch: str = secrets.token_hex(16)
         self.session: str = ""
         self._permit: int = 0
@@ -148,18 +148,36 @@ class Control:
             self.manual.neutral.clear()
             self.output.stop()
 
-    def intervene(self, neutral: bool) -> bool:
-        """A held control can cancel but cannot drive through a takeover."""
-        if neutral:
-            self.takeover = False
-            return False
-        if self.session or self.permitted:
-            self.takeover = True
+    @property
+    def takeover(self) -> bool:
+        return bool(self._takeover)
+
+    def disconnect(self, address: str) -> None:
+        self.manual.neutral.pop(address, None)
+        if address == self._takeover:
+            self._takeover = ""
+        if address == self.manual.owner:
+            self.manual.deadline = 0.0
+
+    def accept_manual(
+        self, address: str, neutral: bool, now: float, deadline: float, interlock: bool
+    ) -> bool:
+        """Require a fresh neutral from the controller that interrupted a lease."""
+        if not neutral and (self.session or self.permitted):
+            self._takeover = address
             self.manual.neutral.clear()
             self.revoke("manual_takeover")
-        if self.takeover:
-            self.manual.reason = "neutral_required"
-        return self.takeover
+        if self._takeover:
+            if not neutral or self._takeover != address:
+                self.manual.reason = "neutral_required"
+                return False
+            self._takeover = ""
+
+        accepted: bool = self.manual.accept(address, neutral, now, deadline, interlock)
+        if self.limits.enabled and not neutral and not self.manual.owner:
+            # Held input before acquisition also blocks a pending supervisor
+            self._takeover = address
+        return accepted
 
     def _check(self, state: Observation) -> str:
         previous: Observation | None = self._previous

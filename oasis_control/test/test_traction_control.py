@@ -27,6 +27,7 @@ from oasis_control.traction.control import Command
 from oasis_control.traction.control import Limits
 from oasis_control.traction.control import Observation
 from oasis_control.traction.control import Operation as Op
+from oasis_msgs.msg import PeripheralInput
 
 
 # Separate synthetic endpoints and deliberately short ramps for unit tests
@@ -304,3 +305,48 @@ def test_estop_and_only_manual_clear(button: bool) -> None:
     assert not rig.station.estop and rig.station.awaiting_neutral
     assert not rig.send(Op.PERMIT)
     assert rig.motor.pwm == 0
+
+
+def test_another_pad_cannot_clear_takeover_but_can_engage_estop() -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    rig.station._on_peripheral_input(_input_message([_button("a")]))
+    rig.stopped("manual_takeover")
+    rig.station._joysticks["other"] = "game.controller.default"
+    other: PeripheralInput = _input_message()
+    other.address = "other"
+    rig.station._on_peripheral_input(other)
+    assert rig.station.awaiting_neutral and not rig.send(Op.PERMIT)
+    other = _input_message([_button("b")])
+    other.address = "other"
+    rig.station._on_peripheral_input(other)
+    assert rig.station.estop and not rig.control.session
+
+
+def test_disconnect_during_takeover_does_not_restore_lease() -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    old: str = rig.control.session
+    msg: PeripheralInput = _input_message([_button("a")])
+    rig.station._on_peripheral_input(msg)
+    rig.control.disconnect(msg.address)
+    assert not rig.station.awaiting_neutral
+    assert not rig.send(Op.SET_VOLTAGE, 1.0, token=old)
+    rig.stopped("manual_takeover")
+
+
+def test_sustained_renewals_then_dropped_heartbeat() -> None:
+    rig: Rig = Rig()
+    rig.drive()
+    for _ in range(20):
+        rig.control.tick(rig.sample(50))
+        assert rig.motor.pwm > 0
+        assert rig.send(Op.PERMIT)
+        assert rig.send(Op.HEARTBEAT)
+        assert rig.send(Op.SET_VOLTAGE, 1.0)
+    for _ in range(2):
+        rig.control.tick(rig.sample(100))
+        assert rig.send(Op.PERMIT)
+        assert rig.send(Op.SET_VOLTAGE, 1.0)
+    rig.control.tick(rig.sample(50))
+    rig.stopped("heartbeat_timeout")
