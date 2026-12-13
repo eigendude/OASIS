@@ -1,0 +1,70 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Follow the same near-side panel edge through a partial exit."""
+
+from __future__ import annotations
+
+import zlib
+
+import cv2
+import numpy as np
+from oasis_perception.motion.boxcar import EDGE_ROW
+from oasis_perception.motion.boxcar import SideView
+
+
+# At 15 fps the clearance reached 34 px/frame. A 50 px search allows
+# moderate variation, but never jumps across the body to its other end
+SEARCH: int = 50
+
+
+def locate(image: np.ndarray, previous: int) -> int | None:
+    """Return rectified x in pixels or no evidence for a weak/cropped edge."""
+    # Average red and green around the upper yellow side, under coloured LEDs
+    band: np.ndarray = image[EDGE_ROW - 6 : EDGE_ROW + 49, :, 1:].mean(axis=2)
+    line: np.ndarray = band[3:10].mean(axis=0)
+    # Smooth pixel noise at 1.4 px sigma before measuring a 6 px drop
+    line = cv2.GaussianBlur(line[None, :], (7, 1), 1.4)[0]
+    drop: np.ndarray = line[:-6] - line[6:]
+    # Need at least 35 visible pixels to check both sides of the stripe
+    indices: np.ndarray = np.arange(
+        max(35, previous - SEARCH), min(610, previous + SEARCH + 1)
+    )
+    for raw in indices[np.argsort(-drop[indices - 3])]:
+        x: int = int(raw)
+        # Six counts on the eight-bit signal is the offline contrast floor
+        if drop[x - 3] < 6:
+            break
+        # Exclude the last ten pixels where the end face can reflect light
+        stripe: np.ndarray = band[:, x - 33 : x - 10].mean(axis=1)
+        dark: float = float(stripe[18:30].min())
+        if min(stripe[3:10].mean(), stripe[44:51].mean()) - dark >= 6:
+            return x
+    return None
+
+
+class Panel:
+    """Publish observations only. Renew coordinates only on a positive match."""
+
+    def __init__(self, view: SideView, seed: int) -> None:
+        self.view: SideView = view
+        self.x: int = seed
+
+    def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
+        """Expose source ns, x in px and mm, and a repeated-frame check."""
+        edge: int | None = locate(self.view.rectify(pixels), self.x)
+        if edge is not None:
+            self.x = edge
+        return {
+            "stamp_ns": stamp,
+            "x": edge,
+            "mm": self.view.horizontal_mm(edge) if edge is not None else None,
+            "fingerprint": zlib.crc32(pixels.tobytes()),
+        }

@@ -14,14 +14,19 @@ import argparse
 import csv
 import json
 import time
+from collections import deque
 from pathlib import Path
 
 import cv2
 import numpy as np
 import rclpy
+from oasis_perception.motion.boxcar import SideView
+from oasis_perception.motion.edge import Panel
 from rclpy.node import Node
+from rclpy.publisher import Publisher
 from sensor_msgs.msg import CameraInfo
 from sensor_msgs.msg import Image
+from std_msgs.msg import String
 
 
 TOPIC: str = "/oasis/station/sd"
@@ -35,9 +40,19 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--topic", default=TOPIC)
+    parser.add_argument(
+        "--reference", type=Path, help="Empty Station board calibration JPEG"
+    )
+    parser.add_argument(
+        "--seed", type=int, help="Initial near panel edge in rectified pixels"
+    )
     args: argparse.Namespace = parser.parse_args()
     if not 1 <= args.seconds <= 300:
         parser.error("choose 1 to 300 seconds")
+    if bool(args.reference) != (args.seed is not None) or (
+        args.seed is not None and not 35 <= args.seed < 610
+    ):
+        parser.error("provide both --reference and --seed between 35 and 609")
     root: Path = args.output
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     cv2.setNumThreads(1)
@@ -46,11 +61,18 @@ def main() -> None:
         "boxcar_camera_recorder", enable_rosout=False, start_parameter_services=False
     )
     camera: dict[str, object] = {}
+    tracker: Panel | None = None
+    motion: Publisher[String] | None = None
+    history: deque[int] = deque()
+    triggered: bool = False
+    if args.reference:
+        motion = node.create_publisher(String, "/oasis/station/boxcar_motion", QUEUE)
     last: int = 0
     count: int = 0
     longest: int = 0
 
     def info(msg: CameraInfo) -> None:
+        nonlocal tracker
         values: dict[str, object] = {
             "model": msg.distortion_model,
             "width": msg.width,
@@ -66,6 +88,11 @@ def main() -> None:
             raise ValueError("Camera calibration changed")
         if not camera:
             camera.update(values)
+            if args.reference:
+                board: np.ndarray | None = cv2.imread(str(args.reference))
+                if board is None:
+                    raise ValueError("Unreadable empty board reference")
+                tracker = Panel(SideView.calibrate(camera, board), args.seed)
             (root / "intrinsics.json").write_text(json.dumps(camera) + "\n")
 
     def image(msg: Image) -> None:
@@ -90,6 +117,17 @@ def main() -> None:
             str(root / f"{stamp}.jpg"), pixels, [cv2.IMWRITE_JPEG_QUALITY, 97]
         ):
             raise OSError("Could not write camera frame")
+        if tracker and motion:
+            reading: dict[str, int | float | None] = tracker.sample(stamp, pixels)
+            if not triggered:
+                history.append(stamp)
+                # Keep five seconds before the first READY transition
+                while history[0] < stamp - 5 * NS:
+                    (root / f"{history.popleft()}.jpg").unlink()
+            reading["recording"] = triggered
+            trace.write(json.dumps(reading) + "\n")
+            trace.flush()
+            motion.publish(String(data=json.dumps(reading, allow_nan=False)))
         if last:
             longest = max(longest, stamp - last)
         last = stamp
@@ -99,8 +137,19 @@ def main() -> None:
         if count == 1 or count % 150 == 0:
             print(count, stamp, "max gap ms", longest / 1e6, flush=True)
 
+    def trigger(event: String) -> None:
+        nonlocal triggered
+        if json.loads(event.data).get("phase") == "ready":
+            triggered = True
+
     try:
-        with (root / "frames.csv").open("x", newline="") as stream:
+        with (root / "frames.csv").open("x", newline="") as stream, (
+            root / "motion.jsonl"
+        ).open("x") as trace:
+            if motion:
+                node.create_subscription(
+                    String, "/oasis/station/traction_event", trigger, QUEUE
+                )
             writer = csv.writer(stream)
             writer.writerow(("camera_ns", "received_ns"))
             node.create_subscription(
@@ -110,6 +159,19 @@ def main() -> None:
             end: float = time.monotonic() + args.seconds
             while time.monotonic() < end and not (root / "stop").exists():
                 rclpy.spin_once(node, timeout_sec=0.2)
+        if motion and history:
+            # Keep the timestamp table aligned with the retained prehistory
+            table: Path = root / "frames.csv"
+            lines: list[str] = table.read_text().splitlines()
+            table.write_text(
+                "\n".join(
+                    [
+                        lines[0],
+                        *(l for l in lines[1:] if int(l.split(",")[0]) >= history[0]),
+                    ]
+                )
+                + "\n"
+            )
         if count < 2:
             raise RuntimeError("No usable camera sequence")
         print("Closed", count, "frames, max gap ms", longest / 1e6)
