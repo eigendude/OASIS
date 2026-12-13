@@ -57,6 +57,7 @@ def load_limits(node: Node) -> Limits:
             max_voltage=param("max_voltage", defaults.max_voltage),
             acceleration=param("acceleration", defaults.acceleration),
             deceleration=param("deceleration", defaults.deceleration),
+            immediate_zero=param("immediate_zero", False),
         )
     except ValueError as error:
         node.get_logger().error(f"Autonomous traction disabled. {error}")
@@ -107,7 +108,20 @@ class TractionEndpoint:
             SETTLE_SECONDS,
             ParameterDescriptor(read_only=True),
         ).value
-        self.initialization: Initialization = Initialization(period)
+        batch: int = node.declare_parameter(
+            "autonomy.batch_limit", 0, ParameterDescriptor(read_only=True)
+        ).value
+        if batch and (
+            not 1 <= batch <= 5
+            or not self.control.limits.immediate_zero
+            or self.control.limits.max_voltage > 3.0
+            or self.control.limits.acceleration > 1.0
+            or period < SETTLE_SECONDS
+        ):
+            raise ValueError("Invalid preapproved session limits")
+        self.initialization: Initialization = Initialization(
+            period, preapproved=bool(batch)
+        )
         self.control.gate = self.initialization
         motor.feedback_listener = self.initialization.feedback
         self.events: Publisher[String] = node.create_publisher(
@@ -217,6 +231,8 @@ class TractionEndpoint:
         )
         msg.phase = self.initialization.phase
         msg.prompt = PROMPTS.get(msg.phase, "")
+        if self.initialization.preapproved and msg.phase == "ready":
+            msg.prompt = "LEGO AI is READY for one approved session. Keep controls neutral. B stops."
         if control.session:
             msg.operator_address = self.initialization.operator
             msg.placement_stable = bool(self.placement.evidence(time.monotonic_ns()))

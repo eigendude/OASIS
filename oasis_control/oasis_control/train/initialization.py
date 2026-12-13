@@ -44,10 +44,17 @@ class Initialization:
     """A pending request may observe manual driving but cannot command it."""
 
     def __init__(
-        self, seconds: float = SETTLE_SECONDS, tolerance: float = ZERO_VOLTS
+        self,
+        seconds: float = SETTLE_SECONDS,
+        tolerance: float = ZERO_VOLTS,
+        *,
+        preapproved: bool = False,
     ) -> None:
         if not math.isfinite(seconds) or seconds <= 0 or not 0 < tolerance <= 0.5:
             raise ValueError("Invalid settling period or zero voltage tolerance")
+        self.preapproved: bool = preapproved
+        self._consumed: bool = False
+        self._neutral_stamp: int = 0
         self.dwell_ns: int = math.ceil(seconds * 1e9)
         self.tolerance: float = tolerance
         self.session: str = ""
@@ -81,6 +88,7 @@ class Initialization:
         self.session = session
         self.operator = operator
         self.opened_wall = wall
+        self._neutral_stamp = 0
         self._sequence = self._deadline = self._condition = 0
         self._held.clear()
         self._since = None
@@ -88,6 +96,7 @@ class Initialization:
         self._enter("positioning", "requested", now, wall)
 
     def end(self, reason: str, now: int, wall: int) -> None:
+        self._consumed = True
         self._enter("idle", reason, now, wall)
         self.session = self.operator = ""
         self.exclusive = self.running = False
@@ -121,6 +130,15 @@ class Initialization:
 
     def evaluate(self, now: int, wall: int, available: bool) -> str:
         """Evaluate at request time and again immediately before each tick."""
+        # Bound execution to two minutes, including intermediate stops
+        if (
+            self.preapproved
+            and self.exclusive
+            and now - self._reserved_ns >= 120_000_000_000
+        ):
+            return "session_timeout"
+        if self.preapproved and self._consumed:
+            return "authorization_consumed"
         if now >= self._deadline:
             self._since = None
             return "operator_timeout" if self.exclusive else ""
@@ -130,7 +148,18 @@ class Initialization:
             if now - self._reserved_ns >= CONFIRM_NS:
                 return "confirmation_timeout"
             if self._interrupted or not self._condition or not available:
+                if self.preapproved:
+                    return "readiness_lost"
                 self._reposition("readiness_lost", now, wall)
+            elif self.preapproved and self.phase == "ready":
+                # Keep READY observable for 300 ms and require a subsequent
+                # fresh physical neutral report, even for an approved batch
+                if (
+                    now - self._reserved_ns >= 300_000_000
+                    and self._neutral_stamp > self._reserved_wall
+                ):
+                    self.authorized_ns = wall
+                    self._enter("confirmed", "preapproved_session", now, wall)
         elif not available or not self._condition or not self._low or self._held:
             self._since = None
         elif self._since is None:
@@ -168,8 +197,11 @@ class Initialization:
         if self.operator != intent.address:
             return "" if intent.neutral else "manual_takeover"
         self._deadline = now + FRESH_NS - age
-        if self.running:
-            return "" if intent.neutral else "manual_takeover"
+        if self.running or self.preapproved:
+            if not intent.neutral:
+                return "manual_takeover"
+            self._neutral_stamp = intent.stamp_ns
+            return ""
         if not intent.clear or (self.authorized_ns and intent.confirm):
             self._reposition("manual_input", now, wall)
         elif intent.stamp_ns <= self._reserved_wall:

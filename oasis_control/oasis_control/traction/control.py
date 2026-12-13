@@ -59,6 +59,8 @@ class Limits:
     # Positive slew limits in V/s for increasing and decreasing magnitude
     acceleration: float = 1.0
     deceleration: float = 2.0
+    # An explicit zero setpoint can brake immediately without ending a lease
+    immediate_zero: bool = False
 
     def __post_init__(self) -> None:
         """Reject invalid startup policies before hardware initialization."""
@@ -364,6 +366,9 @@ class Control:
             self._heartbeat = deadline
         elif op == Operation.SET_VOLTAGE:
             self._setpoint = deadline
+            if self.limits.immediate_zero and cmd.voltage == 0:
+                self._ramp = 0.0
+                self.output.stop()
             self.output.request = cmd.voltage / NOMINAL_MOTOR_VOLTAGE
             limit: float = self.limits.max_voltage
             if self.output.limited == 0 and self._ramp == 0:

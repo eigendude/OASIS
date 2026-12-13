@@ -392,3 +392,42 @@ def test_sustained_renewals_then_dropped_heartbeat() -> None:
         assert rig.send(Op.SET_VOLTAGE, 1.0)
     rig.control.tick(rig.sample(50))
     rig.stopped("heartbeat_timeout")
+
+
+def test_stop_without_release_and_expire() -> None:
+    rig: Rig = Rig(
+        Limits(True, POLICY.driver, POLICY.supervisor, 1.5, 20.0, 30.0, True)
+    )
+    rig.drive()
+    token: str = rig.control.session
+    assert rig.send(Op.SET_VOLTAGE, 0)
+    assert not rig.motor.pwm and not rig.control.output.voltage
+    assert rig.control.session == token and rig.control.owner == "autonomous"
+    for _ in range(3):
+        rig.sample(90)
+        rig.pad()
+        if not rig.send(Op.PERMIT):
+            break
+        assert rig.send(Op.HEARTBEAT)
+    rig.stopped("command_timeout")
+
+
+def test_single_preapproved_session() -> None:
+    rig: Rig = Rig()
+    rig.policy = Initialization(0.001, preapproved=True)
+    rig.control.gate = rig.policy
+    rig.reserve()
+    rig.condition = rig.ns
+    for _ in range(5):
+        rig.pad()
+        assert rig.send(Op.PERMIT)
+        assert rig.send(Op.HEARTBEAT)
+        rig.control.tick(rig.sample(90))
+    assert rig.policy.authorized_ns and not rig.motor.pwm
+    rig.pad(a=True)
+    rig.stopped("manual_takeover")
+    rig.pad()
+    assert rig.send(Op.PERMIT)
+    assert rig.send(Op.ACQUIRE)
+    assert not rig.send(Op.HEARTBEAT)
+    rig.stopped("authorization_consumed")
