@@ -33,6 +33,8 @@ protected:
   static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
+  virtual bool ConfirmNewPose() const { return false; }
+
   void SetUp() override
   {
     const auto resources = m_manager.get_component_resources("oasis_visualization");
@@ -43,6 +45,12 @@ protected:
     const auto factory = m_manager.create_component_factory(*component);
     ASSERT_TRUE(factory);
     rclcpp::NodeOptions options;
+    if (ConfirmNewPose())
+    {
+      options.append_parameter_override("confirm_new_pose", true);
+      options.append_parameter_override("max_pose_age_ms", 300);
+      options.append_parameter_override("presentation_delay_ms", 100);
+    }
     options.use_intra_process_comms(true);
     options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test"});
     m_renderer = factory->create_node_instance(options);
@@ -152,6 +160,33 @@ protected:
   rclcpp::Subscription<Image>::SharedPtr m_output;
   Image::ConstSharedPtr m_rendered;
 };
+
+class HallwayPoseTest : public DepthPoseRendererTest
+{
+  bool ConfirmNewPose() const override { return true; }
+};
+
+TEST_F(HallwayPoseTest, ConfirmArrivalBridgeMissAndExpire)
+{
+  Connect();
+  Pose(10, "optical");
+  Pose(10, "optical");
+  Frame(20, false);
+  Pose(77, "optical", false);
+  Pose(143, "optical");
+  Frame(150, false);
+  Pose(210, "optical");
+  Frame(220, true);
+  Pose(310, "optical", false);
+  Frame(430, true);
+  Frame(511, false);
+  Pose(530, "optical");
+  Frame(540, false);
+  Pose(840, "optical");
+  Frame(850, false);
+  Pose(920, "optical");
+  Frame(930, true);
+}
 
 TEST_F(DepthPoseRendererTest, RawWebcamUsesFaceAndHandsFromTheSameCapture)
 {

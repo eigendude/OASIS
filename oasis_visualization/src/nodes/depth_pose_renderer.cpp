@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -55,6 +56,7 @@ public:
   explicit DepthPoseRenderer(const rclcpp::NodeOptions& options)
     : Node("depth_pose_renderer", options)
   {
+    m_confirm = declare_parameter<bool>("confirm_new_pose", false);
     m_maxAge = std::chrono::milliseconds{declare_parameter<int>("max_pose_age_ms", 150)};
     if (m_maxAge < 0ms)
       throw std::invalid_argument("max_pose_age_ms must be nonnegative");
@@ -108,6 +110,7 @@ private:
         std::lock_guard lock(m_mutex);
         m_imagesByDeadline.clear();
         m_overlays.clear();
+        m_pending.reset();
       }
     }
     else if (!m_images)
@@ -145,10 +148,17 @@ private:
   template<typename Message>
   void SavePose(const Message& message)
   {
-    // An isolated missed detection must not erase a still-fresh skeleton.
-    // SelectPose expires the last positive result in capture time.
-    if (message.header.frame_id.empty() || message.poses.empty())
+    if (message.header.frame_id.empty())
       return;
+
+    // A miss cancels a tentative detection but leaves confirmed poses to
+    // expire in capture time. This avoids flashes at both ends of a track.
+    if (message.poses.empty())
+    {
+      std::lock_guard lock(m_mutex);
+      m_pending.reset();
+      return;
+    }
     auto overlay = std::make_shared<Overlay>();
     overlay->stamp = CaptureTime(message.header.stamp);
     overlay->frame = message.header.frame_id;
@@ -174,6 +184,18 @@ private:
         person.body = points(pose.landmarks);
     }
     std::lock_guard lock(m_mutex);
+    if (m_confirm && !SelectPose(message.header))
+    {
+      // Require consecutive, distinct captures before drawing a new overlay
+      if (!m_pending || m_pending->frame_id != overlay->frame ||
+          overlay->stamp <= CaptureTime(m_pending->stamp) ||
+          overlay->stamp - CaptureTime(m_pending->stamp) > m_maxAge)
+      {
+        m_pending = message.header;
+        return;
+      }
+    }
+    m_pending.reset();
     m_overlays.push_front(std::move(overlay));
     if (m_overlays.size() > POSE_HISTORY)
       m_overlays.pop_back();
@@ -256,6 +278,8 @@ private:
     }
   }
 
+  bool m_confirm{false};
+  std::optional<std_msgs::msg::Header> m_pending;
   std::chrono::milliseconds m_maxAge{};
   std::chrono::milliseconds m_delay{};
   image_transport::Publisher m_output;
