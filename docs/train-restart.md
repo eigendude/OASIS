@@ -6,6 +6,9 @@ that state through installation and qualification of the independent gate.
 No command, HUD value, software latch, timer or camera frame establishes
 galvanic isolation. No firmware can enforce an output during its own upload.
 
+See [connected maintenance](train-connected-maintenance.md) for the permanent
+upgrade, maintenance transaction and outstanding commissioning work.
+
 ## What requires a stop
 
 | Operation | Current behavior | Required boundary |
