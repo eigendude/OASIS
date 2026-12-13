@@ -17,6 +17,7 @@ from collections.abc import Callable
 
 from rclpy.node import Node
 from rclpy.publisher import Publisher
+from rclpy.subscription import MessageInfo
 from rclpy.subscription import Subscription
 
 from oasis_control.traction.control import Operation
@@ -30,14 +31,23 @@ class TractionClient:
     def __init__(
         self,
         node: Node,
-        on_status: Callable[[TractionStatus], None],
+        on_status: (
+            Callable[[TractionStatus], None] | Callable[[bytes, MessageInfo], None]
+        ),
         namespace: str = "/oasis/station",
+        *,
+        raw_status: bool = False,
     ) -> None:
         self.publisher: Publisher[TractionCommand] = node.create_publisher(
             TractionCommand, namespace + "/traction_command", 10
         )
         self.status: Subscription[TractionStatus] = node.create_subscription(
-            TractionStatus, namespace + "/traction_status", on_status, 10
+            TractionStatus,
+            namespace + "/traction_status",
+            on_status,
+            # Leave space for status bursts while draining raw sensor reports
+            32 if raw_status else 10,
+            raw=raw_status,
         )
         self._sequence: int = 0
 

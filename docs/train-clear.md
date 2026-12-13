@@ -173,7 +173,7 @@ pin writer and idle `traction_state` and `conductor_state` instead.
   one nominal 100 ms scan. A0 clipping is preserved and excluded. RMS
   currents stay separate. Reverse active power and RC settling limit
   inference. No learned event can engage or clear E-stop.
-- Permits, heartbeats and active setpoints renew at 60 ms intervals.
+- Permits, heartbeats and active setpoints renew at 80 ms intervals.
   Each role checks its own decisions by GID, sequence and operation.
   Epoch change, expired permission, manual takeover, invalid or stale data,
   recorder failure, a missing acknowledgment or loss of approval terminates
@@ -183,7 +183,7 @@ pin writer and idle `traction_state` and `conductor_state` instead.
 ## Capture and offline checks
 
 The driver's default root is `~/train-data/experiments/clear/sessions/`.
-The bag writer runs on a separate thread. It keeps five seconds before
+The bag writer runs in a separate process. It keeps five seconds before
 READY or an earlier terminal event, then records through four seconds
 after termination. `experiment.jsonl` retains sparse session and ownership
 transitions outside that window. A hard kill can lose unflushed samples.

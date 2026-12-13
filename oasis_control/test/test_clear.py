@@ -27,8 +27,8 @@ from oasis_control.train.record import Record
 
 DRIVER: str = "ab" * 16
 SUPERVISOR: str = "cd" * 16
-# Simulate a complete scan every 65 ms
-STEP: int = 65_000_000
+# Simulate a complete scan every 85 ms
+STEP: int = 85_000_000
 
 
 class Trial:
@@ -174,7 +174,7 @@ def test_stop_first_visible_and_no_retry(supervisor: bool) -> None:
 def test_independent_expiry(topic: str) -> None:
     trial: Trial = Trial(True)
     trial.move()
-    for _ in range(4):
+    for _ in range(3):
         decision: list[Request] = trial.frame(topic)
     assert decision == [Request(Op.WITHDRAW, "boot")]
     assert "stale" in trial.role.reason or "unpaired" in trial.role.reason

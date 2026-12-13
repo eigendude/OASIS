@@ -12,12 +12,16 @@
 
 from __future__ import annotations
 
+import multiprocessing as mp
+import os
+import signal
 import time
 from collections import deque
+from multiprocessing.context import SpawnProcess
+from multiprocessing.queues import Queue
+from multiprocessing.synchronize import Event
 from pathlib import Path
 from queue import Full
-from queue import Queue
-from threading import Thread
 from typing import Any
 
 from rclpy.subscription import MessageInfo
@@ -42,8 +46,25 @@ PRE_NS: int = 5_000_000_000
 # Four seconds of post-stop data, covering multiple voltage sensor RC constants
 POST_NS: int = 4_000_000_000
 # Bound backlog even if storage stalls at the normal sub-kHz observation rate
-CAPACITY: int = 32768
+# Stay below the macOS semaphore limit of 32,767 for a spawned queue
+CAPACITY: int = 16384
 Sample = tuple[str, bytes, MessageInfo, int]
+
+
+def _write(path: Path, queue: Queue[Sample | None], ready: Event) -> None:
+    """Keep SQLite sync writes and ROS serialization off the control interpreter."""
+    # Let DDS and Station run first while this process flushes the prehistory
+    os.nice(10)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    bag: TrainBag = TrainBag(path / "telemetry", experiment=True)
+    try:
+        ready.set()
+        # The longest authorized positioning period is five minutes
+        while (item := queue.get(timeout=360)) is not None:
+            bag.write(*item)
+    finally:
+        bag.close()
 
 
 class ClearRecording:
@@ -62,11 +83,23 @@ class ClearRecording:
         )
         session.save(path, self.settings)
         self.buffer: deque[Sample] = deque()
-        self.queue: Queue[Sample | None] = Queue(CAPACITY)
+        # Spawn a clean interpreter without inheriting live DDS threads
+        ctx = mp.get_context("spawn")
+        self.queue: Queue[Sample | None] = ctx.Queue(CAPACITY)
+        ready: Event = ctx.Event()
         self.triggered: bool = False
         self.error: str = ""
-        self.thread: Thread = Thread(target=self._write)
-        self.thread.start()
+        self.sent: int = 0
+        self.writer: SpawnProcess = ctx.Process(
+            target=_write, args=(path, self.queue, ready), daemon=True
+        )
+        self.writer.start()
+        # Bound initialization to 30 s before there are any experiment writers
+        if not ready.wait(30):
+            self.writer.terminate()
+            self.writer.join()
+            self.queue.close()
+            raise RuntimeError("Native recording worker failed to start")
 
     def event(self, kind: str, **values: Any) -> None:
         row: dict[str, Any] = {"received_ns": time.time_ns(), "event": kind, **values}
@@ -74,20 +107,10 @@ class ClearRecording:
             out.write(encode(row) + "\n")
         print(encode(row), flush=True)
 
-    def _write(self) -> None:
-        try:
-            bag: TrainBag = TrainBag(self.path / "telemetry", experiment=True)
-            try:
-                while (item := self.queue.get()) is not None:
-                    bag.write(*item)
-            finally:
-                bag.close()
-        except Exception as exc:
-            self.error = str(exc) or type(exc).__name__
-
     def _enqueue(self, item: Sample) -> None:
         try:
             self.queue.put_nowait(item)
+            self.sent += 1
         except Full:
             self.error = "Recorder backlog exceeded capacity"
 
@@ -116,13 +139,17 @@ class ClearRecording:
     def finish(self, reason: str) -> None:
         self.trigger()
         end: int = time.time_ns()
-        while self.thread.is_alive():
+        while self.writer.is_alive():
             try:
                 self.queue.put(None, timeout=0.1)
                 break
             except Full:
                 continue
-        self.thread.join()
+        self.writer.join()
+        self.queue.cancel_join_thread()
+        self.queue.close()
+        if self.writer.exitcode:
+            self.error = f"Native recorder exited with {self.writer.exitcode}"
         self.settings.update(
             ended_ns=end,
             state="interrupted" if self.error else "closed",
@@ -132,13 +159,17 @@ class ClearRecording:
         session.save(self.path, self.settings)
         if self.error:
             raise RuntimeError(self.error)
-        derive(
+        summary: dict[str, Any] = derive(
             read_bag(self.path / "telemetry"),
             self.path,
             DEFAULT_DEBOUNCE,
             DEFAULT_GAP_NS,
             end,
         )
+        if sum(summary["samples"].values()) != self.sent:
+            self.settings.update(state="interrupted", recording_error="Lost samples")
+            session.save(self.path, self.settings)
+            raise RuntimeError("Native sample count did not match capture")
         shadow: Path = self.path / "shadow"
         shadow.mkdir()
         replay(self.path, shadow, Thresholds(), 0, 0)

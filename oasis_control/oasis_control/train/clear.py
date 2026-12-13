@@ -35,8 +35,8 @@ MOVE_NS: int = 4_000_000_000
 RAMP_MARGIN: float = 0.06
 # Provisional measured V envelope, including feedback uncertainty
 MEASURED_LIMIT: float = 3.0
-# Renew at 60 ms, leaving over three intervals in the independent 250 ms leases
-RENEW_NS: int = 60_000_000
+# Renew at 80 ms, leaving over three intervals in the independent 250 ms leases
+RENEW_NS: int = 80_000_000
 # Bound positioning and standby separately to five minutes each
 WAIT_NS: int = 300_000_000_000
 # Power meters nominally update together at 10 Hz. Allow one scan of skew

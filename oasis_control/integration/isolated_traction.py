@@ -52,13 +52,13 @@ class SimulatedMotor:
         self.motor_voltage: float = 0.0
         self.motor_fault: bool = False
         self.motor_fault_count: int = 0
-        self.offset_ns: int = -1_000_000
+        self.scan_ns: int = time.time_ns()
+        self.offset_ns: int = 0
         self.reverse: bool = False
 
     @property
     def motor_feedback_ns(self) -> int:
-        # Emulate a completed ADC scan one millisecond before reception
-        return time.time_ns() + self.offset_ns
+        return self.scan_ns + self.offset_ns
 
     def set_motor_direction(self, reverse: bool) -> None:
         assert self.motor_duty_cycle == 0
@@ -164,6 +164,7 @@ def run() -> None:
         station._on_peripheral_input(report)
 
     def sensors() -> None:
+        motor.scan_ns = time.time_ns()
         pad()
         endpoint.visibility(
             False,
@@ -176,6 +177,7 @@ def run() -> None:
     node.create_timer(0.035, sensors, clock=Clock(clock_type=ClockType.STEADY_TIME))
 
     def drive() -> str:
+        sensors()
         wait(lambda: not station.awaiting_neutral)
         epoch: str = station.control.epoch
         permit: TractionStatus = send(supervisor, Op.PERMIT, epoch)
@@ -220,9 +222,10 @@ def run() -> None:
     drive()
     motor.offset_ns = -300_000_000
     wait(lambda: statuses[-1].stop_reason == "feedback_stale")
+    motor.scan_ns = time.time_ns()
     motor.offset_ns = 100_000_000
     assert not endpoint.snapshot().feedback_fresh
-    motor.offset_ns = -1_000_000
+    motor.offset_ns = 0
     drive()
     wait(lambda: statuses[-1].stop_reason == "supervision_timeout")
     assert motor.motor_duty_cycle == 0

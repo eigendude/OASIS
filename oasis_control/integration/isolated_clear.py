@@ -13,9 +13,13 @@
 from __future__ import annotations
 
 import json
+import multiprocessing as mp
 import os
 import time
 import uuid
+from argparse import Namespace
+from contextlib import redirect_stdout
+from multiprocessing.context import SpawnProcess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -33,9 +37,7 @@ from std_msgs.msg import Bool
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.station_input import StationInput
 from oasis_control.lego_models.station_manager import StationManager
-from oasis_control.nodes.clear_experiment import Participant
-from oasis_control.nodes.clear_recording import POST_NS
-from oasis_control.nodes.clear_recording import ClearRecording
+from oasis_control.nodes.clear_experiment import run
 from oasis_control.nodes.traction_endpoint import TractionEndpoint
 from oasis_control.nodes.traction_endpoint import load_limits
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
@@ -53,35 +55,82 @@ from oasis_msgs.msg import DigitalButton
 from oasis_msgs.msg import PeripheralInput
 
 
+def client(path: Path, role: str, prefix: str) -> None:
+    """Give each role its own interpreter and executor, as on Station."""
+    if not prefix.startswith("/clear_sim_") or os.environ["ROS_DOMAIN_ID"] != "187":
+        raise RuntimeError("Expected isolated ROS graph")
+    args: Namespace = Namespace(
+        action=role,
+        mode="disconnected",
+        approval=path / "approval",
+        data_dir=path,
+        motor="simulated",
+        wagon="fixture",
+    )
+    with (path / role).open("w", buffering=1) as log, redirect_stdout(log):
+        try:
+            run(args, prefix=prefix)
+        except RuntimeError as exc:
+            # The missing-meter case must exit with an unverified result
+            if not str(exc).startswith("Clearance unverified"):
+                raise
+
+
+def event(path: Path, role: str, kind: str) -> dict[str, Any]:
+    file: Path = path / role
+    if file.exists():
+        for line in file.read_text().splitlines(keepends=True):
+            if line.endswith("\n") and line.startswith("{"):
+                data: dict[str, Any] = json.loads(line)
+                if data["event"] == kind:
+                    return data
+    return {}
+
+
 def trial(path: Path, fail: bool) -> None:
     prefix: str = "/clear_sim_" + uuid.uuid4().hex
-    driver_node: Node = Node("clear_driver", namespace=prefix)
-    supervisor_node: Node = Node("clear_supervisor", namespace=prefix)
-    approval: Path = path / "approval"
-    recording: ClearRecording = ClearRecording(path, {"purpose": "simulation"})
-    driver: Participant = Participant(
-        driver_node, False, "disconnected", approval, recording, prefix
-    )
-    supervisor: Participant = Participant(
-        supervisor_node, True, "disconnected", approval, prefix=prefix
-    )
+    roles: tuple[str, str] = ("test", "supervise")
+    processes: list[SpawnProcess] = [
+        mp.get_context("spawn").Process(target=client, args=(path, role, prefix))
+        for role in roles
+    ]
+    for process in processes:
+        process.start()
+    try:
+        simulate(path, fail, prefix, processes, roles)
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+            process.join(timeout=5)
+            if process.is_alive():
+                process.kill()
+                process.join()
+
+
+def simulate(
+    path: Path,
+    fail: bool,
+    prefix: str,
+    processes: list[SpawnProcess],
+    roles: tuple[str, str],
+) -> None:
     executor: SingleThreadedExecutor = SingleThreadedExecutor()
-    executor.add_node(driver_node)
-    executor.add_node(supervisor_node)
-    deadline: float = time.monotonic() + 25
-    while not (driver.identity and supervisor.identity):
-        executor.spin_once(timeout_sec=0.005)
-        driver.step()
-        supervisor.step()
-        assert time.monotonic() < deadline
+    # Includes interpreter startup, discovery and post-run derivation
+    deadline: float = time.monotonic() + 90
+    while not all(event(path, r, "standby") for r in roles):
+        assert all(p.is_alive() for p in processes) and time.monotonic() < deadline
+        time.sleep(0.05)
+    driver, supervisor = (event(path, r, "standby")["gid"] for r in roles)
+    approval: Path = path / "approval"
     node: Node = Node(
         "station",
         namespace=prefix + "/oasis/station",
         parameter_overrides=[
             Parameter("autonomy.enabled", value=True),
             Parameter("autonomy.max_voltage", value=TARGET),
-            Parameter("autonomy.driver_gid", value=driver.identity),
-            Parameter("autonomy.supervisor_gid", value=supervisor.identity),
+            Parameter("autonomy.driver_gid", value=driver),
+            Parameter("autonomy.supervisor_gid", value=supervisor),
         ],
     )
     executor.add_node(node)
@@ -109,6 +158,7 @@ def trial(path: Path, fail: bool) -> None:
 
     def sensors() -> None:
         nonlocal ready, moving, peak
+        motor.scan_ns = time.time_ns()
         now: float = time.monotonic()
         if endpoint.initialization.phase == "ready" and not ready:
             ready = now
@@ -151,41 +201,32 @@ def trial(path: Path, fail: bool) -> None:
             sources[key].publish(sample)
 
     node.create_timer(0.04, sensors)
-    approval.write_text(f"clear disconnected {driver.identity} {supervisor.identity}")
     try:
-        while not (
-            driver.stopped
-            and supervisor.stopped
-            and time.monotonic_ns() - max(driver.stopped, supervisor.stopped) >= POST_NS
-        ):
+        discover: float = time.monotonic() + 2
+        while time.monotonic() < discover:
             executor.spin_once(timeout_sec=0.005)
-            driver.step()
-            supervisor.step()
-            assert time.monotonic() < deadline, (
-                driver.reason,
-                supervisor.reason,
-                endpoint.snapshot(),
-            )
+        approval.write_text(f"clear disconnected {driver} {supervisor}")
+        while any(p.is_alive() for p in processes):
+            executor.spin_once(timeout_sec=0.005)
+            assert time.monotonic() < deadline, endpoint.snapshot()
+        assert all(p.exitcode == 0 for p in processes)
     finally:
-        for role in (driver, supervisor):
-            role.stop("simulation_timeout")
-            role.finish()
         executor.shutdown()
-        for participant in (node, driver_node, supervisor_node):
-            participant.destroy_node()
+        node.destroy_node()
     assert 0 < peak <= 0.046 and motor.motor_duty_cycle == 0
-    assert (
-        driver.zero_requested and driver.zero_measured and not station.control.permitted
-    )
-    assert not station.control.session
+    assert not station.control.permitted and not station.control.session
+    outcomes: list[dict[str, Any]] = [event(path, r, "finished") for r in roles]
+    assert all(
+        o["zero_requested"] and o["measured_near_zero"] for o in outcomes
+    ), outcomes
+    reasons: list[str] = [o["reason"] for o in outcomes]
     if fail:
-        assert (
-            "stale" in driver.reason + supervisor.reason
-            or "unpaired" in driver.reason + supervisor.reason
-        )
+        assert any("stale" in r or "unpaired" in r for r in reasons), reasons
     else:
-        assert "checkerboard_clear" in (driver.reason, supervisor.reason)
-        assert driver.visible
+        assert "checkerboard_clear" in reasons and all(
+            o["board_visible"] for o in outcomes
+        ), reasons
+    (path,) = list((path / "sessions").iterdir())
     rows: list[Any] = list(read_bag(path / "telemetry"))
     assert {COMMAND, *REQUIRED} <= {row.topic for row in rows}
     assert {
@@ -197,12 +238,11 @@ def trial(path: Path, fail: bool) -> None:
     assert 4.7e9 < settings["trigger_ns"] - rows[0].received_ns < 5.2e9
     assert rows[-1].received_ns - rows[0].received_ns > 9e9
     assert (path / "shadow" / "incidents.jsonl").exists()
-    print(
-        f"PASS {len(rows)} native samples, peak duty {peak:.4f}, {driver.reason} / {supervisor.reason}"
-    )
+    print(f"PASS {len(rows)} native samples, peak duty {peak:.4f}, {reasons}")
 
 
 if __name__ == "__main__":
+    os.environ["ROS_DOMAIN_ID"] = "187"
     os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     os.environ["ROS_STATIC_PEERS"] = ""
     with rclpy.init(args=[], domain_id=187):

@@ -23,16 +23,18 @@ from types import FrameType
 from typing import Any
 
 import rclpy
+from rcl_interfaces.srv import GetParameters
+from rclpy.client import Client
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import parameter_value_to_python
-from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rclpy.serialization import deserialize_message
 from rclpy.signals import SignalHandlerOptions
 from rclpy.subscription import MessageInfo
+from rclpy.subscription import Subscription
 from rclpy.task import Future
-from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.utilities import get_message
 
 from oasis_control.nodes.clear_recording import POST_NS
@@ -57,6 +59,23 @@ from oasis_msgs.msg import TractionStatus
 
 # Check all deadlines at least every 10 ms under a responsive executor
 POLL: float = 0.01
+
+
+def _fields(msg: Any) -> dict[str, Any]:
+    """Extract only native fields needed by the gate, retaining original CDR."""
+    fields: dict[str, Any] = {
+        name: getattr(msg, name) for name in msg.get_fields_and_field_types()
+    }
+    if "header" in fields:
+        stamp: Any = msg.header.stamp
+        fields["header"] = {"stamp": {"sec": stamp.sec, "nanosec": stamp.nanosec}}
+    for name in ("digital_buttons", "analog_buttons", "analog_sticks", "readings"):
+        if name in fields:
+            fields[name] = [
+                {k: getattr(item, k) for k in item.get_fields_and_field_types()}
+                for item in fields[name]
+            ]
+    return fields
 
 
 class Participant:
@@ -87,10 +106,17 @@ class Participant:
         self.reason: str = ""
         self.stopped: int = 0
         self.status: TractionStatus | None = None
+        self.streams: dict[str, Subscription[Any]] = {}
         self.client: TractionClient = TractionClient(
-            node, self._status, prefix + "/oasis/station"
+            node,
+            self._batch(topics.STATUS, TractionStatus),
+            prefix + "/oasis/station",
+            raw_status=True,
         )
-        self.parameters: AsyncParameterClient | None = None
+        self.streams[topics.STATUS] = self.client.status
+        self.parameters: (
+            Client[GetParameters.Request, GetParameters.Response] | None
+        ) = None
         self.pending: Future[Any] | None = None
         self.expected: dict[str, Any] = {}
         self.status_gid: str = ""
@@ -106,18 +132,15 @@ class Participant:
             **capture_topics(),
             COMMAND: "oasis_msgs/msg/TractionCommand",
         }.items():
-            if self.recording or topic in REQUIRED:
+            if topic != topics.STATUS and (self.recording or topic in REQUIRED):
                 cls: type[Any] = get_message(name)
-                node.create_subscription(
+                self.streams[topic] = node.create_subscription(
                     cls,
                     prefix + topic,
-                    self._listener(topic, cls),
-                    10 if topic == topics.STATUS else qos,
+                    self._batch(topic, cls),
+                    qos,
                     raw=True,
                 )
-
-    def _status(self, msg: TractionStatus) -> None:
-        self.status = msg
 
     def event(self, kind: str, **values: Any) -> None:
         if self.recording:
@@ -128,6 +151,32 @@ class Participant:
                 flush=True,
             )
 
+    def _batch(
+        self, topic: str, cls: type[Any]
+    ) -> Callable[[bytes, MessageInfo], None]:
+        """Drain small bursts on this raw subscription on its sole executor."""
+        receive: Callable[[bytes, MessageInfo], None] = self._listener(topic, cls)
+
+        def process(raw: bytes, info: MessageInfo) -> None:
+            # ROS dispatches one sample per ready entity per round. A busy
+            # status stream can otherwise lag behind several slower feeds.
+            # Cap each drain at eight messages or 3 ms for fairness.
+            until: int = time.monotonic_ns() + 3_000_000
+            receive(raw, info)
+            stream: Subscription[Any] = self.streams[topic]
+            with stream.handle:
+                for _ in range(7):
+                    if time.monotonic_ns() >= until or (
+                        self.role and self.role.reason and not self.stopped
+                    ):
+                        break
+                    pair: Any = stream.handle.take_message(cls, True)
+                    if pair is None:
+                        break
+                    receive(*pair)
+
+        return process
+
     def _listener(
         self, topic: str, cls: type[Any]
     ) -> Callable[[bytes, MessageInfo], None]:
@@ -136,9 +185,11 @@ class Participant:
             wall: int = time.time_ns()
             if self.recording:
                 self.recording.observe(topic, raw, info, wall)
+            if topic == topics.STATUS and not self.role:
+                self.status = deserialize_message(raw, TractionStatus)
             if topic not in REQUIRED or not self.role:
                 return
-            data: dict[str, Any] = message_to_ordereddict(deserialize_message(raw, cls))
+            data: dict[str, Any] = _fields(deserialize_message(raw, cls))
             source: int = int(info.get("source_timestamp") or 0)
             gid: Any = info.get("publisher_gid")
             writer: str = bytes(gid["data"]).hex() if gid else ""
@@ -276,19 +327,26 @@ class Participant:
                 "autonomy.settle_seconds": 2.0,
                 "use_sim_time": False,
             }
-            self.parameters = AsyncParameterClient(
-                self.node,
-                endpoint.node_namespace.rstrip("/") + "/" + endpoint.node_name,
+            self.parameters = self.node.create_client(
+                GetParameters,
+                endpoint.node_namespace.rstrip("/")
+                + "/"
+                + endpoint.node_name
+                + "/get_parameters",
             )
+
         if self.status_gid != gid or line != self.approved:
             raise ValueError("Approval or conductor changed during verification")
         if self.pending is None:
-            if self.parameters.services_are_ready():
-                self.pending = self.parameters.get_parameters(list(self.expected))
+            if self.parameters.service_is_ready():
+                self.pending = self.parameters.call_async(
+                    GetParameters.Request(names=list(self.expected))
+                )
             return
         if not self.pending.done():
             return
         response: Any = self.pending.result()
+        self.node.destroy_client(self.parameters)
         values: list[Any] = [parameter_value_to_python(v) for v in response.values]
         if values != list(self.expected.values()):
             raise ValueError("Station policy does not match this clearance")
@@ -317,7 +375,9 @@ class Participant:
         now: int = time.monotonic_ns()
         if self.stopped:
             return
-        if self.recording and self.recording.error:
+        if self.recording and (
+            self.recording.error or not self.recording.writer.is_alive()
+        ):
             self.reason = "recorder_failure"
         if not self.reason and not self.role:
             self._standby(now)
@@ -325,8 +385,12 @@ class Participant:
             if any(now >= deadline for _, deadline in self.decisions.values()):
                 self.role.stop("decision_timeout")
             if (
-                not self.approval.exists()
-                or self.approval.read_text().strip() != self.approved
+                now >= self.role.renew
+                and not self.role.reason
+                and (
+                    not self.approval.exists()
+                    or self.approval.read_text().strip() != self.approved
+                )
             ):
                 self.reason = "approval_withdrawn"
             if self.reason:
@@ -372,7 +436,7 @@ class Participant:
         )
 
 
-def run(args: argparse.Namespace) -> None:
+def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     supervising: bool = args.action == "supervise"
     approval: Path = args.approval.expanduser().absolute()
     if approval.exists():
@@ -391,6 +455,8 @@ def run(args: argparse.Namespace) -> None:
             "train_clear_" + role_name + "_" + uuid.uuid4().hex[:8],
             start_parameter_services=False,
         )
+        executor: SingleThreadedExecutor = SingleThreadedExecutor()
+        executor.add_node(node)
         try:
             with (
                 nullcontext(None)
@@ -413,10 +479,10 @@ def run(args: argparse.Namespace) -> None:
                 participant: Participant | None = None
                 try:
                     participant = Participant(
-                        node, supervising, args.mode, approval, recording
+                        node, supervising, args.mode, approval, recording, prefix
                     )
                     while not participant.stopped:
-                        rclpy.spin_once(node, timeout_sec=POLL)
+                        executor.spin_once(timeout_sec=POLL)
                         if interrupted:
                             participant.reason = interrupted
                         participant.step()
@@ -425,7 +491,7 @@ def run(args: argparse.Namespace) -> None:
                         try:
                             participant.stop("runtime_error")
                             while time.monotonic_ns() - participant.stopped < POST_NS:
-                                rclpy.spin_once(node, timeout_sec=POLL)
+                                executor.spin_once(timeout_sec=POLL)
                         finally:
                             participant.finish()
                     elif recording:
@@ -440,4 +506,5 @@ def run(args: argparse.Namespace) -> None:
                         "Clearance unverified. Inspect both role logs and the recording"
                     )
         finally:
+            executor.shutdown()
             node.destroy_node()
