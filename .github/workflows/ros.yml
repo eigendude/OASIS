@@ -116,23 +116,28 @@ jobs:
 
             await setHash('OASIS_MCU_HASH', [
               'oasis_mcu/**',
+              'oasis_tooling/scripts/build_oasis.sh',
             ]);
 
             await setHash('OASIS_DRIVERS_CPP_HASH', [
               'oasis_drivers_cpp/**',
+              'oasis_tooling/scripts/build_oasis.sh',
             ]);
 
             await setHash('OASIS_MESSAGES_HASH', [
               'oasis_msgs/**',
+              'oasis_tooling/scripts/build_oasis.sh',
             ]);
 
             await setHash('OASIS_PERCEPTION_CPP_HASH', [
               'oasis_msgs/**',
               'oasis_perception_cpp/**',
+              'oasis_tooling/scripts/build_oasis.sh',
             ]);
 
             await setHash('OASIS_VISUALIZATION_HASH', [
               'oasis_visualization/**',
+              'oasis_tooling/scripts/build_oasis.sh',
             ]);
 
             await setHash('OASIS_RUNTIME_HASH', [
@@ -453,6 +458,7 @@ jobs:
             --install-base install-police \
             --packages-select oasis_mcu \
             --cmake-args \
+              -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
               -DOASIS_MCU_PROFILE=police
 

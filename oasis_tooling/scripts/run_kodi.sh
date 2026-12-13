@@ -32,11 +32,11 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   # Keep Fast DDS sends from blocking while Kodi removes camera subscriptions
   export FASTDDS_BUILTIN_TRANSPORTS="${FASTDDS_BUILTIN_TRANSPORTS:-DEFAULT?non_blocking=true}"
 
-  # Use the local Kodi checkout's Debug build when present
+  # Use the local Kodi checkout's Release build when present
   documents_directory="$(cd "${STACK_DIRECTORY}/.." && pwd -P)"
-  debug_binary="${documents_directory}/kodi/build/Debug/Kodi.app/Contents/MacOS/Kodi"
-  if [[ -x "${debug_binary}" ]]; then
-    KODI_BINARY="${debug_binary}"
+  release_binary="${documents_directory}/kodi/build/Release/Kodi.app/Contents/MacOS/Kodi"
+  if [[ -x "${release_binary}" ]]; then
+    KODI_BINARY="${release_binary}"
   fi
 fi
 
