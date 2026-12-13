@@ -1,0 +1,72 @@
+diff --git a/src/decoder.cpp b/src/decoder.cpp
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -48,12 +48,9 @@
+   if (hwDeviceContext_) {
+     av_buffer_unref(&hwDeviceContext_);
+   }
+-  av_free(swFrame_);
+-  swFrame_ = NULL;
+-  av_free(cpuFrame_);
+-  cpuFrame_ = NULL;
+-  av_free(outputFrame_);
+-  outputFrame_ = NULL;
++  av_frame_free(&swFrame_);
++  av_frame_free(&cpuFrame_);
++  av_frame_free(&outputFrame_);
+   hwPixFormat_ = AV_PIX_FMT_NONE;
+   outputMsgEncoding_ = "";
+   packetEncoding_ = "";
+@@ -244,20 +241,25 @@
+     }
+     av_opt_set_int(codecContext_, "refcounted_frames", 1, 0);
+     enum AVHWDeviceType hwDevType = AV_HWDEVICE_TYPE_NONE;
+-    if (codec->capabilities & AV_CODEC_CAP_HARDWARE) {
++    // Native decoders such as h264 expose VAAPI through a device context.
++    // They also support software decoding, so AV_CODEC_CAP_HARDWARE is unset.
++    for (const auto & kv : avOptions_) {
++      if (kv.first == "hwaccel") {
++        hwDevType = av_hwdevice_find_type_by_name(kv.second.c_str());
++        if (
++          hwDevType == AV_HWDEVICE_TYPE_NONE ||
++          find_pix_format(hwDevType, codec) == AV_PIX_FMT_NONE) {
++          RCLCPP_WARN_STREAM(logger_, decoder << " cannot use hardware device " << kv.second);
++          hwDevType = AV_HWDEVICE_TYPE_NONE;
++        }
++      }
++    }
++    if (hwDevType == AV_HWDEVICE_TYPE_NONE && (codec->capabilities & AV_CODEC_CAP_HARDWARE)) {
+       const AVCodecHWConfig * hwConfig = avcodec_get_hw_config(codec, 0);
+       if (hwConfig) {
+         hwDevType = hwConfig->device_type;
+-        RCLCPP_INFO_STREAM(
+-          logger_,
+-          "decoder " << decoder << " has hw accelerator: " << av_hwdevice_get_type_name(hwDevType));
+-      } else {
+-        RCLCPP_WARN_STREAM(logger_, "decoder " << decoder << " does not have hw acceleration!");
+       }
+-    } else {
+-      RCLCPP_INFO_STREAM(logger_, "decoder " << decoder << " has no hardware acceleration");
+     }
+-    // default
+     if (hwDevType != AV_HWDEVICE_TYPE_NONE) {
+       codecContext_->hw_device_ctx = hw_decoder_init(&hwDeviceContext_, hwDevType, logger_);
+       if (codecContext_->hw_device_ctx != NULL) {
+@@ -268,6 +270,9 @@
+     codecContext_->pkt_timebase = timeBase_;
+     std::stringstream ss;
+     for (const auto & kv : avOptions_) {
++      if (kv.first == "hwaccel") {
++        continue;
++      }
+       setAVOption(kv.first, kv.second);
+       ss << " " << kv.first << "=" << kv.second;
+     }
+@@ -324,6 +329,7 @@
+   }
+   const bool isAcc = swFrame_->format == hwPixFormat_;
+   if (isAcc) {
++    av_frame_unref(cpuFrame_);
+     int ret2 = av_hwframe_transfer_data(cpuFrame_, swFrame_, 0);
+     if (ret2 < 0) {
+       RCLCPP_WARN_STREAM(
