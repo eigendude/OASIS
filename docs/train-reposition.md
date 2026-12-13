@@ -1,5 +1,8 @@
 # Supervised checkerboard repositioning
 
+For the separate adaptive launch profile, recovery criteria and setup
+deadlines, see [Adaptive local repositioning](train-campaign.md).
+
 The ordinary run waits for a fresh press and release of A after READY.
 Preapproval covers one bounded session of at most five successful cycles.
 Station requires 300 ms in READY and a newer neutral input before confirming
