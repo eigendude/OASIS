@@ -12,6 +12,7 @@ import runpy
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 from unittest.mock import patch
 
 import pytest
@@ -69,3 +70,64 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     )
     assert detector.node_name == "checkerboard_detector_station"
     assert "image:=station/sd/image_raw" in detector.remap_rules
+
+
+def test_macbook_webcam_shares_raw_input_and_container() -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
+    with (
+        patch.dict(launch.__globals__, HOST_ID="macbook", ZONE_ID="macbook"),
+        patch.object(PerceptionDescriptions, "add_perception_components") as container,
+    ):
+        launch()
+    container.assert_called_once()
+    assert container.call_args.args[1] == "macbook"
+    nodes: list[ComposableNode] = container.call_args.args[2]
+    detector, renderer = [
+        get_composable_node_load_request(node, LaunchContext()) for node in nodes
+    ]
+    assert detector.plugin_name == "oasis_perception::PoseLandmarkerComponent"
+    assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
+    for request in (detector, renderer):
+        assert request.node_namespace == "/oasis/macbook/demo/macbook"
+        assert request.remap_rules == ["image:=/oasis/macbook/image_raw"]
+        assert any(
+            p.name == "use_intra_process_comms" and p.value.bool_value
+            for p in request.extra_arguments
+        )
+    params: dict[str, bool] = {p.name: p.value.bool_value for p in detector.parameters}
+    assert params["lazy_input"] and params["use_gpu"] and not params["use_lite_model"]
+    timing = {p.name: p.value.integer_value for p in renderer.parameters}
+    assert timing["presentation_delay_ms"] == 100
+    assert timing["max_pose_age_ms"] == 300
+    assert any(
+        p.name == "pose_image.enable_pub_plugins"
+        and "image_transport/raw" in p.value.string_array_value
+        for p in renderer.parameters
+    )
+
+
+def test_macbook_hallway_pose_relay() -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
+    namespace: str = "/oasis/macbook/demo/hallway"
+    node = Mock(wraps=launch.__globals__["Node"])
+    with patch.dict(
+        launch.__globals__, HOST_ID="macbook", ZONE_ID="macbook", Node=node
+    ):
+        launch()
+    actions = {
+        call.kwargs["executable"]: call.kwargs
+        for call in node.call_args_list
+        if call.kwargs.get("namespace") == namespace
+    }
+    pose = actions["pose_landmarker"]["parameters"][0]
+    assert pose["lazy_input"] and not pose["use_gpu"]
+    video = actions["republish"]
+    assert video["remappings"] == [("in", "pose_image"), ("out", "pose_image")]
+    params = video["parameters"][0]
+    assert params["in_transport"] == "compressed"
+    assert params["pose_image.enable_pub_plugins"] == [
+        "image_transport/h264",
+        "image_transport/h265",
+    ]

@@ -76,6 +76,16 @@ class PerceptionDescriptions:
         if not composable_nodes:
             return
 
+        load: LoadComposableNodes = LoadComposableNodes(
+            target_container=f"/{ROS_NAMESPACE}/perception_container_{container_id}",
+            composable_node_descriptions=composable_nodes,
+        )
+        if container_id == "macbook":
+            # The AVFoundation driver hosts the container. The load action
+            # waits for its service even when perception launches first.
+            ld.add_action(load)
+            return
+
         perception_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
             name=f"perception_container_{container_id}",
@@ -95,18 +105,59 @@ class PerceptionDescriptions:
             composable_node_descriptions=[],
         )
         ld.add_action(perception_container)
-        ld.add_action(
-            TimerAction(
-                period=0.5,
-                actions=[
-                    LoadComposableNodes(
-                        target_container=(
-                            f"/{ROS_NAMESPACE}/perception_container_{container_id}"
-                        ),
-                        composable_node_descriptions=composable_nodes,
-                    )
-                ],
-            )
+        ld.add_action(TimerAction(period=0.5, actions=[load]))
+
+    @staticmethod
+    def add_webcam_pose(composable_nodes: list[ComposableNode]) -> None:
+        namespace: str = "/oasis/macbook/demo/macbook"
+        # Both components consume the original BGR image with its capture stamp
+        image: str = "/oasis/macbook/image_raw"
+        composable_nodes.extend(
+            [
+                ComposableNode(
+                    namespace=namespace,
+                    package="oasis_perception_cpp",
+                    plugin="oasis_perception::PoseLandmarkerComponent",
+                    name="demo_pose_macbook",
+                    parameters=[
+                        {
+                            "lazy_input": True,
+                            "use_lite_model": False,
+                            "use_gpu": True,
+                        }
+                    ],
+                    remappings=[("image", image)],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                ),
+                ComposableNode(
+                    namespace=namespace,
+                    package="oasis_visualization",
+                    plugin="oasis_visualization::DepthPoseRenderer",
+                    name="webcam_pose_renderer",
+                    parameters=[
+                        {
+                            "presentation_delay_ms": 100,
+                            "max_pose_age_ms": 300,
+                            "pose_image.enable_pub_plugins": [
+                                "image_transport/raw",
+                                "image_transport/compressed",
+                                "image_transport/h264",
+                                "image_transport/h265",
+                            ],
+                            "pose_image.h264.encoder": "h264_videotoolbox",
+                            "pose_image.h264.encoder_av_options": "allow_sw:0,realtime:1",
+                            "pose_image.h264.cv_bridge_target_format": "bgr8",
+                            # Independent frames reduce Pi H.264 buffering and keep
+                            # a lost reference from stalling HEVC playback.
+                            "pose_image.h264.gop_size": 1,
+                            "pose_image.h265.gop_size": 1,
+                            "pose_image.h265.cv_bridge_target_format": "bgr8",
+                        }
+                    ],
+                    remappings=[("image", image)],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                ),
+            ]
         )
 
     #
