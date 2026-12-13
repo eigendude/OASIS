@@ -150,6 +150,7 @@ class Participant:
         self._inputs: tuple[Subscription[Any], ...] = tuple(
             self.streams[key] for key in REQUIRED
         ) + tuple(sub for key, sub in self.streams.items() if key not in REQUIRED)
+        self._capture_index: int = len(REQUIRED)
         self._wait = _rclpy.WaitSet(
             len(self._inputs), 0, 0, 0, 0, 0, node.context.handle
         )
@@ -165,14 +166,38 @@ class Participant:
         for sub in self._inputs:
             self._wait.add_subscription(sub.handle)
         self._wait.wait(int(POLL * 1e9))
-        for index, sub in enumerate(self._inputs):
-            if not self._wait.is_ready("subscription", index):
-                continue
-            pair: Any = sub.handle.take_message(sub.msg_type, True)
-            if pair is not None:
-                sub.callback(*pair)
-                if self.role and self.role.reason and not self.stopped:
-                    break
+        until: int = time.monotonic_ns() + int(POLL * 1e9)
+        for index in range(len(REQUIRED)):
+            self._take_ready(index)
+            if self.role and self.role.reason and not self.stopped:
+                return
+
+        # A slow sweep of recording-only topics can leave a fresh status
+        # queued until after its deadline. Always make progress on one ready
+        # capture stream, then yield to the lease checks if the poll budget
+        # is spent. Resume at the next stream to avoid starving late entries.
+        for _ in range(len(self._inputs) - len(REQUIRED)):
+            index = self._capture_index
+            self._capture_index += 1
+            if self._capture_index == len(self._inputs):
+                self._capture_index = len(REQUIRED)
+            if (
+                self._take_ready(index)
+                and self.role
+                and not self.stopped
+                and time.monotonic_ns() >= until
+            ):
+                break
+
+    def _take_ready(self, index: int) -> bool:
+        if not self._wait.is_ready("subscription", index):
+            return False
+        sub: Subscription[Any] = self._inputs[index]
+        pair: Any = sub.handle.take_message(sub.msg_type, True)
+        if pair is None:
+            return False
+        sub.callback(*pair)
+        return True
 
     def event(self, kind: str, **values: Any) -> None:
         if self.recording:

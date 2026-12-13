@@ -183,6 +183,18 @@ pin writer and idle `traction_state` and `conductor_state` instead.
 ## Capture and offline checks
 
 The driver's default root is `~/train-data/experiments/clear/sessions/`.
+On Station check for competing compilation and inspect callback gaps over
+a full window before admission. A single fresh sample can hide a recent
+overrun. Compare the source, DDS receipt and processing times in
+`samples.jsonl` if a stream times out. Keep all 250 ms limits unchanged.
+
+Both roles dispatch the required streams before servicing the recorder.
+During a lease the driver checks its 10 ms polling budget after each
+recording-only stream. On overrun it returns to supervision and resumes
+the other capture streams in rotation. A slow callback can still overrun
+this budget. DDS queues are finite. Check sequence gaps and observed
+times before interpreting a run.
+
 The bag writer runs in a separate process. It keeps five seconds before
 READY or an earlier terminal event, then records through four seconds
 after termination. `experiment.jsonl` retains sparse session and ownership
@@ -203,6 +215,7 @@ cd ~/Documents/oasis
 ROS2_DISTRO=lyrical tox
 ~/.local/state/oasis/train-prune/20261213T021611Z/test-originals.sh
 python3 -m pytest -q --rootdir=oasis_control oasis_control/integration/train_bag.py
+python3 -m pytest -q --rootdir=oasis_control oasis_control/integration/clear_dispatch.py
 python3 oasis_control/integration/isolated_traction.py
 python3 oasis_control/integration/isolated_clear.py
 ```
