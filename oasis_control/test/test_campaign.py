@@ -189,3 +189,30 @@ def test_full_campaign_counts_only_verified_cycles() -> None:
     assert phases.count("trial_complete") == 5 and phases.count("recovered") == 1
     assert phases.count("rest_verified") == 11
     assert not rig.frame()
+
+
+@pytest.mark.parametrize("leading", [0, 1])
+def test_matching_meter_bursts_preserve_scan_identity(leading: int) -> None:
+    plan: Campaign = Campaign("camera", "clear")
+    plan.active = True
+    for i in (leading, 1 - leading):
+        for j in range(4):
+            assert not plan.load_stop(
+                topics.METERS[i], j * 100_000_000, (0.23, 0.10)[i] + 0.01 * j
+            )
+    assert not plan._unsafe
+    assert [pair[0] for pair in plan._pairs] == [j * 100_000_000 for j in range(4)]
+    for j, (_, near, far, _) in enumerate(plan._pairs):
+        assert near == pytest.approx(0.23 + 0.01 * j)
+        assert far == pytest.approx(0.10 + 0.01 * j)
+
+
+@pytest.mark.parametrize("count", [2, 9])
+def test_missing_or_overflowing_meter_scan_prevents_retry(count: int) -> None:
+    plan: Campaign = Campaign("camera", "clear")
+    plan.active = True
+    for i in range(count):
+        plan.load_stop(topics.METERS[0], i * 40_000_000, 0.23)
+    if count == 2:
+        plan.load_stop(topics.METERS[1], 40_000_000, 0.1)
+    assert plan._unsafe and not plan.retry

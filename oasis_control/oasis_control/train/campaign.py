@@ -60,7 +60,9 @@ class Campaign(RoundTrip):
         self.cruising: bool = False
         self._tapered: bool = False
         self._unsafe: bool = False
-        self._pending: dict[str, tuple[int, float]] = {}
+        self._pending: dict[str, deque[tuple[int, float]]] = {
+            t: deque() for t in topics.METERS
+        }
         self._pairs: deque[tuple[int, float, float, float]] = deque(maxlen=LOAD_COUNT)
 
     def launch(self, now: int) -> str:
@@ -89,7 +91,8 @@ class Campaign(RoundTrip):
     def _begin(self, now: int) -> None:
         self.attempt += 1
         self.cruising = self._tapered = self.retry = self._unsafe = False
-        self._pending.clear()
+        for queue in self._pending.values():
+            queue.clear()
         self._pairs.clear()
         super()._begin(now)
         self.events[-1].update(attempt=self.attempt, launch_v=self.goal)
@@ -118,20 +121,29 @@ class Campaign(RoundTrip):
             return ""
         # Both ACS reports use the same scan header. Unlike a plot, a torque
         # decision may not interpolate, reuse or borrow a neighboring scan.
-        self._pending[topic] = (stamp, current)
-        if len(self._pending) == 2:
-            first, second = topics.METERS
-            a, station = self._pending[first]
-            b, far = self._pending[second]
-            if a == b:
-                if self._pairs and stamp - self._pairs[-1][0] > LOAD_GAP_NS:
-                    self._pairs.clear()
-                self._pairs.append((stamp, station, far, self.view.mm))
-                self._pending.clear()
-            else:
+        # DDS preserves order per writer, but the poller may drain several
+        # samples from one writer before taking the other. Keep unmatched
+        # scans until the opposite writer actually passes their timestamp.
+        stream: deque[tuple[int, float]] = self._pending[topic]
+        if len(stream) >= 8:
+            stream.popleft()
+            self._unsafe = True
+            self._pairs.clear()
+        stream.append((stamp, current))
+        left, right = (self._pending[key] for key in topics.METERS)
+        while left and right:
+            a, station = left[0]
+            b, far = right[0]
+            if a != b:
                 self._unsafe = True
                 self._pairs.clear()
-                del self._pending[first if a < b else second]
+                (left if a < b else right).popleft()
+                continue
+            if self._pairs and a - self._pairs[-1][0] > LOAD_GAP_NS:
+                self._pairs.clear()
+            self._pairs.append((a, station, far, self.view.mm))
+            left.popleft()
+            right.popleft()
         return ""
 
     def _stop_reason(self, visible: bool, now: int, measured: float) -> str:
