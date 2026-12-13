@@ -19,6 +19,9 @@ from oasis_control.traction.reservation import Intent
 from oasis_control.train.placement import FRESH_NS
 
 
+# Budget for isolated startup and camera checks before a campaign request.
+# This deadline never extends a lease, the confirmation or the motion budget.
+CAMPAIGN_STANDBY_NS: int = 900_000_000_000
 # The two-second dwell is evidence of readiness, never evidence of wheel speed
 SETTLE_SECONDS: float = 2.0
 # Near-zero differential voltage band in V, twice Station's 50 mV deadband

@@ -54,6 +54,7 @@ from oasis_control.train.clear import TARGET
 from oasis_control.train.clear import WAIT_NS
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
+from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
@@ -358,7 +359,8 @@ class Participant:
         return receive
 
     def _standby(self, now: int) -> None:
-        if now - self.began >= WAIT_NS:
+        limit: int = CAMPAIGN_STANDBY_NS if self.entry else WAIT_NS
+        if now - self.began >= limit:
             self.reason = "standby_timeout"
             return
         if now < self.next_check:

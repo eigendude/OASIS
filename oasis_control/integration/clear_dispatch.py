@@ -19,8 +19,11 @@ import pytest
 from oasis_control.nodes.clear_experiment import REPOSITION_INPUTS
 from oasis_control.nodes.clear_experiment import Participant
 from oasis_control.nodes.clear_experiment import _drive_loop
+from oasis_control.nodes.traction_endpoint import TractionEndpoint
 from oasis_control.train import topics
 from oasis_control.train.clear import REQUIRED
+from oasis_control.train.clear import WAIT_NS
+from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.reposition import MOTION
 
 
@@ -96,3 +99,38 @@ def test_defer_collection_only_during_reposition(enabled: bool, mode: str) -> No
         assert gc.isenabled() == enabled
     finally:
         (gc.enable if initial else gc.disable)()
+
+
+@pytest.mark.parametrize("entry", ["", "clear", "covered"])
+def test_standby_is_bounded_before_approval(entry: str) -> None:
+    participant = Participant.__new__(Participant)
+    participant.entry = entry
+    participant.reason = ""
+    participant.began = 10
+    limit: int = CAMPAIGN_STANDBY_NS if entry else WAIT_NS
+    assert CAMPAIGN_STANDBY_NS > WAIT_NS
+    participant.next_check = participant.began + limit + 1
+    participant._standby(participant.began + limit - 1)
+    assert not participant.reason
+    participant._standby(participant.began + limit)
+    assert participant.reason == "standby_timeout"
+
+
+def test_abandoned_campaign_drops_unused_permission() -> None:
+    endpoint = TractionEndpoint.__new__(TractionEndpoint)
+    control = Mock(session="", permitted=True)
+    endpoint.control = control
+    endpoint._standby_until = 100
+    endpoint.entry = ""
+    assert not endpoint._expire_standby(100)
+    endpoint.entry = "clear"
+    assert not endpoint._expire_standby(99)
+    control.session = "running"
+    assert not endpoint._expire_standby(100)
+    control.revoke.assert_not_called()
+    control.session = ""
+    assert endpoint._expire_standby(100)
+    control.revoke.assert_called_once_with("standby_timeout")
+    assert not control.limits.enabled
+    assert not control.limits.driver and not control.limits.supervisor
+    assert not endpoint._expire_standby(101)

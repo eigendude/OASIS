@@ -32,6 +32,7 @@ from oasis_control.traction.control import Command
 from oasis_control.traction.control import Control
 from oasis_control.traction.control import Limits
 from oasis_control.traction.control import Observation
+from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import SETTLE_SECONDS
 from oasis_control.train.initialization import Initialization
 from oasis_control.train.placement import PROMPTS
@@ -129,6 +130,7 @@ class TractionEndpoint:
             or self.control.limits.max_voltage != 3.0
         ):
             raise ValueError("Invalid campaign starting policy")
+        self._standby_until: int = time.monotonic_ns() + CAMPAIGN_STANDBY_NS
         self.initialization: Initialization = Initialization(
             period, preapproved=bool(batch)
         )
@@ -193,7 +195,22 @@ class TractionEndpoint:
             self.placement.last_fault,
         )
 
+    def _expire_standby(self, now: int) -> bool:
+        # An unused campaign can lose both standby writers before ACQUIRE.
+        # Drop the read-only policy's runtime privileges even in that case.
+        if (
+            self.entry
+            and self.control.limits.enabled
+            and not self.control.session
+            and now >= self._standby_until
+        ):
+            self.control.revoke("standby_timeout")
+            self.control.limits = Limits()
+            return True
+        return False
+
     def _receive(self, msg: TractionCommand, info: MessageInfo) -> None:
+        self._expire_standby(time.monotonic_ns())
         cmd: Command = decode(msg, info)
         if (
             self.control.receive(cmd, self._sample())
@@ -213,8 +230,9 @@ class TractionEndpoint:
 
     def tick(self) -> None:
         """Check expiry before any output refresh, even with ROS time paused."""
+        expired: bool = self._expire_standby(time.monotonic_ns())
         self.control.tick(self._sample())
-        if self.control.limits.enabled:
+        if expired or self.control.limits.enabled:
             self.publish()
 
     def publish(self) -> None:
