@@ -58,6 +58,7 @@ from oasis_control.train.grant import Grant
 from oasis_control.train.grant import purpose_matches
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import ZERO_VOLTS
+from oasis_control.train.lap import Dock
 from oasis_control.train.lap import Lap
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
@@ -499,7 +500,7 @@ class Participant:
         ):
             raise ValueError("Expected idle, enabled, healthy Station")
         plan: RoundTrip | None = (
-            Lap(fields[5])
+            (Dock(fields[5]) if self.entry == "clear" else Lap(fields[5]))
             if self.experiment == "lap"
             else (
                 Campaign(fields[5], self.entry)
@@ -659,8 +660,14 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     experiment: str = getattr(args, "experiment", "clear")
     batch: int = getattr(args, "auto_trials", None) or 0
     entry: str = getattr(args, "campaign_start", "")
-    if entry and (
-        entry not in ("covered", "clear") or batch != 5 or experiment != "reposition"
+    if (
+        entry
+        and experiment != "lap"
+        and (
+            entry not in ("covered", "clear")
+            or batch != 5
+            or experiment != "reposition"
+        )
     ):
         raise ValueError("A campaign requires reposition --auto-trials 5")
     if (
@@ -672,7 +679,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     # Use the existing Station reservation envelope. Each lap plan only
     # consumes one forward run and requires a second, purpose-bound record.
     if experiment == "lap":
-        batch, entry = 5, "covered"
+        batch, entry = 5, entry or "covered"
     approval: Path = args.approval.expanduser().absolute()
     if approval.exists():
         raise ValueError("Choose an unused approval path before starting either role")
@@ -741,7 +748,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                 if (
                     participant.reason
                     != (
-                        Lap.success
+                        (Dock.success if entry == "clear" else Lap.success)
                         if experiment == "lap"
                         else (
                             "repositioned"

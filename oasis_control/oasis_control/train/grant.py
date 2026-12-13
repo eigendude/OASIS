@@ -142,16 +142,18 @@ def _purpose(line: str) -> str:
     from oasis_control.train.lap import LAP_NS
     from oasis_control.train.lap import RUN_V
     from oasis_control.train.reposition import FORWARD
+    from oasis_control.train.reposition import LEG_NS
 
-    return f"lap-v2 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
+    if line.split()[6:7] == ["clear"]:
+        return f"dock-v1 clear forward 1 {FORWARD} {LEG_NS} {line}"
+    return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 
 def issue_lap(root: Path, grant: Grant, now: int) -> None:
     """Publish a single-circuit plan before enabling the pinned clients."""
     private_directory(root)
     Grant.parse(grant.line, grant.epoch, now)
-    if grant.entry != "covered":
-        raise ValueError("Require a covered standing start")
+
     path: Path = root / (grant.epoch + ".lap")
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
         raise FileExistsError("Epoch already authorized")

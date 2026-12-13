@@ -30,6 +30,7 @@ from oasis_control.train.grant import Grant
 from oasis_control.train.grant import accept
 from oasis_control.train.grant import issue_lap
 from oasis_control.train.grant import purpose_matches
+from oasis_control.train.lap import Dock
 from oasis_control.train.lap import Lap
 from oasis_control.train.lap import Route
 from oasis_control.train.record import Record
@@ -57,6 +58,7 @@ class Circuit(Trial):
                     "stamp_ns": stamp,
                     "recording": True,
                     "fingerprint": stamp,
+                    "rail_version": 1,
                     "x": self.rear,
                     "mm": None if self.rear is None else self.rear * 0.4 - 120,
                     "front_x": self.front,
@@ -261,3 +263,33 @@ def test_far_cutout_does_not_advance_section() -> None:
                 if i == len(scans) and key == topics.METERS[1]
                 else ""
             )
+
+
+@pytest.mark.parametrize("supervising", [False, True])
+def test_dock_only(supervising: bool) -> None:
+    t = Circuit(supervising)
+    t.plan = Dock("camera")
+    t.role = Clearance(supervising, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.front = 541
+    t.rear = None
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.start()
+    for x in (532, 502, 471, 438, 398, 378, 346):
+        t.front = x
+        t.frame()
+    t.data[topics.CHECKERBOARD]["data"] = False
+    assert all(not r.voltage for r in t.frame())
+    t.front = 312
+    t.status.update(
+        requested_voltage=0,
+        limited_voltage=0,
+        ramped_voltage=0,
+        duty_cycle=0,
+        measured_voltage=0,
+    )
+    for _ in range(30):
+        t.frame()
+    assert t.plan.vote and not t.role.reason, t.role.reason
+    t.plan.agreed = True
+    t.frame()
+    assert t.role.reason == "docked"

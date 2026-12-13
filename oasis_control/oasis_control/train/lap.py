@@ -19,6 +19,7 @@ from typing import Any
 from oasis_control.train import topics
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.reposition import FORWARD
+from oasis_control.train.reposition import LEG_NS
 from oasis_control.train.reposition import LOAD_GAP_NS
 from oasis_control.train.reposition import LOAD_LIMIT
 from oasis_control.train.reposition import MARGIN
@@ -54,6 +55,8 @@ class LapView(View):
         self.leftmost: int = 640
 
     def _point(self, m: dict[str, Any], locked: bool) -> str:
+        if m.get("rail_version") != 1:
+            return "wrong_landmark"
         if not self.away and not self.approach:
             if self.allow_exit and self.x <= 90 and m["x"] is None and m["mm"] is None:
                 self.away = True
@@ -304,5 +307,75 @@ class Lap(RoundTrip):
             self.until = now + STOP_NS
             self._enter("arrival_stop", now)
         elif self.entered and self.view.x < 245:
+            return "missed_arrival"
+        return ""
+
+
+class DockView(LapView):
+    """Use only the front platform from an independently verified right stop."""
+
+    def _point(self, m: dict[str, Any], locked: bool) -> str:
+        if m.get("rail_version") != 1:
+            return "wrong_landmark"
+        return View._point(self, {"x": m["front_x"], "mm": m["front_mm"]}, locked)
+
+
+class Dock(Lap):
+    """Finish an interrupted approach. This can never earn a completed lap."""
+
+    success: str = "docked"
+
+    def __init__(self, writer: str) -> None:
+        super().__init__(writer)
+        self.start_clear = True
+        self.view = DockView(writer)
+
+    def launch(self, now: int) -> str:
+        if not 480 <= self.view.x <= 565:
+            return "unknown_approach_pose"
+        self.view.approach = self.view.stamp
+        issue: str = RoundTrip.launch(self, now)
+        if not issue:
+            self.began = now
+            self.until = now + LEG_NS
+        return issue
+
+    def observe(
+        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
+    ) -> str:
+        issue: str = self.expired(now)
+        if issue or not self.view.recording:
+            return issue or "camera_not_recording"
+        if not self._within_limits(s):
+            return "outside_leg_limits"
+        delta: float = self.origin - self.view.mm
+        if delta < self.progress - PROGRESS_MM or delta > 115 or self.view.x < 236:
+            return "outside_approach"
+        self.progress = max(self.progress, delta)
+        if self.hold:
+            if visible:
+                return "unstable_board"
+            powered: bool = bool(
+                s["requested_voltage"] or s["ramped_voltage"] or s["duty_cycle"]
+            )
+            return self._settle(s, visible, board_ns, now, wall, powered, delta)
+        if s["ramped_voltage"] > (now - self.began) * 1e-9 + MARGIN:
+            return "excessive_slew"
+        if s["duty_cycle"]:
+            self.active = True
+        if self.active and not s["requested_voltage"]:
+            return "unexpected_zero"
+        if not self.active and delta > PROGRESS_MM:
+            return "motion_before_output"
+        self.loaded = self.loaded or s["measured_voltage"] >= 1.5
+        if now - self.began >= START_NS and s["measured_voltage"] < 1.5:
+            return "traction_voltage_lost"
+        if not visible:
+            if not self.active or delta < 5 or self.view.x > 455:
+                return "unexpected_board"
+            self.hold = True
+            self.until = now + STOP_NS
+            self._enter("dock_stop", now)
+        elif self.view.x < 300:
             return "missed_arrival"
         return ""
