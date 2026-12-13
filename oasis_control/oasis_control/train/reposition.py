@@ -127,6 +127,7 @@ class RoundTrip:
             raise ValueError("Need a camera and zero to five preapproved trials")
         self.batch: int = batch
         self.view: View = View(writer)
+        self.start_clear: bool = False
         self.trial: int = 1
         self.phase: str = "positioning"
         self.forward: bool = True
@@ -149,10 +150,22 @@ class RoundTrip:
         self.events: list[dict[str, Any]] = []
 
     @property
-    def target(self) -> float:
-        if self.hold:
-            return 0.0
+    def goal(self) -> float:
         return FORWARD if self.forward else REVERSE
+
+    @property
+    def target(self) -> float:
+        return 0.0 if self.hold else self.goal
+
+    @property
+    def final_vote(self) -> bool:
+        return not self.forward and self.trial >= self.batch
+
+    def _allowed(self, request: float) -> bool:
+        return request in (0, self.goal)
+
+    def _stop_reason(self, visible: bool, now: int, measured: float) -> str:
+        return ""
 
     def _enter(self, phase: str, now: int) -> None:
         self.phase = phase
@@ -220,13 +233,13 @@ class RoundTrip:
         if fail or not self.view.recording:
             return fail or "camera_not_recording"
         sign: int = 1 if self.forward else -1
-        goal: float = FORWARD if self.forward else REVERSE
+        goal: float = self.goal
         request: float = s["requested_voltage"]
         ramp: float = s["ramped_voltage"]
         measured: float = s["measured_voltage"]
         elapsed: int = now - self.since
         if (
-            request not in (0, goal)
+            not self._allowed(request)
             or not math.isclose(s["limited_voltage"], request, abs_tol=1e-7)
             or not 0 <= sign * ramp <= abs(goal) + 1e-6
             or not math.isclose(
@@ -255,6 +268,8 @@ class RoundTrip:
                 self.hold = True
                 self.until = now + STOP_NS
                 self._enter("clear_stop" if self.forward else "placed_stop", now)
+            elif self.active and request:
+                return self._stop_reason(visible, now, measured)
             elif self.active and not request:
                 # Status and visibility are independent DDS streams. Never
                 # renew a moving setpoint on an unexplained loss of output
@@ -263,6 +278,20 @@ class RoundTrip:
                 return "motion_before_output"
             return ""
         powered: bool = bool(request or ramp or s["duty_cycle"])
+        return self._settle(s, visible, board_ns, now, wall, powered, delta)
+
+    def _settle(
+        self,
+        s: dict[str, Any],
+        visible: bool,
+        board_ns: int,
+        now: int,
+        wall: int,
+        powered: bool,
+        delta: float,
+    ) -> str:
+        elapsed: int = now - self.since
+        measured: float = s["measured_voltage"]
         if visible != self.forward:
             # At the return edge a single clear report can arrive after
             # zero duty while the car coasts into view. Keep zero latched.
@@ -304,10 +333,16 @@ class RoundTrip:
                 return "placement_drift"
             self.boundary = self.view.mm
         if not self.vote:
-            self.vote = f"{self.trial}-{self.phase}"
+            self.vote = self._vote_name()
             self._enter("rest_verified", now)
         if not self.agreed or self.await_release:
             return ""
+        return self._advance(now)
+
+    def _vote_name(self) -> str:
+        return f"{self.trial}-{self.phase}"
+
+    def _advance(self, now: int) -> str:
         if not self.forward:
             self._enter("trial_complete", now)
             if self.trial >= max(1, self.batch):

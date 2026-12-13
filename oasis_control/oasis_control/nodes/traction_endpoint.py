@@ -119,6 +119,16 @@ class TractionEndpoint:
             or period < SETTLE_SECONDS
         ):
             raise ValueError("Invalid preapproved session limits")
+        self.entry: str = node.declare_parameter(
+            "autonomy.campaign_start", "", ParameterDescriptor(read_only=True)
+        ).value
+        if self.entry and (
+            self.entry not in ("clear", "covered")
+            or batch != 5
+            or not self.control.limits.enabled
+            or self.control.limits.max_voltage != 3.0
+        ):
+            raise ValueError("Invalid campaign starting policy")
         self.initialization: Initialization = Initialization(
             period, preapproved=bool(batch)
         )
@@ -149,6 +159,13 @@ class TractionEndpoint:
         stamp: int = self.motor.motor_feedback_ns
         return stamp > 0 and 0 <= wall_ns - stamp < TIMEOUT_NS
 
+    def _placement(self, now: int) -> int:
+        # Clear entry authorizes only the initial recovery. Once output
+        # starts, stable placement again requires an obscured board.
+        return self.placement.evidence(
+            now, visible=self.entry == "clear" and not self.initialization.running
+        )
+
     def _sample(self) -> Observation:
         now: int = time.monotonic_ns()
         wall: int = time.time_ns()
@@ -165,9 +182,7 @@ class TractionEndpoint:
                 unavailable = "feedback_stale"
             elif self.control.session and not self.placement.fresh(now):
                 unavailable = "placement_stream_timeout"
-        self.initialization.evidence(
-            self.placement.evidence(now), self.motor.motor_voltage
-        )
+        self.initialization.evidence(self._placement(now), self.motor.motor_voltage)
         return Observation(
             now,
             wall,
@@ -220,6 +235,17 @@ class TractionEndpoint:
                 f"Traction status failed: {error}", throttle_duration_sec=5.0
             )
 
+        finally:
+            if (
+                self.entry
+                and self.initialization.consumed
+                and self.control.limits.enabled
+            ):
+                # The serialized conductor already revoked the lease and stopped.
+                # Discard both identities and reject any later requests without
+                # restarting the process or touching manual control or the latch.
+                self.control.limits = Limits()
+
     def snapshot(self) -> TractionStatus:
         control: Control = self.control
         msg: TractionStatus = TractionStatus()
@@ -231,11 +257,13 @@ class TractionEndpoint:
         )
         msg.phase = self.initialization.phase
         msg.prompt = PROMPTS.get(msg.phase, "")
+        if self.entry == "clear" and msg.phase == "positioning":
+            msg.prompt = "Checking the clear starting pose. Keep controls neutral."
         if self.initialization.preapproved and msg.phase == "ready":
             msg.prompt = "LEGO AI is READY for one approved session. Keep controls neutral. B stops."
         if control.session:
             msg.operator_address = self.initialization.operator
-            msg.placement_stable = bool(self.placement.evidence(time.monotonic_ns()))
+            msg.placement_stable = bool(self._placement(time.monotonic_ns()))
         msg.mode = self.station.mode
         msg.estop = self.station.estop
         msg.awaiting_neutral = self.station.awaiting_neutral

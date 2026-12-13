@@ -50,6 +50,12 @@ def _parser() -> argparse.ArgumentParser:
         experiment.add_argument(
             "--mode", choices=("disconnected", "live"), required=True
         )
+        experiment.add_argument(
+            "--campaign-start",
+            choices=("covered", "clear"),
+            default="",
+            help="Adaptive five-trip campaign from a camera-verified board state",
+        )
         experiment.add_argument("--approval", required=True, type=Path)
         if role == "test":
             experiment.add_argument("--motor", required=True)

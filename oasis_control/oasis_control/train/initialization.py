@@ -75,6 +75,10 @@ class Initialization:
         self._reserved_wall: int = 0
         self._interrupted: bool = False
 
+    @property
+    def consumed(self) -> bool:
+        return self.preapproved and self._consumed
+
     def _enter(self, phase: str, reason: str, now: int, wall: int) -> None:
         self.phase = phase
         self._sequence += 1
@@ -121,7 +125,7 @@ class Initialization:
             self._interrupted = self.exclusive
 
     def evidence(self, condition: int, voltage: float) -> None:
-        """Nonzero condition identifies one uninterrupted occlusion."""
+        """Nonzero condition identifies one uninterrupted starting board state."""
         if condition != self._condition:
             self._since = None
             self._interrupted = self.exclusive
@@ -137,7 +141,7 @@ class Initialization:
             and now - self._reserved_ns >= 120_000_000_000
         ):
             return "session_timeout"
-        if self.preapproved and self._consumed:
+        if self.consumed:
             return "authorization_consumed"
         if now >= self._deadline:
             self._since = None

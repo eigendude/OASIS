@@ -47,6 +47,7 @@ from oasis_control.ros.traction_client import TractionClient
 from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train import session
 from oasis_control.train import topics
+from oasis_control.train.campaign import Campaign
 from oasis_control.train.clear import COMMAND
 from oasis_control.train.clear import REQUIRED
 from oasis_control.train.clear import TARGET
@@ -103,7 +104,9 @@ class Participant:
         prefix: str = "",
         experiment: str = "clear",
         batch: int = 0,
+        entry: str = "",
     ) -> None:
+        self.entry: str = entry
         self.experiment: str = experiment
         self.batch: int = batch
         self.voted: str = ""
@@ -387,6 +390,9 @@ class Participant:
         line: str = self.approval.read_text().strip()
         fields: list[str] = line.split()
         reposition: bool = self.experiment == "reposition"
+        if self.entry:
+            if not fields or fields.pop() != self.entry:
+                raise ValueError("Approval does not match campaign entry")
         if len(fields) != (6 if reposition else 4) or fields[:2] != [
             self.experiment,
             self.mode,
@@ -429,6 +435,10 @@ class Participant:
                 "autonomy.settle_seconds": 2.0,
                 "use_sim_time": False,
             }
+            if self.entry:
+                self.expected.update(
+                    {"autonomy.campaign_start": self.entry, "autonomy.max_voltage": 3.0}
+                )
             self.parameters = self.node.create_client(
                 GetParameters,
                 endpoint.node_namespace.rstrip("/")
@@ -463,7 +473,9 @@ class Participant:
         ):
             raise ValueError("Expected idle, enabled, healthy Station")
         plan: RoundTrip | None = (
-            RoundTrip(self.batch, fields[5]) if reposition else None
+            Campaign(fields[5], self.entry)
+            if self.entry
+            else RoundTrip(self.batch, fields[5]) if reposition else None
         )
         self.role = Clearance(self.supervising, driver, supervisor, now, plan)
         self.approved = line
@@ -499,7 +511,7 @@ class Participant:
             self.voted = stem
             supervisor.touch(exist_ok=False)
             plan.agreed = True
-            plan.await_release = not plan.forward and plan.trial >= plan.batch
+            plan.await_release = plan.final_vote
         else:
             if self.voted != stem:
                 self.voted = stem
@@ -610,6 +622,11 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     supervising: bool = args.action == "supervise"
     experiment: str = getattr(args, "experiment", "clear")
     batch: int = getattr(args, "auto_trials", None) or 0
+    entry: str = getattr(args, "campaign_start", "")
+    if entry and (
+        entry not in ("covered", "clear") or batch != 5 or experiment != "reposition"
+    ):
+        raise ValueError("A campaign requires reposition --auto-trials 5")
     if (
         experiment not in ("clear", "reposition")
         or not 0 <= batch <= 5
@@ -649,6 +666,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         {
                             "purpose": experiment,
                             "auto_trials": batch,
+                            "campaign_start": entry,
                             "mode": args.mode,
                             "motor_ids": [args.motor],
                             "wagons_in_order": [args.wagon],
@@ -668,6 +686,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         prefix,
                         experiment,
                         batch,
+                        entry,
                     )
                     _drive_loop(participant, executor, lambda: interrupted)
                 finally:

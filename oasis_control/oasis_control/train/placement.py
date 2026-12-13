@@ -29,7 +29,7 @@ PROMPTS: dict[str, str] = {
 
 
 class Placement:
-    """Continuity is identified by the first hidden publication in a run."""
+    """Identify uninterrupted board states from fresh, distinct publications."""
 
     def __init__(self) -> None:
         self.faults: int = 0
@@ -40,6 +40,7 @@ class Placement:
         self._source: int = 0
         self._writer: bytes = b""
         self._deadline: int = 0
+        self._visible: bool = False
         self._first: int = 0
         self._count: int = 0
 
@@ -71,16 +72,16 @@ class Placement:
         self._source = source_ns
         self._writer = writer
         self._deadline = now_ns + FRESH_NS - age
-        if visible:
+        if not self._count or visible != self._visible:
+            self._first = source_ns
+            self._visible = visible
             self._count = 0
-        else:
-            if not self._count:
-                self._first = source_ns
-            self._count += 1
+        self._count += 1
 
-    def evidence(self, now_ns: int) -> int:
+    def evidence(self, now_ns: int, *, visible: bool = False) -> int:
         if (
             self.fresh(now_ns)
+            and self._visible == visible
             and self._count >= MIN_FRAMES
             and self._source - self._first >= STABLE_NS
         ):

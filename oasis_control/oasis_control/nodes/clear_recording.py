@@ -31,6 +31,8 @@ from oasis_control.ros.train_bag import read_bag
 from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train import session
 from oasis_control.train.analysis import derive
+from oasis_control.train.campaign import CRUISE
+from oasis_control.train.campaign import LAUNCH
 from oasis_control.train.clear import COMMAND
 from oasis_control.train.clear import MOVE_NS
 from oasis_control.train.clear import TARGET
@@ -97,6 +99,12 @@ class ClearRecording:
             self.settings["topics"][MOTION] = "std_msgs/msg/String"
             self.settings.update(
                 target_v=FORWARD, reverse_v=REVERSE, movement_limit_ns=LEG_NS
+            )
+        if metadata.get("campaign_start"):
+            self.settings.update(
+                reverse_search_v=[-v for v in LAUNCH],
+                cruise_v=-CRUISE,
+                initial_recovery=metadata["campaign_start"] == "clear",
             )
         session.save(path, self.settings)
         self.buffer: deque[Sample] = deque()

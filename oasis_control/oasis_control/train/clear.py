@@ -251,8 +251,7 @@ class Clearance:
                 self.supervising
                 and self.plan
                 and self.plan.vote
-                and not self.plan.forward
-                and self.plan.trial >= self.plan.batch
+                and self.plan.final_vote
                 and self.plan.agreed
                 and status["stop_reason"] == "release"
                 and not status["session"]
@@ -293,8 +292,7 @@ class Clearance:
                 self.stop("authorization_lost")
             else:
                 if self.plan:
-                    self._round_trip(status, now, rec.received_ns)
-                    if not self.reason and rec.topic in topics.METERS:
+                    if rec.topic in topics.METERS:
                         issue = self.plan.load_stop(
                             rec.topic,
                             self.inputs.stamps[rec.topic],
@@ -302,6 +300,8 @@ class Clearance:
                         )
                         if issue:
                             self.stop(issue)
+                            return
+                    self._round_trip(status, now, rec.received_ns)
                 elif self.inputs.visible:
                     self.stop(
                         "checkerboard_clear" if self.running else "placement_lost"
@@ -317,7 +317,9 @@ class Clearance:
             self.stop("unapproved_motion")
             return
         resting: bool = bool(
-            self.inputs.board.evidence(now)
+            self.inputs.board.evidence(
+                now, visible=bool(self.plan and self.plan.start_clear)
+            )
             and not self.inputs.missing(now)
             and self.inputs.clear
             and status["mode"] == "free"
