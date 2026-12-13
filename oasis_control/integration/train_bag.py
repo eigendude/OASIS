@@ -25,6 +25,7 @@ from rosidl_runtime_py.utilities import get_message
 from oasis_control.nodes.train_observer_node import subscribe
 from oasis_control.ros.train_bag import TrainBag
 from oasis_control.ros.train_bag import read_bag
+from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train import topics
 from oasis_control.train.record import Record
 
@@ -46,16 +47,22 @@ def test_observer_only_subscribes_and_writes_native_samples(tmp_path: Path) -> N
     )
     try:
         subscribe(cast(Node, node), bag)
-        assert len(node.create_subscription.call_args_list) == len(topics.TOPICS)
+        selected: dict[str, str] = capture_topics()
+        assert selected.keys() - {topics.STATUS} == topics.TOPICS.keys()
+        assert len(node.create_subscription.call_args_list) == len(selected)
         for call in node.create_subscription.call_args_list:
             cls, topic, callback, qos = call.args
             assert call.kwargs["raw"]
-            assert cls is get_message(topics.TOPICS[topic])
+            assert cls is get_message(selected[topic])
             sample: Any = cls()
             if topic == topics.TRACTION:
                 sample.input_stamp_ns = stamp - 50
                 sample.requested_command = -0.5
                 sample.reverse = True
+            if topic == topics.STATUS:
+                sample.owner = "autonomous"
+                sample.requested_voltage = -2.5
+                sample.ramped_voltage = -0.25
             callback(serialize_message(sample), info)
         # Simulate losing power after a raw write but before its receipt
         bag.writer.write(
@@ -67,7 +74,7 @@ def test_observer_only_subscribes_and_writes_native_samples(tmp_path: Path) -> N
         bag.close()
 
     records: list[Record] = list(read_bag(path))
-    assert [record.topic for record in records[:-1]] == list(topics.TOPICS)
+    assert [record.topic for record in records[:-1]] == list(selected)
     assert all(
         record.source_ns == stamp
         and record.dds_received_ns == stamp + 123
@@ -81,5 +88,10 @@ def test_observer_only_subscribes_and_writes_native_samples(tmp_path: Path) -> N
     assert state.message["input_stamp_ns"] == stamp - 50
     assert state.message["requested_command"] == -0.5
     assert state.message["reverse"]
+    if topics.STATUS in selected:
+        status: Record = next(r for r in records if r.topic == topics.STATUS)
+        assert status.message["owner"] == "autonomous"
+        assert status.message["requested_voltage"] == -2.5
+        assert status.message["ramped_voltage"] == -0.25
     assert records[-1].source_ns is None
     assert records[-1].message == {"data": True}
