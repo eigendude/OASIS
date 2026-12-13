@@ -95,8 +95,9 @@ YAML
 ```
 
 While physically isolated, verify a single conductor, E-stop inactive,
-neutral controls, zero duty and fresh near-zero measured voltage. A restart
-loses an in-memory E-stop. Never use a restart to clear one. On this Station,
+neutral controls, zero duty and fresh near-zero measured voltage. The
+[restart guard](train-restart.md) retains stops across service changes.
+Never use a restart to clear one. On this Station,
 the existing unit sources `OASIS_ENV`. Inspect the unit before using this
 temporary override. Preserve its remappings, normal polarity and discovery.
 

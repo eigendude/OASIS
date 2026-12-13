@@ -10,13 +10,33 @@ mode routing remain in their existing control path.
 
 ## Entry and verification
 
-Use the [isolated maintenance checks](train-clear.md) before changing the
-conductor policy. Verify physical isolation of both feeders before a restart,
-no E-stop, a single conductor, zero PWM before forward initialization and
-fresh zero feedback. A read-only policy pins the two real DDS identities.
-An expired writer pair cannot be replaced by starting new clients alone.
-Never force a matching identity, hot-reload the conductor, or treat zero
-voltage as evidence of physical disconnection.
+Prefer the [persistent Station procedure](train-restart.md). A private
+`autonomy.grant_directory` is configured once with startup autonomy off,
+no fixed writers, and the standard two-second dwell. The operator's
+bounded authority is separate from the conductor's lifetime. Do not
+change a running policy, synthesize a writer identity or use this path
+to clear E-stop. Physical output remains subject to qualification.
+
+Before issuing a grant, obtain the current idle epoch, warm the camera,
+confirm a stable calibrated pose, fresh streams, neutral input, no fault
+or lease, zero feedback and enough time for the whole recording. Start
+both standby roles using the same `--approval "$INBOX/$EPOCH.active"`
+and distinct fresh writers. On Station, call `train.grant.issue` from
+the trusted local orchestrator with a `Grant` bound to that epoch, the
+exact driver, supervisor and camera GIDs, mode, entry and Station's
+monotonic time plus at most 15 seconds. Do not issue before standby.
+The conductor alone claims the pending file. Both roles check the active
+record against running status. A late request cannot extend a lease.
+End both clients and verify revocation and fresh zero before replacing
+them. Retired files do not authorize another epoch. No restart or
+feeder change is needed just to replace these clients.
+
+### Legacy fixed policy
+
+For an older deployment only, follow the [isolated checks](train-clear.md).
+This path pins the two DDS identities at startup. Do not combine it with
+the grant directory. The fixed-policy examples below do not apply to
+a persistent conductor.
 
 Use a new private directory and separate driver and supervisor processes as
 in the ordinary procedure. Both must specify the same entry. For example,
@@ -109,7 +129,7 @@ Station output independently.
 
 After revocation, a consumed campaign discards the two identities. An
 unused campaign also loses runtime privileges at its setup deadline.
-Withdraw the approval, remove the temporary campaign startup override,
+For the legacy policy only, withdraw approval, remove the temporary override,
 reload the service manager and verify the actual running status, including
 `enabled=false`, no writers, lease or permit, and zero output. The service
 manager reload only changes the next launch. If the running conductor still

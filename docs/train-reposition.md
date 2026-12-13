@@ -13,6 +13,10 @@ B stays the operator E-stop toggle. AI can only engage the latch.
 With a reservation, deliberate manual input aborts. Normal controls return
 through the existing neutral interlock. Never use a restart to clear E-stop.
 
+For successive campaigns use [persistent grants](train-campaign.md).
+The temporary service overrides below apply only to older fixed policies.
+Use the [restart qualification procedure](train-restart.md) for maintenance.
+
 ## Limits and evidence
 
 Use the rebuilt reference car and the calibrated Station straight.

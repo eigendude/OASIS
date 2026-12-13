@@ -56,7 +56,9 @@ recognized controller in every phase.
 | `train watch`, `train mark` | Observe and annotate. The live watch prints phase prompts and saves transition records. |
 
 No client service can clear E-stop. Calling the stop service again leaves
-it latched. The latch is in process memory. A conductor restart loses it.
+it latched. The [restart guard](train-restart.md) starts inhibited after
+a latched stop, unclean exit or unknown previous state. Only the operator
+can clear a latch through a fresh B edge followed by neutral controls.
 An old Station without the new service cannot acknowledge `train estop`.
 
 ## Interface and ownership
