@@ -37,6 +37,7 @@ from oasis_control.train.clear import COMMAND
 from oasis_control.train.clear import MOVE_NS
 from oasis_control.train.clear import TARGET
 from oasis_control.train.incidents import Thresholds
+from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.passages import DEFAULT_DEBOUNCE
 from oasis_control.train.passages import DEFAULT_GAP_NS
 from oasis_control.train.record import encode
@@ -72,8 +73,9 @@ def _write(
     bag: TrainBag = TrainBag(path / "telemetry", experiment=True, motion=motion)
     try:
         ready.set()
-        # The longest authorized positioning period is five minutes
-        while (batch := queue.get(timeout=360)) is not None:
+        # The writer starts before standby and up to five minutes of positioning.
+        idle = 360 + CAMPAIGN_STANDBY_NS / 1e9
+        while (batch := queue.get(timeout=idle)) is not None:
             for item in batch:
                 bag.write(*item)
     finally:

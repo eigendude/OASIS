@@ -51,6 +51,9 @@ from oasis_control.train.campaign import CRUISE
 from oasis_control.train.clear import COMMAND
 from oasis_control.train.clear import REQUIRED
 from oasis_control.train.clear import TARGET
+from oasis_control.train.grant import ADMISSION_NS
+from oasis_control.train.grant import Grant
+from oasis_control.train.grant import issue
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import REVERSE
@@ -65,13 +68,20 @@ def client(path: Path, role: str, prefix: str, batch: int | None) -> None:
     """Give each role its own interpreter and executor, as on Station."""
     if not prefix.startswith("/clear_sim_") or os.environ["ROS_DOMAIN_ID"] != "187":
         raise RuntimeError("Expected isolated ROS graph")
+    approval: Path = path / "approval"
+    if batch == 5 and os.environ.get("OASIS_SIM_LOCAL"):
+        deadline: float = time.monotonic() + 30
+        while not (path / "epoch").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        approval = path / ((path / "epoch").read_text() + ".active")
     args: Namespace = Namespace(
         action=role,
         experiment="clear" if batch is None else "reposition",
         auto_trials=batch,
         campaign_start="clear" if batch == 5 else "",
         mode="disconnected",
-        approval=path / "approval",
+        approval=approval,
         data_dir=path,
         motor="simulated",
         wagon="fixture",
@@ -134,26 +144,33 @@ def simulate(
     # Includes interpreter startup, discovery and post-run derivation
     campaign: bool = batch == 5
     deadline: float = time.monotonic() + (175 if campaign else 90)
-    while not all(event(path, r, "standby") for r in roles):
+    local: bool = campaign and bool(os.environ.get("OASIS_SIM_LOCAL"))
+    while not local and not all(event(path, r, "standby") for r in roles):
         assert all(p.is_alive() for p in processes) and time.monotonic() < deadline
         time.sleep(0.05)
-    driver, supervisor = (event(path, r, "standby")["gid"] for r in roles)
+    driver, supervisor = (event(path, r, "standby").get("gid", "") for r in roles)
     approval: Path = path / "approval"
     node: Node = Node(
         "station",
         namespace=prefix + "/oasis/station",
-        parameter_overrides=[
-            Parameter("autonomy.enabled", value=True),
-            Parameter(
-                "autonomy.max_voltage",
-                value=3.0 if campaign else TARGET if batch is None else abs(REVERSE),
-            ),
-            Parameter("autonomy.immediate_zero", value=batch is not None),
-            Parameter("autonomy.batch_limit", value=batch or 0),
-            Parameter("autonomy.campaign_start", value="clear" if campaign else ""),
-            Parameter("autonomy.driver_gid", value=driver),
-            Parameter("autonomy.supervisor_gid", value=supervisor),
-        ],
+        parameter_overrides=(
+            [Parameter("autonomy.grant_directory", value=str(path))]
+            if local
+            else [
+                Parameter("autonomy.enabled", value=True),
+                Parameter(
+                    "autonomy.max_voltage",
+                    value=(
+                        3.0 if campaign else TARGET if batch is None else abs(REVERSE)
+                    ),
+                ),
+                Parameter("autonomy.immediate_zero", value=batch is not None),
+                Parameter("autonomy.batch_limit", value=batch or 0),
+                Parameter("autonomy.campaign_start", value="clear" if campaign else ""),
+                Parameter("autonomy.driver_gid", value=driver),
+                Parameter("autonomy.supervisor_gid", value=supervisor),
+            ]
+        ),
     )
     executor.add_node(node)
     motor: SimulatedMotor = SimulatedMotor()
@@ -166,6 +183,14 @@ def simulate(
     endpoint: TractionEndpoint = TractionEndpoint(
         node, station, cast(StationManager, motor)
     )
+    if local:
+        assert not endpoint.control.limits.enabled
+        (path / "tmp-epoch").write_text(endpoint.control.epoch)
+        (path / "tmp-epoch").rename(path / "epoch")
+        while not all(event(path, r, "standby") for r in roles):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        driver, supervisor = (event(path, r, "standby")["gid"] for r in roles)
     assert station.initialize()
     station._joysticks["pad"] = "game.controller.default"
     node.create_timer(0.05, endpoint.tick)
@@ -285,7 +310,20 @@ def simulate(
         discover: float = time.monotonic() + 7
         while time.monotonic() < discover:
             executor.spin_once(timeout_sec=0.005)
-        if batch is None:
+        if local:
+            (camera,) = node.get_publishers_info_by_topic(prefix + MOTION)
+            now_ns: int = time.monotonic_ns()
+            grant: Grant = Grant(
+                station.control.epoch,
+                now_ns + ADMISSION_NS,
+                "disconnected",
+                driver,
+                supervisor,
+                bytes(camera.endpoint_gid).hex(),
+                "clear",
+            )
+            issue(path, grant, now_ns)
+        elif batch is None:
             approval.write_text(f"clear disconnected {driver} {supervisor}")
         else:
             (camera,) = node.get_publishers_info_by_topic(prefix + MOTION)
@@ -297,6 +335,32 @@ def simulate(
             executor.spin_once(timeout_sec=0.005)
             assert time.monotonic() < deadline, endpoint.snapshot()
         assert all(p.exitcode == 0 for p in processes)
+        if local:
+            assert not station.control.limits.enabled and not station.control.permitted
+            assert endpoint.initialization.consumed
+            assert station.control.epoch != grant.epoch
+            # A separate, unclaimed grant on the same endpoint must retire
+            # without motion or any change to the first session's recording
+            now_ns = time.monotonic_ns()
+            second: Grant = Grant(
+                station.control.epoch,
+                now_ns + 500_000_000,
+                "disconnected",
+                "a" * 32,
+                "b" * 32,
+                "c" * 32,
+                "covered",
+            )
+            issue(path, second, now_ns)
+            endpoint.tick()
+            assert station.control.limits == second.limits
+            assert not endpoint.initialization.consumed
+            while time.monotonic_ns() <= second.expires:
+                executor.spin_once(timeout_sec=0.005)
+                assert not motor.motor_duty_cycle
+            endpoint.tick()
+            assert not station.control.limits.enabled
+            assert station.control.epoch != second.epoch
     finally:
         executor.shutdown()
         node.destroy_node()
@@ -317,7 +381,9 @@ def simulate(
         assert any("stale" in r or "unpaired" in r for r in reasons), reasons
     elif campaign:
         assert reasons == ["repositioned"] * 2 and turns == 6, reasons
-        assert not station.control.limits.enabled and endpoint.initialization.consumed
+        assert not station.control.limits.enabled and (
+            local or endpoint.initialization.consumed
+        )
         for role in roles:
             phases: list[str] = [
                 json.loads(line)["phase"]

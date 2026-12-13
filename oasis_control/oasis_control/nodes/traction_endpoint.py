@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 from rcl_interfaces.msg import ParameterDescriptor
@@ -32,6 +33,9 @@ from oasis_control.traction.control import Command
 from oasis_control.traction.control import Control
 from oasis_control.traction.control import Limits
 from oasis_control.traction.control import Observation
+from oasis_control.train.grant import Grant
+from oasis_control.train.grant import accept
+from oasis_control.train.grant import private_directory
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import SETTLE_SECONDS
 from oasis_control.train.initialization import Initialization
@@ -97,7 +101,16 @@ class TractionEndpoint:
         self.station: StationInput = station
         self.motor: StationManager = motor
         self.control: Control = station.control
-        if self.control.limits.enabled:
+        directory: str = node.declare_parameter(
+            "autonomy.grant_directory", "", ParameterDescriptor(read_only=True)
+        ).value
+        self.inbox: Path | None = Path(directory) if directory else None
+        self.grant: Grant | None = None
+        if self.inbox:
+            private_directory(self.inbox)
+            if self.control.limits.enabled:
+                raise ValueError("Choose local grants or a fixed policy")
+        if self.control.limits.enabled or self.inbox:
             # On Station, rclpy's first caller lookup blocked for over 250 ms.
             # Initialize logging before accepting any time-limited requests.
             node.get_logger().info(
@@ -130,6 +143,8 @@ class TractionEndpoint:
             or self.control.limits.max_voltage != 3.0
         ):
             raise ValueError("Invalid campaign starting policy")
+        if self.inbox and period != SETTLE_SECONDS:
+            raise ValueError("Local campaigns require the standard settle time")
         self._standby_until: int = time.monotonic_ns() + CAMPAIGN_STANDBY_NS
         self.initialization: Initialization = Initialization(
             period, preapproved=bool(batch)
@@ -195,6 +210,48 @@ class TractionEndpoint:
             self.placement.last_fault,
         )
 
+    def _admit(self, now: int) -> None:
+        if not self.inbox or self.control.limits.enabled:
+            return
+        # No filesystem work during a lease or manual movement
+        control: Control = self.control
+        if control.session or control.permitted or control.output.magnitude:
+            return
+        ready: bool = (
+            not self.station.inhibit
+            and not control.takeover
+            and not control.manual.owner
+            and not control.output.request
+            and not control.output.limited
+            and not control.output.voltage
+            and not self.motor.motor_duty_cycle
+            and not self.motor.motor_fault
+            and self._fresh(time.time_ns())
+            and abs(self.motor.motor_voltage) <= 0.1
+            and not self.node.get_parameter("use_sim_time").value
+        )
+        try:
+            grant: Grant | None = accept(self.inbox, control.epoch, now, ready)
+        except (OSError, ValueError) as error:
+            control.revoke("grant_rejected")
+            self.node.get_logger().warning(
+                f"Local grant rejected: {error}", throttle_duration_sec=5.0
+            )
+            return
+        if grant is None:
+            return
+        self.grant = grant
+        self._standby_until = grant.expires
+        self.entry = grant.entry
+        self.placement.reset()
+        self.initialization = Initialization(preapproved=True)
+        self.motor.feedback_listener = self.initialization.feedback
+        control.gate = self.initialization
+        control.command = None
+        control.accepted = False
+        control.reason = "no_command"
+        control.limits = grant.limits
+
     def _expire_standby(self, now: int) -> bool:
         # An unused campaign can lose both standby writers before ACQUIRE.
         # Drop the read-only policy's runtime privileges even in that case.
@@ -206,6 +263,7 @@ class TractionEndpoint:
         ):
             self.control.revoke("standby_timeout")
             self.control.limits = Limits()
+            self.grant = None
             return True
         return False
 
@@ -230,6 +288,7 @@ class TractionEndpoint:
 
     def tick(self) -> None:
         """Check expiry before any output refresh, even with ROS time paused."""
+        self._admit(time.monotonic_ns())
         expired: bool = self._expire_standby(time.monotonic_ns())
         self.control.tick(self._sample())
         if expired or self.control.limits.enabled:
@@ -256,13 +315,20 @@ class TractionEndpoint:
         finally:
             if (
                 self.entry
-                and self.initialization.consumed
+                and (
+                    self.initialization.consumed
+                    or (
+                        self.grant is not None
+                        and self.control.epoch != self.grant.epoch
+                    )
+                )
                 and self.control.limits.enabled
             ):
                 # The serialized conductor already revoked the lease and stopped.
                 # Discard both identities and reject any later requests without
                 # restarting the process or touching manual control or the latch.
                 self.control.limits = Limits()
+                self.grant = None
 
     def snapshot(self) -> TractionStatus:
         control: Control = self.control

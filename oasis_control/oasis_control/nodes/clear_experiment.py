@@ -54,6 +54,7 @@ from oasis_control.train.clear import TARGET
 from oasis_control.train.clear import WAIT_NS
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
+from oasis_control.train.grant import Grant
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.placement import FRESH_NS
@@ -391,6 +392,14 @@ class Participant:
             return
         line: str = self.approval.read_text().strip()
         fields: list[str] = line.split()
+        local: bool = bool(self.entry and self.approval.suffix == ".active")
+        if local:
+            grant: Grant = Grant.parse(line, self.approval.stem, now)
+            if not self.status or self.status.epoch != grant.epoch:
+                raise ValueError("Station epoch changed during admission")
+            if not self.status.enabled:
+                return
+            fields = fields[:-2]
         reposition: bool = self.experiment == "reposition"
         if self.entry:
             if not fields or fields.pop() != self.entry:
@@ -441,6 +450,15 @@ class Participant:
                 self.expected.update(
                     {"autonomy.campaign_start": self.entry, "autonomy.max_voltage": 3.0}
                 )
+            if local:
+                # Only Station can acknowledge the hosts' private grant.
+                # Startup parameters remain passive across all sessions.
+                self.expected = {
+                    "autonomy.grant_directory": str(self.approval.parent),
+                    "autonomy.enabled": False,
+                    "autonomy.settle_seconds": 2.0,
+                    "use_sim_time": False,
+                }
             self.parameters = self.node.create_client(
                 GetParameters,
                 endpoint.node_namespace.rstrip("/")

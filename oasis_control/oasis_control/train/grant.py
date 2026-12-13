@@ -1,0 +1,136 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Single-use local authority for two independent Station writers."""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+
+from oasis_control.traction.control import Limits
+
+
+# Time for Station to consume a local request and both pinned roles to acquire.
+# This is never a motor deadline and cannot extend a permit or session.
+ADMISSION_NS: int = 15_000_000_000
+
+
+@dataclass(frozen=True)
+class Grant:
+    """An idle Station epoch, local monotonic deadline and exact publisher set."""
+
+    epoch: str
+    expires: int
+    mode: str
+    driver: str
+    supervisor: str
+    camera: str
+    entry: str
+
+    def __post_init__(self) -> None:
+        """Keep the camera and command roles distinct."""
+        if self.mode not in ("live", "disconnected") or self.entry not in (
+            "clear",
+            "covered",
+        ):
+            raise ValueError("Invalid campaign mode or initial pose")
+        ids: set[str] = {self.epoch, self.driver, self.supervisor, self.camera}
+        if len(ids) != 4 or not all(
+            re.fullmatch("[a-f0-9]{32}", i) and int(i, 16) for i in ids
+        ):
+            raise ValueError("Expected distinct Station epoch and publisher IDs")
+
+    @property
+    def limits(self) -> Limits:
+        return Limits(
+            enabled=True,
+            driver=self.driver,
+            supervisor=self.supervisor,
+            immediate_zero=True,
+            max_voltage=3.0,
+            acceleration=1.0,
+            deceleration=2.0,
+        )
+
+    @property
+    def line(self) -> str:
+        return (
+            f"reposition {self.mode} {self.driver} {self.supervisor} "
+            f"5 {self.camera} {self.entry} {self.epoch} {self.expires}"
+        )
+
+    @classmethod
+    def parse(cls, line: str, epoch: str, now: int) -> Grant:
+        f: list[str] = line.split()
+        if len(f) != 9 or f[0] != "reposition" or f[4] != "5" or f[7] != epoch:
+            raise ValueError("Wrong campaign or expired Station epoch")
+        result: Grant = cls(epoch, int(f[8]), f[1], f[2], f[3], f[5], f[6])
+        if result.line != line or not 0 < result.expires - now <= ADMISSION_NS:
+            raise ValueError("Invalid or expired local grant")
+        return result
+
+
+def private_directory(root: Path) -> None:
+    """Require an existing absolute private directory owned by this account."""
+    info: os.stat_result = root.lstat()
+    if (
+        not root.is_absolute()
+        or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+    ):
+        raise ValueError("Expected private Station authorization directory")
+
+
+def issue(root: Path, grant: Grant, now: int) -> None:
+    """Publish a complete request without replacing an existing grant."""
+    private_directory(root)
+    Grant.parse(grant.line, grant.epoch, now)
+    pending: Path = root / (grant.epoch + ".pending")
+    if pending.with_suffix(".active").exists():
+        raise FileExistsError("Epoch already authorized")
+    temp: Path = pending.with_suffix(".writing")
+    with temp.open("x", encoding="ascii") as stream:
+        temp.chmod(0o600)
+        stream.write(grant.line)
+    try:
+        os.link(temp, pending)
+    finally:
+        temp.unlink()
+
+
+def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
+    """Claim once, even on rejection. Never follow an authorization symlink."""
+    pending: Path = root / (epoch + ".pending")
+    claimed: Path = pending.with_suffix(".claimed")
+    try:
+        pending.lstat()
+        private_directory(root)
+        pending.replace(claimed)
+    except FileNotFoundError:
+        return None
+    info: os.stat_result = claimed.lstat()
+    active: Path = pending.with_suffix(".active")
+    if (
+        not ready
+        or not stat.S_ISREG(info.st_mode)
+        or info.st_mode & 0o077
+        or info.st_uid != os.geteuid()
+        or info.st_size > 512
+        or active.exists()
+    ):
+        raise ValueError("Ineligible Station or invalid grant file")
+    grant: Grant = Grant.parse(claimed.read_text(encoding="ascii"), epoch, now)
+    claimed.replace(active)
+    return grant
