@@ -25,8 +25,8 @@ from rclpy.subscription import MessageInfo
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.utilities import get_message
 
+from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train.record import Record
-from oasis_control.train.topics import TOPICS
 from oasis_control.train.watch import Watch
 
 
@@ -62,7 +62,7 @@ def observe(watch: Watch, stopped: Callable[[], bool]) -> None:
             qos: QoSProfile = QoSProfile(
                 depth=128, reliability=ReliabilityPolicy.BEST_EFFORT
             )
-            for topic, name in TOPICS.items():
+            for topic, name in capture_topics().items():
                 node.create_subscription(
                     get_message(name), topic, _callback(watch, topic), qos
                 )

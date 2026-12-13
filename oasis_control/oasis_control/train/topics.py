@@ -18,6 +18,7 @@ IMU: str = f"{INPUT}/imu"
 CHECKERBOARD: str = "/oasis/station/checkerboard_status"
 CONDUCTOR: str = "/oasis/station/conductor_state"
 TRACTION: str = "/oasis/station/traction_state"
+STATUS: str = "/oasis/station/traction_status"
 ESTOP: str = "/oasis/station/estop"
 KID: str = "/oasis/station/kid_mode"
 SUPPLY: str = "/oasis/station/supply_voltage"
@@ -49,5 +50,5 @@ TOPICS: dict[str, str] = {
     DIRECTION: "oasis_msgs/msg/DigitalWriteCommand",
 }
 
-# Idle pins and de-duplicated command writes may legitimately be silent
-EVENT_TOPICS: frozenset[str] = frozenset((DIGITAL, PWM, DIRECTION))
+# Idle pins, repeated writes and the optional supervisor may be silent
+EVENT_TOPICS: frozenset[str] = frozenset((DIGITAL, PWM, DIRECTION, STATUS))

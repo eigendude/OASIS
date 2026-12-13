@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+import oasis_msgs.msg
+from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train import session
 from oasis_control.train import topics
 from oasis_control.train.analysis import derive
@@ -157,3 +159,26 @@ def test_exact_clocks_separate_meters_and_native_states(tmp_path: Path) -> None:
     )
     with pytest.raises(FileExistsError):
         derive([], tmp_path, 2, 500_000_000, 0)
+
+
+def test_optional_status_keeps_legacy_stream_requirements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(oasis_msgs.msg, "TractionStatus", raising=False)
+    assert capture_topics() == topics.TOPICS
+    monkeypatch.setattr(oasis_msgs.msg, "TractionStatus", object, raising=False)
+    assert capture_topics().keys() - topics.TOPICS.keys() == {topics.STATUS}
+    assert topics.STATUS not in topics.TOPICS
+    msg: dict[str, Any] = {
+        "owner": "autonomous",
+        "owner_id": "test",
+        "permitted": True,
+        "reason": "accepted",
+        "stop_reason": "",
+    }
+    summary: dict[str, Any] = derive(
+        [Record(topics.STATUS, 20, msg, 19)], tmp_path, 2, 100, 21
+    )
+    assert summary["samples"][topics.STATUS] == 1
+    assert topics.STATUS not in summary["missing_streams"]
+    assert summary["event_rows"]["owner"] == 1

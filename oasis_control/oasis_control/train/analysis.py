@@ -123,7 +123,10 @@ def derive(
         monitor.finish(end_ns if end_ns is not None else last_ns)
 
     summary: dict[str, Any] = {
-        "samples": {name: monitor.counts[name] for name in topics.TOPICS},
+        "samples": {
+            name: monitor.counts[name]
+            for name in topics.TOPICS.keys() | monitor.counts.keys()
+        },
         "missing_streams": sorted(
             set(topics.TOPICS) - topics.EVENT_TOPICS - monitor.counts.keys()
         ),

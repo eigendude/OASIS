@@ -103,6 +103,7 @@ def _export(directory: Path, output: Path, settings: dict[str, Any]) -> None:
 
 def _start(root: Path, args: argparse.Namespace) -> None:
     from oasis_control.nodes.train_observer_node import observe
+    from oasis_control.ros.train_topics import capture_topics
 
     if args.debounce < 1 or args.gap_ms < 1:
         raise ValueError("Debounce and gap must be positive")
@@ -133,6 +134,7 @@ def _start(root: Path, args: argparse.Namespace) -> None:
         settings: dict[str, Any] = session.manifest(
             directory, args.debounce, args.gap_ms * 1_000_000, metadata
         )
+        settings["topics"] = capture_topics()
         session.save(directory, settings)
         print(directory, flush=True)
         start: float = time.monotonic()

@@ -158,6 +158,9 @@ class Monitor:
                 msg["data"], record.source_ns, record.received_ns
             ):
                 self._transition(edge)
+        elif topic == topics.STATUS:
+            for field in ("owner", "owner_id", "permitted", "reason", "stop_reason"):
+                self._change(record, field, msg[field])
         elif topic == topics.TRACTION:
             for field in ("mode", "estop", "awaiting_neutral", "reverse"):
                 self._change(record, field, msg[field])

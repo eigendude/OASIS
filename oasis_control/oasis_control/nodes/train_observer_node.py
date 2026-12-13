@@ -45,7 +45,7 @@ def subscribe(node: Node, bag: TrainBag) -> None:
     qos: QoSProfile = QoSProfile(
         depth=HISTORY_DEPTH, reliability=ReliabilityPolicy.BEST_EFFORT
     )
-    for topic, name in TOPICS.items():
+    for topic, name in bag.topics.items():
         node.create_subscription(
             get_message(name), topic, _listener(bag, topic), qos, raw=True
         )

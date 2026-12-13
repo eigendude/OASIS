@@ -28,9 +28,10 @@ from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.utilities import get_message
 from std_msgs.msg import String
 
+from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
-from oasis_control.train.topics import TOPICS
+from oasis_control.train.topics import STATUS
 
 
 # Bag-only metadata. No corresponding publisher exists on the ROS graph
@@ -51,8 +52,9 @@ class TrainBag:
             ),
             rosbag2_py.ConverterOptions("", ""),
         )
-        self.counts: dict[str, int] = dict.fromkeys(TOPICS, 0)
-        for topic, name in {**TOPICS, RECEIPT: "std_msgs/msg/String"}.items():
+        self.topics: dict[str, str] = capture_topics()
+        self.counts: dict[str, int] = dict.fromkeys(self.topics, 0)
+        for topic, name in {**self.topics, RECEIPT: "std_msgs/msg/String"}.items():
             self.writer.create_topic(
                 rosbag2_py.TopicMetadata(
                     id=0, name=topic, type=name, serialization_format="cdr"
@@ -87,7 +89,7 @@ def read_bag(path: Path) -> Iterator[Record]:
     database: Path
     (database,) = path.glob("*.db3")
     classes: dict[str, type[Any]] = {
-        topic: get_message(name) for topic, name in TOPICS.items()
+        topic: get_message(name) for topic, name in capture_topics().items()
     }
     pending: Record | None = None
     with closing(
@@ -113,6 +115,8 @@ def read_bag(path: Path) -> Iterator[Record]:
             else:
                 if pending is not None:
                     yield pending
+                if topic == STATUS and topic not in classes:
+                    raise RuntimeError("Rebuild oasis_msgs to read TractionStatus")
                 message: dict[str, Any] = message_to_ordereddict(
                     deserialize_message(raw, classes[topic])
                 )
