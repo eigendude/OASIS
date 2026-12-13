@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Record, watch or reprocess manual train telemetry."""
+"""Record, watch or reprocess train telemetry and request a latched E-stop."""
 
 from __future__ import annotations
 
@@ -36,8 +36,11 @@ def _parser() -> argparse.ArgumentParser:
         prog="train", description=__doc__
     )
     commands: Any = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("estop", help="Engage the latched Station emergency stop")
     for action in ("start", "stop", "status"):
-        command: argparse.ArgumentParser = commands.add_parser(action)
+        command: argparse.ArgumentParser = commands.add_parser(
+            action, help="Stop recording only" if action == "stop" else None
+        )
         command.add_argument(
             "--data-dir", type=Path, default=os.getenv("TRAIN_DATA_DIR", "~/train-data")
         )
@@ -157,6 +160,11 @@ def _start(root: Path, args: argparse.Namespace) -> None:
 
 
 def _run(args: argparse.Namespace) -> None:
+    if args.action == "estop":
+        from oasis_control.ros.train_estop import engage
+
+        print(engage())
+        return
     if args.action == "derive":
         directory: Path = args.session.expanduser().resolve()
         settings: dict[str, Any] = json.loads(
