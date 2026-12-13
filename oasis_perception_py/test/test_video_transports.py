@@ -21,6 +21,7 @@ from launch.launch_description import LaunchDescription
 from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
+from oasis_perception.utils.perception_paths import PerceptionPaths
 
 
 @pytest.mark.parametrize("stream", ["compressed", "h264", "h265"])
@@ -28,13 +29,24 @@ def test_falcon_video_transport(stream: str) -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Callable[[LaunchContext], list[LaunchDescription]] = runpy.run_path(
         str(path)
-    )["launch_falcon_scalers"]
+    )["launch_vision"]
     context: LaunchContext = LaunchContext()
     context.launch_configurations["falcon_stream"] = stream
-    with patch.object(PerceptionDescriptions, "add_perception_components") as container:
+    with (
+        patch.object(PerceptionDescriptions, "add_perception_components") as container,
+        patch.object(
+            PerceptionPaths, "find_orb_slam_oasis_vocabulary", return_value="vocabulary"
+        ),
+        patch.object(
+            PerceptionPaths, "find_orb_slam_oasis_settings", return_value="settings"
+        ),
+    ):
         launch(context)
+    container.assert_called_once()
+    assert container.call_args.args[1] == "vision"
     nodes: list[ComposableNode] = container.call_args.args[2]
-    scaler: Any = get_composable_node_load_request(nodes[0], context)
+    requests = [get_composable_node_load_request(node, context) for node in nodes]
+    scaler = requests[0]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
     assert params["image_transport"] == stream
     assert all("ffmpeg" not in rule for rule in scaler.remap_rules)
@@ -44,6 +56,29 @@ def test_falcon_video_transport(stream: str) -> None:
     if stream != "compressed":
         codec: str = "hevc" if stream == "h265" else "h264"
         assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
+
+    assert len(requests) == 12
+    pose = next(
+        request for request in requests if request.node_name == "pose_landmarker_falcon"
+    )
+    renderer = next(
+        request for request in requests if request.node_name == "pose_renderer_falcon"
+    )
+    assert pose.plugin_name == "oasis_perception::PoseLandmarkerComponent"
+    assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
+    assert pose.node_namespace == renderer.node_namespace == "/oasis/falcon/sd"
+    assert pose.remap_rules == renderer.remap_rules == ["image:=image_raw"]
+    assert any(
+        param.name == "pose_model" and param.value.string_value == "full"
+        for param in pose.parameters
+    )
+    relay = next(
+        request
+        for request in requests
+        if request.plugin_name == "oasis_perception::SlamResolutionRelayComponent"
+    )
+    assert "input/point_cloud:=hd720/slam_point_cloud" in relay.remap_rules
+    assert "output/point_cloud:=hd/slam_point_cloud" in relay.remap_rules
 
 
 def test_macbook_webcam_shares_raw_input_and_container() -> None:

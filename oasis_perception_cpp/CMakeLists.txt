@@ -388,6 +388,25 @@ rclcpp_components_register_node(
 )
 
 #
+# SLAM resolution relay
+#
+
+add_library(slam_resolution_relay_component SHARED
+  src/components/slam_resolution_relay_component.cpp
+)
+target_link_libraries(slam_resolution_relay_component PRIVATE
+  ${geometry_msgs_TARGETS}
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${sensor_msgs_TARGETS}
+)
+install(TARGETS slam_resolution_relay_component DESTINATION lib)
+rclcpp_components_register_nodes(
+  slam_resolution_relay_component
+  "oasis_perception::SlamResolutionRelayComponent"
+)
+
+#
 # Image previews for remote camera controls
 #
 
@@ -894,6 +913,10 @@ if(TARGET MediaPipe::MediaPipe)
   if(APPLE)
     # LiteRT opens the Metal plugin by name using the ROS library search path
     install(FILES "${MediaPipe_LIBRARY_DIR}/libLiteRtMetalAccelerator.dylib"
+      DESTINATION lib OPTIONAL
+    )
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    install(FILES "${MediaPipe_LIBRARY_DIR}/libLiteRtWebGpuAccelerator.so"
       DESTINATION lib OPTIONAL
     )
   endif()
