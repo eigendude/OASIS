@@ -62,7 +62,13 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
             FASTDDS_DEFAULT_PROFILES_FILE=profile,
             FASTRTPS_DEFAULT_PROFILES_FILE="",
         ),
-        patch(f"{prefix}.get_package_share_directory", return_value="/share"),
+        patch(
+            f"{prefix}.get_package_share_directory",
+            side_effect={
+                "oasis_drivers_py": "/share",
+                "kinect2_bridge": "/bridge",
+            }.__getitem__,
+        ),
         patch(f"{prefix}.kinect_opencl_device", return_value=device),
         patch(f"{prefix}.Node") as standalone,
         patch(f"{prefix}.ComposableNode") as component,
@@ -128,6 +134,7 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
     settings: dict[str, str | int] = bridge["parameters"][0]
     assert settings["publish_viridis"] is True
     assert settings["base_name"] == "hallway"
+    assert settings["calib_path"] == "/bridge/data"
     assert settings["depth_method"] == settings["reg_method"] == method
     assert settings.get("depth_device") == settings.get("reg_device") == device
 

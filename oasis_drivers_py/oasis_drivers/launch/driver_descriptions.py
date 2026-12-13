@@ -421,6 +421,10 @@ class DriverDescriptions:
         method: str = "cpu" if device is None else "opencl"
         parameters: dict[str, str | int] = {
             "base_name": zone_id,
+            # The bridge's compiled default can point into a temporary build tree
+            "calib_path": str(
+                Path(get_package_share_directory("kinect2_bridge")) / "data"
+            ),
             "publish_viridis": publish_viridis,
             "depth_method": method,
             "reg_method": method,
