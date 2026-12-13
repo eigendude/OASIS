@@ -14,6 +14,7 @@
 
 #include <image_transport/publisher.hpp>
 #include <image_transport/subscriber.hpp>
+#include <oasis_msgs/msg/checkerboard_detection.hpp>
 #include <opencv2/core/mat.hpp>
 #include <rclcpp/publisher.hpp>
 #include <sensor_msgs/msg/image.hpp>
@@ -59,12 +60,14 @@ private:
                          const cv::Mat& gray,
                          const CALIBRATION::CheckerboardDetection& detection);
   void PublishStatus(bool found);
-  void PublishStatusSafely(bool found);
+  void PublishResult(const sensor_msgs::msg::Image& image,
+                     const CALIBRATION::CheckerboardDetection* detection);
 
   rclcpp::Node& m_node;
 
   std::unique_ptr<image_transport::Publisher> m_debugPublisher;
   std::unique_ptr<image_transport::Subscriber> m_imageSubscriber;
+  rclcpp::Publisher<oasis_msgs::msg::CheckerboardDetection>::SharedPtr m_resultPublisher;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr m_statusPublisher;
 
   std::unique_ptr<CALIBRATION::CheckerboardDetector> m_detector;

@@ -178,4 +178,76 @@ TEST_F(CheckerboardDetectorNodeTest, Mono16IsConvertedAndUnsupportedDepthIsRejec
   EXPECT_EQ(detectionCallCount, 1U);
   EXPECT_EQ(statuses, (std::vector<bool>{false, true}));
 }
+
+TEST_F(CheckerboardDetectorNodeTest, PublishesOnlyCurrentOrderedPointsOnProcessedFrames)
+{
+  using Result = oasis_msgs::msg::CheckerboardDetection;
+  using Access = OASIS::CheckerboardDetectorNodeTestAccess;
+
+  rclcpp::NodeOptions options;
+  options.use_intra_process_comms(true);
+  options.append_parameter_override("processing_interval", 2);
+  options.append_parameter_override("publish_debug_image", false);
+  auto node = std::make_shared<rclcpp::Node>("test_board", "/test_board", options);
+  OASIS::CheckerboardDetectorNode detector{*node};
+  ASSERT_TRUE(detector.Initialize());
+  std::vector<Result> results;
+  const auto subscription = node->create_subscription<Result>(
+      "checkerboard_detection", rclcpp::SensorDataQoS(),
+      [&results](Result::ConstSharedPtr msg) { results.push_back(*msg); });
+  std::vector<bool> statuses;
+  Access::SetStatusCallback(detector, [&](bool found) { statuses.push_back(found); });
+  int calls = 0;
+  Access::SetDetectionCallback(
+      detector,
+      [&](const cv::Mat&, OASIS::CALIBRATION::CheckerboardDetection& detection)
+      {
+        ++calls;
+        if (calls == 3)
+          CV_Error(cv::Error::StsError, "Detector failed");
+
+        detection.found = calls == 1;
+        // Simulate partial output left behind by a classic detector miss
+        for (int i = 0; i < (detection.found ? 48 : 3); ++i)
+          detection.corners.emplace_back(i + 0.25f, i + 0.75f);
+      });
+
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  for (int i = 0; i < 7; ++i)
+  {
+    auto image = std::make_shared<sensor_msgs::msg::Image>(*CreateMono8Image());
+    image->header.frame_id = "optical";
+    image->header.stamp.sec = 42;
+    image->header.stamp.nanosec = 100 + i;
+    if (i == 6)
+      image->encoding = "invalid";
+    Access::OnImage(detector, image);
+    executor.spin_some();
+  }
+
+  EXPECT_EQ(calls, 3);
+  EXPECT_EQ(statuses, (std::vector<bool>{true, false, false, false}));
+  ASSERT_EQ(results.size(), 4U);
+  for (size_t i = 0; i < results.size(); ++i)
+  {
+    const auto& result = results[i];
+    EXPECT_EQ(result.header.frame_id, "optical");
+    EXPECT_EQ(result.header.stamp.sec, 42);
+    EXPECT_EQ(result.header.stamp.nanosec, 100 + 2 * i);
+    EXPECT_EQ(result.image_width, 640U);
+    EXPECT_EQ(result.image_height, 480U);
+    EXPECT_EQ(result.pattern_width, 8U);
+    EXPECT_EQ(result.pattern_height, 6U);
+    EXPECT_EQ(result.valid, i < 2);
+    EXPECT_EQ(result.found, i == 0);
+    ASSERT_EQ(result.corners_xy.size(), i == 0 ? 96U : 0U);
+  }
+  for (int i = 0; i < 48; ++i)
+  {
+    EXPECT_EQ(results.front().corners_xy[2 * i], i + 0.25f);
+    EXPECT_EQ(results.front().corners_xy[2 * i + 1], i + 0.75f);
+  }
+  detector.Deinitialize();
+}
 } // namespace

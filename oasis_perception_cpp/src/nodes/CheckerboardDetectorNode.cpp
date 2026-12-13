@@ -28,6 +28,7 @@ namespace
 {
 constexpr std::string_view IMAGE_TOPIC = "image";
 constexpr std::string_view STATUS_TOPIC = "checkerboard_status";
+constexpr std::string_view RESULT_TOPIC = "checkerboard_detection";
 constexpr std::string_view DEBUG_IMAGE_TOPIC = "checkerboard_image";
 
 // Request reliable delivery while retaining only the newest queued image
@@ -328,6 +329,9 @@ bool CheckerboardDetectorNode::Initialize()
   m_statusPublisher = m_node.create_publisher<std_msgs::msg::Bool>(
       STATUS_TOPIC.data(), rclcpp::SensorDataQoS().keep_last(1));
 
+  m_resultPublisher = m_node.create_publisher<oasis_msgs::msg::CheckerboardDetection>(
+      RESULT_TOPIC.data(), rclcpp::SensorDataQoS());
+
   const rclcpp::QoS imageQos =
       rclcpp::QoS{rclcpp::KeepLast(IMAGE_QOS_DEPTH)}.reliable().durability_volatile();
 
@@ -358,6 +362,7 @@ void CheckerboardDetectorNode::Deinitialize()
     m_debugPublisher->shutdown();
 
   m_statusPublisher.reset();
+  m_resultPublisher.reset();
   m_detector.reset();
   m_frameCount = 0;
 }
@@ -372,13 +377,13 @@ void CheckerboardDetectorNode::OnImage(const sensor_msgs::msg::Image::ConstShare
   {
     RCLCPP_ERROR_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
                           "Unexpected OpenCV exception while processing image: %s", e.what());
-    PublishStatusSafely(false);
+    PublishResult(*imageMsg, nullptr);
   }
   catch (const std::exception& e)
   {
     RCLCPP_ERROR_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
                           "Unexpected exception while processing image: %s", e.what());
-    PublishStatusSafely(false);
+    PublishResult(*imageMsg, nullptr);
   }
 }
 
@@ -395,7 +400,7 @@ void CheckerboardDetectorNode::ProcessImage(const sensor_msgs::msg::Image::Const
   {
     RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
                          "Received empty image frame");
-    PublishStatusSafely(false);
+    PublishResult(*imageMsg, nullptr);
     return;
   }
 
@@ -410,11 +415,11 @@ void CheckerboardDetectorNode::ProcessImage(const sensor_msgs::msg::Image::Const
   {
     RCLCPP_ERROR_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
                           "OpenCV checkerboard detection exception: %s", e.what());
-    PublishStatusSafely(false);
+    PublishResult(*imageMsg, nullptr);
     return;
   }
 
-  PublishStatusSafely(detection.found);
+  PublishResult(*imageMsg, &detection);
 
   try
   {
@@ -461,16 +466,55 @@ void CheckerboardDetectorNode::PublishStatus(bool found)
   m_statusPublisher->publish(statusMsg);
 }
 
-void CheckerboardDetectorNode::PublishStatusSafely(bool found)
+void CheckerboardDetectorNode::PublishResult(const sensor_msgs::msg::Image& image,
+                                             const CALIBRATION::CheckerboardDetection* detection)
 {
   try
   {
-    m_statusCallback(found);
+    m_statusCallback(detection && detection->found);
   }
   catch (const std::exception& e)
   {
     RCLCPP_ERROR_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
                           "Failed to publish checkerboard status: %s", e.what());
+  }
+
+  // Never let a metadata error trigger a second, false status for this frame
+  if (!m_resultPublisher)
+    return;
+
+  try
+  {
+    const auto& options = m_detector->Options();
+    oasis_msgs::msg::CheckerboardDetection result;
+    result.header = image.header;
+    result.image_width = image.width;
+    result.image_height = image.height;
+    result.pattern_width = options.checkerboardWidth;
+    result.pattern_height = options.checkerboardHeight;
+    result.valid = detection != nullptr;
+    if (detection && detection->found)
+    {
+      const std::size_t count =
+          static_cast<std::size_t>(result.pattern_width) * result.pattern_height;
+      result.valid = detection->corners.size() == count;
+      result.found = result.valid;
+      if (result.found)
+      {
+        result.corners_xy.reserve(2 * count);
+        for (const auto& point : detection->corners)
+        {
+          result.corners_xy.push_back(point.x);
+          result.corners_xy.push_back(point.y);
+        }
+      }
+    }
+    m_resultPublisher->publish(result);
+  }
+  catch (const std::exception& e)
+  {
+    RCLCPP_ERROR_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
+                          "Failed to publish checkerboard detection: %s", e.what());
   }
 }
 } // namespace OASIS

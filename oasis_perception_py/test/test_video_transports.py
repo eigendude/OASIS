@@ -81,6 +81,33 @@ def test_falcon_video_transport(stream: str) -> None:
     assert "output/point_cloud:=hd/slam_point_cloud" in relay.remap_rules
 
 
+def test_station_h264_transport_and_checkerboard_topics() -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
+    with (
+        patch.dict(launch.__globals__, HOST_ID="oceanplatform", ZONE_ID="train"),
+        patch.object(PerceptionDescriptions, "add_perception_components") as container,
+    ):
+        launch()
+    nodes: list[ComposableNode] = container.call_args.args[2]
+    scaler: Any
+    detector: Any
+    scaler, detector = [
+        get_composable_node_load_request(node, LaunchContext()) for node in nodes
+    ]
+    params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
+    assert params["image_transport"] == "h264"
+    assert params["station.image_raw.h264.decoders.h264"] == "h264"
+    assert params["station.image_raw.h264.output_encoding"] == "bgr8"
+    assert (
+        "station/camera_info:=station/image_raw/h264/camera_info" in scaler.remap_rules
+    )
+    assert detector.node_name == "checkerboard_detector_station"
+    assert "image:=station/sd/image_raw" in detector.remap_rules
+    for topic in ("checkerboard_status", "checkerboard_detection"):
+        assert f"{topic}:=station/{topic}" in detector.remap_rules
+
+
 def test_macbook_webcam_shares_raw_input_and_container() -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]

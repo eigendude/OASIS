@@ -282,6 +282,7 @@ set(CHECKERBOARD_DETECTOR_SOURCES
   src/nodes/CheckerboardDetectorNode.cpp
 )
 set(CHECKERBOARD_DETECTOR_LIBRARIES
+  ${oasis_msgs_TARGETS}
   cv_bridge::cv_bridge
   image_transport::image_transport
   ${OpenCV_LIBS}

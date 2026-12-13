@@ -432,6 +432,10 @@ class PerceptionDescriptions:
                         "checkerboard_status",
                         f"{system_id}/checkerboard_status",
                     ),
+                    (
+                        "checkerboard_detection",
+                        f"{system_id}/checkerboard_detection",
+                    ),
                     ("image", f"{system_id}/{RESOLUTION_PREFIX}image_raw"),
                 ],
             )
