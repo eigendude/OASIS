@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include <opencv2/imgproc.hpp>
@@ -30,16 +31,76 @@ constexpr int JOINT_RADIUS = 4;
 constexpr int LIMB_THICKNESS = 5;
 const cv::Scalar JOINT_COLOR{255, 138, 0};
 const cv::Scalar LIMB_COLOR{255, 255, 255};
+// MediaPipe face oval, eyes, eyebrows, lips and nose. Use contours so the
+// underlying face stays visible even when the subject is far from the camera.
+constexpr int FACE_SIZE = 478;
+constexpr int HAND_SIZE = 21;
+const cv::Scalar DETAIL_COLOR{80, 238, 255};
+
+std::optional<cv::Point> Pixel(const cv::Mat& rgb, const cv::Point2f& point)
+{
+  if (point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1)
+    return cv::Point{cvRound(point.x * (rgb.cols - 1)), cvRound(point.y * (rgb.rows - 1))};
+  return {};
+}
+
+void DrawFace(cv::Mat& rgb, std::span<const cv::Point2f> face)
+{
+  if (face.size() != FACE_SIZE)
+    return;
+  auto contour = [&](std::initializer_list<size_t> path)
+  {
+    std::optional<cv::Point> previous;
+    for (const size_t index : path)
+    {
+      const auto point = Pixel(rgb, face[index]);
+      if (previous && point)
+        cv::line(rgb, *previous, *point, DETAIL_COLOR, 1, cv::LINE_AA);
+      previous = point;
+    }
+  };
+  contour({10,  338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397,
+           365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58,
+           132, 93,  234, 127, 162, 21,  54,  103, 67,  109, 10});
+  contour({33, 160, 158, 133, 153, 144, 33});
+  contour({263, 387, 385, 362, 380, 373, 263});
+  contour({70, 63, 105, 66, 107});
+  contour({336, 296, 334, 293, 300});
+  contour({61, 37, 0, 267, 291, 314, 17, 84, 61});
+  contour({168, 6, 1, 2});
+  for (const size_t iris : {468, 473})
+    if (const auto point = Pixel(rgb, face[iris]))
+      cv::circle(rgb, *point, 2, JOINT_COLOR, cv::FILLED, cv::LINE_AA);
+}
+
+void DrawHand(cv::Mat& rgb, std::span<const cv::Point2f> hand)
+{
+  if (hand.size() != HAND_SIZE)
+    return;
+  // Each finger has four consecutive joints after the wrist at index zero
+  for (size_t i = 1; i < hand.size(); ++i)
+  {
+    const auto point = Pixel(rgb, hand[i]);
+    if (!point)
+      continue;
+    const size_t parent = i % 4 == 1 ? 0 : i - 1;
+    if (const auto start = Pixel(rgb, hand[parent]))
+      cv::line(rgb, *start, *point, DETAIL_COLOR, 2, cv::LINE_AA);
+    cv::circle(rgb, *point, 2, JOINT_COLOR, cv::FILLED, cv::LINE_AA);
+  }
+}
 } // namespace
 
-void OASIS::POSE::DrawPose(cv::Mat& rgb, std::span<const cv::Point2f> landmarks)
+void OASIS::POSE::DrawPose(cv::Mat& rgb, const Person& person)
 {
-  std::array<std::optional<cv::Point>, LANDMARK_COUNT> pixels;
-  for (size_t i = 0; i < std::min(landmarks.size(), pixels.size()); ++i)
+  std::array<std::optional<cv::Point>, LANDMARK_COUNT> pixels{};
+  for (size_t i = 0; i < std::min(person.body.size(), pixels.size()); ++i)
   {
-    const auto& [x, y] = landmarks[i];
-    if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
-      pixels[i] = cv::Point{cvRound(x * (rgb.cols - 1)), cvRound(y * (rgb.rows - 1))};
+    // Suppress coarse face and finger points when a detailed contour is present
+    if ((i < 11 && person.face.size() == FACE_SIZE) ||
+        (i >= 17 && i <= 22 && (i % 2 ? person.leftHand : person.rightHand).size() == HAND_SIZE))
+      continue;
+    pixels[i] = Pixel(rgb, person.body[i]);
   }
   for (const auto& [from, to] : CONNECTIONS)
   {
@@ -51,4 +112,7 @@ void OASIS::POSE::DrawPose(cv::Mat& rgb, std::span<const cv::Point2f> landmarks)
     if (point)
       cv::circle(rgb, *point, JOINT_RADIUS, JOINT_COLOR, cv::FILLED);
   }
+  DrawFace(rgb, person.face);
+  DrawHand(rgb, person.leftHand);
+  DrawHand(rgb, person.rightHand);
 }

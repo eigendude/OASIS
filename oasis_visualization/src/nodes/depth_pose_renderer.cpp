@@ -17,10 +17,13 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <image_transport/image_transport.hpp>
+#include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
+#include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <sensor_msgs/image_encodings.hpp>
@@ -75,6 +78,7 @@ public:
 
 private:
   using Image = sensor_msgs::msg::Image;
+  using Combined = oasis_msgs::msg::CombinedPoseArray;
   using Poses = oasis_msgs::msg::PoseLandmarksArray;
 
   using Clock = std::chrono::steady_clock;
@@ -89,7 +93,7 @@ private:
   {
     std::chrono::nanoseconds stamp;
     std::string frame;
-    std::vector<std::vector<cv::Point2f>> people;
+    std::vector<OASIS::POSE::Person> people;
   };
 
   void UpdateSubscriptions()
@@ -100,6 +104,7 @@ private:
       {
         m_images.reset();
         m_poses.reset();
+        m_combined.reset();
         std::lock_guard lock(m_mutex);
         m_imagesByDeadline.clear();
         m_overlays.clear();
@@ -108,8 +113,8 @@ private:
     else if (!m_images)
     {
       const auto qos = rclcpp::QoS(1).best_effort();
-      m_poses = create_subscription<Poses>("pose_landmarks", qos,
-                                           [this](Poses::ConstSharedPtr msg) { SavePose(*msg); });
+      m_combined = create_subscription<Combined>(
+          "combined_pose", qos, [this](Combined::ConstSharedPtr msg) { SavePose(*msg); });
       m_images = create_subscription<Image>(
           "image", qos,
           [this](Image::UniquePtr image)
@@ -124,9 +129,21 @@ private:
             m_ready.notify_one();
           });
     }
+
+    // A native worker publishes both topics with the same stamp. Use the body
+    // topic only with the Python worker, which has no combined output.
+    if (m_combined && m_combined->get_publisher_count() == 0)
+    {
+      if (!m_poses)
+        m_poses = create_subscription<Poses>("pose_landmarks", rclcpp::QoS(1).best_effort(),
+                                             [this](Poses::ConstSharedPtr msg) { SavePose(*msg); });
+    }
+    else
+      m_poses.reset();
   }
 
-  void SavePose(const Poses& message)
+  template<typename Message>
+  void SavePose(const Message& message)
   {
     // An isolated missed detection must not erase a still-fresh skeleton.
     // SelectPose expires the last positive result in capture time.
@@ -135,12 +152,26 @@ private:
     auto overlay = std::make_shared<Overlay>();
     overlay->stamp = CaptureTime(message.header.stamp);
     overlay->frame = message.header.frame_id;
+    auto points = [](const auto& group)
+    {
+      std::vector<cv::Point2f> result;
+      result.reserve(group.size());
+      for (const auto& landmark : group)
+        result.emplace_back(landmark.x, landmark.y);
+      return result;
+    };
     for (const auto& pose : message.poses)
     {
       auto& person = overlay->people.emplace_back();
-      person.reserve(pose.landmarks.size());
-      for (const auto& landmark : pose.landmarks)
-        person.emplace_back(landmark.x, landmark.y);
+      if constexpr (std::is_same_v<Message, Combined>)
+      {
+        person.body = points(pose.body);
+        person.face = points(pose.face);
+        person.leftHand = points(pose.left_hand);
+        person.rightHand = points(pose.right_hand);
+      }
+      else
+        person.body = points(pose.landmarks);
     }
     std::lock_guard lock(m_mutex);
     m_overlays.push_front(std::move(overlay));
@@ -195,17 +226,23 @@ private:
       {
         if (m_output.getNumSubscribers() == 0)
           continue;
-        if (image->encoding != sensor_msgs::image_encodings::RGB8 || image->width == 0 ||
+        const bool bgr = image->encoding == sensor_msgs::image_encodings::BGR8;
+        if ((!bgr && image->encoding != sensor_msgs::image_encodings::RGB8) || image->width == 0 ||
             image->height == 0 || image->width > std::numeric_limits<int>::max() ||
             image->height > std::numeric_limits<int>::max() ||
             image->step < uint64_t{image->width} * 3 ||
             image->data.size() != uint64_t{image->height} * image->step)
-          throw std::invalid_argument("expected a valid RGB8 depth visualization");
+          throw std::invalid_argument("expected a valid RGB8 or BGR8 image");
 
+        cv::Mat pixels(static_cast<int>(image->height), static_cast<int>(image->width), CV_8UC3,
+                       image->data.data(), image->step);
+        if (bgr)
+        {
+          cv::cvtColor(pixels, pixels, cv::COLOR_BGR2RGB);
+          image->encoding = sensor_msgs::image_encodings::RGB8;
+        }
         if (overlay && !overlay->people.empty())
         {
-          cv::Mat pixels(static_cast<int>(image->height), static_cast<int>(image->width), CV_8UC3,
-                         image->data.data(), image->step);
           for (const auto& person : overlay->people)
             OASIS::POSE::DrawPose(pixels, person);
         }
@@ -224,6 +261,7 @@ private:
   image_transport::Publisher m_output;
   rclcpp::Subscription<Image>::SharedPtr m_images;
   rclcpp::Subscription<Poses>::SharedPtr m_poses;
+  rclcpp::Subscription<Combined>::SharedPtr m_combined;
   rclcpp::TimerBase::SharedPtr m_demand;
   std::mutex m_mutex;
   std::condition_variable m_ready;

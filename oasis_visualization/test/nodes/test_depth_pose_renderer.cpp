@@ -14,6 +14,7 @@
 
 #include <ament_index_cpp/has_resource.hpp>
 #include <gtest/gtest.h>
+#include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/component_manager.hpp>
@@ -151,6 +152,70 @@ protected:
   rclcpp::Subscription<Image>::SharedPtr m_output;
   Image::ConstSharedPtr m_rendered;
 };
+
+TEST_F(DepthPoseRendererTest, RawWebcamUsesFaceAndHandsFromTheSameCapture)
+{
+  using Combined = oasis_msgs::msg::CombinedPoseArray;
+  auto full = m_camera->create_publisher<Combined>("combined_pose", 1);
+  m_output = m_camera->create_subscription<Image>(
+      "pose_image", 1, [this](Image::ConstSharedPtr image) { m_rendered = std::move(image); });
+  ASSERT_TRUE(SpinUntil(
+      [&]
+      {
+        return full->get_intra_process_subscription_count() == 1 &&
+               m_images->get_intra_process_subscription_count() == 1 &&
+               m_poses->get_intra_process_subscription_count() == 0;
+      }));
+
+  auto frame = MakeFrame(100);
+  frame->encoding = "bgr8";
+  frame->data[0] = 19;
+  frame->data[2] = 91;
+  const auto header = frame->header;
+  Combined msg;
+  msg.header = header;
+  auto& person = msg.poses.emplace_back();
+  person.face.resize(478);
+  person.left_hand.resize(21);
+  person.right_hand.resize(21);
+  auto place = [](auto& points, float x, float y)
+  {
+    for (auto& point : points)
+    {
+      point.x = x;
+      point.y = y;
+    }
+  };
+  place(person.body, 0.5f, 0.75f);
+  place(person.face, 0.5f, 0.25f);
+  place(person.left_hand, 0.25f, 0.5f);
+  place(person.right_hand, 0.75f, 0.5f);
+  full->publish(msg);
+  m_images->publish(std::move(frame));
+  ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
+  EXPECT_EQ(m_rendered->header, header);
+  EXPECT_EQ(m_rendered->encoding, "rgb8");
+  EXPECT_EQ(m_rendered->data.at(0), 91);
+  EXPECT_EQ(m_rendered->data.at(2), 19);
+  const auto joint = [this](int x, int y)
+  {
+    const auto offset = y * m_rendered->step + 3 * x;
+    EXPECT_EQ(m_rendered->data.at(offset), 255);
+    EXPECT_EQ(m_rendered->data.at(offset + 1), 138);
+    EXPECT_EQ(m_rendered->data.at(offset + 2), 0);
+  };
+  joint(32, 24);
+  joint(32, 8);
+  joint(16, 16);
+  joint(48, 16);
+  EXPECT_EQ(m_rendered->data.back(), 23);
+  Frame(251, false);
+
+  full.reset();
+  ASSERT_TRUE(SpinUntil([this] { return m_poses->get_intra_process_subscription_count() == 1; }));
+  Pose(400, "optical");
+  Frame(400, true);
+}
 
 TEST_F(DepthPoseRendererTest, DepthAdvancesWithOrWithoutACompatiblePose)
 {
