@@ -1,0 +1,237 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Replay deterministic clocks and native-shaped reports through both roles."""
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from oasis_control.traction.control import Operation as Op
+from oasis_control.train import topics as t
+from oasis_control.train.clear import MOVE_NS
+from oasis_control.train.clear import REQUIRED
+from oasis_control.train.clear import TARGET
+from oasis_control.train.clear import Clearance
+from oasis_control.train.clear import Request
+from oasis_control.train.record import Record
+
+
+DRIVER: str = "ab" * 16
+SUPERVISOR: str = "cd" * 16
+# Simulate a complete scan every 65 ms
+STEP: int = 65_000_000
+
+
+class Trial:
+
+    def __init__(self, supervisor: bool) -> None:
+        self.now: int = 10**10
+        self.role: Clearance = Clearance(supervisor, DRIVER, SUPERVISOR, self.now)
+        self.status: dict[str, Any] = {
+            "epoch": "boot",
+            "session": "",
+            "owner": "none",
+            "owner_id": "",
+            "mode": "free",
+            "phase": "idle",
+            "permitted": True,
+            "writer_gid": SUPERVISOR,
+            "operation": Op.PERMIT,
+            "accepted": True,
+            "enabled": True,
+            "estop": False,
+            "driver_fault": False,
+            "feedback_fresh": True,
+            "awaiting_neutral": False,
+            "duty_cycle": 0.0,
+            "measured_voltage": 0.0,
+            "requested_voltage": 0.0,
+            "limited_voltage": 0.0,
+            "ramped_voltage": 0.0,
+            "placement_stable": True,
+            "operator_address": "pad",
+        }
+        self.buttons: dict[str, bool] = dict.fromkeys(
+            ("a", "b", "x", "y", "back", "start"), False
+        )
+        self.data: dict[str, dict[str, Any]] = {
+            t.STATUS: self.status,
+            t.CHECKERBOARD: {"data": False},
+            t.INPUT: {
+                "address": "pad",
+                "analog_sticks": [{"y": 0.0}] * 2,
+                "analog_buttons": [
+                    {"name": k, "magnitude": 0.0}
+                    for k in ("lefttrigger", "righttrigger")
+                ],
+            },
+            t.ADC: {
+                "readings": [
+                    {
+                        "analog_pin": k,
+                        "analog_value": 1.0 if k == 0 else 0.0,
+                        "reference_voltage": 5.0,
+                    }
+                    for k in (0, 3, 4)
+                ]
+            },
+            t.CONDUCTOR: {
+                "motor_ff1_count": 0,
+                "motor_ff2_count": 0,
+                "motor_voltage": 0.0,
+                "duty_cycle": 0.0,
+            },
+            **{
+                k: {
+                    "power": -0.02,
+                    "current": 0.04,
+                    "voltage": 9.0,
+                    "overcurrent": False,
+                    "status": 0,
+                }
+                for k in t.METERS
+            },
+        }
+
+    def frame(self, omit: str = "") -> list[Request]:
+        self.now += STEP
+        self.data[t.INPUT]["digital_buttons"] = [
+            {"name": k, "pressed": v} for k, v in self.buttons.items()
+        ]
+        self.status["command_stamp_ns"] = self.now - 1
+        for topic in REQUIRED:
+            if topic == omit:
+                continue
+            data: dict[str, Any] = self.data[topic]
+            sec, nano = divmod(self.now, 10**9)
+            data["header"] = {"stamp": {"sec": sec, "nanosec": nano}}
+            self.role.observe(
+                Record(topic, self.now, dict(data), self.now, publisher="publisher"),
+                self.now,
+            )
+        return self.role.tick(self.now)
+
+    def place(self) -> None:
+        assert self.frame() == [
+            Request(Op.PERMIT if self.role.supervising else Op.ACQUIRE, "boot")
+        ]
+        self.status.update(session="token", phase="positioning")
+        for _ in range(36):
+            assert all((r.voltage == 0 for r in self.frame()))
+        self.status.update(phase="ready", owner="reserved", owner_id=DRIVER)
+        assert all((r.voltage == 0 for r in self.frame()))
+
+    def move(self) -> None:
+        self.place()
+        self.buttons["a"] = True
+        self.status.update(phase="pressed")
+        assert all((r.voltage == 0 for r in self.frame()))
+        self.buttons["a"] = False
+        self.status.update(phase="confirmed")
+        assert all((r.voltage == 0 for r in self.frame()))
+        assert self.frame() == (
+            [Request(Op.PERMIT, "boot")]
+            if self.role.supervising
+            else [
+                Request(Op.HEARTBEAT, "token"),
+                Request(Op.SET_VOLTAGE, "token", TARGET),
+            ]
+        )
+        self.status.update(
+            phase="running",
+            owner="autonomous",
+            requested_voltage=TARGET,
+            limited_voltage=TARGET,
+            ramped_voltage=0.05,
+            duty_cycle=0.05 * 0.020527,
+        )
+        assert self.frame()
+        assert self.role.running
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_stop_first_visible_and_no_retry(supervisor: bool) -> None:
+    trial: Trial = Trial(supervisor)
+    trial.move()
+    trial.data[t.CHECKERBOARD]["data"] = True
+    assert trial.frame() == [
+        Request(Op.WITHDRAW, "boot") if supervisor else Request(Op.RELEASE, "token")
+    ]
+    assert trial.role.reason == "checkerboard_clear"
+    assert not trial.frame()
+
+
+@pytest.mark.parametrize("topic", REQUIRED)
+def test_independent_expiry(topic: str) -> None:
+    trial: Trial = Trial(True)
+    trial.move()
+    for _ in range(4):
+        decision: list[Request] = trial.frame(topic)
+    assert decision == [Request(Op.WITHDRAW, "boot")]
+    assert "stale" in trial.role.reason or "unpaired" in trial.role.reason
+
+
+@pytest.mark.parametrize(
+    "topic,bad",
+    [
+        (t.METERS[0], {"current": float("nan")}),
+        (t.METERS[1], {"overcurrent": True}),
+        (t.STATUS, {"driver_fault": True}),
+        (t.STATUS, {"estop": True}),
+        (t.STATUS, {"measured_voltage": 3.2}),
+        (t.STATUS, {"limited_voltage": -1.0}),
+        (t.STATUS, {"owner_id": "other"}),
+        (t.STATUS, {"ramped_voltage": 2.2}),
+        (t.CONDUCTOR, {"motor_ff1_count": 1}),
+        (t.ADC, {"readings": []}),
+    ],
+)
+def test_invalid_telemetry(topic: str, bad: dict[str, Any]) -> None:
+    trial: Trial = Trial(True)
+    trial.move()
+    trial.data[topic].update(bad)
+    assert trial.frame() == [Request(Op.WITHDRAW, "boot")]
+
+
+def test_timeout_no_escalation() -> None:
+    trial: Trial = Trial(False)
+    trial.move()
+    while trial.now + STEP < trial.role.start + MOVE_NS:
+        assert trial.frame()[-1].voltage == TARGET
+    assert trial.frame() == [Request(Op.CANCEL, "token")]
+    assert trial.role.reason == "movement_timeout"
+    assert not trial.frame()
+
+
+def test_no_independent_press_or_permit() -> None:
+    trial: Trial = Trial(True)
+    trial.place()
+    trial.status.update(phase="confirmed")
+    for _ in range(3):
+        assert not trial.frame()
+    assert not trial.role.start
+
+
+def test_held_button_does_not_confirm() -> None:
+    trial: Trial = Trial(False)
+    trial.buttons["a"] = True
+    trial.place()
+    assert not trial.role.start
+    assert trial.role.reason == "missing_ready_evidence"
+
+
+def test_takeover() -> None:
+    trial: Trial = Trial(False)
+    trial.move()
+    trial.buttons["x"] = True
+    assert trial.frame() == [Request(Op.CANCEL, "token")]
+    assert trial.role.reason == "manual_takeover"

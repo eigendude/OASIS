@@ -1,0 +1,413 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""One forward checkerboard clearance. No ROS, motor or GPIO access."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+from oasis_control.traction.control import Operation
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.traction.output import MOTOR_EPSILON
+from oasis_control.train import topics
+from oasis_control.train.initialization import SETTLE_SECONDS
+from oasis_control.train.initialization import ZERO_VOLTS
+from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.placement import Placement
+from oasis_control.train.record import Record
+
+
+# Fixed positive target in V, below the provisional 3 V software ceiling
+TARGET: float = 2.2
+# Movement budget in ns, including the 1 V/s ramp
+MOVE_NS: int = 4_000_000_000
+# Allow 60 ms for one ramp tick plus scheduling when checking the 1 V/s slew
+RAMP_MARGIN: float = 0.06
+# Provisional measured V envelope, including feedback uncertainty
+MEASURED_LIMIT: float = 3.0
+# Renew at 60 ms, leaving over three intervals in the independent 250 ms leases
+RENEW_NS: int = 60_000_000
+# Bound positioning and standby separately to five minutes each
+WAIT_NS: int = 300_000_000_000
+# Power meters nominally update together at 10 Hz. Allow one scan of skew
+PAIR_NS: int = 100_000_000
+REQUIRED: tuple[str, ...] = (
+    topics.STATUS,
+    topics.INPUT,
+    topics.CHECKERBOARD,
+    topics.ADC,
+    topics.CONDUCTOR,
+    *topics.METERS,
+)
+COMMAND: str = "/oasis/station/traction_command"
+
+
+@dataclass(frozen=True)
+class Request:
+    operation: Operation
+    token: str
+    voltage: float = 0.0
+
+
+class Evidence:
+    """Each process checks original sensor reports against its own clock."""
+
+    def __init__(self) -> None:
+        self.deadlines: dict[str, int] = {}
+        self.stamps: dict[str, int] = {}
+        self.writers: dict[str, str] = {}
+        self.board: Placement = Placement()
+        self.visible: bool = True
+        self.address: str = ""
+        self.button: bool = False
+        self.clear: bool = False
+        self.faults: tuple[int, int] | None = None
+        self.status: dict[str, Any] = {}
+        self.paired_until: int = 0
+
+    def observe(self, rec: Record, now: int) -> str:
+        topic: str = rec.topic
+        data: dict[str, Any] = rec.message
+        source: int = rec.source_ns or 0
+        header: dict[str, int] = data.get("header", {}).get("stamp", {})
+        stamp: int = (
+            header.get("sec", 0) * 10**9 + header.get("nanosec", 0)
+            if topic != topics.CHECKERBOARD
+            else source
+        )
+        age: int = rec.received_ns - min(source, stamp)
+        if (
+            not rec.publisher
+            or self.writers.setdefault(topic, rec.publisher) != rec.publisher
+            or max(source, stamp) > rec.received_ns
+            or age >= FRESH_NS
+            or stamp <= self.stamps.get(topic, 0)
+        ):
+            return "invalid_time_or_source:" + topic
+        if now >= self.deadlines.get(topic, now + 1):
+            return "gap:" + topic
+        self.deadlines[topic] = now + FRESH_NS - age
+        self.stamps[topic] = stamp
+        if topic == topics.STATUS:
+            self.status = data
+            if not data["enabled"] or not data["epoch"]:
+                return "disabled"
+            if data["estop"] or data["driver_fault"] or not data["feedback_fresh"]:
+                return "estop" if data["estop"] else "fault_or_stale_feedback"
+            if not all(
+                math.isfinite(data[k])
+                for k in (
+                    "requested_voltage",
+                    "limited_voltage",
+                    "ramped_voltage",
+                    "duty_cycle",
+                    "measured_voltage",
+                )
+            ):
+                return "invalid_feedback"
+        elif topic == topics.CHECKERBOARD:
+            self.visible = data["data"]
+            self.board.observe(
+                self.visible, source, rec.publisher.encode(), now, rec.received_ns
+            )
+        elif topic == topics.INPUT:
+            buttons: dict[str, bool] = {
+                b["name"]: bool(b["pressed"]) for b in data["digital_buttons"]
+            }
+            axes: dict[str, float] = {
+                a["name"]: a["magnitude"] for a in data["analog_buttons"]
+            }
+            sticks: list[float] = [s["y"] for s in data["analog_sticks"]]
+            if (
+                not data["address"]
+                or (self.address and self.address != data["address"])
+                or not {"a", "b", "x", "y", "start", "back"} <= buttons.keys()
+                or not {"lefttrigger", "righttrigger"} <= axes.keys()
+                or len(sticks) != 2
+                or not all(math.isfinite(x) for x in [*axes.values(), *sticks])
+            ):
+                return "controller_shape"
+            self.address = data["address"]
+            self.button = buttons.pop("a")
+            self.clear = not any(buttons.values()) and all(
+                abs(x) <= MOTOR_EPSILON for x in [*axes.values(), *sticks]
+            )
+            if buttons["b"]:
+                return "operator_estop"
+        elif topic == topics.CONDUCTOR:
+            faults: tuple[int, int] = (data["motor_ff1_count"], data["motor_ff2_count"])
+            if self.faults is not None and self.faults != faults:
+                return "driver_fault_count"
+            self.faults = faults
+            if not math.isfinite(data["motor_voltage"]) or not math.isfinite(
+                data["duty_cycle"]
+            ):
+                return "invalid_conductor"
+        elif topic == topics.ADC:
+            taps: list[dict[str, Any]] = [
+                a for a in data["readings"] if a["analog_pin"] in (3, 4)
+            ]
+            if (
+                len(taps) != 2
+                or {a["analog_pin"] for a in taps} != {3, 4}
+                or not all(
+                    0 <= a["analog_value"] < 1 and 0 < a["reference_voltage"] < math.inf
+                    for a in taps
+                )
+            ):
+                return "invalid_adc"
+        elif topic in topics.METERS:
+            if (
+                data["status"]
+                or data["overcurrent"]
+                or data["current"] < 0
+                or not all(
+                    math.isfinite(data[k]) for k in ("current", "voltage", "power")
+                )
+            ):
+                return "invalid_meter:" + topic
+            first, second = topics.METERS
+            if abs(self.stamps.get(first, 0) - self.stamps.get(second, 0)) <= PAIR_NS:
+                self.paired_until = min(self.deadlines[first], self.deadlines[second])
+        return ""
+
+    def missing(self, now: int) -> str:
+        for topic in REQUIRED:
+            if now >= self.deadlines.get(topic, 0):
+                return "stale:" + topic
+        return "unpaired_meters" if now >= self.paired_until else ""
+
+
+class Clearance:
+    """One role, one explicit approval, one epoch. Terminal states never rearm."""
+
+    def __init__(
+        self, supervising: bool, driver: str, supervisor: str, now: int
+    ) -> None:
+        if driver == supervisor or any(
+            len(g) != 32 or not int(g, 16) or g != format(int(g, 16), "032x")
+            for g in (driver, supervisor)
+        ):
+            raise ValueError("Expected two distinct Fast DDS writer identities")
+        self.supervising: bool = supervising
+        self.driver: str = driver
+        self.supervisor: str = supervisor
+        self.inputs: Evidence = Evidence()
+        self.epoch: str = ""
+        self.session: str = ""
+        self.reason: str = ""
+        self.deadline: int = now + WAIT_NS
+        self.renew: int = 0
+        self.acquiring: bool = False
+        self.acquire_by: int = 0
+        self.since: int = 0
+        self.ready: int = 0
+        self.pressed: bool = False
+        self.released: bool = False
+        self.confirmed: int = 0
+        self.start: int = 0
+        self.running: bool = False
+        self.stopped: bool = False
+
+    def stop(self, reason: str) -> None:
+        self.reason = self.reason or reason
+
+    def observe(self, rec: Record, now: int) -> None:
+        if self.reason:
+            return
+        problem: str = self.inputs.observe(rec, now)
+        if problem:
+            self.stop(problem)
+            return
+        status: dict[str, Any] = self.inputs.status
+        if not status:
+            return
+        if self.epoch and status["epoch"] != self.epoch:
+            self.stop(status["stop_reason"] or "epoch_changed")
+            return
+        if status["writer_gid"] and not status["accepted"] and self.epoch:
+            self.stop(status["reason"] or "rejected")
+            return
+        if status["session"]:
+            if (
+                not self.epoch
+                or (self.session and self.session != status["session"])
+                or (not self.supervising and not self.acquiring)
+            ):
+                self.stop("unexpected_session")
+                return
+            self.session = status["session"]
+        elif self.session:
+            self.stop("session_lost")
+            return
+        if not self.session:
+            return
+        if not status["permitted"]:
+            self.stop("permission_lost")
+            return
+        phase: str = status["phase"]
+        if self.start:
+            if not self.inputs.clear or self.inputs.button:
+                self.stop("manual_takeover")
+            elif self.inputs.visible:
+                self.stop("checkerboard_clear" if self.running else "placement_lost")
+            elif phase not in ("confirmed", "running") or (
+                self.running and phase != "running"
+            ):
+                self.stop("authorization_lost")
+            else:
+                self._limits(status, now)
+            return
+
+        if phase == "running" or (
+            phase != "positioning"
+            and (status["requested_voltage"] or status["duty_cycle"])
+        ):
+            self.stop("unapproved_motion")
+            return
+        resting: bool = bool(
+            self.inputs.board.evidence(now)
+            and not self.inputs.missing(now)
+            and self.inputs.clear
+            and status["mode"] == "free"
+            and not status["awaiting_neutral"]
+            and not any(
+                status[k]
+                for k in (
+                    "requested_voltage",
+                    "limited_voltage",
+                    "ramped_voltage",
+                    "duty_cycle",
+                )
+            )
+            and abs(status["measured_voltage"]) <= ZERO_VOLTS
+        )
+        if not resting or phase == "positioning":
+            self.ready = self.confirmed = 0
+            self.pressed = self.released = False
+            if not resting or self.inputs.button:
+                self.since = 0
+            elif not self.since:
+                self.since = now
+            return
+        if (
+            phase not in ("ready", "pressed", "confirmed")
+            or status["owner"] != "reserved"
+            or status["owner_id"] != self.driver
+            or status["operator_address"] != self.inputs.address
+            or not status["placement_stable"]
+        ):
+            self.stop("reservation_mismatch")
+            return
+        if not self.ready:
+            if phase != "ready" or self.inputs.button or not self.since:
+                self.stop("missing_ready_evidence")
+                return
+            self.ready = self.inputs.stamps[topics.STATUS]
+        if rec.topic == topics.INPUT and self.inputs.stamps[topics.INPUT] > self.ready:
+            if self.inputs.button:
+                if self.released:
+                    self.stop("repeated_confirmation")
+                self.pressed = True
+            elif self.pressed:
+                self.released = True
+        if (
+            phase == "confirmed"
+            and self.released
+            and now - self.since >= int(SETTLE_SECONDS * 1e9)
+        ):
+            if not self.confirmed:
+                self.confirmed = rec.received_ns
+            if self.supervising or (
+                status["writer_gid"] == self.supervisor
+                and status["operation"] == Operation.PERMIT
+                and status["accepted"]
+                and status["command_stamp_ns"] > self.confirmed
+            ):
+                self.start = now
+                self.renew = 0
+
+    def _limits(self, s: dict[str, Any], now: int) -> None:
+        self.running = s["phase"] == "running"
+        ramp: float = s["ramped_voltage"]
+        bound: float = min(TARGET, (now - self.start) * 1e-9 + RAMP_MARGIN)
+        if (
+            s["owner"] != ("autonomous" if self.running else "reserved")
+            or s["owner_id"] != self.driver
+            or s["mode"] != "free"
+            or s["operator_address"] != self.inputs.address
+            or s["awaiting_neutral"]
+            or (self.running and s["requested_voltage"] != TARGET)
+            or s["requested_voltage"] not in (0, TARGET)
+            or s["limited_voltage"] != s["requested_voltage"]
+            or not 0 <= ramp <= bound
+            or not math.isclose(
+                s["duty_cycle"], ramp * MOTOR_DUTY_CYCLE_PER_VOLT, abs_tol=1e-6
+            )
+            or not -ZERO_VOLTS <= s["measured_voltage"] <= MEASURED_LIMIT
+        ):
+            self.stop("outside_clear_limits")
+
+    def tick(self, now: int) -> list[Request]:
+        s: dict[str, Any] = self.inputs.status
+        missing: str = self.inputs.missing(now)
+        if now >= self.deadline:
+            self.stop("positioning_timeout")
+        if self.acquiring and not self.session and now >= self.acquire_by:
+            self.stop("acquire_timeout")
+        if self.epoch and missing:
+            self.stop(missing)
+        if self.start and now - self.start >= MOVE_NS:
+            self.stop("movement_timeout")
+        if self.reason:
+            if self.stopped or not self.epoch or s.get("epoch") != self.epoch:
+                return []
+            self.stopped = True
+            if self.supervising:
+                return [Request(Operation.WITHDRAW, self.epoch)]
+            if self.session:
+                op: Operation = (
+                    Operation.RELEASE
+                    if self.reason == "checkerboard_clear"
+                    else Operation.CANCEL
+                )
+                return [Request(op, self.session)]
+            return []
+        if missing or now < self.renew:
+            return []
+        if not self.epoch:
+            if s["session"] or s["awaiting_neutral"] or s["mode"] != "free":
+                return []
+            self.epoch = s["epoch"]
+        self.renew = now + RENEW_NS
+        if self.supervising:
+            if s["phase"] == "confirmed" and not self.start:
+                return []
+            return [Request(Operation.PERMIT, self.epoch)]
+        if not self.acquiring:
+            if (
+                s["permitted"]
+                and s["writer_gid"] == self.supervisor
+                and s["accepted"]
+                and s["operation"] == Operation.PERMIT
+            ):
+                self.acquiring = True
+                self.acquire_by = now + FRESH_NS
+                return [Request(Operation.ACQUIRE, self.epoch)]
+            return []
+        if not self.session:
+            return []
+        requests: list[Request] = [Request(Operation.HEARTBEAT, self.session)]
+        if self.start:
+            requests.append(Request(Operation.SET_VOLTAGE, self.session, TARGET))
+        return requests
