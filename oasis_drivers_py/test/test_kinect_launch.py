@@ -94,6 +94,24 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
     ]
     assert resize["parameters"] == [{"scale_width": 0.5, "scale_height": 0.5}]
     for renderer, resolution in ((sd, "sd"), (hd, "hd")):
+        hd_stream: bool = resolution == "hd"
+        assert renderer["parameters"] == [
+            {
+                "presentation_delay_ms": 67 if hd_stream else 33,
+                "max_pose_age_ms": 300 if hd_stream else 150,
+                "confirm_new_pose": hd_stream,
+                "pose_image.h265.cv_bridge_target_format": "bgr8",
+                "pose_image.h264.cv_bridge_target_format": "bgr8",
+                "pose_image.h264.max_b_frames": 0,
+                "pose_image.h264.encoder": "h264_vaapi" if hd_stream else "libx264",
+                "pose_image.h264.vaapi_rgb_conversion": hd_stream,
+                "pose_image.h264.encoder_av_options": (
+                    "async_depth:1"
+                    if hd_stream
+                    else "preset:ultrafast,tune:zerolatency,x264-params:threads=4"
+                ),
+            }
+        ]
         assert renderer["package"] == "oasis_visualization"
         assert renderer["plugin"] == "oasis_visualization::DepthPoseRenderer"
         assert renderer["namespace"] == f"/oasis/hallway/{resolution}"

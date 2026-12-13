@@ -1,0 +1,269 @@
+diff --git a/ffmpeg_plugins.xml b/ffmpeg_plugins.xml
+--- a/ffmpeg_plugins.xml
++++ b/ffmpeg_plugins.xml
+@@ -1,14 +1,19 @@
+ <library path="ffmpeg_image_transport_component">
+-  <transport_name>ffmpeg</transport_name>
+   <message_type>ffmpeg_image_transport_msgs/msg/FFMPEGPacket</message_type>
+-  <class name="image_transport/ffmpeg_pub" type="ffmpeg_image_transport::FFMPEGPublisher" base_class_type="image_transport::PublisherPlugin">
+-    <description>
+-      This plugin encodes frames into ffmpeg compressed packets
+-    </description>
++  <class name="image_transport/h264_pub" type="ffmpeg_image_transport::FFMPEGPublisher" base_class_type="image_transport::PublisherPlugin">
++    <transport_name>h264</transport_name>
++    <description>Encodes H264 video packets</description>
+   </class>
+-  <class name="image_transport/ffmpeg_sub" type="ffmpeg_image_transport::FFMPEGSubscriber" base_class_type="image_transport::SubscriberPlugin">
+-    <description>
+-      This plugin decodes frames from ffmpeg compressed packets
+-    </description>
++  <class name="image_transport/h264_sub" type="ffmpeg_image_transport::FFMPEGSubscriber" base_class_type="image_transport::SubscriberPlugin">
++    <transport_name>h264</transport_name>
++    <description>Decodes H264 video packets</description>
++  </class>
++  <class name="image_transport/h265_pub" type="ffmpeg_image_transport::H265Publisher" base_class_type="image_transport::PublisherPlugin">
++    <transport_name>h265</transport_name>
++    <description>Encodes H265 video packets</description>
++  </class>
++  <class name="image_transport/h265_sub" type="ffmpeg_image_transport::H265Subscriber" base_class_type="image_transport::SubscriberPlugin">
++    <transport_name>h265</transport_name>
++    <description>Decodes H265 video packets</description>
+   </class>
+ </library>
+diff --git a/include/ffmpeg_image_transport/ffmpeg_publisher.hpp b/include/ffmpeg_image_transport/ffmpeg_publisher.hpp
+index e165400..fcbdf23 100644
+--- a/include/ffmpeg_image_transport/ffmpeg_publisher.hpp
++++ b/include/ffmpeg_image_transport/ffmpeg_publisher.hpp
+@@ -51,7 +51,7 @@ public:
+
+   FFMPEGPublisher();
+   ~FFMPEGPublisher() override;
+-  std::string getTransportName() const override { return "ffmpeg"; }
++  std::string getTransportName() const override { return "h264"; }
+
+ protected:
+ #ifdef FFMPEG_IMAGE_TRANSPORT_NEEDS_PUBLISHEROPTIONS
+@@ -82,6 +82,12 @@ private:
+   int performanceInterval_{175};  // num frames between perf printouts
+   bool measurePerformance_{false};
+ };
++
++class H265Publisher final : public FFMPEGPublisher
++{
++public:
++  std::string getTransportName() const override { return "h265"; }
++};
+ }  // namespace ffmpeg_image_transport
+
+ #endif  // FFMPEG_IMAGE_TRANSPORT__FFMPEG_PUBLISHER_HPP_
+diff --git a/include/ffmpeg_image_transport/ffmpeg_subscriber.hpp b/include/ffmpeg_image_transport/ffmpeg_subscriber.hpp
+index 9f220bb..b7f8a73 100644
+--- a/include/ffmpeg_image_transport/ffmpeg_subscriber.hpp
++++ b/include/ffmpeg_image_transport/ffmpeg_subscriber.hpp
+@@ -47,7 +47,7 @@ public:
+   FFMPEGSubscriber();
+   ~FFMPEGSubscriber() override;
+
+-  std::string getTransportName() const override { return "ffmpeg"; }
++  std::string getTransportName() const override { return "h264"; }
+
+ protected:
+   void internalCallback(const FFMPEGPacketConstPtr & msg, const Callback & user_cb) override;
+@@ -74,5 +74,11 @@ private:
+   std::string paramNamespace_;
+   std::string outputEncoding_;  // if set, forces decoded image encoding (e.g. bgr8)
+ };
++
++class H265Subscriber final : public FFMPEGSubscriber
++{
++public:
++  std::string getTransportName() const override { return "h265"; }
++};
+ }  // namespace ffmpeg_image_transport
+ #endif  // FFMPEG_IMAGE_TRANSPORT__FFMPEG_SUBSCRIBER_HPP_
+diff --git a/src/ffmpeg_publisher.cpp b/src/ffmpeg_publisher.cpp
+index 6ec2a74..d0e0adb 100644
+--- a/src/ffmpeg_publisher.cpp
++++ b/src/ffmpeg_publisher.cpp
+@@ -117,6 +117,56 @@ static const ParameterDefinition params[] = {
+    ""},
+ };
+
++namespace
++{
++std::string hardwareEncoder()
++{
++  // A registered codec can lack a device, a usable driver or encode support.
++  // Exercise upload and encode at preview size, including VAAPI's 128-row minimum.
++  Image image;
++  image.encoding = "bgr8";
++  image.width = 200;
++  image.height = 128;
++  image.step = image.width * 3;
++  image.data.resize(image.step * image.height);
++  for (const char * name :
++       {"hevc_videotoolbox", "hevc_vaapi", "hevc_nvenc", "hevc_qsv", "hevc_v4l2m2m"}) {
++    if (!avcodec_find_encoder_by_name(name)) {
++      continue;
++    }
++    try {
++      bool received = false;
++      ffmpeg_encoder_decoder::Encoder probe;
++      probe.setEncoder(name);
++      if (std::string(name) == "hevc_videotoolbox") {
++        probe.addAVOption("allow_sw", "0");
++      }
++      probe.setGOPSize(10);
++      probe.setMaxBFrames(0);
++      if (
++        probe.initialize(
++          image.width, image.height, [&received](const auto &...) { received = true; },
++          image.encoding)) {
++        probe.encodeImage(image);
++        probe.flush();
++        if (received) {
++          return name;
++        }
++      }
++    } catch (const std::exception & e) {
++      RCLCPP_DEBUG(rclcpp::get_logger("FFMPEGPublisher"), "%s: %s", name, e.what());
++    }
++  }
++  return {};
++}
++
++const std::string & hevcEncoder()
++{
++  static const auto encoder = hardwareEncoder();
++  return encoder;
++}
++}  // namespace
++
+ FFMPEGPublisher::FFMPEGPublisher() : logger_(rclcpp::get_logger("FFMPEGPublisher")) {}
+
+ FFMPEGPublisher::~FFMPEGPublisher() {}
+@@ -202,6 +252,9 @@ void FFMPEGPublisher::packetReady(
+ void FFMPEGPublisher::advertiseImpl(
+   NodeType node, const std::string & base_topic, QoSType custom_qos, rclcpp::PublisherOptions opt)
+ {
++  if (getTransportName() == "h265" && hevcEncoder().empty()) {
++    return;
++  }
+   auto qos = initialize(node, base_topic, custom_qos);
+   FFMPEGPublisherPlugin::advertiseImpl(node, base_topic, qos, opt);
+ }
+@@ -209,6 +262,9 @@ void FFMPEGPublisher::advertiseImpl(
+ void FFMPEGPublisher::advertiseImpl(
+   NodeType node, const std::string & base_topic, rmw_qos_profile_t custom_qos)
+ {
++  if (getTransportName() == "h265" && hevcEncoder().empty()) {
++    return;
++  }
+   auto qos = initialize(node, base_topic, custom_qos);
+   FFMPEGPublisherPlugin::advertiseImpl(node, base_topic, qos);
+ }
+@@ -230,15 +286,31 @@ FFMPEGPublisher::QoSType FFMPEGPublisher::initialize(
+   std::replace(param_base_name.begin(), param_base_name.end(), '/', '.');
+   paramNamespace_ = param_base_name + "." + getTransportName() + ".";
+
+-  const auto encoder = encoderParam.declare(node, paramNamespace_).get<std::string>();
++  const bool hevc = getTransportName() == "h265";
++  const auto encoder =
++    hevc ? hevcEncoder() : encoderParam.declare(node, paramNamespace_).get<std::string>();
++  if (!hevc && ffmpeg_encoder_decoder::Encoder::findCodec(encoder) != "h264") {
++    throw std::runtime_error(paramNamespace_ + "encoder must encode H.264");
++  }
+   encoder_.setEncoder(encoder);
+   RCLCPP_INFO_STREAM(logger_, "using libav encoder: " << encoder);
+   for (auto p : params) {
+-    if (encoder == "libx264" && p.descriptor.name == "encoder_av_options") {
+-      p.defaultValue = ParameterValue("preset:ultrafast,tune:zerolatency");
++    if (p.descriptor.name == "encoder_av_options") {
++      if (encoder == "libx264") {
++        p.defaultValue = ParameterValue("preset:ultrafast,tune:zerolatency");
++      } else if (encoder == "hevc_vaapi") {
++        p.defaultValue = ParameterValue("async_depth:1");
++      } else if (encoder == "hevc_nvenc") {
++        p.defaultValue = ParameterValue("tune:ull,zerolatency:1");
++      } else if (encoder == "hevc_videotoolbox") {
++        p.defaultValue = ParameterValue("realtime:1");
++      }
+     }
+     declareParameter(node, p);
+   }
++  if (encoder == "hevc_videotoolbox") {
++    encoder_.addAVOption("allow_sw", "0");
++  }
+   // bump queue size to 2 * distance between keyframes
+ #ifdef FFMPEG_IMAGE_TRANSPORT_USE_QOS
+   custom_qos.keep_last(
+diff --git a/src/manifest.cpp b/src/manifest.cpp
+index 8fd3b47..7217c61 100644
+--- a/src/manifest.cpp
++++ b/src/manifest.cpp
+@@ -20,3 +20,5 @@
+
+ PLUGINLIB_EXPORT_CLASS(ffmpeg_image_transport::FFMPEGPublisher, image_transport::PublisherPlugin)
+ PLUGINLIB_EXPORT_CLASS(ffmpeg_image_transport::FFMPEGSubscriber, image_transport::SubscriberPlugin)
++PLUGINLIB_EXPORT_CLASS(ffmpeg_image_transport::H265Publisher, image_transport::PublisherPlugin)
++PLUGINLIB_EXPORT_CLASS(ffmpeg_image_transport::H265Subscriber, image_transport::SubscriberPlugin)
+diff --git a/test/test_1.cpp b/test/test_1.cpp
+index d599fa2..ac6cd55 100644
+--- a/test/test_1.cpp
++++ b/test/test_1.cpp
+@@ -141,7 +141,7 @@ public:
+       this,
+ #endif
+       "camera/image", std::bind(&TestSubscriber::imageCallback, this, std::placeholders::_1),
+-      "ffmpeg", convert_profile(rmw_qos_profile_default)));
++      "h264", convert_profile(rmw_qos_profile_default)));
+   }
+   void shutDown()
+   {
+@@ -185,7 +185,7 @@ void lossless_compression_test(
+   const std::string & decoders)
+ {
+   const size_t num_images = 10;
+-  const std::string parameter_base = "camera.image.ffmpeg.";
++  const std::string parameter_base = "camera.image.h264.";
+   rclcpp::executors::SingleThreadedExecutor exec;
+   rclcpp::NodeOptions pub_options;
+   auto pub_node = std::make_shared<TestPublisher>(ns, pub_options);
+@@ -198,11 +198,18 @@ void lossless_compression_test(
+   pub_node->setNumberOfImages(num_images);
+   pub_node->initialize();  // only after params have been set!
+   exec.add_node(pub_node);
++  const std::string base =
++    pub_node->get_node_topics_interface()->resolve_topic_name("camera/image");
++  EXPECT_EQ(pub_node->count_publishers(base + "/h264"), 1u);
++  EXPECT_EQ(pub_node->count_publishers(base + "/ffmpeg"), 0u);
++  EXPECT_EQ(pub_node->count_publishers(base + "/hevc"), 0u);
++  EXPECT_EQ(
++    pub_node->count_publishers(base + "/h265"),
++    pub_node->has_parameter("camera.image.h265.gop_size") ? 1u : 0u);
+   rclcpp::NodeOptions sub_options;
+   auto sub_node = std::make_shared<TestSubscriber>(ns, sub_options);
+-  // must use hevc, for some reason hevc_cuvid will not deliver the last frame
+   sub_node->setParameterBase(parameter_base);
+-  sub_node->setParameter<std::string>("decoders.hevc_gray_bgr8_mono8", decoders);
++  sub_node->setParameter<std::string>("decoders.h264_gray_bgr8_mono8", decoders);
+   sub_node->initialize();  // only after params have been set!
+   exec.add_node(sub_node);
+   while (pub_node->publish_next() && rclcpp::ok()) {
+@@ -219,14 +226,12 @@ void lossless_compression_test(
+ TEST(ffmpeg_image_transport, test_with_namespace)
+ {
+   rclcpp::init(0, nullptr);
+-  lossless_compression_test(
+-    "my_ns", "libx265", "x265-params:lossless=1,tune:zerolatency", "hevc,hevc_cuvid");
++  lossless_compression_test("my_ns", "libx264", "qp:0,tune:zerolatency", "h264");
+ }
+
+ TEST(ffmpeg_image_transport, test_without_namespace)
+ {
+-  lossless_compression_test(
+-    "/", "libx265", "x265-params:lossless=1,tune:zerolatency", "hevc,hevc_cuvid");
++  lossless_compression_test("/", "libx264", "qp:0,tune:zerolatency", "h264");
+ }
+
+ int main(int argc, char ** argv)

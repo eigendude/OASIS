@@ -411,14 +411,31 @@ class DriverDescriptions:
                     remappings=[("image", "image_depth_rect_viridis")],
                     parameters=[
                         {
-                            "pose_image.ffmpeg.cv_bridge_target_format": "rgb8",
-                            "pose_image.ffmpeg.encoder": "h264_vaapi",
-                            "pose_image.ffmpeg.vaapi_rgb_conversion": True,
+                            "pose_image.h265.cv_bridge_target_format": "bgr8",
+                            "pose_image.h264.cv_bridge_target_format": "bgr8",
+                            # Buffer one 15 Hz color interval for HD inference.
+                            # Keep a confirmed pose across brief misses.
+                            "presentation_delay_ms": 67 if resolution == "hd" else 33,
+                            "max_pose_age_ms": 300 if resolution == "hd" else 150,
+                            "confirm_new_pose": resolution == "hd",
+                            "pose_image.h264.max_b_frames": 0,
+                            "pose_image.h264.encoder": encoder,
+                            "pose_image.h264.encoder_av_options": options,
+                            "pose_image.h264.vaapi_rgb_conversion": encoder
+                            == "h264_vaapi",
                         }
                     ],
                     extra_arguments=[{"use_intra_process_comms": True}],
                 )
-                for resolution in ("sd", "hd")
+                for resolution, encoder, options in (
+                    (
+                        "sd",
+                        "libx264",
+                        "preset:ultrafast,tune:zerolatency,x264-params:threads=4",
+                    ),
+                    # Depth 1 returns each packet before the next frame arrives
+                    ("hd", "h264_vaapi", "async_depth:1"),
+                )
             )
 
     #
@@ -516,21 +533,17 @@ class DriverDescriptions:
         if camera_frame_id is not None:
             camera_parameters["frame_id"] = camera_frame_id
 
-        if zone_id == "falcon":
-            # Direct video topics encode PiSP planes on subscriber demand
+        if zone_id in ("falcon", "station"):
+            # The planar encoder owns /h264 and its synchronized camera info
             camera_parameters["planar_video"] = True
-
-            # Keep the generic FFmpeg transport available to existing clients
-            prefix: str = f"{zone_id}.image_raw.ffmpeg"
-            camera_parameters[f"{prefix}.encoder_av_options"] = (
-                "preset:ultrafast,tune:zerolatency,crf:29,x264-params:threads=2"
-            )
-            camera_parameters[f"{prefix}.gop_size"] = 15
-            camera_parameters[f"{prefix}.cv_bridge_target_format"] = "rgb8"
+            camera_parameters[f"{zone_id}.image_raw.enable_pub_plugins"] = [
+                "image_transport/raw",
+                "image_transport/compressed",
+                "image_transport/h265",
+            ]
 
         if zone_id == "station":
             # Independent hardware-encoded frames keep the checkerboard intact
-            camera_parameters["planar_video"] = True
             camera_parameters["h264_backend"] = "v4l2"
             camera_parameters["v4l2_h264_gop_size"] = 1
 

@@ -58,7 +58,7 @@ print(f"Launching perception on {HOSTNAME} in zone {ZONE_ID}")
 
 def launch_falcon_scalers(context: LaunchContext) -> list[LaunchDescription]:
     stream: str = LaunchConfiguration("falcon_stream").perform(context)
-    video: bool = stream in ("h264", "hevc")
+    video: bool = stream in ("h264", "h265")
     nodes: list[ComposableNode] = []
     PerceptionDescriptions.add_image_downscaler(
         nodes,
@@ -66,25 +66,24 @@ def launch_falcon_scalers(context: LaunchContext) -> list[LaunchDescription]:
         input_topic="image_raw",
         input_resolution="",
         output_resolution="hd",
-        image_transport="ffmpeg" if video else "compressed",
+        image_transport=stream,
         max_width=1920,
         max_height=1080,
         transport_parameters=(
             {
-                "falcon.image_raw.ffmpeg.decoders.h264": "h264_cuvid",
-                "falcon.image_raw.ffmpeg.decoders.hevc": "hevc_cuvid",
-                "falcon.image_raw.ffmpeg.output_encoding": "bgr8",
-                "falcon.image_raw.ffmpeg.decoder_av_options": "flags:+low_delay",
+                f"falcon.image_raw.{stream}.decoders.h264": "h264_cuvid",
+                f"falcon.image_raw.{stream}.decoders.hevc": "hevc_cuvid",
+                f"falcon.image_raw.{stream}.output_encoding": "bgr8",
+                f"falcon.image_raw.{stream}.decoder_av_options": "flags:+low_delay",
             }
             if video
             else None
         ),
+        # The direct H.264 path has its own camera info. The image transport
+        # plugins use the camera's shared calibration topic
         transport_remappings=(
-            [
-                ("falcon/image_raw/ffmpeg", f"falcon/image_raw/{stream}"),
-                ("falcon/camera_info", f"falcon/image_raw/{stream}/camera_info"),
-            ]
-            if video
+            [("falcon/camera_info", "falcon/image_raw/h264/camera_info")]
+            if stream == "h264"
             else None
         ),
         intra_process=True,
@@ -137,7 +136,7 @@ def generate_launch_description() -> LaunchDescription:
                 default_value=EnvironmentVariable(
                     "OASIS_FALCON_STREAM", default_value="h264"
                 ),
-                choices=["compressed", "h264", "hevc"],
+                choices=["compressed", "h264", "h265"],
                 description="Falcon camera transport on the Wi-Fi link",
             )
         )
@@ -216,15 +215,15 @@ def generate_launch_description() -> LaunchDescription:
             input_topic="image_raw",
             input_resolution="",
             output_resolution="sd",
-            image_transport="ffmpeg",
+            image_transport="h264",
             max_width=640,
             max_height=480,
             transport_parameters={
-                "station.image_raw.ffmpeg.decoders.h264": "h264",
-                "station.image_raw.ffmpeg.output_encoding": "bgr8",
+                "station.image_raw.h264.decoders.h264": "h264",
+                "station.image_raw.h264.output_encoding": "bgr8",
+                "station.image_raw.h264.decoder_av_options": "hwaccel:vaapi,flags:+low_delay",
             },
             transport_remappings=[
-                ("station/image_raw/ffmpeg", "station/image_raw/h264"),
                 ("station/camera_info", "station/image_raw/h264/camera_info"),
             ],
         )
@@ -305,7 +304,10 @@ def generate_launch_description() -> LaunchDescription:
                 package="oasis_perception_cpp",
                 plugin="oasis_perception::ImagePreviewPublisher",
                 name="hallway_preview",
-                parameters=[{"topics": preview_topics, "enable_h264": True}],
+                # Intel VAAPI requires at least 128 rows for HEVC
+                parameters=[
+                    {"topics": preview_topics, "enable_video": True, "max_height": 128}
+                ],
             )
         )
 

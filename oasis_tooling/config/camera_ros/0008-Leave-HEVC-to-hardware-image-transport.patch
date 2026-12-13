@@ -1,0 +1,37 @@
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+index 027791a..462ca32 100644
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -478,15 +478,10 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
+       if (v4l2_h264_gop_size < 1)
+         throw std::invalid_argument("v4l2_h264_gop_size must be positive");
+     }
+-    for (const std::string codec : {"h264", "hevc"}) {
+-      if (backend == "v4l2" && codec == "hevc")
+-        continue;
+-      const auto topic = pub_camera.getTopic() + "/" + codec;
+-      auto publisher = create_publisher<Packet>(topic, rclcpp::QoS(1), pubopts);
+-      auto info_publisher = create_publisher<sensor_msgs::msg::CameraInfo>(topic + "/camera_info", rclcpp::QoS(1), pubopts);
+-      video_streams.push_back({codec, codec == "h264" ? backend : "libx265", publisher, info_publisher,
+-                               nullptr, nullptr});
+-    }
++    const auto topic = pub_camera.getTopic() + "/h264";
++    auto publisher = create_publisher<Packet>(topic, rclcpp::QoS(1), pubopts);
++    auto info_publisher = create_publisher<sensor_msgs::msg::CameraInfo>(topic + "/camera_info", rclcpp::QoS(1), pubopts);
++    video_streams.push_back({"h264", backend, publisher, info_publisher, nullptr, nullptr});
+   }
+   pub_diagnostics =
+     this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 1);
+diff --git a/src/video/PlanarVideoEncoder.cpp b/src/video/PlanarVideoEncoder.cpp
+index 9ab57b5..b6161b2 100644
+--- a/src/video/PlanarVideoEncoder.cpp
++++ b/src/video/PlanarVideoEncoder.cpp
+@@ -61,8 +61,6 @@ PlanarVideoEncoder::PlanarVideoEncoder(const std::string &name, int width, int h
+     context_->thread_count = 2;
+     check(av_opt_set(context_->priv_data, "preset", "ultrafast", 0), "preset");
+     check(av_opt_set(context_->priv_data, "tune", "zerolatency", 0), "tune");
+-    if (name == "libx265")
+-      check(av_opt_set(context_->priv_data, "x265-params", "pools=2:frame-threads=1:repeat-headers=1", 0), "x265-params");
+     check(avcodec_open2(context_, codec, nullptr), "open encoder");
+     packet_ = av_packet_alloc();
+     if (!packet_)

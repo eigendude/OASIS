@@ -1,0 +1,71 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See the file LICENSE.txt for more information.
+#
+################################################################################
+
+import runpy
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from launch.launch_context import LaunchContext
+from launch.launch_description import LaunchDescription
+from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
+from launch_ros.descriptions import ComposableNode
+from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
+
+
+@pytest.mark.parametrize("stream", ["compressed", "h264", "h265"])
+def test_falcon_video_transport(stream: str) -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Callable[[LaunchContext], list[LaunchDescription]] = runpy.run_path(
+        str(path)
+    )["launch_falcon_scalers"]
+    context: LaunchContext = LaunchContext()
+    context.launch_configurations["falcon_stream"] = stream
+    with patch.object(PerceptionDescriptions, "add_perception_components") as container:
+        launch(context)
+    nodes: list[ComposableNode] = container.call_args.args[2]
+    scaler: Any = get_composable_node_load_request(nodes[0], context)
+    params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
+    assert params["image_transport"] == stream
+    assert all("ffmpeg" not in rule for rule in scaler.remap_rules)
+    assert (
+        "falcon/camera_info:=falcon/image_raw/h264/camera_info" in scaler.remap_rules
+    ) == (stream == "h264")
+    if stream != "compressed":
+        codec: str = "hevc" if stream == "h265" else "h264"
+        assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
+
+
+def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
+    with (
+        patch.dict(launch.__globals__, HOST_ID="oceanplatform", ZONE_ID="train"),
+        patch.object(PerceptionDescriptions, "add_perception_components") as container,
+    ):
+        launch()
+    nodes: list[ComposableNode] = container.call_args.args[2]
+    scaler: Any
+    detector: Any
+    scaler, detector = [
+        get_composable_node_load_request(node, LaunchContext()) for node in nodes
+    ]
+    params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
+    assert params["image_transport"] == "h264"
+    assert params["station.image_raw.h264.decoders.h264"] == "h264"
+    assert "hwaccel:vaapi" in params["station.image_raw.h264.decoder_av_options"]
+    assert params["station.image_raw.h264.output_encoding"] == "bgr8"
+    assert (
+        "station/camera_info:=station/image_raw/h264/camera_info" in scaler.remap_rules
+    )
+    assert detector.node_name == "checkerboard_detector_station"
+    assert "image:=station/sd/image_raw" in detector.remap_rules
