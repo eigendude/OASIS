@@ -26,6 +26,8 @@ from oasis_perception.motion.boxcar import CORNERS
 NS: int = 1_000_000_000
 # Break the timeline after three nominal Station frame periods
 MAX_GAP_NS: int = 200_000_000
+# Three distinct exposures reject one- and two-frame reversals at the board edge
+CONFIRM_FRAMES: int = 3
 
 
 @dataclass(frozen=True)
@@ -101,26 +103,52 @@ def offline(raw: np.ndarray) -> Detection:
     return Detection("visible", CORNERS, corners.reshape(-1, 2))
 
 
-def transitions(
-    stamps: list[int], records: dict[int, Detection], seconds: float
-) -> dict[int, str]:
-    """Return event labels only for contiguous valid samples near an edge."""
+def review_states(stamps: list[int], states: list[str]) -> list[str]:
+    """Mark brief changes as unstable without carrying a previous observation."""
+    result: list[str] = states.copy()
+    start: int = 0
+    for end in range(1, len(stamps) + 1):
+        if (
+            end < len(stamps)
+            and states[end] == states[start]
+            and 0 < stamps[end] - stamps[end - 1] <= MAX_GAP_NS
+        ):
+            continue
+        if states[start] in ("visible", "hidden") and end - start < CONFIRM_FRAMES:
+            result[start:end] = ["unstable"] * (end - start)
+        start = end
+    return result
+
+
+def transitions(stamps: list[int], states: list[str], seconds: float) -> dict[int, str]:
+    """Show one event per confirmed change, anchored to its source exposures."""
     if not math.isfinite(seconds) or seconds < 0:
         raise ValueError("Expected a nonnegative duration")
     window: int = round(seconds * NS)
     events: dict[int, str] = {}
-    start: int = 0
     previous: str = ""
+    last: int = 0
+    start: int = 0
     event: str = ""
-    # Mark the tail of the visible run at loss, and the head of each new run
-    for i, t in enumerate(stamps):
-        state: str = records.get(t, MISSING).state
+    for i, (t, state) in enumerate(zip(stamps, states, strict=True)):
         if i and not 0 < t - stamps[i - 1] <= MAX_GAP_NS:
             previous = ""
-        if previous != state:
+            event = ""
+        if state not in ("visible", "hidden"):
+            # Chatter can separate two stable runs. Missing data or a detector
+            # error breaks the evidence for a transition altogether.
+            if state != "unstable":
+                previous = ""
+            event = ""
+            continue
+        if state != previous:
+            start = i
             if previous == "visible" and state == "hidden":
-                for j in range(i - 1, start - 1, -1):
-                    if t - stamps[j] > window:
+                # End the preview at the last uninterrupted visible observation
+                for j in range(last, -1, -1):
+                    if states[j] != "visible" or stamps[last + 1] - stamps[j] > window:
+                        break
+                    if j < last and stamps[j + 1] - stamps[j] > MAX_GAP_NS:
                         break
                     events[stamps[j]] = "corners"
                 event = "lost"
@@ -128,10 +156,10 @@ def transitions(
                 event = "corners"
             else:
                 event = ""
-            start = i
         if event and t - stamps[start] < window:
             events[t] = event
         previous = state
+        last = i
     return events
 
 

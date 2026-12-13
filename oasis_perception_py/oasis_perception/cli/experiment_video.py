@@ -19,6 +19,7 @@ import subprocess
 from bisect import bisect_right
 from collections.abc import Iterator
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from oasis_perception.motion.checkerboard import Detection
 from oasis_perception.motion.checkerboard import Rectifier
 from oasis_perception.motion.checkerboard import offline
 from oasis_perception.motion.checkerboard import read_results
+from oasis_perception.motion.checkerboard import review_states
 from oasis_perception.motion.checkerboard import transitions
 from oasis_perception.motion.edge import PANEL_ROW
 from PIL import Image
@@ -42,7 +44,9 @@ from PIL import ImageFont
 FPS: int = 15
 PANEL: tuple[int, int] = (792, 594)
 ORIGIN: tuple[int, int] = (36, 60)
-# Suppress overlays on held pictures older than the original review limit
+# Ramp the annotation over 200 ms on each side at the review frame rate
+FADE_FRAMES: int = round(0.2 * FPS)
+# Suppress checkerboard events on held pictures older than the review limit
 HOLD_NS: int = 125_000_000
 # Preserve the review's shadow lift without affecting offline detection
 LUT: np.ndarray = np.rint(255 * (np.arange(256) / 255) ** 0.67).astype(np.uint8)
@@ -79,15 +83,33 @@ def font(size: int, bold: bool) -> ImageFont.FreeTypeFont:
     raise RuntimeError("Install Arial or DejaVu Sans")
 
 
+def fades(events: list[str]) -> list[float]:
+    """Fade only the artwork, never blend pictures or reuse a corner."""
+    levels: list[float] = []
+    for event, run in groupby(events):
+        count: int = sum(1 for _ in run)
+        for i in range(count):
+            # One transparent frame lies just outside each end of the run
+            distance: int = min(i + 1, count - i)
+            levels.append(min(1.0, distance / (FADE_FRAMES + 1)) if event else 0.0)
+    return levels
+
+
+def edge_coverage(rows: list[Row], key: str) -> str:
+    """Count tracked exposures once even when the review holds a picture."""
+    detected: int = sum(bool(row.get(key)) for row in rows)
+    return f"{detected} / {len(rows)} frames"
+
+
 def compose(
     panel: np.ndarray,
     row: Row,
     chapter: Row,
     progress: float,
     state: str,
-    event: str,
+    lost_opacity: float,
     historical: bool,
-    gap: bool,
+    held: bool,
     crop: Crop,
 ) -> Image.Image:
     """Keep experiment readings separate from the source-stamped board result."""
@@ -106,7 +128,7 @@ def compose(
         d.text((x, y), text, fill=color, font=font(size, bold))
 
     def value(key: str, fmt: str, scale: float = 1) -> str:
-        return fmt % (float(row[key]) * scale) if not gap and row.get(key) else "—"
+        return fmt % (float(row[key]) * scale) if row.get(key) else "—"
 
     label(36, 16, chapter.get("heading", "LEGO AI"), 22, GOLD, True)
     label(427, 16, chapter.get("label", chapter["source"]), 21, MUTED)
@@ -115,6 +137,8 @@ def compose(
     label(
         860, 115, "STATION CAMERA    " + value("relative_s", "+%.2f s"), 18, MUTED, True
     )
+    if held:
+        label(1155, 116, "HELD", 16, MUTED, True)
     for y in (158, 361):
         d.line((860, y, 1243, y), fill="#34485a")
     for x, text, key, color in (
@@ -131,7 +155,7 @@ def compose(
         label(x, 302, value(key, "%.0f mA"), 30, WHITE, True)
     label(860, 385, "NET SHIFT    /    RIGHT IS POSITIVE", 17, MUTED, True)
     label(860, 414, value("shift_right_mm", "%+.1f mm"), 38, MINT, True)
-    if row.get("edge_px") and not gap:
+    if row.get("edge_px"):
         # The experiment records the stripe edge in the rectified SD view
         left, top, width, height = crop
         edge_x: float = float(row["edge_px"]) - left
@@ -146,14 +170,13 @@ def compose(
     )
     label(860, 481, "Board    " + board, 23)
     # Preserve the historical unstamped Boolean as a separate readout
-    if historical and not gap and row.get("visible") in ("True", "False"):
-        status: str = "visible" if row["visible"] == "True" else "hidden"
-        label(1070, 486, "Live log    " + status, 17, MUTED)
+    if historical and row.get("log_state"):
+        label(1070, 486, "Live log    " + row["log_state"], 17, MUTED)
     if chapter.get("compare_edges"):
         label(860, 525, "Original edge", 20, MUTED)
-        label(1060, 525, value("original_edge_px", "%.0f px"), 20, RED, True)
+        label(1060, 525, chapter["original_coverage"], 20, RED, True)
         label(860, 558, "Revised edge", 20, MUTED)
-        label(1060, 558, value("edge_px", "%.0f px"), 20, MINT, True)
+        label(1060, 558, chapter["revised_coverage"], 20, MINT, True)
     else:
         label(860, 525, "Signed duty", 20, MUTED)
         label(1060, 525, value("duty", "%+.2f%%", 100))
@@ -166,16 +189,13 @@ def compose(
         GOLD if historical else MINT,
         True,
     )
-    label(
-        860,
-        630,
-        "FRAME GAP" if gap else "Rectified view   /   brightness lifted",
-        18,
-        RED if gap else MUTED,
-    )
-    if event == "lost":
+    label(860, 630, "Rectified view   /   brightness lifted", 18, MUTED)
+    if lost_opacity:
+        area: tuple[int, int, int, int] = (54, 78, 327, 119)
+        background: Image.Image = canvas.crop(area)
         d.rounded_rectangle((54, 78, 326, 118), radius=6, fill=NAVY)
         label(68, 86, "CHECKERBOARD LOST", 20, RED, True)
+        canvas.paste(Image.blend(background, canvas.crop(area), lost_opacity), area)
     label(36, 671, chapter.get("note", ""), 24, WHITE, True)
     d.rectangle((0, 715, round(1280 * progress), 719), fill=MINT)
     return canvas
@@ -216,7 +236,32 @@ def frames(
     used: list[int] = stamps[indices[0] : indices[-1] + 1]
     if historical:
         records = {stamp: offline(raw(stamp)) for stamp in used}
-    events: dict[int, str] = transitions(used, records, duration)
+    selected: list[Row] = rows[indices[0] : indices[-1] + 1]
+    if chapter.get("compare_edges"):
+        chapter = dict(
+            chapter,
+            original_coverage=edge_coverage(selected, "original_edge_px"),
+            revised_coverage=edge_coverage(selected, "edge_px"),
+        )
+    # The historical log is a separate readout and never triggers artwork
+    log_states: list[str] = review_states(
+        used,
+        [
+            {"True": "visible", "False": "hidden"}.get(row.get("visible", ""), "")
+            for row in selected
+        ],
+    )
+    states: list[str] = review_states(
+        used, [records.get(t, MISSING).state for t in used]
+    )
+    events: dict[int, str] = transitions(used, states, duration)
+    held: list[bool] = [
+        abs(ticks[i] - stamps[idx]) > HOLD_NS for i, idx in enumerate(indices)
+    ]
+    labels: list[str] = [
+        "" if held[i] else events.get(stamps[idx], "") for i, idx in enumerate(indices)
+    ]
+    levels: list[float] = fades(labels)
     print(
         chapter["source"],
         len(used),
@@ -229,9 +274,9 @@ def frames(
     )
     for i, idx in enumerate(indices):
         stamp: int = stamps[idx]
-        gap: bool = abs(ticks[i] - stamp) > HOLD_NS
-        result: Detection = MISSING if gap else records.get(stamp, MISSING)
-        event: str = "" if gap else events.get(stamp, "")
+        offset: int = idx - indices[0]
+        result: Detection = records.get(stamp, MISSING)
+        event: str = labels[i]
         view: np.ndarray = cv2.remap(raw(stamp), *rect.maps, cv2.INTER_LINEAR)
         panel: np.ndarray = cv2.resize(
             cv2.LUT(view[y : y + h, x : x + w], LUT),
@@ -240,18 +285,20 @@ def frames(
         )
         if event == "corners" and result.points is not None:
             projected: np.ndarray = rect.project(result.points, crop, PANEL)
+            marked: np.ndarray = panel.copy()
             cv2.drawChessboardCorners(
-                panel, result.pattern, projected.reshape(-1, 1, 2), True
+                marked, result.pattern, projected.reshape(-1, 1, 2), True
             )
+            panel = cv2.addWeighted(marked, levels[i], panel, 1 - levels[i], 0)
         yield compose(
             panel,
-            rows[idx],
+            dict(rows[idx], log_state=log_states[offset]),
             chapter,
             (i + 1) / count,
-            result.state,
-            event,
+            states[offset],
+            levels[i] if event == "lost" else 0.0,
             historical,
-            gap,
+            held[i],
             crop,
         )
 
