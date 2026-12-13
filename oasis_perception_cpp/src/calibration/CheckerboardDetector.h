@@ -77,6 +77,9 @@ struct CheckerboardDetectorOptions
    * checkerboard detection.
    */
   bool fastCheck;
+
+  //! Require alternating luminance including the outer row and column.
+  bool checkCells{false};
 };
 
 /*!

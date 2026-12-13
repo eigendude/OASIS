@@ -428,6 +428,7 @@ class PerceptionDescriptions:
                 "camera_model": camera_model,
                 "checkerboard_width": 8,
                 "checkerboard_height": 6,
+                "check_cells": system_id == "station",
             }
             if image_transport:
                 parameters["image_transport"] = image_transport

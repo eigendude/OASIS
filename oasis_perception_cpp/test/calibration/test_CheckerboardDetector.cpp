@@ -163,3 +163,22 @@ TEST(CheckerboardDetector, InvalidDimensionsThrow)
   options.checkerboardHeight = 0;
   EXPECT_THROW(CheckerboardDetector{options}, std::invalid_argument);
 }
+
+TEST(CheckerboardDetector, RejectCoveredOuterSquareEvenWithAllInnerCorners)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  options.checkCells = true;
+  const CheckerboardDetector detector{options};
+  cv::Mat image = CreateCheckerboardImage(options.checkerboardWidth, options.checkerboardHeight);
+  EXPECT_TRUE(detector.Detect(image).found);
+  cv::Mat dim;
+  image.convertTo(dim, CV_8U, 0.15, 10);
+  EXPECT_TRUE(detector.Detect(dim).found);
+
+  // Occlude only the middle of one outside square, away from its corner.
+  image(cv::Rect{86, 86, 44, 44}).setTo(cv::Scalar{255});
+  EXPECT_TRUE(CheckerboardDetector{CreateDefaultOptions()}.Detect(image).found);
+  const CheckerboardDetection detection = detector.Detect(image);
+  EXPECT_FALSE(detection.found);
+  EXPECT_TRUE(detection.corners.empty());
+}
