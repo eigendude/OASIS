@@ -68,7 +68,6 @@ def exercise(node: Node, image_path: str) -> None:
 
     ids: list[int] = [
         load("ImageDownscalerComponent", "scale", system_id="test", max_width=640),
-        load("HelloWorldComponent", "hello"),
     ]
     combined: dict[str, Any] = {}
     bodies: dict[str, Any] = {}
@@ -166,7 +165,6 @@ def exercise(node: Node, image_path: str) -> None:
                     assert abs(person.body[joint].x - refined.x) < 0.05
                     assert abs(person.body[joint].y - refined.y) < 0.05
 
-    ids.append(load("HelloWorldComponent", "after_inference"))
     for uid in reversed(ids):
         future: Any = unloader.call_async(UnloadNode.Request(unique_id=uid))
         spin_until(node, future.done)

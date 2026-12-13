@@ -42,7 +42,6 @@ using Hand = Detections<1, 21>;
 
 extern "C"
 {
-  bool OasisMpHelloWorld();
   Detector* OasisMpCreate(
       const char* pose, const char* face, const char* hand, int people, bool gpu);
   void OasisMpDestroy(Detector* detector);

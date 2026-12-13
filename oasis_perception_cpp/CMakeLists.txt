@@ -334,63 +334,6 @@ rclcpp_components_register_node(
 )
 
 #
-# hello_world
-#
-
-if(TARGET MediaPipe::MediaPipe)
-  # Project files
-  set(HELLO_WORLD_SOURCES
-    src/nodes/HelloWorldNode.cpp
-  )
-  set(HELLO_WORLD_LIBRARIES
-    MediaPipe::MediaPipe
-    rclcpp::rclcpp
-  )
-
-  # Node
-  add_executable(hello_world
-    ${HELLO_WORLD_SOURCES}
-    src/cli/hello_world_node.cpp
-  )
-  target_link_libraries(hello_world PUBLIC
-    ${HELLO_WORLD_LIBRARIES}
-  )
-  install(
-    TARGETS
-      hello_world
-    DESTINATION
-      lib/${PROJECT_NAME}
-  )
-
-  # Component
-  add_library(hello_world_component SHARED
-    ${HELLO_WORLD_SOURCES}
-    src/components/hello_world_component.cpp
-    src/ros/RosComponent.cpp
-  )
-  target_link_libraries(hello_world_component PUBLIC
-    ${HELLO_WORLD_LIBRARIES}
-    rclcpp_components::component
-  )
-  set_property(TARGET hello_world hello_world_component APPEND
-    PROPERTY INSTALL_RPATH "${MediaPipe_LIBRARY_DIR}"
-  )
-  install(
-    TARGETS
-      hello_world_component
-    DESTINATION
-      lib
-  )
-
-  # Register the component
-  rclcpp_components_register_node(
-    hello_world_component
-    PLUGIN "oasis_perception::HelloWorldComponent"
-    EXECUTABLE hello_world_component_node
-  )
-endif()
-
-#
 # image_downscaler
 #
 

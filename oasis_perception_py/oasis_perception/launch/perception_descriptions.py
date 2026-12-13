@@ -374,34 +374,6 @@ class PerceptionDescriptions:
             composable_nodes.append(checkerboard_detector_node)
 
     #
-    # Hello World
-    #
-
-    @staticmethod
-    def add_hello_world(ld: LaunchDescription) -> None:
-        hello_world_container: ComposableNodeContainer = ComposableNodeContainer(
-            namespace=ROS_NAMESPACE,
-            name="hello_world_container",
-            package="rclcpp_components",
-            executable="component_container",
-            output="screen",
-            output_format="{line}",
-            arguments=list(COMPONENT_EXECUTOR_ARGS),
-            additional_env={
-                "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
-            },
-            composable_node_descriptions=[
-                ComposableNode(
-                    namespace=ROS_NAMESPACE,
-                    package=CPP_PACKAGE_NAME,
-                    plugin="oasis_perception::HelloWorldComponent",
-                    name="hello_world",
-                ),
-            ],
-        )
-        ld.add_action(hello_world_container)
-
-    #
     # Image downscaler
     #
 

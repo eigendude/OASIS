@@ -40,8 +40,8 @@ and accommodates the 3.83 MB two-person input. It only applies to the test.
 )
 ```
 
-The test loads a downscaler, Hello World, and both pose models into one
+The test loads a downscaler and both pose models into one
 isolated events-cbg container. It checks single, side-by-side and blank
 frames, including landmark counts, wrist and nose associations, body
-compatibility and timestamps. It then loads another Hello World instance,
-unloads all components and checks that the process shuts down cleanly.
+compatibility and timestamps. It then unloads all components and checks
+that the process shuts down cleanly.

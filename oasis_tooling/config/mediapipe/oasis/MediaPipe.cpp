@@ -8,6 +8,7 @@
 
 #include "MediaPipe.h"
 
+#include "absl/status/statusor.h"
 #include "mediapipe/framework/formats/image_frame.h"
 #include "mediapipe/tasks/cc/vision/face_landmarker/face_landmarker.h"
 #include "mediapipe/tasks/cc/vision/hand_landmarker/hand_landmarker.h"

@@ -19,7 +19,7 @@ set -o nounset
 #
 
 # Version
-MEDIAPIPE_VERSION="0.10.35"
+MEDIAPIPE_VERSION="1.4.0"
 
 # URL
 MEDIAPIPE_URL="https://github.com/google-ai-edge/mediapipe.git"
@@ -42,6 +42,7 @@ source "${SCRIPT_DIR}/env_cv.sh"
 #
 
 # Subdirectory for MediaPipe build files
+MEDIAPIPE_CONFIG_DIR="${CONFIG_DIRECTORY}/mediapipe"
 MEDIAPIPE_DIRECTORY="${BUILD_DIRECTORY}/mediapipe"
 
 # Define top-level directories
@@ -49,6 +50,21 @@ MEDIAPIPE_BIN_DIR="${MEDIAPIPE_DIRECTORY}/bin"
 MEDIAPIPE_SOURCE_DIR="${MEDIAPIPE_DIRECTORY}/src/mediapipe-${MEDIAPIPE_VERSION}"
 MEDIAPIPE_BUILD_DIR="${MEDIAPIPE_SOURCE_DIR}/bazel-bin"
 MEDIAPIPE_INSTALL_DIR="${MEDIAPIPE_DIRECTORY}/install"
+MEDIAPIPE_OPENCV_DIR="${MEDIAPIPE_DIRECTORY}/opencv"
+MEDIAPIPE_WHEELHOUSE="${MEDIAPIPE_WHEELHOUSE:-${MEDIAPIPE_INSTALL_DIR}/wheels}"
+
+# CI disables the local disk cache by setting an empty path
+MEDIAPIPE_BAZEL_DISK_CACHE="${MEDIAPIPE_BAZEL_DISK_CACHE-${XDG_CACHE_HOME:-${HOME}/.cache}/oasis/mediapipe}"
+if [[ -n "${MEDIAPIPE_BAZEL_DISK_CACHE}" && "${MEDIAPIPE_BAZEL_DISK_CACHE}" != /* ]]; then
+  MEDIAPIPE_BAZEL_DISK_CACHE="${PWD}/${MEDIAPIPE_BAZEL_DISK_CACHE}"
+fi
+
+# Native library installed for ROS components
+MEDIAPIPE_LIBRARY_SUFFIX="so"
+if [[ "${OSTYPE}" == "darwin"* ]]; then
+  MEDIAPIPE_LIBRARY_SUFFIX="dylib"
+fi
+MEDIAPIPE_LIBRARY="liboasis_mediapipe.${MEDIAPIPE_LIBRARY_SUFFIX}"
 
 # Expose the MediaPipe install directories to CMake
 if [ -n "${CMAKE_PREFIX_PATH:-}" ]; then

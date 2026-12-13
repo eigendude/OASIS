@@ -1,0 +1,16 @@
+diff --git a/mediapipe/calculators/tensor/BUILD b/mediapipe/calculators/tensor/BUILD
+index dcefb4d..46ac766 100644
+--- a/mediapipe/calculators/tensor/BUILD
++++ b/mediapipe/calculators/tensor/BUILD
+@@ -905,2 +905,3 @@ cc_library(
+         "@com_google_absl//absl/base:nullability",
++        "@com_google_absl//absl/cleanup",
+         "@com_google_absl//absl/container:flat_hash_map",
+diff --git a/mediapipe/calculators/tensor/inference_runner_litert.cc b/mediapipe/calculators/tensor/inference_runner_litert.cc
+index e857c85..21968c3 100644
+--- a/mediapipe/calculators/tensor/inference_runner_litert.cc
++++ b/mediapipe/calculators/tensor/inference_runner_litert.cc
+@@ -26,2 +26,3 @@
+ #include "absl/log/log.h"               // from @com_google_absl
++#include "absl/cleanup/cleanup.h"
+ #include "absl/status/status.h"         // from @com_google_absl

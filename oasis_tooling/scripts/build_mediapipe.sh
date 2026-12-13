@@ -8,136 +8,184 @@
 #  See the file LICENSE.txt for more information.
 #
 ################################################################################
-set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# Enable strict mode
+set -o errexit
+set -o pipefail
+set -o nounset
+
+#
+# Environment paths and configuration
+#
+
+# Get the absolute path to this script
+SCRIPT_DIR="$(cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd -P)"
+
+# Import MediaPipe and OpenCV paths and config
 source "${SCRIPT_DIR}/env_mediapipe.sh"
 
-config="${CONFIG_DIRECTORY}/mediapipe"
-prefix="${MEDIAPIPE_INSTALL_DIR}"
-wheelhouse="${MEDIAPIPE_WHEELHOUSE:-${prefix}/wheels}"
-python="$(command -v "${MEDIAPIPE_PYTHON_BIN:-python3}")"
-cache="${MEDIAPIPE_BAZEL_DISK_CACHE-${XDG_CACHE_HOME:-${HOME}/.cache}/oasis/mediapipe}"
-export PATH="${MEDIAPIPE_BIN_DIR}:${PATH}"
-export MEDIAPIPE_VERSION
-# The pinned release has hermetic Python lockfiles through 3.12
-export HERMETIC_PYTHON_VERSION=3.12
 if [[ ! -x "${MEDIAPIPE_BIN_DIR}/bazelisk" || ! -x "${MEDIAPIPE_BIN_DIR}/bazel" ]]; then
-  echo "Run depinstall_mediapipe.sh first" >&2
+  echo "Run depinstall_mediapipe.sh to install Bazelisk" >&2
   exit 1
 fi
 
-patches=("${config}"/000{1,3,6}-*.patch)
-flags=(
-  -c opt --copt=-DNDEBUG --define=ENABLE_ODML_CONVERTER=0
-  --action_env=PYTHON_BIN_PATH="${python}"
-  --repo_env=HERMETIC_PYTHON_VERSION="${HERMETIC_PYTHON_VERSION}"
-  "--linkopt=-Wl,-rpath,${OPENCV_INSTALL_DIR}/lib"
+export PATH="${MEDIAPIPE_BIN_DIR}:${PATH}"
+export MEDIAPIPE_VERSION
+MEDIAPIPE_PYTHON_BIN="$(command -v "${MEDIAPIPE_PYTHON_BIN:-python3}")"
+
+#
+# Directory setup
+#
+
+mkdir -p "${MEDIAPIPE_OPENCV_DIR}"
+mkdir -p "${MEDIAPIPE_INSTALL_DIR}/include/oasis_mp"
+mkdir -p "${MEDIAPIPE_INSTALL_DIR}/lib"
+mkdir -p "${MEDIAPIPE_WHEELHOUSE}"
+
+#
+# Prepare MediaPipe
+#
+
+mediapipe_patches=(
+  "${MEDIAPIPE_CONFIG_DIR}/0001-Use-prebuilt-Bazel-outputs.patch"
+  "${MEDIAPIPE_CONFIG_DIR}/0002-Omit-incompatible-SQLite-retriever.patch"
 )
-if [[ -n "${cache}" ]]; then
-  [[ "${cache}" == /* ]] || cache="${PWD}/${cache}"
-  flags+=(--disk_cache="${cache}" --experimental_disk_cache_gc_max_size=8G)
+
+if [[ "${OSTYPE}" == "darwin"* ]]; then
+  mediapipe_patches+=("${MEDIAPIPE_CONFIG_DIR}/0003-Include-Abseil-cleanup-for-Metal.patch")
 fi
-if [[ "${ARCH}" =~ ^(arm|armhf|arm64|aarch64)$ ]]; then
-  export CC=clang CXX=clang++
-  flags+=(--action_env=CC=clang --action_env=CXX=clang++)
-fi
-suffix=so
-repository=linux_opencv
-if [[ "${OSTYPE}" == darwin* ]]; then
-  suffix=dylib
-  repository=macos_opencv
-  patches+=("${config}"/000{4,5}-*.patch)
-  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1,2)}"
-  flags+=(
-    --apple_crosstool_top=@local_config_apple_cc//:toolchain
-    --crosstool_top=@local_config_apple_cc//:toolchain
-    --host_crosstool_top=@local_config_apple_cc//:toolchain
-    --cpu="darwin_$(uname -m)" --macos_minimum_os="${MACOSX_DEPLOYMENT_TARGET}"
-    --copt=-DMEDIAPIPE_GPU_BUFFER_USE_CV_PIXEL_BUFFER
+
+OASIS_SOURCE_OUTPUTS=(
+  --exclude='/bazel-*'
+  --exclude=/MODULE.bazel.lock
+  --exclude=/mediapipe/tasks/oasis
+  --exclude=/build/
+  --exclude=/dist/
+  --exclude=/mediapipe.egg-info/
+  --exclude=__pycache__/
+)
+prepare_git_source "${MEDIAPIPE_SOURCE_DIR}" "${MEDIAPIPE_URL}" "refs/tags/v${MEDIAPIPE_VERSION}" \
+  "${mediapipe_patches[@]}"
+
+# Let Bazel track the OASIS adapter and the same OpenCV used by cv_bridge
+ln -sfn "${MEDIAPIPE_CONFIG_DIR}/oasis" "${MEDIAPIPE_SOURCE_DIR}/mediapipe/tasks/oasis"
+touch "${MEDIAPIPE_OPENCV_DIR}/WORKSPACE"
+ln -sfn "${MEDIAPIPE_CONFIG_DIR}/opencv.BUILD" "${MEDIAPIPE_OPENCV_DIR}/BUILD"
+ln -sfn "${OPENCV_INSTALL_DIR}/include" "${MEDIAPIPE_OPENCV_DIR}/include"
+ln -sfn "${OPENCV_INSTALL_DIR}/lib" "${MEDIAPIPE_OPENCV_DIR}/lib"
+
+#
+# Configure MediaPipe
+#
+
+# Bazel tools use the upstream Python 3.12 lockfile
+export HERMETIC_PYTHON_VERSION=3.12
+bazel_args=(
+  --compilation_mode=opt
+  --copt=-DNDEBUG
+  --define=ENABLE_ODML_CONVERTER=0
+  --action_env=PYTHON_BIN_PATH="${MEDIAPIPE_PYTHON_BIN}"
+  --repo_env=HERMETIC_PYTHON_VERSION="${HERMETIC_PYTHON_VERSION}"
+  --linkopt="-Wl,-rpath,${OPENCV_INSTALL_DIR}/lib"
+  --jobs="${MEDIAPIPE_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
+  # Large upstream archives can exceed Bazel's default read timeout on CI
+  --http_timeout_scaling=4
+  --experimental_repository_downloader_retries=3
+)
+
+if [[ -n "${MEDIAPIPE_BAZEL_DISK_CACHE}" ]]; then
+  bazel_args+=(
+    --disk_cache="${MEDIAPIPE_BAZEL_DISK_CACHE}"
+    --experimental_disk_cache_gc_max_size=8G
   )
 fi
-if [[ "${MEDIAPIPE_ENABLE_GPU:-1}" != 1 ]]; then
-  flags+=(--define=MEDIAPIPE_DISABLE_GPU=1)
-elif [[ "${OSTYPE}" == linux* ]]; then
-  flags+=('--per_file_copt=gl_context_egl\.cc$@-DMEDIAPIPE_OMIT_EGL_WINDOW_BIT')
+
+if [[ "${ARCH}" =~ ^(arm|armhf|arm64|aarch64)$ ]]; then
+  export CC=clang
+  export CXX=clang++
+  bazel_args+=(
+    --action_env=CC=clang
+    --action_env=CXX=clang++
+  )
+elif [[ "${ARCH}" == amd64* ]] && c++ -dM -E -x c++ /dev/null | grep '^#define __BMI2__ ' > /dev/null; then
+  # Abseil includes bmi2intrin.h directly on x86-64-v3. GCC requires its
+  # parent header first, both for build tools and for the target library.
+  bazel_args+=(
+    --host_cxxopt=-includex86gprintrin.h
+    --cxxopt=-includex86gprintrin.h
+  )
 fi
-flags+=(--jobs="${MEDIAPIPE_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}")
 
-# Supply OpenCV as a Bazel repository without rewriting upstream paths
-opencv="${MEDIAPIPE_DIRECTORY}/opencv"
-mkdir -p "${opencv}" "${prefix}/include/oasis_mp" "${prefix}/lib" "${wheelhouse}"
-touch "${opencv}/WORKSPACE"
-ln -sfn "${config}/opencv.BUILD" "${opencv}/BUILD"
-for dir in include lib; do
-  ln -sfn "${OPENCV_INSTALL_DIR}/${dir}" "${opencv}/${dir}"
-done
-flags+=(--override_repository="${repository}=${opencv}")
+if [[ "${OSTYPE}" == "darwin"* ]]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1,2)}"
+  bazel_args+=(
+    --override_repository="macos_opencv=${MEDIAPIPE_OPENCV_DIR}"
+    --cpu="darwin_$(uname -m)"
+    --macos_minimum_os="${MACOSX_DEPLOYMENT_TARGET}"
+    --copt=-DMEDIAPIPE_GPU_BUFFER_USE_CV_PIXEL_BUFFER
+  )
+else
+  bazel_args+=(--override_repository="linux_opencv=${MEDIAPIPE_OPENCV_DIR}")
+fi
 
-prepare_adapter() {
-  cp -R "${config}/oasis" mediapipe/tasks/
-}
-OASIS_SOURCE_OUTPUTS=(--exclude='/bazel-*' --exclude=/build/ --exclude=/dist/
-  --exclude=/mediapipe.egg-info/ --exclude=__pycache__/)
-OASIS_SOURCE_KEY="$(git hash-object -- "${config}"/oasis/* | git hash-object --stdin)"
-OASIS_SOURCE_CONFIGURE=prepare_adapter prepare_git_source "${MEDIAPIPE_SOURCE_DIR}" \
-  "${MEDIAPIPE_URL}" "refs/tags/v${MEDIAPIPE_VERSION}" "${patches[@]}"
+if [[ "${MEDIAPIPE_ENABLE_GPU:-1}" != 1 ]]; then
+  bazel_args+=(--define=MEDIAPIPE_DISABLE_GPU=1)
+elif [[ "${OSTYPE}" == "linux"* ]]; then
+  bazel_args+=('--per_file_copt=gl_context_egl\.cc$@-DMEDIAPIPE_OMIT_EGL_WINDOW_BIT')
+fi
 
-# One analysis and compilation for the ROS shared library and Python wheel
+#
+# Build the C++ library and Python wheel
+#
+
+echo "Building MediaPipe ${MEDIAPIPE_VERSION}..."
 (
   cd "${MEDIAPIPE_SOURCE_DIR}"
-  bazelisk build "${flags[@]}" \
+  bazelisk build "${bazel_args[@]}" \
     //mediapipe/tasks/oasis:oasis_mediapipe \
-    "//mediapipe/tasks/c:libmediapipe.${suffix}" \
-    //mediapipe/tasks/metadata:{image_segmenter_metadata,metadata,object_detector_metadata}_schema_py \
+    "//mediapipe/tasks/c:libmediapipe.${MEDIAPIPE_LIBRARY_SUFFIX}" \
+    //mediapipe/tasks/metadata:image_segmenter_metadata_schema_py \
+    //mediapipe/tasks/metadata:metadata_schema_py \
+    //mediapipe/tasks/metadata:object_detector_metadata_schema_py \
     //mediapipe/tasks/metadata:schema_py
 
   rm -rf build dist mediapipe.egg-info
-  "${python}" setup.py build_py --link-opencv bdist_wheel
+  "${MEDIAPIPE_PYTHON_BIN}" setup.py build_py --link-opencv bdist_wheel
 )
 
-library="liboasis_mediapipe.${suffix}"
-install -m 755 "${MEDIAPIPE_BUILD_DIR}/mediapipe/tasks/oasis/${library}" "${prefix}/lib/"
-install -m 644 "${MEDIAPIPE_SOURCE_DIR}/mediapipe/tasks/oasis/MediaPipe.h" "${prefix}/include/oasis_mp/"
-wheel=("${MEDIAPIPE_SOURCE_DIR}"/dist/mediapipe-"${MEDIAPIPE_VERSION}"-*.whl)
-cp "${wheel[@]}" "${wheelhouse}/"
+#
+# Install MediaPipe
+#
 
-# Use OASIS OpenCV and keep the NumPy ABI shared with cv_bridge
-NUMPY_PYTHON_BIN="${python}" "${SCRIPT_DIR}/install_numpy.sh"
-constraint="$(mktemp)"
-trap 'rm -f "${constraint}"' EXIT
-"${python}" -c 'import numpy; print(f"numpy=={numpy.__version__}")' > "${constraint}"
-"${python}" -m pip install --break-system-packages -c "${constraint}" -r "${MEDIAPIPE_SOURCE_DIR}/requirements.txt"
-"${python}" -m pip install --break-system-packages --force-reinstall --no-deps "${wheel[@]}"
-if [[ "${OSTYPE}" == darwin* ]]; then
-  "${python}" -m pip check
+echo "Installing MediaPipe..."
+install -m 755 "${MEDIAPIPE_BUILD_DIR}/mediapipe/tasks/oasis/${MEDIAPIPE_LIBRARY}" "${MEDIAPIPE_INSTALL_DIR}/lib/"
+install -m 644 "${MEDIAPIPE_CONFIG_DIR}/oasis/MediaPipe.h" "${MEDIAPIPE_INSTALL_DIR}/include/oasis_mp/"
+wheels=("${MEDIAPIPE_SOURCE_DIR}"/dist/mediapipe-"${MEDIAPIPE_VERSION}"-*.whl)
+cp "${wheels[@]}" "${MEDIAPIPE_WHEELHOUSE}/"
+
+# Preserve the NumPy ABI used by OpenCV and cv_bridge
+NUMPY_PYTHON_BIN="${MEDIAPIPE_PYTHON_BIN}" "${SCRIPT_DIR}/install_numpy.sh"
+NUMPY_VERSION="$("${MEDIAPIPE_PYTHON_BIN}" -c 'import numpy; print(numpy.__version__)')"
+"${MEDIAPIPE_PYTHON_BIN}" -m pip install \
+  --break-system-packages \
+  "numpy==${NUMPY_VERSION}" \
+  -r "${MEDIAPIPE_SOURCE_DIR}/requirements.txt"
+"${MEDIAPIPE_PYTHON_BIN}" -m pip install \
+  --break-system-packages \
+  --force-reinstall \
+  --no-deps \
+  "${wheels[@]}"
+
+#
+# Verify MediaPipe
+#
+
+# The wheel and the C++ library register separate Metal classes on macOS
+echo "Verifying MediaPipe..."
+if [[ "${OSTYPE}" == "darwin"* ]]; then
+  "${MEDIAPIPE_PYTHON_BIN}" -m pip check
 fi
-
-# The wheel and the ROS adapter each embed their own Metal classes.
-# Exercise them in separate processes, just like the installed nodes.
-"${python}" - <<'PY'
-import os
-import sys
-from pathlib import Path
-
-import cv2
-import mediapipe as mp
-from mediapipe.tasks.python.core.mediapipe_c_bindings import load_raw_library
-
-opencv = Path(os.environ["OPENCV_PYTHON_INSTALL_DIR"]).resolve()
-if not Path(cv2.__file__).resolve().is_relative_to(opencv):
-    sys.exit(f"Unexpected OpenCV module: {cv2.__file__}")
-if mp.__version__ != os.environ["MEDIAPIPE_VERSION"]:
-    sys.exit(f"Unexpected MediaPipe version: {mp.__version__}")
-load_raw_library()
-print("MediaPipe", mp.__version__, mp.__file__)
-PY
-
-"${python}" - "${prefix}/lib/${library}" <<'PY'
-import ctypes
-import sys
-
-hello = ctypes.CDLL(sys.argv[1]).OasisMpHelloWorld
-hello.restype = ctypes.c_bool
-if not hello():
-    sys.exit("MediaPipe graph failed")
-PY
+"${MEDIAPIPE_PYTHON_BIN}" "${SCRIPT_DIR}/verify_mediapipe.py" python
+"${MEDIAPIPE_PYTHON_BIN}" "${SCRIPT_DIR}/verify_mediapipe.py" cpp \
+  "${MEDIAPIPE_INSTALL_DIR}/lib/${MEDIAPIPE_LIBRARY}" \
+  "${STACK_DIRECTORY}/oasis_perception_py/mediapipe"

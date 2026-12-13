@@ -106,6 +106,7 @@ jobs:
             await setHash('MEDIAPIPE_HASH', [
               'oasis_tooling/config/mediapipe/**',
               'oasis_tooling/scripts/*mediapipe.sh',
+              'oasis_tooling/scripts/verify_mediapipe.py',
               'oasis_tooling/scripts/env_common.sh',
             ]);
 
