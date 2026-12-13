@@ -99,6 +99,9 @@ def test_hallway_python_pose_workers() -> None:
         patch.object(SmarthomeConfig, "HOSTNAME", "cinder"),
         patch.object(PerceptionDescriptions, "add_perception_components") as container,
         patch.dict(os.environ, {"OASIS_POSE_BACKEND": "python"}),
+        patch(
+            "oasis_perception.launch.perception_descriptions.Node", wraps=Node
+        ) as node,
     ):
         generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
             "generate_launch_description"
@@ -115,3 +118,9 @@ def test_hallway_python_pose_workers() -> None:
         if isinstance(action, Node) and action.node_executable == "pose_landmarker"
     ]
     assert len(workers) == 2
+    sd: dict[str, Any] = next(
+        dict(call.kwargs)
+        for call in node.call_args_list
+        if call.kwargs.get("name") == "pose_landmarker_hallway"
+    )
+    assert sd["parameters"][0]["use_lite_model"] is True

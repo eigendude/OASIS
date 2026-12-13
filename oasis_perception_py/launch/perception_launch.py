@@ -325,6 +325,7 @@ def generate_launch_description() -> LaunchDescription:
                 image_transport="raw",
                 lazy_input=True,
                 landmarks_only=True,
+                use_lite_model=True,
             )
 
             ld.add_action(
