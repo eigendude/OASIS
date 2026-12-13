@@ -18,16 +18,26 @@ from collections import deque
 from typing import Any
 
 from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.train import topics
 from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
 
 
 MOTION: str = "/oasis/station/boxcar_motion"
-# Signed V command. Downhill repeats Live06. Uphill starts below the
-# manual measured reference, with no voltage search on failed motion
-FORWARD: float = 2.6
-REVERSE: float = -2.8
+# Fixed targets in V for the station bridge. Reduce downhill overrun and
+# leave 50 mV below the measured envelope on the uphill command. Feedback
+# has an independent cutoff and no failure can raise either target.
+FORWARD: float = 2.2
+REVERSE: float = -2.95
+# Per-feeder RMS limits in A for this experiment, matching the initial
+# shadow review levels. Neither a rating nor an estimate of motor current.
+LOAD_LIMIT: dict[str, float] = {topics.METERS[0]: 0.45, topics.METERS[1]: 0.30}
+# Four consecutive 10 Hz reports span about 300 ms. Allow 60 ms of jitter
+# between reports and require progress beyond the 3 mm rollback allowance.
+LOAD_COUNT: int = 4
+LOAD_GAP_NS: int = 160_000_000
+PROGRESS_MM: float = 3.0
 # Both budgets include their full ramp, independently from each leg start
 LEG_NS: int = 5_000_000_000
 # Two seconds of low voltage and steady images, with at most five seconds
@@ -133,6 +143,9 @@ class RoundTrip:
         self.agreed: bool = False
         self.await_release: bool = False
         self.until: int = 0
+        self._load: dict[str, deque[tuple[int, float]]] = {
+            topic: deque(maxlen=LOAD_COUNT) for topic in topics.METERS
+        }
         self.events: list[dict[str, Any]] = []
 
     @property
@@ -169,8 +182,29 @@ class RoundTrip:
         self.origin = self.view.mm
         self.progress = 0
         self.rest = self.zero = self.clear_stamp = 0
+        for samples in self._load.values():
+            samples.clear()
         self.until = now + LEG_NS
         self._enter("forward" if self.forward else "reverse", now)
+
+    def load_stop(self, topic: str, stamp: int, current: float) -> str:
+        """Check one validated RMS sample against camera progress on this leg."""
+        if self.hold or not self.active:
+            return ""
+        samples: deque[tuple[int, float]] = self._load[topic]
+        if samples and stamp - samples[-1][0] > LOAD_GAP_NS:
+            samples.clear()
+        if current <= LOAD_LIMIT[topic]:
+            samples.clear()
+            return ""
+        # Evidence enforces strictly increasing headers per source. Use
+        # only camera observations already available at each meter callback.
+        samples.append((stamp, self.view.mm))
+        if len(samples) == LOAD_COUNT:
+            travel: float = samples[0][1] - self.view.mm
+            if (travel if self.forward else -travel) < PROGRESS_MM:
+                return "high_load_no_progress:" + topic
+        return ""
 
     def expired(self, now: int) -> str:
         if now >= self.view.until:
@@ -203,7 +237,7 @@ class RoundTrip:
             return "outside_leg_limits"
         delta: float = sign * (self.origin - self.view.mm)
         # Allow 3 mm of jitter, then reject wrong direction or rolling back
-        if delta < self.progress - 3:
+        if delta < self.progress - PROGRESS_MM:
             return "unexpected_motion"
         self.progress = max(delta, self.progress)
         # Conservative travel limits in mm. The 183 mm first clearance

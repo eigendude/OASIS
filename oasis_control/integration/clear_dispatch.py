@@ -13,8 +13,11 @@
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from oasis_control.nodes.clear_experiment import REPOSITION_INPUTS
 from oasis_control.nodes.clear_experiment import Participant
+from oasis_control.train import topics
 from oasis_control.train.clear import REQUIRED
+from oasis_control.train.reposition import MOTION
 
 
 def test_capture_yields_under_load() -> None:
@@ -56,3 +59,9 @@ def test_capture_yields_under_load() -> None:
         participant.stopped = 1
         participant.dispatch(Mock())
         assert calls == [*safety, start + 2, start + 3, start]
+
+
+def test_queued_board_edge_precedes_zero_status() -> None:
+    assert REPOSITION_INPUTS[:3] == (MOTION, topics.CHECKERBOARD, topics.STATUS)
+    assert len(REPOSITION_INPUTS) == 1 + len(REQUIRED)
+    assert set(REPOSITION_INPUTS) == {MOTION, *REQUIRED}

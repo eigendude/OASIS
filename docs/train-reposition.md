@@ -14,13 +14,27 @@ through the existing neutral interlock. Never use a restart to clear E-stop.
 
 Use the rebuilt reference car and the calibrated Station straight.
 Record the installed motor number separately for every session.
-Positive is left and downhill. The +2.6 V, 1 V/s forward ramp reproduces
-Live06. Negative is right and uphill. The −2.8 V target is deliberately
-below the magnitude of the −2.9 to −3.5 V manual *measured* reference.
-Station enforces a symmetric 2.8 V ceiling, a 1 V/s ramp and immediate
-zero on explicit zero setpoints. Each participant separately checks the
-signed leg profile and the 3 V measured envelope. Failure never raises the
-target. The two-meter shadow monitor cannot engage E-stop.
+Positive is left and downhill. Negative is right and uphill. The right-hand
+motor climbs the wire bridge on return. The revised Motor 01 experiment
+uses fixed targets of +2.20 V to limit downhill overrun and −2.95 V to
+test the uphill grade. The earlier profile used +2.60 V and −2.80 V.
+The manual Motor 06 observations of −2.9 to −3.5 V were measured voltages
+with a different motor. They do not set the targets for Motor 01.
+
+Station enforces a symmetric 2.95 V command limit, a 1 V/s ramp and
+immediate zero on explicit zero setpoints. Both participants independently
+enforce the narrower signed profile and a 3 V measured envelope. Sensors
+settle after changes, so a software cutoff cannot guarantee an instantaneous
+physical voltage. Failure ends the batch without voltage escalation.
+
+During powered repositioning each role also checks each validated feeder
+independently. Four consecutive RMS samples above 450 mA at Station or
+300 mA at the far feeder, with less than 3 mm of camera progress in the
+intended direction, end the session. A gap beyond 160 ms resets the series.
+Only fresh frames already delivered at each reading count. High load with
+little progress is a reason to inspect the car and track. It cannot diagnose
+a stall. The driver cancels and the supervisor withdraws permission. The
+shadow monitor, manual controls and E-stop latch are unchanged.
 
 The existing conductor remains the sole PWM writer. Both participants
 keep their independent 250 ms leases and the driver refreshes zero during
@@ -125,7 +139,7 @@ Supply these read-only parameters in the Station conductor startup file.
     autonomy.enabled: true
     autonomy.driver_gid: "<verified driver GID>"
     autonomy.supervisor_gid: "<verified supervisor GID>"
-    autonomy.max_voltage: 2.8
+    autonomy.max_voltage: 2.95
     autonomy.acceleration: 1.0
     autonomy.deceleration: 2.0
     autonomy.settle_seconds: 2.0
@@ -217,7 +231,7 @@ ROS_DOMAIN_ID=187 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_STATIC_PEERS='' \
 ~/.local/state/oasis/train-prune/20261213T021611Z/test-originals.sh
 ```
 
-## Validation boundary
+## Phase 2D baseline
 
 The isolated ROS suite passed on the Mac and Station, including a
 two-cycle batch. The disconnected hand test did not complete reverse.
@@ -228,3 +242,21 @@ in this series. Do not infer uphill performance or positioning precision
 from the simulated stops. See `~/train-data/reports/phase-2d/` on the Mac
 for the native session IDs, timeline plots and footage. Resolve the
 intermittent electrical load before progressing to unattended studies.
+
+
+## Phase 2D.1 checks
+
+After a manual move, inspect the actual right edge before seeding the
+tracker. A seed near the middle of the body can lock onto a handle even
+with a stable reading. Check the corner against the original image.
+At startup with both feeders disconnected, verify zero PWM followed by
+forward direction initialization, including after a previous reverse run.
+Check polarity again from the measured trace. Do not assume a restart
+resets the microcontroller direction.
+
+The first Motor 01 return reached the board but failed its rest vote.
+A later uphill attempt drew 534 mA at Station without resolved travel
+before a camera timeout. Offline replay of the load check flags the
+latter at 525 mA and leaves the moving return unflagged. The original
+traces used the earlier profile. See `~/train-data/reports/phase-2d1/`
+for the session IDs, synchronized video, comparison and current results.

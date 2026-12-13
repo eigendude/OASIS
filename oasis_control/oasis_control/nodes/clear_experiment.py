@@ -64,6 +64,12 @@ from oasis_msgs.msg import TractionStatus
 
 # Check all deadlines at least every 10 ms under a responsive executor
 POLL: float = 0.01
+# The camera crosses the decoder and LAN first. Then take a queued board
+# transition before the status acknowledging the driver's zero setpoint.
+# A zero without a delivered transition still terminates the experiment.
+REPOSITION_INPUTS: tuple[str, ...] = (MOTION, topics.CHECKERBOARD) + tuple(
+    key for key in REQUIRED if key != topics.CHECKERBOARD
+)
 
 
 def _fields(msg: Any) -> dict[str, Any]:
@@ -100,11 +106,9 @@ class Participant:
         self.experiment: str = experiment
         self.batch: int = batch
         self.voted: str = ""
-        # The camera has already crossed the decoder and the LAN. Drain its
-        # queue first, before renewing any command on the current frame
         self.required: tuple[str, ...] = (
-            (MOTION,) if experiment == "reposition" else ()
-        ) + REQUIRED
+            REPOSITION_INPUTS if experiment == "reposition" else REQUIRED
+        )
         self.node: Node = node
         self.prefix: str = prefix
         self.last_board: int = 0

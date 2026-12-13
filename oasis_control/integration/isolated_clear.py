@@ -44,6 +44,7 @@ from oasis_control.nodes.traction_endpoint import load_limits
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
 from oasis_control.ros.train_bag import read_bag
 from oasis_control.traction.control import Operation
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train import session
 from oasis_control.train import topics
 from oasis_control.train.clear import COMMAND
@@ -265,7 +266,9 @@ def simulate(
         node.destroy_node()
     assert motor.motor_duty_cycle == 0
     print("Outcome", batch, peak, [event(path, r, "stop") for r in roles], flush=True)
-    assert 0 < peak <= (0.046 if batch is None else 0.0575)
+    # Compare hardware duty fraction to the larger signed profile magnitude
+    cap: float = TARGET if batch is None else max(FORWARD, abs(REVERSE))
+    assert 0 < peak <= cap * MOTOR_DUTY_CYCLE_PER_VOLT
     assert not station.control.permitted and not station.control.session
     outcomes: list[dict[str, Any]] = [event(path, r, "finished") for r in roles]
     assert all(

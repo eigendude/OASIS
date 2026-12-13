@@ -284,3 +284,87 @@ def test_uncertain_return_ends_batch(fault: str) -> None:
         )
     assert rig.role.reason and rig.plan.trial == 1 and not rig.plan.vote
     assert not rig.frame()
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize("meter", list(topics.METERS))
+@pytest.mark.parametrize("reverse", [False, True])
+def test_no_progress_under_load(supervisor: bool, meter: str, reverse: bool) -> None:
+    rig: Trip = Trip(supervisor, 5)
+    rig.launch()
+    if reverse:
+        rig.brake()
+        rig.agree()
+    rig.drive()
+    for current in (0.468, 0.490, 0.510):
+        rig.data[meter]["current"] = current
+        rig.frame()
+        assert not rig.role.reason
+    rig.x += 2 if reverse else -2
+    rig.data[meter]["current"] = 0.525
+    assert rig.frame() == [
+        Request(Op.WITHDRAW, "boot") if supervisor else Request(Op.CANCEL, "token")
+    ]
+    assert rig.role.reason == "high_load_no_progress:" + meter
+    rig.data[meter]["current"] = 0.0
+    assert rig.frame() == []
+    assert rig.plan.trial == 1
+
+
+def test_load_progress_and_interrupted_evidence() -> None:
+    rig: Trip = Trip()
+    rig.launch()
+    rig.drive()
+    meter: str = topics.METERS[0]
+    rig.data[meter]["current"] = 0.49
+    for _ in range(6):
+        rig.x -= 5
+        rig.frame()
+    rig.data[meter]["current"] = 0.44
+    rig.frame()
+    rig.data[meter]["current"] = 0.49
+    for _ in range(3):
+        rig.frame()
+    rig.frame(omit=meter)
+    for _ in range(3):
+        rig.frame()
+    assert not rig.role.reason
+    rig.frame()
+    assert rig.role.reason == "high_load_no_progress:" + meter
+
+
+def test_load_resets_at_stop_and_reversal() -> None:
+    rig: Trip = Trip()
+    rig.launch()
+    rig.data[topics.METERS[1]]["current"] = 0.31
+    rig.brake()
+    rig.agree()
+    rig.drive()
+    rig.frame()
+    rig.frame()
+    assert not rig.role.reason
+    rig.frame()
+    assert rig.role.reason == "high_load_no_progress:" + topics.METERS[1]
+
+
+def test_bridge_limits_are_fixed() -> None:
+    assert FORWARD == 2.2
+    assert REVERSE == -2.95
+    rig: Trip = Trip()
+    rig.launch()
+    rig.drive()
+    rig.status.update(requested_voltage=2.6, limited_voltage=2.6)
+    rig.frame()
+    assert rig.role.reason == "outside_leg_limits"
+
+
+def test_unexplained_zero_still_ends_batch() -> None:
+    rig: Trip = Trip(True, 5)
+    rig.launch()
+    rig.drive()
+    rig.status.update(
+        requested_voltage=0.0, limited_voltage=0.0, ramped_voltage=0.0, duty_cycle=0.0
+    )
+    assert rig.frame() == [Request(Op.WITHDRAW, "boot")]
+    assert rig.role.reason == "unexpected_zero"
+    assert not rig.frame()

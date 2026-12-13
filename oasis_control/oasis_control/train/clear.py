@@ -294,6 +294,14 @@ class Clearance:
             else:
                 if self.plan:
                     self._round_trip(status, now, rec.received_ns)
+                    if not self.reason and rec.topic in topics.METERS:
+                        issue = self.plan.load_stop(
+                            rec.topic,
+                            self.inputs.stamps[rec.topic],
+                            rec.message["current"],
+                        )
+                        if issue:
+                            self.stop(issue)
                 elif self.inputs.visible:
                     self.stop(
                         "checkerboard_clear" if self.running else "placement_lost"
