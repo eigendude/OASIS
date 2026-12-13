@@ -181,18 +181,21 @@ class PerceptionDescriptions:
         input_resolution: str,
         image_transport: str,
         *,
+        camera_info: str = "camera_info",
+        detections: str = "apriltags",
         estimate_pose: bool = True,
         intra_process: bool = False,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
 
+        suffix: str = "" if detections == "apriltags" else f"_{detections}"
         composable_nodes.extend(
             [
                 ComposableNode(
                     namespace=ROS_NAMESPACE,
                     package="apriltag_ros",
                     plugin="AprilTagNode",
-                    name=f"apriltag_detector_{system_id}",
+                    name=f"apriltag_detector_{system_id}{suffix}",
                     extra_arguments=[{"use_intra_process_comms": intra_process}],
                     parameters=[
                         {
@@ -218,9 +221,18 @@ class PerceptionDescriptions:
                         }
                     ],
                     remappings=[
-                        ("camera_info", f"{system_id}/{RESOLUTION_PREFIX}camera_info"),
+                        # CameraSubscriber derives the info topic from the
+                        # resolved image name before applying remaps.
+                        (
+                            (
+                                "camera_info"
+                                if camera_info == "camera_info"
+                                else f"{system_id}/{RESOLUTION_PREFIX}camera_info"
+                            ),
+                            f"{system_id}/{RESOLUTION_PREFIX}{camera_info}",
+                        ),
                         ("image_rect", f"{system_id}/{RESOLUTION_PREFIX}{input_topic}"),
-                        ("detections", f"{system_id}/{RESOLUTION_PREFIX}apriltags"),
+                        ("detections", f"{system_id}/{RESOLUTION_PREFIX}{detections}"),
                     ],
                 )
                 for system_id in system_ids
@@ -239,6 +251,9 @@ class PerceptionDescriptions:
         input_resolution: str,
         output_image: str,
         image_transport: str,
+        transport_parameters: dict[str, str] | None = None,
+        *,
+        detections: str = "apriltags",
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
 
@@ -253,6 +268,7 @@ class PerceptionDescriptions:
                         {
                             "system_id": system_id,
                             "image_transport": image_transport,
+                            **(transport_parameters or {}),
                         }
                     ],
                     remappings=[
@@ -262,7 +278,7 @@ class PerceptionDescriptions:
                         ),
                         (
                             f"{system_id}_apriltags",
-                            f"{system_id}/{RESOLUTION_PREFIX}apriltags",
+                            f"{system_id}/{RESOLUTION_PREFIX}{detections}",
                         ),
                         (
                             f"{system_id}_apriltags_image",
@@ -612,6 +628,7 @@ class PerceptionDescriptions:
         camera_name: str,
         camera_resolution: str,
         image_transport: str,
+        transport_parameters: dict[str, str] | None = None,
     ) -> None:
         RESOLUTION_PREFIX = f"{camera_resolution}/" if camera_resolution else ""
         RESOLUTION_SUFFIX = f"_{camera_resolution}" if camera_resolution else ""
@@ -633,6 +650,7 @@ class PerceptionDescriptions:
                         {"system_id": system_id},
                         {"settings_file": settings_file},
                         {"image_transport": image_transport},
+                        transport_parameters or {},
                     ],
                     remappings=[
                         (

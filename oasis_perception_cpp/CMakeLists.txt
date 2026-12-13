@@ -390,6 +390,25 @@ rclcpp_components_register_node(
 )
 
 #
+# SLAM resolution relay
+#
+
+add_library(slam_resolution_relay_component SHARED
+  src/components/slam_resolution_relay_component.cpp
+)
+target_link_libraries(slam_resolution_relay_component PRIVATE
+  ${geometry_msgs_TARGETS}
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${sensor_msgs_TARGETS}
+)
+install(TARGETS slam_resolution_relay_component DESTINATION lib)
+rclcpp_components_register_nodes(
+  slam_resolution_relay_component
+  "oasis_perception::SlamResolutionRelayComponent"
+)
+
+#
 # Rectified display projections and remote camera previews
 #
 

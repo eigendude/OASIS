@@ -12,6 +12,7 @@ import os
 
 from launch.actions import DeclareLaunchArgument
 from launch.actions import OpaqueFunction
+from launch.actions import SetEnvironmentVariable
 from launch.launch_context import LaunchContext
 from launch.launch_description import LaunchDescription
 from launch.substitutions import EnvironmentVariable
@@ -57,7 +58,7 @@ print(f"Launching perception on {HOSTNAME} in zone {ZONE_ID}")
 ################################################################################
 
 
-def launch_falcon_scalers(context: LaunchContext) -> list[LaunchDescription]:
+def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     stream: str = LaunchConfiguration("falcon_stream").perform(context)
     video: bool = stream in ("h264", "h265")
     nodes: list[ComposableNode] = []
@@ -104,14 +105,135 @@ def launch_falcon_scalers(context: LaunchContext) -> list[LaunchDescription]:
             intra_process=True,
         )
 
-    # Keep the decoder lifecycle independent of the in-memory SLAM atlas
-    ld: LaunchDescription = LaunchDescription()
-    PerceptionDescriptions.add_perception_components(ld, "falcon_scalers", nodes)
+    falcon_sd: str = "/oasis/falcon/sd"
+    nodes.extend(
+        [
+            ComposableNode(
+                namespace=falcon_sd,
+                package="oasis_perception_cpp",
+                plugin="oasis_perception::PoseLandmarkerComponent",
+                name="pose_landmarker_falcon",
+                parameters=[
+                    {"pose_model": "full", "use_gpu": True, "lazy_input": True}
+                ],
+                remappings=[("image", "image_raw")],
+                extra_arguments=[{"use_intra_process_comms": True}],
+            ),
+            ComposableNode(
+                namespace=falcon_sd,
+                package="oasis_visualization",
+                plugin="oasis_visualization::DepthPoseRenderer",
+                name="pose_renderer_falcon",
+                parameters=[
+                    {
+                        "presentation_delay_ms": 100,
+                        "max_pose_age_ms": 300,
+                        "pose_image.enable_pub_plugins": [
+                            "image_transport/raw",
+                            "image_transport/compressed",
+                        ],
+                    }
+                ],
+                remappings=[("image", "image_raw")],
+                extra_arguments=[{"use_intra_process_comms": True}],
+            ),
+        ]
+    )
+
+    for resolution in ("hd", "sd"):
+        PerceptionDescriptions.add_image_rectifier(
+            nodes, ["falcon"], input_resolution=resolution, image_transport="raw"
+        )
+    PerceptionDescriptions.add_apriltag_detector(
+        nodes,
+        ["falcon"],
+        input_topic="image_rect",
+        input_resolution="hd",
+        image_transport="raw",
+    )
+    PerceptionDescriptions.add_monocular_slam(
+        nodes,
+        ["falcon"],
+        image_transport="raw",
+        camera_name=SLAM_CAMERA_NAME,
+        input_resolution="hd720",
+    )
+    # Preserve the HD aliases without sending the SLAM messages between processes.
+    nodes.append(
+        ComposableNode(
+            namespace="/oasis/falcon",
+            package="oasis_perception_cpp",
+            plugin="oasis_perception::SlamResolutionRelayComponent",
+            name="slam_resolution_relay_hd720_to_hd",
+            remappings=[
+                ("input/pose", "hd720/slam_pose"),
+                ("output/pose", "hd/slam_pose"),
+                ("input/point_cloud", "hd720/slam_point_cloud"),
+                ("output/point_cloud", "hd/slam_point_cloud"),
+            ],
+            extra_arguments=[{"use_intra_process_comms": True}],
+        )
+    )
+    # Disable NVENC's output queue and keep thin overlay lines legible.
+    hevc_options: str = "tune:ull,zerolatency:1,delay:0,rc:constqp,qp:23"
+    # The HUD needs corners in the full projection. Keep map detections
+    # on the standard rectified grid and publish tag transforms only once.
+    PerceptionDescriptions.add_apriltag_detector(
+        nodes,
+        ["falcon"],
+        input_topic="image_rect_full",
+        input_resolution="hd",
+        image_transport="raw",
+        camera_info="image_rect_full/camera_info",
+        detections="apriltags_full",
+        estimate_pose=False,
+        intra_process=True,
+    )
+    PerceptionDescriptions.add_apriltag_visualizer(
+        nodes,
+        ["falcon"],
+        input_image="image_rect_full",
+        detections="apriltags_full",
+        input_resolution="hd",
+        output_image="apriltags_image",
+        image_transport="raw",
+        transport_parameters={
+            "falcon.hd.apriltags_image.h265.encoder_av_options": hevc_options,
+        },
+    )
+    PerceptionDescriptions.add_map_viz(
+        nodes,
+        ["falcon"],
+        camera_name=SLAM_CAMERA_NAME,
+        camera_resolution="hd",
+        image_transport="raw",
+        transport_parameters={
+            "falcon.hd.slam_map_image.h265.encoder_av_options": hevc_options,
+        },
+    )
+
+    ld = LaunchDescription([SetEnvironmentVariable("EGL_PLATFORM", "surfaceless")])
+    PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
     return [ld]
 
 
 def generate_launch_description() -> LaunchDescription:
     ld = LaunchDescription()
+
+    # Vision pipeline
+    if HOST_ID == "vision":
+        ld.add_action(
+            DeclareLaunchArgument(
+                "falcon_stream",
+                default_value=EnvironmentVariable(
+                    "OASIS_FALCON_STREAM", default_value="h264"
+                ),
+                choices=["compressed", "h264", "h265"],
+                description="Falcon camera transport on the Wi-Fi link",
+            )
+        )
+        ld.add_action(OpaqueFunction(function=launch_vision))
+        return ld
 
     composable_nodes: list[ComposableNode] = []
 
@@ -158,85 +280,6 @@ def generate_launch_description() -> LaunchDescription:
                 remappings=[("in", "pose_image"), ("out", "pose_image")],
             )
         )
-
-    # Vision pipeline
-    if HOST_ID == "vision":
-        ld.add_action(
-            DeclareLaunchArgument(
-                "falcon_stream",
-                default_value=EnvironmentVariable(
-                    "OASIS_FALCON_STREAM", default_value="h264"
-                ),
-                choices=["compressed", "h264", "h265"],
-                description="Falcon camera transport on the Wi-Fi link",
-            )
-        )
-        ld.add_action(OpaqueFunction(function=launch_falcon_scalers))
-
-        # Keep pose coordinates aligned with the unrectified SD image
-        PerceptionDescriptions.add_pose_landmarker(
-            ld,
-            "falcon",
-            input_topic="image_raw",
-            input_resolution="sd",
-            image_transport="raw",
-            rgb_overlay=True,
-            additional_env={
-                # The Quadro detects poses with native Nouveau GL on Mesa 25.2
-                "NOUVEAU_USE_ZINK": "0",
-            },
-        )
-
-        # Image rectification
-        PerceptionDescriptions.add_image_rectifier(
-            composable_nodes,
-            ["falcon"],
-            input_resolution="hd",
-            image_transport="raw",
-        )
-        PerceptionDescriptions.add_image_rectifier(
-            composable_nodes,
-            ["falcon"],
-            input_resolution="sd",
-            image_transport="raw",
-        )
-
-        # AprilTag detection
-        PerceptionDescriptions.add_apriltag_detector(
-            composable_nodes,
-            ["falcon"],
-            input_topic="image_rect",
-            input_resolution="hd",
-            image_transport="raw",
-        )
-
-        # Monocular SLAM
-        PerceptionDescriptions.add_monocular_slam(
-            composable_nodes,
-            ["falcon"],
-            image_transport="raw",
-            camera_name=SLAM_CAMERA_NAME,
-            input_resolution="hd720",
-        )
-
-        # Republish SLAM outputs under the hd namespace for 1080p pipelines
-        PerceptionDescriptions.add_slam_resolution_relay(
-            ld,
-            ["falcon"],
-            input_resolution="hd720",
-            output_resolution="hd",
-        )
-
-        """
-        # Calibration demo
-        PerceptionDescriptions.add_calibration(
-            ld,
-            system_id="station",
-            camera_model="pinhole",
-            input_resolution="sd",
-            # TODO: image_transport="compressed",
-        )
-        """
 
     if HOST_ID == "oceanplatform":
         # Ingestion: Single source, fanout to nodes
@@ -553,27 +596,6 @@ def generate_launch_description() -> LaunchDescription:
                         extra_arguments=[{"use_intra_process_comms": True}],
                     )
                 )
-
-    # Rendering pipeline
-    if HOST_ID == "vision":
-        # AprilTag visualization
-        PerceptionDescriptions.add_apriltag_visualizer(
-            composable_nodes,
-            ["falcon"],
-            input_image="image_raw",
-            input_resolution="hd",
-            output_image="apriltags_image",
-            image_transport="raw",
-        )
-
-        # Map visualization
-        PerceptionDescriptions.add_map_viz(
-            composable_nodes,
-            ["falcon"],
-            camera_name=SLAM_CAMERA_NAME,
-            camera_resolution="hd",
-            image_transport="raw",
-        )
 
     PerceptionDescriptions.add_perception_components(
         ld, HOST_ID, composable_nodes, has_kinect=kinect is not None
