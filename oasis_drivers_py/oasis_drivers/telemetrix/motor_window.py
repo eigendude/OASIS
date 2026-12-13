@@ -16,6 +16,23 @@ MAX_AGE_NS: int = 100_000_000
 MAX_GAP_NS: int = 250_000_000
 
 
+def writer_id(gid: object) -> bytes:
+    """Decode the nested Fast DDS GID or fail closed for unknown transports."""
+    if (
+        isinstance(gid, dict)
+        and gid.get("implementation_identifier") == "rmw_fastrtps_cpp"
+    ):
+        data: object = gid.get("data")
+        if isinstance(data, (bytes, bytearray, list, tuple, memoryview)):
+            try:
+                raw: bytes = bytes(data)
+                if len(raw) == 16 and any(raw):
+                    return raw
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return b""
+
+
 class MotorWindow:
     """Each restored connection needs a fresh zero from its live PWM writer."""
 

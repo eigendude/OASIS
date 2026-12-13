@@ -15,6 +15,7 @@ import pytest
 from oasis_drivers.telemetrix.motor_window import MAX_AGE_NS
 from oasis_drivers.telemetrix.motor_window import MAX_GAP_NS
 from oasis_drivers.telemetrix.motor_window import MotorWindow
+from oasis_drivers.telemetrix.motor_window import writer_id
 
 
 WRITER: bytes = b"a" * 16
@@ -60,3 +61,15 @@ def test_invalid_stream_requires_fresh_zero(
     assert window.admit(0.2, WRITER, 6, 6, 6) is None
     window.admit(0, WRITER, 7, 7, 7)
     assert window.admit(0.2, WRITER, 8, 8, 8)
+
+
+def test_transport_identity() -> None:
+    gid: dict[str, object] = {
+        "implementation_identifier": "rmw_fastrtps_cpp",
+        "data": WRITER,
+    }
+    assert writer_id(gid) == WRITER
+    assert writer_id(None) == writer_id(WRITER) == b""
+    for bad in [None, bytes(16), "abcd", [999] * 16, WRITER + b"x"]:
+        assert writer_id(dict(gid, data=bad)) == b""
+    assert not writer_id(dict(gid, implementation_identifier="other"))

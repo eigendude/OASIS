@@ -42,6 +42,7 @@ from oasis_drivers.ros.mcu_reading_messages import make_digital_reading_msg
 from oasis_drivers.ros.ros_translator import RosTranslator
 from oasis_drivers.telemetrix.command_gate import TelemetrixCommandGate
 from oasis_drivers.telemetrix.motor_window import MotorWindow
+from oasis_drivers.telemetrix.motor_window import writer_id
 from oasis_drivers.telemetrix.telemetrix_bridge import TelemetrixBridge
 from oasis_drivers.telemetrix.telemetrix_callback import TelemetrixCallback
 from oasis_drivers.telemetrix.telemetrix_config_cache import TelemetrixConfigCache
@@ -630,7 +631,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         if digital_pin == self._reset_pwm_pin:
             deadline_ns = self._motor_window.admit(
                 duty_cycle,
-                bytes(info["publisher_gid"])[:16],
+                writer_id(info.get("publisher_gid")),
                 info["source_timestamp"],
                 time.time_ns(),
                 time.monotonic_ns(),
