@@ -21,6 +21,7 @@ def test_capture_yields_under_load() -> None:
     # Only replace the DDS handles. Use a deterministic clock so a busy
     # interpreter cannot turn the scheduling test into a timing benchmark.
     participant = Participant.__new__(Participant)
+    participant.required = REQUIRED
     participant.pending = None
     participant.stopped = 0
     participant.role = Mock(reason="")

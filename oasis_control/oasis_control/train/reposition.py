@@ -1,0 +1,264 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Independent evidence and stop decisions for bounded station round trips."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections import deque
+from typing import Any
+
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.train.initialization import ZERO_VOLTS
+from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.record import Record
+
+
+MOTION: str = "/oasis/station/boxcar_motion"
+# Signed V command. Downhill repeats Live06. Uphill starts below the
+# manual measured reference, with no voltage search on failed motion
+FORWARD: float = 2.6
+REVERSE: float = -2.8
+# Both budgets include their full ramp, independently from each leg start
+LEG_NS: int = 5_000_000_000
+# Two seconds of low voltage and steady images, with at most five seconds
+# total to establish rest, agree on the next leg or abort
+REST_NS: int = 2_000_000_000
+STOP_NS: int = 5_000_000_000
+# Three rectified pixels of spread allow the 2 px jitter seen at rest
+JITTER: int = 3
+# Allow 60 ms scheduler margin at 1 V/s. Retain the Phase 2C measured cap
+MARGIN: float = 0.06
+CEILING: float = 3.0
+
+
+class View:
+    """One trusted edge publisher. Never treat missing pixels as rest."""
+
+    def __init__(self, writer: str) -> None:
+        self.writer: str = writer
+        self.until: int = 0
+        self.stamp: int = 0
+        self.crc: int = -1
+        self.x: int = 0
+        self.mm: float = 0
+        self.recording: bool = False
+        self.window: deque[tuple[int, int]] = deque()
+
+    def update(self, rec: Record, now: int, locked: bool) -> str:
+        try:
+            m: dict[str, Any] = json.loads(rec.message["data"])
+            stamp: int = m["stamp_ns"]
+            crc: int = m["fingerprint"]
+            x: int = m["x"]
+            mm: float = m["mm"]
+            source: int = rec.source_ns or 0
+            if (
+                rec.publisher != self.writer
+                or type(stamp) is not int
+                or not self.stamp < stamp <= source <= rec.received_ns
+                or rec.received_ns - stamp >= FRESH_NS
+                or type(crc) is not int
+                or crc == self.crc
+                or (locked and now >= self.until)
+            ):
+                return "invalid_camera_stream"
+            self.stamp = stamp
+            self.crc = crc
+            self.until = now + FRESH_NS - (rec.received_ns - stamp)
+            self.recording = m["recording"] is True
+            if (
+                type(x) is not int
+                or not 35 <= x < 610
+                or not isinstance(mm, (float, int))
+                or not math.isfinite(mm)
+                or abs(mm) > 200
+            ):
+                self.window.clear()
+                return "edge_lost" if locked else ""
+            if locked and abs(x - self.x) > 50:
+                return "edge_jump"
+            self.x = x
+            self.mm = mm
+            self.window.append((stamp, x))
+            while len(self.window) > 1 and self.window[1][0] <= stamp - REST_NS:
+                self.window.popleft()
+            return ""
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return "invalid_camera_sample"
+
+    def still(self, after: int = 0) -> bool:
+        # Require at least 24 distinct frames in two seconds at nominal 15 Hz
+        pixels: list[int] = [x for t, x in self.window if t >= after]
+        return (
+            len(pixels) >= 24
+            and self.stamp - max(after, self.window[0][0]) >= REST_NS
+            and max(pixels) - min(pixels) <= JITTER
+        )
+
+
+class RoundTrip:
+    """A camera-confirmed sequence within one exclusively owned session."""
+
+    def __init__(self, batch: int, writer: str) -> None:
+        if not 0 <= batch <= 5 or not writer:
+            raise ValueError("Need a camera and zero to five preapproved trials")
+        self.batch: int = batch
+        self.view: View = View(writer)
+        self.trial: int = 1
+        self.phase: str = "positioning"
+        self.forward: bool = True
+        self.hold: bool = False
+        self.since: int = 0
+        self.zero: int = 0
+        self.rest: int = 0
+        self.origin: float = 0
+        self.progress: float = 0
+        self.boundary: float | None = None
+        self.active: bool = False
+        self.vote: str = ""
+        self.agreed: bool = False
+        self.await_release: bool = False
+        self.until: int = 0
+        self.events: list[dict[str, Any]] = []
+
+    @property
+    def target(self) -> float:
+        if self.hold:
+            return 0.0
+        return FORWARD if self.forward else REVERSE
+
+    def _enter(self, phase: str, now: int) -> None:
+        self.phase = phase
+        self.since = now
+        self.events.append(
+            {
+                "trial": self.trial,
+                "phase": phase,
+                "x": self.view.x,
+                "position_mm": self.view.mm,
+                "camera_ns": self.view.stamp,
+                "monotonic_ns": now,
+            }
+        )
+
+    def launch(self, now: int) -> str:
+        if not self.view.still() or self.view.until <= now or not self.view.recording:
+            return "initial_rest_unverified"
+        if not 100 <= self.view.x <= 565:
+            return "initial_position_outside_view"
+        self._begin(now)
+        return ""
+
+    def _begin(self, now: int) -> None:
+        self.hold = self.active = self.agreed = False
+        self.vote = ""
+        self.origin = self.view.mm
+        self.progress = 0
+        self.rest = self.zero = 0
+        self.until = now + LEG_NS
+        self._enter("forward" if self.forward else "reverse", now)
+
+    def expired(self, now: int) -> str:
+        if now >= self.view.until:
+            return "camera_timeout"
+        if self.until and now >= self.until:
+            return self.phase + "_timeout"
+        return ""
+
+    def observe(self, s: dict[str, Any], visible: bool, now: int, wall: int) -> str:
+        fail: str = self.expired(now)
+        if fail or not self.view.recording:
+            return fail or "camera_not_recording"
+        sign: int = 1 if self.forward else -1
+        goal: float = FORWARD if self.forward else REVERSE
+        request: float = s["requested_voltage"]
+        ramp: float = s["ramped_voltage"]
+        measured: float = s["measured_voltage"]
+        elapsed: int = now - self.since
+        if (
+            request not in (0, goal)
+            or not math.isclose(s["limited_voltage"], request, abs_tol=1e-7)
+            or not 0 <= sign * ramp <= abs(goal) + 1e-6
+            or not math.isclose(
+                s["duty_cycle"], ramp * MOTOR_DUTY_CYCLE_PER_VOLT, abs_tol=1e-6
+            )
+            or not -ZERO_VOLTS <= sign * measured <= CEILING
+        ):
+            return "outside_leg_limits"
+        delta: float = sign * (self.origin - self.view.mm)
+        # Allow 3 mm of jitter, then reject wrong direction or rolling back
+        if delta < self.progress - 3:
+            return "unexpected_motion"
+        self.progress = max(delta, self.progress)
+        # Conservative travel limits in mm. The 183 mm first clearance
+        # includes coast. A return needs only the overrun and detector margin
+        if delta > (205 if self.forward else 120):
+            return "displacement_limit"
+        if not self.hold:
+            if abs(ramp) > elapsed * 1e-9 + MARGIN:
+                return "excessive_slew"
+            if s["duty_cycle"]:
+                self.active = True
+            if visible == self.forward:
+                if not self.active:
+                    return "unexpected_board"
+                self.hold = True
+                self.until = now + STOP_NS
+                self._enter("clear_stop" if self.forward else "placed_stop", now)
+            elif self.active and not request:
+                # Status and visibility are independent DDS streams. Never
+                # renew a moving setpoint on an unexplained loss of output
+                return "unexpected_zero"
+            elif not self.active and delta > 3:
+                return "motion_before_output"
+            return ""
+        if visible != self.forward:
+            return "unstable_board"
+        if request or ramp or s["duty_cycle"]:
+            if self.zero or elapsed >= FRESH_NS:
+                return "stop_not_acknowledged"
+            return ""
+        if not self.zero:
+            self.zero = wall
+        if abs(measured) > ZERO_VOLTS:
+            return "voltage_returned" if self.rest else ""
+        if not self.rest:
+            self.rest = wall
+        # Wait a full second for coasting and camera transit, then require
+        # displacement in the intended direction before accepting the edge
+        if elapsed >= 1_000_000_000 and delta < 5:
+            return "motion_unverified"
+        if self.vote and not self.view.still(self.rest):
+            return "rest_lost"
+        if not self.view.still(self.rest):
+            return ""
+        if not self.forward:
+            # Do not use a displaced or inconsistent final pose as a launch
+            if not s["placement_stable"] or not 100 <= self.view.x <= 565:
+                return "invalid_final_position"
+            if self.boundary is not None and abs(self.view.mm - self.boundary) > 15:
+                return "placement_drift"
+            self.boundary = self.view.mm
+        if not self.vote:
+            self.vote = f"{self.trial}-{self.phase}"
+            self._enter("rest_verified", now)
+        if not self.agreed or self.await_release:
+            return ""
+        if not self.forward:
+            self._enter("trial_complete", now)
+            if self.trial >= max(1, self.batch):
+                return "repositioned"
+            self.trial += 1
+        self.forward = not self.forward
+        self._begin(now)
+        return ""

@@ -38,6 +38,10 @@ from oasis_control.train.incidents import Thresholds
 from oasis_control.train.passages import DEFAULT_DEBOUNCE
 from oasis_control.train.passages import DEFAULT_GAP_NS
 from oasis_control.train.record import encode
+from oasis_control.train.reposition import FORWARD
+from oasis_control.train.reposition import LEG_NS
+from oasis_control.train.reposition import MOTION
+from oasis_control.train.reposition import REVERSE
 from oasis_control.train.watch import replay
 
 
@@ -55,13 +59,15 @@ BATCH_NS: int = 30_000_000
 Sample = tuple[str, bytes, MessageInfo, int]
 
 
-def _write(path: Path, queue: Queue[list[Sample] | None], ready: Event) -> None:
+def _write(
+    path: Path, queue: Queue[list[Sample] | None], ready: Event, motion: bool
+) -> None:
     """Keep SQLite sync writes and ROS serialization off the control interpreter."""
     # Let DDS and Station run first while this process flushes the prehistory
     os.nice(10)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    bag: TrainBag = TrainBag(path / "telemetry", experiment=True)
+    bag: TrainBag = TrainBag(path / "telemetry", experiment=True, motion=motion)
     try:
         ready.set()
         # The longest authorized positioning period is five minutes
@@ -86,6 +92,12 @@ class ClearRecording:
             movement_limit_ns=MOVE_NS,
             physical_rest="unobserved",
         )
+        motion: bool = metadata["purpose"] == "reposition"
+        if motion:
+            self.settings["topics"][MOTION] = "std_msgs/msg/String"
+            self.settings.update(
+                target_v=FORWARD, reverse_v=REVERSE, movement_limit_ns=LEG_NS
+            )
         session.save(path, self.settings)
         self.buffer: deque[Sample] = deque()
         # Spawn a clean interpreter without inheriting live DDS threads
@@ -97,7 +109,7 @@ class ClearRecording:
         self.sent: int = 0
         self.next_batch: int = 0
         self.writer: SpawnProcess = ctx.Process(
-            target=_write, args=(path, self.queue, ready), daemon=True
+            target=_write, args=(path, self.queue, ready, motion), daemon=True
         )
         self.writer.start()
         # Bound initialization to 30 s before there are any experiment writers

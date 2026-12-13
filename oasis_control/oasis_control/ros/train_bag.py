@@ -32,6 +32,7 @@ from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train.clear import COMMAND
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
+from oasis_control.train.reposition import MOTION
 from oasis_control.train.topics import STATUS
 
 
@@ -42,7 +43,9 @@ RECEIPT: str = "/oasis/observation/receipt"
 class TrainBag:
     """Use SQLite WAL and synchronous, uncached writes for crash recovery."""
 
-    def __init__(self, path: Path, *, experiment: bool = False) -> None:
+    def __init__(
+        self, path: Path, *, experiment: bool = False, motion: bool = False
+    ) -> None:
         self.writer: rosbag2_py.SequentialWriter = rosbag2_py.SequentialWriter()
         self.writer.open(
             rosbag2_py.StorageOptions(
@@ -56,6 +59,8 @@ class TrainBag:
         self.topics: dict[str, str] = capture_topics()
         if experiment:
             self.topics[COMMAND] = "oasis_msgs/msg/TractionCommand"
+        if motion:
+            self.topics[MOTION] = "std_msgs/msg/String"
         self.counts: dict[str, int] = dict.fromkeys(self.topics, 0)
         for topic, name in {**self.topics, RECEIPT: "std_msgs/msg/String"}.items():
             self.writer.create_topic(
@@ -123,6 +128,8 @@ def read_bag(path: Path) -> Iterator[Record]:
                     yield pending
                 if topic == COMMAND and topic not in classes:
                     classes[COMMAND] = get_message("oasis_msgs/msg/TractionCommand")
+                if topic == MOTION:
+                    classes[MOTION] = String
                 if topic == STATUS and topic not in classes:
                     raise RuntimeError("Rebuild oasis_msgs to read TractionStatus")
                 message: dict[str, Any] = message_to_ordereddict(

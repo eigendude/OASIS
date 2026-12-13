@@ -38,9 +38,15 @@ def _parser() -> argparse.ArgumentParser:
     commands: Any = parser.add_subparsers(dest="action", required=True)
     for role in ("test", "supervise"):
         experiment: argparse.ArgumentParser = commands.add_parser(
-            role, help="Stand by for one supervised checkerboard clearance"
+            role, help="Stand by for a supervised experiment"
         )
-        experiment.add_argument("experiment", choices=("clear",))
+        experiment.add_argument("experiment", choices=("clear", "reposition"))
+        experiment.add_argument(
+            "--auto-trials",
+            type=int,
+            choices=range(1, 6),
+            help="Preapproved reposition batch, otherwise one A-confirmed run",
+        )
         experiment.add_argument(
             "--mode", choices=("disconnected", "live"), required=True
         )
@@ -48,9 +54,7 @@ def _parser() -> argparse.ArgumentParser:
         if role == "test":
             experiment.add_argument("--motor", required=True)
             experiment.add_argument("--wagon", required=True)
-            experiment.add_argument(
-                "--data-dir", type=Path, default="~/train-data/experiments/clear"
-            )
+            experiment.add_argument("--data-dir", type=Path, default=None)
     commands.add_parser("estop", help="Engage the latched Station emergency stop")
     for action in ("start", "stop", "status"):
         command: argparse.ArgumentParser = commands.add_parser(
@@ -178,6 +182,10 @@ def _start(root: Path, args: argparse.Namespace) -> None:
 
 def _run(args: argparse.Namespace) -> None:
     if args.action in ("test", "supervise"):
+        if args.auto_trials and args.experiment != "reposition":
+            raise ValueError("Only reposition supports preapproved batches")
+        if args.action == "test" and args.data_dir is None:
+            args.data_dir = Path("~/train-data/experiments") / args.experiment
         from oasis_control.nodes.clear_experiment import run
 
         run(args)

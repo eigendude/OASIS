@@ -1,0 +1,200 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Replay fresh reports through the two independent roles without ROS."""
+
+from __future__ import annotations
+
+import json
+from test.test_clear import DRIVER
+from test.test_clear import STEP
+from test.test_clear import SUPERVISOR
+from test.test_clear import Trial
+
+import pytest
+
+from oasis_control.traction.control import Operation as Op
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.train import topics
+from oasis_control.train.clear import Clearance
+from oasis_control.train.clear import Request
+from oasis_control.train.record import Record
+from oasis_control.train.reposition import FORWARD
+from oasis_control.train.reposition import MOTION
+from oasis_control.train.reposition import REVERSE
+from oasis_control.train.reposition import RoundTrip
+
+
+class Trip(Trial):
+    def __init__(self, supervisor: bool = False, count: int = 1) -> None:
+        super().__init__(supervisor)
+        self.plan: RoundTrip = RoundTrip(count, "camera")
+        self.role = Clearance(supervisor, DRIVER, SUPERVISOR, self.now, self.plan)
+        self.x: int = 400
+
+    def frame(self, omit: str = "") -> list[Request]:
+        stamp: int = self.now + STEP
+        if omit != MOTION:
+            payload: str = json.dumps(
+                {
+                    "stamp_ns": stamp,
+                    "x": self.x,
+                    "mm": self.x * 0.4 - 120,
+                    "fingerprint": stamp,
+                    "recording": True,
+                }
+            )
+            self.role.observe(
+                Record(MOTION, stamp, {"data": payload}, stamp, publisher="camera"),
+                stamp,
+            )
+        return super().frame(omit)
+
+    def launch(self) -> None:
+        self.place()
+        if not self.plan.batch:
+            self.buttons["a"] = True
+            self.status.update(phase="pressed")
+            self.frame()
+            self.buttons["a"] = False
+        self.status.update(phase="confirmed")
+        self.frame()
+        self.frame()
+        assert self.plan.phase == "forward", self.role.reason
+
+    def drive(self) -> None:
+        target: float = self.plan.target
+        ramp: float = 0.05 if target > 0 else -0.05
+        self.status.update(
+            phase="running",
+            owner="autonomous",
+            requested_voltage=target,
+            limited_voltage=target,
+            ramped_voltage=ramp,
+            duty_cycle=ramp * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        self.frame()
+        assert self.plan.active, self.role.reason
+
+    def brake(self) -> None:
+        self.drive()
+        self.x += -30 if self.plan.forward else 30
+        self.data[topics.CHECKERBOARD]["data"] = self.plan.forward
+        decisions: list[Request] = self.frame()
+        assert decisions[-1] == (
+            Request(Op.PERMIT, "boot")
+            if self.role.supervising
+            else Request(Op.SET_VOLTAGE, "token", 0.0)
+        )
+        self.status.update(
+            requested_voltage=0.0,
+            limited_voltage=0.0,
+            ramped_voltage=0.0,
+            duty_cycle=0.0,
+        )
+
+    def agree(self) -> None:
+        for _ in range(30):
+            decisions: list[Request] = self.frame()
+            assert decisions and all(not q.voltage for q in decisions)
+        assert self.plan.vote and self.plan.hold and not self.role.reason
+        self.plan.agreed = True
+        self.frame()
+
+
+@pytest.mark.parametrize("count", [0, 1, 5])
+def test_repeat_only_after_both_stops(count: int) -> None:
+    rig: Trip = Trip(count=count)
+    rig.launch()
+    for _ in range(max(count, 1)):
+        assert rig.plan.target == FORWARD and rig.role.session == "token"
+        rig.brake()
+        rig.agree()
+        assert rig.plan.target == REVERSE and rig.role.session == "token"
+        rig.brake()
+        rig.agree()
+    assert rig.role.reason == "repositioned"
+    assert rig.frame() == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_independent_motion_deadline(reverse: bool) -> None:
+    rig: Trip = Trip(True)
+    rig.launch()
+    if reverse:
+        rig.brake()
+        rig.agree()
+    rig.drive()
+    for _ in range(61):
+        rig.frame()
+    assert rig.role.reason == ("reverse_timeout" if reverse else "forward_timeout")
+    assert not rig.frame()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "rolling",
+        "voltage",
+        "bounce",
+        "estop",
+        "takeover",
+        "ownership",
+        "stale",
+        "camera",
+        "wrong_way",
+        "fault",
+        "no_vote",
+    ],
+)
+def test_no_reverse_on_uncertain_rest(fault: str) -> None:
+    rig: Trip = Trip()
+    rig.launch()
+    rig.brake()
+    if fault == "voltage":
+        rig.status.update(measured_voltage=0.5)
+    if fault == "bounce":
+        rig.data[topics.CHECKERBOARD]["data"] = False
+    if fault == "estop":
+        rig.status.update(estop=True)
+    if fault == "takeover":
+        rig.buttons["x"] = True
+    if fault == "ownership":
+        rig.status.update(session="")
+    if fault == "wrong_way":
+        rig.x += 20
+    if fault == "fault":
+        rig.status.update(driver_fault=True)
+    for i in range(62):
+        if fault == "rolling" and i % 4 == 0:
+            rig.x -= 2
+        commands: list[Request] = rig.frame(
+            {"stale": topics.METERS[0], "camera": MOTION}.get(fault, "")
+        )
+        assert all(not r.voltage for r in commands)
+    assert rig.role.reason and rig.plan.forward
+    assert rig.frame() == []
+
+
+def test_reject_frozen_camera_and_held_confirmation() -> None:
+    rig: Trip = Trip()
+    rig.launch()
+    stamp: int = rig.now
+    rig.role.observe(
+        Record(MOTION, stamp, {"data": "{}"}, stamp, publisher="camera"), stamp
+    )
+    assert rig.role.reason == "invalid_camera_sample"
+    rig = Trip()
+    rig.place()
+    rig.buttons["a"] = True
+    rig.frame()
+    assert rig.role.reason == "manual_takeover"
+    with pytest.raises(ValueError):
+        RoundTrip(6, "camera")

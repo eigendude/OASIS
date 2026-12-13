@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import signal
 import time
 import uuid
@@ -55,6 +56,9 @@ from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
+from oasis_control.train.reposition import MOTION
+from oasis_control.train.reposition import REVERSE
+from oasis_control.train.reposition import RoundTrip
 from oasis_msgs.msg import TractionStatus
 
 
@@ -90,7 +94,15 @@ class Participant:
         approval: Path,
         recording: ClearRecording | None = None,
         prefix: str = "",
+        experiment: str = "clear",
+        batch: int = 0,
     ) -> None:
+        self.experiment: str = experiment
+        self.batch: int = batch
+        self.voted: str = ""
+        self.required: tuple[str, ...] = REQUIRED + (
+            (MOTION,) if experiment == "reposition" else ()
+        )
         self.node: Node = node
         self.prefix: str = prefix
         self.last_board: int = 0
@@ -132,8 +144,9 @@ class Participant:
         for topic, name in {
             **capture_topics(),
             COMMAND: "oasis_msgs/msg/TractionCommand",
+            **({MOTION: "std_msgs/msg/String"} if experiment == "reposition" else {}),
         }.items():
-            if topic != topics.STATUS and (self.recording or topic in REQUIRED):
+            if topic != topics.STATUS and (self.recording or topic in self.required):
                 cls: type[Any] = get_message(name)
                 self.streams[topic] = node.create_subscription(
                     cls,
@@ -148,9 +161,9 @@ class Participant:
         # executor wait set for every packet starved an already received
         # feeder sample on Station during READY.
         self._inputs: tuple[Subscription[Any], ...] = tuple(
-            self.streams[key] for key in REQUIRED
-        ) + tuple(sub for key, sub in self.streams.items() if key not in REQUIRED)
-        self._capture_index: int = len(REQUIRED)
+            self.streams[key] for key in self.required
+        ) + tuple(sub for key, sub in self.streams.items() if key not in self.required)
+        self._capture_index: int = len(self.required)
         self._wait = _rclpy.WaitSet(
             len(self._inputs), 0, 0, 0, 0, 0, node.context.handle
         )
@@ -167,7 +180,7 @@ class Participant:
             self._wait.add_subscription(sub.handle)
         self._wait.wait(int(POLL * 1e9))
         until: int = time.monotonic_ns() + int(POLL * 1e9)
-        for index in range(len(REQUIRED)):
+        for index in range(len(self.required)):
             self._take_ready(index)
             if self.role and self.role.reason and not self.stopped:
                 return
@@ -176,11 +189,11 @@ class Participant:
         # queued until after its deadline. Always make progress on one ready
         # capture stream, then yield to the lease checks if the poll budget
         # is spent. Resume at the next stream to avoid starving late entries.
-        for _ in range(len(self._inputs) - len(REQUIRED)):
+        for _ in range(len(self._inputs) - len(self.required)):
             index = self._capture_index
             self._capture_index += 1
             if self._capture_index == len(self._inputs):
-                self._capture_index = len(REQUIRED)
+                self._capture_index = len(self.required)
             if (
                 self._take_ready(index)
                 and self.role
@@ -244,7 +257,7 @@ class Participant:
                 self.recording.observe(topic, raw, info, wall)
             if topic == topics.STATUS and not self.role:
                 self.status = deserialize_message(raw, TractionStatus)
-            if topic not in REQUIRED or not self.role:
+            if topic not in self.required or not self.role:
                 return
             data: dict[str, Any] = _fields(deserialize_message(raw, cls))
             source: int = int(info.get("source_timestamp") or 0)
@@ -356,9 +369,22 @@ class Participant:
             return
         line: str = self.approval.read_text().strip()
         fields: list[str] = line.split()
-        if len(fields) != 4 or fields[:2] != ["clear", self.mode]:
+        reposition: bool = self.experiment == "reposition"
+        if len(fields) != (6 if reposition else 4) or fields[:2] != [
+            self.experiment,
+            self.mode,
+        ]:
             raise ValueError("Expected approval for this exact experiment and mode")
-        driver, supervisor = fields[2:]
+        driver, supervisor = fields[2:4]
+        if reposition:
+            cameras: list[str] = [
+                bytes(p.endpoint_gid).hex()
+                for p in self.node.get_publishers_info_by_topic(self.prefix + MOTION)
+            ]
+            if fields[4] != str(self.batch) or cameras != [fields[5]]:
+                raise ValueError(
+                    "Check the approved trial count and unique camera writer"
+                )
         if (
             self.identity != (supervisor if self.supervising else driver)
             or set(endpoints) != {driver, supervisor}
@@ -378,7 +404,9 @@ class Participant:
                 "autonomy.enabled": True,
                 "autonomy.driver_gid": driver,
                 "autonomy.supervisor_gid": supervisor,
-                "autonomy.max_voltage": TARGET,
+                "autonomy.max_voltage": abs(REVERSE) if reposition else TARGET,
+                "autonomy.batch_limit": self.batch,
+                "autonomy.immediate_zero": reposition,
                 "autonomy.acceleration": 1.0,
                 "autonomy.deceleration": 2.0,
                 "autonomy.settle_seconds": 2.0,
@@ -417,7 +445,10 @@ class Participant:
             or (self.supervising and self.status.permitted)
         ):
             raise ValueError("Expected idle, enabled, healthy Station")
-        self.role = Clearance(self.supervising, driver, supervisor, now)
+        plan: RoundTrip | None = (
+            RoundTrip(self.batch, fields[5]) if reposition else None
+        )
+        self.role = Clearance(self.supervising, driver, supervisor, now, plan)
         self.approved = line
         self.event("approved", driver=driver, supervisor=supervisor, mode=self.mode)
 
@@ -427,6 +458,37 @@ class Participant:
             request.operation, request.token, request.voltage
         )
         self.decisions[sequence] = (request.operation, deadline)
+
+    def _agreement(self, role: Clearance) -> None:
+        """Require matching rest decisions before a fresh direction request."""
+        plan: RoundTrip | None = role.plan
+        if not plan:
+            return
+        while plan.events:
+            self.event("sequence", **plan.events.pop(0))
+        if not plan.vote or plan.agreed or role.reason:
+            return
+        if not re.fullmatch("[0-9a-f]{32}", role.session):
+            role.stop("invalid_session")
+            return
+        # On Station both processes share the private approval directory.
+        # Votes only veto progress. The leases and actual setpoints stay on DDS
+        stem: str = f"{role.session}-{plan.vote}"
+        driver: Path = self.approval.with_name(stem + ".driver")
+        supervisor: Path = self.approval.with_name(stem + ".supervisor")
+        if self.supervising:
+            if not driver.exists() or self.voted == stem:
+                return
+            self.voted = stem
+            supervisor.touch(exist_ok=False)
+            plan.agreed = True
+            plan.await_release = not plan.forward and plan.trial >= plan.batch
+        else:
+            if self.voted != stem:
+                self.voted = stem
+                driver.touch(exist_ok=False)
+            if supervisor.exists():
+                plan.agreed = True
 
     def step(self) -> None:
         now: int = time.monotonic_ns()
@@ -439,6 +501,7 @@ class Participant:
         if not self.reason and not self.role:
             self._standby(now)
         if self.role:
+            self._agreement(self.role)
             if any(now >= deadline for _, deadline in self.decisions.values()):
                 self.role.stop("decision_timeout")
             if (
@@ -475,6 +538,7 @@ class Participant:
         self._wait.destroy_when_not_in_use()
         if time.monotonic_ns() >= self.last_board:
             self.visible = False
+            self.last_board = 0
         if time.monotonic_ns() >= self.last_output:
             self.zero_requested = self.zero_measured = False
         if self.recording:
@@ -496,6 +560,14 @@ class Participant:
 
 def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     supervising: bool = args.action == "supervise"
+    experiment: str = getattr(args, "experiment", "clear")
+    batch: int = getattr(args, "auto_trials", None) or 0
+    if (
+        experiment not in ("clear", "reposition")
+        or not 0 <= batch <= 5
+        or (batch and experiment != "reposition")
+    ):
+        raise ValueError("Invalid experiment approval")
     approval: Path = args.approval.expanduser().absolute()
     if approval.exists():
         raise ValueError("Choose an unused approval path before starting either role")
@@ -510,7 +582,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     with rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO):
         role_name: str = "supervisor" if supervising else "driver"
         node: Node = Node(
-            "train_clear_" + role_name + "_" + uuid.uuid4().hex[:8],
+            "train_" + experiment + "_" + role_name + "_" + uuid.uuid4().hex[:8],
             start_parameter_services=False,
         )
         executor: SingleThreadedExecutor = SingleThreadedExecutor()
@@ -527,17 +599,27 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                     recording = ClearRecording(
                         path,
                         {
-                            "purpose": "clear",
+                            "purpose": experiment,
+                            "auto_trials": batch,
                             "mode": args.mode,
                             "motor_ids": [args.motor],
                             "wagons_in_order": [args.wagon],
-                            "direction": "left",
+                            "direction": (
+                                "left-right" if experiment == "reposition" else "left"
+                            ),
                         },
                     )
                 participant: Participant | None = None
                 try:
                     participant = Participant(
-                        node, supervising, args.mode, approval, recording, prefix
+                        node,
+                        supervising,
+                        args.mode,
+                        approval,
+                        recording,
+                        prefix,
+                        experiment,
+                        batch,
                     )
                     while not participant.stopped:
                         participant.dispatch(executor)
@@ -555,10 +637,16 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                     elif recording:
                         recording.finish("initialization_error")
                 if (
-                    participant.reason != "checkerboard_clear"
+                    participant.reason
+                    != (
+                        "repositioned"
+                        if experiment == "reposition"
+                        else "checkerboard_clear"
+                    )
                     or not participant.zero_requested
                     or not participant.zero_measured
-                    or not participant.visible
+                    or participant.visible != (experiment == "clear")
+                    or not participant.last_board
                 ):
                     raise RuntimeError(
                         "Clearance unverified. Inspect both role logs and the recording"

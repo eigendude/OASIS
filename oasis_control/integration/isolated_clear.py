@@ -33,6 +33,7 @@ from rclpy.parameter import Parameter
 from rclpy.subscription import MessageInfo
 from rosidl_runtime_py.utilities import get_message
 from std_msgs.msg import Bool
+from std_msgs.msg import String
 
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.station_input import StationInput
@@ -48,6 +49,9 @@ from oasis_control.train import topics
 from oasis_control.train.clear import COMMAND
 from oasis_control.train.clear import REQUIRED
 from oasis_control.train.clear import TARGET
+from oasis_control.train.reposition import FORWARD
+from oasis_control.train.reposition import MOTION
+from oasis_control.train.reposition import REVERSE
 from oasis_msgs.msg import AnalogButton
 from oasis_msgs.msg import AnalogReading
 from oasis_msgs.msg import AnalogStick
@@ -55,12 +59,14 @@ from oasis_msgs.msg import DigitalButton
 from oasis_msgs.msg import PeripheralInput
 
 
-def client(path: Path, role: str, prefix: str) -> None:
+def client(path: Path, role: str, prefix: str, batch: int | None) -> None:
     """Give each role its own interpreter and executor, as on Station."""
     if not prefix.startswith("/clear_sim_") or os.environ["ROS_DOMAIN_ID"] != "187":
         raise RuntimeError("Expected isolated ROS graph")
     args: Namespace = Namespace(
         action=role,
+        experiment="clear" if batch is None else "reposition",
+        auto_trials=batch,
         mode="disconnected",
         approval=path / "approval",
         data_dir=path,
@@ -87,17 +93,17 @@ def event(path: Path, role: str, kind: str) -> dict[str, Any]:
     return {}
 
 
-def trial(path: Path, fail: bool) -> None:
+def trial(path: Path, fail: bool, batch: int | None = None) -> None:
     prefix: str = "/clear_sim_" + uuid.uuid4().hex
     roles: tuple[str, str] = ("test", "supervise")
     processes: list[SpawnProcess] = [
-        mp.get_context("spawn").Process(target=client, args=(path, role, prefix))
+        mp.get_context("spawn").Process(target=client, args=(path, role, prefix, batch))
         for role in roles
     ]
     for process in processes:
         process.start()
     try:
-        simulate(path, fail, prefix, processes, roles)
+        simulate(path, fail, prefix, processes, roles, batch)
     finally:
         for process in processes:
             if process.is_alive():
@@ -114,6 +120,7 @@ def simulate(
     prefix: str,
     processes: list[SpawnProcess],
     roles: tuple[str, str],
+    batch: int | None,
 ) -> None:
     executor: SingleThreadedExecutor = SingleThreadedExecutor()
     # Includes interpreter startup, discovery and post-run derivation
@@ -128,7 +135,11 @@ def simulate(
         namespace=prefix + "/oasis/station",
         parameter_overrides=[
             Parameter("autonomy.enabled", value=True),
-            Parameter("autonomy.max_voltage", value=TARGET),
+            Parameter(
+                "autonomy.max_voltage", value=TARGET if batch is None else abs(REVERSE)
+            ),
+            Parameter("autonomy.immediate_zero", value=batch is not None),
+            Parameter("autonomy.batch_limit", value=batch or 0),
             Parameter("autonomy.driver_gid", value=driver),
             Parameter("autonomy.supervisor_gid", value=supervisor),
         ],
@@ -152,12 +163,16 @@ def simulate(
         for key in REQUIRED
         if key != topics.STATUS
     }
+    if batch is not None:
+        sources[MOTION] = node.create_publisher(String, prefix + MOTION, 10)
+    x: int = 400
+    turns: int = 0
     ready: float = 0
     moving: float = 0
     peak: float = 0
 
     def sensors() -> None:
-        nonlocal ready, moving, peak
+        nonlocal ready, moving, peak, x, turns
         motor.scan_ns = time.time_ns()
         now: float = time.monotonic()
         if endpoint.initialization.phase == "ready" and not ready:
@@ -167,11 +182,38 @@ def simulate(
             moving = moving or now
             peak = max(peak, motor.motor_duty_cycle)
         visible: bool = bool(moving and not fail and now - moving > 1.0)
+        if batch is not None:
+            # Translate a synthetic side edge 5 px per 40 ms while powered
+            if motor.motor_duty_cycle > 0:
+                x -= 5
+            if motor.motor_duty_cycle < 0:
+                x += 5
+                if x == 400:
+                    turns += 1
+            visible = x <= 250 or (
+                x < 400 and (motor.reverse or motor.motor_duty_cycle == 0)
+            )
+            sample_ns: int = time.time_ns()
+            sources[MOTION].publish(
+                String(
+                    data=json.dumps(
+                        {
+                            "stamp_ns": sample_ns,
+                            "x": x,
+                            "mm": x * 0.4 - 120,
+                            "recording": True,
+                            "fingerprint": sample_ns,
+                        }
+                    )
+                )
+            )
         msg: PeripheralInput = PeripheralInput()
         msg.address = "pad"
         msg.header.stamp = node.get_clock().now().to_msg()
         msg.digital_buttons = [
-            DigitalButton(name=k, pressed=int(k == "a" and 0.2 < now - ready < 0.4))
+            DigitalButton(
+                name=k, pressed=int(not batch and k == "a" and 0.2 < now - ready < 0.4)
+            )
             for k in ("a", "b", "x", "y", "start", "back")
         ]
         msg.analog_buttons = [
@@ -205,7 +247,13 @@ def simulate(
         discover: float = time.monotonic() + 2
         while time.monotonic() < discover:
             executor.spin_once(timeout_sec=0.005)
-        approval.write_text(f"clear disconnected {driver} {supervisor}")
+        if batch is None:
+            approval.write_text(f"clear disconnected {driver} {supervisor}")
+        else:
+            (camera,) = node.get_publishers_info_by_topic(prefix + MOTION)
+            approval.write_text(
+                f"reposition disconnected {driver} {supervisor} {batch} {bytes(camera.endpoint_gid).hex()}"
+            )
         while any(p.is_alive() for p in processes):
             executor.spin_once(timeout_sec=0.005)
             assert time.monotonic() < deadline, endpoint.snapshot()
@@ -213,7 +261,9 @@ def simulate(
     finally:
         executor.shutdown()
         node.destroy_node()
-    assert 0 < peak <= 0.046 and motor.motor_duty_cycle == 0
+    assert motor.motor_duty_cycle == 0
+    print("Outcome", batch, peak, [event(path, r, "stop") for r in roles], flush=True)
+    assert 0 < peak <= (0.046 if batch is None else 0.0575)
     assert not station.control.permitted and not station.control.session
     outcomes: list[dict[str, Any]] = [event(path, r, "finished") for r in roles]
     assert all(
@@ -222,6 +272,9 @@ def simulate(
     reasons: list[str] = [o["reason"] for o in outcomes]
     if fail:
         assert any("stale" in r or "unpaired" in r for r in reasons), reasons
+    elif batch is not None:
+        assert reasons == ["repositioned"] * 2 and turns == max(1, batch), reasons
+        assert not any(o["board_visible"] for o in outcomes)
     else:
         assert "checkerboard_clear" in reasons and all(
             o["board_visible"] for o in outcomes
@@ -233,7 +286,7 @@ def simulate(
         row.message["voltage"]
         for row in rows
         if row.topic == COMMAND and row.message["operation"] == Operation.SET_VOLTAGE
-    } == {TARGET}
+    } == ({TARGET} if batch is None else {FORWARD, 0.0, REVERSE})
     settings: dict[str, Any] = json.loads((path / session.MANIFEST).read_text())
     assert 4.7e9 < settings["trigger_ns"] - rows[0].received_ns < 5.2e9
     assert rows[-1].received_ns - rows[0].received_ns > 9e9
@@ -249,3 +302,6 @@ if __name__ == "__main__":
         for stale in (False, True):
             with TemporaryDirectory() as root:
                 trial(Path(root), stale)
+        for count in (0, 2):
+            with TemporaryDirectory() as root:
+                trial(Path(root), False, count)

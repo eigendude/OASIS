@@ -25,6 +25,8 @@ from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import Placement
 from oasis_control.train.record import Record
+from oasis_control.train.reposition import MOTION
+from oasis_control.train.reposition import RoundTrip
 
 
 # Fixed positive target in V, below the provisional 3 V software ceiling
@@ -192,13 +194,19 @@ class Clearance:
     """One role, one explicit approval, one epoch. Terminal states never rearm."""
 
     def __init__(
-        self, supervising: bool, driver: str, supervisor: str, now: int
+        self,
+        supervising: bool,
+        driver: str,
+        supervisor: str,
+        now: int,
+        plan: RoundTrip | None = None,
     ) -> None:
         if driver == supervisor or any(
             len(g) != 32 or not int(g, 16) or g != format(int(g, 16), "032x")
             for g in (driver, supervisor)
         ):
             raise ValueError("Expected two distinct Fast DDS writer identities")
+        self.plan: RoundTrip | None = plan
         self.supervising: bool = supervising
         self.driver: str = driver
         self.supervisor: str = supervisor
@@ -225,15 +233,35 @@ class Clearance:
     def observe(self, rec: Record, now: int) -> None:
         if self.reason:
             return
-        problem: str = self.inputs.observe(rec, now)
-        if problem:
-            self.stop(problem)
+        if self.plan and rec.topic == MOTION:
+            issue: str = self.plan.view.update(rec, now, bool(self.ready))
+            if issue:
+                self.stop(issue)
+                return
+        else:
+            issue = self.inputs.observe(rec, now)
+        if issue:
+            self.stop(issue)
             return
         status: dict[str, Any] = self.inputs.status
         if not status:
             return
         if self.epoch and status["epoch"] != self.epoch:
-            self.stop(status["stop_reason"] or "epoch_changed")
+            if (
+                self.supervising
+                and self.plan
+                and self.plan.vote
+                and not self.plan.forward
+                and self.plan.trial >= self.plan.batch
+                and self.plan.agreed
+                and status["stop_reason"] == "release"
+                and not status["session"]
+                and not status["duty_cycle"]
+                and not self.inputs.visible
+            ):
+                self.stop("repositioned")
+            else:
+                self.stop(status["stop_reason"] or "epoch_changed")
             return
         if status["writer_gid"] and not status["accepted"] and self.epoch:
             self.stop(status["reason"] or "rejected")
@@ -259,14 +287,19 @@ class Clearance:
         if self.start:
             if not self.inputs.clear or self.inputs.button:
                 self.stop("manual_takeover")
-            elif self.inputs.visible:
-                self.stop("checkerboard_clear" if self.running else "placement_lost")
             elif phase not in ("confirmed", "running") or (
                 self.running and phase != "running"
             ):
                 self.stop("authorization_lost")
             else:
-                self._limits(status, now)
+                if self.plan:
+                    self._round_trip(status, now, rec.received_ns)
+                elif self.inputs.visible:
+                    self.stop(
+                        "checkerboard_clear" if self.running else "placement_lost"
+                    )
+                else:
+                    self._limits(status, now)
             return
 
         if phase == "running" or (
@@ -292,6 +325,9 @@ class Clearance:
             )
             and abs(status["measured_voltage"]) <= ZERO_VOLTS
         )
+        if self.plan and self.ready and (not resting or phase == "positioning"):
+            self.stop("readiness_lost")
+            return
         if not resting or phase == "positioning":
             self.ready = self.confirmed = 0
             self.pressed = self.released = False
@@ -314,7 +350,14 @@ class Clearance:
                 self.stop("missing_ready_evidence")
                 return
             self.ready = self.inputs.stamps[topics.STATUS]
-        if rec.topic == topics.INPUT and self.inputs.stamps[topics.INPUT] > self.ready:
+        if self.plan and self.plan.batch:
+            if self.inputs.button or phase == "pressed":
+                self.stop("manual_takeover")
+                return
+            self.released = self.inputs.stamps[topics.INPUT] > self.ready
+        elif (
+            rec.topic == topics.INPUT and self.inputs.stamps[topics.INPUT] > self.ready
+        ):
             if self.inputs.button:
                 if self.released:
                     self.stop("repeated_confirmation")
@@ -334,8 +377,32 @@ class Clearance:
                 and status["accepted"]
                 and status["command_stamp_ns"] > self.confirmed
             ):
+                if self.plan:
+                    reason: str = self.plan.launch(now)
+                    if reason:
+                        self.stop(reason)
+                        return
                 self.start = now
                 self.renew = 0
+
+    def _round_trip(self, s: dict[str, Any], now: int, wall: int) -> None:
+        assert self.plan is not None
+        self.running = s["phase"] == "running"
+        if (
+            s["owner"] != ("autonomous" if self.running else "reserved")
+            or s["owner_id"] != self.driver
+            or s["mode"] != "free"
+            or s["operator_address"] != self.inputs.address
+            or s["awaiting_neutral"]
+        ):
+            self.stop("ownership_lost")
+            return
+        before: float = self.plan.target
+        reason: str = self.plan.observe(s, self.inputs.visible, now, wall)
+        if reason:
+            self.stop(reason)
+        if before != self.plan.target:
+            self.renew = 0
 
     def _limits(self, s: dict[str, Any], now: int) -> None:
         self.running = s["phase"] == "running"
@@ -367,7 +434,11 @@ class Clearance:
             self.stop("acquire_timeout")
         if self.epoch and missing:
             self.stop(missing)
-        if self.start and now - self.start >= MOVE_NS:
+        if self.plan and self.epoch:
+            issue: str = self.plan.expired(now)
+            if issue:
+                self.stop(issue)
+        if not self.plan and self.start and now - self.start >= MOVE_NS:
             self.stop("movement_timeout")
         if self.reason:
             if self.stopped or not self.epoch or s.get("epoch") != self.epoch:
@@ -378,10 +449,12 @@ class Clearance:
             if self.session:
                 op: Operation = (
                     Operation.RELEASE
-                    if self.reason == "checkerboard_clear"
+                    if self.reason in ("checkerboard_clear", "repositioned")
                     else Operation.CANCEL
                 )
                 return [Request(op, self.session)]
+            return []
+        if self.plan and not self.epoch and now >= self.plan.view.until:
             return []
         if missing or now < self.renew:
             return []
@@ -409,5 +482,11 @@ class Clearance:
             return []
         requests: list[Request] = [Request(Operation.HEARTBEAT, self.session)]
         if self.start:
-            requests.append(Request(Operation.SET_VOLTAGE, self.session, TARGET))
+            requests.append(
+                Request(
+                    Operation.SET_VOLTAGE,
+                    self.session,
+                    self.plan.target if self.plan else TARGET,
+                )
+            )
         return requests
