@@ -31,7 +31,7 @@ PANEL_ROW: int = EDGE_ROW - 11
 def locate(image: np.ndarray, previous: int) -> int | None:
     """Return rectified x in pixels or no evidence for a weak/cropped edge."""
     # Average red and green around the upper yellow side, under coloured LEDs
-    band: np.ndarray = image[EDGE_ROW - 6 : EDGE_ROW + 49, :, 1:].mean(axis=2)
+    band: np.ndarray = image[EDGE_ROW - 6 : EDGE_ROW + 52, :, 1:].mean(axis=2)
     line: np.ndarray = image[PANEL_ROW - 4 : PANEL_ROW + 5, :, 1:].mean(axis=(0, 2))
     # Smooth pixel noise at 1.4 px sigma before measuring a 6 px drop
     line = cv2.GaussianBlur(line[None, :], (7, 1), 1.4)[0]
@@ -64,6 +64,7 @@ def locate(image: np.ndarray, previous: int) -> int | None:
     # Weight the upper gradient with the same six-level noise floor
     score *= np.maximum(continuation, 6)
     indices = indices[valid[indices - 3]]
+    shifted: int | None = None
     for raw in indices[np.argsort(-score[indices - 3])]:
         x: int = int(raw)
         # Exclude the last ten pixels where the end face can reflect light
@@ -71,7 +72,16 @@ def locate(image: np.ndarray, previous: int) -> int | None:
         dark: float = float(stripe[18:30].min())
         if min(stripe[3:10].mean(), stripe[44:51].mean()) - dark >= 6:
             return x
-    return None
+        # A small view shift can move the stripe down by five rows.
+        # Preserve an unshifted match in preference to a fallback. Require
+        # a continuing corner and a band of dark pixels, not a single line.
+        if shifted is None and continuation[x - 3] >= 6:
+            trough: float = float(
+                np.min((stripe[29:34] + stripe[30:35] + stripe[31:36]) / 3)
+            )
+            if min(stripe[8:15].mean(), stripe[49:56].mean()) - trough >= 6:
+                shifted = x
+    return shifted
 
 
 class Panel:

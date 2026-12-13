@@ -62,3 +62,19 @@ def test_partial_exit_with_reflecting_end_face() -> None:
         for level in (0, 28, 50, 0):
             frame[303:328, x + 7 : x + 15, 1:] = level
             assert locate(frame, 60) in (x - 1, x)
+
+
+def test_lower_stripe_needs_area_and_corner_support() -> None:
+    frame: np.ndarray = np.full((480, 640, 3), 4, np.uint8)
+    frame[285:400, :111, 1:] = 24
+    frame[339:361, :111, 1:] = 9
+    frame[343, :111, 1:] = 3
+    # Keep the lower part dim. One noisy line lacks sufficient contrast.
+    frame[361:400, :111, 1:] = 12
+    assert locate(frame, 114) is None
+    frame[342:345, :111, 1:] = 3
+    assert locate(frame, 114) in (110, 111)
+    frame[:303] = 4
+    assert locate(frame, 114) is None
+    frame[:, :] = 4
+    assert locate(frame, 114) is None
