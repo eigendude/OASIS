@@ -85,7 +85,8 @@ def test_v4l2_hosts_use_the_default_video_device(host_id: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("hostname", "camera_zones"), [("bar", []), ("cinder", ["hallway"])]
+    ("hostname", "camera_zones"),
+    [("bar", []), ("cinder", []), ("station", ["station"])],
 )
 def test_driver_launch_respects_camera_zones(
     monkeypatch: pytest.MonkeyPatch, hostname: str, camera_zones: list[str]

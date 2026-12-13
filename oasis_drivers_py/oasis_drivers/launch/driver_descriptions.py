@@ -136,7 +136,6 @@ class DriverDescriptions:
         log_level: Optional[str] = None,
         launch_prefix: Optional[str] = None,
         container_name: Optional[str] = None,
-        has_kinect: bool = False,
     ) -> None:
         if not composable_nodes:
             return
@@ -168,15 +167,6 @@ class DriverDescriptions:
         environment: dict[str, str] = {
             "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
         }
-        if has_kinect:
-            share: Path = Path(get_package_share_directory(PYTHON_PACKAGE_NAME))
-            profile: str | None = os.environ.get(
-                "FASTDDS_DEFAULT_PROFILES_FILE"
-            ) or os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE")
-            if not profile or Path(profile) == share / "fastdds.xml":
-                environment["FASTDDS_DEFAULT_PROFILES_FILE"] = str(
-                    share / "fastdds-kinect.xml"
-                )
 
         driver_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
@@ -374,16 +364,34 @@ class DriverDescriptions:
     #
 
     @staticmethod
+    def kinect_environment() -> dict[str, str]:
+        """Use the large-frame profile unless the operator selected a custom one"""
+
+        share: Path = Path(get_package_share_directory(PYTHON_PACKAGE_NAME))
+        profile: str | None = os.environ.get(
+            "FASTDDS_DEFAULT_PROFILES_FILE"
+        ) or os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE")
+        if profile and Path(profile) != share / "fastdds.xml":
+            return {}
+        return {"FASTDDS_DEFAULT_PROFILES_FILE": str(share / "fastdds-kinect.xml")}
+
+    @staticmethod
     def add_kinect_v2(
         composable_nodes: list[ComposableNode],
         zone_id: str,
         publish_viridis: bool = False,
+        publish_native_color: bool = False,
     ) -> None:
         device: int | None = kinect_opencl_device()
         method: str = "cpu" if device is None else "opencl"
         parameters: dict[str, str | int] = {
             "base_name": zone_id,
+            # The bridge's compiled default can point into a temporary build tree
+            "calib_path": str(
+                Path(get_package_share_directory("kinect2_bridge")) / "data"
+            ),
             "publish_viridis": publish_viridis,
+            "publish_native_color": publish_native_color,
             "depth_method": method,
             "reg_method": method,
         }

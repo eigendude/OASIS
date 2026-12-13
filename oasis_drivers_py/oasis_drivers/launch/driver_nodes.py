@@ -72,7 +72,10 @@ class DriverNodes:
             )
         elif camera.implementation is CameraImplementation.KINECT_V2:
             Drivers.add_kinect_v2(
-                camera_composable_nodes, kinect_v2_zone_id, camera.publish_viridis
+                camera_composable_nodes,
+                kinect_v2_zone_id,
+                publish_viridis=camera.publish_viridis,
+                publish_native_color=camera.publish_native_color,
             )
 
     @staticmethod

@@ -43,6 +43,9 @@ def generate_launch_description() -> LaunchDescription:
 
     if config.ZONE_ID in config.CAMERA_ZONES:
         for camera in hardware.cameras:
+            # The perception service owns the Kinect and its consumers together
+            if camera.implementation is CameraImplementation.KINECT_V2:
+                continue
             DriverNodes.add_camera(
                 ld,
                 camera_composable_nodes,
@@ -93,10 +96,6 @@ def generate_launch_description() -> LaunchDescription:
         camera_composable_nodes,
         log_level="info",
         container_name=f"camera_container_{config.HOST_ID}",
-        has_kinect=any(
-            camera.enabled and camera.implementation is CameraImplementation.KINECT_V2
-            for camera in hardware.cameras
-        ),
     )
 
     return ld
