@@ -35,12 +35,12 @@ find_package_handle_standard_args(
     BGSLIBRARY_LIBRARY
 )
 
-if (bgslibrary_FOUND)
+if(bgslibrary_FOUND)
   set(BGSLIBRARY_FOUND ${bgslibrary_FOUND})
   set(BGSLIBRARY_INCLUDE_DIRS "${BGSLIBRARY_INCLUDE_DIR}")
   set(BGSLIBRARY_LIBRARIES "${BGSLIBRARY_LIBRARY}")
 
-  if (NOT TARGET bgslibrary::bgslibrary)
+  if(NOT TARGET bgslibrary::bgslibrary)
     add_library(bgslibrary::bgslibrary UNKNOWN IMPORTED)
     set_target_properties(bgslibrary::bgslibrary PROPERTIES
       INTERFACE_INCLUDE_DIRECTORIES "${BGSLIBRARY_INCLUDE_DIR}"

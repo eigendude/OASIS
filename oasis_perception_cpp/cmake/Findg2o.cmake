@@ -41,12 +41,12 @@ find_package_handle_standard_args(
     G2O_LIBRARY
 )
 
-if (g2o_FOUND)
+if(g2o_FOUND)
   set(g2o_FOUND ${G2O_FOUND})
   set(G2O_INCLUDE_DIRS "${G2O_INCLUDE_DIR}")
   set(G2O_LIBRARIES "${G2O_LIBRARY}")
 
-  if (NOT TARGET g2o::g2o)
+  if(NOT TARGET g2o::g2o)
     add_library(g2o::g2o UNKNOWN IMPORTED)
 
     set_target_properties(g2o::g2o PROPERTIES

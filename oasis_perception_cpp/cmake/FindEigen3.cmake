@@ -25,7 +25,7 @@ find_package_handle_standard_args(
     EIGEN3_INCLUDE_DIR
 )
 
-if (Eigen3_FOUND)
+if(Eigen3_FOUND)
   set(EIGEN3_FOUND ${Eigen3_FOUND})
   set(EIGEN3_INCLUDE_DIRS "${EIGEN3_INCLUDE_DIR}")
 endif()
