@@ -130,6 +130,7 @@ fi
 # Clear the cache entry written by earlier versions of this wrapper.
 COLCON_FLAGS+=" \
   --cmake-args \
+    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE:-Release} \
     -DBUILD_TESTING=ON \
     -DCMAKE_C_COMPILER_LAUNCHER=ccache \
     -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \

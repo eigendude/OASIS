@@ -37,6 +37,9 @@ source "${SCRIPT_DIR}/env_ros2_desktop.sh"
 # Default values
 MAKE_FLAGS="${MAKEFLAGS:-}"
 
+# Use Release for nested CMake builds as well as colcon packages
+export CMAKE_BUILD_TYPE=Release
+
 # Re-detect the Qt bindings and qmake in existing Lyrical workspaces
 COLCON_FLAGS="--merge-install \
   --cmake-args \
@@ -44,6 +47,7 @@ COLCON_FLAGS="--merge-install \
     -Upython_qt_binding_QMAKE_EXECUTABLE \
     -DBUILD_TESTING=OFF \
     -DRMW_IMPLEMENTATION=${RMW_IMPLEMENTATION} \
+    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} \
     -DCMAKE_C_COMPILER_LAUNCHER=ccache \
     -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     -DCMAKE_PREFIX_PATH=${ROS2_CMAKE_PREFIX_PATH}${CMAKE_PREFIX_PATH:+;${CMAKE_PREFIX_PATH}} \

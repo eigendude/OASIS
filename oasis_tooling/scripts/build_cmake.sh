@@ -57,13 +57,16 @@ fi
 # Takes about 5 minutes on a slow netbook, 10 minutes on a BeagleBone AI
 #
 
-if [ ! -f "${CMAKE_MAKEFILE_PATH}" ]; then
+CMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
+if [[ ! -f "${CMAKE_MAKEFILE_PATH}" ]] ||
+   ! grep -Fqx "CMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}" "${CMAKE_BUILD_DIR}/CMakeCache.txt"; then
   (
     echo "Configuring CMake..."
     mkdir -p "${CMAKE_BUILD_DIR}"
     cd "${CMAKE_BUILD_DIR}"
     cmake \
       "${CMAKE_SOURCE_DIR}" \
+      -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}" \
       -DBUILD_TESTING=OFF \
       -DCMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN)" \
       -DCMAKE_INSTALL_PREFIX="${CMAKE_INSTALL_DIR}" \
