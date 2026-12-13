@@ -244,7 +244,9 @@ def simulate(
 
     node.create_timer(0.04, sensors)
     try:
-        discover: float = time.monotonic() + 2
+        # Discovery alone does not fill five seconds of camera/telemetry
+        # prehistory when parameter discovery is quick
+        discover: float = time.monotonic() + 7
         while time.monotonic() < discover:
             executor.spin_once(timeout_sec=0.005)
         if batch is None:

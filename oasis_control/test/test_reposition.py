@@ -198,3 +198,38 @@ def test_reject_frozen_camera_and_held_confirmation() -> None:
     assert rig.role.reason == "manual_takeover"
     with pytest.raises(ValueError):
         RoundTrip(6, "camera")
+
+
+@pytest.mark.parametrize(
+    "arrival,dispatch,reason",
+    [
+        (190, 270, ""),
+        (260, 270, "invalid_camera_stream"),
+        (195, 320, "invalid_camera_stream"),
+    ],
+)
+def test_camera_queued_at_dispatch(arrival: int, dispatch: int, reason: str) -> None:
+    rig: Trip = Trip()
+    rig.launch()
+    stamp: int = rig.plan.view.stamp
+    # Source advanced by 67 ms. Test callback age and actual delivery
+    # independently, without issuing a renewal in the interim
+    data: str = json.dumps(
+        {
+            "stamp_ns": stamp + 67_000_000,
+            "x": 400,
+            "mm": 40,
+            "fingerprint": 19,
+            "recording": True,
+        }
+    )
+    rec: Record = Record(
+        MOTION,
+        stamp + dispatch * 10**6,
+        {"data": data},
+        stamp + 170_000_000,
+        stamp + arrival * 10**6,
+        "camera",
+    )
+    assert rig.plan.view.update(rec, rec.received_ns, True) == reason
+    assert rig.plan.expired(stamp + 317_000_000) == "camera_timeout"

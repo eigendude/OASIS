@@ -62,14 +62,17 @@ class View:
             x: int = m["x"]
             mm: float = m["mm"]
             source: int = rec.source_ns or 0
+            # Check continuous delivery at DDS. A queued frame must itself
+            # still be fresh at dispatch and again at every voltage renewal
+            receipt: int = rec.dds_received_ns or rec.received_ns
             if (
                 rec.publisher != self.writer
                 or type(stamp) is not int
-                or not self.stamp < stamp <= source <= rec.received_ns
+                or not self.stamp < stamp <= source <= receipt <= rec.received_ns
                 or rec.received_ns - stamp >= FRESH_NS
                 or type(crc) is not int
                 or crc == self.crc
-                or (locked and now >= self.until)
+                or (locked and receipt - self.stamp >= FRESH_NS)
             ):
                 return "invalid_camera_stream"
             self.stamp = stamp

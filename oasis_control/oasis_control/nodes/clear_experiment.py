@@ -100,9 +100,11 @@ class Participant:
         self.experiment: str = experiment
         self.batch: int = batch
         self.voted: str = ""
-        self.required: tuple[str, ...] = REQUIRED + (
+        # The camera has already crossed the decoder and the LAN. Drain its
+        # queue first, before renewing any command on the current frame
+        self.required: tuple[str, ...] = (
             (MOTION,) if experiment == "reposition" else ()
-        )
+        ) + REQUIRED
         self.node: Node = node
         self.prefix: str = prefix
         self.last_board: int = 0
@@ -301,7 +303,17 @@ class Participant:
                         if not data["accepted"]
                         else "invalid_acknowledgment"
                     )
-            self.role.observe(Record(topic, wall, data, source, publisher=writer), now)
+            self.role.observe(
+                Record(
+                    topic,
+                    wall,
+                    data,
+                    source,
+                    dds_received_ns=info.get("received_timestamp"),
+                    publisher=writer,
+                ),
+                now,
+            )
             if topic == topics.STATUS and not self.role.reason:
                 current: tuple[Any, ...] = tuple(
                     data[k]
