@@ -1,0 +1,145 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2f161f1..fb47295 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -81,7 +81,12 @@ target_link_libraries(
+ set_property(TARGET param PROPERTY POSITION_INDEPENDENT_CODE ON)
+
+ # composable ROS2 node
+-add_library(camera_component SHARED src/CameraNode.cpp src/video/V4L2Encoder.cpp src/jpeg/PlanarJpegEncoder.cpp src/video/PlanarVideoEncoder.cpp)
++add_library(camera_component SHARED
++  src/CameraNode.cpp
++  src/video/V4L2Encoder.cpp
++  src/jpeg/PlanarJpegEncoder.cpp
++  src/video/PlanarVideoEncoder.cpp
++)
+ rclcpp_components_register_node(camera_component PLUGIN "camera::CameraNode" EXECUTABLE "camera_node")
+ target_link_libraries(camera_component PUBLIC
+   rclcpp::rclcpp
+@@ -123,3 +128,8 @@ if(BUILD_TESTING)
+ endif()
+
+ ament_package()
++
++# Type checking the ROS Python imports can take over a minute on a Pi
++if(TEST mypy)
++  set_tests_properties(mypy PROPERTIES TIMEOUT 300)
++endif()
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+index 462ca32..a0a695c 100644
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -5,7 +5,6 @@
+ #include "pretty_print.hpp"
+ #include "video/PlanarVideoEncoder.hpp"
+ #include "video/V4L2Encoder.hpp"
+-#include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
+ #include <algorithm>
+ #include <camera_info_manager/camera_info_manager.hpp>
+ #include <cassert>
+@@ -15,6 +14,7 @@
+ #include <condition_variable>
+ #include <cstdint>
+ #include <cstring>
++#include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
+ #include <mutex>
+ #if __has_include(<cv_bridge/cv_bridge.hpp>)
+ #include <cv_bridge/cv_bridge.hpp>
+@@ -147,7 +147,8 @@ private:
+   int video_fps = 15;
+   int video_bitrate = 6000000;
+   int v4l2_h264_gop_size = 0;
+-  void publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs::msg::CameraInfo &info);
++  void
++  publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs::msg::CameraInfo &info);
+   bool use_v4l2_jpeg = false;
+   std::mutex jpeg_mutex;
+   std::unique_ptr<V4L2Encoder> jpeg_encoder;
+@@ -1053,7 +1054,7 @@ CameraNode::publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs
+           video.hardware_encoder = std::make_unique<V4L2Encoder>(cfg, video_fps, video_bitrate, v4l2_h264_gop_size);
+         else
+           video.encoder = std::make_unique<PlanarVideoEncoder>(video.encoder_name, cfg.size.width,
+-                                                              cfg.size.height, video_fps, video_bitrate);
++                                                               cfg.size.height, video_fps, video_bitrate);
+         video.pts = 0;
+       }
+       auto packet = std::make_unique<Packet>();
+@@ -1066,14 +1067,14 @@ CameraNode::publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs
+         packet->flags = video.hardware_encoder->encodeH264(buffer, packet->data);
+         if (first_frame)
+           RCLCPP_INFO_STREAM(get_logger(), "H.264 encoder v4l2: " << video.hardware_encoder->device()
+-                                            << ", " << cfg.toString() << " DMA-BUF -> H.264");
++                                                                  << ", " << cfg.toString() << " DMA-BUF -> H.264");
+       }
+       else {
+         packet->flags = video.encoder->encode(static_cast<uint8_t *>(buffer_info.at(&buffer).data),
+                                               cfg.stride, packet->pts, packet->data);
+         if (first_frame)
+           RCLCPP_INFO_STREAM(get_logger(), "PiSP YUV420 planes -> " << video.encoder_name
+-                                            << " at " << video_bitrate << " bit/s");
++                                                                    << " at " << video_bitrate << " bit/s");
+       }
+       video.publisher->publish(std::move(packet));
+       video.info_publisher->publish(info);
+diff --git a/src/video/V4L2Encoder.cpp b/src/video/V4L2Encoder.cpp
+index 6f9ee86..6af371d 100644
+--- a/src/video/V4L2Encoder.cpp
++++ b/src/video/V4L2Encoder.cpp
+@@ -91,7 +91,8 @@ discover(uint32_t input_fourcc, uint32_t capture_fourcc, std::string &name)
+     const std::string card(reinterpret_cast<const char *>(cap.card));
+     const auto device_name = entry.path().string() + " (" + card + ")";
+     const auto *preferred = capture_fourcc == V4L2_PIX_FMT_JPEG
+-                              ? "bcm2835-codec-encode_image" : "bcm2835-codec-encode";
++                              ? "bcm2835-codec-encode_image"
++                              : "bcm2835-codec-encode";
+     if (card == preferred) {
+       name = device_name;
+       return fd;
+@@ -193,12 +194,12 @@ set_control(int fd, uint32_t id, int value)
+ namespace camera
+ {
+ V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config)
+-  : V4L2Encoder(config, V4L2_PIX_FMT_JPEG, 0, 0, 0)
++    : V4L2Encoder(config, V4L2_PIX_FMT_JPEG, 0, 0, 0)
+ {
+ }
+
+ V4L2Encoder::V4L2Encoder(const libcamera::StreamConfiguration &config, int fps, int bitrate, int gop_size)
+-  : V4L2Encoder(config, V4L2_PIX_FMT_H264, fps, bitrate, gop_size)
++    : V4L2Encoder(config, V4L2_PIX_FMT_H264, fps, bitrate, gop_size)
+ {
+ }
+
+diff --git a/src/video/V4L2Encoder.hpp b/src/video/V4L2Encoder.hpp
+index 9bcdb08..b00c85b 100644
+--- a/src/video/V4L2Encoder.hpp
++++ b/src/video/V4L2Encoder.hpp
+@@ -27,18 +27,23 @@ public:
+
+   void
+   encodeJpeg(const libcamera::FrameBuffer &frame, uint8_t quality,
+-         std::vector<uint8_t> &jpeg);
+-  bool encodeH264(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &video);
++             std::vector<uint8_t> &jpeg);
++  bool
++  encodeH264(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &video);
+   const std::string &
+   device() const
+-  { return device_name; }
++  {
++    return device_name;
++  }
+
+ private:
+   V4L2Encoder(const libcamera::StreamConfiguration &configuration,
+               uint32_t capture_fourcc, int fps, int bitrate, int gop_size);
+-  uint32_t encode(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &data);
++  uint32_t
++  encode(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &data);
+
+-  static void freeMetadata(AVBSFContext *metadata);
++  static void
++  freeMetadata(AVBSFContext *metadata);
+
+   std::unique_ptr<AVBSFContext, decltype(&freeMetadata)> h264_metadata {nullptr, freeMetadata};
+   std::string device_name;
