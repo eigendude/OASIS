@@ -154,7 +154,7 @@ recordings. They do not establish calibrated margins.
 | Alternative | Contact | Shift | High | Effect |
 | --- | ---: | ---: | ---: | --- |
 | Default | 6 | 4 | 4 | Baseline |
-| 2 driven pairs, 10-point shift, 3 high samples | 8 | 4 | 8 | Split the first-lap cutout into three alerts and doubled high warnings. |
+| 2 driven pairs, 10-point shift, 3 high samples | 8 | 4 | 8 | Added an unmatched first-lap alert at 3.803 s and split the cutout into two alerts. High warnings doubled. |
 | 4 driven pairs, 20-point shift, 5 high samples | 5 | 3 | 1 | Missed the final low-load warning and delayed the first run 12 review to 26.233 s. |
 | Require 2 successive share windows | 6 | 2 | 4 | Lost the S-curve review and the first run 12 change. |
 | Narrow idle bands to 130 and 55 mA | 6 | 4 | 4 | Episode counts held in this sample. |
