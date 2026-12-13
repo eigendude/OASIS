@@ -5,19 +5,24 @@
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
+MODULES = [
+    "calib3d",
+    "core",
+    "features2d",
+    "highgui",
+    "imgcodecs",
+    "imgproc",
+    "video",
+    "videoio",
+]
+
 # The local repository root is the OpenCV installation shared with OASIS
 cc_library(
     name = "opencv",
-    srcs = [
-        "lib/libopencv_calib3d.dylib",
-        "lib/libopencv_core.dylib",
-        "lib/libopencv_features2d.dylib",
-        "lib/libopencv_highgui.dylib",
-        "lib/libopencv_imgcodecs.dylib",
-        "lib/libopencv_imgproc.dylib",
-        "lib/libopencv_video.dylib",
-        "lib/libopencv_videoio.dylib",
-    ],
+    srcs = select({
+        "@platforms//os:macos": ["lib/libopencv_" + name + ".dylib" for name in MODULES],
+        "//conditions:default": ["lib/libopencv_" + name + ".so" for name in MODULES],
+    }),
     hdrs = glob(["include/opencv4/opencv2/**/*.h*"]),
     includes = ["include/opencv4"],
     visibility = ["//visibility:public"],

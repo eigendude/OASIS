@@ -1,0 +1,50 @@
+--- a/setup.py
++++ b/setup.py
+@@ -30,7 +30,7 @@
+ from setuptools.command import build_py
+ from setuptools.command import install
+-
++
+-__version__ = 'dev'
++__version__ = os.environ['MEDIAPIPE_VERSION']
+ MP_DISABLE_GPU = os.environ.get('MEDIAPIPE_DISABLE_GPU') != '0'
+ IS_WINDOWS = (platform.system() == 'Windows')
+ IS_MAC = (platform.system() == 'Darwin')
+@@ -158,4 +158,7 @@
+ def _invoke_shell_command(shell_commands):
+   """Invokes shell command from the list of arguments."""
++  # OASIS builds all native and schema targets together before packaging.
++  if shell_commands[:2] == ['bazel', 'build']:
++    return
+   print('Invoking:', shlex.join(shell_commands))
+   try:
+@@ -385,7 +388,7 @@
+         'restore': Restore,
+     },
+     ext_modules=[
+-        BazelExtension('//mediapipe/tasks/c:libmediapipe.so'),
++        BazelExtension('//mediapipe/tasks/c:libmediapipe.' + ('dylib' if IS_MAC else 'so')),
+     ],
+     zip_safe=False,
+     include_package_data=True,
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -3,5 +3,4 @@
+ numpy
+ sounddevice~=0.5
+ flatbuffers~=25.9
+-opencv-contrib-python
+ matplotlib
+--- a/mediapipe/framework/BUILD
++++ b/mediapipe/framework/BUILD
+@@ -1994,3 +1994,10 @@
+         "@com_google_absl//absl/strings:string_view",
+     ],
+ )
++
++
++# Keep the OASIS fleet compile demo target available.
++alias(
++    name = "mediapipe_monolithic",
++    actual = "//mediapipe/tasks/oasis:oasis_mediapipe",
++)

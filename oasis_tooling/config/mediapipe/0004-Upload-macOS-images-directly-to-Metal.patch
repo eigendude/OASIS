@@ -1,0 +1,39 @@
+diff --git a/mediapipe/calculators/image/BUILD b/mediapipe/calculators/image/BUILD
+index 189fea2..59f8165 100644
+--- a/mediapipe/calculators/image/BUILD
++++ b/mediapipe/calculators/image/BUILD
+@@ -547,4 +547,5 @@ cc_library(
+     }) + select({
+         "//mediapipe:apple": [
++            "//mediapipe/objc:util",
+             "//third_party/apple_frameworks:Accelerate",
+         ],
+diff --git a/mediapipe/calculators/image/image_clone_calculator.cc b/mediapipe/calculators/image/image_clone_calculator.cc
+index 2a5297c..c3a94d7 100644
+--- a/mediapipe/calculators/image/image_clone_calculator.cc
++++ b/mediapipe/calculators/image/image_clone_calculator.cc
+@@ -30,4 +30,6 @@
+ #include <Accelerate/Accelerate.h>
+
++#include "mediapipe/objc/util.h"
++
+ #include <cstddef>
+ #include <limits>
+@@ -182,4 +184,11 @@ class ImageCloneCalculator : public Node {
+     if (output_on_gpu_ && !input_on_gpu) {
+ #if !MEDIAPIPE_DISABLE_GPU
++#if defined(__APPLE__) && TARGET_OS_OSX
++      // Hand the CPU frame straight to Metal. Routing it through a CGL
++      // texture first retains an IOSurface for every frame on macOS.
++      ABSL_ASSIGN_OR_RETURN(auto buffer, CreateCVPixelBufferForImageFrame(
++                                             output->GetImageFrameSharedPtr()));
++      output = std::make_unique<Image>(std::move(buffer));
++#else
+       if (!gpu_initialized_) {
+         ABSL_RETURN_IF_ERROR(gpu_helper_.Open(cc));
+@@ -187,4 +196,5 @@ class ImageCloneCalculator : public Node {
+       }
+       gpu_helper_.RunInGlContext([&output]() { output->ConvertToGpu(); });
++#endif  // defined(__APPLE__) && TARGET_OS_OSX
+ #endif  // !MEDIAPIPE_DISABLE_GPU
+     } else if (!output_on_gpu_ && input_on_gpu) {

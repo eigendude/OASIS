@@ -24,11 +24,9 @@ def test_perception_containers_give_each_component_its_own_executor() -> None:
         wraps=ComposableNodeContainer,
     ) as container:
         PerceptionDescriptions.add_perception_components(ld, "test", [component])
-        PerceptionDescriptions.add_hello_world(ld)
 
-    assert container.call_count == 2
-    for call in container.call_args_list:
-        args: list[str] = call.kwargs["arguments"]
-        assert "--isolated" in args
-        assert args[args.index("--executor-type") + 1] == "events-cbg"
-        assert args[args.index("-p") + 1] == "thread_num:=2"
+    container.assert_called_once()
+    args: list[str] = container.call_args.kwargs["arguments"]
+    assert "--isolated" in args
+    assert args[args.index("--executor-type") + 1] == "events-cbg"
+    assert args[args.index("-p") + 1] == "thread_num:=2"
