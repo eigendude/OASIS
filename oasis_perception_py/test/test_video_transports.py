@@ -81,7 +81,7 @@ def test_falcon_video_transport(stream: str) -> None:
     assert "output/point_cloud:=hd/slam_point_cloud" in relay.remap_rules
 
 
-def test_station_h264_transport_and_checkerboard_topics() -> None:
+def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
     with (
@@ -98,6 +98,7 @@ def test_station_h264_transport_and_checkerboard_topics() -> None:
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
     assert params["image_transport"] == "h264"
     assert params["station.image_raw.h264.decoders.h264"] == "h264"
+    assert "hwaccel:vaapi" in params["station.image_raw.h264.decoder_av_options"]
     assert params["station.image_raw.h264.output_encoding"] == "bgr8"
     assert (
         "station/camera_info:=station/image_raw/h264/camera_info" in scaler.remap_rules

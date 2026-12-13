@@ -273,6 +273,7 @@ def generate_launch_description() -> LaunchDescription:
             transport_parameters={
                 "station.image_raw.h264.decoders.h264": "h264",
                 "station.image_raw.h264.output_encoding": "bgr8",
+                "station.image_raw.h264.decoder_av_options": "hwaccel:vaapi,flags:+low_delay",
             },
             transport_remappings=[
                 ("station/camera_info", "station/image_raw/h264/camera_info"),
