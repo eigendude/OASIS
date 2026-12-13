@@ -139,7 +139,11 @@ def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
 def _purpose(line: str) -> str:
     # Bind the narrower client plan to every byte of Station's existing
     # envelope, including both writers, camera, admission deadline and boot.
-    return "lap-v1 covered forward 1 2.20V 85s " + line
+    from oasis_control.train.lap import LAP_NS
+    from oasis_control.train.lap import RUN_V
+    from oasis_control.train.reposition import FORWARD
+
+    return f"lap-v2 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 
 def issue_lap(root: Path, grant: Grant, now: int) -> None:

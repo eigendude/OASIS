@@ -18,6 +18,7 @@ from typing import Any
 
 from oasis_control.train import topics
 from oasis_control.train.campaign import START_NS
+from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import LOAD_GAP_NS
 from oasis_control.train.reposition import LOAD_LIMIT
 from oasis_control.train.reposition import MARGIN
@@ -35,6 +36,9 @@ EARLIEST_NS: int = 15 * SECOND
 # The observed forward launch took ~2 s. Allow the full 5 s leg plus a
 # further 3 s to leave the frame from a deeper covered placement.
 EXIT_NS: int = 8 * SECOND
+# One preset running target. After a resolved launch, add 350 mV through
+# the same slew limiter. No adaptive boost, restart or off-camera search.
+RUN_V: float = 2.55
 
 
 class LapView(View):
@@ -83,6 +87,7 @@ class Route:
         }
         self.last: int = 0
         self.idle: int = 0
+        self.partial: bool = False
         self.shares: deque[float] = deque(maxlen=7)
         self.stage: int = 0
         self.last_change: int = 0
@@ -95,6 +100,14 @@ class Route:
         stream.append((stamp, current))
         left, right = (self.pending[t] for t in topics.METERS)
         while left and right:
+            # Activation may bisect one physical scan. Discard that lone
+            # half only before the first pair. Later gaps are faults.
+            if not self.last and left[0][0] != right[0][0]:
+                if self.partial:
+                    return "meter_discontinuity"
+                self.partial = True
+                (left if left[0][0] < right[0][0] else right).popleft()
+                continue
             a, station = left.popleft()
             b, far = right.popleft()
             if a != b or (self.last and not 0 < a - self.last <= LOAD_GAP_NS):
@@ -145,6 +158,14 @@ class Lap(RoundTrip):
         self.entered: int = 0
         self.phase_index: int = 0
         self.loaded: bool = False
+
+    @property
+    def goal(self) -> float:
+        return RUN_V if self.departed else FORWARD
+
+    def _allowed(self, request: float) -> bool:
+        # The old target is visible until Station accepts the next renewal.
+        return request == FORWARD or super()._allowed(request)
 
     @property
     def final_vote(self) -> bool:

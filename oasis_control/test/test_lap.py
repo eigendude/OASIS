@@ -94,6 +94,8 @@ class Circuit(Trial):
             self.rear = x
             self.data[topics.CHECKERBOARD]["data"] = x is None or x <= 180
             self.frame()
+        assert self.plan.target == 2.55
+        self.status.update(requested_voltage=2.55, limited_voltage=2.55)
         assert self.plan.view.away and not self.role.reason, self.role.reason
 
     def approach(self) -> None:
