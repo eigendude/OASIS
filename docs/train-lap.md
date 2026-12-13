@@ -1,0 +1,150 @@
+# Standing lap and right-side approach
+
+A lap starts from rest over the Station board, travels left, leaves the
+camera and returns from the right. The distinct arrival landmark is the
+leading yellow end rail on the platform. Keep [local repositioning](train-campaign.md)
+separate. Its uphill return uses negative traction. Both a lap and its
+optional final approach use positive traction only.
+
+## Set up the observers
+
+Use the [persistent Station](train-restart.md) with a private grant
+directory, the existing Telemetrix bridge and one conductor. Run matching
+client and camera revisions. No firmware operation is part of this workflow.
+Keep both paths and the full loop clear and contained, including the blind
+turn. The Hallway view can corroborate the route, but cannot see every rail.
+Keep the PS5 neutral with B and power isolation available. Never clear an
+E-stop in a campaign.
+
+On the vision host use the [registered camera workflow](train-camera.md).
+Obtain an empty reference, an empty board at the current camera pose,
+and a seed for the trailing panel in the registered image. Verify the
+perspective, scene and the actual tracked landmark before admission.
+Use a new output path.
+
+```bash
+python3 -m oasis_perception.nodes.boxcar_video "$CLIP" \
+    --reference "$REFERENCE" --current-board "$CURRENT" --seed "$SEED" \
+    --lap --seconds 300
+```
+
+Every exposure carries a stamp, fingerprint and separate front and rear
+coordinates. The lap clients require rail version 1. Absent edges are
+expected while away. The stream itself must remain live. For review match
+the distributed checkerboard detections to images by exact exposure stamp.
+Keep Hallway timestamps separate. The platform is wider than the yellow
+side. Its projection onto the 201 mm side plane is approximate. Never
+subtract the front from the rear to measure displacement.
+
+## One experiment per grant
+
+At Station confirm fresh idle status, free mode, no owner or pending neutral
+interlock, zero output, healthy feedback and a stable idle epoch. A manual
+owner can persist after the triggers have returned to neutral. Wait for
+ordinary relinquishment. Never override that owner.
+
+Start independent standby processes on Station with the current idle
+epoch and the same unused approval path. The commands below assume the
+workflow launcher uses the matching checkout. Each role also works via
+`python3 -m oasis_control.cli.train_cli` in the matching ROS environment.
+They cannot move the train without admission.
+
+```bash
+train supervise lap --mode live --approval "$INBOX/$EPOCH.active"
+```
+
+```bash
+train test lap --mode live --approval "$INBOX/$EPOCH.active" \
+    --motor 01 --wagon 'rebuilt reference boxcar' --data-dir "$RUN/data"
+```
+
+The default entry is `covered`. Only for a verified interrupted approach
+from the right, add `--campaign-start clear` to **both** commands and use
+a fresh grant with that entry. This selects a five-second local approach.
+It can earn `docked` only. A visible board alone is insufficient to select
+this mode. Do not use it to search for a missing train or retry a fault.
+Do not pass `--auto-trials` to either lap role.
+
+The trusted campaign process checks both standby identities against the
+only two command writers, the unique camera writer and single conductor.
+Verify a fresh five-second window of neutral reports, zero request and duty,
+feedback within 0.10 V, no E-stop or faults, valid paired meters, continuous
+images and the expected board state. During Phase 2E the preflight also
+required no more than three pixels of spread and at least 150 seconds
+remaining on the recorder. Check the available budget before every grant.
+
+Use Station's monotonic clock and current writer IDs. The admission step
+below is the live authorization boundary after all of those checks.
+
+```python
+import time
+from oasis_control.train.grant import ADMISSION_NS, Grant, issue_lap
+
+now = time.monotonic_ns()
+grant = Grant(epoch, now + ADMISSION_NS, "live", driver_gid, supervisor_gid,
+              camera_gid, entry)
+issue_lap(inbox, grant, now)
+```
+
+Here `inbox` is the absolute private directory as a `Path`. The existing
+conductor consumes its usual single-use campaign envelope. A second
+purpose record binds the exact line to the lap or approach plan, voltage
+and deadline. The two clients check it on admission and throughout the
+run. This is a client restriction within the conductor's existing 3 V
+envelope. The conductor does not independently validate route geometry.
+The 15-second admission window never extends a lease. Preapproval omits
+the A step for this session only. Retain the neutral dwell, B toggle,
+manual cancellation, both 250 ms leases and the independent watchdogs.
+
+## What counts
+
+1. Verify stable placement and camera rest for two seconds with at least
+   24 frames and at most three pixels of spread. A covered start requires
+   rear x 245–565 and at most 200 mm to the calibrated left crop. For
+   approach only, verify front x 480–565 with a clear board. The first
+   field recovery used a tighter preflight of x 530–555.
+2. Request +2.20 V at 1 V/s. Require 3 mm of progress and 1.5 V feedback
+   by 3.75 seconds. A lap needs at least 5 mm before first visibility,
+   followed by a witnessed exit at the left crop by eight seconds. The
+   205 mm departure limit applies to observed travel. Switch to +2.55 V
+   after confirmed departure. Do not adjust it in the blind section.
+3. Pair Station and far RMS current by exact stamp. A gap over 160 ms,
+   unmatched scans after initialization, a Station reading at or above
+   450 mA, or a far reading at or above 300 mA cancels. Once loaded,
+   four consecutive pairs at or below 140 and 60 mA respectively signal
+   possible contact loss. Ignore idle pairs in the position proxy.
+4. Use a seven-pair median of Station divided by the sum of readings.
+   This dimensionless share is only supplementary. Require an ordered
+   excursion through ≥0.55, ≤0.54, ≤0.42 and ≥0.50 with stages 2, 3 and
+   4 reached by 25, 48 and 76 seconds. A plateau within 0.035 for 14
+   seconds aborts. These provisional gates reflect the manual traces.
+   Current cannot prove a lap or locate a stopped car.
+5. Require a new front edge at x 440–590 after at least 15 seconds and
+   all four stages. It must travel left at least 25 pixels before renewed
+   occlusion. Allow three seconds from reentry and 85 seconds total.
+   Stop on first occlusion. A premature edge, missing target, lost edge,
+   reversal or missed arrival ends the experiment. The separate approach
+   never cruises and has a 115 mm displacement guard.
+6. Keep requesting zero while verifying duty, electrical settling,
+   continued occlusion, stable placement and camera rest. Allow five
+   seconds for the stop. Both votes and release are required. Count a
+   standing lap only on matching `lap_complete` outcomes. Record visual
+   returns and interventions separately. A first view of the platform
+   cannot supply an equivalent checkerboard crossing for a flying lap.
+
+Keep both role logs, manifest, telemetry, experiment events, motion trace,
+images, calibration and checkerboard records. Check revocation, no writers
+and fresh zero independently. A subsequent start requires a known covered
+pose, fresh writers and a new epoch. Preserve the failed session and resolve
+any fault before another powered trial. Never replay recorded commands on
+the live graph.
+
+## Regression
+
+Run `oasis_control/test/test_lap.py` with the control suite and
+`oasis_perception_py/test/test_lap_panel.py` with the camera suite.
+The control tests drive both roles using isolated clocks and synthetic
+samples. Include the far-feeder dropout and return short of the board.
+[Original Motor 06 recordings](train-motor-06-regression.md) exercise
+the historical anomaly detector. Keep simulation, replay and physical
+completion counts separate.

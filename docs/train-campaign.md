@@ -1,5 +1,8 @@
 # Adaptive local repositioning
 
+For a forward circuit and a return from the right, see the separate
+[standing lap experiment](train-lap.md).
+
 This opt-in profile uses the [repositioning workflow](train-reposition.md)
 with one preapproved lease and two independent processes. Station's existing
 conductor alone writes PWM. A driver requests the signed setpoint. A separate

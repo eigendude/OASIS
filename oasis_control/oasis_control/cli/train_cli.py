@@ -45,7 +45,7 @@ def _parser() -> argparse.ArgumentParser:
             "--auto-trials",
             type=int,
             choices=range(1, 6),
-            help="Preapproved reposition batch, otherwise one A-confirmed run",
+            help="Reposition only. Preapprove a batch instead of confirming with A",
         )
         experiment.add_argument(
             "--mode", choices=("disconnected", "live"), required=True
@@ -54,7 +54,8 @@ def _parser() -> argparse.ArgumentParser:
             "--campaign-start",
             choices=("covered", "clear"),
             default="",
-            help="Adaptive five-trip campaign from a camera-verified board state",
+            help="Reposition campaign entry or lap start (covered for a circuit, "
+            "clear for a right-side approach only)",
         )
         experiment.add_argument("--approval", required=True, type=Path)
         if role == "test":
