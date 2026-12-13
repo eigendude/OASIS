@@ -127,18 +127,16 @@ decide whether traction is present.
 
 ## Stop authority
 
-The only new Station capability is the in-process bound method
-`StationInput.engage_estop(source: str) -> None`. A future supervisor
-can receive just that `Callable[[str], None]` on Station's serialized
-executor. It needs no controller report or ownership. Repeated calls leave
-the stop latched. No clear, toggle or motor command belongs to that
-interface. There is no connection from the watch to this capability.
+Station exposes the existing engage-only `StationInput.engage_estop`
+callback through `train estop`. It needs no controller report or ownership.
+Repeated calls leave the stop latched. The watch has no connection to
+this service. It can display [operator prompts](train-traction.md) and
+save `transitions.jsonl` even outside incident windows. Check the phase
+when interpreting intercepted input during a reservation.
 
-The existing PS5 B edge remains the emergency toggle. A driver must meet
-the neutral interlock after a release. The watchdog, ownership checks,
-free control, park, kid and hold mappings remain in StationInput. The
-latch resides in the running process and cannot guarantee persistence
-across a restart or physical braking after a hardware communication fault.
+PS5 B remains the emergency toggle. A fresh neutral report is required
+after release. The latch resides in the running process. A restart loses
+that state and a software acknowledgment cannot establish physical braking.
 
 ## Validation
 

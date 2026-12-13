@@ -15,6 +15,10 @@ session and `train stop` to request a clean close. These commands use a
 local file lock and a session-specific stop file. They never signal a
 motor process. Only one recorder can use a given data root at a time.
 
+Use `train estop` to request a latched stop from an updated Station. Check
+the acknowledgment. See [supervised traction](train-traction.md) for
+ownership, READY, A confirmation and recovery.
+
 For independent incident capture and operator notes, see the
 [shadow watch](train-anomaly-detection.md).
 
@@ -104,6 +108,7 @@ All paths below are under `/oasis/`.
 | --- | --- |
 | `megapegasus/input`, `megapegasus/input/imu` | Complete mapped peripheral reports and independent motion samples. Keep the controller address, profile and stamp. |
 | `station/traction_state` | Decision per input plus periodic snapshots and stops. Match `input_address` and `input_stamp_ns` to the peripheral header. Empty address and zero input stamp identify updates without a triggering report. |
+| `station/traction_status`, `station/traction_event` | Optional ownership, operator prompts, command stages and timestamped transitions. Older sessions lack both streams. |
 | `conductor/pwm_write_cmd`, `conductor/digital_write_cmd` | Actual outgoing commands. D5 carries PWM magnitude and D4 carries direction. Other pins can share these topics. |
 | `station/conductor_state` | Signed software duty, measured supply and differential traction voltage in V, their standard deviations and FF1/FF2 counters. Its header dates the snapshot. |
 | `station/estop`, `station/kid_mode` | Independent periodic state samples. E-stop also appears in the per-report decisions. Count transitions per topic to avoid double counting. |
