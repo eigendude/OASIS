@@ -29,6 +29,11 @@ from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.traction.manual import ManualAuthority
+from oasis_control.traction.output import MAX_BOOSTED_TRAIN_COMMAND
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.traction.output import MOTOR_EPSILON
+from oasis_control.traction.output import Output
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
@@ -46,16 +51,6 @@ from oasis_msgs.srv import CaptureInput as CaptureInputSvc
 # The Kodi controller profile that peripheral input is translated to
 CONTROLLER_PROFILE = "game.controller.default"
 
-# Duty cycle per volt calibrated from measured 7.00 V. Under load at 7.00 V,
-# in the current train configuration, the voltage sags to around 6.7 V.
-MOTOR_DUTY_CYCLE_PER_VOLT: float = 0.020527
-
-# Unitless command cap while X is pressed, derived from the boosted voltage
-# target divided by the nominal voltage target
-MAX_BOOSTED_TRAIN_COMMAND: float = MAX_MOTOR_VOLTAGE / NOMINAL_MOTOR_VOLTAGE
-
-# Motor duty commands below this magnitude are treated as stopped
-MOTOR_EPSILON: float = 0.001
 COMMAND_TIMEOUT_SEC = 0.25
 
 # Unitless duty-cycle delta required before repeating train command debug logs.
@@ -101,11 +96,10 @@ class StationInput:
         """
         # Construction parameters
         self._node = node
-        self._station_manager: StationManager = station_manager
+        self.output: Output = Output(station_manager)
+        self.manual: ManualAuthority = ManualAuthority()
         self._park_mode: TrainParkMode = park_mode
         self._report_traction = report_traction
-        self._requested_command: float = 0.0
-        self._target_voltage: float = 0.0
 
         # Initialize peripheral state
         self._joysticks: Dict[str, str] = {}
@@ -114,19 +108,14 @@ class StationInput:
         self._ready: bool = False
 
         # Initialize input state
-        self._controller_deadline = 0.0
-        self._controller_owner = ""
         self._report_stamps: dict[str, int] = {}
         self._b_held: set[str] = set()
-        self._neutral_deadlines: dict[str, float] = {}
         self._estop: bool = False
         self._awaiting_neutral: bool = False
         self._estop_release_stamp_ns: int = 0
         self._last_scene_stamp_ns: int = 0
         self._scene_deadline = 0.0
         self._scene_needs_clear = True
-        self._magnitude: float = 0.0
-        self._reverse: bool = False  # True if magnitude is in reverse (high DIR pin)
         self._last_y_button: bool = False  # Set to the last value of the Y button
         self._x_button: bool = False
         self._last_x_button: bool = False  # Set to the last logged X button value
@@ -173,11 +162,11 @@ class StationInput:
 
     @property
     def requested_command(self) -> float:
-        return self._requested_command
+        return self.output.request
 
     @property
     def target_voltage(self) -> float:
-        return self._target_voltage
+        return self.output.voltage
 
     @property
     def awaiting_neutral(self) -> bool:
@@ -195,14 +184,14 @@ class StationInput:
 
     @property
     def magnitude(self) -> float:
-        return self._magnitude
+        return self.output.magnitude
 
     @property
     def reverse(self) -> bool:
-        return self._reverse
+        return self.output.reverse
 
     def initialize(self) -> bool:
-        self._station_manager.set_motor_pwm(0.0, False)
+        self.output.stop()
         self._ready = True
         return True
 
@@ -229,8 +218,7 @@ class StationInput:
             self._node.get_logger().info("Park mode complete; train parked")
 
     def _expire_commands(self, now: float) -> None:
-        if self._controller_owner and now >= self._controller_deadline:
-            self._controller_owner = ""
+        if self.manual.expire(now):
             if not self._person_cruise.active:
                 self._cancel_park_mode()
                 self._stop_train()
@@ -313,12 +301,9 @@ class StationInput:
             return
         self._estop = True
         self._awaiting_neutral = True
-        self._neutral_deadlines.clear()
+        self.manual.neutral.clear()
         if self._ready:
-            self._magnitude = 0.0
-            self._requested_command = 0.0
-            self._target_voltage = 0.0
-            self._station_manager.set_motor_pwm(0.0, self._reverse)
+            self.output.stop()
         self._node.get_logger().info(f"Train E-stop engaged by {source}")
 
     def _update_estop(
@@ -333,7 +318,7 @@ class StationInput:
                 if self._estop:
                     self._estop = False
                     self._awaiting_neutral = True
-                    self._neutral_deadlines.clear()
+                    self.manual.neutral.clear()
                     self._estop_release_stamp_ns = stamp_ns
                     self._node.get_logger().info(f"Train E-stop cleared by {address}")
                 else:
@@ -353,11 +338,12 @@ class StationInput:
             not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
             or stamp_ns <= previous_stamp
         ):
+            self.manual.reason = "stale_or_duplicate"
             return False
         self._report_stamps[address] = stamp_ns
         deadline: float = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
-        if address == self._controller_owner:
-            self._controller_deadline = deadline
+        if address == self.manual.owner:
+            self.manual.deadline = deadline
 
         b_down: bool = any(b.name == "b" and b.pressed for b in msg.digital_buttons)
         self._update_estop(address, b_down, previous_stamp > 0, stamp_ns)
@@ -367,40 +353,28 @@ class StationInput:
             or b_down
             or stamp_ns <= self._estop_release_stamp_ns
         ):
+            self.manual.reason = "not_ready" if not self._ready else "estop_gate"
             return False
-        if self._controller_owner and address != self._controller_owner:
+        neutral: bool = (
+            not any(b.pressed for b in msg.digital_buttons)
+            and not any(abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons)
+            and not any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
+        )
+        if not self.manual.accept(
+            address, neutral, now, deadline, self._awaiting_neutral
+        ):
             return False
-
-        if not self._controller_owner or self._awaiting_neutral:
-            neutral: bool = (
-                not any(b.pressed for b in msg.digital_buttons)
-                and not any(
-                    abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons
-                )
-                and not any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
-            )
-            if not self._controller_owner:
-                # An idle supervisor's reports must not claim the driving seat
-                if neutral:
-                    self._neutral_deadlines[address] = deadline
-                    return False
-                if now >= self._neutral_deadlines.pop(address, 0.0):
-                    return False
-                self._controller_owner = address
-                self._controller_deadline = deadline
-                self._neutral_deadlines.clear()
-            elif not neutral:
-                return False
-            if self._awaiting_neutral:
-                self._awaiting_neutral = False
-                self._last_y_button = False
-                self._last_start_button = False
-                self._last_select_button = False
-                if self._park_mode.active:
-                    self._park_mode.activate(self._now_sec())
+        if self._awaiting_neutral:
+            self._awaiting_neutral = False
+            self._last_y_button = False
+            self._last_start_button = False
+            self._last_select_button = False
+            if self._park_mode.active:
+                self._park_mode.activate(self._now_sec())
         return True
 
     def _on_peripheral_input(self, peripheral_input_msg: PeripheralInputMsg) -> None:
+        self.manual.reason = "unknown_device"
         accepted: bool = (
             peripheral_input_msg.address in self._joysticks
             and self._accept_driver_report(peripheral_input_msg)
@@ -554,51 +528,11 @@ class StationInput:
         reverse_when_stopped: bool = False,
         command_is_effective: bool = False,
     ) -> None:
-        input_limit: float = MAX_BOOSTED_TRAIN_COMMAND if command_is_effective else 1.0
-        unboosted_safe_train_command: float = max(
-            -input_limit,
-            min(command, input_limit),
+        self.output.manual(
+            command, boost_enabled, reverse_when_stopped, command_is_effective
         )
-
-        # X scales the command toward the measured maximum voltage target
-        safe_train_command: float = unboosted_safe_train_command
-        if boost_enabled:
-            safe_train_command *= MAX_BOOSTED_TRAIN_COMMAND
-
-        safe_train_command = max(
-            -MAX_BOOSTED_TRAIN_COMMAND,
-            min(safe_train_command, MAX_BOOSTED_TRAIN_COMMAND),
-        )
-
-        reverse: bool = safe_train_command < 0.0 or (
-            safe_train_command == 0.0 and reverse_when_stopped
-        )
-        target_motor_voltage: float = safe_train_command * NOMINAL_MOTOR_VOLTAGE
-        motor_duty_command: float = (
-            abs(target_motor_voltage) * MOTOR_DUTY_CYCLE_PER_VOLT
-        )
-
-        # Update direction
-        if self._reverse != reverse:
-            self._reverse = reverse
-
-            self._node.get_logger().debug(
-                f"Direction: {'backward' if reverse else 'forward'}"
-            )
-
-            self._station_manager.set_motor_direction(reverse)
-
-        # Snap magnitude to 0 if nearby
-        if motor_duty_command < MOTOR_EPSILON:
-            motor_duty_command = 0.0
-
-        if motor_duty_command == 0.0:
-            target_motor_voltage = 0.0
-
-        # Update magnitude
-        self._magnitude = motor_duty_command
-        self._requested_command = command
-        self._target_voltage = target_motor_voltage
+        motor_duty_command: float = self.output.magnitude
+        target_motor_voltage: float = self.output.voltage
 
         previous_logged_duty: Optional[float] = self._last_logged_motor_duty_command
         should_log_train_command: bool = previous_logged_duty is None
@@ -618,13 +552,9 @@ class StationInput:
             self._node.get_logger().debug(
                 "Train command: "
                 f"v={target_motor_voltage:.2f}V "
-                f"cmd={safe_train_command:.3f} "
+                f"cmd={command:.3f} "
                 f"duty={motor_duty_command:.3f}"
             )
-
-        # HUD motor voltage is measured separately from ADC telemetry;
-        # this value is only the H-bridge duty command
-        self._station_manager.set_motor_pwm(motor_duty_command, self._reverse)
 
     def _log_boost_change(self, x_button: bool) -> None:
         if x_button == self._last_x_button:
@@ -659,14 +589,8 @@ class StationInput:
 
     def _stop_train(self) -> None:
         self._end_cruise()
-        self._magnitude = 0.0
-        self._requested_command = 0.0
-        self._target_voltage = 0.0
-        self._reverse = False
         self._last_logged_motor_duty_command = None
-
-        self._station_manager.set_motor_direction(False)
-        self._station_manager.set_motor_pwm(0.0, False)
+        self.output.stop(reset_direction=True)
         if self._ready and self._report_traction is not None:
             self._report_traction(None, False)
 
@@ -723,9 +647,9 @@ class StationInput:
                 del self._joysticks[address]
                 self._b_held.discard(address)
                 self._report_stamps.pop(address, None)
-                self._neutral_deadlines.pop(address, None)
-                if address == self._controller_owner:
-                    self._controller_deadline = 0.0
+                self.manual.neutral.pop(address, None)
+                if address == self.manual.owner:
+                    self.manual.deadline = 0.0
                     self._expire_commands(time.monotonic())
 
     def _open_joystick(self, peripheral_address: str, controller_profile: str) -> None:

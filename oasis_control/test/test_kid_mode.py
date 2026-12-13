@@ -473,13 +473,13 @@ def test_supervisor_stop_is_idempotent_and_only_b_can_clear() -> None:
     )
     send(drive)
     assert station.reverse and motor.pwm > 0
-    owner: str = station._controller_owner
-    deadline: float = station._controller_deadline
+    owner: str = station.manual.owner
+    deadline: float = station.manual.deadline
     motor.events.clear()
     station.engage_estop("supervisor")
     station.engage_estop("second request")
-    assert station._controller_owner == owner
-    assert station._controller_deadline == deadline
+    assert station.manual.owner == owner
+    assert station.manual.deadline == deadline
     assert station.estop and station.awaiting_neutral
     assert station.requested_command == station.target_voltage == 0
     assert motor.events == [("pwm", 0.0)]
@@ -501,3 +501,13 @@ def test_supervisor_stop_before_station_ready() -> None:
     assert station.estop and not motor.events
     assert station.initialize()
     assert station.estop and motor.pwm == 0
+
+
+def test_live_manual_reversal_zeros_pwm_before_direction_change() -> None:
+    station, _, motor = _make_station_input()
+    station._apply_train_command(0.5, boost_enabled=False)
+    motor.events.clear()
+    station._apply_train_command(-1.0, boost_enabled=True)
+    assert motor.events[:2] == [("pwm", 0.0), ("direction", True)]
+    assert motor.pwm == pytest.approx(8.45 * MOTOR_DUTY_CYCLE_PER_VOLT)
+    assert station.target_voltage == pytest.approx(-8.45)
