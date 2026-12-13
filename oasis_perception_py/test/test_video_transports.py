@@ -64,6 +64,19 @@ def test_falcon_video_transport(stream: str) -> None:
         if r.plugin_name == "oasis_perception::ImageRectifier"
     } == {"/oasis/falcon/hd", "/oasis/falcon/sd"}
     assert sum(r.plugin_name == "image_proc::RectifyNode" for r in requests) == 2
+    for plugin, topic in (
+        ("AprilTagVizComponent", "apriltags_image"),
+        ("MapVizComponent", "slam_map_image"),
+    ):
+        overlay: Any = next(
+            r for r in requests if r.plugin_name == f"oasis_perception::{plugin}"
+        )
+        values: dict[str, str] = {
+            p.name: p.value.string_value for p in overlay.parameters
+        }
+        assert values["image_transport"] == "raw"
+        options: str = values[f"falcon.hd.{topic}.h265.encoder_av_options"]
+        assert {"delay:0", "zerolatency:1"} <= set(options.split(","))
 
     pose = next(
         request for request in requests if request.node_name == "pose_landmarker_falcon"

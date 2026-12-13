@@ -239,6 +239,7 @@ class PerceptionDescriptions:
         input_resolution: str,
         output_image: str,
         image_transport: str,
+        transport_parameters: dict[str, str] | None = None,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
 
@@ -253,6 +254,7 @@ class PerceptionDescriptions:
                         {
                             "system_id": system_id,
                             "image_transport": image_transport,
+                            **(transport_parameters or {}),
                         }
                     ],
                     remappings=[
@@ -607,6 +609,7 @@ class PerceptionDescriptions:
         camera_name: str,
         camera_resolution: str,
         image_transport: str,
+        transport_parameters: dict[str, str] | None = None,
     ) -> None:
         RESOLUTION_PREFIX = f"{camera_resolution}/" if camera_resolution else ""
         RESOLUTION_SUFFIX = f"_{camera_resolution}" if camera_resolution else ""
@@ -628,6 +631,7 @@ class PerceptionDescriptions:
                         {"system_id": system_id},
                         {"settings_file": settings_file},
                         {"image_transport": image_transport},
+                        transport_parameters or {},
                     ],
                     remappings=[
                         (

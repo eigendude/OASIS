@@ -174,6 +174,8 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             extra_arguments=[{"use_intra_process_comms": True}],
         )
     )
+    # Disable NVENC's output queue and keep thin overlay lines legible.
+    hevc_options: str = "tune:ull,zerolatency:1,delay:0,rc:constqp,qp:23"
     PerceptionDescriptions.add_apriltag_visualizer(
         nodes,
         ["falcon"],
@@ -181,6 +183,9 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         input_resolution="hd",
         output_image="apriltags_image",
         image_transport="raw",
+        transport_parameters={
+            "falcon.hd.apriltags_image.h265.encoder_av_options": hevc_options,
+        },
     )
     PerceptionDescriptions.add_map_viz(
         nodes,
@@ -188,6 +193,9 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         camera_name=SLAM_CAMERA_NAME,
         camera_resolution="hd",
         image_transport="raw",
+        transport_parameters={
+            "falcon.hd.slam_map_image.h265.encoder_av_options": hevc_options,
+        },
     )
 
     ld = LaunchDescription([SetEnvironmentVariable("EGL_PLATFORM", "surfaceless")])
