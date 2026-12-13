@@ -39,12 +39,6 @@ HOST_ID: str = CONFIG.HOST_ID
 # Zone configuration
 ZONE_ID: str = CONFIG.ZONE_ID
 
-# Camera inputs for the MacBook Demo HUD's local pose overlays
-DEMO_CAMERAS: dict[str, str] = {
-    "macbook": "/oasis/macbook/image_raw",
-    "hallway": "/oasis/hallway/sd/image_color",
-}
-
 # TODO: Select camera name from configuration
 SLAM_CAMERA_NAME: str = (
     "imx708_wide__base_axi_pcie_120000_rp1_i2c_80000_imx708_1a_1920x1080_2304x1296_BGGR_PISP_COMP1_RAW"
@@ -117,46 +111,48 @@ def generate_launch_description() -> LaunchDescription:
     composable_nodes: list[ComposableNode] = []
 
     if HOST_ID == "macbook":
-        for camera, source in DEMO_CAMERAS.items():
-            ld.add_action(
-                Node(
-                    namespace=f"/oasis/macbook/demo/{camera}",
-                    package="oasis_perception_py",
-                    executable="pose_landmarker",
-                    name=f"demo_pose_{camera}",
-                    output="screen",
-                    # The Mac Metal pose delegate retains an IOSurface per frame.
-                    # Video encoding and decoding use independent hardware paths.
-                    parameters=[
-                        {
-                            "image_transport": "compressed",
-                            "lazy_input": True,
-                            "use_gpu": False,
-                        }
-                    ],
-                    remappings=[("image", source)],
-                )
-            )
+        PerceptionDescriptions.add_webcam_pose(composable_nodes)
 
-            # Keep the JPEG pose worker idle until a video reader connects
-            ld.add_action(
-                Node(
-                    namespace=f"/oasis/macbook/demo/{camera}",
-                    package="image_transport",
-                    executable="republish",
-                    name=f"demo_video_{camera}",
-                    parameters=[
-                        {
-                            "in_transport": "compressed",
-                            "pose_image.enable_pub_plugins": [
-                                "image_transport/h264",
-                                "image_transport/h265",
-                            ],
-                        }
-                    ],
-                    remappings=[("in", "pose_image"), ("out", "pose_image")],
-                )
+        # Keep the separate Hallway relay for remote video consumers
+        ld.add_action(
+            Node(
+                namespace="/oasis/macbook/demo/hallway",
+                package="oasis_perception_py",
+                executable="pose_landmarker",
+                name="demo_pose_hallway",
+                output="screen",
+                # The Mac Metal pose delegate retains an IOSurface per frame.
+                # Video encoding and decoding use independent hardware paths.
+                parameters=[
+                    {
+                        "image_transport": "compressed",
+                        "lazy_input": True,
+                        "use_gpu": False,
+                    }
+                ],
+                remappings=[("image", "/oasis/hallway/sd/image_color")],
             )
+        )
+
+        # Keep the JPEG pose worker idle until a video reader connects
+        ld.add_action(
+            Node(
+                namespace="/oasis/macbook/demo/hallway",
+                package="image_transport",
+                executable="republish",
+                name="demo_video_hallway",
+                parameters=[
+                    {
+                        "in_transport": "compressed",
+                        "pose_image.enable_pub_plugins": [
+                            "image_transport/h264",
+                            "image_transport/h265",
+                        ],
+                    }
+                ],
+                remappings=[("in", "pose_image"), ("out", "pose_image")],
+            )
+        )
 
     # Vision pipeline
     if HOST_ID == "vision":
@@ -386,7 +382,11 @@ def generate_launch_description() -> LaunchDescription:
                         plugin="oasis_perception::PoseLandmarkerComponent",
                         name=f"pose_landmarker_{ZONE_ID}_{resolution}",
                         parameters=[
-                            {"lazy_input": True, "use_lite_model": resolution == "hd"}
+                            {
+                                "lazy_input": True,
+                                "use_lite_model": resolution == "sd",
+                                "use_gpu": HOST_ID == "nas" and resolution == "hd",
+                            }
                         ],
                         remappings=[("image", source)],
                         extra_arguments=[{"use_intra_process_comms": True}],

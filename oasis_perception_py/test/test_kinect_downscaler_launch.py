@@ -64,7 +64,8 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
     for index, pose in enumerate(poses):
         values: dict[str, bool] = {p.name: p.value.bool_value for p in pose.parameters}
         assert values["lazy_input"]
-        assert values["use_lite_model"] == (index == 1)
+        assert values["use_lite_model"] == (index == 0)
+        assert values["use_gpu"] == (host_id == "nas" and index == 1)
     request: Any = next(
         request
         for request in requests

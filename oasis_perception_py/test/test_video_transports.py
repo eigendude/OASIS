@@ -46,11 +46,44 @@ def test_falcon_video_transport(stream: str) -> None:
         assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
 
 
-@pytest.mark.parametrize("camera", ["macbook", "hallway"])
-def test_macbook_pose_relay(camera: str) -> None:
+def test_macbook_webcam_shares_raw_input_and_container() -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
-    namespace = f"/oasis/macbook/demo/{camera}"
+    with (
+        patch.dict(launch.__globals__, HOST_ID="macbook", ZONE_ID="macbook"),
+        patch.object(PerceptionDescriptions, "add_perception_components") as container,
+    ):
+        launch()
+    container.assert_called_once()
+    assert container.call_args.args[1] == "macbook"
+    nodes: list[ComposableNode] = container.call_args.args[2]
+    detector, renderer = [
+        get_composable_node_load_request(node, LaunchContext()) for node in nodes
+    ]
+    assert detector.plugin_name == "oasis_perception::PoseLandmarkerComponent"
+    assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
+    for request in (detector, renderer):
+        assert request.node_namespace == "/oasis/macbook/demo/macbook"
+        assert request.remap_rules == ["image:=/oasis/macbook/image_raw"]
+        assert any(
+            p.name == "use_intra_process_comms" and p.value.bool_value
+            for p in request.extra_arguments
+        )
+    params: dict[str, bool] = {p.name: p.value.bool_value for p in detector.parameters}
+    assert (
+        params["lazy_input"] and not params["use_gpu"] and not params["use_lite_model"]
+    )
+    assert any(
+        p.name == "pose_image.enable_pub_plugins"
+        and "image_transport/raw" in p.value.string_array_value
+        for p in renderer.parameters
+    )
+
+
+def test_macbook_hallway_pose_relay() -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
+    namespace: str = "/oasis/macbook/demo/hallway"
     node = Mock(wraps=launch.__globals__["Node"])
     with patch.dict(
         launch.__globals__, HOST_ID="macbook", ZONE_ID="macbook", Node=node

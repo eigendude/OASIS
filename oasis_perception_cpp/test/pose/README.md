@@ -2,17 +2,24 @@
 
 The Hallway launch loads two instances of
 `oasis_perception::PoseLandmarkerComponent` into the perception container.
-SD uses the full body model and HD uses the lite body model. Both use the
-CPU by default. Each starts reading raw images when either output has a
-subscriber. The two topics under each of `/oasis/hallway/sd` and
-`/oasis/hallway/hd` preserve the input image header.
+On Cinder the HD stream runs the full body, face and hand models on the
+Intel GPU. SD uses the lite body model on the CPU. Each component starts
+reading raw images when either output has a subscriber. Both topics under
+`/oasis/hallway/sd` and `/oasis/hallway/hd` preserve the input image header.
 
-- `pose_landmarks` carries the existing body messages for the overlay.
+- `pose_landmarks` carries the body landmarks for existing subscribers.
 - `combined_pose` carries `oasis_msgs/msg/CombinedPoseArray`. Each detected
   body gets its own face and anatomical left and right hands in normalized
   image coordinates. Missing parts have empty arrays. Each model has a
   separate depth origin. The ordering matches the body messages for the
   same image and does not imply stable tracking IDs across frames.
+
+On the MacBook the full CPU landmarker and renderer share
+`/oasis/perception_container_macbook`. Both subscribe to the 1920×1080
+BGR frames on `/oasis/macbook/image_raw`. Kodi consumes the RGB overlay
+on `/oasis/macbook/demo/macbook/pose_image` using raw image transport.
+A custom Fast DDS SHM transport needs room for multiple 6,220,800-byte
+frames. The native MacBook profile uses a 32 MiB segment.
 
 The adapter and Python wheel are built together by
 `oasis_tooling/scripts/build_mediapipe.sh`. Rebuild the message package
@@ -39,6 +46,11 @@ and accommodates the 3.83 MB two-person input. It only applies to the test.
   python3 oasis_perception_cpp/test/pose/check_composition.py "$work/person.jpg"
 )
 ```
+
+To test Cinder's HD GPU and SD CPU combination, add `--gpu` to the Python
+command. For a headless Intel GPU, set `EGL_PLATFORM=surfaceless` and check
+the LiteRT log for the selected hardware Vulkan adapter. On Linux x86-64,
+the build installs the WebGPU delegate next to the C++ adapter.
 
 The test loads a downscaler and both pose models into one
 isolated events-cbg container. It checks single, side-by-side and blank

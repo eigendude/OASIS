@@ -109,6 +109,51 @@ class PerceptionDescriptions:
             )
         )
 
+    @staticmethod
+    def add_webcam_pose(composable_nodes: list[ComposableNode]) -> None:
+        namespace: str = "/oasis/macbook/demo/macbook"
+        # Both components consume the original BGR image with its capture stamp
+        image: str = "/oasis/macbook/image_raw"
+        composable_nodes.extend(
+            [
+                ComposableNode(
+                    namespace=namespace,
+                    package="oasis_perception_cpp",
+                    plugin="oasis_perception::PoseLandmarkerComponent",
+                    name="demo_pose_macbook",
+                    parameters=[
+                        {
+                            "lazy_input": True,
+                            "use_lite_model": False,
+                            # Avoid the Metal delegate's per-frame IOSurface leak
+                            "use_gpu": False,
+                        }
+                    ],
+                    remappings=[("image", image)],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                ),
+                ComposableNode(
+                    namespace=namespace,
+                    package="oasis_visualization",
+                    plugin="oasis_visualization::DepthPoseRenderer",
+                    name="webcam_pose_renderer",
+                    parameters=[
+                        {
+                            "presentation_delay_ms": 100,
+                            "pose_image.enable_pub_plugins": [
+                                "image_transport/raw",
+                                "image_transport/compressed",
+                                "image_transport/h264",
+                                "image_transport/h265",
+                            ],
+                        }
+                    ],
+                    remappings=[("image", image)],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                ),
+            ]
+        )
+
     #
     # AprilTag detector
     #
