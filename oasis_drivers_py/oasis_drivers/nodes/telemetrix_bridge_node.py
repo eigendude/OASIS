@@ -41,6 +41,7 @@ from oasis_drivers.ros.mcu_reading_messages import make_analog_readings_msg
 from oasis_drivers.ros.mcu_reading_messages import make_digital_reading_msg
 from oasis_drivers.ros.ros_translator import RosTranslator
 from oasis_drivers.telemetrix.command_gate import TelemetrixCommandGate
+from oasis_drivers.telemetrix.motor_window import MotorWindow
 from oasis_drivers.telemetrix.telemetrix_bridge import TelemetrixBridge
 from oasis_drivers.telemetrix.telemetrix_callback import TelemetrixCallback
 from oasis_drivers.telemetrix.telemetrix_config_cache import TelemetrixConfigCache
@@ -103,7 +104,6 @@ MCU_STRING_TOPIC = "mcu_string"
 
 # New command topics
 DIGITAL_WRITE_COMMAND_TOPIC = "digital_write_cmd"
-MOTOR_PWM_MAX_AGE_NS: int = 100_000_000
 PWM_WRITE_COMMAND_TOPIC = "pwm_write_cmd"
 SERVO_WRITE_COMMAND_TOPIC = "servo_write_cmd"
 CPU_FAN_WRITE_COMMAND_TOPIC = "cpu_fan_write_cmd"
@@ -200,6 +200,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             cache_store, reset_pwm_pin=self._reset_pwm_pin
         )
         self._config_cache.load(self.get_logger())
+        self._motor_window: MotorWindow = MotorWindow()
         self._command_gate: TelemetrixCommandGate = TelemetrixCommandGate()
         self._bridge = TelemetrixBridge(self, self._com_port)
         self._initialized: bool = False
@@ -424,6 +425,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
         self._reconnecting = True
         self._command_gate.defer_commands()
+        self._motor_window = MotorWindow()
         self.get_logger().info("Beginning persisted Telemetrix config replay")
         self._last_uptime_ms = None
         self._reconnect_thread = threading.Thread(
@@ -498,6 +500,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
                     applied_count, command_errors = (
                         self._command_gate.restore_complete()
                     )
+                    if not command_errors:
+                        self._motor_window.restored(time.time_ns())
                     self.get_logger().info(
                         "Completed persisted Telemetrix config replay; "
                         f"applied {applied_count} deferred commands"
@@ -556,6 +560,13 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             self.get_logger().warning(
                 f"Failed {failed_count} deferred commands during shutdown"
             )
+        if self._initialized and self._reset_pwm_pin >= 0:
+            try:
+                self._bridge.pwm_write_async(self._reset_pwm_pin, 0.0).result(
+                    timeout=0.1
+                )
+            except Exception as exc:
+                self.get_logger().error(f"Shutdown zero unconfirmed: {exc!r}")
         self._initialized = False
         self._bridge.deinitialize()
 
@@ -586,6 +597,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
     def _execute_digital_write_cmd(self, msg: DigitalWriteCommandMsg) -> None:
         digital_pin: int = msg.digital_pin
+        if digital_pin == self._reset_pwm_pin:
+            return
         digital_value: bool = msg.digital_value
 
         self._config_cache.record_digital_write(digital_pin, digital_value)
@@ -602,26 +615,28 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
     def _on_pwm_write_cmd(
         self, msg: PWMWriteCommandMsg, info: rclpy.subscription.MessageInfo
     ) -> None:
-        live_motor_command: bool = (
-            msg.digital_pin == self._reset_pwm_pin and msg.duty_cycle != 0.0
-        )
-        deadline_ns: Optional[int] = None
-        if live_motor_command:
-            age_ns: int = time.time_ns() - info["source_timestamp"]
-            if not 0 <= age_ns < MOTOR_PWM_MAX_AGE_NS:
-                return
-            deadline_ns = time.monotonic_ns() + MOTOR_PWM_MAX_AGE_NS - age_ns
         self._command_gate.submit(
-            lambda: self._execute_pwm_write_cmd(msg, deadline_ns),
+            lambda: self._execute_pwm_write_cmd(msg, info),
             wait=False,
-            defer=not live_motor_command,
+            defer=msg.digital_pin != self._reset_pwm_pin,
         )
 
     def _execute_pwm_write_cmd(
-        self, msg: PWMWriteCommandMsg, deadline_ns: Optional[int]
+        self, msg: PWMWriteCommandMsg, info: rclpy.subscription.MessageInfo
     ) -> None:
         digital_pin: int = msg.digital_pin
         duty_cycle: float = msg.duty_cycle
+        deadline_ns: Optional[int] = None
+        if digital_pin == self._reset_pwm_pin:
+            deadline_ns = self._motor_window.admit(
+                duty_cycle,
+                bytes(info["publisher_gid"])[:16],
+                info["source_timestamp"],
+                time.time_ns(),
+                time.monotonic_ns(),
+            )
+            if duty_cycle != 0.0 and deadline_ns is None:
+                return
 
         self._config_cache.record_pwm_write(digital_pin, duty_cycle)
 
@@ -639,6 +654,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
     def _execute_servo_write_cmd(self, msg: ServoWriteCommandMsg) -> None:
         digital_pin: int = msg.digital_pin
+        if digital_pin == self._reset_pwm_pin:
+            return
         position: float = msg.position
 
         self._config_cache.record_servo_write(digital_pin, position)
@@ -657,6 +674,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
     def _execute_cpu_fan_write_cmd(self, msg: PWMWriteCommandMsg) -> None:
         digital_pin: int = msg.digital_pin
+        if digital_pin == self._reset_pwm_pin:
+            return
         duty_cycle: float = msg.duty_cycle
 
         self._config_cache.record_cpu_fan_write(digital_pin, duty_cycle)
@@ -882,6 +901,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         """Handle ROS 2 CPU fan PWM writes"""
         # Translate parameters
         digital_pin: int = request.digital_pin
+        if digital_pin == self._reset_pwm_pin:
+            return response
         duty_cycle: float = request.duty_cycle
 
         # Debug logging
@@ -937,6 +958,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         """Handle ROS 2 digital pin writes"""
         # Translate parameters
         digital_pin: int = request.digital_pin
+        if digital_pin == self._reset_pwm_pin:
+            return response
         digital_value: bool = request.digital_value == AVRConstantsMsg.HIGH
 
         # Debug logging
@@ -1051,15 +1074,12 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
     def _handle_pwm_write(
         self, request: PWMWriteSvc.Request, response: PWMWriteSvc.Response
     ) -> PWMWriteSvc.Response:
-        result: object | None = self._command_gate.submit(
-            lambda: self._execute_pwm_write(request, response),
-            wait=True,
-            defer=request.digital_pin != self._reset_pwm_pin
-            or request.duty_cycle == 0.0,
+        if request.digital_pin == self._reset_pwm_pin and request.duty_cycle != 0.0:
+            self.get_logger().warning("Motor PWM requires a fresh command topic")
+            return response
+        return self._submit_service_command(
+            lambda: self._execute_pwm_write(request, response)
         )
-        if result is None:
-            self.get_logger().warning("Discarded motor PWM request during reconnect")
-        return response
 
     def _execute_pwm_write(
         self, request: PWMWriteSvc.Request, response: PWMWriteSvc.Response
@@ -1068,6 +1088,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         # Translate parameters
         digital_pin: int = request.digital_pin
         duty_cycle: float = request.duty_cycle
+        if digital_pin == self._reset_pwm_pin:
+            self._motor_window.restored(time.time_ns())
 
         # Debug logging
         self.get_logger().info(
@@ -1100,6 +1122,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         analog_pins: List[int] = request.analog_pins
         digital_pins: List[int] = request.digital_pins
         pwm_pins: List[int] = request.pwm_pins
+        if self._reset_pwm_pin in pwm_pins:
+            return response
 
         if effect_kind not in (EffectKindMsg.HELIPAD, EffectKindMsg.LED_THRUSTER):
             self.get_logger().warning(
@@ -1218,6 +1242,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         """Handle ROS 2 servo pin writes"""
         # Translate parameters
         digital_pin: int = request.digital_pin
+        if digital_pin == self._reset_pwm_pin:
+            return response
         position: float = request.position
 
         # Debug logging
@@ -1335,6 +1361,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             f"Setting digital pin {digital_pin} to mode {digital_mode}"
         )
 
+        if digital_pin == self._reset_pwm_pin and digital_mode != DigitalMode.PWM:
+            return response
         self._config_cache.record_digital_mode(digital_pin, digital_mode)
 
         if not self._initialized:

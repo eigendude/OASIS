@@ -180,6 +180,14 @@ class TelemetrixConfigCache:
             digital_modes.pop(self._reset_pwm_pin, None)
             digital_output_values.pop(self._reset_pwm_pin, None)
             pwm_output_values.pop(self._reset_pwm_pin, None)
+            servo_output_values.pop(self._reset_pwm_pin, None)
+            cpu_fan_output_values.pop(self._reset_pwm_pin, None)
+            if helipad_config and self._reset_pwm_pin in helipad_config[1:]:
+                helipad_config = None
+                helipad_mode = None
+            if led_thruster_config and self._reset_pwm_pin == led_thruster_config[1]:
+                led_thruster_config = None
+                led_thruster_mode = None
 
         failures: bool = False
 

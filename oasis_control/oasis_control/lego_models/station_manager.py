@@ -429,6 +429,15 @@ class StationManager:
         self._motor_dir_cmd_pub.publish(dir_cmd)
         self._last_motor_pwm_cmd = None
 
+    def refresh_idle(self, reverse: bool) -> None:
+        """Repeat zero only, so a reconnected bridge can see this writer."""
+        if (
+            self._motor_duty_cycle == 0.0
+            and time.monotonic() - self._last_motor_pwm_time >= MOTOR_PWM_REFRESH_SECS
+        ):
+            self._last_motor_pwm_cmd = None
+            self.set_motor_pwm(0.0, reverse)
+
     def set_motor_pwm(self, target_magnitude: float, reverse: bool) -> None:
         """Publish command for motor PWM"""
         motor_duty_cycle: float = -target_magnitude if reverse else target_magnitude
