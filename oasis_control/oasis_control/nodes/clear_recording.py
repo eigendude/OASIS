@@ -48,10 +48,14 @@ POST_NS: int = 4_000_000_000
 # Bound backlog even if storage stalls at the normal sub-kHz observation rate
 # Stay below the macOS semaphore limit of 32,767 for a spawned queue
 CAPACITY: int = 16384
+# Avoid queueing five seconds of history from inside the READY callback.
+# Give the bag writer at most 32 samples per 30 ms while leases are active.
+BATCH_SIZE: int = 32
+BATCH_NS: int = 30_000_000
 Sample = tuple[str, bytes, MessageInfo, int]
 
 
-def _write(path: Path, queue: Queue[Sample | None], ready: Event) -> None:
+def _write(path: Path, queue: Queue[list[Sample] | None], ready: Event) -> None:
     """Keep SQLite sync writes and ROS serialization off the control interpreter."""
     # Let DDS and Station run first while this process flushes the prehistory
     os.nice(10)
@@ -61,8 +65,9 @@ def _write(path: Path, queue: Queue[Sample | None], ready: Event) -> None:
     try:
         ready.set()
         # The longest authorized positioning period is five minutes
-        while (item := queue.get(timeout=360)) is not None:
-            bag.write(*item)
+        while (batch := queue.get(timeout=360)) is not None:
+            for item in batch:
+                bag.write(*item)
     finally:
         bag.close()
 
@@ -85,11 +90,12 @@ class ClearRecording:
         self.buffer: deque[Sample] = deque()
         # Spawn a clean interpreter without inheriting live DDS threads
         ctx = mp.get_context("spawn")
-        self.queue: Queue[Sample | None] = ctx.Queue(CAPACITY)
+        self.queue: Queue[list[Sample] | None] = ctx.Queue(CAPACITY // BATCH_SIZE)
         ready: Event = ctx.Event()
         self.triggered: bool = False
         self.error: str = ""
         self.sent: int = 0
+        self.next_batch: int = 0
         self.writer: SpawnProcess = ctx.Process(
             target=_write, args=(path, self.queue, ready), daemon=True
         )
@@ -107,24 +113,28 @@ class ClearRecording:
             out.write(encode(row) + "\n")
         print(encode(row), flush=True)
 
-    def _enqueue(self, item: Sample) -> None:
+    def _flush_batch(self) -> None:
+        batch: list[Sample] = [
+            self.buffer.popleft() for _ in range(min(len(self.buffer), BATCH_SIZE))
+        ]
         try:
-            self.queue.put_nowait(item)
-            self.sent += 1
+            self.queue.put_nowait(batch)
+            self.sent += len(batch)
         except Full:
+            self.buffer.extendleft(reversed(batch))
             self.error = "Recorder backlog exceeded capacity"
 
     def observe(self, topic: str, raw: bytes, info: MessageInfo, received: int) -> None:
-        item: Sample = (topic, raw, info, received)
-        if self.triggered:
-            self._enqueue(item)
-            return
-        while self.buffer and received - self.buffer[0][3] > PRE_NS:
-            self.buffer.popleft()
+        if not self.triggered:
+            while self.buffer and received - self.buffer[0][3] > PRE_NS:
+                self.buffer.popleft()
         if len(self.buffer) >= CAPACITY:
-            self.error = "Pre-trigger buffer exceeded capacity"
+            self.error = "Recorder buffer exceeded capacity"
             return
-        self.buffer.append(item)
+        self.buffer.append((topic, raw, info, received))
+        if self.triggered and (now := time.monotonic_ns()) >= self.next_batch:
+            self.next_batch = now + BATCH_NS
+            self._flush_batch()
 
     def trigger(self) -> None:
         if self.triggered:
@@ -133,14 +143,19 @@ class ClearRecording:
         self.settings["trigger_ns"] = time.time_ns()
         if self.buffer:
             self.settings["started_ns"] = self.buffer[0][3]
-        while self.buffer:
-            self._enqueue(self.buffer.popleft())
 
     def finish(self, reason: str) -> None:
         self.trigger()
         end: int = time.time_ns()
+        # Shutdown is outside the control interval. Preserve a partial batch
+        # or the whole prehistory if the recording ended before READY.
         while self.writer.is_alive():
             try:
+                if self.buffer:
+                    self._flush_batch()
+                    if self.error:
+                        time.sleep(0.01)
+                    continue
                 self.queue.put(None, timeout=0.1)
                 break
             except Full:
