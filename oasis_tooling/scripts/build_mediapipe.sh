@@ -52,7 +52,10 @@ mediapipe_patches=(
 )
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
-  mediapipe_patches+=("${MEDIAPIPE_CONFIG_DIR}/0003-Include-Abseil-cleanup-for-Metal.patch")
+  mediapipe_patches+=(
+    "${MEDIAPIPE_CONFIG_DIR}/0003-Include-Abseil-cleanup-for-Metal.patch"
+    "${MEDIAPIPE_CONFIG_DIR}/0004-Upload-macOS-images-directly-to-Metal.patch"
+  )
 fi
 
 OASIS_SOURCE_OUTPUTS=(
@@ -161,23 +164,8 @@ echo "Installing MediaPipe..."
 install -m 755 "${MEDIAPIPE_BUILD_DIR}/mediapipe/tasks/oasis/${MEDIAPIPE_LIBRARY}" "${MEDIAPIPE_INSTALL_DIR}/lib/"
 install -m 644 "${MEDIAPIPE_CONFIG_DIR}/oasis/MediaPipe.h" "${MEDIAPIPE_INSTALL_DIR}/include/oasis_mp/"
 
-# The LiteRT source archive contains an LFS pointer for the Linux GPU delegate.
-# Match MediaPipe's @litert revision and verify the object before loading it.
-if [[ "${ARCH}" == amd64 && "${MEDIAPIPE_ENABLE_GPU:-1}" == 1 ]]; then
-  litert_commit="f3c8f18acbf1563e0f8f91d1d0b69f872d45202b"
-  accelerator="libLiteRtWebGpuAccelerator.so"
-  accelerator_sha256="b67f193ae6eb8ad3a15349f54aba696c97d6f981c92bc2eb1096cbe9e2835b25"
-  target="${MEDIAPIPE_INSTALL_DIR}/lib/${accelerator}"
-  if [[ ! -f "${target}" ]] || ! sha256sum --check --status <<<"${accelerator_sha256}  ${target}"; then
-    download="$(mktemp "${target}.XXXXXXXX")"
-    trap 'rm -f -- "${download}"' EXIT
-    curl -fsSL --retry 3 \
-      "https://media.githubusercontent.com/media/google-ai-edge/LiteRT/${litert_commit}/litert/prebuilt/linux_x86_64/${accelerator}" \
-      -o "${download}"
-    sha256sum --check <<<"${accelerator_sha256}  ${download}"
-    chmod 755 "${download}"
-    mv -f -- "${download}" "${target}"
-  fi
+if [[ "${MEDIAPIPE_ENABLE_GPU:-1}" == 1 ]]; then
+  "${SCRIPT_DIR}/install_litert_for_mediapipe.sh" "${MEDIAPIPE_INSTALL_DIR}/lib"
 fi
 
 wheels=("${MEDIAPIPE_SOURCE_DIR}"/dist/mediapipe-"${MEDIAPIPE_VERSION}"-*.whl)

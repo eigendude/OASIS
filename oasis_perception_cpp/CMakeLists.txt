@@ -891,6 +891,12 @@ if(TARGET MediaPipe::MediaPipe)
   set_property(TARGET pose_landmarker pose_landmarker_component APPEND
     PROPERTY INSTALL_RPATH "${MediaPipe_LIBRARY_DIR}"
   )
+  if(APPLE)
+    # LiteRT opens the Metal plugin by name using the ROS library search path
+    install(FILES "${MediaPipe_LIBRARY_DIR}/libLiteRtMetalAccelerator.dylib"
+      DESTINATION lib OPTIONAL
+    )
+  endif()
   install(
     TARGETS
       pose_landmarker_component

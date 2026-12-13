@@ -125,8 +125,7 @@ class PerceptionDescriptions:
                         {
                             "lazy_input": True,
                             "use_lite_model": False,
-                            # Avoid the Metal delegate's per-frame IOSurface leak
-                            "use_gpu": False,
+                            "use_gpu": True,
                         }
                     ],
                     remappings=[("image", image)],
@@ -140,6 +139,7 @@ class PerceptionDescriptions:
                     parameters=[
                         {
                             "presentation_delay_ms": 100,
+                            "max_pose_age_ms": 300,
                             "pose_image.enable_pub_plugins": [
                                 "image_transport/raw",
                                 "image_transport/compressed",

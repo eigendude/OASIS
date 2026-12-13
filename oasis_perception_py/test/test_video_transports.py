@@ -70,9 +70,10 @@ def test_macbook_webcam_shares_raw_input_and_container() -> None:
             for p in request.extra_arguments
         )
     params: dict[str, bool] = {p.name: p.value.bool_value for p in detector.parameters}
-    assert (
-        params["lazy_input"] and not params["use_gpu"] and not params["use_lite_model"]
-    )
+    assert params["lazy_input"] and params["use_gpu"] and not params["use_lite_model"]
+    timing = {p.name: p.value.integer_value for p in renderer.parameters}
+    assert timing["presentation_delay_ms"] == 100
+    assert timing["max_pose_age_ms"] == 300
     assert any(
         p.name == "pose_image.enable_pub_plugins"
         and "image_transport/raw" in p.value.string_array_value

@@ -14,7 +14,7 @@ reading raw images when either output has a subscriber. Both topics under
   separate depth origin. The ordering matches the body messages for the
   same image and does not imply stable tracking IDs across frames.
 
-On the MacBook the full CPU landmarker and renderer share
+On the MacBook the full Metal landmarker and renderer share
 `/oasis/perception_container_macbook`. Both subscribe to the 1920×1080
 BGR frames on `/oasis/macbook/image_raw`. Kodi consumes the RGB overlay
 on `/oasis/macbook/demo/macbook/pose_image` using raw image transport.
@@ -47,10 +47,12 @@ and accommodates the 3.83 MB two-person input. It only applies to the test.
 )
 ```
 
-To test Cinder's HD GPU and SD CPU combination, add `--gpu` to the Python
-command. For a headless Intel GPU, set `EGL_PLATFORM=surfaceless` and check
-the LiteRT log for the selected hardware Vulkan adapter. On Linux x86-64,
-the build installs the WebGPU delegate next to the C++ adapter.
+To test Metal on the MacBook or WebGPU on Cinder alongside a CPU instance,
+add `--gpu` to the Python command. Check for `GPU Metal` in the Mac log.
+On Cinder, set `EGL_PLATFORM=surfaceless` and check the hardware Vulkan
+adapter in the LiteRT log. The build verifies the GPU plugin against the
+pinned LiteRT object ID. Rebuild `oasis_perception_cpp` after installing
+the plugin so the Mac ROS environment can find it.
 
 The test loads a downscaler and both pose models into one
 isolated events-cbg container. It checks single, side-by-side and blank
