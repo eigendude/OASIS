@@ -146,12 +146,12 @@ class PerceptionDescriptions:
                             ],
                             "pose_image.h264.encoder": "h264_videotoolbox",
                             "pose_image.h264.encoder_av_options": "allow_sw:0,realtime:1",
-                            "pose_image.h264.cv_bridge_target_format": "rgb8",
+                            "pose_image.h264.cv_bridge_target_format": "bgr8",
                             # Independent frames reduce Pi H.264 buffering and keep
                             # a lost reference from stalling HEVC playback.
                             "pose_image.h264.gop_size": 1,
                             "pose_image.h265.gop_size": 1,
-                            "pose_image.h265.cv_bridge_target_format": "rgb8",
+                            "pose_image.h265.cv_bridge_target_format": "bgr8",
                         }
                     ],
                     remappings=[("image", image)],

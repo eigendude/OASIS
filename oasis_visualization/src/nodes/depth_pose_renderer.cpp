@@ -248,8 +248,8 @@ private:
       {
         if (m_output.getNumSubscribers() == 0)
           continue;
-        const bool bgr = image->encoding == sensor_msgs::image_encodings::BGR8;
-        if ((!bgr && image->encoding != sensor_msgs::image_encodings::RGB8) || image->width == 0 ||
+        const bool rgb = image->encoding == sensor_msgs::image_encodings::RGB8;
+        if ((!rgb && image->encoding != sensor_msgs::image_encodings::BGR8) || image->width == 0 ||
             image->height == 0 || image->width > std::numeric_limits<int>::max() ||
             image->height > std::numeric_limits<int>::max() ||
             image->step < uint64_t{image->width} * 3 ||
@@ -258,10 +258,10 @@ private:
 
         cv::Mat pixels(static_cast<int>(image->height), static_cast<int>(image->width), CV_8UC3,
                        image->data.data(), image->step);
-        if (bgr)
+        if (rgb)
         {
-          cv::cvtColor(pixels, pixels, cv::COLOR_BGR2RGB);
-          image->encoding = sensor_msgs::image_encodings::RGB8;
+          cv::cvtColor(pixels, pixels, cv::COLOR_RGB2BGR);
+          image->encoding = sensor_msgs::image_encodings::BGR8;
         }
         if (overlay && !overlay->people.empty())
         {

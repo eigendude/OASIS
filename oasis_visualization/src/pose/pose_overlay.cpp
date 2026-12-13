@@ -26,25 +26,25 @@ constexpr std::pair<size_t, size_t> CONNECTIONS[]{
     {16, 18}, {16, 20}, {16, 22}, {18, 20}, {11, 23}, {12, 24}, {23, 24}, {23, 25}, {24, 26},
     {25, 27}, {26, 28}, {27, 29}, {28, 30}, {29, 31}, {30, 32}, {27, 31}, {28, 32}};
 
-// Stroke width and joint radius are in output pixels. Colors use RGB order.
+// Stroke width and joint radius are in output pixels. Colors use BGR order.
 constexpr int JOINT_RADIUS = 4;
 constexpr int LIMB_THICKNESS = 5;
-const cv::Scalar JOINT_COLOR{255, 138, 0};
+const cv::Scalar JOINT_COLOR{0, 138, 255};
 const cv::Scalar LIMB_COLOR{255, 255, 255};
 // MediaPipe face oval, eyes, eyebrows, lips and nose. Use contours so the
 // underlying face stays visible even when the subject is far from the camera.
 constexpr int FACE_SIZE = 478;
 constexpr int HAND_SIZE = 21;
-const cv::Scalar DETAIL_COLOR{80, 238, 255};
+const cv::Scalar DETAIL_COLOR{255, 238, 80};
 
-std::optional<cv::Point> Pixel(const cv::Mat& rgb, const cv::Point2f& point)
+std::optional<cv::Point> Pixel(const cv::Mat& bgr, const cv::Point2f& point)
 {
   if (point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1)
-    return cv::Point{cvRound(point.x * (rgb.cols - 1)), cvRound(point.y * (rgb.rows - 1))};
+    return cv::Point{cvRound(point.x * (bgr.cols - 1)), cvRound(point.y * (bgr.rows - 1))};
   return {};
 }
 
-void DrawFace(cv::Mat& rgb, std::span<const cv::Point2f> face)
+void DrawFace(cv::Mat& bgr, std::span<const cv::Point2f> face)
 {
   if (face.size() != FACE_SIZE)
     return;
@@ -53,9 +53,9 @@ void DrawFace(cv::Mat& rgb, std::span<const cv::Point2f> face)
     std::optional<cv::Point> previous;
     for (const size_t index : path)
     {
-      const auto point = Pixel(rgb, face[index]);
+      const auto point = Pixel(bgr, face[index]);
       if (previous && point)
-        cv::line(rgb, *previous, *point, DETAIL_COLOR, 1, cv::LINE_AA);
+        cv::line(bgr, *previous, *point, DETAIL_COLOR, 1, cv::LINE_AA);
       previous = point;
     }
   };
@@ -69,29 +69,29 @@ void DrawFace(cv::Mat& rgb, std::span<const cv::Point2f> face)
   contour({61, 37, 0, 267, 291, 314, 17, 84, 61});
   contour({168, 6, 1, 2});
   for (const size_t iris : {468, 473})
-    if (const auto point = Pixel(rgb, face[iris]))
-      cv::circle(rgb, *point, 2, JOINT_COLOR, cv::FILLED, cv::LINE_AA);
+    if (const auto point = Pixel(bgr, face[iris]))
+      cv::circle(bgr, *point, 2, JOINT_COLOR, cv::FILLED, cv::LINE_AA);
 }
 
-void DrawHand(cv::Mat& rgb, std::span<const cv::Point2f> hand)
+void DrawHand(cv::Mat& bgr, std::span<const cv::Point2f> hand)
 {
   if (hand.size() != HAND_SIZE)
     return;
   // Each finger has four consecutive joints after the wrist at index zero
   for (size_t i = 1; i < hand.size(); ++i)
   {
-    const auto point = Pixel(rgb, hand[i]);
+    const auto point = Pixel(bgr, hand[i]);
     if (!point)
       continue;
     const size_t parent = i % 4 == 1 ? 0 : i - 1;
-    if (const auto start = Pixel(rgb, hand[parent]))
-      cv::line(rgb, *start, *point, DETAIL_COLOR, 2, cv::LINE_AA);
-    cv::circle(rgb, *point, 2, JOINT_COLOR, cv::FILLED, cv::LINE_AA);
+    if (const auto start = Pixel(bgr, hand[parent]))
+      cv::line(bgr, *start, *point, DETAIL_COLOR, 2, cv::LINE_AA);
+    cv::circle(bgr, *point, 2, JOINT_COLOR, cv::FILLED, cv::LINE_AA);
   }
 }
 } // namespace
 
-void OASIS::POSE::DrawPose(cv::Mat& rgb, const Person& person)
+void OASIS::POSE::DrawPose(cv::Mat& bgr, const Person& person)
 {
   std::array<std::optional<cv::Point>, LANDMARK_COUNT> pixels{};
   for (size_t i = 0; i < std::min(person.body.size(), pixels.size()); ++i)
@@ -100,19 +100,19 @@ void OASIS::POSE::DrawPose(cv::Mat& rgb, const Person& person)
     if ((i < 11 && person.face.size() == FACE_SIZE) ||
         (i >= 17 && i <= 22 && (i % 2 ? person.leftHand : person.rightHand).size() == HAND_SIZE))
       continue;
-    pixels[i] = Pixel(rgb, person.body[i]);
+    pixels[i] = Pixel(bgr, person.body[i]);
   }
   for (const auto& [from, to] : CONNECTIONS)
   {
     if (pixels[from] && pixels[to])
-      cv::line(rgb, *pixels[from], *pixels[to], LIMB_COLOR, LIMB_THICKNESS);
+      cv::line(bgr, *pixels[from], *pixels[to], LIMB_COLOR, LIMB_THICKNESS);
   }
   for (const auto& point : pixels)
   {
     if (point)
-      cv::circle(rgb, *point, JOINT_RADIUS, JOINT_COLOR, cv::FILLED);
+      cv::circle(bgr, *point, JOINT_RADIUS, JOINT_COLOR, cv::FILLED);
   }
-  DrawFace(rgb, person.face);
-  DrawHand(rgb, person.leftHand);
-  DrawHand(rgb, person.rightHand);
+  DrawFace(bgr, person.face);
+  DrawHand(bgr, person.leftHand);
+  DrawHand(bgr, person.rightHand);
 }

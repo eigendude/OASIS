@@ -464,7 +464,8 @@ class DriverDescriptions:
                     remappings=[("image", "image_depth_rect_viridis")],
                     parameters=[
                         {
-                            "pose_image.h264.cv_bridge_target_format": "rgb8",
+                            "pose_image.h265.cv_bridge_target_format": "bgr8",
+                            "pose_image.h264.cv_bridge_target_format": "bgr8",
                             # Buffer one 15 Hz color interval for HD inference.
                             # Keep a confirmed pose across brief misses.
                             "presentation_delay_ms": 67 if resolution == "hd" else 33,

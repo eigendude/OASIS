@@ -110,7 +110,7 @@ protected:
     auto msg = std::make_unique<Image>();
     msg->header.frame_id = "optical";
     msg->header.stamp.nanosec = ms * 1000000;
-    msg->encoding = "rgb8";
+    msg->encoding = "bgr8";
     msg->height = 33;
     msg->width = 65;
     msg->step = 200;
@@ -128,15 +128,16 @@ protected:
     m_images->publish(std::move(msg));
     ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
     EXPECT_EQ(m_rendered->header, header);
+    EXPECT_EQ(m_rendered->encoding, "bgr8");
     if (m_images->get_intra_process_subscription_count() == 1)
       EXPECT_EQ(m_rendered->data.data(), pixels) << "Sole intra-process owner can draw in place";
     const size_t joint = 16 * m_rendered->step + 16 * 3;
     const size_t limb = 16 * m_rendered->step + 32 * 3;
     if (skeleton)
     {
-      EXPECT_EQ(m_rendered->data.at(joint), 255);
+      EXPECT_EQ(m_rendered->data.at(joint), 0);
       EXPECT_EQ(m_rendered->data.at(joint + 1), 138);
-      EXPECT_EQ(m_rendered->data.at(joint + 2), 0);
+      EXPECT_EQ(m_rendered->data.at(joint + 2), 255);
       EXPECT_EQ(m_rendered->data.at(limb), 255);
       EXPECT_EQ(m_rendered->data.at(limb + 1), 255);
       EXPECT_EQ(m_rendered->data.at(limb + 2), 255);
@@ -203,7 +204,6 @@ TEST_F(DepthPoseRendererTest, RawWebcamUsesFaceAndHandsFromTheSameCapture)
       }));
 
   auto frame = MakeFrame(100);
-  frame->encoding = "bgr8";
   frame->data[0] = 19;
   frame->data[2] = 91;
   const auto header = frame->header;
@@ -229,15 +229,15 @@ TEST_F(DepthPoseRendererTest, RawWebcamUsesFaceAndHandsFromTheSameCapture)
   m_images->publish(std::move(frame));
   ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
   EXPECT_EQ(m_rendered->header, header);
-  EXPECT_EQ(m_rendered->encoding, "rgb8");
-  EXPECT_EQ(m_rendered->data.at(0), 91);
-  EXPECT_EQ(m_rendered->data.at(2), 19);
+  EXPECT_EQ(m_rendered->encoding, "bgr8");
+  EXPECT_EQ(m_rendered->data.at(0), 19);
+  EXPECT_EQ(m_rendered->data.at(2), 91);
   const auto joint = [this](int x, int y)
   {
     const auto offset = y * m_rendered->step + 3 * x;
-    EXPECT_EQ(m_rendered->data.at(offset), 255);
+    EXPECT_EQ(m_rendered->data.at(offset), 0);
     EXPECT_EQ(m_rendered->data.at(offset + 1), 138);
-    EXPECT_EQ(m_rendered->data.at(offset + 2), 0);
+    EXPECT_EQ(m_rendered->data.at(offset + 2), 255);
   };
   joint(32, 24);
   joint(32, 8);
@@ -250,6 +250,21 @@ TEST_F(DepthPoseRendererTest, RawWebcamUsesFaceAndHandsFromTheSameCapture)
   ASSERT_TRUE(SpinUntil([this] { return m_poses->get_intra_process_subscription_count() == 1; }));
   Pose(400, "optical");
   Frame(400, true);
+}
+
+TEST_F(DepthPoseRendererTest, LegacyRgbInputProducesBgrWithoutChangingRowPadding)
+{
+  Connect();
+  auto frame = MakeFrame(100);
+  frame->encoding = "rgb8";
+  frame->data[0] = 91;
+  frame->data[2] = 19;
+  m_images->publish(std::move(frame));
+  ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
+  EXPECT_EQ(m_rendered->encoding, "bgr8");
+  EXPECT_EQ(m_rendered->data.at(0), 19);
+  EXPECT_EQ(m_rendered->data.at(2), 91);
+  EXPECT_EQ(m_rendered->data.at(m_rendered->step - 1), 23);
 }
 
 TEST_F(DepthPoseRendererTest, DepthAdvancesWithOrWithoutACompatiblePose)
