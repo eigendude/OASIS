@@ -22,6 +22,7 @@ import numpy as np
 import rclpy
 from oasis_perception.motion.boxcar import SideView
 from oasis_perception.motion.edge import Panel
+from oasis_perception.motion.lap import LapPanel
 from rclpy.node import Node
 from rclpy.publisher import Publisher
 from rclpy.qos import qos_profile_sensor_data
@@ -63,7 +64,14 @@ def main() -> None:
         type=Path,
         help="Visible board at the current camera pose, registered to --reference",
     )
+    parser.add_argument(
+        "--lap",
+        action="store_true",
+        help="Observe leading and trailing edges independently",
+    )
     args: argparse.Namespace = parser.parse_args()
+    if args.lap and not args.reference:
+        parser.error("--lap requires a calibrated reference")
     if args.current_board and not args.reference:
         parser.error("--current-board requires --reference")
     if not 1 <= args.seconds <= 300:
@@ -133,7 +141,7 @@ def main() -> None:
                         )
                         + "\n"
                     )
-                tracker = Panel(view, args.seed)
+                tracker = (LapPanel if args.lap else Panel)(view, args.seed)
             (root / "intrinsics.json").write_text(json.dumps(camera) + "\n")
 
     def image(msg: Image) -> None:
