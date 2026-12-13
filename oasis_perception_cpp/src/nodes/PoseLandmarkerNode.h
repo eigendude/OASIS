@@ -9,14 +9,10 @@
 
 #include <memory>
 
-#include <image_transport/publisher.hpp>
-#include <image_transport/subscriber.hpp>
+#include <oasis_msgs/msg/combined_pose_array.hpp>
+#include <oasis_msgs/msg/pose_landmarks_array.hpp>
+#include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
-
-namespace rclcpp
-{
-class Node;
-}
 
 namespace oasis_perception
 {
@@ -25,24 +21,25 @@ class PoseLandmarker;
 class PoseLandmarkerNode
 {
 public:
-  PoseLandmarkerNode(rclcpp::Node& node);
+  explicit PoseLandmarkerNode(rclcpp::Node& node);
   ~PoseLandmarkerNode();
 
   bool Start();
   void Stop();
 
 private:
-  // ROS interface
-  void OnImage(const sensor_msgs::msg::Image& imageMsg);
+  using Image = sensor_msgs::msg::Image;
+  using Combined = oasis_msgs::msg::CombinedPoseArray;
+  using Bodies = oasis_msgs::msg::PoseLandmarksArray;
 
-  // Construction parameters
+  void UpdateSubscription();
+  void OnImage(const Image::ConstSharedPtr& image);
+
   rclcpp::Node& m_node;
-
-  // ROS parameters
-  image_transport::Subscriber m_subscriber;
-  image_transport::Publisher m_publisher;
-
-  // Pose landmarker instance
-  std::unique_ptr<PoseLandmarker> m_poseLandmarker;
+  std::unique_ptr<PoseLandmarker> m_landmarker;
+  rclcpp::Publisher<Combined>::SharedPtr m_combined;
+  rclcpp::Publisher<Bodies>::SharedPtr m_bodies;
+  rclcpp::Subscription<Image>::SharedPtr m_input;
+  rclcpp::TimerBase::SharedPtr m_demandTimer;
 };
 } // namespace oasis_perception

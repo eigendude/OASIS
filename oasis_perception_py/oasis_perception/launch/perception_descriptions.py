@@ -767,6 +767,7 @@ class PerceptionDescriptions:
         additional_env: dict[str, str] | None = None,
         lazy_input: bool = False,
         landmarks_only: bool = False,
+        use_lite_model: bool = False,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
 
@@ -784,6 +785,7 @@ class PerceptionDescriptions:
                     "rgb_overlay": rgb_overlay,
                     "lazy_input": lazy_input,
                     "landmarks_only": landmarks_only,
+                    **({"use_lite_model": True} if use_lite_model else {}),
                 }
             ],
             remappings=[

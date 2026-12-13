@@ -90,11 +90,6 @@ if(ORB_SLAM_OASIS_FOUND)
   find_package(Sophus REQUIRED)
 endif()
 
-# Sources needed for MediaPipe
-set(MEDIAPIPE_SOURCES
-  src/utils/AbseilStubs.cpp
-)
-
 # Build definitions and include dirs for monocular SLAM
 set(MONOCULAR_SLAM_DEFINITIONS
   HAVE_EIGEN
@@ -845,7 +840,6 @@ rclcpp_components_register_node(
 if(TARGET MediaPipe::MediaPipe)
   # Project files
   set(POSE_LANDMARKER_SOURCES
-    ${MEDIAPIPE_SOURCES}
     src/nodes/PoseLandmarkerNode.cpp
     src/pose/PoseLandmarker.cpp
   )
@@ -853,8 +847,8 @@ if(TARGET MediaPipe::MediaPipe)
     ${OpenCV_INCLUDE_DIRS}
   )
   set(POSE_LANDMARKER_LIBRARIES
+    ament_index_cpp::ament_index_cpp
     cv_bridge::cv_bridge
-    image_transport::image_transport
     MediaPipe::MediaPipe
     ${oasis_msgs_TARGETS}
     ${OpenCV_LIBRARIES}
@@ -897,6 +891,16 @@ if(TARGET MediaPipe::MediaPipe)
   set_property(TARGET pose_landmarker pose_landmarker_component APPEND
     PROPERTY INSTALL_RPATH "${MediaPipe_LIBRARY_DIR}"
   )
+  if(APPLE)
+    # LiteRT opens the Metal plugin by name using the ROS library search path
+    install(FILES "${MediaPipe_LIBRARY_DIR}/libLiteRtMetalAccelerator.dylib"
+      DESTINATION lib OPTIONAL
+    )
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    install(FILES "${MediaPipe_LIBRARY_DIR}/libLiteRtWebGpuAccelerator.so"
+      DESTINATION lib OPTIONAL
+    )
+  endif()
   install(
     TARGETS
       pose_landmarker_component
@@ -905,7 +909,7 @@ if(TARGET MediaPipe::MediaPipe)
   )
   rclcpp_components_register_node(
     pose_landmarker_component
-    PLUGIN "pose_landmarker::PoseLandmarkerComponent"
+    PLUGIN "oasis_perception::PoseLandmarkerComponent"
     EXECUTABLE pose_landmarker_component_node
   )
 endif()
