@@ -7,8 +7,8 @@ continues to run in shadow mode.
 
 ## Operator experience
 
-A future client requests a session. It can keep that request alive while
-you place the boxcar by hand or drive it over the checkerboard with the
+The [one-shot clearance client](train-clear.md) requests a session. It can
+keep that request alive while you place the boxcar by hand or drive it over the checkerboard with the
 usual PS5 controls. In positioning, manual ownership and mappings stay in
 effect. The request alone never reserves the motor.
 
@@ -214,17 +214,18 @@ python3 oasis_control/integration/isolated_traction.py
   fault, stale feedback, supervision expiry and an explicit E-stop.
   These are simulation timings. No Station hardware was exercised.
 
-## Future activation checklist
+## Activation checklist
 
 **Live activation requires explicit authorization.** The default launch
-does not load the following policy. No arm, lap or study client is included.
+does not load the following policy. The clearance runner is opt-in.
+No lap or study client is included.
 
 1. With the rails disconnected, build the reviewed `oasis_msgs` and
    `oasis_control` revisions on Station and the client/recorder using the
    project build scripts. Run the checks above. Confirm the installed
    bridge and MCU watchdog, direction ordering, fault flags and ADC
    freshness on disconnected output before considering a powered run.
-2. Start the future independent supervisor and driver in standby, with
+2. Start the independent supervisor and driver in standby, with
    Fast DDS and synchronized clocks. Have them create their publishers
    without sending commands. Check
    `ros2 topic info /oasis/station/traction_command --verbose` at Station.
@@ -236,9 +237,9 @@ does not load the following policy. No arm, lap or study client is included.
    Pass a private, one-run ROS parameter file to its process with
    `--ros-args --params-file /absolute/path/to/policy.yaml`, preserving the
    normal node name, namespace, remappings and motor polarity. For the
-   project launch description, append that file path to the existing
-   conductor Node's `parameters` list in `add_conductor_manager` for the
-   approved launch. Never start a second conductor. The following template
+   project launch description, set `OASIS_TRACTION_POLICY` to the absolute
+   parameter file path in that launch environment. Only the conductor
+   receives it. Never start a second conductor. The following template
    deliberately has a disabled switch and empty identities.
 
 ```yaml
