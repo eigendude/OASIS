@@ -36,6 +36,21 @@ def _parser() -> argparse.ArgumentParser:
         prog="train", description=__doc__
     )
     commands: Any = parser.add_subparsers(dest="action", required=True)
+    for role in ("test", "supervise"):
+        experiment: argparse.ArgumentParser = commands.add_parser(
+            role, help="Stand by for one supervised checkerboard clearance"
+        )
+        experiment.add_argument("experiment", choices=("clear",))
+        experiment.add_argument(
+            "--mode", choices=("disconnected", "live"), required=True
+        )
+        experiment.add_argument("--approval", required=True, type=Path)
+        if role == "test":
+            experiment.add_argument("--motor", required=True)
+            experiment.add_argument("--wagon", required=True)
+            experiment.add_argument(
+                "--data-dir", type=Path, default="~/train-data/experiments/clear"
+            )
     commands.add_parser("estop", help="Engage the latched Station emergency stop")
     for action in ("start", "stop", "status"):
         command: argparse.ArgumentParser = commands.add_parser(
@@ -162,6 +177,11 @@ def _start(root: Path, args: argparse.Namespace) -> None:
 
 
 def _run(args: argparse.Namespace) -> None:
+    if args.action in ("test", "supervise"):
+        from oasis_control.nodes.clear_experiment import run
+
+        run(args)
+        return
     if args.action == "estop":
         from oasis_control.ros.train_estop import engage
 

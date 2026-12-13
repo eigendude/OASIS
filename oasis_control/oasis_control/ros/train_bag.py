@@ -29,6 +29,7 @@ from rosidl_runtime_py.utilities import get_message
 from std_msgs.msg import String
 
 from oasis_control.ros.train_topics import capture_topics
+from oasis_control.train.clear import COMMAND
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
 from oasis_control.train.topics import STATUS
@@ -41,7 +42,7 @@ RECEIPT: str = "/oasis/observation/receipt"
 class TrainBag:
     """Use SQLite WAL and synchronous, uncached writes for crash recovery."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, experiment: bool = False) -> None:
         self.writer: rosbag2_py.SequentialWriter = rosbag2_py.SequentialWriter()
         self.writer.open(
             rosbag2_py.StorageOptions(
@@ -53,6 +54,8 @@ class TrainBag:
             rosbag2_py.ConverterOptions("", ""),
         )
         self.topics: dict[str, str] = capture_topics()
+        if experiment:
+            self.topics[COMMAND] = "oasis_msgs/msg/TractionCommand"
         self.counts: dict[str, int] = dict.fromkeys(self.topics, 0)
         for topic, name in {**self.topics, RECEIPT: "std_msgs/msg/String"}.items():
             self.writer.create_topic(
@@ -61,8 +64,11 @@ class TrainBag:
                 )
             )
 
-    def write(self, topic: str, raw: bytes, info: MessageInfo) -> None:
-        received_ns: int = time.time_ns()
+    def write(
+        self, topic: str, raw: bytes, info: MessageInfo, received_ns: int | None = None
+    ) -> None:
+        if received_ns is None:
+            received_ns = time.time_ns()
         self.writer.write(topic, raw, received_ns)
         # The SQLite storage plugin retains only one timestamp. Keep DDS
         # metadata next to the native record, even for headerless Bool samples
@@ -115,6 +121,8 @@ def read_bag(path: Path) -> Iterator[Record]:
             else:
                 if pending is not None:
                     yield pending
+                if topic == COMMAND and topic not in classes:
+                    classes[COMMAND] = get_message("oasis_msgs/msg/TractionCommand")
                 if topic == STATUS and topic not in classes:
                     raise RuntimeError("Rebuild oasis_msgs to read TractionStatus")
                 message: dict[str, Any] = message_to_ordereddict(

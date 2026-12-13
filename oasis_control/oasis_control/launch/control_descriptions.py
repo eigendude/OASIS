@@ -8,6 +8,8 @@
 #
 ################################################################################
 
+import os
+
 from launch.launch_description import LaunchDescription
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
@@ -144,7 +146,14 @@ class ControlDescriptions:
             executable=f"{mcu_node}_manager_telemetrix",
             name=f"{mcu_node}_manager_telemetrix_{host_id}",
             output="screen",
-            parameters=[{"motor_voltage_reversed": motor_voltage_reversed}],
+            parameters=[
+                {"motor_voltage_reversed": motor_voltage_reversed},
+                *(
+                    [os.environ["OASIS_TRACTION_POLICY"]]
+                    if os.environ.get("OASIS_TRACTION_POLICY")
+                    else []
+                ),
+            ],
             remappings=[
                 (f"{mcu_node}_state", f"{host_id}/{mcu_node}_state"),
                 ("analog_readings", f"{mcu_node}/analog_readings"),

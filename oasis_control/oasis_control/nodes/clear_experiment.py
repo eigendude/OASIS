@@ -1,0 +1,443 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Two independent foreground roles for a single supervised clearance."""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import time
+import uuid
+from collections.abc import Callable
+from contextlib import nullcontext
+from pathlib import Path
+from types import FrameType
+from typing import Any
+
+import rclpy
+from rclpy.node import Node
+from rclpy.parameter import parameter_value_to_python
+from rclpy.parameter_client import AsyncParameterClient
+from rclpy.qos import QoSProfile
+from rclpy.qos import ReliabilityPolicy
+from rclpy.serialization import deserialize_message
+from rclpy.signals import SignalHandlerOptions
+from rclpy.subscription import MessageInfo
+from rclpy.task import Future
+from rosidl_runtime_py.convert import message_to_ordereddict
+from rosidl_runtime_py.utilities import get_message
+
+from oasis_control.nodes.clear_recording import POST_NS
+from oasis_control.nodes.clear_recording import PRE_NS
+from oasis_control.nodes.clear_recording import ClearRecording
+from oasis_control.ros.traction_client import TractionClient
+from oasis_control.ros.train_topics import capture_topics
+from oasis_control.train import session
+from oasis_control.train import topics
+from oasis_control.train.clear import COMMAND
+from oasis_control.train.clear import REQUIRED
+from oasis_control.train.clear import TARGET
+from oasis_control.train.clear import WAIT_NS
+from oasis_control.train.clear import Clearance
+from oasis_control.train.clear import Request
+from oasis_control.train.initialization import ZERO_VOLTS
+from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.record import Record
+from oasis_control.train.record import encode
+from oasis_msgs.msg import TractionStatus
+
+
+# Check all deadlines at least every 10 ms under a responsive executor
+POLL: float = 0.01
+
+
+class Participant:
+    """An approved pair shares only native observations and Station decisions."""
+
+    def __init__(
+        self,
+        node: Node,
+        supervising: bool,
+        mode: str,
+        approval: Path,
+        recording: ClearRecording | None = None,
+        prefix: str = "",
+    ) -> None:
+        self.node: Node = node
+        self.prefix: str = prefix
+        self.last_board: int = 0
+        self.last_output: int = 0
+        self.supervising: bool = supervising
+        self.mode: str = mode
+        self.approval: Path = approval
+        self.recording: ClearRecording | None = recording
+        self.began: int = time.monotonic_ns()
+        self.identity: str = ""
+        self.approved: str = ""
+        self.role: Clearance | None = None
+        self.last: tuple[Any, ...] = ()
+        self.reason: str = ""
+        self.stopped: int = 0
+        self.status: TractionStatus | None = None
+        self.client: TractionClient = TractionClient(
+            node, self._status, prefix + "/oasis/station"
+        )
+        self.parameters: AsyncParameterClient | None = None
+        self.pending: Future[Any] | None = None
+        self.expected: dict[str, Any] = {}
+        self.status_gid: str = ""
+        self.decisions: dict[int, tuple[int, int]] = {}
+        self.next_check: int = 0
+        self.zero_requested: bool = False
+        self.zero_measured: bool = False
+        self.visible: bool = False
+        qos: QoSProfile = QoSProfile(
+            depth=256, reliability=ReliabilityPolicy.BEST_EFFORT
+        )
+        for topic, name in {
+            **capture_topics(),
+            COMMAND: "oasis_msgs/msg/TractionCommand",
+        }.items():
+            if self.recording or topic in REQUIRED:
+                cls: type[Any] = get_message(name)
+                node.create_subscription(
+                    cls,
+                    prefix + topic,
+                    self._listener(topic, cls),
+                    10 if topic == topics.STATUS else qos,
+                    raw=True,
+                )
+
+    def _status(self, msg: TractionStatus) -> None:
+        self.status = msg
+
+    def event(self, kind: str, **values: Any) -> None:
+        if self.recording:
+            self.recording.event(kind, **values)
+        else:
+            print(
+                encode({"received_ns": time.time_ns(), "event": kind, **values}),
+                flush=True,
+            )
+
+    def _listener(
+        self, topic: str, cls: type[Any]
+    ) -> Callable[[bytes, MessageInfo], None]:
+        def receive(raw: bytes, info: MessageInfo) -> None:
+            now: int = time.monotonic_ns()
+            wall: int = time.time_ns()
+            if self.recording:
+                self.recording.observe(topic, raw, info, wall)
+            if topic not in REQUIRED or not self.role:
+                return
+            data: dict[str, Any] = message_to_ordereddict(deserialize_message(raw, cls))
+            source: int = int(info.get("source_timestamp") or 0)
+            gid: Any = info.get("publisher_gid")
+            writer: str = bytes(gid["data"]).hex() if gid else ""
+            if topic == topics.STATUS and writer != self.status_gid:
+                self.role.stop("unexpected_conductor")
+                return
+            if self.stopped:
+                if not 0 <= wall - source < FRESH_NS:
+                    return
+                if topic == topics.CHECKERBOARD:
+                    self.last_board = now + FRESH_NS - (wall - source)
+                    self.visible = data["data"]
+                if topic == topics.STATUS:
+                    self.last_output = now + FRESH_NS - (wall - source)
+                    self.zero_requested = not (
+                        data["session"]
+                        or data["permitted"]
+                        or data["requested_voltage"]
+                        or data["limited_voltage"]
+                        or data["ramped_voltage"]
+                        or data["duty_cycle"]
+                    )
+                    self.zero_measured = (
+                        data["feedback_fresh"]
+                        and abs(data["measured_voltage"]) <= ZERO_VOLTS
+                    )
+                return
+            if topic == topics.STATUS and data["writer_gid"] == self.identity:
+                expected: tuple[int, int] | None = self.decisions.pop(
+                    data["sequence"], None
+                )
+                if expected and (
+                    now >= expected[1]
+                    or data["operation"] != expected[0]
+                    or not data["accepted"]
+                ):
+                    self.role.stop(
+                        data["reason"]
+                        if not data["accepted"]
+                        else "invalid_acknowledgment"
+                    )
+            self.role.observe(Record(topic, wall, data, source, publisher=writer), now)
+            if topic == topics.STATUS and not self.role.reason:
+                current: tuple[Any, ...] = tuple(
+                    data[k]
+                    for k in (
+                        "epoch",
+                        "session",
+                        "permitted",
+                        "phase",
+                        "owner",
+                        "owner_id",
+                    )
+                )
+                if current != self.last:
+                    self.last = current
+                    if self.recording and data["phase"] == "ready":
+                        self.recording.trigger()
+                    self.event(
+                        "station",
+                        **{
+                            k: data[k]
+                            for k in (
+                                "epoch",
+                                "session",
+                                "permitted",
+                                "phase",
+                                "owner",
+                                "owner_id",
+                                "prompt",
+                                "stop_reason",
+                            )
+                        },
+                    )
+
+        return receive
+
+    def _standby(self, now: int) -> None:
+        if now - self.began >= WAIT_NS:
+            self.reason = "standby_timeout"
+            return
+        if now < self.next_check:
+            return
+        # Poll discovery at 5 Hz only before any lease is created
+        self.next_check = now + 200_000_000
+        endpoints: dict[str, str] = {
+            bytes(p.endpoint_gid).hex(): p.node_name
+            for p in self.node.get_publishers_info_by_topic(self.prefix + COMMAND)
+        }
+        if not self.identity:
+            matches: list[str] = [
+                gid for gid, name in endpoints.items() if name == self.node.get_name()
+            ]
+            if len(matches) != 1:
+                return
+            self.identity = matches[0]
+            self.event(
+                "standby",
+                gid=self.identity,
+                mode=self.mode,
+                role="supervisor" if self.supervising else "driver",
+            )
+        if self.approved and not self.approval.exists():
+            self.reason = "approval_withdrawn"
+            return
+        if not self.approval.exists() or now - self.began < PRE_NS:
+            return
+        line: str = self.approval.read_text().strip()
+        fields: list[str] = line.split()
+        if len(fields) != 4 or fields[:2] != ["clear", self.mode]:
+            raise ValueError("Expected approval for this exact experiment and mode")
+        driver, supervisor = fields[2:]
+        if (
+            self.identity != (supervisor if self.supervising else driver)
+            or set(endpoints) != {driver, supervisor}
+            or self.node.count_publishers(self.prefix + topics.STATUS) != 1
+            or self.client.publisher.get_subscription_count() < 1
+        ):
+            raise ValueError("Check both approved writers and the single Station")
+        # Verify the read-only policy on the actual status writer before acquiring
+        (endpoint,) = self.node.get_publishers_info_by_topic(
+            self.prefix + topics.STATUS
+        )
+        gid: str = bytes(endpoint.endpoint_gid).hex()
+        if not self.parameters:
+            self.status_gid = gid
+            self.approved = line
+            self.expected = {
+                "autonomy.enabled": True,
+                "autonomy.driver_gid": driver,
+                "autonomy.supervisor_gid": supervisor,
+                "autonomy.max_voltage": TARGET,
+                "autonomy.acceleration": 1.0,
+                "autonomy.deceleration": 2.0,
+                "autonomy.settle_seconds": 2.0,
+                "use_sim_time": False,
+            }
+            self.parameters = AsyncParameterClient(
+                self.node,
+                endpoint.node_namespace.rstrip("/") + "/" + endpoint.node_name,
+            )
+        if self.status_gid != gid or line != self.approved:
+            raise ValueError("Approval or conductor changed during verification")
+        if self.pending is None:
+            if self.parameters.services_are_ready():
+                self.pending = self.parameters.get_parameters(list(self.expected))
+            return
+        if not self.pending.done():
+            return
+        response: Any = self.pending.result()
+        values: list[Any] = [parameter_value_to_python(v) for v in response.values]
+        if values != list(self.expected.values()):
+            raise ValueError("Station policy does not match this clearance")
+        if (
+            not self.status
+            or not self.status.enabled
+            or not self.status.feedback_fresh
+            or self.status.driver_fault
+            or self.status.estop
+            or self.status.session
+            or (self.supervising and self.status.permitted)
+        ):
+            raise ValueError("Expected idle, enabled, healthy Station")
+        self.role = Clearance(self.supervising, driver, supervisor, now)
+        self.approved = line
+        self.event("approved", driver=driver, supervisor=supervisor, mode=self.mode)
+
+    def _send(self, request: Request) -> None:
+        deadline: int = time.monotonic_ns() + FRESH_NS
+        sequence: int = self.client.send(
+            request.operation, request.token, request.voltage
+        )
+        self.decisions[sequence] = (request.operation, deadline)
+
+    def step(self) -> None:
+        now: int = time.monotonic_ns()
+        if self.stopped:
+            return
+        if self.recording and self.recording.error:
+            self.reason = "recorder_failure"
+        if not self.reason and not self.role:
+            self._standby(now)
+        if self.role:
+            if any(now >= deadline for _, deadline in self.decisions.values()):
+                self.role.stop("decision_timeout")
+            if (
+                not self.approval.exists()
+                or self.approval.read_text().strip() != self.approved
+            ):
+                self.reason = "approval_withdrawn"
+            if self.reason:
+                self.role.stop(self.reason)
+            for request in self.role.tick(time.monotonic_ns()):
+                self._send(request)
+            self.reason = self.role.reason
+        if self.reason:
+            self.stop(self.reason)
+
+    def stop(self, reason: str) -> None:
+        if self.stopped:
+            return
+        self.stopped = time.monotonic_ns()
+        self.reason = reason
+        if self.role:
+            self.role.stop(reason)
+            for request in self.role.tick(self.stopped):
+                self._send(request)
+        if self.recording:
+            self.recording.trigger()
+        self.event("stop", reason=reason)
+
+    def finish(self) -> None:
+        if time.monotonic_ns() >= self.last_board:
+            self.visible = False
+        if time.monotonic_ns() >= self.last_output:
+            self.zero_requested = self.zero_measured = False
+        if self.recording:
+            self.recording.settings.update(
+                zero_requested=self.zero_requested,
+                measured_near_zero=self.zero_measured,
+                board_visible=self.visible,
+            )
+            self.recording.finish(self.reason)
+        self.event(
+            "finished",
+            reason=self.reason,
+            zero_requested=self.zero_requested,
+            measured_near_zero=self.zero_measured,
+            board_visible=self.visible,
+            physical_rest="unobserved",
+        )
+
+
+def run(args: argparse.Namespace) -> None:
+    supervising: bool = args.action == "supervise"
+    approval: Path = args.approval.expanduser().absolute()
+    if approval.exists():
+        raise ValueError("Choose an unused approval path before starting either role")
+    interrupted: str = ""
+
+    def signal_handler(number: int, frame: FrameType | None) -> None:
+        nonlocal interrupted
+        interrupted = signal.Signals(number).name
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal_handler)
+    with rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO):
+        role_name: str = "supervisor" if supervising else "driver"
+        node: Node = Node(
+            "train_clear_" + role_name + "_" + uuid.uuid4().hex[:8],
+            start_parameter_services=False,
+        )
+        try:
+            with (
+                nullcontext(None)
+                if supervising
+                else session.recording(args.data_dir.expanduser().resolve())
+            ) as path:
+                recording: ClearRecording | None = None
+                if path:
+                    print(path, flush=True)
+                    recording = ClearRecording(
+                        path,
+                        {
+                            "purpose": "clear",
+                            "mode": args.mode,
+                            "motor_ids": [args.motor],
+                            "wagons_in_order": [args.wagon],
+                            "direction": "left",
+                        },
+                    )
+                participant: Participant | None = None
+                try:
+                    participant = Participant(
+                        node, supervising, args.mode, approval, recording
+                    )
+                    while not participant.stopped:
+                        rclpy.spin_once(node, timeout_sec=POLL)
+                        if interrupted:
+                            participant.reason = interrupted
+                        participant.step()
+                finally:
+                    if participant:
+                        try:
+                            participant.stop("runtime_error")
+                            while time.monotonic_ns() - participant.stopped < POST_NS:
+                                rclpy.spin_once(node, timeout_sec=POLL)
+                        finally:
+                            participant.finish()
+                    elif recording:
+                        recording.finish("initialization_error")
+                if (
+                    participant.reason != "checkerboard_clear"
+                    or not participant.zero_requested
+                    or not participant.zero_measured
+                    or not participant.visible
+                ):
+                    raise RuntimeError(
+                        "Clearance unverified. Inspect both role logs and the recording"
+                    )
+        finally:
+            node.destroy_node()
