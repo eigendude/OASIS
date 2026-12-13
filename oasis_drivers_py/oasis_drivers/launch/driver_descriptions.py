@@ -412,13 +412,26 @@ class DriverDescriptions:
                     parameters=[
                         {
                             "pose_image.ffmpeg.cv_bridge_target_format": "rgb8",
-                            "pose_image.ffmpeg.encoder": "h264_vaapi",
-                            "pose_image.ffmpeg.vaapi_rgb_conversion": True,
+                            # Allow one depth frame at 30 Hz for pose matching
+                            "presentation_delay_ms": 33,
+                            "pose_image.ffmpeg.max_b_frames": 0,
+                            "pose_image.ffmpeg.encoder": encoder,
+                            "pose_image.ffmpeg.encoder_av_options": options,
+                            "pose_image.ffmpeg.vaapi_rgb_conversion": encoder
+                            == "h264_vaapi",
                         }
                     ],
                     extra_arguments=[{"use_intra_process_comms": True}],
                 )
-                for resolution in ("sd", "hd")
+                for resolution, encoder, options in (
+                    (
+                        "sd",
+                        "libx264",
+                        "preset:ultrafast,tune:zerolatency,x264-params:threads=4",
+                    ),
+                    # Depth 1 returns each packet before the next frame arrives
+                    ("hd", "h264_vaapi", "async_depth:1"),
+                )
             )
 
     #
