@@ -215,3 +215,28 @@ def test_timeout_and_b_during_confirmation() -> None:
     rig.station._on_peripheral_input(_input_message([_button("b")]))
     assert rig.station.estop
     rig.stopped("estop")
+
+
+def test_positioning_failure_supersedes_old_manual_stop() -> None:
+    rig: Rig = Rig()
+    rig.control.stop_reason = "controller_timeout"
+    rig.reserve()
+    signal: Placement = Placement()
+    signal.observe(True, rig.ns + 1, b"camera", rig.ns, rig.ns)
+    assert signal.last_fault == "placement_future"
+    rig.control.tick(
+        replace(
+            rig.sample(), signal_faults=signal.faults, signal_reason=signal.last_fault
+        )
+    )
+    assert not rig.control.permitted and not rig.control.session
+    assert rig.control.stop_reason == rig.policy.events[-1].reason == "placement_future"
+    assert not rig.motor.pwm
+
+
+def test_pending_supervisor_expiry_retains_cause_after_late_heartbeat() -> None:
+    rig: Rig = Rig()
+    rig.reserve()
+    rig.control.tick(rig.sample(251))
+    assert not rig.send(Op.HEARTBEAT)
+    assert rig.control.stop_reason == "supervision_timeout"

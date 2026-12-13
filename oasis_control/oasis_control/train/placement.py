@@ -33,6 +33,7 @@ class Placement:
 
     def __init__(self) -> None:
         self.faults: int = 0
+        self.last_fault: str = ""
         self.reset()
 
     def reset(self) -> None:
@@ -55,8 +56,16 @@ class Placement:
             or (self._writer and self._writer != writer)
             or (self._deadline and not self.fresh(now_ns))
         ):
-            self._count = self._deadline = 0
             self.faults += 1
+            if age < 0:
+                self.last_fault = "placement_future"
+            elif age >= FRESH_NS or (self._deadline and not self.fresh(now_ns)):
+                self.last_fault = "placement_stream_timeout"
+            elif not any(writer) or (self._writer and self._writer != writer):
+                self.last_fault = "placement_writer"
+            else:
+                self.last_fault = "placement_out_of_order"
+            self._count = self._deadline = 0
         if not valid:
             return
         self._source = source_ns

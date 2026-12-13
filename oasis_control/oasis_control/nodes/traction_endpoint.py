@@ -158,8 +158,10 @@ class TractionEndpoint:
             now,
             wall,
             inhibit,
-            self.motor.motor_fault_count + self.placement.faults,
+            self.motor.motor_fault_count,
             unavailable,
+            self.placement.faults,
+            self.placement.last_fault,
         )
 
     def _receive(self, msg: TractionCommand, info: MessageInfo) -> None:

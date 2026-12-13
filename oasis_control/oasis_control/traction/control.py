@@ -107,6 +107,9 @@ class Observation:
     faults: int = 0
     # Transient gate prevents admission and terminates an exclusive lease
     unavailable: str = ""
+    # Keep input interruptions distinct from driver and ADC faults
+    signal_faults: int = 0
+    signal_reason: str = ""
 
 
 class Control:
@@ -162,6 +165,8 @@ class Control:
         """Revoke a request. Only a reserved owner can affect motor output."""
         active: bool = self.exclusive
         pending: bool = bool(self.session)
+        if pending or self.permitted:
+            self.stop_reason = reason
         self.session = ""
         self.epoch = secrets.token_hex(16)
         self._permit = self._heartbeat = self._setpoint = 0
@@ -231,6 +236,8 @@ class Control:
                 return "clock_jump"
             if state.faults != previous.faults:
                 return "hardware_fault"
+            if state.signal_faults != previous.signal_faults:
+                return state.signal_reason or "signal_fault"
         if self.permitted and state.now_ns >= self._permit:
             return "supervision_timeout"
         if not self.session:
