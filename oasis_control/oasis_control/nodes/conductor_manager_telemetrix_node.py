@@ -120,7 +120,7 @@ class ConductorManagerNode(rclpy.node.Node):
     A ROS node that manages a LEGO train power conductor's conductor.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, restart_inhibited: bool = True) -> None:
         """
         Initialize resources.
         """
@@ -175,6 +175,8 @@ class ConductorManagerNode(rclpy.node.Node):
             report_traction=self._publish_traction_state,
             limits=load_limits(self),
         )
+        if restart_inhibited:
+            self._station_input.engage_estop("unclean or unknown startup")
         self._traction: TractionEndpoint = TractionEndpoint(
             self, self._station_input, self._station_manager
         )
@@ -376,9 +378,10 @@ class ConductorManagerNode(rclpy.node.Node):
         self._station_input.check_command_timeout()
         self._traction.tick()
 
-    def cancel_traction(self) -> None:
-        self._traction.control.revoke("shutdown")
+    def cancel_traction(self) -> bool:
+        idle: bool = self._station_input.shutdown()
         self._traction.publish()
+        return idle and not self._station_manager.motor_fault
 
     def _on_checkerboard_status(
         self, checkerboard_status_msg: BoolMsg, info: rclpy.subscription.MessageInfo

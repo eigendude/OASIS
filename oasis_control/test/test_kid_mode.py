@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 import rclpy.node
@@ -69,7 +70,9 @@ def _make_station_input(
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
     if initialize:
-        assert station_input.initialize()
+        # Separate setup and the first neutral report even on coarse clocks
+        with patch("time.time_ns", return_value=time.time_ns() - 1_000_000):
+            assert station_input.initialize()
     station_input._on_peripheral_input(_input_message())
     return station_input, park_mode, station_manager
 

@@ -112,6 +112,7 @@ class StationInput:
 
         # MCU configuration spins ROS callbacks before the watchdog is running
         self._ready: bool = False
+        self._started_ns: int = 0
 
         # Initialize input state
         self._report_stamps: dict[str, int] = {}
@@ -211,8 +212,28 @@ class StationInput:
 
     def initialize(self) -> bool:
         self.output.initialize()
+        self._started_ns = time.time_ns()
+        self._report_stamps.clear()
+        self.manual.neutral.clear()
         self._ready = True
         return True
+
+    def shutdown(self) -> bool:
+        """Stop even a manual owner. Only an idle, clear exit can be clean."""
+        idle: bool = (
+            self._ready
+            and not self.estop
+            and not self.control.session
+            and not self.control.permitted
+            and not self.output.request
+            and not self.output.magnitude
+        )
+        self._ready = False
+        try:
+            self.control.revoke("shutdown")
+        finally:
+            self.output.stop()
+        return idle
 
     @property
     def hold_speed(self) -> bool:
@@ -289,6 +310,7 @@ class StationInput:
         frame_ns: int = stamp.sec * 10**9 + stamp.nanosec
         if (
             not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
+            or published_ns <= self._started_ns
             or frame_ns <= self._last_scene_stamp_ns
         ):
             return
@@ -341,7 +363,8 @@ class StationInput:
         # always stop, but must report B released before it can clear a stop
         if b_down:
             if address not in self._b_held and (
-                not self._estop or (not self._b_held and previously_seen)
+                not self._estop
+                or (self._ready and not self._b_held and previously_seen)
             ):
                 if self._estop:
                     self._estop = False
@@ -365,6 +388,7 @@ class StationInput:
         previous_stamp: int = self._report_stamps.get(address, 0)
         if (
             not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
+            or stamp_ns <= self._started_ns
             or stamp_ns <= previous_stamp
         ):
             self.manual.reason = "stale_or_duplicate"
