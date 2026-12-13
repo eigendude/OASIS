@@ -49,3 +49,16 @@ def test_narrow_handle_and_dim_end() -> None:
     # A narrow specular highlight beats the true edge on a single row
     frame[302:312, 360:372, 1:] = 84
     assert locate(frame, 413) in (407, 408)
+
+
+def test_partial_exit_with_reflecting_end_face() -> None:
+    frame: np.ndarray = np.full((480, 640, 3), 3, np.uint8)
+    # A dim near-side corner and a separate reflective end face share
+    # the same stripe. A moving corner must still be followed immediately.
+    for x in (60, 60, 80, 60):
+        frame.fill(3)
+        frame[285:400, :x, 1:] = 32
+        frame[330:350, :x] = 0
+        for level in (0, 28, 50, 0):
+            frame[303:328, x + 7 : x + 15, 1:] = level
+            assert locate(frame, 60) in (x - 1, x)

@@ -53,6 +53,16 @@ def locate(image: np.ndarray, previous: int) -> int | None:
         (lower[:-6] - lower[6:])[None, :], np.ones((1, 9), np.uint8)
     )[0]
     score *= 1 + 0.5 * np.clip(support / np.maximum(drop, 6), 0, 1)
+    # On a partial exit the end face can add a second bright peak.
+    # Check five rows eight pixels higher. Allow three pixels of tilt
+    # either way, preserving the original scanline for localization.
+    upper: np.ndarray = image[PANEL_ROW - 10 : PANEL_ROW - 5, :, 1:].mean(axis=(0, 2))
+    upper = cv2.GaussianBlur(upper[None, :], (7, 1), 1.4)[0]
+    continuation: np.ndarray = cv2.dilate(
+        (upper[:-6] - upper[6:])[None, :], np.ones((1, 7), np.uint8)
+    )[0]
+    # Weight the upper gradient with the same six-level noise floor
+    score *= np.maximum(continuation, 6)
     indices = indices[valid[indices - 3]]
     for raw in indices[np.argsort(-score[indices - 3])]:
         x: int = int(raw)
