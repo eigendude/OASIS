@@ -102,7 +102,7 @@ class Circuit(Trial):
         self.status.update(requested_voltage=2.55, limited_voltage=2.55)
         assert self.plan.view.away and not self.role.reason, self.role.reason
 
-    def approach(self) -> None:
+    def travel(self) -> None:
         self.leave()
         for a, b in [
             (0.15, 0.09),
@@ -114,6 +114,9 @@ class Circuit(Trial):
             self.currents(a, b)
             for _ in range(52):
                 self.frame()
+
+    def approach(self) -> None:
+        self.travel()
         for x in (545, 524, 493, 460, 425):
             self.front = x
             self.frame()
@@ -265,8 +268,7 @@ def test_far_cutout_does_not_advance_section() -> None:
             )
 
 
-@pytest.mark.parametrize("supervising", [False, True])
-def test_dock_only(supervising: bool) -> None:
+def start_dock(supervising: bool) -> Circuit:
     t = Circuit(supervising)
     t.plan = Dock("camera")
     t.role = Clearance(supervising, DRIVER, SUPERVISOR, t.now, t.plan)
@@ -274,6 +276,12 @@ def test_dock_only(supervising: bool) -> None:
     t.rear = None
     t.data[topics.CHECKERBOARD]["data"] = True
     t.start()
+    return t
+
+
+@pytest.mark.parametrize("supervising", [False, True])
+def test_dock_only(supervising: bool) -> None:
+    t = start_dock(supervising)
     for x in (532, 502, 471, 438, 398, 378, 346):
         t.front = x
         t.frame()
@@ -293,3 +301,55 @@ def test_dock_only(supervising: bool) -> None:
     t.plan.agreed = True
     t.frame()
     assert t.role.reason == "docked"
+
+
+@pytest.mark.parametrize("supervising", [False, True])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "edge_lost",
+        "unexpected_board",
+        "forward_no_progress",
+        "possible_contact_loss",
+        "missed_arrival",
+        "camera_timeout",
+        "outside_approach",
+    ],
+)
+def test_interrupted_dock(supervising: bool, reason: str) -> None:
+    t = start_dock(supervising)
+    if reason == "edge_lost":
+        t.front = None
+    if reason == "unexpected_board":
+        t.data[topics.CHECKERBOARD]["data"] = False
+    if reason == "possible_contact_loss":
+        # The platform advanced slightly before losing load on run 06.
+        t.front = 528
+        t.currents(0.123, 0.049)
+    if reason == "missed_arrival":
+        for x in (500, 460, 420, 380, 340, 301, 290):
+            t.front = x
+            t.frame()
+    if reason == "outside_approach":
+        t.front = 560
+    for _ in range(50):
+        if t.role.reason:
+            break
+        t.frame(MOTION if reason == "camera_timeout" else "")
+    assert t.role.reason == reason
+    assert not t.plan.vote
+    assert t.frame() == []
+
+
+def test_station_reentry_is_not_a_crossing() -> None:
+    t = Circuit()
+    t.travel()
+    # The leading rail on run 05 entered Station, but never hid the board.
+    for x in (585, 570, 556, 542, 544):
+        t.front = x
+        t.frame()
+    assert t.plan.entered and not t.plan.hold
+    t.front = None
+    assert all(not req.voltage for req in t.frame())
+    assert t.role.reason == "edge_lost"
+    assert not t.plan.vote
