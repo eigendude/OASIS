@@ -91,10 +91,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     "-framework AppKit" "-framework Foundation")
 
   set(camera_plist "${CMAKE_CURRENT_SOURCE_DIR}/src/camera/avfoundation/Info.plist")
-  add_library(avfoundation_node STATIC src/nodes/AvFoundationCameraNode.cpp)
+  add_library(avfoundation_node SHARED src/nodes/AvFoundationCameraNode.cpp)
   target_link_libraries(avfoundation_node PUBLIC camera_publication avfoundation_capture)
+  add_library(avfoundation_camera_component SHARED src/nodes/AvFoundationCameraComponent.cpp)
+  target_link_libraries(avfoundation_camera_component PRIVATE
+    avfoundation_node rclcpp_components::component)
+  rclcpp_components_register_nodes(avfoundation_camera_component
+    "OASIS::ROS::AvFoundationCameraComponent")
+  install(TARGETS avfoundation_node avfoundation_camera_component LIBRARY DESTINATION lib)
+
   add_executable(avfoundation_camera src/cli/avfoundation_camera.cpp)
-  target_link_libraries(avfoundation_camera PRIVATE avfoundation_node)
+  target_link_libraries(avfoundation_camera PRIVATE
+    avfoundation_node rclcpp_components::component_manager)
   target_link_options(avfoundation_camera PRIVATE
     "LINKER:-sectcreate,__TEXT,__info_plist,${camera_plist}")
   set_property(TARGET avfoundation_camera APPEND PROPERTY LINK_DEPENDS "${camera_plist}")

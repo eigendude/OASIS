@@ -14,7 +14,7 @@ using namespace std::chrono_literals;
 
 AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loader,
                                                const rclcpp::NodeOptions& options)
-  : Node("avfoundation_camera", options)
+  : Node(NAME, options)
 {
   if (get_parameter("use_sim_time").as_bool())
     throw std::invalid_argument("AVFoundation acquisition requires use_sim_time=false");

@@ -1,9 +1,17 @@
 # MacBook camera
 
-On macOS 14 or newer, the drivers launch starts one `avfoundation_camera`
-process for the resolved host ID `macbook`. The existing hostname normalization
-also maps `Office-MacBook-Pro.local` to that host. Topics and the calibration
-service use the resolved zone, currently `/oasis/macbook`.
+On macOS 14 or newer, the MacBook drivers launch starts
+`avfoundation_camera --container` as `/oasis/perception_container_macbook`.
+It loads the AVFoundation webcam component. The perception launch loads
+the C++ Metal pose landmarker and pose renderer into the same process.
+The host keeps the camera session and macOS event loop on the main
+thread. Inference and rendering each have their own ROS executor.
+
+The webcam publishes 1920×1080 BGR images at 15 fps. Both local consumers
+use ROS intra-process delivery. Kodi receives the rendered RGB image over
+raw image transport. Camera topics and calibration use the resolved zone,
+currently `/oasis/macbook`. The existing hostname normalization also maps
+`Office-MacBook-Pro.local` to the MacBook.
 
 ## Build and run
 
@@ -21,7 +29,8 @@ cd "${OASIS_DIRECTORY}"
 colcon build --merge-install --packages-select oasis_msgs
 source install/local_setup.bash
 colcon build --merge-install --packages-select oasis_home oasis_drivers_cpp \
-  oasis_drivers_py oasis_perception_cpp oasis_perception_py --cmake-args -DBUILD_TESTING=ON
+  oasis_drivers_py oasis_perception_cpp oasis_perception_py oasis_visualization \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 source install/setup.bash
 
 export FASTDDS_DEFAULT_PROFILES_FILE="$(ros2 pkg prefix --share oasis_drivers_py)/fastdds.xml"
@@ -32,10 +41,14 @@ ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/macboo
 ```
 
 Stop the standalone process with Ctrl+C before starting the normal launch.
+Start the native runtime once. It starts both the driver and perception
+launchers. To check composition from a second sourced terminal, run
+`ros2 component list /oasis/perception_container_macbook`. The list should
+include `avfoundation_camera`, `demo_pose_macbook` and `webcam_pose_renderer`.
 
-```bash
-ros2 launch oasis_drivers_py drivers_launch.py
-```
+For camera-only diagnostics, `ros2 launch oasis_drivers_py drivers_launch.py`
+starts the same container with just the webcam. CPU and memory measurements
+by PID include every component currently loaded into that process.
 
 The executable contains `NSCameraUsageDescription` in its Mach-O
 `__TEXT,__info_plist` section. It runs as an ordinary linker-signed, ad-hoc

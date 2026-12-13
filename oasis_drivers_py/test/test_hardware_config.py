@@ -16,10 +16,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
+from unittest.mock import patch
 
 import pytest
 from launch.launch_description import LaunchDescription
-from launch_ros.actions import Node
 
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.config import CameraImplementation
@@ -208,7 +208,7 @@ def test_hosts_without_driver_hardware_are_empty(host_id: str) -> None:
     assert hardware.power_meter is None
 
 
-def test_macbook_alias_launches_one_dedicated_camera(
+def test_macbook_alias_hosts_one_camera_in_perception_container(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -223,14 +223,23 @@ def test_macbook_alias_launches_one_dedicated_camera(
     generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
         "generate_launch_description"
     ]
-    node: Mock = Mock(wraps=Node)
-    monkeypatch.setattr("oasis_drivers.launch.driver_descriptions.Node", node)
-    generate()
+    prefix: str = "oasis_drivers.launch.driver_descriptions"
+    with (
+        patch(f"{prefix}.HOST_ID", config.HOST_ID),
+        patch(f"{prefix}.Node") as standalone,
+        patch(f"{prefix}.ComposableNode") as component,
+        patch(f"{prefix}.ComposableNodeContainer") as container,
+    ):
+        generate()
 
+    assert all(
+        call.kwargs["executable"] != "avfoundation_camera"
+        for call in standalone.call_args_list
+    )
     for executable in ("room_observer", "microphone"):
         launches: list[Mapping[str, Any]] = [
             item.kwargs
-            for item in node.call_args_list
+            for item in standalone.call_args_list
             if item.kwargs["executable"] == executable
         ]
         assert len(launches) == 1 and launches[0]["respawn"]
@@ -239,15 +248,19 @@ def test_macbook_alias_launches_one_dedicated_camera(
             assert launches[0]["remappings"] == [("microphone", "macbook/microphone")]
         else:
             assert launches[0]["arguments"][0] == "macbook"
-
-    cameras: list[Mapping[str, Any]] = [
-        call.kwargs
-        for call in node.call_args_list
-        if call.kwargs.get("executable") == "avfoundation_camera"
-    ]
-    assert len(cameras) == 1
-    assert cameras[0]["namespace"] == "/oasis/macbook"
-    params: dict[str, Any] = cameras[0]["parameters"][0]
+    container.assert_called_once()
+    host: Mapping[str, Any] = container.call_args.kwargs
+    assert host["namespace"] == "oasis"
+    assert host["name"] == "perception_container_macbook"
+    assert host["executable"] == "avfoundation_camera"
+    assert host["arguments"] == ["--container"]
+    assert host["composable_node_descriptions"] == [component.return_value]
+    component.assert_called_once()
+    camera: Mapping[str, Any] = component.call_args.kwargs
+    assert camera["namespace"] == "/oasis/macbook"
+    assert camera["plugin"] == "OASIS::ROS::AvFoundationCameraComponent"
+    assert camera["extra_arguments"] == [{"use_intra_process_comms": True}]
+    params: dict[str, Any] = camera["parameters"][0]
     assert (params["width"], params["height"], params["fps"]) == (1920, 1080, 15)
     assert params["device_uid"] == ""
     assert params["frame_id"] == "camera_link"

@@ -22,9 +22,10 @@ The [Full model](https://storage.googleapis.com/mediapipe-models/pose_landmarker
 has SHA-256 `5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1`.
 
 On the MacBook the Heavy model, face and hands run on Metal. The
-landmarker and renderer share
-`/oasis/perception_container_macbook`. Both subscribe to the 1920×1080
-BGR frames on `/oasis/macbook/image_raw`. Kodi consumes the RGB overlay
+[AVFoundation webcam](../../../docs/macbook-camera.md), landmarker and
+renderer share `/oasis/perception_container_macbook`. The latter two
+receive 1920×1080 BGR frames on `/oasis/macbook/image_raw` through ROS
+intra-process delivery. Kodi consumes the RGB overlay
 on `/oasis/macbook/demo/macbook/pose_image` using raw image transport.
 A custom Fast DDS SHM transport needs room for multiple 6,220,800-byte
 frames. The native MacBook profile uses a 32 MiB segment.
