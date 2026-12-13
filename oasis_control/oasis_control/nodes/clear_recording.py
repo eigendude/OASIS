@@ -15,14 +15,17 @@ from __future__ import annotations
 import multiprocessing as mp
 import os
 import signal
+import sqlite3
 import time
 from collections import deque
+from contextlib import closing
 from multiprocessing.context import SpawnProcess
 from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 from pathlib import Path
 from queue import Full
 from typing import Any
+from typing import cast
 
 from rclpy.subscription import MessageInfo
 
@@ -70,14 +73,68 @@ def _write(
     os.nice(10)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    bag: TrainBag = TrainBag(path / "telemetry", experiment=True, motion=motion)
-    try:
+    # Bound the time-critical part to one durable SQLite transaction per
+    # batch. Serializing every receipt and syncing twice per sample while
+    # the train is running competes with the Pi's independent lease writers.
+    spool: Path = path / "capture.sqlite3"
+    spool.touch(mode=0o600, exist_ok=False)
+    with closing(sqlite3.connect(spool)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute(
+            "CREATE TABLE samples(topic TEXT, payload BLOB, received INTEGER, "
+            "source INTEGER, arrival INTEGER, publisher BLOB, sequence TEXT)"
+        )
         ready.set()
-        # The writer starts before standby and up to five minutes of positioning.
         idle = 360 + CAMPAIGN_STANDBY_NS / 1e9
         while (batch := queue.get(timeout=idle)) is not None:
-            for item in batch:
-                bag.write(*item)
+            with db:
+                db.executemany(
+                    "INSERT INTO samples VALUES(?,?,?,?,?,?,?)",
+                    (_sample(*item) for item in batch),
+                )
+    # Convert only after stop and post-roll. Preserve the spool on every
+    # interruption, including failed conversion or a sample count mismatch.
+    materialize(spool, path / "telemetry", motion)
+
+
+def _sample(
+    topic: str, raw: bytes, info: MessageInfo, received: int
+) -> tuple[Any, ...]:
+    gid: Any = info.get("publisher_gid")
+    return (
+        topic,
+        raw,
+        received,
+        info.get("source_timestamp"),
+        info.get("received_timestamp"),
+        bytes(gid["data"]) if gid else None,
+        info.get("publication_sequence_number"),
+    )
+
+
+def materialize(spool: Path, destination: Path, motion: bool) -> None:
+    """Convert committed raw batches to the native bag without any publishers."""
+    bag: TrainBag = TrainBag(destination, experiment=True, motion=motion)
+    try:
+        with closing(
+            sqlite3.connect(spool.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as db:
+            for topic, payload, received, source, arrival, gid, sequence in db.execute(
+                "SELECT * FROM samples ORDER BY rowid"
+            ):
+                info: MessageInfo = cast(
+                    MessageInfo,
+                    {
+                        "source_timestamp": source,
+                        "received_timestamp": arrival,
+                        "publisher_gid": {"data": gid} if gid is not None else None,
+                        "publication_sequence_number": (
+                            int(sequence) if sequence is not None else None
+                        ),
+                    },
+                )
+                bag.write(topic, payload, info, received)
     finally:
         bag.close()
 
@@ -210,3 +267,4 @@ class ClearRecording:
         shadow: Path = self.path / "shadow"
         shadow.mkdir()
         replay(self.path, shadow, Thresholds(), 0, 0)
+        (self.path / "capture.sqlite3").unlink()
