@@ -368,3 +368,41 @@ def test_unexplained_zero_still_ends_batch() -> None:
     assert rig.frame() == [Request(Op.WITHDRAW, "boot")]
     assert rig.role.reason == "unexpected_zero"
     assert not rig.frame()
+
+
+@pytest.mark.parametrize(
+    "source,receipt,wall,valid",
+    [
+        (170_063, 170_000, 170_400, True),
+        (171_000, 170_000, 171_000, True),
+        (171_001, 170_000, 172_000, False),
+        (170_063, 170_000, 170_010, False),
+        (250_020, 250_000, 250_500, False),
+        (170_000, 170_000, 317_000, False),
+        (67_010, 66_999, 67_050, False),
+    ],
+)
+def test_remote_motion_publication_clock(
+    source: int, receipt: int, wall: int, valid: bool
+) -> None:
+    rig: Trip = Trip()
+    rig.launch()
+    previous: int = rig.plan.view.stamp
+    frame: int = previous + 67_000_000
+    data: str = json.dumps(
+        {"stamp_ns": frame, "x": 400, "mm": 40, "fingerprint": 19, "recording": True}
+    )
+    rec: Record = Record(
+        MOTION,
+        previous + wall * 1000,
+        {"data": data},
+        previous + source * 1000,
+        previous + receipt * 1000,
+        "camera",
+    )
+    result: str = rig.plan.view.update(rec, rec.received_ns, True)
+    assert result == ("" if valid else "invalid_camera_stream")
+    if valid:
+        assert rig.plan.view.until == frame + 250_000_000
+    else:
+        assert rig.plan.view.stamp == previous

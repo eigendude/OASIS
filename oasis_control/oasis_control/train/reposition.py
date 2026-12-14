@@ -25,6 +25,9 @@ from oasis_control.train.record import Record
 
 
 MOTION: str = "/oasis/station/boxcar_motion"
+# MP publishes metadata and Station receives it on different host clocks.
+# Limit inversions to 1 ms. Exposure and receipt are both on Station.
+MAX_PUBLICATION_SKEW_NS: int = 1_000_000
 # Fixed targets in V for the station bridge. Reduce downhill overrun and
 # leave 50 mV below the measured envelope on the uphill command. Feedback
 # has an independent cutoff and no failure can raise either target.
@@ -77,7 +80,9 @@ class View:
             if (
                 rec.publisher != self.writer
                 or type(stamp) is not int
-                or not self.stamp < stamp <= source <= receipt <= rec.received_ns
+                or not self.stamp < stamp <= receipt <= rec.received_ns
+                or not stamp <= source <= rec.received_ns
+                or source - receipt > MAX_PUBLICATION_SKEW_NS
                 or rec.received_ns - stamp >= FRESH_NS
                 or type(crc) is not int
                 or crc == self.crc
