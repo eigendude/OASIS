@@ -134,3 +134,28 @@ def test_abandoned_campaign_drops_unused_permission() -> None:
     assert not control.limits.enabled
     assert not control.limits.driver and not control.limits.supervisor
     assert not endpoint._expire_standby(101)
+
+
+def test_motion_arriving_during_sweep() -> None:
+    p = Participant.__new__(Participant)
+    p.required = REPOSITION_INPUTS
+    p.stopped = 0
+    p.role = Mock(reason="")
+    p.role.plan.view.until = 250_000_000
+    sub = Mock()
+    p._inputs = (sub,)
+    sub.handle.take_message.side_effect = [
+        (b"frame", {"received_timestamp": 230_000_000}),
+        None,
+    ]
+    with patch("time.monotonic_ns", return_value=200_000_000):
+        p._check_arrival()
+    sub.handle.take_message.assert_not_called()
+    with patch("time.monotonic_ns", return_value=249_000_000):
+        p._check_arrival()
+        p._check_arrival()
+        p.role.reason = "operator_estop"
+        p._check_arrival()
+    assert sub.handle.take_message.call_count == 2
+    sub.callback.assert_called_once_with(b"frame", {"received_timestamp": 230_000_000})
+    assert p.role.plan.view.until == 250_000_000

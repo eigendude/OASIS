@@ -201,6 +201,8 @@ class Participant:
         until: int = time.monotonic_ns() + int(POLL * 1e9)
         for index in range(len(self.required)):
             self._take_ready(index)
+            if index == 0:
+                self._check_arrival()
             if self.role and self.role.reason and not self.stopped:
                 return
 
@@ -221,10 +223,31 @@ class Participant:
             ):
                 break
 
+        self._check_arrival()
+
+    def _check_arrival(self) -> None:
+        # The wait set is a snapshot. A frame can arrive during the sweep,
+        # especially while processing a burst of manual reports. Check once
+        # without sleeping before declaring an exposure gap. Keep FIFO order
+        # and all ordinary callback, source and previous-receipt checks.
+        if (
+            self.required[0] != MOTION
+            or self.stopped
+            or not self.role
+            or self.role.reason
+            or not self.role.plan
+            or self.role.plan.view.until - time.monotonic_ns() > 30_000_000
+        ):
+            return
+        self._take(self._inputs[0])
+
     def _take_ready(self, index: int) -> bool:
         if not self._wait.is_ready("subscription", index):
             return False
-        sub: Subscription[Any] = self._inputs[index]
+        return self._take(self._inputs[index])
+
+    @staticmethod
+    def _take(sub: Subscription[Any]) -> bool:
         pair: Any = sub.handle.take_message(sub.msg_type, True)
         if pair is None:
             return False
