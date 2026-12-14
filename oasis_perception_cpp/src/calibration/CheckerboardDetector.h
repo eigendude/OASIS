@@ -80,6 +80,9 @@ struct CheckerboardDetectorOptions
 
   //! Require alternating luminance including the outer row and column.
   bool checkCells{false};
+
+  //! Divide by local background for large, unevenly lit prints in SB mode
+  bool correctShading{false};
 };
 
 /*!

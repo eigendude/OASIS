@@ -182,3 +182,42 @@ TEST(CheckerboardDetector, RejectCoveredOuterSquareEvenWithAllInnerCorners)
   EXPECT_FALSE(detection.found);
   EXPECT_TRUE(detection.corners.empty());
 }
+
+TEST(CheckerboardDetector, ShadingCorrectionUsesCurrentCellsAndOriginalPixelCoordinates)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  options.checkCells = true;
+  options.correctShading = true;
+  const CheckerboardDetector detector{options};
+
+  // Project the fixture's 72 pixel squares onto the Station grid at half
+  // that pitch and vary the illumination across the board by almost 10x.
+  cv::Mat image;
+  cv::resize(CreateCheckerboardImage(8, 6), image, {}, 0.5, 0.5, cv::INTER_AREA);
+  for (int y = 0; y < image.rows; ++y)
+  {
+    for (int x = 0; x < image.cols; ++x)
+    {
+      auto& intensity = image.at<unsigned char>(y, x);
+      intensity = intensity == 0 ? 2 : static_cast<unsigned char>(12 + 100 * x / image.cols);
+    }
+  }
+  const cv::Mat original = image.clone();
+  const auto clear = detector.Detect(image);
+  ASSERT_TRUE(clear.found);
+  ASSERT_EQ(clear.corners.size(), 48U);
+  EXPECT_EQ(cv::countNonZero(original != image), 0);
+
+  // Either order is legal. First inner corners are two pitches from the edges.
+  const auto limits = cv::boundingRect(clear.corners);
+  EXPECT_NEAR(limits.x, 72, 2);
+  EXPECT_NEAR(limits.y, 72, 2);
+  EXPECT_NEAR(limits.width, 7 * 36, 3);
+  EXPECT_NEAR(limits.height, 5 * 36, 3);
+
+  // Hide just the center of the outside black cell, leaving inner corners
+  image(cv::Rect{43, 43, 22, 22}).setTo(cv::Scalar{28});
+  EXPECT_FALSE(detector.Detect(image).found);
+  EXPECT_FALSE(detector.Detect(cv::Mat::zeros(image.size(), CV_8UC1)).found);
+  EXPECT_TRUE(detector.Detect(original).found);
+}

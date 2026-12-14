@@ -152,6 +152,9 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     assert any(
         p.name == "check_cells" and p.value.bool_value for p in detector.parameters
     )
+    assert any(
+        p.name == "correct_shading" and p.value.bool_value for p in detector.parameters
+    )
     assert "image:=station/sd/image_raw" in detector.remap_rules
     for topic in ("checkerboard_status", "checkerboard_detection"):
         assert f"{topic}:=station/{topic}" in detector.remap_rules

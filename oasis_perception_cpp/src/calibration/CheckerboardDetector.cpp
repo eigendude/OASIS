@@ -22,6 +22,33 @@ constexpr int SUBPIX_MAX_ITERATIONS = 30;
 
 // Required epsilon, in pixels, for cornerSubPix optimizer convergence
 constexpr double SUBPIX_EPSILON = 0.001;
+
+// Map the local mean to 100 of 255. White cells at twice the mean
+// retain headroom. Zero denominators yield zero in CV_8U.
+constexpr double MEAN_LEVEL = 100.0;
+
+// Locate a large print at half resolution. A projected Station square
+// spans roughly 32 SD pixels. Smooth sensor noise, then estimate lighting
+// over a square so the estimate cannot follow individual dark cells.
+cv::Mat CorrectShading(const cv::Mat& image, cv::Mat& background)
+{
+  cv::Mat small;
+  cv::pyrDown(image, small);
+
+  // One pixel at half resolution, well inside a printed square
+  cv::GaussianBlur(small, small, {5, 5}, 1.0);
+
+  // Estimate only the slow variation on a coarser grid. Each sample
+  // covers eight SD pixels. Four such samples span a nominal square.
+  const cv::Size coarse{std::max(1, small.cols / 4), std::max(1, small.rows / 4)};
+  cv::resize(small, background, coarse, 0, 0, cv::INTER_AREA);
+  cv::GaussianBlur(background, background, {}, 4.0);
+  cv::resize(background, background, small.size());
+
+  cv::divide(small, background, small, MEAN_LEVEL);
+  return small;
+}
+
 // OpenCV can extrapolate the last inner corner over an obstruction.
 // Check actual square interiors, including the outer ring. Use contrast
 // relative to the print so changing the room LEDs does not set a fixed
@@ -103,13 +130,22 @@ CheckerboardDetection CheckerboardDetector::Detect(const cv::Mat& grayImage) con
 
   const cv::Size patternSize{m_options.checkerboardWidth, m_options.checkerboardHeight};
 
+  cv::Mat background;
   if (m_options.useSbDetector)
   {
     int flags = 0;
     if (m_options.normalizeImage)
       flags |= cv::CALIB_CB_NORMALIZE_IMAGE;
 
-    detection.found = cv::findChessboardCornersSB(grayImage, patternSize, detection.corners, flags);
+    const cv::Mat search =
+        m_options.correctShading ? CorrectShading(grayImage, background) : grayImage;
+    detection.found = cv::findChessboardCornersSB(search, patternSize, detection.corners, flags);
+    if (detection.found && !background.empty())
+    {
+      // pyrDown samples even input pixels, including for odd image sizes
+      for (auto& corner : detection.corners)
+        corner *= 2.0F;
+    }
   }
   else
   {
@@ -135,11 +171,21 @@ CheckerboardDetection CheckerboardDetector::Detect(const cv::Mat& grayImage) con
       cv::cornerSubPix(grayImage, detection.corners, subpixWindowSize, subpixZeroZone, criteria);
     }
   }
-  if (detection.found && m_options.checkCells &&
-      !CellsVisible(grayImage, patternSize, detection.corners))
+  if (detection.found && m_options.checkCells)
   {
-    detection.found = false;
-    detection.corners.clear();
+    // Validate all cells on the same exposure at original resolution.
+    // Never infer visibility from the previous frame or from corners alone.
+    cv::Mat corrected;
+    if (!background.empty())
+    {
+      cv::resize(background, background, grayImage.size());
+      cv::divide(grayImage, background, corrected, MEAN_LEVEL);
+    }
+    if (!CellsVisible(corrected.empty() ? grayImage : corrected, patternSize, detection.corners))
+    {
+      detection.found = false;
+      detection.corners.clear();
+    }
   }
   return detection;
 }

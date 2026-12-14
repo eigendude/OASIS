@@ -86,6 +86,9 @@ constexpr bool DEFAULT_USE_SB_DETECTOR = true;
 // Require actual contrast in the outer squares as well as the inner corners.
 constexpr std::string_view CHECK_CELLS_PARAMETER = "check_cells";
 
+// Use a local brightness reference for large prints under changing lights
+constexpr std::string_view CORRECT_SHADING_PARAMETER = "correct_shading";
+
 // ROS parameter: "refine_corners"
 // Type: bool
 // Default: true
@@ -253,6 +256,7 @@ CheckerboardDetectorNode::CheckerboardDetectorNode(rclcpp::Node& node)
                                         DEFAULT_IMAGE_TRANSPORT.data());
   m_node.declare_parameter<bool>(PUBLISH_DEBUG_IMAGE_PARAMETER.data(), DEFAULT_PUBLISH_DEBUG_IMAGE);
   m_node.declare_parameter<bool>(CHECK_CELLS_PARAMETER.data(), false);
+  m_node.declare_parameter<bool>(CORRECT_SHADING_PARAMETER.data(), false);
   m_node.declare_parameter<bool>(USE_SB_DETECTOR_PARAMETER.data(), DEFAULT_USE_SB_DETECTOR);
   m_node.declare_parameter<bool>(REFINE_CORNERS_PARAMETER.data(), DEFAULT_REFINE_CORNERS);
   m_node.declare_parameter<int64_t>(PROCESSING_INTERVAL_PARAMETER.data(),
@@ -293,6 +297,7 @@ bool CheckerboardDetectorNode::Initialize()
   options.checkerboardWidth = static_cast<int>(checkerboardWidth);
   options.checkerboardHeight = static_cast<int>(checkerboardHeight);
   m_node.get_parameter(CHECK_CELLS_PARAMETER.data(), options.checkCells);
+  m_node.get_parameter(CORRECT_SHADING_PARAMETER.data(), options.correctShading);
   m_node.get_parameter(USE_SB_DETECTOR_PARAMETER.data(), options.useSbDetector);
   m_node.get_parameter(REFINE_CORNERS_PARAMETER.data(), options.refineCorners);
   m_node.get_parameter(ADAPTIVE_THRESH_PARAMETER.data(), options.adaptiveThresh);
