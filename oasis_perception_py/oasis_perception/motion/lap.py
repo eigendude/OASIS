@@ -32,11 +32,10 @@ def front(image: np.ndarray) -> int | None:
     delta: np.ndarray = ridge - outside
     strength: np.ndarray = np.minimum(delta, 50).mean(axis=0)
     strength[(delta > 8).sum(axis=0) < 5] = -1
-    picks: np.ndarray = np.flatnonzero(strength >= 10)
-    if not picks.size:
-        return None
-    peak: int = int(picks[-1])
-    return int(x[max(0, peak - 15) + strength[max(0, peak - 15) : peak + 1].argmax()])
+    # A weaker ridge on the body can enter the crop to the right of
+    # the moving rail. Rank the entire band before deciding on a peak.
+    peak: int = int(strength.argmax())
+    return int(x[peak]) if strength[peak] >= 10 else None
 
 
 class LapPanel(Panel):

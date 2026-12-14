@@ -26,3 +26,14 @@ def test_rail_and_wall_cable() -> None:
                 a[i, j - 6 : j + 7, 1:] = level
             found = front(a)
             assert found is not None and abs(found - x) <= 4
+
+
+def test_approach_with_reflection_on_body() -> None:
+    # The weaker body reflection in B01 was about 90 px behind the rail.
+    frame: np.ndarray = np.full((480, 640, 3), 7, np.uint8)
+    for x, level in ((496, 48), (585, 22)):
+        for row in range(360, 432):
+            col: int = x + round((row - 394) * (x - 320) / 600)
+            frame[row, col - 6 : col + 7, 1:] = level
+    found: int | None = front(frame)
+    assert found is not None and abs(found - 496) <= 4
