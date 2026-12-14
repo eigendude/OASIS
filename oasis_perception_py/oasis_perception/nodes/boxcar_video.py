@@ -333,7 +333,10 @@ def main() -> None:
                     CompressedImage,
                     args.topic + "/image_raw/compressed",
                     image,
-                    qos_profile_sensor_data,
+                    # SD is a reliable publisher on this host. Best effort
+                    # dropped locally even when the matching detector result
+                    # and CameraInfo both arrived. Bound the queue as for raw.
+                    QUEUE,
                 )
             else:
                 images = node.create_subscription(
