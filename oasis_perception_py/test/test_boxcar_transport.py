@@ -33,3 +33,24 @@ def test_native_station_jpeg() -> None:
         decode_jpeg(payload[:-1], FORMAT, (480, 640))
     with pytest.raises(ValueError):
         decode_jpeg(b"\xff\xd8\xff\xd9", FORMAT, (480, 640))
+
+
+def test_archive_preserves_order_and_drains() -> None:
+    from oasis_perception.motion.archive import Archive
+
+    done: list[int] = []
+    with Archive() as writer:
+        writer.submit(lambda: done.append(1))
+        writer.submit(lambda: done.append(2))
+    assert done == [1, 2]
+
+
+def test_archive_reports_write_failure() -> None:
+    from oasis_perception.motion.archive import Archive
+
+    def broken() -> None:
+        raise OSError("disk")
+
+    with pytest.raises(RuntimeError, match="archive write failed"):
+        with Archive() as writer:
+            writer.submit(broken)

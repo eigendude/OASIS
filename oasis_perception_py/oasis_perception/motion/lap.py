@@ -42,8 +42,9 @@ class LapPanel(Panel):
     """An absent edge is normal off camera. Keep recording every exposure."""
 
     def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
-        reading = super().sample(stamp, pixels)
-        leading: int | None = front(self.view.rectify(pixels))
+        registered: np.ndarray = self.view.rectify(pixels)
+        reading = self._measure(stamp, pixels, registered)
+        leading: int | None = front(registered)
         # First column with enough pixels to verify a trailing stripe.
         reading["exit_mm"] = self.view.panel_xyz(35, PANEL_ROW)[0]
         reading.update(

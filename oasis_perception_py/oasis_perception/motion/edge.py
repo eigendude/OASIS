@@ -93,7 +93,12 @@ class Panel:
 
     def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
         """Expose source ns, x in px and mm, and a repeated-frame check."""
-        edge: int | None = locate(self.view.rectify(pixels), self.x)
+        return self._measure(stamp, pixels, self.view.rectify(pixels))
+
+    def _measure(
+        self, stamp: int, pixels: np.ndarray, registered: np.ndarray
+    ) -> dict[str, int | float | None]:
+        edge: int | None = locate(registered, self.x)
         if edge is not None:
             self.x = edge
         wall = self.view.panel_xyz(edge, PANEL_ROW) if edge is not None else None

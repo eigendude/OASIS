@@ -21,12 +21,14 @@ from typing import cast
 import cv2
 import numpy as np
 import rclpy
+from oasis_perception.motion.archive import Archive
 from oasis_perception.motion.boxcar import SideView
 from oasis_perception.motion.edge import Panel
 from oasis_perception.motion.lap import LapPanel
 from rclpy.node import Node
 from rclpy.publisher import Publisher
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.subscription import MessageInfo
 from rclpy.subscription import Subscription
 from rosidl_runtime_py.convert import message_to_ordereddict
 from sensor_msgs.msg import CameraInfo
@@ -66,6 +68,11 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--topic", default=TOPIC)
+    parser.add_argument(
+        "--retain-all",
+        action="store_true",
+        help="Keep native frames throughout the bounded clip, including idle time",
+    )
     parser.add_argument(
         "--jpeg",
         action="store_true",
@@ -168,7 +175,7 @@ def main() -> None:
                 tracker = (LapPanel if args.lap else Panel)(view, args.seed)
             (root / "intrinsics.json").write_text(json.dumps(camera) + "\n")
 
-    def image(msg: Image | CompressedImage) -> None:
+    def image(msg: Image | CompressedImage, delivery: MessageInfo) -> None:
         nonlocal last, longest, count
         receipt: int = time.time_ns()
         if not camera:
@@ -178,15 +185,14 @@ def main() -> None:
             raise ValueError("Unexpected camera frame or timestamp")
         path: Path = root / f"{stamp}.jpg"
         pixels: np.ndarray
+        payload: bytes | None = None
         if isinstance(msg, CompressedImage):
-            payload: bytes = bytes(msg.data)
+            payload = bytes(msg.data)
             pixels = decode_jpeg(
                 payload,
                 msg.format,
                 (cast(int, camera["height"]), cast(int, camera["width"])),
             )
-            if path.write_bytes(payload) != len(payload):
-                raise OSError("Short camera frame write")
         else:
             if (
                 msg.encoding != "bgr8"
@@ -196,33 +202,87 @@ def main() -> None:
                 raise ValueError("Unexpected frame geometry or encoding")
             pixels = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)
             pixels = pixels[:, : msg.width * 3].reshape(msg.height, msg.width, 3)
-            if not cv2.imwrite(str(path), pixels, [cv2.IMWRITE_JPEG_QUALITY, 97]):
-                raise OSError("Could not write camera frame")
+        decoded: int = time.time_ns()
+        observed: int = decoded
+        sent: int = decoded
+        line: str = ""
+        remove: list[int] = []
+        archive.check()
         if tracker and motion:
             reading: dict[str, int | float | None] = tracker.sample(stamp, pixels)
-            if not triggered:
-                history.append(stamp)
-                # Keep five seconds before the first READY transition
-                while history[0] < stamp - 5 * NS:
-                    (root / f"{history.popleft()}.jpg").unlink()
+            observed = time.time_ns()
             reading["recording"] = triggered
-            trace.write(json.dumps(reading) + "\n")
-            trace.flush()
-            motion.publish(String(data=json.dumps(reading, allow_nan=False)))
+            line = json.dumps(reading, allow_nan=False)
+            motion.publish(String(data=line))
+            sent = time.time_ns()
+            if not triggered and not args.retain_all:
+                history.append(stamp)
+                while history[0] < stamp - 5 * NS:
+                    remove.append(history.popleft())
+        published: int = int(delivery.get("source_timestamp") or 0)
+        arrival: int = int(delivery.get("received_timestamp") or 0)
+        depth: int = archive.pending.qsize()
+
+        def persist() -> None:
+            if payload is not None:
+                if path.write_bytes(payload) != len(payload):
+                    raise OSError("Short camera frame write")
+            elif not cv2.imwrite(str(path), pixels, [cv2.IMWRITE_JPEG_QUALITY, 97]):
+                raise OSError("Could not write camera frame")
+            for old in remove:
+                (root / f"{old}.jpg").unlink()
+            if line:
+                trace.write(line + "\n")
+                trace.flush()
+            writer.writerow((stamp, receipt))
+            stream.flush()
+            timings.writerow(
+                (
+                    "image",
+                    stamp,
+                    published,
+                    arrival,
+                    receipt,
+                    decoded,
+                    observed,
+                    sent,
+                    time.time_ns(),
+                    depth,
+                )
+            )
+
+        archive.submit(persist)
         if last:
             longest = max(longest, stamp - last)
         last = stamp
         count += 1
-        writer.writerow((stamp, receipt))
-        stream.flush()
         if count == 1 or count % 150 == 0:
             print(count, stamp, "max gap ms", longest / 1e6, flush=True)
 
-    def detection(msg: CheckerboardDetection) -> None:
+    def detection(msg: CheckerboardDetection, delivery: MessageInfo) -> None:
         nonlocal latest_result
         latest_result = msg.header.stamp.sec * NS + msg.header.stamp.nanosec
-        # Keep native stamps even when delivery precedes the camera callback
-        detections.write(json.dumps(message_to_ordereddict(msg)) + "\n")
+        receipt: int = time.time_ns()
+        stamp: int = latest_result
+
+        def persist() -> None:
+            detections.write(json.dumps(message_to_ordereddict(msg)) + "\n")
+            timings.writerow(
+                (
+                    "board",
+                    stamp,
+                    delivery.get("source_timestamp"),
+                    delivery.get("received_timestamp"),
+                    receipt,
+                    None,
+                    None,
+                    None,
+                    time.time_ns(),
+                    None,
+                )
+            )
+
+        archive.submit(persist)
 
     def trigger(event: String) -> None:
         nonlocal triggered
@@ -232,7 +292,26 @@ def main() -> None:
     try:
         with (root / "frames.csv").open("x", newline="") as stream, (
             root / "motion.jsonl"
-        ).open("x") as trace, (root / "checkerboard.jsonl").open("x") as detections:
+        ).open("x") as trace, (root / "checkerboard.jsonl").open("x") as detections, (
+            root / "delivery.csv"
+        ).open(
+            "x", newline=""
+        ) as timeline, Archive() as archive:
+            timings = csv.writer(timeline)
+            timings.writerow(
+                (
+                    "channel",
+                    "exposure_ns",
+                    "published_ns",
+                    "dds_ns",
+                    "dispatch_ns",
+                    "decoded_ns",
+                    "tracked_ns",
+                    "motion_sent_ns",
+                    "archived_ns",
+                    "queued",
+                )
+            )
             node.create_subscription(
                 CheckerboardDetection,
                 args.detections,
@@ -262,6 +341,7 @@ def main() -> None:
                 )
             end: float = time.monotonic() + args.seconds
             while time.monotonic() < end and not (root / "stop").exists():
+                archive.check()
                 rclpy.spin_once(node, timeout_sec=0.2)
             # Stop image and motion output before waiting for trailing metadata
             node.destroy_subscription(images)
