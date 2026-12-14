@@ -418,6 +418,7 @@ class DriverDescriptions:
         composable_nodes: list[ComposableNode],
         zone_id: str,
         publish_viridis: bool = False,
+        publish_native_color: bool = False,
     ) -> None:
         device: int | None = kinect_opencl_device()
         method: str = "cpu" if device is None else "opencl"
@@ -428,6 +429,7 @@ class DriverDescriptions:
                 Path(get_package_share_directory("kinect2_bridge")) / "data"
             ),
             "publish_viridis": publish_viridis,
+            "publish_native_color": publish_native_color,
             "depth_method": method,
             "reg_method": method,
         }

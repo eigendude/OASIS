@@ -181,6 +181,11 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
     requests: list[Any] = [
         get_composable_node_load_request(node, LaunchContext()) for node in nodes
     ]
+    bridge: Any = next(r for r in requests if r.node_name == "kinect2_bridge_hallway")
+    assert any(
+        p.name == "publish_native_color" and p.value.bool_value
+        for p in bridge.parameters
+    )
     assert len(requests) == 9
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
         "/oasis/kinect2_bridge_hallway",

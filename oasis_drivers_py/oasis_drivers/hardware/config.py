@@ -132,6 +132,9 @@ class CameraConfig:
     # Publish on-demand Kinect Viridis depth views and the native pose overlay
     publish_viridis: bool = False
 
+    # Requires the Kinect SDK packet listener and image_transport JPEG source
+    publish_native_color: bool = False
+
     def image_size_list(self) -> list[int]:
         """Return the immutable image dimensions in the driver API format"""
 
