@@ -180,6 +180,9 @@ class PerceptionDescriptions:
         input_topic: str,
         input_resolution: str,
         image_transport: str,
+        *,
+        estimate_pose: bool = True,
+        intra_process: bool = False,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
 
@@ -190,13 +193,14 @@ class PerceptionDescriptions:
                     package="apriltag_ros",
                     plugin="AprilTagNode",
                     name=f"apriltag_detector_{system_id}",
+                    extra_arguments=[{"use_intra_process_comms": intra_process}],
                     parameters=[
                         {
                             "image_transport": image_transport,
                             "family": "36h11",
                             "size": 0.2,  # 200 mm tag edge size in meters (250mm total size with black border)
                             "max_hamming": 2,  # Good robustness/performance tradeoff
-                            "pose_estimation_method": "pnp",
+                            "pose_estimation_method": "pnp" if estimate_pose else "",
                             "qos_profile": "sensor_data",
                             #
                             # Tuning parameters

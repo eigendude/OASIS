@@ -1,0 +1,22 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+#pragma once
+
+#include <array>
+#include <string_view>
+
+#include <opencv2/core.hpp>
+
+namespace OASIS::APRILTAG
+{
+// Corners are in detector order, in pixels on the rectified BGR8 image
+void DrawTag(cv::Mat& image,
+             std::string_view family,
+             int id,
+             const std::array<cv::Point2d, 4>& corners);
+} // namespace OASIS::APRILTAG

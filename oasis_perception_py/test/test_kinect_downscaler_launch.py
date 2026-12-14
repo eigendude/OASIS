@@ -186,9 +186,11 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         p.name == "publish_native_color" and p.value.bool_value
         for p in bridge.parameters
     )
-    assert len(requests) == 9
+    assert len(requests) == 11
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
         "/oasis/kinect2_bridge_hallway",
+        "/oasis/apriltag_detector_hallway",
+        "/oasis/hallway/hd/image_annotator",
         "/oasis/hallway/resize_pose_color",
         "/oasis/hallway/sd/depth_pose_renderer",
         "/oasis/hallway/hd/depth_pose_renderer",
@@ -209,3 +211,25 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         "sd/image_depth_viridis",
         "sd/image_depth_rect_viridis",
     ]
+
+    detector: Any = next(
+        r for r in requests if r.node_name == "apriltag_detector_hallway"
+    )
+    assert detector.plugin_name == "AprilTagNode"
+    assert set(detector.remap_rules) == {
+        "camera_info:=hallway/hd/camera_info",
+        "image_rect:=hallway/hd/image_mono_rect",
+        "detections:=hallway/hd/apriltags",
+    }
+    assert any(
+        p.name == "pose_estimation_method" and p.value.string_value == ""
+        for p in detector.parameters
+    )
+    renderer: Any = next(r for r in requests if r.node_name == "image_annotator")
+    assert renderer.plugin_name == "oasis_visualization::ImageAnnotator"
+    assert list(renderer.remap_rules) == ["image:=image_depth_rect_viridis"]
+    for node in (detector, renderer):
+        assert any(
+            p.name == "use_intra_process_comms" and p.value.bool_value
+            for p in node.extra_arguments
+        )

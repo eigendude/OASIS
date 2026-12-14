@@ -6,8 +6,10 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "apriltag/tag_overlay.hpp"
 #include "pose/pose_overlay.hpp"
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -21,6 +23,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <apriltag_msgs/msg/april_tag_detection_array.hpp>
 #include <image_transport/image_transport.hpp>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
@@ -37,9 +40,11 @@ namespace
 // Bound retained HD buffers even if the source overruns the render thread
 constexpr size_t MAX_BUFFERED_IMAGES = 10;
 // Cover the display delay and the grace period at up to 30 pose results/s
-constexpr size_t POSE_HISTORY = 16;
+constexpr size_t OVERLAY_HISTORY = 16;
 // Half of one 15 Hz color interval, for matching independent depth and RGB
-constexpr auto MAX_POSE_LEAD = 34ms;
+constexpr auto MAX_COLOR_LEAD = 34ms;
+// Allow two missed 15 Hz color samples before dropping a tag outline
+constexpr auto MAX_TAG_AGE = 150ms;
 constexpr auto DEMAND_INTERVAL = 200ms;
 
 std::chrono::nanoseconds CaptureTime(const builtin_interfaces::msg::Time& stamp)
@@ -50,11 +55,15 @@ std::chrono::nanoseconds CaptureTime(const builtin_interfaces::msg::Time& stamp)
 
 namespace oasis_visualization
 {
-class DepthPoseRenderer final : public rclcpp::Node
+class ImageAnnotator : public rclcpp::Node
 {
 public:
-  explicit DepthPoseRenderer(const rclcpp::NodeOptions& options)
-    : Node("depth_pose_renderer", options)
+  explicit ImageAnnotator(const rclcpp::NodeOptions& options) : ImageAnnotator(options, true) {}
+
+protected:
+  ImageAnnotator(const rclcpp::NodeOptions& options, bool includeTags)
+    : Node(includeTags ? "image_annotator" : "depth_pose_renderer", options),
+      m_includeTags(includeTags)
   {
     m_confirm = declare_parameter<bool>("confirm_new_pose", false);
     m_maxAge = std::chrono::milliseconds{declare_parameter<int>("max_pose_age_ms", 150)};
@@ -63,12 +72,14 @@ public:
     m_delay = std::chrono::milliseconds{declare_parameter<int>("presentation_delay_ms", 85)};
     if (m_delay < 0ms || m_delay > 250ms)
       throw std::invalid_argument("presentation_delay_ms must be between 0 and 250");
-    m_output = image_transport::create_publisher(*this, "pose_image", rclcpp::QoS(1));
+    m_output = image_transport::create_publisher(*this, includeTags ? "annotated" : "pose_image",
+                                                 rclcpp::QoS(1));
     m_demand = create_wall_timer(DEMAND_INTERVAL, [this] { UpdateSubscriptions(); });
     m_worker = std::thread([this] { RenderFrames(); });
   }
 
-  ~DepthPoseRenderer() override
+public:
+  ~ImageAnnotator() override
   {
     {
       std::lock_guard lock(m_mutex);
@@ -79,6 +90,7 @@ public:
   }
 
 private:
+  using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
   using Image = sensor_msgs::msg::Image;
   using Combined = oasis_msgs::msg::CombinedPoseArray;
   using Poses = oasis_msgs::msg::PoseLandmarksArray;
@@ -93,8 +105,7 @@ private:
 
   struct Overlay
   {
-    std::chrono::nanoseconds stamp;
-    std::string frame;
+    std_msgs::msg::Header header;
     std::vector<OASIS::POSE::Person> people;
   };
 
@@ -107,15 +118,31 @@ private:
         m_images.reset();
         m_poses.reset();
         m_combined.reset();
+        m_tags.reset();
         std::lock_guard lock(m_mutex);
         m_imagesByDeadline.clear();
         m_overlays.clear();
+        m_detections.clear();
         m_pending.reset();
       }
     }
     else if (!m_images)
     {
       const auto qos = rclcpp::QoS(1).best_effort();
+      if (m_includeTags)
+      {
+        m_tags =
+            create_subscription<Tags>("apriltags", qos,
+                                      [this](Tags::ConstSharedPtr msg)
+                                      {
+                                        if (msg->header.frame_id.empty() || msg->detections.empty())
+                                          return;
+                                        std::lock_guard lock(m_mutex);
+                                        m_detections.push_front(std::move(msg));
+                                        if (m_detections.size() > OVERLAY_HISTORY)
+                                          m_detections.pop_back();
+                                      });
+      }
       m_combined = create_subscription<Combined>(
           "combined_pose", qos, [this](Combined::ConstSharedPtr msg) { SavePose(*msg); });
       m_images = create_subscription<Image>(
@@ -160,8 +187,7 @@ private:
       return;
     }
     auto overlay = std::make_shared<Overlay>();
-    overlay->stamp = CaptureTime(message.header.stamp);
-    overlay->frame = message.header.frame_id;
+    overlay->header = message.header;
     auto points = [](const auto& group)
     {
       std::vector<cv::Point2f> result;
@@ -184,12 +210,13 @@ private:
         person.body = points(pose.landmarks);
     }
     std::lock_guard lock(m_mutex);
-    if (m_confirm && !SelectPose(message.header))
+    if (m_confirm && !Closest(m_overlays, message.header, m_maxAge))
     {
       // Require consecutive, distinct captures before drawing a new overlay
-      if (!m_pending || m_pending->frame_id != overlay->frame ||
-          overlay->stamp <= CaptureTime(m_pending->stamp) ||
-          overlay->stamp - CaptureTime(m_pending->stamp) > m_maxAge)
+      const auto stamp = CaptureTime(message.header.stamp);
+      if (!m_pending || m_pending->frame_id != message.header.frame_id ||
+          stamp <= CaptureTime(m_pending->stamp) ||
+          stamp - CaptureTime(m_pending->stamp) > m_maxAge)
       {
         m_pending = message.header;
         return;
@@ -197,21 +224,28 @@ private:
     }
     m_pending.reset();
     m_overlays.push_front(std::move(overlay));
-    if (m_overlays.size() > POSE_HISTORY)
+    if (m_overlays.size() > OVERLAY_HISTORY)
       m_overlays.pop_back();
   }
 
-  std::shared_ptr<const Overlay> SelectPose(const std_msgs::msg::Header& header) const
+  template<typename Ptr>
+  static Ptr Closest(const std::deque<Ptr>& history,
+                     const std_msgs::msg::Header& header,
+                     std::chrono::milliseconds maxAge)
   {
     const auto stamp = CaptureTime(header.stamp);
-    std::shared_ptr<const Overlay> closest;
-    for (const auto& overlay : m_overlays)
+    Ptr closest;
+    auto distance = std::chrono::nanoseconds::max();
+    for (const auto& entry : history)
     {
-      const auto age = stamp - overlay->stamp;
-      if (overlay->frame != header.frame_id || age < -MAX_POSE_LEAD || age > m_maxAge)
+      const auto age = stamp - CaptureTime(entry->header.stamp);
+      if (entry->header.frame_id != header.frame_id || age < -MAX_COLOR_LEAD || age > maxAge)
         continue;
-      if (!closest || std::chrono::abs(age) < std::chrono::abs(stamp - closest->stamp))
-        closest = overlay;
+      if (std::chrono::abs(age) < distance)
+      {
+        closest = entry;
+        distance = std::chrono::abs(age);
+      }
     }
     return closest;
   }
@@ -222,6 +256,7 @@ private:
     {
       Image::UniquePtr image;
       std::shared_ptr<const Overlay> overlay;
+      Tags::ConstSharedPtr tags;
       {
         std::unique_lock lock(m_mutex);
         m_ready.wait(lock, [this] { return m_stopping || !m_imagesByDeadline.empty(); });
@@ -241,7 +276,8 @@ private:
           image = std::move(m_imagesByDeadline.front().image);
           m_imagesByDeadline.pop_front();
         } while (!m_imagesByDeadline.empty() && m_imagesByDeadline.front().due <= now);
-        overlay = SelectPose(image->header);
+        overlay = Closest(m_overlays, image->header, m_maxAge);
+        tags = Closest(m_detections, image->header, MAX_TAG_AGE);
       }
 
       try
@@ -268,16 +304,27 @@ private:
           for (const auto& person : overlay->people)
             OASIS::POSE::DrawPose(pixels, person);
         }
+        if (tags)
+        {
+          for (const auto& tag : tags->detections)
+          {
+            std::array<cv::Point2d, 4> corners;
+            for (size_t i = 0; i < corners.size(); ++i)
+              corners[i] = {tag.corners[i].x, tag.corners[i].y};
+            OASIS::APRILTAG::DrawTag(pixels, tag.family, tag.id, corners);
+          }
+        }
         m_output.publish(std::move(image));
       }
       catch (const std::exception& e)
       {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Depth pose frame skipped: %s",
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Overlay frame skipped: %s",
                              e.what());
       }
     }
   }
 
+  const bool m_includeTags;
   bool m_confirm{false};
   std::optional<std_msgs::msg::Header> m_pending;
   std::chrono::milliseconds m_maxAge{};
@@ -286,14 +333,24 @@ private:
   rclcpp::Subscription<Image>::SharedPtr m_images;
   rclcpp::Subscription<Poses>::SharedPtr m_poses;
   rclcpp::Subscription<Combined>::SharedPtr m_combined;
+  rclcpp::Subscription<Tags>::SharedPtr m_tags;
   rclcpp::TimerBase::SharedPtr m_demand;
   std::mutex m_mutex;
   std::condition_variable m_ready;
   std::deque<BufferedImage> m_imagesByDeadline;
   std::deque<std::shared_ptr<const Overlay>> m_overlays;
+  std::deque<Tags::ConstSharedPtr> m_detections;
   bool m_stopping{false};
   std::thread m_worker;
 };
+
+class DepthPoseRenderer final : public ImageAnnotator
+{
+public:
+  explicit DepthPoseRenderer(const rclcpp::NodeOptions& options) : ImageAnnotator(options, false) {}
+};
 } // namespace oasis_visualization
+
+RCLCPP_COMPONENTS_REGISTER_NODE(oasis_visualization::ImageAnnotator)
 
 RCLCPP_COMPONENTS_REGISTER_NODE(oasis_visualization::DepthPoseRenderer)
