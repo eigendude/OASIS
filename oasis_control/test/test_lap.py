@@ -32,6 +32,7 @@ from oasis_control.train.grant import issue_lap
 from oasis_control.train.grant import purpose_matches
 from oasis_control.train.lap import Dock
 from oasis_control.train.lap import Lap
+from oasis_control.train.lap import LeftDock
 from oasis_control.train.lap import Route
 from oasis_control.train.record import Record
 from oasis_control.train.reposition import MOTION
@@ -393,3 +394,88 @@ def test_dock_rejects_outside_registration(x: int) -> None:
     for _ in range(2):
         assert all(not r.voltage for r in t.frame())
     assert t.role.reason == "unknown_approach_pose"
+
+
+def test_direction_is_pinned(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    g = Grant("12" * 16, 90, "live", DRIVER, SUPERVISOR, "65" * 16, "clear")
+    path = tmp_path / (g.epoch + ".active")
+    issue_lap(tmp_path, g, 20, experiment="dock_left")
+    assert accept(tmp_path, g.epoch, 30, True) == g
+    assert purpose_matches(path, g.line, "dock_left")
+    assert not purpose_matches(path, g.line, "lap")
+    assert not purpose_matches(path, g.line, "reposition")
+    with pytest.raises(ValueError):
+        issue_lap(
+            tmp_path,
+            Grant("13" * 16, 90, "live", DRIVER, SUPERVISOR, "65" * 16, "covered"),
+            20,
+            experiment="dock_left",
+        )
+
+
+def left_start(supervising: bool, x: int = 148) -> Circuit:
+    t = Circuit(supervising)
+    t.plan = LeftDock("camera")
+    t.role = Clearance(supervising, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.rear = x
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    return t
+
+
+@pytest.mark.parametrize("supervising", [False, True])
+def test_reverse_dock(supervising: bool) -> None:
+    t = left_start(supervising)
+    assert t.plan.target == -2.7
+    for i in range(1, 31):
+        v = -i * 0.08
+        t.status.update(
+            phase="running",
+            owner="autonomous",
+            requested_voltage=-2.7,
+            limited_voltage=-2.7,
+            ramped_voltage=v,
+            measured_voltage=0.92 * v,
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        t.frame()
+    assert not t.role.reason
+    for x in (158, 174, 191, 207, 227):
+        t.rear = x
+        t.frame()
+    t.data[topics.CHECKERBOARD]["data"] = False
+    assert all(not r.voltage for r in t.frame())
+    assert t.plan.hold and not t.plan.vote
+    t.status.update(
+        requested_voltage=0,
+        limited_voltage=0,
+        ramped_voltage=0,
+        duty_cycle=0,
+        measured_voltage=0,
+    )
+    for _ in range(30):
+        t.frame()
+    assert t.plan.vote and not t.role.reason
+    t.plan.agreed = True
+    t.frame()
+    assert t.role.reason == "docked"
+
+
+@pytest.mark.parametrize("x", [99, 211, 411, 541])
+def test_unknown_left_start(x: int) -> None:
+    t = left_start(False, x)
+    assert t.role.reason == "unknown_left_pose"
+    assert t.frame() == []
+
+
+def test_left_dock_never_commands_forward() -> None:
+    t = left_start(False)
+    t.status.update(
+        phase="running", owner="autonomous", requested_voltage=2.2, limited_voltage=2.2
+    )
+    assert all(not r.voltage for r in t.frame())
+    assert t.role.reason == "outside_leg_limits"

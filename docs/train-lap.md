@@ -154,3 +154,44 @@ samples. Include the far-feeder dropout and return short of the board.
 [Original Motor 06 recordings](train-motor-06-regression.md) exercise
 the historical anomaly detector. Keep simulation, replay and physical
 completion counts separate.
+
+## Recovery and repeatability
+
+Use the registered landmark and board state together. Inspect the actual
+exposures. A handle, the opposite rail and a clipped panel can all give
+stable but incorrect coordinates. A clear board by itself supplies no
+direction. Match the scene to one of these cases before selecting clients.
+
+| Evidence at rest | Plan | Terminal condition |
+| --- | --- | --- |
+| Visible board, leading platform on the right | lap with clear entry | Positive approach until first occlusion, subject to the calibrated distance guard above |
+| Visible board, verified trailing panel on the left, x 100–210 and X −95 to −35 mm | dock_left with clear entry | Negative approach until first occlusion, requiring at least 5 mm of progress and x ≥215 |
+| Hidden board, actual trailing panel in the covered launch range | lap with covered entry | Single standing circuit and rest votes |
+| Only a front landmark over the board, neither landmark, ambiguous identity, camera timeout or loss of load | No grant | Resolve the cause and re-establish the tracked pose |
+
+For the left approach use `train test dock_left` and
+`train supervise dock_left` with `--campaign-start clear` and the same
+mode, paths and recording options as above. Use
+`issue_lap(inbox, grant, now, experiment="dock_left")` only for those
+clients. The separate purpose record pins sign, writers and entry.
+The −2.70 V target comes from the previous uphill study. The bound is
+five seconds, 1 V/s and the smaller of 110 mm or travel to X +15 mm.
+Loss of camera, wrong direction, invalid measurement, missing progress,
+contact loss or overload stops the attempt. Neither approach counts as
+a circuit. The left approach has been exercised with synthetic inputs
+only. It has no automatic voltage search or follow-on launch.
+
+Re-arm only after both roles verify rest, release is observed, and fresh
+neutral, zero and ownership checks succeed under a new epoch. A grant
+cannot be reused. A stop on a straight outside the calibrated Station
+view is not a local docking pose. Review Hallway and Falcon by exposure
+time, retaining missing frames and separating moved camera epochs.
+
+For offline analysis, use `train.fingerprint.template` with seconds from
+the first visible exposure to first front-platform reentry. Pass exact
+same-stamp meter pairs and fresh signed traction feedback to `Alignment`
+in timestamp order. Its range is central model weight on reference time,
+not a calibrated confidence interval or distance. Drop it on an idle
+pair, invalid reading or gap. It cannot authorize travel or establish
+a checkerboard passage. Compare completed circuits on camera-anchored
+time independently of this electrical fit.

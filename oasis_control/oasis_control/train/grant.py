@@ -136,30 +136,37 @@ def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
     return grant
 
 
-def _purpose(line: str) -> str:
+def _purpose(line: str, experiment: str) -> str:
     # Bind the narrower client plan to every byte of Station's existing
     # envelope, including both writers, camera, admission deadline and boot.
     from oasis_control.train.lap import LAP_NS
+    from oasis_control.train.lap import LEFT_DOCK_V
     from oasis_control.train.lap import RUN_V
     from oasis_control.train.reposition import FORWARD
     from oasis_control.train.reposition import LEG_NS
 
     if line.split()[6:7] == ["clear"]:
+        if experiment == "dock_left":
+            return f"dock-left-v1 clear reverse 1 {LEFT_DOCK_V} {LEG_NS} {line}"
         return f"dock-v2 clear forward 1 {FORWARD} {LEG_NS} {line}"
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 
-def issue_lap(root: Path, grant: Grant, now: int) -> None:
+def issue_lap(root: Path, grant: Grant, now: int, *, experiment: str = "lap") -> None:
     """Publish a single-circuit plan before enabling the pinned clients."""
     private_directory(root)
     Grant.parse(grant.line, grant.epoch, now)
 
+    if experiment not in ("lap", "dock_left") or (
+        experiment == "dock_left" and grant.entry != "clear"
+    ):
+        raise ValueError("Invalid approach direction or start")
     path: Path = root / (grant.epoch + ".lap")
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
         raise FileExistsError("Epoch already authorized")
     with path.open("x", encoding="ascii") as out:
         path.chmod(0o600)
-        out.write(_purpose(grant.line))
+        out.write(_purpose(grant.line, experiment))
     issue(root, grant, now)
 
 
@@ -171,10 +178,11 @@ def purpose_matches(active: Path, line: str, experiment: str) -> bool:
     except FileNotFoundError:
         return experiment == "reposition"
     return (
-        experiment == "lap"
+        experiment in ("lap", "dock_left")
+        and (experiment != "dock_left" or line.split()[6:7] == ["clear"])
         and stat.S_ISREG(info.st_mode)
         and info.st_uid == os.geteuid()
         and not info.st_mode & 0o077
         and info.st_size <= 640
-        and path.read_text(encoding="ascii") == _purpose(line)
+        and path.read_text(encoding="ascii") == _purpose(line, experiment)
     )

@@ -60,6 +60,7 @@ from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.lap import Dock
 from oasis_control.train.lap import Lap
+from oasis_control.train.lap import LeftDock
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
@@ -403,7 +404,7 @@ class Participant:
             if not self.status.enabled:
                 return
             fields = fields[:-2]
-        if self.experiment == "lap" and not local:
+        if self.experiment in ("lap", "dock_left") and not local:
             raise ValueError("Lap requires a single-use local Station grant")
         if local and not purpose_matches(self.approval, line, self.experiment):
             raise ValueError("Grant purpose mismatch")
@@ -499,15 +500,15 @@ class Participant:
             or (self.supervising and self.status.permitted)
         ):
             raise ValueError("Expected idle, enabled, healthy Station")
-        plan: RoundTrip | None = (
-            (Dock(fields[5]) if self.entry == "clear" else Lap(fields[5]))
-            if self.experiment == "lap"
-            else (
-                Campaign(fields[5], self.entry)
-                if self.entry
-                else RoundTrip(self.batch, fields[5]) if reposition else None
-            )
-        )
+        plan: RoundTrip | None = None
+        if self.experiment == "dock_left":
+            plan = LeftDock(fields[5])
+        elif self.experiment == "lap":
+            plan = Dock(fields[5]) if self.entry == "clear" else Lap(fields[5])
+        elif self.entry:
+            plan = Campaign(fields[5], self.entry)
+        elif reposition:
+            plan = RoundTrip(self.batch, fields[5])
         self.role = Clearance(self.supervising, driver, supervisor, now, plan)
         self.approved = line
         self.event("approved", driver=driver, supervisor=supervisor, mode=self.mode)
@@ -662,7 +663,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     entry: str = getattr(args, "campaign_start", "")
     if (
         entry
-        and experiment != "lap"
+        and experiment not in ("lap", "dock_left")
         and (
             entry not in ("covered", "clear")
             or batch != 5
@@ -671,13 +672,17 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     ):
         raise ValueError("A campaign requires reposition --auto-trials 5")
     if (
-        experiment not in ("clear", "reposition", "lap")
+        experiment not in ("clear", "reposition", "lap", "dock_left")
         or not 0 <= batch <= 5
         or (batch and experiment != "reposition")
     ):
         raise ValueError("Invalid experiment approval")
     # Use the existing Station reservation envelope. Each lap plan only
-    # consumes one forward run and requires a second, purpose-bound record.
+    # consumes one run and requires a second, purpose-bound record.
+    if experiment == "dock_left":
+        if entry != "clear":
+            raise ValueError("Left approach needs a witnessed clear start")
+        batch = 5
     if experiment == "lap":
         batch, entry = 5, entry or "covered"
     approval: Path = args.approval.expanduser().absolute()
@@ -712,14 +717,17 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         path,
                         {
                             "purpose": experiment,
-                            "auto_trials": 1 if experiment == "lap" else batch,
+                            "auto_trials": (
+                                1 if experiment in ("lap", "dock_left") else batch
+                            ),
                             "campaign_start": entry,
                             "mode": args.mode,
                             "motor_ids": [args.motor],
                             "wagons_in_order": [args.wagon],
-                            "direction": (
-                                "left-right" if experiment == "reposition" else "left"
-                            ),
+                            "direction": {
+                                "reposition": "left-right",
+                                "dock_left": "right",
+                            }.get(experiment, "left"),
                         },
                     )
                 participant: Participant | None = None
@@ -749,7 +757,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                     participant.reason
                     != (
                         (Dock.success if entry == "clear" else Lap.success)
-                        if experiment == "lap"
+                        if experiment in ("lap", "dock_left")
                         else (
                             "repositioned"
                             if experiment == "reposition"

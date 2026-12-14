@@ -385,3 +385,51 @@ class Dock(Lap):
         elif self.view.x <= 300 or delta >= self.budget_mm:
             return "missed_arrival"
         return ""
+
+
+# Slowest verified Motor 01 uphill target from Phase 2D, in volts.
+LEFT_DOCK_V: float = -2.70
+
+
+class LeftDock(Lap):
+    """One rightward return from a witnessed left-side clearance."""
+
+    success: str = "docked"
+
+    def __init__(self, writer: str) -> None:
+        super().__init__(writer)
+        self.start_clear = True
+        self.forward = False
+        self.budget_mm: float = 0
+
+    @property
+    def goal(self) -> float:
+        return LEFT_DOCK_V
+
+    def _allowed(self, request: float) -> bool:
+        return request in (0, self.goal)
+
+    def launch(self, now: int) -> str:
+        # A visible rear to the left of the board. In the registered view
+        # the successful uphill stops had X near -13 mm. Abort at +15 mm.
+        if not 100 <= self.view.x <= 210 or not -95 <= self.view.mm <= -35:
+            return "unknown_left_pose"
+        self.budget_mm = min(110.0, 15 - self.view.mm)
+        return RoundTrip.launch(self, now)
+
+    def observe(
+        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
+    ) -> str:
+        delta: float = self.view.mm - self.origin
+        if delta > self.budget_mm or self.view.x > 365:
+            return "outside_left_approach"
+        if not self.hold:
+            self.loaded = self.loaded or s["measured_voltage"] <= -1.5
+            if not visible and (delta < 5 or self.view.x < 215):
+                return "unexpected_board"
+            if now - self.since >= START_NS:
+                if delta < PROGRESS_MM:
+                    return "reverse_no_progress"
+                if s["measured_voltage"] > -1.5:
+                    return "traction_voltage_lost"
+        return RoundTrip.observe(self, s, visible, board_ns, now, wall)

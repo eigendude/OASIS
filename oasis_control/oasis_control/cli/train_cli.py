@@ -40,7 +40,9 @@ def _parser() -> argparse.ArgumentParser:
         experiment: argparse.ArgumentParser = commands.add_parser(
             role, help="Stand by for a supervised experiment"
         )
-        experiment.add_argument("experiment", choices=("clear", "reposition", "lap"))
+        experiment.add_argument(
+            "experiment", choices=("clear", "reposition", "lap", "dock_left")
+        )
         experiment.add_argument(
             "--auto-trials",
             type=int,
@@ -55,7 +57,7 @@ def _parser() -> argparse.ArgumentParser:
             choices=("covered", "clear"),
             default="",
             help="Reposition campaign entry or lap start (covered for a circuit, "
-            "clear for a right-side approach only)",
+            "clear for a right-side approach only). Use dock_left for a clear left start",
         )
         experiment.add_argument("--approval", required=True, type=Path)
         if role == "test":
