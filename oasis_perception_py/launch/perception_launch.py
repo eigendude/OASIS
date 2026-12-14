@@ -403,6 +403,47 @@ def generate_launch_description() -> LaunchDescription:
                 )
             )
 
+            # Rectified mono and registered HD depth share the same pixel grid.
+            # Only corners and IDs are needed, so avoid publishing tag transforms.
+            PerceptionDescriptions.add_apriltag_detector(
+                composable_nodes,
+                [ZONE_ID],
+                input_topic="image_mono_rect",
+                input_resolution="hd",
+                image_transport="raw",
+                estimate_pose=False,
+                intra_process=True,
+            )
+            composable_nodes.append(
+                ComposableNode(
+                    namespace=f"/oasis/{ZONE_ID}/hd",
+                    package="oasis_visualization",
+                    plugin="oasis_visualization::ImageAnnotator",
+                    name="image_annotator",
+                    remappings=[("image", "image_depth_rect_viridis")],
+                    parameters=[
+                        {
+                            "presentation_delay_ms": 67,
+                            "max_pose_age_ms": 300,
+                            "confirm_new_pose": True,
+                            "annotated.enable_pub_plugins": [
+                                "image_transport/raw",
+                                "image_transport/compressed",
+                                "image_transport/h264",
+                                "image_transport/h265",
+                            ],
+                            "annotated.h264.encoder": "h264_vaapi",
+                            "annotated.h264.encoder_av_options": "async_depth:1",
+                            "annotated.h264.vaapi_rgb_conversion": True,
+                            "annotated.h264.max_b_frames": 0,
+                            "annotated.h264.cv_bridge_target_format": "bgr8",
+                            "annotated.h265.cv_bridge_target_format": "bgr8",
+                        }
+                    ],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
+            )
+
         # Each resolution owns its graph and publishes in the source frame.
         # Keep the Python worker selectable for installations without the adapter.
         backend: str = os.environ.get("OASIS_POSE_BACKEND", "cpp")

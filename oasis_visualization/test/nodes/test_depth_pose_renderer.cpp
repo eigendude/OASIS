@@ -13,6 +13,7 @@
 #include <thread>
 
 #include <ament_index_cpp/has_resource.hpp>
+#include <apriltag_msgs/msg/april_tag_detection_array.hpp>
 #include <gtest/gtest.h>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
@@ -33,15 +34,18 @@ protected:
   static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
+  virtual bool Annotate() const { return false; }
   virtual bool ConfirmNewPose() const { return false; }
 
   void SetUp() override
   {
     const auto resources = m_manager.get_component_resources("oasis_visualization");
+    const std::string plugin = Annotate() ? "oasis_visualization::ImageAnnotator"
+                                          : "oasis_visualization::DepthPoseRenderer";
     const auto component =
-        std::find_if(resources.begin(), resources.end(), [](const auto& resource)
-                     { return resource.first == "oasis_visualization::DepthPoseRenderer"; });
-    ASSERT_NE(component, resources.end()) << "DepthPoseRenderer must be loadable in a container";
+        std::find_if(resources.begin(), resources.end(),
+                     [&plugin](const auto& resource) { return resource.first == plugin; });
+    ASSERT_NE(component, resources.end()) << plugin;
     const auto factory = m_manager.create_component_factory(*component);
     ASSERT_TRUE(factory);
     rclcpp::NodeOptions options;
@@ -76,8 +80,9 @@ protected:
 
   void Connect()
   {
-    m_output = m_camera->create_subscription<Image>(
-        "pose_image", 1, [this](Image::ConstSharedPtr image) { m_rendered = std::move(image); });
+    m_output = m_camera->create_subscription<Image>(Annotate() ? "annotated" : "pose_image", 1,
+                                                    [this](Image::ConstSharedPtr image)
+                                                    { m_rendered = std::move(image); });
     ASSERT_TRUE(SpinUntil(
         [this]
         {
@@ -161,6 +166,47 @@ protected:
   rclcpp::Subscription<Image>::SharedPtr m_output;
   Image::ConstSharedPtr m_rendered;
 };
+
+class ImageAnnotatorTest : public DepthPoseRendererTest
+{
+  bool Annotate() const override { return true; }
+};
+
+TEST_F(ImageAnnotatorTest, DrawsAlignedTagsAndPoseAndClearsHistory)
+{
+  using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
+  auto detections = m_camera->create_publisher<Tags>("apriltags", 1);
+  Connect();
+  ASSERT_TRUE(SpinUntil([&] { return detections->get_intra_process_subscription_count() == 1; }));
+  Tags tags;
+  tags.header = MakeFrame(100)->header;
+  auto& tag = tags.detections.emplace_back();
+  tag.id = 5;
+  for (size_t i = 0; i < tag.corners.size(); ++i)
+  {
+    tag.corners[i].x = i == 0 || i == 3 ? 50 : 61;
+    tag.corners[i].y = i < 2 ? 4 : 10;
+  }
+  tags.header.frame_id = "other";
+  detections->publish(tags);
+  Frame(100, false);
+  tags.header.frame_id = "optical";
+  detections->publish(tags);
+  Frame(50, false);
+  Pose(100, "optical");
+  Frame(105, true);
+  const size_t corner = 4 * m_rendered->step + 50 * 3;
+  EXPECT_EQ(m_rendered->data.at(corner), 255);
+  EXPECT_EQ(m_rendered->data.at(corner + 1), 255);
+  EXPECT_EQ(m_rendered->data.at(corner + 2), 0);
+  Frame(251, false);
+  tags.header = MakeFrame(300)->header;
+  detections->publish(tags);
+  m_output.reset();
+  ASSERT_TRUE(SpinUntil([&] { return detections->get_intra_process_subscription_count() == 0; }));
+  Connect();
+  Frame(305, false);
+}
 
 class HallwayPoseTest : public DepthPoseRendererTest
 {
