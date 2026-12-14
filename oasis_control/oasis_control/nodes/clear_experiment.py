@@ -54,6 +54,7 @@ from oasis_control.train.clear import TARGET
 from oasis_control.train.clear import WAIT_NS
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
+from oasis_control.train.delivery import DecisionTrace
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import purpose_matches
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
@@ -99,6 +100,8 @@ def _fields(msg: Any) -> dict[str, Any]:
 
 class Participant:
     """An approved pair shares only native observations and Station decisions."""
+
+    trace: DecisionTrace | None = None
 
     def __init__(
         self,
@@ -328,6 +331,14 @@ class Participant:
                 ),
                 now,
             )
+            if topic == MOTION and self.trace and self.role.plan:
+                self.trace.receive(
+                    self.role.plan.view.stamp,
+                    source,
+                    int(info.get("received_timestamp") or 0),
+                    wall,
+                    time.time_ns(),
+                )
             if topic == topics.STATUS and not self.role.reason:
                 current: tuple[Any, ...] = tuple(
                     data[k]
@@ -582,6 +593,8 @@ class Participant:
                 self.reason = "approval_withdrawn"
             if self.reason:
                 self.role.stop(self.reason)
+            if self.trace:
+                self.trace.decision(time.time_ns())
             for request in self.role.tick(time.monotonic_ns()):
                 self._send(request)
             self.reason = self.role.reason
@@ -608,6 +621,11 @@ class Participant:
             self.last_board = 0
         if time.monotonic_ns() >= self.last_output:
             self.zero_requested = self.zero_measured = False
+        if self.trace:
+            try:
+                self.trace.save()
+            except OSError as exc:
+                self.event("timing_error", detail=str(exc))
         if self.recording:
             self.recording.settings.update(
                 zero_requested=self.zero_requested,
@@ -743,6 +761,8 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         batch,
                         entry,
                     )
+                    if getattr(args, "timing", None):
+                        participant.trace = DecisionTrace(args.timing)
                     _drive_loop(participant, executor, lambda: interrupted)
                 finally:
                     if participant:

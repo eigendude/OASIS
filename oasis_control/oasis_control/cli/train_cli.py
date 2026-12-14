@@ -59,6 +59,11 @@ def _parser() -> argparse.ArgumentParser:
             help="Reposition campaign entry or lap start (covered for a circuit, "
             "clear for a right-side approach only). Use dock_left for a clear left start",
         )
+        experiment.add_argument(
+            "--timing",
+            type=Path,
+            help="Save camera dispatch and decision ages to a new CSV at shutdown",
+        )
         experiment.add_argument("--approval", required=True, type=Path)
         if role == "test":
             experiment.add_argument("--motor", required=True)
