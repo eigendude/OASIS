@@ -159,3 +159,55 @@ def test_motion_arriving_during_sweep() -> None:
     assert sub.handle.take_message.call_count == 2
     sub.callback.assert_called_once_with(b"frame", {"received_timestamp": 230_000_000})
     assert p.role.plan.view.until == 250_000_000
+
+
+@pytest.mark.parametrize(
+    "topic,elapsed,expected",
+    [
+        (topics.INPUT, 4_000_000, [1, 2]),
+        (topics.INPUT, 10_000_000, [1]),
+        (topics.INPUT, 100_000, list(range(1, 9))),
+        (topics.STATUS, 4_000_000, [1]),
+    ],
+)
+def test_fifo_after_preemption(topic: str, elapsed: int, expected: list[int]) -> None:
+    from unittest.mock import MagicMock
+
+    p = Participant.__new__(Participant)
+    p.role = Mock(reason="")
+    p.stopped = 0
+    sub = MagicMock()
+    sub.handle.take_message.side_effect = [(bytes([n]), {}) for n in range(2, 12)]
+    p.streams = {topic: sub}
+    samples: list[int] = []
+    with (
+        patch.object(p, "_listener", return_value=lambda n, _: samples.append(n[0])),
+        patch("time.monotonic_ns", lambda: len(samples) * elapsed),
+    ):
+        p._batch(topic, bytes)(bytes([1]), {})
+    assert samples == expected
+
+
+def test_queued_stop_precedes_neutral() -> None:
+    from unittest.mock import MagicMock
+
+    p = Participant.__new__(Participant)
+    p.role = Mock(reason="")
+    p.stopped = 0
+    sub = MagicMock()
+    sub.handle.take_message.side_effect = [(b"B", {}), (b"neutral", {}), None]
+    p.streams = {topics.INPUT: sub}
+    samples: list[bytes] = []
+
+    def receive(raw: bytes, info: object) -> None:
+        samples.append(raw)
+        if raw == b"B":
+            assert p.role is not None
+            p.role.reason = "operator_estop"
+
+    with (
+        patch.object(p, "_listener", return_value=receive),
+        patch("time.monotonic_ns", return_value=0),
+    ):
+        p._batch(topics.INPUT, bytes)(b"neutral", {})
+    assert samples == [b"neutral", b"B"]

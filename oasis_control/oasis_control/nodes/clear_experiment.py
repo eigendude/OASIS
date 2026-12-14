@@ -83,18 +83,33 @@ REPOSITION_INPUTS: tuple[str, ...] = (MOTION, topics.CHECKERBOARD) + tuple(
 
 def _fields(msg: Any) -> dict[str, Any]:
     """Extract only native fields needed by the gate, retaining original CDR."""
+    if hasattr(msg, "digital_buttons"):
+        # The PS5 is the fastest required stream. Avoid reflecting over
+        # every nested ROS type on every report. Preserve the original CDR
+        # and extract all fields consumed by Evidence, including B and A.
+        stamp = msg.header.stamp
+        return {
+            "header": {"stamp": {"sec": stamp.sec, "nanosec": stamp.nanosec}},
+            "address": msg.address,
+            "digital_buttons": [
+                {"name": b.name, "pressed": b.pressed} for b in msg.digital_buttons
+            ],
+            "analog_buttons": [
+                {"name": a.name, "magnitude": a.magnitude} for a in msg.analog_buttons
+            ],
+            "analog_sticks": [{"x": a.x, "y": a.y} for a in msg.analog_sticks],
+        }
     fields: dict[str, Any] = {
         name: getattr(msg, name) for name in msg.get_fields_and_field_types()
     }
     if "header" in fields:
-        stamp: Any = msg.header.stamp
+        stamp = msg.header.stamp
         fields["header"] = {"stamp": {"sec": stamp.sec, "nanosec": stamp.nanosec}}
-    for name in ("digital_buttons", "analog_buttons", "analog_sticks", "readings"):
-        if name in fields:
-            fields[name] = [
-                {k: getattr(item, k) for k in item.get_fields_and_field_types()}
-                for item in fields[name]
-            ]
+    if "readings" in fields:
+        fields["readings"] = [
+            {k: getattr(item, k) for k in item.get_fields_and_field_types()}
+            for item in fields["readings"]
+        ]
     return fields
 
 
@@ -272,13 +287,19 @@ class Participant:
         def process(raw: bytes, info: MessageInfo) -> None:
             # ROS dispatches one sample per ready entity per round. A busy
             # status stream can otherwise lag behind several slower feeds.
-            # Cap each drain at eight messages or 3 ms for fairness.
-            until: int = time.monotonic_ns() + 3_000_000
+            # Under contention the first PS5 callback can use up 3 ms,
+            # limiting a 63 Hz stream to the loop rate. Allow one extra
+            # FIFO take within a 10 ms poll. Never coalesce button edges
+            # or change the source deadline to compensate for a backlog.
+            start: int = time.monotonic_ns()
             receive(raw, info)
             stream: Subscription[Any] = self.streams[topic]
             with stream.handle:
-                for _ in range(7):
-                    if time.monotonic_ns() >= until or (
+                for i in range(7):
+                    budget: int = (
+                        10_000_000 if i == 0 and topic == topics.INPUT else 3_000_000
+                    )
+                    if time.monotonic_ns() - start >= budget or (
                         self.role and self.role.reason and not self.stopped
                     ):
                         break
