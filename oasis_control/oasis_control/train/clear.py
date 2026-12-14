@@ -96,8 +96,20 @@ class Evidence:
             or stamp <= self.stamps.get(topic, 0)
         ):
             return "invalid_time_or_source:" + topic
-        if now >= self.deadlines.get(topic, now + 1):
-            return "gap:" + topic
+        previous: int = self.deadlines.get(topic, now + 1)
+        if now >= previous:
+            # The local meter scan may already be in the FIFO when the
+            # callback runs. Require proof of delivery before the preceding
+            # scan expired on both clocks. The current scan must still be
+            # fresh at dispatch and tick. No backdating or extra lease time.
+            arrival: int = rec.dds_received_ns or 0
+            if (
+                topic not in topics.METERS
+                or not stamp <= source <= arrival <= rec.received_ns
+                or arrival - self.stamps[topic] >= FRESH_NS
+                or now - (rec.received_ns - arrival) >= previous
+            ):
+                return "gap:" + topic
         self.deadlines[topic] = now + FRESH_NS - age
         self.stamps[topic] = stamp
         if topic == topics.STATUS:

@@ -235,3 +235,57 @@ def test_takeover() -> None:
     trial.buttons["x"] = True
     assert trial.frame() == [Request(Op.CANCEL, "token")]
     assert trial.role.reason == "manual_takeover"
+
+
+@pytest.mark.parametrize("meter", t.METERS)
+@pytest.mark.parametrize(
+    "receipt,dispatch,expected",
+    [
+        (225, 252, ""),
+        (249, 252, ""),
+        (250, 252, "gap:"),
+        (None, 252, "gap:"),
+        (149, 252, "gap:"),
+        (253, 252, "gap:"),
+        (225, 385, "invalid_time_or_source:"),
+    ],
+)
+def test_meter_delivery_boundary(
+    meter: str, receipt: int | None, dispatch: int, expected: str
+) -> None:
+    trial = Trial(True)
+    trial.move()
+    evidence = trial.role.inputs
+    base = trial.now
+    ms = 1_000_000
+    data = dict(trial.data[meter])
+    # A 135 ms scan interval, followed by DDS delivery and queued dispatch.
+    sec, nano = divmod(base + 135 * ms, 10**9)
+    data["header"] = {"stamp": {"sec": sec, "nanosec": nano}}
+    scan = Record(
+        meter,
+        base + dispatch * ms,
+        data,
+        base + 150 * ms,
+        None if receipt is None else base + receipt * ms,
+        publisher="publisher",
+    )
+    reason = evidence.observe(scan, base + dispatch * ms)
+    if expected:
+        assert reason == expected + meter
+        assert evidence.deadlines[meter] == base + 250 * ms
+    else:
+        assert not reason
+        assert evidence.deadlines[meter] == base + 385 * ms
+        # One queued meter cannot refresh the other feeder or the pair.
+        assert evidence.paired_until <= base + 250 * ms
+
+
+def test_meter_queue_does_not_reopen_an_expired_session() -> None:
+    trial = Trial(True)
+    trial.move()
+    trial.now += 250_000_000
+    assert trial.role.tick(trial.now) == [Request(Op.WITHDRAW, "boot")]
+    trial.frame()
+    assert trial.role.reason.startswith("stale:")
+    assert trial.role.stopped

@@ -210,3 +210,16 @@ not a calibrated confidence interval or distance. Drop it on an idle
 pair, invalid reading or gap. It cannot authorize travel or establish
 a checkerboard passage. Compare completed circuits on camera-anchored
 time independently of this electrical fit.
+
+### Delayed feeder callbacks
+
+Keep source, DDS receipt and callback times separate. The local feeder
+readers can process a queued scan after the preceding scan's deadline
+only if its recorded receipt was strictly before that deadline. Both
+the scan clock and the monotonic deadline must agree. Missing or
+contradictory timing cannot justify a late callback. Each new reading
+still expires 250 ms after the earlier of scan and publication, even
+if it sat in a queue. A decision that already found stale data remains
+terminal. The two roles continue to check exact pairs, the 160 ms
+scan interval and the individual load limits. This rule applies only
+to local feeder readings. PS5 reports keep their independent checks.
