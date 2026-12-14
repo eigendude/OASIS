@@ -8,18 +8,16 @@
 #
 ################################################################################
 
-import runpy
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from launch.launch_description import LaunchDescription
+from launch_ros.descriptions import ComposableNode
 
 from oasis_drivers.hardware.kinect import intel_gpu_index
 from oasis_drivers.hardware.kinect import kinect_opencl_device
-from oasis_home.utils.smarthome_config import SmarthomeConfig
+from oasis_drivers.launch.driver_descriptions import DriverDescriptions
 
 
 def test_device_indices_include_unavailable_and_cpu_devices() -> None:
@@ -47,16 +45,12 @@ def test_device_indices_include_unavailable_and_cpu_devices() -> None:
 
 @pytest.mark.parametrize(("device", "method"), [(None, "cpu"), (2, "opencl")])
 @pytest.mark.parametrize("profile", ["", "/share/fastdds.xml", "/custom.xml"])
-def test_nas_launch_loads_one_bridge_with_selected_backends(
+def test_kinect_components_use_selected_backends(
     device: int | None, method: str, profile: str
 ) -> None:
-    launch_path: Path = Path(__file__).parents[1] / "launch" / "drivers_launch.py"
-    generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
-        "generate_launch_description"
-    ]
+    components: list[ComposableNode] = []
     prefix: str = "oasis_drivers.launch.driver_descriptions"
     with (
-        patch.object(SmarthomeConfig, "HOSTNAME", "cinder"),
         patch.dict(
             "os.environ",
             FASTDDS_DEFAULT_PROFILES_FILE=profile,
@@ -70,28 +64,18 @@ def test_nas_launch_loads_one_bridge_with_selected_backends(
             }.__getitem__,
         ),
         patch(f"{prefix}.kinect_opencl_device", return_value=device),
-        patch(f"{prefix}.Node") as standalone,
         patch(f"{prefix}.ComposableNode") as component,
-        patch(f"{prefix}.ComposableNodeContainer") as container,
     ):
-        generate()
+        DriverDescriptions.add_kinect_v2(components, "hallway", publish_viridis=True)
+        environment: dict[str, str] = DriverDescriptions.kinect_environment()
 
-    assert all(
-        c.kwargs["package"] != "kinect2_bridge" for c in standalone.call_args_list
-    )
-    container.assert_called_once()
-    assert container.call_args.kwargs["name"] == "camera_container_nas"
-    environment: dict[str, str] = container.call_args.kwargs["additional_env"]
     if profile == "/custom.xml":
         assert "FASTDDS_DEFAULT_PROFILES_FILE" not in environment
     else:
         assert (
             environment["FASTDDS_DEFAULT_PROFILES_FILE"] == "/share/fastdds-kinect.xml"
         )
-    assert (
-        container.call_args.kwargs["composable_node_descriptions"]
-        == [component.return_value] * 4
-    )
+    assert components == [component.return_value] * 4
     bridge, resize, sd, hd = [call.kwargs for call in component.call_args_list]
     assert resize["plugin"] == "image_proc::ResizeNode"
     assert resize["remappings"] == [

@@ -18,12 +18,24 @@ from unittest.mock import patch
 import pytest
 from launch.launch_context import LaunchContext
 from launch.launch_description import LaunchDescription
+from launch_ros.actions import ComposableNodeContainer
+from launch_ros.actions import LoadComposableNodes
 from launch_ros.actions import Node
 from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
 
 from oasis_home.utils.smarthome_config import SmarthomeConfig
+
+
+@pytest.fixture(autouse=True)
+def _kinect_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the default Kinect profile without probing the test host's GPU"""
+
+    prefix: str = "oasis_drivers.launch.driver_descriptions"
+    monkeypatch.setenv("FASTDDS_DEFAULT_PROFILES_FILE", "/share/fastdds.xml")
+    monkeypatch.setattr(f"{prefix}.get_package_share_directory", lambda _: "/share")
+    monkeypatch.setattr(f"{prefix}.kinect_opencl_device", lambda: None)
 
 
 @pytest.mark.parametrize(
@@ -90,6 +102,11 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
         p.name == "max_height" and p.value.integer_value >= 128
         for p in preview.parameters
     )
+    assert container.call_args.kwargs["has_kinect"] == (host_id == "nas")
+    assert any(
+        p.name == "use_intra_process_comms" and p.value.bool_value == (host_id == "nas")
+        for p in request.extra_arguments
+    )
     assert request.node_namespace == "/oasis"
     assert request.node_name == "image_downscaler_hallway_sd"
     assert "hallway_image:=hallway/qhd/image_color" in request.remap_rules
@@ -134,3 +151,56 @@ def test_hallway_python_pose_workers() -> None:
         if call.kwargs.get("name") == "pose_landmarker_hallway"
     )
     assert sd["parameters"][0]["use_lite_model"] is True
+
+
+def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    prefix: str = "oasis_perception.launch.perception_descriptions"
+    with (
+        patch.object(SmarthomeConfig, "HOSTNAME", "cinder"),
+        patch.dict(os.environ, {"OASIS_POSE_BACKEND": "cpp"}),
+        patch(
+            f"{prefix}.ComposableNodeContainer", wraps=ComposableNodeContainer
+        ) as container,
+        patch(f"{prefix}.LoadComposableNodes", wraps=LoadComposableNodes) as load,
+    ):
+        generate: Callable[[], LaunchDescription] = runpy.run_path(str(path))[
+            "generate_launch_description"
+        ]
+        generate()
+
+    container.assert_called_once()
+    assert container.call_args.kwargs["name"] == "vision_container_nas"
+    assert (
+        container.call_args.kwargs["additional_env"]["FASTDDS_DEFAULT_PROFILES_FILE"]
+        == "/share/fastdds-kinect.xml"
+    )
+    load.assert_called_once()
+    assert load.call_args.kwargs["target_container"] == "/oasis/vision_container_nas"
+    nodes: list[ComposableNode] = load.call_args.kwargs["composable_node_descriptions"]
+    requests: list[Any] = [
+        get_composable_node_load_request(node, LaunchContext()) for node in nodes
+    ]
+    assert len(requests) == 9
+    assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
+        "/oasis/kinect2_bridge_hallway",
+        "/oasis/hallway/resize_pose_color",
+        "/oasis/hallway/sd/depth_pose_renderer",
+        "/oasis/hallway/hd/depth_pose_renderer",
+        "/oasis/image_downscaler_hallway_sd",
+        "/oasis/hallway/hallway_preview",
+        "/oasis/hallway/hallway_viridis_preview",
+        "/oasis/hallway/sd/pose_landmarker_hallway_sd",
+        "/oasis/hallway/hd/pose_landmarker_hallway_hd",
+    }
+    preview: Any = next(r for r in requests if r.node_name == "hallway_viridis_preview")
+    assert list(
+        next(
+            p.value.string_array_value for p in preview.parameters if p.name == "topics"
+        )
+    ) == [
+        "hd/image_depth_rect_viridis",
+        "qhd/image_depth_rect_viridis",
+        "sd/image_depth_viridis",
+        "sd/image_depth_rect_viridis",
+    ]

@@ -21,6 +21,11 @@ from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
 
+from oasis_drivers.hardware.config import CameraConfig
+from oasis_drivers.hardware.config import CameraImplementation
+from oasis_drivers.hardware.config import HostHardwareConfig
+from oasis_drivers.hardware.hosts import get_host_hardware_config
+from oasis_drivers.launch.driver_nodes import DriverNodes
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -309,7 +314,24 @@ def generate_launch_description() -> LaunchDescription:
         """
 
     # Hallway pipeline
+    kinect: CameraConfig | None = None
     if ZONE_ID == CONFIG.KINECT_V2_ZONE_ID:
+        hardware: HostHardwareConfig = get_host_hardware_config(HOST_ID, ZONE_ID)
+        if ZONE_ID in CONFIG.CAMERA_ZONES:
+            kinect = next(
+                (
+                    camera
+                    for camera in hardware.cameras
+                    if camera.enabled
+                    and camera.implementation is CameraImplementation.KINECT_V2
+                ),
+                None,
+            )
+        if kinect is not None:
+            DriverNodes.add_camera(
+                ld, composable_nodes, kinect, ZONE_ID, CONFIG.KINECT_V2_ZONE_ID
+            )
+
         PerceptionDescriptions.add_image_downscaler(
             composable_nodes,
             [ZONE_ID],
@@ -320,6 +342,7 @@ def generate_launch_description() -> LaunchDescription:
             max_width=640,
             max_height=480,
             output_camera_info="color_camera_info",
+            intra_process=kinect is not None,
             output_transports=("raw", "compressed"),
         )
 
@@ -356,6 +379,29 @@ def generate_launch_description() -> LaunchDescription:
                 ],
             )
         )
+
+        # Keep the four colorized depth tiles alongside the numerical previews.
+        # Preview publishers poll DDS with take(), so leave their inputs on DDS.
+        if kinect is not None and kinect.publish_viridis:
+            composable_nodes.append(
+                ComposableNode(
+                    namespace=f"/oasis/{ZONE_ID}",
+                    package="oasis_perception_cpp",
+                    plugin="oasis_perception::ImagePreviewPublisher",
+                    name="hallway_viridis_preview",
+                    parameters=[
+                        {
+                            "topics": [
+                                "hd/image_depth_rect_viridis",
+                                "qhd/image_depth_rect_viridis",
+                                "sd/image_depth_viridis",
+                                "sd/image_depth_rect_viridis",
+                            ],
+                            "max_height": 128,
+                        }
+                    ],
+                )
+            )
 
         # Each resolution owns its graph and publishes in the source frame.
         # Keep the Python worker selectable for installations without the adapter.
@@ -416,6 +462,8 @@ def generate_launch_description() -> LaunchDescription:
                     )
                 )
 
-    PerceptionDescriptions.add_perception_components(ld, HOST_ID, composable_nodes)
+    PerceptionDescriptions.add_perception_components(
+        ld, HOST_ID, composable_nodes, has_kinect=kinect is not None
+    )
 
     return ld

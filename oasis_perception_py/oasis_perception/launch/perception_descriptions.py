@@ -19,6 +19,7 @@ from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.utils.perception_paths import PerceptionPaths
 
+from oasis_drivers.launch.driver_descriptions import DriverDescriptions
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -72,12 +73,22 @@ class PerceptionDescriptions:
         ld: LaunchDescription,
         container_id: str,
         composable_nodes: list[ComposableNode],
+        *,
+        has_kinect: bool = False,
     ) -> None:
         if not composable_nodes:
             return
 
+        name: str = f"perception_container_{container_id}"
+        environment: dict[str, str] = {
+            "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
+        }
+        if has_kinect:
+            name = f"vision_container_{container_id}"
+            environment.update(DriverDescriptions.kinect_environment())
+
         load: LoadComposableNodes = LoadComposableNodes(
-            target_container=f"/{ROS_NAMESPACE}/perception_container_{container_id}",
+            target_container=f"/{ROS_NAMESPACE}/{name}",
             composable_node_descriptions=composable_nodes,
         )
         if container_id == "macbook":
@@ -88,19 +99,17 @@ class PerceptionDescriptions:
 
         perception_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
-            name=f"perception_container_{container_id}",
+            name=name,
             package="rclcpp_components",
             executable="component_container",
             output="screen",
             output_format="{line}",
-            additional_env={
-                "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
-            },
+            additional_env=environment,
             # Reduce noisy INFO logs when loading components while retaining node logs
             arguments=[
                 *COMPONENT_EXECUTOR_ARGS,
                 "--log-level",
-                f"{ROS_NAMESPACE}.perception_container_{container_id}:=warn",
+                f"{ROS_NAMESPACE}.{name}:=warn",
             ],
             composable_node_descriptions=[],
         )

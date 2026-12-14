@@ -136,7 +136,6 @@ class DriverDescriptions:
         log_level: Optional[str] = None,
         launch_prefix: Optional[str] = None,
         container_name: Optional[str] = None,
-        has_kinect: bool = False,
     ) -> None:
         if not composable_nodes:
             return
@@ -168,15 +167,6 @@ class DriverDescriptions:
         environment: dict[str, str] = {
             "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
         }
-        if has_kinect:
-            share: Path = Path(get_package_share_directory(PYTHON_PACKAGE_NAME))
-            profile: str | None = os.environ.get(
-                "FASTDDS_DEFAULT_PROFILES_FILE"
-            ) or os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE")
-            if not profile or Path(profile) == share / "fastdds.xml":
-                environment["FASTDDS_DEFAULT_PROFILES_FILE"] = str(
-                    share / "fastdds-kinect.xml"
-                )
 
         driver_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
@@ -410,6 +400,18 @@ class DriverDescriptions:
     #
     # Kinect V2 camera
     #
+
+    @staticmethod
+    def kinect_environment() -> dict[str, str]:
+        """Use the large-frame profile unless the operator selected a custom one"""
+
+        share: Path = Path(get_package_share_directory(PYTHON_PACKAGE_NAME))
+        profile: str | None = os.environ.get(
+            "FASTDDS_DEFAULT_PROFILES_FILE"
+        ) or os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE")
+        if profile and Path(profile) != share / "fastdds.xml":
+            return {}
+        return {"FASTDDS_DEFAULT_PROFILES_FILE": str(share / "fastdds-kinect.xml")}
 
     @staticmethod
     def add_kinect_v2(
