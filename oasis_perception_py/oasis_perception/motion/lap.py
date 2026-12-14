@@ -24,17 +24,30 @@ def front(image: np.ndarray) -> int | None:
     band: np.ndarray = image[350:440, :, 1:].mean(axis=2, dtype=np.float32)
     band = cv2.blur(band, (5, 5))
     x: np.ndarray = np.arange(222, 589)
-    ys: np.ndarray = np.array([366, 374, 384, 394, 402, 414, 422])[:, None]
+    # The platform foot can stay lit when the upper rail falls in shadow.
+    # Sample five adjacent, non-overlapping strips there on the same slope.
+    rows: tuple[int, ...] = (366, 374, 384, 394, 402, 414, 422)
+    base_rows: tuple[int, ...] = (402, 407, 412, 417, 422)
+    ys: np.ndarray = np.array(rows + base_rows)[:, None]
     slant: np.ndarray = np.rint((ys - 394) * (x - 320) / 600).astype(int)
     xx: np.ndarray = x + slant
     ridge: np.ndarray = np.minimum(band[ys - 350, xx - 3], band[ys - 350, xx + 3])
     outside: np.ndarray = (band[ys - 350, xx - 17] + band[ys - 350, xx + 17]) / 2
     delta: np.ndarray = ridge - outside
-    strength: np.ndarray = np.minimum(delta, 50).mean(axis=0)
-    strength[(delta > 8).sum(axis=0) < 5] = -1
+    rail: np.ndarray = delta[: len(rows)]
+    strength: np.ndarray = np.minimum(rail, 50).mean(axis=0)
+    strength[(rail > 8).sum(axis=0) < 5] = -1
+    foot: np.ndarray = delta[len(rows) :]
+    lower: np.ndarray = np.minimum(foot, 50).mean(axis=0)
+    lower[foot.min(axis=0) < 6] = -1
     # A weaker ridge on the body can enter the crop to the right of
     # the moving rail. Rank the entire band before deciding on a peak.
     peak: int = int(strength.argmax())
+    base: int = int(lower.argmax())
+    # Use the foot for a stable center only when the full rail agrees
+    # or is too dim. A separate bright patch must not steal the track.
+    if lower[base] >= 10 and (strength[peak] < 10 or abs(base - peak) <= 4):
+        return int(x[base])
     return int(x[peak]) if strength[peak] >= 10 else None
 
 

@@ -37,3 +37,26 @@ def test_approach_with_reflection_on_body() -> None:
             frame[row, col - 6 : col + 7, 1:] = level
     found: int | None = front(frame)
     assert found is not None and abs(found - 496) <= 4
+
+
+def test_shadowed_rail_requires_a_continuous_foot() -> None:
+    # The upper part of the rail disappeared under the cycling LEDs.
+    for x in (582, 516, 481, 375):
+        frame: np.ndarray = np.full((480, 640, 3), 3, np.uint8)
+        for row in range(399, 426):
+            col: int = x + round((row - 394) * (x - 320) / 600)
+            frame[row, col - 7 : col + 8, 1:] = (12, 22)
+        found: int | None = front(frame)
+        assert found is not None and abs(found - x) <= 3
+        frame[410:415] = 3
+        assert front(frame) is None
+
+
+def test_bright_short_reflection_does_not_replace_full_rail() -> None:
+    frame: np.ndarray = np.zeros((480, 640, 3), np.uint8)
+    for row in range(360, 432):
+        for x, level in ((460, 35), (550, 80 if 398 < row < 427 else 0)):
+            col: int = x + round((row - 394) * (x - 320) / 600)
+            frame[row, col - 7 : col + 8, 1:] = level
+    found: int | None = front(frame)
+    assert found is not None and abs(found - 460) <= 4
