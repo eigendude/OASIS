@@ -28,6 +28,21 @@ python3 -m oasis_perception.nodes.boxcar_video "$CLIP" \
     --lap --seconds 300
 ```
 
+The optional `--jpeg` switch selects the Station
+`image_raw/compressed` topic instead of transporting the full BGR
+array. It uses the same camera info, frame, stamp, checkerboard and
+registration. The recorder checks the JPEG envelope, BGR transport
+format and decoded geometry, stores the received bytes and tracks the
+decoded frame. A bad image fails the recorder. No transport fallback
+or automatic grant is performed. Retain raw mode as the default.
+
+Before using a changed feed, verify matched detector stamps and the
+moving edges in the intended lighting. Measure exposure to callback
+and the age of the previous exposure at each new receipt. At 15 Hz
+a 200 ms callback latency can exceed the 250 ms deadline on the prior
+image. A short successful idle check does not guarantee delivery under
+active recording. A lost deadline must still stop both roles.
+
 Every exposure carries a stamp, fingerprint and separate front and rear
 coordinates. The lap clients require rail version 1. Absent edges are
 expected while away. The stream itself must remain live. For review match

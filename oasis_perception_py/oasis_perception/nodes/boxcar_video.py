@@ -16,6 +16,7 @@ import json
 import time
 from collections import deque
 from pathlib import Path
+from typing import cast
 
 import cv2
 import numpy as np
@@ -29,6 +30,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.subscription import Subscription
 from rosidl_runtime_py.convert import message_to_ordereddict
 from sensor_msgs.msg import CameraInfo
+from sensor_msgs.msg import CompressedImage
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
@@ -43,11 +45,32 @@ QUEUE: int = 3
 DRAIN_SECONDS: float = 0.2
 
 
+def decode_jpeg(payload: bytes, encoding: str, shape: tuple[int, int]) -> np.ndarray:
+    """Accept only complete Station JPEGs at the calibrated height and width."""
+    if (
+        encoding != "bgr8; jpeg compressed bgr8"
+        or not payload.startswith(b"\xff\xd8")
+        or not payload.endswith(b"\xff\xd9")
+    ):
+        raise ValueError("Expected a complete Station BGR JPEG")
+    pixels: np.ndarray = cv2.imdecode(
+        np.frombuffer(payload, np.uint8), cv2.IMREAD_UNCHANGED
+    )
+    if pixels is None or pixels.dtype != np.uint8 or pixels.shape != (*shape, 3):
+        raise ValueError("Invalid Station JPEG or geometry")
+    return pixels
+
+
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--topic", default=TOPIC)
+    parser.add_argument(
+        "--jpeg",
+        action="store_true",
+        help="Record the native Station JPEG stream without recompression",
+    )
     parser.add_argument(
         "--detections",
         default="/oasis/station/checkerboard_detection",
@@ -107,6 +130,7 @@ def main() -> None:
             "height": msg.height,
             "frame": msg.header.frame_id,
             "topic": args.topic,
+            "transport": "jpeg" if args.jpeg else "raw",
             "k": list(msg.k),
             "r": list(msg.r),
             "d": list(msg.d),
@@ -144,28 +168,36 @@ def main() -> None:
                 tracker = (LapPanel if args.lap else Panel)(view, args.seed)
             (root / "intrinsics.json").write_text(json.dumps(camera) + "\n")
 
-    def image(msg: Image) -> None:
+    def image(msg: Image | CompressedImage) -> None:
         nonlocal last, longest, count
         receipt: int = time.time_ns()
         if not camera:
             return
         stamp: int = msg.header.stamp.sec * NS + msg.header.stamp.nanosec
-        if (
-            stamp <= last
-            or msg.encoding != "bgr8"
-            or msg.width != camera["width"]
-            or msg.height != camera["height"]
-            or msg.header.frame_id != camera["frame"]
-        ):
-            raise ValueError("Unexpected frame geometry, encoding or timestamp")
-        pixels: np.ndarray = np.frombuffer(msg.data, np.uint8).reshape(
-            msg.height, msg.step
-        )
-        pixels = pixels[:, : msg.width * 3].reshape(msg.height, msg.width, 3)
-        if not cv2.imwrite(
-            str(root / f"{stamp}.jpg"), pixels, [cv2.IMWRITE_JPEG_QUALITY, 97]
-        ):
-            raise OSError("Could not write camera frame")
+        if stamp <= last or msg.header.frame_id != camera["frame"]:
+            raise ValueError("Unexpected camera frame or timestamp")
+        path: Path = root / f"{stamp}.jpg"
+        pixels: np.ndarray
+        if isinstance(msg, CompressedImage):
+            payload: bytes = bytes(msg.data)
+            pixels = decode_jpeg(
+                payload,
+                msg.format,
+                (cast(int, camera["height"]), cast(int, camera["width"])),
+            )
+            if path.write_bytes(payload) != len(payload):
+                raise OSError("Short camera frame write")
+        else:
+            if (
+                msg.encoding != "bgr8"
+                or msg.width != camera["width"]
+                or msg.height != camera["height"]
+            ):
+                raise ValueError("Unexpected frame geometry or encoding")
+            pixels = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)
+            pixels = pixels[:, : msg.width * 3].reshape(msg.height, msg.width, 3)
+            if not cv2.imwrite(str(path), pixels, [cv2.IMWRITE_JPEG_QUALITY, 97]):
+                raise OSError("Could not write camera frame")
         if tracker and motion:
             reading: dict[str, int | float | None] = tracker.sample(stamp, pixels)
             if not triggered:
@@ -216,9 +248,18 @@ def main() -> None:
             node.create_subscription(
                 CameraInfo, args.topic + "/camera_info", info, QUEUE
             )
-            images: Subscription[Image] = node.create_subscription(
-                Image, args.topic + "/image_raw", image, QUEUE
-            )
+            images: Subscription[Image] | Subscription[CompressedImage]
+            if args.jpeg:
+                images = node.create_subscription(
+                    CompressedImage,
+                    args.topic + "/image_raw/compressed",
+                    image,
+                    qos_profile_sensor_data,
+                )
+            else:
+                images = node.create_subscription(
+                    Image, args.topic + "/image_raw", image, QUEUE
+                )
             end: float = time.monotonic() + args.seconds
             while time.monotonic() < end and not (root / "stop").exists():
                 rclpy.spin_once(node, timeout_sec=0.2)
