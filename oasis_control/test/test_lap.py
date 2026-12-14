@@ -268,11 +268,11 @@ def test_far_cutout_does_not_advance_section() -> None:
             )
 
 
-def start_dock(supervising: bool) -> Circuit:
+def start_dock(supervising: bool, x: int = 541) -> Circuit:
     t = Circuit(supervising)
     t.plan = Dock("camera")
     t.role = Clearance(supervising, DRIVER, SUPERVISOR, t.now, t.plan)
-    t.front = 541
+    t.front = x
     t.rear = None
     t.data[topics.CHECKERBOARD]["data"] = True
     t.start()
@@ -353,3 +353,43 @@ def test_station_reentry_is_not_a_crossing() -> None:
     assert all(not req.voltage for req in t.frame())
     assert t.role.reason == "edge_lost"
     assert not t.plan.vote
+
+
+@pytest.mark.parametrize("supervising", [True, False])
+def test_near_dock(supervising: bool) -> None:
+    t = start_dock(supervising, 411)
+    assert isinstance(t.plan, Dock)
+    assert 45 < t.plan.budget_mm < 51
+    t.front = 395
+    t.frame()
+    t.data[topics.CHECKERBOARD]["data"] = False
+    assert all(not r.voltage for r in t.frame())
+    assert t.plan.hold and not t.plan.vote
+    t.status.update(
+        requested_voltage=0,
+        limited_voltage=0,
+        ramped_voltage=0,
+        duty_cycle=0,
+        measured_voltage=0,
+    )
+    for _ in range(30):
+        t.frame()
+    assert t.plan.vote and not t.role.reason
+    t.plan.agreed = True
+    t.frame()
+    assert t.role.reason == "docked"
+
+
+@pytest.mark.parametrize("x", [399, 566, 300, 240])
+def test_dock_rejects_outside_registration(x: int) -> None:
+    t = Circuit()
+    t.plan = Dock("camera")
+    t.role = Clearance(False, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.rear = None
+    t.front = x
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.place()
+    t.status.update(phase="confirmed")
+    for _ in range(2):
+        assert all(not r.voltage for r in t.frame())
+    assert t.role.reason == "unknown_approach_pose"

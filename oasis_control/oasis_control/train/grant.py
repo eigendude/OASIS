@@ -145,7 +145,7 @@ def _purpose(line: str) -> str:
     from oasis_control.train.reposition import LEG_NS
 
     if line.split()[6:7] == ["clear"]:
-        return f"dock-v1 clear forward 1 {FORWARD} {LEG_NS} {line}"
+        return f"dock-v2 clear forward 1 {FORWARD} {LEG_NS} {line}"
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 

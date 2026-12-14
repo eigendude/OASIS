@@ -101,8 +101,14 @@ manual cancellation, both 250 ms leases and the independent watchdogs.
 1. Verify stable placement and camera rest for two seconds with at least
    24 frames and at most three pixels of spread. A covered start requires
    rear x 245–565 and at most 200 mm to the calibrated left crop. For
-   approach only, verify front x 480–565 with a clear board. The first
-   field recovery used a tighter preflight of x 530–555.
+   approach only, verify the distinct front rail at x 400–565 and
+   projected X +35 to +110 mm with a clear board. On the registered
+   view x 411 maps to +42 mm. Stop at first occlusion. With a visible
+   board abort at x 300 or the projected distance to X −6.1 mm,
+   whichever comes first. At x 411 this leaves about 48 mm before
+   cancellation. The absolute guard remains 115 mm including coasting
+   observations. A clipped right border can mimic a trailing edge.
+   Confirm the actual landmark and registration before each grant.
 2. Request +2.20 V at 1 V/s. Require 3 mm of progress and 1.5 V feedback
    by 3.75 seconds. A lap needs at least 5 mm before first visibility,
    followed by a witnessed exit at the left crop by eight seconds. The
