@@ -13,6 +13,7 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
+  <depend>apriltag</depend>
   <depend>apriltag_msgs</depend>
   <depend>image_transport</depend>
   <depend>oasis_msgs</depend>

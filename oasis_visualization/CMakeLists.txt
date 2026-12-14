@@ -26,6 +26,7 @@ endif()
 #
 
 find_package(ament_cmake REQUIRED)
+find_package(apriltag REQUIRED)
 find_package(apriltag_msgs REQUIRED)
 find_package(image_transport REQUIRED)
 find_package(oasis_msgs REQUIRED)
@@ -45,6 +46,7 @@ add_library(depth_pose_visualizer_component SHARED
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)
 target_link_libraries(depth_pose_visualizer_component PRIVATE
+  apriltag::apriltag
   ${apriltag_msgs_TARGETS}
   image_transport::image_transport
   ${oasis_msgs_TARGETS}

@@ -311,7 +311,7 @@ private:
             std::array<cv::Point2d, 4> corners;
             for (size_t i = 0; i < corners.size(); ++i)
               corners[i] = {tag.corners[i].x, tag.corners[i].y};
-            OASIS::APRILTAG::DrawTag(pixels, tag.id, corners);
+            OASIS::APRILTAG::DrawTag(pixels, tag.family, tag.id, corners);
           }
         }
         m_output.publish(std::move(image));

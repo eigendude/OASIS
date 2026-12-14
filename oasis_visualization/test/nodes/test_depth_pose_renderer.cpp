@@ -208,6 +208,46 @@ TEST_F(ImageAnnotatorTest, DrawsAlignedTagsAndPoseAndClearsHistory)
   Frame(305, false);
 }
 
+TEST_F(ImageAnnotatorTest, ProjectsTheTagCodeWithTheDetectorsCornerOrder)
+{
+  using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
+  auto detections = m_camera->create_publisher<Tags>("apriltags", 1);
+  Connect();
+  ASSERT_TRUE(SpinUntil([&] { return detections->get_intra_process_subscription_count() == 1; }));
+  auto frame = MakeFrame(100);
+  frame->width = frame->height = 104;
+  frame->step = 3 * frame->width;
+  frame->data.assign(frame->height * frame->step, 23);
+  Tags tags;
+  tags.header = frame->header;
+  auto& tag = tags.detections.emplace_back();
+  tag.id = 5;
+  tag.family = "tag36h11";
+  for (size_t i = 0; i < tag.corners.size(); ++i)
+  {
+    tag.corners[i].x = i == 0 || i == 3 ? 12 : 91;
+    tag.corners[i].y = i < 2 ? 91 : 12;
+  }
+  detections->publish(tags);
+  m_images->publish(std::move(frame));
+  ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
+
+  // Sample the white margin, black border and asymmetric cells of 36h11 ID 5
+  const auto cell = [this](int x, int y, int value)
+  {
+    const auto offset = (16 + y * 8) * m_rendered->step + (16 + x * 8) * 3;
+    for (int channel = 0; channel < 3; ++channel)
+      EXPECT_EQ(m_rendered->data.at(offset + channel), value);
+  };
+  cell(0, 4, 255);
+  cell(1, 4, 0);
+  cell(2, 2, 255);
+  cell(7, 2, 0);
+  cell(2, 6, 0);
+  cell(7, 5, 255);
+  EXPECT_EQ(m_rendered->data.front(), 23);
+}
+
 class HallwayPoseTest : public DepthPoseRendererTest
 {
   bool ConfirmNewPose() const override { return true; }
