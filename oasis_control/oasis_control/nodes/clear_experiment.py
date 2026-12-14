@@ -747,6 +747,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                                 "dock_left": "right",
                             }.get(experiment, "left"),
                         },
+                        defer=getattr(args, "defer_analysis", False),
                     )
                 participant: Participant | None = None
                 try:

@@ -135,3 +135,26 @@ def test_staged_cdr_survives_interrupted_conversion(tmp_path: Path) -> None:
         Record(topics.ESTOP, 10, {"data": True}, 8, 9, "00ff", 42),
         Record(topics.ESTOP, 11, {"data": True}),
     ]
+
+
+def test_deferred_capture_preserves_cdr(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from oasis_control.nodes.clear_recording import _write
+    from oasis_control.nodes.clear_recording import materialize
+
+    queue: Mock = Mock()
+    ready: Mock = Mock()
+    raw: bytes = serialize_message(get_message(topics.TOPICS[topics.ESTOP])(data=True))
+    queue.get.side_effect = [[(topics.ESTOP, raw, {}, 12)], None]
+    with patch("os.nice"), patch("signal.signal"), patch(
+        "oasis_control.nodes.clear_recording.materialize"
+    ) as conversion:
+        _write(tmp_path, queue, ready, True, defer=True)
+    conversion.assert_not_called()
+    dest: Path = tmp_path / "telemetry"
+    assert not dest.exists()
+    spool: Path = tmp_path / "capture.sqlite3"
+    materialize(spool, dest, True)
+    assert spool.exists()
+    assert list(read_bag(dest)) == [Record(topics.ESTOP, 12, {"data": True})]

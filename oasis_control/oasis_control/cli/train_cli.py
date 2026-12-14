@@ -66,6 +66,11 @@ def _parser() -> argparse.ArgumentParser:
         )
         experiment.add_argument("--approval", required=True, type=Path)
         if role == "test":
+            experiment.add_argument(
+                "--defer-analysis",
+                action="store_true",
+                help="Close a verified native CDR spool for offline bag conversion",
+            )
             experiment.add_argument("--motor", required=True)
             experiment.add_argument("--wagon", required=True)
             experiment.add_argument("--data-dir", type=Path, default=None)
@@ -116,13 +121,25 @@ def _parser() -> argparse.ArgumentParser:
 def _export(directory: Path, output: Path, settings: dict[str, Any]) -> None:
     from oasis_control.ros.train_bag import read_bag
 
+    bag: Path = directory / "telemetry"
+    if settings.get("state") == "captured":
+        from oasis_control.nodes.clear_recording import materialize
+        from oasis_control.train.reposition import MOTION
+
+        bag = output / "telemetry"
+        materialize(directory / "capture.sqlite3", bag, MOTION in settings["topics"])
     summary: dict[str, Any] = derive(
-        read_bag(directory / "telemetry"),
+        read_bag(bag),
         output,
         settings["debounce_frames"],
         settings["maximum_gap_ns"],
         settings["ended_ns"],
     )
+    if (
+        settings.get("state") == "captured"
+        and sum(summary["samples"].values()) != settings["deferred_samples"]
+    ):
+        raise RuntimeError("Deferred recording sample count mismatch")
     print(f"Saved {sum(summary['samples'].values())} samples in {output}")
     for topic in summary["missing_streams"]:
         print(f"No samples from {topic}", file=sys.stderr)

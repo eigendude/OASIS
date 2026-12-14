@@ -69,7 +69,11 @@ Sample = tuple[str, bytes, MessageInfo, int]
 
 
 def _write(
-    path: Path, queue: Queue[list[Sample] | None], ready: Event, motion: bool
+    path: Path,
+    queue: Queue[list[Sample] | None],
+    ready: Event,
+    motion: bool,
+    defer: bool = False,
 ) -> None:
     """Keep SQLite sync writes and ROS serialization off the control interpreter."""
     # Let DDS and Station run first while this process flushes the prehistory
@@ -98,7 +102,8 @@ def _write(
                 )
     # Convert only after stop and post-roll. Preserve the spool on every
     # interruption, including failed conversion or a sample count mismatch.
-    materialize(spool, path / "telemetry", motion)
+    if not defer:
+        materialize(spool, path / "telemetry", motion)
 
 
 def _sample(
@@ -145,7 +150,10 @@ def materialize(spool: Path, destination: Path, motion: bool) -> None:
 class ClearRecording:
     """Single producer, one bag writer and a sparse journal for the idle wait."""
 
-    def __init__(self, path: Path, metadata: dict[str, Any]) -> None:
+    def __init__(
+        self, path: Path, metadata: dict[str, Any], *, defer: bool = False
+    ) -> None:
+        self.defer: bool = defer
         self.path: Path = path
         self.settings: dict[str, Any] = session.manifest(
             path, DEFAULT_DEBOUNCE, DEFAULT_GAP_NS, metadata
@@ -189,7 +197,7 @@ class ClearRecording:
         self.sent: int = 0
         self.next_batch: int = 0
         self.writer: SpawnProcess = ctx.Process(
-            target=_write, args=(path, self.queue, ready, motion), daemon=True
+            target=_write, args=(path, self.queue, ready, motion, defer), daemon=True
         )
         self.writer.start()
         # Bound initialization to 30 s before there are any experiment writers
@@ -257,15 +265,34 @@ class ClearRecording:
         self.queue.close()
         if self.writer.exitcode:
             self.error = f"Native recorder exited with {self.writer.exitcode}"
+        if self.defer and not self.error:
+            with closing(
+                sqlite3.connect(
+                    (self.path / "capture.sqlite3").resolve().as_uri() + "?mode=ro",
+                    uri=True,
+                )
+            ) as db:
+                if (
+                    db.execute("SELECT count(*) FROM samples").fetchone()[0]
+                    != self.sent
+                ):
+                    self.error = "Committed sample count did not match capture"
+            self.settings.update(deferred_samples=self.sent)
         self.settings.update(
             ended_ns=end,
-            state="interrupted" if self.error else "closed",
+            state=(
+                "interrupted"
+                if self.error
+                else ("captured" if self.defer else "closed")
+            ),
             stop_reason=reason,
             recording_error=self.error,
         )
         session.save(self.path, self.settings)
         if self.error:
             raise RuntimeError(self.error)
+        if self.defer:
+            return
         summary: dict[str, Any] = derive(
             read_bag(self.path / "telemetry"),
             self.path,
