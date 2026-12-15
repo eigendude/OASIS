@@ -193,13 +193,16 @@ class Flying(Lap):
             # flicker during the transfer as a new departure.
             if not self.verified or not self.view.trailing or self.view.x > 260:
                 return "unstable_crossing"
-            self.clear = self.departed = board_ns
-            self.view.allow_exit = True
-            self._enter("rolling_departure", now)
-            self.events[-1]["board_ns"] = board_ns
-        elif board_ns > self.last:
-            self.last = board_ns
-            self.samples += 1
+            if self._confirmed_clear(visible, board_ns):
+                self.clear = self.departed = board_ns
+                self.view.allow_exit = True
+                self._enter("rolling_departure", now)
+                self.events[-1]["board_ns"] = board_ns
+        else:
+            self._confirmed_clear(visible, board_ns)
+            if board_ns > self.last:
+                self.last = board_ns
+                self.samples += 1
 
         if self.view.bridge:
             return ""

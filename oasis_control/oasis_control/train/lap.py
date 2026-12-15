@@ -171,6 +171,7 @@ class Lap(RoundTrip):
         self.began: int = 0
         self.launched: int = 0
         self.departed: int = 0
+        self._first_clear: int = 0
         self.exit_time: int = 0
         self.entered: int = 0
         self.phase_index: int = 0
@@ -245,6 +246,18 @@ class Lap(RoundTrip):
             return "route_progress_uncertain"
         return ""
 
+    def _confirmed_clear(self, visible: bool, stamp: int) -> bool:
+        # The trailing panel can expose the pattern for a single frame.
+        # Only distinct board observations count, never repeated ticks.
+        if not visible:
+            self._first_clear = 0
+        elif self._first_clear and stamp > self._first_clear:
+            self._first_clear = 0
+            return True
+        else:
+            self._first_clear = stamp
+        return False
+
     def observe(
         self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
     ) -> str:
@@ -281,12 +294,13 @@ class Lap(RoundTrip):
             ):
                 return "unexpected_motion"
             self.progress = max(self.progress, delta)
-            if visible and not self.departed:
-                if not self.active or self.progress < 5:
+            if not self.departed:
+                if visible and (not self.active or self.progress < 5):
                     return "false_departure"
-                self.departed = board_ns
-                self.view.allow_exit = True
-                self._enter("departure", now)
+                if self._confirmed_clear(visible, board_ns):
+                    self.departed = board_ns
+                    self.view.allow_exit = True
+                    self._enter("departure", now)
             if self.view.away:
                 self.exit_time = now
                 self._enter("off_camera", now)

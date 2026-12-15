@@ -241,3 +241,40 @@ def test_interruption(reason: str, expected: str) -> None:
     }
     assert outcome("flying_complete", verified=False)["outcome"] == "failure"
     assert outcome("flying_complete", verified=True)["outcome"] == "success"
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_single_reveal_does_not_commit_departure(supervisor: bool) -> None:
+    t = Flight(supervisor, False)
+    t.start()
+    for x, clear in ((257, True), (233, False), (213, False), (190, True)):
+        t.rear = x
+        t.data[topics.CHECKERBOARD]["data"] = clear
+        t.frame()
+        t.frame(topics.CHECKERBOARD)
+        assert not t.plan.departed and not t.plan.view.allow_exit
+        assert not t.role.reason
+    t.rear = 165
+    t.frame()
+    assert t.plan.departed and t.plan.view.allow_exit
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.frame()
+    assert t.role.reason == "unverified_return"
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_rolling_reveal_needs_two_board_samples(supervisor: bool) -> None:
+    t = Flight(supervisor, False)
+    t.leave()
+    t.cross()
+    for x in range(480, 199, -20):
+        t.end = x
+        t.data[topics.CHECKERBOARD]["data"] = x in (240, 200)
+        t.cruise()
+        assert not t.plan.clear
+    t.end = 180
+    t.cruise()
+    assert t.plan.clear and t.plan.count == 1
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.frame()
+    assert t.role.reason == "unstable_departure"
