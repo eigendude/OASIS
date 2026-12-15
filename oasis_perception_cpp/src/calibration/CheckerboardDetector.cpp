@@ -90,6 +90,18 @@ bool GridConsistent(const cv::Size& grid,
       if (!std::isfinite(pitch) || pitch <= 0 || !(error <= maxFraction * pitch))
         return false;
 
+      // A covered outer corner has no neighbors on its far side. Its
+      // fitted position can pass even when one side of the adjoining cell
+      // is skewed. Compare the *vectors* with the perspective prediction,
+      // allowing the same tenth of a local square as the point test.
+      for (const int neighbor : {nextX, nextY})
+      {
+        const auto observed = corners[neighbor] - corners[i];
+        const auto expected = projected[neighbor] - projected[i];
+        if (cv::norm(observed - expected) > maxFraction * pitch)
+          return false;
+      }
+
       // Fitting the grid to all corners pulls it toward a displaced point.
       // Below the global limit, reject only if the same corner deviates by
       // more than one rectified pixel from both the grid and a local line.

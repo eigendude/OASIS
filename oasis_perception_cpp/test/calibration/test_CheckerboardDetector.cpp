@@ -252,6 +252,29 @@ TEST(CheckerboardDetector, RejectWarpedGridEvenWhenAllSquaresAlternate)
   }
 }
 
+TEST(CheckerboardDetector, RejectSkewBetweenAdjacentOuterCorners)
+{
+  // Each end moves only five pixels on a 72 px square. The connecting
+  // side changes by ten. There is no complete chord at the outer corner.
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  const cv::Mat print = CreateCheckerboardImage(8, 6);
+  cv::Mat map(print.size(), CV_32FC2);
+  for (int y = 0; y < print.rows; ++y)
+    for (int x = 0; x < print.cols; ++x)
+    {
+      const double weight = std::clamp((60.0 - std::abs(x - 144)) / 36.0, 0.0, 1.0);
+      const double bend =
+          std::clamp((y - 396.0) / 36.0, 0.0, 1.0) - 2 * std::clamp((y - 450.0) / 36.0, 0.0, 1.0);
+      map.at<cv::Vec2f>(y, x) = {static_cast<float>(x + 5 * weight * bend), static_cast<float>(y)};
+    }
+  cv::Mat bent;
+  cv::remap(print, bent, map, {}, cv::INTER_LINEAR);
+  options.checkCells = false;
+  ASSERT_TRUE(CheckerboardDetector{options}.Detect(bent).found);
+  options.checkCells = true;
+  EXPECT_FALSE(CheckerboardDetector{options}.Detect(bent).found);
+}
+
 TEST(CheckerboardDetector, AcceptProjectiveGridAtDifferentScales)
 {
   CheckerboardDetectorOptions options = CreateDefaultOptions();
