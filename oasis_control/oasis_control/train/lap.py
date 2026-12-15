@@ -21,6 +21,7 @@ from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import LEG_NS
+from oasis_control.train.reposition import LOAD_COUNT
 from oasis_control.train.reposition import LOAD_GAP_NS
 from oasis_control.train.reposition import LOAD_LIMIT
 from oasis_control.train.reposition import MARGIN
@@ -213,10 +214,13 @@ class Lap(RoundTrip):
         if self.view.away:
             row.update(position_mm=None, x=None, edge=None)
 
+    def _excess_load(self, topic: str, current: float) -> bool:
+        return current >= LOAD_LIMIT[topic]
+
     def load_stop(self, topic: str, stamp: int, current: float) -> str:
         if self.hold or not self.active:
             return ""
-        if current >= LOAD_LIMIT[topic]:
+        if self._excess_load(topic, current):
             return "lap_load_limit:" + topic
         issue = self.route.sample(topic, stamp, current, bool(self.departed))
         if not self.loaded:
@@ -414,6 +418,9 @@ LEFT_DOCK_V: float = REVERSE
 BREAKAWAY_NS: int = 3_100_000_000
 # Camera displacement in mm, beyond the 3 mm jitter allowance.
 TAPER_MM: int = 5
+# Phase 2D uphill travel showed one 454.7 mA Station scan. Round up
+# to the next 10 mA only for transients during the short return.
+UPHILL_PEAK_A: float = 0.46
 
 
 class LeftDock(Lap):
@@ -426,7 +433,15 @@ class LeftDock(Lap):
         self.start_clear = True
         self.forward = False
         self.tapered: bool = False
+        self._elevated: int = 0
         self.budget_mm: float = 0
+
+    def _excess_load(self, topic: str, current: float) -> bool:
+        if topic != topics.METERS[0]:
+            return super()._excess_load(topic, current)
+        elevated: bool = super()._excess_load(topic, current)
+        self._elevated = self._elevated + 1 if elevated else 0
+        return current >= UPHILL_PEAK_A or self._elevated >= LOAD_COUNT
 
     @property
     def goal(self) -> float:

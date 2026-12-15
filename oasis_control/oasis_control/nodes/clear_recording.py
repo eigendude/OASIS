@@ -47,6 +47,7 @@ from oasis_control.train.lap import LAP_NS
 from oasis_control.train.lap import LEFT_DOCK_V
 from oasis_control.train.lap import RUN_V
 from oasis_control.train.lap import TAPER_MM
+from oasis_control.train.lap import UPHILL_PEAK_A
 from oasis_control.train.outcome import outcome
 from oasis_control.train.passages import DEFAULT_DEBOUNCE
 from oasis_control.train.passages import DEFAULT_GAP_NS
@@ -188,6 +189,7 @@ class ClearRecording:
                 cruise_v=-CRUISE,
                 taper_mm=TAPER_MM,
                 breakaway_ns=BREAKAWAY_NS,
+                station_peak_a=UPHILL_PEAK_A,
             )
         elif metadata["purpose"] in ("flyby", "flying"):
             del self.settings["reverse_v"]

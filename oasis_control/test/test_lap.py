@@ -512,10 +512,25 @@ def test_uphill_breakaway_guards(supervising: bool, fault: str) -> None:
                 t.frame()
                 t.status.update(requested_voltage=-2.95, limited_voltage=-2.95)
             if fault == "lap_load_limit":
-                t.currents(0.45, 0.17)
+                t.currents(0.46, 0.17)
         commands = t.frame()
         if t.role.reason:
             break
     assert t.role.reason.startswith(fault)
     assert all(not r.voltage for r in commands)
     assert i <= 40
+
+
+def test_station_transients_are_local_to_uphill_dock() -> None:
+    dock = LeftDock("camera")
+    lap = Lap("camera")
+    lap.active = dock.active = True
+    a, b = topics.METERS
+    assert lap.load_stop(a, 1, 0.45)
+    assert dock.load_stop(b, 1, 0.30)
+    dock = LeftDock("camera")
+    dock.active = True
+    for stamp, station in enumerate((0.4547, 0.40, 0.45, 0.45, 0.45), 1):
+        assert not dock.load_stop(a, stamp, station)
+        assert not dock.load_stop(b, stamp, 0.17)
+    assert dock.load_stop(a, 6, 0.45) == "lap_load_limit:" + a

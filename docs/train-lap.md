@@ -174,7 +174,9 @@ manual cancellation, both 250 ms leases and the independent watchdogs.
    Confirm the actual landmark and registration before each grant.
 2. Request +2.20 V at 1 V/s. Require 3 mm of progress and 1.5 V feedback
    by 3.75 seconds. A lap needs at least 5 mm before first visibility,
-   followed by a witnessed exit at the left crop by eight seconds. The
+   two distinct consecutive visible observations and a witnessed exit
+   at the left crop by eight seconds. Rolling exits also require two
+   visible observations. A hidden sample resets a pending reveal. The
    205 mm departure limit applies to observed travel. Switch to +2.55 V
    after confirmed departure. Do not adjust it in the blind section.
 3. Pair Station and far RMS current by exact stamp. A gap over 160 ms,
@@ -237,12 +239,17 @@ For the left approach use `train test dock_left` and
 mode, paths and recording options as above. Use
 `issue_lap(inbox, grant, now, experiment="dock_left")` only for those
 clients. The separate purpose record pins sign, writers and entry.
-The −2.70 V target comes from the previous uphill study. The bound is
+The left approach uses the Phase 2D uphill profile of −2.95 V until
+5 mm of measured travel, then −2.45 V. Abort without that displacement
+by 3.1 seconds. A successful uphill return produced a 454.7 mA Station
+sample. Only during this approach, stop immediately at 460 mA or on the
+fourth successive Station scan at or above 450 mA. Keep the far cutoff
+at 300 mA. These are experimental RMS thresholds. The bound remains
 five seconds, 1 V/s and the smaller of 110 mm or travel to X +15 mm.
 Loss of camera, wrong direction, invalid measurement, missing progress,
 contact loss or overload stops the attempt. Neither approach counts as
-a circuit. The left approach has been exercised with synthetic inputs
-only. It has no automatic voltage search or follow-on launch.
+a circuit. The earlier −2.70 V recovery stopped with no travel despite
+445 mA Station current. No automatic voltage search or follow-on launch.
 
 Re-arm only after both roles verify rest, release is observed, and fresh
 neutral, zero and ownership checks succeed under a new epoch. A grant
