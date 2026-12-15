@@ -78,7 +78,7 @@ struct CheckerboardDetectorOptions
    */
   bool fastCheck;
 
-  //! Require alternating luminance including the outer row and column.
+  //! Require a projective grid and alternating cells including the outer ring.
   bool checkCells{false};
 
   //! Divide by local background for large, unevenly lit prints in SB mode

@@ -9,6 +9,7 @@
 #include "CheckerboardDetector.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <vector>
 
@@ -49,6 +50,36 @@ cv::Mat CorrectShading(const cv::Mat& image, cv::Mat& background)
   return small;
 }
 
+// A covered corner can snap to a nearby boxcar feature while the cell
+// interiors still alternate. Check every observation against the same
+// projective grid. The local pitch accounts for perspective and resolution.
+bool GridConsistent(const cv::Size& grid,
+                    const std::vector<cv::Point2f>& corners,
+                    const std::vector<cv::Point2f>& ideal,
+                    const cv::Mat& homography)
+{
+  // Station clear-board residuals stayed below 0.09 square. Even one
+  // displaced corner matters, so do not average it away or use RANSAC.
+  constexpr double maxFraction = 0.10;
+  std::vector<cv::Point2f> projected;
+  cv::perspectiveTransform(ideal, projected, homography);
+  for (int y = 0; y < grid.height; ++y)
+  {
+    for (int x = 0; x < grid.width; ++x)
+    {
+      const int i = y * grid.width + x;
+      const int nextX = i + (x + 1 < grid.width ? 1 : -1);
+      const int nextY = i + (y + 1 < grid.height ? grid.width : -grid.width);
+      const double pitch = std::min(cv::norm(projected[nextX] - projected[i]),
+                                    cv::norm(projected[nextY] - projected[i]));
+      const double error = cv::norm(corners[i] - projected[i]);
+      if (!std::isfinite(pitch) || pitch <= 0 || !(error <= maxFraction * pitch))
+        return false;
+    }
+  }
+  return true;
+}
+
 // OpenCV can extrapolate the last inner corner over an obstruction.
 // Check actual square interiors, including the outer ring. Use contrast
 // relative to the print so changing the room LEDs does not set a fixed
@@ -67,7 +98,8 @@ bool CellsVisible(const cv::Mat& gray,
       ideal.emplace_back(x * cell, y * cell);
 
   const cv::Mat homography = cv::findHomography(ideal, corners);
-  if (homography.empty() || !cv::checkRange(homography))
+  if (homography.empty() || !cv::checkRange(homography) ||
+      !GridConsistent(grid, corners, ideal, homography))
     return false;
 
   const cv::Size size{(grid.width + 1) * cell, (grid.height + 1) * cell};

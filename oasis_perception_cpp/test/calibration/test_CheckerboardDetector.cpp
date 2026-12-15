@@ -8,6 +8,7 @@
 
 #include "calibration/CheckerboardDetector.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
@@ -220,4 +221,44 @@ TEST(CheckerboardDetector, ShadingCorrectionUsesCurrentCellsAndOriginalPixelCoor
   EXPECT_FALSE(detector.Detect(image).found);
   EXPECT_FALSE(detector.Detect(cv::Mat::zeros(image.size(), CV_8UC1)).found);
   EXPECT_TRUE(detector.Detect(original).found);
+}
+
+TEST(CheckerboardDetector, RejectWarpedGridEvenWhenAllSquaresAlternate)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  const cv::Mat print = CreateCheckerboardImage(8, 6);
+  // Deflect one lower intersection by 14 px in a 72 px square. The
+  // centers of the surrounding squares and the outer ring are intact.
+  cv::Mat map(print.size(), CV_32FC2);
+  for (int y = 0; y < print.rows; ++y)
+    for (int x = 0; x < print.cols; ++x)
+    {
+      const double radius = cv::norm(cv::Point(x - 576, y - 504));
+      const double shift = 14 * std::clamp((60.0 - radius) / 36.0, 0.0, 1.0);
+      map.at<cv::Vec2f>(y, x) = {static_cast<float>(x), static_cast<float>(y + shift)};
+    }
+  cv::Mat bent;
+  cv::remap(print, bent, map, {}, cv::INTER_LINEAR);
+  ASSERT_TRUE(CheckerboardDetector{options}.Detect(bent).found);
+  options.checkCells = true;
+  const CheckerboardDetection result = CheckerboardDetector{options}.Detect(bent);
+  EXPECT_FALSE(result.found);
+  EXPECT_TRUE(result.corners.empty());
+}
+
+TEST(CheckerboardDetector, AcceptProjectiveGridAtDifferentScales)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  options.checkCells = true;
+  const cv::Mat print = CreateCheckerboardImage(8, 6);
+  const cv::Matx33d transform{0.9, 0.05, 10, -0.02, 1.0, 32, 0.00025, 0.00012, 1.0};
+  cv::Mat oblique;
+  cv::warpPerspective(print, oblique, transform, print.size(), cv::INTER_LINEAR,
+                      cv::BORDER_CONSTANT, cv::Scalar(255));
+  for (double scale : {1.0, 0.65})
+  {
+    cv::Mat image;
+    cv::resize(oblique, image, {}, scale, scale, cv::INTER_AREA);
+    EXPECT_TRUE(CheckerboardDetector{options}.Detect(image).found);
+  }
 }
