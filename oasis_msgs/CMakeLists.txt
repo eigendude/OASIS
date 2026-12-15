@@ -71,6 +71,7 @@ rosidl_generate_interfaces(
     msg/MCUString.msg
     msg/MediaItem.msg
     msg/Microphone.msg
+    msg/MicrophoneFlac.msg
     msg/NetworkAddress.msg
     msg/NetworkInterface.msg
     msg/Nv12Metadata.msg
