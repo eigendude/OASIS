@@ -187,6 +187,7 @@ class ClearRecording:
             "lap",
             "dock_left",
             "wall_return",
+            "covered_step",
             "flyby",
             "flying",
         )
@@ -201,6 +202,9 @@ class ClearRecording:
             self.settings.update(
                 approach_only=True, movement_limit_ns=RETURN_NS, cruise_v=RUN_V
             )
+        elif metadata["purpose"] == "covered_step":
+            del self.settings["reverse_v"]
+            self.settings.update(approach_only=True, travel_limit_mm=75)
         elif metadata["purpose"] == "dock_left":
             self.settings.update(
                 approach_only=True,

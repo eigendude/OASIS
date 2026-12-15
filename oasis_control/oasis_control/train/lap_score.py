@@ -31,6 +31,9 @@ class Exposure:
     stamp_ns: int
     visible: bool | None
     front_px: int | None
+    flow_from_ns: int = 0
+    flow_px: float | None = None
+    flow_count: int = 0
 
 
 def witnessed_edge(window: Iterable[Exposure]) -> int | None:
@@ -64,6 +67,26 @@ def witnessed_edge(window: Iterable[Exposure]) -> int | None:
             continue
         # Successive rail positions must advance left at a plausible
         # image speed and clear at least the live 25 px motion minimum.
+        # At the optical handoff the last rail point can be outside
+        # tracking range. Require two directly measured advances plus
+        # the same adjacent-frame optical evidence as the live client.
+        if len(group) == 4:
+            p, q, r, s = group
+            if (
+                p.front_px is not None
+                and q.front_px is not None
+                and r.front_px is not None
+                and s.front_px is None
+                and 0 < p.front_px - q.front_px <= 50
+                and 0 < q.front_px - r.front_px <= 50
+                and p.front_px - r.front_px >= 25
+                and r.front_px <= 380
+                and s.flow_from_ns == r.stamp_ns
+                and s.flow_count >= 5
+                and s.flow_px is not None
+                and -50 <= s.flow_px <= -1
+            ):
+                return sample.stamp_ns
         if all(
             p.front_px is not None
             and q.front_px is not None

@@ -134,6 +134,7 @@ class Flying(Lap):
         self.unknown: bool = False
         self.last_witness: int = 0
         self.unconfirmed_board: int = 0
+        self.disputed: int = 0
 
     @property
     def count(self) -> int:
@@ -325,6 +326,18 @@ class Flying(Lap):
             or s["measured_voltage"] < 1.5
         ):
             return "crossing_output"
+        # L21 got a clear report between hidden observations during
+        # optical transfer. The leading edge is disputed. Keep measuring
+        # successive leftward flow, never treat the flash as a departure.
+        if self.disputed:
+            if not visible:
+                self.disputed = 0
+            elif board_ns != self.disputed:
+                return "unstable_crossing"
+        elif visible and self.view.bridge and not self.unknown and not self.verified:
+            self.disputed = board_ns
+            self.unknown = True
+            self._enter("disputed_edge", now)
         if self.clear:
             if not visible:
                 return "unstable_departure"

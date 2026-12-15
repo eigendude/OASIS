@@ -50,6 +50,7 @@ def _parser() -> argparse.ArgumentParser:
                 "flyby",
                 "flying",
                 "wall_return",
+                "covered_step",
             ),
         )
         experiment.add_argument(

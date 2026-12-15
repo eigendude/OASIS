@@ -447,3 +447,23 @@ bend, allow x 697–747 as a starting window, with six reference views.
 Retain the 3.75 s breakaway check. Fifteen pixels over four advances
 prove a start. Require fresh advances within 250 ms thereafter, with at
 most one more second to reach the full 40 px. Only then can cruise begin.
+
+### Covered reposition and disputed returns
+
+A seam in the rectified image can resemble the end of the car. For
+the calibrated L21 pose only, use a separate covered_step grant with
+a pinned side reference. Check a stationary side landmark at x 328–342
+and 7–18 mm. Require a fresh normalized match, vertical registration
+and continuous progress left under load. Stop at the first credible
+rear that overlaps the side track by the observed 320–349 px separation.
+Require both landmarks at rest before considering a new grant. Stop on
+lost evidence, manual input or 75 mm of powered travel. This move earns
+no circuit credit.
+
+During optical handoff a single clear sample between hidden frames
+disputes an arrival. Keep the crossing out of the streak and continue
+only with fresh moving evidence. A second distinct premature clear
+remains a fault. For offline scoring, the third exposure may establish
+continued leftward motion from the preceding exposure by tracked flow
+when the leading rail has left its calibrated range. Preserve every
+original exposure and visibility report.

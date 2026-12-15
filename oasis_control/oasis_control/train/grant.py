@@ -168,6 +168,8 @@ def _purpose(line: str, experiment: str) -> str:
 
         count: int = RETURNS if experiment == "flying" else 1
         return f"{experiment}-v1 covered forward {count} {FORWARD} {RUN_V} per-circuit {LAP_NS} {line}"
+    if experiment == "covered_step":
+        return f"covered-step-v1 covered forward 1 {FORWARD} 75 {LEG_NS} {line}"
     if experiment == "wall_return":
         from oasis_control.train.wall import RETURN_NS
 
@@ -197,13 +199,18 @@ def issue_lap(
 
     if (
         grant.flying != (experiment == "flying")
-        or experiment in ("flyby", "flying")
+        or experiment in ("flyby", "flying", "covered_step")
         and grant.entry != "covered"
     ):
         raise ValueError("Wrong crossing grant")
-    if experiment not in ("lap", "dock_left", "flyby", "flying", "wall_return") or (
-        experiment in ("dock_left", "wall_return") and grant.entry != "clear"
-    ):
+    if experiment not in (
+        "lap",
+        "dock_left",
+        "flyby",
+        "flying",
+        "wall_return",
+        "covered_step",
+    ) or (experiment in ("dock_left", "wall_return") and grant.entry != "clear"):
         raise ValueError("Invalid approach direction or start")
     path: Path = root / (grant.epoch + ".lap")
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
@@ -229,7 +236,8 @@ def issue_lap(
 def purpose_matches(active: Path, line: str, experiment: str) -> bool:
     """Legacy reposition authority alone can never admit a circuit."""
     if line.startswith("flying ") != (experiment == "flying") or (
-        experiment in ("flyby", "flying") and line.split()[6:7] != ["covered"]
+        experiment in ("flyby", "flying", "covered_step")
+        and line.split()[6:7] != ["covered"]
     ):
         return False
     path: Path = active.with_suffix(".lap")
@@ -238,7 +246,8 @@ def purpose_matches(active: Path, line: str, experiment: str) -> bool:
     except FileNotFoundError:
         return experiment == "reposition"
     return (
-        experiment in ("lap", "dock_left", "flyby", "flying", "wall_return")
+        experiment
+        in ("lap", "dock_left", "flyby", "flying", "wall_return", "covered_step")
         and (
             experiment not in ("dock_left", "wall_return")
             or line.split()[6:7] == ["clear"]

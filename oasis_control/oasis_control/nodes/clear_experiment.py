@@ -71,6 +71,7 @@ from oasis_control.train.recovery import Recovery
 from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import RoundTrip
+from oasis_control.train.step import CoveredStep
 from oasis_control.train.wall import WALL
 from oasis_control.train.wall import WallReturn
 from oasis_msgs.msg import TractionStatus
@@ -475,7 +476,8 @@ class Participant:
                 return
             fields = fields[:-2]
         if (
-            self.experiment in ("lap", "dock_left", "flyby", "flying", "wall_return")
+            self.experiment
+            in ("lap", "dock_left", "flyby", "flying", "wall_return", "covered_step")
             and not local
         ):
             raise ValueError("Lap requires a single-use local Station grant")
@@ -583,6 +585,8 @@ class Participant:
             if len(cameras) != 1 or cameras[0] == fields[5]:
                 raise ValueError("Expected the dedicated Hallway source")
             plan = WallReturn(fields[5], cameras[0])
+        elif self.experiment == "covered_step":
+            plan = CoveredStep(fields[5])
         elif self.experiment == "dock_left":
             plan = LeftDock(fields[5])
         elif self.experiment in ("flyby", "flying"):
@@ -766,7 +770,8 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     entry: str = getattr(args, "campaign_start", "")
     if (
         entry
-        and experiment not in ("lap", "dock_left", "flyby", "flying", "wall_return")
+        and experiment
+        not in ("lap", "dock_left", "flyby", "flying", "wall_return", "covered_step")
         and (
             entry not in ("covered", "clear")
             or batch != 5
@@ -784,6 +789,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
             "flyby",
             "flying",
             "wall_return",
+            "covered_step",
         )
         or not 0 <= batch <= 5
         or (batch and experiment != "reposition")
@@ -795,9 +801,12 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
         if entry != "clear":
             raise ValueError("Recovery needs a witnessed clear start")
         batch = 5
-    if experiment in ("flyby", "flying") and entry not in ("", "covered"):
+    if experiment in ("flyby", "flying", "covered_step") and entry not in (
+        "",
+        "covered",
+    ):
         raise ValueError("Continuous motion starts covered")
-    if experiment in ("lap", "flyby", "flying"):
+    if experiment in ("lap", "flyby", "flying", "covered_step"):
         batch, entry = 5, entry or "covered"
     approval: Path = args.approval.expanduser().absolute()
     if approval.exists():
@@ -840,6 +849,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                                     "flyby",
                                     "flying",
                                     "wall_return",
+                                    "covered_step",
                                 )
                                 else batch
                             ),
@@ -888,11 +898,22 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                             else (
                                 Flying.success
                                 if experiment == "flying"
-                                else Dock.success if entry == "clear" else Lap.success
+                                else (
+                                    Dock.success
+                                    if entry == "clear" or experiment == "covered_step"
+                                    else Lap.success
+                                )
                             )
                         )
                         if experiment
-                        in ("lap", "dock_left", "flyby", "flying", "wall_return")
+                        in (
+                            "lap",
+                            "dock_left",
+                            "flyby",
+                            "flying",
+                            "wall_return",
+                            "covered_step",
+                        )
                         else (
                             "repositioned"
                             if experiment == "reposition"

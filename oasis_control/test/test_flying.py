@@ -49,6 +49,8 @@ class Flight(Circuit):
         self.shift: int | None = -20
         self.end: int | None = None
 
+    extra: dict[str, object] = {}
+
     def frame(self, omit: str = "") -> list[Request]:
         stamp: int = self.now + STEP
         if omit != MOTION:
@@ -65,6 +67,7 @@ class Flight(Circuit):
                     "front_mm": None if self.front is None else self.front * 0.4 - 120,
                     "flow_from_ns": self.now,
                     "flow_count": 10,
+                    **self.extra,
                     "flow_px": self.shift,
                     "return_x": self.end,
                     "return_mm": None if self.end is None else self.end * 0.4 - 120,
@@ -461,3 +464,34 @@ def test_dark_empty_board_requires_distinct_reports(supervisor: bool) -> None:
     t.cruise()
     t.frame()
     assert t.role.reason == "unverified_return"
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_one_disputed_report_marks_unknown(supervisor: bool) -> None:
+    t = Flight(supervisor)
+    t.leave()
+    t.enter()
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.cruise()
+    t.data[topics.CHECKERBOARD]["data"] = False
+    for _ in range(7):
+        t.cruise()
+    for x in (540, 520, 500):
+        t.end = x
+        t.cruise()
+    assert t.plan.verified and not t.plan.count
+    t.depart()
+    t.cross()
+    assert t.plan.count == 1
+
+
+def test_last_front_sample_can_transfer_to_measured_flow() -> None:
+    a = [Exposure(i * 70_000_000, i == 1, 410 - i * 20) for i in range(1, 4)]
+    for n, dx, count in [(0, -18, 10), (210000000, 0, 10), (210000000, -18, 4)]:
+        assert (
+            witnessed_edge([*a, Exposure(280000000, False, None, n, dx, count)]) is None
+        )
+    assert (
+        witnessed_edge([*a, Exposure(280000000, False, None, 210000000, -18, 10)])
+        == 140000000
+    )
