@@ -91,9 +91,14 @@ subtract the front from the rear to measure displacement.
 ## One experiment per grant
 
 At Station confirm fresh idle status, free mode, no owner or pending neutral
-interlock, zero output, healthy feedback and a stable idle epoch. A manual
-owner can persist after the triggers have returned to neutral. Wait for
-ordinary relinquishment. Never override that owner.
+interlock, zero output, healthy feedback and a stable idle epoch. In free
+mode the conductor yields manual ownership after two continuous seconds
+of fresh neutral reports, zero command and duty, and fresh feedback within
+±0.10 V. Input or a feedback excursion restarts the dwell. The last
+neutral report retains only its original lifetime for immediate manual
+reacquisition. Keep Bluetooth connected. Wait for the published owner to
+become `none` before issuing a grant. The separate placement dwell, manual
+takeover, B and all 250 ms deadlines still apply.
 
 Start independent standby processes on Station with the current idle
 epoch and the same unused approval path. The commands below assume the

@@ -391,6 +391,8 @@ class StationInput:
             or stamp_ns <= self._started_ns
             or stamp_ns <= previous_stamp
         ):
+            if address == self.manual.owner:
+                self.manual.interrupt_idle()
             self.manual.reason = "stale_or_duplicate"
             return False
         self._report_stamps[address] = stamp_ns
@@ -406,6 +408,7 @@ class StationInput:
             or b_down
             or stamp_ns <= self._estop_release_stamp_ns
         ):
+            self.manual.interrupt_idle()
             self.manual.reason = "not_ready" if not self._ready else "estop_gate"
             return False
         confirm: bool = any(b.name == "a" and b.pressed for b in msg.digital_buttons)

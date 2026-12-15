@@ -493,3 +493,61 @@ def test_pad_transport_change_preserves_stop_and_rearms_at_neutral(
     rig.control.disconnect(replacement)
     report(_input_message())
     assert rig.station.estop and not rig.motor.pwm
+
+
+@pytest.mark.parametrize("action", ["manual", "b", "expired", "other"])
+def test_neutral_release_keeps_just_the_fresh_owner_token(action: str) -> None:
+    rig = Rig(Limits())
+    pad = rig.station._on_peripheral_input
+    pad(_input_message())
+    drive = _input_message([_button("a")], triggers=[_trigger("righttrigger", 0.5)])
+    pad(drive)
+    assert rig.control.owner == "manual" and rig.motor.pwm > 0
+    pad(_input_message())
+    assert rig.motor.pwm == 0
+    manual = rig.control.manual
+    deadline = manual.deadline
+    start = time.monotonic_ns()
+    manual.release_idle(start, start + TIMEOUT_NS, 1_000_000)
+    assert rig.control.owner == "manual"
+    manual.release_idle(start + 1_000_000, start + TIMEOUT_NS, 1_000_000)
+    assert rig.control.owner == "none"
+    assert manual.neutral == {drive.address: deadline}
+    if action == "manual":
+        pad(_input_message([_button("a")], triggers=[_trigger("righttrigger", 0.5)]))
+        assert rig.control.owner == "manual" and rig.motor.pwm > 0
+    elif action == "b":
+        pad(_input_message([_button("b")]))
+        assert rig.station.estop and rig.motor.pwm == 0
+    else:
+        address = "other" if action == "other" else drive.address
+        now = deadline if action == "expired" else deadline - 0.1
+        assert not manual.accept(address, False, now, now + 0.25, False)
+        assert rig.control.owner == "none"
+
+
+@pytest.mark.parametrize("gap", ["none", "input", "invalid", "feedback", "watchdog"])
+def test_idle_requires_uninterrupted_fresh_evidence(gap: str) -> None:
+    manual = Rig(Limits()).control.manual
+    assert not manual.accept("desk", True, 0.0, 0.25, False)
+    assert manual.accept("desk", False, 0.01, 0.26, False)
+    for step in range(31):
+        now = step * 100_000_000 + 100_000_000
+        seconds = now * 1e-9
+        if step == 10:
+            if gap == "input":
+                assert manual.accept("desk", False, seconds, seconds + 0.25, False)
+            elif gap == "invalid":
+                manual.interrupt_idle()
+            elif gap == "watchdog":
+                assert manual.expire(manual.deadline)
+                assert not manual.accept("desk", True, seconds, seconds + 0.25, False)
+                assert manual.accept("desk", False, seconds, seconds + 0.25, False)
+        manual.deadline = seconds + 0.25
+        assert manual.accept("desk", True, seconds, manual.deadline, False)
+        ttl = 100_000_000 if step == 9 and gap == "feedback" else TIMEOUT_NS
+        manual.release_idle(now, now + ttl, Initialization().dwell_ns)
+        if step == (20 if gap == "none" else 30):
+            assert manual.owner == ""
+            return
+        assert manual.owner == "desk"

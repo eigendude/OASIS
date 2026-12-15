@@ -38,6 +38,7 @@ from oasis_control.train.grant import accept
 from oasis_control.train.grant import private_directory
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import SETTLE_SECONDS
+from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.initialization import Initialization
 from oasis_control.train.placement import PROMPTS
 from oasis_control.train.placement import Placement
@@ -150,7 +151,11 @@ class TractionEndpoint:
             period, preapproved=bool(batch)
         )
         self.control.gate = self.initialization
-        motor.feedback_listener = self.initialization.feedback
+        motor.feedback_listener = self._feedback
+        if self.inbox:
+            node.get_logger().info(
+                f"Idle manual release after {period:g} s of neutral input and zero output"
+            )
         self.events: Publisher[String] = node.create_publisher(
             String, "traction_event", 20
         )
@@ -210,26 +215,41 @@ class TractionEndpoint:
             self.placement.last_fault,
         )
 
+    def _feedback(self, voltage: float) -> None:
+        self.initialization.feedback(voltage)
+        if not abs(voltage) <= ZERO_VOLTS:
+            self.control.manual.interrupt_idle()
+
     def _admit(self, now: int) -> None:
-        if not self.inbox or self.control.limits.enabled:
-            return
-        # No filesystem work during a lease or manual movement
         control: Control = self.control
         if control.session or control.permitted or control.output.magnitude:
+            control.manual.interrupt_idle()
             return
-        ready: bool = (
+        wall: int = time.time_ns()
+        idle: bool = (
             not self.station.inhibit
             and not control.takeover
-            and not control.manual.owner
             and not control.output.request
             and not control.output.limited
             and not control.output.voltage
             and not self.motor.motor_duty_cycle
             and not self.motor.motor_fault
-            and self._fresh(time.time_ns())
-            and abs(self.motor.motor_voltage) <= 0.1
+            and self._fresh(wall)
+            and abs(self.motor.motor_voltage) <= ZERO_VOLTS
             and not self.node.get_parameter("use_sim_time").value
         )
+        # Observe idle even without a pending file. Clients wait for owner
+        # "none" before requesting a grant. Admission still requires it.
+        if idle and control.manual.owner:
+            remaining: int = TIMEOUT_NS - (wall - self.motor.motor_feedback_ns)
+            control.manual.release_idle(
+                now, now + remaining, self.initialization.dwell_ns
+            )
+        else:
+            control.manual.interrupt_idle()
+        if not self.inbox or control.limits.enabled:
+            return
+        ready: bool = idle and not control.manual.owner
         try:
             grant: Grant | None = accept(self.inbox, control.epoch, now, ready)
         except (OSError, ValueError) as error:
@@ -245,7 +265,6 @@ class TractionEndpoint:
         self.entry = grant.entry
         self.placement.reset()
         self.initialization = Initialization(preapproved=True)
-        self.motor.feedback_listener = self.initialization.feedback
         control.gate = self.initialization
         control.command = None
         control.accepted = False
