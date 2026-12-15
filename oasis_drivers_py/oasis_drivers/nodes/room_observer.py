@@ -34,7 +34,7 @@ class Room(Node):
         super().__init__(
             "room_observer", namespace=f"/oasis/{host}", start_parameter_services=False
         )
-        self.context: Any = self.create_publisher(String, "room/context", 5)
+        self.room_pub: Any = self.create_publisher(String, "room/context", 5)
         self.fans: Any = self.create_publisher(String, "fans/rpm", 2)
         self.create_timer(1.0, self.fan_sample)
         if sys.platform == "darwin":
@@ -49,7 +49,7 @@ class Room(Node):
     def send(self, data: dict[str, Any]) -> String:
         data["host"] = self.host
         message: String = String(data=json.dumps(data, allow_nan=False))
-        self.context.publish(message)
+        self.room_pub.publish(message)
         return message
 
     def fan_sample(self) -> None:

@@ -17,6 +17,7 @@ def test_distinguish_stopped_from_missing(tmp_path: Path) -> None:
     chip: Path = tmp_path / "hwmon5"
     chip.mkdir()
     (chip / "name").write_text("asus")
+    (chip / "fan2_label").mkdir()
     (chip / "fan1_label").write_text("cpu_fan")
     for i, rpm in enumerate(["1542", "0", "nan", "-1", "invalid"], 1):
         (chip / f"fan{i}_input").write_text(rpm)

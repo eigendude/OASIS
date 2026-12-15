@@ -22,7 +22,11 @@ def tachometers(root: Path = Path("/sys/class/hwmon")) -> dict[str, float]:
         try:
             chip: str = (path.parent / "name").read_text().strip()
             label: Path = path.with_name(path.name.replace("_input", "_label"))
-            name: str = label.read_text().strip() if label.is_file() else ""
+            try:
+                name: str = label.read_text().strip()
+            except OSError:
+                # Some Dell firmware exposes a label that returns EINVAL
+                name = ""
             key: str = "/".join(
                 filter(None, [chip, path.parent.name, path.name.split("_")[0], name])
             )
