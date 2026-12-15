@@ -21,6 +21,7 @@ from test.test_flying import Flight
 import pytest
 
 from oasis_control.train import topics
+from oasis_control.train.campaign import START_NS
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.grant import Grant
@@ -49,8 +50,12 @@ class Wall(Flight):
                 "fingerprint": stamp,
                 "x": self.x,
                 "y": (
-                    round(711 + 0.40 * (702 - self.x))
-                    if 688 <= self.x <= 770
+                    round(
+                        694 + 0.3 * (742 - self.x)
+                        if self.x > 742
+                        else 711 + 0.40 * (702 - self.x)
+                    )
+                    if 688 <= self.x <= 810
                     else (
                         round(640 + 0.17 * (546 - self.x))
                         if self.x < 600
@@ -224,3 +229,28 @@ def test_s_curve(supervisor: bool, case: str) -> None:
             "takeover": "manual_takeover",
         }[case]
     )
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("moving", [True, False])
+def test_curve_handoff_after_breakaway(supervisor: bool, moving: bool) -> None:
+    t = Wall(supervisor)
+    t.x = 742
+    t.start()
+    t.currents(0.07, 0.17)
+    while t.now + 5 * STEP < t.plan.began + START_NS:
+        t.frame()
+    for x in (746, 750, 753, 757, 760):
+        t.x = x
+        t.frame()
+    assert t.plan.goal == 2.2 and not t.plan.exit_time
+    for x in (764, 769, 773, 776, 780, 783, 788):
+        if moving:
+            t.x = x
+        t.frame()
+        if t.role.reason:
+            break
+    if moving:
+        assert t.plan.exit_time and t.plan.goal == 2.55
+    else:
+        assert t.role.reason == "forward_no_progress"

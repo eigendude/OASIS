@@ -16,6 +16,7 @@ import json
 from collections import deque
 from typing import Any
 
+from oasis_control.train.campaign import START_NS
 from oasis_control.train.flying import Flying
 from oasis_control.train.lap import SECOND
 from oasis_control.train.placement import FRESH_NS
@@ -44,6 +45,7 @@ class WallReturn(Flying):
         self.sign = -1
         self.required_px = 28
         self.advances = 0
+        self.last_advance = 0
         self.first_rear: float | None = None
 
     def wall_frame(
@@ -59,7 +61,7 @@ class WallReturn(Flying):
             x, y = m["x"], m["y"]
             score, tag = m["match"], m["tag"]
             far = type(x) is int and 446 <= x <= 560
-            curve = type(x) is int and 688 <= x <= 770
+            curve = type(x) is int and 688 <= x <= 810
             if not (
                 type(stamp) is int
                 and self.stamp < stamp <= source <= wall
@@ -72,7 +74,7 @@ class WallReturn(Flying):
                 and abs(
                     y
                     - (
-                        711 + 0.40 * (702 - x)
+                        (694 + 0.30 * (742 - x) if x > 742 else 711 + 0.40 * (702 - x))
                         if curve
                         else (
                             (640 + 0.17 * (546 - x))
@@ -110,9 +112,10 @@ class WallReturn(Flying):
                 return "motion_before_output"
             if travel > self.high_water:
                 self.advances += 1
+                self.last_advance = now - (wall - stamp)
             self.high_water = max(travel, self.high_water)
         elif (
-            1007 <= x <= 1017 or 541 <= x <= 551 or 697 <= x <= 707
+            1007 <= x <= 1017 or 541 <= x <= 551 or 697 <= x <= 747
         ) and score >= 0.79:
             self.window.append((stamp, x))
             while len(self.window) > 1 and stamp - self.window[1][0] >= REST_NS:
@@ -136,7 +139,7 @@ class WallReturn(Flying):
         if max(xs) - min(xs) > 3:
             return "wall_moving"
         self.anchor = self.current
-        if 697 <= self.anchor <= 707:
+        if 697 <= self.anchor <= 747:
             # Forward along the track projects rightwards here.
             self.sign = 1
             self.required_px = 40
@@ -149,14 +152,25 @@ class WallReturn(Flying):
         return ""
 
     def _launch_progress(self) -> bool:
-        return bool(self.exit_time)
+        # Distinguish breakaway from the full cruise handoff. Require
+        # progression beyond rest jitter across multiple distinct frames.
+        return bool(self.exit_time) or (
+            self.sign > 0 and self.high_water >= 15 and self.advances >= 4
+        )
 
     def expired(self, now: int) -> str:
         fail = super().expired(now)
         if fail or not self.began or self.hold:
             return fail
         if not self.exit_time:
-            return "wall_timeout" if now >= self.fresh_until else ""
+            if now >= self.fresh_until:
+                return "wall_timeout"
+            if now - self.began >= START_NS and (
+                now - self.last_advance >= FRESH_NS
+                or now - self.began >= START_NS + SECOND
+            ):
+                return "forward_no_progress"
+            return ""
         elapsed = now - self.exit_time
         if self.route.curve_start and (
             (elapsed >= 3 * SECOND and self.route.stage < 3)

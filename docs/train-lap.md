@@ -441,3 +441,9 @@ in the observed 0.25–0.31 band. Require a drop of at least two points
 overall and one point from the middle block, far current up at least
 12 mA and Station flat or lower. The usual fresh scans, adjacent change
 test and absolute recovery deadline still apply. Stop on lost evidence.
+
+R03 reached the S-curve handoff only while coasting. Along the verified
+bend, allow x 697–747 as a starting window, with six reference views.
+Retain the 3.75 s breakaway check. Fifteen pixels over four advances
+prove a start. Require fresh advances within 250 ms thereafter, with at
+most one more second to reach the full 40 px. Only then can cruise begin.
