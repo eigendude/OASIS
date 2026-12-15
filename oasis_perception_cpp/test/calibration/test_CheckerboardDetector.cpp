@@ -275,6 +275,27 @@ TEST(CheckerboardDetector, RejectSkewBetweenAdjacentOuterCorners)
   EXPECT_FALSE(CheckerboardDetector{options}.Detect(bent).found);
 }
 
+TEST(CheckerboardDetector, RejectDarkExtensionAcrossEitherOuterEdge)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  options.checkCells = true;
+  const CheckerboardDetector detector(options);
+  const cv::Mat print = CreateCheckerboardImage(8, 6);
+  for (const int x : {0, 8})
+    for (const int y : {0, 6})
+      for (const bool horizontal : {false, true})
+      {
+        cv::Mat covered = print.clone();
+        const int u = (x + 1) * 72;
+        const int v = (y + 1) * 72;
+        const cv::Rect mask = horizontal ? cv::Rect{u + (x ? 48 : -30), v + 8, 54, 56}
+                                         : cv::Rect{u + 8, v + (y ? 48 : -30), 56, 54};
+        covered(mask).setTo(cv::Scalar{0});
+        EXPECT_FALSE(detector.Detect(covered).found);
+      }
+  EXPECT_TRUE(detector.Detect(print).found);
+}
+
 TEST(CheckerboardDetector, AcceptProjectiveGridAtDifferentScales)
 {
   CheckerboardDetectorOptions options = CreateDefaultOptions();

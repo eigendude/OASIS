@@ -150,8 +150,14 @@ bool CellsVisible(const cv::Mat& gray,
     if (!(p.x >= 0 && p.x < gray.cols && p.y >= 0 && p.y < gray.rows))
       return false;
 
-  cv::Mat print;
-  cv::warpPerspective(gray, print, homography, size, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP);
+  // Include a narrow margin of the same exposure. A dark obstruction
+  // can replace a dark outside cell without moving any inner corner.
+  constexpr int margin = cell / 3;
+  const cv::Matx33d offset{1, 0, -margin, 0, 1, -margin, 0, 0, 1};
+  cv::Mat sheet;
+  cv::warpPerspective(gray, sheet, homography * offset, size + cv::Size{2 * margin, 2 * margin},
+                      cv::INTER_LINEAR | cv::WARP_INVERSE_MAP);
+  const cv::Mat print = sheet(cv::Rect{margin, margin, size.width, size.height});
   std::vector<double> above(grid.width + 1);
   std::vector<double> contrasts;
   for (int y = 0; y <= grid.height; ++y)
@@ -174,6 +180,25 @@ bool CellsVisible(const cv::Mat& gray,
   const double typical = *median;
   if (typical == 0)
     return false;
+  // A dark corner on the white sheet has two outside edges. Require
+  // both at their predicted locations, independent of print orientation.
+  // Use the same within-frame contrast scale as the interior tests.
+  for (int y : {0, grid.height})
+    for (int x : {0, grid.width})
+    {
+      const int sign = (x + y) % 2 == 0 ? 1 : -1;
+      if (sign * typical >= 0)
+        continue;
+      const int u = margin + x * cell + cell / 4;
+      const int v = margin + y * cell + cell / 4;
+      const int column = x == 0 ? 0 : margin + size.width;
+      const int row = y == 0 ? 0 : margin + size.height;
+      const double inside = cv::mean(sheet(cv::Rect{u, v, cell / 2, cell / 2}))[0];
+      const double side = cv::mean(sheet(cv::Rect{column, v, margin, cell / 2}))[0];
+      const double end = cv::mean(sheet(cv::Rect{u, row, cell / 2, margin}))[0];
+      if (std::min(side, end) - inside < minimumFraction * std::abs(typical))
+        return false;
+    }
   return std::all_of(contrasts.begin(), contrasts.end(),
                      [typical](double contrast) { return contrast / typical >= minimumFraction; });
 }
