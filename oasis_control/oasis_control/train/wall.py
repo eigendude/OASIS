@@ -28,6 +28,11 @@ WALL = "/oasis/hallway/boxcar_motion"
 RETURN_NS = 58 * SECOND
 
 
+def inner_arc(x: int) -> bool:
+    """Registered Hallway positions through the last proven foothold."""
+    return 646 <= x <= 674
+
+
 class WallReturn(Flying):
     """Start only from a registered Hallway position."""
 
@@ -64,9 +69,9 @@ class WallReturn(Flying):
             # Hallway sees two adjacent arcs with different slopes. Lock
             # the fit to the witnessed start through their overlap.
             inside = (
-                (646 <= self.anchor <= 654)
+                (inner_arc(self.anchor))
                 if self.launched
-                else (type(x) is int and 646 <= x <= 654)
+                else (type(x) is int and inner_arc(x))
             )
             curve = type(x) is int and (640 <= x <= 709 if inside else 688 <= x <= 810)
             if inside and not curve:
@@ -156,13 +161,16 @@ class WallReturn(Flying):
         if max(xs) - min(xs) > 3:
             return "wall_moving"
         self.anchor = self.current
-        if 646 <= self.anchor <= 654:
+        if inner_arc(self.anchor):
             # Approach the final Station edge at the proven parking speed.
             self.mission = True
         if self.mission or 697 <= self.anchor <= 747:
             # Forward along the track projects rightwards here.
             self.sign = 1
-            self.required_px = 40
+            # Two independent passes put the feeder handoff at x690.
+            # Measure from the actual anchor, including after a partial
+            # departure. Preserve at least 16 px and four distinct advances.
+            self.required_px = 690 - self.anchor if self.mission else 40
         elif self.anchor < 600:
             self.required_px = 50
         self._begin(now)

@@ -65,8 +65,8 @@ class Wall(Flight):
                 "match": self.confidence,
                 "tag": 0.97,
             }
-            if 646 <= self.plan.anchor <= 654 or (
-                not self.plan.launched and 646 <= self.x <= 654
+            if 646 <= self.plan.anchor <= 674 or (
+                not self.plan.launched and 646 <= self.x <= 674
             ):
                 payload["y"] = round(738 + 0.70 * (650 - self.x)) + getattr(
                     self, "offset", 0
@@ -288,3 +288,20 @@ def test_inner_arc(supervisor: bool, fault: str) -> None:
             t.frame()
         assert t.plan.exit_time and t.plan.goal == 2.55 and t.plan.mission
         assert t.plan.required == 1 and t.plan.route.curve_start
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("anchor", [646, 651, 671, 674])
+def test_measured_curve_exit(supervisor: bool, anchor: int) -> None:
+    t = Wall(supervisor)
+    t.x = anchor
+    t.start()
+    t.currents(0.10, 0.23)
+    assert t.plan.required_px == 690 - anchor
+    for x in range(anchor + 3, 690, 3):
+        t.x = x
+        t.frame()
+        assert not t.plan.exit_time
+    t.x = 691
+    t.frame()
+    assert t.plan.exit_time and t.plan.goal == 2.55
