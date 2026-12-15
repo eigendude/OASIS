@@ -81,6 +81,7 @@ from oasis_control.train.wall import WALL
 from oasis_control.train.wall import BendReturn
 from oasis_control.train.wall import BendWatch
 from oasis_control.train.wall import CurveReturn
+from oasis_control.train.wall import OutboundReturn
 from oasis_control.train.wall import WallReturn
 from oasis_msgs.msg import TractionStatus
 
@@ -365,7 +366,10 @@ class Participant:
                     issue = track.wall_frame(writer, data["data"], source, wall, now)
                     if issue:
                         self.role.stop(issue)
-                elif isinstance(track, StationMission) and not self.stopped:
+                if (
+                    isinstance(track, (StationMission, OutboundReturn))
+                    and not self.stopped
+                ):
                     if (
                         track.active
                         and track.view.away
@@ -668,6 +672,8 @@ class Participant:
                     else WallReturn
                 )
             )
+            if os.environ.get("OASIS_TRAIN_CURVE") == "outbound":
+                recovery = OutboundReturn
             plan = recovery(fields[5], cameras[0])
         elif self.experiment == "covered_step":
             plan = CoveredStep(fields[5])

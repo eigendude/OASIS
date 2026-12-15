@@ -31,11 +31,13 @@ from oasis_control.train.grant import purpose_matches
 from oasis_control.train.wall import BendReturn
 from oasis_control.train.wall import BendWatch
 from oasis_control.train.wall import CurveReturn
+from oasis_control.train.wall import OutboundReturn
 from oasis_control.train.wall import WallReturn
 
 
 class Wall(Flight):
     plan: WallReturn
+    offset: int = 0
 
     def __init__(self, supervisor: bool) -> None:
         super().__init__(supervisor)
@@ -79,6 +81,11 @@ class Wall(Flight):
                 payload.update(
                     landmark="return-bend",
                     y=round(579 - 0.055 * (self.x - 1298)) + getattr(self, "offset", 0),
+                )
+            if self.plan.outbound:
+                payload.update(
+                    landmark="station-outbound",
+                    y=round(491 + 0.23 * (1414 - self.x)) + getattr(self, "offset", 0),
                 )
             issue = self.plan.wall_frame(
                 "hall", json.dumps(payload), stamp, stamp, stamp
@@ -526,3 +533,43 @@ def test_return_bend_requires_its_own_grant(
     assert purpose_matches(active, grant.line, "wall_return")
     monkeypatch.setenv("OASIS_TRAIN_CURVE", "release")
     assert not purpose_matches(active, grant.line, "wall_return")
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("fault", ["", "jump", "stuck", "wrong_track", "late"])
+def test_guard_departure(supervisor: bool, fault: str) -> None:
+    t = Wall(supervisor)
+    t.plan = OutboundReturn("camera", "hall")
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.x = 1414
+    t.start()
+    assert t.plan.mission and t.plan.target == 2.2
+    t.currents(0.153, 0.088)
+    if fault == "wrong_track":
+        t.offset = 5
+    if fault == "jump":
+        t.x = 1387
+    for i in range(88):
+        if not fault:
+            t.x -= 3
+        t.frame("hall" if fault == "late" else "")
+        if t.role.reason or t.plan.exit_time:
+            break
+    if fault:
+        assert t.role.reason and not t.plan.exit_time
+        return
+    assert t.plan.exit_time and t.plan.target == 2.55
+    assert t.x <= 1394 and not t.plan.route.wall_departure
+    assert t.plan.route.stage == 0
+
+
+def test_guard_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tmp_path.chmod(0o700)
+    grant = Grant("1" * 32, 10**9, "live", "2" * 32, "3" * 32, "4" * 32, "clear")
+    monkeypatch.setenv("OASIS_TRAIN_CURVE", "outbound")
+    issue_lap(tmp_path, grant, 1, experiment="wall_return")
+    active = tmp_path / (grant.epoch + ".active")
+    assert purpose_matches(active, grant.line, "wall_return")
+    for mode in ("bend", "release", ""):
+        monkeypatch.setenv("OASIS_TRAIN_CURVE", mode)
+        assert not purpose_matches(active, grant.line, "wall_return")

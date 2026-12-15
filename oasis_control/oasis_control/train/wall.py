@@ -92,6 +92,7 @@ class WallReturn(Flying):
 
     success = "docked"
     bend: bool = False
+    outbound: bool = False
 
     def __init__(self, writer: str, hallway: str) -> None:
         super().__init__(writer, single=True)
@@ -122,24 +123,34 @@ class WallReturn(Flying):
             stamp, crc = m["stamp_ns"], m["fingerprint"]
             x, y = m["x"], m["y"]
             score, tag = m["match"], m["tag"]
-            far = type(x) is int and 446 <= x <= 560
-            # Hallway sees two adjacent arcs with different slopes. Lock
-            # the fit to the witnessed start through their overlap.
-            inside = (
-                (inner_arc(self.anchor))
-                if self.launched
-                else (type(x) is int and inner_arc(x))
-            )
-            curve = type(x) is int and (640 <= x <= 709 if inside else 688 <= x <= 810)
-            if self.bend and not (
-                type(x) is int
-                and 1266 <= x <= 1332
-                and type(y) is int
-                and abs(y - (579 - 0.055 * (x - 1298))) <= 3
-                and m.get("landmark") == "return-bend"
+            if (
+                type(x) is not int
+                or type(y) is not int
+                or type(score) not in (float, int)
             ):
                 raise ValueError
-            if inside and not curve:
+            # In the overlap, bind the arc to the witnessed starting position.
+            inside = inner_arc(self.anchor if self.launched else x)
+            if self.outbound:
+                if m.get("landmark") != "station-outbound" or not 1380 <= x <= 1418:
+                    raise ValueError
+                row, tolerance, minimum = 491 + 0.23 * (1414 - x), 2, 0.79
+            elif self.bend:
+                if m.get("landmark") != "return-bend" or not 1266 <= x <= 1332:
+                    raise ValueError
+                row, tolerance, minimum = 579 - 0.055 * (x - 1298), 3, 0.69
+            elif inside:
+                if not 640 <= x <= 709:
+                    raise ValueError
+                row, tolerance, minimum = 738 + 0.70 * (650 - x), 4, 0.80
+            elif 688 <= x <= 810:
+                row = 694 + 0.30 * (742 - x) if x > 742 else 711 + 0.40 * (702 - x)
+                tolerance, minimum = 4, 0.80
+            elif 446 <= x <= 560:
+                row, tolerance, minimum = 640 + 0.17 * (546 - x), 4, 0.69
+            elif 940 <= x <= 1025:
+                row, tolerance, minimum = 561 + 0.18 * (1012 - x), 4, 0.69
+            else:
                 raise ValueError
             if not (
                 type(stamp) is int
@@ -147,36 +158,8 @@ class WallReturn(Flying):
                 and wall - stamp < FRESH_NS
                 and type(crc) is int
                 and crc != self.fingerprint
-                and type(x) is int
-                and (self.bend or curve or far or 940 <= x <= 1025)
-                and type(y) is int
-                and abs(
-                    y
-                    - (
-                        (
-                            738 + 0.70 * (650 - x)
-                            if inside
-                            else (
-                                694 + 0.30 * (742 - x)
-                                if x > 742
-                                else 711 + 0.40 * (702 - x)
-                            )
-                        )
-                        if curve
-                        else (
-                            579 - 0.055 * (x - 1298)
-                            if self.bend
-                            else (
-                                (640 + 0.17 * (546 - x))
-                                if far
-                                else (561 + 0.18 * (1012 - x))
-                            )
-                        )
-                    )
-                )
-                <= 4
-                and type(score) in (float, int)
-                and (0.80 if curve else 0.69) <= score <= 1
+                and abs(y - row) <= tolerance
+                and minimum <= score <= 1
                 and type(tag) in (float, int)
                 and 0.90 <= tag <= 1
             ):
@@ -206,7 +189,8 @@ class WallReturn(Flying):
                 self.last_advance = now - (wall - stamp)
             self.high_water = max(travel, self.high_water)
         elif (
-            (self.bend and 1295 <= x <= 1301)
+            (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
+            or (self.bend and 1295 <= x <= 1301)
             or 1007 <= x <= 1017
             or 541 <= x <= 551
             or inside
@@ -246,6 +230,9 @@ class WallReturn(Flying):
             self.required_px = 690 - self.anchor if self.mission else 40
             if self.bend:
                 self.required_px = 1314 - self.anchor
+        elif self.outbound:
+            self.mission = True
+            self.required_px = self.anchor - 1394
         elif self.anchor < 600:
             self.required_px = 50
         self._begin(now)
@@ -307,6 +294,13 @@ class WallReturn(Flying):
                 return "forward_no_progress"
             return ""
         elapsed = now - self.exit_time
+        if self.outbound:
+            # Begin at the Station end of the loop. The normal Lap
+            # progress deadlines still apply. Require the initial load
+            # transfer before admitting the rest of the route.
+            if elapsed >= 3 * SECOND and self.route.stage < 1:
+                return "route_progress_uncertain"
+            return ""
         if self.bend and (
             (elapsed >= 3 * SECOND and self.route.stage < 3)
             or (elapsed >= 8 * SECOND and not self.route.rebound)
@@ -404,13 +398,19 @@ class WallReturn(Flying):
                 return "unverified_wall_departure"
             self.exit_time = now
             self.departed = board_ns
-            self.route.wall_departure = True
+            self.route.wall_departure = not self.outbound
             self.route.far_start = self.anchor < 600
             self.route.curve_start = self.sign > 0 and not self.bend
             self.route.bend_start = self.bend
             self._enter("wall_exit", now)
             self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
         return ""
+
+
+class OutboundReturn(WallReturn):
+    """One forward circuit from the exposed guard on the outbound straight."""
+
+    outbound = True
 
 
 class CurveReturn(WallReturn):

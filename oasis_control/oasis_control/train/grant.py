@@ -182,6 +182,8 @@ def _purpose(line: str, experiment: str) -> str:
         from oasis_control.train.wall import CURVE_V
         from oasis_control.train.wall import RETURN_NS
 
+        if os.environ.get("OASIS_TRAIN_CURVE") == "outbound":
+            return f"outbound-v1 at-1412-1416 until-1394 clear forward 1 {FORWARD} {RUN_V} {RETURN_NS} {line}"
         prefix = "wall-v2"
         if os.environ.get("OASIS_TRAIN_CURVE") in ("release", "bend"):
             from oasis_control.train.reposition import REVERSE
