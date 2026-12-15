@@ -484,7 +484,13 @@ class LeftView(LapView):
                     panel is None
                     or type(panel) is int
                     and panel < 100
-                    and 32 <= tip - panel <= 42
+                    # During the rest dwell the guard remains the tracked
+                    # point. Use the existing 3 mm motion threshold for the
+                    # secondary partial stripe, including pixel quantization.
+                    and type(mm) in (int, float)
+                    and type(m["mm"]) in (int, float)
+                    and abs(m["mm"] - mm) <= PROGRESS_MM
+                    and abs(m["mm"] - (0.425 * panel - 125)) <= PROGRESS_MM
                 )
             )
             if incoming != self.on_tip:

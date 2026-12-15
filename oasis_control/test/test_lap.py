@@ -676,6 +676,9 @@ def test_visible_partial_panel_and_guard_must_agree() -> None:
     }
     assert not view._point(m, False)
     assert view.on_tip and view.x == 129
+    m.update(rear_tip_x=130, rear_tip_mm=-85.17)
+    assert not view._point(m, False)
+    assert view.on_tip and len(view.window) == 2
     m.update(x=45)
     assert not view._point(m, False)
     assert not view.on_tip
