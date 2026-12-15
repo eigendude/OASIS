@@ -28,7 +28,13 @@ SEARCH: int = 50
 PANEL_ROW: int = EDGE_ROW - 11
 
 
-def locate(image: np.ndarray, previous: int) -> int | None:
+def _stripe_continues(patch: np.ndarray) -> bool:
+    profile: np.ndarray = patch.mean(axis=1)
+    level: float = min(profile[4:14].max(), profile[43:54].max())
+    return bool(level - profile[17:36].min() >= 6)
+
+
+def locate(image: np.ndarray, previous: int, *, verify_end: bool = False) -> int | None:
     """Return rectified x in pixels or no evidence for a weak/cropped edge."""
     # Average red and green around the upper yellow side, under coloured LEDs
     band: np.ndarray = image[EDGE_ROW - 6 : EDGE_ROW + 52, :, 1:].mean(axis=2)
@@ -67,6 +73,15 @@ def locate(image: np.ndarray, previous: int) -> int | None:
     shifted: int | None = None
     for raw in indices[np.argsort(-score[indices - 3])]:
         x: int = int(raw)
+        if verify_end and 245 <= x <= 565:
+            # A handle can present a strong vertical edge while the body
+            # stripe continues to its right. Check beyond the end face
+            # inside the calibrated launch and moving acquisition band.
+            if any(
+                _stripe_continues(band[:, start : start + 20])
+                for start in (x + 14, x + 36)
+            ):
+                continue
         # Exclude the last ten pixels where the end face can reflect light
         stripe: np.ndarray = band[:, x - 33 : x - 10].mean(axis=1)
         dark: float = float(stripe[18:30].min())
@@ -87,6 +102,8 @@ def locate(image: np.ndarray, previous: int) -> int | None:
 class Panel:
     """Publish observations only. Renew coordinates only on a positive match."""
 
+    verify_end: bool = False
+
     def __init__(self, view: SideView, seed: int) -> None:
         self.view: SideView = view
         self.x: int = seed
@@ -98,7 +115,7 @@ class Panel:
     def _measure(
         self, stamp: int, pixels: np.ndarray, registered: np.ndarray
     ) -> dict[str, int | float | None]:
-        edge: int | None = locate(registered, self.x)
+        edge: int | None = locate(registered, self.x, verify_end=self.verify_end)
         if edge is not None:
             self.x = edge
         wall = self.view.panel_xyz(edge, PANEL_ROW) if edge is not None else None

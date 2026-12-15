@@ -137,6 +137,8 @@ def side_translation(before: np.ndarray, after: np.ndarray) -> tuple[float | Non
 class FlyingPanel(LapPanel):
     """Publish both end observations and inter-exposure optical evidence."""
 
+    verify_end: bool = True
+
     def __init__(self, view: SideView, seed: int) -> None:
         super().__init__(view, seed)
         self.previous: np.ndarray | None = None
@@ -185,9 +187,9 @@ class FlyingPanel(LapPanel):
         self.front = measured
         reading["side_flow"] = shift is not None and method == "side_tiles"
         reading["rail_flow"] = shift is not None and method == "rail_and_tiles"
-        rear: int | None = locate(registered, self.right)
+        rear: int | None = locate(registered, self.right, verify_end=True)
         if rear is None and self.right != 520:
-            rear = locate(registered, 520)
+            rear = locate(registered, 520, verify_end=True)
         self.right = rear if rear is not None else 520
         reading.update(
             flow_from_ns=self.stamp,

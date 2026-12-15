@@ -78,3 +78,13 @@ def test_lower_stripe_needs_area_and_corner_support() -> None:
     assert locate(frame, 114) is None
     frame[:, :] = 4
     assert locate(frame, 114) is None
+
+
+def test_flying_launch_rejects_a_handle_with_stripe_on_both_sides() -> None:
+    frame = np.full((480, 640, 3), 5, np.uint8)
+    frame[285:400, :550, 1:] = 48
+    frame[330:350, :550] = 0
+    frame[292:318, 410:440, 1:] = 85
+    assert locate(frame, 440) in (439, 440)
+    assert locate(frame, 440, verify_end=True) is None
+    assert locate(frame, 540, verify_end=True) in (549, 550)
