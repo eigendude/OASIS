@@ -78,6 +78,8 @@ from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import RoundTrip
 from oasis_control.train.step import CoveredStep
 from oasis_control.train.wall import WALL
+from oasis_control.train.wall import BendReturn
+from oasis_control.train.wall import BendWatch
 from oasis_control.train.wall import CurveReturn
 from oasis_control.train.wall import WallReturn
 from oasis_msgs.msg import TractionStatus
@@ -162,7 +164,10 @@ class Participant:
         self.required: tuple[str, ...] = (
             REPOSITION_INPUTS if experiment != "clear" else REQUIRED
         )
-        if experiment == "wall_return":
+        self.bend_watch = BendWatch()
+        # For pace trials Hallway may veto a loaded cruise, never clear a
+        # fault, establish a crossing or extend a motion deadline.
+        if experiment == "wall_return" or self.pace:
             self.required += (WALL,)
         self.node: Node = node
         self.prefix: str = prefix
@@ -204,7 +209,7 @@ class Participant:
         )
         for topic, name in {
             **capture_topics(),
-            **({WALL: "std_msgs/msg/String"} if experiment == "wall_return" else {}),
+            **({WALL: "std_msgs/msg/String"} if WALL in self.required else {}),
             COMMAND: "oasis_msgs/msg/TractionCommand",
             **({MOTION: "std_msgs/msg/String"} if experiment != "clear" else {}),
         }.items():
@@ -360,6 +365,22 @@ class Participant:
                     issue = track.wall_frame(writer, data["data"], source, wall, now)
                     if issue:
                         self.role.stop(issue)
+                elif isinstance(track, StationMission) and not self.stopped:
+                    if (
+                        track.active
+                        and track.view.away
+                        and not track.hold
+                        and track.route.stage == 3
+                        and not track.route.idle
+                        and track.route.last
+                        and 0 <= wall - track.route.last < FRESH_NS
+                    ):
+                        if self.bend_watch.stationary(
+                            writer, data["data"], source, wall
+                        ):
+                            self.role.stop("bend_no_progress")
+                    else:
+                        self.bend_watch.window.clear()
                 return
             if topic == topics.STATUS and writer != self.status_gid:
                 self.role.stop("unexpected_conductor")
@@ -639,9 +660,13 @@ class Participant:
             if len(cameras) != 1 or cameras[0] == fields[5]:
                 raise ValueError("Expected the dedicated Hallway source")
             recovery = (
-                CurveReturn
-                if os.environ.get("OASIS_TRAIN_CURVE") == "release"
-                else WallReturn
+                BendReturn
+                if os.environ.get("OASIS_TRAIN_CURVE") == "bend"
+                else (
+                    CurveReturn
+                    if os.environ.get("OASIS_TRAIN_CURVE") == "release"
+                    else WallReturn
+                )
             )
             plan = recovery(fields[5], cameras[0])
         elif self.experiment == "covered_step":

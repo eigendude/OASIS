@@ -40,6 +40,7 @@ class SideView(LapView):
             and 317 <= x <= 325
             and type(y) is int
             and 9 <= y <= 13
+            and score is not None
             and type(score) in (int, float)
             and 0.83 <= score <= 1
             and 5 <= m["side_mm"] <= 10

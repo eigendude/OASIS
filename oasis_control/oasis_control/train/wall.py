@@ -40,10 +40,58 @@ def inner_arc(x: int) -> bool:
     return 646 <= x <= 674
 
 
+class BendWatch:
+    """Additional stop evidence only. Never grants permission to move."""
+
+    def __init__(self) -> None:
+        self.window: deque[tuple[int, int]] = deque()
+        self.writer = ""
+        self.crc = -1
+
+    def stationary(self, writer: str, data: str, source: int, wall: int) -> bool:
+        try:
+            obs = json.loads(data)
+            stamp, x, y, crc = (obs[k] for k in ("stamp_ns", "x", "y", "fingerprint"))
+            if not (
+                writer
+                and obs.get("landmark") == "return-bend"
+                and type(stamp) is int
+                and stamp <= source <= wall < stamp + FRESH_NS
+                and type(crc) is int
+                and crc != self.crc
+                and type(x) is int
+                and 1275 <= x <= 1315
+                and type(y) is int
+                and abs(y - (579 - 0.055 * (x - 1298))) <= 3
+                and 0.76 <= obs["match"] <= 1
+                and 0.90 <= obs["tag"] <= 1
+            ):
+                self.window.clear()
+                return False
+        except (TypeError, KeyError, ValueError):
+            self.window.clear()
+            return False
+        if writer != self.writer or (
+            self.window and not 0 < stamp - self.window[-1][0] < FRESH_NS
+        ):
+            self.window.clear()
+        self.crc, self.writer = crc, writer
+        self.window.append((stamp, x))
+        while len(self.window) > 1 and stamp - self.window[1][0] >= 600_000_000:
+            self.window.popleft()
+        xs = [point for _, point in self.window]
+        return (
+            len(xs) >= 8
+            and stamp - self.window[0][0] >= 600_000_000
+            and max(xs) - min(xs) <= 3
+        )
+
+
 class WallReturn(Flying):
     """Start only from a registered Hallway position."""
 
     success = "docked"
+    bend: bool = False
 
     def __init__(self, writer: str, hallway: str) -> None:
         super().__init__(writer, single=True)
@@ -83,6 +131,14 @@ class WallReturn(Flying):
                 else (type(x) is int and inner_arc(x))
             )
             curve = type(x) is int and (640 <= x <= 709 if inside else 688 <= x <= 810)
+            if self.bend and not (
+                type(x) is int
+                and 1266 <= x <= 1332
+                and type(y) is int
+                and abs(y - (579 - 0.055 * (x - 1298))) <= 3
+                and m.get("landmark") == "return-bend"
+            ):
+                raise ValueError
             if inside and not curve:
                 raise ValueError
             if not (
@@ -92,7 +148,7 @@ class WallReturn(Flying):
                 and type(crc) is int
                 and crc != self.fingerprint
                 and type(x) is int
-                and (curve or far or 940 <= x <= 1025)
+                and (self.bend or curve or far or 940 <= x <= 1025)
                 and type(y) is int
                 and abs(
                     y
@@ -108,9 +164,13 @@ class WallReturn(Flying):
                         )
                         if curve
                         else (
-                            (640 + 0.17 * (546 - x))
-                            if far
-                            else (561 + 0.18 * (1012 - x))
+                            579 - 0.055 * (x - 1298)
+                            if self.bend
+                            else (
+                                (640 + 0.17 * (546 - x))
+                                if far
+                                else (561 + 0.18 * (1012 - x))
+                            )
                         )
                     )
                 )
@@ -146,7 +206,11 @@ class WallReturn(Flying):
                 self.last_advance = now - (wall - stamp)
             self.high_water = max(travel, self.high_water)
         elif (
-            1007 <= x <= 1017 or 541 <= x <= 551 or inside or 697 <= x <= 747
+            (self.bend and 1295 <= x <= 1301)
+            or 1007 <= x <= 1017
+            or 541 <= x <= 551
+            or inside
+            or 697 <= x <= 747
         ) and score >= 0.79:
             self.window.append((stamp, x))
             while len(self.window) > 1 and stamp - self.window[1][0] >= REST_NS:
@@ -170,7 +234,7 @@ class WallReturn(Flying):
         if max(xs) - min(xs) > 3:
             return "wall_moving"
         self.anchor = self.current
-        if inner_arc(self.anchor):
+        if self.bend or inner_arc(self.anchor):
             # Approach the final Station edge at the proven parking speed.
             self.mission = True
         if self.mission or 697 <= self.anchor <= 747:
@@ -180,6 +244,8 @@ class WallReturn(Flying):
             # Measure from the actual anchor, including after a partial
             # departure. Preserve at least 16 px and four distinct advances.
             self.required_px = 690 - self.anchor if self.mission else 40
+            if self.bend:
+                self.required_px = 1314 - self.anchor
         elif self.anchor < 600:
             self.required_px = 50
         self._begin(now)
@@ -241,6 +307,12 @@ class WallReturn(Flying):
                 return "forward_no_progress"
             return ""
         elapsed = now - self.exit_time
+        if self.bend and (
+            (elapsed >= 3 * SECOND and self.route.stage < 3)
+            or (elapsed >= 8 * SECOND and not self.route.rebound)
+            or (elapsed >= 16 * SECOND and self.route.stage < 4)
+        ):
+            return "route_progress_uncertain"
         if self.route.curve_start and (
             (elapsed >= 3 * SECOND and self.route.stage < 3)
             or (elapsed >= 6 * SECOND and not self.route.rebound)
@@ -297,7 +369,8 @@ class WallReturn(Flying):
             stamp, station, far = self.route.scan
             if (
                 (
-                    668 <= self.anchor <= 674
+                    self.bend
+                    or 668 <= self.anchor <= 674
                     or (isinstance(self, CurveReturn) and inner_arc(self.anchor))
                 )
                 and self.active
@@ -307,7 +380,11 @@ class WallReturn(Flying):
                 and not self.route.idle
                 and 0 <= wall - stamp < FRESH_NS
                 and far >= 0.15
-                and 0.23 <= station / (station + far) <= 0.36
+                and (
+                    0.31 <= station / (station + far) <= 0.42
+                    if self.bend
+                    else 0.23 <= station / (station + far) <= 0.36
+                )
             ):
                 self.curve_load = True
                 self._enter("curve_load", now)
@@ -329,7 +406,8 @@ class WallReturn(Flying):
             self.departed = board_ns
             self.route.wall_departure = True
             self.route.far_start = self.anchor < 600
-            self.route.curve_start = self.sign > 0
+            self.route.curve_start = self.sign > 0 and not self.bend
+            self.route.bend_start = self.bend
             self._enter("wall_exit", now)
             self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
         return ""
@@ -356,7 +434,9 @@ class CurveReturn(WallReturn):
         return super()._allowed(request)
 
     def launch(self, now: int) -> str:
-        if not 668 <= self.current <= 674:
+        if not (
+            1295 <= self.current <= 1301 if self.bend else 668 <= self.current <= 674
+        ):
             return "curve_start_unverified"
         issue = super().launch(now)
         if issue:
@@ -394,7 +474,7 @@ class CurveReturn(WallReturn):
         ):
             return "outside_leg_limits"
         travel = self.anchor - self.current
-        if travel > 25 or self.current < 646:
+        if travel > 25 or self.current < (1270 if self.bend else 646):
             return "curve_distance"
         if not self.hold:
             self.active |= bool(s["duty_cycle"])
@@ -430,7 +510,10 @@ class CurveReturn(WallReturn):
         if len(self.window) < 24 or self.stamp - self.window[0][0] < REST_NS:
             return ""
         xs = [x for _, x in self.window]
-        if max(xs) - min(xs) > 3 or not 646 <= self.current <= 665 or travel < 6:
+        in_zone = (
+            1270 <= self.current <= 1295 if self.bend else 646 <= self.current <= 665
+        )
+        if max(xs) - min(xs) > 3 or not in_zone or travel < 6:
             return "curve_rest_unverified"
         if not self.vote:
             self.vote = "curve-rest"
@@ -450,3 +533,9 @@ class CurveReturn(WallReturn):
         # Revalidate the actual pose and fresh observation stream. The
         # same identities, watchdogs and grant cover both directions.
         return super().launch(now)
+
+
+class BendReturn(CurveReturn):
+    """One release from the return bend independently registered by Hallway."""
+
+    bend = True

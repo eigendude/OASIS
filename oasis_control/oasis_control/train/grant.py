@@ -183,10 +183,12 @@ def _purpose(line: str, experiment: str) -> str:
         from oasis_control.train.wall import RETURN_NS
 
         prefix = "wall-v2"
-        if os.environ.get("OASIS_TRAIN_CURVE") == "release":
+        if os.environ.get("OASIS_TRAIN_CURVE") in ("release", "bend"):
             from oasis_control.train.reposition import REVERSE
 
             prefix = f"wall-v3 at-668-674 back-once {REVERSE} until-6 max-25"
+            if os.environ["OASIS_TRAIN_CURVE"] == "bend":
+                prefix = f"bend-v1 at-1295-1301 back-once {REVERSE} until-6 max-25 rejoin-1314"
         return f"{prefix} clear forward 1 {FORWARD} {RUN_V} loaded-curve {CURVE_V} {BREAKAWAY_NS} {RETURN_NS} {line}"
     if line.split()[6:7] == ["clear"]:
         if experiment == "dock_left":

@@ -118,7 +118,7 @@ class Route:
         self.stage: int = 0
         self.wall_departure: bool = False
         self.far_start = self.far_trough = False
-        self.curve_start = self.rebound = False
+        self.curve_start = self.bend_start = self.rebound = False
         self.last_change: int = 0
         self.reference: float = 0.0
 
@@ -163,7 +163,11 @@ class Route:
             if self.wall_departure and self.stage == 0:
                 # Enter the outbound corridor only after the camera has
                 # proved translation and seven loaded pairs confirm it.
-                if self.curve_start:
+                if self.bend_start:
+                    # R19 and both L37 passes were ~0.35 at x1298.
+                    if 0.31 <= ratio <= 0.41:
+                        self.stage = 3
+                elif self.curve_start:
                     if 0.23 <= ratio <= 0.36:
                         self.stage = 3
                 elif 0.29 <= ratio <= 0.46 if self.far_start else 0.43 <= ratio <= 0.54:
@@ -176,6 +180,8 @@ class Route:
                 self.stage = 3
             elif self.stage == 3 and ratio >= 0.50:
                 self.stage = 4
+            if self.bend_start and self.stage == 3 and 0.40 <= ratio <= 0.49:
+                self.rebound = True
             if self.curve_start and self.stage == 3 and 0.37 <= ratio <= 0.48:
                 self.rebound = True
             if self.far_start and self.stage == 3 and 0.23 <= ratio <= 0.36:
