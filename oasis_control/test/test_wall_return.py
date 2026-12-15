@@ -305,3 +305,35 @@ def test_measured_curve_exit(supervisor: bool, anchor: int) -> None:
     t.x = 691
     t.frame()
     assert t.plan.exit_time and t.plan.goal == 2.55
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("load", ["moving", "stationary", "idle"])
+def test_curve_load_requires_pair_and_progress(supervisor: bool, load: str) -> None:
+    t = Wall(supervisor)
+    t.x = 671
+    t.start()
+    assert t.plan.goal == 2.2
+    began = t.plan.began
+    if load == "idle":
+        t.currents(0.11, 0.055)
+        for _ in range(6):
+            t.frame()
+        assert t.role.reason in ("possible_contact_loss", "pickup_loss")
+        assert not t.plan.curve_load
+        return
+    t.currents(0.11, 0.26)
+    t.frame()
+    assert t.plan.goal == 2.55 and not t.plan.departed
+    t.status.update(requested_voltage=2.55, limited_voltage=2.55)
+    for i in range(1, 32):
+        if load == "moving":
+            t.x += 3
+        t.frame()
+        if t.role.reason or t.plan.exit_time:
+            break
+    if load == "moving":
+        assert t.plan.exit_time and t.plan.route.curve_start
+    else:
+        assert t.role.reason == "forward_no_progress"
+        assert t.now - began <= START_NS + STEP

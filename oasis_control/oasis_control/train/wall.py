@@ -51,6 +51,7 @@ class WallReturn(Flying):
         self.required_px = 28
         self.advances = 0
         self.last_advance = 0
+        self.curve_load = False
         self.first_rear: float | None = None
 
     def wall_frame(
@@ -179,6 +180,15 @@ class WallReturn(Flying):
         self.events[-1].update(wall_x=self.anchor, wall_ns=self.stamp, edge="hallway")
         return ""
 
+    @property
+    def goal(self) -> float:
+        # The final curve segment has already stopped under load at
+        # launch voltage. Keep slewing to the authorized running target
+        # on this segment only. The departure clock never restarts.
+        if self.curve_load and not self.exit_time:
+            return self.rolling_v
+        return super().goal
+
     def _launch_progress(self) -> bool:
         # Distinguish breakaway from the full cruise handoff. Require
         # progression beyond rest jitter across multiple distinct frames.
@@ -244,6 +254,21 @@ class WallReturn(Flying):
             return "unexpected_zero"
         if s["measured_voltage"] >= 1.5:
             self.loaded = True
+            stamp, station, far = self.route.scan
+            if (
+                668 <= self.anchor <= 674
+                and self.active
+                and not self.curve_load
+                and not self.route.idle
+                and 0 <= wall - stamp < FRESH_NS
+                and far >= 0.15
+                and 0.23 <= station / (station + far) <= 0.36
+            ):
+                self.curve_load = True
+                self._enter("curve_load", now)
+                self.events[-1].update(
+                    wall_x=self.current, scan_ns=stamp, target_v=self.goal
+                )
         if (
             self.sign * (self.current - self.anchor) >= self.required_px
             and self.advances >= 4
