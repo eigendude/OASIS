@@ -106,3 +106,17 @@ def test_reversible_side_motion_requires_distributed_forward_matches() -> None:
     b[80:] = 0
     assert side_translation(a, b)[0] is None
     assert side_translation(a, np.zeros_like(a))[0] is None
+
+
+def test_extended_pose_needs_two_real_lower_corners() -> None:
+    from oasis_perception.motion.flying import lower_corners
+
+    frame = np.zeros((480, 640, 3), np.uint8)
+    valid = np.full((480, 640), 220, dtype=np.float32)
+    frame[361:373, 280:584] = 40
+    assert lower_corners(frame, (valid, valid), 603)
+    valid[:, 584:] = 0
+    assert not lower_corners(frame, (valid, valid), 603)
+    valid[:] = 220
+    frame[361:373, :280] = 40
+    assert not lower_corners(frame, (valid, valid), 603)

@@ -19,6 +19,7 @@ from typing import Any
 from oasis_control.train import topics
 from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import START_NS
+from oasis_control.train.departure import Departure
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import LEG_NS
 from oasis_control.train.reposition import LOAD_COUNT
@@ -26,6 +27,7 @@ from oasis_control.train.reposition import LOAD_GAP_NS
 from oasis_control.train.reposition import LOAD_LIMIT
 from oasis_control.train.reposition import MARGIN
 from oasis_control.train.reposition import PROGRESS_MM
+from oasis_control.train.reposition import REST_NS
 from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import STOP_NS
 from oasis_control.train.reposition import RoundTrip
@@ -50,7 +52,8 @@ class LapView(View):
 
     def __init__(self, writer: str) -> None:
         super().__init__(writer)
-        self.in_range: bool = False
+        self.plan: Departure | None = None
+        self.deep_since: int = 0
         self.allow_exit: bool = False
         self.away: bool = False
         self.approach: int = 0
@@ -67,11 +70,13 @@ class LapView(View):
             else:
                 issue: str = super()._point(m, locked)
                 limit: Any = m.get("exit_mm")
-                self.in_range = (
-                    type(limit) in (float, int)
-                    and -140 <= limit <= -85
-                    and 0 < self.mm - limit <= 200
+                self.plan = Departure.plan(
+                    m["x"], m["mm"], limit, m.get("lower_corners") is True
                 )
+                if self.plan and self.plan.deep:
+                    self.deep_since = self.deep_since or self.stamp
+                else:
+                    self.deep_since = 0
                 return issue
         x: Any = m["front_x"]
         mm: Any = m["front_mm"]
@@ -177,6 +182,9 @@ class Lap(RoundTrip):
         self.entered: int = 0
         self.phase_index: int = 0
         self.loaded: bool = False
+        self.departure: Departure | None = None
+        self._exit_until: int = 0
+        self._needs_zone: bool = False
 
     @property
     def goal(self) -> float:
@@ -195,14 +203,23 @@ class Lap(RoundTrip):
         return False
 
     def launch(self, now: int) -> str:
-        # Check distance to the left crop at the current camera pose.
-        # Leave 5 mm inside the local 205 mm forward travel allowance.
-        if not 245 <= self.view.x <= 565 or not self.view.in_range:
+        plan = self.view.plan
+        if plan is None or (
+            plan.deep
+            and (
+                not self.view.deep_since
+                or self.view.stamp - self.view.deep_since < REST_NS
+            )
+        ):
             return "lap_pose_unknown"
-        issue: str = super().launch(now)
+        issue: str = self._start_at_rest(now)
         if not issue:
             self.launched = self.began = now
             self.until = now + LAP_NS
+            self.departure = plan
+            self._exit_until = now + plan.deadline_ns
+            self._needs_zone = plan.deep
+            self.events[-1].update(plan.budget(self.origin))
         return issue
 
     def _enter(self, phase: str, now: int) -> None:
@@ -238,7 +255,9 @@ class Lap(RoundTrip):
         elapsed: int = now - self.began
         if elapsed >= START_NS and self.progress < PROGRESS_MM:
             return "forward_no_progress"
-        if not self.exit_time and elapsed >= EXIT_NS:
+        if not self.exit_time and (
+            elapsed >= EXIT_NS or (self._exit_until and now >= self._exit_until)
+        ):
             return "departure_timeout"
         if self.entered and now - self.entered >= 3 * SECOND:
             return "arrival_timeout"
@@ -291,8 +310,21 @@ class Lap(RoundTrip):
             return "traction_voltage_lost"
         if not self.exit_time:
             delta: float = self.origin - self.view.mm
-            if delta > 205:
+            plan = self.departure
+            if plan is None or delta > plan.allowance_mm:
                 return "displacement_limit"
+            if self._needs_zone:
+                if (
+                    400 <= self.view.x <= 500
+                    and self.view.plan
+                    and not self.view.plan.deep
+                ):
+                    self._needs_zone = False
+                    self._enter("launch_zone", now)
+                elif self.view.x < 400 or delta > 90 or visible:
+                    return "launch_zone_missed"
+            if delta > self.progress and delta >= PROGRESS_MM:
+                self._exit_until = min(self._exit_until, now + plan.remaining_ns(delta))
             if delta < self.progress - PROGRESS_MM or (
                 not self.active and delta > PROGRESS_MM
             ):

@@ -202,10 +202,13 @@ class RoundTrip:
         )
 
     def launch(self, now: int) -> str:
-        if not self.view.still() or self.view.until <= now or not self.view.recording:
-            return "initial_rest_unverified"
         if not 100 <= self.view.x <= 565:
             return "initial_position_outside_view"
+        return self._start_at_rest(now)
+
+    def _start_at_rest(self, now: int) -> str:
+        if not self.view.still() or self.view.until <= now or not self.view.recording:
+            return "initial_rest_unverified"
         self._begin(now)
         return ""
 

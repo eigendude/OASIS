@@ -45,6 +45,7 @@ class Circuit(Trial):
         self.role = Clearance(supervisor, DRIVER, SUPERVISOR, self.now, self.plan)
         self.rear: int | None = 270
         self.front: int | None = None
+        self.supported: bool = False
         self.currents(0.15, 0.08)
 
     def currents(self, station: float, far: float) -> None:
@@ -64,6 +65,7 @@ class Circuit(Trial):
                     "mm": None if self.rear is None else self.rear * 0.4 - 120,
                     "front_x": self.front,
                     "exit_mm": -108,
+                    "lower_corners": self.supported,
                     "front_mm": None if self.front is None else self.front * 0.4 - 120,
                 }
             )
@@ -557,3 +559,43 @@ def test_delayed_uphill_slew_keeps_absolute_stop(supervising: bool) -> None:
             break
     assert t.role.reason == "reverse_no_progress"
     assert 3_400_000_000 <= t.now - t.plan.since < 3_400_000_000 + STEP
+
+
+def test_departure_from_registered_pose() -> None:
+    from oasis_control.train.departure import Departure
+
+    shallow = Departure.plan(319, 6.69, -109.97, False)
+    assert shallow and shallow.allowance_mm == 127
+    assert shallow.remaining_ns(50) < shallow.remaining_ns(10)
+    deep = Departure.plan(603, 112.4, -109.97, True)
+    assert deep and deep.deep and deep.allowance_mm == 237
+    assert shallow.deadline_ns < deep.deadline_ns <= 8_000_000_000
+    assert not Departure.plan(603, 112.4, -109.97, False)
+    assert not Departure.plan(606, 112.4, -109.97, True)
+    assert not Departure.plan(603, 118, -109.97, True)
+    assert not Departure.plan(441, float("nan"), -109.97, True)
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_deep_departure_requires_continuous_support_and_zone(supervisor: bool) -> None:
+    t = Circuit(supervisor)
+    t.rear = 581
+    t.supported = True
+    t.start()
+    assert t.plan.departure and t.plan.departure.deep
+    assert t.plan.events[-1]["departure_limit_mm"] == 235
+    for x in (550, 510, 480):
+        t.rear = x
+        t.frame()
+    assert not t.role.reason and t.plan.phase == "launch_zone"
+    t = Circuit(supervisor)
+    t.rear = 581
+    t.supported = True
+    t.place()
+    t.supported = False
+    t.frame()
+    t.supported = True
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    assert t.role.reason == "lap_pose_unknown"

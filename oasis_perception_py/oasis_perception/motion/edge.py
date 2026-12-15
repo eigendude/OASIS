@@ -77,7 +77,9 @@ def locate(image: np.ndarray, previous: int, *, verify_end: bool = False) -> int
             # A handle can present a strong vertical edge while the body
             # stripe continues to its right. Check beyond the end face
             # inside the calibrated launch and moving acquisition band.
-            if any(
+            # The wall cable can cross one patch. Require horizontal
+            # continuation through both before rejecting a true end.
+            if all(
                 _stripe_continues(band[:, start : start + 20])
                 for start in (x + 14, x + 36)
             ):

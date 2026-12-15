@@ -88,3 +88,12 @@ def test_flying_launch_rejects_a_handle_with_stripe_on_both_sides() -> None:
     assert locate(frame, 440) in (439, 440)
     assert locate(frame, 440, verify_end=True) is None
     assert locate(frame, 540, verify_end=True) in (549, 550)
+
+
+def test_wall_wire_beyond_a_true_panel_end() -> None:
+    frame = np.zeros((480, 640, 3), np.uint8)
+    frame[285:400, :359] = 40
+    frame[330:350, :359] = 0
+    frame[312:330, 373:392] = 30
+    frame[355:370, 373:392] = 30
+    assert locate(frame, 373, verify_end=True) in (358, 359)
