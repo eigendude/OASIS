@@ -17,6 +17,7 @@ from statistics import median
 from typing import Any
 
 from oasis_control.train import topics
+from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import LEG_NS
@@ -24,6 +25,7 @@ from oasis_control.train.reposition import LOAD_GAP_NS
 from oasis_control.train.reposition import LOAD_LIMIT
 from oasis_control.train.reposition import MARGIN
 from oasis_control.train.reposition import PROGRESS_MM
+from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import STOP_NS
 from oasis_control.train.reposition import RoundTrip
 from oasis_control.train.reposition import View
@@ -392,8 +394,12 @@ class Dock(Lap):
         return ""
 
 
-# Slowest verified Motor 01 uphill target from Phase 2D, in volts.
-LEFT_DOCK_V: float = -2.70
+# Use the Phase 2D uphill breakaway and taper. The two stronger starts
+# moved within 2.74 s. At 1 V/s allow just 150 ms beyond nominal ramp.
+LEFT_DOCK_V: float = REVERSE
+BREAKAWAY_NS: int = 3_100_000_000
+# Camera displacement in mm, beyond the 3 mm jitter allowance.
+TAPER_MM: int = 5
 
 
 class LeftDock(Lap):
@@ -405,14 +411,25 @@ class LeftDock(Lap):
         super().__init__(writer)
         self.start_clear = True
         self.forward = False
+        self.tapered: bool = False
         self.budget_mm: float = 0
 
     @property
     def goal(self) -> float:
         return LEFT_DOCK_V
 
+    @property
+    def target(self) -> float:
+        if self.hold:
+            return 0.0
+        return -CRUISE if self.tapered or self.progress >= TAPER_MM else self.goal
+
     def _allowed(self, request: float) -> bool:
-        return request in (0, self.goal)
+        # The two clients can see a frame apart. Once Station reports
+        # the lower request, neither may accept a return to launch power.
+        if request == -CRUISE:
+            self.tapered = True
+        return request in (0, -CRUISE) or (not self.tapered and request == self.goal)
 
     def launch(self, now: int) -> str:
         # A visible rear to the left of the board. In the registered view
@@ -432,8 +449,8 @@ class LeftDock(Lap):
             self.loaded = self.loaded or s["measured_voltage"] <= -1.5
             if not visible and (delta < 5 or self.view.x < 215):
                 return "unexpected_board"
-            if now - self.since >= START_NS:
-                if delta < PROGRESS_MM:
+            if now - self.since >= BREAKAWAY_NS:
+                if delta < TAPER_MM:
                     return "reverse_no_progress"
                 if s["measured_voltage"] > -1.5:
                     return "traction_voltage_lost"

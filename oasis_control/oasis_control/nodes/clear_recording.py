@@ -42,9 +42,11 @@ from oasis_control.train.clear import TARGET
 from oasis_control.train.flying import RETURNS
 from oasis_control.train.incidents import Thresholds
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
+from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.lap import LAP_NS
 from oasis_control.train.lap import LEFT_DOCK_V
 from oasis_control.train.lap import RUN_V
+from oasis_control.train.lap import TAPER_MM
 from oasis_control.train.outcome import outcome
 from oasis_control.train.passages import DEFAULT_DEBOUNCE
 from oasis_control.train.passages import DEFAULT_GAP_NS
@@ -180,7 +182,12 @@ class ClearRecording:
             )
         if metadata["purpose"] == "dock_left":
             self.settings.update(
-                approach_only=True, target_v=LEFT_DOCK_V, reverse_v=LEFT_DOCK_V
+                approach_only=True,
+                target_v=LEFT_DOCK_V,
+                reverse_v=LEFT_DOCK_V,
+                cruise_v=-CRUISE,
+                taper_mm=TAPER_MM,
+                breakaway_ns=BREAKAWAY_NS,
             )
         elif metadata["purpose"] in ("flyby", "flying"):
             del self.settings["reverse_v"]

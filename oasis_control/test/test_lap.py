@@ -430,14 +430,14 @@ def left_start(supervising: bool, x: int = 148) -> Circuit:
 @pytest.mark.parametrize("supervising", [False, True])
 def test_reverse_dock(supervising: bool) -> None:
     t = left_start(supervising)
-    assert t.plan.target == -2.7
+    assert t.plan.target == -2.95
     for i in range(1, 31):
         v = -i * 0.08
         t.status.update(
             phase="running",
             owner="autonomous",
-            requested_voltage=-2.7,
-            limited_voltage=-2.7,
+            requested_voltage=-2.95,
+            limited_voltage=-2.95,
             ramped_voltage=v,
             measured_voltage=0.92 * v,
             duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
@@ -447,6 +447,9 @@ def test_reverse_dock(supervising: bool) -> None:
     for x in (158, 174, 191, 207, 227):
         t.rear = x
         t.frame()
+        if x >= 174:
+            assert t.plan.target == -2.45
+            t.status.update(requested_voltage=-2.45, limited_voltage=-2.45)
     t.data[topics.CHECKERBOARD]["data"] = False
     assert all(not r.voltage for r in t.frame())
     assert t.plan.hold and not t.plan.vote
@@ -479,3 +482,40 @@ def test_left_dock_never_commands_forward() -> None:
     )
     assert all(not r.voltage for r in t.frame())
     assert t.role.reason == "outside_leg_limits"
+
+
+@pytest.mark.parametrize("supervising", [False, True])
+@pytest.mark.parametrize(
+    "fault", ["reverse_no_progress", "outside_leg_limits", "lap_load_limit"]
+)
+def test_uphill_breakaway_guards(supervising: bool, fault: str) -> None:
+    t = left_start(supervising)
+    t.status.update(
+        phase="running",
+        owner="autonomous",
+        requested_voltage=-2.95,
+        limited_voltage=-2.95,
+    )
+    for i in range(1, 45):
+        v = max(-2.95, -0.08 * i)
+        t.status.update(
+            ramped_voltage=v,
+            measured_voltage=v * 0.92,
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        if i == 32:
+            if fault == "outside_leg_limits":
+                t.rear = 168
+                t.frame()
+                assert t.plan.target == -2.45
+                t.status.update(requested_voltage=-2.45, limited_voltage=-2.45)
+                t.frame()
+                t.status.update(requested_voltage=-2.95, limited_voltage=-2.95)
+            if fault == "lap_load_limit":
+                t.currents(0.45, 0.17)
+        commands = t.frame()
+        if t.role.reason:
+            break
+    assert t.role.reason.startswith(fault)
+    assert all(not r.voltage for r in commands)
+    assert i <= 40

@@ -152,9 +152,12 @@ def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
 def _purpose(line: str, experiment: str) -> str:
     # Bind the narrower client plan to every byte of Station's existing
     # envelope, including both writers, camera, admission deadline and boot.
+    from oasis_control.train.campaign import CRUISE
+    from oasis_control.train.lap import BREAKAWAY_NS
     from oasis_control.train.lap import LAP_NS
     from oasis_control.train.lap import LEFT_DOCK_V
     from oasis_control.train.lap import RUN_V
+    from oasis_control.train.lap import TAPER_MM
     from oasis_control.train.reposition import FORWARD
     from oasis_control.train.reposition import LEG_NS
 
@@ -165,7 +168,10 @@ def _purpose(line: str, experiment: str) -> str:
         return f"{experiment}-v1 covered forward {count} {FORWARD} {RUN_V} per-circuit {LAP_NS} {line}"
     if line.split()[6:7] == ["clear"]:
         if experiment == "dock_left":
-            return f"dock-left-v1 clear reverse 1 {LEFT_DOCK_V} {LEG_NS} {line}"
+            return (
+                f"dock-left-v2 clear reverse 1 {LEFT_DOCK_V} {BREAKAWAY_NS} "
+                f"{TAPER_MM} {-CRUISE} {LEG_NS} {line}"
+            )
         return f"dock-v2 clear forward 1 {FORWARD} {LEG_NS} {line}"
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
