@@ -58,6 +58,7 @@ def outcome(
             "high_load",
             "load_limit",
             "contact_loss",
+            "contact_unverified",
             "polarity",
             "displacement_limit",
             "unexpected_motion",

@@ -67,6 +67,7 @@ from oasis_control.train.outcome import outcome
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
+from oasis_control.train.recovery import Recovery
 from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import RoundTrip
@@ -561,7 +562,11 @@ class Participant:
         if self.experiment == "dock_left":
             plan = LeftDock(fields[5])
         elif self.experiment in ("flyby", "flying"):
-            plan = Flying(fields[5], single=self.experiment == "flyby")
+            plan = Flying(
+                fields[5],
+                single=self.experiment == "flyby",
+                recovery=Recovery.read(self.approval) if local else None,
+            )
         elif self.experiment == "lap":
             plan = Dock(fields[5]) if self.entry == "clear" else Lap(fields[5])
         elif self.entry:

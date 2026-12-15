@@ -20,6 +20,9 @@ from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LapView
 from oasis_control.train.placement import MIN_FRAMES
 from oasis_control.train.placement import STABLE_NS
+from oasis_control.train.recovery import PROBE_V
+from oasis_control.train.recovery import ContactCheck
+from oasis_control.train.recovery import Recovery
 from oasis_control.train.reposition import STOP_NS
 from oasis_control.train.reposition import View
 
@@ -104,9 +107,12 @@ class Flying(Lap):
 
     success: str = "flying_complete"
 
-    def __init__(self, writer: str, *, single: bool = False) -> None:
+    def __init__(
+        self, writer: str, *, single: bool = False, recovery: Recovery | None = None
+    ) -> None:
         super().__init__(writer)
         self.view: CrossingView = CrossingView(writer)
+        self.check: ContactCheck | None = ContactCheck(recovery) if recovery else None
         self.required: int = 1 if single else RETURNS
         if single:
             self.success = "flyby_complete"
@@ -119,6 +125,30 @@ class Flying(Lap):
         self.clear: int = 0
         self.last_progress: int = 0
         self.progress_x: int = 0
+
+    @property
+    def goal(self) -> float:
+        return PROBE_V if self.check and not self.check.passed else super().goal
+
+    def _allowed(self, request: float) -> bool:
+        if self.check:
+            if not self.check.passed:
+                return request in (0, PROBE_V)
+            if not self.departed and request == PROBE_V:
+                return True
+        return super()._allowed(request)
+
+    def launch(self, now: int) -> str:
+        if self.check and abs(self.view.mm - self.check.recovery.position_mm) > 3:
+            return "recovery_pose_changed"
+        issue = super().launch(now)
+        if self.check and not issue:
+            self.events[-1].update(
+                recovery_from=self.check.recovery.source,
+                initial_ceiling_v=PROBE_V,
+                adjustment="verify paired load before normal launch",
+            )
+        return issue
 
     def expired(self, now: int) -> str:
         issue: str = super().expired(now)
@@ -162,7 +192,18 @@ class Flying(Lap):
         self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
     ) -> str:
         if not self.edge or self.hold:
-            return super().observe(s, visible, board_ns, now, wall)
+            issue = super().observe(s, visible, board_ns, now, wall)
+            if issue or not self.check or self.check.passed:
+                return issue
+            if self.departed:
+                return "contact_unverified"
+            issue = self.check.observe(
+                s, self.route.scan, now - self.launched, self.origin - self.view.mm
+            )
+            if self.check.passed:
+                self._enter("paired_load", now)
+                self.events[-1].update(scan_ns=self.check.last, target_v=self.goal)
+            return issue
         fail: str = self.expired(now)
         if fail or not self.view.recording:
             return fail or "camera_not_recording"

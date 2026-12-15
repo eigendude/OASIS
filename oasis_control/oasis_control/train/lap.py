@@ -106,6 +106,7 @@ class Route:
         }
         self.last: int = 0
         self.idle: int = 0
+        self.scan: tuple[int, float, float] = (0, 0.0, 0.0)
         self.partial: bool = False
         self.shares: deque[float] = deque(maxlen=7)
         self.stage: int = 0
@@ -132,6 +133,7 @@ class Route:
             if a != b or (self.last and not 0 < a - self.last <= LOAD_GAP_NS):
                 return "meter_discontinuity"
             self.last = a
+            self.scan = (a, station, far)
             # Both independent RMS channels, including their idle offsets.
             # Four consecutive scans under drive match the cutout signature.
             self.idle = self.idle + 1 if station <= 0.14 and far <= 0.060 else 0
