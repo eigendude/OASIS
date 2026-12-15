@@ -115,6 +115,13 @@ def capture(lib: Any, card: Path) -> Iterator[ct.c_void_p]:
 
 def read(lib: Any, pcm: ct.c_void_p) -> tuple[int, int, bytes] | None:
     """Estimate first sample Unix ns from the post-read capture queue depth."""
+    # Nonblocking ALSA can return a single millisecond of USB samples.
+    # Wait for a complete packet to avoid publishing hundreds of tiny messages
+    # per second. Check authorization again before the next read.
+    available: int = check(lib.snd_pcm_avail(pcm))
+    if available < FRAMES:
+        time.sleep((FRAMES - available) / RATE)
+        return None
     data: ct.Array[ct.c_char] = ct.create_string_buffer(FRAMES * WIDTH)
     size: int = lib.snd_pcm_readi(pcm, data, ct.c_ulong(FRAMES))
     if size in (0, -errno.EAGAIN):
