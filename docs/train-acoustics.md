@@ -13,7 +13,8 @@ Use the updated `oasis_control` client and generated `oasis_msgs` in the
 experiment environment. Keep the pinned client of an ongoing study intact.
 Include the acoustics directory and microphone node in any new client
 snapshot. Check imports in that snapshot before admitting experiments.
-A missing generated Microphone interface disables ROS audio publication.
+Include the drivers package's audio codec and libFLAC for live listeners.
+A missing MicrophoneFlac interface disables ROS audio publication.
 The worker can still save PCM. The conductor and MCU bridge do not need
 changes or restarts. Audio never enters their executors, lease decisions,
 watchdogs, mandatory recorder queue, required topic lists or sample counts.
@@ -57,8 +58,12 @@ If export is interrupted, recover the originals from the audio root.
 
 Retain the entire session, including its private `microphone/` directory.
 The recorder opens hardware in a lower-priority child, writes locally and
-publishes volatile best-effort `oasis_msgs/msg/Microphone` packets on
-`/oasis/station/microphone`. Closing the parent's pipe ends capture.
+hands blocks to a bounded, nonblocking queue. Only matched listeners on
+`/oasis/station/microphone/flac` trigger encoding. Each volatile best-effort
+`oasis_msgs/msg/MicrophoneFlac` packet is an independent lossless stream
+of up to 960 mono samples. Bar uses the same format on
+`/oasis/bar/microphone` with its own independent capture lifecycle.
+Closing the Station parent's pipe ends Station capture.
 Check `microphone-error.json` and the audio metadata for failures. An
 unplug, overrun, gain change or free space below 2 GiB ends audio only.
 

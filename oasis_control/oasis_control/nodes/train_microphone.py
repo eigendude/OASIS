@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import select
+import socket
 import sys
 from contextlib import ExitStack
 from pathlib import Path
@@ -23,39 +24,53 @@ from typing import Any
 from oasis_control.acoustics import alsa
 from oasis_control.acoustics.archive import Publish
 from oasis_control.acoustics.archive import record
+from oasis_control.acoustics.live import Transport
+from oasis_control.acoustics.live import worker
 from oasis_control.acoustics.storage import microphone_archive
 
 
-def publisher(session: str, stack: ExitStack) -> Publish:
+def publisher(
+    session: str, stack: ExitStack, topic: str = "/oasis/station/microphone"
+) -> Transport:
+    """Prepare discovery before approval. Only record() supplies live samples."""
+    sender: Transport = Transport(session, topic)
+    stack.callback(sender.finish)
+    return sender
+
+
+def _live(fd: int, session: str, topic: str) -> None:
+    # Lower the entire process before creating any DDS threads
+    os.nice(5)
     import rclpy
     from rclpy.node import Node
     from rclpy.qos import QoSProfile
     from rclpy.qos import ReliabilityPolicy
 
-    from oasis_msgs.msg import Microphone
+    from oasis_msgs.msg import MicrophoneFlac
 
-    stack.enter_context(rclpy.init(args=[]))
-    node: Node = Node(
-        "train_microphone", start_parameter_services=False, enable_rosout=False
-    )
-    stack.callback(node.destroy_node)
-    writer: Any = node.create_publisher(
-        Microphone,
-        "/oasis/station/microphone",
-        QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT),
-    )
+    with socket.socket(fileno=fd) as sock, rclpy.init(args=[]), ExitStack() as stack:
+        node: Node = Node(
+            "train_microphone", start_parameter_services=False, enable_rosout=False
+        )
+        stack.callback(node.destroy_node)
+        qos: QoSProfile = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
+        writer: Any = node.create_publisher(MicrophoneFlac, topic + "/flac", qos)
 
-    def send(stamp: int, first: int, data: bytes) -> None:
-        message: Microphone = Microphone()
-        message.header.stamp.sec, message.header.stamp.nanosec = divmod(stamp, alsa.NS)
-        message.header.frame_id = "station_microphone"
-        message.session_id = session
-        message.sample_rate = alsa.RATE
-        message.first_frame = first
-        message.pcm = data
-        writer.publish(message)
+        def flac(stamp: int, first: int, count: int, data: bytes, drops: int) -> None:
+            msg: MicrophoneFlac = MicrophoneFlac()
+            msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(stamp, alsa.NS)
+            msg.header.frame_id = "station_microphone"
+            msg.session_id = session
+            msg.sample_rate = alsa.RATE
+            msg.first_frame = first
+            msg.flac = data
+            msg.sample_count = count
+            msg.dropped_blocks = drops
+            writer.publish(msg)
 
-    return send
+        worker(
+            sock, sys.stdin.fileno(), lambda: writer.get_subscription_count() > 0, flac
+        )
 
 
 def run(path: Path, pipe: int) -> None:
@@ -76,6 +91,9 @@ def run(path: Path, pipe: int) -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--live-fd":
+        _live(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+        sys.exit(0)
     directory: Path = Path(sys.argv[1])
     try:
         run(directory, sys.stdin.fileno())

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from oasis_control.acoustics import alsa
+from oasis_control.acoustics.live import Transport
 
 
 # Keep headroom for mandatory experiment data if storage gets low
@@ -59,7 +60,7 @@ def record(
         "channels": 1,
         "format": "S16_LE",
         "gain_step": level,
-        "topic": "/oasis/station/microphone",
+        "topic": "/oasis/station/microphone/flac",
         "published_bytes": 0,
         "frames": 0,
         "before": counters(card),
@@ -67,6 +68,7 @@ def record(
     }
     info: Path = directory / "audio.json"
     info.write_text(json.dumps(meta, indent=2))
+    transport: Transport | None = publish if isinstance(publish, Transport) else None
     start: float = time.monotonic()
     cpu: float = time.process_time()
     check_at: float = start + 1
@@ -120,6 +122,13 @@ def record(
             elapsed_s=time.monotonic() - start,
             after=counters(card),
         )
+        # Legacy published_bytes counts PCM submitted, not traffic on the wire.
+        # Close only after the recording and ALSA handles have been finalized.
+        if transport:
+            try:
+                meta["live_transport"] = transport.finish()
+            except Exception as exc:
+                meta["publisher_error"] = str(exc)
         meta["storage_bytes"] = sum(
             p.stat().st_size for p in directory.glob("audio.*") if p != info
         )
