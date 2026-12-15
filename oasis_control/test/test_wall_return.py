@@ -1,0 +1,183 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Wall straight recovery through both real decision roles."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from test.test_clear import DRIVER
+from test.test_clear import STEP
+from test.test_clear import SUPERVISOR
+from test.test_flying import Flight
+
+import pytest
+
+from oasis_control.train import topics
+from oasis_control.train.clear import Clearance
+from oasis_control.train.clear import Request
+from oasis_control.train.grant import Grant
+from oasis_control.train.grant import issue_lap
+from oasis_control.train.grant import purpose_matches
+from oasis_control.train.wall import WallReturn
+
+
+class Wall(Flight):
+    plan: WallReturn
+
+    def __init__(self, supervisor: bool) -> None:
+        super().__init__(supervisor)
+        self.plan = WallReturn("camera", "hall")
+        self.role = Clearance(supervisor, DRIVER, SUPERVISOR, self.now, self.plan)
+        self.rear = None
+        self.data[topics.CHECKERBOARD]["data"] = True
+        self.x = 1012
+        self.confidence = 0.94
+
+    def frame(self, omit: str = "") -> list[Request]:
+        stamp = self.now + STEP
+        if omit != "hall":
+            payload = {
+                "stamp_ns": stamp,
+                "fingerprint": stamp,
+                "x": self.x,
+                "y": (
+                    round(640 + 0.17 * (546 - self.x))
+                    if self.x < 600
+                    else round(561 + 0.18 * (1012 - self.x))
+                ),
+                "match": self.confidence,
+                "tag": 0.97,
+            }
+            issue = self.plan.wall_frame(
+                "hall", json.dumps(payload), stamp, stamp, stamp
+            )
+            if issue:
+                self.role.stop(issue)
+        return super().frame(omit)
+
+    def move_left(self) -> None:
+        self.start()
+        self.currents(0.088, 0.095)
+        for i in range(1, 8):
+            self.x = 1012 - 4 * i
+            self.frame()
+            if i < 7:
+                assert self.plan.goal == 2.2
+        assert self.plan.exit_time and self.plan.goal == 2.55
+        self.status.update(requested_voltage=2.55, limited_voltage=2.55)
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_one_recovery(supervisor: bool) -> None:
+    t = Wall(supervisor)
+    t.move_left()
+    for a, b in [(0.09, 0.10), (0.08, 0.13), (0.10, 0.16), (0.13, 0.10)]:
+        t.currents(a, b)
+        for _ in range(62):
+            t.cruise()
+    assert t.plan.route.stage == 4
+    for x in (550, 520, 490, 460, 430, 400, 380):
+        t.front = x
+        t.cruise()
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.cruise()
+    t.front = None
+    for _ in range(8):
+        t.cruise()
+    for x in (540, 520, 500):
+        t.end = x
+        t.cruise()
+    t.end = 480
+    assert all(not r.voltage for r in t.frame())
+    assert t.plan.hold
+    t.status.update(
+        requested_voltage=0,
+        limited_voltage=0,
+        ramped_voltage=0,
+        duty_cycle=0,
+        measured_voltage=0,
+    )
+    t.end = 450
+    for _ in range(30):
+        t.frame()
+    assert t.plan.vote and not t.role.reason, (t.role.reason, t.plan.events[-1])
+    t.plan.agreed = True
+    t.plan.await_release = supervisor
+    if supervisor:
+        t.status.update(epoch="new", session="", stop_reason="release")
+    t.frame()
+    assert t.role.reason == "docked"
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "wall_timeout",
+        "forward_no_progress",
+        "unexpected_motion",
+        "manual_takeover",
+        "wall_landmark_lost",
+        "route_progress_uncertain",
+    ],
+)
+def test_failed_return(supervisor: bool, issue: str) -> None:
+    t = Wall(supervisor)
+    if issue == "route_progress_uncertain":
+        t.move_left()
+    else:
+        t.start()
+    if issue == "unexpected_motion":
+        t.x += 5
+    if issue == "manual_takeover":
+        t.data[topics.INPUT]["analog_buttons"][0]["magnitude"] = 0.5
+    if issue == "wall_landmark_lost":
+        t.confidence = 0.5
+    for _ in range(148):
+        t.frame("hall" if issue == "wall_timeout" else "")
+        if t.role.reason:
+            break
+    assert t.role.reason == issue
+
+
+def test_separate_purpose(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    grant = Grant("1" * 32, 10**9, "live", "2" * 32, "3" * 32, "4" * 32, "clear")
+    issue_lap(tmp_path, grant, 1, experiment="wall_return")
+    path = tmp_path / (grant.epoch + ".active")
+    assert purpose_matches(path, grant.line, "wall_return")
+    for name in ("lap", "flying", "dock_left", "reposition", "flyby"):
+        assert not purpose_matches(path, grant.line, name)
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("moving", [True, False])
+def test_far_straight(supervisor: bool, moving: bool) -> None:
+    t = Wall(supervisor)
+    t.x = 546
+    t.start()
+    t.currents(0.085, 0.125)
+    for i in range(1, 9):
+        t.x = 546 - i * 7
+        t.frame()
+        if i < 8:
+            assert t.plan.goal == 2.2
+    assert t.plan.exit_time
+    t.status.update(requested_voltage=2.55, limited_voltage=2.55)
+    for _ in range(14):
+        t.cruise()
+    if moving:
+        t.currents(0.074, 0.156)
+    for _ in range(102):
+        t.frame()
+        if t.role.reason:
+            break
+    assert t.role.reason == ("" if moving else "route_progress_uncertain")

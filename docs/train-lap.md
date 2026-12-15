@@ -377,3 +377,49 @@ approach, docking or handoff. It cannot score a lap.
 Review one approach at a time. An earlier covered observation invalidates
 a later clear-to-covered edge in the same approach. Keep the original
 observations and mark the disputed passage unknown.
+
+### Registered wall-straight recovery
+
+Use the separate `wall_return` purpose with a clear entry, one fresh
+grant and two new writers. It can finish one return to Station. It never
+qualifies a flying interval. A normal clear-entry dock, covered launch or
+flying authorization cannot be reused. Keep the independent command,
+E-stop, takeover, paired-meter, camera and analog protections in effect.
+
+The Hallway recorder publishes `/oasis/hallway/boxcar_motion` as a JSON
+String from the original 1920 × 1080 JPEG. See the Phase 2E.5 archive
+for the L18 templates and calibration. Each sample carries exposure
+`stamp_ns`, JPEG CRC32 `fingerprint`, boxcar center `x`, `y` and
+normalized correlations `match` and `tag` with the registered body and
+the stationary wall marker. The narrow start near (1012, 561) is specific
+to this camera angle and boxcar. Re-register after moving the camera.
+Do not project Hallway pixels into the Station millimeter coordinate.
+
+Use fresh post-manual observations. Standby position changes invalidate
+the old plan. Wait for a full neutral and zero window with no owner,
+stable board state and independently observed rest. Select the maneuver
+again from current measurements. Do not change purpose mid-grant. After
+manual cancellation or B, retire the session. Never restart from a
+remembered throttle, automatic release of an E-stop or an old lease.
+
+The observed stationary body varied about one pixel. Both clients require
+24 or more distinct observations over two seconds with at most three
+pixels of spread. L11 and L12 traversed the 28 px window in about 0.4 s
+at speed. Require four advances, 28 px of leftward travel and a loaded
+response before transition from +2.20 V to +2.55 V. A stationary launch
+still expires at 3.75 s. After handoff, require real paired scans in the
+outbound corridor and subsequent far and returning changes within 3, 11
+and 36 seconds. The L11 and L12 Station share was about 0.47 there, fell
+below 0.42 in about five seconds and exceeded 0.50 about 31 seconds later.
+Allow 58 s for this partial circuit including breakaway, with a separate
+stop and rest window. Use fresh Station approach, optical handoff and
+trailing edge for the final stop. Require both rest votes. Loss of the
+Hallway landmark during launch invalidates the attempt. Falcon is optional
+throughout.
+
+A second start near (546, 640) uses its own registered template and the
+slope 0.17 px down per pixel left. L11 and L12 covered 50 px in roughly
+0.3 s here. Require that displacement before leaving the launch phase.
+From this start, also require a far trough (Station share at most 0.36)
+within eight seconds of departure. These are image coordinates for the
+registered Hallway view. Recheck the reference if the camera moves.

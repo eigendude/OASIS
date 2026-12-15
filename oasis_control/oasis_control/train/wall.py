@@ -1,0 +1,195 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""One witnessed departure on the wall straight to a single Station stop."""
+
+from __future__ import annotations
+
+import json
+from collections import deque
+from typing import Any
+
+from oasis_control.train.flying import Flying
+from oasis_control.train.lap import SECOND
+from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.reposition import MARGIN
+from oasis_control.train.reposition import REST_NS
+
+
+WALL = "/oasis/hallway/boxcar_motion"
+RETURN_NS = 58 * SECOND
+
+
+class WallReturn(Flying):
+    """Start only at one of two registered Hallway positions."""
+
+    success = "docked"
+
+    def __init__(self, writer: str, hallway: str) -> None:
+        super().__init__(writer, single=True)
+        self.success = "docked"
+        self.start_clear = True
+        self.view.away = True
+        self.hallway = hallway
+        self.window: deque[tuple[int, int]] = deque()
+        self.stamp = self.fingerprint = self.fresh_until = 0
+        self.anchor = self.current = self.minimum = 0
+        self.advances = 0
+        self.first_rear: float | None = None
+
+    def wall_frame(
+        self, writer: str, data: str, source: int, wall: int, now: int
+    ) -> str:
+        if self.exit_time:
+            return ""
+        if not self.hallway or writer != self.hallway:
+            return "wrong_wall_camera"
+        try:
+            m = json.loads(data)
+            stamp, crc = m["stamp_ns"], m["fingerprint"]
+            x, y = m["x"], m["y"]
+            score, tag = m["match"], m["tag"]
+            far = type(x) is int and 446 <= x <= 560
+            if not (
+                type(stamp) is int
+                and self.stamp < stamp <= source <= wall
+                and wall - stamp < FRESH_NS
+                and type(crc) is int
+                and crc != self.fingerprint
+                and type(x) is int
+                and (far or 940 <= x <= 1025)
+                and type(y) is int
+                and abs(
+                    y - ((640 + 0.17 * (546 - x)) if far else (561 + 0.18 * (1012 - x)))
+                )
+                <= 4
+                and type(score) in (float, int)
+                and 0.69 <= score <= 1
+                and type(tag) in (float, int)
+                and 0.90 <= tag <= 1
+            ):
+                raise ValueError
+        except (TypeError, KeyError, ValueError):
+            self.window.clear()
+            return "wall_landmark_lost" if self.launched else ""
+        if self.fresh_until and (
+            now >= self.fresh_until or stamp - self.stamp >= FRESH_NS
+        ):
+            self.window.clear()
+            if self.launched:
+                return "wall_timeout"
+        self.stamp, self.fingerprint, self.fresh_until = (
+            stamp,
+            crc,
+            now + FRESH_NS - (wall - stamp),
+        )
+        if self.launched:
+            if x > self.minimum + 3 or self.current - x > 22:
+                return "unexpected_motion"
+            if not self.active and abs(x - self.anchor) > 3:
+                return "motion_before_output"
+            if x < self.minimum:
+                self.advances += 1
+            self.minimum = min(x, self.minimum)
+        elif (1007 <= x <= 1017 or 541 <= x <= 551) and score >= 0.79:
+            self.window.append((stamp, x))
+            while len(self.window) > 1 and stamp - self.window[1][0] >= REST_NS:
+                self.window.popleft()
+        else:
+            self.window.clear()
+        self.current = x
+        return ""
+
+    def launch(self, now: int) -> str:
+        if (
+            not self.view.away
+            or self.view.approach
+            or not self.view.recording
+            or min(self.view.until, self.fresh_until) <= now
+            or len(self.window) < 24
+            or self.stamp - self.window[0][0] < REST_NS
+        ):
+            return "wall_rest_unverified"
+        xs = [x for _, x in self.window]
+        if max(xs) - min(xs) > 3:
+            return "wall_moving"
+        self.anchor = self.minimum = self.current
+        self._begin(now)
+        self.began = self.launched = now
+        self.until = now + RETURN_NS
+        self.events[-1].update(wall_x=self.anchor, wall_ns=self.stamp, edge="hallway")
+        return ""
+
+    def _launch_progress(self) -> bool:
+        return bool(self.exit_time)
+
+    def expired(self, now: int) -> str:
+        fail = super().expired(now)
+        if fail or not self.began or self.hold:
+            return fail
+        if not self.exit_time:
+            return "wall_timeout" if now >= self.fresh_until else ""
+        elapsed = now - self.exit_time
+        if self.route.far_start and elapsed >= 8 * SECOND and not self.route.far_trough:
+            return "route_progress_uncertain"
+        if (
+            (elapsed >= 3 * SECOND and self.route.stage < 2)
+            or (elapsed >= 11 * SECOND and self.route.stage < 3)
+            or (elapsed >= 36 * SECOND and self.route.stage < 4)
+        ):
+            return "route_progress_uncertain"
+        return ""
+
+    def observe(
+        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
+    ) -> str:
+        if self.exit_time:
+            # The settle vote needs displacement in mm. Only Station
+            # supplies this scale, after the optically verified handoff.
+            if self.view.trailing:
+                if self.first_rear is None:
+                    self.first_rear = self.view.mm
+                self.progress = max(self.progress, self.first_rear - self.view.mm)
+            fail = super().observe(s, visible, board_ns, now, wall)
+            return fail or ("unknown_recovery_arrival" if self.unknown else "")
+        fail = self.expired(now)
+        if fail:
+            return fail
+        if not visible or not self.view.recording or not self.view.away:
+            return "unexpected_wall_scene"
+        if (
+            not self._within_limits(s)
+            or s["ramped_voltage"] > (now - self.began) * 1e-9 + MARGIN
+        ):
+            return "outside_leg_limits"
+        if s["duty_cycle"]:
+            self.active = True
+        if self.active and not s["requested_voltage"]:
+            return "unexpected_zero"
+        if s["measured_voltage"] >= 1.5:
+            self.loaded = True
+        if (
+            self.anchor - self.current >= (50 if self.anchor < 600 else 28)
+            and self.advances >= 4
+        ):
+            if (
+                not self.active
+                or s["measured_voltage"] < 1.5
+                or self.route.idle
+                or not self.route.last
+            ):
+                return "unverified_wall_departure"
+            self.exit_time = now
+            self.departed = board_ns
+            self.route.wall_departure = True
+            self.route.far_start = self.anchor < 600
+            self._enter("wall_exit", now)
+            self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
+        return ""

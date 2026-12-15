@@ -42,7 +42,15 @@ def _parser() -> argparse.ArgumentParser:
         )
         experiment.add_argument(
             "experiment",
-            choices=("clear", "reposition", "lap", "dock_left", "flyby", "flying"),
+            choices=(
+                "clear",
+                "reposition",
+                "lap",
+                "dock_left",
+                "flyby",
+                "flying",
+                "wall_return",
+            ),
         )
         experiment.add_argument(
             "--auto-trials",
@@ -58,7 +66,7 @@ def _parser() -> argparse.ArgumentParser:
             choices=("covered", "clear"),
             default="",
             help="Reposition campaign entry or lap start (covered for a circuit, "
-            "clear for a right-side approach only). Use dock_left for a clear left start",
+            "clear for a right-side approach). Use dock_left for a clear left start or wall_return for a registered Hallway start",
         )
         experiment.add_argument(
             "--timing",

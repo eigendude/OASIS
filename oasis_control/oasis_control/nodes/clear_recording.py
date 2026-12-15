@@ -58,6 +58,8 @@ from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import LEG_NS
 from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import REVERSE
+from oasis_control.train.wall import RETURN_NS
+from oasis_control.train.wall import WALL
 from oasis_control.train.watch import replay
 
 
@@ -130,7 +132,16 @@ def _sample(
 
 def materialize(spool: Path, destination: Path, motion: bool) -> None:
     """Convert committed raw batches to the native bag without any publishers."""
-    bag: TrainBag = TrainBag(destination, experiment=True, motion=motion)
+    with closing(
+        sqlite3.connect(spool.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as source_db:
+        wall = (
+            source_db.execute(
+                "SELECT 1 FROM samples WHERE topic=? LIMIT 1", (WALL,)
+            ).fetchone()
+            is not None
+        )
+    bag: TrainBag = TrainBag(destination, experiment=True, motion=motion, wall=wall)
     try:
         with closing(
             sqlite3.connect(spool.resolve().as_uri() + "?mode=ro", uri=True)
@@ -175,6 +186,7 @@ class ClearRecording:
             "reposition",
             "lap",
             "dock_left",
+            "wall_return",
             "flyby",
             "flying",
         )
@@ -183,7 +195,13 @@ class ClearRecording:
             self.settings.update(
                 target_v=FORWARD, reverse_v=REVERSE, movement_limit_ns=LEG_NS
             )
-        if metadata["purpose"] == "dock_left":
+        if metadata["purpose"] == "wall_return":
+            self.settings["topics"][WALL] = "std_msgs/msg/String"
+            del self.settings["reverse_v"]
+            self.settings.update(
+                approach_only=True, movement_limit_ns=RETURN_NS, cruise_v=RUN_V
+            )
+        elif metadata["purpose"] == "dock_left":
             self.settings.update(
                 approach_only=True,
                 target_v=LEFT_DOCK_V,

@@ -110,6 +110,8 @@ class Route:
         self.partial: bool = False
         self.shares: deque[float] = deque(maxlen=7)
         self.stage: int = 0
+        self.wall_departure: bool = False
+        self.far_start = self.far_trough = False
         self.last_change: int = 0
         self.reference: float = 0.0
 
@@ -151,7 +153,12 @@ class Route:
             ratio: float = median(self.shares)
             # Manual lap two went from ~0.62 through 0.30 and back.
             # Require the ordered excursion and reject a long plateau.
-            if self.stage == 0 and ratio >= 0.55:
+            if self.wall_departure and self.stage == 0:
+                # Enter the outbound corridor only after the camera has
+                # proved translation and seven loaded pairs confirm it.
+                if 0.29 <= ratio <= 0.46 if self.far_start else 0.43 <= ratio <= 0.54:
+                    self.stage = 2
+            elif self.stage == 0 and ratio >= 0.55:
                 self.stage = 1
             elif self.stage == 1 and ratio <= 0.54:
                 self.stage = 2
@@ -159,6 +166,8 @@ class Route:
                 self.stage = 3
             elif self.stage == 3 and ratio >= 0.50:
                 self.stage = 4
+            if self.far_start and self.stage == 3 and 0.23 <= ratio <= 0.36:
+                self.far_trough = True
             if abs(ratio - self.reference) >= 0.035 or not self.last_change:
                 self.last_change = a
                 self.reference = ratio
@@ -250,12 +259,15 @@ class Lap(RoundTrip):
         self._enter(self.success, now)
         return self.success
 
+    def _launch_progress(self) -> bool:
+        return self.progress >= PROGRESS_MM
+
     def expired(self, now: int) -> str:
         issue: str = super().expired(now)
         if issue or self.hold or not self.began:
             return issue
         elapsed: int = now - self.began
-        if elapsed >= START_NS and self.progress < PROGRESS_MM:
+        if elapsed >= START_NS and not self._launch_progress():
             return "forward_no_progress"
         if not self.exit_time and (
             elapsed >= EXIT_NS or (self._exit_until and now >= self._exit_until)

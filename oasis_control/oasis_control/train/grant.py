@@ -168,6 +168,10 @@ def _purpose(line: str, experiment: str) -> str:
 
         count: int = RETURNS if experiment == "flying" else 1
         return f"{experiment}-v1 covered forward {count} {FORWARD} {RUN_V} per-circuit {LAP_NS} {line}"
+    if experiment == "wall_return":
+        from oasis_control.train.wall import RETURN_NS
+
+        return f"wall-v1 clear forward 1 {FORWARD} {RUN_V} {RETURN_NS} {line}"
     if line.split()[6:7] == ["clear"]:
         if experiment == "dock_left":
             return (
@@ -197,8 +201,8 @@ def issue_lap(
         and grant.entry != "covered"
     ):
         raise ValueError("Wrong crossing grant")
-    if experiment not in ("lap", "dock_left", "flyby", "flying") or (
-        experiment == "dock_left" and grant.entry != "clear"
+    if experiment not in ("lap", "dock_left", "flyby", "flying", "wall_return") or (
+        experiment in ("dock_left", "wall_return") and grant.entry != "clear"
     ):
         raise ValueError("Invalid approach direction or start")
     path: Path = root / (grant.epoch + ".lap")
@@ -234,8 +238,11 @@ def purpose_matches(active: Path, line: str, experiment: str) -> bool:
     except FileNotFoundError:
         return experiment == "reposition"
     return (
-        experiment in ("lap", "dock_left", "flyby", "flying")
-        and (experiment != "dock_left" or line.split()[6:7] == ["clear"])
+        experiment in ("lap", "dock_left", "flyby", "flying", "wall_return")
+        and (
+            experiment not in ("dock_left", "wall_return")
+            or line.split()[6:7] == ["clear"]
+        )
         and stat.S_ISREG(info.st_mode)
         and info.st_uid == os.geteuid()
         and not info.st_mode & 0o077

@@ -71,6 +71,8 @@ from oasis_control.train.recovery import Recovery
 from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import RoundTrip
+from oasis_control.train.wall import WALL
+from oasis_control.train.wall import WallReturn
 from oasis_msgs.msg import TractionStatus
 
 
@@ -140,6 +142,8 @@ class Participant:
         self.required: tuple[str, ...] = (
             REPOSITION_INPUTS if experiment != "clear" else REQUIRED
         )
+        if experiment == "wall_return":
+            self.required += (WALL,)
         self.node: Node = node
         self.prefix: str = prefix
         self.last_board: int = 0
@@ -180,6 +184,7 @@ class Participant:
         )
         for topic, name in {
             **capture_topics(),
+            **({WALL: "std_msgs/msg/String"} if experiment == "wall_return" else {}),
             COMMAND: "oasis_msgs/msg/TractionCommand",
             **({MOTION: "std_msgs/msg/String"} if experiment != "clear" else {}),
         }.items():
@@ -329,6 +334,13 @@ class Participant:
             source: int = int(info.get("source_timestamp") or 0)
             gid: Any = info.get("publisher_gid")
             writer: str = bytes(gid["data"]).hex() if gid else ""
+            if topic == WALL:
+                track = self.role.plan
+                if isinstance(track, WallReturn) and not self.stopped:
+                    issue = track.wall_frame(writer, data["data"], source, wall, now)
+                    if issue:
+                        self.role.stop(issue)
+                return
             if topic == topics.STATUS and writer != self.status_gid:
                 self.role.stop("unexpected_conductor")
                 return
@@ -462,7 +474,10 @@ class Participant:
             if not self.status.enabled:
                 return
             fields = fields[:-2]
-        if self.experiment in ("lap", "dock_left", "flyby", "flying") and not local:
+        if (
+            self.experiment in ("lap", "dock_left", "flyby", "flying", "wall_return")
+            and not local
+        ):
             raise ValueError("Lap requires a single-use local Station grant")
         if local and not purpose_matches(self.approval, line, self.experiment):
             raise ValueError("Grant purpose mismatch")
@@ -559,7 +574,16 @@ class Participant:
         ):
             raise ValueError("Expected idle, enabled, healthy Station")
         plan: RoundTrip | None = None
-        if self.experiment == "dock_left":
+        if self.experiment == "wall_return":
+            cameras = [
+                bytes(p.endpoint_gid).hex()
+                for p in self.node.get_publishers_info_by_topic(self.prefix + WALL)
+                if p.node_name == "lap_hall_recorder"
+            ]
+            if len(cameras) != 1 or cameras[0] == fields[5]:
+                raise ValueError("Expected the dedicated Hallway source")
+            plan = WallReturn(fields[5], cameras[0])
+        elif self.experiment == "dock_left":
             plan = LeftDock(fields[5])
         elif self.experiment in ("flyby", "flying"):
             plan = Flying(
@@ -742,7 +766,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     entry: str = getattr(args, "campaign_start", "")
     if (
         entry
-        and experiment not in ("lap", "dock_left", "flyby", "flying")
+        and experiment not in ("lap", "dock_left", "flyby", "flying", "wall_return")
         and (
             entry not in ("covered", "clear")
             or batch != 5
@@ -751,16 +775,25 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     ):
         raise ValueError("A campaign requires reposition --auto-trials 5")
     if (
-        experiment not in ("clear", "reposition", "lap", "dock_left", "flyby", "flying")
+        experiment
+        not in (
+            "clear",
+            "reposition",
+            "lap",
+            "dock_left",
+            "flyby",
+            "flying",
+            "wall_return",
+        )
         or not 0 <= batch <= 5
         or (batch and experiment != "reposition")
     ):
         raise ValueError("Invalid experiment approval")
     # Use the existing Station reservation envelope. Each lap plan only
     # consumes one run and requires a second, purpose-bound record.
-    if experiment == "dock_left":
+    if experiment in ("dock_left", "wall_return"):
         if entry != "clear":
-            raise ValueError("Left approach needs a witnessed clear start")
+            raise ValueError("Recovery needs a witnessed clear start")
         batch = 5
     if experiment in ("flyby", "flying") and entry not in ("", "covered"):
         raise ValueError("Continuous motion starts covered")
@@ -800,7 +833,14 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                             "purpose": experiment,
                             "auto_trials": (
                                 1
-                                if experiment in ("lap", "dock_left", "flyby", "flying")
+                                if experiment
+                                in (
+                                    "lap",
+                                    "dock_left",
+                                    "flyby",
+                                    "flying",
+                                    "wall_return",
+                                )
                                 else batch
                             ),
                             "campaign_start": entry,
@@ -851,7 +891,8 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                                 else Dock.success if entry == "clear" else Lap.success
                             )
                         )
-                        if experiment in ("lap", "dock_left", "flyby", "flying")
+                        if experiment
+                        in ("lap", "dock_left", "flyby", "flying", "wall_return")
                         else (
                             "repositioned"
                             if experiment == "reposition"
