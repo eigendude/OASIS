@@ -47,9 +47,18 @@ class SideView:
 
     @classmethod
     def calibrate(
-        cls, camera: dict[str, Any], empty: np.ndarray, face_mm: float = DEFAULT_FACE_MM
+        cls,
+        camera: dict[str, Any],
+        empty: np.ndarray,
+        face_mm: float = DEFAULT_FACE_MM,
+        *,
+        tilted_from: "SideView | None" = None
     ) -> "SideView":
-        """Fit the empty board once, then move its plane toward the lens."""
+        """Fit the print, optionally using only its top four rows after a tilt.
+
+        A partial fit needs an earlier full view to disambiguate grid rows.
+        It never changes the stream that reports actual board occlusion.
+        """
         if (
             camera["model"] != "plumb_bob"
             or (camera["width"], camera["height"]) != SIZE
@@ -73,13 +82,14 @@ class SideView:
         gray: np.ndarray = cv2.normalize(
             corrected.max(axis=2), None, 0, 255, cv2.NORM_MINMAX
         )
+        pattern = (CORNERS[0], 4) if tilted_from is not None else CORNERS
         found: bool
         corners: np.ndarray
         found, corners = cv2.findChessboardCornersSB(
-            gray, CORNERS, flags=cv2.CALIB_CB_NORMALIZE_IMAGE
+            gray, pattern, flags=cv2.CALIB_CB_NORMALIZE_IMAGE
         )
         if not found:
-            raise ValueError("Need an unobstructed calibration frame")
+            raise ValueError("Missing calibration corners")
         corners = corners.reshape(-1, 2)
         if corners[0, 0] > corners[-1, 0]:
             corners = corners[::-1].copy()
@@ -87,6 +97,9 @@ class SideView:
         grid: np.ndarray = np.indices(CORNERS).T.reshape(-1, 2)
         points: np.ndarray = np.zeros((len(grid), 3))
         points[:, :2] = (grid - grid.mean(axis=0)) * PITCH_MM
+        # Keep the origin of the full print. A cropped grid has a different
+        # centroid, and the fit residual cannot detect an integer row shift.
+        points = points[: len(corners)]
         rotation: np.ndarray
         shift: np.ndarray
         found, rotation, shift = cv2.solvePnP(points, corners, p, None)
@@ -106,6 +119,16 @@ class SideView:
         extrinsic: np.ndarray = np.eye(4)
         extrinsic[:3, :3] = axes @ np.diag([1.0, -1.0, -1.0])
         extrinsic[:3, 3] = shift[:, 0]
+        if tilted_from is not None:
+            prior = tilted_from.camera_from_board
+            old_center = -prior[:3, :3].T @ prior[:3, 3]
+            center = -extrinsic[:3, :3].T @ extrinsic[:3, 3]
+            if (
+                tilted_from.face_mm != face_mm
+                or not np.isfinite(center).all()
+                or np.linalg.norm(center - old_center) >= PITCH_MM / 2
+            ):
+                raise ValueError("Ambiguous row registration after tilt")
         return cls(maps, np.linalg.inv(plane), error, distance, extrinsic, face_mm)
 
     def registered(self, current: "SideView") -> "SideView":
@@ -149,6 +172,20 @@ class SideView:
             current.camera_from_board,
             current.face_mm,
         )
+
+    def registered_tilt(self, anchor: "SideView", current: "SideView") -> "SideView":
+        """Register through the last full view and reject lost tracking pixels."""
+        # Each step has its own displacement and extrapolation checks. Only
+        # maps are composed here. The live frame still gets one resampling.
+        result = self.registered(anchor.registered(current))
+        for channel, limit in zip(result.maps, SIZE):
+            roi = channel[216:430, 35:592]
+            if not np.all((roi >= 0) & (roi < limit - 1)):
+                raise ValueError("Tilt cropped the tracking area")
+            # Catch partially interpolated border values from either step.
+            if any(np.max(np.abs(np.diff(roi, axis=i))) > 2 for i in (0, 1)):
+                raise ValueError("Discontinuous tilt map")
+        return result
 
     def rectify(self, raw: np.ndarray) -> np.ndarray:
         if raw.shape != (SIZE[1], SIZE[0], 3) or raw.dtype != np.uint8:

@@ -102,6 +102,11 @@ def main() -> None:
         help="Visible board at the current camera pose, registered to --reference",
     )
     parser.add_argument(
+        "--tilted-from",
+        type=Path,
+        help="Earlier empty board to anchor the top four visible rows of --current-board",
+    )
+    parser.add_argument(
         "--lap",
         action="store_true",
         help="Observe leading and trailing edges independently",
@@ -116,6 +121,8 @@ def main() -> None:
         parser.error("--flying requires --lap, --current-board and --retain-all")
     if args.lap and not args.reference:
         parser.error("--lap requires a calibrated reference")
+    if args.tilted_from and not args.current_board:
+        parser.error("--tilted-from requires --current-board")
     if args.current_board and not args.reference:
         parser.error("--current-board requires --reference")
     if args.until_stop and not args.retain_all:
@@ -172,12 +179,27 @@ def main() -> None:
                     current: np.ndarray | None = cv2.imread(str(args.current_board))
                     if current is None:
                         raise ValueError("Unreadable current board reference")
-                    view = view.registered(SideView.calibrate(camera, current))
+                    anchor = None
+                    if args.tilted_from:
+                        empty = cv2.imread(str(args.tilted_from))
+                        if empty is None:
+                            raise ValueError("Missing pre-tilt full board")
+                        anchor = SideView.calibrate(camera, empty)
+                    pose = SideView.calibrate(camera, current, tilted_from=anchor)
+                    view = (
+                        view.registered_tilt(anchor, pose)
+                        if anchor
+                        else view.registered(pose)
+                    )
                     (root / "registration.json").write_text(
                         json.dumps(
                             {
                                 "reference": str(args.reference),
                                 "current": str(args.current_board),
+                                "tilted_from": (
+                                    str(args.tilted_from) if anchor else None
+                                ),
+                                "calibration_rows": 4 if anchor else 6,
                                 "residual_px": view.residual_px,
                                 "board_mm": view.board_mm,
                                 "seed": args.seed,

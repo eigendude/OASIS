@@ -106,3 +106,28 @@ def test_side_plane_registration_corrects_a_camera_shift() -> None:
     assert view.horizontal_mm(240) == pytest.approx(original.horizontal_mm(240))
     with pytest.raises(ValueError, match="range"):
         original.registered(SideView.calibrate(camera, np.roll(board, 65, axis=1), 200))
+
+
+def test_tilt_uses_original_grid_origin_and_rejects_wrong_rows() -> None:
+    camera, board = calibration()
+    reference = SideView.calibrate(camera, board)
+    k = np.asarray(camera["k"]).reshape(3, 3)
+    rot = cv2.Rodrigues(np.array([0.055, 0.0, 0.0]))[0]
+    # Five square rows leave four inner rows. Hide the bottom two.
+    top = board.copy()
+    top[278:] = 90
+    tilted = cv2.warpPerspective(top, k @ rot @ np.linalg.inv(k), (640, 480))
+    with pytest.raises(ValueError):
+        SideView.calibrate(camera, tilted)
+    current = SideView.calibrate(camera, tilted, tilted_from=reference)
+    assert current.board_mm == pytest.approx(reference.board_mm, abs=2)
+    assert current.camera_from_board[:3, 3] == pytest.approx(
+        rot @ reference.camera_from_board[:3, 3], abs=2
+    )
+    registered = reference.registered_tilt(reference, current)
+    assert registered.horizontal_mm(440) == pytest.approx(reference.horizontal_mm(440))
+    assert registered.maps[1][318, 440] < 300
+    shifted = board.copy()
+    shifted[:203] = 90
+    with pytest.raises(ValueError, match="Ambiguous row"):
+        SideView.calibrate(camera, shifted, tilted_from=reference)
