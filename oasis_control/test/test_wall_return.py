@@ -65,6 +65,12 @@ class Wall(Flight):
                 "match": self.confidence,
                 "tag": 0.97,
             }
+            if 646 <= self.plan.anchor <= 654 or (
+                not self.plan.launched and 646 <= self.x <= 654
+            ):
+                payload["y"] = round(738 + 0.70 * (650 - self.x)) + getattr(
+                    self, "offset", 0
+                )
             issue = self.plan.wall_frame(
                 "hall", json.dumps(payload), stamp, stamp, stamp
             )
@@ -254,3 +260,31 @@ def test_curve_handoff_after_breakaway(supervisor: bool, moving: bool) -> None:
         assert t.plan.exit_time and t.plan.goal == 2.55
     else:
         assert t.role.reason == "forward_no_progress"
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("fault", ["", "lateral", "reverse", "late"])
+def test_inner_arc(supervisor: bool, fault: str) -> None:
+    t = Wall(supervisor)
+    t.x = 651
+    t.start()
+    t.currents(0.07, 0.15)
+    if fault == "late":
+        for _ in range(9):
+            t.frame("hall")
+        assert t.role.reason == "wall_timeout"
+    elif fault == "reverse":
+        t.x = 646
+        t.frame()
+        assert t.role.reason == "unexpected_motion"
+    elif fault == "lateral":
+        setattr(t, "offset", 6)
+        t.frame()
+        assert t.role.reason == "wall_landmark_lost"
+    else:
+        for x in (655, 659, 663, 666, 669, 673, 677, 680, 682, 685, 688, 693):
+            assert t.plan.goal == 2.2
+            t.x = x
+            t.frame()
+        assert t.plan.exit_time and t.plan.goal == 2.55 and t.plan.mission
+        assert t.plan.required == 1 and t.plan.route.curve_start

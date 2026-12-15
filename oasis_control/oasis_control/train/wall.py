@@ -61,7 +61,16 @@ class WallReturn(Flying):
             x, y = m["x"], m["y"]
             score, tag = m["match"], m["tag"]
             far = type(x) is int and 446 <= x <= 560
-            curve = type(x) is int and 688 <= x <= 810
+            # Hallway sees two adjacent arcs with different slopes. Lock
+            # the fit to the witnessed start through their overlap.
+            inside = (
+                (646 <= self.anchor <= 654)
+                if self.launched
+                else (type(x) is int and 646 <= x <= 654)
+            )
+            curve = type(x) is int and (640 <= x <= 709 if inside else 688 <= x <= 810)
+            if inside and not curve:
+                raise ValueError
             if not (
                 type(stamp) is int
                 and self.stamp < stamp <= source <= wall
@@ -74,7 +83,15 @@ class WallReturn(Flying):
                 and abs(
                     y
                     - (
-                        (694 + 0.30 * (742 - x) if x > 742 else 711 + 0.40 * (702 - x))
+                        (
+                            738 + 0.70 * (650 - x)
+                            if inside
+                            else (
+                                694 + 0.30 * (742 - x)
+                                if x > 742
+                                else 711 + 0.40 * (702 - x)
+                            )
+                        )
                         if curve
                         else (
                             (640 + 0.17 * (546 - x))
@@ -115,7 +132,7 @@ class WallReturn(Flying):
                 self.last_advance = now - (wall - stamp)
             self.high_water = max(travel, self.high_water)
         elif (
-            1007 <= x <= 1017 or 541 <= x <= 551 or 697 <= x <= 747
+            1007 <= x <= 1017 or 541 <= x <= 551 or inside or 697 <= x <= 747
         ) and score >= 0.79:
             self.window.append((stamp, x))
             while len(self.window) > 1 and stamp - self.window[1][0] >= REST_NS:
@@ -139,7 +156,10 @@ class WallReturn(Flying):
         if max(xs) - min(xs) > 3:
             return "wall_moving"
         self.anchor = self.current
-        if 697 <= self.anchor <= 747:
+        if 646 <= self.anchor <= 654:
+            # Approach the final Station edge at the proven parking speed.
+            self.mission = True
+        if self.mission or 697 <= self.anchor <= 747:
             # Forward along the track projects rightwards here.
             self.sign = 1
             self.required_px = 40
