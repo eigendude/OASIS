@@ -72,3 +72,18 @@ def test_side_handoff_flow() -> None:
     assert dx is not None and abs(dx + 13) < 1 and n >= 5
     blank: np.ndarray = np.zeros_like(before)
     assert translation(blank, blank)[0] is None
+
+
+def test_rail_step_needs_distributed_matching_texture() -> None:
+    from oasis_perception.motion.flying import rail_translation
+
+    rng: np.random.Generator = np.random.default_rng(15)
+    a: np.ndarray = rng.integers(0, 220, (140, 275), dtype=np.uint8)
+    b: np.ndarray = np.roll(a, -19, axis=1)
+    assert rail_translation(a, b, -18) == (-19.0, 16)
+    assert rail_translation(a, b, -9)[0] is None
+    assert rail_translation(a, b, 19)[0] is None
+    assert rail_translation(a, a, -18)[0] is None
+    assert rail_translation(a, np.zeros_like(a), -18)[0] is None
+    b[:, 110:] = a[:, 110:]
+    assert rail_translation(a, b, -19)[0] is None
