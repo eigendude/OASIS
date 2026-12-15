@@ -19,6 +19,7 @@ from test.test_flying import Flight
 import pytest
 
 from oasis_control.train.clear import Clearance
+from oasis_control.train.recovery import Pickup
 from oasis_control.train.step import CoveredStep
 
 
@@ -54,14 +55,24 @@ def test_step(supervisor: bool, issue: str) -> None:
 @pytest.mark.parametrize("supervisor", [True, False])
 @pytest.mark.parametrize(
     "case",
-    ["unsupported", "stall", "progress", "offset", "occluded", "corner", "outside"],
+    [
+        "unsupported",
+        "stall",
+        "progress",
+        "offset",
+        "occluded",
+        "corner",
+        "outside",
+        "unverified",
+    ],
 )
 def test_covered_breakaway(supervisor: bool, case: str) -> None:
     from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 
     t = Flight(supervisor)
     step = CoveredStep("camera")
-    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, step)
+    pickup = Pickup(("01",))
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, step, pickup=pickup)
     t.plan = step  # type: ignore[assignment]
     t.front = 399 if case == "offset" else 361
     t.rear = None
@@ -85,6 +96,10 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
         assert t.role.reason == "initial_position_outside_view" and not step.began
         return
     assert step.target == 2.95
+    if case == "unverified":
+        t.currents(0.15, 0.06)
+    else:
+        t.currents(0.17, 0.09)
     for i in range(1, 39):
         v = min(2.95, i * 0.08)
         t.status.update(
@@ -97,7 +112,10 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
             duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
         )
         t.frame()
-    assert not t.role.reason
+        if case == "unverified" and t.role.reason:
+            assert t.role.reason == "load_unverified"
+            return
+    assert not t.role.reason and pickup.verified
     if case == "stall":
         for _ in range(4):
             t.frame()
@@ -118,3 +136,16 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
         t.frame()
     assert step.tapered and not step._allowed(2.95)
     assert not t.role.reason and step.hold == (case in ("progress", "corner"))
+
+    if step.hold:
+        t.status.update(
+            requested_voltage=0,
+            limited_voltage=0,
+            ramped_voltage=0,
+            measured_voltage=0,
+            duty_cycle=0,
+        )
+        t.currents(0.12, 0.05)
+        t.frame()
+        assert not pickup.verified and not pickup.loss
+        assert not t.role.reason and step.hold

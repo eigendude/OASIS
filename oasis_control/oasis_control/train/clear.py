@@ -497,7 +497,12 @@ class Clearance:
         if self.pickup and self.pickup.loss:
             self.stop(self.pickup.loss.reason)
         if (
+            # R11 verified load, reached the target, then reset its pickup
+            # samples as requested voltage reached zero. Only test for
+            # starting load while the plan is requesting movement. An
+            # actual loss above always cancels, including during coast.
             (self.reseat_mm is not None or getattr(self.plan, "breakaway", False))
+            and (self.plan is None or self.plan.target != 0)
             and self.start
             and self.pickup
             and not self.pickup.verified
