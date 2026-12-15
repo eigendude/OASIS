@@ -197,10 +197,13 @@ def _purpose(line: str, experiment: str) -> str:
 
 def _station_plan(line: str, laps: int) -> str:
     # This record can only narrow the running conductor's flying envelope
+    from oasis_control.train.flying import COMMAND_TO_ZERO_S
+    from oasis_control.train.flying import DISPATCH_S
+    from oasis_control.train.flying import FAST
     from oasis_control.train.flying import PARK_MAX
     from oasis_control.train.flying import PARK_MIN
     from oasis_control.train.flying import RETURNS
-    from oasis_control.train.flying import RUNOUT_S
+    from oasis_control.train.flying import SLOW
 
     if (
         not line.startswith("flying ")
@@ -208,7 +211,10 @@ def _station_plan(line: str, laps: int) -> str:
         or not 1 <= laps <= RETURNS
     ):
         raise ValueError("Invalid park mission")
-    return f"station-v1 {laps} {PARK_MIN} {PARK_MAX} {RUNOUT_S} {line}"
+    return (
+        f"station-v3 {laps} {PARK_MIN} {PARK_MAX} "
+        f"{SLOW} {FAST} {DISPATCH_S} {COMMAND_TO_ZERO_S} {line}"
+    )
 
 
 def mission_matches(active: Path, line: str, laps: int) -> bool:

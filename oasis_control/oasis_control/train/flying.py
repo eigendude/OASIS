@@ -36,17 +36,44 @@ RETURNS: int = 6
 # Registered panel pixels, unchanged from the six-crossing qualification
 PARK_MIN: int = 385
 PARK_MAX: int = 480
-# L29's 134 px runout at 420 px/s includes 129 ms camera age. The rest
-# covers dispatch, acceleration down the bridge and coast after zero duty.
-RUNOUT_S: float = 134 / 420 - 0.129
+# Two Motor 01 observations, both in the registered rear coordinate.
+# (leftward px/s, interpolated px after the first zero-duty status).
+# L29's monotone sampling bracket is 35..69 px. L31's is 0..4 px.
+# These are calibration points on the bridge, not a universal coast law.
+SLOW: tuple[float, float] = (240.0, 3.4)
+FAST: tuple[float, float] = (420.0, 49.5)
+DISPATCH_S: float = 0.005
+COMMAND_TO_ZERO_S: float = 0.030
+
+
+def coast_px(speed: float) -> float:
+    fraction = min(1.0, max(0.0, (speed - SLOW[0]) / (FAST[0] - SLOW[0])))
+    return SLOW[1] + fraction * (FAST[1] - SLOW[1])
 
 
 def stop_line(speed: float, age: float) -> float:
-    """First rear pixel to stop at, given leftward px/s and frame age in s."""
-    # Aim half an exposure early at 15 Hz to center sampling error. Stop
-    # no later than the original line, even if the measured speed falls.
+    """Round the decision to the nearest 15 Hz frame. Never wait past x480."""
     center = (PARK_MIN + PARK_MAX) / 2
-    return max(PARK_MAX, center + max(0.0, speed) * (age + RUNOUT_S + 1 / 30))
+    # Half a frame is solely a decision threshold, never predicted travel.
+    lead = max(0.0, speed) * (age + DISPATCH_S + COMMAND_TO_ZERO_S + 1 / 30)
+    return max(PARK_MAX, center + lead + coast_px(speed))
+
+
+def forecast(x: int, speed: float, age: float) -> dict[str, float]:
+    """Subtract disjoint exposure, dispatch, actuation and coast distances."""
+    v = max(0.0, speed)
+    decision = x - v * age
+    request = decision - v * DISPATCH_S
+    zero = request - v * COMMAND_TO_ZERO_S
+    return {
+        "decision_x": decision,
+        "dispatch_ms": DISPATCH_S * 1000,
+        "command_x": request,
+        "command_to_zero_ms": COMMAND_TO_ZERO_S * 1000,
+        "zero_x": zero,
+        "post_zero_px": coast_px(v),
+        "rest_x": zero - coast_px(v),
+    }
 
 
 class CrossingView(LapView):
@@ -183,7 +210,9 @@ class Flying(Lap):
         # clears the front samples before the first rear observation.
         if not self.mission or len(self.view.window) < 2:
             return PARK_MAX, 0.0
-        (ta, a), (tb, b) = list(self.view.window)[-2:]
+        # Match the L29 speed convention over up to three rear intervals.
+        recent = list(self.view.window)[-4:]
+        (ta, a), (tb, b) = recent[0], recent[-1]
         speed = (a - b) * SECOND / (tb - ta)
         return stop_line(speed, (wall - tb) / SECOND), speed
 
@@ -444,6 +473,10 @@ class Flying(Lap):
             self._enter("arrival_stop", now)
             if self.mission:
                 self.events[-1].update(
+                    prediction=forecast(
+                        self.view.x, speed, (wall - self.view.stamp) / SECOND
+                    ),
+                    measured_v=s["measured_voltage"],
                     stop_line_px=line,
                     speed_px_s=speed,
                     decision_ns=wall,

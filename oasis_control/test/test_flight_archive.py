@@ -26,6 +26,7 @@ from oasis_control.train.clear import Clearance
 from oasis_control.train.cruise import CruiseProgress
 from oasis_control.train.departure import Departure
 from oasis_control.train.flying import Flying
+from oasis_control.train.flying import stop_line
 from oasis_control.train.lap import LAP_NS
 from oasis_control.train.record import Record
 from oasis_control.train.recovery import Pickup
@@ -247,3 +248,18 @@ def test_trough_needs_redistribution(common: bool) -> None:
         b = 0.143 + (0.0015 * i if common else 0)
         trace.sample((now, a, b), now, now)
         assert not trace.advancing(3, now)
+
+
+@pytest.mark.parametrize("role", ["test", "supervise"])
+def test_slower_arrival_does_not_stop_at_the_l31_exposure(role: str) -> None:
+    root = os.environ.get("TRAIN_FLIGHT_ARCHIVE")
+    if not root:
+        pytest.skip("Set TRAIN_FLIGHT_ARCHIVE to the Phase 2E.5 native archive")
+    with (Path(root) / "l31" / (role + ".log")).open() as stream:
+        events = [json.loads(line) for line in stream if line.startswith("{")]
+    stop = next(r for r in events if r.get("phase") == "arrival_stop")
+    rest = next(r for r in events if r.get("phase") == "rest_verified")
+    assert stop["x"] == 514 and rest["x"] > 480
+    line = stop_line(stop["speed_px_s"], stop["frame_age_ns"] / 1e9)
+    assert 480 <= line < 490
+    # Recorded movement ends at the old stop. Never simulate a witnessed park.

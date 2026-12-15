@@ -29,6 +29,7 @@ from oasis_control.train import topics
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.flying import Flying
+from oasis_control.train.flying import forecast
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import accept
 from oasis_control.train.grant import issue_lap
@@ -593,6 +594,7 @@ def test_park_mission(supervisor: bool, laps: int) -> None:
     assert not t.role.reason and t.plan.count == laps
     assert t.plan.target == 0 and t.plan.hold
     assert t.plan.events[-1]["speed_px_s"] > 0
+    assert t.plan.events[-1]["prediction"]["rest_x"] < rear
     t.status.update(
         requested_voltage=0,
         limited_voltage=0,
@@ -642,3 +644,16 @@ def test_handoff_uses_the_actual_parked_end(supervisor: bool) -> None:
         assert t.plan.count == 1 and t.plan.target == 2.55
         t.depart()
         assert not t.role.reason
+
+
+def test_forecast_counts_each_delay_once() -> None:
+    # Frame selection may use half a sampling interval. Travel may not.
+    result = forecast(514, 240.0, 0.118)
+    assert result["decision_x"] == pytest.approx(485.68)
+    assert result["command_x"] == pytest.approx(484.48)
+    assert result["zero_x"] == pytest.approx(477.28)
+    assert result["rest_x"] == pytest.approx(473.88)
+    fast = forecast(459, 420.0, 0.129)
+    assert fast["decision_x"] == pytest.approx(404.82)
+    assert fast["post_zero_px"] == 49.5
+    assert fast["rest_x"] == pytest.approx(340.62)
