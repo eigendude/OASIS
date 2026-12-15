@@ -18,6 +18,7 @@
 #
 
 import json
+import os
 from datetime import datetime
 from datetime import timezone
 from typing import Any
@@ -32,6 +33,7 @@ import rclpy.qos
 import rclpy.service
 from builtin_interfaces.msg import Time as TimeMsg
 
+from oasis_home.nodes.router_wifi_reporter import RouterWifiReporter
 from oasis_msgs.msg import RGB as RGBMsg
 from oasis_msgs.msg import Plug as PlugMsg
 from oasis_msgs.msg import PowerMode as PowerModeMsg
@@ -138,7 +140,18 @@ class HassMqttBridgeNode(rclpy.node.Node):
         # Start the network loop in a background thread
         self.mqtt.loop_start()
 
+        router: str = self.declare_parameter(
+            "wifi_router", os.environ.get("OASIS_WIFI_ROUTER", "")
+        ).value
+        self._wifi: RouterWifiReporter | None = (
+            RouterWifiReporter(self, router) if router else None
+        )
         self.get_logger().info("Home Assistant bridge initialized")
+
+    def destroy_node(self) -> None:
+        if self._wifi is not None:
+            self._wifi.close()
+        super().destroy_node()
 
     def _on_mqtt_message(
         self,

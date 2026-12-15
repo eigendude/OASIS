@@ -56,6 +56,7 @@ class HomeAssistantDescriptions:
             remappings=[
                 # Topics
                 ("plug", f"{HOME_ASSISTANT_ID}/plug"),
+                ("wifi", f"{HOME_ASSISTANT_ID}/wifi"),
                 ("rgb", f"{HOME_ASSISTANT_ID}/rgb"),
                 # Services
                 ("set_plug", f"{HOME_ASSISTANT_ID}/set_plug"),
