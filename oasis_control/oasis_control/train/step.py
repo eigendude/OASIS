@@ -48,13 +48,13 @@ class SideView(LapView):
         # rail and body to agree throughout the stationary observation.
         front = m.get("front_x")
         if (
-            405 <= x <= 425
-            and 39 <= m["side_mm"] <= 48
+            398 <= x <= 425
+            and 37 <= m["side_mm"] <= 48
             and score >= 0.83
             and abs(y - 3) <= 5
             and m.get("front_supported") is True
             and type(front) is int
-            and 355 <= front < 400
+            and 352 <= front < 400
             and 38 <= x - front <= 60
         ):
             self.deep_since = self.deep_since or self.stamp

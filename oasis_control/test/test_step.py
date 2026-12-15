@@ -53,7 +53,8 @@ def test_step(supervisor: bool, issue: str) -> None:
 
 @pytest.mark.parametrize("supervisor", [True, False])
 @pytest.mark.parametrize(
-    "case", ["unsupported", "stall", "progress", "offset", "occluded"]
+    "case",
+    ["unsupported", "stall", "progress", "offset", "occluded", "corner", "outside"],
 )
 def test_covered_breakaway(supervisor: bool, case: str) -> None:
     from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
@@ -71,11 +72,16 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
         "side_dy": 3,
         "front_supported": case != "unsupported",
     }
+    if case in ("corner", "outside"):
+        t.front = 354
+        t.extra.update(
+            side_x=400 if case == "corner" else 396, side_mm=37.89, side_dy=1
+        )
     t.place()
     t.status.update(phase="confirmed")
     t.frame()
     t.frame()
-    if case in ("unsupported", "offset"):
+    if case in ("unsupported", "offset", "outside"):
         assert t.role.reason == "initial_position_outside_view" and not step.began
         return
     assert step.target == 2.95
@@ -97,7 +103,10 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
             t.frame()
         assert t.role.reason == "forward_no_progress"
         return
-    t.extra.update(side_x=399, side_mm=37.5)
+    t.extra.update(
+        side_x=391 if case == "corner" else 399,
+        side_mm=34.4 if case == "corner" else 37.5,
+    )
     t.frame()
     assert not t.role.reason and step.target == 2.2
     t.status.update(requested_voltage=2.2, limited_voltage=2.2)
@@ -105,7 +114,7 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
         t.extra.update(side_x=x, side_mm=40 - (405 - x) * 0.39)
         if x == 265:
             t.end = 598
-            t.extra["return_lower"] = case == "progress"
+            t.extra["return_lower"] = case in ("progress", "corner")
         t.frame()
     assert step.tapered and not step._allowed(2.95)
-    assert not t.role.reason and step.hold == (case == "progress")
+    assert not t.role.reason and step.hold == (case in ("progress", "corner"))
