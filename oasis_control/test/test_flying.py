@@ -766,8 +766,9 @@ def test_pace_identity_and_feedback(tmp_path: Path) -> None:
     assert Pace.parse(model.wire) == model
     with pytest.raises(ValueError):
         dispatch("01", 1.3, None, tmp_path)
+    assert dispatch("01", None, 2.65, tmp_path).initial == 2650
     with pytest.raises(ValueError):
-        dispatch("01", None, 2.56, tmp_path)
+        dispatch("01", None, 2.651, tmp_path)
     (tmp_path / "motor-02").mkdir()
     (tmp_path / "motor-02" / "profile.json").write_text(json.dumps(profile))
     with pytest.raises(ValueError):
@@ -784,7 +785,8 @@ def test_pace_identity_and_feedback(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("supervisor", [True, False])
 @pytest.mark.parametrize("target", [1090, 1160])
-def test_flying_pace(supervisor: bool, target: int) -> None:
+@pytest.mark.parametrize("low, high", [(2430, 2550), (2550, 2650)])
+def test_flying_pace(supervisor: bool, target: int, low: int, high: int) -> None:
     class Timed(Flight):
         def cruise(self) -> None:
             v = self.plan.rolling_v
@@ -799,7 +801,7 @@ def test_flying_pace(supervisor: bool, target: int) -> None:
             assert not self.role.reason, self.role.reason
 
     t = Timed(supervisor)
-    model = Pace("01", target, 2430, 2550, 1080, 1190)
+    model = Pace("01", target, low, high, 1080, 1190)
     t.plan = StationMission("camera", park_after=3, pace=model)
     t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
     t.start()

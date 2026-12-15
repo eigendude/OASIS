@@ -21,7 +21,8 @@ from pathlib import Path
 
 
 MIN_MV = 2420
-MAX_MV = 2550
+REFERENCE_MV = 2550
+MAX_MV = 2650
 CONSIST = "rebuilt reference boxcar"
 
 
