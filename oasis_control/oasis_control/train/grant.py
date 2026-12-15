@@ -212,7 +212,7 @@ def _station_plan(line: str, laps: int) -> str:
     ):
         raise ValueError("Invalid park mission")
     return (
-        f"station-v3 {laps} {PARK_MIN} {PARK_MAX} "
+        f"station-v4 one-bridge-return {laps} {PARK_MIN} {PARK_MAX} "
         f"{SLOW} {FAST} {DISPATCH_S} {COMMAND_TO_ZERO_S} {line}"
     )
 

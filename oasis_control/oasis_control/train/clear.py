@@ -22,6 +22,7 @@ from oasis_control.traction.output import MOTOR_EPSILON
 from oasis_control.train import topics
 from oasis_control.train.initialization import SETTLE_SECONDS
 from oasis_control.train.initialization import ZERO_VOLTS
+from oasis_control.train.mission import StationMission
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import Placement
 from oasis_control.train.record import Record
@@ -314,18 +315,38 @@ class Clearance:
                     and rec.topic in topics.METERS
                     and not self.inputs.missing(now)
                 ):
+                    mission = (
+                        self.plan if isinstance(self.plan, StationMission) else None
+                    )
+                    can_pause = bool(
+                        mission and mission.can_pause(now, self.inputs.visible)
+                    )
                     self.pickup.observe(
                         rec.topic,
                         self.inputs.stamps[rec.topic],
                         rec.message["current"],
                         rec.received_ns,
                         status,
+                        allow_pause=can_pause,
                     )
                     if self.pickup.verified:
                         self.reseat_mm = None
                     if self.pickup.loss:
                         self.stop(self.pickup.loss.reason)
                         return
+                    interruption = self.pickup.interruption
+                    if can_pause and mission and interruption:
+                        assert (
+                            interruption.station_a is not None
+                            and interruption.far_a is not None
+                        )
+                        mission.pause(
+                            now,
+                            interruption.stamp_ns,
+                            interruption.station_a,
+                            interruption.far_a,
+                        )
+                        self.renew = 0
                 if self.plan:
                     if rec.topic in topics.METERS:
                         issue = self.plan.load_stop(
@@ -496,6 +517,13 @@ class Clearance:
             self.stop("movement_timeout")
         if self.pickup and self.pickup.loss:
             self.stop(self.pickup.loss.reason)
+        if isinstance(self.plan, StationMission) and self.plan.check_load_since:
+            if (
+                self.plan.target
+                and now - self.plan.check_load_since >= 2_100_000_000
+                and (not self.pickup or not self.pickup.verified)
+            ):
+                self.stop("load_unverified")
         if (
             # R11 verified load, reached the target, then reset its pickup
             # samples as requested voltage reached zero. Only test for

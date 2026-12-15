@@ -49,6 +49,7 @@ class Pickup:
     def __init__(self, motors: tuple[str, ...]) -> None:
         self.motors = motors
         self.loss: Loss | None = None
+        self.interruption: Loss | None = None
         self.last: int = 0
         self.halves: dict[str, tuple[int, float]] = {}
         self.idle: int = 0
@@ -86,7 +87,14 @@ class Pickup:
             self.loss = Loss(stamp, motor, "individual")
 
     def observe(
-        self, topic: str, stamp: int, current: float, wall: int, s: dict[str, Any]
+        self,
+        topic: str,
+        stamp: int,
+        current: float,
+        wall: int,
+        s: dict[str, Any],
+        *,
+        allow_pause: bool = False,
     ) -> None:
         if self.loss:
             return
@@ -124,7 +132,21 @@ class Pickup:
             self.verified = stamp
         if self.idle >= 2:
             motor = self.motors[0] if len(self.motors) == 1 else None
-            self.loss = Loss(stamp, motor, "paired_feeders", station, far)
+            evidence = Loss(stamp, motor, "paired_feeders", station, far)
+            # A previously loaded, sighted bridge launch can briefly go
+            # quiet (L30, L34). Initial open pickups L22/L23, individual
+            # faults, multiple motors and repeats always keep the latch.
+            if (
+                allow_pause
+                and motor == "01"
+                and sign == 1
+                and self.verified
+                and 0 < stamp - self.verified <= 1500000000
+                and self.interruption is None
+            ):
+                self.interruption = evidence
+            else:
+                self.loss = evidence
 
 
 @dataclass(frozen=True)

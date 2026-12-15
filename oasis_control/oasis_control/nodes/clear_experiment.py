@@ -64,6 +64,7 @@ from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.lap import Dock
 from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LeftDock
+from oasis_control.train.mission import StationMission
 from oasis_control.train.outcome import outcome
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
@@ -145,6 +146,7 @@ class Participant:
             self.motors = ()
         self.handoff: Handoff | None = None
         self.pickup_reported = False
+        self.needs_nudge = False
         self.entry: str = entry
         self.experiment: str = experiment
         self.batch: int = batch
@@ -394,6 +396,7 @@ class Participant:
                                 zero=True,
                                 released=True,
                                 rear_mm=self.handoff.rear_mm,
+                                needs_nudge=self.needs_nudge,
                             )
                         self.handoff = None
                 return
@@ -634,7 +637,7 @@ class Participant:
         elif self.experiment == "dock_left":
             plan = LeftDock(fields[5])
         elif self.experiment in ("flyby", "flying"):
-            plan = Flying(
+            plan = (StationMission if self.park_after else Flying)(
                 fields[5],
                 single=self.experiment == "flyby",
                 park_after=self.park_after,
@@ -773,6 +776,11 @@ class Participant:
                 and self.stopped < plan.view.until
             ):
                 rear = plan.view.mm
+            self.needs_nudge = (
+                isinstance(plan, StationMission)
+                and loss.source == "paired_feeders"
+                and plan.needs_nudge(self.stopped, bool(self.role.pickup.verified))
+            )
             self.handoff = Handoff(self.role.epoch, rear, loss)
             self.handoff.block(self.approval.parent)
             self.event(

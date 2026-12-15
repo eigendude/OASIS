@@ -28,13 +28,14 @@ from oasis_control.train.departure import Departure
 from oasis_control.train.flying import Flying
 from oasis_control.train.flying import stop_line
 from oasis_control.train.lap import LAP_NS
+from oasis_control.train.mission import StationMission
 from oasis_control.train.record import Record
 from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
 
 
 @pytest.mark.parametrize(
-    "run", ["l09", "l12", "l20", "l22", "l23", "l14", "l28", "l29", "l33"]
+    "run", ["l09", "l12", "l20", "l22", "l23", "l14", "l28", "l29", "l33", "l30", "l34"]
 )
 @pytest.mark.parametrize("supervisor", [False, True])
 def test_recorded_flight(run: str, supervisor: bool) -> None:
@@ -101,6 +102,8 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         flight.trial = 6
     if run == "l33":
         flight = Flying(str(camera.publisher), park_after=2)
+    if run in ("l30", "l34"):
+        flight = StationMission(str(camera.publisher), park_after=2)
     pickup = Pickup(("01",))
     role = Clearance(
         supervisor, grant["driver"], grant["supervisor"], origin, flight, pickup=pickup
@@ -146,8 +149,17 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         flight._exit_until = origin + launch["departure_timeout_ns"]
     stationary = CruiseProgress()
     last = 0
+    # In these runs an idle pair stopped the old clients inside the
+    # receive callback after the last tick. Include that actual callback.
+    cutoff = decisions[-1]
+    if run in ("l30", "l34"):
+        with (path / "test.log").open() as driver_log:
+            driver_events = [json.loads(s) for s in driver_log if s.startswith("{")]
+        for events in (log, driver_events):
+            callback = next(e for e in events if e["event"] == "pickup_evidence")
+            cutoff = max(cutoff, callback["received_ns"])
     for t, r in data:
-        if t < origin or t > decisions[-1]:
+        if t < origin or t > cutoff:
             continue
         if r:
             # L29 never asked Station for the new taper. Model only the
@@ -167,6 +179,8 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         else:
             role.tick(t)
             last = t
+        if run in ("l30", "l34") and flight.hold:
+            break
         if run == "l33" and flight.count:
             break
         if run == "l29" and flight.hold:
@@ -196,6 +210,12 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         assert not role.reason and flight.count == 1 and not flight.hold
         assert flight.view.trailing and flight.view.x == 506
         assert any(r.get("reason") == "rear_not_acquired" for r in log)
+        return
+    if run in ("l30", "l34"):
+        assert not role.reason and flight.target == 0 and flight.hold
+        assert pickup.interruption and not pickup.loss
+        assert flight.events[-1]["phase"] == "bridge_interruption"
+        assert all(x.voltage == 0 for x in role.tick(t))
         return
     if run in ("l14", "l22", "l23"):
         assert role.reason == "pickup_loss"

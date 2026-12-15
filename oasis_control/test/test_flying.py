@@ -39,7 +39,9 @@ from oasis_control.train.initialization import Initialization
 from oasis_control.train.lap_score import Exposure
 from oasis_control.train.lap_score import Streak
 from oasis_control.train.lap_score import witnessed_edge
+from oasis_control.train.mission import StationMission
 from oasis_control.train.record import Record
+from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
 
 
@@ -657,3 +659,86 @@ def test_forecast_counts_each_delay_once() -> None:
     assert fast["decision_x"] == pytest.approx(404.82)
     assert fast["post_zero_px"] == 49.5
     assert fast["rest_x"] == pytest.approx(340.62)
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize(
+    "case", ["resume", "idle", "blind", "override", "stall", "repeat"]
+)
+def test_recovery_from_unchanged_pose(supervisor: bool, case: str) -> None:
+    t = Flight(supervisor)
+    t.rear = 406
+    plan = StationMission("camera", park_after=2)
+    pickup = Pickup(("01",))
+    t.plan = plan
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, plan, pickup=pickup)
+    t.currents(0.1, 0.08)
+    t.start()
+    assert pickup.verified
+    t.currents(0.118, 0.050)
+    t.frame()
+    commands = t.frame()
+    assert plan.hold and plan.correcting and not t.role.reason
+    assert all(cmd.voltage == 0 for cmd in commands)
+    assert supervisor or any(cmd.operation == Operation.SET_VOLTAGE for cmd in commands)
+
+    def power(target: float, v: float) -> None:
+        t.status.update(
+            requested_voltage=target,
+            limited_voltage=target,
+            ramped_voltage=v,
+            measured_voltage=v * 0.92,
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+
+    power(0, 0)
+    for _ in range(30):
+        t.frame()
+        assert plan.target == 0
+    assert plan.vote and not plan.final_vote and not t.role.reason
+    if case == "override":
+        t.buttons["a"] = True
+        t.frame()
+        assert t.role.reason == "manual_takeover"
+        return
+    plan.agreed = True
+    t.frame()
+    assert not t.role.reason and plan.target == -2.95 and not plan.vote
+    if case == "blind":
+        for _ in range(4):
+            t.frame(MOTION)
+        assert t.role.reason == "camera_timeout"
+        return
+    t.currents(0.118, 0.050) if case == "idle" else t.currents(0.2, 0.09)
+    for i in range(1, 47):
+        v = max(-2.95, -i * 0.08)
+        power(-2.95, v)
+        if case in ("resume", "repeat") and i >= 25:
+            t.rear = 406 + 10 * (i - 24)
+        t.frame()
+        if t.role.reason or plan.hold:
+            break
+    if case == "idle":
+        assert t.role.reason == "pickup_loss" and pickup.loss
+        assert plan.needs_nudge(t.now, bool(pickup.verified))
+        return
+    if case == "stall":
+        assert t.role.reason == "reverse_no_progress"
+        return
+    assert plan.target == 0 and t.rear == 436
+    power(0, 0)
+    for _ in range(31):
+        t.frame()
+    assert not t.role.reason and plan.vote and plan.target == 0
+    plan.agreed = True
+    t.frame()
+    assert plan.origin == pytest.approx(54.4)
+    assert plan.target == 2.2 and not plan.correcting and plan.count == 0
+    if case == "repeat":
+        for i in range(1, 24):
+            power(2.2, 0.08 * i)
+            t.frame()
+        t.currents(0.118, 0.05)
+        t.frame()
+        t.frame()
+        assert t.role.reason == "pickup_loss" and pickup.loss
