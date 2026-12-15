@@ -86,7 +86,7 @@ class Flight(Circuit):
             r.voltage == 2.55 for r in requests if r.operation == Operation.SET_VOLTAGE
         )
 
-    def enter(self) -> None:
+    def enter(self, edge_x: int = 380) -> None:
         # About 55 seconds, with interval lengths below the plateau limit
         for a, b in [
             (0.15, 0.09),
@@ -99,13 +99,15 @@ class Flight(Circuit):
             self.currents(a, b)
             for _ in range(108):
                 self.cruise()
-        for x in (550, 520, 490, 460, 430, 400, 380):
+        for x in (550, 520, 490, 460, 430, 410):
             self.front = x
             self.cruise()
+        self.front = edge_x
         self.data[topics.CHECKERBOARD]["data"] = False
         self.cruise()
-        assert self.plan.view.bridge
-        self.front = None
+        if edge_x <= 380:
+            assert self.plan.view.bridge
+            self.front = None
 
     def cross(self) -> None:
         self.enter()
@@ -495,3 +497,42 @@ def test_last_front_sample_can_transfer_to_measured_flow() -> None:
         witnessed_edge([*a, Exposure(280000000, False, None, 210000000, -18, 10)])
         == 140000000
     )
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_dispute_before_transfer(supervisor: bool) -> None:
+    t = Flight(supervisor)
+    t.leave()
+    t.enter(398)
+    t.front = 385
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.cruise()
+    assert t.plan.disputed and t.plan.unknown and not t.plan.view.bridge
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.front = 371
+    t.cruise()
+    assert not t.plan.disputed and t.plan.view.bridge
+    t.front = None
+    for _ in range(8):
+        t.cruise()
+    for x in (540, 520, 500):
+        t.end = x
+        t.cruise()
+    assert t.plan.verified and not t.plan.count
+    assert "unknown_crossing" in [e["phase"] for e in t.plan.events]
+    t.depart()
+
+
+@pytest.mark.parametrize("advance", [True, False])
+def test_disputed_corner_requires_motion_and_renewed_occlusion(advance: bool) -> None:
+    t = Flight()
+    t.leave()
+    t.enter(398)
+    t.front = 385 if advance else 398
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.frame()
+    if advance:
+        assert not t.role.reason
+        t.front = 371
+        t.frame()
+    assert t.role.reason == "unstable_crossing" and t.plan.count == 0

@@ -44,6 +44,19 @@ class CrossingView(LapView):
         self.previous: int = 0
         self.start_x: int = 0
 
+    def advancing_front(self) -> bool:
+        """Confirm a corner approach before the optical handoff."""
+        if not self.approach or self.trailing or self.bridge or len(self.window) < 3:
+            return False
+        a, b, c = list(self.window)[-3:]
+        return (
+            self.approach <= a[0] < b[0] < c[0] == self.stamp
+            and 380 < self.x <= 460
+            and 0 < a[1] - b[1] <= 50
+            and 0 < b[1] - c[1] <= 50
+            and a[1] - c[1] >= 8
+        )
+
     def begin(self) -> None:
         self.bridge = True
         self.position = self.x
@@ -277,15 +290,20 @@ class Flying(Lap):
             or s["measured_voltage"] < 1.5
         ):
             return "crossing_output"
-        # L21 got a clear report between hidden observations during
-        # optical transfer. The leading edge is disputed. Keep measuring
-        # successive leftward flow, never treat the flash as a departure.
+        # L28 flashed clear one exposure before optical transfer, L21
+        # during it. Allow one disputed sample with witnessed motion.
+        # A second clear, lost landmark or lost flow still stops traction.
         if self.disputed:
             if not visible:
                 self.disputed = 0
             elif board_ns != self.disputed:
                 return "unstable_crossing"
-        elif visible and self.view.bridge and not self.unknown and not self.verified:
+        elif (
+            visible
+            and not self.unknown
+            and not self.verified
+            and (self.view.bridge or self.view.advancing_front())
+        ):
             self.disputed = board_ns
             self.unknown = True
             self._enter("disputed_edge", now)

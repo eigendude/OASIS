@@ -32,7 +32,7 @@ from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
 
 
-@pytest.mark.parametrize("run", ["l09", "l12", "l20", "l22", "l23", "l14"])
+@pytest.mark.parametrize("run", ["l09", "l12", "l20", "l22", "l23", "l14", "l28"])
 @pytest.mark.parametrize("supervisor", [False, True])
 def test_recorded_flight(run: str, supervisor: bool) -> None:
     root = os.environ.get("TRAIN_FLIGHT_ARCHIVE")
@@ -141,7 +141,7 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
             continue
         if r:
             role.observe(r, t)
-            if not rolling and flight.route.last:
+            if not rolling and run != "l28" and flight.route.last:
                 stationary.sample(flight.route.scan, t, t)
                 assert not stationary.advancing(4, t)
         else:
@@ -183,6 +183,11 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         )
         return
     assert not pickup.loss
+    if run == "l28":
+        assert not role.reason and last == decisions[-1]
+        assert flight.unknown and not flight.count
+        assert any(e["phase"] == "disputed_edge" for e in flight.events)
+        return
     if rolling:
         assert not role.reason and last == decisions[-1]
         assert flight.route.stage == (3 if run == "l20" else 4) and flight.vision_lost
