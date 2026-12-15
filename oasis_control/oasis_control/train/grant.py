@@ -178,7 +178,15 @@ def _purpose(line: str, experiment: str) -> str:
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 
-def issue_lap(root: Path, grant: Grant, now: int, *, experiment: str = "lap") -> None:
+def issue_lap(
+    root: Path,
+    grant: Grant,
+    now: int,
+    *,
+    experiment: str = "lap",
+    recover_from: Path | None = None,
+    position_mm: float | None = None,
+) -> None:
     """Publish a bounded plan before enabling the pinned clients."""
     private_directory(root)
     Grant.parse(grant.line, grant.epoch, now)
@@ -196,6 +204,18 @@ def issue_lap(root: Path, grant: Grant, now: int, *, experiment: str = "lap") ->
     path: Path = root / (grant.epoch + ".lap")
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
         raise FileExistsError("Epoch already authorized")
+    # Prepare both clients' reduced profile before the conductor can see
+    # the pending grant. A failed preparation cannot fall back to full power.
+    if recover_from is not None or position_mm is not None:
+        from oasis_control.train.recovery import Recovery
+
+        if experiment != "flying" or recover_from is None or position_mm is None:
+            raise ValueError("Expected flying recovery history and a fresh position")
+        recovery = Recovery.after_loss(recover_from, position_mm)
+        active = path.with_suffix(".active")
+        recovery.bind(active)
+        if Recovery.read(active) != recovery:
+            raise ValueError("Missing recovery restriction")
     with path.open("x", encoding="ascii") as out:
         path.chmod(0o600)
         out.write(_purpose(grant.line, experiment))

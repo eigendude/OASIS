@@ -168,8 +168,8 @@ manual cancellation, both 250 ms leases and the independent watchdogs.
 
 1. Verify stable placement and camera rest for two seconds with at least
    24 frames and at most three pixels of spread. A covered start requires
-   rear x 245–565 and at most 200 mm to the calibrated left crop. For
-   approach only, verify the distinct front rail at x 400–565 and
+   a calibrated rear edge and a departure plan from the current pose.
+   For approach only, verify the distinct front rail at x 400–565 and
    projected X +35 to +110 mm with a clear board. On the registered
    view x 411 maps to +42 mm. Stop at first occlusion. With a visible
    board abort at x 300 or the projected distance to X −6.1 mm,
@@ -181,8 +181,8 @@ manual cancellation, both 250 ms leases and the independent watchdogs.
    by 3.75 seconds. A lap needs at least 5 mm before first visibility,
    two distinct consecutive visible observations and a witnessed exit
    at the left crop by eight seconds. Rolling exits also require two
-   visible observations. A hidden sample resets a pending reveal. The
-   205 mm departure limit applies to observed travel. Switch to +2.55 V
+   visible observations. A hidden sample resets a pending reveal. Use
+   the observed travel limit computed below. Switch to +2.55 V
    after confirmed departure. Do not adjust it in the blind section.
 3. Pair Station and far RMS current by exact stamp. A gap over 160 ms,
    unmatched scans after initialization, a Station reading at or above
@@ -225,6 +225,56 @@ samples. Include the far-feeder dropout and return short of the board.
 the historical anomaly detector. Keep simulation, replay and physical
 completion counts separate.
 
+## Planning a covered departure
+
+Both roles compute the distance from the registered rear panel to the
+left exit on the same plane. Never carry a previous pixel's budget across
+a handoff or camera move. Require x 245–605, an exit between −140 and
+−85 mm, and a positive distance no longer than 225 mm. Above x 565 or
+200 mm, also require x 530–605, 185–225 mm of expected travel and
+continuous lower-corner support through the rest window. Check valid
+source pixels beyond the edge to exclude the rectification seam. The
+moving rear must then enter the ordinary x 400–500 zone while covered
+within 90 mm, before leaving that zone to the left.
+
+Allow ceil(1.04 × distance + 5) mm for projection sensitivity and edge
+uncertainty. This is an engineering allowance under the registered
+geometry. It does not measure track clearance. Verify both the scene
+and the full route separately. For example, 222.36 mm calls for 237 mm
+of observed travel. At 109.21 mm the allowance falls to 119 mm. Plan
+for startup plus travel at 50 mm/s with the existing eight-second
+ceiling. Once the camera resolves at least 3 mm of progress, use the
+shorter of the previous deadline and remaining travel at 50 mm/s plus
+one second. Retain all other progress, timing and electrical checks.
+
+## One reduced check following local load loss
+
+For a covered Motor 01 flying launch with a known pose and path, give
+`issue_lap` both `recover_from` (the preceding attempt directory) and
+`position_mm` (the current registered rear observation). Keep the usual
+fresh flying grant, epoch, preflight and independent clients. Before any
+pending grant, read both role logs and the previous epoch. Require a
+single forward start within 20 mm, launch positions agreeing within
+3 mm, matching possible contact loss, a covered board, and two verified
+zero decisions. Retain the private probe and recovery records. They bind
+a single check to one previous epoch and confer no authority themselves.
+
+Reject a fresh pose change above 3 mm. Initially limit the normal ramp
+to +1.50 V. Require two distinct paired scans during a +1.30 to +1.50 V
+ramp with +0.80 to +1.50 V feedback, 45–110 mA at Station and 64–110 mA
+at the far end. These empirical bands separate the local Motor 01
+launches from the offset readings at idle. Recalibrate for another
+configuration. Abort if the load remains unverified at 2.1 seconds,
+over 3 mm of travel, or departure. Only positive evidence permits the
+usual +2.20 V launch and subsequent +2.55 V cruise. Neither the voltage
+sensor nor the load band establishes wheel motion.
+
+After a failed check, do not start a normal grant to bypass the failed
+recovery. Record the first stop and both raw role outcomes. In particular,
+a driver can report withdrawal after a supervisor safety stop. Confirm
+the cause has changed before a new powered attempt. An unknown position,
+overload, E-stop or sustained loaded stall never qualifies for the probe.
+
 ## Recovery and repeatability
 
 Use the registered landmark and board state together. Inspect the actual
@@ -237,7 +287,8 @@ direction. Match the scene to one of these cases before selecting clients.
 | Visible board, leading platform on the right | lap with clear entry | Positive approach until first occlusion, subject to the calibrated distance guard above |
 | Visible board, verified trailing panel on the left, x 100–210 and X −95 to −35 mm | dock_left with clear entry | Negative approach until first occlusion, requiring at least 5 mm of progress and x ≥215 |
 | Hidden board, actual trailing panel in the covered launch range | lap with covered entry | Single standing circuit and rest votes |
-| Only a front landmark over the board, neither landmark, ambiguous identity, camera timeout or loss of load | No grant | Resolve the cause and re-establish the tracked pose |
+| Covered board after a first local load loss, matching both logs and current pose | One reduced check above | Stop if loaded evidence does not return |
+| Only a front landmark over the board, neither landmark, ambiguous identity, camera timeout or unresolved loss of load | No grant | Resolve the cause and re-establish the tracked pose |
 
 For the left approach use `train test dock_left` and
 `train supervise dock_left` with `--campaign-start clear` and the same

@@ -41,6 +41,7 @@ class Recovery:
         epoch = (directory / "epoch").read_text().strip()
         if not re.fullmatch("[0-9a-f]{32}", epoch):
             raise ValueError("Unknown previous epoch")
+        starts: list[float] = []
         for name in ("test.log", "supervise.log"):
             events = [
                 json.loads(line)
@@ -63,12 +64,16 @@ class Recovery:
             launches = [e for e in events if e.get("event") == "sequence"]
             if (
                 len(launches) != 1
-                or launches[0]["phase"] != "forward"
+                or launches[0].get("phase") != "forward"
                 or "recovery_from" in launches[0]
+                or type(launches[0].get("position_mm")) not in (float, int)
                 or not math.isfinite(launches[0]["position_mm"])
                 or abs(launches[0]["position_mm"] - position_mm) > 20
             ):
                 raise ValueError("Not a first local interruption")
+            starts.append(launches[0]["position_mm"])
+        if abs(starts[0] - starts[1]) > 3:
+            raise ValueError("Disagreement on the previous launch position")
         return cls(directory.name, position_mm, epoch)
 
     def bind(self, approval: Path) -> None:

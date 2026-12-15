@@ -20,6 +20,7 @@ from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LapView
 from oasis_control.train.placement import MIN_FRAMES
 from oasis_control.train.placement import STABLE_NS
+from oasis_control.train.recovery import PROBE_NS
 from oasis_control.train.recovery import PROBE_V
 from oasis_control.train.recovery import ContactCheck
 from oasis_control.train.recovery import Recovery
@@ -154,6 +155,14 @@ class Flying(Lap):
         issue: str = super().expired(now)
         if issue or self.hold:
             return issue
+        # A meter or status callback is not required to expire the probe.
+        if (
+            self.check
+            and not self.check.passed
+            and self.launched
+            and now - self.launched >= PROBE_NS
+        ):
+            return "contact_unverified"
         # At ~73 mm/s a moving panel traverses 3 px in under 25 ms.
         # Abort a stationary return well before the 3 s approach timeout.
         if self.last_progress and now - self.last_progress >= 500_000_000:
