@@ -6,7 +6,7 @@ deadlines, see [Adaptive local repositioning](train-campaign.md).
 The ordinary run waits for a fresh press and release of A after READY.
 Preapproval covers one bounded session of at most five successful cycles.
 Station requires 300 ms in READY and a newer neutral input before confirming
-a preapproved session. The reservation expires after 120 seconds. A failed
+a preapproved session. Authority lasts through the approved cycles. A failed
 cycle ends the batch, even if there are unused trials.
 Manual positioning in free mode is available until the reservation.
 B stays the operator E-stop toggle. AI can only engage the latch.

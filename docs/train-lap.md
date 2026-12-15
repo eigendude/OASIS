@@ -6,6 +6,43 @@ leading yellow end rail on the platform. Keep [local repositioning](train-campai
 separate. Its uphill return uses negative traction. Both a lap and its
 optional final approach use positive traction only.
 
+## Continuous qualification
+
+Keep standing starts, rolling intervals and five docked cycles as separate
+experiments. Use `flying` on both clients in place of `lap` and start covered.
+The camera command below uses `--lap --flying --jpeg --retain-all
+--until-stop` in place of `--lap --seconds 300`. Keep the native images and
+distributed detection rows. Write the clip's `stop` file after the post-roll.
+Check free space on all recording hosts before launch. Never attach a job
+timeout to either client. A recording failure must still stop the run.
+
+Preflight the exact Station, driver, supervisor and camera versions, epoch,
+unique writers, clock, idle output, neutral controller, latch, scene, fresh
+streams, physical containment and route. Verify the plan and permission
+before issuing a grant. On Station use `Grant(..., flying=True)` with
+`issue_lap(..., experiment="flying")`. The private plan binds the camera
+and both roles to six returns. The 15 s admission window prevents replay.
+After acquisition verify the original grant and purpose throughout the run.
+Never renew by creating another identity mid-run.
+
+After a witnessed launch use the same +2.55 V cruise through the first
+five moving arrivals. Require the leading platform rail after right-side
+reentry, a fresh hidden transition, uninterrupted leftward optical flow
+through the handoff, and a calibrated moving rear edge. Count the first
+hidden publication only after corroboration. Require a new clear edge and
+witnessed exit for the next circuit. Keep current protection active across
+boundaries. The 85 s missing-return guard and shorter phase and
+no-progress checks apply to each circuit. Both clients must verify the
+final covered stop and rest. Treat a partial sequence as a failure, keeping
+its measured edges. The optional `flyby` plan stops at one moving return.
+
+On interruption preserve the raw reason, role logs, video and manifest.
+A lost process can leave a provisional technical failure in an unlocked
+recording. Review both logs for the initiating event and append any
+reclassification without overwriting the original. Label operator stops,
+safety trips, technical failures and administrative interruptions separately.
+Log preflight interruptions even when no recorder or grant was started.
+
 ## Set up the observers
 
 Use the [persistent Station](train-restart.md) with a private grant

@@ -78,9 +78,11 @@ The startup policy uses `autonomy.campaign_start` equal to that entry,
 `settle_seconds=2.0` in the same namespace. Standby is bounded to 900 s
 per campaign participant and from conductor startup for an unused policy.
 Each timer uses its own monotonic clock. Ordinary standby remains 300 s.
-No traction ownership is taken during standby. The camera recorder has
-a separate 300 s lifetime. Budget for positioning, the entire 120 s
-reservation and capture tail before admission. Test the camera transport
+No traction ownership is taken during standby. The positioning deadline
+ends at motion. Active authority ends on the agreed result, a withdrawal,
+a technical fault or an operator stop. Use event-driven recording with
+`--retain-all --until-stop` and reserve space for the full experiment and
+post-roll before admission. Test the camera transport
 at Station, including previous-frame age on DDS receipt, rather than
 relying on a nominal frame rate. Preflight should use a full lighting
 cycle before connection and fresh evidence again before issuing approval.

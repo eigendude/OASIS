@@ -74,3 +74,22 @@
   local sanity check when the ROS environment is unavailable, and must be
   reported as such
 - In deliverables, never include diffs or patch-style output; summarize file changes in prose instead
+
+## Authorized train experiments
+
+- Resolve permissions, runtime configuration, client compatibility, recorder
+  capacity and physical feasibility during preflight. Schedule builds and
+  rollouts separately from powered trials. Never interrupt an active trial
+  for administrative questions or routine approval.
+- Bind the grant to explicit completion criteria and fresh identities.
+  Admission deadlines end at admission. Never put a wall-clock lifetime
+  on an active campaign, including in wrappers, capture jobs or services.
+  Keep technical progress deadlines, 250 ms watchdogs, application-specific
+  tighter limits, independent supervision, ownership, neutral interlock,
+  manual takeover, electrical and anomaly stops and the latched E-stop.
+  Stop on a technical safety condition. Never automatically clear E-stop.
+- Retain every attempt. Count interruptions as failures and record the
+  original reason and root cause (technical, safety, operator or
+  administrative). Start any retry with a new identity and its own record.
+  Keep standing circuits, equivalent moving intervals and docked cycles
+  separate. A failed attempt never erases earlier results.
