@@ -41,7 +41,8 @@ def _parser() -> argparse.ArgumentParser:
             role, help="Stand by for a supervised experiment"
         )
         experiment.add_argument(
-            "experiment", choices=("clear", "reposition", "lap", "dock_left")
+            "experiment",
+            choices=("clear", "reposition", "lap", "dock_left", "flyby", "flying"),
         )
         experiment.add_argument(
             "--auto-trials",

@@ -55,6 +55,7 @@ from oasis_control.train.clear import WAIT_NS
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.delivery import DecisionTrace
+from oasis_control.train.flying import Flying
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import purpose_matches
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
@@ -62,6 +63,7 @@ from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.lap import Dock
 from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LeftDock
+from oasis_control.train.outcome import outcome
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
@@ -459,7 +461,7 @@ class Participant:
             if not self.status.enabled:
                 return
             fields = fields[:-2]
-        if self.experiment in ("lap", "dock_left") and not local:
+        if self.experiment in ("lap", "dock_left", "flyby", "flying") and not local:
             raise ValueError("Lap requires a single-use local Station grant")
         if local and not purpose_matches(self.approval, line, self.experiment):
             raise ValueError("Grant purpose mismatch")
@@ -468,7 +470,7 @@ class Participant:
             if not fields or fields.pop() != self.entry:
                 raise ValueError("Approval does not match campaign entry")
         if len(fields) != (6 if reposition else 4) or fields[:2] != [
-            "reposition" if local else self.experiment,
+            "reposition" if local and self.experiment != "flying" else self.experiment,
             self.mode,
         ]:
             raise ValueError("Expected approval for this exact experiment and mode")
@@ -558,6 +560,8 @@ class Participant:
         plan: RoundTrip | None = None
         if self.experiment == "dock_left":
             plan = LeftDock(fields[5])
+        elif self.experiment in ("flyby", "flying"):
+            plan = Flying(fields[5], single=self.experiment == "flyby")
         elif self.experiment == "lap":
             plan = Dock(fields[5]) if self.entry == "clear" else Lap(fields[5])
         elif self.entry:
@@ -670,8 +674,15 @@ class Participant:
                 self.trace.save()
             except OSError as exc:
                 self.event("timing_error", detail=str(exc))
+        verified: bool = bool(
+            self.zero_requested
+            and self.zero_measured
+            and self.last_board
+            and self.visible == (self.experiment == "clear")
+        )
         if self.recording:
             self.recording.settings.update(
+                verified_stop=verified,
                 zero_requested=self.zero_requested,
                 measured_near_zero=self.zero_measured,
                 board_visible=self.visible,
@@ -680,6 +691,7 @@ class Participant:
         self.event(
             "finished",
             reason=self.reason,
+            **outcome(self.reason, verified=verified),
             zero_requested=self.zero_requested,
             measured_near_zero=self.zero_measured,
             board_visible=self.visible,
@@ -725,7 +737,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     entry: str = getattr(args, "campaign_start", "")
     if (
         entry
-        and experiment not in ("lap", "dock_left")
+        and experiment not in ("lap", "dock_left", "flyby", "flying")
         and (
             entry not in ("covered", "clear")
             or batch != 5
@@ -734,7 +746,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
     ):
         raise ValueError("A campaign requires reposition --auto-trials 5")
     if (
-        experiment not in ("clear", "reposition", "lap", "dock_left")
+        experiment not in ("clear", "reposition", "lap", "dock_left", "flyby", "flying")
         or not 0 <= batch <= 5
         or (batch and experiment != "reposition")
     ):
@@ -745,7 +757,9 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
         if entry != "clear":
             raise ValueError("Left approach needs a witnessed clear start")
         batch = 5
-    if experiment == "lap":
+    if experiment in ("flyby", "flying") and entry not in ("", "covered"):
+        raise ValueError("Continuous motion starts covered")
+    if experiment in ("lap", "flyby", "flying"):
         batch, entry = 5, entry or "covered"
     approval: Path = args.approval.expanduser().absolute()
     if approval.exists():
@@ -780,7 +794,9 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         {
                             "purpose": experiment,
                             "auto_trials": (
-                                1 if experiment in ("lap", "dock_left") else batch
+                                1
+                                if experiment in ("lap", "dock_left", "flyby", "flying")
+                                else batch
                             ),
                             "campaign_start": entry,
                             "mode": args.mode,
@@ -821,8 +837,16 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                 if (
                     participant.reason
                     != (
-                        (Dock.success if entry == "clear" else Lap.success)
-                        if experiment in ("lap", "dock_left")
+                        (
+                            "flyby_complete"
+                            if experiment == "flyby"
+                            else (
+                                Flying.success
+                                if experiment == "flying"
+                                else Dock.success if entry == "clear" else Lap.success
+                            )
+                        )
+                        if experiment in ("lap", "dock_left", "flyby", "flying")
                         else (
                             "repositioned"
                             if experiment == "reposition"

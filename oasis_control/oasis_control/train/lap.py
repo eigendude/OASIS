@@ -167,6 +167,7 @@ class Lap(RoundTrip):
         self.view: LapView = LapView(writer)
         self.route: Route = Route()
         self.began: int = 0
+        self.launched: int = 0
         self.departed: int = 0
         self.exit_time: int = 0
         self.entered: int = 0
@@ -196,7 +197,7 @@ class Lap(RoundTrip):
             return "lap_pose_unknown"
         issue: str = super().launch(now)
         if not issue:
-            self.began = now
+            self.launched = self.began = now
             self.until = now + LAP_NS
         return issue
 
@@ -258,7 +259,8 @@ class Lap(RoundTrip):
                 s["requested_voltage"] or s["ramped_voltage"] or s["duty_cycle"]
             )
             return self._settle(s, visible, board_ns, now, wall, powered, self.progress)
-        if s["ramped_voltage"] > elapsed * 1e-9 + MARGIN:
+        # The ramp clock spans the session even when a new circuit begins
+        if s["ramped_voltage"] > (now - self.launched) * 1e-9 + MARGIN:
             return "excessive_slew"
         if s["duty_cycle"]:
             self.active = True
@@ -266,7 +268,7 @@ class Lap(RoundTrip):
             return "unexpected_zero"
         if s["measured_voltage"] >= 1.5:
             self.loaded = True
-        if elapsed >= START_NS and s["measured_voltage"] < 1.5:
+        if now - self.launched >= START_NS and s["measured_voltage"] < 1.5:
             return "traction_voltage_lost"
         if not self.exit_time:
             delta: float = self.origin - self.view.mm
@@ -295,19 +297,22 @@ class Lap(RoundTrip):
             self.entered = now
             self._enter("approach", now)
         if self.departed and not visible:
-            # Cut traction on the first new occlusion. Never wait for a
-            # debounce interval under power or resume after a false edge.
             if (
                 not self.entered
                 or self.view.first_x - self.view.x < 25
                 or board_ns <= self.departed
             ):
                 return "unverified_return"
-            self.hold = True
-            self.until = now + STOP_NS
-            self._enter("arrival_stop", now)
-        elif self.entered and self.view.x < 245:
+            return self._arrival(now, board_ns)
+        if self.entered and self.view.x < 245:
             return "missed_arrival"
+        return ""
+
+    def _arrival(self, now: int, board_ns: int) -> str:
+        # A standing lap always stops on the first occlusion
+        self.hold = True
+        self.until = now + STOP_NS
+        self._enter("arrival_stop", now)
         return ""
 
 

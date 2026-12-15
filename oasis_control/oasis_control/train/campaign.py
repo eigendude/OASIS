@@ -39,7 +39,7 @@ CRUISE: float = 2.45
 # At 1 V/s the largest launch reaches its plateau after about 3 s.
 # Allow another 750 ms for the filtered feedback and movement evidence.
 START_NS: int = 3_750_000_000
-# At most two independently verified stationary restarts in 120 seconds
+# At most two independently verified stationary restarts per approved batch
 MAX_RETRIES: int = 2
 
 

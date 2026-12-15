@@ -37,6 +37,7 @@ class Grant:
     supervisor: str
     camera: str
     entry: str
+    flying: bool = False
 
     def __post_init__(self) -> None:
         """Keep the camera and command roles distinct."""
@@ -45,6 +46,8 @@ class Grant:
             "covered",
         ):
             raise ValueError("Invalid campaign mode or initial pose")
+        if type(self.flying) is not bool or self.flying and self.entry != "covered":
+            raise ValueError("A flying session must begin covered")
         ids: set[str] = {self.epoch, self.driver, self.supervisor, self.camera}
         if len(ids) != 4 or not all(
             re.fullmatch("[a-f0-9]{32}", i) and int(i, 16) for i in ids
@@ -65,17 +68,25 @@ class Grant:
 
     @property
     def line(self) -> str:
+        name: str = "flying" if self.flying else "reposition"
         return (
-            f"reposition {self.mode} {self.driver} {self.supervisor} "
+            f"{name} {self.mode} {self.driver} {self.supervisor} "
             f"5 {self.camera} {self.entry} {self.epoch} {self.expires}"
         )
 
     @classmethod
     def parse(cls, line: str, epoch: str, now: int) -> Grant:
         f: list[str] = line.split()
-        if len(f) != 9 or f[0] != "reposition" or f[4] != "5" or f[7] != epoch:
+        if (
+            len(f) != 9
+            or f[0] not in ("reposition", "flying")
+            or f[4] != "5"
+            or f[7] != epoch
+        ):
             raise ValueError("Wrong campaign or expired Station epoch")
-        result: Grant = cls(epoch, int(f[8]), f[1], f[2], f[3], f[5], f[6])
+        result: Grant = cls(
+            epoch, int(f[8]), f[1], f[2], f[3], f[5], f[6], f[0] == "flying"
+        )
         if result.line != line or not 0 < result.expires - now <= ADMISSION_NS:
             raise ValueError("Invalid or expired local grant")
         return result
@@ -132,6 +143,8 @@ def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
     ):
         raise ValueError("Ineligible Station or invalid grant file")
     grant: Grant = Grant.parse(claimed.read_text(encoding="ascii"), epoch, now)
+    if grant.flying and not purpose_matches(active, grant.line, "flying"):
+        raise ValueError("Missing continuous circuit authorization")
     claimed.replace(active)
     return grant
 
@@ -145,6 +158,11 @@ def _purpose(line: str, experiment: str) -> str:
     from oasis_control.train.reposition import FORWARD
     from oasis_control.train.reposition import LEG_NS
 
+    if experiment in ("flyby", "flying"):
+        from oasis_control.train.flying import RETURNS
+
+        count: int = RETURNS if experiment == "flying" else 1
+        return f"{experiment}-v1 covered forward {count} {FORWARD} {RUN_V} per-circuit {LAP_NS} {line}"
     if line.split()[6:7] == ["clear"]:
         if experiment == "dock_left":
             return f"dock-left-v1 clear reverse 1 {LEFT_DOCK_V} {LEG_NS} {line}"
@@ -153,11 +171,17 @@ def _purpose(line: str, experiment: str) -> str:
 
 
 def issue_lap(root: Path, grant: Grant, now: int, *, experiment: str = "lap") -> None:
-    """Publish a single-circuit plan before enabling the pinned clients."""
+    """Publish a bounded plan before enabling the pinned clients."""
     private_directory(root)
     Grant.parse(grant.line, grant.epoch, now)
 
-    if experiment not in ("lap", "dock_left") or (
+    if (
+        grant.flying != (experiment == "flying")
+        or experiment in ("flyby", "flying")
+        and grant.entry != "covered"
+    ):
+        raise ValueError("Wrong crossing grant")
+    if experiment not in ("lap", "dock_left", "flyby", "flying") or (
         experiment == "dock_left" and grant.entry != "clear"
     ):
         raise ValueError("Invalid approach direction or start")
@@ -172,13 +196,17 @@ def issue_lap(root: Path, grant: Grant, now: int, *, experiment: str = "lap") ->
 
 def purpose_matches(active: Path, line: str, experiment: str) -> bool:
     """Legacy reposition authority alone can never admit a circuit."""
+    if line.startswith("flying ") != (experiment == "flying") or (
+        experiment in ("flyby", "flying") and line.split()[6:7] != ["covered"]
+    ):
+        return False
     path: Path = active.with_suffix(".lap")
     try:
         info: os.stat_result = path.lstat()
     except FileNotFoundError:
         return experiment == "reposition"
     return (
-        experiment in ("lap", "dock_left")
+        experiment in ("lap", "dock_left", "flyby", "flying")
         and (experiment != "dock_left" or line.split()[6:7] == ["clear"])
         and stat.S_ISREG(info.st_mode)
         and info.st_uid == os.geteuid()

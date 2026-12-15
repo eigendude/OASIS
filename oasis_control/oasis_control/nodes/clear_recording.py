@@ -39,11 +39,13 @@ from oasis_control.train.campaign import LAUNCH
 from oasis_control.train.clear import COMMAND
 from oasis_control.train.clear import MOVE_NS
 from oasis_control.train.clear import TARGET
+from oasis_control.train.flying import RETURNS
 from oasis_control.train.incidents import Thresholds
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.lap import LAP_NS
 from oasis_control.train.lap import LEFT_DOCK_V
 from oasis_control.train.lap import RUN_V
+from oasis_control.train.outcome import outcome
 from oasis_control.train.passages import DEFAULT_DEBOUNCE
 from oasis_control.train.passages import DEFAULT_GAP_NS
 from oasis_control.train.record import encode
@@ -164,7 +166,13 @@ class ClearRecording:
             movement_limit_ns=MOVE_NS,
             physical_rest="unobserved",
         )
-        motion: bool = metadata["purpose"] in ("reposition", "lap", "dock_left")
+        motion: bool = metadata["purpose"] in (
+            "reposition",
+            "lap",
+            "dock_left",
+            "flyby",
+            "flying",
+        )
         if motion:
             self.settings["topics"][MOTION] = "std_msgs/msg/String"
             self.settings.update(
@@ -173,6 +181,15 @@ class ClearRecording:
         if metadata["purpose"] == "dock_left":
             self.settings.update(
                 approach_only=True, target_v=LEFT_DOCK_V, reverse_v=LEFT_DOCK_V
+            )
+        elif metadata["purpose"] in ("flyby", "flying"):
+            del self.settings["reverse_v"]
+            single: bool = metadata["purpose"] == "flyby"
+            self.settings.update(
+                movement_limit_ns=LAP_NS,
+                limit_scope="per_circuit",
+                cruise_v=RUN_V,
+                moving_returns=1 if single else RETURNS,
             )
         elif metadata["purpose"] == "lap":
             del self.settings["reverse_v"]
@@ -186,6 +203,12 @@ class ClearRecording:
                 cruise_v=-CRUISE,
                 initial_recovery=metadata["campaign_start"] == "clear",
             )
+        # An uncatchable exit leaves the original session intact with a
+        # conservative result. The recorder lock distinguishes a live run.
+        self.settings.update(
+            stop_reason="missing_final_report",
+            **outcome("missing_final_report", verified=False),
+        )
         session.save(path, self.settings)
         self.buffer: deque[Sample] = deque()
         # Spawn a clean interpreter without inheriting live DDS threads
@@ -286,6 +309,11 @@ class ClearRecording:
                 else ("captured" if self.defer else "closed")
             ),
             stop_reason=reason,
+            **outcome(
+                reason,
+                verified=bool(self.settings.get("verified_stop")),
+                recording_error=self.error,
+            ),
             recording_error=self.error,
         )
         session.save(self.path, self.settings)
@@ -301,7 +329,12 @@ class ClearRecording:
             end,
         )
         if sum(summary["samples"].values()) != self.sent:
-            self.settings.update(state="interrupted", recording_error="Lost samples")
+            self.settings.update(
+                state="interrupted",
+                recording_error="Lost samples",
+                outcome="failure",
+                failure_class="technical",
+            )
             session.save(self.path, self.settings)
             raise RuntimeError("Native sample count did not match capture")
         shadow: Path = self.path / "shadow"
