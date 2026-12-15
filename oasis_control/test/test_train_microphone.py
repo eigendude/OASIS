@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ import pytest
 
 from oasis_control.acoustics import alsa
 from oasis_control.acoustics import archive
+from oasis_control.acoustics import storage
 from oasis_control.acoustics.session import Microphone
 from oasis_control.nodes import train_microphone
 
@@ -61,15 +63,19 @@ def test_gate_and_closed_parent(tmp_path: Path, token: bytes) -> None:
     reader, writer = os.pipe()
     os.write(writer, token)
     os.close(writer)
-    with os.fdopen(reader, "rb"), patch.object(os, "nice"), patch.object(
-        os, "umask"
-    ), patch.object(alsa, "discover"), patch.object(
+    root: Path = tmp_path / "audio"
+    with patch.object(storage, "audio_root", return_value=root), os.fdopen(
+        reader, "rb"
+    ), patch.object(os, "nice"), patch.object(os, "umask"), patch.object(
+        alsa, "discover"
+    ), patch.object(
         train_microphone, "publisher", side_effect=ImportError
     ), patch.object(
         train_microphone, "record"
     ) as record:
         train_microphone.run(tmp_path, reader)
         assert record.call_count == int(bool(token))
+        assert root.exists() == bool(token)
         if token:
             assert not record.call_args.args[1]()
             assert record.call_args.args[2] is None
@@ -105,3 +111,43 @@ def test_native_samples_survive_publisher_loss(tmp_path: Path) -> None:
     ] == [0, 3]
     assert json.loads((tmp_path / "audio.json").read_text())["frames"] == 6
     sender.assert_called_once_with(123, 0, data)
+
+
+def test_storage_roots(tmp_path: Path) -> None:
+    with patch("socket.gethostname", return_value="station"), patch.object(
+        Path, "home", return_value=tmp_path
+    ):
+        assert storage.audio_root() == tmp_path / "Documents/audio"
+    with patch("socket.gethostname", return_value="abn-007000.local"):
+        assert storage.audio_root() == Path("/data/aclima/audio")
+
+
+def test_keep_portable_audio_on_failure(tmp_path: Path) -> None:
+    session: Path = tmp_path / "sessions/run1"
+    session.mkdir(parents=True)
+    root: Path = tmp_path / "audio"
+    with patch.object(storage, "audio_root", return_value=root):
+        with pytest.raises(ValueError, match="unplug"):
+            with storage.microphone_archive(session) as folder:
+                assert folder == root / "run1/microphone"
+                (folder / "audio.pcm").write_bytes(b"original")
+                raise ValueError("unplug")
+        saved: Path = session / "microphone/audio.pcm"
+        assert not saved.is_symlink()
+        assert saved.samefile(root / "run1/microphone/audio.pcm")
+        with pytest.raises(FileExistsError), storage.microphone_archive(session):
+            pytest.fail("Reused an audio session")
+        assert saved.read_bytes() == b"original"
+
+
+def test_audio_on_separate_volume(tmp_path: Path) -> None:
+    session: Path = tmp_path / "session"
+    session.mkdir()
+    with patch.object(
+        storage, "audio_root", return_value=tmp_path / "audio"
+    ), patch.object(
+        Path, "hardlink_to", side_effect=OSError(errno.EXDEV, "separate volume")
+    ):
+        with storage.microphone_archive(session) as folder:
+            (folder / "audio.jsonl").write_bytes(b"index")
+    assert (session / "microphone/audio.jsonl").read_bytes() == b"index"

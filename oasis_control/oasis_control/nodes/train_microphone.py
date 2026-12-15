@@ -23,6 +23,7 @@ from typing import Any
 from oasis_control.acoustics import alsa
 from oasis_control.acoustics.archive import Publish
 from oasis_control.acoustics.archive import record
+from oasis_control.acoustics.storage import microphone_archive
 
 
 def publisher(session: str, stack: ExitStack) -> Publish:
@@ -61,8 +62,6 @@ def run(path: Path, pipe: int) -> None:
     """No PCM open in standby. Parent exit or pipe closure ends the session."""
     os.nice(10)
     os.umask(0o077)
-    folder: Path = path / "microphone"
-    folder.mkdir(mode=0o700)
     with ExitStack() as stack:
         alsa.discover()
         send: Publish | None = None
@@ -72,7 +71,8 @@ def run(path: Path, pipe: int) -> None:
             print(f"Microphone publication unavailable: {exc}", file=sys.stderr)
         if os.read(pipe, 1) != b"A":
             return
-        record(folder, lambda: not select.select([pipe], [], [], 0)[0], send)
+        with microphone_archive(path) as folder:
+            record(folder, lambda: not select.select([pipe], [], [], 0)[0], send)
 
 
 if __name__ == "__main__":

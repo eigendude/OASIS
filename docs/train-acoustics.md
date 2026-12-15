@@ -43,6 +43,18 @@ Recheck the card number against usbid first. Avoid a fleet-wide udev trigger.
 
 ## Archive and timing
 
+Audio belongs to the local recorder account. On Ubuntu the root is
+`~/Documents/audio`. On an ABN such as `abn-007000`, use the persistent
+`/data/aclima/audio` directory. This storage convention does not start
+environmental monitoring or transfer recordings between hosts.
+
+After approval the Station worker writes to
+`<audio root>/<session ID>/microphone/`. At close, it includes those files
+in the experiment's `microphone/` directory as hard links on the same
+filesystem or copies across filesystems. Treat both views as immutable.
+Copying the complete session still works without the audio volume.
+If export is interrupted, recover the originals from the audio root.
+
 Retain the entire session, including its private `microphone/` directory.
 The recorder opens hardware in a lower-priority child, writes locally and
 publishes volatile best-effort `oasis_msgs/msg/Microphone` packets on
