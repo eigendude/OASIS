@@ -728,3 +728,42 @@ def test_close_dock_requires_body(supported: bool) -> None:
         assert t.plan.began and t.plan.budget_mm == pytest.approx(34.5)
     else:
         assert t.role.reason == "unknown_approach_pose"
+
+
+@pytest.mark.parametrize("supervising", [True, False])
+@pytest.mark.parametrize("moved", [True, False])
+def test_close_breakaway(supervising: bool, moved: bool) -> None:
+    t = Circuit(supervising)
+    t.plan = Dock("camera")
+    t.role = Clearance(supervising, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.rear = None
+    t.front = 369
+    t.body = True
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    assert t.plan.target == 2.95
+    for i in range(1, 38):
+        v = min(2.95, i * 0.08)
+        t.status.update(
+            phase="running",
+            owner="autonomous",
+            requested_voltage=2.95,
+            limited_voltage=2.95,
+            ramped_voltage=v,
+            measured_voltage=max(0, v - 0.18),
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        t.frame()
+    assert not t.role.reason
+    if moved:
+        t.front = 359
+        t.frame()
+        assert not t.role.reason and t.plan.target == 2.2
+        assert t.plan._allowed(2.2) and not t.plan._allowed(2.95)
+    else:
+        t.frame()
+        t.frame()
+        assert t.role.reason == "forward_no_progress"

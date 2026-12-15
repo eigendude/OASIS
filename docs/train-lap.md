@@ -318,6 +318,14 @@ The existing x 300 sightline limits powered approach to about 31 mm.
 The first occlusion still requests a stop. Never count a recovery as a
 flying crossing.
 
+D08 drew sustained load without establishing progress at +2.20 V.
+For this close uphill approach only, dock-v3 uses +2.95 V through the
+1 V/s limiter. The two live roles require load verification by 2.1 s.
+Taper to +2.20 V at 3 mm advance. Without that advance stop by 3.4 s
+or 150 ms from reaching full ramp, whichever comes first. The measured
+3 V cutoff and instantaneous 450/300 mA Station/far trips remain in
+force. Keep the ordinary launch and circuit profile outside this pose.
+
 For the left approach use `train test dock_left` and
 `train supervise dock_left` with `--campaign-start clear` and the same
 mode, paths and recording options as above. Use

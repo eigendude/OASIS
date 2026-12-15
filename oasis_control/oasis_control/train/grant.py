@@ -184,7 +184,12 @@ def _purpose(line: str, experiment: str) -> str:
                 f"dock-left-v3 clear reverse 1 {LEFT_DOCK_V} {BREAKAWAY_NS} {PLATEAU_NS} "
                 f"{TAPER_MM} {-CRUISE} {UPHILL_PEAK_A} {LEG_NS} {line}"
             )
-        return f"dock-v2 clear forward 1 {FORWARD} {LEG_NS} {line}"
+        from oasis_control.train.reposition import PROGRESS_MM
+
+        return (
+            f"dock-v3 clear forward 1 {FORWARD} near {abs(LEFT_DOCK_V)} "
+            f"{BREAKAWAY_NS} {PLATEAU_NS} {PROGRESS_MM} {LEG_NS} {line}"
+        )
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 

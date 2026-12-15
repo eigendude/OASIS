@@ -420,6 +420,36 @@ class Dock(Lap):
         self.view = DockView(writer)
         self.budget_mm: float = 0
 
+        self.breakaway = False
+        self.tapered = False
+        self.plateau_until = 0
+
+    @property
+    def goal(self) -> float:
+        return abs(REVERSE) if self.breakaway else FORWARD
+
+    @property
+    def target(self) -> float:
+        if self.hold:
+            return 0.0
+        return FORWARD if self.tapered or self.progress >= PROGRESS_MM else self.goal
+
+    def _allowed(self, request: float) -> bool:
+        if self.breakaway and request == FORWARD:
+            self.tapered = True
+        return request in (0, FORWARD) or (not self.tapered and request == self.goal)
+
+    def expired(self, now: int) -> str:
+        reason = super().expired(now)
+        if reason or not self.breakaway or self.hold or not self.began:
+            return reason
+        if self.progress < PROGRESS_MM and (
+            now - self.began >= BREAKAWAY_NS
+            or (self.plateau_until and now >= self.plateau_until)
+        ):
+            return "forward_no_progress"
+        return ""
+
     def launch(self, now: int) -> str:
         # At registered row 394 the terminal x=300 sightline is -6.1 mm
         # from the board center. Keep the prior 115 mm absolute guard.
@@ -433,11 +463,17 @@ class Dock(Lap):
         )
         if not nearby and not (400 <= self.view.x <= 565 and 35 <= self.view.mm <= 110):
             return "unknown_approach_pose"
+        self.breakaway = nearby
         self.budget_mm = min(115.0, self.view.mm + 6.1)
         self.view.approach = self.view.stamp
         issue: str = RoundTrip.launch(self, now)
         if not issue:
             self.began = now
+            self.events[-1].update(
+                departure_limit_mm=self.budget_mm,
+                launch_v=self.goal,
+                adjustment="close uphill breakaway" if nearby else "ordinary approach",
+            )
             self.until = now + LEG_NS
         return issue
 
@@ -464,6 +500,12 @@ class Dock(Lap):
             return "excessive_slew"
         if s["duty_cycle"]:
             self.active = True
+        if (
+            self.breakaway
+            and s["ramped_voltage"] >= self.goal
+            and not self.plateau_until
+        ):
+            self.plateau_until = now + PLATEAU_NS
         if self.active and not s["requested_voltage"]:
             return "unexpected_zero"
         if not self.active and delta > PROGRESS_MM:

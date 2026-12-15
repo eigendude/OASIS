@@ -497,7 +497,7 @@ class Clearance:
         if self.pickup and self.pickup.loss:
             self.stop(self.pickup.loss.reason)
         if (
-            self.reseat_mm is not None
+            (self.reseat_mm is not None or getattr(self.plan, "breakaway", False))
             and self.start
             and self.pickup
             and not self.pickup.verified
