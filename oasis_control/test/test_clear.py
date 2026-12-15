@@ -237,7 +237,7 @@ def test_takeover() -> None:
     assert trial.role.reason == "manual_takeover"
 
 
-@pytest.mark.parametrize("meter", t.METERS)
+@pytest.mark.parametrize("meter", (*t.METERS, t.CONDUCTOR))
 @pytest.mark.parametrize(
     "receipt,dispatch,expected",
     [
@@ -250,7 +250,7 @@ def test_takeover() -> None:
         (225, 385, "invalid_time_or_source:"),
     ],
 )
-def test_meter_delivery_boundary(
+def test_local_feedback_delivery_boundary(
     meter: str, receipt: int | None, dispatch: int, expected: str
 ) -> None:
     trial = Trial(True)
@@ -277,7 +277,7 @@ def test_meter_delivery_boundary(
     else:
         assert not reason
         assert evidence.deadlines[meter] == base + 385 * ms
-        # One queued meter cannot refresh the other feeder or the pair.
+        # A queued local report cannot extend the paired scan deadline.
         assert evidence.paired_until <= base + 250 * ms
 
 
