@@ -38,7 +38,9 @@ The first printed count confirms that a frame has been written. Allow a
 few seconds of baseline and record through the stop. To close a longer
 recording early, create `$base/trial/stop`. A clip contains JPEG frames
 at quality 97, source and callback timestamps in nanoseconds, and the
-camera model. At 15 Hz allow roughly 2 MB/s. No microphone is used.
+camera model. At 15 Hz allow roughly 2 MB/s. This camera-only recorder never
+opens the microphone.
+[Station motor acoustics](train-acoustics.md) covers approved experiments.
 Keep the original files and use the source stamps for comparisons.
 Check for missing frames before interpreting a transition.
 
@@ -98,6 +100,9 @@ python3 -m pytest -q oasis_perception_py/test/test_boxcar_motion.py
 ```
 
 ## Render a LEGO AI experiment review
+
+For synchronized sound and the interactive spectrogram, include the
+[Station session archives](train-acoustics.md) with the report.
 
 Use the 15 fps Phase 2D review layout with OpenCV, NumPy, Pillow, Arial
 or DejaVu Sans, and FFmpeg with libx264. The renderer reads the synchronized

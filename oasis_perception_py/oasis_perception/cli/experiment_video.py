@@ -16,6 +16,7 @@ import argparse
 import csv
 import json
 import subprocess
+import sys
 from bisect import bisect_right
 from collections.abc import Iterator
 from functools import lru_cache
@@ -25,6 +26,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+from oasis_perception.acoustics.review import attach
 from oasis_perception.motion.boxcar import SIZE
 from oasis_perception.motion.checkerboard import MISSING
 from oasis_perception.motion.checkerboard import NS
@@ -312,6 +314,7 @@ def main() -> None:
         "cameras", type=Path, help="One camera directory per chapter source"
     )
     parser.add_argument("output", type=Path)
+    parser.add_argument("--baseline", type=Path, help="Matched acoustic off.npy")
     parser.add_argument(
         "--seconds", type=float, default=0.5, help="Duration of each annotation"
     )
@@ -340,6 +343,8 @@ def main() -> None:
         str(FPS),
         "-i",
         "-",
+        "-vf",
+        "scale=1920:1080:flags=lanczos",
         "-c:v",
         "libx264",
         "-threads",
@@ -375,6 +380,12 @@ def main() -> None:
             start = end
     if encoder.returncode:
         raise RuntimeError("Video encoding failed")
+    try:
+        attach(
+            args.output, args.output, args.report, args.cameras, chapters, args.baseline
+        )
+    except Exception as exc:
+        print(f"Optional acoustic review failed: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

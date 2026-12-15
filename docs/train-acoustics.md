@@ -1,0 +1,141 @@
+# Station motor acoustics
+
+The optional recorder runs on Station. It follows the existing experiment
+recorder from its approved event through the end of the recording, including
+post-roll. It never opens PCM during standby. A supervisor, passive
+`train start`, shadow watch, camera warm-up or offline replay cannot start it.
+There is no always-on microphone service. Only authorize experiments where
+recording the surrounding room is permitted.
+
+## Station setup
+
+Use the updated `oasis_control` client and generated `oasis_msgs` in the
+experiment environment. Keep the pinned client of an ongoing study intact.
+Include the acoustics directory and microphone node in any new client
+snapshot. Check imports in that snapshot before admitting experiments.
+A missing generated Microphone interface disables ROS audio publication.
+The worker can still save PCM. The conductor and MCU bridge do not need
+changes or restarts. Audio never enters their executors, lease decisions,
+watchdogs, mandatory recorder queue, required topic lists or sample counts.
+
+The Guitar Hero RedOctane E-UR20 on Station identifies as Logitech USB
+Microphone, USB 046d:0a03. Inspect `lsusb -d 046d:0a03`, the matching
+`/proc/asound/card*/usbid`, `stream0` and `usbmixer` without starting a
+recording. This unit lists S16_LE mono at 8000, 11025, 22050, 44100 and
+48000 Hz. The recorder selects the direct ALSA hw interface at 48000 Hz,
+with software rate conversion disabled. It checks negotiated hardware
+parameters and requires exactly the physical volume and mute controls.
+It verifies the initial hardware volume step of 8 and checks again each
+second. It never unmutes the microphone or changes its level. No software
+AGC, voice enhancement or noise suppression is applied.
+
+Station uses this account-specific rule in
+`/etc/udev/rules.d/99-oasis-train-microphone.rules`. It requires setfacl.
+
+```udev
+ACTION=="add|change", SUBSYSTEM=="sound", KERNEL=="pcmC*D0c|controlC*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="0a03", RUN+="/usr/bin/setfacl -m u:ubuntu:rw $env{DEVNAME}"
+```
+
+To undo the grant, remove that rule, reload rules with
+`sudo udevadm control --reload-rules` and remove the ubuntu ACL with
+`sudo setfacl -x u:ubuntu` on the matched capture and control nodes.
+Recheck the card number against usbid first. Avoid a fleet-wide udev trigger.
+
+## Archive and timing
+
+Retain the entire session, including its private `microphone/` directory.
+The recorder opens hardware in a lower-priority child, writes locally and
+publishes volatile best-effort `oasis_msgs/msg/Microphone` packets on
+`/oasis/station/microphone`. Closing the parent's pipe ends capture.
+Check `microphone-error.json` and the audio metadata for failures. An
+unplug, overrun, gain change or free space below 2 GiB ends audio only.
+
+- `audio.pcm` contains the exact mono S16_LE stream. Each frame is two
+  bytes, starting at offset twice the zero-based frame number.
+- `audio.jsonl` indexes each block by first frame, count, estimated Unix
+  nanoseconds of the first frame and the ALSA query duration in ns.
+  The midpoint of the driver query minus the duration of the frames read
+  and the remaining capture delay estimates the sample time. USB transport
+  latency and hardware clock error limit accuracy. These are estimates,
+  with no hardware exposure trigger shared by the camera and microphone.
+- `audio.json` records the negotiated mode, gain, counts, CPU seconds,
+  elapsed seconds, archive bytes and counter snapshots. USB urbnum counts
+  requests. Network counters cover the whole host. Published payload
+  bytes alone cannot establish network traffic or the number of listeners.
+
+Allow 96,000 bytes/s for the original PCM plus the index. Preserve the
+camera files, manifest, native telemetry and controller events. Record the
+distance from motors to mic surface and how the microphone is supported.
+The single Dec 14 idle reference was 10 cm with the mic resting on the
+table. Vibration through the table may contribute to that spectrum. Keep
+placement, gain, motor labels, load and direction consistent for comparison.
+Record a new traction-off reference under authorization after setup changes.
+
+## Offline review
+
+After copying the session, derive its native `samples.jsonl` as usual.
+The analyzer accepts a separate export with `--samples PATH`. In the
+OASIS Python environment on a workstation, run the following from source.
+
+```bash
+export PYTHONPATH="$PWD/oasis_perception_py:$PYTHONPATH"
+python3 -m oasis_perception.cli.train_acoustics "$idle" "$idle_review"
+python3 -m oasis_perception.cli.train_acoustics "$session" "$review" \
+    --baseline "$idle_review/off.npy"
+```
+
+Open index.html beside its WAV. Select a frequency range and click either
+plot to seek. The display uses 62.5 Hz bands. The listening copy follows
+median clock offsets for each second, interpolates drift, leaves gaps
+silent and rejects backwards jumps. The FFT always uses the native PCM.
+
+The [experiment renderer](train-camera.md) produces a 1920 × 1080 review.
+Use a `session` column in chapters.csv for explicit paths relative to the
+report or absolute paths. Otherwise it checks the matching camera and
+report subdirectories, sessions/source, the report directory itself and
+source/data/sessions. It skips ambiguous matches. It aligns by
+`local_zero_ns` and exclusive `end_frame` at 15 fps. Chapters without
+audio remain silent. The renderer adds AAC, an adjacent .acoustics.html
+review and a .acoustics directory of per-chapter measurements when
+archives are available. `--baseline` accepts the same optional off.npy.
+
+For the continuous lap study export, use its timeline.json, run JSON
+files and retained run/data/sessions directories. The following creates
+a new MP4 without re-encoding the pictures. With `--template`, keep the
+new MP4 next to the existing report and assets. The original remains intact.
+
+```bash
+python3 -m oasis_perception.cli.train_acoustics "$study" "$out/review.mp4" \
+    --video "$out/silent.mp4" --template "$out/index.html" \
+    --baseline "$idle_review/off.npy"
+```
+
+## Interpretation
+
+Each 6144-sample Hann window covers 128 ms or 125 nominal PWM cycles.
+The hop is 32 ms and bins are 7.8125 Hz apart. Keep spectra.npz for
+full-resolution spectra, frequency bins and window centers. Features
+include RMS, clipping, strongest tone above 40 Hz, the fundamental and
+five harmonics, a peak excluding the PWM bands and 4–16 kHz energy.
+The 976.5625 Hz switching frequency does not establish RPM.
+
+features.csv retains the source times used for each measurement. Use
+header time when available, then DDS source and callback time. Nearest
+matches expire after 100 ms. Speed uses two bracketing exposures of the
+same panel coordinate at most 100 ms apart. Missing positions remain
+unknown. controller.csv locates digital changes by native sample index.
+Review the full controller records for analog axes.
+
+The off label requires zero duty and less than 0.1 V measured, excluding
+observed motion above the 10 mm/s analysis threshold. Verify rest and
+exclude coasting before accepting a baseline. Use measured current and
+camera evidence to distinguish powered low speed from motion. A drop
+candidate marks both feeder magnitudes falling by more than half with
+unchanged nonzero duty. Inspect the native readings for contact loss.
+
+fingerprint.csv summarizes median spectra by observed state. Compare
+matched runs by motor ID. correlations.csv gives descriptive Pearson
+coefficients against voltage magnitude, each feeder magnitude and speed.
+Neighboring windows overlap. Check persistent peaks across repeated
+speeds and loads before attributing resonance, gear or bearing noise,
+rotation rate, contact faults or degradation to a particular motor.
