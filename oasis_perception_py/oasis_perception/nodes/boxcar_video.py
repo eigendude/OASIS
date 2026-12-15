@@ -67,7 +67,13 @@ def decode_jpeg(payload: bytes, encoding: str, shape: tuple[int, int]) -> np.nda
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--seconds", type=int, default=20)
+    interval = parser.add_mutually_exclusive_group()
+    interval.add_argument("--seconds", type=int, default=20)
+    interval.add_argument(
+        "--until-stop",
+        action="store_true",
+        help="Keep recording until the campaign writes the output/stop marker",
+    )
     parser.add_argument("--topic", default=TOPIC)
     parser.add_argument(
         "--retain-all",
@@ -112,10 +118,10 @@ def main() -> None:
         parser.error("--lap requires a calibrated reference")
     if args.current_board and not args.reference:
         parser.error("--current-board requires --reference")
-    # Six 85 s circuits plus 150 s of setup, verification and post-roll
-    limit: int = 660 if args.flying else 300
-    if not 1 <= args.seconds <= limit:
-        parser.error(f"choose 1 to {limit} seconds")
+    if args.until_stop and not args.retain_all:
+        parser.error("--until-stop requires --retain-all")
+    if not 1 <= args.seconds <= 300:
+        parser.error("choose 1 to 300 seconds or use --until-stop")
     if bool(args.reference) != (args.seed is not None) or (
         args.seed is not None and not 35 <= args.seed < 610
     ):
@@ -355,7 +361,9 @@ def main() -> None:
                     Image, args.topic + "/image_raw", image, QUEUE
                 )
             end: float = time.monotonic() + args.seconds
-            while time.monotonic() < end and not (root / "stop").exists():
+            while (args.until_stop or time.monotonic() < end) and not (
+                root / "stop"
+            ).exists():
                 archive.check()
                 rclpy.spin_once(node, timeout_sec=0.2)
             # Stop image and motion output before waiting for trailing metadata
