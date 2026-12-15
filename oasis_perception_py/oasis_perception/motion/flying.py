@@ -87,6 +87,53 @@ def rail_translation(
     return float(np.median(a[:, 2])), count
 
 
+def _match(
+    source: np.ndarray, target: np.ndarray, x: int, y: int
+) -> tuple[int, int] | None:
+    """Search both directions, including small vertical shifts on the grade."""
+    tile: np.ndarray = source[y : y + 40, x : x + 52]
+    if np.ptp(tile) < 6:
+        return None
+    left: int = max(0, x - 50)
+    top: int = max(0, y - 4)
+    search: np.ndarray = target[top : y + 44, left : x + 102]
+    score: np.ndarray = cv2.matchTemplate(search, tile, cv2.TM_CCOEFF_NORMED)
+    _, strength, _, point = cv2.minMaxLoc(score)
+    if strength < 0.8:
+        return None
+    return left + point[0], top + point[1]
+
+
+def side_translation(before: np.ndarray, after: np.ndarray) -> tuple[float | None, int]:
+    """Require a distributed majority of reversible roof and side matches."""
+    # Thirty disjoint source tiles in the registered 364 x 214 crop.
+    # Stationary reflections, reverse motion and ambiguous returns count
+    # against the majority. Do not derive motion from the expected speed.
+    matches: list[tuple[int, int, int]] = []
+    usable: int = 0
+    for y in range(6, 175, 40):
+        for x in range(8, 280, 52):
+            old = _match(after, before, x, y)
+            if old is None:
+                continue
+            usable += 1
+            if old[0] <= x:
+                continue
+            back = _match(before, after, *old)
+            if back and abs(back[0] - x) <= 2 and abs(back[1] - y) <= 2:
+                matches.append((x, y, x - old[0]))
+    minimum: int = max(8, usable // 2 + 1)
+    if len(matches) < minimum:
+        return None, len(matches)
+    a: np.ndarray = np.asarray(matches)
+    a = a[np.abs(a[:, 2] - np.median(a[:, 2])) <= 4]
+    n: int = len(a)
+    if n < minimum or np.ptp(a[:, 0]) < 104 or np.ptp(a[:, 1]) < 80:
+        return None, n
+    step: float = float(np.median(a[:, 2]))
+    return (step if -50 <= step <= -3 else None), n
+
+
 class FlyingPanel(LapPanel):
     """Publish both end observations and inter-exposure optical evidence."""
 
@@ -105,22 +152,38 @@ class FlyingPanel(LapPanel):
             stamp, pixels, registered
         )
         # Exclude the print above the panel and the right rectification seam
-        roi: np.ndarray = cv2.cvtColor(registered[266:406, 305:580], cv2.COLOR_BGR2GRAY)
+        wide: np.ndarray = cv2.cvtColor(
+            registered[216:430, 228:592], cv2.COLOR_BGR2GRAY
+        )
         # Increase contrast on the dark side panel under cycling LEDs
-        roi = cv2.convertScaleAbs(roi, alpha=3)
+        wide = cv2.convertScaleAbs(wide, alpha=3)
+        roi: np.ndarray = wide[50:190, 77:352]
         shift: float | None = None
         count: int = 0
         leading = reading["front_x"]
         measured = leading if type(leading) is int else None
         method: str = "corners"
         if self.previous is not None:
-            shift, count = translation(self.previous, roi)
+            previous: np.ndarray = self.previous[50:190, 77:352]
+            shift, count = translation(previous, roi)
             if shift is None and measured is not None and self.front is not None:
-                shift, count = rail_translation(
-                    self.previous, roi, measured - self.front
-                )
+                shift, count = rail_translation(previous, roi, measured - self.front)
                 method = "rail_and_tiles"
+            if shift is None:
+                shift, count = side_translation(self.previous, wide)
+                method = "side_tiles"
+        # During approach the narrow end search can follow an interior
+        # handle leftward, away from the real rear entering on the right.
+        # Reacquire in the entry band while the front rail still leads.
+        if (
+            measured is not None
+            and 222 <= measured <= 380
+            and self.right < 470
+            and 35 <= self.right - measured < 300
+        ):
+            self.right = 520
         self.front = measured
+        reading["side_flow"] = shift is not None and method == "side_tiles"
         reading["rail_flow"] = shift is not None and method == "rail_and_tiles"
         rear: int | None = locate(registered, self.right)
         if rear is None and self.right != 520:
@@ -135,5 +198,5 @@ class FlyingPanel(LapPanel):
                 self.view.panel_xyz(rear, PANEL_ROW)[0] if rear is not None else None
             ),
         )
-        self.previous, self.stamp = roi, stamp
+        self.previous, self.stamp = wide, stamp
         return reading

@@ -87,3 +87,22 @@ def test_rail_step_needs_distributed_matching_texture() -> None:
     assert rail_translation(a, np.zeros_like(a), -18)[0] is None
     b[:, 110:] = a[:, 110:]
     assert rail_translation(a, b, -19)[0] is None
+
+
+def test_reversible_side_motion_requires_distributed_forward_matches() -> None:
+    from oasis_perception.motion.flying import side_translation
+
+    rng = np.random.default_rng(102)
+    a = rng.integers(0, 190, (214, 364), dtype=np.uint8)
+    for dy in (-4, 0, 3):
+        b = np.roll(a, (dy, -22), axis=(0, 1))
+        assert side_translation(a, b) == (-22.0, 30)
+        assert side_translation(b, a)[0] is None
+    assert side_translation(a, a)[0] is None
+    assert side_translation(a, np.roll(a, (8, -22), axis=(0, 1)))[0] is None
+    b = a.copy()
+    b[:80] = np.roll(a[:80], -22, axis=1)
+    assert side_translation(a, b)[0] is None
+    b[80:] = 0
+    assert side_translation(a, b)[0] is None
+    assert side_translation(a, np.zeros_like(a))[0] is None
