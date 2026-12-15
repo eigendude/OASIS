@@ -227,23 +227,29 @@ TEST(CheckerboardDetector, RejectWarpedGridEvenWhenAllSquaresAlternate)
 {
   CheckerboardDetectorOptions options = CreateDefaultOptions();
   const cv::Mat print = CreateCheckerboardImage(8, 6);
-  // Deflect one lower intersection by 14 px in a 72 px square. The
-  // centers of the surrounding squares and the outer ring are intact.
-  cv::Mat map(print.size(), CV_32FC2);
-  for (int y = 0; y < print.rows; ++y)
-    for (int x = 0; x < print.cols; ++x)
-    {
-      const double radius = cv::norm(cv::Point(x - 576, y - 504));
-      const double shift = 14 * std::clamp((60.0 - radius) / 36.0, 0.0, 1.0);
-      map.at<cv::Vec2f>(y, x) = {static_cast<float>(x), static_cast<float>(y + shift)};
-    }
-  cv::Mat bent;
-  cv::remap(print, bent, map, {}, cv::INTER_LINEAR);
-  ASSERT_TRUE(CheckerboardDetector{options}.Detect(bent).found);
-  options.checkCells = true;
-  const CheckerboardDetection result = CheckerboardDetector{options}.Detect(bent);
-  EXPECT_FALSE(result.found);
-  EXPECT_TRUE(result.corners.empty());
+  // Bend a lower row or right column while keeping the square interiors intact.
+  // The smaller bend moves the corner just under a tenth of a 72 px square.
+  for (const cv::Point2f offset : {cv::Point2f{0, 14}, cv::Point2f{0, 7}, cv::Point2f{7, 0}})
+  {
+    const cv::Point center = offset.x == 0 ? cv::Point{576, 504} : cv::Point{648, 432};
+    cv::Mat map(print.size(), CV_32FC2);
+    for (int y = 0; y < print.rows; ++y)
+      for (int x = 0; x < print.cols; ++x)
+      {
+        const double radius = cv::norm(cv::Point(x, y) - center);
+        const double weight = std::clamp((60.0 - radius) / 36.0, 0.0, 1.0);
+        map.at<cv::Vec2f>(y, x) = {static_cast<float>(x + offset.x * weight),
+                                   static_cast<float>(y + offset.y * weight)};
+      }
+    cv::Mat bent;
+    cv::remap(print, bent, map, {}, cv::INTER_LINEAR);
+    options.checkCells = false;
+    ASSERT_TRUE(CheckerboardDetector{options}.Detect(bent).found);
+    options.checkCells = true;
+    const CheckerboardDetection result = CheckerboardDetector{options}.Detect(bent);
+    EXPECT_FALSE(result.found);
+    EXPECT_TRUE(result.corners.empty());
+  }
 }
 
 TEST(CheckerboardDetector, AcceptProjectiveGridAtDifferentScales)

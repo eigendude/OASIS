@@ -50,6 +50,20 @@ cv::Mat CorrectShading(const cv::Mat& image, cv::Mat& background)
   return small;
 }
 
+// Pixels per square in the rectified print used to check cell interiors
+constexpr int CELL_PIXELS = 12;
+
+// A projective transform preserves straight lines. Measure the center
+// point's perpendicular distance to the chord in local square units.
+// Unequal spacing along the line is expected under perspective.
+bool BentLine(cv::Point2d before, cv::Point2d center, cv::Point2d after)
+{
+  const auto chord = after - before;
+  const double squared = chord.dot(chord);
+  // A two-square chord gives a local pitch of half its length
+  return !(squared > 0 && 2 * CELL_PIXELS * std::abs(chord.cross(center - before)) <= squared);
+}
+
 // A covered corner can snap to a nearby boxcar feature while the cell
 // interiors still alternate. Check every observation against the same
 // projective grid. The local pitch accounts for perspective and resolution.
@@ -75,6 +89,18 @@ bool GridConsistent(const cv::Size& grid,
       const double error = cv::norm(corners[i] - projected[i]);
       if (!std::isfinite(pitch) || pitch <= 0 || !(error <= maxFraction * pitch))
         return false;
+
+      // Fitting the grid to all corners pulls it toward a displaced point.
+      // Below the global limit, reject only if the same corner deviates by
+      // more than one rectified pixel from both the grid and a local line.
+      if (error * CELL_PIXELS > pitch)
+      {
+        if (x > 0 && x + 1 < grid.width && BentLine(corners[i - 1], corners[i], corners[i + 1]))
+          return false;
+        if (y > 0 && y + 1 < grid.height &&
+            BentLine(corners[i - grid.width], corners[i], corners[i + grid.width]))
+          return false;
+      }
     }
   }
   return true;
@@ -90,7 +116,7 @@ bool CellsVisible(const cv::Mat& gray,
 {
   if (grid.width < 2 || grid.height < 2 || corners.size() != static_cast<size_t>(grid.area()))
     return false;
-  constexpr int cell = 12;
+  constexpr int cell = CELL_PIXELS;
   constexpr double minimumFraction = 0.2;
   std::vector<cv::Point2f> ideal;
   for (int y = 1; y <= grid.height; ++y)
