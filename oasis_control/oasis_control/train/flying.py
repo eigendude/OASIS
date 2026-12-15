@@ -14,10 +14,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from oasis_control.train.cruise import RECOVERY_NS
+from oasis_control.train.cruise import CruiseProgress
 from oasis_control.train.lap import LAP_NS
+from oasis_control.train.lap import RUN_V
 from oasis_control.train.lap import SECOND
 from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LapView
+from oasis_control.train.lap_score import Streak
 from oasis_control.train.placement import MIN_FRAMES
 from oasis_control.train.placement import STABLE_NS
 from oasis_control.train.recovery import PROBE_NS
@@ -117,15 +121,22 @@ class Flying(Lap):
         self.required: int = 1 if single else RETURNS
         if single:
             self.success = "flyby_complete"
-        self.count: int = 0
+        self.score = Streak()
         self.edge: int = 0
         self.last: int = 0
         self.samples: int = 0
         self.verified: bool = False
-        self.previous_edge: int = 0
         self.clear: int = 0
         self.last_progress: int = 0
         self.progress_x: int = 0
+        self.cruise = CruiseProgress()
+        self.vision_lost: int = 0
+        self.unknown: bool = False
+        self.last_witness: int = 0
+
+    @property
+    def count(self) -> int:
+        return self.score.count
 
     @property
     def goal(self) -> float:
@@ -151,10 +162,46 @@ class Flying(Lap):
             )
         return issue
 
+    def _vision_event(self, phase: str, now: int) -> None:
+        self.events.append(
+            {
+                "phase": phase,
+                "trial": self.trial,
+                "monotonic_ns": now,
+                "camera_ns": self.view.stamp,
+                "scan_ns": self.route.last,
+                "section": self.route.stage,
+                "returns": self.count,
+                "gap_ns": max(0, now - self.vision_lost),
+            }
+        )
+
+    def camera_error(self, now: int) -> str:
+        # Check on every renewal as well as arrival. A new publication
+        # cannot restart the budget or erase a gap between callbacks.
+        if now >= self.view.until and not self.view.allow_delay:
+            return "camera_timeout"
+        if now >= self.view.until or self.view.lost_at or self.vision_lost:
+            if not self.vision_lost:
+                self.vision_lost = self.view.lost_at or self.view.until
+                self._vision_event("vision_unavailable", now)
+            if now - self.vision_lost >= RECOVERY_NS:
+                return "vision_recovery_timeout"
+            if not self.cruise.advancing(self.route.stage, now):
+                return "vision_progress_unverified"
+            if now < self.view.until:
+                self._vision_event("vision_restored", now)
+                self.view.lost_at = self.vision_lost = 0
+        return ""
+
     def expired(self, now: int) -> str:
         issue: str = super().expired(now)
         if issue or self.hold:
             return issue
+        # Allow one missed crossing and a complete fresh circuit to
+        # reacquire it. Never roll indefinitely without a witnessed return.
+        if self.last_witness and now - self.last_witness >= 2 * LAP_NS:
+            return "crossing_evidence_timeout"
         # A meter or status callback is not required to expire the probe.
         if (
             self.check
@@ -200,8 +247,41 @@ class Flying(Lap):
     def observe(
         self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
     ) -> str:
-        if not self.edge or self.hold:
+        if (not self.edge and not self.unknown) or self.hold:
+            # Only the off-camera, established constant-speed leg. Startup,
+            # landmark transfers, stops and docking always need fresh vision.
+            cruising = bool(
+                self.exit_time
+                and self.active
+                and self.view.away
+                and not self.hold
+                and s["requested_voltage"] == s["ramped_voltage"] == RUN_V
+                and s["duty_cycle"]
+                and s["measured_voltage"] >= 1.5
+            )
+            self.view.allow_delay = cruising
+            if cruising:
+                self.cruise.sample(self.route.scan, now, wall)
+            elif not self.view.lost_at and not self.vision_lost:
+                self.cruise.reset()
             issue = super().observe(s, visible, board_ns, now, wall)
+            # An observed front can reach the optical transfer even if the
+            # detector never reports occlusion. Retain every safety check,
+            # require the rear handoff and mark the crossing unscored.
+            if (
+                not issue
+                and not self.edge
+                and self.entered
+                and self.view.x <= 320
+                and visible
+                and not self.hold
+            ):
+                self.unknown = True
+                self.view.allow_exit = False
+                self.view.begin()
+                self._enter("handoff", now)
+            if self.last_witness == 0 and self.launched:
+                self.last_witness = self.launched
             if issue or not self.check or self.check.passed:
                 return issue
             if self.departed:
@@ -233,12 +313,14 @@ class Flying(Lap):
                 self.route.stage = self.phase_index = 0
                 self.route.shares.clear()
                 self.entered = self.last_progress = self.edge = self.clear = 0
-                self.verified = False
+                self.verified = self.unknown = False
+                self.samples = self.last = 0
+                self.cruise.reset()
                 self.trial += 1
                 self.exit_time = self.began = now
                 self.until = now + LAP_NS
                 return ""
-        elif visible:
+        elif visible and (not self.unknown or (self.verified and self.view.x <= 260)):
             # Earlier launches cleared at rear x near 205. Never count
             # flicker during the transfer as a new departure.
             if not self.verified or not self.view.trailing or self.view.x > 260:
@@ -249,8 +331,8 @@ class Flying(Lap):
                 self._enter("rolling_departure", now)
                 self.events[-1]["board_ns"] = board_ns
         else:
-            self._confirmed_clear(visible, board_ns)
-            if board_ns > self.last:
+            self._confirmed_clear(False, board_ns)
+            if not self.unknown and board_ns > self.last:
                 self.last = board_ns
                 self.samples += 1
 
@@ -268,8 +350,10 @@ class Flying(Lap):
             self.progress_x = self.view.x
         if (
             not self.verified
-            and self.samples >= MIN_FRAMES
-            and self.last - self.edge >= STABLE_NS
+            and (
+                self.unknown
+                or (self.samples >= MIN_FRAMES and self.last - self.edge >= STABLE_NS)
+            )
             and self.view.start_x - self.view.x >= 8
         ):
             # The front approach has succeeded. Bound the remaining travel
@@ -278,15 +362,17 @@ class Flying(Lap):
             self.entered = 0
             self.until = min(self.until, now + 4 * SECOND)
             self.verified = True
-            self.count += 1
+            if self.unknown:
+                self.score.append(None)
+                self._enter("unknown_crossing", now)
+                return ""
+            interval = self.score.append(self.edge)
+            self.last_witness = now
             self._enter("moving_return", now)
             self.events[-1].update(
                 board_ns=self.edge,
-                interval_ns=(
-                    self.edge - self.previous_edge if self.previous_edge else None
-                ),
+                interval_ns=interval,
             )
-            self.previous_edge = self.edge
         # At 15 Hz, a 480 px trigger leaves about two frames of coasting
         # and dispatch to finish near the proven 450 px covered launch.
         if self.count == self.required and self.view.x <= 480:

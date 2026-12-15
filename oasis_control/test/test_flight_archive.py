@@ -1,0 +1,164 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Replay the original L09 launch and L12 rolling segment without ROS or I/O to hardware."""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from oasis_control.train.campaign import START_NS
+from oasis_control.train.clear import REQUIRED
+from oasis_control.train.clear import Clearance
+from oasis_control.train.cruise import CruiseProgress
+from oasis_control.train.departure import Departure
+from oasis_control.train.flying import Flying
+from oasis_control.train.lap import LAP_NS
+from oasis_control.train.record import Record
+from oasis_control.train.reposition import MOTION
+
+
+@pytest.mark.parametrize("run", ["l09", "l12"])
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_recorded_flight(run: str, supervisor: bool) -> None:
+    root = os.environ.get("TRAIN_FLIGHT_ARCHIVE")
+    if not root:
+        pytest.skip("Set TRAIN_FLIGHT_ARCHIVE to the Phase 2E.5 native archive")
+    path = Path(root) / run
+    rolling = run == "l12"
+    label = "supervisor" if supervisor else "driver"
+    with (path / ("supervise.log" if supervisor else "test.log")).open() as f:
+        log = [json.loads(line) for line in f if line.startswith("{")]
+    grant = next(m for m in log if m["event"] == "approved")
+    launch = next(m for m in log if m.get("phase") == "forward")
+    start = launch["received_ns"]
+    checkpoint = (
+        next(m for m in reversed(log) if m.get("phase") == "rolling_exit")
+        if rolling
+        else launch
+    )
+    origin = checkpoint["received_ns"]
+    with (path / (label + ".csv")).open() as f:
+        trace = [
+            row
+            for row in csv.DictReader(f)
+            if int(row["wall_ns"]) >= origin - 250_000_000
+        ]
+    decisions = [int(r["wall_ns"]) for r in trace if r["event"] == "decision"]
+    arrivals = {int(r["exposure_ns"]): r for r in trace if r["event"] == "receive"}
+    # Both roles have individual image receipt and decision traces. The
+    # original recorder supplies the shared non-image telemetry.
+    data: list[tuple[int, Record | None]] = []
+    with next((path / "data" / "sessions").glob("*/samples.jsonl")).open() as f:
+        for line in f:
+            q = json.loads(line)
+            if (
+                not origin - 250_000_000
+                <= q["received_ns"]
+                <= decisions[-1] + 200_000_000
+            ):
+                continue
+            if q["topic"] == MOTION:
+                stamp = json.loads(q["message"]["data"])["stamp_ns"]
+                if stamp in arrivals:
+                    row = arrivals[stamp]
+                    q.update(
+                        received_ns=int(row["wall_ns"]),
+                        dds_received_ns=int(row["dds_ns"]),
+                    )
+            elif q["topic"] not in REQUIRED:
+                continue
+            data.append((q["received_ns"], Record(**q)))
+    camera = next(r for _, r in data if r and r.topic == MOTION)
+    flight = Flying(str(camera.publisher))
+    role = Clearance(supervisor, grant["driver"], grant["supervisor"], origin, flight)
+    data.extend((n, None) for n in decisions)
+    data.sort(key=lambda pair: pair[0])
+    # Resume at the logged launch or rolling exit, with real sensor
+    # history already present. No request returned by tick is sent.
+    for t, r in data:
+        if t >= origin:
+            break
+        if not r:
+            continue
+        if r.topic == MOTION:
+            assert not flight.view.update(r, t, False)
+        else:
+            assert not role.inputs.observe(r, t)
+    status = role.inputs.status
+    role.epoch = status["epoch"]
+    role.session = status["session"]
+    role.ready = role.start = start
+    role.acquiring = True
+    flight.launched = start
+    flight.began = origin
+    flight.origin = launch["position_mm"]
+    flight.until = origin + LAP_NS
+    flight.phase = checkpoint["phase"]
+    if rolling:
+        flight.view.away = flight.active = flight.loaded = role.running = True
+        flight.exit_time = flight.departed = origin
+        flight.progress = 100.0
+        flight.score.count = checkpoint["returns"]
+        flight.last_witness = next(
+            m["received_ns"] for m in reversed(log) if m.get("phase") == "moving_return"
+        )
+    else:
+        flight.departure = Departure.plan(
+            launch["x"], flight.origin, launch["destination_mm"], True
+        )
+        assert flight.departure
+        flight._exit_until = origin + launch["departure_timeout_ns"]
+    stationary = CruiseProgress()
+    last = 0
+    for t, r in data:
+        if t < origin or t > decisions[-1]:
+            continue
+        if r:
+            role.observe(r, t)
+            if not rolling and flight.route.last:
+                stationary.sample(flight.route.scan, t, t)
+                assert not stationary.advancing(4, t)
+        else:
+            role.tick(t)
+            last = t
+        if role.reason:
+            break
+    print(
+        run,
+        label,
+        role.reason,
+        flight.route.stage,
+        flight.progress,
+        (last - flight.view.stamp) * 1e-6,
+        [e["phase"] for e in flight.events],
+    )
+    if rolling:
+        assert not role.reason and last == decisions[-1]
+        assert flight.route.stage == 4 and flight.vision_lost
+        assert last - flight.view.stamp >= 250_000_000
+        assert any(q["phase"] == "vision_unavailable" for q in flight.events)
+        # The actual controllers withdrew after this decision. Check the
+        # next physical exposure separately without inventing a renewal.
+        resume = next(r for t, r in data if t > last and r and r.topic == MOTION)
+        assert not flight.view.update(resume, resume.received_ns, True)
+        assert not flight.camera_error(resume.received_ns)
+        assert not flight.vision_lost
+    else:
+        if not role.reason:
+            role.tick(start + START_NS)
+        assert role.reason == ("forward_no_progress" if supervisor else "withdraw")
+        assert flight.expired(start + START_NS) == "forward_no_progress"
+        assert not flight.vision_lost and flight.progress < 3

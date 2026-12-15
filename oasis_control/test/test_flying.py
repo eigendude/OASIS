@@ -23,6 +23,7 @@ from test.test_lap import Circuit
 import pytest
 
 from oasis_control.traction.control import Operation
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.traction.reservation import Intent
 from oasis_control.train import topics
 from oasis_control.train.clear import Clearance
@@ -33,6 +34,9 @@ from oasis_control.train.grant import accept
 from oasis_control.train.grant import issue_lap
 from oasis_control.train.grant import purpose_matches
 from oasis_control.train.initialization import Initialization
+from oasis_control.train.lap_score import Exposure
+from oasis_control.train.lap_score import Streak
+from oasis_control.train.lap_score import witnessed_edge
 from oasis_control.train.record import Record
 from oasis_control.train.reposition import MOTION
 
@@ -278,3 +282,157 @@ def test_rolling_reveal_needs_two_board_samples(supervisor: bool) -> None:
     t.data[topics.CHECKERBOARD]["data"] = False
     t.frame()
     assert t.role.reason == "unstable_departure"
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_cruise_gap(supervisor: bool) -> None:
+    t = Flight(supervisor)
+    t.leave()
+    t.status.update(
+        ramped_voltage=2.55,
+        duty_cycle=2.55 * MOTOR_DUTY_CYCLE_PER_VOLT,
+        measured_voltage=2.32,
+    )
+    for i in range(28):
+        t.currents(0.165 - i * 0.001, 0.085 + i * 0.001)
+        t.cruise()
+    for i in range(3):
+        t.currents(0.137 - i * 0.001, 0.113 + i * 0.001)
+        t.frame(MOTION)
+    assert t.plan.vision_lost and not t.role.reason
+    assert t.plan.view.stamp < t.now - 250_000_000
+    t.cruise()
+    assert not t.plan.vision_lost
+    assert [e["phase"] for e in t.plan.events][-2:] == [
+        "vision_unavailable",
+        "vision_restored",
+    ]
+    for i in range(24):
+        t.currents(0.132 - i * 0.001, 0.118 + i * 0.001)
+        t.frame(MOTION)
+        if t.role.reason:
+            break
+    assert t.role.reason == "vision_recovery_timeout"
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_constant_load_cannot_cover_gap(supervisor: bool) -> None:
+    t = Flight(supervisor)
+    t.leave()
+    t.status.update(
+        ramped_voltage=2.55,
+        duty_cycle=2.55 * MOTOR_DUTY_CYCLE_PER_VOLT,
+        measured_voltage=2.32,
+    )
+    t.currents(0.17, 0.105)
+    for _ in range(34):
+        t.cruise()
+    for _ in range(4):
+        t.frame(MOTION)
+    assert t.role.reason == "vision_progress_unverified"
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_absent_edge_breaks_score_only(supervisor: bool) -> None:
+    t = Flight(supervisor)
+    t.leave()
+    t.cross()
+    t.depart()
+    for a, b in [
+        (0.15, 0.09),
+        (0.11, 0.1),
+        (0.09, 0.18),
+        (0.1, 0.15),
+        (0.14, 0.10),
+        (0.18, 0.09),
+    ]:
+        t.currents(a, b)
+        for _ in range(55):
+            t.cruise()
+    for x in (550, 520, 490, 460, 430, 400, 380, 350, 320):
+        t.front = x
+        t.cruise()
+    t.front = None
+    for _ in range(6):
+        t.cruise()
+    for x in (540, 520, 500):
+        t.end = x
+        t.cruise()
+    assert t.plan.verified and not t.plan.count
+    assert t.plan.events[-1]["phase"] == "unknown_crossing"
+    t.depart()
+    t.cross()
+    assert t.plan.count == 1
+    assert t.plan.events[-1]["interval_ns"] is None
+
+
+def test_original_exposures() -> None:
+    frames = [
+        Exposure(t * 70_000_000, i == 0, 425 - i * 15)
+        for i, t in enumerate(range(1, 5))
+    ]
+    assert witnessed_edge(reversed(frames)) == 140_000_000
+    assert witnessed_edge(frames[1:]) is None
+    assert witnessed_edge(frames + [frames[0]]) is None
+    assert (
+        witnessed_edge([Exposure(q.stamp_ns, q.visible, 400) for q in frames]) is None
+    )
+    score = Streak()
+    intervals = [score.append(n) for n in [1, 3, None, 8, 9, 10, 11, 12]]
+    assert intervals == [None, 2, None, None, 1, 1, 1, 1] and score.count == 5
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize(
+    "fault", ["b", "trigger", "overload", "no_pair", "stale_frame"]
+)
+def test_cruise_gap_protections(supervisor: bool, fault: str) -> None:
+    t = Flight(supervisor)
+    t.leave()
+    t.status.update(
+        ramped_voltage=2.55,
+        duty_cycle=2.55 * MOTOR_DUTY_CYCLE_PER_VOLT,
+        measured_voltage=2.32,
+    )
+    for i in range(28):
+        t.currents(0.165 - i * 0.001, 0.085 + i * 0.001)
+        t.cruise()
+    for i in range(3):
+        t.currents(0.137 - i * 0.001, 0.113 + i * 0.001)
+        t.frame(MOTION)
+    assert t.plan.vision_lost and not t.role.reason
+    if fault == "b":
+        t.buttons["b"] = True
+    elif fault == "trigger":
+        t.data[topics.INPUT]["analog_buttons"][0]["magnitude"] = 0.3
+    elif fault == "overload":
+        t.currents(0.55, 0.11)
+    elif fault == "no_pair":
+        t.role.tick(t.now + 250_000_000)
+        assert t.role.reason.startswith("stale:")
+        return
+    else:
+        stamp = t.plan.view.stamp + 1
+        m = {
+            "stamp_ns": stamp,
+            "fingerprint": stamp,
+            "recording": True,
+            "front_x": 523,
+            "front_mm": 65,
+            "rail_version": 1,
+        }
+        t.role.observe(
+            Record(MOTION, t.now, {"data": json.dumps(m)}, t.now, publisher="camera"),
+            t.now,
+        )
+        assert t.plan.view.away and t.plan.vision_lost and t.plan.view.until < t.now
+        assert not t.plan.view.approach and not t.role.reason
+        return
+    t.frame(MOTION)
+    assert t.role.reason.startswith(
+        {
+            "b": "operator_estop",
+            "trigger": "manual_takeover",
+            "overload": "lap_load_limit",
+        }[fault]
+    )

@@ -65,6 +65,10 @@ class View:
         self.x: int = 0
         self.mm: float = 0
         self.recording: bool = False
+        # Only a rolling flight may declare a temporary loss of vision.
+        # Keep the actual exposure deadline even while no pose is usable.
+        self.allow_delay: bool = False
+        self.lost_at: int = 0
         self.overlap_since: int = 0
         self.window: deque[tuple[int, int]] = deque()
 
@@ -83,16 +87,23 @@ class View:
                 or not self.stamp < stamp <= receipt <= rec.received_ns
                 or not stamp <= source <= rec.received_ns
                 or source - receipt > MAX_PUBLICATION_SKEW_NS
-                or rec.received_ns - stamp >= FRESH_NS
                 or type(crc) is not int
                 or crc == self.crc
-                or (locked and receipt - self.stamp >= FRESH_NS)
             ):
                 return "invalid_camera_stream"
+            late = rec.received_ns - stamp >= FRESH_NS
+            if late or (locked and receipt - self.stamp >= FRESH_NS):
+                if not self.allow_delay:
+                    return "invalid_camera_stream"
+                self.lost_at = self.lost_at or self.until
             self.stamp = stamp
             self.crc = crc
             self.until = now + FRESH_NS - (rec.received_ns - stamp)
             self.recording = m["recording"] is True
+            # No stale pose, direction, or rolling exit may enter control.
+            if late:
+                self.window.clear()
+                return ""
             return self._point(m, locked)
         except (KeyError, ValueError, TypeError, OverflowError):
             return "invalid_camera_sample"
@@ -242,12 +253,13 @@ class RoundTrip:
                 return "high_load_no_progress:" + topic
         return ""
 
+    def camera_error(self, now: int) -> str:
+        return "camera_timeout" if now >= self.view.until else ""
+
     def expired(self, now: int) -> str:
-        if now >= self.view.until:
-            return "camera_timeout"
         if self.until and now >= self.until:
             return self.phase + "_timeout"
-        return ""
+        return self.camera_error(now)
 
     def _within_limits(self, s: dict[str, Any]) -> bool:
         sign: int = 1 if self.forward else -1

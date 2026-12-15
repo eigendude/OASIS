@@ -345,6 +345,10 @@ class Lap(RoundTrip):
         if self.phase_index != self.route.stage:
             self.phase_index = self.route.stage
             self._enter("feeder_shift", now)
+        if now >= self.view.until:
+            # Only a plan with independent progress evidence can get
+            # here. No stale coordinates participate in arrival logic.
+            return ""
         if self.view.approach and not self.entered:
             if not self.exit_time or elapsed < EARLIEST_NS or self.route.stage < 4:
                 return "unexpected_approach"

@@ -1,0 +1,97 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Short, non-renewable gaps in an already moving train's camera coverage."""
+
+from __future__ import annotations
+
+from collections import deque
+from statistics import median
+
+from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.reposition import LOAD_GAP_NS
+
+
+# Seven 10 Hz meter updates allow a missed 15 Hz picture to recover.
+# Start at expiration of the last usable exposure, not at callback time.
+RECOVERY_NS: int = 700_000_000
+# Three seconds covers the shallow final rise on the approach to Station.
+HISTORY_NS: int = 3_000_000_000
+
+
+class CruiseProgress:
+    """Exact, loaded scan pairs during steady cruise. Currents are in A."""
+
+    def __init__(self) -> None:
+        self.pairs: deque[tuple[int, float, float]] = deque()
+        self.until: int = 0
+
+    def reset(self) -> None:
+        self.pairs.clear()
+        self.until = 0
+
+    def sample(self, scan: tuple[int, float, float], now: int, wall: int) -> None:
+        stamp, station, far = scan
+        if self.pairs and self.pairs[-1][0] == stamp:
+            return
+        age = wall - stamp
+        if not stamp or not 0 <= age < FRESH_NS or (station <= 0.14 and far <= 0.060):
+            self.reset()
+            return
+        if self.pairs and not 0 < stamp - self.pairs[-1][0] <= LOAD_GAP_NS:
+            self.reset()
+        self.until = now + FRESH_NS - age
+        self.pairs.append(scan)
+        while self.pairs and stamp - self.pairs[0][0] > HISTORY_NS:
+            self.pairs.popleft()
+
+    def advancing(self, stage: int, now: int) -> bool:
+        # Check opposing feeder redistribution, never elapsed time or
+        # common-mode load rise. The four route stages are the ordered
+        # outward, far, and returning landmarks detected by Route.sample.
+        if not stage or now >= self.until or len(self.pairs) < 15:
+            return False
+        rows = list(self.pairs)
+        recent = rows[-5:]
+
+        def share(group: list[tuple[int, float, float]]) -> float:
+            return median(a / (a + b) for _, a, b in group)
+
+        end = share(recent)
+        # Reject implausible application of the route trend elsewhere.
+        # L08–L12 ranged from ~0.3 near the far end to ~0.62 at Station.
+        if not 0.22 <= end <= 0.70:
+            return False
+        # At least one meter must still be shifting across adjacent
+        # half-second groups. A 3 mA change spans several native steps.
+        if all(
+            abs(median(v[i] for v in recent) - median(v[i] for v in rows[-10:-5]))
+            < 0.003
+            for i in (1, 2)
+        ):
+            return False
+        for start in (rows[:5], rows[-15:-10]):
+            delta = end - share(start)
+            # Require a sustained shift of 1.2 percentage points,
+            # smaller than L12's ~0.02 rise over its last 3 s. Either
+            # direction is possible near the far-end turning point.
+            if (
+                abs(delta) < 0.012
+                or (stage < 3 and delta > 0)
+                or (stage == 4 and delta < 0)
+            ):
+                continue
+            a = median(v[1] for v in recent) - median(v[1] for v in start)
+            b = median(v[2] for v in recent) - median(v[2] for v in start)
+            # At least one channel must fall. Reject simultaneous
+            # increases like the powered stationary L09 start.
+            if min(a, b) <= -0.003 and (a - b) * delta > 0:
+                return True
+        return False
