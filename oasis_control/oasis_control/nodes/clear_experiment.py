@@ -57,6 +57,7 @@ from oasis_control.train.clear import Request
 from oasis_control.train.delivery import DecisionTrace
 from oasis_control.train.flying import Flying
 from oasis_control.train.grant import Grant
+from oasis_control.train.grant import mission_matches
 from oasis_control.train.grant import purpose_matches
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import ZERO_VOLTS
@@ -137,6 +138,7 @@ class Participant:
         batch: int = 0,
         entry: str = "",
         motor: str = "",
+        park_after: int = 0,
     ) -> None:
         self.motors = tuple(x.strip() for x in motor.split(",") if x.strip().isdigit())
         if len(self.motors) != len(motor.split(",")):
@@ -146,6 +148,7 @@ class Participant:
         self.entry: str = entry
         self.experiment: str = experiment
         self.batch: int = batch
+        self.park_after: int = park_after
         self.voted: str = ""
         self.required: tuple[str, ...] = (
             REPOSITION_INPUTS if experiment != "clear" else REQUIRED
@@ -519,7 +522,10 @@ class Participant:
             and not local
         ):
             raise ValueError("Lap requires a single-use local Station grant")
-        if local and not purpose_matches(self.approval, line, self.experiment):
+        if local and not (
+            purpose_matches(self.approval, line, self.experiment)
+            and mission_matches(self.approval, line, self.park_after)
+        ):
             raise ValueError("Grant purpose mismatch")
         reposition: bool = self.experiment != "clear"
         if self.entry:
@@ -631,6 +637,7 @@ class Participant:
             plan = Flying(
                 fields[5],
                 single=self.experiment == "flyby",
+                park_after=self.park_after,
             )
         elif self.experiment == "lap":
             plan = Dock(fields[5]) if self.entry == "clear" else Lap(fields[5])
@@ -721,8 +728,13 @@ class Participant:
                     or self.approval.read_text().strip() != self.approved
                     or (
                         self.entry
-                        and not purpose_matches(
-                            self.approval, self.approved, self.experiment
+                        and not (
+                            purpose_matches(
+                                self.approval, self.approved, self.experiment
+                            )
+                            and mission_matches(
+                                self.approval, self.approved, self.park_after
+                            )
                         )
                     )
                 )
@@ -913,6 +925,9 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
         raise ValueError("Continuous motion starts covered")
     if experiment in ("lap", "flyby", "flying", "covered_step"):
         batch, entry = 5, entry or "covered"
+    park_after: int = getattr(args, "park_after", 0)
+    if park_after and experiment != "flying":
+        raise ValueError("Station missions require flying authorization")
     approval: Path = args.approval.expanduser().absolute()
     if approval.exists():
         raise ValueError("Choose an unused approval path before starting either role")
@@ -945,6 +960,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         path,
                         {
                             "purpose": experiment,
+                            "park_after": park_after,
                             "auto_trials": (
                                 1
                                 if experiment
@@ -982,6 +998,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         batch,
                         entry,
                         getattr(args, "motor", ""),
+                        park_after,
                     )
                     if getattr(args, "timing", None):
                         participant.trace = DecisionTrace(args.timing)

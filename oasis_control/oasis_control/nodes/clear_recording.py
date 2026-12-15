@@ -226,7 +226,7 @@ class ClearRecording:
                 movement_limit_ns=LAP_NS,
                 limit_scope="per_circuit",
                 cruise_v=RUN_V,
-                moving_returns=1 if single else RETURNS,
+                moving_returns=metadata.get("park_after") or (1 if single else RETURNS),
             )
         elif metadata["purpose"] == "lap":
             del self.settings["reverse_v"]

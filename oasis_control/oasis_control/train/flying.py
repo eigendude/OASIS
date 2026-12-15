@@ -22,8 +22,10 @@ from oasis_control.train.lap import SECOND
 from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LapView
 from oasis_control.train.lap_score import Streak
+from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import MIN_FRAMES
 from oasis_control.train.placement import STABLE_NS
+from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import STOP_NS
 from oasis_control.train.reposition import View
 
@@ -31,6 +33,20 @@ from oasis_control.train.reposition import View
 # Six leading occlusions delimit five flying intervals. The first includes
 # the standing launch and never enters the interval statistics.
 RETURNS: int = 6
+# Registered panel pixels, unchanged from the six-crossing qualification
+PARK_MIN: int = 385
+PARK_MAX: int = 480
+# L29's 134 px runout at 420 px/s includes 129 ms camera age. The rest
+# covers dispatch, acceleration down the bridge and coast after zero duty.
+RUNOUT_S: float = 134 / 420 - 0.129
+
+
+def stop_line(speed: float, age: float) -> float:
+    """First rear pixel to stop at, given leftward px/s and frame age in s."""
+    # Aim half an exposure early at 15 Hz to center sampling error. Stop
+    # no later than the original line, even if the measured speed falls.
+    center = (PARK_MIN + PARK_MAX) / 2
+    return max(PARK_MAX, center + max(0.0, speed) * (age + RUNOUT_S + 1 / 30))
 
 
 class CrossingView(LapView):
@@ -121,10 +137,20 @@ class Flying(Lap):
 
     success: str = "flying_complete"
 
-    def __init__(self, writer: str, *, single: bool = False) -> None:
+    def __init__(
+        self, writer: str, *, single: bool = False, park_after: int = 0
+    ) -> None:
         super().__init__(writer)
         self.view: CrossingView = CrossingView(writer)
-        self.required: int = 1 if single else RETURNS
+        if (
+            type(park_after) is not int
+            or not 0 <= park_after <= RETURNS
+            or (park_after and single)
+        ):
+            raise ValueError("Invalid Station mission")
+        self.mission: bool = bool(park_after)
+        self.braking: int = 0
+        self.required: int = park_after or (1 if single else RETURNS)
         if single:
             self.success = "flyby_complete"
         self.score = Streak()
@@ -145,6 +171,21 @@ class Flying(Lap):
     @property
     def count(self) -> int:
         return self.score.count
+
+    @property
+    def target(self) -> float:
+        if self.braking and not self.hold:
+            return FORWARD
+        return super().target
+
+    def _stop_line(self, wall: int) -> tuple[float, float]:
+        # Only a matched, moving rear can establish a stop. The flow handoff
+        # clears the front samples before the first rear observation.
+        if not self.mission or len(self.view.window) < 2:
+            return PARK_MAX, 0.0
+        (ta, a), (tb, b) = list(self.view.window)[-2:]
+        speed = (a - b) * SECOND / (tb - ta)
+        return stop_line(speed, (wall - tb) / SECOND), speed
 
     def _vision_event(self, phase: str, now: int) -> None:
         self.events.append(
@@ -196,7 +237,7 @@ class Flying(Lap):
         if (
             self.count != self.required
             or not self.view.trailing
-            or not 385 <= self.view.x <= 480
+            or not PARK_MIN <= self.view.x <= PARK_MAX
         ):
             return "final_pose_unknown"
         return super()._advance(now)
@@ -209,6 +250,12 @@ class Flying(Lap):
         self.view.allow_exit = False
         self._enter("occlusion", now)
         self.events[-1]["board_ns"] = self.edge
+        if self.mission and self.trial == self.required:
+            # Only after the loaded bridge approach, route and moving front
+            # all agree. Reduce to the proven launch target before handoff.
+            self.braking = now
+            self._enter("slow_approach", now)
+            self.events[-1].update(target_v=FORWARD, park_after=self.required)
         return ""
 
     def _enter(self, phase: str, now: int) -> None:
@@ -286,7 +333,14 @@ class Flying(Lap):
         if (
             not self._within_limits(s)
             or not s["duty_cycle"]
-            or s["requested_voltage"] != self.goal
+            or (
+                s["requested_voltage"] != self.target
+                and not (
+                    self.braking
+                    and now - self.braking < FRESH_NS
+                    and s["requested_voltage"] == RUN_V
+                )
+            )
             or s["measured_voltage"] < 1.5
         ):
             return "crossing_output"
@@ -369,7 +423,9 @@ class Flying(Lap):
             if self.unknown:
                 self.score.append(None)
                 self._enter("unknown_crossing", now)
-                return ""
+                # A requested number of circuits never authorizes extra
+                # circuits to repair the score.
+                return "mission_crossing_unknown" if self.mission else ""
             interval = self.score.append(self.edge)
             self.last_witness = now
             self._enter("moving_return", now)
@@ -377,12 +433,21 @@ class Flying(Lap):
                 board_ns=self.edge,
                 interval_ns=interval,
             )
-        # At 15 Hz, a 480 px trigger leaves about two frames of coasting
-        # and dispatch to finish near the proven 450 px covered launch.
-        if self.count == self.required and self.view.x <= 480:
+        if self.count != self.required:
+            return ""
+        line, speed = self._stop_line(wall)
+        if self.view.x <= line:
             if self.view.x < 400 or visible:
                 return "stop_window_missed"
             self.hold = True
             self.until = now + STOP_NS
             self._enter("arrival_stop", now)
+            if self.mission:
+                self.events[-1].update(
+                    stop_line_px=line,
+                    speed_px_s=speed,
+                    decision_ns=wall,
+                    frame_age_ns=wall - self.view.stamp,
+                    park_after=self.required,
+                )
         return ""

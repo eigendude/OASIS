@@ -54,6 +54,13 @@ def _parser() -> argparse.ArgumentParser:
             ),
         )
         experiment.add_argument(
+            "--park-after",
+            type=int,
+            choices=range(1, 7),
+            default=0,
+            help="Flying only. Stop at Station after this many witnessed returns",
+        )
+        experiment.add_argument(
             "--auto-trials",
             type=int,
             choices=range(1, 6),

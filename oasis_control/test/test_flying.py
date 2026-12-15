@@ -32,6 +32,7 @@ from oasis_control.train.flying import Flying
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import accept
 from oasis_control.train.grant import issue_lap
+from oasis_control.train.grant import mission_matches
 from oasis_control.train.grant import purpose_matches
 from oasis_control.train.initialization import Initialization
 from oasis_control.train.lap_score import Exposure
@@ -536,3 +537,78 @@ def test_disputed_corner_requires_motion_and_renewed_occlusion(advance: bool) ->
         t.front = 371
         t.frame()
     assert t.role.reason == "unstable_crossing" and t.plan.count == 0
+
+
+def test_grant_pins_park_instruction(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    g = Grant("12" * 16, 90, "live", DRIVER, SUPERVISOR, "65" * 16, "covered", True)
+    path = tmp_path / (g.epoch + ".active")
+    with pytest.raises(ValueError):
+        issue_lap(tmp_path, g, 20, experiment="flying", park_after=7)
+    issue_lap(tmp_path, g, 20, experiment="flying", park_after=2)
+    assert accept(tmp_path, g.epoch, 30, True) == g
+    assert mission_matches(path, g.line, 2)
+    assert not any(mission_matches(path, g.line, n) for n in (0, 1, 6))
+    assert not mission_matches(path, g.line + " ", 2)
+    path.with_suffix(".mission").unlink()
+    assert not mission_matches(path, g.line, 2)
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize("laps", [1, 2])
+def test_park_mission(supervisor: bool, laps: int) -> None:
+    t = Flight(supervisor)
+    t.plan = Flying("camera", park_after=laps)
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.leave()
+    if laps == 2:
+        t.cross()
+        t.depart()
+    for a, b in [(0.15, 0.09), (0.11, 0.10), (0.1, 0.15), (0.14, 0.10), (0.18, 0.09)]:
+        t.currents(a, b)
+        for _ in range(108):
+            t.cruise()
+    for x in (550, 520, 490, 460, 430, 410):
+        t.front = x
+        t.cruise()
+    t.front = 380
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.frame()
+    assert t.plan.target == 2.2 and t.plan.count == laps - 1
+    t.front = None
+    t.status.update(
+        requested_voltage=2.2,
+        limited_voltage=2.2,
+        ramped_voltage=2.2,
+        duty_cycle=2.2 * MOTOR_DUTY_CYCLE_PER_VOLT,
+        measured_voltage=2.0,
+    )
+    for _ in range(8):
+        t.frame()
+    for rear in (540, 515, 490, 465):
+        t.end = rear
+        t.frame()
+        if t.plan.hold:
+            break
+    assert not t.role.reason and t.plan.count == laps
+    assert t.plan.target == 0 and t.plan.hold
+    assert t.plan.events[-1]["speed_px_s"] > 0
+    t.status.update(
+        requested_voltage=0,
+        limited_voltage=0,
+        ramped_voltage=0,
+        duty_cycle=0,
+        measured_voltage=0,
+    )
+    for rear in (445, 420):
+        t.end = rear
+        t.frame()
+    for _ in range(30):
+        t.frame()
+    assert t.plan.vote and not t.role.reason, t.role.reason
+    t.plan.agreed = True
+    t.plan.await_release = supervisor
+    if supervisor:
+        t.status.update(epoch="new", session="", stop_reason="release")
+    t.frame()
+    assert t.role.reason == t.plan.success

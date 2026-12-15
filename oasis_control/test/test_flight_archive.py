@@ -32,14 +32,16 @@ from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
 
 
-@pytest.mark.parametrize("run", ["l09", "l12", "l20", "l22", "l23", "l14", "l28"])
+@pytest.mark.parametrize(
+    "run", ["l09", "l12", "l20", "l22", "l23", "l14", "l28", "l29"]
+)
 @pytest.mark.parametrize("supervisor", [False, True])
 def test_recorded_flight(run: str, supervisor: bool) -> None:
     root = os.environ.get("TRAIN_FLIGHT_ARCHIVE")
     if not root:
         pytest.skip("Set TRAIN_FLIGHT_ARCHIVE to the Phase 2E.5 native archive")
     path = Path(root) / run
-    rolling = run in ("l12", "l20")
+    rolling = run in ("l12", "l20", "l29")
     label = "supervisor" if supervisor else "driver"
     with (path / ("supervise.log" if supervisor else "test.log")).open() as f:
         log = [json.loads(line) for line in f if line.startswith("{")]
@@ -93,6 +95,9 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
             return 1.50
 
     flight = (RecordedCheck if run == "l23" else Flying)(str(camera.publisher))
+    if run == "l29":
+        flight = Flying(str(camera.publisher), park_after=6)
+        flight.trial = 6
     pickup = Pickup(("01",))
     role = Clearance(
         supervisor, grant["driver"], grant["supervisor"], origin, flight, pickup=pickup
@@ -126,7 +131,9 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         flight.progress = 100.0
         flight.score.count = checkpoint["returns"]
         flight.last_witness = next(
-            m["received_ns"] for m in reversed(log) if m.get("phase") == "moving_return"
+            m["received_ns"]
+            for m in reversed(log)
+            if m.get("phase") == "moving_return" and m["received_ns"] <= origin
         )
     else:
         flight.departure = Departure.plan(
@@ -140,6 +147,16 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         if t < origin or t > decisions[-1]:
             continue
         if r:
+            # L29 never asked Station for the new taper. Model only the
+            # target acknowledgement after 45 ms. Preserve the observed
+            # faster kinematics, voltage, duty, currents and all timestamps.
+            if (
+                run == "l29"
+                and flight.braking
+                and t >= flight.braking + 45_000_000
+                and r.topic.endswith("/traction_status")
+            ):
+                r.message.update(requested_voltage=2.2, limited_voltage=2.2)
             role.observe(r, t)
             if not rolling and run != "l28" and flight.route.last:
                 stationary.sample(flight.route.scan, t, t)
@@ -147,6 +164,8 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         else:
             role.tick(t)
             last = t
+        if run == "l29" and flight.hold:
+            break
         if role.reason:
             break
     print(
@@ -158,6 +177,14 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         (last - flight.view.stamp) * 1e-6,
         [e["phase"] for e in flight.events],
     )
+    if run == "l29":
+        # Replay actual arrival kinematics up to the new zero decision.
+        # No subsequent displacement is evidence about the slower profile.
+        assert not role.reason and flight.hold and flight.count == 6
+        assert flight.braking and flight.target == 0
+        before = next(m for m in log if m.get("phase") == "arrival_stop")
+        assert flight.view.stamp < before["camera_ns"] and flight.view.x > 480
+        return
     if run in ("l14", "l22", "l23"):
         assert role.reason == "pickup_loss"
         assert pickup.loss and pickup.loss.motor == "01"

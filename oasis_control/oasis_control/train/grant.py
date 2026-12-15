@@ -195,12 +195,46 @@ def _purpose(line: str, experiment: str) -> str:
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 
+def _station_plan(line: str, laps: int) -> str:
+    # This record can only narrow the running conductor's flying envelope
+    from oasis_control.train.flying import PARK_MAX
+    from oasis_control.train.flying import PARK_MIN
+    from oasis_control.train.flying import RETURNS
+    from oasis_control.train.flying import RUNOUT_S
+
+    if (
+        not line.startswith("flying ")
+        or type(laps) is not int
+        or not 1 <= laps <= RETURNS
+    ):
+        raise ValueError("Invalid park mission")
+    return f"station-v1 {laps} {PARK_MIN} {PARK_MAX} {RUNOUT_S} {line}"
+
+
+def mission_matches(active: Path, line: str, laps: int) -> bool:
+    """Check the same optional stop instruction at admission and renewal."""
+    path = active.with_suffix(".mission")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return laps == 0
+    return bool(
+        laps
+        and stat.S_ISREG(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and not info.st_mode & 0o077
+        and info.st_size <= 640
+        and path.read_text(encoding="ascii") == _station_plan(line, laps)
+    )
+
+
 def issue_lap(
     root: Path,
     grant: Grant,
     now: int,
     *,
     experiment: str = "lap",
+    park_after: int = 0,
     reseated: list[dict[str, Any]] | None = None,
 ) -> None:
     """Publish a bounded plan before enabling the pinned clients."""
@@ -225,6 +259,12 @@ def issue_lap(
     path: Path = root / (grant.epoch + ".lap")
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
         raise FileExistsError("Epoch already authorized")
+    if park_after:
+        plan = _station_plan(grant.line, park_after)
+        mission = path.with_suffix(".mission")
+        with mission.open("x", encoding="ascii") as output:
+            mission.chmod(0o600)
+            output.write(plan)
     hold = root / "pickup.hold"
     if grant.mode == "live" and (hold.exists() or reseated is not None):
         from oasis_control.train.recovery import Handoff
