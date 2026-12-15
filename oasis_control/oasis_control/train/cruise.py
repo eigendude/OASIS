@@ -77,6 +77,21 @@ class CruiseProgress:
             for i in (1, 2)
         ):
             return False
+        # Approaching the far S-curve the Station channel can flatten
+        # near its offset. Check a sustained descent into the recorded
+        # trough and a rising far current while Station stays flat or falls.
+        if stage == 3 and 0.25 <= end <= 0.31 and len(rows) >= 25:
+            blocks = [rows[i - 5 : i] for i in (-20, -15, -10, -5)] + [recent]
+            shares = [share(block) for block in blocks]
+            if (
+                shares[0] - end >= 0.02
+                and shares[2] - end >= 0.01
+                and all(b - a <= 0.005 for a, b in zip(shares, shares[1:]))
+                and median(v[1] for v in recent) <= median(v[1] for v in blocks[0])
+                and median(v[2] for v in recent) - median(v[2] for v in blocks[0])
+                >= 0.012
+            ):
+                return True
         for start in (rows[:5], rows[-15:-10]):
             delta = end - share(start)
             # Require a sustained shift of 1.2 percentage points,

@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Replay the original L09 launch and L12 rolling segment without ROS or I/O to hardware."""
+"""Replay the original L09 launch and L12 and L20 rolling segments without ROS or I/O to hardware."""
 
 from __future__ import annotations
 
@@ -30,14 +30,14 @@ from oasis_control.train.record import Record
 from oasis_control.train.reposition import MOTION
 
 
-@pytest.mark.parametrize("run", ["l09", "l12"])
+@pytest.mark.parametrize("run", ["l09", "l12", "l20"])
 @pytest.mark.parametrize("supervisor", [False, True])
 def test_recorded_flight(run: str, supervisor: bool) -> None:
     root = os.environ.get("TRAIN_FLIGHT_ARCHIVE")
     if not root:
         pytest.skip("Set TRAIN_FLIGHT_ARCHIVE to the Phase 2E.5 native archive")
     path = Path(root) / run
-    rolling = run == "l12"
+    rolling = run != "l09"
     label = "supervisor" if supervisor else "driver"
     with (path / ("supervise.log" if supervisor else "test.log")).open() as f:
         log = [json.loads(line) for line in f if line.startswith("{")]
@@ -147,9 +147,13 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
     )
     if rolling:
         assert not role.reason and last == decisions[-1]
-        assert flight.route.stage == 4 and flight.vision_lost
+        assert flight.route.stage == (3 if run == "l20" else 4) and flight.vision_lost
         assert last - flight.view.stamp >= 250_000_000
         assert any(q["phase"] == "vision_unavailable" for q in flight.events)
+        if run == "l20":
+            # The original session was cancelled by the peer immediately
+            # after this decision. A new renewal was never attempted.
+            return
         # The actual controllers withdrew after this decision. Check the
         # next physical exposure separately without inventing a renewal.
         resume = next(r for t, r in data if t > last and r and r.topic == MOTION)
@@ -162,3 +166,14 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         assert role.reason == ("forward_no_progress" if supervisor else "withdraw")
         assert flight.expired(start + START_NS) == "forward_no_progress"
         assert not flight.vision_lost and flight.progress < 3
+
+
+@pytest.mark.parametrize("common", [True, False])
+def test_trough_needs_redistribution(common: bool) -> None:
+    trace = CruiseProgress()
+    for i in range(30):
+        now = (i + 1) * 100_000_000
+        a = 0.070 + (0.0001 * i if common else 0)
+        b = 0.143 + (0.0015 * i if common else 0)
+        trace.sample((now, a, b), now, now)
+        assert not trace.advancing(3, now)

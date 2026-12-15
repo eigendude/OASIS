@@ -423,3 +423,21 @@ slope 0.17 px down per pixel left. L11 and L12 covered 50 px in roughly
 From this start, also require a far trough (Station share at most 0.36)
 within eight seconds of departure. These are image coordinates for the
 registered Hallway view. Recheck the reference if the camera moves.
+
+On the return side of the S-curve, forward projects to the right in
+Hallway. The registered center at (702, 711) advances about 40 px
+horizontally and rises about 16 px in 0.6 s at cruise. Four reference
+views of the same car along this curve handle the orientation change.
+L11, L12 and L20 confirm this geometry independently of the R02
+references. Require four advances and 40 px at launch, the near-far
+feeder trough by 3 s, a rebound by 6 s, returning share by 25 s and
+the Station stop within the 38 s return budget. Use a fresh grant for
+a subsequent covered launch. Keep this partial circuit out of scoring.
+
+In stage 3 only, Station current can level off as far current rises.
+To corroborate a short picture gap, accept this pattern only with a
+falling Station share across five blocks of five loaded scans, ending
+in the observed 0.25–0.31 band. Require a drop of at least two points
+overall and one point from the middle block, far current up at least
+12 mA and Station flat or lower. The usual fresh scans, adjacent change
+test and absolute recovery deadline still apply. Stop on lost evidence.

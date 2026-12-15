@@ -28,7 +28,7 @@ RETURN_NS = 58 * SECOND
 
 
 class WallReturn(Flying):
-    """Start only at one of two registered Hallway positions."""
+    """Start only from a registered Hallway position."""
 
     success = "docked"
 
@@ -40,7 +40,9 @@ class WallReturn(Flying):
         self.hallway = hallway
         self.window: deque[tuple[int, int]] = deque()
         self.stamp = self.fingerprint = self.fresh_until = 0
-        self.anchor = self.current = self.minimum = 0
+        self.anchor = self.current = self.high_water = 0
+        self.sign = -1
+        self.required_px = 28
         self.advances = 0
         self.first_rear: float | None = None
 
@@ -57,6 +59,7 @@ class WallReturn(Flying):
             x, y = m["x"], m["y"]
             score, tag = m["match"], m["tag"]
             far = type(x) is int and 446 <= x <= 560
+            curve = type(x) is int and 688 <= x <= 770
             if not (
                 type(stamp) is int
                 and self.stamp < stamp <= source <= wall
@@ -64,14 +67,23 @@ class WallReturn(Flying):
                 and type(crc) is int
                 and crc != self.fingerprint
                 and type(x) is int
-                and (far or 940 <= x <= 1025)
+                and (curve or far or 940 <= x <= 1025)
                 and type(y) is int
                 and abs(
-                    y - ((640 + 0.17 * (546 - x)) if far else (561 + 0.18 * (1012 - x)))
+                    y
+                    - (
+                        711 + 0.40 * (702 - x)
+                        if curve
+                        else (
+                            (640 + 0.17 * (546 - x))
+                            if far
+                            else (561 + 0.18 * (1012 - x))
+                        )
+                    )
                 )
                 <= 4
                 and type(score) in (float, int)
-                and 0.69 <= score <= 1
+                and (0.80 if curve else 0.69) <= score <= 1
                 and type(tag) in (float, int)
                 and 0.90 <= tag <= 1
             ):
@@ -91,14 +103,17 @@ class WallReturn(Flying):
             now + FRESH_NS - (wall - stamp),
         )
         if self.launched:
-            if x > self.minimum + 3 or self.current - x > 22:
+            travel = self.sign * (x - self.anchor)
+            if travel < self.high_water - 3 or self.sign * (x - self.current) > 22:
                 return "unexpected_motion"
             if not self.active and abs(x - self.anchor) > 3:
                 return "motion_before_output"
-            if x < self.minimum:
+            if travel > self.high_water:
                 self.advances += 1
-            self.minimum = min(x, self.minimum)
-        elif (1007 <= x <= 1017 or 541 <= x <= 551) and score >= 0.79:
+            self.high_water = max(travel, self.high_water)
+        elif (
+            1007 <= x <= 1017 or 541 <= x <= 551 or 697 <= x <= 707
+        ) and score >= 0.79:
             self.window.append((stamp, x))
             while len(self.window) > 1 and stamp - self.window[1][0] >= REST_NS:
                 self.window.popleft()
@@ -120,10 +135,16 @@ class WallReturn(Flying):
         xs = [x for _, x in self.window]
         if max(xs) - min(xs) > 3:
             return "wall_moving"
-        self.anchor = self.minimum = self.current
+        self.anchor = self.current
+        if 697 <= self.anchor <= 707:
+            # Forward along the track projects rightwards here.
+            self.sign = 1
+            self.required_px = 40
+        elif self.anchor < 600:
+            self.required_px = 50
         self._begin(now)
         self.began = self.launched = now
-        self.until = now + RETURN_NS
+        self.until = now + (38 * SECOND if self.sign > 0 else RETURN_NS)
         self.events[-1].update(wall_x=self.anchor, wall_ns=self.stamp, edge="hallway")
         return ""
 
@@ -137,6 +158,12 @@ class WallReturn(Flying):
         if not self.exit_time:
             return "wall_timeout" if now >= self.fresh_until else ""
         elapsed = now - self.exit_time
+        if self.route.curve_start and (
+            (elapsed >= 3 * SECOND and self.route.stage < 3)
+            or (elapsed >= 6 * SECOND and not self.route.rebound)
+            or (elapsed >= 25 * SECOND and self.route.stage < 4)
+        ):
+            return "route_progress_uncertain"
         if self.route.far_start and elapsed >= 8 * SECOND and not self.route.far_trough:
             return "route_progress_uncertain"
         if (
@@ -176,7 +203,7 @@ class WallReturn(Flying):
         if s["measured_voltage"] >= 1.5:
             self.loaded = True
         if (
-            self.anchor - self.current >= (50 if self.anchor < 600 else 28)
+            self.sign * (self.current - self.anchor) >= self.required_px
             and self.advances >= 4
         ):
             if (
@@ -190,6 +217,7 @@ class WallReturn(Flying):
             self.departed = board_ns
             self.route.wall_departure = True
             self.route.far_start = self.anchor < 600
+            self.route.curve_start = self.sign > 0
             self._enter("wall_exit", now)
             self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
         return ""

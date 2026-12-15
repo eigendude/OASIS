@@ -49,9 +49,13 @@ class Wall(Flight):
                 "fingerprint": stamp,
                 "x": self.x,
                 "y": (
-                    round(640 + 0.17 * (546 - self.x))
-                    if self.x < 600
-                    else round(561 + 0.18 * (1012 - self.x))
+                    round(711 + 0.40 * (702 - self.x))
+                    if 688 <= self.x <= 770
+                    else (
+                        round(640 + 0.17 * (546 - self.x))
+                        if self.x < 600
+                        else round(561 + 0.18 * (1012 - self.x))
+                    )
                 ),
                 "match": self.confidence,
                 "tag": 0.97,
@@ -181,3 +185,42 @@ def test_far_straight(supervisor: bool, moving: bool) -> None:
         if t.role.reason:
             break
     assert t.role.reason == ("" if moving else "route_progress_uncertain")
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("case", ["ok", "wrong_way", "flat", "takeover"])
+def test_s_curve(supervisor: bool, case: str) -> None:
+    t = Wall(supervisor)
+    t.x = 703
+    t.start()
+    t.currents(0.07, 0.17)
+    if case == "wrong_way":
+        t.x -= 5
+        t.frame()
+        assert t.role.reason == "unexpected_motion"
+        return
+    for x in (707, 711, 716, 720, 724, 731, 735, 740, 745):
+        assert t.plan.goal == 2.2
+        t.x = x
+        t.frame()
+    assert t.plan.exit_time and t.plan.goal == 2.55
+    t.status.update(requested_voltage=2.55, limited_voltage=2.55)
+    for _ in range(15):
+        t.cruise()
+    assert t.plan.route.stage == 3
+    if case == "ok":
+        t.currents(0.08, 0.12)
+    if case == "takeover":
+        t.data[topics.INPUT]["analog_buttons"][0]["magnitude"] = 0.4
+    for _ in range(80):
+        t.frame()
+        if t.role.reason:
+            break
+    assert (
+        t.role.reason
+        == {
+            "ok": "",
+            "flat": "route_progress_uncertain",
+            "takeover": "manual_takeover",
+        }[case]
+    )
