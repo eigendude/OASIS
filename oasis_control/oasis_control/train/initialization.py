@@ -137,13 +137,8 @@ class Initialization:
 
     def evaluate(self, now: int, wall: int, available: bool) -> str:
         """Evaluate at request time and again immediately before each tick."""
-        # Bound execution to two minutes, including intermediate stops
-        if (
-            self.preapproved
-            and self.exclusive
-            and now - self._reserved_ns >= 120_000_000_000
-        ):
-            return "session_timeout"
+        # A running experiment ends on completion, withdrawal or a fault.
+        # The operator deadline below applies even after motion begins.
         if self.consumed:
             return "authorization_consumed"
         if now >= self._deadline:

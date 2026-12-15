@@ -452,7 +452,8 @@ class Clearance:
     def tick(self, now: int) -> list[Request]:
         s: dict[str, Any] = self.inputs.status
         missing: str = self.inputs.missing(now)
-        if now >= self.deadline:
+        # Positioning is complete once the plan has launched
+        if not self.start and now >= self.deadline:
             self.stop("positioning_timeout")
         if self.acquiring and not self.session and now >= self.acquire_by:
             self.stop("acquire_timeout")
