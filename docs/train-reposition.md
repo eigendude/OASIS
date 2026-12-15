@@ -87,8 +87,8 @@ Do not use the binary board signal to infer physical rest.
 Use the [clearance checklist](train-clear.md) for isolated maintenance.
 Leave both feeders physically disconnected for policy installation and
 removal. Verify free mode, no latch, no other writers and fresh zero
-feedback. Keep the USB controller connected with B and power isolation
-available. Use identical reviewed code for the conductor and writers.
+feedback. Keep the PS5 on Bluetooth at the desk with B and power
+isolation available. Use identical reviewed code for the conductor and writers.
 Use one fresh private directory on Station per session.
 
 On MegaPegasus, source its normal workspace and start one bounded camera

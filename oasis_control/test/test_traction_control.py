@@ -462,3 +462,34 @@ def test_restart_with_saved_command(direction: int, loss: str) -> None:
     assert not rig.send(Op.SET_VOLTAGE, 1, token=token)
     rig.control.tick(rig.sample(10))
     assert not rig.motor.pwm and not rig.control.permitted
+
+
+@pytest.mark.parametrize("replacement", ["controller", "peripheral.joystick/2"])
+def test_pad_transport_change_preserves_stop_and_rearms_at_neutral(
+    replacement: str,
+) -> None:
+    """USB and Bluetooth may reuse the address or enumerate a new one."""
+    rig: Rig = Rig()
+    rig.drive()
+    old: str = rig.control.session
+    rig.control.disconnect("controller")
+    rig.stopped("operator_disconnected")
+    rig.station._joysticks[replacement] = "game.controller.default"
+
+    def report(msg: PeripheralInput) -> None:
+        msg.address = replacement
+        rig.station._on_peripheral_input(msg)
+
+    report(_input_message([_button("a")], triggers=[_trigger("righttrigger", 0.5)]))
+    assert rig.station.awaiting_neutral and rig.motor.pwm == 0
+    report(_input_message())
+    assert not rig.station.awaiting_neutral
+    assert not rig.send(Op.SET_VOLTAGE, 1.0, token=old)
+    assert not rig.control.session and not rig.motor.pwm
+    report(_input_message([_button("a")], triggers=[_trigger("righttrigger", 0.5)]))
+    assert rig.control.owner == "manual" and rig.motor.pwm > 0
+    report(_input_message([_button("b")]))
+    assert rig.station.estop and not rig.motor.pwm
+    rig.control.disconnect(replacement)
+    report(_input_message())
+    assert rig.station.estop and not rig.motor.pwm

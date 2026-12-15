@@ -117,6 +117,17 @@ It can earn `docked` only. A visible board alone is insufficient to select
 this mode. Do not use it to search for a missing train or retry a fault.
 Do not pass `--auto-trials` to either lap role.
 
+Use the PS5 over Bluetooth for B from the desk. Switching transports at
+rest is routine. Leave Station, the input service and Telemetrix running.
+Confirm the actual transport, the sole fresh controller, neutral and B
+availability. Check for an active Bluetooth discovery scan and inspect
+report continuity at Station. A connected icon alone is insufficient.
+If the controller disappears or its reports expire, Station stops locally.
+Log the interrupted attempt. Never synthesize reports, reuse a lease or
+transfer authority to a different live device. A replacement controller
+can provide a new neutral report after disconnect. Require fresh evidence
+before any new grant. E-stop always remains latched across the switch.
+
 The trusted campaign process checks both standby identities against the
 only two command writers, the unique camera writer and single conductor.
 Verify a fresh five-second window of neutral reports, zero request and duty,

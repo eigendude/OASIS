@@ -91,8 +91,8 @@ Use the ordinary atomic approval mechanism only after physical readiness,
 preflight and the campaign connection signal. The seven space-separated
 fields are `reposition MODE DRIVER_GID SUPERVISOR_GID 5 CAMERA_GID ENTRY`.
 The roles check the identity and policy on the live status publisher.
-No per-trial approval or A press is used. Keep the USB controller and
-isolation available. The approval cannot override the 250 ms watchdogs,
+No per-trial approval or A press is used. Keep B within reach on the Bluetooth PS5
+at the desk and keep power isolation available. The approval cannot override the 250 ms watchdogs,
 manual cancellation or the latch.
 
 ## Decision rules
