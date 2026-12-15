@@ -353,10 +353,11 @@ exposures and the via_tip and return_via_tip flags.
 
 For a visible board and a witnessed stop at the left edge, seed the
 flying camera at the guard foot. Check that the body is on its left.
-Admit dock_left only with continuous evidence at x 43–85, projected
-side X −125 to −100 mm and the same fresh rest dwell. Use the same
-uphill launch and taper, time, current, wrong-direction and 110 mm
-travel stops. Require agreement with a newly observed panel corner to
+Admit dock_left only with continuous evidence at x 43–135, projected
+side X −125 to −82 mm and the same fresh rest dwell. Use the same
+uphill launch, taper, time, current and direction checks. Cap travel
+at the lesser of 110 mm and the distance to X +15 mm. A partial stripe
+below x 100 must agree with the guard offset when both are visible. Require agreement with a newly observed panel corner to
 within 5 px and 2 mm before accepting the panel. Once transferred, lose
 that edge and both roles stop. A missing guard before transfer also
 stops the maneuver. Never count a recovery as a return crossing.

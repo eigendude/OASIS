@@ -477,7 +477,16 @@ class LeftView(LapView):
         mm: Any = m.get("rear_tip_mm")
         panel: Any = m["x"]
         if not locked and not self.acquired:
-            incoming: bool = panel is None and type(tip) is int and 43 <= tip <= 85
+            incoming: bool = (
+                type(tip) is int
+                and 43 <= tip <= 135
+                and (
+                    panel is None
+                    or type(panel) is int
+                    and panel < 100
+                    and 32 <= tip - panel <= 42
+                )
+            )
             if incoming != self.on_tip:
                 self.window.clear()
                 self.on_tip = incoming
@@ -552,9 +561,9 @@ class LeftDock(Lap):
         # A visible rear to the left of the board. In the registered view
         # the successful uphill stops had X near -13 mm. Abort at +15 mm.
         if self.view.on_tip:
-            if not 43 <= self.view.x <= 85 or not -125 <= self.view.mm <= -100:
+            if not 43 <= self.view.x <= 135 or not -125 <= self.view.mm <= -82:
                 return "unknown_left_pose"
-            self.budget_mm = 110.0
+            self.budget_mm = min(110.0, 15 - self.view.mm)
             issue: str = self._start_at_rest(now)
             if not issue:
                 self.events[-1].update(

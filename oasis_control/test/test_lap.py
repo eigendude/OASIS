@@ -663,3 +663,25 @@ def test_lost_or_inconsistent_guard(bad: int | None) -> None:
     assert view.on_tip
     m.update(rear_tip_x=bad, x=129, mm=-72.0)
     assert view._point(m, True) in ("unverified_end_guard", "guard_panel_disagreement")
+
+
+def test_visible_partial_panel_and_guard_must_agree() -> None:
+    view = LeftDock("camera").view
+    m: dict[str, object] = {
+        "x": 87,
+        "mm": -87.7,
+        "rail_version": 1,
+        "rear_tip_x": 129,
+        "rear_tip_mm": -85.6,
+    }
+    assert not view._point(m, False)
+    assert view.on_tip and view.x == 129
+    m.update(x=45)
+    assert not view._point(m, False)
+    assert not view.on_tip
+    m.update(x=None, mm=None)
+    assert not view._point(m, False)
+    assert view.on_tip
+    m.update(x=105, mm=-80, rear_tip_x=143, rear_tip_mm=-79)
+    assert not view._point(m, True)
+    assert view.acquired and not view.on_tip
