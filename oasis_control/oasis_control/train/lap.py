@@ -402,6 +402,10 @@ class DockView(LapView):
     def _point(self, m: dict[str, Any], locked: bool) -> str:
         if m.get("rail_version") != 1:
             return "wrong_landmark"
+        if m.get("front_supported") is True:
+            self.deep_since = self.deep_since or self.stamp
+        else:
+            self.deep_since = 0
         return View._point(self, {"x": m["front_x"], "mm": m["front_mm"]}, locked)
 
 
@@ -419,9 +423,15 @@ class Dock(Lap):
     def launch(self, now: int) -> str:
         # At registered row 394 the terminal x=300 sightline is -6.1 mm
         # from the board center. Keep the prior 115 mm absolute guard.
-        # x=400 still leaves 43 mm in view. The front rail must be to
-        # the right, even if a clipped rear panel appears at the border.
-        if not 400 <= self.view.x <= 565 or not 35 <= self.view.mm <= 110:
+        # A stopped arrival can sit immediately before the board edge.
+        # Admit a shorter approach only with both the rail and body.
+        nearby = (
+            365 <= self.view.x < 400
+            and 21 <= self.view.mm <= 38
+            and self.view.deep_since > 0
+            and self.view.stamp - self.view.deep_since >= REST_NS
+        )
+        if not nearby and not (400 <= self.view.x <= 565 and 35 <= self.view.mm <= 110):
             return "unknown_approach_pose"
         self.budget_mm = min(115.0, self.view.mm + 6.1)
         self.view.approach = self.view.stamp

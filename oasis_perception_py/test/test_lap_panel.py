@@ -166,3 +166,15 @@ def test_dim_panel_needs_both_faces_and_stripe() -> None:
         assert edge is not None and abs(edge - x) <= 2
         frame[317:349, :x, 2] = 12
         assert locate(frame, x + 20, verify_end=True) is None
+
+
+def test_platform_body_requires_two_consistent_edges() -> None:
+    from oasis_perception.motion.lap import body_support
+
+    image = np.zeros((480, 640, 3), np.uint8)
+    image[275:295, 426:, 2] = 30
+    assert not body_support(image, 371)
+    image[296:317, 424:, 2] = 30
+    assert body_support(image, 371)
+    assert not body_support(image, 405)
+    assert not body_support(image, 360)

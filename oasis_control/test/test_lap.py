@@ -48,6 +48,7 @@ class Circuit(Trial):
         self.rear: int | None = 270
         self.front: int | None = None
         self.supported: bool = False
+        self.body = False
         self.currents(0.15, 0.08)
 
     def currents(self, station: float, far: float) -> None:
@@ -74,6 +75,7 @@ class Circuit(Trial):
                         )
                     ),
                     "front_x": self.front,
+                    "front_supported": self.body,
                     "rear_tip_x": self.guard,
                     "rear_tip_mm": (
                         None if self.guard is None else 0.425 * (self.guard - 37) - 125
@@ -707,3 +709,22 @@ def test_shallow_departure_geometry(supervisor: bool, overlap: float | None) -> 
         assert t.plan.departure.allowance_mm < 100
     else:
         assert t.role.reason == "lap_pose_unknown"
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_close_dock_requires_body(supported: bool) -> None:
+    t = Circuit()
+    t.plan = Dock("camera")
+    t.role = Clearance(False, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.rear = None
+    t.front = 371
+    t.body = supported
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    if supported:
+        assert t.plan.began and t.plan.budget_mm == pytest.approx(34.5)
+    else:
+        assert t.role.reason == "unknown_approach_pose"

@@ -310,6 +310,14 @@ direction. Match the scene to one of these cases before selecting clients.
 | Covered after verified pickup relocation | Normal launch with paired load check | Stop on loss or unverified load |
 | Only a front landmark over the board, neither landmark, ambiguous identity, camera timeout or unresolved loss of load | No grant | Resolve the cause and re-establish the tracked pose |
 
+For a close right arrival at x 365–399, require a registered front rail
+21–38 mm right of center and a second landmark throughout the rest
+window. Two horizontal strips of the body must agree on the offset
+leading edge behind the platform. At x 371 the rail is about +24.7 mm.
+The existing x 300 sightline limits powered approach to about 31 mm.
+The first occlusion still requests a stop. Never count a recovery as a
+flying crossing.
+
 For the left approach use `train test dock_left` and
 `train supervise dock_left` with `--campaign-start clear` and the same
 mode, paths and recording options as above. Use

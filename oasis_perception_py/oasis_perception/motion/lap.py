@@ -23,7 +23,7 @@ def front(image: np.ndarray, *, narrow: bool = False) -> int | None:
     # Its yellow end rail converges toward the principal point.
     band: np.ndarray = image[350:440, :, 1:].mean(axis=2, dtype=np.float32)
     band = cv2.blur(band, (5, 5))
-    x: np.ndarray = np.arange(222, 380 if narrow else 589)
+    x: np.ndarray = np.arange(222, 425 if narrow else 589)
     # The platform foot can stay lit when the upper rail falls in shadow.
     # Sample five adjacent, non-overlapping strips there on the same slope.
     rows: tuple[int, ...] = (366, 374, 384, 394, 402, 414, 422)
@@ -54,6 +54,27 @@ def front(image: np.ndarray, *, narrow: bool = False) -> int | None:
     return int(x[peak]) if strength[peak] >= 10 else None
 
 
+def body_support(image: np.ndarray, rail: int) -> bool:
+    """Pair a dim platform foot with the offset leading edge of the body."""
+    if not 290 <= rail <= 420:
+        return False
+    # Under blue light the narrow foot survives beyond x=380. Its body
+    # edge rises 55 px behind it near x=370 and 63 px near x=410.
+    # Demand an independent, aligned edge in each half of the upper face.
+    offset = round(0.20 * rail - 19)
+    left = rail + offset - 12
+    edges: list[int] = []
+    for y in (275, 296):
+        line: np.ndarray = image[y : y + 20, left - 6 : left + 31, 2].mean(axis=0)
+        line = cv2.GaussianBlur(line[None, :], (9, 1), 2)[0]
+        rising: np.ndarray = line[12:] - line[:-12]
+        k = int(rising.argmax())
+        if rising[k] < 9 or k < 2 or k > 22:
+            return False
+        edges.append(k)
+    return abs(edges[1] - edges[0]) <= 9
+
+
 class LapPanel(Panel):
     """An absent edge is normal off camera. Keep recording every exposure."""
 
@@ -67,6 +88,11 @@ class LapPanel(Panel):
         """Use the same registered exposure for both landmarks."""
         reading = self._measure(stamp, pixels, registered)
         leading: int | None = front(registered)
+        candidate = front(registered, narrow=True) if leading is None else leading
+        supported = candidate is not None and body_support(registered, candidate)
+        if supported:
+            leading = candidate
+        reading["front_supported"] = supported
         # First column with enough pixels to verify a trailing stripe.
         reading["exit_mm"] = self.view.panel_xyz(35, PANEL_ROW)[0]
         reading.update(
