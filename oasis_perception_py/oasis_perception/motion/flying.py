@@ -18,6 +18,7 @@ from oasis_perception.motion.boxcar import SideView
 from oasis_perception.motion.edge import PANEL_ROW
 from oasis_perception.motion.edge import locate
 from oasis_perception.motion.lap import LapPanel
+from oasis_perception.motion.lap import front
 
 
 def translation(before: np.ndarray, after: np.ndarray) -> tuple[float | None, int]:
@@ -134,6 +135,26 @@ def side_translation(before: np.ndarray, after: np.ndarray) -> tuple[float | Non
     return (step if -50 <= step <= -3 else None), n
 
 
+def narrow_step(
+    image: np.ndarray, previous: int | None, shift: float | None, support: int
+) -> int | None:
+    """Recheck a dim rail only during a corroborated moving handoff."""
+    if (
+        previous is None
+        or not 245 <= previous <= 380
+        or shift is None
+        or not -50 <= shift <= -5
+        or support < 5
+    ):
+        return None
+    # Center highlights can survive even when both flanks are in shadow.
+    # Never advance by optical flow alone or acquire from a static cable.
+    x = front(image, narrow=True)
+    if x is None or x >= previous or abs(x - previous - shift) > 4:
+        return None
+    return x
+
+
 def lower_corners(
     image: np.ndarray, maps: tuple[np.ndarray, np.ndarray], x: int
 ) -> bool:
@@ -200,6 +221,14 @@ class FlyingPanel(LapPanel):
             if shift is None:
                 shift, count = side_translation(self.previous, wide)
                 method = "side_tiles"
+        if measured is None:
+            measured = narrow_step(registered, self.front, shift, count)
+            if measured is not None:
+                reading.update(
+                    front_x=measured,
+                    front_mm=self.view.panel_xyz(measured, 394)[0],
+                    narrow_rail=True,
+                )
         # During approach the narrow end search can follow an interior
         # handle leftward, away from the real rear entering on the right.
         # Reacquire in the entry band while the front rail still leads.

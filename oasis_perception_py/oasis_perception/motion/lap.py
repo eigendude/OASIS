@@ -18,12 +18,12 @@ from oasis_perception.motion.edge import PANEL_ROW
 from oasis_perception.motion.edge import Panel
 
 
-def front(image: np.ndarray) -> int | None:
+def front(image: np.ndarray, *, narrow: bool = False) -> int | None:
     # The front platform rises out of the lower right crop first.
     # Its yellow end rail converges toward the principal point.
     band: np.ndarray = image[350:440, :, 1:].mean(axis=2, dtype=np.float32)
     band = cv2.blur(band, (5, 5))
-    x: np.ndarray = np.arange(222, 589)
+    x: np.ndarray = np.arange(222, 380 if narrow else 589)
     # The platform foot can stay lit when the upper rail falls in shadow.
     # Sample five adjacent, non-overlapping strips there on the same slope.
     rows: tuple[int, ...] = (366, 374, 384, 394, 402, 414, 422)
@@ -31,7 +31,10 @@ def front(image: np.ndarray) -> int | None:
     ys: np.ndarray = np.array(rows + base_rows)[:, None]
     slant: np.ndarray = np.rint((ys - 394) * (x - 320) / 600).astype(int)
     xx: np.ndarray = x + slant
-    ridge: np.ndarray = np.minimum(band[ys - 350, xx - 3], band[ys - 350, xx + 3])
+    radius: int = 1 if narrow else 3
+    ridge: np.ndarray = np.minimum(
+        band[ys - 350, xx - radius], band[ys - 350, xx + radius]
+    )
     outside: np.ndarray = (band[ys - 350, xx - 17] + band[ys - 350, xx + 17]) / 2
     delta: np.ndarray = ridge - outside
     rail: np.ndarray = delta[: len(rows)]

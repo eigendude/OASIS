@@ -120,3 +120,18 @@ def test_extended_pose_needs_two_real_lower_corners() -> None:
     valid[:] = 220
     frame[361:373, :280] = 40
     assert not lower_corners(frame, (valid, valid), 603)
+
+
+def test_narrow_rail_requires_recent_motion_and_image_support() -> None:
+    from oasis_perception.motion.flying import narrow_step
+
+    image = np.full((480, 640, 3), 3, np.uint8)
+    image[355:430, 318:323, 1:] = 25
+    assert front(image) is None
+    assert narrow_step(image, 341, -21, 19) == 320
+    assert narrow_step(image, None, -21, 19) is None
+    assert narrow_step(image, 341, -21, 4) is None
+    assert narrow_step(image, 341, -10, 19) is None
+    assert narrow_step(image, 320, 0, 19) is None
+    assert narrow_step(image, 305, 15, 19) is None
+    assert narrow_step(np.zeros_like(image), 341, -21, 19) is None
