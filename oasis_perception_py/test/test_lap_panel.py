@@ -60,3 +60,15 @@ def test_bright_short_reflection_does_not_replace_full_rail() -> None:
             frame[row, col - 7 : col + 8, 1:] = level
     found: int | None = front(frame)
     assert found is not None and abs(found - 460) <= 4
+
+
+def test_side_handoff_flow() -> None:
+    from oasis_perception.motion.flying import translation
+
+    rng: np.random.Generator = np.random.default_rng(9)
+    before: np.ndarray = rng.integers(0, 200, (140, 275), dtype=np.uint8)
+    after: np.ndarray = np.roll(before, -13, axis=1)
+    dx, n = translation(before, after)
+    assert dx is not None and abs(dx + 13) < 1 and n >= 5
+    blank: np.ndarray = np.zeros_like(before)
+    assert translation(blank, blank)[0] is None

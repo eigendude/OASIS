@@ -56,6 +56,12 @@ class LapPanel(Panel):
 
     def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
         registered: np.ndarray = self.view.rectify(pixels)
+        return self.landmarks(stamp, pixels, registered)
+
+    def landmarks(
+        self, stamp: int, pixels: np.ndarray, registered: np.ndarray
+    ) -> dict[str, int | float | None]:
+        """Use the same registered exposure for both landmarks."""
         reading = self._measure(stamp, pixels, registered)
         leading: int | None = front(registered)
         # First column with enough pixels to verify a trailing stripe.

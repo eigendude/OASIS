@@ -24,6 +24,7 @@ import rclpy
 from oasis_perception.motion.archive import Archive
 from oasis_perception.motion.boxcar import SideView
 from oasis_perception.motion.edge import Panel
+from oasis_perception.motion.flying import FlyingPanel
 from oasis_perception.motion.lap import LapPanel
 from rclpy.node import Node
 from rclpy.publisher import Publisher
@@ -99,13 +100,22 @@ def main() -> None:
         action="store_true",
         help="Observe leading and trailing edges independently",
     )
+    parser.add_argument(
+        "--flying",
+        action="store_true",
+        help="Record continuous crossings with optical handoff evidence",
+    )
     args: argparse.Namespace = parser.parse_args()
+    if args.flying and not (args.lap and args.retain_all and args.current_board):
+        parser.error("--flying requires --lap, --current-board and --retain-all")
     if args.lap and not args.reference:
         parser.error("--lap requires a calibrated reference")
     if args.current_board and not args.reference:
         parser.error("--current-board requires --reference")
-    if not 1 <= args.seconds <= 300:
-        parser.error("choose 1 to 300 seconds")
+    # Six 85 s circuits plus 150 s of setup, verification and post-roll
+    limit: int = 660 if args.flying else 300
+    if not 1 <= args.seconds <= limit:
+        parser.error(f"choose 1 to {limit} seconds")
     if bool(args.reference) != (args.seed is not None) or (
         args.seed is not None and not 35 <= args.seed < 610
     ):
@@ -172,7 +182,9 @@ def main() -> None:
                         )
                         + "\n"
                     )
-                tracker = (LapPanel if args.lap else Panel)(view, args.seed)
+                tracker = (
+                    FlyingPanel if args.flying else LapPanel if args.lap else Panel
+                )(view, args.seed)
             (root / "intrinsics.json").write_text(json.dumps(camera) + "\n")
 
     def image(msg: Image | CompressedImage, delivery: MessageInfo) -> None:
