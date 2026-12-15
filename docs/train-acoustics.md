@@ -151,3 +151,62 @@ coefficients against voltage magnitude, each feeder magnitude and speed.
 Neighboring windows overlap. Check persistent peaks across repeated
 speeds and loads before attributing resonance, gear or bearing noise,
 rotation rate, contact faults or degradation to a particular motor.
+
+## Shadow review of a powered session
+
+Use the closed archive, including the exported samples.jsonl, experiment
+events and microphone directory. Use a separate idle review from the
+same microphone, hardware gain and position. Supply the Station camera
+directory with timestamped JPEGs, intrinsics and recorded detections.
+
+```bash
+python3 -m oasis_perception.cli.powered_acoustics \
+    "$session" "$idle_review" "$new_output" --camera "$camera"
+```
+
+Omit --camera for an audio-only report. The review never opens a device,
+publishes messages or writes into the session. The player follows the
+audio clock and holds Station exposures at 15 fps in a 1080p MP4. Only
+the listening WAV and AAC derivative use a constant gain of up to 30 dB,
+with 3 dB headroom. Retain the original PCM, sample index and gain metadata.
+
+Use shadow.csv for aligned observations. Spectra use the native samples.
+For each of six PWM orders, compare the maximum in the center bin and
+its two neighbors with the idle distribution of that maximum. Paired
+local maxima 31.25 to 250 Hz either side of a carrier are sideband
+candidates when both peaks and the carrier exceed their idle 95th
+percentiles by 6 dB. peaks.csv, when present, follows up to three other
+local peaks within three bins per hop. Tracks can switch near crossings.
+The idle distribution describes one room recording. Fans and table
+vibration can change after that recording.
+
+Use the camera sequence to select one panel edge at a time. A local
+line fit needs at least three bracketing exposures within 150 ms on
+either side, gaps at most 100 ms and residuals at most 3 mm. Breakaway
+requires 3 mm travel and 10 mm/s speed. Rolling and loaded low-motion
+labels require at least 250 ms of history. Acceleration uses changes
+above 30 mm/s². Pass-by follows the experiment sequence. Check the video
+for occlusion, wheel rotation and changing distance.
+
+Compare both feeder currents with at least five distinct paired scans
+during traction off. Each tolerance is the larger of 10 mA and three
+robust standard deviations estimated from median absolute deviation.
+A return to idle-like readings during drive above 0.5 V is a candidate
+interruption only if the load previously differed. Continued load without
+car travel cannot by itself separate binding, limited torque and slip.
+Review consecutive scans, stop events and post-stop footage independently.
+
+phase-fingerprint.csv contains per-phase median spectra excluding clipped
+windows. phases.csv names the recorded motor or combination. velocity.csv
+uses nonoverlapping windows and removes the linear effect of voltage
+magnitude from both variables, optionally also adjusting for panel position.
+It requires at least eight usable observations, 10 mm/s velocity range
+and 2 mm/s residual standard deviation. These are exploratory associations
+across many features. Validate across separate runs, matched loads,
+motors and positions before drawing mechanical conclusions.
+
+overhead.json reports recorder process CPU including publication during
+capture, USB request counts, storage and submitted PCM payload. Interface
+byte deltas include all host traffic. They cannot isolate DDS wire cost
+or establish receiver delivery. Missing audio or a failed review has
+no bearing on experiment admission, status, recovery or termination.

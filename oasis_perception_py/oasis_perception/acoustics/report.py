@@ -59,7 +59,7 @@ def points(
                     row["station_ma"],
                     row["far_ma"],
                     row["speed_mm_s"],
-                    row["state"],
+                    row.get("phase", row["state"]),
                     name,
                     str(row["stamp_ns"]),
                     band.tolist(),
@@ -105,6 +105,7 @@ def report(
     data: list[list[object]],
     template: Path | None = None,
     details: str = "",
+    findings: str = "",
 ) -> None:
     title: str = html.escape(media.stem.replace("-", " ").capitalize())
     tag: str = "video" if media.suffix.lower() == ".mp4" else "audio"
@@ -139,10 +140,10 @@ def report(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Acoustic review</title><style>
 body{{background:#081623;color:#eaf3fa;max-width:1140px;margin:auto;padding:3vw;font:16px/1.5 system-ui}}
-video,audio{{width:100%;max-height:49vh}}h1{{font-size:clamp(24px,4vw,44px);letter-spacing:-.04em;margin:0 0 18px}}
+a{{color:#75dfcf}}th,td{{padding:6px 9px;border-bottom:1px solid #274052}}video,audio{{width:100%;max-height:49vh}}h1{{font-size:clamp(24px,4vw,44px);letter-spacing:-.04em;margin:0 0 18px}}
 small{{letter-spacing:.12em;color:#63dbbe}}</style><body>
 <small>LEGO AI &nbsp; / &nbsp; ACOUSTIC TELEMETRY</small><h1>{title}</h1>
-{details}{player}{content}</body></html>"""
+{details}{player}{content}{findings}</body></html>"""
     path.write_text(page)
 
 
