@@ -178,3 +178,19 @@ def test_platform_body_requires_two_consistent_edges() -> None:
     assert body_support(image, 371)
     assert not body_support(image, 405)
     assert not body_support(image, 360)
+
+
+def test_bridge_pitch_requires_consistent_pairs_above_the_stripe() -> None:
+    from oasis_perception.motion.flying import lower_corners
+
+    frame = np.zeros((480, 640, 3), np.uint8)
+    valid = np.full((480, 640), 220, dtype=np.float32)
+    frame[348:358, 248:551] = 40
+    assert not lower_corners(frame, (valid, valid), 563)
+    frame[358:366, 250:550] = 14
+    assert lower_corners(frame, (valid, valid), 563)
+    valid[355, 550:] = 0
+    assert not lower_corners(frame, (valid, valid), 563)
+    valid[:] = 220
+    frame[358:366, 225:250] = 14
+    assert not lower_corners(frame, (valid, valid), 563)

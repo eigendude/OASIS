@@ -161,20 +161,37 @@ def lower_corners(
     """Verify the side below the stripe where the upper end can be clipped."""
     if not 530 <= x <= 605:
         return False
-    line: np.ndarray = image[361:373, :, 1:].mean(axis=(0, 2))
+    if _lower_pair(image, maps, x, 361, 373):
+        return True
+    # The bridge pitches the side up far enough to put the front corner
+    # on a dark stripe. Require coherent edges in two adjacent bands
+    # above the stripe. Never substitute the rectification boundary.
+    upper = _lower_pair(image, maps, x, 348, 358)
+    lower = _lower_pair(image, maps, x, 358, 366)
+    return bool(upper and lower and all(abs(a - b) <= 8 for a, b in zip(upper, lower)))
+
+
+def _lower_pair(
+    image: np.ndarray,
+    maps: tuple[np.ndarray, np.ndarray],
+    x: int,
+    top: int,
+    bottom: int,
+) -> tuple[int, int] | None:
+    line: np.ndarray = image[top:bottom, :, 1:].mean(axis=(0, 2))
     delta: np.ndarray = line[:-10] - line[10:]
     # The angled face narrows at the bottom. Require both a rising
     # front and falling rear edge, with the intervening body width.
     rear: int = x - 34 + int(delta[x - 34 : x - 6].argmax())
     front: int = x - 370 + int(delta[x - 370 : x - 305].argmin())
     if delta[rear] < 6 or delta[front] > -6 or not 285 <= rear - front <= 340:
-        return False
+        return None
     # Remap padding must never act as the falling edge.
     for field, limit in zip(maps, (639, 479)):
-        values = field[361:373, front : rear + 14]
+        values = field[top:bottom, front : rear + 14]
         if not np.all((values > 0) & (values < limit)):
-            return False
-    return True
+            return None
+    return front, rear
 
 
 def rear_tip(image: np.ndarray) -> int | None:
