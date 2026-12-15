@@ -34,7 +34,7 @@ from oasis_control.train.reposition import MOTION
 
 
 @pytest.mark.parametrize(
-    "run", ["l09", "l12", "l20", "l22", "l23", "l14", "l28", "l29"]
+    "run", ["l09", "l12", "l20", "l22", "l23", "l14", "l28", "l29", "l33"]
 )
 @pytest.mark.parametrize("supervisor", [False, True])
 def test_recorded_flight(run: str, supervisor: bool) -> None:
@@ -99,6 +99,8 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
     if run == "l29":
         flight = Flying(str(camera.publisher), park_after=6)
         flight.trial = 6
+    if run == "l33":
+        flight = Flying(str(camera.publisher), park_after=2)
     pickup = Pickup(("01",))
     role = Clearance(
         supervisor, grant["driver"], grant["supervisor"], origin, flight, pickup=pickup
@@ -159,12 +161,14 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
             ):
                 r.message.update(requested_voltage=2.2, limited_voltage=2.2)
             role.observe(r, t)
-            if not rolling and run != "l28" and flight.route.last:
+            if not rolling and run not in ("l28", "l33") and flight.route.last:
                 stationary.sample(flight.route.scan, t, t)
                 assert not stationary.advancing(4, t)
         else:
             role.tick(t)
             last = t
+        if run == "l33" and flight.count:
+            break
         if run == "l29" and flight.hold:
             break
         if role.reason:
@@ -185,6 +189,13 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         assert flight.braking and flight.target == 0
         before = next(m for m in log if m.get("phase") == "arrival_stop")
         assert flight.view.stamp < before["camera_ns"] and flight.view.x > 480
+        return
+    if run == "l33":
+        # The old handoff integrated the nearer tiles and missed the
+        # rear by 5 px. The leading rail was still visible for 3 frames.
+        assert not role.reason and flight.count == 1 and not flight.hold
+        assert flight.view.trailing and flight.view.x == 506
+        assert any(r.get("reason") == "rear_not_acquired" for r in log)
         return
     if run in ("l14", "l22", "l23"):
         assert role.reason == "pickup_loss"

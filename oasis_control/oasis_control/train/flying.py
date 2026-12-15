@@ -122,7 +122,20 @@ class CrossingView(LapView):
                 or not -50 <= dx <= -1
             ):
                 return "crossing_flow_lost"
-            self.position += dx
+            predicted = self.position + dx
+            front = m.get("front_x")
+            # Optical flow follows the nearer roof and tiles. On the fast
+            # approach they drift a few pixels per frame ahead of the rail.
+            # Anchor to the supported leading rail while both are visible.
+            # Ignore tile-only estimates and jumps to an interior feature.
+            if (
+                m.get("front_supported") is True
+                and type(front) is int
+                and 220 <= front < self.position
+                and abs(front - predicted) <= 4
+            ):
+                predicted = front
+            self.position = predicted
             rear: Any = m["return_x"]
             # At the registered launch the front-to-rear span is ~350 px.
             # Allow for perspective but exclude the interior handles and
