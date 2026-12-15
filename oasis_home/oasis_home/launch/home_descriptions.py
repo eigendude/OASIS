@@ -8,8 +8,11 @@
 #
 ################################################################################
 
+from launch.actions import DeclareLaunchArgument
 from launch.launch_description import LaunchDescription
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
@@ -47,12 +50,23 @@ DRIVERS_PACKAGE_NAME: str = "oasis_drivers_py"
 class HomeAssistantDescriptions:
     @staticmethod
     def add_home_assistant(ld: LaunchDescription) -> None:
+        ld.add_action(
+            DeclareLaunchArgument(
+                "wifi_system_id",
+                default_value=CONFIG.WIFI_SYSTEM_ID,
+                description="System ID for the router Wi-Fi topic",
+            )
+        )
+        wifi_system_id: LaunchConfiguration = LaunchConfiguration("wifi_system_id")
         hass_mqtt_bridge_node: Node = Node(
             namespace=ROS_NAMESPACE,
             package=HOME_PACKAGE_NAME,
             executable="hass_mqtt_bridge",
             name=f"hass_mqtt_bridge_{HOME_ASSISTANT_ID}",
             output="screen",
+            parameters=[
+                {"wifi_system_id": ParameterValue(wifi_system_id, value_type=str)}
+            ],
             remappings=[
                 # Topics
                 ("plug", f"{HOME_ASSISTANT_ID}/plug"),
