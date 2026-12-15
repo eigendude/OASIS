@@ -30,12 +30,20 @@ details{margin-top:18px}summary{cursor:pointer;color:#65e6c4}table{width:100%;te
 </style>
 <main><header><div><small>ACLIMA &nbsp; / &nbsp; LEGO AI &nbsp; / &nbsp; STATION</small><h1>Room and rail</h1></div><select id="run" aria-label="Recording"></select></header>
 <div class="stats" id="stats"></div>
+<div class="grid"><section>
+<small>PARKED ROOM &nbsp; / &nbsp; SLIDING DOOR</small>
+<h2>Open minus closed</h2><p id="doorSummary"></p>
+<nav id="doorButtons"><select id="doorChoice" aria-label="Matched room pair"></select>
+<button id="closed">▶ Closed</button><button id="opened">▶ Open</button></nav>
+<p id="doorResult"></p></section>
+<section><small>WITNESSED PASSES &nbsp; / &nbsp; STATION</small><h2>Train minus parked room</h2>
+<div id="motorResults"></div><p>Median paired changes in relative dB. Unadjusted differences include changes in the room and music.</p></section></div>
 <nav id="attempts"></nav><nav id="events"></nav>
 <div class="grid"><section>
 <div class="flex"><h2 id="title"></h2><span id="clock" class="green"></span></div>
 <video controls playsinline preload="metadata" id="player"></video>
 <nav><button id="start">▶ Start request</button><button id="before">▶ Before motion</button><button id="end">▶ Stop &amp; room</button><button id="all">▶ Full attempt</button></nav>
-<div id="read"></div><p id="music"></p><p id="fans"></p>
+<div id="read"></div><p id="music"></p><p id="fans"></p><p id="route" class="green"></p><p id="door" class="green"></p><p id="partial" class="amber"></p>
 </section>
 <section><h2>What rose above the room?</h2>
 <div id="paired"><div>Parked room<button id="park">▶ Background</button><p id="a"></p></div><div id="right"><span id="sample">Camera pass</span><button id="test" class="primary">▶ Compare</button><p id="b"></p></div></div>
@@ -53,12 +61,17 @@ details{margin-top:18px}summary{cursor:pointer;color:#65e6c4}table{width:100%;te
 <p id="idleNote"></p><button id="idle">▶ Hear the parked peak</button> <button id="idleAB">Inspect spectrum</button>
 <audio id="room" src="parked.wav" preload="metadata"></audio>
 </section><section><h2>Motor comparison</h2><p id="matches"></p><p id="gain"></p></section></div>
-<section><h2>Evidence by camera approach</h2><div style="overflow:auto"><table><thead><tr><th>Motor / pass</th><th>Travel</th><th>Speed</th><th>Front x</th><th>Broadband Δ</th><th>Whine Δ</th><th>Music</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<section><div class="flex"><h2>Air around the recording</h2><a id="history">Sensor journal &amp; gaps ↗</a></div>
+<p>90 minutes either side · room recording shaded · gaps left blank. Home Assistant provides an outdoor weather estimate. AirLab eCO₂ is a gas proxy. Direct CO₂ and PM₂.₅ were unavailable at discovery.</p>
+<div class="flex"><select id="channel" aria-label="Air channel"></select><span id="value"></span></div>
+<canvas id="trend" width="1200" height="155" aria-label="Air readings relative to the recording"></canvas>
+<p id="coverage"></p><p id="validation"></p></section>
+<section><h2>Evidence by camera approach</h2><div style="overflow:auto"><table><thead><tr><th>Motor / pass</th><th>Travel</th><th>Speed</th><th>Front x</th><th>Broadband Δ</th><th>Whine Δ</th><th>Observed door / air estimate</th><th>Match</th><th>Music</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <details><summary>How to read these observations</summary>
 <p>Native 48 kHz mono, fixed step 8. Relative levels at Station only. The microphone rests on the table, with a 10 cm motor-to-surface reference. Panel x is a camera coordinate. Distance, orientation and table vibration vary. No calibrated desk level or RPM follows from these data.</p>
 <p>Each comparison uses six disjoint 128 ms Hann windows. The analysis starts about 60 ms after a recorded approach. The traces show median bin amplitude. Broadband is median window RMS. Whine is median power over three FFT bins centered at 976.5625 Hz, corrected for window energy. The dashed marker indicates PWM. A tone can have other sources.</p>
 <p id="rule"></p>
-<p>Controls are disjoint intervals of zero request and duty, near-zero voltage, paired idle-like load and camera speed below 10 mm/s, plus held-out approved idle sound. Background selection favors matching playback and route, then time proximity. The same control may be reused. Pass counts require motion, drive and a witnessed return. One attempt does not establish general accuracy.</p>
+<p>Controls are disjoint intervals of zero request and duty, near-zero voltage, paired idle-like load and camera speed below 10 mm/s, plus held-out approved idle sound. Matched controls require the same observed door state, Spotify track, state, active player, app volume, unmuted speaker route and known speaker volume. All seven fan readings must agree within 100 RPM or 10%, with distinct off states. Pairs are within three minutes. The door comparison changes only the observed door criterion. Unadjusted examples favor similar playback metadata then proximity. Air estimates never supply labels. The same control may be reused. Pass counts require motion, drive and a witnessed return. One attempt does not establish general accuracy.</p>
 <p>A possible music mask requires continuous matched playback, device, song, volume and route observations, no sustained detection and less than 6 dB rise. This cannot establish causation. Missing metadata stays unknown. The camera may lose sight of the panel while the train is moving. Findings are observational only.</p></details></main>
 <script>
 const study=/*DATA*/, $=id=>document.getElementById(id), text=(id,value)=>$(id).textContent=value;
@@ -76,16 +89,16 @@ text('gain','Common listening gain '+delta(study.gain,0)+'. Original PCM remains
 text('ambiguous','Parked peak at '+fmt(study.example.tone_t,3)+' s');
 text('idleNote',fmt(study.example.peak)+' dBFS peak near PWM with traction off. '+(study.example.hit?'Detector fired.':'It did not persist long enough to trigger.')+' Source unknown.');
 function play(t,end=null){
- room.pause();stopAt=end;
+ room.pause();player.volume=Math.min(1,10**((study.gain-run.gain)/20));stopAt=end;
  player.currentTime=Math.max(0,t);player.play().catch(()=>{});
 }
-function idle(t,length=1.6){player.pause();room.currentTime=t;roomStop=t+length;room.play().catch(()=>{})}
+function idle(t,length=1.6){player.pause();room.volume=1;room.currentTime=t;roomStop=t+length;room.play().catch(()=>{})}
 room.ontimeupdate=()=>{if(roomStop!==null&&room.currentTime>=roomStop){room.pause();roomStop=null}};
 room.onplay=()=>player.pause();player.onplay=()=>room.pause();
 $('idle').onclick=()=>idle(study.example.tone_t-.8);
 $('idleAB').onclick=()=>select(study.example,false);
-$('park').onclick=()=>{if(chosen.background) chosen===study.example?idle(chosen.background.t,.768):play(chosen.background.t,chosen.background.t+.768)};
-$('test').onclick=()=>chosen===study.example?idle(chosen.t,.768):play(chosen.t,chosen.t+.768);
+$('park').onclick=()=>{if(chosen.doorPair)return hearDoor('closed');if(chosen.background) chosen===study.example?idle(chosen.background.t,.768):play(chosen.background.t,chosen.background.t+.768)};
+$('test').onclick=()=>chosen.doorPair?hearDoor('open'):chosen===study.example?idle(chosen.t,.768):play(chosen.t,chosen.t+.768);
 $('start').onclick=()=>play(0,(run.motion??run.request??2)+2);
 $('all').onclick=()=>play(0);
 $('before').onclick=()=>{if(run.early)select(run.early,false);play((run.request??1)-.9,(run.motion??run.stop??run.duration)+.5)};
@@ -107,12 +120,12 @@ $('freq').onpointermove=e=>drawSpectrum(Math.max(1,Math.min(+$('range').value,Ma
 $('range').onchange=()=>drawSpectrum();
 function select(p,listen=true){
  chosen=p;const bg=p.background;
- text('sample',p===study.example?'Idle peak':p===run.loaded?'Loaded, low motion':p===run.early?'Start response':(p.return?'Pass ':'Approach ')+p.trial);
+ text('sample',p.doorPair?'Open room':p===study.example?'Idle peak':run.parked_hits.includes(p)?'Parked hit':p===run.loaded?'Loaded, low motion':p===run.early?'Start response':(p.return?'Pass ':'Approach ')+p.trial);
  text('a',bg?fmt(bg.t,3)+' s · '+fmt(bg.rms)+' dBFS':'Unavailable');
  text('b',fmt(p.t,3)+' s · '+fmt(p.rms)+' dBFS');
  $('park').disabled=!bg;
  $('levels').innerHTML='<div>Broadband<b>'+delta(p.rms,bg?.rms)+'</b></div><div class="green">Whine band<b>'+delta(p.whine,bg?.whine)+'</b></div>';
- text('notes',p===study.example?'Traction off · unattributed.':(p.hit?'Sustained tone. ':'No sustained excess. ')+(p.matched?'Music and route matched. ':'Same run when available. Playback match unverified. ')+(p.trial&&!p.return?'Approach only. No confirmed return. ':'')+'Measured '+fmt(p.v,2)+' V · '+fmt(p.station)+' / '+fmt(p.far)+' mA.');
+ text('notes',p.doorPair?'Observed opening · matched parked samples from '+p.background.session+' and '+p.session+'.':p===study.example||run.parked_hits.includes(p)?'Traction off · unattributed.':(p.hit?'Sustained tone. ':'No sustained excess. ')+(p.matched?'Door, playback and seven fans matched. ':'Unadjusted · room match unverified. ')+(p.trial&&!p.return?'Approach only. No confirmed return. ':'')+'Measured '+fmt(p.v,2)+' V · '+fmt(p.station)+' / '+fmt(p.far)+' mA.');
  for(const button of $('events').children)button.setAttribute('aria-pressed',button.sample===p);
  drawSpectrum();if(listen)play(p.t-.55,p.t+2.2);
 }
@@ -139,19 +152,33 @@ function draw(){
  text('read',Math.abs(t-r[0])>.1?'Measurement gap':r[7]+'  ·  '+fmt(r[1],2)+' V requested / '+fmt(r[2],2)+' V measured  ·  '+fmt(r[3])+' / '+fmt(r[4])+' mA ('+r[8]+')  ·  '+fmt(r[5])+' mm/s  ·  x '+fmt(r[6])+' mm  ·  dominant '+fmt(r[11])+' Hz');
  let context={};for(const [u,e] of run.context){if(u>t)break;if(t-u<=(e.kind==='spotify'?5:2))context[e.kind==='fans'?e.host:e.kind]=e}
  let s=context.spotify,o=context.output,d=context.spotify_desktop;
+ const path=run.routes.findLast(v=>v[0]<=t)?.[1];
+ text('route','Spotify route · '+(s&&(o||path==='Samsung · Spotify Connect')?path??'unknown':'unknown'));
+ const door=run.door.find(v=>v[0]<=t&&v[1]>t);
+ text('door','Sliding door · observed '+(door?.[2]??'unknown')+' · air estimate '+(door?.[3]??'unknown')+' · '+fmt(run.unknown)+' / '+fmt(run.duration)+' s unknown to air model');
+ const sensor=run.air[$('channel').value],point=sensor?.values.findLast(v=>v[0]<=t);
+ text('value',point&&t-point[0]<=sensor.ttl?fmt(point[1],2)+' '+sensor.unit+' · '+fmt(t-point[0],0)+' s old':'No fresh reading');
+
  text('music','Spotify · '+(s?[s.state,s.track,s.artist,s.device,s.progress_ms!=null?s.progress_ms+' ms':'',s.spotify_volume_pct!=null?s.spotify_volume_pct+'% app':''].filter(Boolean).join(' · '):'unknown')+'  /  Mac · '+(o?.name??'unknown')+(o?.internal_volume_pct!=null?' '+fmt(o.internal_volume_pct,0)+'%':'')+(o?.muted?' muted':'')+(d?' · desktop event '+[d.state,d.artist,d.track].filter(Boolean).join(' '):''));
- text('fans','RPM · '+(Object.values(context).filter(e=>e.kind==='fans').map(e=>e.host+' '+Object.entries(e.rpm).map(([k,v])=>k.split('/').pop()+' '+Math.round(v)).join(' / ')).join(' · ')||'unknown'));
+ text('fans','RPM · '+(Object.values(context).filter(e=>e.kind==='fans').map(e=>e.host+' '+Object.entries(e.rpm).map(([k,v])=>k.split('/').pop()+' '+(v==null?'—':Math.round(v))).join(' / ')).join(' · ')||'unknown'));
  if(!player.paused)frame=requestAnimationFrame(draw)
 }
 player.onplaying=()=>{cancelAnimationFrame(frame);draw()};player.onseeked=()=>{cancelAnimationFrame(frame);draw()};player.onpause=()=>{stopAt=null;cancelAnimationFrame(frame);draw()};
 function load(index,trial=null){
  run=study.runs[index];$('run').value=index;player.pause();room.pause();stopAt=null;player.src=run.src;
  player.volume=Math.min(1,10**((study.gain-run.gain)/20));
+ run.unknown=run.door.reduce((n,[a,b,o,i])=>n+(i==='unknown'?b-a:0),0);
+ text('partial',run.capture_error?'Partial recording · '+run.capture_error+' · missing tail excluded.':'');
+ $('history').href=run.id+'/environment.json';$('channel').replaceChildren();
+ for(const [k,a] of Object.entries(run.air))$('channel').add(new Option(k+' · '+a.location,k));
+ $('channel').value=Object.keys(run.air).find(k=>run.air[k].values.length)||Object.keys(run.air)[0];
+ airChart();
  text('title',run.run+'  ·  Motor '+(run.motor||'unknown'));$('full').href=run.id+'/index.html';
  $('events').replaceChildren();
  const best=run.passes.filter(p=>valid(p)&&p.background).sort((a,b)=>(b.whine-b.background.whine)-(a.whine-a.background.whine))[0];
  for(let p of run.passes)button((p===best?'★ ':'')+(valid(p)?'Pass ':'Approach ')+p.trial+'  ·  '+fmt(p.t)+' s',p);
  if(run.early)button('Start response',run.early);if(run.loaded)button('Loaded, low motion',run.loaded);
+ for(const p of run.parked_hits)button('Parked hit · '+fmt(p.t)+' s',p);
  text('milestones','Request '+fmt(run.request,3)+' s  ·  first resolved travel '+fmt(run.motion,3)+' s  ·  stop '+fmt(run.stop,3)+' s  ·  '+(run.supervisor??run.reason??'unknown')+' · driver '+(run.reason??'unknown'));
  const o=run.overhead;text('cost','Capture and publication · '+fmt(o.cpu_percent_one_core)+'% of one CPU core · '+fmt(o.submitted_pcm_mbps,3)+' Mbps submitted · '+o.usb_requests+' USB requests · '+fmt(o.archived_bytes_excluding_metadata/1e6,2)+' MB stored');
  const contact=run.timeline.find(r=>r[10]);text('contact',contact?'Load fell toward idle at '+fmt(contact[0],3)+' s. Inspect continuity.':'No load-return flag. Bridge contact is unverified.');if(!run.timeline.some(r=>r[8]==='changed'))text('contact','No established load observed. A missing load cannot identify a failed contact.');if(contact){const btn=document.createElement('button');btn.textContent='▶ Review change';btn.onclick=()=>play(contact[0]-1.5,contact[0]+1.5);$('contact').append(btn)}
@@ -163,9 +190,45 @@ for(let [i,r] of study.runs.entries()){
  const attempt=document.createElement('button');attempt.value=i;attempt.textContent=r.run+'  ·  '+(r.passes.some(valid)?'Witnessed passes':r.supervisor==='forward_no_progress'?'No forward progress':r.supervisor||r.reason||'Attempt');attempt.onclick=()=>{load(i);if(!r.passes.some(valid))play(0)};$('attempts').append(attempt);
  $('run').add(new Option(r.run+' · Motor '+r.motor+' · '+r.id.slice(0,8),i));
  for(const p of r.passes){
- const tr=document.createElement('tr'),b=document.createElement('button');b.textContent=r.motor+' / '+p.trial;b.onclick=()=>load(i,p.trial);tr.insertCell().append(b);
- for(const v of [valid(p)?'Witnessed':'Incomplete',fmt(p.speed)+' mm/s',fmt(p.x)+' mm',delta(p.rms,p.background?.rms),delta(p.whine,p.background?.whine),p.masked==null?'Unknown':p.masked?'Possible mask':'No mask flag'])tr.insertCell().textContent=v;
+ const tr=document.createElement('tr'),b=document.createElement('button');b.textContent=r.run+' · '+r.motor+' / '+p.trial;b.onclick=()=>load(i,p.trial);tr.insertCell().append(b);
+ for(const v of [valid(p)?'Witnessed':'Incomplete',fmt(p.speed)+' mm/s',fmt(p.x)+' mm',delta(p.rms,p.background?.rms),delta(p.whine,p.background?.whine),p.observed+' / '+p.inferred,p.matched?'Matched':'Unadjusted',p.masked==null?'Unknown':p.masked?'Possible mask':'No mask flag'])tr.insertCell().textContent=v;
  $('rows').append(tr)}}
 text('matches',study.pairs.map(p=>{let a=study.runs.find(r=>r.id===p.a),b=study.runs.find(r=>r.id===p.b);return a.motor+' pass '+p.first+' vs '+b.motor+' pass '+p.second+' · '+delta(p.delta,0)+' whine'}).join(' / ')||'No matched pair yet. Compare different motors within 10% signed speed and 10 mm at the same camera landmark.');
+function airChart(){
+ const a=run.air[$('channel').value], c=$('trend'),g=c.getContext('2d'),x=t=>85+(t+5400)*1080/(10800+run.duration);
+ g.clearRect(0,0,1200,155);g.font='16px system-ui';g.fillStyle='#365168';g.fillRect(x(0),5,x(run.duration)-x(0),116);
+ g.fillStyle='#bed0df';for(const t of [-90,-45,0,45,90])g.fillText(t+' min',x(t*60)-23,147);
+ const vals=a.values.map(p=>p[1]),low=Math.min(...vals),high=Math.max(...vals);
+ const during=a.values.filter(v=>v[0]>=0&&v[0]<run.duration).length;
+ text('coverage',a.sensor+' · '+a.location+' · '+a.values.length+' readings in window · '+during+' timestamped during audio · '+fmt(a.gaps.reduce((s,[a,b])=>s+b-a,0)/60,1)+' min without coverage. Gaps begin after '+a.ttl+' s. Uncollected future time counts as missing.');
+ if(!vals.length){g.fillText('No readings in this window',100,60);return}
+ const y=v=>high===low?65:110-85*(v-low)/(high-low);
+ g.fillText(fmt(high,2),3,26);g.fillText(fmt(low,2),3,112);g.fillText(a.unit,3,71);
+ g.strokeStyle=g.fillStyle='#65e6c4';g.beginPath();let prev=-Infinity;
+ for(const [t,v] of a.values){if(t-prev<=a.ttl)g.lineTo(x(t),y(v));else g.moveTo(x(t),y(v));g.fillRect(x(t)-2,y(v)-2,4,4);prev=t}g.stroke()
+}
+$('channel').onchange=()=>{airChart();cancelAnimationFrame(frame);draw()};
+const folds=study.validation;
+text('validation',folds.length?'Air only · held-out cycles · '+folds.map((f,i)=>'Cycle '+(i+1)+' · open lag '+fmt(f.delay_s.open)+' s · close lag '+fmt(f.delay_s.closed)+' s · '+f.false_transitions+' false transitions · '+fmt(f.unknown_s)+' / '+fmt(f.total_s)+' s unknown').join(' | '):study.cycles+' complete door cycles. At least two are needed for validation. Delays and false transitions are unknown.');
+for(const m of study.motors){
+ let line=document.createElement('p');line.textContent='Motor '+m.motor+' · '+(m.controlled?'Matched':'All paired')+' '+m.count+'/'+m.total+' · broadband '+delta(m.rms,0)+' · whine '+delta(m.whine,0);
+ if(m.count&&m.controlled)line.className='green';$('motorResults').append(line)
+}
+function doorSummary(){
+ const d=study.doors[+$('doorChoice').value];if(!d)return;
+ text('doorResult','Broadband '+delta(d.open.rms,d.closed.rms)+' · whine '+delta(d.open.whine,d.closed.whine)+' · same listening gain')
+}
+function hearDoor(which){
+ const d=study.doors[+$('doorChoice').value],p=d[which];
+ load(study.runs.findIndex(r=>r.id===p.session));
+ select({...d.open,background:d.closed,doorPair:true},false);play(p.t,p.t+.768)
+}
+for(const [i,p] of study.doors.entries())$('doorChoice').add(new Option('Pair '+(i+1),i));
+$('doorButtons').hidden=!study.doors.length;
+if(!study.doors.length)$('doorButtons').setAttribute('style','display:none');
+$('doorChoice').value=0;$('doorChoice').onchange=doorSummary;
+$('closed').onclick=()=>hearDoor('closed');$('opened').onclick=()=>hearDoor('open');
+text('doorSummary',study.doors.length?study.doors.length+' matched parked comparisons.':'Unknown · no matched parked clips with observed open and closed states. Air estimates never replace observations.');
+doorSummary();
 $('run').onchange=()=>load(+$('run').value);load(Math.max(0,study.runs.findIndex(r=>r.passes.some(valid))));
 </script></html>"""

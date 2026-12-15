@@ -20,6 +20,11 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from oasis_perception.acoustics.air import UNKNOWN
+from oasis_perception.acoustics.air import observed
+from oasis_perception.acoustics.conditions import comparable
+from oasis_perception.acoustics.conditions import match_key
+from oasis_perception.acoustics.conditions import route
 from oasis_perception.acoustics.recording import NS
 from oasis_perception.acoustics.recording import RATE
 from oasis_perception.acoustics.spectrum import SIZE
@@ -48,7 +53,8 @@ def sustained(levels: np.ndarray, threshold: float) -> bool:
 
 
 class Context:
-    def __init__(self, source: Path) -> None:
+    def __init__(self, source: Path, labels: list[Row] | None = None) -> None:
+        self.labels: list[Row] = labels or []
         self.groups: dict[str, list[Row]] = defaultdict(list)
         if source.is_file():
             for line in source.read_text().splitlines():
@@ -80,6 +86,7 @@ class Context:
                 data["fans"][sample["host"]] = sample["rpm"]
             elif label in data:
                 data[label] = sample
+        data["route"] = route(data)
         return data
 
 
@@ -90,20 +97,6 @@ def number(row: Row, name: str) -> float | None:
 def median(rows: list[Row], key: str) -> float | None:
     values: list[float] = [v for r in rows if (v := number(r, key)) is not None]
     return round(float(np.median(values)), 2) if values else None
-
-
-def match_key(data: Row) -> tuple:
-    music: Row = data.get("spotify") or {}
-    route: Row = data.get("output") or {}
-    return (
-        music.get("state"),
-        music.get("uri"),
-        music.get("device"),
-        music.get("spotify_volume_pct"),
-        route.get("name"),
-        route.get("internal_volume_pct"),
-        route.get("muted"),
-    )
 
 
 def equivalent(a: Row, b: Row) -> bool:
@@ -174,6 +167,22 @@ class Trial:
                 i += 1
         return controls
 
+    def conditions(self, i: int) -> Row:
+        start: int = self.stamps[i] - 64_000_000
+        end: int = self.stamps[i + SPAN - STRIDE] + 64_000_000
+        ctx: Row = self.context.at((start + end) // 2)
+        # Include every change inside the window, even a brief route switch
+        times: set[int] = {start, end - 1}
+        for stamps in self.context.times.values():
+            times.update(
+                stamps[bisect_right(stamps, start) : bisect_right(stamps, end - 1)]
+            )
+        return {
+            "context": ctx,
+            "observed": observed(self.context.labels, start, end),
+            "stable": all((comparable(ctx, self.context.at(t)) for t in times)),
+        }
+
     def clip(self, i: int) -> Row:
         ix: list[int] = self.indices(i)
         selected: list[Row] = [self.rows[j] for j in ix]
@@ -192,7 +201,7 @@ class Trial:
             "x": median(selected, "x_mm"),
             "landmark": selected[0].get("landmark"),
             "motor": selected[0]["motors"],
-            "context": self.context.at(self.stamps[ix[COUNT // 2]]),
+            **self.conditions(i),
         }
 
     def comparison(self, i: int, controls: list[int]) -> Row:
@@ -201,31 +210,35 @@ class Trial:
         if not controls:
             event.update(background=None, masked=None)
             return event
-        j: int = min(
-            controls,
-            key=lambda n: (
-                match_key(at) != match_key(self.context.at(self.stamps[n + SPAN // 2])),
+
+        def suitable(other: Row) -> bool:
+            return bool(
+                event["stable"]
+                and other["stable"]
+                and comparable(at, other["context"])
+                and event["observed"] != UNKNOWN
+                and event["observed"] == other["observed"]
+            )
+
+        # Require a reference within three minutes. Retain exploratory
+        # playback if the room state could not be established.
+        near: list[int] = [n for n in controls if abs(self.t[n] - self.t[i]) <= 180]
+        if not near:
+            event.update(background=None, matched=False, masked=None)
+            return event
+
+        def rank(n: int) -> tuple:
+            other: Row = self.conditions(n)
+            return (
+                not suitable(other),
+                match_key(at) != match_key(other["context"]),
                 abs(i - n),
-            ),
-        )
+            )
+
+        j: int = min(near, key=rank)
         background: Row = self.clip(j)
         music: Row = at.get("spotify") or {}
-        matched: bool = bool(
-            music.get("state") in ("playing", "paused", "no_playback")
-            and match_key(at) == match_key(background["context"])
-            and at["output"]
-            and music.get("device")
-            and music.get("uri")
-            and music.get("spotify_volume_pct") is not None
-            and at["output"].get("name")
-            and at["output"].get("internal_volume_pct") is not None
-        )
-        if matched:
-            matched = all(
-                match_key(self.context.at(self.stamps[k])) == match_key(at)
-                for n in (i, j)
-                for k in self.indices(n)
-            )
+        matched: bool = suitable(background)
         event.update(background=background, matched=matched, masked=None)
         if matched and music.get("state") == "playing":
             event["masked"] = (
@@ -347,13 +360,21 @@ def session_data(
         [e for rows in context.groups.values() for e in rows],
         key=lambda e: e["stamp_ns"],
     )
+    metadata: Row = json.loads((session / "microphone" / "audio.json").read_text())
     return {
+        "capture_error": metadata.get("error"),
         "id": session.name,
         "run": session.parents[2].name.upper(),
         "motor": study.rows[0]["motors"],
         "src": session.name
         + ("/station.mp4" if (folder / "station.mp4").exists() else "/listening.wav"),
         "zero": str(study.zero),
+        "routes": [
+            [round((s - study.zero) / NS, 5), context.at(s)["route"]]
+            for s in sorted(
+                {e["stamp_ns"] for e in history if e["kind"] in ("output", "spotify")}
+            )
+        ],
         "context": [[round((e["stamp_ns"] - study.zero) / NS, 4), e] for e in history],
         "gain": cost["playback_gain_db"],
         "duration": duration,
@@ -367,6 +388,16 @@ def session_data(
         "loaded": loaded,
         "overhead": cost,
         "passes": passes,
+        "parked": [
+            study.clip(i)
+            for i in controls
+            if context.labels and study.conditions(i)["observed"] != UNKNOWN
+        ],
+        "parked_hits": [
+            study.comparison(i, [j for j in controls if j != i])
+            for i in controls
+            if sustained(study.whine[study.indices(i)], threshold)
+        ],
         "controls": len(controls),
         "hits": sum(
             int(sustained(study.whine[study.indices(i)], threshold)) for i in controls

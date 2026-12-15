@@ -13,11 +13,14 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
 import wave
 from pathlib import Path
 
 import numpy as np
+from oasis_perception.acoustics import air
 from oasis_perception.acoustics.indoor import MARGIN
 from oasis_perception.acoustics.indoor import Context
 from oasis_perception.acoustics.indoor import Trial
@@ -26,7 +29,11 @@ from oasis_perception.acoustics.indoor import features
 from oasis_perception.acoustics.indoor import session_data
 from oasis_perception.acoustics.indoor import sustained
 from oasis_perception.acoustics.report import listening_copy
+from oasis_perception.acoustics.room_environment import align
+from oasis_perception.acoustics.room_environment import door_pairs
+from oasis_perception.acoustics.room_environment import motor_stats
 from oasis_perception.acoustics.room_page import PAGE
+from oasis_perception.acoustics.study_queue import enqueue
 from oasis_perception.acoustics.telemetry import Row
 
 
@@ -50,6 +57,16 @@ def study(state: Path, root: Path, sessions: list[Path]) -> Row:
         peak=float(idle.rows[peak]["pwm1_dbfs"]),
         label="unattributed",
     )
+    labels: list[Row] = air.observations(state / "air")
+    sensors: dict[str, Row] = air.inventory(state / "air")
+    windows: list[tuple[int, int]] = [(r["start_ns"], r["end_ns"]) for r in labels]
+    for source_session in sessions:
+        manifest: Row = json.loads((source_session / "manifest.yaml").read_text())
+        windows.append(
+            (manifest["started_ns"] - air.MARGIN, manifest["ended_ns"] + air.MARGIN)
+        )
+    data: dict[str, list[Row]] = air.read_air(state / "air", sensors, windows)
+    estimates: Row = air.estimate(labels, air.blocks(data, sensors))
     runs: list[Row] = []
     for session in sessions:
         folder: Path = root / session.name
@@ -58,10 +75,11 @@ def study(state: Path, root: Path, sessions: list[Path]) -> Row:
                 session_data(
                     session,
                     folder,
-                    Context(state / "context" / (session.name + ".jsonl")),
+                    Context(state / "context" / (session.name + ".jsonl"), labels),
                     idle.threshold,
                 )
             )
+            align(folder, runs[-1], labels, sensors, data, estimates)
     if not runs:
         raise ValueError("No reviewed sessions")
     with wave.open(str(source / "idle-baseline.wav")) as f:
@@ -94,6 +112,10 @@ def study(state: Path, root: Path, sessions: list[Path]) -> Row:
                     }
                 )
     return {
+        "doors": door_pairs(runs),
+        "cycles": estimates["cycles"],
+        "validation": estimates["folds"],
+        "motors": motor_stats(passed),
         "runs": runs,
         "pairs": pairs,
         "example": example,
@@ -112,6 +134,13 @@ def main() -> None:
     parser.add_argument("root", type=Path)
     parser.add_argument("sessions", type=Path, nargs="+")
     args: argparse.Namespace = parser.parse_args()
+    os.umask(0o077)
+    with (args.state / "room-render.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        render(args)
+
+
+def render(args: argparse.Namespace) -> None:
     result: Row = study(args.state, args.root, args.sessions)
     data: str = json.dumps(result, allow_nan=False, separators=(",", ":")).replace(
         "<", "\\u003c"
@@ -120,6 +149,8 @@ def main() -> None:
     tmp: Path = args.root / ".room.html.new"
     tmp.write_text(PAGE.replace("/*DATA*/", data))
     tmp.replace(page)
+    if (args.state / "queue-enabled").exists():
+        enqueue(args.state, args.root, args.sessions, result)
     print(page)
 
 
