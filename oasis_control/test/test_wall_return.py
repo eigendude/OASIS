@@ -304,7 +304,7 @@ def test_measured_curve_exit(supervisor: bool, anchor: int) -> None:
         assert not t.plan.exit_time
     t.x = 691
     t.frame()
-    assert t.plan.exit_time and t.plan.goal == 2.55
+    assert t.plan.exit_time and t.plan.target == 2.55
 
 
 @pytest.mark.parametrize("supervisor", [True, False])
@@ -324,9 +324,9 @@ def test_curve_load_requires_pair_and_progress(supervisor: bool, load: str) -> N
         return
     t.currents(0.11, 0.26)
     t.frame()
-    assert t.plan.goal == 2.55 and not t.plan.departed
-    t.status.update(requested_voltage=2.55, limited_voltage=2.55)
+    assert t.plan.target == 2.95 and not t.plan.departed
     for i in range(1, 32):
+        t.status.update(requested_voltage=t.plan.target, limited_voltage=t.plan.target)
         if load == "moving":
             t.x += 3
         t.frame()
@@ -334,6 +334,26 @@ def test_curve_load_requires_pair_and_progress(supervisor: bool, load: str) -> N
             break
     if load == "moving":
         assert t.plan.exit_time and t.plan.route.curve_start
+        assert t.plan.target == 2.55 and t.plan.taper
     else:
         assert t.role.reason == "forward_no_progress"
         assert t.now - began <= START_NS + STEP
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_curve_rejects_lingering_breakaway(supervisor: bool) -> None:
+    t = Wall(supervisor)
+    t.x = 671
+    t.start()
+    t.currents(0.11, 0.26)
+    t.frame()
+    assert t.plan.target == 2.95
+    t.x += 7
+    t.status.update(requested_voltage=2.95, limited_voltage=2.95)
+    t.frame()
+    assert t.plan.target == 2.55
+    for _ in range(7):
+        t.frame()
+        if t.role.reason:
+            break
+    assert t.role.reason == "outside_leg_limits"

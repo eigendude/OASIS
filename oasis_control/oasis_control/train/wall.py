@@ -18,6 +18,7 @@ from typing import Any
 
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.flying import Flying
+from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.lap import SECOND
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.reposition import MARGIN
@@ -26,6 +27,7 @@ from oasis_control.train.reposition import REST_NS
 
 WALL = "/oasis/hallway/boxcar_motion"
 RETURN_NS = 58 * SECOND
+CURVE_V = 2.95
 
 
 def inner_arc(x: int) -> bool:
@@ -52,6 +54,7 @@ class WallReturn(Flying):
         self.advances = 0
         self.last_advance = 0
         self.curve_load = False
+        self.taper = self._observed_at = 0
         self.first_rear: float | None = None
 
     def wall_frame(
@@ -182,12 +185,35 @@ class WallReturn(Flying):
 
     @property
     def goal(self) -> float:
-        # The final curve segment has already stopped under load at
-        # launch voltage. Keep slewing to the authorized running target
-        # on this segment only. The departure clock never restarts.
+        if self.curve_load and (
+            not self.taper or self._observed_at - self.taper < 2 * FRESH_NS
+        ):
+            return CURVE_V
         if self.curve_load and not self.exit_time:
             return self.rolling_v
         return super().goal
+
+    @property
+    def target(self) -> float:
+        if self.taper and not self.braking and not self.hold:
+            return self.rolling_v
+        return super().target
+
+    def _allowed(self, request: float) -> bool:
+        return (self.curve_load and request == self.rolling_v) or super()._allowed(
+            request
+        )
+
+    def _within_limits(self, s: dict[str, Any]) -> bool:
+        # During the reduction allow the preceding command for one
+        # lease only and the measured 2 V/s slew for a second lease.
+        if self.taper and self._observed_at - self.taper < 2 * FRESH_NS:
+            if (
+                s["requested_voltage"] == CURVE_V
+                and self._observed_at - self.taper >= FRESH_NS
+            ):
+                return False
+        return super()._within_limits(s)
 
     def _launch_progress(self) -> bool:
         # Distinguish breakaway from the full cruise handoff. Require
@@ -229,6 +255,15 @@ class WallReturn(Flying):
     def observe(
         self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
     ) -> str:
+        self._observed_at = now
+        if (
+            self.curve_load
+            and not self.taper
+            and (self.high_water >= 6 or now - self.began >= BREAKAWAY_NS)
+        ):
+            self.taper = now
+            self._enter("curve_taper", now)
+            self.events[-1].update(wall_x=self.current, target_v=self.rolling_v)
         if self.exit_time:
             # The settle vote needs displacement in mm. Only Station
             # supplies this scale, after the optically verified handoff.
@@ -258,6 +293,8 @@ class WallReturn(Flying):
             if (
                 668 <= self.anchor <= 674
                 and self.active
+                and self.high_water < 6
+                and now - self.began < BREAKAWAY_NS
                 and not self.curve_load
                 and not self.route.idle
                 and 0 <= wall - stamp < FRESH_NS

@@ -179,9 +179,10 @@ def _purpose(line: str, experiment: str) -> str:
             f"{BREAKAWAY_NS} {PROGRESS_MM} {profile()} {LEG_NS} {line}"
         )
     if experiment == "wall_return":
+        from oasis_control.train.wall import CURVE_V
         from oasis_control.train.wall import RETURN_NS
 
-        return f"wall-v1 clear forward 1 {FORWARD} {RUN_V} {RETURN_NS} {line}"
+        return f"wall-v2 clear forward 1 {FORWARD} {RUN_V} loaded-curve {CURVE_V} {BREAKAWAY_NS} {RETURN_NS} {line}"
     if line.split()[6:7] == ["clear"]:
         if experiment == "dock_left":
             return (
