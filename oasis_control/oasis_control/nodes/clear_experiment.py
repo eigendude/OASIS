@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import os
 import re
 import signal
 import time
@@ -66,6 +67,7 @@ from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LeftDock
 from oasis_control.train.mission import StationMission
 from oasis_control.train.outcome import outcome
+from oasis_control.train.pace import Pace
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
@@ -151,6 +153,10 @@ class Participant:
         self.experiment: str = experiment
         self.batch: int = batch
         self.park_after: int = park_after
+        token = os.getenv("OASIS_TRAIN_PACE", "")
+        self.pace = Pace.parse(token) if token else None
+        if self.pace and (park_after < 2 or self.motors != (self.pace.motor,)):
+            raise ValueError("Wrong motor or missing pace interval")
         self.voted: str = ""
         self.required: tuple[str, ...] = (
             REPOSITION_INPUTS if experiment != "clear" else REQUIRED
@@ -527,7 +533,7 @@ class Participant:
             raise ValueError("Lap requires a single-use local Station grant")
         if local and not (
             purpose_matches(self.approval, line, self.experiment)
-            and mission_matches(self.approval, line, self.park_after)
+            and mission_matches(self.approval, line, self.park_after, self.pace)
         ):
             raise ValueError("Grant purpose mismatch")
         reposition: bool = self.experiment != "clear"
@@ -641,6 +647,7 @@ class Participant:
                 fields[5],
                 single=self.experiment == "flyby",
                 park_after=self.park_after,
+                pace=self.pace,
             )
         elif self.experiment == "lap":
             plan = Dock(fields[5]) if self.entry == "clear" else Lap(fields[5])
@@ -736,7 +743,7 @@ class Participant:
                                 self.approval, self.approved, self.experiment
                             )
                             and mission_matches(
-                                self.approval, self.approved, self.park_after
+                                self.approval, self.approved, self.park_after, self.pace
                             )
                         )
                     )

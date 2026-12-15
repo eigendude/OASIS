@@ -40,6 +40,8 @@ from oasis_control.train.lap_score import Exposure
 from oasis_control.train.lap_score import Streak
 from oasis_control.train.lap_score import witnessed_edge
 from oasis_control.train.mission import StationMission
+from oasis_control.train.pace import Pace
+from oasis_control.train.pace import dispatch
 from oasis_control.train.record import Record
 from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
@@ -742,3 +744,103 @@ def test_recovery_from_unchanged_pose(supervisor: bool, case: str) -> None:
         t.frame()
         t.frame()
         assert t.role.reason == "pickup_loss" and pickup.loss
+
+
+def test_pace_identity_and_feedback(tmp_path: Path) -> None:
+    (tmp_path / "motor-01").mkdir()
+    profile = {
+        "motor": "01",
+        "consist": "rebuilt reference boxcar",
+        "version": 1,
+        "slow_milli_lpm": 1090,
+        "fast_milli_lpm": 1190,
+        "low_mv": 2430,
+        "high_mv": 2550,
+    }
+    (tmp_path / "motor-01" / "profile.json").write_text(json.dumps(profile))
+    model = dispatch("01", 1.14, None, tmp_path)
+    assert model.initial == 2490
+    assert model.update(2490, 60_000_000_000) == 2535
+    assert model.update(2490, 42_000_000_000) == 2445
+    assert model.update(2545, 60_000_000_000) == 2550
+    assert Pace.parse(model.wire) == model
+    with pytest.raises(ValueError):
+        dispatch("01", 1.3, None, tmp_path)
+    with pytest.raises(ValueError):
+        dispatch("01", None, 2.56, tmp_path)
+    (tmp_path / "motor-02").mkdir()
+    (tmp_path / "motor-02" / "profile.json").write_text(json.dumps(profile))
+    with pytest.raises(ValueError):
+        dispatch("02", 1.14, None, tmp_path)
+    tmp_path.chmod(0o700)
+    g = Grant("12" * 16, 90, "live", DRIVER, SUPERVISOR, "65" * 16, "covered", True)
+    path = tmp_path / (g.epoch + ".active")
+    issue_lap(tmp_path, g, 20, experiment="flying", park_after=3, pace=model)
+    assert accept(tmp_path, g.epoch, 30, True) == g
+    assert mission_matches(path, g.line, 3, model)
+    assert not mission_matches(path, g.line, 3)
+    assert not mission_matches(path, g.line, 3, dispatch("02", None, 2.55, tmp_path))
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("target", [1090, 1160])
+def test_flying_pace(supervisor: bool, target: int) -> None:
+    class Timed(Flight):
+        def cruise(self) -> None:
+            v = self.plan.rolling_v
+            self.status.update(
+                requested_voltage=v,
+                limited_voltage=v,
+                ramped_voltage=v,
+                duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+                measured_voltage=v - 0.15,
+            )
+            self.frame()
+            assert not self.role.reason, self.role.reason
+
+    t = Timed(supervisor)
+    model = Pace("01", target, 2430, 2550, 1080, 1190)
+    t.plan = StationMission("camera", park_after=3, pace=model)
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.start()
+    assert t.plan.target == 2.2
+    for x in (245, 215, 180, 140, 100, 60, None):
+        t.rear = x
+        t.data[topics.CHECKERBOARD]["data"] = x is None or x <= 180
+        t.frame()
+    t.cross()
+    t.depart()
+    assert t.plan.target == model.initial / 1000
+    t.cross()
+    assert t.plan.count == 2 and t.plan.next_v != t.plan.rolling_v
+    t.depart()
+    assert t.plan.target == t.plan.next_v
+    t.frame()
+    assert not t.role.reason
+    for a, b in [(0.15, 0.09), (0.11, 0.1), (0.1, 0.15), (0.14, 0.1), (0.18, 0.09)]:
+        t.currents(a, b)
+        for _ in range(108):
+            t.cruise()
+    for x in (550, 520, 490, 460, 430, 410):
+        t.front = x
+        t.cruise()
+    t.front = 380
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.frame()
+    assert not t.role.reason and t.plan.target == 2.2
+    t.front = None
+    t.status.update(
+        requested_voltage=2.2,
+        limited_voltage=2.2,
+        ramped_voltage=2.2,
+        duty_cycle=2.2 * MOTOR_DUTY_CYCLE_PER_VOLT,
+        measured_voltage=2.0,
+    )
+    for _ in range(8):
+        t.frame()
+    for rear in (540, 515, 490, 465):
+        t.end = rear
+        t.frame()
+        if t.plan.hold:
+            break
+    assert not t.role.reason and t.plan.count == 3 and t.plan.target == 0

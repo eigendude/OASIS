@@ -22,6 +22,7 @@ from oasis_control.train.lap import SECOND
 from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LapView
 from oasis_control.train.lap_score import Streak
+from oasis_control.train.pace import Pace
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import MIN_FRAMES
 from oasis_control.train.placement import STABLE_NS
@@ -178,7 +179,12 @@ class Flying(Lap):
     success: str = "flying_complete"
 
     def __init__(
-        self, writer: str, *, single: bool = False, park_after: int = 0
+        self,
+        writer: str,
+        *,
+        single: bool = False,
+        park_after: int = 0,
+        pace: Pace | None = None,
     ) -> None:
         super().__init__(writer)
         self.view: CrossingView = CrossingView(writer)
@@ -189,6 +195,13 @@ class Flying(Lap):
         ):
             raise ValueError("Invalid Station mission")
         self.mission: bool = bool(park_after)
+        if pace and park_after < 2:
+            raise ValueError("Pace requires a timed interval and a final park")
+        self.pace = pace
+        self.rolling_v = pace.initial / 1000 if pace else RUN_V
+        self.next_v = self.rolling_v
+        self.prior_v = 0.0
+        self.changing_until = 0
         self.braking: int = 0
         self.required: int = park_after or (1 if single else RETURNS)
         if single:
@@ -216,7 +229,38 @@ class Flying(Lap):
     def target(self) -> float:
         if self.braking and not self.hold:
             return FORWARD
+        if self.departed and not self.hold and self.pace:
+            return self.rolling_v
         return super().target
+
+    @property
+    def goal(self) -> float:
+        # A pending reduction may still have the previous duty on the wire.
+        if self.departed:
+            return max(self.rolling_v, self.prior_v)
+        return super().goal
+
+    def _allowed(self, request: float) -> bool:
+        if self.pace and self.departed:
+            return request in (0, FORWARD, self.rolling_v, self.prior_v)
+        return super()._allowed(request)
+
+    def _pace_sample(self, interval: int | None) -> None:
+        assert self.pace
+        event = self.events[-1]
+        event.update(
+            motor=self.pace.motor,
+            cruise_v=self.rolling_v,
+            pace_lpm=self.pace.target / 1000 or None,
+        )
+        if interval is None:
+            return
+        updated = self.pace.update(round(1000 * self.rolling_v), interval) / 1000
+        event.update(observed_lpm=60e9 / interval, estimate_v=updated)
+        # The last arrival is already slowing to park. Never re-accelerate it.
+        if self.count < self.required:
+            self.next_v = updated
+            event.update(next_cruise_v=updated)
 
     def _stop_line(self, wall: int) -> tuple[float, float]:
         # Only a matched, moving rear can establish a stop. The flow handoff
@@ -312,6 +356,8 @@ class Flying(Lap):
     def observe(
         self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
     ) -> str:
+        if self.prior_v and now >= self.changing_until:
+            self.prior_v = 0.0
         if (not self.edge and not self.unknown) or self.hold:
             # Only the off-camera, established constant-speed leg. Startup,
             # landmark transfers, stops and docking always need fresh vision.
@@ -320,7 +366,7 @@ class Flying(Lap):
                 and self.active
                 and self.view.away
                 and not self.hold
-                and s["requested_voltage"] == s["ramped_voltage"] == RUN_V
+                and s["requested_voltage"] == s["ramped_voltage"] == self.rolling_v
                 and s["duty_cycle"]
                 and s["measured_voltage"] >= 1.5
             )
@@ -380,7 +426,7 @@ class Flying(Lap):
                 and not (
                     self.braking
                     and now - self.braking < FRESH_NS
-                    and s["requested_voltage"] == RUN_V
+                    and s["requested_voltage"] == self.rolling_v
                 )
             )
             or s["measured_voltage"] < 1.5
@@ -410,6 +456,13 @@ class Flying(Lap):
                 # Retain pending meter halves, scan continuity, protection and
                 # ownership. Only the next circuit's progress starts afresh.
                 self._enter("rolling_exit", now)
+                if self.next_v != self.rolling_v:
+                    # Change setpoint only after leaving the optical transfer.
+                    self.prior_v, self.rolling_v = self.rolling_v, self.next_v
+                    self.changing_until = now + FRESH_NS
+                    self.events[-1].update(
+                        prior_v=self.prior_v, target_v=self.rolling_v
+                    )
                 self.route.stage = self.phase_index = 0
                 self.route.shares.clear()
                 self.entered = self.last_progress = self.edge = self.clear = 0
@@ -475,6 +528,8 @@ class Flying(Lap):
                 board_ns=self.edge,
                 interval_ns=interval,
             )
+            if self.pace:
+                self._pace_sample(interval)
         if self.count != self.required:
             return ""
         line, speed = self._stop_line(wall)

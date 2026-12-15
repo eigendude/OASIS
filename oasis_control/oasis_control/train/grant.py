@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from oasis_control.traction.control import Limits
+from oasis_control.train.pace import Pace
 
 
 # Time for Station to consume a local request and both pinned roles to acquire.
@@ -195,7 +196,7 @@ def _purpose(line: str, experiment: str) -> str:
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 
-def _station_plan(line: str, laps: int) -> str:
+def _station_plan(line: str, laps: int, pace: Pace | None = None) -> str:
     # This record can only narrow the running conductor's flying envelope
     from oasis_control.train.flying import COMMAND_TO_ZERO_S
     from oasis_control.train.flying import DISPATCH_S
@@ -211,26 +212,31 @@ def _station_plan(line: str, laps: int) -> str:
         or not 1 <= laps <= RETURNS
     ):
         raise ValueError("Invalid park mission")
+    if pace and laps < 2:
+        raise ValueError("Pace mission requires at least two returns")
+    prefix = f"pace-v1 {pace.wire} " if pace else ""
     return (
-        f"station-v4 one-bridge-return {laps} {PARK_MIN} {PARK_MAX} "
+        f"{prefix}station-v4 one-bridge-return {laps} {PARK_MIN} {PARK_MAX} "
         f"{SLOW} {FAST} {DISPATCH_S} {COMMAND_TO_ZERO_S} {line}"
     )
 
 
-def mission_matches(active: Path, line: str, laps: int) -> bool:
+def mission_matches(
+    active: Path, line: str, laps: int, pace: Pace | None = None
+) -> bool:
     """Check the same optional stop instruction at admission and renewal."""
     path = active.with_suffix(".mission")
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return laps == 0
+        return laps == 0 and pace is None
     return bool(
         laps
         and stat.S_ISREG(info.st_mode)
         and info.st_uid == os.geteuid()
         and not info.st_mode & 0o077
         and info.st_size <= 640
-        and path.read_text(encoding="ascii") == _station_plan(line, laps)
+        and path.read_text(encoding="ascii") == _station_plan(line, laps, pace)
     )
 
 
@@ -241,6 +247,7 @@ def issue_lap(
     *,
     experiment: str = "lap",
     park_after: int = 0,
+    pace: Pace | None = None,
     reseated: list[dict[str, Any]] | None = None,
 ) -> None:
     """Publish a bounded plan before enabling the pinned clients."""
@@ -265,8 +272,10 @@ def issue_lap(
     path: Path = root / (grant.epoch + ".lap")
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
         raise FileExistsError("Epoch already authorized")
+    if pace and not park_after:
+        raise ValueError("Pace needs a final park")
     if park_after:
-        plan = _station_plan(grant.line, park_after)
+        plan = _station_plan(grant.line, park_after, pace)
         mission = path.with_suffix(".mission")
         with mission.open("x", encoding="ascii") as output:
             mission.chmod(0o600)
