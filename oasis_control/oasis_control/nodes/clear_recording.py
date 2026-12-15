@@ -29,6 +29,7 @@ from typing import cast
 
 from rclpy.subscription import MessageInfo
 
+from oasis_control.acoustics.session import Microphone
 from oasis_control.ros.train_bag import TrainBag
 from oasis_control.ros.train_bag import read_bag
 from oasis_control.ros.train_topics import capture_topics
@@ -241,11 +242,15 @@ class ClearRecording:
             self.queue.close()
             raise RuntimeError("Native recording worker failed to start")
 
+        self.microphone: Microphone = Microphone(path)
+
     def event(self, kind: str, **values: Any) -> None:
         row: dict[str, Any] = {"received_ns": time.time_ns(), "event": kind, **values}
         with (self.path / "experiment.jsonl").open("a") as out:
             out.write(encode(row) + "\n")
         print(encode(row), flush=True)
+        if kind == "approved":
+            self.microphone.approve()
 
     def _flush_batch(self) -> None:
         batch: list[Sample] = [
@@ -281,6 +286,7 @@ class ClearRecording:
     def finish(self, reason: str) -> None:
         self.trigger()
         end: int = time.time_ns()
+        self.microphone.finish()
         # Shutdown is outside the control interval. Preserve a partial batch
         # or the whole prehistory if the recording ended before READY.
         while self.writer.is_alive():
