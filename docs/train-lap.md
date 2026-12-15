@@ -319,12 +319,12 @@ The first occlusion still requests a stop. Never count a recovery as a
 flying crossing.
 
 D08 drew sustained load without establishing progress at +2.20 V.
-For this close uphill approach only, dock-v3 uses +2.95 V through the
+For a close approach, dock-v4 and covered-step-v3 use +2.95 V through the
 1 V/s limiter. The two live roles require load verification by 2.1 s.
 Taper to +2.20 V at 3 mm advance. Without that advance stop by 3.4 s
 or 150 ms from reaching full ramp, whichever comes first. The measured
-3 V cutoff and instantaneous 450/300 mA Station/far trips remain in
-force. Keep the ordinary launch and circuit profile outside this pose.
+3 V cutoff remains in force. Outside the registered bridge approaches
+keep the ordinary launch and circuit profile with 450/300 mA trips.
 
 For the left approach use `train test dock_left` and
 `train supervise dock_left` with `--campaign-start clear` and the same
@@ -336,14 +336,32 @@ The left approach uses the Phase 2D uphill profile of −2.95 V until
 by 3.4 seconds from leg start or 150 ms from first reported full ramp,
 whichever comes first. The previous 3.1 s deadline stopped D02 at
 −2.856 V ramped. A successful uphill return produced a 454.7 mA Station
-sample. Only during this approach, stop immediately at 460 mA or on the
-fourth successive Station scan at or above 450 mA. Keep the far cutoff
-at 300 mA. These are experimental RMS thresholds. The bound remains
+sample. Use the bridge profile below for dock-left-v4. The bound remains
 five seconds, 1 V/s and the smaller of 110 mm or travel to X +15 mm.
 Loss of camera, wrong direction, invalid measurement, missing progress,
 contact loss or overload stops the attempt. Neither approach counts as
 a circuit. The earlier −2.70 V recovery stopped with no travel despite
 445 mA Station current. No automatic voltage search or follow-on launch.
+
+For Motor 01, the driver and supervisor each check the bridge grant
+against the same per-feeder RMS profile. Station warning and trip levels
+are 450 and 550 mA. Far warning and trip levels are 180 and 210 mA.
+A peak trip acts on one scan. With three consecutive elevated samples
+on one feeder require at least 3 mm of net travel in the requested
+direction since the first elevated sample. Stop on the fourth elevated
+scan or 300 ms even with progress. Invalid samples, discontinuities and
+hardware overcurrent still stop independently. The 150 ms stationary
+plateau stop also applies below these levels. After sending zero, log
+each channel's latest current, peak, scan time, elevated span and trip
+along with phase, target and camera progress in `feeder_summary`.
+
+These are provisional experimental thresholds. Six moving uphill returns
+peaked at 454.68 and 168.51 mA. The stalled D1 run 05 reached 534.21
+and 207.00 mA. The peak bounds allow short excursions across that observed
+range. Replay trips on the third elevated Station reading, 509.51 mA,
+after 203.68 ms with just 0.85 mm of apparent travel. The reported 2 A
+system observation cannot set a feeder rating. Do not add RMS readings.
+Keep the independent paired pickup-loss stop active throughout.
 
 Re-arm only after both roles verify rest, release is observed, and fresh
 neutral, zero and ownership checks succeed under a new epoch. A grant
@@ -487,9 +505,12 @@ most one more second to reach the full 40 px. Only then can cruise begin.
 ### Covered reposition and disputed returns
 
 A seam in the rectified image can resemble the end of the car. For
-the calibrated L21 pose only, use a separate covered_step grant with
-a pinned side reference. Check a stationary side landmark at x 328–342
-and 7–18 mm. Require a fresh normalized match, vertical registration
+a covered correction use a separate covered_step grant with a pinned
+side reference. The L21 pose at x 328–342 and 7–18 mm uses +2.20 V.
+The uphill lip requires a stationary side at x 405–425 and 39–48 mm,
+a supported front rail at x 365–399 and agreement on the 38–60 pixel
+separation throughout the two-second rest window. Require the lower
+corners to corroborate a rear beyond x 565 through x 605. Require a fresh normalized match, vertical registration
 and continuous progress left under load. Stop at the first credible
 rear that overlaps the side track by the observed 320–349 px separation.
 Require both landmarks at rest before considering a new grant. Stop on

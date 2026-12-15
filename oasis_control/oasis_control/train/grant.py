@@ -156,6 +156,7 @@ def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
 def _purpose(line: str, experiment: str) -> str:
     # Bind the narrower client plan to every byte of Station's existing
     # envelope, including both writers, camera, admission deadline and boot.
+    from oasis_control.train.bridge_load import profile
     from oasis_control.train.campaign import CRUISE
     from oasis_control.train.lap import BREAKAWAY_NS
     from oasis_control.train.lap import LAP_NS
@@ -163,7 +164,6 @@ def _purpose(line: str, experiment: str) -> str:
     from oasis_control.train.lap import PLATEAU_NS
     from oasis_control.train.lap import RUN_V
     from oasis_control.train.lap import TAPER_MM
-    from oasis_control.train.lap import UPHILL_PEAK_A
     from oasis_control.train.reposition import FORWARD
     from oasis_control.train.reposition import LEG_NS
     from oasis_control.train.reposition import PROGRESS_MM
@@ -175,8 +175,8 @@ def _purpose(line: str, experiment: str) -> str:
         return f"{experiment}-v1 covered forward {count} {FORWARD} {RUN_V} per-circuit {LAP_NS} {line}"
     if experiment == "covered_step":
         return (
-            f"covered-step-v2 covered forward 1 {FORWARD} 75 near {abs(LEFT_DOCK_V)} "
-            f"{BREAKAWAY_NS} {PLATEAU_NS} {PROGRESS_MM} {LEG_NS} {line}"
+            f"covered-step-v3 covered forward 1 {FORWARD} 75 near {abs(LEFT_DOCK_V)} "
+            f"{BREAKAWAY_NS} {PLATEAU_NS} {PROGRESS_MM} {profile()} {LEG_NS} {line}"
         )
     if experiment == "wall_return":
         from oasis_control.train.wall import RETURN_NS
@@ -185,13 +185,13 @@ def _purpose(line: str, experiment: str) -> str:
     if line.split()[6:7] == ["clear"]:
         if experiment == "dock_left":
             return (
-                f"dock-left-v3 clear reverse 1 {LEFT_DOCK_V} {BREAKAWAY_NS} {PLATEAU_NS} "
-                f"{TAPER_MM} {-CRUISE} {UPHILL_PEAK_A} {LEG_NS} {line}"
+                f"dock-left-v4 clear reverse 1 {LEFT_DOCK_V} {BREAKAWAY_NS} {PLATEAU_NS} "
+                f"{TAPER_MM} {-CRUISE} {profile()} {LEG_NS} {line}"
             )
 
         return (
-            f"dock-v3 clear forward 1 {FORWARD} near {abs(LEFT_DOCK_V)} "
-            f"{BREAKAWAY_NS} {PLATEAU_NS} {PROGRESS_MM} {LEG_NS} {line}"
+            f"dock-v4 clear forward 1 {FORWARD} near {abs(LEFT_DOCK_V)} "
+            f"{BREAKAWAY_NS} {PLATEAU_NS} {PROGRESS_MM} {profile()} {LEG_NS} {line}"
         )
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 

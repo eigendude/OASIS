@@ -16,6 +16,7 @@ from typing import Any
 
 from oasis_control.train.lap import BridgeApproach
 from oasis_control.train.lap import LapView
+from oasis_control.train.reposition import PROGRESS_MM
 from oasis_control.train.reposition import REST_NS
 from oasis_control.train.reposition import STOP_NS
 from oasis_control.train.reposition import RoundTrip
@@ -123,7 +124,7 @@ class CoveredStep(BridgeApproach):
                 return "displacement_limit"
             if s["measured_voltage"] >= 1.5:
                 self.loaded = True
-            if delta >= 4 and not self.advanced:
+            if delta >= PROGRESS_MM and not self.advanced:
                 self.advanced = now
             if self.advanced and delta >= self.progress + 1:
                 self.advanced = now

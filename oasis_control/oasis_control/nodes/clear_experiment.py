@@ -774,6 +774,20 @@ class Participant:
             )
         if self.recording:
             self.recording.trigger()
+        if self.role and isinstance(self.role.plan, Lap):
+            lap = self.role.plan
+            self.event(
+                "feeder_summary",
+                reason=reason,
+                phase=lap.phase,
+                forward=lap.forward,
+                bridge=lap.bridge_load,
+                progress_mm=lap.progress,
+                camera_ns=lap.view.stamp,
+                target_v=lap.target,
+                station=lap.feeders[topics.METERS[0]].report(),
+                far=lap.feeders[topics.METERS[1]].report(),
+            )
         self.event("stop", reason=reason)
 
     def finish(self) -> None:

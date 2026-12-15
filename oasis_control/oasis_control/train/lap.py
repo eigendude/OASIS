@@ -17,14 +17,13 @@ from statistics import median
 from typing import Any
 
 from oasis_control.train import topics
+from oasis_control.train.bridge_load import Feeder
 from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.departure import Departure
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import LEG_NS
-from oasis_control.train.reposition import LOAD_COUNT
 from oasis_control.train.reposition import LOAD_GAP_NS
-from oasis_control.train.reposition import LOAD_LIMIT
 from oasis_control.train.reposition import MARGIN
 from oasis_control.train.reposition import PROGRESS_MM
 from oasis_control.train.reposition import REST_NS
@@ -195,6 +194,8 @@ class Lap(RoundTrip):
         super().__init__(1, writer)
         self.view: LapView = LapView(writer)
         self.route: Route = Route()
+        self.feeders = {t: Feeder(t) for t in topics.METERS}
+        self.bridge_load: bool = False
         self.began: int = 0
         self.launched: int = 0
         self.departed: int = 0
@@ -252,13 +253,15 @@ class Lap(RoundTrip):
         if self.view.away:
             row.update(position_mm=None, x=None, edge=None)
 
-    def _excess_load(self, topic: str, current: float) -> bool:
-        return current >= LOAD_LIMIT[topic]
-
     def load_stop(self, topic: str, stamp: int, current: float) -> str:
         if self.hold or not self.active:
             return ""
-        if self._excess_load(topic, current):
+        channel = self.feeders[topic]
+        # Positive displacement always means progress in the requested direction.
+        distance = (self.origin - self.view.mm) * (1 if self.forward else -1)
+        if channel.sample(stamp, current, self.bridge_load, distance):
+            if channel.trip == "meter_discontinuity":
+                return channel.trip
             return "lap_load_limit:" + topic
         issue = self.route.sample(topic, stamp, current, bool(self.departed))
         if not self.loaded:
@@ -414,9 +417,16 @@ class BridgeApproach(Lap):
 
     def __init__(self, writer: str) -> None:
         super().__init__(writer)
-        self.breakaway = False
         self.tapered = False
         self.plateau_until = 0
+
+    @property
+    def breakaway(self) -> bool:
+        return self.bridge_load
+
+    @breakaway.setter
+    def breakaway(self, enabled: bool) -> None:
+        self.bridge_load = enabled
 
     @property
     def goal(self) -> float:
@@ -542,9 +552,6 @@ BREAKAWAY_NS: int = 3_400_000_000
 PLATEAU_NS: int = 150_000_000
 # Camera displacement in mm, beyond the 3 mm jitter allowance.
 TAPER_MM: int = 5
-# Phase 2D uphill travel showed one 454.7 mA Station scan. Round up
-# to the next 10 mA only for transients during the short return.
-UPHILL_PEAK_A: float = 0.46
 
 
 class LeftView(LapView):
@@ -618,16 +625,9 @@ class LeftDock(Lap):
         self.start_clear = True
         self.forward = False
         self.tapered: bool = False
-        self._elevated: int = 0
+        self.bridge_load = True
         self._plateau_until: int = 0
         self.budget_mm: float = 0
-
-    def _excess_load(self, topic: str, current: float) -> bool:
-        if topic != topics.METERS[0]:
-            return super()._excess_load(topic, current)
-        elevated: bool = super()._excess_load(topic, current)
-        self._elevated = self._elevated + 1 if elevated else 0
-        return current >= UPHILL_PEAK_A or self._elevated >= LOAD_COUNT
 
     @property
     def goal(self) -> float:

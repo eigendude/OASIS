@@ -35,6 +35,8 @@ from oasis_control.ros.train_bag import read_bag
 from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train import session
 from oasis_control.train.analysis import derive
+from oasis_control.train.bridge_load import PEAK
+from oasis_control.train.bridge_load import profile
 from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import LAUNCH
 from oasis_control.train.clear import COMMAND
@@ -49,7 +51,6 @@ from oasis_control.train.lap import LEFT_DOCK_V
 from oasis_control.train.lap import PLATEAU_NS
 from oasis_control.train.lap import RUN_V
 from oasis_control.train.lap import TAPER_MM
-from oasis_control.train.lap import UPHILL_PEAK_A
 from oasis_control.train.outcome import outcome
 from oasis_control.train.passages import DEFAULT_DEBOUNCE
 from oasis_control.train.passages import DEFAULT_GAP_NS
@@ -214,7 +215,9 @@ class ClearRecording:
                 taper_mm=TAPER_MM,
                 breakaway_ns=BREAKAWAY_NS,
                 plateau_ns=PLATEAU_NS,
-                station_peak_a=UPHILL_PEAK_A,
+                station_peak_a=PEAK[0],
+                far_peak_a=PEAK[1],
+                bridge_profile=profile(),
             )
         elif metadata["purpose"] in ("flyby", "flying"):
             del self.settings["reverse_v"]
@@ -236,6 +239,15 @@ class ClearRecording:
                 reverse_search_v=[-v for v in LAUNCH],
                 cruise_v=-CRUISE,
                 initial_recovery=metadata["campaign_start"] == "clear",
+            )
+        if metadata["purpose"] == "covered_step" or (
+            metadata["purpose"] == "lap" and metadata.get("campaign_start") == "clear"
+        ):
+            self.settings.update(
+                near_bridge_v=abs(LEFT_DOCK_V),
+                bridge_profile=profile(),
+                breakaway_ns=BREAKAWAY_NS,
+                plateau_ns=PLATEAU_NS,
             )
         # An uncatchable exit leaves the original session intact with a
         # conservative result. The recorder lock distinguishes a live run.
