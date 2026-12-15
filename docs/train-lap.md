@@ -361,3 +361,19 @@ below x 100 must agree with the guard offset when both are visible. Require agre
 within 5 px and 2 mm before accepting the panel. Once transferred, lose
 that edge and both roles stop. A missing guard before transfer also
 stops the maneuver. Never count a recovery as a return crossing.
+
+### Contradictory board readings during rolling cruise
+
+L18 saw an isolated hidden result in dark light while the Hallway camera
+still showed the moving car on the wall straight. During established
+off-camera cruise in route stages 1–3, with fresh vision and non-idle
+paired load, record an unconfirmed board result and wait for the next
+distinct detector report. A second hidden report stops the run. A clear
+report discards the candidate. Repeated polling cannot confirm a result.
+The existing freshness, contact, load and progression checks still apply.
+This exception ends before the return sector and never applies at launch,
+approach, docking or handoff. It cannot score a lap.
+
+Review one approach at a time. An earlier covered observation invalidates
+a later clear-to-covered edge in the same approach. Keep the original
+observations and mark the disputed passage unknown.

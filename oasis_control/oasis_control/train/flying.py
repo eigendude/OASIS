@@ -133,6 +133,7 @@ class Flying(Lap):
         self.vision_lost: int = 0
         self.unknown: bool = False
         self.last_witness: int = 0
+        self.unconfirmed_board: int = 0
 
     @property
     def count(self) -> int:
@@ -265,6 +266,27 @@ class Flying(Lap):
             elif not self.view.lost_at and not self.vision_lost:
                 self.cruise.reset()
             issue = super().observe(s, visible, board_ns, now, wall)
+            # A detector miss under dark lighting is not a crossing. Only
+            # off-camera, before the return sector, wait for one additional
+            # independent board report. Do not rewrite the detector stream.
+            if visible:
+                self.unconfirmed_board = 0
+            elif (
+                issue == "unverified_return"
+                and cruising
+                and not self.entered
+                and 0 < self.route.stage < 4
+                and not self.route.idle
+                and self.view.away
+                and now < self.view.until
+                and not self.vision_lost
+            ):
+                if not self.unconfirmed_board:
+                    self.unconfirmed_board = board_ns
+                    self._vision_event("unconfirmed_board", now)
+                    self.events[-1].update(board_ns=board_ns)
+                if board_ns == self.unconfirmed_board:
+                    return ""
             # An observed front can reach the optical transfer even if the
             # detector never reports occlusion. Retain every safety check,
             # require the rear handoff and mark the crossing unscored.

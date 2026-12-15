@@ -48,6 +48,10 @@ def witnessed_edge(window: Iterable[Exposure]) -> int | None:
         sample = ordered[i]
         if previous.visible is not True or sample.visible is not False:
             continue
+        # A later clear within an earlier occlusion cannot establish
+        # the leading edge of this same approach (L11, fourth return).
+        if any(row.visible is False for row in ordered[:i]):
+            return None
         group = ordered[i - 1 : i + MIN_FRAMES]
         if not all(x.visible is False for x in group[1:]):
             continue

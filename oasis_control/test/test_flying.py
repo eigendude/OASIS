@@ -373,6 +373,7 @@ def test_original_exposures() -> None:
     ]
     assert witnessed_edge(reversed(frames)) == 140_000_000
     assert witnessed_edge(frames[1:]) is None
+    assert witnessed_edge([Exposure(1, False, 440), *frames]) is None
     assert witnessed_edge(frames + [frames[0]]) is None
     assert (
         witnessed_edge([Exposure(q.stamp_ns, q.visible, 400) for q in frames]) is None
@@ -436,3 +437,27 @@ def test_cruise_gap_protections(supervisor: bool, fault: str) -> None:
             "overload": "lap_load_limit",
         }[fault]
     )
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_dark_empty_board_requires_distinct_reports(supervisor: bool) -> None:
+    t = Flight(supervisor)
+    t.leave()
+    t.status.update(
+        ramped_voltage=2.55,
+        duty_cycle=2.55 * MOTOR_DUTY_CYCLE_PER_VOLT,
+        measured_voltage=2.32,
+    )
+    for _ in range(20):
+        t.cruise()
+    assert t.plan.route.stage == 1
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.cruise()
+    assert not t.plan.count and t.plan.unconfirmed_board
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.cruise()
+    assert not t.plan.unconfirmed_board
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.cruise()
+    t.frame()
+    assert t.role.reason == "unverified_return"
