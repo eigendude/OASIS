@@ -78,6 +78,7 @@ from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import RoundTrip
 from oasis_control.train.step import CoveredStep
 from oasis_control.train.wall import WALL
+from oasis_control.train.wall import CurveReturn
 from oasis_control.train.wall import WallReturn
 from oasis_msgs.msg import TractionStatus
 
@@ -637,7 +638,12 @@ class Participant:
             ]
             if len(cameras) != 1 or cameras[0] == fields[5]:
                 raise ValueError("Expected the dedicated Hallway source")
-            plan = WallReturn(fields[5], cameras[0])
+            recovery = (
+                CurveReturn
+                if os.environ.get("OASIS_TRAIN_CURVE") == "release"
+                else WallReturn
+            )
+            plan = recovery(fields[5], cameras[0])
         elif self.experiment == "covered_step":
             plan = CoveredStep(fields[5])
         elif self.experiment == "dock_left":

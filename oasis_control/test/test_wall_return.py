@@ -20,6 +20,7 @@ from test.test_flying import Flight
 
 import pytest
 
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train import topics
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.clear import Clearance
@@ -27,6 +28,7 @@ from oasis_control.train.clear import Request
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import issue_lap
 from oasis_control.train.grant import purpose_matches
+from oasis_control.train.wall import CurveReturn
 from oasis_control.train.wall import WallReturn
 
 
@@ -357,3 +359,117 @@ def test_curve_rejects_lingering_breakaway(supervisor: bool) -> None:
         if t.role.reason:
             break
     assert t.role.reason == "outside_leg_limits"
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize(
+    "case", ["loaded", "advance", "late", "wrong", "roll", "veto", "estop", "takeover"]
+)
+def test_signed_curve_relief(supervisor: bool, case: str) -> None:
+    t = Wall(supervisor)
+    t.plan = CurveReturn("camera", "hall")
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.x = 671
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    assert t.plan.target == -2.95, t.role.reason
+    t.currents(0.1, 0.23)
+    for i in range(1, 33):
+        v = -min(2.95, i * 0.08)
+        t.status.update(
+            phase="running",
+            owner="autonomous",
+            requested_voltage=-2.95,
+            limited_voltage=-2.95,
+            ramped_voltage=v,
+            measured_voltage=0.92 * v,
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        t.frame()
+        if case == "loaded" and t.role.reason:
+            break
+    if case == "loaded":
+        for _ in range(12):
+            t.frame()
+        assert t.role.reason == "reverse_no_progress"
+        return
+    if case in ("wrong", "late", "takeover", "estop"):
+        if case == "wrong":
+            t.x = 676
+        if case == "takeover":
+            t.data[topics.INPUT]["analog_buttons"][0]["magnitude"] = 0.3
+        if case == "estop":
+            t.status["estop"] = True
+        for _ in range(5):
+            t.frame("hall" if case == "late" else "")
+            if t.role.reason:
+                break
+        assert t.role.reason and not t.plan.forward
+        return
+    for x in [669, 667, 664]:
+        t.x = x
+        t.frame()
+    assert t.plan.hold and not t.role.reason, t.role.reason
+    t.status.update(
+        requested_voltage=0,
+        limited_voltage=0,
+        ramped_voltage=0,
+        measured_voltage=0,
+        duty_cycle=0,
+    )
+    t.x = 661
+    for j in range(48):
+        t.frame()
+        if t.plan.vote:
+            break
+        assert not t.role.reason, t.role.reason
+    assert t.plan.vote and t.plan.target == 0 and not t.plan.final_vote
+    if case == "veto":
+        for _ in range(42):
+            t.frame()
+        assert t.role.reason == "curve_rest_timeout"
+        return
+    if case == "roll":
+        t.x = 654
+    t.plan.agreed = True
+    t.frame()
+    if case == "roll":
+        assert t.role.reason and not t.plan.forward
+        return
+    assert t.plan.forward and t.plan.target == 2.2 and t.plan.anchor == 661
+    assert not t.plan.route.last and not t.plan.high_water
+    assert t.plan.final_vote and not t.plan.vote and not t.plan.agreed
+    for i in range(1, 30):
+        v = i * 0.08
+        req = t.plan.target
+        t.status.update(
+            requested_voltage=req,
+            limited_voltage=req,
+            ramped_voltage=min(v, req),
+            measured_voltage=0.92 * v,
+            duty_cycle=min(v, req) * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        t.frame()
+        assert not t.role.reason, t.role.reason
+    for x in range(664, 693, 3):
+        t.x = x
+        req = t.plan.target
+        t.status.update(requested_voltage=req, limited_voltage=req)
+        t.frame()
+        assert not t.role.reason, t.role.reason
+    assert t.plan.exit_time and t.plan.target == 2.55
+
+
+def test_reverse_requires_distinct_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path.chmod(0o700)
+    grant = Grant("1" * 32, 10**9, "live", "2" * 32, "3" * 32, "4" * 32, "clear")
+    monkeypatch.delenv("OASIS_TRAIN_CURVE", raising=False)
+    issue_lap(tmp_path, grant, 1, experiment="wall_return")
+    monkeypatch.setenv("OASIS_TRAIN_CURVE", "release")
+    assert not purpose_matches(
+        tmp_path / (grant.epoch + ".active"), grant.line, "wall_return"
+    )

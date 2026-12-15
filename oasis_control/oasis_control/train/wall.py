@@ -16,13 +16,18 @@ import json
 from collections import deque
 from typing import Any
 
+from oasis_control.train.bridge_load import Feeder
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.flying import Flying
+from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.lap import SECOND
+from oasis_control.train.lap import Route
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.reposition import MARGIN
 from oasis_control.train.reposition import REST_NS
+from oasis_control.train.reposition import REVERSE
+from oasis_control.train.reposition import STOP_NS
 
 
 WALL = "/oasis/hallway/boxcar_motion"
@@ -291,7 +296,10 @@ class WallReturn(Flying):
             self.loaded = True
             stamp, station, far = self.route.scan
             if (
-                668 <= self.anchor <= 674
+                (
+                    668 <= self.anchor <= 674
+                    or (isinstance(self, CurveReturn) and inner_arc(self.anchor))
+                )
                 and self.active
                 and self.high_water < 6
                 and now - self.began < BREAKAWAY_NS
@@ -325,3 +333,120 @@ class WallReturn(Flying):
             self._enter("wall_exit", now)
             self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
         return ""
+
+
+class CurveReturn(WallReturn):
+    """One observed back-up after a loaded stop. Never repeat or resume blind."""
+
+    def __init__(self, writer: str, hallway: str) -> None:
+        super().__init__(writer, hallway)
+        self.forward = False
+
+    @property
+    def goal(self) -> float:
+        return super().goal if self.forward else REVERSE
+
+    @property
+    def final_vote(self) -> bool:
+        return self.forward
+
+    def _allowed(self, request: float) -> bool:
+        if not self.forward:
+            return request in (REVERSE, 0)
+        return super()._allowed(request)
+
+    def launch(self, now: int) -> str:
+        if not 668 <= self.current <= 674:
+            return "curve_start_unverified"
+        issue = super().launch(now)
+        if issue:
+            return issue
+        self.sign = -1
+        self.window.clear()
+        self.until = now + BREAKAWAY_NS
+        self.events[-1].update(target_v=REVERSE)
+        return ""
+
+    def expired(self, now: int) -> str:
+        if self.forward or not self.launched:
+            return super().expired(now)
+        if now >= self.view.until:
+            return "camera_timeout"
+        if now >= self.fresh_until:
+            return "wall_timeout"
+        if now >= self.until:
+            return "curve_rest_timeout" if self.hold else "reverse_no_progress"
+        return ""
+
+    def observe(
+        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
+    ) -> str:
+        if self.forward:
+            return super().observe(s, visible, board_ns, now, wall)
+        fail = self.expired(now)
+        if fail:
+            return fail
+        if not visible or not self.view.away or not self.view.recording:
+            return "unexpected_wall_scene"
+        if (
+            not self._within_limits(s)
+            or abs(s["ramped_voltage"]) > (now - self.began) / SECOND + MARGIN
+        ):
+            return "outside_leg_limits"
+        travel = self.anchor - self.current
+        if travel > 25 or self.current < 646:
+            return "curve_distance"
+        if not self.hold:
+            self.active |= bool(s["duty_cycle"])
+            self.loaded |= s["measured_voltage"] <= -1.5
+            if self.active and not s["requested_voltage"]:
+                return "unexpected_zero"
+            if travel >= 6:
+                if (
+                    not self.active
+                    or self.advances < 2
+                    or not self.loaded
+                    or self.route.idle
+                    or not self.route.last
+                ):
+                    return "unverified_curve_release"
+                self.hold = True
+                self.until = now + STOP_NS
+                self._enter("reverse_stop", now)
+                self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
+            return ""
+        if s["duty_cycle"] or s["requested_voltage"] or s["ramped_voltage"]:
+            if self.zero or now - self.since >= FRESH_NS:
+                return "stop_not_acknowledged"
+            return ""
+        self.zero = self.zero or wall
+        if abs(s["measured_voltage"]) > ZERO_VOLTS:
+            return "voltage_returned" if self.rest else ""
+        self.rest = self.rest or wall
+        if self.stamp >= self.rest and (
+            not self.window or self.stamp > self.window[-1][0]
+        ):
+            self.window.append((self.stamp, self.current))
+        if len(self.window) < 24 or self.stamp - self.window[0][0] < REST_NS:
+            return ""
+        xs = [x for _, x in self.window]
+        if max(xs) - min(xs) > 3 or not 646 <= self.current <= 665 or travel < 6:
+            return "curve_rest_unverified"
+        if not self.vote:
+            self.vote = "curve-rest"
+            self._enter("curve_rest", now)
+            self.events[-1].update(
+                wall_x=self.current,
+                wall_ns=self.stamp,
+                reverse_peaks={k: v.peak for k, v in self.feeders.items()},
+            )
+        if not self.agreed:
+            return ""
+        self.forward = True
+        self.route = Route()
+        self.feeders = {k: Feeder() for k in self.feeders}
+        self.loaded = False
+        self.advances = self.high_water = self.last_advance = 0
+        # Revalidate the actual pose and fresh observation stream. The
+        # same identities, watchdogs and grant cover both directions.
+        return super().launch(now)
