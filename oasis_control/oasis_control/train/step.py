@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from oasis_control.train.bridge_load import COVERED_NS
 from oasis_control.train.lap import BridgeApproach
 from oasis_control.train.lap import LapView
 from oasis_control.train.reposition import PROGRESS_MM
@@ -53,7 +54,7 @@ class SideView(LapView):
             and abs(y - 3) <= 5
             and m.get("front_supported") is True
             and type(front) is int
-            and 365 <= front < 400
+            and 355 <= front < 400
             and 38 <= x - front <= 60
         ):
             self.deep_since = self.deep_since or self.stamp
@@ -81,6 +82,7 @@ class CoveredStep(BridgeApproach):
     def __init__(self, writer: str) -> None:
         super().__init__(writer)
         self.view: SideView = SideView(writer)
+        self.window_ns = COVERED_NS
         self.advanced = 0
 
     def _enter(self, phase: str, now: int) -> None:
@@ -104,6 +106,7 @@ class CoveredStep(BridgeApproach):
             self.events[-1].update(
                 departure_limit_mm=75,
                 launch_v=self.goal,
+                window_ns=self.window_ns if self.breakaway else None,
                 adjustment=(
                     "covered uphill breakaway"
                     if self.breakaway

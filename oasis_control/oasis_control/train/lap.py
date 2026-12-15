@@ -198,6 +198,7 @@ class Lap(RoundTrip):
         self.view: LapView = LapView(writer)
         self.route: Route = Route()
         self.feeders = {t: Feeder() for t in topics.METERS}
+        self.window_ns = WINDOW_NS
         self.effective_since: int = 0
         self.advance_since: int = 0
         self.advance_mm: float = 0
@@ -292,7 +293,7 @@ class Lap(RoundTrip):
             expired = now - self.advance_since >= PROGRESS_NS
         else:
             expired = now - self.since >= BREAKAWAY_NS or bool(
-                self.effective_since and now - self.effective_since >= WINDOW_NS
+                self.effective_since and now - self.effective_since >= self.window_ns
             )
         if expired:
             return "forward_no_progress" if self.forward else "reverse_no_progress"

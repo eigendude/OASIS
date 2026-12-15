@@ -342,8 +342,11 @@ Allow 750 ms, including one RMS scan period and one camera deadline.
 An independent 3.4 s deadline runs from launch. Use the earlier expiry.
 Lower feedback cannot reset either clock. After breakaway require at
 least 1 mm of further directed progress every 500 ms. Stop on loss of
-the registered pose. These data come from reverse starts. The positive
-approach is a separate test of the same window.
+the registered pose. These data come from reverse starts. R08 resolved 3 mm
+at the covered lip about 791 ms after the threshold. Use 1.05 s
+there including one frame deadline, still capped at 3.4 s overall.
+Record the selected window on the forward event. A late frame can
+inform the next plan but never renew traction.
 
 For lap, flying and local bridge clients, the two feeder RMS values
 are recorded independently. A fixed reading alone cannot trip either
@@ -501,7 +504,7 @@ A seam in the rectified image can resemble the end of the car. For
 a covered correction use a separate covered_step grant with a pinned
 side reference. The L21 pose at x 328–342 and 7–18 mm uses +2.20 V.
 The uphill lip requires a stationary side at x 405–425 and 39–48 mm,
-a supported front rail at x 365–399 and agreement on the 38–60 pixel
+a supported front rail at x 355–399 and agreement on the 38–60 pixel
 separation throughout the two-second rest window. Require the lower
 corners to corroborate a rear beyond x 565 through x 605. Require a fresh normalized match, vertical registration
 and continuous progress left under load. Stop at the first credible

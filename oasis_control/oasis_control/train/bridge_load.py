@@ -25,12 +25,16 @@ from oasis_control.train.reposition import PROGRESS_MM
 # independent absolute deadline covers a ramp that never gets there.
 EFFECTIVE_V: float = 2.0
 WINDOW_NS: int = 750_000_000
+# R08 (covered, opposite heading to those six returns) first resolved
+# 3 mm after 791 ms. Add one delivery deadline. Never extend the
+# independent 3.4 s guard or use a late exposure for live driving.
+COVERED_NS: int = 1_050_000_000
 PROGRESS_NS: int = 500_000_000
 
 
 def profile() -> str:
     return (
-        f"measured {EFFECTIVE_V} window {WINDOW_NS} progress {PROGRESS_MM} "
+        f"measured {EFFECTIVE_V} window {WINDOW_NS} covered {COVERED_NS} progress {PROGRESS_MM} "
         f"moving {PROGRESS_NS} gap {LOAD_GAP_NS} rms-log hardware-faults"
     )
 

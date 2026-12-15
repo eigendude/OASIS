@@ -62,11 +62,11 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
     step = CoveredStep("camera")
     t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, step)
     t.plan = step  # type: ignore[assignment]
-    t.front = 399 if case == "offset" else 369
+    t.front = 399 if case == "offset" else 361
     t.rear = None
     t.extra = {
-        "side_x": 416,
-        "side_mm": 44.0,
+        "side_x": 408,
+        "side_mm": 40.93,
         "side_score": 0.86,
         "side_dy": 3,
         "front_supported": case != "unsupported",
@@ -79,7 +79,7 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
         assert t.role.reason == "initial_position_outside_view" and not step.began
         return
     assert step.target == 2.95
-    for i in range(1, 36):
+    for i in range(1, 39):
         v = min(2.95, i * 0.08)
         t.status.update(
             phase="running",
@@ -93,11 +93,11 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
         t.frame()
     assert not t.role.reason
     if case == "stall":
-        t.frame()
-        t.frame()
+        for _ in range(4):
+            t.frame()
         assert t.role.reason == "forward_no_progress"
         return
-    t.extra.update(side_x=405, side_mm=40.0)
+    t.extra.update(side_x=399, side_mm=37.5)
     t.frame()
     assert not t.role.reason and step.target == 2.2
     t.status.update(requested_voltage=2.2, limited_voltage=2.2)

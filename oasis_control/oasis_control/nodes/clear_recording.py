@@ -35,6 +35,7 @@ from oasis_control.ros.train_bag import read_bag
 from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train import session
 from oasis_control.train.analysis import derive
+from oasis_control.train.bridge_load import COVERED_NS
 from oasis_control.train.bridge_load import EFFECTIVE_V
 from oasis_control.train.bridge_load import WINDOW_NS
 from oasis_control.train.bridge_load import profile
@@ -247,7 +248,9 @@ class ClearRecording:
                 bridge_profile=profile(),
                 breakaway_ns=BREAKAWAY_NS,
                 effective_voltage=EFFECTIVE_V,
-                effective_window_ns=WINDOW_NS,
+                effective_window_ns=(
+                    COVERED_NS if metadata["purpose"] == "covered_step" else WINDOW_NS
+                ),
             )
         # An uncatchable exit leaves the original session intact with a
         # conservative result. The recorder lock distinguishes a live run.
