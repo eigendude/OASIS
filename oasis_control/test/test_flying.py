@@ -612,3 +612,33 @@ def test_park_mission(supervisor: bool, laps: int) -> None:
         t.status.update(epoch="new", session="", stop_reason="release")
     t.frame()
     assert t.role.reason == t.plan.success
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_handoff_uses_the_actual_parked_end(supervisor: bool) -> None:
+    # The second role pair has no session history or prior target. Give it
+    # fresh frames of several valid rest poses including the two end points.
+    for parked in (385, 420, 480):
+        t = Flight(supervisor)
+        t.rear = parked
+        t.plan = Flying("camera", park_after=2)
+        t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+        t.start()
+        assert t.plan.events[0]["x"] == parked
+        assert t.plan.origin == pytest.approx(parked * 0.4 - 120)
+        assert t.plan.departure is not None
+        assert t.plan.departure.distance_mm == pytest.approx(t.plan.origin + 108)
+        assert t.plan.count == 0 and t.plan.target == 2.2
+        for x in range(parked - 30, 40, -30):
+            t.rear = x
+            t.data[topics.CHECKERBOARD]["data"] = x <= 180
+            t.frame()
+        t.rear = None
+        t.frame()
+        assert not t.role.reason and t.plan.view.away
+        assert t.plan.target == 2.55
+        t.status.update(requested_voltage=2.55, limited_voltage=2.55)
+        t.cross()
+        assert t.plan.count == 1 and t.plan.target == 2.55
+        t.depart()
+        assert not t.role.reason
