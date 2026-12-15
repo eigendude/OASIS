@@ -210,3 +210,40 @@ capture, USB request counts, storage and submitted PCM payload. Interface
 byte deltas include all host traffic. They cannot isolate DDS wire cost
 or establish receiver delivery. Missing audio or a failed review has
 no bearing on experiment admission, status, recovery or termination.
+
+## Room study and matched controls
+
+Run the room study after powered_acoustics, with the directory holding
+the archived idle-baseline and idle-review, the reports root and one or
+more closed session directories. Each session's existing review must
+live in its own subdirectory named by the session ID.
+
+```bash
+python3 -m oasis_perception.cli.room_study "$state" "$reports" "$session1" "$session2"
+```
+
+Open room.html with its sibling files in place. A star selects the largest
+whine increase among witnessed returns in that run. A camera approach
+without a return stays available separately. Select the loaded interval
+to compare the loudness before resolved travel at the highest median
+measured voltage with a parked interval. The full attempt includes pre-roll
+and stopping. Relative playback gain is shared across the comparison.
+The loudness units are uncalibrated. Keep the original PCM for analysis.
+
+The detector uses six disjoint 128 ms windows per event. Integrate the
+three bins around nominal PWM with the Hann energy correction. A detection
+requires four windows at least 6 dB above the calibration 95th percentile.
+Estimate the threshold from the first four seconds of the independent idle
+recording. Test the same detector on held-out quiet intervals and parked
+intervals in each run. The historical 5.729 s idle peak stays unattributed.
+A sustained detection measures acoustic energy and cannot establish travel.
+
+The optional context/<session-id>.jsonl journal retains timestamped fan,
+speaker, Spotify and packet receipt observations. Match past observations
+only, expiring Spotify after five seconds and other readings after two.
+Generic device names are preserved. Spotify app volume is separate from
+speaker volume. Only classify possible masking when matched music, route
+and volume are observed throughout both comparison intervals. No historical
+context is inferred from live readings. Compare motors at the same camera
+landmark within 10 mm and 10 percent signed velocity. Neither equal panel
+position nor a matched interval guarantees equal vibration or room noise.
