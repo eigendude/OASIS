@@ -75,6 +75,8 @@ def _parser() -> argparse.ArgumentParser:
             help="Save camera dispatch and decision ages to a new CSV at shutdown",
         )
         experiment.add_argument("--approval", required=True, type=Path)
+        if role == "supervise":
+            experiment.add_argument("--motor", default="")
         if role == "test":
             experiment.add_argument(
                 "--defer-analysis",

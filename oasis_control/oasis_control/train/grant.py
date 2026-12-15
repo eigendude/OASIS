@@ -15,8 +15,10 @@ from __future__ import annotations
 import os
 import re
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from oasis_control.traction.control import Limits
 
@@ -108,6 +110,8 @@ def issue(root: Path, grant: Grant, now: int) -> None:
     """Publish a complete request without replacing an existing grant."""
     private_directory(root)
     Grant.parse(grant.line, grant.epoch, now)
+    if grant.mode == "live" and (root / "pickup.hold").exists():
+        raise ValueError("Pickup loss requires a changed pose")
     pending: Path = root / (grant.epoch + ".pending")
     if pending.with_suffix(".active").exists():
         raise FileExistsError("Epoch already authorized")
@@ -190,8 +194,7 @@ def issue_lap(
     now: int,
     *,
     experiment: str = "lap",
-    recover_from: Path | None = None,
-    position_mm: float | None = None,
+    reseated: list[dict[str, Any]] | None = None,
 ) -> None:
     """Publish a bounded plan before enabling the pinned clients."""
     private_directory(root)
@@ -215,22 +218,39 @@ def issue_lap(
     path: Path = root / (grant.epoch + ".lap")
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
         raise FileExistsError("Epoch already authorized")
-    # Prepare both clients' reduced profile before the conductor can see
-    # the pending grant. A failed preparation cannot fall back to full power.
-    if recover_from is not None or position_mm is not None:
-        from oasis_control.train.recovery import Recovery
+    hold = root / "pickup.hold"
+    if grant.mode == "live" and (hold.exists() or reseated is not None):
+        from oasis_control.train.recovery import Handoff
 
-        if experiment != "flying" or recover_from is None or position_mm is None:
-            raise ValueError("Expected flying recovery history and a fresh position")
-        recovery = Recovery.after_loss(recover_from, position_mm)
-        active = path.with_suffix(".active")
-        recovery.bind(active)
-        if Recovery.read(active) != recovery:
-            raise ValueError("Missing recovery restriction")
+        if experiment != "flying" or not reseated:
+            raise ValueError("Pickup loss requires a verified new pose")
+        prior = Handoff.read(root)
+        if prior.epoch == grant.epoch:
+            raise ValueError("Stale pickup epoch")
+        mm = prior.repositioned(reseated, time.time_ns())
+        with path.with_suffix(".reseat").open("x") as record:
+            record.write(str(mm))
+        os.link(hold, path.with_suffix(".previous-loss"))
     with path.open("x", encoding="ascii") as out:
         path.chmod(0o600)
         out.write(_purpose(grant.line, experiment))
-    issue(root, grant, now)
+    if grant.mode != "live" or reseated is None:
+        issue(root, grant, now)
+        return
+    # Keep the hold throughout validation and file preparation. Restore it
+    # on publication failure without replacing a concurrent incident.
+    previous = path.with_suffix(".previous-loss")
+    if not hold.samefile(previous):
+        raise ValueError("Pickup evidence changed")
+    hold.unlink()
+    try:
+        issue(root, grant, now)
+    except BaseException:
+        try:
+            os.link(previous, hold)
+        except FileExistsError:
+            pass
+        raise
 
 
 def purpose_matches(active: Path, line: str, experiment: str) -> bool:

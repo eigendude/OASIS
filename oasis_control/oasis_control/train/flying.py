@@ -24,10 +24,6 @@ from oasis_control.train.lap import LapView
 from oasis_control.train.lap_score import Streak
 from oasis_control.train.placement import MIN_FRAMES
 from oasis_control.train.placement import STABLE_NS
-from oasis_control.train.recovery import PROBE_NS
-from oasis_control.train.recovery import PROBE_V
-from oasis_control.train.recovery import ContactCheck
-from oasis_control.train.recovery import Recovery
 from oasis_control.train.reposition import STOP_NS
 from oasis_control.train.reposition import View
 
@@ -112,12 +108,9 @@ class Flying(Lap):
 
     success: str = "flying_complete"
 
-    def __init__(
-        self, writer: str, *, single: bool = False, recovery: Recovery | None = None
-    ) -> None:
+    def __init__(self, writer: str, *, single: bool = False) -> None:
         super().__init__(writer)
         self.view: CrossingView = CrossingView(writer)
-        self.check: ContactCheck | None = ContactCheck(recovery) if recovery else None
         self.required: int = 1 if single else RETURNS
         if single:
             self.success = "flyby_complete"
@@ -139,30 +132,6 @@ class Flying(Lap):
     @property
     def count(self) -> int:
         return self.score.count
-
-    @property
-    def goal(self) -> float:
-        return PROBE_V if self.check and not self.check.passed else super().goal
-
-    def _allowed(self, request: float) -> bool:
-        if self.check:
-            if not self.check.passed:
-                return request in (0, PROBE_V)
-            if not self.departed and request == PROBE_V:
-                return True
-        return super()._allowed(request)
-
-    def launch(self, now: int) -> str:
-        if self.check and abs(self.view.mm - self.check.recovery.position_mm) > 3:
-            return "recovery_pose_changed"
-        issue = super().launch(now)
-        if self.check and not issue:
-            self.events[-1].update(
-                recovery_from=self.check.recovery.source,
-                initial_ceiling_v=PROBE_V,
-                adjustment="verify paired load before normal launch",
-            )
-        return issue
 
     def _vision_event(self, phase: str, now: int) -> None:
         self.events.append(
@@ -204,14 +173,6 @@ class Flying(Lap):
         # reacquire it. Never roll indefinitely without a witnessed return.
         if self.last_witness and now - self.last_witness >= 2 * LAP_NS:
             return "crossing_evidence_timeout"
-        # A meter or status callback is not required to expire the probe.
-        if (
-            self.check
-            and not self.check.passed
-            and self.launched
-            and now - self.launched >= PROBE_NS
-        ):
-            return "contact_unverified"
         # At ~73 mm/s a moving panel traverses 3 px in under 25 ms.
         # Abort a stationary return well before the 3 s approach timeout.
         if self.last_progress and now - self.last_progress >= 500_000_000:
@@ -305,16 +266,6 @@ class Flying(Lap):
                 self._enter("handoff", now)
             if self.last_witness == 0 and self.launched:
                 self.last_witness = self.launched
-            if issue or not self.check or self.check.passed:
-                return issue
-            if self.departed:
-                return "contact_unverified"
-            issue = self.check.observe(
-                s, self.route.scan, now - self.launched, self.origin - self.view.mm
-            )
-            if self.check.passed:
-                self._enter("paired_load", now)
-                self.events[-1].update(scan_ns=self.check.last, target_v=self.goal)
             return issue
         fail: str = self.expired(now)
         if fail or not self.view.recording:

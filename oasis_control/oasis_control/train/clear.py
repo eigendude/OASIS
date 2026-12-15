@@ -25,6 +25,7 @@ from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import Placement
 from oasis_control.train.record import Record
+from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import RoundTrip
 
@@ -212,12 +213,17 @@ class Clearance:
         supervisor: str,
         now: int,
         plan: RoundTrip | None = None,
+        *,
+        pickup: Pickup | None = None,
+        reseat_mm: float | None = None,
     ) -> None:
         if driver == supervisor or any(
             len(g) != 32 or not int(g, 16) or g != format(int(g, 16), "032x")
             for g in (driver, supervisor)
         ):
             raise ValueError("Expected two distinct Fast DDS writer identities")
+        self.pickup = pickup
+        self.reseat_mm = reseat_mm
         self.plan: RoundTrip | None = plan
         self.supervising: bool = supervising
         self.driver: str = driver
@@ -303,6 +309,23 @@ class Clearance:
             ):
                 self.stop("authorization_lost")
             else:
+                if (
+                    self.pickup
+                    and rec.topic in topics.METERS
+                    and not self.inputs.missing(now)
+                ):
+                    self.pickup.observe(
+                        rec.topic,
+                        self.inputs.stamps[rec.topic],
+                        rec.message["current"],
+                        rec.received_ns,
+                        status,
+                    )
+                    if self.pickup.verified:
+                        self.reseat_mm = None
+                    if self.pickup.loss:
+                        self.stop(self.pickup.loss.reason)
+                        return
                 if self.plan:
                     if rec.topic in topics.METERS:
                         issue = self.plan.load_stop(
@@ -400,6 +423,12 @@ class Clearance:
                 and status["command_stamp_ns"] > self.confirmed
             ):
                 if self.plan:
+                    if (
+                        self.reseat_mm is not None
+                        and abs(self.plan.view.mm - self.reseat_mm) > 3
+                    ):
+                        self.stop("recovery_pose_changed")
+                        return
                     reason: str = self.plan.launch(now)
                     if reason:
                         self.stop(reason)
@@ -465,6 +494,16 @@ class Clearance:
                 self.stop(issue)
         if not self.plan and self.start and now - self.start >= MOVE_NS:
             self.stop("movement_timeout")
+        if self.pickup and self.pickup.loss:
+            self.stop(self.pickup.loss.reason)
+        if (
+            self.reseat_mm is not None
+            and self.start
+            and self.pickup
+            and not self.pickup.verified
+            and now - self.start >= 2_100_000_000
+        ):
+            self.stop("load_unverified")
         if self.reason:
             if self.stopped or not self.epoch or s.get("epoch") != self.epoch:
                 return []

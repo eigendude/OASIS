@@ -8,155 +8,138 @@
 #
 ################################################################################
 
-"""Two independent roles must each see new load evidence before relaunch."""
+"""Pickup loss does not require stopped wheels. Handoff requires zero output."""
 
 from __future__ import annotations
 
-import json
+import time
 from pathlib import Path
-from test.test_clear import DRIVER
-from test.test_clear import SUPERVISOR
-from test.test_flying import Flight
+from typing import Any
 
 import pytest
 
-from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.train import topics
 from oasis_control.train.grant import Grant
-from oasis_control.train.grant import accept
+from oasis_control.train.grant import issue
 from oasis_control.train.grant import issue_lap
-from oasis_control.train.outcome import outcome
-from oasis_control.train.recovery import PROBE_NS
-from oasis_control.train.recovery import ContactCheck
-from oasis_control.train.recovery import Recovery
+from oasis_control.train.recovery import Handoff
+from oasis_control.train.recovery import Loss
+from oasis_control.train.recovery import Pickup
 
 
-def test_recovery_binding(tmp_path: Path) -> None:
-    epoch = "1" * 32
-    active = tmp_path / (("2" * 32) + ".active")
-    assert Recovery.read(active) is None
-    (tmp_path / "epoch").write_text(epoch)
-    events: list[dict[str, object]] = [
-        {"event": "station", "epoch": epoch},
-        {"event": "sequence", "phase": "forward", "position_mm": 7.1},
-        {
-            "event": "finished",
-            "reason": "possible_contact_loss",
-            "zero_requested": True,
-            "measured_near_zero": True,
-            "board_visible": False,
-        },
-    ]
-    for name in ("test.log", "supervise.log"):
-        (tmp_path / name).write_text("\n".join(map(json.dumps, events)))
-    probe = Recovery.after_loss(tmp_path, -0.75)
+ON: dict[str, Any] = {
+    "requested_voltage": 2.2,
+    "ramped_voltage": 1.4,
+    "duty_cycle": 0.03,
+    "measured_voltage": 1.0,
+    "feedback_fresh": True,
+    "permitted": True,
+    "phase": "running",
+}
+S, F = topics.METERS
+
+
+def pair(
+    p: Pickup, i: int, a: float = 0.115, b: float = 0.050, s: dict[str, Any] = ON
+) -> None:
+    t = i * 100_000_000
+    p.observe(S, t, a, t + 10, s)
+    p.observe(F, t, b, t + 20, s)
+
+
+def test_loss_requires_consecutive_paired_drive() -> None:
+    p = Pickup(("01",))
+    pair(p, 1)
+    pair(p, 1)
+    pair(p, 2, s=dict(ON, duty_cycle=0.0))
+    pair(p, 3)
+    pair(p, 6)
+    p.observe(S, 700_000_000, 0.114, 700_000_015, ON)
+    p.observe(F, 710_000_000, 0.049, 710_000_015, ON)
+    pair(p, 8)
+    assert not p.loss
+    pair(p, 9)
+    assert p.loss and p.loss.motor == "01" and p.loss.stamp_ns == 900_000_000
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "permitted",
+        "feedback_fresh",
+        "measured_voltage",
+        "requested_voltage",
+        "ramped_voltage",
+        "duty_cycle",
+    ],
+)
+def test_no_drive_evidence(key: str) -> None:
+    p = Pickup(("01",))
+    for i in range(1, 10):
+        pair(p, i, s={**ON, key: 0})
+    assert not p.loss
+
+
+def test_redistribution_and_no_motor_attribution() -> None:
+    p = Pickup(("01", "06"))
+    for i in range(1, 20):
+        pair(p, i, *((0.08, 0.16) if i % 2 else (0.18, 0.05)))
+    assert p.verified and not p.loss
+    pair(p, 20)
+    pair(p, 21)
+    assert p.loss and p.loss.motor is None and p.loss.reason == "track_load_loss"
+
+
+def test_independent_motor_evidence() -> None:
+    p = Pickup(("01", "06"))
+    pair(p, 1, 0.18, 0.07)
+    pair(p, 2, 0.19, 0.09)
+    p.individual("02", 3, 4, ON)
+    p.individual("06", 3, 300_000_004, ON)
+    p.individual("06", 3, 4, dict(ON, permitted=False))
+    assert not p.loss
+    p.individual("06", 300_000_000, 300_000_001, ON)
+    assert p.loss and p.loss.motor == "06"
+
+
+def test_one_notice_no_probe_and_normal_reseat(tmp_path: Path) -> None:
     tmp_path.chmod(0o700)
-    grant = Grant(
-        active.stem, 90, "live", DRIVER, SUPERVISOR, "65" * 16, "covered", True
-    )
-    for missing in (None, 30.0):
+    loss = Loss(1, "01", "paired_feeders", 0.115, 0.050)
+    h = Handoff("1" * 32, 81.0, loss)
+    h.block(tmp_path)
+    peer = Handoff.read(tmp_path)
+    peer.block(tmp_path)
+    assert not h.notify_once(tmp_path, released=False)
+    assert peer.notify_once(tmp_path, released=True)
+    assert not h.notify_once(tmp_path, released=True)
+    g = Grant("2" * 32, 90, "live", "3" * 32, "4" * 32, "5" * 32, "covered", True)
+    with pytest.raises(ValueError):
+        issue(tmp_path, g, 20)
+    with pytest.raises(ValueError):
+        issue_lap(tmp_path, g, 20, experiment="flying")
+    now = time.time_ns()
+
+    def frames(mm: float) -> list[dict[str, Any]]:
+        return [
+            {
+                "stamp_ns": now - i * 66_666_667,
+                "mm": mm,
+                "exit_mm": -110.0,
+                "x": 445,
+                "rail_version": 1,
+            }
+            for i in range(32, -1, -1)
+        ]
+
+    for invalid in [frames(80.0), frames(74.0), frames(52.0)[:-12], frames(52.0)[::2]]:
         with pytest.raises(ValueError):
-            issue_lap(
-                tmp_path,
-                grant,
-                20,
-                experiment="flying",
-                recover_from=tmp_path,
-                position_mm=missing,
-            )
-        assert not active.with_suffix(".pending").exists()
-        assert not (tmp_path / (epoch + ".probe")).exists()
-    issue_lap(
-        tmp_path,
-        grant,
-        20,
-        experiment="flying",
-        recover_from=tmp_path,
-        position_mm=-0.75,
-    )
-    assert accept(tmp_path, grant.epoch, 30, True) == grant
-    assert Recovery.read(active) == probe
-    with pytest.raises(FileExistsError):
-        probe.bind(tmp_path / (("3" * 32) + ".active"))
+            issue_lap(tmp_path, g, 20, experiment="flying", reseated=invalid)
+    assert (tmp_path / "pickup.hold").exists()
+    expired = Grant("7" * 32, 90, "live", "3" * 32, "4" * 32, "5" * 32, "covered", True)
     with pytest.raises(ValueError):
-        Recovery.after_loss(tmp_path, 30.0)
-    for key, value in [
-        ("zero_requested", False),
-        ("board_visible", True),
-        ("measured_near_zero", False),
-        ("reason", "contact_unverified"),
-    ]:
-        data = [*events[:-1], {**events[-1], key: value}]
-        (tmp_path / "supervise.log").write_text("\n".join(map(json.dumps, data)))
-        with pytest.raises(ValueError):
-            Recovery.after_loss(tmp_path, -0.75)
-    inconsistent = [events[0], {**events[1], "position_mm": 3.8}, events[-1]]
-    (tmp_path / "supervise.log").write_text("\n".join(map(json.dumps, inconsistent)))
-    with pytest.raises(ValueError):
-        Recovery.after_loss(tmp_path, -0.75)
-    events[1].update(recovery_from="earlier")
-    (tmp_path / "supervise.log").write_text("\n".join(map(json.dumps, events)))
-    with pytest.raises(ValueError):
-        Recovery.after_loss(tmp_path, -0.75)
-
-
-def test_check_unique_scans() -> None:
-    check = ContactCheck(Recovery("previous", 0.0, "1" * 32))
-    status = {"ramped_voltage": 1.45, "measured_voltage": 1.24}
-    for stamp in (1, 1, 1):
-        assert not check.observe(status, (stamp, 0.085, 0.075), 1_500_000_000, 1.0)
-    assert not check.passed
-    assert not check.observe(status, (2, 0.121, 0.049), 1_600_000_000, 1.0)
-    assert not check.observe(status, (3, 0.085, 0.075), 1_700_000_000, 1.0)
-    assert not check.passed
-    assert (
-        check.observe(status, (4, 0.085, 0.075), 1_800_000_000, 3.1)
-        == "contact_unverified"
-    )
-
-
-@pytest.mark.parametrize("supervising", [True, False])
-@pytest.mark.parametrize("response", ["idle", "loaded", "changed"])
-def test_restrict_ramp(supervising: bool, response: str) -> None:
-    t = Flight(supervising)
-    t.plan.check = ContactCheck(
-        Recovery("previous", 0.0 if response == "changed" else -12.0, "1" * 32)
-    )
-    t.place()
-    t.status.update(phase="confirmed")
-    t.frame()
-    t.frame()
-    if response == "changed":
-        assert t.role.reason == "recovery_pose_changed"
-        return
-    assert t.plan.target == 1.50
-    # A healthy camera and a delayed callback cannot extend a probe.
-    last = t.plan.view.until
-    deadline = t.plan.launched + PROBE_NS
-    t.plan.view.until = deadline + 1
-    assert t.plan.expired(deadline - 1) == ""
-    assert t.plan.expired(deadline) == "contact_unverified"
-    t.plan.view.until = last
-    t.currents(*((0.082, 0.074) if response == "loaded" else (0.121, 0.049)))
-    for i in range(1, 28):
-        v = min(1.5, i * 0.08)
-        t.status.update(
-            phase="running",
-            owner="autonomous",
-            requested_voltage=1.5,
-            limited_voltage=1.5,
-            ramped_voltage=v,
-            measured_voltage=v * 0.92,
-            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
-        )
-        requests = t.frame()
-        if response == "idle":
-            assert all(r.voltage <= 1.5 for r in requests)
-        if t.role.reason or t.plan.target > 1.5:
-            break
-    if response == "idle":
-        assert t.role.reason == "contact_unverified"
-        assert outcome(t.role.reason, verified=True)["failure_class"] == "safety"
-    else:
-        assert not t.role.reason
-        assert t.plan.target == 2.2
-        assert t.plan.check.passed
+        issue_lap(tmp_path, expired, 91, experiment="flying", reseated=frames(52.0))
+    assert Handoff.read(tmp_path) == h
+    issue_lap(tmp_path, g, 20, experiment="flying", reseated=frames(52.0))
+    assert not (tmp_path / "pickup.hold").exists()
+    assert (tmp_path / (g.epoch + ".reseat")).read_text() == "52.0"
+    assert (tmp_path / (g.epoch + ".pending")).read_text() == g.line

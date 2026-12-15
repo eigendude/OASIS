@@ -107,7 +107,7 @@ workflow launcher uses the matching checkout. Each role also works via
 They cannot move the train without admission.
 
 ```bash
-train supervise lap --mode live --approval "$INBOX/$EPOCH.active"
+train supervise lap --motor 01 --mode live --approval "$INBOX/$EPOCH.active"
 ```
 
 ```bash
@@ -247,33 +247,45 @@ ceiling. Once the camera resolves at least 3 mm of progress, use the
 shorter of the previous deadline and remaining travel at 50 mm/s plus
 one second. Retain all other progress, timing and electrical checks.
 
-## One reduced check following local load loss
+## Pickup loss and the handoff
 
-For a covered Motor 01 flying launch with a known pose and path, give
-`issue_lap` both `recover_from` (the preceding attempt directory) and
-`position_mm` (the current registered rear observation). Keep the usual
-fresh flying grant, epoch, preflight and independent clients. Before any
-pending grant, read both role logs and the previous epoch. Require a
-single forward start within 20 mm, launch positions agreeing within
-3 mm, matching possible contact loss, a covered board, and two verified
-zero decisions. Retain the private probe and recovery records. They bind
-a single check to one previous epoch and confer no authority themselves.
+Give both clients the same powered roster with `--motor 01` or, for
+example, `--motor 01,06`. Both clients monitor the entire powered run.
+For this fixture an open track reads about 115 mA at Station and 50 mA
+at the far feeder. Require two distinct, fresh, same-stamp pairs 50–160 ms
+apart in the 100–140 and 40–59 mA bands respectively. Require running
+authority, signed request and ramp of at least 1.25 V, nonzero duty in
+that direction and at least 0.85 V of fresh signed feedback. Recheck
+these empirical bands if the meters, drive or load change.
 
-Reject a fresh pose change above 3 mm. Initially limit the normal ramp
-to +1.50 V. Require two distinct paired scans during a +1.30 to +1.50 V
-ramp with +0.80 to +1.50 V feedback, 45–110 mA at Station and 64–110 mA
-at the far end. These empirical bands separate the local Motor 01
-launches from the offset readings at idle. Recalibrate for another
-configuration. Abort if the load remains unverified at 2.1 seconds,
-over 3 mm of travel, or departure. Only positive evidence permits the
-usual +2.20 V launch and subsequent +2.55 V cruise. Neither the voltage
-sensor nor the load band establishes wheel motion.
+Send cancel or withdraw on that second scan, even while coasting. Keep
+the raw scans and both outcomes. No boost or powered confirmation retry.
+L22 and L23 were open-load starts. L09 was stationary under load. One
+feeder falling, silence, whine or an absence of travel cannot select
+this handoff. An upstream open circuit can also remove the whole load.
 
-After a failed check, do not start a normal grant to bypass the failed
-recovery. Record the first stop and both raw role outcomes. In particular,
-a driver can report withdrawal after a supervisor safety stop. Confirm
-the cause has changed before a new powered attempt. An unknown position,
-overload, E-stop or sustained loaded stall never qualifies for the probe.
+Only attribute the paired signature to a sole known powered motor.
+With several motors or an unknown roster, report aggregate loss only.
+A confirmed individual observation can enter through `Pickup.individual`.
+There is no per-motor sensor on this installation. Another running motor
+can conceal a single dropout.
+
+Both roles share a private `pickup.hold`. Emit one `pickup_handoff` event
+per epoch after fresh zero request, duty and feedback, revoked permission,
+no session or owner and a changed epoch. Verify physical rest before a
+person reaches in. Keep the track fixed. Suppress a request if the car
+has already been moved. Other protective stops require their own diagnosis.
+
+For a covered start check both terminal logs and the released epoch.
+Compare the same registered rear landmark with the settled failure pose.
+Pass the new motion window to `issue_lap(..., experiment="flying",
+reseated=frames)`. Require at least 24 exposures over two seconds, a
+fresh end, gaps below 250 ms, spread at most 2 mm and change at least
+15 mm. Exclude residual coast. Never substitute a clipped or missing
+landmark. Both clients recheck the launch within 3 mm. Check pickup during
+the ordinary ramp with two distinct loaded scans (far at least 61 mA or
+Station at least 155 mA). Stop if still unverified by 2.1 s. Keep the
+original motion, takeover, emergency and electrical limits in force.
 
 ## Recovery and repeatability
 
@@ -287,7 +299,7 @@ direction. Match the scene to one of these cases before selecting clients.
 | Visible board, leading platform on the right | lap with clear entry | Positive approach until first occlusion, subject to the calibrated distance guard above |
 | Visible board, verified trailing panel on the left, x 100–210 and X −95 to −35 mm | dock_left with clear entry | Negative approach until first occlusion, requiring at least 5 mm of progress and x ≥215 |
 | Hidden board, actual trailing panel in the covered launch range | lap with covered entry | Single standing circuit and rest votes |
-| Covered board after a first local load loss, matching both logs and current pose | One reduced check above | Stop if loaded evidence does not return |
+| Covered after verified pickup relocation | Normal launch with paired load check | Stop on loss or unverified load |
 | Only a front landmark over the board, neither landmark, ambiguous identity, camera timeout or unresolved loss of load | No grant | Resolve the cause and re-establish the tracked pose |
 
 For the left approach use `train test dock_left` and

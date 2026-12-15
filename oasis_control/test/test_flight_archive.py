@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from oasis_control.traction.control import Operation
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.clear import REQUIRED
 from oasis_control.train.clear import Clearance
@@ -27,17 +28,18 @@ from oasis_control.train.departure import Departure
 from oasis_control.train.flying import Flying
 from oasis_control.train.lap import LAP_NS
 from oasis_control.train.record import Record
+from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
 
 
-@pytest.mark.parametrize("run", ["l09", "l12", "l20"])
+@pytest.mark.parametrize("run", ["l09", "l12", "l20", "l22", "l23", "l14"])
 @pytest.mark.parametrize("supervisor", [False, True])
 def test_recorded_flight(run: str, supervisor: bool) -> None:
     root = os.environ.get("TRAIN_FLIGHT_ARCHIVE")
     if not root:
         pytest.skip("Set TRAIN_FLIGHT_ARCHIVE to the Phase 2E.5 native archive")
     path = Path(root) / run
-    rolling = run != "l09"
+    rolling = run in ("l12", "l20")
     label = "supervisor" if supervisor else "driver"
     with (path / ("supervise.log" if supervisor else "test.log")).open() as f:
         log = [json.loads(line) for line in f if line.startswith("{")]
@@ -82,8 +84,19 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
                 continue
             data.append((q["received_ns"], Record(**q)))
     camera = next(r for _, r in data if r and r.topic == MOTION)
-    flight = Flying(str(camera.publisher))
-    role = Clearance(supervisor, grant["driver"], grant["supervisor"], origin, flight)
+
+    class RecordedCheck(Flying):
+        # L23 was recorded before the probe was retired. Preserve its
+        # commanded setpoint for *replay only*. There is no live probe.
+        @property
+        def goal(self) -> float:
+            return 1.50
+
+    flight = (RecordedCheck if run == "l23" else Flying)(str(camera.publisher))
+    pickup = Pickup(("01",))
+    role = Clearance(
+        supervisor, grant["driver"], grant["supervisor"], origin, flight, pickup=pickup
+    )
     data.extend((n, None) for n in decisions)
     data.sort(key=lambda pair: pair[0])
     # Resume at the logged launch or rolling exit, with real sensor
@@ -145,6 +158,31 @@ def test_recorded_flight(run: str, supervisor: bool) -> None:
         (last - flight.view.stamp) * 1e-6,
         [e["phase"] for e in flight.events],
     )
+    if run in ("l14", "l22", "l23"):
+        assert role.reason == "pickup_loss"
+        assert pickup.loss and pickup.loss.motor == "01"
+        assert pickup.loss.stamp_ns <= t < pickup.loss.stamp_ns + 250_000_000
+        stop = role.tick(t)
+        assert len(stop) == 1 and stop[0].voltage == 0
+        assert stop[0].operation == (
+            Operation.WITHDRAW if supervisor else Operation.CANCEL
+        )
+        assert not role.tick(t + 1)
+        old = next(m["received_ns"] for m in log if m["event"] == "stop")
+        assert t < old
+        print(
+            "pickup",
+            run,
+            label,
+            "age_ms",
+            (t - pickup.loss.stamp_ns) / 1e6,
+            "earlier_ms",
+            (old - t) / 1e6,
+            "elapsed_s",
+            (t - start) / 1e9,
+        )
+        return
+    assert not pickup.loss
     if rolling:
         assert not role.reason and last == decisions[-1]
         assert flight.route.stage == (3 if run == "l20" else 4) and flight.vision_lost

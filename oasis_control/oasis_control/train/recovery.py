@@ -8,149 +8,183 @@
 #
 ################################################################################
 
-"""Plan one reduced launch after a local load interruption."""
+"""Pickup evidence and one operator handoff for independent experiment roles."""
 
 from __future__ import annotations
 
 import json
 import math
 import os
-import re
+from dataclasses import asdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from oasis_control.train import topics
+from oasis_control.train.placement import FRESH_NS
 
-PROBE_V: float = 1.50
-PROBE_NS: int = 2_100_000_000
+
+# Station's 10 Hz ACS pair at open circuit is about 115 / 50 mA. The
+# narrow box deliberately excludes low downhill currents at Station.
+LOSS = "pickup_loss"
+TRACK = "track_load_loss"
 
 
 @dataclass(frozen=True)
-class Recovery:
-    """Restrict a fresh grant. A record can never confer permission."""
-
+class Loss:
+    stamp_ns: int
+    motor: str | None
     source: str
-    position_mm: float
-    prior_epoch: str
+    station_a: float | None = None
+    far_a: float | None = None
 
-    @classmethod
-    def after_loss(cls, directory: Path, position_mm: float) -> Recovery:
-        """Require a known, local stop and two matching independent decisions."""
-        if not math.isfinite(position_mm):
-            raise ValueError("Missing stopped position")
-        epoch = (directory / "epoch").read_text().strip()
-        if not re.fullmatch("[0-9a-f]{32}", epoch):
-            raise ValueError("Unknown previous epoch")
-        starts: list[float] = []
-        for name in ("test.log", "supervise.log"):
-            events = [
-                json.loads(line)
-                for line in (directory / name).read_text().splitlines()
-                if line.startswith("{")
-            ]
-            if not any(
-                e.get("event") == "station" and e.get("epoch") == epoch for e in events
-            ):
-                raise ValueError("Wrong previous epoch")
-            last = events[-1]
-            if (
-                last.get("event") != "finished"
-                or last.get("reason") != "possible_contact_loss"
-                or last.get("zero_requested") is not True
-                or last.get("measured_near_zero") is not True
-                or last.get("board_visible") is not False
-            ):
-                raise ValueError("Unresolved stop")
-            launches = [e for e in events if e.get("event") == "sequence"]
-            if (
-                len(launches) != 1
-                or launches[0].get("phase") != "forward"
-                or "recovery_from" in launches[0]
-                or type(launches[0].get("position_mm")) not in (float, int)
-                or not math.isfinite(launches[0]["position_mm"])
-                or abs(launches[0]["position_mm"] - position_mm) > 20
-            ):
-                raise ValueError("Not a first local interruption")
-            starts.append(launches[0]["position_mm"])
-        if abs(starts[0] - starts[1]) > 3:
-            raise ValueError("Disagreement on the previous launch position")
-        return cls(directory.name, position_mm, epoch)
+    @property
+    def reason(self) -> str:
+        return LOSS if self.motor else TRACK
 
-    def bind(self, approval: Path) -> None:
-        """Consume at most one probe per failed epoch before admission."""
+
+class Pickup:
+    """One decision per physical scan. No inputs from motion, audio or share."""
+
+    def __init__(self, motors: tuple[str, ...]) -> None:
+        self.motors = motors
+        self.loss: Loss | None = None
+        self.last: int = 0
+        self.halves: dict[str, tuple[int, float]] = {}
+        self.idle: int = 0
+        self.loaded: int = 0
+        self.verified: int = 0
+        self.direction: int = 0
+
+    def reset(self) -> None:
+        self.halves.clear()
+        self.idle = self.loaded = self.direction = self.verified = 0
+
+    @staticmethod
+    def powered(s: dict[str, Any]) -> bool:
+        sign: int = 1 if s["requested_voltage"] > 0 else -1
+        return bool(
+            sign * s["requested_voltage"] >= 1.25
+            and sign * s["ramped_voltage"] >= 1.25
+            and sign * s["duty_cycle"] > 0
+            and sign * s["measured_voltage"] >= 0.85
+            and s["feedback_fresh"]
+            and s["permitted"]
+            and s["phase"] == "running"
+        )
+
+    def individual(
+        self, motor: str, stamp: int, wall: int, status: dict[str, Any]
+    ) -> None:
+        """For a trusted, already confirmed motor-local open pickup event only."""
         if (
-            approval.stem == self.prior_epoch
-            or approval.exists()
-            or approval.with_suffix(".pending").exists()
+            motor in self.motors
+            and 0 < stamp <= wall < stamp + FRESH_NS
+            and self.powered(status)
+            and not self.loss
         ):
-            raise ValueError("Expected a new idle epoch")
-        marker = approval.with_name(self.prior_epoch + ".probe")
-        with marker.open("x") as stream:
-            json.dump(
-                [approval.stem, self.source, self.position_mm, self.prior_epoch],
-                stream,
-                allow_nan=False,
-            )
-        os.link(marker, approval.with_suffix(".recovery"))
-
-    @classmethod
-    def read(cls, approval: Path) -> Recovery | None:
-        try:
-            epoch, source, position, prior = json.loads(
-                approval.with_suffix(".recovery").read_text()
-            )
-        except FileNotFoundError:
-            return None
-        if (
-            not re.fullmatch("[0-9a-f]{32}", prior)
-            or prior == epoch
-            or epoch != approval.stem
-            or not isinstance(source, str)
-            or not source
-            or not math.isfinite(position)
-        ):
-            raise ValueError("Invalid recovery scope")
-        if not approval.with_name(prior + ".probe").samefile(
-            approval.with_suffix(".recovery")
-        ):
-            raise ValueError("Detached recovery history")
-        return cls(source, position, prior)
-
-
-class ContactCheck:
-    """Look for a loaded response during the low end of the same forward ramp."""
-
-    def __init__(self, recovery: Recovery) -> None:
-        self.recovery = recovery
-        self.last = 0
-        self.pairs = 0
-        self.passed = False
+            self.loss = Loss(stamp, motor, "individual")
 
     def observe(
-        self,
-        status: dict[str, Any],
-        scan: tuple[int, float, float],
-        elapsed: int,
-        travel: float,
-    ) -> str:
-        if self.passed:
-            return ""
-        if elapsed >= PROBE_NS or abs(travel) > 3.0:
-            return "contact_unverified"
-        stamp, station, far = scan
-        if stamp <= self.last:
-            return ""
-        self.last = stamp
-        # Require the loaded response on both channels seen on the earlier
-        # launches. Idle is about 121/49 mA. RMS alone cannot prove motion.
-        if (
-            1.3 <= status["ramped_voltage"] <= PROBE_V
-            and 0.8 <= status["measured_voltage"] <= PROBE_V
-            and 0.045 <= station <= 0.110
-            and 0.064 <= far <= 0.110
+        self, topic: str, stamp: int, current: float, wall: int, s: dict[str, Any]
+    ) -> None:
+        if self.loss:
+            return
+        if not self.powered(s):
+            self.reset()
+            return
+        sign = 1 if s["requested_voltage"] > 0 else -1
+        if self.direction != sign:
+            self.reset()
+            self.direction = sign
+        if topic not in topics.METERS or stamp <= self.last:
+            return
+        self.halves[topic] = stamp, current
+        if len(self.halves) != 2:
+            return
+        (a, station), (b, far) = (self.halves[k] for k in topics.METERS)
+        if a != b:
+            return
+        self.halves.clear()
+        if not (
+            0 < stamp <= wall < stamp + FRESH_NS
+            and all(0 <= i < math.inf for i in (station, far))
         ):
-            self.pairs += 1
-        else:
-            self.pairs = 0
-        self.passed = self.pairs >= 2
-        return ""
+            self.reset()
+            return
+        if not 50_000_000 <= stamp - self.last <= 160_000_000:
+            self.idle = self.loaded = 0
+        self.last = stamp
+        idle = 0.100 <= station <= 0.140 and 0.040 <= far <= 0.059
+        self.idle = self.idle + 1 if idle else 0
+        # A new launch needs positive paired evidence, not simply absence
+        # of an idle match. These are individual channels, not a total RMS.
+        self.loaded = self.loaded + 1 if far >= 0.061 or station >= 0.155 else 0
+        if self.loaded >= 2 and not self.verified:
+            self.verified = stamp
+        if self.idle >= 2:
+            motor = self.motors[0] if len(self.motors) == 1 else None
+            self.loss = Loss(stamp, motor, "paired_feeders", station, far)
+
+
+@dataclass(frozen=True)
+class Handoff:
+    """Shared by both clients. The stop must already be on the wire."""
+
+    epoch: str
+    rear_mm: float | None
+    evidence: Loss
+
+    def block(self, root: Path) -> None:
+        target = root / "pickup.hold"
+        temp = root / (self.epoch + f".pickup-{os.getpid()}")
+        try:
+            with temp.open("x") as stream:
+                json.dump(asdict(self), stream, allow_nan=False)
+            try:
+                os.link(temp, target)
+            except FileExistsError:
+                if self.read(root).epoch != self.epoch:
+                    raise ValueError("Unresolved pickup handoff")
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @classmethod
+    def read(cls, root: Path) -> Handoff:
+        data = json.loads((root / "pickup.hold").read_text())
+        return cls(data["epoch"], data["rear_mm"], Loss(**data["evidence"]))
+
+    def notify_once(self, root: Path, *, released: bool) -> bool:
+        if not released or self.read(root).epoch != self.epoch:
+            return False
+        try:
+            os.link(root / "pickup.hold", root / (self.epoch + ".pickup-notice"))
+        except FileExistsError:
+            return False
+        return True
+
+    def repositioned(self, frames: list[dict[str, Any]], wall: int) -> float:
+        """Use the same registered rear landmark after a verified idle stop."""
+        from oasis_control.train.departure import Departure
+
+        if self.rear_mm is None or len(frames) < 24:
+            raise ValueError("No comparable pickup pose")
+        stamps = [m["stamp_ns"] for m in frames]
+        positions = [m["mm"] for m in frames]
+        if not (
+            self.evidence.stamp_ns < stamps[0]
+            and stamps[-1] - stamps[0] >= 2_000_000_000
+            and 0 <= wall - stamps[-1] < FRESH_NS
+            and all(0 < b - a < FRESH_NS for a, b in zip(stamps, stamps[1:]))
+            and all(
+                m.get("rail_version") == 1
+                and Departure.plan(
+                    m["x"], m["mm"], m["exit_mm"], m.get("lower_corners") is True
+                )
+                for m in frames
+            )
+            and max(positions) - min(positions) <= 2
+            and min(abs(x - self.rear_mm) for x in positions) >= 15
+        ):
+            raise ValueError("Need a newly settled pickup pose")
+        return float(positions[-1])

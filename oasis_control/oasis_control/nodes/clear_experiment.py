@@ -67,7 +67,8 @@ from oasis_control.train.outcome import outcome
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
-from oasis_control.train.recovery import Recovery
+from oasis_control.train.recovery import Handoff
+from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import RoundTrip
@@ -135,7 +136,13 @@ class Participant:
         experiment: str = "clear",
         batch: int = 0,
         entry: str = "",
+        motor: str = "",
     ) -> None:
+        self.motors = tuple(x.strip() for x in motor.split(",") if x.strip().isdigit())
+        if len(self.motors) != len(motor.split(",")):
+            self.motors = ()
+        self.handoff: Handoff | None = None
+        self.pickup_reported = False
         self.entry: str = entry
         self.experiment: str = experiment
         self.batch: int = batch
@@ -365,6 +372,27 @@ class Participant:
                         data["feedback_fresh"]
                         and abs(data["measured_voltage"]) <= ZERO_VOLTS
                     )
+                    if (
+                        self.handoff
+                        and self.zero_requested
+                        and self.zero_measured
+                        and data["owner"] == "none"
+                        and not data["estop"]
+                        and not data["driver_fault"]
+                        and data["epoch"] != self.handoff.epoch
+                    ):
+                        if self.handoff.notify_once(
+                            self.approval.parent, released=True
+                        ):
+                            self.event(
+                                "pickup_handoff",
+                                motor=self.handoff.evidence.motor,
+                                epoch=self.handoff.epoch,
+                                zero=True,
+                                released=True,
+                                rear_mm=self.handoff.rear_mm,
+                            )
+                        self.handoff = None
                 return
             if topic == topics.STATUS and data["writer_gid"] == self.identity:
                 expected: tuple[int, int] | None = self.decisions.pop(
@@ -391,6 +419,16 @@ class Participant:
                 ),
                 now,
             )
+            if self.role.pickup and self.role.pickup.loss and not self.stopped:
+                self.stop(self.role.pickup.loss.reason)
+                return
+            if (
+                self.role.pickup
+                and self.role.pickup.verified
+                and not self.pickup_reported
+            ):
+                self.pickup_reported = True
+                self.event("paired_load", scan_ns=self.role.pickup.verified)
             if topic == MOTION and self.trace and self.role.plan:
                 self.trace.receive(
                     self.role.plan.view.stamp,
@@ -593,7 +631,6 @@ class Participant:
             plan = Flying(
                 fields[5],
                 single=self.experiment == "flyby",
-                recovery=Recovery.read(self.approval) if local else None,
             )
         elif self.experiment == "lap":
             plan = Dock(fields[5]) if self.entry == "clear" else Lap(fields[5])
@@ -601,7 +638,26 @@ class Participant:
             plan = Campaign(fields[5], self.entry)
         elif reposition:
             plan = RoundTrip(self.batch, fields[5])
-        self.role = Clearance(self.supervising, driver, supervisor, now, plan)
+        reseat_mm = None
+        if local and self.mode == "live":
+            if (
+                self.approval.parent / "pickup.hold"
+            ).exists() or self.approval.with_suffix(".recovery").exists():
+                raise ValueError("Unresolved pickup loss")
+            reseat = self.approval.with_suffix(".reseat")
+            if reseat.exists():
+                reseat_mm = float(reseat.read_text())
+                if self.experiment != "flying" or not -200 <= reseat_mm <= 200:
+                    raise ValueError("Invalid reseated position")
+        self.role = Clearance(
+            self.supervising,
+            driver,
+            supervisor,
+            now,
+            plan,
+            pickup=Pickup(self.motors) if self.mode == "live" else None,
+            reseat_mm=reseat_mm,
+        )
         self.approved = line
         self.event("approved", driver=driver, supervisor=supervisor, mode=self.mode)
 
@@ -691,6 +747,31 @@ class Participant:
             self.role.stop(reason)
             for request in self.role.tick(self.stopped):
                 self._send(request)
+        # CANCEL or WITHDRAW already went out. No logging, file operation,
+        # camera or post-roll is on the path to the first zero command.
+        if self.role and self.role.pickup and self.role.pickup.loss:
+            loss = self.role.pickup.loss
+            rear = None
+            plan = self.role.plan
+            if (
+                isinstance(plan, Flying)
+                and not plan.departed
+                and not plan.view.away
+                and not plan.view.approach
+                and self.stopped < plan.view.until
+            ):
+                rear = plan.view.mm
+            self.handoff = Handoff(self.role.epoch, rear, loss)
+            self.handoff.block(self.approval.parent)
+            self.event(
+                "pickup_evidence",
+                scan_ns=loss.stamp_ns,
+                motor=loss.motor,
+                source=loss.source,
+                station_a=loss.station_a,
+                far_a=loss.far_a,
+                rear_mm=rear,
+            )
         if self.recording:
             self.recording.trigger()
         self.event("stop", reason=reason)
@@ -876,6 +957,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         experiment,
                         batch,
                         entry,
+                        getattr(args, "motor", ""),
                     )
                     if getattr(args, "timing", None):
                         participant.trace = DecisionTrace(args.timing)
