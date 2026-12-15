@@ -119,12 +119,14 @@ class CoveredStep(BridgeApproach):
             return "unexpected_board"
         delta = self.origin - self.view.mm
         if not self.hold:
-            self._check_plateau(s, now)
+            issue = self._bridge_progress(s, now, delta, PROGRESS_MM)
+            if issue:
+                return issue
             if delta > 75:
                 return "displacement_limit"
             if s["measured_voltage"] >= 1.5:
                 self.loaded = True
-            if delta >= PROGRESS_MM and not self.advanced:
+            if not self.breakaway and delta >= PROGRESS_MM and not self.advanced:
                 self.advanced = now
             if self.advanced and delta >= self.progress + 1:
                 self.advanced = now

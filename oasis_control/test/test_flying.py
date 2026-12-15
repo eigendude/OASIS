@@ -410,7 +410,7 @@ def test_cruise_gap_protections(supervisor: bool, fault: str) -> None:
     elif fault == "trigger":
         t.data[topics.INPUT]["analog_buttons"][0]["magnitude"] = 0.3
     elif fault == "overload":
-        t.currents(0.55, 0.11)
+        t.data[topics.METERS[0]]["overcurrent"] = True
     elif fault == "no_pair":
         t.role.tick(t.now + 250_000_000)
         assert t.role.reason.startswith("stale:")
@@ -437,7 +437,7 @@ def test_cruise_gap_protections(supervisor: bool, fault: str) -> None:
         {
             "b": "operator_estop",
             "trigger": "manual_takeover",
-            "overload": "lap_load_limit",
+            "overload": "invalid_meter",
         }[fault]
     )
 

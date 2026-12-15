@@ -79,7 +79,7 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
         assert t.role.reason == "initial_position_outside_view" and not step.began
         return
     assert step.target == 2.95
-    for i in range(1, 38):
+    for i in range(1, 36):
         v = min(2.95, i * 0.08)
         t.status.update(
             phase="running",

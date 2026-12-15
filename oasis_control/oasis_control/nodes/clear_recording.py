@@ -35,7 +35,8 @@ from oasis_control.ros.train_bag import read_bag
 from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train import session
 from oasis_control.train.analysis import derive
-from oasis_control.train.bridge_load import PEAK
+from oasis_control.train.bridge_load import EFFECTIVE_V
+from oasis_control.train.bridge_load import WINDOW_NS
 from oasis_control.train.bridge_load import profile
 from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import LAUNCH
@@ -48,7 +49,6 @@ from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.lap import LAP_NS
 from oasis_control.train.lap import LEFT_DOCK_V
-from oasis_control.train.lap import PLATEAU_NS
 from oasis_control.train.lap import RUN_V
 from oasis_control.train.lap import TAPER_MM
 from oasis_control.train.outcome import outcome
@@ -214,9 +214,8 @@ class ClearRecording:
                 cruise_v=-CRUISE,
                 taper_mm=TAPER_MM,
                 breakaway_ns=BREAKAWAY_NS,
-                plateau_ns=PLATEAU_NS,
-                station_peak_a=PEAK[0],
-                far_peak_a=PEAK[1],
+                effective_voltage=EFFECTIVE_V,
+                effective_window_ns=WINDOW_NS,
                 bridge_profile=profile(),
             )
         elif metadata["purpose"] in ("flyby", "flying"):
@@ -247,7 +246,8 @@ class ClearRecording:
                 near_bridge_v=abs(LEFT_DOCK_V),
                 bridge_profile=profile(),
                 breakaway_ns=BREAKAWAY_NS,
-                plateau_ns=PLATEAU_NS,
+                effective_voltage=EFFECTIVE_V,
+                effective_window_ns=WINDOW_NS,
             )
         # An uncatchable exit leaves the original session intact with a
         # conservative result. The recorder lock distinguishes a live run.

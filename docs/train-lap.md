@@ -185,8 +185,8 @@ manual cancellation, both 250 ms leases and the independent watchdogs.
    the observed travel limit computed below. Switch to +2.55 V
    after confirmed departure. Do not adjust it in the blind section.
 3. Pair Station and far RMS current by exact stamp. A gap over 160 ms,
-   unmatched scans after initialization, a Station reading at or above
-   450 mA, or a far reading at or above 300 mA cancels. Once loaded,
+   unmatched scans after initialization, a hardware overcurrent flag
+   or an invalid reading cancels. Once loaded,
    four consecutive pairs at or below 140 and 60 mA respectively signal
    possible contact loss. Ignore idle pairs in the position proxy.
 4. Use a seven-pair median of Station divided by the sum of readings.
@@ -319,12 +319,11 @@ The first occlusion still requests a stop. Never count a recovery as a
 flying crossing.
 
 D08 drew sustained load without establishing progress at +2.20 V.
-For a close approach, dock-v4 and covered-step-v3 use +2.95 V through the
+For a close approach, dock-v5 and covered-step-v4 use +2.95 V through the
 1 V/s limiter. The two live roles require load verification by 2.1 s.
-Taper to +2.20 V at 3 mm advance. Without that advance stop by 3.4 s
-or 150 ms from reaching full ramp, whichever comes first. The measured
-3 V cutoff remains in force. Outside the registered bridge approaches
-keep the ordinary launch and circuit profile with 450/300 mA trips.
+Taper to +2.20 V at 3 mm advance. Apply the effective-voltage
+window below. Keep the measured 3 V cutoff, ordinary +2.20 V launch
+and +2.55 V cruise.
 
 For the left approach use `train test dock_left` and
 `train supervise dock_left` with `--campaign-start clear` and the same
@@ -332,36 +331,30 @@ mode, paths and recording options as above. Use
 `issue_lap(inbox, grant, now, experiment="dock_left")` only for those
 clients. The separate purpose record pins sign, writers and entry.
 The left approach uses the Phase 2D uphill profile of −2.95 V until
-5 mm of measured travel, then −2.45 V. Abort without that displacement
-by 3.4 seconds from leg start or 150 ms from first reported full ramp,
-whichever comes first. The previous 3.1 s deadline stopped D02 at
-−2.856 V ramped. A successful uphill return produced a 454.7 mA Station
-sample. Use the bridge profile below for dock-left-v4. The bound remains
-five seconds, 1 V/s and the smaller of 110 mm or travel to X +15 mm.
-Loss of camera, wrong direction, invalid measurement, missing progress,
-contact loss or overload stops the attempt. Neither approach counts as
-a circuit. The earlier −2.70 V recovery stopped with no travel despite
-445 mA Station current. No automatic voltage search or follow-on launch.
+5 mm of measured travel, then −2.45 V. The dock-left-v5 grant keeps
+the smaller of 110 mm or travel to X +15 mm. Both directions retain
+a five-second movement guard and 1 V/s slew. Neither earns lap credit.
 
-For Motor 01, the driver and supervisor each check the bridge grant
-against the same per-feeder RMS profile. Station warning and trip levels
-are 450 and 550 mA. Far warning and trip levels are 180 and 210 mA.
-A peak trip acts on one scan. With three consecutive elevated samples
-on one feeder require at least 3 mm of net travel in the requested
-direction since the first elevated sample. Stop on the fourth elevated
-scan or 300 ms even with progress. Invalid samples, discontinuities and
-hardware overcurrent still stop independently. The 150 ms stationary
-plateau stop also applies below these levels. After sending zero, log
-each channel's latest current, peak, scan time, elevated span and trip
-along with phase, target and camera progress in `feeder_summary`.
+The bridge start window begins on the first active measured differential
+voltage of at least 2.0 V in the commanded direction. Six Motor 01 uphill
+returns reached 5 mm in 67–400 ms from that exposure-aligned threshold.
+Allow 750 ms, including one RMS scan period and one camera deadline.
+An independent 3.4 s deadline runs from launch. Use the earlier expiry.
+Lower feedback cannot reset either clock. After breakaway require at
+least 1 mm of further directed progress every 500 ms. Stop on loss of
+the registered pose. These data come from reverse starts. The positive
+approach is a separate test of the same window.
 
-These are provisional experimental thresholds. Six moving uphill returns
-peaked at 454.68 and 168.51 mA. The stalled D1 run 05 reached 534.21
-and 207.00 mA. The peak bounds allow short excursions across that observed
-range. Replay trips on the third elevated Station reading, 509.51 mA,
-after 203.68 ms with just 0.85 mm of apparent travel. The reported 2 A
-system observation cannot set a feeder rating. Do not add RMS readings.
-Keep the independent paired pickup-loss stop active throughout.
+For lap, flying and local bridge clients, the two feeder RMS values
+are recorded independently. A fixed reading alone cannot trip either
+client. Keep meter overcurrent, invalid data, pairing, motor faults,
+voltage, pickup loss, camera and route progress, watchdogs and manual
+override independent of this timing. Both roles log feeder_summary
+after stopping, including peak timestamps and measured progress.
+A 2 A system observation cannot establish a feeder rating. Never sum
+RMS readings. The D1 run 05 stall recording ends about 600 ms after
+effective voltage. Verify expiry separately without claiming that
+the recording contained another 150 ms of active drive.
 
 Re-arm only after both roles verify rest, release is observed, and fresh
 neutral, zero and ownership checks succeed under a new epoch. A grant

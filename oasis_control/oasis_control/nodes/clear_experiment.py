@@ -782,6 +782,16 @@ class Participant:
                 phase=lap.phase,
                 forward=lap.forward,
                 bridge=lap.bridge_load,
+                effective_ms=(
+                    (self.stopped - lap.effective_since) / 1e6
+                    if lap.effective_since
+                    else None
+                ),
+                no_advance_ms=(
+                    (self.stopped - lap.advance_since) / 1e6
+                    if lap.advance_since
+                    else None
+                ),
                 progress_mm=lap.progress,
                 camera_ns=lap.view.stamp,
                 target_v=lap.target,

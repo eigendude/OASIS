@@ -17,6 +17,9 @@ from statistics import median
 from typing import Any
 
 from oasis_control.train import topics
+from oasis_control.train.bridge_load import EFFECTIVE_V
+from oasis_control.train.bridge_load import PROGRESS_NS
+from oasis_control.train.bridge_load import WINDOW_NS
 from oasis_control.train.bridge_load import Feeder
 from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import START_NS
@@ -194,7 +197,10 @@ class Lap(RoundTrip):
         super().__init__(1, writer)
         self.view: LapView = LapView(writer)
         self.route: Route = Route()
-        self.feeders = {t: Feeder(t) for t in topics.METERS}
+        self.feeders = {t: Feeder() for t in topics.METERS}
+        self.effective_since: int = 0
+        self.advance_since: int = 0
+        self.advance_mm: float = 0
         self.bridge_load: bool = False
         self.began: int = 0
         self.launched: int = 0
@@ -256,17 +262,41 @@ class Lap(RoundTrip):
     def load_stop(self, topic: str, stamp: int, current: float) -> str:
         if self.hold or not self.active:
             return ""
-        channel = self.feeders[topic]
-        # Positive displacement always means progress in the requested direction.
-        distance = (self.origin - self.view.mm) * (1 if self.forward else -1)
-        if channel.sample(stamp, current, self.bridge_load, distance):
-            if channel.trip == "meter_discontinuity":
-                return channel.trip
-            return "lap_load_limit:" + topic
+        issue = self.feeders[topic].sample(stamp, current)
+        if issue:
+            return issue
         issue = self.route.sample(topic, stamp, current, bool(self.departed))
         if not self.loaded:
             self.route.idle = 0
         return issue
+
+    def _bridge_progress(
+        self, s: dict[str, Any], now: int, delta: float, required: float
+    ) -> str:
+        # Never reset the start timer on droop, changing duty or repeated
+        # status callbacks. Position comes from the fresh registered view.
+        if not self.bridge_load or self.hold:
+            return ""
+        voltage = s["measured_voltage"] * (1 if self.forward else -1)
+        if s["duty_cycle"] and voltage >= EFFECTIVE_V and not self.effective_since:
+            self.effective_since = now
+        if delta >= required and delta >= self.advance_mm + 1:
+            self.advance_mm = delta
+            self.advance_since = now
+        return self._bridge_timeout(now)
+
+    def _bridge_timeout(self, now: int) -> str:
+        if not self.bridge_load or self.hold or not self.since:
+            return ""
+        if self.advance_since:
+            expired = now - self.advance_since >= PROGRESS_NS
+        else:
+            expired = now - self.since >= BREAKAWAY_NS or bool(
+                self.effective_since and now - self.effective_since >= WINDOW_NS
+            )
+        if expired:
+            return "forward_no_progress" if self.forward else "reverse_no_progress"
+        return ""
 
     def _advance(self, now: int) -> str:
         self._enter(self.success, now)
@@ -276,7 +306,7 @@ class Lap(RoundTrip):
         return self.progress >= PROGRESS_MM
 
     def expired(self, now: int) -> str:
-        issue: str = super().expired(now)
+        issue: str = super().expired(now) or self._bridge_timeout(now)
         if issue or self.hold or not self.began:
             return issue
         elapsed: int = now - self.began
@@ -418,7 +448,6 @@ class BridgeApproach(Lap):
     def __init__(self, writer: str) -> None:
         super().__init__(writer)
         self.tapered = False
-        self.plateau_until = 0
 
     @property
     def breakaway(self) -> bool:
@@ -442,25 +471,6 @@ class BridgeApproach(Lap):
         if self.breakaway and request == FORWARD:
             self.tapered = True
         return request in (0, FORWARD) or (not self.tapered and request == self.goal)
-
-    def expired(self, now: int) -> str:
-        reason = super().expired(now)
-        if reason or not self.breakaway or self.hold or not self.began:
-            return reason
-        if self.progress < PROGRESS_MM and (
-            now - self.began >= BREAKAWAY_NS
-            or (self.plateau_until and now >= self.plateau_until)
-        ):
-            return "forward_no_progress"
-        return ""
-
-    def _check_plateau(self, s: dict[str, Any], now: int) -> None:
-        if (
-            self.breakaway
-            and s["ramped_voltage"] >= self.goal
-            and not self.plateau_until
-        ):
-            self.plateau_until = now + PLATEAU_NS
 
 
 class Dock(BridgeApproach):
@@ -524,7 +534,9 @@ class Dock(BridgeApproach):
             return "excessive_slew"
         if s["duty_cycle"]:
             self.active = True
-        self._check_plateau(s, now)
+        issue = self._bridge_progress(s, now, delta, PROGRESS_MM)
+        if issue:
+            return issue
         if self.active and not s["requested_voltage"]:
             return "unexpected_zero"
         if not self.active and delta > PROGRESS_MM:
@@ -545,11 +557,9 @@ class Dock(BridgeApproach):
 
 # Use the Phase 2D uphill breakaway and taper. The two stronger starts
 # moved within 2.74 s. D02 reached only 2.856 V ramped in 3.1 s.
-# Allow up to 300 ms of dispatch and slew overhead. Limit a stationary
-# plateau from the first observed full ramp, even on a faster dispatch.
+# The independent absolute guard also bounds missing voltage response.
 LEFT_DOCK_V: float = REVERSE
 BREAKAWAY_NS: int = 3_400_000_000
-PLATEAU_NS: int = 150_000_000
 # Camera displacement in mm, beyond the 3 mm jitter allowance.
 TAPER_MM: int = 5
 
@@ -626,7 +636,6 @@ class LeftDock(Lap):
         self.forward = False
         self.tapered: bool = False
         self.bridge_load = True
-        self._plateau_until: int = 0
         self.budget_mm: float = 0
 
     @property
@@ -674,13 +683,11 @@ class LeftDock(Lap):
             self.loaded = self.loaded or s["measured_voltage"] <= -1.5
             if not visible and (delta < 5 or self.view.x < 215):
                 return "unexpected_board"
-            if s["ramped_voltage"] <= self.goal and not self._plateau_until:
-                self._plateau_until = now + PLATEAU_NS
-            if now - self.since >= BREAKAWAY_NS or (
-                self._plateau_until and now >= self._plateau_until
-            ):
-                if delta < TAPER_MM:
-                    return "reverse_no_progress"
-                if s["measured_voltage"] > -1.5:
-                    return "traction_voltage_lost"
+            issue = self._bridge_progress(s, now, delta, TAPER_MM)
+            if issue:
+                return issue
+            if (self.effective_since or now - self.since >= BREAKAWAY_NS) and s[
+                "measured_voltage"
+            ] > -1.5:
+                return "traction_voltage_lost"
         return RoundTrip.observe(self, s, visible, board_ns, now, wall)

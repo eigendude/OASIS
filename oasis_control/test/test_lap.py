@@ -185,7 +185,7 @@ def test_standing_lap(supervising: bool) -> None:
         "manual_takeover",
         "operator_estop",
         "possible_contact_loss",
-        "lap_load_limit",
+        "invalid_meter",
         "traction_voltage_lost",
         "stale",
     ],
@@ -212,8 +212,8 @@ def test_lap_aborts(error: str) -> None:
         t.buttons["b"] = True
     if error == "possible_contact_loss":
         t.currents(0.125, 0.055)
-    if error == "lap_load_limit":
-        t.currents(0.46, 0.09)
+    if error == "invalid_meter":
+        t.data[topics.METERS[0]]["overcurrent"] = True
     if error == "traction_voltage_lost":
         t.status["measured_voltage"] = 0
     omit: str = {"camera_timeout": MOTION, "stale": topics.INPUT}.get(error, "")
@@ -505,7 +505,7 @@ def test_left_dock_never_commands_forward() -> None:
 
 @pytest.mark.parametrize("supervising", [False, True])
 @pytest.mark.parametrize(
-    "fault", ["reverse_no_progress", "outside_leg_limits", "lap_load_limit"]
+    "fault", ["reverse_no_progress", "outside_leg_limits", "invalid_meter"]
 )
 def test_uphill_breakaway_guards(supervising: bool, fault: str) -> None:
     t = left_start(supervising)
@@ -530,8 +530,8 @@ def test_uphill_breakaway_guards(supervising: bool, fault: str) -> None:
                 t.status.update(requested_voltage=-2.45, limited_voltage=-2.45)
                 t.frame()
                 t.status.update(requested_voltage=-2.95, limited_voltage=-2.95)
-            if fault == "lap_load_limit":
-                t.currents(0.55, 0.17)
+            if fault == "invalid_meter":
+                t.data[topics.METERS[1]]["overcurrent"] = True
         commands = t.frame()
         if t.role.reason:
             break
@@ -540,19 +540,14 @@ def test_uphill_breakaway_guards(supervising: bool, fault: str) -> None:
     assert i <= 40
 
 
-def test_station_transients_are_local_to_uphill_dock() -> None:
-    dock = LeftDock("camera")
-    lap = Lap("camera")
-    lap.active = dock.active = True
-    a, b = topics.METERS
-    assert lap.load_stop(a, 1, 0.45)
-    assert dock.load_stop(b, 1, 0.30)
-    dock = LeftDock("camera")
-    dock.active = True
-    for stamp, station in enumerate((0.4547, 0.40, 0.45, 0.45), 1):
-        assert not dock.load_stop(a, stamp, station)
-        assert not dock.load_stop(b, stamp, 0.17)
-    assert dock.load_stop(a, 5, 0.45) == "lap_load_limit:" + a
+def test_transients_are_logged_in_both_modes() -> None:
+    for plan in (Lap("camera"), LeftDock("camera")):
+        plan.active = True
+        a, b = topics.METERS
+        for stamp in range(1, 7):
+            assert not plan.load_stop(a, stamp, 0.61)
+            assert not plan.load_stop(b, stamp, 0.32)
+        assert plan.feeders[a].peak == 0.61 and plan.feeders[b].count == 6
 
 
 @pytest.mark.parametrize("supervising", [False, True])
@@ -575,7 +570,11 @@ def test_delayed_uphill_slew_keeps_absolute_stop(supervising: bool) -> None:
         if t.role.reason:
             break
     assert t.role.reason == "reverse_no_progress"
-    assert 3_400_000_000 <= t.now - t.plan.since < 3_400_000_000 + STEP
+    assert (
+        t.plan.effective_since
+        and 750_000_000 <= t.now - t.plan.effective_since < 750_000_000 + STEP
+    )
+    assert t.now - t.plan.since <= 3_400_000_000 + STEP
 
 
 def test_departure_from_registered_pose() -> None:
@@ -745,7 +744,7 @@ def test_close_breakaway(supervising: bool, moved: bool) -> None:
     t.frame()
     t.frame()
     assert t.plan.target == 2.95
-    for i in range(1, 38):
+    for i in range(1, 36):
         v = min(2.95, i * 0.08)
         t.status.update(
             phase="running",
