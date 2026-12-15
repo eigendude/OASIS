@@ -27,16 +27,38 @@ from oasis_control.train.reposition import View
 class SideView(LapView):
     rear: int | None = None
     confidence: float = 0.0
+    lip: bool = False
 
     def _point(self, m: dict[str, Any], locked: bool) -> str:
         x, y, score = m.get("side_x"), m.get("side_dy"), m.get("side_score")
         self.rear = None
+        # The registered side patch slopes down on the right side of the
+        # bridge. Pair its height with the horizontal position. R19 stopped
+        # with the rear outside the crop and the lower leading rail at 284.
+        lip = (
+            type(x) is int
+            and 317 <= x <= 325
+            and type(y) is int
+            and 9 <= y <= 13
+            and type(score) in (int, float)
+            and 0.83 <= score <= 1
+            and 5 <= m["side_mm"] <= 10
+            and m.get("return_x") is None
+        )
+        on_path = (
+            self.lip
+            and locked
+            and type(x) is int
+            and 80 <= x <= 328
+            and type(y) is int
+            and 5 <= y <= 13
+        )
         if not (
             m.get("rail_version") == 1
             and type(x) is int
             and 80 <= x <= 425
             and type(y) is int
-            and abs(y) <= 8
+            and (on_path if self.lip and locked else (abs(y) <= 8 or lip))
             and score is not None
             and type(score) in (float, int)
             and 0.60 <= score <= 1
@@ -47,7 +69,9 @@ class SideView(LapView):
         # When the rear is outside the crop, require the lower front
         # rail and body to agree throughout the stationary observation.
         front = m.get("front_x")
-        if (
+        if not locked:
+            self.lip = lip
+        if (lip and type(front) is int and 33 <= x - front <= 43) or (
             398 <= x <= 425
             and 37 <= m["side_mm"] <= 48
             and score >= 0.83
@@ -94,6 +118,8 @@ class CoveredStep(BridgeApproach):
             self.view.deep_since > 0
             and self.view.stamp - self.view.deep_since >= REST_NS
         )
+        if self.view.lip and not self.breakaway:
+            return "initial_position_outside_view"
         if not self.breakaway and not (
             328 <= self.view.x <= 342
             and 7 <= self.view.mm <= 18

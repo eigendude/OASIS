@@ -220,6 +220,8 @@ class Flying(Lap):
         self.last_witness: int = 0
         self.unconfirmed_board: int = 0
         self.disputed: int = 0
+        self.flash: int = 0
+        self.renewed: int = 0
 
     @property
     def count(self) -> int:
@@ -435,7 +437,17 @@ class Flying(Lap):
         # L28 flashed clear one exposure before optical transfer, L21
         # during it. Allow one disputed sample with witnessed motion.
         # A second clear, lost landmark or lost flow still stops traction.
-        if self.disputed:
+        if self.flash and not self.verified:
+            # Only one isolated clear *after* a witnessed edge can be a
+            # corner flash. Keep the original edge and require renewed
+            # stable cover on the same continuous optical transfer.
+            if visible and board_ns != self.flash:
+                return "unstable_crossing"
+            if not visible and board_ns > self.flash and not self.renewed:
+                if board_ns - self.flash >= FRESH_NS:
+                    return "unstable_crossing"
+                self.renewed = board_ns
+        elif self.disputed:
             if not visible:
                 self.disputed = 0
             elif board_ns != self.disputed:
@@ -446,9 +458,20 @@ class Flying(Lap):
             and not self.verified
             and (self.view.bridge or self.view.advancing_front())
         ):
-            self.disputed = board_ns
-            self.unknown = True
-            self._enter("disputed_edge", now)
+            if (
+                self.view.bridge
+                and self.samples >= MIN_FRAMES
+                and self.last - self.edge >= STABLE_NS
+                and 0 < board_ns - self.last < FRESH_NS
+            ):
+                self.flash = board_ns
+                self.samples = 0
+                self._enter("corner_flash", now)
+                self.events[-1].update(board_ns=board_ns, original_edge=self.edge)
+            else:
+                self.disputed = board_ns
+                self.unknown = True
+                self._enter("disputed_edge", now)
         if self.clear:
             if not visible:
                 return "unstable_departure"
@@ -467,13 +490,17 @@ class Flying(Lap):
                 self.route.shares.clear()
                 self.entered = self.last_progress = self.edge = self.clear = 0
                 self.verified = self.unknown = False
-                self.samples = self.last = 0
+                self.samples = self.last = self.flash = self.renewed = 0
                 self.cruise.reset()
                 self.trial += 1
                 self.exit_time = self.began = now
                 self.until = now + LAP_NS
                 return ""
-        elif visible and (not self.unknown or (self.verified and self.view.x <= 260)):
+        elif (
+            visible
+            and (not self.flash or self.verified)
+            and (not self.unknown or (self.verified and self.view.x <= 260))
+        ):
             # Earlier launches cleared at rear x near 205. Never count
             # flicker during the transfer as a new departure.
             if not self.verified or not self.view.trailing or self.view.x > 260:
@@ -485,7 +512,11 @@ class Flying(Lap):
                 self.events[-1]["board_ns"] = board_ns
         else:
             self._confirmed_clear(False, board_ns)
-            if not self.unknown and board_ns > self.last:
+            if (
+                not visible
+                and not self.unknown
+                and board_ns > max(self.last, self.flash)
+            ):
                 self.last = board_ns
                 self.samples += 1
 
@@ -505,7 +536,11 @@ class Flying(Lap):
             not self.verified
             and (
                 self.unknown
-                or (self.samples >= MIN_FRAMES and self.last - self.edge >= STABLE_NS)
+                or (
+                    self.samples >= MIN_FRAMES
+                    and (not self.flash or self.renewed > self.flash)
+                    and self.last - (self.renewed or self.edge) >= STABLE_NS
+                )
             )
             and self.view.start_x - self.view.x >= 8
         ):

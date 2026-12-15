@@ -844,3 +844,43 @@ def test_flying_pace(supervisor: bool, target: int) -> None:
         if t.plan.hold:
             break
     assert not t.role.reason and t.plan.count == 3 and t.plan.target == 0
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("fault", ["", "repeat", "second", "lost"])
+def test_established_edge_corner_flash(supervisor: bool, fault: str) -> None:
+    t = Flight(supervisor)
+    t.leave()
+    t.enter(379)
+    first = t.plan.edge
+    for _ in range(2):
+        t.cruise()
+    assert t.plan.samples >= 3
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.cruise()
+    assert t.plan.flash and not t.plan.count
+    if fault == "repeat":
+        t.frame()
+        assert t.role.reason == "unstable_crossing"
+        return
+    t.data[topics.CHECKERBOARD]["data"] = False
+    t.cruise()
+    assert not t.plan.count and t.plan.samples == 1
+    if fault == "second":
+        t.data[topics.CHECKERBOARD]["data"] = True
+        t.frame()
+        assert t.role.reason == "unstable_crossing"
+        return
+    if fault == "lost":
+        t.shift = 0
+        t.frame()
+        assert t.role.reason == "crossing_flow_lost"
+        return
+    for _ in range(4):
+        t.cruise()
+    for x in (540, 520, 500):
+        t.end = x
+        t.cruise()
+    assert t.plan.verified and t.plan.count == 1 and t.plan.score.previous == first
+    t.depart()
+    assert not t.plan.flash and not t.plan.renewed

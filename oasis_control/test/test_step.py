@@ -149,3 +149,25 @@ def test_covered_breakaway(supervisor: bool, case: str) -> None:
         t.frame()
         assert not pickup.verified and not pickup.loss
         assert not t.role.reason and step.hold
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("front", [284, 325, None])
+def test_lip_requires_both_landmarks(supervisor: bool, front: int | None) -> None:
+    t = Flight(supervisor)
+    step = CoveredStep("camera")
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, step)
+    t.plan = step  # type: ignore[assignment]
+    t.front, t.rear = front, None
+    t.extra = {"side_x": 321, "side_mm": 7.48, "side_score": 0.88, "side_dy": 11}
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    if front != 284:
+        assert t.role.reason == "initial_position_outside_view" and not step.began
+        return
+    assert step.target == 2.95 and not t.role.reason
+    t.extra["side_dy"] = 22
+    t.frame()
+    assert t.role.reason == "edge_lost"
