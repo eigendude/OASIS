@@ -131,3 +131,17 @@ def test_tilt_uses_original_grid_origin_and_rejects_wrong_rows() -> None:
     shifted[:203] = 90
     with pytest.raises(ValueError, match="Ambiguous row"):
         SideView.calibrate(camera, shifted, tilted_from=reference)
+
+
+def test_translation_needs_independent_bottom_corners() -> None:
+    camera, board = calibration()
+    reference = SideView.calibrate(camera, board)
+    # Cover only the lower left. A 16 mm translation is too large for
+    # the prior pose to uniquely identify the first four detected rows.
+    moved = np.roll(board, 16, axis=1)
+    moved[278:, :336] = 90
+    current = SideView.calibrate(camera, moved, tilted_from=reference)
+    assert current.camera_from_board[0, 3] == pytest.approx(16, abs=1)
+    moved[278:, :] = 90
+    with pytest.raises(ValueError, match="Ambiguous row"):
+        SideView.calibrate(camera, moved, tilted_from=reference)

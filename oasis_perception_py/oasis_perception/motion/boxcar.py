@@ -28,6 +28,36 @@ TRACK_MM: float = 185.0
 DEFAULT_FACE_MM: float = TRACK_MM + 2 * 8.0
 
 
+def _lower_grid(gray: np.ndarray, predicted: np.ndarray) -> bool:
+    """Verify the two omitted rows to the right of a partially hidden print."""
+    # Four rightmost corners in both rows. Require alternating saddle points
+    # close to the projection. A row shift can fit all 32 upper corners but
+    # cannot predict both remaining rows on the 9 by 7 print.
+    coords = predicted.reshape(6, 8, 2)[4:, 4:].reshape(-1, 2).astype(np.float32)
+    if not np.all((coords >= 10) & (coords < np.array(SIZE) - 10)):
+        return False
+    # The grid has at least 24 pixels per cell here. Use a quarter-cell
+    # radius and allow two pixels for lens residuals and pixel rounding.
+    refined: np.ndarray = cv2.cornerSubPix(
+        gray, coords.copy(), (6, 6), (-1, -1), (3, 30, 0.01)
+    )
+    if not np.all(np.linalg.norm(refined - coords, axis=1) <= 2):
+        return False
+    for index, (x, y) in enumerate(np.rint(refined).astype(int)):
+        values = [
+            np.median(gray[j - 2 : j + 3, i - 2 : i + 3])
+            for j in (y - 6, y + 6)
+            for i in (x - 6, x + 6)
+        ]
+        black = [values[0], values[3]]
+        white = [values[1], values[2]]
+        if (index // 4 + index % 4) % 2:
+            black, white = white, black
+        if max(black) >= min(white):
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class SideView:
     """Fixed camera pose for straight track parallel to the print."""
@@ -99,6 +129,7 @@ class SideView:
         points[:, :2] = (grid - grid.mean(axis=0)) * PITCH_MM
         # Keep the origin of the full print. A cropped grid has a different
         # centroid, and the fit residual cannot detect an integer row shift.
+        full_grid = points
         points = points[: len(corners)]
         rotation: np.ndarray
         shift: np.ndarray
@@ -126,7 +157,12 @@ class SideView:
             if (
                 tilted_from.face_mm != face_mm
                 or not np.isfinite(center).all()
-                or np.linalg.norm(center - old_center) >= PITCH_MM / 2
+                or (
+                    np.linalg.norm(center - old_center) >= PITCH_MM / 2
+                    and not _lower_grid(
+                        gray, cv2.projectPoints(full_grid, rotation, shift, p, None)[0]
+                    )
+                )
             ):
                 raise ValueError("Ambiguous row registration after tilt")
         return cls(maps, np.linalg.inv(plane), error, distance, extrinsic, face_mm)
