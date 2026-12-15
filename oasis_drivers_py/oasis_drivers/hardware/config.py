@@ -372,3 +372,6 @@ class HostHardwareConfig:
 
     # Optional directly attached SSD1305 OLED display
     ssd1305_display: Ssd1305DisplayConfig | None = None
+
+    # ALSA card ID or Core Audio selector for the fixed microphone
+    microphone_card: str | None = None

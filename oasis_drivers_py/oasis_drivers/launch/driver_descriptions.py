@@ -198,6 +198,24 @@ class DriverDescriptions:
         )
 
     #
+    # Internal microphone
+    #
+
+    @staticmethod
+    def add_microphone(ld: LaunchDescription, host_id: str, card: str) -> None:
+        ld.add_action(
+            Node(
+                namespace=ROS_NAMESPACE,
+                package=PYTHON_PACKAGE_NAME,
+                executable="microphone",
+                name=f"microphone_{host_id}",
+                output="screen",
+                parameters=[{"card": card, "frame_id": f"{host_id}_microphone"}],
+                remappings=[("microphone", f"{host_id}/microphone")],
+            )
+        )
+
+    #
     # ACS37800 DC power meters
     #
 

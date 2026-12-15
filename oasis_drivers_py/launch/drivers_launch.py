@@ -41,6 +41,9 @@ def generate_launch_description() -> LaunchDescription:
     if config.HOST_ID in config.SMART_DISPLAY_ZONES:
         Drivers.add_display_server(ld, config.ZONE_ID)
 
+    if hardware.microphone_card is not None:
+        Drivers.add_microphone(ld, config.HOST_ID, hardware.microphone_card)
+
     if config.ZONE_ID in config.CAMERA_ZONES:
         for camera in hardware.cameras:
             # The perception service owns the Kinect and its consumers together

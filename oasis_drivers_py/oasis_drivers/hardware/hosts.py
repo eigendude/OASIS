@@ -119,7 +119,7 @@ def get_host_hardware_config(
                     image_size=DEFAULT_IMAGE_SIZE,
                     video_device="/dev/video0",
                 ),
-            )
+            ),
         )
     if host_id == "falcon":
         return HostHardwareConfig(
