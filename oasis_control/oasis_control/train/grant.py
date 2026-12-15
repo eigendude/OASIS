@@ -166,6 +166,7 @@ def _purpose(line: str, experiment: str) -> str:
     from oasis_control.train.lap import UPHILL_PEAK_A
     from oasis_control.train.reposition import FORWARD
     from oasis_control.train.reposition import LEG_NS
+    from oasis_control.train.reposition import PROGRESS_MM
 
     if experiment in ("flyby", "flying"):
         from oasis_control.train.flying import RETURNS
@@ -173,7 +174,10 @@ def _purpose(line: str, experiment: str) -> str:
         count: int = RETURNS if experiment == "flying" else 1
         return f"{experiment}-v1 covered forward {count} {FORWARD} {RUN_V} per-circuit {LAP_NS} {line}"
     if experiment == "covered_step":
-        return f"covered-step-v1 covered forward 1 {FORWARD} 75 {LEG_NS} {line}"
+        return (
+            f"covered-step-v2 covered forward 1 {FORWARD} 75 near {abs(LEFT_DOCK_V)} "
+            f"{BREAKAWAY_NS} {PLATEAU_NS} {PROGRESS_MM} {LEG_NS} {line}"
+        )
     if experiment == "wall_return":
         from oasis_control.train.wall import RETURN_NS
 
@@ -184,7 +188,6 @@ def _purpose(line: str, experiment: str) -> str:
                 f"dock-left-v3 clear reverse 1 {LEFT_DOCK_V} {BREAKAWAY_NS} {PLATEAU_NS} "
                 f"{TAPER_MM} {-CRUISE} {UPHILL_PEAK_A} {LEG_NS} {line}"
             )
-        from oasis_control.train.reposition import PROGRESS_MM
 
         return (
             f"dock-v3 clear forward 1 {FORWARD} near {abs(LEFT_DOCK_V)} "

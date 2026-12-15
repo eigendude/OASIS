@@ -49,3 +49,63 @@ def test_step(supervisor: bool, issue: str) -> None:
         assert step.hold and step.target == 0 and step.phase == "placed_stop"
     else:
         assert t.role.reason == issue
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize(
+    "case", ["unsupported", "stall", "progress", "offset", "occluded"]
+)
+def test_covered_breakaway(supervisor: bool, case: str) -> None:
+    from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+
+    t = Flight(supervisor)
+    step = CoveredStep("camera")
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, step)
+    t.plan = step  # type: ignore[assignment]
+    t.front = 399 if case == "offset" else 369
+    t.rear = None
+    t.extra = {
+        "side_x": 416,
+        "side_mm": 44.0,
+        "side_score": 0.86,
+        "side_dy": 3,
+        "front_supported": case != "unsupported",
+    }
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    if case in ("unsupported", "offset"):
+        assert t.role.reason == "initial_position_outside_view" and not step.began
+        return
+    assert step.target == 2.95
+    for i in range(1, 38):
+        v = min(2.95, i * 0.08)
+        t.status.update(
+            phase="running",
+            owner="autonomous",
+            requested_voltage=2.95,
+            limited_voltage=2.95,
+            ramped_voltage=v,
+            measured_voltage=max(0, v - 0.18),
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        t.frame()
+    assert not t.role.reason
+    if case == "stall":
+        t.frame()
+        t.frame()
+        assert t.role.reason == "forward_no_progress"
+        return
+    t.extra.update(side_x=405, side_mm=40.0)
+    t.frame()
+    assert not t.role.reason and step.target == 2.2
+    t.status.update(requested_voltage=2.2, limited_voltage=2.2)
+    for x in range(385, 263, -20):
+        t.extra.update(side_x=x, side_mm=40 - (405 - x) * 0.39)
+        if x == 265:
+            t.end = 598
+            t.extra["return_lower"] = case == "progress"
+        t.frame()
+    assert step.tapered and not step._allowed(2.95)
+    assert not t.role.reason and step.hold == (case == "progress")

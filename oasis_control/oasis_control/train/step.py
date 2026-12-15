@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from oasis_control.train.lap import Lap
+from oasis_control.train.lap import BridgeApproach
 from oasis_control.train.lap import LapView
+from oasis_control.train.reposition import REST_NS
 from oasis_control.train.reposition import STOP_NS
 from oasis_control.train.reposition import RoundTrip
 from oasis_control.train.reposition import View
@@ -31,23 +32,47 @@ class SideView(LapView):
         if not (
             m.get("rail_version") == 1
             and type(x) is int
-            and 80 <= x <= 365
+            and 80 <= x <= 425
             and type(y) is int
             and abs(y) <= 8
             and score is not None
             and type(score) in (float, int)
             and 0.60 <= score <= 1
         ):
+            self.deep_since = 0
             self.window.clear()
             return "edge_lost" if locked else ""
+        # When the rear is outside the crop, require the lower front
+        # rail and body to agree throughout the stationary observation.
+        front = m.get("front_x")
+        if (
+            405 <= x <= 425
+            and 39 <= m["side_mm"] <= 48
+            and score >= 0.83
+            and abs(y - 3) <= 5
+            and m.get("front_supported") is True
+            and type(front) is int
+            and 365 <= front < 400
+            and 38 <= x - front <= 60
+        ):
+            self.deep_since = self.deep_since or self.stamp
+        else:
+            self.deep_since = 0
         self.confidence = score
         rear = m.get("return_x")
-        if type(rear) is int and 320 <= rear - x <= 349 and 300 <= rear <= 565:
+        if (
+            type(rear) is int
+            and 320 <= rear - x <= 349
+            and (
+                300 <= rear <= 565
+                or (565 < rear <= 605 and m.get("return_lower") is True)
+            )
+        ):
             self.rear = rear
         return View._point(self, {"x": x, "mm": m["side_mm"]}, locked)
 
 
-class CoveredStep(Lap):
+class CoveredStep(BridgeApproach):
     """Reach an observable rear panel without clearing the board."""
 
     success = "docked"
@@ -62,7 +87,11 @@ class CoveredStep(Lap):
         self.events[-1].update(edge="side", rear=self.view.rear)
 
     def launch(self, now: int) -> str:
-        if not (
+        self.breakaway = (
+            self.view.deep_since > 0
+            and self.view.stamp - self.view.deep_since >= REST_NS
+        )
+        if not self.breakaway and not (
             328 <= self.view.x <= 342
             and 7 <= self.view.mm <= 18
             and self.view.confidence >= 0.83
@@ -71,7 +100,15 @@ class CoveredStep(Lap):
         issue = self._start_at_rest(now)
         if not issue:
             self.launched = self.began = now
-            self.events[-1].update(departure_limit_mm=75)
+            self.events[-1].update(
+                departure_limit_mm=75,
+                launch_v=self.goal,
+                adjustment=(
+                    "covered uphill breakaway"
+                    if self.breakaway
+                    else "ordinary correction"
+                ),
+            )
         return issue
 
     def observe(
@@ -81,6 +118,7 @@ class CoveredStep(Lap):
             return "unexpected_board"
         delta = self.origin - self.view.mm
         if not self.hold:
+            self._check_plateau(s, now)
             if delta > 75:
                 return "displacement_limit"
             if s["measured_voltage"] >= 1.5:

@@ -409,17 +409,11 @@ class DockView(LapView):
         return View._point(self, {"x": m["front_x"], "mm": m["front_mm"]}, locked)
 
 
-class Dock(Lap):
-    """Finish an interrupted approach. This can never earn a completed lap."""
-
-    success: str = "docked"
+class BridgeApproach(Lap):
+    """Bound the extra starting torque at the uphill lip for either board state."""
 
     def __init__(self, writer: str) -> None:
         super().__init__(writer)
-        self.start_clear = True
-        self.view = DockView(writer)
-        self.budget_mm: float = 0
-
         self.breakaway = False
         self.tapered = False
         self.plateau_until = 0
@@ -449,6 +443,26 @@ class Dock(Lap):
         ):
             return "forward_no_progress"
         return ""
+
+    def _check_plateau(self, s: dict[str, Any], now: int) -> None:
+        if (
+            self.breakaway
+            and s["ramped_voltage"] >= self.goal
+            and not self.plateau_until
+        ):
+            self.plateau_until = now + PLATEAU_NS
+
+
+class Dock(BridgeApproach):
+    """Finish an interrupted approach. This can never earn a completed lap."""
+
+    success: str = "docked"
+
+    def __init__(self, writer: str) -> None:
+        super().__init__(writer)
+        self.start_clear = True
+        self.view = DockView(writer)
+        self.budget_mm: float = 0
 
     def launch(self, now: int) -> str:
         # At registered row 394 the terminal x=300 sightline is -6.1 mm
@@ -500,12 +514,7 @@ class Dock(Lap):
             return "excessive_slew"
         if s["duty_cycle"]:
             self.active = True
-        if (
-            self.breakaway
-            and s["ramped_voltage"] >= self.goal
-            and not self.plateau_until
-        ):
-            self.plateau_until = now + PLATEAU_NS
+        self._check_plateau(s, now)
         if self.active and not s["requested_voltage"]:
             return "unexpected_zero"
         if not self.active and delta > PROGRESS_MM:
