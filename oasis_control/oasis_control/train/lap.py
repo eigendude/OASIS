@@ -464,6 +464,51 @@ TAPER_MM: int = 5
 UPHILL_PEAK_A: float = 0.46
 
 
+class LeftView(LapView):
+    """Use the visible end guard until the trailing panel is reacquired."""
+
+    def __init__(self, writer: str) -> None:
+        super().__init__(writer)
+        self.on_tip: bool = False
+        self.acquired: bool = False
+
+    def _point(self, m: dict[str, Any], locked: bool) -> str:
+        tip: Any = m.get("rear_tip_x")
+        mm: Any = m.get("rear_tip_mm")
+        panel: Any = m["x"]
+        if not locked and not self.acquired:
+            incoming: bool = panel is None and type(tip) is int and 43 <= tip <= 85
+            if incoming != self.on_tip:
+                self.window.clear()
+                self.on_tip = incoming
+        if not self.on_tip:
+            return super()._point(m, locked)
+        if (
+            m.get("rail_version") != 1
+            or type(tip) is not int
+            or not 40 <= tip <= 192
+            or type(mm) not in (int, float)
+            or not -125 <= mm <= -50
+            or abs(mm - (0.425 * (tip - 37) - 125)) > 3
+        ):
+            self.window.clear()
+            return "unverified_end_guard" if locked else ""
+        if locked and type(panel) is int and panel >= 100:
+            if (
+                not 32 <= tip - panel <= 42
+                or type(m["mm"]) not in (int, float)
+                or not abs(m["mm"] - mm) <= 2
+                or abs(tip - self.x) > 50
+            ):
+                return "guard_panel_disagreement"
+            self.on_tip = False
+            self.acquired = True
+            self.window.clear()
+            self.x = panel
+            return super()._point(m, locked)
+        return View._point(self, {"x": tip, "mm": mm}, locked)
+
+
 class LeftDock(Lap):
     """One rightward return from a witnessed left-side clearance."""
 
@@ -471,6 +516,7 @@ class LeftDock(Lap):
 
     def __init__(self, writer: str) -> None:
         super().__init__(writer)
+        self.view: LeftView = LeftView(writer)
         self.start_clear = True
         self.forward = False
         self.tapered: bool = False
@@ -505,6 +551,16 @@ class LeftDock(Lap):
     def launch(self, now: int) -> str:
         # A visible rear to the left of the board. In the registered view
         # the successful uphill stops had X near -13 mm. Abort at +15 mm.
+        if self.view.on_tip:
+            if not 43 <= self.view.x <= 85 or not -125 <= self.view.mm <= -100:
+                return "unknown_left_pose"
+            self.budget_mm = 110.0
+            issue: str = self._start_at_rest(now)
+            if not issue:
+                self.events[-1].update(
+                    edge="rear_guard", adjustment="reacquire side before board"
+                )
+            return issue
         if not 100 <= self.view.x <= 210 or not -95 <= self.view.mm <= -35:
             return "unknown_left_pose"
         self.budget_mm = min(110.0, 15 - self.view.mm)

@@ -43,6 +43,7 @@ class Circuit(Trial):
         super().__init__(supervisor)
         self.plan: Lap = Lap("camera")
         self.role = Clearance(supervisor, DRIVER, SUPERVISOR, self.now, self.plan)
+        self.guard: int | None = None
         self.rear: int | None = 270
         self.front: int | None = None
         self.supported: bool = False
@@ -62,8 +63,20 @@ class Circuit(Trial):
                     "fingerprint": stamp,
                     "rail_version": 1,
                     "x": self.rear,
-                    "mm": None if self.rear is None else self.rear * 0.4 - 120,
+                    "mm": (
+                        None
+                        if self.rear is None
+                        else (
+                            self.rear * 0.425 - 125
+                            if self.guard
+                            else self.rear * 0.4 - 120
+                        )
+                    ),
                     "front_x": self.front,
+                    "rear_tip_x": self.guard,
+                    "rear_tip_mm": (
+                        None if self.guard is None else 0.425 * (self.guard - 37) - 125
+                    ),
                     "exit_mm": -108,
                     "lower_corners": self.supported,
                     "front_mm": None if self.front is None else self.front * 0.4 - 120,
@@ -599,3 +612,54 @@ def test_deep_departure_requires_continuous_support_and_zone(supervisor: bool) -
     t.frame()
     t.frame()
     assert t.role.reason == "lap_pose_unknown"
+
+
+@pytest.mark.parametrize("supervise", [False, True])
+def test_clipped_dock_handoff(supervise: bool) -> None:
+    t = Circuit(supervise)
+    dock = LeftDock("camera")
+    t.plan = dock
+    t.role = Clearance(supervise, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.rear = None
+    t.guard = 49
+    t.data[topics.CHECKERBOARD]["data"] = True
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    assert dock.view.on_tip and dock.target == -2.95 and dock.budget_mm == 110.0
+    t.status.update(
+        phase="running",
+        owner="autonomous",
+        requested_voltage=-2.95,
+        limited_voltage=-2.95,
+        ramped_voltage=-0.01,
+        measured_voltage=0,
+        duty_cycle=-0.01 * MOTOR_DUTY_CYCLE_PER_VOLT,
+    )
+    for tip in (50, 78, 110, 145):
+        t.guard = tip
+        if tip == 145:
+            t.rear = 108
+        t.frame()
+        assert not t.role.reason
+    assert dock.view.acquired and not dock.view.on_tip
+    t.rear = None
+    t.frame()
+    assert t.role.reason == "edge_lost"
+
+
+@pytest.mark.parametrize("bad", [None, 150, 49])
+def test_lost_or_inconsistent_guard(bad: int | None) -> None:
+    view = LeftDock("camera").view
+    m: dict[str, object] = {
+        "x": None,
+        "mm": None,
+        "rail_version": 1,
+        "rear_tip_x": 49,
+        "rear_tip_mm": -120.0,
+    }
+    assert not view._point(m, False)
+    assert view.on_tip
+    m.update(rear_tip_x=bad, x=129, mm=-72.0)
+    assert view._point(m, True) in ("unverified_end_guard", "guard_panel_disagreement")

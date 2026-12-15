@@ -177,6 +177,49 @@ def lower_corners(
     return True
 
 
+def rear_tip(image: np.ndarray) -> int | None:
+    """Locate the narrow, sloping rear guard below the end of the yellow side."""
+    # In registered 640 x 480 Station images the tip crosses row 404.
+    p: np.ndarray = cv2.addWeighted(
+        image[280:412, :390, 1], 0.5, image[280:412, :390, 2], 0.5, 0, dtype=cv2.CV_32F
+    )
+    base: np.ndarray = p[120:129].mean(axis=0)
+    score: np.ndarray = base[8:-8] - 0.5 * (base[:-16] + base[16:])
+    x: int = 35 + int(score[27:221].argmax())
+    if (
+        score[x - 8] < 6
+        or base[x - 15 : x - 8].mean() > base[x] * 0.75
+        or base[x + 11 : x + 18].mean() > base[x] * 0.75
+    ):
+        return None
+    # The diagonal is steeper toward the crop. Require continuity
+    # through two independent higher bands.
+    for row, offset in ((374, round(15 - 0.043 * x)), (357, round(28 - 0.092 * x))):
+        line: np.ndarray = p[row - 284 : row - 275].mean(axis=0)
+        k: int = x + offset
+        peak: int = k - 6 + int(line[k - 6 : k + 7].argmax())
+        if (
+            line[peak]
+            - 0.5
+            * (line[peak + 19 : peak + 31].mean() + line[peak - 20 : peak - 11].mean())
+            < 2
+        ):
+            return None
+    # Distinguish the front rail by requiring body mass to the left.
+    lhs: np.ndarray = p[10:83, max(0, x - 70) : x - 12]
+    rhs: np.ndarray = p[10:83, x + 46 : x + 106]
+    if lhs.mean() < 2 * rhs.mean() + 0.5:
+        return None
+    # Average the guard ridge to reduce pixel quantization at rest.
+    support: np.ndarray = np.maximum(score[x - 11 : x - 4], 0)
+    return x + round(float(support @ np.arange(-3, 4)) / float(support.sum()))
+
+
+# Paired visible landmarks put the near guard 34–39 px to the right of
+# the end face in this registered view. Keep its source separate.
+TIP_OFFSET: int = 37
+
+
 class FlyingPanel(LapPanel):
     """Publish both end observations and inter-exposure optical evidence."""
 
@@ -190,12 +233,53 @@ class FlyingPanel(LapPanel):
         # Independent search at the right entrance. The ordinary departure
         # tracker remains seeded on the left after an exit.
         self.right: int = 520
+        self.tip: int | None = None
+        self.guard_start: bool = 43 <= seed <= 85
 
     def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
+        previous_x: int = self.x
         registered: np.ndarray = self.view.rectify(pixels)
         reading: dict[str, int | float | None] = self.landmarks(
             stamp, pixels, registered
         )
+        tip: int | None = rear_tip(registered)
+        reading["rear_tip_x"] = tip
+        reading["rear_tip_mm"] = (
+            self.view.panel_xyz(tip - TIP_OFFSET, PANEL_ROW)[0]
+            if tip is not None
+            else None
+        )
+        # For an explicitly seeded, clipped start, search for the stripe
+        # only where the guard predicts it. Never lock onto an inner handle.
+        if self.guard_start and tip is not None:
+            panel: int | None = locate(
+                registered, tip - TIP_OFFSET, verify_end=True, radius=5
+            )
+            reading.update(
+                x=panel,
+                mm=(
+                    self.view.panel_xyz(panel, PANEL_ROW)[0]
+                    if panel is not None
+                    else None
+                ),
+            )
+            if panel is not None and panel >= 100:
+                self.x = panel
+                self.guard_start = False
+        # During a departure only, transfer to a tip witnessed alongside
+        # the panel in the preceding exposure. Never bridge an empty image.
+        substitute: int | None = None
+        if self.tip is not None and tip is not None and 0 < self.tip - tip <= 50:
+            inferred: int = tip - TIP_OFFSET
+            if 35 <= inferred <= 145:
+                substitute = inferred
+        if (
+            reading["x"] is None
+            and substitute is not None
+            and 0 < previous_x - substitute <= 50
+        ):
+            self.x = substitute
+            reading.update(x=substitute, mm=reading["rear_tip_mm"], via_tip=True)
         edge = reading["x"]
         reading["lower_corners"] = type(edge) is int and lower_corners(
             registered, self.view.maps, edge
@@ -243,6 +327,22 @@ class FlyingPanel(LapPanel):
         reading["side_flow"] = shift is not None and method == "side_tiles"
         reading["rail_flow"] = shift is not None and method == "rail_and_tiles"
         rear: int | None = locate(registered, self.right, verify_end=True)
+        if (
+            rear is None
+            and substitute is not None
+            and 0 < self.right - substitute <= 50
+        ):
+            rear = substitute
+            reading["return_via_tip"] = True
+        self.tip = (
+            tip
+            if tip is not None
+            and any(
+                type(px) is int and abs(tip - px - TIP_OFFSET) <= 5
+                for px in (edge, rear)
+            )
+            else None
+        )
         if rear is None and self.right != 520:
             rear = locate(registered, 520, verify_end=True)
         self.right = rear if rear is not None else 520

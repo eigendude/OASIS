@@ -135,3 +135,19 @@ def test_narrow_rail_requires_recent_motion_and_image_support() -> None:
     assert narrow_step(image, 320, 0, 19) is None
     assert narrow_step(image, 305, 15, 19) is None
     assert narrow_step(np.zeros_like(image), 341, -21, 19) is None
+
+
+def test_rear_guard_requires_shape_and_side() -> None:
+    from oasis_perception.motion.flying import rear_tip
+
+    scene: np.ndarray = np.zeros((480, 640, 3), np.uint8)
+    assert rear_tip(scene) is None
+    for row in range(346, 412):
+        x: int = round(50 + (404 - row) * 0.42)
+        scene[row, x - 4 : x + 5, :] = 90
+    assert rear_tip(scene) is None
+    scene[290:356, :29] = 50
+    x_tip: int | None = rear_tip(scene)
+    assert x_tip is not None and abs(x_tip - 50) <= 2
+    scene[350:390, 35:] = 0
+    assert rear_tip(scene) is None

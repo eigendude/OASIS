@@ -34,7 +34,9 @@ def _stripe_continues(patch: np.ndarray) -> bool:
     return bool(level - profile[17:36].min() >= 6)
 
 
-def locate(image: np.ndarray, previous: int, *, verify_end: bool = False) -> int | None:
+def locate(
+    image: np.ndarray, previous: int, *, verify_end: bool = False, radius: int = SEARCH
+) -> int | None:
     """Return rectified x in pixels or no evidence for a weak/cropped edge."""
     # Average red and green around the upper yellow side, under coloured LEDs
     band: np.ndarray = image[EDGE_ROW - 6 : EDGE_ROW + 52, :, 1:].mean(axis=2)
@@ -44,7 +46,7 @@ def locate(image: np.ndarray, previous: int, *, verify_end: bool = False) -> int
     drop: np.ndarray = line[:-6] - line[6:]
     # Need at least 35 visible pixels to check both sides of the stripe
     indices: np.ndarray = np.arange(
-        max(35, previous - SEARCH), min(610, previous + SEARCH + 1)
+        max(35, previous - radius), min(610, previous + radius + 1)
     )
     # A highlight inside the panel can be brighter than its trailing edge.
     # Prefer relative contrast for separate candidates, with a noise floor

@@ -336,3 +336,27 @@ if it sat in a queue. A decision that already found stale data remains
 terminal. The two roles continue to check exact pairs, the 160 ms
 scan interval and the individual load limits. This rule applies only
 to local feeder readings. PS5 reports keep their independent checks.
+
+
+### Cropped left end after a departure
+
+On the registered Motor 01 boxcar, the foot of the trailing guard at row
+404 was 34–39 pixels to the right of the upper side corner when both
+were visible. Record the observed tip separately. Its side coordinate
+is an estimate from the 37 px offset and the side-plane projection.
+Never transfer this model to a different car or camera registration
+without checking the overlap. A continuous left departure can transfer
+from panel to guard only if they agreed on the preceding frame, both
+the tip and its inferred corner move left by at most 50 px, and the
+inferred corner remains within the observable crop. Preserve source
+exposures and the via_tip and return_via_tip flags.
+
+For a visible board and a witnessed stop at the left edge, seed the
+flying camera at the guard foot. Check that the body is on its left.
+Admit dock_left only with continuous evidence at x 43–85, projected
+side X −125 to −100 mm and the same fresh rest dwell. Use the same
+uphill launch and taper, time, current, wrong-direction and 110 mm
+travel stops. Require agreement with a newly observed panel corner to
+within 5 px and 2 mm before accepting the panel. Once transferred, lose
+that edge and both roles stop. A missing guard before transfer also
+stops the maneuver. Never count a recovery as a return crossing.
