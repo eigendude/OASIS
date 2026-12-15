@@ -534,3 +534,26 @@ def test_station_transients_are_local_to_uphill_dock() -> None:
         assert not dock.load_stop(a, stamp, station)
         assert not dock.load_stop(b, stamp, 0.17)
     assert dock.load_stop(a, 6, 0.45) == "lap_load_limit:" + a
+
+
+@pytest.mark.parametrize("supervising", [False, True])
+def test_delayed_uphill_slew_keeps_absolute_stop(supervising: bool) -> None:
+    t = left_start(supervising)
+    t.status.update(
+        phase="running",
+        owner="autonomous",
+        requested_voltage=-2.95,
+        limited_voltage=-2.95,
+    )
+    for i in range(1, 46):
+        v = -min(2.856, i * 0.075)
+        t.status.update(
+            ramped_voltage=v,
+            measured_voltage=0.9 * v,
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        t.frame()
+        if t.role.reason:
+            break
+    assert t.role.reason == "reverse_no_progress"
+    assert 3_400_000_000 <= t.now - t.plan.since < 3_400_000_000 + STEP

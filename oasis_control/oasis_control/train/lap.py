@@ -413,9 +413,12 @@ class Dock(Lap):
 
 
 # Use the Phase 2D uphill breakaway and taper. The two stronger starts
-# moved within 2.74 s. At 1 V/s allow just 150 ms beyond nominal ramp.
+# moved within 2.74 s. D02 reached only 2.856 V ramped in 3.1 s.
+# Allow up to 300 ms of dispatch and slew overhead. Limit a stationary
+# plateau from the first observed full ramp, even on a faster dispatch.
 LEFT_DOCK_V: float = REVERSE
-BREAKAWAY_NS: int = 3_100_000_000
+BREAKAWAY_NS: int = 3_400_000_000
+PLATEAU_NS: int = 150_000_000
 # Camera displacement in mm, beyond the 3 mm jitter allowance.
 TAPER_MM: int = 5
 # Phase 2D uphill travel showed one 454.7 mA Station scan. Round up
@@ -434,6 +437,7 @@ class LeftDock(Lap):
         self.forward = False
         self.tapered: bool = False
         self._elevated: int = 0
+        self._plateau_until: int = 0
         self.budget_mm: float = 0
 
     def _excess_load(self, topic: str, current: float) -> bool:
@@ -478,7 +482,11 @@ class LeftDock(Lap):
             self.loaded = self.loaded or s["measured_voltage"] <= -1.5
             if not visible and (delta < 5 or self.view.x < 215):
                 return "unexpected_board"
-            if now - self.since >= BREAKAWAY_NS:
+            if s["ramped_voltage"] <= self.goal and not self._plateau_until:
+                self._plateau_until = now + PLATEAU_NS
+            if now - self.since >= BREAKAWAY_NS or (
+                self._plateau_until and now >= self._plateau_until
+            ):
                 if delta < TAPER_MM:
                     return "reverse_no_progress"
                 if s["measured_voltage"] > -1.5:

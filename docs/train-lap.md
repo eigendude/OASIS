@@ -241,7 +241,9 @@ mode, paths and recording options as above. Use
 clients. The separate purpose record pins sign, writers and entry.
 The left approach uses the Phase 2D uphill profile of −2.95 V until
 5 mm of measured travel, then −2.45 V. Abort without that displacement
-by 3.1 seconds. A successful uphill return produced a 454.7 mA Station
+by 3.4 seconds from leg start or 150 ms from first reported full ramp,
+whichever comes first. The previous 3.1 s deadline stopped D02 at
+−2.856 V ramped. A successful uphill return produced a 454.7 mA Station
 sample. Only during this approach, stop immediately at 460 mA or on the
 fourth successive Station scan at or above 450 mA. Keep the far cutoff
 at 300 mA. These are experimental RMS thresholds. The bound remains

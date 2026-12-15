@@ -156,6 +156,7 @@ def _purpose(line: str, experiment: str) -> str:
     from oasis_control.train.lap import BREAKAWAY_NS
     from oasis_control.train.lap import LAP_NS
     from oasis_control.train.lap import LEFT_DOCK_V
+    from oasis_control.train.lap import PLATEAU_NS
     from oasis_control.train.lap import RUN_V
     from oasis_control.train.lap import TAPER_MM
     from oasis_control.train.lap import UPHILL_PEAK_A
@@ -170,7 +171,7 @@ def _purpose(line: str, experiment: str) -> str:
     if line.split()[6:7] == ["clear"]:
         if experiment == "dock_left":
             return (
-                f"dock-left-v2 clear reverse 1 {LEFT_DOCK_V} {BREAKAWAY_NS} "
+                f"dock-left-v3 clear reverse 1 {LEFT_DOCK_V} {BREAKAWAY_NS} {PLATEAU_NS} "
                 f"{TAPER_MM} {-CRUISE} {UPHILL_PEAK_A} {LEG_NS} {line}"
             )
         return f"dock-v2 clear forward 1 {FORWARD} {LEG_NS} {line}"

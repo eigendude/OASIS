@@ -45,6 +45,7 @@ from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.lap import LAP_NS
 from oasis_control.train.lap import LEFT_DOCK_V
+from oasis_control.train.lap import PLATEAU_NS
 from oasis_control.train.lap import RUN_V
 from oasis_control.train.lap import TAPER_MM
 from oasis_control.train.lap import UPHILL_PEAK_A
@@ -189,6 +190,7 @@ class ClearRecording:
                 cruise_v=-CRUISE,
                 taper_mm=TAPER_MM,
                 breakaway_ns=BREAKAWAY_NS,
+                plateau_ns=PLATEAU_NS,
                 station_peak_a=UPHILL_PEAK_A,
             )
         elif metadata["purpose"] in ("flyby", "flying"):
