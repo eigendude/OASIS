@@ -151,3 +151,18 @@ def test_rear_guard_requires_shape_and_side() -> None:
     assert x_tip is not None and abs(x_tip - 50) <= 2
     scene[350:390, 35:] = 0
     assert rear_tip(scene) is None
+
+
+def test_dim_panel_needs_both_faces_and_stripe() -> None:
+    from oasis_perception.motion.edge import locate
+
+    for x in (96, 160, 240, 295):
+        frame = np.zeros((480, 640, 3), np.uint8)
+        frame[:, :, 0] = 65
+        frame[275:317, :x, 2] = 14
+        assert locate(frame, x + 20, verify_end=True) is None
+        frame[349:380, :x, 2] = 9
+        edge = locate(frame, x + 20, verify_end=True)
+        assert edge is not None and abs(edge - x) <= 2
+        frame[317:349, :x, 2] = 12
+        assert locate(frame, x + 20, verify_end=True) is None

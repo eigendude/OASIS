@@ -179,7 +179,11 @@ class Handoff:
             and all(
                 m.get("rail_version") == 1
                 and Departure.plan(
-                    m["x"], m["mm"], m["exit_mm"], m.get("lower_corners") is True
+                    m["x"],
+                    m["mm"],
+                    m["exit_mm"],
+                    m.get("lower_corners") is True,
+                    m.get("left_cell_overlap_mm"),
                 )
                 for m in frames
             )

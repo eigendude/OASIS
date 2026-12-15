@@ -71,9 +71,13 @@ class LapView(View):
                 issue: str = super()._point(m, locked)
                 limit: Any = m.get("exit_mm")
                 self.plan = Departure.plan(
-                    m["x"], m["mm"], limit, m.get("lower_corners") is True
+                    m["x"],
+                    m["mm"],
+                    limit,
+                    m.get("lower_corners") is True,
+                    m.get("left_cell_overlap_mm"),
                 )
-                if self.plan and self.plan.deep:
+                if self.plan and (self.plan.deep or self.x < 245):
                     self.deep_since = self.deep_since or self.stamp
                 else:
                     self.deep_since = 0
@@ -222,7 +226,7 @@ class Lap(RoundTrip):
     def launch(self, now: int) -> str:
         plan = self.view.plan
         if plan is None or (
-            plan.deep
+            (plan.deep or self.view.x < 245)
             and (
                 not self.view.deep_since
                 or self.view.stamp - self.view.deep_since < REST_NS

@@ -29,9 +29,14 @@ class Departure:
 
     @classmethod
     def plan(
-        cls, x: int, start: float, destination: float, supported: bool
+        cls,
+        x: int,
+        start: float,
+        destination: float,
+        supported: bool,
+        overlap: float | None = None,
     ) -> Departure | None:
-        if type(x) is not int or not 245 <= x <= 605:
+        if type(x) is not int or not 230 <= x <= 605:
             return None
         if not all(
             type(v) in (int, float) and math.isfinite(v) for v in (start, destination)
@@ -39,6 +44,16 @@ class Departure:
             return None
         distance: float = start - destination
         if not -140 <= destination <= -85 or not 0 < distance <= 225:
+            return None
+        # Near the left column the board can flicker. Require a registered
+        # side plane crossing the sightline with margin for edge jitter.
+        if x < 245 and not (
+            type(overlap) in (int, float)
+            and overlap is not None
+            and 6 <= overlap <= 16
+            and -30 <= start <= -20
+            and 75 <= distance <= 95
+        ):
             return None
         deep: bool = x > 565 or distance > 200
         # An extended start needs the lower body corners, including valid

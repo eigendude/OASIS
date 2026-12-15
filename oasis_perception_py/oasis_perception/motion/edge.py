@@ -34,6 +34,45 @@ def _stripe_continues(patch: np.ndarray) -> bool:
     return bool(level - profile[17:36].min() >= 6)
 
 
+def _dim_panel(image: np.ndarray, previous: int, radius: int) -> int | None:
+    """Locate the end of both panels across a dark stripe under blue LEDs."""
+    # Keep this fallback inside the unobstructed portion of the registered
+    # departure path. Do not search an entry, a seam or an exterior handle.
+    lo: int = max(60, previous - radius)
+    hi: int = min(355, previous + radius + 1)
+    if hi <= lo:
+        return None
+    red: np.ndarray = image[275:383, :400, 2]
+    # Horizontal averaging alone can mistake a handle for the trailing
+    # edge. Require agreement above and below it and beneath the stripe.
+    profiles: list[np.ndarray] = []
+    for segment in (red[:20], red[23:41], red[78:103]):
+        line: np.ndarray = segment.mean(axis=0)
+        line = cv2.GaussianBlur(line[None, :], (13, 1), 2.5)[0]
+        profiles.append(line[:-12] - line[12:])
+    upper, middle, lower = profiles
+    score: np.ndarray = np.minimum(upper, middle)
+    x: int = lo + int(score[lo - 6 : hi - 6].argmax())
+    if score[x - 6] < 6 or lower[x - 14 : x + 7].max() < 4:
+        return None
+    # Average the two registered edge ridges across the same exposure.
+    # This reduces quantization jitter without introducing temporal lag.
+    offsets: np.ndarray = np.arange(-5, 6)
+    weights: np.ndarray = np.maximum((upper + middle)[x - 11 : x] * 0.5, 0)
+    x += round(float(offsets @ weights) / float(weights.sum()))
+    if not lo <= x < hi:
+        return None
+    # The end face tilts at the crop. Require the stripe bracketed by
+    # two real side panels, both ending against a darker background.
+    inside: np.ndarray = red[:, x - 32 : x - 10].mean(axis=1)
+    outside: np.ndarray = red[:, x + 17 : x + 31].mean(axis=1)
+    dark: float = float(inside[46:64].mean())
+    for band in (slice(0, 35), slice(78, 103)):
+        if inside[band].mean() - max(dark, outside[band].mean()) < 4:
+            return None
+    return x
+
+
 def locate(
     image: np.ndarray, previous: int, *, verify_end: bool = False, radius: int = SEARCH
 ) -> int | None:
@@ -100,6 +139,8 @@ def locate(
             )
             if min(stripe[8:15].mean(), stripe[49:56].mean()) - trough >= 6:
                 shifted = x
+    if shifted is None and verify_end:
+        return _dim_panel(image, previous, radius)
     return shifted
 
 

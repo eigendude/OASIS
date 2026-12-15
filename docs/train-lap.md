@@ -229,7 +229,15 @@ completion counts separate.
 
 Both roles compute the distance from the registered rear panel to the
 left exit on the same plane. Never carry a previous pixel's budget across
-a handoff or camera move. Require x 245–605, an exit between −140 and
+a handoff or camera move. For x 230–244 require 6–16 mm of observed
+overlap with the left cell sightline, a registered panel at −30 to −20 mm,
+75–95 mm to exit, and continuous support throughout the rest window.
+L24 lost that edge under blue LEDs while the detector still said covered.
+The fallback checks aligned ends above and below the stripe in one
+exposure. It never projects a prior edge into a missing frame. Require a
+stable hidden board before launch and distinct clear reports on departure.
+
+Otherwise require x 245–605, an exit between −140 and
 −85 mm, and a positive distance no longer than 225 mm. Above x 565 or
 200 mm, also require x 530–605, 185–225 mm of expected travel and
 continuous lower-corner support through the rest window. Check valid

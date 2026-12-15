@@ -43,6 +43,7 @@ class Circuit(Trial):
         super().__init__(supervisor)
         self.plan: Lap = Lap("camera")
         self.role = Clearance(supervisor, DRIVER, SUPERVISOR, self.now, self.plan)
+        self.overlap: float | None = None
         self.guard: int | None = None
         self.rear: int | None = 270
         self.front: int | None = None
@@ -79,6 +80,7 @@ class Circuit(Trial):
                     ),
                     "exit_mm": -108,
                     "lower_corners": self.supported,
+                    "left_cell_overlap_mm": self.overlap,
                     "front_mm": None if self.front is None else self.front * 0.4 - 120,
                 }
             )
@@ -688,3 +690,20 @@ def test_visible_partial_panel_and_guard_must_agree() -> None:
     m.update(x=105, mm=-80, rear_tip_x=143, rear_tip_mm=-79)
     assert not view._point(m, True)
     assert view.acquired and not view.on_tip
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize("overlap", [None, 3.0, 10.0, 99.0])
+def test_shallow_departure_geometry(supervisor: bool, overlap: float | None) -> None:
+    t = Circuit(supervisor)
+    t.rear = 240
+    t.overlap = overlap
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    if overlap == 10.0:
+        assert t.plan.began and t.plan.departure
+        assert t.plan.departure.allowance_mm < 100
+    else:
+        assert t.role.reason == "lap_pose_unknown"
