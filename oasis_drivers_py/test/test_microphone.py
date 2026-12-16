@@ -28,8 +28,8 @@ from oasis_drivers.audio.stream import pump
 from oasis_drivers.hardware.hosts import get_host_hardware_config
 
 
-def test_fixed_card_and_channel() -> None:
-    assert get_host_hardware_config("bar", "bar").microphone_card == "SB"
+def test_disabled_microphones_and_channel() -> None:
+    assert get_host_hardware_config("bar", "bar").microphone_card is None
     assert get_host_hardware_config("station", "station").microphone_card is None
     assert right_channel(bytes.fromhex("1234ffff abcd0080")) == bytes.fromhex(
         "ffff0080"

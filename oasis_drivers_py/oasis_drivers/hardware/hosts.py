@@ -112,7 +112,6 @@ def get_host_hardware_config(
         )
     if host_id in ("bar", "kitchen"):
         return HostHardwareConfig(
-            microphone_card="SB" if host_id == "bar" else None,
             cameras=(
                 CameraConfig(
                     implementation=CameraImplementation.V4L2,
