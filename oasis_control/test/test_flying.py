@@ -28,6 +28,7 @@ from oasis_control.traction.reservation import Intent
 from oasis_control.train import topics
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
+from oasis_control.train.cruise import open_segment
 from oasis_control.train.flying import Flying
 from oasis_control.train.flying import forecast
 from oasis_control.train.grant import Grant
@@ -1038,3 +1039,37 @@ def test_back_away_from_loaded_park(supervisor: bool, case: str) -> None:
     t.frame()
     assert not t.role.reason and plan.target == 2.2 and plan.forward
     assert plan.count == 0 and plan.origin == pytest.approx(77.2)
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_parked_frame_wait(supervisor: bool) -> None:
+    t = Flight(supervisor)
+    stamp = t.now - 257_500_000
+    t.role.observe(
+        Record(
+            MOTION,
+            t.now,
+            {"data": json.dumps({"stamp_ns": stamp, "fingerprint": 1})},
+            stamp + 112_500_000,
+            stamp + 117_400_000,
+            "camera",
+        ),
+        t.now,
+    )
+    assert t.plan.view.waiting and not t.role.reason
+    assert not t.plan.view.until and not t.plan.view.window
+    assert not t.role.tick(t.now)
+    for _ in range(35):
+        commands = t.frame()
+        if commands:
+            break
+    assert [request.operation for request in commands] == [
+        Operation.PERMIT if supervisor else Operation.ACQUIRE
+    ]
+    assert not t.plan.view.waiting and not t.role.reason
+
+
+def test_clearance_budget() -> None:
+    assert open_segment(1, 1_000_000_000, 1_099_000_000, 1)
+    assert not open_segment(1, 4_700_000_000, 4_799_000_000, 1)
+    assert not open_segment(1, 1_000_000_000, 1_099_000_000, 3)

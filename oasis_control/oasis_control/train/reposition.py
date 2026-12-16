@@ -68,11 +68,14 @@ class View:
         # Only a rolling flight may declare a temporary loss of vision.
         # Keep the actual exposure deadline even while no pose is usable.
         self.allow_delay: bool = False
+        self.waiting: bool = False
         self.lost_at: int = 0
         self.overlap_since: int = 0
         self.window: deque[tuple[int, int]] = deque()
 
-    def update(self, rec: Record, now: int, locked: bool) -> str:
+    def update(
+        self, rec: Record, now: int, locked: bool, *, pending: bool = False
+    ) -> str:
         try:
             m: dict[str, Any] = json.loads(rec.message["data"])
             stamp: int = m["stamp_ns"]
@@ -92,7 +95,18 @@ class View:
             ):
                 return "invalid_camera_stream"
             late = rec.received_ns - stamp >= FRESH_NS
-            if late or (locked and receipt - self.stamp >= FRESH_NS):
+            gap = self.stamp and receipt - self.stamp >= FRESH_NS
+            if pending and (late or gap):
+                self.overlap_since = 0
+                self.window.clear()
+                self.waiting = True
+                if late:
+                    # Preserve the original timestamp and identity, but never
+                    # turn a delayed frame into a pose or a fresh deadline.
+                    self.stamp, self.crc, self.until = stamp, crc, 0
+                    self.recording = False
+                    return ""
+            elif late or (locked and gap):
                 if not self.allow_delay:
                     return "invalid_camera_stream"
                 self.lost_at = self.lost_at or self.until

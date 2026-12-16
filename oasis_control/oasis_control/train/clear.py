@@ -253,7 +253,12 @@ class Clearance:
         if self.reason:
             return
         if self.plan and rec.topic == MOTION:
-            issue: str = self.plan.view.update(rec, now, bool(self.ready))
+            view = self.plan.view
+            pending = not self.start and not self.plan.active
+            issue: str = view.update(rec, now, bool(self.ready), pending=pending)
+            if pending and view.waiting and now < view.until and view.recording:
+                if self.plan.start_clear or view.still():
+                    view.waiting = False
             if issue:
                 self.stop(issue)
                 return
@@ -450,6 +455,8 @@ class Clearance:
                     ):
                         self.stop("recovery_pose_changed")
                         return
+                    if self.plan.view.waiting or self.plan.view.until <= now:
+                        return
                     reason: str = self.plan.launch(now)
                     if reason:
                         self.stop(reason)
@@ -511,7 +518,10 @@ class Clearance:
             self.stop(missing)
         if self.plan and self.epoch:
             issue: str = self.plan.expired(now)
-            if issue:
+            if issue == "camera_timeout" and not self.start and not self.plan.active:
+                self.plan.view.waiting = True
+                self.plan.view.window.clear()
+            elif issue:
                 self.stop(issue)
         if not self.plan and self.start and now - self.start >= MOVE_NS:
             self.stop("movement_timeout")
@@ -552,7 +562,11 @@ class Clearance:
                 )
                 return [Request(op, self.session)]
             return []
-        if self.plan and not self.epoch and now >= self.plan.view.until:
+        if (
+            self.plan
+            and not self.epoch
+            and (now >= self.plan.view.until or self.plan.view.waiting)
+        ):
             return []
         if missing or now < self.renew:
             return []

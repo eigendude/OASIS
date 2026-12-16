@@ -16,6 +16,7 @@ from typing import Any
 
 from oasis_control.train.cruise import RECOVERY_NS
 from oasis_control.train.cruise import CruiseProgress
+from oasis_control.train.cruise import open_segment
 from oasis_control.train.lap import LAP_NS
 from oasis_control.train.lap import RUN_V
 from oasis_control.train.lap import SECOND
@@ -302,6 +303,14 @@ class Flying(Lap):
                 return "vision_recovery_timeout"
             if not self.cruise.advancing(self.route.stage, now):
                 return "vision_progress_unverified"
+            if (
+                self.start_clear
+                or not self.exit_time
+                or not open_segment(
+                    self.exit_time, self.vision_lost, now, self.route.stage
+                )
+            ):
+                return "vision_clearance_unverified"
             if now < self.view.until:
                 self._vision_event("vision_restored", now)
                 self.view.lost_at = self.vision_lost = 0

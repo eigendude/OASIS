@@ -19,9 +19,26 @@ from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.reposition import LOAD_GAP_NS
 
 
-# Seven 10 Hz meter updates allow a missed 15 Hz picture to recover.
-# Start at expiration of the last usable exposure, not at callback time.
-RECOVERY_NS: int = 700_000_000
+# Total exposure age. Only the part beyond normal freshness is grace.
+MAX_EXPOSURE_NS: int = 350_000_000
+RECOVERY_NS: int = MAX_EXPOSURE_NS - FRESH_NS
+# Bound the open departure portion of S30 to half its nominal length.
+# This is a conservative study envelope, not instantaneous odometry.
+OPEN_MM: float = 1920.0
+SPEED_BOUND: float = 400.0
+# One full lease plus 50 mm coast (above L29's upper sampling bound).
+STOP_MM: float = SPEED_BOUND * FRESH_NS / 1e9 + 50.0
+
+
+def open_segment(exit_ns: int, last_until: int, now: int, stage: int) -> bool:
+    """Budget travel from verified exit, including the gap and stopping."""
+    exposure = last_until - FRESH_NS
+    if not exit_ns or stage not in (1, 2) or not exit_ns <= exposure <= now:
+        return False
+    remaining = OPEN_MM - SPEED_BOUND * (exposure - exit_ns) / 1e9
+    return SPEED_BOUND * (now - exposure) / 1e9 + STOP_MM < remaining
+
+
 # Three seconds covers the shallow final rise on the approach to Station.
 HISTORY_NS: int = 3_000_000_000
 

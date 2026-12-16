@@ -168,6 +168,7 @@ class Participant:
             REPOSITION_INPUTS if experiment != "clear" else REQUIRED
         )
         self.bend_watch = BendWatch()
+        self.waiting_vision = False
         # For pace trials Hallway may veto a loaded cruise, never clear a
         # fault, establish a crossing or extend a motion deadline.
         if experiment == "wall_return" or self.pace:
@@ -459,6 +460,20 @@ class Participant:
                 ),
                 now,
             )
+            if (
+                self.role.plan
+                and not self.role.start
+                and self.role.plan.view.waiting != self.waiting_vision
+            ):
+                self.waiting_vision = self.role.plan.view.waiting
+                self.event(
+                    "vision_wait" if self.waiting_vision else "vision_ready",
+                    condition=(
+                        "waiting for fresh vision"
+                        if self.waiting_vision
+                        else "fresh vision"
+                    ),
+                )
             if self.role.pickup and self.role.pickup.loss and not self.stopped:
                 self.stop(self.role.pickup.loss.reason)
                 return
