@@ -358,20 +358,28 @@ class Participant:
             min((d for _, d in self.decisions.values()), default=now + FRESH_NS),
         )
         evidence = role.inputs
-        for channel in (
+        # In L84 a late pass spent the budget on a newer stream while
+        # the older half of a received pair waited. Service the earliest
+        # expiring stream first. Do not backdate samples or extend leases.
+        channels = (
             topics.INPUT,
             topics.STATUS,
             topics.ADC,
             topics.CONDUCTOR,
             *topics.METERS,
-        ):
+        )
+        for channel in sorted(channels, key=lambda k: evidence.deadlines.get(k, 0)):
             now = time.monotonic_ns()
             if now >= cutoff or role.reason or self.stopped:
                 return
             until = evidence.deadlines.get(channel, 0)
-            if channel in topics.METERS:
+            if channel in topics.METERS and until <= min(
+                evidence.deadlines.get(m, 0) for m in topics.METERS
+            ):
                 until = min(until, evidence.paired_until)
-            if until - now <= 30_000_000:
+            # Leave time to drain a burst before the last poll. Prefer
+            # the missing half, not an extra scan on the leading side.
+            if until - now <= 100_000_000:
                 self._take(self.streams[channel])
 
     def _take_ready(self, index: int) -> bool:

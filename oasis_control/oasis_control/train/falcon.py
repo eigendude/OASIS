@@ -259,7 +259,10 @@ class FalconArcReturn(FalconReturn):
     """Observed forward recovery from the outer arc to the Station camera."""
 
     arc = True
-    seats = range(24, 29)
+    # L84 rested at index 29. Six archived transits from that seat
+    # reached 55 without skipping more than two indices. Keep the
+    # existing transfer window, progress checks and landing deadline.
+    seats = range(24, 30)
 
     def launch(self, now: int) -> str:
         issue = super().launch(now)

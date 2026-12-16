@@ -172,6 +172,12 @@ def test_registered_alternate_does_not_score_or_hide_stall(moving: bool) -> None
 
 
 def test_falcon_arc_coast_and_relaunch() -> None:
+    for seat in (26, 29):
+        _arc_relaunch(seat)
+    assert 30 not in FalconArcReturn.seats
+
+
+def _arc_relaunch(seat: int) -> None:
     p = FalconArcReturn("station", "writer")
     p.view.recording = True
     p.view.until = NOW + FRESH_NS
@@ -181,13 +187,13 @@ def test_falcon_arc_coast_and_relaunch() -> None:
         return p.wall_frame("writer", data, s, t, t)
 
     for i in range(-35, 1):
-        assert not see(i, 26)
+        assert not see(i, seat)
     assert not p.launch(NOW + 165_000_000)
     assert p.target == 2.2
     p.active = True
     for i in range(1, 6):
-        assert not see(i, 26 + i)
+        assert not see(i, seat + i)
     assert p._launch_progress()
     assert not see(2, 1)
-    assert p.current == 31
+    assert p.current == seat + 5
     assert see(6, 42) == "unexpected_motion"
