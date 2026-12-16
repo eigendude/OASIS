@@ -221,8 +221,22 @@ def main() -> None:
         if not camera:
             return
         stamp: int = msg.header.stamp.sec * NS + msg.header.stamp.nanosec
-        if stamp <= last or msg.header.frame_id != camera["frame"]:
+        if stamp <= 0 or stamp > receipt or msg.header.frame_id != camera["frame"]:
             raise ValueError("Unexpected camera frame or timestamp")
+        # Preserve reordered camera evidence off the live timeline.
+        # Never overwrite a prior exposure, advance optical flow, or
+        # terminate the tracking publisher on a retransmission.
+        if stamp <= last:
+            if isinstance(msg, CompressedImage):
+                original = bytes(msg.data)
+
+                def retain_late() -> None:
+                    target = root / "late"
+                    target.mkdir(exist_ok=True)
+                    (target / f"{stamp}-{receipt}.jpg").write_bytes(original)
+
+                archive.submit(retain_late)
+            return
         path: Path = root / f"{stamp}.jpg"
         pixels: np.ndarray
         payload: bytes | None = None
@@ -248,7 +262,7 @@ def main() -> None:
         line: str = ""
         remove: list[int] = []
         archive.check()
-        if tracker and motion:
+        if tracker and motion and decoded - stamp < 250_000_000:
             reading: dict[str, int | float | None] = tracker.sample(stamp, pixels)
             observed = time.time_ns()
             reading["recording"] = triggered
@@ -301,9 +315,9 @@ def main() -> None:
 
     def detection(msg: CheckerboardDetection, delivery: MessageInfo) -> None:
         nonlocal latest_result
-        latest_result = msg.header.stamp.sec * NS + msg.header.stamp.nanosec
+        stamp: int = msg.header.stamp.sec * NS + msg.header.stamp.nanosec
         receipt: int = time.time_ns()
-        stamp: int = latest_result
+        latest_result = max(latest_result, stamp)
 
         def persist() -> None:
             detections.write(json.dumps(message_to_ordereddict(msg)) + "\n")
