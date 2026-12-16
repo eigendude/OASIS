@@ -37,6 +37,7 @@ from oasis_control.train.wall import CurveReturn
 from oasis_control.train.wall import FinalTurnRelease
 from oasis_control.train.wall import FinalTurnReturn
 from oasis_control.train.wall import OutboundReturn
+from oasis_control.train.wall import SpacecraftReturn
 from oasis_control.train.wall import WallReturn
 
 
@@ -105,6 +106,14 @@ class Wall(Flight):
                 )
             if self.plan.last_turn:
                 payload.update(landmark="final-turn", y=501 + self.offset)
+            if self.plan.spacecraft:
+                payload["outbound"] = [
+                    self.x,
+                    round(500 + 0.15 * (1473 - self.x)),
+                    self.confidence,
+                    0.68,
+                    0.97,
+                ]
             if self.plan.outbound:
                 payload.update(
                     landmark="station-outbound",
@@ -803,3 +812,53 @@ def test_crossover(supervisor: bool, case: str) -> None:
                 "no_shift": "route_progress_uncertain",
             }[case]
         )
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize("x", [1460, 1473, 1488])
+def test_spacecraft_departure(supervisor: bool, x: int) -> None:
+    t = Wall(supervisor)
+    t.plan = SpacecraftReturn("camera", "hall")
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.x = x
+    t.start()
+    t.currents(0.153, 0.088)
+    for _ in range(12):
+        t.x -= 3
+        t.frame()
+        if t.role.reason or t.plan.exit_time:
+            break
+    assert not t.role.reason and t.plan.exit_time
+    assert t.x <= x - 20 and t.plan.advances >= 4
+    assert not t.plan.route.wall_departure
+
+
+def test_spacecraft_requires_a_unique_registered_return() -> None:
+    from oasis_control.train.wall import outbound_body, spacecraft_stop
+
+    role = dict(zero=True, segment=1, bridge_interruption=False, returns_ns=[67000])
+    result = dict(
+        released=True,
+        roles=dict(
+            test=dict(role, reason="camera_timeout"),
+            supervise=dict(role, reason="cancel"),
+        ),
+    )
+    assert spacecraft_stop(result)
+    for reason in (
+        "pickup_loss",
+        "manual_takeover",
+        "estop",
+        "high_load_no_progress",
+        "supervision_timeout",
+    ):
+        result["roles"]["test"]["reason"] = reason
+        assert not spacecraft_stop(result)
+    for sample in (
+        [1473, 501, 0.96, 0.91, 0.98],
+        [1473, 508, 0.95, 0.6, 0.99],
+        [1450, 503, 0.94, 0.6, 0.98],
+        [1474, 501, 0.96, 0.62, 0.85],
+    ):
+        with pytest.raises(ValueError):
+            outbound_body({"outbound": sample}, resting=True)

@@ -90,6 +90,62 @@ class BendWatch:
         )
 
 
+def spacecraft_stop(result: dict[str, Any]) -> bool:
+    """Only a released, co-witnessed outbound observation fault can rejoin."""
+    roles = result.get("roles", {})
+    if (
+        set(roles) != {"test", "supervise"}
+        or not result.get("released")
+        or result.get("parked")
+        or result.get("needs_nudge")
+    ):
+        return False
+    reasons = {s.get("reason") for s in roles.values()}
+    technical = {
+        "camera_timeout",
+        "vision_recovery_timeout",
+        "vision_progress_unverified",
+        "vision_clearance_unverified",
+        "invalid_time_or_source:/oasis/station/traction_status",
+    }
+    return bool(
+        reasons & technical
+        and reasons <= technical | {"withdraw", "cancel"}
+        and all(
+            s.get("zero")
+            and s.get("segment") == 1
+            and s.get("bridge_interruption") is False
+            for s in roles.values()
+        )
+        and roles["test"].get("returns_ns") == roles["supervise"].get("returns_ns")
+        and roles["test"].get("returns_ns")
+    )
+
+
+def outbound_body(
+    message: dict[str, Any], *, resting: bool = False
+) -> tuple[int, int, float, float]:
+    """Validate the L90 Hallway strip independently in each control role."""
+    sample = message.get("outbound")
+    if not isinstance(sample, list) or len(sample) != 5:
+        raise ValueError("Missing outbound body")
+    x, y, score, rival, tag = sample
+    if not (
+        type(x) is int
+        and type(y) is int
+        and 1430 <= x <= 1495
+        and abs(y - (500 + 0.15 * (1473 - x))) <= 2
+        and all(type(value) in (int, float) for value in (score, rival, tag))
+        and 0.84 <= score <= 1
+        and -1 <= rival <= 1
+        and score - rival >= 0.12
+        and 0.90 <= tag <= 1
+        and (not resting or 1460 <= x <= 1488 and score >= 0.90)
+    ):
+        raise ValueError("Ambiguous or unregistered outbound body")
+    return x, y, score, tag
+
+
 class WallReturn(Flying):
     """Start only from a registered Hallway position."""
 
@@ -100,6 +156,7 @@ class WallReturn(Flying):
     barrier: bool = False
     bend: bool = False
     outbound: bool = False
+    spacecraft: bool = False
     last_turn: bool = False
 
     def __init__(self, writer: str, hallway: str) -> None:
@@ -131,8 +188,11 @@ class WallReturn(Flying):
             stamp, crc = m["stamp_ns"], m["fingerprint"]
             if obsolete_exposure(stamp, self.stamp, wall):
                 return ""
-            x, y = m["x"], m["y"]
-            score, tag = m["match"], m["tag"]
+            if self.spacecraft:
+                x, y, score, tag = outbound_body(m, resting=not self.launched)
+            else:
+                x, y = m["x"], m["y"]
+                score, tag = m["match"], m["tag"]
             if (
                 type(x) is not int
                 or type(y) is not int
@@ -164,6 +224,8 @@ class WallReturn(Flying):
                 if m.get("landmark") != "final-turn" or not 1589 <= x <= 1634:
                     raise ValueError
                 row, tolerance, minimum = 501.0, 3, 0.69
+            elif self.spacecraft:
+                row, tolerance, minimum = 500 + 0.15 * (1473 - x), 2, 0.84
             elif self.outbound:
                 if m.get("landmark") != "station-outbound" or not 1380 <= x <= 1418:
                     raise ValueError
@@ -224,6 +286,7 @@ class WallReturn(Flying):
             or (self.apex and x == 560 and abs(y - 1519) <= 1 and score >= 0.93)
             or (self.barrier and 1089 <= x <= 1095 and score >= 0.92)
             or (self.last_turn and 1608 <= x <= 1612 and score >= 0.88)
+            or self.spacecraft
             or (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
             or (self.bend and 1295 <= x <= 1301)
             or 1007 <= x <= 1017
@@ -274,7 +337,7 @@ class WallReturn(Flying):
                 self.required_px = 1626 - self.anchor
         elif self.outbound:
             self.mission = True
-            self.required_px = self.anchor - 1394
+            self.required_px = 20 if self.spacecraft else self.anchor - 1394
         elif self.anchor < 600:
             self.required_px = 50
         self._begin(now)
@@ -540,6 +603,12 @@ class OutboundReturn(WallReturn):
     """One forward circuit from the exposed guard on the outbound straight."""
 
     outbound = True
+
+
+class SpacecraftReturn(OutboundReturn):
+    """Forward through the exposed strip after a verified segment-one stop."""
+
+    spacecraft = True
 
 
 class CurveReturn(WallReturn):

@@ -93,6 +93,7 @@ from oasis_control.train.wall import CurveReturn
 from oasis_control.train.wall import FinalTurnRelease
 from oasis_control.train.wall import FinalTurnReturn
 from oasis_control.train.wall import OutboundReturn
+from oasis_control.train.wall import SpacecraftReturn
 from oasis_control.train.wall import WallReturn
 from oasis_msgs.msg import TractionStatus
 
@@ -907,6 +908,8 @@ class Participant:
             )
             if os.environ.get("OASIS_TRAIN_CURVE") == "outbound":
                 recovery = OutboundReturn
+            elif os.environ.get("OASIS_TRAIN_CURVE") == "spacecraft":
+                recovery = SpacecraftReturn
             elif os.environ.get("OASIS_TRAIN_CURVE") == "final":
                 recovery = FinalTurnReturn
             elif os.environ.get("OASIS_TRAIN_CURVE") == "final-release":
