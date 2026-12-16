@@ -22,10 +22,10 @@ from pathlib import Path
 
 MIN_MV = 2420
 REFERENCE_MV = 2550
-# The prior cruise range ends at duty 59. The additional Motor 01
-# calibration points are discrete counts 60 and 61, below the 3 V grant.
+# The prior cruise range ends at duty 59. Motor 01 may transfer on the
+# departure straight through the final distinct count under the 3 V grant.
 MAX_MV = 2850
-ROLLING_MV: tuple[int, ...] = (2890, 2935)
+ROLLING_MV: tuple[int, ...] = (2890, 2935, 2980)
 CONSIST = "rebuilt reference boxcar"
 
 

@@ -1272,7 +1272,8 @@ def test_late_bursts_through_park(
 
 
 @pytest.mark.parametrize("supervisor", [False, True])
-def test_higher_setting_transitions(supervisor: bool) -> None:
+@pytest.mark.parametrize("steps", [(2890, 2935), (2935, 2980), (2980, 2627)])
+def test_higher_setting_transitions(supervisor: bool, steps: tuple[int, int]) -> None:
     class Timed(Flight):
         def cruise(self) -> None:
             v = self.plan.rolling_v
@@ -1288,7 +1289,7 @@ def test_higher_setting_transitions(supervisor: bool) -> None:
             assert not self.role.reason, self.role.reason
 
     t = Timed(supervisor)
-    model = Pace("01", 0, 2830, 2830, 0, 0, (2890, 2935))
+    model = Pace("01", 0, 2830, 2830, 0, 0, steps)
     t.plan = StationMission("camera", park_after=6, pace=model)
     t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
     t.start()
@@ -1296,7 +1297,8 @@ def test_higher_setting_transitions(supervisor: bool) -> None:
         t.rear = x
         t.data[topics.CHECKERBOARD]["data"] = x is None or x <= 180
         t.frame()
-    for number, v in enumerate((2.83, 2.89, 2.89, 2.935, 2.935), 1):
+    a, b = (mv / 1000 for mv in steps)
+    for number, v in enumerate((2.83, a, a, b, b), 1):
         t.cross()
         assert t.plan.count == number
         event = [e for e in t.plan.events if e["phase"] == "moving_return"][-1]
@@ -1306,4 +1308,8 @@ def test_higher_setting_transitions(supervisor: bool) -> None:
         t.frame()
         assert not t.role.reason
 
-    assert sum(e["phase"] == "rolling_step_verified" for e in t.plan.events) == 2
+    assert [
+        e["pwm"] for e in t.plan.events if e["phase"] == "rolling_step_verified"
+    ] == [
+        int(mv / 1000 * MOTOR_DUTY_CYCLE_PER_VOLT * 1023) for mv in steps if mv > 2850
+    ]
