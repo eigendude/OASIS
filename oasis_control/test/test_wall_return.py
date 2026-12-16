@@ -617,6 +617,14 @@ def test_final_turn(supervisor: bool, case: str) -> None:
             break
     if case == "exit":
         assert t.plan.exit_time and t.plan.route.stage == 4 and t.plan.target == 2.55
+        # R32 handed off 0.3 s before the 11 s approach deadline.
+        deadline = t.plan.exit_time + 11_000_000_000
+        t.plan.view.until = deadline + 250_000_000
+        assert t.plan.expired(deadline) == "approach_timeout"
+        t.plan.verified = True
+        t.plan.last_progress = deadline - 300_000_000
+        assert not t.plan.expired(deadline)
+        assert t.plan.expired(deadline + 200_000_000) == "crossing_no_progress"
     else:
         assert (
             t.role.reason

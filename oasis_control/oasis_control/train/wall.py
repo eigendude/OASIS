@@ -305,7 +305,9 @@ class WallReturn(Flying):
         if self.last_turn:
             if elapsed >= 2 * SECOND and self.route.stage != 4:
                 return "route_progress_uncertain"
-            if elapsed >= 11 * SECOND and not self.entered:
+            # Flying clears entered after a verified optical handoff.
+            # At that point the crossing and stop deadlines own progress.
+            if elapsed >= 11 * SECOND and not (self.entered or self.verified):
                 return "approach_timeout"
             return ""
         if self.outbound:
