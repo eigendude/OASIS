@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from oasis_control.train.coverage import Coverage
 from oasis_control.train.cruise import RECOVERY_NS
 from oasis_control.train.cruise import CruiseProgress
 from oasis_control.train.cruise import open_segment
@@ -216,6 +217,7 @@ class Flying(Lap):
         self.last_progress: int = 0
         self.progress_x: int = 0
         self.cruise = CruiseProgress()
+        self.coverage = Coverage()
         self.vision_lost: int = 0
         self.unknown: bool = False
         self.last_witness: int = 0
@@ -309,10 +311,13 @@ class Flying(Lap):
                 self._vision_event("vision_unavailable", now)
             if now - self.vision_lost >= RECOVERY_NS:
                 return "vision_recovery_timeout"
-            if not self.cruise.advancing(self.route.stage, now):
+            if now >= self.coverage.fallback_until and not self.cruise.advancing(
+                self.route.stage, now
+            ):
                 return "vision_progress_unverified"
             if (
                 self.start_clear
+                or self.rolling_v > 2.65
                 or not self.exit_time
                 or not open_segment(
                     self.exit_time, self.vision_lost, now, self.route.stage

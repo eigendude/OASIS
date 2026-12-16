@@ -30,6 +30,7 @@ from std_msgs.msg import String
 
 from oasis_control.ros.train_topics import capture_topics
 from oasis_control.train.clear import COMMAND
+from oasis_control.train.falcon import FALCON
 from oasis_control.train.record import Record
 from oasis_control.train.record import encode
 from oasis_control.train.reposition import MOTION
@@ -51,6 +52,7 @@ class TrainBag:
         experiment: bool = False,
         motion: bool = False,
         wall: bool = False,
+        falcon: bool = False,
     ) -> None:
         self.writer: rosbag2_py.SequentialWriter = rosbag2_py.SequentialWriter()
         self.writer.open(
@@ -67,6 +69,8 @@ class TrainBag:
             self.topics[COMMAND] = "oasis_msgs/msg/TractionCommand"
         if motion:
             self.topics[MOTION] = "std_msgs/msg/String"
+        if falcon:
+            self.topics[FALCON] = "std_msgs/msg/String"
         if wall:
             self.topics[WALL] = "std_msgs/msg/String"
         self.counts: dict[str, int] = dict.fromkeys(self.topics, 0)
@@ -136,7 +140,7 @@ def read_bag(path: Path) -> Iterator[Record]:
                     yield pending
                 if topic == COMMAND and topic not in classes:
                     classes[COMMAND] = get_message("oasis_msgs/msg/TractionCommand")
-                if topic in (MOTION, WALL):
+                if topic in (MOTION, WALL, FALCON):
                     classes[topic] = String
                 if topic == STATUS and topic not in classes:
                     raise RuntimeError("Rebuild oasis_msgs to read TractionStatus")

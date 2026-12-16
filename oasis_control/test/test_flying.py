@@ -770,7 +770,7 @@ def test_pace_identity_and_feedback(tmp_path: Path) -> None:
         dispatch("01", 1.3, None, tmp_path)
     assert dispatch("01", None, 2.65, tmp_path).initial == 2650
     with pytest.raises(ValueError):
-        dispatch("01", None, 2.651, tmp_path)
+        dispatch("01", None, 2.851, tmp_path)
     (tmp_path / "motor-02").mkdir()
     (tmp_path / "motor-02" / "profile.json").write_text(json.dumps(profile))
     with pytest.raises(ValueError):

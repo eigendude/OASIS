@@ -50,8 +50,10 @@ class Feeder:
     first: int = 0
     count: int = 0
 
-    def sample(self, stamp: int, current: float) -> str:
-        if self.stamp and not 0 < stamp - self.stamp <= LOAD_GAP_NS:
+    def sample(self, stamp: int, current: float, *, sparse: bool = False) -> str:
+        if self.stamp and not 0 < stamp - self.stamp <= (
+            350_000_000 if sparse else LOAD_GAP_NS
+        ):
             return "meter_discontinuity"
         self.stamp = stamp
         self.current = current

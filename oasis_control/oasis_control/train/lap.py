@@ -123,13 +123,25 @@ class Route:
         self.last_change: int = 0
         self.reference: float = 0.0
 
-    def sample(self, topic: str, stamp: int, current: float, cruising: bool) -> str:
+    def sample(
+        self,
+        topic: str,
+        stamp: int,
+        current: float,
+        cruising: bool,
+        *,
+        sparse: bool = False,
+    ) -> str:
         stream = self.pending[topic]
         if len(stream) >= 4:
             return "unpaired_scans"
         stream.append((stamp, current))
         left, right = (self.pending[t] for t in topics.METERS)
         while left and right:
+            if sparse and left[0][0] != right[0][0]:
+                (left if left[0][0] < right[0][0] else right).popleft()
+                self.shares.clear()
+                continue
             # Activation may bisect one physical scan. Discard that lone
             # half only before the first pair. Later gaps are faults.
             if not self.last and left[0][0] != right[0][0]:
@@ -140,7 +152,13 @@ class Route:
                 continue
             a, station = left.popleft()
             b, far = right.popleft()
-            if a != b or (self.last and not 0 < a - self.last <= LOAD_GAP_NS):
+            if sparse and self.last and a - self.last > LOAD_GAP_NS:
+                self.shares.clear()
+                self.idle = 0
+            if a != b or (
+                self.last
+                and not 0 < a - self.last <= (350_000_000 if sparse else LOAD_GAP_NS)
+            ):
                 return "meter_discontinuity"
             self.last = a
             self.scan = (a, station, far)
@@ -274,10 +292,19 @@ class Lap(RoundTrip):
     def load_stop(self, topic: str, stamp: int, current: float) -> str:
         if self.hold or not self.active:
             return ""
-        issue = self.feeders[topic].sample(stamp, current)
+        sparse = bool(
+            self.exit_time
+            and self.view.allow_delay
+            and self.view.away
+            and not self.entered
+            and not self.start_clear
+        )
+        issue = self.feeders[topic].sample(stamp, current, sparse=sparse)
         if issue:
             return issue
-        issue = self.route.sample(topic, stamp, current, bool(self.departed))
+        issue = self.route.sample(
+            topic, stamp, current, bool(self.departed), sparse=sparse
+        )
         if not self.loaded:
             self.route.idle = 0
         return issue

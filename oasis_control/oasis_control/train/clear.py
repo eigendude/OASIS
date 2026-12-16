@@ -43,8 +43,6 @@ MEASURED_LIMIT: float = 3.0
 RENEW_NS: int = 80_000_000
 # Bound positioning and standby separately to five minutes each
 WAIT_NS: int = 300_000_000_000
-# Power meters nominally update together at 10 Hz. Allow one scan of skew
-PAIR_NS: int = 100_000_000
 REQUIRED: tuple[str, ...] = (
     topics.STATUS,
     topics.INPUT,
@@ -79,7 +77,7 @@ class Evidence:
         self.status: dict[str, Any] = {}
         self.paired_until: int = 0
 
-    def observe(self, rec: Record, now: int) -> str:
+    def observe(self, rec: Record, now: int, *, covered: bool = False) -> str:
         topic: str = rec.topic
         data: dict[str, Any] = rec.message
         source: int = rec.source_ns or 0
@@ -99,7 +97,7 @@ class Evidence:
         ):
             return "invalid_time_or_source:" + topic
         previous: int = self.deadlines.get(topic, now + 1)
-        if now >= previous:
+        if now >= previous and not (covered and topic in (*topics.METERS, topics.ADC)):
             # A local meter, ADC or conductor report can be in the FIFO when the
             # callback runs. Require proof of delivery before the preceding
             # scan expired on both clocks. The current scan must still be
@@ -193,7 +191,7 @@ class Evidence:
             ):
                 return "invalid_meter:" + topic
             first, second = topics.METERS
-            if abs(self.stamps.get(first, 0) - self.stamps.get(second, 0)) <= PAIR_NS:
+            if self.stamps.get(first, 0) == self.stamps.get(second, 0):
                 self.paired_until = min(self.deadlines[first], self.deadlines[second])
         return ""
 
@@ -249,6 +247,35 @@ class Clearance:
     def stop(self, reason: str) -> None:
         self.reason = self.reason or reason
 
+    def _at_zero(self, now: int) -> bool:
+        s = self.inputs.status
+        return bool(
+            self.plan
+            and self.plan.batch
+            and not self.start
+            and s
+            and not s["duty_cycle"]
+            and not s["requested_voltage"]
+            and not s["ramped_voltage"]
+            and abs(s["measured_voltage"]) <= ZERO_VOLTS
+            and all(
+                now < self.inputs.deadlines.get(k, 0)
+                for k in REQUIRED
+                if k not in (*topics.METERS, topics.ADC)
+            )
+        )
+
+    def _coverage(self, now: int) -> str:
+        if self.start and isinstance(self.plan, StationMission) and self.plan.exit_time:
+            return self.plan.coverage.decide(
+                self.plan,
+                now,
+                self.inputs.deadlines,
+                self.inputs.paired_until,
+                self.inputs.status,
+            )
+        return self.inputs.missing(now)
+
     def observe(self, rec: Record, now: int) -> None:
         if self.reason:
             return
@@ -266,7 +293,14 @@ class Clearance:
                 self.stop(issue)
                 return
         else:
-            issue = self.inputs.observe(rec, now)
+            covered = self._at_zero(now)
+            if (
+                rec.topic in (*topics.METERS, topics.ADC)
+                and self.start
+                and now >= self.inputs.deadlines.get(rec.topic, 0)
+            ):
+                covered = not self._coverage(now)
+            issue = self.inputs.observe(rec, now, covered=covered)
         if issue:
             self.stop(issue)
             return
@@ -330,7 +364,7 @@ class Clearance:
                 if (
                     self.pickup
                     and rec.topic in topics.METERS
-                    and not self.inputs.missing(now)
+                    and now < self.inputs.paired_until
                 ):
                     mission = (
                         self.plan if isinstance(self.plan, StationMission) else None
@@ -388,6 +422,13 @@ class Clearance:
             and (status["requested_voltage"] or status["duty_cycle"])
         ):
             self.stop("unapproved_motion")
+            return
+        if (
+            self._at_zero(now)
+            and self.inputs.missing(now)
+            and self.inputs.clear
+            and not self.inputs.button
+        ):
             return
         resting: bool = bool(
             self.inputs.board.evidence(
@@ -524,11 +565,27 @@ class Clearance:
     def tick(self, now: int) -> list[Request]:
         s: dict[str, Any] = self.inputs.status
         missing: str = self.inputs.missing(now)
+        if self.start and isinstance(self.plan, StationMission) and self.plan.exit_time:
+            # Authority, output and board keep their own deadlines.
+            hard = next(
+                (
+                    "stale:" + k
+                    for k in REQUIRED
+                    if k not in (*topics.METERS, topics.ADC)
+                    and now >= self.inputs.deadlines.get(k, 0)
+                ),
+                "",
+            )
+            missing = hard or self._coverage(now)
         # Positioning is complete once the plan has launched
         if not self.start and now >= self.deadline:
             self.stop("positioning_timeout")
         if self.acquiring and not self.session and now >= self.acquire_by:
             self.stop("acquire_timeout")
+        if self.epoch and missing and self._at_zero(now):
+            # Renew the reservation at zero. Dispatch still requires all
+            # observations, including a new pair and a verified rest pose.
+            missing = ""
         if self.epoch and missing:
             self.stop(missing)
         if self.plan and self.epoch:

@@ -56,6 +56,8 @@ from oasis_control.train.clear import WAIT_NS
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.delivery import DecisionTrace
+from oasis_control.train.falcon import FALCON
+from oasis_control.train.falcon import FalconReturn
 from oasis_control.train.flying import Flying
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import mission_matches
@@ -176,7 +178,15 @@ class Participant:
         # For pace trials Hallway may veto a loaded cruise, never clear a
         # fault, establish a crossing or extend a motion deadline.
         if experiment == "wall_return" or self.pace:
-            self.required += (WALL,)
+            if (
+                os.getenv("OASIS_TRAIN_CURVE") == "falcon"
+                and experiment == "wall_return"
+            ):
+                self.required += (FALCON,)
+            else:
+                self.required += (WALL,)
+                if self.pace:
+                    self.required += (FALCON,)
         self.node: Node = node
         self.prefix: str = prefix
         self.last_board: int = 0
@@ -217,6 +227,7 @@ class Participant:
         )
         for topic, name in {
             **capture_topics(),
+            **({FALCON: "std_msgs/msg/String"} if FALCON in self.required else {}),
             **({WALL: "std_msgs/msg/String"} if WALL in self.required else {}),
             COMMAND: "oasis_msgs/msg/TractionCommand",
             **({MOTION: "std_msgs/msg/String"} if experiment != "clear" else {}),
@@ -367,6 +378,21 @@ class Participant:
             source: int = int(info.get("source_timestamp") or 0)
             gid: Any = info.get("publisher_gid")
             writer: str = bytes(gid["data"]).hex() if gid else ""
+            if topic == FALCON:
+                track = self.role.plan
+                if isinstance(track, FalconReturn) and not self.stopped:
+                    issue = track.wall_frame(writer, data["data"], source, wall, now)
+                    if issue:
+                        self.role.stop(issue)
+                elif (
+                    isinstance(track, StationMission)
+                    and track.exit_time
+                    and not self.stopped
+                ):
+                    track.coverage.optical(
+                        writer, data["data"], source, wall, now, track.exit_time
+                    )
+                return
             if topic == WALL:
                 track = self.role.plan
                 if isinstance(track, WallReturn) and not self.stopped:
@@ -685,8 +711,15 @@ class Participant:
         if self.experiment == "wall_return":
             cameras = [
                 bytes(p.endpoint_gid).hex()
-                for p in self.node.get_publishers_info_by_topic(self.prefix + WALL)
-                if p.node_name == "lap_hall_recorder"
+                for p in self.node.get_publishers_info_by_topic(
+                    self.prefix + (FALCON if FALCON in self.required else WALL)
+                )
+                if p.node_name
+                == (
+                    "registered_falcon_curve"
+                    if FALCON in self.required
+                    else "lap_hall_recorder"
+                )
             ]
             if len(cameras) != 1 or cameras[0] == fields[5]:
                 raise ValueError("Expected the dedicated Hallway source")
@@ -705,6 +738,8 @@ class Participant:
                 recovery = FinalTurnReturn
             elif os.environ.get("OASIS_TRAIN_CURVE") == "final-release":
                 recovery = FinalTurnRelease
+            if os.getenv("OASIS_TRAIN_CURVE") == "falcon":
+                recovery = FalconReturn
             plan = recovery(fields[5], cameras[0])
         elif self.experiment == "covered_step":
             plan = CoveredStep(fields[5])

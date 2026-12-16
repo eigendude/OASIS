@@ -44,6 +44,7 @@ from oasis_control.train.campaign import LAUNCH
 from oasis_control.train.clear import COMMAND
 from oasis_control.train.clear import MOVE_NS
 from oasis_control.train.clear import TARGET
+from oasis_control.train.falcon import FALCON
 from oasis_control.train.flying import RETURNS
 from oasis_control.train.incidents import Thresholds
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
@@ -143,7 +144,15 @@ def materialize(spool: Path, destination: Path, motion: bool) -> None:
             ).fetchone()
             is not None
         )
-    bag: TrainBag = TrainBag(destination, experiment=True, motion=motion, wall=wall)
+        falcon = (
+            source_db.execute(
+                "SELECT 1 FROM samples WHERE topic=? LIMIT 1", (FALCON,)
+            ).fetchone()
+            is not None
+        )
+    bag: TrainBag = TrainBag(
+        destination, experiment=True, motion=motion, wall=wall, falcon=falcon
+    )
     try:
         with closing(
             sqlite3.connect(spool.resolve().as_uri() + "?mode=ro", uri=True)
@@ -195,6 +204,8 @@ class ClearRecording:
         )
         if motion:
             self.settings["topics"][MOTION] = "std_msgs/msg/String"
+            if metadata["purpose"] in ("wall_return", "flying"):
+                self.settings["topics"][FALCON] = "std_msgs/msg/String"
             self.settings.update(
                 target_v=FORWARD, reverse_v=REVERSE, movement_limit_ns=LEG_NS
             )
