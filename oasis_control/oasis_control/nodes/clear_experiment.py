@@ -340,17 +340,16 @@ class Participant:
             # ROS dispatches one sample per ready entity per round. A busy
             # status stream can otherwise lag behind several slower feeds.
             # Under contention the first PS5 callback can use up 3 ms,
-            # limiting a 63 Hz stream to the loop rate. Allow one extra
-            # FIFO take within a 10 ms poll. Never coalesce button edges
+            # limiting a 63 Hz stream to the loop rate. A two-report cap
+            # cannot catch up after a 40 ms scheduling delay. Drain the
+            # FIFO within the same 10 ms poll. Never coalesce button edges
             # or change the source deadline to compensate for a backlog.
             start: int = time.monotonic_ns()
             receive(raw, info)
             stream: Subscription[Any] = self.streams[topic]
             with stream.handle:
-                for i in range(7):
-                    budget: int = (
-                        10_000_000 if i == 0 and topic == topics.INPUT else 3_000_000
-                    )
+                for _ in range(7):
+                    budget: int = 10_000_000 if topic == topics.INPUT else 3_000_000
                     if time.monotonic_ns() - start >= budget or (
                         self.role and self.role.reason and not self.stopped
                     ):
