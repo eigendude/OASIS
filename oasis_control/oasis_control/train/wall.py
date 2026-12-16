@@ -91,6 +91,7 @@ class WallReturn(Flying):
     """Start only from a registered Hallway position."""
 
     success = "docked"
+    barrier: bool = False
     bend: bool = False
     outbound: bool = False
     last_turn: bool = False
@@ -132,7 +133,11 @@ class WallReturn(Flying):
                 raise ValueError
             # In the overlap, bind the arc to the witnessed starting position.
             inside = inner_arc(self.anchor if self.launched else x)
-            if self.last_turn:
+            if self.barrier:
+                if m.get("landmark") != "yellow-barrier" or not 1085 <= x <= 1154:
+                    raise ValueError
+                row, tolerance, minimum = 619 - 0.19 * (x - 1092), 3, 0.80
+            elif self.last_turn:
                 if m.get("landmark") != "final-turn" or not 1589 <= x <= 1634:
                     raise ValueError
                 row, tolerance, minimum = 501.0, 3, 0.69
@@ -194,7 +199,8 @@ class WallReturn(Flying):
                 self.last_advance = now - (wall - stamp)
             self.high_water = max(travel, self.high_water)
         elif (
-            (self.last_turn and 1608 <= x <= 1612 and score >= 0.88)
+            (self.barrier and 1089 <= x <= 1095 and score >= 0.92)
+            or (self.last_turn and 1608 <= x <= 1612 and score >= 0.88)
             or (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
             or (self.bend and 1295 <= x <= 1301)
             or 1007 <= x <= 1017
@@ -235,7 +241,7 @@ class WallReturn(Flying):
             # departure. Preserve at least 16 px and four distinct advances.
             self.required_px = 690 - self.anchor if self.mission else 40
             if self.bend:
-                self.required_px = 1314 - self.anchor
+                self.required_px = (1124 if self.barrier else 1314) - self.anchor
             if self.last_turn:
                 self.required_px = 1626 - self.anchor
         elif self.outbound:
@@ -427,6 +433,18 @@ class WallReturn(Flying):
             self._enter("wall_exit", now)
             self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
         return ""
+
+
+class BarrierReturn(WallReturn):
+    """Forward only. The next loaded trough is the registered return bend."""
+
+    barrier = True
+    bend = True
+
+    def launch(self, now: int) -> str:
+        if not 1089 <= self.current <= 1095:
+            return "barrier_unverified"
+        return super().launch(now)
 
 
 class FinalTurnReturn(WallReturn):

@@ -81,6 +81,7 @@ from oasis_control.train.reposition import REVERSE
 from oasis_control.train.reposition import RoundTrip
 from oasis_control.train.step import CoveredStep
 from oasis_control.train.wall import WALL
+from oasis_control.train.wall import BarrierReturn
 from oasis_control.train.wall import BendReturn
 from oasis_control.train.wall import BendWatch
 from oasis_control.train.wall import CurveReturn
@@ -739,6 +740,8 @@ class Participant:
                 recovery = FinalTurnRelease
             if os.getenv("OASIS_TRAIN_CURVE") == "falcon":
                 recovery = FalconReturn
+            elif os.getenv("OASIS_TRAIN_CURVE") == "barrier":
+                recovery = BarrierReturn
             plan = recovery(fields[5], cameras[0])
         elif self.experiment == "covered_step":
             plan = CoveredStep(fields[5])
