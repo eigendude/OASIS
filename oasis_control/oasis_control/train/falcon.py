@@ -18,6 +18,7 @@ from typing import Any
 from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train.bridge_load import PROGRESS_NS
 from oasis_control.train.coverage import arc_index
+from oasis_control.train.coverage import return_body_matches
 from oasis_control.train.flying import Flying
 from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.lap import RUN_V
@@ -264,7 +265,9 @@ class FalconArcReturn(FalconReturn):
     # existing transfer window, progress checks and landing deadline.
     # At 56, six passes first showed a Station rail at 65–66. Never
     # generalize that separate landing to the intervening blind poses.
-    seats = (*range(24, 31), 56)
+    # R66 coasted to 64. First Station rail at 65–66, then full
+    # progress at 68 still precedes the hard handoff boundary at 70.
+    seats = (*range(24, 31), 56, 64)
 
     def rest_ready(self, now: int) -> bool:
         # READY triggers recording. WallReturn.launch requires that
@@ -329,6 +332,7 @@ class FalconArcReturn(FalconReturn):
                 )
                 and 0.93 <= alignment <= 1
                 and 0.85 <= score < 0.90
+                and not return_body_matches(m)
                 and 0 <= rival <= score - 0.045
                 and type(area) is int
                 and 1200 <= area <= 6500
@@ -340,7 +344,15 @@ class FalconArcReturn(FalconReturn):
                     if now >= self.fresh_until + self.overlap_ns
                     else ""
                 )
-            x = arc_index(m)
+            x = arc_index(m, returning=self.arc)
+            if (
+                self.arc
+                and not self.launched
+                and x == 64
+                and not return_body_matches(m)
+            ):
+                self.window.clear()
+                return ""
         except (KeyError, TypeError, ValueError):
             self.window.clear()
             return "falcon_landmark_unverified" if self.launched else ""

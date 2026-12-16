@@ -247,3 +247,30 @@ def test_weak_rest_match_requires_full_remaining_rest_proof() -> None:
         assert p.launch(NOW + 100_000_000) == (
             "" if count == 2 else "wall_rest_unverified"
         )
+
+
+def test_return_panel_is_specific_to_recovery_and_transfers_before_limit() -> None:
+    from oasis_control.train.coverage import arc_index
+
+    plan = FalconArcReturn("station", "writer")
+    plan.view.recording = True
+    plan.view.until = NOW + FRESH_NS
+    for i in range(-35, 5):
+        x = 64 + max(0, i)
+        data, stamp, now = arc(i, x)
+        m = json.loads(data)
+        m["arc"] = [x, 0.97, 0.79, 0.59, 1150]
+        m["arc_body"] = [x, 0.92, 0.53, (664, 644, 611, 580, 550)[x - 64]]
+        with pytest.raises(ValueError):
+            arc_index(m)
+        for bad in ([63, 0.92, 0.53, 700], [x, 0.89, 0.5, 650], [x, 0.96, 0.53, 80]):
+            with pytest.raises(ValueError):
+                arc_index(dict(m, arc_body=bad), returning=True)
+        assert not plan.wall_frame("writer", json.dumps(m), stamp, now, now)
+        if i == 0:
+            assert plan.rest_ready(NOW + 165_000_000)
+            assert not plan.launch(NOW + 165_000_000)
+            plan.active = True
+    assert plan.current == 68 and plan._launch_progress()
+    assert not plan.count
+    assert 63 not in plan.seats and 65 not in plan.seats

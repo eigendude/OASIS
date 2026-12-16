@@ -27,17 +27,48 @@ from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import obsolete_exposure
 
 
-def arc_index(message: dict[str, Any]) -> int:
+def return_body_matches(message: dict[str, Any]) -> bool:
+    """Check the separate return-side fit against the registered L67 atlas."""
+    x, alignment, score, rival, area = message["arc"]
+    body = message.get("arc_body")
+    if not (
+        type(x) is int
+        and 60 <= x <= 70
+        and isinstance(body, list)
+        and len(body) == 4
+        and type(body[0]) is int
+        and body[0] == x
+        and 0.93 <= alignment <= 1
+        and 0.75 <= score <= 1.00001
+        and 0 <= rival <= score - 0.10
+        and 0.90 <= body[1] <= 1.00001
+        and 0 <= body[2] <= body[1] - 0.045
+        and type(area) is int
+        and type(body[3]) is int
+        and body[3] <= area <= 6500
+    ):
+        return False
+    # Count only the boxcar region. Its footprint shrinks with perspective.
+    expected = (1065, 939, 885, 795, 733, 658, 622, 581, 550, 530, 530)[x - 60]
+    return bool(0.8 * expected <= body[3] <= 1.2 * expected)
+
+
+def arc_index(message: dict[str, Any], *, returning: bool = False) -> int:
     """Position in an ordered silhouette atlas, never a clock or lap edge."""
     x, alignment, score, alternate, area = message["arc"]
     if not (
         type(x) is int
         and 0 <= x <= 73
         and 0.93 <= alignment <= 1
-        and 0.90 <= score <= 1.00001
-        and 0 <= alternate <= score - 0.045
-        and type(area) is int
-        and 1200 <= area <= 6500
+        and (
+            (
+                0.90 <= score <= 1.00001
+                and 0 <= alternate <= score - 0.045
+                and type(area) is int
+                and 1200 <= area <= 6500
+            )
+            or (returning and return_body_matches(message))
+        )
         and message["landmark"] == "station-curve"
         and isinstance(message["source"], str)
         and message["source"]
