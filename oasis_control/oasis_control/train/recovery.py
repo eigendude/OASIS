@@ -261,8 +261,52 @@ class Handoff:
             ):
                 raise ValueError("No witnessed progress before pickup stop")
 
+    def witnessed_shift(
+        self, root: Path, epoch: str, frames: list[dict[str, Any]]
+    ) -> bool:
+        """A small reseat needs independent body flow against the fixed wall."""
+        path = root / (self.epoch + ".body-shift")
+        if not path.exists():
+            return False
+        proof = json.loads(path.read_text())
+        if not (
+            self.evidence.motor == "01"
+            and self.evidence.source == "paired_feeders"
+            and self.epoch == proof["from_epoch"]
+            and epoch == proof["idle_epoch"]
+            and self.epoch != epoch
+            and len(frames) >= 24
+            and self.evidence.stamp_ns
+            < proof["before_ns"]
+            < proof["after_ns"]
+            < frames[0]["stamp_ns"]
+            and proof["body_points"] >= 80
+            and proof["wall_points"] >= 20
+            and abs(proof["wall_dx"]) <= 0.5
+            and abs(proof["body_dy"]) <= 1
+            and 4 <= abs(proof["body_dx"] - proof["wall_dx"]) <= 32
+            and abs(proof["body_dx"] - (proof["to_x"] - proof["from_x"])) <= 1
+            and self.rear_mm is not None
+            and abs(proof["from_mm"] - self.rear_mm) <= 2
+            and all(
+                abs(f["x"] - proof["to_x"]) <= 1
+                and (f["x"] - proof["from_x"]) * proof["body_dx"] > 0
+                and abs(f["x"] - proof["from_x"]) >= 4
+                and abs(f["mm"] - proof["to_mm"]) <= 0.6
+                for f in frames
+            )
+        ):
+            return False
+        return True
+
     def repositioned(
-        self, frames: list[dict[str, Any]], wall: int, *, same_pose: bool = False
+        self,
+        frames: list[dict[str, Any]],
+        wall: int,
+        *,
+        same_pose: bool = False,
+        evidence_root: Path | None = None,
+        epoch: str = "",
     ) -> float:
         """Use the same registered rear landmark after a verified idle stop."""
         from oasis_control.train.departure import Departure
@@ -291,7 +335,13 @@ class Handoff:
             and (
                 max(abs(x - self.rear_mm) for x in positions) <= 2
                 if same_pose
-                else min(abs(x - self.rear_mm) for x in positions) >= 15
+                else (
+                    min(abs(x - self.rear_mm) for x in positions) >= 15
+                    or (
+                        evidence_root is not None
+                        and self.witnessed_shift(evidence_root, epoch, frames)
+                    )
+                )
             )
         ):
             raise ValueError("Need a newly settled pickup pose")

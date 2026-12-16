@@ -221,8 +221,10 @@ def _purpose(line: str, experiment: str) -> str:
         from oasis_control.train.wall import RETURN_NS
 
         if os.environ.get("OASIS_TRAIN_CURVE") == "spacecraft":
-            return (f"spacecraft-v1 rest1460-1488 left20 forward 1 "
-                    f"{FORWARD} {RUN_V} {RETURN_NS} {line}")
+            return (
+                f"spacecraft-v1 rest1460-1488 left20 forward 1 "
+                f"{FORWARD} {RUN_V} {RETURN_NS} {line}"
+            )
         if os.environ.get("OASIS_TRAIN_CURVE") == "outbound":
             return f"outbound-v1 at-1412-1416 until-1394 clear forward 1 {FORWARD} {RUN_V} {RETURN_NS} {line}"
         if os.environ.get("OASIS_TRAIN_CURVE") == "front":
@@ -410,7 +412,13 @@ def issue_lap(
                 recheck / "post-idle.epoch"
             ).read_text().strip() != grant.epoch:
                 raise ValueError("Recheck already consumed or ownership changed")
-        mm = prior.repositioned(reseated, time.time_ns(), same_pose=recheck is not None)
+        mm = prior.repositioned(
+            reseated,
+            time.time_ns(),
+            same_pose=recheck is not None,
+            evidence_root=root if pace and pace.motor == "01" and park_after else None,
+            epoch=grant.epoch,
+        )
     if park_after:
         plan = _station_plan(grant.line, park_after, pace, release_x)
         mission = path.with_suffix(".mission")
