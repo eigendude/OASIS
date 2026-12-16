@@ -271,6 +271,13 @@ class Participant:
             # The executor and raw wait set share one thread. Spin for the
             # service, then perform a complete nonblocking-ready sweep.
             executor.spin_once(timeout_sec=0.0)
+        # L94 had both halves of a scan in DDS before the sweep but
+        # reached them after processing the camera and input burst.
+        # Drain the earliest expiring control FIFO before the wait snapshot.
+        if self.role and self.role.epoch and not self.stopped:
+            self._refresh_due()
+            if self.role.reason:
+                return
         # As in rclpy.wait_for_message, wait() clears non-ready handles.
         # The executor and this wait set never take messages concurrently.
         self._wait.clear_entities()
@@ -317,7 +324,13 @@ class Participant:
             # control sweep go first. The recorder FIFO stays intact.
             if any(
                 self.role.inputs.deadlines.get(key, now) - now <= 100_000_000
-                for key in (topics.INPUT, topics.STATUS)
+                for key in (
+                    topics.INPUT,
+                    topics.STATUS,
+                    topics.ADC,
+                    topics.CONDUCTOR,
+                    *topics.METERS,
+                )
             ):
                 return
         # At 15 ms the busiest archive topic usually holds one or two
@@ -433,7 +446,11 @@ class Participant:
                 if now >= cutoff or role.reason or self.stopped:
                     return
                 if evidence.deadlines.get(channel, 0) - now <= 200_000_000:
-                    if self._take(self.streams[channel]):
+                    # _batch drains at most eight records. Do not starve
+                    # other streams or revisit low-frequency feeds.
+                    if channel in (topics.STATUS, topics.INPUT) and self._take(
+                        self.streams[channel]
+                    ):
                         remaining.append(channel)
             urgent = tuple(remaining)
 
@@ -1208,6 +1225,15 @@ def _drive_loop(
     # buffer. Defer it only in this short-lived reposition CLI process
     # during the bounded role. Reference counting and all clocks stay live.
     deferred: bool = False
+    # Only the Station worker places both non-RT study roles on cores
+    # 0..2. Keep the two control threads apart. DDS and recording workers
+    # retain the inherited mask and the conductor stays on its own core.
+    if (
+        os.getenv("OASIS_STUDY_QUEUE")
+        and hasattr(os, "sched_getaffinity")
+        and os.sched_getaffinity(0) == {0, 1, 2}
+    ):
+        os.sched_setaffinity(0, {2 if participant.supervising else 1})
     try:
         while not participant.stopped:
             if (

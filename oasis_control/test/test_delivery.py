@@ -106,3 +106,24 @@ def test_l90_pending_before_blocking_heartbeat() -> None:
         )
         == ()
     )
+
+
+def test_l94_queued_scan_precedes_status_and_archive() -> None:
+    # Last scan at -375 ms, its successor received at -274 ms.
+    # The original callback came at -4 ms, already too late.
+    now = 1_000_000_000 - 140_000_000
+    first, second = topics.METERS
+    deadlines = {
+        first: 875_000_000,
+        second: 885_000_000,
+        topics.STATUS: 980_000_000,
+        topics.INPUT: 1_070_000_000,
+        topics.ADC: 940_000_000,
+    }
+    assert pending_control(deadlines, now, now) == (
+        first,
+        second,
+        topics.ADC,
+        topics.STATUS,
+    )
+    assert deadlines[first] > now

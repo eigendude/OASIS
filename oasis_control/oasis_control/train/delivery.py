@@ -31,8 +31,14 @@ def pending_control(deadlines: dict[str, int], now: int, renew: int) -> tuple[st
         sorted(
             (
                 topic
-                for topic in (topics.INPUT, topics.STATUS)
-                if deadlines.get(topic, 0) - now <= 200_000_000
+                for topic in (
+                    topics.INPUT,
+                    topics.STATUS,
+                    topics.ADC,
+                    topics.CONDUCTOR,
+                    *topics.METERS,
+                )
+                if topic in deadlines and deadlines[topic] - now <= 200_000_000
             ),
             key=lambda key: deadlines.get(key, 0),
         )
