@@ -22,7 +22,10 @@ from pathlib import Path
 
 MIN_MV = 2420
 REFERENCE_MV = 2550
+# The prior cruise range ends at duty 59. The additional Motor 01
+# calibration points are discrete counts 60 and 61, below the 3 V grant.
 MAX_MV = 2850
+ROLLING_MV: tuple[int, ...] = (2890, 2935)
 CONSIST = "rebuilt reference boxcar"
 
 
@@ -47,14 +50,18 @@ class Pace:
             for n in (self.low, self.high, self.target, self.slow, self.fast)
         ):
             raise ValueError("Invalid pace units")
-        if not MIN_MV <= self.low <= self.high <= MAX_MV:
+
+        def permitted(mv: int) -> bool:
+            return MIN_MV <= mv <= MAX_MV or (
+                self.motor == "01" and not self.target and mv in ROLLING_MV
+            )
+
+        if not (self.low <= self.high and permitted(self.low) and permitted(self.high)):
             raise ValueError("Outside the qualified cruise range")
         if (
             not isinstance(self.steps, tuple)
             or len(self.steps) > 2
-            or any(
-                type(mv) is not int or not MIN_MV <= mv <= MAX_MV for mv in self.steps
-            )
+            or any(type(mv) is not int or not permitted(mv) for mv in self.steps)
         ):
             raise ValueError("Invalid calibration settings")
         if self.steps and self.target:
@@ -71,6 +78,11 @@ class Pace:
             )
 
     def validate_returns(self, returns: int) -> None:
+        if self.initial > MAX_MV:
+            raise ValueError("New speeds require a witnessed rolling transfer")
+        for before, after in zip((self.initial, *self.steps), self.steps):
+            if after > MAX_MV and before < 2830:
+                raise ValueError("Establish PWM 59 before testing a higher speed")
         if self.steps and returns != 2 * (1 + len(self.steps)):
             raise ValueError("Need one transition between calibrated intervals")
         if not 1 <= returns <= 6 or (self.target and returns < 2):

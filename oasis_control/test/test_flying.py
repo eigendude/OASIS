@@ -1269,3 +1269,41 @@ def test_late_bursts_through_park(
     monkeypatch.setattr(Clearance, "observe", burst)
     test_continuous(supervisor, False)
     assert {"forward", "approach", "arrival_stop"} <= affected
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_higher_setting_transitions(supervisor: bool) -> None:
+    class Timed(Flight):
+        def cruise(self) -> None:
+            v = self.plan.rolling_v
+            self.status.update(
+                requested_voltage=v,
+                limited_voltage=v,
+                ramped_voltage=v,
+                duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+                measured_voltage=v - 0.15,
+            )
+            self.status["feedback_fresh"] = True
+            self.frame()
+            assert not self.role.reason, self.role.reason
+
+    t = Timed(supervisor)
+    model = Pace("01", 0, 2830, 2830, 0, 0, (2890, 2935))
+    t.plan = StationMission("camera", park_after=6, pace=model)
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.start()
+    for x in (245, 215, 180, 140, 100, 60, None):
+        t.rear = x
+        t.data[topics.CHECKERBOARD]["data"] = x is None or x <= 180
+        t.frame()
+    for number, v in enumerate((2.83, 2.89, 2.89, 2.935, 2.935), 1):
+        t.cross()
+        assert t.plan.count == number
+        event = [e for e in t.plan.events if e["phase"] == "moving_return"][-1]
+        assert bool(event.get("transition")) == (number in (3, 5))
+        t.depart()
+        assert t.plan.target == v
+        t.frame()
+        assert not t.role.reason
+
+    assert sum(e["phase"] == "rolling_step_verified" for e in t.plan.events) == 2

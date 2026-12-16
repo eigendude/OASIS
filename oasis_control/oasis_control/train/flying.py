@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train.coverage import Coverage
 from oasis_control.train.cruise import RECOVERY_NS
 from oasis_control.train.cruise import CruiseProgress
@@ -24,6 +25,7 @@ from oasis_control.train.lap import SECOND
 from oasis_control.train.lap import Lap
 from oasis_control.train.lap import LapView
 from oasis_control.train.lap_score import Streak
+from oasis_control.train.pace import MAX_MV
 from oasis_control.train.pace import Pace
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import MIN_FRAMES
@@ -204,6 +206,9 @@ class Flying(Lap):
         self.pace = pace
         self.rolling_v = pace.initial / 1000 if pace else RUN_V
         self.next_v = self.rolling_v
+        self.proving_step: int = 0
+        self.drive_scans: list[float] = []
+        self.last_drive_scan: int = 0
         self.prior_v = 0.0
         self.changing_until = 0
         self.braking: int = 0
@@ -395,9 +400,61 @@ class Flying(Lap):
         elif self.view.bridge:
             event.update(edge="flow", x=None, position_mm=None)
 
+    def _verify_step(self, s: dict[str, Any], now: int, wall: int) -> str:
+        """Check the actual step early on the departure straight in both roles."""
+        if not self.proving_step:
+            return ""
+        # Half of S30 is 1920 mm. At 500 mm/s reserve 250 ms each for
+        # exit latency, dispatch and lease expiry, plus 50 mm coasting.
+        # Two seconds of verification leaves 495 mm beyond these reserves.
+        elapsed: int = now - self.proving_step
+        if elapsed >= 2 * SECOND:
+            return "unverified_cruise_step"
+        scan: int = self.route.last
+        if not (scan > self.last_drive_scan and 0 <= wall - scan < FRESH_NS):
+            return ""
+        self.last_drive_scan = scan
+        count: int = int(s["duty_cycle"] * 1023)
+        expected: int = int(self.rolling_v * MOTOR_DUTY_CYCLE_PER_VOLT * 1023)
+        if (
+            count != expected
+            or s["requested_voltage"] != self.rolling_v
+            or not s["feedback_fresh"]
+            or self.route.idle
+        ):
+            self.drive_scans.clear()
+            return ""
+        self.drive_scans.append(s["measured_voltage"])
+        # Three separate paired scans above the L87 median, after settling.
+        # Require normal outbound progress and the original vision deadline.
+        if (
+            elapsed >= SECOND
+            and len(self.drive_scans) >= 3
+            and min(self.drive_scans[-3:]) > 2.6065
+            and self.route.stage == 1
+            and now < self.view.until
+            and self.view.away
+            and not self.vision_lost
+        ):
+            self.events.append(
+                {
+                    "phase": "rolling_step_verified",
+                    "monotonic_ns": now,
+                    "target_v": self.rolling_v,
+                    "pwm": count,
+                    "rail_v": self.drive_scans[-3:],
+                    "scan_ns": scan,
+                    "elapsed_ns": elapsed,
+                }
+            )
+            self.proving_step = 0
+        return ""
+
     def observe(
         self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
     ) -> str:
+        if problem := self._verify_step(s, now, wall):
+            return problem
         if self.prior_v and now >= self.changing_until:
             self.prior_v = 0.0
         if (not self.edge and not self.unknown) or self.hold:
@@ -516,6 +573,19 @@ class Flying(Lap):
                 # ownership. Only the next circuit's progress starts afresh.
                 self._enter("rolling_exit", now)
                 if self.next_v != self.rolling_v:
+                    if self.next_v * 1000 > MAX_MV:
+                        if (
+                            not self.verified
+                            or self.unknown
+                            or not self.count
+                            or self.count % 2
+                            or now >= self.view.until
+                            or self.vision_lost
+                        ):
+                            return "unwitnessed_speed_transfer"
+                        self.proving_step = now
+                        self.drive_scans.clear()
+                        self.last_drive_scan = self.route.last
                     # Change setpoint only after leaving the optical transfer.
                     self.prior_v, self.rolling_v = self.rolling_v, self.next_v
                     self.changing_until = now + FRESH_NS
