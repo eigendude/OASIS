@@ -135,7 +135,9 @@ class CrossingView(LapView):
                 m.get("front_supported") is True
                 and type(front) is int
                 and 220 <= front < self.position
-                and abs(front - predicted) <= 4
+                # Fast roof flow leads the lower rail by up to a quarter
+                # of a step. Correct only that direction, with a hard cap.
+                and -4 <= front - predicted <= max(4.0, min(8.0, -dx / 4))
             ):
                 predicted = front
             self.position = predicted

@@ -29,6 +29,7 @@ from oasis_control.train import topics
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.cruise import open_segment
+from oasis_control.train.flying import CrossingView
 from oasis_control.train.flying import Flying
 from oasis_control.train.flying import forecast
 from oasis_control.train.grant import Grant
@@ -1148,3 +1149,38 @@ def test_setting_transitions(supervisor: bool) -> None:
         assert t.plan.target == v
         t.frame()
         assert not t.role.reason
+
+
+@pytest.mark.parametrize("supported,expected", [(True, 315), (False, 310)])
+def test_lower_rail_anchor_at_speed(supported: bool, expected: int) -> None:
+    view = CrossingView("camera")
+    view.x = 338
+    view.begin()
+    view.stamp = 1
+    assert not view._point(
+        {
+            "rail_version": 1,
+            "flow_from_ns": 0,
+            "flow_px": -28,
+            "flow_count": 15,
+            "front_supported": supported,
+            "front_x": 315,
+            "return_x": None,
+        },
+        True,
+    )
+    assert view.position == expected
+    view.stamp = 2
+    assert not view._point(
+        {
+            "rail_version": 1,
+            "flow_from_ns": 1,
+            "flow_px": -28,
+            "flow_count": 15,
+            "front_supported": True,
+            "front_x": expected - 19,
+            "return_x": None,
+        },
+        True,
+    )
+    assert view.position == expected - 28
