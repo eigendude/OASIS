@@ -268,7 +268,10 @@ class FalconArcReturn(FalconReturn):
     # generalize that separate landing to the intervening blind poses.
     # R66 coasted to 64. First Station rail at 65–66, then full
     # progress at 68 still precedes the hard handoff boundary at 70.
-    seats = (*range(24, 31), 56, 64)
+    # L67, L80 and L81 traverse 31–48 in overlapping registered views.
+    # R53 traversed this arc under recovery power. Require the same
+    # stable index throughout the rest window, even between neighbors.
+    seats = (*range(24, 49), 56, 64)
 
     def rest_ready(self, now: int) -> bool:
         # READY triggers recording. WallReturn.launch requires that
@@ -393,7 +396,7 @@ class FrontReturn(FalconArcReturn):
 
     arc = False
     front_start = True
-    seats = range(69, 74)
+    seats = tuple(range(69, 74))
 
     def __init__(self, writer: str, hallway: str) -> None:
         super().__init__(writer, hallway)

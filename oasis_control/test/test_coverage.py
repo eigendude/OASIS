@@ -172,9 +172,9 @@ def test_registered_alternate_does_not_score_or_hide_stall(moving: bool) -> None
 
 
 def test_falcon_arc_coast_and_relaunch() -> None:
-    for seat in (26, 29, 30, 56):
+    for seat in (*range(24, 49), 56):
         _arc_relaunch(seat)
-    assert 31 not in FalconArcReturn.seats
+    assert 49 not in FalconArcReturn.seats
 
 
 def _arc_relaunch(seat: int) -> None:
@@ -288,14 +288,14 @@ def test_calibrated_front_start_requires_second_view() -> None:
         data, stamp, now = arc(i, 69 + i % 2)
         p.view.stamp = stamp
         assert not p.view._point(
-            dict(
-                rail_version=1,
-                flow_from_ns=0,
-                front_x=505,
-                front_mm=80.575,
-                x=None,
-                mm=None,
-            ),
+            {
+                "rail_version": 1,
+                "flow_from_ns": 0,
+                "front_x": 505,
+                "front_mm": 80.575,
+                "x": None,
+                "mm": None,
+            },
             False,
         )
         m = json.loads(data)
