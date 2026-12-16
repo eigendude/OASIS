@@ -326,10 +326,14 @@ class Flying(Lap):
                 return "vision_progress_unverified"
             if not turn and (
                 self.start_clear
-                or self.rolling_v > 2.65
+                or self.rolling_v > 2.785
                 or not self.exit_time
                 or not open_segment(
-                    self.exit_time, self.vision_lost, now, self.route.stage
+                    self.exit_time,
+                    self.vision_lost,
+                    now,
+                    self.route.stage,
+                    fast=self.rolling_v > 2.65,
                 )
             ):
                 return "vision_clearance_unverified"

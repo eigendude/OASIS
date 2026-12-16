@@ -18,6 +18,7 @@ import pytest
 
 from oasis_control.train import topics
 from oasis_control.train.coverage import Coverage
+from oasis_control.train.falcon import FalconArcReturn
 from oasis_control.train.falcon import FalconReturn
 from oasis_control.train.placement import FRESH_NS
 
@@ -58,7 +59,12 @@ def test_clearance_and_speed() -> None:
     c = Coverage()
     assert check(c, topics.METERS[0]) == "unpaired_meters_without_registered_progress"
     assert "bend" in check(c, "vision", exit_age=4_300_000_000)
-    assert check(c, "vision", voltage=2.7) == "fresh_landmark_or_feedback_required"
+    assert not check(c, "vision", voltage=2.7)
+    assert "bend" in check(Coverage(), "vision", voltage=2.785, exit_age=3_600_000_000)
+    assert (
+        check(Coverage(), "vision", voltage=2.8)
+        == "fresh_landmark_or_feedback_required"
+    )
 
 
 def test_curve_from_registered_rest() -> None:
@@ -132,3 +138,56 @@ def test_apex_and_reordered_turn() -> None:
     assert not c.turn_covered(3, 2.8, NOW)
     assert not c.turn_covered(4, 2.785, NOW)
     assert not c.turn_covered(3, 2.785, NOW + FRESH_NS)
+
+
+def arc(i: int, x: int) -> tuple[str, int, int]:
+    stamp = NOW + i * 66_666_667
+    return (
+        json.dumps(
+            {
+                "stamp_ns": stamp,
+                "source": "falcon",
+                "landmark": "station-curve",
+                "arc": [x, 0.98, 0.96, 0.76, 3900],
+                "fingerprint": i + 80,
+                "outbound": 0,
+                "tag": 0,
+            }
+        ),
+        stamp,
+        stamp + 160_000_000,
+    )
+
+
+@pytest.mark.parametrize("moving", [False, True])
+def test_registered_alternate_does_not_score_or_hide_stall(moving: bool) -> None:
+    c = Coverage()
+    for i in [0, 1, 2, 3, 4, 2, 0]:
+        raw, stamp, now = arc(i, 18 + i if moving else 18)
+        c.optical("writer", raw, stamp, now, now, NOW - 22_000_000_000)
+    assert c.arc_stamp == arc(4, 22)[1]
+    assert c.turn_covered(4, 2.785, arc(4, 22)[2]) == moving
+    assert not c.turn_covered(4, 2.785, c.arc_stamp + FRESH_NS)
+    assert not c.turn_covered(3, 2.785, arc(4, 22)[2])
+
+
+def test_falcon_arc_coast_and_relaunch() -> None:
+    p = FalconArcReturn("station", "writer")
+    p.view.recording = True
+    p.view.until = NOW + FRESH_NS
+
+    def see(i: int, x: int) -> str:
+        data, s, t = arc(i, x)
+        return p.wall_frame("writer", data, s, t, t)
+
+    for i in range(-35, 1):
+        assert not see(i, 26)
+    assert not p.launch(NOW + 165_000_000)
+    assert p.target == 2.2
+    p.active = True
+    for i in range(1, 6):
+        assert not see(i, 26 + i)
+    assert p._launch_progress()
+    assert not see(2, 1)
+    assert p.current == 31
+    assert see(6, 42) == "unexpected_motion"

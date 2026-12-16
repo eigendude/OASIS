@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import csv
+import json
+from collections import deque
 from pathlib import Path
 
 
@@ -25,6 +27,34 @@ class DecisionTrace:
         self.previous: int = 0
         self.rows: list[tuple[str, int, int, int, int, int, int, int]] = []
         self.lost: int = 0
+        self.recent: deque[tuple[str, int, int, int, int]] = deque(maxlen=512)
+        self.incidents: list[dict[str, object]] = []
+        self.driving = False
+
+    def dispatch(
+        self, topic: str, source: int, dds: int, callback: int, processed: int
+    ) -> None:
+        self.recent.append((topic, source, dds, callback, processed))
+
+    def command(
+        self, role: str, op: str, volts: float, reason: str, decision: int, sent: int
+    ) -> None:
+        if op == "SET_VOLTAGE" and volts:
+            self.driving = True
+        elif op in ("CANCEL", "WITHDRAW", "RELEASE") or (
+            self.driving and op == "SET_VOLTAGE"
+        ):
+            self.incidents.append(
+                {
+                    "role": role,
+                    "operation": op,
+                    "condition": reason,
+                    "decision_ns": decision,
+                    "sent_ns": sent,
+                    "callbacks": list(self.recent),
+                }
+            )
+            self.driving = False
 
     def _append(
         self, event: str, now: int, source: int = 0, dds: int = 0, end: int = 0
@@ -55,12 +85,28 @@ class DecisionTrace:
         else:
             self._append("unchanged", now, source, dds, end)
 
+    def alternate(self, name: str, data: str, source: int, dds: int, now: int) -> None:
+        """Record reception even if the detector did not register a landmark."""
+        try:
+            stamp = json.loads(data)["stamp_ns"]
+        except (TypeError, KeyError, ValueError):
+            return
+        if type(stamp) is int:
+            if len(self.rows) < 200000:
+                self.rows.append((name, now, stamp, now - stamp, 0, source, dds, 0))
+            else:
+                self.lost += 1
+
     def decision(self, now: int) -> None:
         """Include polls between arrivals, even when there was no new frame."""
         self._append("decision", now)
 
     def save(self) -> None:
         """Report truncation explicitly and never overwrite an earlier trace."""
+        if self.incidents:
+            with self.path.with_suffix(".incidents.jsonl").open("x") as journal:
+                for incident in self.incidents:
+                    print(json.dumps(incident), file=journal)
         with self.path.open("x", newline="") as out:
             writer = csv.writer(out)
             writer.writerow(

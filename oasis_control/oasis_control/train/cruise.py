@@ -30,15 +30,19 @@ SPEED_BOUND: float = 400.0
 STOP_MM: float = SPEED_BOUND * FRESH_NS / 1e9 + 50.0
 
 
-def open_segment(exit_ns: int, last_until: int, now: int, stage: int) -> bool:
+def open_segment(
+    exit_ns: int, last_until: int, now: int, stage: int, *, fast: bool = False
+) -> bool:
     """Budget travel from verified exit, including the gap and stopping."""
     exposure = last_until - FRESH_NS
     if not exit_ns or stage not in (1, 2) or not exit_ns <= exposure <= now:
         return False
     # Exit is logged on dispatch. Charge a full freshness interval
     # for the age of the image which established that exit.
-    remaining = OPEN_MM - SPEED_BOUND * (exposure - exit_ns + FRESH_NS) / 1e9
-    return SPEED_BOUND * (now - exposure) / 1e9 + STOP_MM < remaining
+    speed = 500.0 if fast else SPEED_BOUND
+    stop = 50.0 + speed * FRESH_NS / 1e9 if fast else STOP_MM
+    remaining = OPEN_MM - speed * (exposure - exit_ns + FRESH_NS) / 1e9
+    return speed * (now - exposure) / 1e9 + stop < remaining
 
 
 # Three seconds covers the shallow final rise on the approach to Station.

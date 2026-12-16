@@ -15,12 +15,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oasis_control.train.coverage import arc_index
 from oasis_control.train.flying import Flying
 from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import REST_NS
+from oasis_control.train.reposition import RoundTrip
 from oasis_control.train.wall import WallReturn
 
 
@@ -57,6 +59,8 @@ class FalconReturn(WallReturn):
     # admitting a launch or reading coordinates. At 400 mm/s 80 ms
     # adds 32 mm, within the witnessed overlap before the print.
     overlap_ns = 80_000_000
+    arc = False
+    front_start = False
 
     def expired(self, now: int) -> str:
         if self.exit_time or not self.began or self.hold:
@@ -70,6 +74,10 @@ class FalconReturn(WallReturn):
             return ""
         if now >= self.fresh_until + self.overlap_ns or now >= self.view.until:
             return "curve_overlap_exhausted"
+        if self.arc and self._launch_progress():
+            return (
+                "forward_no_progress" if now - self.last_advance >= 600_000_000 else ""
+            )
         if now - self.began >= 3_750_000_000 and (
             now - self.last_advance >= FRESH_NS or now - self.began >= 4_750_000_000
         ):
@@ -209,18 +217,154 @@ class FalconReturn(WallReturn):
                 and s["measured_voltage"] >= 1.5
                 and not self.route.idle
                 and 0 <= wall - self.route.last < FRESH_NS
+                and (not self.arc or 55 <= self.current <= 70)
                 and 440 <= self.view.x <= 600
                 and now < self.view.until
             ):
                 return "unverified_curve_handoff"
+            # Handoff ends the eight-second curve budget. Charge only
+            # the remaining approach to the independent arrival watchdog.
+            self.until = now + 3_000_000_000
             self.exit_time = now
             self.departed = board_ns
             self.route.stage = 4
             self._enter("curve_handoff", now)
             self.events[-1].update(
-                falcon_ns=self.stamp, end_y=self.current, front=self.view.x
+                falcon_ns=self.stamp,
+                front=self.view.x,
+                **(
+                    {"arc_index": self.current}
+                    if self.arc
+                    else ({} if self.front_start else {"end_y": self.current})
+                ),
             )
             return Flying.observe(self, s, visible, board_ns, now, wall)
-        if self.high_water > 23 or (self.view.approach and self.view.x < 460):
+        if (self.current > 70 if self.arc else self.high_water > 23) or (
+            self.view.approach and self.view.x < (440 if self.front_start else 460)
+        ):
             return "station_handoff_missing"
         return ""
+
+
+class FalconArcReturn(FalconReturn):
+    """Observed forward recovery from the outer arc to the Station camera."""
+
+    arc = True
+    seats = range(24, 29)
+
+    def launch(self, now: int) -> str:
+        issue = super().launch(now)
+        if not issue:
+            self.sign = 1
+            self.events[-1].pop("end_y", None)
+            self.events[-1].pop("wall_x", None)
+            self.events[-1].update(edge="arc", arc_index=self.anchor)
+        return issue
+
+    def wall_frame(
+        self, writer: str, data: str, source: int, wall: int, now: int
+    ) -> str:
+        if self.exit_time:
+            return ""
+        if not self.hallway or writer != self.hallway:
+            return "wrong_falcon_writer"
+        try:
+            m = json.loads(data)
+            stamp = m["stamp_ns"]
+            if obsolete_exposure(stamp, self.stamp, wall):
+                return ""
+            x = arc_index(m)
+            if (
+                type(stamp) is not int
+                or not 0 < stamp <= source <= wall
+                or self.camera
+                and self.camera != m["source"]
+                or self.fingerprint == m["fingerprint"]
+            ):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            self.window.clear()
+            return "falcon_landmark_unverified" if self.launched else ""
+        if self.launched:
+            if now >= self.fresh_until + self.overlap_ns:
+                return "curve_overlap_exhausted"
+            delta = x - self.anchor
+            if (
+                delta < self.high_water - 1
+                or x - self.current > 6
+                or (not self.active and abs(delta) > 1)
+            ):
+                return "unexpected_motion"
+            if delta > self.high_water:
+                self.last_advance = now - (wall - stamp)
+                self.advances += 1
+                self.high_water = delta
+        else:
+            if stamp - self.stamp >= FRESH_NS or x not in self.seats:
+                self.window.clear()
+            if x in self.seats:
+                self.window.append((stamp, x))
+                while len(self.window) > 1 and stamp - self.window[1][0] >= REST_NS:
+                    self.window.popleft()
+        self.camera = m["source"]
+        self.stamp, self.current, self.fingerprint = stamp, x, m["fingerprint"]
+        self.fresh_until = now + FRESH_NS - (wall - stamp)
+        return ""
+
+
+class FrontReturn(FalconArcReturn):
+    """A stopped platform already acquired on the rising approach."""
+
+    arc = False
+    front_start = True
+    seats = range(69, 74)
+
+    def wall_frame(
+        self, writer: str, data: str, source: int, wall: int, now: int
+    ) -> str:
+        if self.launched:
+            return ""
+        return super().wall_frame(writer, data, source, wall, now)
+
+    def launch(self, now: int) -> str:
+        if not (
+            self.view.approach
+            and not self.view.away
+            and 452 <= self.view.x <= 495
+            and 55 <= self.view.mm <= 82
+            and now < self.fresh_until
+            and len(self.window) >= 24
+            and self.stamp - self.window[0][0] >= REST_NS
+        ):
+            return "initial_rest_unverified"
+        issue = RoundTrip.launch(self, now)
+        if issue:
+            return issue
+        self.anchor = self.view.first_x = self.view.x
+        self.rolling_v = self.next_v = FORWARD
+        self.mission = True
+        self.began = self.launched = now
+        self.events[-1].update(edge="front", front=self.anchor, arc_index=self.current)
+        return ""
+
+    def expired(self, now: int) -> str:
+        if self.exit_time:
+            return super().expired(now)
+        return Flying.expired(self, now)
+
+    def observe(
+        self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
+    ) -> str:
+        if not self.exit_time:
+            if now >= self.view.until or not self.view.approach:
+                return "camera_timeout"
+            delta = self.anchor - self.view.x
+            if delta < self.high_water - 3 or (not self.active and abs(delta) > 3):
+                return "unexpected_motion"
+            if delta > self.high_water:
+                self.high_water = delta
+                self.advances += 1
+                self.last_advance = now - (wall - self.view.stamp)
+            self.current = self.view.x
+            self.fresh_until = self.view.until
+        return super().observe(s, visible, board_ns, now, wall)

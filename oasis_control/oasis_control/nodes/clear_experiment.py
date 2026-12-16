@@ -57,7 +57,9 @@ from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.delivery import DecisionTrace
 from oasis_control.train.falcon import FALCON
+from oasis_control.train.falcon import FalconArcReturn
 from oasis_control.train.falcon import FalconReturn
+from oasis_control.train.falcon import FrontReturn
 from oasis_control.train.flying import Flying
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import mission_matches
@@ -182,7 +184,7 @@ class Participant:
         # fault, establish a crossing or extend a motion deadline.
         if experiment == "wall_return" or self.pace:
             if (
-                os.getenv("OASIS_TRAIN_CURVE") == "falcon"
+                os.getenv("OASIS_TRAIN_CURVE") in ("falcon", "arc", "front")
                 and experiment == "wall_return"
             ):
                 self.required += (FALCON,)
@@ -306,10 +308,49 @@ class Participant:
             or not self.role
             or self.role.reason
             or not self.role.plan
-            or self.role.plan.view.until - time.monotonic_ns() > 30_000_000
+            or min(
+                self.role.plan.view.until,
+                self.role.inputs.deadlines.get(topics.CHECKERBOARD, 0),
+            )
+            - time.monotonic_ns()
+            > 30_000_000
         ):
             return
-        self._take(self._inputs[0])
+        # DDS readiness was sampled before the other callbacks. A status
+        # callback itself evaluates clearance, before the renewal tick.
+        # Read queued observations without waiting at BOTH decision points.
+        for topic in (MOTION, topics.CHECKERBOARD, WALL, FALCON):
+            if self.role.reason or self.stopped:
+                break
+            if topic in self.required:
+                self._take(self.streams[topic])
+
+    def _refresh_due(self) -> None:
+        """Bound a nonblocking catch-up pass by the poll and command deadlines."""
+        role = self.role
+        if not role or not role.epoch or self.stopped or role.reason:
+            return
+        now = time.monotonic_ns()
+        cutoff = min(
+            now + int(POLL * 1e9),
+            min((d for _, d in self.decisions.values()), default=now + FRESH_NS),
+        )
+        evidence = role.inputs
+        for channel in (
+            topics.INPUT,
+            topics.STATUS,
+            topics.ADC,
+            topics.CONDUCTOR,
+            *topics.METERS,
+        ):
+            now = time.monotonic_ns()
+            if now >= cutoff or role.reason or self.stopped:
+                return
+            until = evidence.deadlines.get(channel, 0)
+            if channel in topics.METERS:
+                until = min(until, evidence.paired_until)
+            if until - now <= 30_000_000:
+                self._take(self.streams[channel])
 
     def _take_ready(self, index: int) -> bool:
         if not self._wait.is_ready("subscription", index):
@@ -337,7 +378,19 @@ class Participant:
         self, topic: str, cls: type[Any]
     ) -> Callable[[bytes, MessageInfo], None]:
         """Drain small bursts on this raw subscription on its sole executor."""
-        receive: Callable[[bytes, MessageInfo], None] = self._listener(topic, cls)
+        callback = self._listener(topic, cls)
+
+        def receive(raw: bytes, info: MessageInfo) -> None:
+            start = time.time_ns()
+            callback(raw, info)
+            if self.trace:
+                self.trace.dispatch(
+                    topic,
+                    int(info.get("source_timestamp") or 0),
+                    int(info.get("received_timestamp") or 0),
+                    start,
+                    time.time_ns(),
+                )
 
         def process(raw: bytes, info: MessageInfo) -> None:
             # ROS dispatches one sample per ready entity per round. A busy
@@ -386,6 +439,14 @@ class Participant:
             source: int = int(info.get("source_timestamp") or 0)
             gid: Any = info.get("publisher_gid")
             writer: str = bytes(gid["data"]).hex() if gid else ""
+            if topic in (WALL, FALCON) and self.trace:
+                self.trace.alternate(
+                    "falcon" if topic == FALCON else "hallway",
+                    data["data"],
+                    source,
+                    int(info.get("received_timestamp") or 0),
+                    wall,
+                )
             if topic == FALCON:
                 track = self.role.plan
                 if isinstance(track, FalconReturn) and not self.stopped:
@@ -492,6 +553,13 @@ class Participant:
                         if not data["accepted"]
                         else "invalid_acknowledgment"
                     )
+            if topic not in (MOTION, topics.CHECKERBOARD) and not (
+                topic == topics.INPUT
+                and any(b["pressed"] for b in data["digital_buttons"])
+            ):
+                self._check_arrival()
+                now = time.monotonic_ns()
+                wall = time.time_ns()
             previous = self.role.plan.view.stamp if self.role.plan else 0
             self.role.observe(
                 Record(
@@ -759,6 +827,10 @@ class Participant:
                 recovery = FinalTurnRelease
             if os.getenv("OASIS_TRAIN_CURVE") == "falcon":
                 recovery = FalconReturn
+            elif os.getenv("OASIS_TRAIN_CURVE") == "arc":
+                recovery = FalconArcReturn
+            elif os.getenv("OASIS_TRAIN_CURVE") == "front":
+                recovery = FrontReturn
             elif os.getenv("OASIS_TRAIN_CURVE") == "barrier":
                 recovery = BarrierReturn
             elif os.getenv("OASIS_TRAIN_CURVE") == "apex":
@@ -810,10 +882,21 @@ class Participant:
 
     def _send(self, request: Request) -> None:
         deadline: int = time.monotonic_ns() + FRESH_NS
+        decision = time.time_ns()
         sequence: int = self.client.send(
             request.operation, request.token, request.voltage
         )
         self.decisions[sequence] = (request.operation, deadline)
+        if self.trace and self.role:
+            self.trace.command(
+                "supervisor" if self.supervising else "driver",
+                request.operation.name,
+                request.voltage,
+                self.role.reason
+                or (self.role.plan.phase if self.role.plan else "initialization"),
+                decision,
+                time.time_ns(),
+            )
 
     def _agreement(self, role: Clearance) -> None:
         """Require matching rest decisions before a fresh direction request."""
@@ -886,6 +969,13 @@ class Participant:
                 self.reason = "approval_withdrawn"
             if self.reason:
                 self.role.stop(self.reason)
+            self._check_arrival()
+            self._refresh_due()
+            if any(
+                time.monotonic_ns() >= deadline
+                for _, deadline in self.decisions.values()
+            ):
+                self.role.stop("decision_timeout")
             if self.trace:
                 self.trace.decision(time.time_ns())
             for request in self.role.tick(time.monotonic_ns()):
@@ -941,6 +1031,17 @@ class Participant:
                 "feeder_summary",
                 reason=reason,
                 phase=lap.phase,
+                section=lap.route.stage,
+                station_exposure_ns=lap.view.stamp,
+                station_age_ms=max(0, self.stopped + FRESH_NS - lap.view.until) / 1e6,
+                station_landmark=None if lap.view.away else lap.view.x,
+                curve_history=(
+                    list(lap.coverage.arc) if isinstance(lap, StationMission) else []
+                ),
+                hallway_history=(
+                    list(lap.coverage.turn) if isinstance(lap, StationMission) else []
+                ),
+                coast_unobserved=True,
                 forward=lap.forward,
                 bridge=lap.bridge_load,
                 effective_ms=(

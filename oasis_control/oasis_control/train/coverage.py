@@ -27,6 +27,26 @@ from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import obsolete_exposure
 
 
+def arc_index(message: dict[str, Any]) -> int:
+    """Position in an ordered silhouette atlas, never a clock or lap edge."""
+    x, alignment, score, alternate, area = message["arc"]
+    if not (
+        type(x) is int
+        and 0 <= x <= 73
+        and 0.93 <= alignment <= 1
+        and 0.90 <= score <= 1.00001
+        and 0 <= alternate <= score - 0.045
+        and type(area) is int
+        and 1200 <= area <= 6500
+        and message["landmark"] == "station-curve"
+        and isinstance(message["source"], str)
+        and message["source"]
+        and type(message["fingerprint"]) is int
+    ):
+        raise ValueError
+    return x
+
+
 @dataclass
 class Coverage:
     """A single excursion on the registered departure straight.
@@ -51,6 +71,55 @@ class Coverage:
     turn_writer: str = ""
     turn_stamp: int = 0
     turn_until: int = 0
+
+    arc: deque[tuple[int, int, int]] = field(default_factory=deque)
+    arc_writer: str = ""
+    arc_stamp: int = 0
+    arc_until: int = 0
+
+    def _curve(
+        self, m: dict[str, Any], writer: str, source: int, wall: int, now: int
+    ) -> None:
+        stamp = m["stamp_ns"]
+        if obsolete_exposure(stamp, self.arc_stamp, wall):
+            return
+        try:
+            if not writer or type(stamp) is not int or not 0 < stamp <= source <= wall:
+                raise ValueError
+            x = arc_index(m)
+            key = writer + "-" + m["source"]
+            crc = m["fingerprint"]
+            if self.arc:
+                start, last, _ = self.arc[-1]
+                if (
+                    key != self.arc_writer
+                    or stamp - start >= FRESH_NS
+                    or not -1 <= x - last <= 6
+                    or any(z[2] == crc for z in self.arc)
+                ):
+                    self.arc.clear()
+        except (KeyError, TypeError, ValueError):
+            self.arc.clear()
+            self.arc_until = 0
+            return
+        self.arc_stamp = stamp
+        self.arc_writer = key
+        self.arc.append((stamp, x, crc))
+        while stamp - self.arc[0][0] > 450_000_000:
+            self.arc.popleft()
+        self.arc_until = 0
+        # Reserve the last part for Station approach. Through frame 30
+        # the witnessed path still includes at least three R40 curves
+        # before the front rail. A 350 ms horizon plus full lease at
+        # 500 mm/s and 50 mm coast uses 350 mm. Never reset this budget.
+        if (
+            len(self.arc) >= 4
+            and stamp - self.arc[0][0] >= 180_000_000
+            and x <= 30
+            and x - self.arc[0][1] >= 3
+            and x > self.arc[-3][1]
+        ):
+            self.arc_until = now + FRESH_NS - (wall - stamp)
 
     def hallway(self, writer: str, data: str, source: int, wall: int, now: int) -> None:
         """Corroborate travel round the last curve, never a Station edge."""
@@ -111,7 +180,10 @@ class Coverage:
         # 12.81 s. Reserve just a single 128 mm straight of that path
         # after the curve plus four R40 pieces. At 500 mm/s a 100 ms
         # gap plus full lease, image latency and 50 mm coast use 350 mm.
-        return stage == 3 and 2.42 <= voltage <= 2.785 and now < self.turn_until
+        return 2.42 <= voltage <= 2.785 and (
+            (stage == 3 and now < self.turn_until)
+            or (stage == 4 and now < self.arc_until)
+        )
 
     def optical(
         self, writer: str, data: str, source: int, wall: int, now: int, exit_ns: int
@@ -122,6 +194,7 @@ class Coverage:
             stamp = m["stamp_ns"]
             if obsolete_exposure(stamp, self.latest_optical, wall):
                 return
+            self._curve(m, writer, source, wall, now)
             y = m["outbound"]
             if not (
                 m["landmark"] == "station-curve"
@@ -191,7 +264,19 @@ class Coverage:
         if not output:
             return "output_feedback_unverified"
         turn = set(lost) == {"vision"} and self.turn_covered(stage, voltage, now)
-        if not steady or not (turn or 2.42 <= voltage <= 2.65) or duty <= 0:
+        if (
+            not steady
+            or not (
+                turn
+                or 2.42 <= voltage <= 2.65
+                or (
+                    set(lost) == {"vision"}
+                    and stage in (1, 2)
+                    and 2.65 < voltage <= 2.785
+                )
+            )
+            or duty <= 0
+        ):
             return "fresh_landmark_or_feedback_required"
         oldest = min(lost.values()) - FRESH_NS
         if not self.anchor:
@@ -214,9 +299,11 @@ class Coverage:
         # The higher-speed envelope has no borrowed low-speed allowance.
         # Charge exit latency, travel to the last observation, one common
         # missing interval, full command lease and empirically bounded coast.
-        remaining = OPEN_MM - SPEED_BOUND * (self.anchor - exit_ns + FRESH_NS) * 1e-9
-        travel = SPEED_BOUND * (now - self.anchor) * 1e-9
-        if travel + STOP_MM >= remaining:
+        speed = 500.0 if voltage > 2.65 else SPEED_BOUND
+        stop = speed * FRESH_NS * 1e-9 + 50.0 if voltage > 2.65 else STOP_MM
+        remaining = OPEN_MM - speed * (self.anchor - exit_ns + FRESH_NS) * 1e-9
+        travel = speed * (now - self.anchor) * 1e-9
+        if travel + stop >= remaining:
             return "stopped before the bend because position uncertainty exceeded remaining clearance"
         if now - self.anchor >= MAX_EXPOSURE_NS:
             return (
@@ -232,6 +319,19 @@ class Coverage:
         if not (optical or electrical):
             return "vision_progress_unverified"
         return ""
+
+    @staticmethod
+    def requirement(plan: Any) -> str:
+        """Name the observation required for motion independently of scoring."""
+        if plan.hold or plan.braking:
+            return "station_rest"
+        if plan.start_clear or not plan.exit_time or not plan.active:
+            return "registered_launch"
+        if not plan.view.away or plan.entered or plan.edge or plan.unknown:
+            return "station_approach"
+        return {1: "open", 2: "open", 3: "hallway_bend", 4: "falcon_arc"}.get(
+            plan.route.stage, "direct"
+        )
 
     def decide(
         self,
@@ -255,14 +355,7 @@ class Coverage:
         if not lost and not self.anchor:
             return ""
         steady = bool(
-            plan.active
-            and plan.view.away
-            and not plan.hold
-            and not plan.entered
-            and not plan.start_clear
-            and not plan.braking
-            and not plan.edge
-            and not plan.unknown
+            self.requirement(plan) in ("open", "hallway_bend", "falcon_arc")
             and plan.rolling_v
             == status.get("requested_voltage")
             == status.get("ramped_voltage")
@@ -296,6 +389,7 @@ class Coverage:
                     "phase": "observation_gap" if lost else "observations_restored",
                     "monotonic_ns": now,
                     "unknown": channels,
+                    "requires": self.requirement(plan),
                     "held_duty": self.held,
                     "quality_holes": self.holes,
                     "anchor_ns": self.anchor,
