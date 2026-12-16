@@ -24,6 +24,7 @@ from oasis_control.train.bridge_load import Feeder
 from oasis_control.train.campaign import CRUISE
 from oasis_control.train.campaign import START_NS
 from oasis_control.train.departure import Departure
+from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import LEG_NS
 from oasis_control.train.reposition import LOAD_GAP_NS
@@ -61,6 +62,22 @@ class LapView(View):
         self.approach: int = 0
         self.first_x: int = 0
         self.leftmost: int = 640
+        self.moving_exit_ns = 0
+
+    def _exit_evidence(self) -> int:
+        """Timestamp of sustained leftward travel at the crop boundary."""
+        if self.x > 90 or len(self.window) < 3:
+            return 0
+        a, b, c = list(self.window)[-3:]
+        if (
+            a[0] < b[0] < c[0] == self.stamp
+            and c[0] - a[0] < FRESH_NS
+            and 5 <= a[1] - b[1] <= 50
+            and 5 <= b[1] - c[1] <= 50
+            and a[1] - c[1] >= 40
+        ):
+            return c[0]
+        return 0
 
     def _point(self, m: dict[str, Any], locked: bool) -> str:
         if m.get("rail_version") != 1:
@@ -71,6 +88,8 @@ class LapView(View):
                 self.window.clear()
             else:
                 issue: str = super()._point(m, locked)
+                if not issue and self.allow_exit:
+                    self.moving_exit_ns = self._exit_evidence()
                 limit: Any = m.get("exit_mm")
                 self.plan = Departure.plan(
                     m["x"],
@@ -112,6 +131,7 @@ class Route:
         }
         self.last: int = 0
         self.idle: int = 0
+        self.exit_pairs = 0
         self.scan: tuple[int, float, float] = (0, 0.0, 0.0)
         self.partial: bool = False
         self.shares: deque[float] = deque(maxlen=7)
@@ -131,6 +151,7 @@ class Route:
         cruising: bool,
         *,
         sparse: bool = False,
+        moving_exit_ns: int = 0,
     ) -> str:
         stream = self.pending[topic]
         if len(stream) >= 4:
@@ -154,7 +175,7 @@ class Route:
             b, far = right.popleft()
             if sparse and self.last and a - self.last > LOAD_GAP_NS:
                 self.shares.clear()
-                self.idle = 0
+                self.idle = self.exit_pairs = 0
             if a != b or (
                 self.last
                 and not 0 < a - self.last <= (350_000_000 if sparse else LOAD_GAP_NS)
@@ -165,7 +186,22 @@ class Route:
             # Both independent RMS channels, including their idle offsets.
             # Four consecutive scans under drive match the cutout signature.
             self.idle = self.idle + 1 if station <= 0.14 and far <= 0.060 else 0
-            if self.idle >= 4:
+            # Around the left edge, loaded passes can dip below the Station
+            # idle band while the far meter sits just under 60 mA (L82).
+            # Only that continuous overlap gets one more scan, and only
+            # with a freshly witnessed moving rear. Never vote for position.
+            self.exit_pairs = (
+                self.exit_pairs + 1
+                if self.idle and 0.080 <= station <= 0.100 and far >= 0.058
+                else 0
+            )
+            if self.idle >= 4 and not (
+                self.idle == self.exit_pairs == 4
+                and cruising
+                and not self.stage
+                and moving_exit_ns > 0
+                and 0 <= a - moving_exit_ns < FRESH_NS
+            ):
                 return "possible_contact_loss"
             # Open pickups shift the ratio toward the unequal idle
             # offsets. Never let those samples vote for route progress.
@@ -303,10 +339,22 @@ class Lap(RoundTrip):
         if issue:
             return issue
         issue = self.route.sample(
-            topic, stamp, current, bool(self.departed), sparse=sparse
+            topic,
+            stamp,
+            current,
+            bool(self.departed),
+            sparse=sparse,
+            moving_exit_ns=(
+                self.view.moving_exit_ns
+                if self.loaded
+                and not self.entered
+                and self.view.recording
+                and self.view.allow_exit
+                else 0
+            ),
         )
         if not self.loaded:
-            self.route.idle = 0
+            self.route.idle = self.route.exit_pairs = 0
         return issue
 
     def _bridge_progress(

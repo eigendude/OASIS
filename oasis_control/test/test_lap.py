@@ -766,3 +766,43 @@ def test_close_breakaway(supervising: bool, moved: bool) -> None:
         t.frame()
         t.frame()
         assert t.role.reason == "forward_no_progress"
+
+
+@pytest.mark.parametrize(
+    "case", ["moving", "stale", "idle", "stationary", "backwards", "drop", "recovered"]
+)
+def test_l82_moving_departure(case: str) -> None:
+    lap = Lap("station")
+    lap.view.allow_exit = lap.view.recording = True
+    lap.active = lap.loaded = True
+    lap.departed = 1797410191309780841
+    last = 1797410191801450805
+    for t, x, mm in [
+        (1797410191509741360, 112, -77.156),
+        (1797410191576390971, 81, -90.256),
+        (1797410191643042138, 50, -103.503),
+    ]:
+        if case == "stationary":
+            x, mm = 50, -103.503
+        if case == "backwards":
+            x, mm = 140 - x, -180 - mm
+        lap.view.stamp = t - (150000000 if case == "stale" else 0)
+        assert not lap.view._point(dict(x=x, mm=mm, rail_version=1), False)
+    a, b = topics.METERS
+    for i, (station, far) in enumerate(
+        [(90.06, 59.56), (89.70, 59.19), (88.97, 59.92), (90.79, 59.92)]
+    ):
+        stamp = last - (3 - i) * 100000000
+        if case == "idle":
+            station, far = 111.13, 58.47
+        assert not lap.load_stop(a, stamp, station / 1000)
+        result = lap.load_stop(b, stamp, far / 1000)
+        if i == 3 and case in ("stale", "idle", "stationary", "backwards"):
+            assert result == "possible_contact_loss"
+            return
+        assert not result
+    assert lap.route.idle == 4 and not lap.route.shares
+    assert not lap.load_stop(a, last + 100000000, 0.111 if case == "drop" else 0.094)
+    assert lap.load_stop(
+        b, last + 100000000, 0.062 if case == "recovered" else 0.059
+    ) == ("" if case == "recovered" else "possible_contact_loss")
