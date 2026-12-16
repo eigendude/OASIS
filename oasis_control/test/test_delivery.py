@@ -15,7 +15,9 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from oasis_control.train import topics
 from oasis_control.train.delivery import DecisionTrace
+from oasis_control.train.delivery import pending_control
 
 
 def test_delivery(tmp_path: Path) -> None:
@@ -78,3 +80,29 @@ def test_renewal_trace_records_actual_due_off_loop(tmp_path: Path) -> None:
             ["4", "HEARTBEAT", "170", "181", "182"],
             ["5", "SET_VOLTAGE", "170", "183", "184"],
         ]
+
+
+def test_l90_pending_before_blocking_heartbeat() -> None:
+    """Actual source and heartbeat times relative to the L90 driver cancel."""
+    cancel = 1_797_451_588_761_712_407
+    now = 1_797_451_588_601_311_901
+    due = 1_797_451_588_548_340_702
+    source = cancel - 285_056_000
+    queued = cancel - 267_801_000
+    deadline = source + 250_000_000
+    deadlines = {
+        topics.STATUS: deadline,
+        topics.INPUT: cancel - 267_140_000 + 250_000_000,
+    }
+    assert queued < now and deadline - now > 100_000_000
+    assert pending_control(deadlines, now, due) == (topics.STATUS, topics.INPUT)
+    assert deadlines[topics.STATUS] == deadline
+    assert pending_control(deadlines, now, now + 1) == ()
+    assert (
+        pending_control(
+            {topics.INPUT: now + 220_000_000, topics.STATUS: now + 245_000_000},
+            now,
+            due,
+        )
+        == ()
+    )

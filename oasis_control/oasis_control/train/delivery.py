@@ -17,6 +17,27 @@ import json
 from collections import deque
 from pathlib import Path
 
+from oasis_control.train import topics
+
+
+def pending_control(deadlines: dict[str, int], now: int, renew: int) -> tuple[str, ...]:
+    """Choose ordered feedback to service before a potentially blocking write."""
+    # L90 had 126 ms of status life before a 103 ms publisher stall.
+    # Start catching up after 50 ms of age when about to renew. This
+    # changes service order only. Each record keeps its original expiry.
+    if now < renew:
+        return ()
+    return tuple(
+        sorted(
+            (
+                topic
+                for topic in (topics.INPUT, topics.STATUS)
+                if deadlines.get(topic, 0) - now <= 200_000_000
+            ),
+            key=lambda key: deadlines.get(key, 0),
+        )
+    )
+
 
 class DecisionTrace:
     """Keep timing entirely out of the control policy and flush on shutdown."""

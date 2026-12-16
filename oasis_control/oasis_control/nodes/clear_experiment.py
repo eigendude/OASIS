@@ -56,6 +56,7 @@ from oasis_control.train.clear import WAIT_NS
 from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.delivery import DecisionTrace
+from oasis_control.train.delivery import pending_control
 from oasis_control.train.falcon import FALCON
 from oasis_control.train.falcon import FalconArcReturn
 from oasis_control.train.falcon import FalconReturn
@@ -307,6 +308,14 @@ class Participant:
         now: int = time.monotonic_ns()
         if now < self._next_capture:
             return
+        if self.role and self.role.epoch and not self.stopped:
+            # A slow synchronous publish may leave a backlog. Let the next
+            # control sweep go first. The recorder FIFO stays intact.
+            if any(
+                self.role.inputs.deadlines.get(key, now) - now <= 100_000_000
+                for key in (topics.INPUT, topics.STATUS)
+            ):
+                return
         # At 15 ms the busiest archive topic usually holds one or two
         # reports. Leave the bounded raw FIFO intact across slow passes.
         self._next_capture = now + 15_000_000
@@ -393,7 +402,11 @@ class Participant:
             topics.CONDUCTOR,
             *topics.METERS,
         )
-        for channel in sorted(channels, key=lambda k: evidence.deadlines.get(k, 0)):
+        urgent = pending_control(evidence.deadlines, now, role.renew)
+        ordered = sorted(channels, key=lambda k: evidence.deadlines.get(k, 0))
+        # Service the affected input/status FIFO ahead of routine extra
+        # scans, in the same 10 ms budget. Never skip an older report.
+        for channel in (*urgent, *(k for k in ordered if k not in urgent)):
             now = time.monotonic_ns()
             if now >= cutoff or role.reason or self.stopped:
                 return
@@ -404,7 +417,7 @@ class Participant:
                 until = min(until, evidence.paired_until)
             # Leave time to drain a burst before the last poll. Prefer
             # the missing half, not an extra scan on the leading side.
-            if until - now <= 100_000_000:
+            if channel in urgent or until - now <= 100_000_000:
                 self._take(self.streams[channel])
 
     def _take_ready(self, index: int) -> bool:
