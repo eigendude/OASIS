@@ -187,6 +187,8 @@ def _purpose(line: str, experiment: str) -> str:
         if os.environ.get("OASIS_TRAIN_CURVE") == "falcon":
             return f"falcon-v2 at-y308-313 clear forward 1 {FORWARD} loaded {CURVE_V} {BREAKAWAY_NS} handoff-23px 8s {line}"
         prefix = "wall-v2"
+        if os.environ.get("OASIS_TRAIN_CURVE") == "apex":
+            prefix = "apex-v1 at-y560 until-y555 forward-only approach-22s"
         if os.environ.get("OASIS_TRAIN_CURVE") == "barrier":
             prefix = "barrier-v1 at-1089-1095 rejoin-1124 forward-only"
         if os.environ.get("OASIS_TRAIN_CURVE") == "final":

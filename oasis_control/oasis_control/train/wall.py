@@ -91,6 +91,7 @@ class WallReturn(Flying):
     """Start only from a registered Hallway position."""
 
     success = "docked"
+    apex: bool = False
     barrier: bool = False
     bend: bool = False
     outbound: bool = False
@@ -133,7 +134,18 @@ class WallReturn(Flying):
                 raise ValueError
             # In the overlap, bind the arc to the witnessed starting position.
             inside = inner_arc(self.anchor if self.launched else x)
-            if self.barrier:
+            if self.apex:
+                # The boxcar is viewed almost end-on. Seven passes follow
+                # the same vertical line before turning left in the image.
+                if m.get("landmark") != "turn-apex" or not 554 <= y <= 564:
+                    raise ValueError
+                expected = 1519 - max(0, 558 - y)
+                if abs(x - expected) > 2 or (y <= 555 and x > 1518):
+                    raise ValueError
+                # Use decreasing image row as the forward coordinate.
+                x, y = y, x
+                row, tolerance, minimum = float(expected), 2, 0.67
+            elif self.barrier:
                 if m.get("landmark") != "yellow-barrier" or not 1085 <= x <= 1154:
                     raise ValueError
                 row, tolerance, minimum = 619 - 0.19 * (x - 1092), 3, 0.80
@@ -199,12 +211,13 @@ class WallReturn(Flying):
                 self.last_advance = now - (wall - stamp)
             self.high_water = max(travel, self.high_water)
         elif (
-            (self.barrier and 1089 <= x <= 1095 and score >= 0.92)
+            (self.apex and x == 560 and abs(y - 1519) <= 1 and score >= 0.93)
+            or (self.barrier and 1089 <= x <= 1095 and score >= 0.92)
             or (self.last_turn and 1608 <= x <= 1612 and score >= 0.88)
             or (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
             or (self.bend and 1295 <= x <= 1301)
             or 1007 <= x <= 1017
-            or 541 <= x <= 551
+            or (not self.apex and 541 <= x <= 551)
             or inside
             or 697 <= x <= 747
         ) and score >= 0.79:
@@ -242,6 +255,9 @@ class WallReturn(Flying):
             self.required_px = 690 - self.anchor if self.mission else 40
             if self.bend:
                 self.required_px = (1124 if self.barrier else 1314) - self.anchor
+            if self.apex:
+                self.sign = -1
+                self.required_px = 5
             if self.last_turn:
                 self.required_px = 1626 - self.anchor
         elif self.outbound:
@@ -253,6 +269,8 @@ class WallReturn(Flying):
         self.began = self.launched = now
         self.until = now + (38 * SECOND if self.sign > 0 else RETURN_NS)
         self.events[-1].update(wall_x=self.anchor, wall_ns=self.stamp, edge="hallway")
+        if self.apex:
+            self.events[-1]["wall_axis"] = "y"
         return ""
 
     @property
@@ -352,7 +370,10 @@ class WallReturn(Flying):
         if (
             self.curve_load
             and not self.taper
-            and (self.high_water >= 6 or now - self.began >= BREAKAWAY_NS)
+            and (
+                self.high_water >= (5 if self.apex else 6)
+                or now - self.began >= BREAKAWAY_NS
+            )
         ):
             self.taper = now
             self._enter("curve_taper", now)
@@ -391,7 +412,7 @@ class WallReturn(Flying):
                     or (isinstance(self, CurveReturn) and inner_arc(self.anchor))
                 )
                 and self.active
-                and self.high_water < 6
+                and self.high_water < (5 if self.apex else 6)
                 and now - self.began < BREAKAWAY_NS
                 and not self.curve_load
                 and not self.route.idle
@@ -426,13 +447,40 @@ class WallReturn(Flying):
             self.exit_time = now
             self.departed = board_ns
             self.route.wall_departure = not self.outbound
-            self.route.far_start = self.anchor < 600
+            self.route.far_start = not self.apex and self.anchor < 600
             self.route.last_turn = self.last_turn
             self.route.curve_start = self.sign > 0 and not (self.bend or self.last_turn)
             self.route.bend_start = self.bend
             self._enter("wall_exit", now)
             self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
+            if self.apex:
+                self.events[-1]["wall_axis"] = "y"
         return ""
+
+
+class ApexReturn(WallReturn):
+    """Hallway end view of the curve, 12.8–15.2 s before a flying return."""
+
+    apex = True
+    bend = True
+    earliest_ns = 10 * SECOND
+
+    def launch(self, now: int) -> str:
+        if self.current != 560:
+            return "apex_unverified"
+        return super().launch(now)
+
+    def expired(self, now: int) -> str:
+        fail = super().expired(now)
+        if (
+            not fail
+            and self.exit_time
+            and not self.hold
+            and now - self.exit_time >= 22 * SECOND
+            and not (self.entered or self.verified)
+        ):
+            return "approach_timeout"
+        return fail
 
 
 class BarrierReturn(WallReturn):
