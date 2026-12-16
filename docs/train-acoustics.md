@@ -61,8 +61,8 @@ The recorder opens hardware in a lower-priority child, writes locally and
 hands blocks to a bounded, nonblocking queue. Only matched listeners on
 `/oasis/station/microphone/flac` trigger encoding. Each volatile best-effort
 `oasis_msgs/msg/MicrophoneFlac` packet is an independent lossless stream
-of up to 960 mono samples. Bar uses the same format on
-`/oasis/bar/microphone` with its own independent capture lifecycle.
+of up to 960 mono samples. Bar's independent microphone is disabled
+in its host configuration.
 Closing the Station parent's pipe ends Station capture.
 Check `microphone-error.json` and the audio metadata for failures. An
 unplug, overrun, gain change or free space below 2 GiB ends audio only.
