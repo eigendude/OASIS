@@ -172,7 +172,7 @@ def test_registered_alternate_does_not_score_or_hide_stall(moving: bool) -> None
 
 
 def test_falcon_arc_coast_and_relaunch() -> None:
-    for seat in (26, 29, 30):
+    for seat in (26, 29, 30, 56):
         _arc_relaunch(seat)
     assert 31 not in FalconArcReturn.seats
 
@@ -196,4 +196,26 @@ def _arc_relaunch(seat: int) -> None:
     assert p._launch_progress()
     assert not see(2, 1)
     assert p.current == seat + 5
-    assert see(6, 42) == "unexpected_motion"
+    assert see(6, seat + 16) == "unexpected_motion"
+
+
+def test_arc_missing_mask_cannot_refresh_or_vote() -> None:
+    p = FalconArcReturn("station", "writer")
+    p.active = True
+    p.launched = NOW
+    p.current = 53
+    p.camera = "falcon"
+    p.fresh_until = NOW + FRESH_NS
+    data, s, t = arc(1, 54)
+    m = json.loads(data)
+    m["arc"][2] = 0.886
+    assert not p.wall_frame("writer", json.dumps(m), s, t, t)
+    assert p.current == 53 and p.fresh_until == NOW + FRESH_NS and p.advances == 0
+    assert (
+        p.wall_frame("writer", json.dumps(m), s, t, NOW + FRESH_NS + p.overlap_ns)
+        == "curve_overlap_exhausted"
+    )
+    m["arc"][0] = 67
+    assert (
+        p.wall_frame("writer", json.dumps(m), s, t, t) == "falcon_landmark_unverified"
+    )

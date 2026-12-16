@@ -262,7 +262,9 @@ class FalconArcReturn(FalconReturn):
     # L84 and R51 rested at 29 and 30. Archived transits from these seats
     # reached 55 without skipping more than two indices. Keep the
     # existing transfer window, progress checks and landing deadline.
-    seats = range(24, 31)
+    # At 56, six passes first showed a Station rail at 65–66. Never
+    # generalize that separate landing to the intervening blind poses.
+    seats = (*range(24, 31), 56)
 
     def launch(self, now: int) -> str:
         issue = super().launch(now)
@@ -285,7 +287,6 @@ class FalconArcReturn(FalconReturn):
             stamp = m["stamp_ns"]
             if obsolete_exposure(stamp, self.stamp, wall):
                 return ""
-            x = arc_index(m)
             if (
                 type(stamp) is not int
                 or not 0 < stamp <= source <= wall
@@ -294,6 +295,30 @@ class FalconArcReturn(FalconReturn):
                 or self.fingerprint == m["fingerprint"]
             ):
                 raise ValueError
+            # An isolated uncertain mask in a still-registered scene
+            # is missing evidence. Do not renew position, overlap, or
+            # progress. Out-of-path or conflicting evidence still trips.
+            index, alignment, score, rival, area = m["arc"]
+            if (
+                self.launched
+                and self.active
+                and self.arc
+                and type(index) is int
+                and self.current - 1 <= index <= min(70, self.current + 3)
+                and 0.93 <= alignment <= 1
+                and 0.85 <= score < 0.90
+                and 0 <= rival <= score - 0.045
+                and type(area) is int
+                and 1200 <= area <= 6500
+                and m["landmark"] == "station-curve"
+                and type(m["fingerprint"]) is int
+            ):
+                return (
+                    "curve_overlap_exhausted"
+                    if now >= self.fresh_until + self.overlap_ns
+                    else ""
+                )
+            x = arc_index(m)
         except (KeyError, TypeError, ValueError):
             self.window.clear()
             return "falcon_landmark_unverified" if self.launched else ""
