@@ -117,6 +117,7 @@ class Route:
         self.shares: deque[float] = deque(maxlen=7)
         self.stage: int = 0
         self.wall_departure: bool = False
+        self.last_turn = False
         self.far_start = self.far_trough = False
         self.curve_start = self.bend_start = self.rebound = False
         self.last_change: int = 0
@@ -163,7 +164,10 @@ class Route:
             if self.wall_departure and self.stage == 0:
                 # Enter the outbound corridor only after the camera has
                 # proved translation and seven loaded pairs confirm it.
-                if self.bend_start:
+                if self.last_turn:
+                    if 0.50 <= ratio <= 0.67:
+                        self.stage = 4
+                elif self.bend_start:
                     # R19 and both L37 passes were ~0.35 at x1298.
                     if 0.31 <= ratio <= 0.41:
                         self.stage = 3
@@ -198,6 +202,7 @@ class Lap(RoundTrip):
     """A distinct departure, off-camera interval, approach and terminal rest."""
 
     success: str = "lap_complete"
+    earliest_ns = EARLIEST_NS
 
     def __init__(self, writer: str) -> None:
         super().__init__(1, writer)
@@ -412,7 +417,7 @@ class Lap(RoundTrip):
             # here. No stale coordinates participate in arrival logic.
             return ""
         if self.view.approach and not self.entered:
-            if not self.exit_time or elapsed < EARLIEST_NS or self.route.stage < 4:
+            if not self.exit_time or elapsed < self.earliest_ns or self.route.stage < 4:
                 return "unexpected_approach"
             self.entered = now
             self._enter("approach", now)

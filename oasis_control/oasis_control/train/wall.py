@@ -93,6 +93,7 @@ class WallReturn(Flying):
     success = "docked"
     bend: bool = False
     outbound: bool = False
+    last_turn: bool = False
 
     def __init__(self, writer: str, hallway: str) -> None:
         super().__init__(writer, single=True)
@@ -131,7 +132,11 @@ class WallReturn(Flying):
                 raise ValueError
             # In the overlap, bind the arc to the witnessed starting position.
             inside = inner_arc(self.anchor if self.launched else x)
-            if self.outbound:
+            if self.last_turn:
+                if m.get("landmark") != "final-turn" or not 1603 <= x <= 1634:
+                    raise ValueError
+                row, tolerance, minimum = 501.0, 3, 0.69
+            elif self.outbound:
                 if m.get("landmark") != "station-outbound" or not 1380 <= x <= 1418:
                     raise ValueError
                 row, tolerance, minimum = 491 + 0.23 * (1414 - x), 2, 0.79
@@ -189,7 +194,8 @@ class WallReturn(Flying):
                 self.last_advance = now - (wall - stamp)
             self.high_water = max(travel, self.high_water)
         elif (
-            (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
+            (self.last_turn and 1608 <= x <= 1612 and score >= 0.88)
+            or (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
             or (self.bend and 1295 <= x <= 1301)
             or 1007 <= x <= 1017
             or 541 <= x <= 551
@@ -218,7 +224,7 @@ class WallReturn(Flying):
         if max(xs) - min(xs) > 3:
             return "wall_moving"
         self.anchor = self.current
-        if self.bend or inner_arc(self.anchor):
+        if self.last_turn or self.bend or inner_arc(self.anchor):
             # Approach the final Station edge at the proven parking speed.
             self.mission = True
         if self.mission or 697 <= self.anchor <= 747:
@@ -230,6 +236,8 @@ class WallReturn(Flying):
             self.required_px = 690 - self.anchor if self.mission else 40
             if self.bend:
                 self.required_px = 1314 - self.anchor
+            if self.last_turn:
+                self.required_px = 1626 - self.anchor
         elif self.outbound:
             self.mission = True
             self.required_px = self.anchor - 1394
@@ -294,6 +302,12 @@ class WallReturn(Flying):
                 return "forward_no_progress"
             return ""
         elapsed = now - self.exit_time
+        if self.last_turn:
+            if elapsed >= 2 * SECOND and self.route.stage != 4:
+                return "route_progress_uncertain"
+            if elapsed >= 11 * SECOND and not self.entered:
+                return "approach_timeout"
+            return ""
         if self.outbound:
             # Begin at the Station end of the loop. The normal Lap
             # progress deadlines still apply. Require the initial load
@@ -364,6 +378,7 @@ class WallReturn(Flying):
             if (
                 (
                     self.bend
+                    or self.last_turn
                     or 668 <= self.anchor <= 674
                     or (isinstance(self, CurveReturn) and inner_arc(self.anchor))
                 )
@@ -373,11 +388,15 @@ class WallReturn(Flying):
                 and not self.curve_load
                 and not self.route.idle
                 and 0 <= wall - stamp < FRESH_NS
-                and far >= 0.15
+                and far >= (0.10 if self.last_turn else 0.15)
                 and (
-                    0.31 <= station / (station + far) <= 0.42
-                    if self.bend
-                    else 0.23 <= station / (station + far) <= 0.36
+                    0.48 <= station / (station + far) <= 0.62 and station >= 0.12
+                    if self.last_turn
+                    else (
+                        0.31 <= station / (station + far) <= 0.42
+                        if self.bend
+                        else 0.23 <= station / (station + far) <= 0.36
+                    )
                 )
             ):
                 self.curve_load = True
@@ -400,11 +419,24 @@ class WallReturn(Flying):
             self.departed = board_ns
             self.route.wall_departure = not self.outbound
             self.route.far_start = self.anchor < 600
-            self.route.curve_start = self.sign > 0 and not self.bend
+            self.route.last_turn = self.last_turn
+            self.route.curve_start = self.sign > 0 and not (self.bend or self.last_turn)
             self.route.bend_start = self.bend
             self._enter("wall_exit", now)
             self.events[-1].update(wall_x=self.current, wall_ns=self.stamp)
         return ""
+
+
+class FinalTurnReturn(WallReturn):
+    """R29. L47 and L48 pass this landmark 7–9 s before the print."""
+
+    last_turn = True
+    earliest_ns = 5 * SECOND
+
+    def launch(self, now: int) -> str:
+        if not 1608 <= self.current <= 1612:
+            return "final_turn_unverified"
+        return super().launch(now)
 
 
 class OutboundReturn(WallReturn):

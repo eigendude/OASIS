@@ -31,6 +31,7 @@ from oasis_control.train.grant import purpose_matches
 from oasis_control.train.wall import BendReturn
 from oasis_control.train.wall import BendWatch
 from oasis_control.train.wall import CurveReturn
+from oasis_control.train.wall import FinalTurnReturn
 from oasis_control.train.wall import OutboundReturn
 from oasis_control.train.wall import WallReturn
 
@@ -82,6 +83,8 @@ class Wall(Flight):
                     landmark="return-bend",
                     y=round(579 - 0.055 * (self.x - 1298)) + getattr(self, "offset", 0),
                 )
+            if self.plan.last_turn:
+                payload.update(landmark="final-turn", y=501 + self.offset)
             if self.plan.outbound:
                 payload.update(
                     landmark="station-outbound",
@@ -573,3 +576,40 @@ def test_guard_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for mode in ("bend", "release", ""):
         monkeypatch.setenv("OASIS_TRAIN_CURVE", mode)
         assert not purpose_matches(active, grant.line, "wall_return")
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("case", ["load", "lost", "stall", "exit", "no_shift"])
+def test_final_turn(supervisor: bool, case: str) -> None:
+    t = Wall(supervisor)
+    t.plan = FinalTurnReturn("camera", "hall")
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.x = 1610
+    t.start()
+    t.currents(0.175, 0.15)
+    t.frame()
+    assert t.plan.target == 2.95
+    if case == "load":
+        return
+    for i in range(42):
+        t.status.update(requested_voltage=t.plan.target, limited_voltage=t.plan.target)
+        if case == "lost":
+            t.offset = 6
+        if case in ("exit", "no_shift") and t.x < 1626:
+            t.x += 2
+        if t.plan.exit_time and case == "no_shift":
+            t.currents(0.1, 0.2)
+        t.frame()
+        if t.role.reason or (case == "exit" and t.plan.route.stage == 4):
+            break
+    if case == "exit":
+        assert t.plan.exit_time and t.plan.route.stage == 4 and t.plan.target == 2.55
+    else:
+        assert (
+            t.role.reason
+            == {
+                "lost": "wall_landmark_lost",
+                "stall": "forward_no_progress",
+                "no_shift": "route_progress_uncertain",
+            }[case]
+        )
