@@ -188,6 +188,10 @@ def _arc_relaunch(seat: int) -> None:
 
     for i in range(-35, 1):
         assert not see(i, seat)
+    p.view.recording = False
+    assert p.rest_ready(NOW + 165_000_000)
+    assert p.launch(NOW + 165_000_000) == "wall_rest_unverified"
+    p.view.recording = True
     assert not p.launch(NOW + 165_000_000)
     assert p.target == 2.2
     p.active = True
