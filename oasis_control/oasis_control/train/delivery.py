@@ -27,6 +27,7 @@ class DecisionTrace:
         self.previous: int = 0
         self.rows: list[tuple[str, int, int, int, int, int, int, int]] = []
         self.lost: int = 0
+        self.renewals: list[tuple[int, str, int, int, int]] = []
         self.recent: deque[tuple[str, int, int, int, int]] = deque(maxlen=512)
         self.incidents: list[dict[str, object]] = []
         self.driving: bool = False
@@ -114,8 +115,24 @@ class DecisionTrace:
         """Include polls between arrivals, even when there was no new frame."""
         self._append("decision", now)
 
+    def renewal(
+        self, sequence: int, op: str, due: int, decision: int, sent: int
+    ) -> None:
+        """Keep the original due time for the later conductor status join."""
+        if len(self.renewals) < 200000:
+            self.renewals.append((sequence, op, due, decision, sent))
+        else:
+            self.lost += 1
+
     def save(self) -> None:
         """Report truncation explicitly and never overwrite an earlier trace."""
+        if self.renewals:
+            with self.path.with_suffix(".renewals.csv").open("x", newline="") as log:
+                renewal_writer = csv.writer(log)
+                renewal_writer.writerow(
+                    ("sequence", "operation", "due_ns", "decision_ns", "sent_ns")
+                )
+                renewal_writer.writerows(self.renewals)
         if self.incidents:
             with self.path.with_suffix(".incidents.jsonl").open("x") as journal:
                 for incident in self.incidents:

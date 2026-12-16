@@ -255,8 +255,10 @@ class Participant:
             self.streams[key] for key in self.required
         ) + tuple(sub for key, sub in self.streams.items() if key not in self.required)
         self._capture_index: int = len(self.required)
+        self._next_capture: int = 0
+        self._due_wall: int = 0
         self._wait = _rclpy.WaitSet(
-            len(self._inputs), 0, 0, 0, 0, 0, node.context.handle
+            len(self.required), 0, 0, 0, 0, 0, node.context.handle
         )
 
     def dispatch(self, executor: SingleThreadedExecutor) -> None:
@@ -267,10 +269,9 @@ class Participant:
         # As in rclpy.wait_for_message, wait() clears non-ready handles.
         # The executor and this wait set never take messages concurrently.
         self._wait.clear_entities()
-        for sub in self._inputs:
+        for sub in self._inputs[: len(self.required)]:
             self._wait.add_subscription(sub.handle)
         self._wait.wait(int(POLL * 1e9))
-        until: int = time.monotonic_ns() + int(POLL * 1e9)
         # L83 spent 125 ms between input batches despite continuous
         # reception. Check the ordered FIFO during a long sweep instead
         # of waiting for all remaining sensors and the recorder. At most
@@ -297,24 +298,27 @@ class Participant:
             if self.role and self.role.reason and not self.stopped:
                 return
 
-        # A slow sweep of recording-only topics can leave a fresh status
-        # queued until after its deadline. Always make progress on one ready
-        # capture stream, then yield to the lease checks if the poll budget
-        # is spent. Resume at the next stream to avoid starving late entries.
+        self._check_arrival()
+
+    def capture(self) -> None:
+        """Drain only archive FIFOs after decisions, without waking the loop."""
+        if not self.recording:
+            return
+        now: int = time.monotonic_ns()
+        if now < self._next_capture:
+            return
+        # At 15 ms the busiest archive topic usually holds one or two
+        # reports. Leave the bounded raw FIFO intact across slow passes.
+        self._next_capture = now + 15_000_000
+        until: int = now + 3_000_000
         for _ in range(len(self._inputs) - len(self.required)):
             index = self._capture_index
             self._capture_index += 1
             if self._capture_index == len(self._inputs):
                 self._capture_index = len(self.required)
-            if (
-                self._take_ready(index)
-                and self.role
-                and not self.stopped
-                and time.monotonic_ns() >= until
-            ):
+            if self._take(self._inputs[index]) and time.monotonic_ns() >= until:
+                self._next_capture = 0
                 break
-
-        self._check_arrival()
 
     def _curve_due(self) -> bool:
         role = self.role
@@ -939,6 +943,13 @@ class Participant:
         )
         self.decisions[sequence] = (request.operation, deadline)
         if self.trace and self.role:
+            self.trace.renewal(
+                sequence,
+                request.operation.name,
+                self._due_wall,
+                decision,
+                time.time_ns(),
+            )
             self.trace.command(
                 "supervisor" if self.supervising else "driver",
                 request.operation.name,
@@ -1029,7 +1040,11 @@ class Participant:
                 self.role.stop("decision_timeout")
             if self.trace:
                 self.trace.decision(time.time_ns())
-            for request in self.role.tick(time.monotonic_ns()):
+            tick_ns: int = time.monotonic_ns()
+            self._due_wall = (
+                time.time_ns() + self.role.renew - tick_ns if self.role.renew else 0
+            )
+            for request in self.role.tick(tick_ns):
                 self._send(request)
             self.reason = self.role.reason
         if self.reason:
@@ -1173,6 +1188,7 @@ def _drive_loop(
             if reason := interrupt():
                 participant.reason = reason
             participant.step()
+            participant.capture()
     finally:
         try:
             participant.stop("runtime_error")
@@ -1309,6 +1325,7 @@ def run(args: argparse.Namespace, *, prefix: str = "") -> None:
                         try:
                             while time.monotonic_ns() - participant.stopped < POST_NS:
                                 participant.dispatch(executor)
+                                participant.capture()
                         finally:
                             participant.finish()
                     elif recording:

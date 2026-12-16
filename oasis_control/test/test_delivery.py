@@ -64,3 +64,17 @@ def test_command_and_callback_cut_at_first_zero(tmp_path: Path) -> None:
         ["adc", 115, 119, 119, 130],
     ]
     assert second["received_before_zero_processed_later"] == []
+
+
+def test_renewal_trace_records_actual_due_off_loop(tmp_path: Path) -> None:
+    trace: DecisionTrace = DecisionTrace(tmp_path / "driver.csv")
+    trace.renewal(4, "HEARTBEAT", 170, 181, 182)
+    trace.renewal(5, "SET_VOLTAGE", 170, 183, 184)
+    report: Path = tmp_path / "driver.renewals.csv"
+    assert not report.exists()
+    trace.save()
+    with report.open() as stream:
+        assert list(csv.reader(stream))[1:] == [
+            ["4", "HEARTBEAT", "170", "181", "182"],
+            ["5", "SET_VOLTAGE", "170", "183", "184"],
+        ]
