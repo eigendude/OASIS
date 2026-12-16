@@ -185,7 +185,7 @@ def _purpose(line: str, experiment: str) -> str:
         if os.environ.get("OASIS_TRAIN_CURVE") == "outbound":
             return f"outbound-v1 at-1412-1416 until-1394 clear forward 1 {FORWARD} {RUN_V} {RETURN_NS} {line}"
         if os.environ.get("OASIS_TRAIN_CURVE") == "front":
-            return f"front-v2 x452-495 registered forward 1 {FORWARD} loaded {CURVE_V} {BREAKAWAY_NS} 5mm run {RUN_V} moving-500ms handoff-3s {line}"
+            return f"front-v3 sustained-5mm restore-once x452-495 registered forward 1 {FORWARD} loaded {CURVE_V} {BREAKAWAY_NS} 5mm run {RUN_V} moving-500ms handoff-3s {line}"
         if os.environ.get("OASIS_TRAIN_CURVE") == "arc":
             return f"arc-v2 index24-28 clear forward 1 {FORWARD} loaded {CURVE_V} {BREAKAWAY_NS} handoff-70 8s approach-3s {line}"
         if os.environ.get("OASIS_TRAIN_CURVE") == "falcon":

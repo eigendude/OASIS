@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train.bridge_load import PROGRESS_NS
 from oasis_control.train.coverage import arc_index
 from oasis_control.train.flying import Flying
@@ -25,6 +26,7 @@ from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import REST_NS
 from oasis_control.train.reposition import RoundTrip
+from oasis_control.train.wall import CURVE_V
 from oasis_control.train.wall import WallReturn
 
 
@@ -154,6 +156,9 @@ class FalconReturn(WallReturn):
             self.events[-1].update(edge="falcon", end_y=self.anchor)
         return issue
 
+    def _load_witness(self) -> bool:
+        return True
+
     def _launch_progress(self) -> bool:
         return bool(self.exit_time) or (self.advances >= 2 and self.high_water >= 4)
 
@@ -163,6 +168,7 @@ class FalconReturn(WallReturn):
         self._observed_at = now
         if (
             self.curve_load
+            and not self.front_start
             and not self.taper
             and (self._launch_progress() or now - self.began >= BREAKAWAY_NS)
         ):
@@ -197,6 +203,7 @@ class FalconReturn(WallReturn):
         if (
             self.active
             and not self.curve_load
+            and self._load_witness()
             and not self._launch_progress()
             and 1.5 <= s["measured_voltage"]
             and now - self.began < BREAKAWAY_NS
@@ -321,6 +328,157 @@ class FrontReturn(FalconArcReturn):
     front_start = True
     seats = range(69, 74)
 
+    def __init__(self, writer: str, hallway: str) -> None:
+        super().__init__(writer, hallway)
+        self.samples_mm: list[tuple[int, float]] = []
+        self.speed: float | None = None
+        self.reduced = False
+        self.restored = False
+        self.step_at = self.applied = self.step_pwm = 0
+        self.floor_v = 0.0
+        self.confirmed = False
+        self.last_status = 0
+        self.spent = self.last_check = 0
+        self.previous_slow = False
+        self.carry = False
+
+    def _load_witness(self) -> bool:
+        return self.speed is not None and self.speed < 18
+
+    def _motion(self, stamp: int, mm: float) -> bool:
+        history = self.samples_mm
+        if history and stamp <= history[-1][0]:
+            return False
+        history.append((stamp, mm))
+        history[:] = [v for v in history if stamp - v[0] < FRESH_NS]
+        self.speed = None
+        if len(history) < 3 or stamp - history[0][0] < 100_000_000:
+            return False
+        a, b, d = history[-3:]
+        if d[0] - a[0] < 80_000_000:
+            return False
+        self.speed = (a[1] - d[1]) * 1e9 / (d[0] - a[0])
+        return a[1] > b[1] > d[1] and self.speed >= 18
+
+    @property
+    def goal(self) -> float:
+        if self.restored and not self.reduced and not self.braking:
+            return CURVE_V
+        return super().goal
+
+    @property
+    def target(self) -> float:
+        if self.curve_load and not self.hold and not self.braking:
+            return RUN_V if self.reduced else CURVE_V
+        return super().target
+
+    def _braking_transition(self, request: float, now: int) -> bool:
+        return super()._braking_transition(request, now) or bool(
+            self.curve_load
+            and self.braking
+            and self.taper
+            and now - self.braking < FRESH_NS
+            and now - self.taper < FRESH_NS
+            and request == CURVE_V
+        )
+
+    def _hill_note(self, phase: str, now: int, s: dict[str, Any]) -> None:
+        stamp, station, far = self.route.scan
+        self.events.append(
+            {
+                "phase": phase,
+                "trial": self.trial,
+                "monotonic_ns": now,
+                "x": self.view.x,
+                "position_mm": self.view.mm,
+                "camera_ns": self.view.stamp,
+                "speed_mm_s": self.speed,
+                "scan_ns": stamp,
+                "station_a": station,
+                "far_a": far,
+                "target_v": self.target,
+                "requested_v": s["requested_voltage"],
+                "status_ns": self.last_status,
+                "pwm": int(1023 * s["duty_cycle"]),
+                "measured_v": s["measured_voltage"],
+                "assisted": True,
+                "stall_ns": self.spent,
+            }
+        )
+
+    def _hill(self, s: dict[str, Any], now: int, wall: int, steady: bool) -> str:
+        # R47 needed PWM 61 before easing to 53. Do not reset the
+        # no-progress budget when changing target or receiving an ACK.
+        stamp, station, far = self.route.scan
+        h = s.get("header", {}).get("stamp", {})
+        status = h.get("sec", 0) * 10**9 + h.get("nanosec", 0)
+        self.last_status = status
+        v = s["measured_voltage"]
+        pwm = int(1023 * s["duty_cycle"])
+        slow = self.speed is not None and self.speed < 12
+        if self.exit_time:
+            if self.previous_slow:
+                self.spent += now - self.last_check
+            self.last_check = now
+            self.previous_slow = slow
+            if self.spent >= PROGRESS_NS:
+                return "forward_no_progress"
+        if self.step_at:
+            if not self.applied:
+                if (
+                    status > self.step_at
+                    and s["requested_voltage"] == CURVE_V
+                    and pwm > self.step_pwm
+                ):
+                    self.applied = status
+                    self._hill_note("hill_pwm_rise", now, s)
+                elif wall - self.step_at >= FRESH_NS:
+                    return "hill_output_unconfirmed"
+            if self.applied and not self.confirmed:
+                self.floor_v = min(self.floor_v, v)
+                if status > self.applied and v >= self.floor_v + 0.04:
+                    self.confirmed = True
+                    self._hill_note("hill_rail_response", now, s)
+                elif wall - self.applied >= FRESH_NS:
+                    return "hill_voltage_unconfirmed"
+            if self.confirmed and steady and self.samples_mm[-3][0] >= self.applied:
+                self._hill_note("hill_motion_response", now, s)
+                self.step_at = 0
+        if (
+            self.reduced
+            and slow
+            and not self.restored
+            and (
+                self.view.x > 400
+                and not self.route.idle
+                and 0 <= wall - stamp < FRESH_NS
+                and 0 <= wall - status < FRESH_NS
+                and station >= 0.15
+                and far >= 0.075
+                and 0.53 <= station / (station + far) <= 0.70
+                and v >= 1.5
+                and s["requested_voltage"] == RUN_V
+                and 0 < pwm < int(CURVE_V * MOTOR_DUTY_CYCLE_PER_VOLT * 1023)
+            )
+        ):
+            self.restored = True
+            self.reduced = False
+            self.taper = 0
+            self.step_at = wall
+            self.step_pwm = pwm
+            self.floor_v = v
+            self._hill_note("hill_restore", now, s)
+        elif (
+            not self.reduced
+            and steady
+            and self._launch_progress()
+            and (not self.restored or (not self.step_at and self.view.x <= 430))
+        ):
+            self.taper = now
+            self.reduced = True
+            self._hill_note("curve_taper", now, s)
+        return ""
+
     def wall_frame(
         self, writer: str, data: str, source: int, wall: int, now: int
     ) -> str:
@@ -353,7 +511,7 @@ class FrontReturn(FalconArcReturn):
         # Falcon indices and Station pixels have different scales. Require
         # 5 mm of measured travel on the platform before reducing torque.
         return bool(self.exit_time) or (
-            self.advances >= 2 and self.origin - self.view.mm >= 5
+            self.advances >= 2 and self.origin - self.view.mm >= 5 and self.carry
         )
 
     def expired(self, now: int) -> str:
@@ -391,4 +549,27 @@ class FrontReturn(FalconArcReturn):
                 self.last_advance = now - (wall - self.view.stamp)
             self.current = self.view.x
             self.fresh_until = self.view.until
+        tracking = (
+            not self.hold
+            and not self.edge
+            and visible
+            and self.view.approach
+            and self.view.recording
+            and now < self.view.until
+            and 0 <= wall - self.view.stamp < FRESH_NS
+        )
+        if tracking:
+            steady = self._motion(self.view.stamp, self.view.mm)
+            self.carry = steady or (
+                self.speed is not None and self.speed >= 18 and self.carry
+            )
+            if self.curve_load:
+                issue = self._hill(s, now, wall, steady)
+                if issue:
+                    return issue
+        # The last elevated request may straddle the occlusion. Bound its
+        # acceptance to the same one-lease reduction used by the approach.
+        if not visible and not self.edge and self.curve_load and not self.reduced:
+            self.reduced = True
+            self.taper = now
         return super().observe(s, visible, board_ns, now, wall)

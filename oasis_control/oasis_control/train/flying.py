@@ -365,6 +365,11 @@ class Flying(Lap):
             return "final_pose_unknown"
         return super()._advance(now)
 
+    def _braking_transition(self, request: float, now: int) -> bool:
+        return bool(
+            self.braking and now - self.braking < FRESH_NS and request == self.rolling_v
+        )
+
     def _arrival(self, now: int, board_ns: int) -> str:
         if self.view.x > 460:
             return "early_occlusion"
@@ -460,11 +465,7 @@ class Flying(Lap):
             or not s["duty_cycle"]
             or (
                 s["requested_voltage"] != self.target
-                and not (
-                    self.braking
-                    and now - self.braking < FRESH_NS
-                    and s["requested_voltage"] == self.rolling_v
-                )
+                and not self._braking_transition(s["requested_voltage"], now)
             )
             or s["measured_voltage"] < 1.5
         ):

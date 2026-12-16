@@ -94,6 +94,7 @@ class WallReturn(Flying):
     """Start only from a registered Hallway position."""
 
     success = "docked"
+    front_start = False
     crossover: bool = False
     apex: bool = False
     barrier: bool = False
@@ -380,6 +381,7 @@ class WallReturn(Flying):
         self._observed_at = now
         if (
             self.curve_load
+            and not self.front_start
             and not self.taper
             and (
                 self.high_water >= (5 if self.apex else 6)
