@@ -133,7 +133,7 @@ class WallReturn(Flying):
             # In the overlap, bind the arc to the witnessed starting position.
             inside = inner_arc(self.anchor if self.launched else x)
             if self.last_turn:
-                if m.get("landmark") != "final-turn" or not 1603 <= x <= 1634:
+                if m.get("landmark") != "final-turn" or not 1589 <= x <= 1634:
                     raise ValueError
                 row, tolerance, minimum = 501.0, 3, 0.69
             elif self.outbound:
@@ -467,7 +467,13 @@ class CurveReturn(WallReturn):
 
     def launch(self, now: int) -> str:
         if not (
-            1295 <= self.current <= 1301 if self.bend else 668 <= self.current <= 674
+            1608 <= self.current <= 1612
+            if self.last_turn
+            else (
+                1295 <= self.current <= 1301
+                if self.bend
+                else 668 <= self.current <= 674
+            )
         ):
             return "curve_start_unverified"
         issue = super().launch(now)
@@ -506,7 +512,9 @@ class CurveReturn(WallReturn):
         ):
             return "outside_leg_limits"
         travel = self.anchor - self.current
-        if travel > 25 or self.current < (1270 if self.bend else 646):
+        if travel > 25 or self.current < (
+            1589 if self.last_turn else (1270 if self.bend else 646)
+        ):
             return "curve_distance"
         if not self.hold:
             self.active |= bool(s["duty_cycle"])
@@ -543,7 +551,13 @@ class CurveReturn(WallReturn):
             return ""
         xs = [x for _, x in self.window]
         in_zone = (
-            1270 <= self.current <= 1295 if self.bend else 646 <= self.current <= 665
+            1589 <= self.current <= 1606
+            if self.last_turn
+            else (
+                1270 <= self.current <= 1295
+                if self.bend
+                else 646 <= self.current <= 665
+            )
         )
         if max(xs) - min(xs) > 3 or not in_zone or travel < 6:
             return "curve_rest_unverified"
@@ -571,3 +585,10 @@ class BendReturn(CurveReturn):
     """One release from the return bend independently registered by Hallway."""
 
     bend = True
+
+
+class FinalTurnRelease(CurveReturn):
+    """One reverse after verified loaded standstill at the last turn."""
+
+    last_turn = True
+    earliest_ns = 5 * SECOND

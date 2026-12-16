@@ -82,6 +82,7 @@ from oasis_control.train.wall import WALL
 from oasis_control.train.wall import BendReturn
 from oasis_control.train.wall import BendWatch
 from oasis_control.train.wall import CurveReturn
+from oasis_control.train.wall import FinalTurnRelease
 from oasis_control.train.wall import FinalTurnReturn
 from oasis_control.train.wall import OutboundReturn
 from oasis_control.train.wall import WallReturn
@@ -700,6 +701,8 @@ class Participant:
                 recovery = OutboundReturn
             elif os.environ.get("OASIS_TRAIN_CURVE") == "final":
                 recovery = FinalTurnReturn
+            elif os.environ.get("OASIS_TRAIN_CURVE") == "final-release":
+                recovery = FinalTurnRelease
             plan = recovery(fields[5], cameras[0])
         elif self.experiment == "covered_step":
             plan = CoveredStep(fields[5])

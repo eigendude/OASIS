@@ -31,6 +31,7 @@ from oasis_control.train.grant import purpose_matches
 from oasis_control.train.wall import BendReturn
 from oasis_control.train.wall import BendWatch
 from oasis_control.train.wall import CurveReturn
+from oasis_control.train.wall import FinalTurnRelease
 from oasis_control.train.wall import FinalTurnReturn
 from oasis_control.train.wall import OutboundReturn
 from oasis_control.train.wall import WallReturn
@@ -382,18 +383,24 @@ def test_curve_rejects_lingering_breakaway(supervisor: bool) -> None:
 @pytest.mark.parametrize(
     "case", ["loaded", "advance", "late", "wrong", "roll", "veto", "estop", "takeover"]
 )
-@pytest.mark.parametrize("bend", [False, True])
-def test_signed_curve_relief(supervisor: bool, case: str, bend: bool) -> None:
+@pytest.mark.parametrize("route", ["bridge", "bend", "last"])
+def test_signed_curve_relief(supervisor: bool, case: str, route: str) -> None:
+    bend, last = route == "bend", route == "last"
     t = Wall(supervisor)
-    t.plan = (BendReturn if bend else CurveReturn)("camera", "hall")
+    t.plan = (FinalTurnRelease if last else (BendReturn if bend else CurveReturn))(
+        "camera", "hall"
+    )
     t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
-    t.x = 1298 if bend else 671
+    t.x = 1610 if last else 1298 if bend else 671
     t.place()
     t.status.update(phase="confirmed")
     t.frame()
     t.frame()
     assert t.plan.target == -2.95, t.role.reason
-    t.currents(0.12 if bend else 0.1, 0.21 if bend else 0.23)
+    t.currents(
+        0.175 if last else 0.12 if bend else 0.1,
+        0.15 if last else 0.21 if bend else 0.23,
+    )
     for i in range(1, 33):
         v = -min(2.95, i * 0.08)
         t.status.update(
@@ -426,7 +433,9 @@ def test_signed_curve_relief(supervisor: bool, case: str, bend: bool) -> None:
                 break
         assert t.role.reason and not t.plan.forward
         return
-    for x in ([1296, 1294, 1291] if bend else [669, 667, 664]):
+    for x in (
+        [1608, 1606, 1603] if last else [1296, 1294, 1291] if bend else [669, 667, 664]
+    ):
         t.x = x
         t.frame()
     assert t.plan.hold and not t.role.reason, t.role.reason
@@ -437,7 +446,7 @@ def test_signed_curve_relief(supervisor: bool, case: str, bend: bool) -> None:
         measured_voltage=0,
         duty_cycle=0,
     )
-    t.x = 1288 if bend else 661
+    t.x = 1600 if last else 1288 if bend else 661
     for j in range(48):
         t.frame()
         if t.plan.vote:
@@ -459,7 +468,7 @@ def test_signed_curve_relief(supervisor: bool, case: str, bend: bool) -> None:
     assert (
         t.plan.forward
         and t.plan.target == 2.2
-        and t.plan.anchor == (1288 if bend else 661)
+        and t.plan.anchor == (1600 if last else 1288 if bend else 661)
     )
     assert not t.plan.route.last and not t.plan.high_water
     assert t.plan.final_vote and not t.plan.vote and not t.plan.agreed
@@ -475,7 +484,11 @@ def test_signed_curve_relief(supervisor: bool, case: str, bend: bool) -> None:
         )
         t.frame()
         assert not t.role.reason, t.role.reason
-    for x in (range(1291, 1318, 3) if bend else range(664, 693, 3)):
+    for x in (
+        range(1603, 1630, 3)
+        if last
+        else range(1291, 1318, 3) if bend else range(664, 693, 3)
+    ):
         t.x = x
         req = t.plan.target
         t.status.update(requested_voltage=req, limited_voltage=req)
@@ -573,7 +586,7 @@ def test_guard_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     issue_lap(tmp_path, grant, 1, experiment="wall_return")
     active = tmp_path / (grant.epoch + ".active")
     assert purpose_matches(active, grant.line, "wall_return")
-    for mode in ("bend", "release", ""):
+    for mode in ("bend", "release", "final-release", ""):
         monkeypatch.setenv("OASIS_TRAIN_CURVE", mode)
         assert not purpose_matches(active, grant.line, "wall_return")
 
