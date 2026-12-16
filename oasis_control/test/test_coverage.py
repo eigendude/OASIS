@@ -172,9 +172,9 @@ def test_registered_alternate_does_not_score_or_hide_stall(moving: bool) -> None
 
 
 def test_falcon_arc_coast_and_relaunch() -> None:
-    for seat in (26, 29):
+    for seat in (26, 29, 30):
         _arc_relaunch(seat)
-    assert 30 not in FalconArcReturn.seats
+    assert 31 not in FalconArcReturn.seats
 
 
 def _arc_relaunch(seat: int) -> None:
