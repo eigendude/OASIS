@@ -85,6 +85,7 @@ from oasis_control.train.wall import ApexReturn
 from oasis_control.train.wall import BarrierReturn
 from oasis_control.train.wall import BendReturn
 from oasis_control.train.wall import BendWatch
+from oasis_control.train.wall import CrossoverReturn
 from oasis_control.train.wall import CurveReturn
 from oasis_control.train.wall import FinalTurnRelease
 from oasis_control.train.wall import FinalTurnReturn
@@ -344,14 +345,20 @@ class Participant:
             # Under contention the first PS5 callback can use up 3 ms,
             # limiting a 63 Hz stream to the loop rate. A two-report cap
             # cannot catch up after a 40 ms scheduling delay. Drain the
-            # FIFO within the same 10 ms poll. Never coalesce button edges
+            # FIFO within the same 10 ms poll. L66 also saw timely
+            # status receipts age out waiting behind queued status.
+            # Preserve every acknowledgment in order. Never coalesce button edges
             # or change the source deadline to compensate for a backlog.
             start: int = time.monotonic_ns()
             receive(raw, info)
             stream: Subscription[Any] = self.streams[topic]
             with stream.handle:
                 for _ in range(7):
-                    budget: int = 10_000_000 if topic == topics.INPUT else 3_000_000
+                    budget: int = (
+                        10_000_000
+                        if topic in (topics.INPUT, topics.STATUS)
+                        else 3_000_000
+                    )
                     if time.monotonic_ns() - start >= budget or (
                         self.role and self.role.reason and not self.stopped
                     ):
@@ -756,6 +763,8 @@ class Participant:
                 recovery = BarrierReturn
             elif os.getenv("OASIS_TRAIN_CURVE") == "apex":
                 recovery = ApexReturn
+            elif os.getenv("OASIS_TRAIN_CURVE") == "crossover":
+                recovery = CrossoverReturn
             plan = recovery(fields[5], cameras[0])
         elif self.experiment == "covered_step":
             plan = CoveredStep(fields[5])

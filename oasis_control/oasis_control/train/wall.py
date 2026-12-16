@@ -94,6 +94,7 @@ class WallReturn(Flying):
     """Start only from a registered Hallway position."""
 
     success = "docked"
+    crossover: bool = False
     apex: bool = False
     barrier: bool = False
     bend: bool = False
@@ -139,7 +140,11 @@ class WallReturn(Flying):
                 raise ValueError
             # In the overlap, bind the arc to the witnessed starting position.
             inside = inner_arc(self.anchor if self.launched else x)
-            if self.apex:
+            if self.crossover:
+                if m.get("landmark") != "crossover" or not 804 <= x <= 840:
+                    raise ValueError
+                row, tolerance, minimum = 690 - 0.34 * (x - 814), 3, 0.68
+            elif self.apex:
                 # The boxcar is viewed almost end-on. Seven passes follow
                 # the same vertical line before turning left in the image.
                 if m.get("landmark") != "turn-apex" or not 554 <= y <= 564:
@@ -214,7 +219,8 @@ class WallReturn(Flying):
                 self.last_advance = now - (wall - stamp)
             self.high_water = max(travel, self.high_water)
         elif (
-            (self.apex and x == 560 and abs(y - 1519) <= 1 and score >= 0.93)
+            (self.crossover and 812 <= x <= 816 and score >= 0.92)
+            or (self.apex and x == 560 and abs(y - 1519) <= 1 and score >= 0.93)
             or (self.barrier and 1089 <= x <= 1095 and score >= 0.92)
             or (self.last_turn and 1608 <= x <= 1612 and score >= 0.88)
             or (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
@@ -246,7 +252,7 @@ class WallReturn(Flying):
         if max(xs) - min(xs) > 3:
             return "wall_moving"
         self.anchor = self.current
-        if self.last_turn or self.bend or inner_arc(self.anchor):
+        if self.last_turn or self.bend or self.crossover or inner_arc(self.anchor):
             # Approach the final Station edge at the proven parking speed.
             self.mission = True
         if self.mission or 697 <= self.anchor <= 747:
@@ -258,6 +264,8 @@ class WallReturn(Flying):
             self.required_px = 690 - self.anchor if self.mission else 40
             if self.bend:
                 self.required_px = (1124 if self.barrier else 1314) - self.anchor
+            if self.crossover:
+                self.required_px = 831 - self.anchor
             if self.apex:
                 self.sign = -1
                 self.required_px = 5
@@ -410,6 +418,7 @@ class WallReturn(Flying):
             if (
                 (
                     self.bend
+                    or self.crossover
                     or self.last_turn
                     or 668 <= self.anchor <= 674
                     or (isinstance(self, CurveReturn) and inner_arc(self.anchor))
@@ -459,6 +468,17 @@ class WallReturn(Flying):
             if self.apex:
                 self.events[-1]["wall_axis"] = "y"
         return ""
+
+
+class CrossoverReturn(WallReturn):
+    """L60 and L65 entered the trough here, before the yellow barrier."""
+
+    crossover = True
+
+    def launch(self, now: int) -> str:
+        if not 812 <= self.current <= 816:
+            return "crossover_unverified"
+        return super().launch(now)
 
 
 class ApexReturn(WallReturn):
