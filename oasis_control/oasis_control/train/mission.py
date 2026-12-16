@@ -49,7 +49,7 @@ class StationMission(Flying):
             return super().launch(now)
         if not (
             self.mission
-            and self.required == 1
+            and (self.required == 1 or self.pace is not None)
             and 450 < self.release_x <= PARK_MAX
             and abs(self.view.x - self.release_x) <= 3
             and 450 < self.view.x <= PARK_MAX
@@ -79,7 +79,7 @@ class StationMission(Flying):
         stamp, station, far = self.route.scan
         if self.early_cruise or not (
             self.mission
-            and self.required == 1
+            and (self.required == 1 or self.pace is not None)
             and not self.used
             and self.active
             and not self.hold

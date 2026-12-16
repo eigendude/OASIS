@@ -972,10 +972,13 @@ def test_release_grant(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "case", ["resume", "wrong_pose", "override", "stuck", "idle", "blind", "excess"]
 )
-def test_back_away_from_loaded_park(supervisor: bool, case: str) -> None:
+@pytest.mark.parametrize("pace", [None, Pace("01", 1330, 2550, 2650, 1206, 1368)])
+def test_back_away_from_loaded_park(
+    supervisor: bool, case: str, pace: Pace | None
+) -> None:
     t = Flight(supervisor)
     t.rear = 465 if case == "wrong_pose" else 475
-    plan = StationMission("camera", park_after=1)
+    plan = StationMission("camera", park_after=3 if pace else 1, pace=pace)
     plan.release_x = 475
     t.plan = plan
     t.role = Clearance(
@@ -1076,3 +1079,72 @@ def test_clearance_budget() -> None:
     assert open_segment(1, 1_000_000_000, 1_099_000_000, 1)
     assert not open_segment(1, 4_700_000_000, 4_799_000_000, 1)
     assert not open_segment(1, 1_000_000_000, 1_099_000_000, 3)
+
+
+def test_settings_grant(tmp_path: Path) -> None:
+    p = Pace("01", 0, 2580, 2580, 0, 0, (2650, 2580))
+    assert Pace.parse(p.wire) == p
+    for token in (p.wire + "-2600", p.wire.replace("2650", "3000"), p.wire + "-01"):
+        with pytest.raises(ValueError):
+            Pace.parse(token)
+    with pytest.raises(ValueError):
+        StationMission("camera", park_after=4, pace=p)
+    g = Grant("12" * 16, 90, "live", DRIVER, SUPERVISOR, "65" * 16, "covered", True)
+    path = tmp_path / (g.epoch + ".active")
+    issue_lap(tmp_path, g, 20, experiment="flying", park_after=6, pace=p)
+    assert mission_matches(path, g.line, 6, p)
+    assert not mission_matches(path, g.line, 6, Pace.parse(p.wire[:-4] + "2590"))
+    single = Pace("01", 0, 2627, 2627, 0, 0)
+    StationMission("camera", park_after=1, pace=single)
+    for count, profile, release in ((1, single, 0), (6, p, 470)):
+        root = tmp_path / str(count)
+        root.mkdir()
+        issue_lap(
+            root,
+            g,
+            20,
+            experiment="flying",
+            park_after=count,
+            pace=profile,
+            release_x=release,
+        )
+        proof = root / path.name
+        assert mission_matches(proof, g.line, count, profile, release)
+        assert not mission_matches(
+            proof, g.line, count, Pace("01", 0, 2600, 2600, 0, 0), release
+        )
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_setting_transitions(supervisor: bool) -> None:
+    class Timed(Flight):
+        def cruise(self) -> None:
+            v = self.plan.rolling_v
+            self.status.update(
+                requested_voltage=v,
+                limited_voltage=v,
+                ramped_voltage=v,
+                duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+                measured_voltage=v - 0.15,
+            )
+            self.frame()
+            assert not self.role.reason, self.role.reason
+
+    t = Timed(supervisor)
+    model = Pace("01", 0, 2580, 2580, 0, 0, (2650, 2580))
+    t.plan = StationMission("camera", park_after=6, pace=model)
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.start()
+    for x in (245, 215, 180, 140, 100, 60, None):
+        t.rear = x
+        t.data[topics.CHECKERBOARD]["data"] = x is None or x <= 180
+        t.frame()
+    for number, v in enumerate((2.58, 2.65, 2.65, 2.58, 2.58), 1):
+        t.cross()
+        assert t.plan.count == number
+        event = [e for e in t.plan.events if e["phase"] == "moving_return"][-1]
+        assert bool(event.get("transition")) == (number in (3, 5))
+        t.depart()
+        assert t.plan.target == v
+        t.frame()
+        assert not t.role.reason

@@ -237,15 +237,19 @@ def _station_plan(
         or not 1 <= laps <= RETURNS
     ):
         raise ValueError("Invalid park mission")
-    if pace and laps < 2:
-        raise ValueError("Pace mission requires at least two returns")
+    if pace:
+        pace.validate_returns(laps)
     prefix = f"pace-v1 {pace.wire} " if pace else ""
     if release_x:
-        if type(release_x) is not int or not 451 <= release_x <= PARK_MAX or laps != 1:
+        if (
+            type(release_x) is not int
+            or not 451 <= release_x <= PARK_MAX
+            or (laps != 1 and not pace)
+        ):
             raise ValueError("Invalid loaded start pose")
-        prefix = f"release-v1 {release_x} reverse-6mm max-x510 once "
-    elif laps == 1:
-        prefix = "loaded-edge-v1 early-cruise "
+        prefix = f"release-v1 {release_x} reverse-6mm max-x510 once " + prefix
+    elif laps == 1 or pace:
+        prefix += "loaded-edge-v1 early-cruise "
     return (
         f"{prefix}station-v4 one-bridge-return {laps} {PARK_MIN} {PARK_MAX} "
         f"{SLOW} {FAST} {DISPATCH_S} {COMMAND_TO_ZERO_S} {line}"
@@ -306,7 +310,10 @@ def issue_lap(
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
         raise FileExistsError("Epoch already authorized")
     if release_x and (
-        experiment != "flying" or park_after != 1 or reseated is not None
+        experiment != "flying"
+        or grant.entry != "covered"
+        or (park_after != 1 and not pace)
+        or reseated is not None
     ):
         raise ValueError("Release requires a dedicated covered return")
     if pace and not park_after:

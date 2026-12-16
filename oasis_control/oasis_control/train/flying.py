@@ -196,8 +196,8 @@ class Flying(Lap):
         ):
             raise ValueError("Invalid Station mission")
         self.mission: bool = bool(park_after)
-        if pace and park_after < 2:
-            raise ValueError("Pace requires a timed interval and a final park")
+        if pace:
+            pace.validate_returns(park_after)
         self.pace = pace
         self.rolling_v = pace.initial / 1000 if pace else RUN_V
         self.next_v = self.rolling_v
@@ -258,7 +258,15 @@ class Flying(Lap):
         )
         if interval is None:
             return
-        updated = self.pace.update(round(1000 * self.rolling_v), interval) / 1000
+        if self.pace.steps:
+            # Exit after each scored interval at the next setting. The first
+            # interval through that change is kept but never scored.
+            event["transition"] = self.count % 2 == 1
+            updated = self.rolling_v
+            if self.count < self.required and self.count % 2 == 0:
+                updated = self.pace.steps[self.count // 2 - 1] / 1000
+        else:
+            updated = self.pace.update(round(1000 * self.rolling_v), interval) / 1000
         event.update(observed_lpm=60e9 / interval, estimate_v=updated)
         # The last arrival is already slowing to park. Never re-accelerate it.
         if self.count < self.required:

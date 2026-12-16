@@ -163,7 +163,9 @@ class Participant:
         self.release_x = 0
         token = os.getenv("OASIS_TRAIN_PACE", "")
         self.pace = Pace.parse(token) if token else None
-        if self.pace and (park_after < 2 or self.motors != (self.pace.motor,)):
+        if self.pace:
+            self.pace.validate_returns(park_after)
+        if self.pace and self.motors != (self.pace.motor,):
             raise ValueError("Wrong motor or missing pace interval")
         self.voted: str = ""
         self.required: tuple[str, ...] = (

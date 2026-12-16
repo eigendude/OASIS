@@ -36,6 +36,7 @@ class Pace:
     high: int
     slow: int
     fast: int
+    steps: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         """Admit calibration points or an interpolated in-range target."""
@@ -48,6 +49,16 @@ class Pace:
             raise ValueError("Invalid pace units")
         if not MIN_MV <= self.low <= self.high <= MAX_MV:
             raise ValueError("Outside the qualified cruise range")
+        if (
+            not isinstance(self.steps, tuple)
+            or len(self.steps) > 2
+            or any(
+                type(mv) is not int or not MIN_MV <= mv <= MAX_MV for mv in self.steps
+            )
+        ):
+            raise ValueError("Invalid calibration settings")
+        if self.steps and self.target:
+            raise ValueError("Cannot mix pace feedback and calibration")
         if self.target == 0 and self.low == self.high and self.slow == self.fast == 0:
             return
         if not (
@@ -59,19 +70,28 @@ class Pace:
                 "Request outside measured range or unresolved speed response"
             )
 
+    def validate_returns(self, returns: int) -> None:
+        if self.steps and returns != 2 * (1 + len(self.steps)):
+            raise ValueError("Need one transition between calibrated intervals")
+        if not 1 <= returns <= 6 or (self.target and returns < 2):
+            raise ValueError("Pace feedback requires a flying interval")
+
     @property
     def wire(self) -> str:
         return (
             f"{self.motor}-{self.target}-{self.low}-{self.high}-{self.slow}-{self.fast}"
+            + "".join(f"-{mv}" for mv in self.steps)
         )
 
     @classmethod
     def parse(cls, text: str) -> Pace:
         parts = text.split("-")
-        if len(parts) != 6:
+        if not 6 <= len(parts) <= 8:
             raise ValueError("Missing pace plan")
-        motor, a, b, c, d, e = parts
-        result = cls(motor, int(a), int(b), int(c), int(d), int(e))
+        motor, a, b, c, d, e, *steps = parts
+        result = cls(
+            motor, int(a), int(b), int(c), int(d), int(e), tuple(map(int, steps))
+        )
         if text != result.wire:
             raise ValueError("Noncanonical pace command")
         return result
