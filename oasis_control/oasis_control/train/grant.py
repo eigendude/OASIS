@@ -290,6 +290,7 @@ def issue_lap(
     release_x: int = 0,
     pace: Pace | None = None,
     reseated: list[dict[str, Any]] | None = None,
+    recheck: Path | None = None,
 ) -> None:
     """Publish a bounded plan before enabling the pinned clients."""
     private_directory(root)
@@ -329,6 +330,10 @@ def issue_lap(
             mission.chmod(0o600)
             output.write(plan)
     hold = root / "pickup.hold"
+    if recheck is not None and not (
+        grant.mode == "live" and reseated and pace and pace.motor == "01" and park_after
+    ):
+        raise ValueError("Recheck requires a live Motor 01 study")
     if grant.mode == "live" and (hold.exists() or reseated is not None):
         from oasis_control.train.recovery import Handoff
 
@@ -337,7 +342,15 @@ def issue_lap(
         prior = Handoff.read(root)
         if prior.epoch == grant.epoch:
             raise ValueError("Stale pickup epoch")
-        mm = prior.repositioned(reseated, time.time_ns())
+        if recheck is not None:
+            prior.witnessed_start(recheck)
+            if (root / (prior.epoch + ".previous-loss")).exists() or (
+                recheck / "post-idle.epoch"
+            ).read_text().strip() != grant.epoch:
+                raise ValueError("Recheck already consumed or ownership changed")
+            with path.with_suffix(".recheck").open("x") as note:
+                note.write(prior.epoch)
+        mm = prior.repositioned(reseated, time.time_ns(), same_pose=recheck is not None)
         with path.with_suffix(".reseat").open("x") as record:
             record.write(str(mm))
         os.link(hold, path.with_suffix(".previous-loss"))

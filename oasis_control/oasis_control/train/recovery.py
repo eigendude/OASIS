@@ -185,7 +185,55 @@ class Handoff:
             return False
         return True
 
-    def repositioned(self, frames: list[dict[str, Any]], wall: int) -> float:
+    def witnessed_start(self, prior: Path) -> None:
+        """Require matching stop evidence from both roles after a visible launch."""
+        if not (
+            self.evidence.motor == "01"
+            and self.evidence.source == "paired_feeders"
+            and self.rear_mm is not None
+            and 30 <= self.rear_mm <= 60
+            and (prior / "epoch").read_text().strip() == self.epoch
+        ):
+            raise ValueError("No comparable single motor launch")
+        for label in ("test", "supervise"):
+            records = [
+                json.loads(line)
+                for line in (prior / (label + ".log")).read_text().splitlines()
+                if line.startswith("{")
+            ]
+            (launch,) = [
+                r
+                for r in records
+                if r.get("phase") == "forward" and r["event"] == "sequence"
+            ]
+            (loss,) = [r for r in records if r["event"] == "pickup_evidence"]
+            (summary,) = [r for r in records if r["event"] == "feeder_summary"]
+            end = records[-1]
+            if not (
+                launch["launch_v"] == 2.2
+                and launch["trial"] == 1
+                and 385 <= launch["x"] <= 480
+                and 0 < loss["scan_ns"] - launch["received_ns"] < 3_000_000_000
+                and loss["scan_ns"] == self.evidence.stamp_ns
+                and loss["source"] == self.evidence.source
+                and loss["motor"] == "01"
+                and abs(loss["rear_mm"] - self.rear_mm) <= 2
+                and 5 <= launch["start_mm"] - loss["rear_mm"] <= 25
+                and 0 <= loss["received_ns"] - summary["camera_ns"] < FRESH_NS
+                and summary["phase"] == "forward"
+                and summary["progress_mm"] >= 5
+                and summary["target_v"] == 2.2
+                and not summary["bridge"]
+                and end["event"] == "finished"
+                and end["reason"] == LOSS
+                and end["zero_requested"]
+                and end["measured_near_zero"]
+            ):
+                raise ValueError("No witnessed progress before pickup stop")
+
+    def repositioned(
+        self, frames: list[dict[str, Any]], wall: int, *, same_pose: bool = False
+    ) -> float:
         """Use the same registered rear landmark after a verified idle stop."""
         from oasis_control.train.departure import Departure
 
@@ -210,7 +258,11 @@ class Handoff:
                 for m in frames
             )
             and max(positions) - min(positions) <= 2
-            and min(abs(x - self.rear_mm) for x in positions) >= 15
+            and (
+                max(abs(x - self.rear_mm) for x in positions) <= 2
+                if same_pose
+                else min(abs(x - self.rear_mm) for x in positions) >= 15
+            )
         ):
             raise ValueError("Need a newly settled pickup pose")
         return float(positions[-1])

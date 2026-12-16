@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from oasis_control.train import topics
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import issue
 from oasis_control.train.grant import issue_lap
+from oasis_control.train.pace import Pace
 from oasis_control.train.recovery import Handoff
 from oasis_control.train.recovery import Loss
 from oasis_control.train.recovery import Pickup
@@ -143,3 +145,90 @@ def test_one_notice_no_probe_and_normal_reseat(tmp_path: Path) -> None:
     assert not (tmp_path / "pickup.hold").exists()
     assert (tmp_path / (g.epoch + ".reseat")).read_text() == "52.0"
     assert (tmp_path / (g.epoch + ".pending")).read_text() == g.line
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "stationary", "stale", "repeat", "unmatched", "wrong_pose"]
+)
+def test_single_witnessed_pickup_recheck(tmp_path: Path, fault: str) -> None:
+    tmp_path.chmod(0o700)
+    now = time.time_ns()
+    scan = now - 6_000_000_000
+    prior = tmp_path / "prior"
+    prior.mkdir()
+    h = Handoff("1" * 32, 42.0, Loss(scan, "01", "paired_feeders", 0.115, 0.055))
+    h.block(tmp_path)
+    g = Grant("2" * 32, 90, "live", "3" * 32, "4" * 32, "5" * 32, "covered", True)
+    (prior / "epoch").write_text(h.epoch)
+    (prior / "post-idle.epoch").write_text(g.epoch)
+    if fault == "repeat":
+        (tmp_path / (h.epoch + ".previous-loss")).touch()
+    for label in ("test", "supervise"):
+        records = [
+            {
+                "event": "sequence",
+                "phase": "forward",
+                "launch_v": 2.2,
+                "trial": 1,
+                "received_ns": scan - 1900000000,
+                "start_mm": 42 if fault == "stationary" else 50,
+                "x": 433,
+            },
+            {
+                "event": "pickup_evidence",
+                "scan_ns": scan + int(fault == "unmatched" and label == "test"),
+                "received_ns": scan + 20000000,
+                "source": "paired_feeders",
+                "motor": "01",
+                "rear_mm": 42,
+            },
+            {
+                "event": "feeder_summary",
+                "phase": "forward",
+                "camera_ns": scan - (300000000 if fault == "stale" else 1),
+                "progress_mm": 8,
+                "target_v": 2.2,
+                "bridge": False,
+            },
+            {
+                "event": "finished",
+                "reason": "pickup_loss",
+                "zero_requested": True,
+                "measured_near_zero": True,
+            },
+        ]
+        (prior / (label + ".log")).write_text("\n".join(map(json.dumps, records)))
+    frames = [
+        {
+            "stamp_ns": now - i * 66666667,
+            "rail_version": 1,
+            "mm": 46.0 if fault == "wrong_pose" else 42.0,
+            "x": 412,
+            "exit_mm": -110.0,
+        }
+        for i in range(32, -1, -1)
+    ]
+
+    def admit() -> None:
+        issue_lap(
+            tmp_path,
+            g,
+            20,
+            experiment="flying",
+            park_after=2,
+            pace=Pace("01", 0, 2627, 2627, 0, 0),
+            reseated=frames,
+            recheck=prior,
+        )
+
+    if fault:
+        with pytest.raises(ValueError):
+            admit()
+        assert (
+            Handoff.read(tmp_path) == h
+            and not (tmp_path / (g.epoch + ".pending")).exists()
+        )
+    else:
+        admit()
+        assert (tmp_path / (g.epoch + ".recheck")).read_text() == h.epoch
+        assert (tmp_path / (g.epoch + ".previous-loss")).exists()
