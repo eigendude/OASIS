@@ -19,6 +19,7 @@ from test.test_clear import STEP
 from test.test_clear import SUPERVISOR
 from test.test_clear import Trial
 from test.test_lap import Circuit
+from typing import Any
 
 import pytest
 
@@ -1212,3 +1213,59 @@ def test_delayed_burst_does_not_displace_pose(supervisor: bool) -> None:
         )
         assert not t.role.reason
         assert before == (v.stamp, v.until, v.x, list(v.window))
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_late_bursts_through_park(
+    supervisor: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay reverse-ordered traffic after every frame, including the dock."""
+    observe = Clearance.observe
+    affected = set()
+
+    def burst(role: Clearance, rec: Record, now: int) -> None:
+        observe(role, rec, now)
+        if (
+            not role.plan
+            or role.reason
+            or rec.topic not in (MOTION, topics.CHECKERBOARD)
+        ):
+            return
+        view = role.plan.view
+        snapshot = (
+            view.stamp,
+            view.x,
+            view.until,
+            role.inputs.visible,
+            role.inputs.stamps.get(topics.CHECKERBOARD),
+        )
+        affected.add(role.plan.phase)
+        for delay in (480, 80, 345):
+            old = (rec.source_ns or rec.received_ns) - delay * 1_000_000
+            if old <= 0:
+                continue
+            payload: dict[str, Any] = {"data": not role.inputs.visible}
+            if rec.topic == MOTION:
+                payload = {
+                    "data": json.dumps(
+                        {"stamp_ns": old, "fingerprint": 55, "x": 28, "mm": 500}
+                    )
+                }
+            observe(
+                role,
+                Record(
+                    rec.topic, rec.received_ns, payload, old, publisher=rec.publisher
+                ),
+                now,
+            )
+            assert snapshot == (
+                view.stamp,
+                view.x,
+                view.until,
+                role.inputs.visible,
+                role.inputs.stamps.get(topics.CHECKERBOARD),
+            )
+
+    monkeypatch.setattr(Clearance, "observe", burst)
+    test_continuous(supervisor, False)
+    assert {"forward", "approach", "arrival_stop"} <= affected
