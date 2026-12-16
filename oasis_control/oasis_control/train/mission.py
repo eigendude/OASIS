@@ -42,6 +42,34 @@ class StationMission(Flying):
     early_cruise: bool = False
     load_stamp: int = 0
 
+    release_x: int = 0
+
+    def launch(self, now: int) -> str:
+        if not self.release_x or self.used:
+            return super().launch(now)
+        if not (
+            self.mission
+            and self.required == 1
+            and 450 < self.release_x <= PARK_MAX
+            and abs(self.view.x - self.release_x) <= 3
+            and 450 < self.view.x <= PARK_MAX
+            and self.view.plan
+            and not self.view.plan.deep
+        ):
+            return "recovery_pose_lost"
+        self.used = self.correcting = self.bridge_load = True
+        self.forward = False
+        issue = self._start_at_rest(now)
+        if not issue:
+            self.check_load_since = now
+            self.events[-1].update(
+                target_v=REVERSE,
+                stop_mm=6,
+                limit_x=510,
+                adjustment="back away from loaded start",
+            )
+        return issue
+
     def _loaded_start(
         self, s: dict[str, Any], visible: bool, now: int, wall: int
     ) -> None:
@@ -222,7 +250,7 @@ class StationMission(Flying):
             # The reverse leg must independently witness actual travel.
             if abs(self.view.mm - self.loss_mm) > 4:
                 return "recovery_pose_lost"
-        elif delta > 70 or self.view.x > 510:
+        elif delta > (14 if self.release_x else 70) or self.view.x > 510:
             return "displacement_limit"
         elif delta < self.progress - PROGRESS_MM:
             return "unexpected_motion"

@@ -35,6 +35,7 @@ from oasis_control.train.grant import accept
 from oasis_control.train.grant import issue_lap
 from oasis_control.train.grant import mission_matches
 from oasis_control.train.grant import purpose_matches
+from oasis_control.train.grant import release_position
 from oasis_control.train.initialization import Initialization
 from oasis_control.train.lap_score import Exposure
 from oasis_control.train.lap_score import Streak
@@ -950,3 +951,90 @@ def test_no_early_cruise(rear: int, laps: int, station: float, far: float) -> No
     for _ in range(3):
         t.frame()
     assert not plan.early_cruise
+
+
+def test_release_grant(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    g = Grant("12" * 16, 90, "live", DRIVER, SUPERVISOR, "65" * 16, "covered", True)
+    path = tmp_path / (g.epoch + ".active")
+    with pytest.raises(ValueError):
+        issue_lap(tmp_path, g, 20, experiment="flying", park_after=2, release_x=475)
+    issue_lap(tmp_path, g, 20, experiment="flying", park_after=1, release_x=475)
+    assert accept(tmp_path, g.epoch, 30, True) == g
+    assert release_position(path) == 475
+    assert not mission_matches(path, g.line, 1)
+    assert not mission_matches(path, g.line, 1, release_x=476)
+    assert mission_matches(path, g.line, 1, release_x=475)
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize(
+    "case", ["resume", "wrong_pose", "override", "stuck", "idle", "blind", "excess"]
+)
+def test_back_away_from_loaded_park(supervisor: bool, case: str) -> None:
+    t = Flight(supervisor)
+    t.rear = 465 if case == "wrong_pose" else 475
+    plan = StationMission("camera", park_after=1)
+    plan.release_x = 475
+    t.plan = plan
+    t.role = Clearance(
+        supervisor, DRIVER, SUPERVISOR, t.now, plan, pickup=Pickup(("01",))
+    )
+    t.place()
+    t.status.update(phase="confirmed")
+    t.frame()
+    t.frame()
+    if case == "wrong_pose":
+        assert t.role.reason == "recovery_pose_lost"
+        return
+    assert plan.target == -2.95 and plan.used
+    if case == "override":
+        t.buttons["a"] = True
+        t.frame()
+        assert t.role.reason == "manual_takeover"
+        return
+    t.currents(0.115, 0.052) if case == "idle" else t.currents(0.2, 0.09)
+    for i in range(1, 47):
+        v = max(-2.95, -0.08 * i)
+        t.status.update(
+            phase="running",
+            owner="autonomous",
+            requested_voltage=-2.95,
+            limited_voltage=-2.95,
+            ramped_voltage=v,
+            measured_voltage=0.92 * v,
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+        )
+        if case in ("resume", "excess") and i >= 25:
+            t.rear = 475 + (i - 24) * 9
+        t.frame(MOTION if case == "blind" else "")
+        if plan.hold or t.role.reason:
+            break
+    failures = {
+        "idle": "pickup_loss",
+        "stuck": "reverse_no_progress",
+        "blind": "camera_timeout",
+    }
+    if case in failures:
+        assert t.role.reason == failures[case]
+        return
+    assert plan.hold and plan.target == 0 and not t.role.reason
+    t.status.update(
+        requested_voltage=0,
+        limited_voltage=0,
+        ramped_voltage=0,
+        measured_voltage=0,
+        duty_cycle=0,
+    )
+    if case == "excess":
+        t.rear = 512
+        t.frame()
+        assert t.role.reason == "displacement_limit"
+        return
+    for _ in range(31):
+        t.frame()
+    assert plan.vote and plan.target == 0 and not plan.final_vote and not t.role.reason
+    plan.agreed = True
+    t.frame()
+    assert not t.role.reason and plan.target == 2.2 and plan.forward
+    assert plan.count == 0 and plan.origin == pytest.approx(77.2)

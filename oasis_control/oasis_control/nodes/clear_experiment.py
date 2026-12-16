@@ -60,6 +60,7 @@ from oasis_control.train.flying import Flying
 from oasis_control.train.grant import Grant
 from oasis_control.train.grant import mission_matches
 from oasis_control.train.grant import purpose_matches
+from oasis_control.train.grant import release_position
 from oasis_control.train.initialization import CAMPAIGN_STANDBY_NS
 from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.lap import Dock
@@ -157,6 +158,7 @@ class Participant:
         self.experiment: str = experiment
         self.batch: int = batch
         self.park_after: int = park_after
+        self.release_x = 0
         token = os.getenv("OASIS_TRAIN_PACE", "")
         self.pace = Pace.parse(token) if token else None
         if self.pace and (park_after < 2 or self.motors != (self.pace.motor,)):
@@ -557,9 +559,15 @@ class Participant:
             and not local
         ):
             raise ValueError("Lap requires a single-use local Station grant")
+        if local and self.park_after:
+            self.release_x = release_position(self.approval)
+            if self.release_x and (self.motors != ("01",) or self.entry != "covered"):
+                raise ValueError("Wrong consist or pose for bridge release")
         if local and not (
             purpose_matches(self.approval, line, self.experiment)
-            and mission_matches(self.approval, line, self.park_after, self.pace)
+            and mission_matches(
+                self.approval, line, self.park_after, self.pace, self.release_x
+            )
         ):
             raise ValueError("Grant purpose mismatch")
         reposition: bool = self.experiment != "clear"
@@ -686,6 +694,8 @@ class Participant:
                 park_after=self.park_after,
                 pace=self.pace,
             )
+            if isinstance(plan, StationMission):
+                plan.release_x = self.release_x
         elif self.experiment == "lap":
             plan = Dock(fields[5]) if self.entry == "clear" else Lap(fields[5])
         elif self.entry:
@@ -780,7 +790,11 @@ class Participant:
                                 self.approval, self.approved, self.experiment
                             )
                             and mission_matches(
-                                self.approval, self.approved, self.park_after, self.pace
+                                self.approval,
+                                self.approved,
+                                self.park_after,
+                                self.pace,
+                                self.release_x,
                             )
                         )
                     )

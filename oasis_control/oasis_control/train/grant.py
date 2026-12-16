@@ -206,7 +206,18 @@ def _purpose(line: str, experiment: str) -> str:
     return f"lap-v3 covered forward 1 {FORWARD} {RUN_V} {LAP_NS} {line}"
 
 
-def _station_plan(line: str, laps: int, pace: Pace | None = None) -> str:
+def release_position(active: Path) -> int:
+    """Read an optional start coordinate. Still require an exact plan match."""
+    path = active.with_suffix(".mission")
+    if not path.is_file():
+        return 0
+    parts = path.read_text(encoding="ascii").split()
+    return int(parts[1]) if parts and parts[0] == "release-v1" else 0
+
+
+def _station_plan(
+    line: str, laps: int, pace: Pace | None = None, release_x: int = 0
+) -> str:
     # This record can only narrow the running conductor's flying envelope
     from oasis_control.train.flying import COMMAND_TO_ZERO_S
     from oasis_control.train.flying import DISPATCH_S
@@ -225,7 +236,11 @@ def _station_plan(line: str, laps: int, pace: Pace | None = None) -> str:
     if pace and laps < 2:
         raise ValueError("Pace mission requires at least two returns")
     prefix = f"pace-v1 {pace.wire} " if pace else ""
-    if laps == 1:
+    if release_x:
+        if type(release_x) is not int or not 451 <= release_x <= PARK_MAX or laps != 1:
+            raise ValueError("Invalid loaded start pose")
+        prefix = f"release-v1 {release_x} reverse-6mm max-x510 once "
+    elif laps == 1:
         prefix = "loaded-edge-v1 early-cruise "
     return (
         f"{prefix}station-v4 one-bridge-return {laps} {PARK_MIN} {PARK_MAX} "
@@ -234,21 +249,22 @@ def _station_plan(line: str, laps: int, pace: Pace | None = None) -> str:
 
 
 def mission_matches(
-    active: Path, line: str, laps: int, pace: Pace | None = None
+    active: Path, line: str, laps: int, pace: Pace | None = None, release_x: int = 0
 ) -> bool:
     """Check the same optional stop instruction at admission and renewal."""
     path = active.with_suffix(".mission")
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return laps == 0 and pace is None
+        return laps == 0 and pace is None and not release_x
     return bool(
         laps
         and stat.S_ISREG(info.st_mode)
         and info.st_uid == os.geteuid()
         and not info.st_mode & 0o077
         and info.st_size <= 640
-        and path.read_text(encoding="ascii") == _station_plan(line, laps, pace)
+        and path.read_text(encoding="ascii")
+        == _station_plan(line, laps, pace, release_x)
     )
 
 
@@ -259,6 +275,7 @@ def issue_lap(
     *,
     experiment: str = "lap",
     park_after: int = 0,
+    release_x: int = 0,
     pace: Pace | None = None,
     reseated: list[dict[str, Any]] | None = None,
 ) -> None:
@@ -284,10 +301,14 @@ def issue_lap(
     path: Path = root / (grant.epoch + ".lap")
     if path.with_suffix(".active").exists() or path.with_suffix(".pending").exists():
         raise FileExistsError("Epoch already authorized")
+    if release_x and (
+        experiment != "flying" or park_after != 1 or reseated is not None
+    ):
+        raise ValueError("Release requires a dedicated covered return")
     if pace and not park_after:
         raise ValueError("Pace needs a final park")
     if park_after:
-        plan = _station_plan(grant.line, park_after, pace)
+        plan = _station_plan(grant.line, park_after, pace, release_x)
         mission = path.with_suffix(".mission")
         with mission.open("x", encoding="ascii") as output:
             mission.chmod(0o600)
