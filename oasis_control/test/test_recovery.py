@@ -133,6 +133,19 @@ def test_one_notice_no_probe_and_normal_reseat(tmp_path: Path) -> None:
             for i in range(32, -1, -1)
         ]
 
+    # L77 lost the freshness window between preflight and grant preparation.
+    # The next fresh observation must still be able to use the idle epoch.
+    with pytest.raises(ValueError, match="newly settled"):
+        issue_lap(
+            tmp_path,
+            g,
+            20,
+            experiment="flying",
+            park_after=4,
+            pace=Pace("01", 0, 2785, 2785, 0, 0, (2627,)),
+            reseated=frames(52.0)[:-4],
+        )
+    assert not list(tmp_path.glob(g.epoch + ".*"))
     for invalid in [frames(80.0), frames(74.0), frames(52.0)[:-12], frames(52.0)[::2]]:
         with pytest.raises(ValueError):
             issue_lap(tmp_path, g, 20, experiment="flying", reseated=invalid)
@@ -141,7 +154,7 @@ def test_one_notice_no_probe_and_normal_reseat(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         issue_lap(tmp_path, expired, 91, experiment="flying", reseated=frames(52.0))
     assert Handoff.read(tmp_path) == h
-    issue_lap(tmp_path, g, 20, experiment="flying", reseated=frames(52.0))
+    issue_lap(tmp_path, g, 20, experiment="flying", park_after=4, reseated=frames(52.0))
     assert not (tmp_path / "pickup.hold").exists()
     assert (tmp_path / (g.epoch + ".reseat")).read_text() == "52.0"
     assert (tmp_path / (g.epoch + ".pending")).read_text() == g.line

@@ -345,12 +345,9 @@ def issue_lap(
         raise ValueError("Release requires a dedicated covered return")
     if pace and not park_after:
         raise ValueError("Pace needs a final park")
-    if park_after:
-        plan = _station_plan(grant.line, park_after, pace, release_x)
-        mission = path.with_suffix(".mission")
-        with mission.open("x", encoding="ascii") as output:
-            mission.chmod(0o600)
-            output.write(plan)
+    # Validate the final exposure before claiming any single-use paths.
+    # A stale frame must leave the pickup hold and the idle epoch intact.
+    prior: Handoff | None = None
     hold = root / "pickup.hold"
     if recheck is not None and not (
         grant.mode == "live" and reseated and pace and pace.motor == "01" and park_after
@@ -370,9 +367,17 @@ def issue_lap(
                 recheck / "post-idle.epoch"
             ).read_text().strip() != grant.epoch:
                 raise ValueError("Recheck already consumed or ownership changed")
+        mm = prior.repositioned(reseated, time.time_ns(), same_pose=recheck is not None)
+    if park_after:
+        plan = _station_plan(grant.line, park_after, pace, release_x)
+        mission = path.with_suffix(".mission")
+        with mission.open("x", encoding="ascii") as output:
+            mission.chmod(0o600)
+            output.write(plan)
+    if prior is not None:
+        if recheck is not None:
             with path.with_suffix(".recheck").open("x") as note:
                 note.write(prior.epoch)
-        mm = prior.repositioned(reseated, time.time_ns(), same_pose=recheck is not None)
         with path.with_suffix(".reseat").open("x") as record:
             record.write(str(mm))
         os.link(hold, path.with_suffix(".previous-loss"))
