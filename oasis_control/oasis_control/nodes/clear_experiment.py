@@ -271,7 +271,17 @@ class Participant:
             self._wait.add_subscription(sub.handle)
         self._wait.wait(int(POLL * 1e9))
         until: int = time.monotonic_ns() + int(POLL * 1e9)
-        for index in range(len(self.required)):
+        # L83 spent 125 ms between input batches despite continuous
+        # reception. Check the ordered FIFO during a long sweep instead
+        # of waiting for all remaining sensors and the recorder. At most
+        # two extra batches per sweep, each with the ordinary poll budget.
+        checks = 2
+        for index, channel in enumerate(self.required):
+            if checks and channel != topics.INPUT and self._input_due():
+                checks -= 1
+                self._take(self.streams[topics.INPUT])
+                if self.role and self.role.reason:
+                    return
             self._take_ready(index)
             if index == 0:
                 self._check_arrival()
@@ -296,6 +306,18 @@ class Participant:
                 break
 
         self._check_arrival()
+
+    def _input_due(self) -> bool:
+        role = self.role
+        if not role or self.stopped or role.reason or not role.epoch:
+            return False
+        deadline = role.inputs.deadlines.get(topics.INPUT)
+        if not deadline:
+            return False
+        now = time.monotonic_ns()
+        return deadline - now <= 150_000_000 and all(
+            end > now + int(POLL * 1e9) for _, end in self.decisions.values()
+        )
 
     def _check_arrival(self) -> None:
         # The wait set is a snapshot. A frame can arrive during the sweep,
