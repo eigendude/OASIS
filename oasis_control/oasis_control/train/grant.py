@@ -288,6 +288,18 @@ def mission_matches(
     )
 
 
+def _study_lease(wall_ns: int) -> None:
+    """Recovery gates must also observe cancellation between grants."""
+    key = os.environ.get("OASIS_STUDY_QUEUE")
+    if key is None:
+        return
+    if not re.fullmatch("q[0-9a-f]{16}", key):
+        raise ValueError("Invalid study identity")
+    lease = Path(os.environ["K"]) / key / "observed"
+    if not lease.is_file() or not 0 <= wall_ns - lease.stat().st_mtime_ns < 250_000_000:
+        raise RuntimeError("Study cancelled or operator observation expired")
+
+
 def issue_lap(
     root: Path,
     grant: Grant,
@@ -301,6 +313,8 @@ def issue_lap(
     recheck: Path | None = None,
 ) -> None:
     """Publish a bounded plan before enabling the pinned clients."""
+    if grant.mode == "live":
+        _study_lease(time.time_ns())
     private_directory(root)
     Grant.parse(grant.line, grant.epoch, now)
 

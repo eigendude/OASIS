@@ -101,3 +101,21 @@ def test_stall_never_restarts_clock():
             2.3 if i < 4 else 2.45,
         )
     assert sample(p, 670, 450, 2.95, 2.95) == "forward_no_progress"
+
+
+def test_operator_latch_before_recovery(monkeypatch, tmp_path):
+    from oasis_control.train.grant import _study_lease
+
+    queue = "q0123456789abcdef"
+    monkeypatch.setenv("OASIS_STUDY_QUEUE", queue)
+    monkeypatch.setenv("K", str(tmp_path))
+    lease = tmp_path / queue / "observed"
+    lease.parent.mkdir()
+    with pytest.raises(RuntimeError):
+        _study_lease(START)
+    lease.touch()
+    stamp = lease.stat().st_mtime_ns
+    _study_lease(stamp + 249_999_999)
+    for dt in (-1, 250_000_000):
+        with pytest.raises(RuntimeError):
+            _study_lease(stamp + dt)
