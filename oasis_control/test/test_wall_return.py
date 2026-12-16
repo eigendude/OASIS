@@ -834,16 +834,20 @@ def test_spacecraft_departure(supervisor: bool, x: int) -> None:
 
 
 def test_spacecraft_requires_a_unique_registered_return() -> None:
-    from oasis_control.train.wall import outbound_body, spacecraft_stop
+    from oasis_control.train.wall import outbound_body
+    from oasis_control.train.wall import spacecraft_stop
 
-    role = dict(zero=True, segment=1, bridge_interruption=False, returns_ns=[67000])
-    result = dict(
-        released=True,
-        roles=dict(
-            test=dict(role, reason="camera_timeout"),
-            supervise=dict(role, reason="cancel"),
-        ),
-    )
+    role = {
+        "zero": True,
+        "segment": 1,
+        "bridge_interruption": False,
+        "returns_ns": [67000],
+    }
+    driver = {**role, "reason": "camera_timeout"}
+    result = {
+        "released": True,
+        "roles": {"test": driver, "supervise": {**role, "reason": "cancel"}},
+    }
     assert spacecraft_stop(result)
     for reason in (
         "pickup_loss",
@@ -852,7 +856,7 @@ def test_spacecraft_requires_a_unique_registered_return() -> None:
         "high_load_no_progress",
         "supervision_timeout",
     ):
-        result["roles"]["test"]["reason"] = reason
+        driver["reason"] = reason
         assert not spacecraft_stop(result)
     for sample in (
         [1473, 501, 0.96, 0.91, 0.98],

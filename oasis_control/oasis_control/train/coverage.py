@@ -19,11 +19,11 @@ from dataclasses import field
 from typing import Any
 
 from oasis_control.train import topics
-from oasis_control.train.pace import transit_bound
 from oasis_control.train.cruise import MAX_EXPOSURE_NS
 from oasis_control.train.cruise import OPEN_MM
 from oasis_control.train.cruise import SPEED_BOUND
 from oasis_control.train.cruise import STOP_MM
+from oasis_control.train.pace import transit_bound
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import obsolete_exposure
 

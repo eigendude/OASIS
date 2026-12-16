@@ -1228,12 +1228,14 @@ def _drive_loop(
     # Only the Station worker places both non-RT study roles on cores
     # 0..2. Keep the two control threads apart. DDS and recording workers
     # retain the inherited mask and the conductor stays on its own core.
+    set_affinity = getattr(os, "sched_setaffinity", None)
     if (
         os.getenv("OASIS_STUDY_QUEUE")
+        and set_affinity is not None
         and hasattr(os, "sched_getaffinity")
         and os.sched_getaffinity(0) == {0, 1, 2}
     ):
-        os.sched_setaffinity(0, {2 if participant.supervising else 1})
+        set_affinity(0, {2 if participant.supervising else 1})
     try:
         while not participant.stopped:
             if (

@@ -787,7 +787,7 @@ def test_l82_moving_departure(case: str) -> None:
         if case == "backwards":
             x, mm = 140 - x, -180 - mm
         lap.view.stamp = t - (150000000 if case == "stale" else 0)
-        assert not lap.view._point(dict(x=x, mm=mm, rail_version=1), False)
+        assert not lap.view._point({"x": x, "mm": mm, "rail_version": 1}, False)
     a, b = topics.METERS
     for i, (station, far) in enumerate(
         [(90.06, 59.56), (89.70, 59.19), (88.97, 59.92), (90.79, 59.92)]

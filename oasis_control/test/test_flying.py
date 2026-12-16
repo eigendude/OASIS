@@ -1100,7 +1100,7 @@ def test_settings_grant(tmp_path: Path) -> None:
     StationMission("camera", park_after=1, pace=single)
     for count, profile, release in ((1, single, 0), (6, p, 470)):
         root = tmp_path / str(count)
-        root.mkdir()
+        root.mkdir(mode=0o700)
         issue_lap(
             root,
             g,

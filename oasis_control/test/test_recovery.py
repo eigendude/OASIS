@@ -252,33 +252,33 @@ def test_small_reseat_needs_correlated_flow_and_epoch(tmp_path: Path) -> None:
 
     h = Handoff("1" * 32, 60.1, Loss(1, "01", "paired_feeders", 0.114, 0.055))
     epoch = "2" * 32
-    frames = [dict(x=454, mm=58.2, stamp_ns=n + 4) for n in range(30)]
+    frames = [{"x": 454, "mm": 58.2, "stamp_ns": n + 4} for n in range(30)]
     path = tmp_path / (h.epoch + ".body-shift")
     assert not h.witnessed_shift(tmp_path, epoch, frames)
-    d = dict(
-        from_epoch=h.epoch,
-        idle_epoch=epoch,
-        before_ns=2,
-        after_ns=3,
-        from_x=458,
-        to_x=454,
-        from_mm=59.7,
-        to_mm=58.2,
-        body_points=399,
-        wall_points=42,
-        wall_dx=-0.08,
-        body_dx=-4.67,
-        body_dy=0.24,
-    )
+    d = {
+        "from_epoch": h.epoch,
+        "idle_epoch": epoch,
+        "before_ns": 2,
+        "after_ns": 3,
+        "from_x": 458,
+        "to_x": 454,
+        "from_mm": 59.7,
+        "to_mm": 58.2,
+        "body_points": 399,
+        "wall_points": 42,
+        "wall_dx": -0.08,
+        "body_dx": -4.67,
+        "body_dy": 0.24,
+    }
     path.write_text(json.dumps(d))
     assert h.witnessed_shift(tmp_path, epoch, frames)
     assert not h.witnessed_shift(tmp_path, "3" * 32, frames)
     for change in (
-        dict(wall_dx=-4),
-        dict(body_dx=0),
-        dict(to_x=458),
-        dict(body_points=1),
-        dict(after_ns=5),
+        {"wall_dx": -4},
+        {"body_dx": 0},
+        {"to_x": 458},
+        {"body_points": 1},
+        {"after_ns": 5},
     ):
         path.write_text(json.dumps(dict(d, **change)))
         assert not h.witnessed_shift(tmp_path, epoch, frames)
