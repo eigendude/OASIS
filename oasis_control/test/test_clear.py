@@ -371,3 +371,33 @@ def test_r61_discovery_tail_never_renews(supervisor: bool) -> None:
     fault = Trial(supervisor)
     fault.role.observe(sample, now)
     assert fault.role.reason
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("leading", [0, 1])
+def test_l88_burst_pairs_original_scan(supervisor: bool, leading: int) -> None:
+    trial = Trial(supervisor)
+    evidence = trial.role.inputs
+    zero = trial.now + 500_000_000
+    # Microseconds relative to the L88 decision. The last counterpart
+    # was in DDS, but only processed after cancellation.
+    for side, age, lag in [
+        (leading, 282500, 74100),
+        (leading, 182600, 72500),
+        (leading, 84800, 70800),
+        (1 - leading, 282500, 62900),
+        (1 - leading, 182600, 17600),
+    ]:
+        key = t.METERS[side]
+        stamp = zero - age * 1000
+        now = zero - lag * 1000
+        data = trial.data[key].copy()
+        sec, ns = divmod(stamp, 10**9)
+        data["header"] = {"stamp": {"sec": sec, "nanosec": ns}}
+        assert not evidence.observe(
+            Record(key, now, data, stamp + 1000, stamp + 2000, publisher="publisher"),
+            now,
+        )
+        if age == 282500:
+            assert evidence.paired_until < zero
+    assert evidence.paired_until == zero + 67_400_000

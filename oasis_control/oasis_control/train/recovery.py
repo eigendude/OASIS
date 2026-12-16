@@ -19,9 +19,42 @@ from dataclasses import asdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from typing import Generic
+from typing import TypeVar
 
 from oasis_control.train import topics
 from oasis_control.train.placement import FRESH_NS
+
+
+T = TypeVar("T")
+
+
+class ScanPairs(Generic[T]):
+    """Join two ordered DDS streams only by identical MCU capture stamp."""
+
+    def __init__(self) -> None:
+        self.pending: dict[str, dict[int, T]] = {k: {} for k in topics.METERS}
+
+    def clear(self) -> None:
+        for stream in self.pending.values():
+            stream.clear()
+
+    def add(self, topic: str, stamp: int, value: T) -> tuple[T, T] | None:
+        a, b = topics.METERS
+        mine = self.pending[topic]
+        other = self.pending[b if topic == a else a]
+        # Once one writer passes an unmatched scan it can never pair.
+        for old in list(other):
+            if old < stamp:
+                del other[old]
+        if stamp in other:
+            match = other.pop(stamp)
+            return (value, match) if topic == a else (match, value)
+        if not other:
+            mine[stamp] = value
+            if len(mine) > 8:
+                del mine[next(iter(mine))]
+        return None
 
 
 # Station's 10 Hz ACS pair at open circuit is about 115 / 50 mA. The
@@ -51,7 +84,7 @@ class Pickup:
         self.loss: Loss | None = None
         self.interruption: Loss | None = None
         self.last: int = 0
-        self.halves: dict[str, tuple[int, float]] = {}
+        self.halves = ScanPairs[float]()
         self.idle: int = 0
         self.loaded: int = 0
         self.verified: int = 0
@@ -107,13 +140,10 @@ class Pickup:
             self.direction = sign
         if topic not in topics.METERS or stamp <= self.last:
             return
-        self.halves[topic] = stamp, current
-        if len(self.halves) != 2:
+        pair = self.halves.add(topic, stamp, current)
+        if pair is None:
             return
-        (a, station), (b, far) = (self.halves[k] for k in topics.METERS)
-        if a != b:
-            return
-        self.halves.clear()
+        station, far = pair
         if not (
             0 < stamp <= wall < stamp + FRESH_NS
             and all(0 <= i < math.inf for i in (station, far))

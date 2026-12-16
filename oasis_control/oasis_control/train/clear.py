@@ -29,6 +29,7 @@ from oasis_control.train.placement import Placement
 from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.record import Record
 from oasis_control.train.recovery import Pickup
+from oasis_control.train.recovery import ScanPairs
 from oasis_control.train.reposition import MOTION
 from oasis_control.train.reposition import STOP_NS as WAIT_REST_NS
 from oasis_control.train.reposition import RoundTrip
@@ -83,6 +84,7 @@ class Evidence:
         self.faults: tuple[int, int] | None = None
         self.status: dict[str, Any] = {}
         self.paired_until: int = 0
+        self.scans = ScanPairs[int]()
 
     def observe(self, rec: Record, now: int, *, covered: bool = False) -> str:
         topic: str = rec.topic
@@ -208,9 +210,11 @@ class Evidence:
                 )
             ):
                 return "invalid_meter:" + topic
-            first, second = topics.METERS
-            if self.stamps.get(first, 0) == self.stamps.get(second, 0):
-                self.paired_until = min(self.deadlines[first], self.deadlines[second])
+            # Use each half's original expiry. A leading newer scan
+            # cannot displace or extend the last completed pair.
+            pair = self.scans.add(topic, stamp, self.deadlines[topic])
+            if pair is not None:
+                self.paired_until = min(pair)
         return ""
 
     def missing(self, now: int) -> str:
@@ -457,7 +461,7 @@ class Clearance:
                 if (
                     self.pickup
                     and rec.topic in topics.METERS
-                    and now < self.inputs.paired_until
+                    and now < self.inputs.deadlines[rec.topic]
                 ):
                     mission = (
                         self.plan if isinstance(self.plan, StationMission) else None
