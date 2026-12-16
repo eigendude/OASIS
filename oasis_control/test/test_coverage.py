@@ -274,3 +274,40 @@ def test_return_panel_is_specific_to_recovery_and_transfers_before_limit() -> No
     assert plan.current == 68 and plan._launch_progress()
     assert not plan.count
     assert 63 not in plan.seats and 65 not in plan.seats
+
+
+def test_calibrated_front_start_requires_second_view() -> None:
+    from oasis_control.train.falcon import FrontReturn
+
+    p = FrontReturn("station", "writer")
+    p.view.recording = True
+    p.view.away = True
+
+    p.view.until = NOW + FRESH_NS
+    for i in range(-38, 1):
+        data, stamp, now = arc(i, 69 + i % 2)
+        p.view.stamp = stamp
+        assert not p.view._point(
+            dict(
+                rail_version=1,
+                flow_from_ns=0,
+                front_x=505,
+                front_mm=80.575,
+                x=None,
+                mm=None,
+            ),
+            False,
+        )
+        m = json.loads(data)
+        m["arc_body"] = [70, 0.87, 0.60, 530]
+        m["front_match"] = 0.95
+        assert not p.wall_frame("writer", json.dumps(m), stamp, now, now)
+    assert p.panel_stamp == p.stamp == NOW
+    p.view.mm = 82.1
+    assert p.launch(now) == "initial_rest_unverified"
+    p.view.mm = 80.575
+    p.panel_stamp = 0
+    assert p.launch(now) == "initial_rest_unverified"
+    p.panel_stamp = p.stamp
+    assert not p.launch(now)
+    assert p.anchor == 505 and not p.count

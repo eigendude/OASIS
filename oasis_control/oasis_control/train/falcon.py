@@ -18,6 +18,7 @@ from typing import Any
 from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train.bridge_load import PROGRESS_NS
 from oasis_control.train.coverage import arc_index
+from oasis_control.train.coverage import front_seat
 from oasis_control.train.coverage import return_body_matches
 from oasis_control.train.flying import Flying
 from oasis_control.train.lap import BREAKAWAY_NS
@@ -344,7 +345,11 @@ class FalconArcReturn(FalconReturn):
                     if now >= self.fresh_until + self.overlap_ns
                     else ""
                 )
-            x = arc_index(m, returning=self.arc)
+            if self.front_start and self.view.x >= 503 and self.view.approach:
+                x = front_seat(m)
+                self.panel_stamp = stamp
+            else:
+                x = arc_index(m, returning=self.arc)
             if (
                 self.arc
                 and not self.launched
@@ -392,6 +397,7 @@ class FrontReturn(FalconArcReturn):
 
     def __init__(self, writer: str, hallway: str) -> None:
         super().__init__(writer, hallway)
+        self.panel_stamp = 0
         self.samples_mm: list[tuple[int, float]] = []
         self.speed: float | None = None
         self.reduced = False
@@ -552,7 +558,14 @@ class FrontReturn(FalconArcReturn):
         if not (
             self.view.approach
             and not self.view.away
-            and 452 <= self.view.x <= 495
+            and (
+                452 <= self.view.x <= 495
+                or (
+                    503 <= self.view.x <= 508
+                    and self.panel_stamp == self.stamp
+                    and self.panel_stamp > 0
+                )
+            )
             and 55 <= self.view.mm <= 82
             and now < self.fresh_until
             and len(self.window) >= 24

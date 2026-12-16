@@ -53,6 +53,34 @@ def return_body_matches(message: dict[str, Any]) -> bool:
     return bool(0.8 * expected <= body[3] <= 1.2 * expected)
 
 
+def front_seat(message: dict[str, Any]) -> int:
+    """R68 lies between adjacent Falcon samples. Station determines travel."""
+    x, alignment, score, rival, area = message["arc"]
+    index, fit, other, pixels = message["arc_body"]
+    if not (
+        type(x) is int
+        and x in (69, 70)
+        and type(index) is int
+        and index in (69, 70)
+        and 0.93 <= alignment <= 1
+        and 0 <= rival <= score - 0.045
+        and score <= 1.00001
+        and 0 <= other <= fit - 0.10
+        and fit <= 1.00001
+        and type(area) is int
+        and type(pixels) is int
+        and 420 <= pixels <= 640
+        and pixels <= area <= 6500
+        and 0.93 <= message["front_match"] <= 1.00001
+        and message["landmark"] == "station-curve"
+        and isinstance(message["source"], str)
+        and message["source"]
+        and type(message["fingerprint"]) is int
+    ):
+        raise ValueError
+    return x
+
+
 def arc_index(message: dict[str, Any], *, returning: bool = False) -> int:
     """Position in an ordered silhouette atlas, never a clock or lap edge."""
     x, alignment, score, alternate, area = message["arc"]
