@@ -81,6 +81,25 @@ def front_seat(message: dict[str, Any]) -> int:
     return x
 
 
+def front_gap(message: dict[str, Any]) -> bool:
+    """A clipped mask compatible with a Station front, never a pose vote."""
+    x, alignment, score, alternate, area = message["arc"]
+    return (
+        type(x) is int
+        and 69 <= x <= 73
+        and 0.93 <= alignment <= 1
+        and 0.75 <= score <= 1.00001
+        and 0 <= alternate <= score - 0.045
+        and type(area) is int
+        and 1000 <= area <= 6500
+        and (score < 0.90 or area < 1200)
+        and message["landmark"] == "station-curve"
+        and isinstance(message["source"], str)
+        and bool(message["source"])
+        and type(message["fingerprint"]) is int
+    )
+
+
 def arc_index(message: dict[str, Any], *, returning: bool = False) -> int:
     """Position in an ordered silhouette atlas, never a clock or lap edge."""
     x, alignment, score, alternate, area = message["arc"]

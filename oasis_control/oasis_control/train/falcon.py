@@ -18,6 +18,7 @@ from typing import Any
 from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train.bridge_load import PROGRESS_NS
 from oasis_control.train.coverage import arc_index
+from oasis_control.train.coverage import front_gap
 from oasis_control.train.coverage import front_seat
 from oasis_control.train.coverage import return_body_matches
 from oasis_control.train.flying import Flying
@@ -318,6 +319,17 @@ class FalconArcReturn(FalconReturn):
             # is missing evidence. Do not renew position, overlap, or
             # progress. Out-of-path or conflicting evidence still trips.
             index, alignment, score, rival, area = m["arc"]
+            overlap = (
+                self.front_start
+                and not self.launched
+                and self.view.approach
+                and 452 <= self.view.x <= 495
+                and 55 <= self.view.mm <= 82
+            )
+            if overlap and front_gap(m) and index == self.current:
+                # Station still needs its complete independent rest track.
+                # Do not append, update position or renew Falcon freshness.
+                return ""
             if (
                 self.arc
                 and type(index) is int
@@ -379,11 +391,20 @@ class FalconArcReturn(FalconReturn):
                 self.advances += 1
                 self.high_water = delta
         else:
-            if stamp - self.stamp >= FRESH_NS or x not in self.seats:
+            if x not in self.seats or (
+                x != self.current if overlap else stamp - self.stamp >= FRESH_NS
+            ):
                 self.window.clear()
+            if overlap:
+                while self.window and stamp - self.window[0][0] > 5_000_000_000:
+                    self.window.popleft()
             if x in self.seats:
                 self.window.append((stamp, x))
-                while len(self.window) > 1 and stamp - self.window[1][0] >= REST_NS:
+                while (
+                    not overlap
+                    and len(self.window) > 1
+                    and stamp - self.window[1][0] >= REST_NS
+                ):
                     self.window.popleft()
         self.camera = m["source"]
         self.stamp, self.current, self.fingerprint = stamp, x, m["fingerprint"]
@@ -557,9 +578,11 @@ class FrontReturn(FalconArcReturn):
             return ""
         return super().wall_frame(writer, data, source, wall, now)
 
-    def launch(self, now: int) -> str:
-        if not (
-            self.view.approach
+    def rest_ready(self, now: int) -> bool:
+        return (
+            self.view.until > now
+            and self.view.still()
+            and bool(self.view.approach)
             and not self.view.away
             and (
                 452 <= self.view.x <= 495
@@ -573,7 +596,10 @@ class FrontReturn(FalconArcReturn):
             and now < self.fresh_until
             and len(self.window) >= 24
             and self.stamp - self.window[0][0] >= REST_NS
-        ):
+        )
+
+    def launch(self, now: int) -> str:
+        if not self.rest_ready(now):
             return "initial_rest_unverified"
         issue = RoundTrip.launch(self, now)
         if issue:

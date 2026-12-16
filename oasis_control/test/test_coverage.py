@@ -311,3 +311,38 @@ def test_calibrated_front_start_requires_second_view() -> None:
     p.panel_stamp = p.stamp
     assert not p.launch(now)
     assert p.anchor == 505 and not p.count
+
+
+def test_clipped_falcon_never_renews_or_overrules_station_rest() -> None:
+    from oasis_control.train.falcon import FrontReturn
+
+    p = FrontReturn("station", "writer")
+    p.view.away = True
+    for i in range(-75, 2):
+        data, stamp, now = arc(i, 72)
+        p.view.stamp = stamp
+        p.view.until = now + FRESH_NS
+        assert not p.view._point(
+            {
+                "rail_version": 1,
+                "flow_from_ns": 0,
+                "front_x": 460,
+                "front_mm": 62.1,
+                "x": None,
+                "mm": None,
+            },
+            False,
+        )
+        m = json.loads(data)
+        if i % 3:
+            m["arc"] = [72, 0.99, 0.86, 0.76, 1173]
+        assert not p.wall_frame("writer", json.dumps(m), stamp, now, now)
+    assert p.stamp == NOW and p.rest_ready(now)
+    assert not p.rest_ready(NOW + FRESH_NS)
+    p.view.until = now
+    assert not p.rest_ready(now)
+    data, stamp, now = arc(2, 72)
+    m = json.loads(data)
+    m["arc"] = [72, 0.99, 0.86, 0.85, 1173]
+    assert not p.wall_frame("writer", json.dumps(m), stamp, now, now)
+    assert not p.window

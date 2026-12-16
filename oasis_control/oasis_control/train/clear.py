@@ -759,7 +759,7 @@ class Clearance:
             # Both roles still revalidate at confirmation and launch.
             if (
                 isinstance(self.plan, FalconArcReturn)
-                and self.plan.arc
+                and (self.plan.arc or self.plan.front_start)
                 and not self.plan.rest_ready(now)
             ):
                 return []
