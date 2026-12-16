@@ -275,11 +275,20 @@ class Participant:
         # reception. Check the ordered FIFO during a long sweep instead
         # of waiting for all remaining sensors and the recorder. At most
         # two extra batches per sweep, each with the ordinary poll budget.
+        # R55 had two Falcon exposures in DDS during a long sensor
+        # sweep. Station and checkerboard freshness cannot tell us
+        # whether the independent curve observation is about to expire.
+        curve_checked = False
         checks = 2
         for index, channel in enumerate(self.required):
             if checks and channel != topics.INPUT and self._input_due():
                 checks -= 1
                 self._take(self.streams[topics.INPUT])
+                if self.role and self.role.reason:
+                    return
+            if not curve_checked and FALCON in self.required and self._curve_due():
+                curve_checked = True
+                self._take(self.streams[FALCON])
                 if self.role and self.role.reason:
                     return
             self._take_ready(index)
@@ -306,6 +315,18 @@ class Participant:
                 break
 
         self._check_arrival()
+
+    def _curve_due(self) -> bool:
+        role = self.role
+        if not role or self.stopped or role.reason or not role.epoch:
+            return False
+        plan = role.plan
+        if not isinstance(plan, FalconReturn) or not plan.launched or plan.exit_time:
+            return False
+        now = time.monotonic_ns()
+        return plan.fresh_until - now <= 100_000_000 and all(
+            end > now + int(POLL * 1e9) for _, end in self.decisions.values()
+        )
 
     def _input_due(self) -> bool:
         role = self.role
