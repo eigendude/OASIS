@@ -551,3 +551,40 @@ def test_idle_requires_uninterrupted_fresh_evidence(gap: str) -> None:
             assert manual.owner == ""
             return
         assert manual.owner == "desk"
+
+
+def test_motor01_rolling_grant_to_output() -> None:
+    """Exercise the real slew, clamp and PWM conversion without ROS traffic."""
+    from oasis_control.train.grant import Grant
+    from oasis_control.train.pace import Pace
+
+    p = Pace("01", 0, 2830, 2830, 0, 0, (3072, 3262))
+    g = Grant(
+        "3" * 32,
+        10**9,
+        "live",
+        POLICY.driver,
+        POLICY.supervisor,
+        "4" * 32,
+        "covered",
+        True,
+        p.wire,
+    )
+    rig = Rig(g.limits)
+    rig.reserve()
+    rig.confirm()
+    for v, count in [(2.83, 59), (3.072, 64), (3.262, 68)]:
+        for _ in range(62):
+            rig.pad()
+            assert rig.send(Op.PERMIT)
+            assert rig.send(Op.HEARTBEAT)
+            assert rig.send(Op.SET_VOLTAGE, v)
+            rig.control.tick(rig.sample(50))
+        assert rig.control.output.limited == v
+        assert int(rig.motor.pwm * 1023) == count
+    assert rig.send(Op.SET_VOLTAGE, 5)
+    assert rig.control.output.limited == 3.262
+    assert rig.send(Op.SET_VOLTAGE, -5)
+    assert rig.control.output.limited == -3.0
+    assert rig.send(Op.WITHDRAW)
+    assert rig.motor.pwm == 0
