@@ -886,3 +886,67 @@ def test_established_edge_corner_flash(supervisor: bool, fault: str) -> None:
     assert t.plan.verified and t.plan.count == 1 and t.plan.score.previous == first
     t.depart()
     assert not t.plan.flash and not t.plan.renewed
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+@pytest.mark.parametrize("moves", [False, True])
+def test_loaded_park_edge(supervisor: bool, moves: bool) -> None:
+    t = Flight(supervisor)
+    t.rear = 478
+    plan = StationMission("camera", park_after=1)
+    t.plan = plan
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, plan)
+    t.currents(0.115, 0.068)
+    t.start()
+    assert plan.target == 2.2
+    launch = plan.launched
+    t.currents(0.142, 0.086)
+    t.frame()
+    assert plan.target == 2.2
+    t.currents(0.150, 0.091)
+    t.frame()
+    assert plan.early_cruise and plan.target == 2.55
+    assert not plan.departed and not plan.count and plan.launched == launch
+    t.status.update(requested_voltage=2.55, limited_voltage=2.55)
+    for j in range(1, 20):
+        v = min(2.55, 2.16 + j * 0.08)
+        t.status.update(
+            ramped_voltage=v,
+            duty_cycle=v * MOTOR_DUTY_CYCLE_PER_VOLT,
+            measured_voltage=v * 0.92,
+        )
+        if moves:
+            t.rear = 478 - j * 12
+        t.frame()
+        if t.role.reason:
+            break
+    if moves:
+        assert not t.role.reason and plan.progress > 60
+        assert plan.target == 2.55 and not plan.departed
+    else:
+        assert t.role.reason == "forward_no_progress"
+        assert t.now - launch < 3_850_000_000
+
+
+@pytest.mark.parametrize(
+    "rear,laps,station,far",
+    [
+        (478, 1, 0.115, 0.052),
+        (478, 1, 0.18, 0.051),
+        (478, 1, 0.105, 0.084),
+        (478, 2, 0.17, 0.09),
+        (440, 1, 0.17, 0.09),
+    ],
+)
+def test_no_early_cruise(rear: int, laps: int, station: float, far: float) -> None:
+    t = Flight()
+    t.rear = rear
+    plan = StationMission("camera", park_after=laps)
+    t.plan = plan
+    t.role = Clearance(False, DRIVER, SUPERVISOR, t.now, plan)
+    t.currents(0.115, 0.068)
+    t.start()
+    t.currents(station, far)
+    for _ in range(3):
+        t.frame()
+    assert not plan.early_cruise

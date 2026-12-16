@@ -16,11 +16,14 @@ from typing import Any
 
 from oasis_control.train import topics
 from oasis_control.train.bridge_load import Feeder
+from oasis_control.train.flying import PARK_MAX
 from oasis_control.train.flying import Flying
 from oasis_control.train.initialization import ZERO_VOLTS
+from oasis_control.train.lap import RUN_V
 from oasis_control.train.lap import SECOND
 from oasis_control.train.lap import Route
 from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import MARGIN
 from oasis_control.train.reposition import PROGRESS_MM
 from oasis_control.train.reposition import REVERSE
@@ -36,12 +39,68 @@ class StationMission(Flying):
     loss_mm: float = 0.0
     check_load_since: int = 0
 
+    early_cruise: bool = False
+    load_stamp: int = 0
+
+    def _loaded_start(
+        self, s: dict[str, Any], visible: bool, now: int, wall: int
+    ) -> None:
+        # L49 stayed loaded near the right parking boundary at the
+        # launch plateau. Finish the existing ramp to cruise there.
+        # Never restart the no-progress clock or invent a departure.
+        stamp, station, far = self.route.scan
+        if self.early_cruise or not (
+            self.mission
+            and self.required == 1
+            and not self.used
+            and self.active
+            and not self.hold
+            and self.phase == "forward"
+            and self.forward
+            and not self.departed
+            and not visible
+            and self.view.plan
+            and not self.view.away
+            and now < self.view.until
+            and 450 < self.view.x <= PARK_MAX
+            and self.progress < PROGRESS_MM
+            and s["requested_voltage"] == FORWARD
+            and s["ramped_voltage"] >= 1.9
+            and s["measured_voltage"] >= 1.5
+            and 0 <= wall - stamp < FRESH_NS
+            and station >= 0.14
+            and far >= 0.074
+        ):
+            self.load_stamp = 0
+            return
+        if stamp == self.load_stamp:
+            return
+        if 50_000_000 <= stamp - self.load_stamp <= 160_000_000 and self.load_stamp:
+            self.early_cruise = True
+            self.events.append(
+                {
+                    "phase": "loaded_start",
+                    "trial": self.trial,
+                    "monotonic_ns": now,
+                    "camera_ns": self.view.stamp,
+                    "x": self.view.x,
+                    "scan_ns": stamp,
+                    "station_a": station,
+                    "far_a": far,
+                    "target_v": RUN_V,
+                    "prior_progress_mm": self.progress,
+                    "adjustment": "early cruise at loaded parking edge",
+                }
+            )
+        self.load_stamp = stamp
+
     def can_pause(self, now: int, visible: bool) -> bool:
         # L30 and L34 lost previously present load on the Station bridge.
         # Never reverse on a circuit, outside the view, or on a second loss.
         return bool(
             self.mission
             and not self.used
+            and not self.early_cruise
             and self.active
             and not self.hold
             and not visible
@@ -91,6 +150,8 @@ class StationMission(Flying):
 
     @property
     def goal(self) -> float:
+        if self.early_cruise and not self.departed and not self.correcting:
+            return RUN_V
         return REVERSE if self.correcting and not self.forward else super().goal
 
     def _allowed(self, request: float) -> bool:
@@ -145,7 +206,10 @@ class StationMission(Flying):
         self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
     ) -> str:
         if not self.correcting:
-            return super().observe(s, visible, board_ns, now, wall)
+            reason = super().observe(s, visible, board_ns, now, wall)
+            if not reason:
+                self._loaded_start(s, visible, now, wall)
+            return reason
         if issue := self.expired(now):
             return issue
         if not self.view.recording or visible or not self.view.plan:

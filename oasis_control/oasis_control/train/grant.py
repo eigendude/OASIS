@@ -225,6 +225,8 @@ def _station_plan(line: str, laps: int, pace: Pace | None = None) -> str:
     if pace and laps < 2:
         raise ValueError("Pace mission requires at least two returns")
     prefix = f"pace-v1 {pace.wire} " if pace else ""
+    if laps == 1:
+        prefix = "loaded-edge-v1 early-cruise "
     return (
         f"{prefix}station-v4 one-bridge-return {laps} {PARK_MIN} {PARK_MAX} "
         f"{SLOW} {FAST} {DISPATCH_S} {COMMAND_TO_ZERO_S} {line}"
