@@ -265,8 +265,11 @@ class Participant:
     def dispatch(self, executor: SingleThreadedExecutor) -> None:
         """Process ready safety inputs before recorder-only streams or renewal."""
         if self.pending is not None and not self.role and not self.stopped:
-            executor.spin_once(timeout_sec=POLL)
-            return
+            # Waiting for the parameter response must not turn a burst of
+            # standby traffic into an old input FIFO at role construction.
+            # The executor and raw wait set share one thread. Spin for the
+            # service, then perform a complete nonblocking-ready sweep.
+            executor.spin_once(timeout_sec=0.0)
         # As in rclpy.wait_for_message, wait() clears non-ready handles.
         # The executor and this wait set never take messages concurrently.
         self._wait.clear_entities()
@@ -1205,7 +1208,7 @@ def _drive_loop(
     try:
         while not participant.stopped:
             if (
-                participant.role
+                (participant.role or participant.pending is not None)
                 and participant.experiment != "clear"
                 and not deferred
                 and gc.isenabled()
