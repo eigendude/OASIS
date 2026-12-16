@@ -15,9 +15,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oasis_control.train.bridge_load import PROGRESS_NS
 from oasis_control.train.coverage import arc_index
 from oasis_control.train.flying import Flying
 from oasis_control.train.lap import BREAKAWAY_NS
+from oasis_control.train.lap import RUN_V
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.reposition import FORWARD
@@ -218,7 +220,7 @@ class FalconReturn(WallReturn):
                 and not self.route.idle
                 and 0 <= wall - self.route.last < FRESH_NS
                 and (not self.arc or 55 <= self.current <= 70)
-                and 440 <= self.view.x <= 600
+                and (400 if self.front_start else 440) <= self.view.x <= 600
                 and now < self.view.until
             ):
                 return "unverified_curve_handoff"
@@ -240,7 +242,7 @@ class FalconReturn(WallReturn):
             )
             return Flying.observe(self, s, visible, board_ns, now, wall)
         if (self.current > 70 if self.arc else self.high_water > 23) or (
-            self.view.approach and self.view.x < (440 if self.front_start else 460)
+            self.view.approach and self.view.x < (400 if self.front_start else 460)
         ):
             return "station_handoff_missing"
         return ""
@@ -341,20 +343,42 @@ class FrontReturn(FalconArcReturn):
         if issue:
             return issue
         self.anchor = self.view.first_x = self.view.x
-        self.rolling_v = self.next_v = FORWARD
+        self.rolling_v = self.next_v = RUN_V
         self.mission = True
         self.began = self.launched = now
         self.events[-1].update(edge="front", front=self.anchor, arc_index=self.current)
         return ""
 
+    def _launch_progress(self) -> bool:
+        # Falcon indices and Station pixels have different scales. Require
+        # 5 mm of measured travel on the platform before reducing torque.
+        return bool(self.exit_time) or (
+            self.advances >= 2 and self.origin - self.view.mm >= 5
+        )
+
     def expired(self, now: int) -> str:
         if self.exit_time:
+            if (
+                not self.edge
+                and not self.hold
+                and now - self.last_advance >= PROGRESS_NS
+            ):
+                return "forward_no_progress"
             return super().expired(now)
         return Flying.expired(self, now)
 
     def observe(
         self, s: dict[str, Any], visible: bool, board_ns: int, now: int, wall: int
     ) -> str:
+        if (
+            self.exit_time
+            and not self.edge
+            and now < self.view.until
+            and self.view.approach
+        ):
+            if self.current - self.view.x >= 3:
+                self.last_advance = now - (wall - self.view.stamp)
+                self.current = self.view.x
         if not self.exit_time:
             if now >= self.view.until or not self.view.approach:
                 return "camera_timeout"
