@@ -158,6 +158,24 @@ class Trial:
         assert self.role.running
 
 
+def test_permit_during_last_healthy_poll_before_scheduler_gap() -> None:
+    # L81 lost 162 ms of decision time and the next ack took 41 ms.
+    # L80 had a healthy poll 57 ms after its final accepted renewal.
+    supervisor = Trial(True)
+    driver = Trial(False)
+    for trial in (driver, supervisor):
+        trial.move()
+        assert not trial.role.tick(trial.now + 49_000_000)
+    assert supervisor.role.tick(supervisor.now + 57_000_000) == [
+        Request(Op.PERMIT, "boot")
+    ]
+    assert not driver.role.tick(driver.now + 57_000_000)
+    # Renewal cannot carry stale observations past their original deadlines.
+    assert supervisor.role.tick(supervisor.now + 251_000_000) == [
+        Request(Op.WITHDRAW, "boot")
+    ]
+
+
 @pytest.mark.parametrize("supervisor", [True, False])
 def test_stop_first_visible_and_no_retry(supervisor: bool) -> None:
     trial: Trial = Trial(supervisor)

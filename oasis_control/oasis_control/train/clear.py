@@ -41,7 +41,9 @@ MOVE_NS: int = 4_000_000_000
 RAMP_MARGIN: float = 0.06
 # Provisional measured V envelope, including feedback uncertainty
 MEASURED_LIMIT: float = 3.0
-# Renew at 80 ms, leaving over three intervals in the independent 250 ms leases
+# Keep driver traffic unchanged. Leave 200 ms for scheduling and delivery
+# of an active permit. A late tick still has to satisfy all evidence checks.
+PERMIT_RENEW_NS: int = 50_000_000
 RENEW_NS: int = 80_000_000
 # Bound positioning and standby separately to five minutes each
 WAIT_NS: int = 300_000_000_000
@@ -724,7 +726,9 @@ class Clearance:
             if s["session"] or s["awaiting_neutral"] or s["mode"] != "free":
                 return []
             self.epoch = s["epoch"]
-        self.renew = now + RENEW_NS
+        self.renew = now + (
+            PERMIT_RENEW_NS if self.supervising and self.running else RENEW_NS
+        )
         if self.supervising:
             if s["phase"] == "confirmed" and not self.start:
                 return []
