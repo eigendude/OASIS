@@ -367,6 +367,32 @@ class Clearance:
                 and now >= self.inputs.deadlines.get(rec.topic, 0)
             ):
                 covered = not self._coverage(now)
+            # R61's first feeder callback was a pre-approval queue tail.
+            # Validate its writer and fault flags but give it no freshness
+            # or pairing credit. Never skip a gap in an admitted stream.
+            if (
+                rec.topic in topics.METERS
+                and not self.epoch
+                and not self.session
+                and rec.topic not in self.inputs.stamps
+                and rec.publisher
+                and rec.source_ns
+                and 0 < rec.source_ns <= (rec.dds_received_ns or 0) <= rec.received_ns
+                and rec.received_ns - rec.source_ns >= FRESH_NS
+                and now - (rec.received_ns - rec.source_ns) < self.deadline - WAIT_NS
+            ):
+                data = rec.message
+                if (
+                    self.inputs.writers.setdefault(rec.topic, rec.publisher)
+                    == rec.publisher
+                    and not data["status"]
+                    and not data["overcurrent"]
+                    and data["current"] >= 0
+                    and all(
+                        math.isfinite(data[k]) for k in ("current", "voltage", "power")
+                    )
+                ):
+                    return
             issue = self.inputs.observe(rec, now, covered=covered)
         if issue:
             self.stop(issue)

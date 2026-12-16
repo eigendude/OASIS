@@ -340,3 +340,34 @@ def test_l54_adc_dispatch(supervisor: bool) -> None:
     assert not evidence.observe(scan, base + 274_893_722)
     assert evidence.deadlines[t.ADC] == base + 356_872_000
     assert evidence.paired_until <= base + 250_000_000
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_r61_discovery_tail_never_renews(supervisor: bool) -> None:
+    trial = Trial(supervisor)
+    now = trial.now + 127_000_000
+    topic = t.METERS[1]
+    data = trial.data[topic].copy()
+    sec, nsec = divmod(now - 268_000_000, 10**9)
+    data["header"] = {"stamp": {"sec": sec, "nanosec": nsec}}
+    sample = Record(
+        topic,
+        now,
+        data,
+        now - 259_000_000,
+        publisher="publisher",
+        dds_received_ns=now - 254_000_000,
+    )
+    trial.role.observe(sample, now)
+    assert not trial.role.reason
+    assert topic not in trial.role.inputs.deadlines
+    assert not trial.role.inputs.paired_until
+    assert not trial.role.tick(now)
+    trial.now = now
+    assert trial.frame()
+    trial.role.observe(sample, now + STEP)
+    assert trial.role.reason
+    data["overcurrent"] = True
+    fault = Trial(supervisor)
+    fault.role.observe(sample, now)
+    assert fault.role.reason
