@@ -20,6 +20,7 @@ from oasis_control.traction.control import Operation
 from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.traction.output import MOTOR_EPSILON
 from oasis_control.train import topics
+from oasis_control.train.falcon import FalconArcReturn
 from oasis_control.train.initialization import SETTLE_SECONDS
 from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.mission import StationMission
@@ -724,6 +725,15 @@ class Clearance:
             return []
         if not self.epoch:
             if s["session"] or s["awaiting_neutral"] or s["mode"] != "free":
+                return []
+            # The first supervisor permit can admit ACQUIRE. Wait
+            # without authority until this role has a full rest track.
+            # Both roles still revalidate at confirmation and launch.
+            if (
+                isinstance(self.plan, FalconArcReturn)
+                and self.plan.arc
+                and not self.plan.rest_ready(now)
+            ):
                 return []
             self.epoch = s["epoch"]
         self.renew = now + (

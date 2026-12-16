@@ -238,6 +238,8 @@ def test_weak_rest_match_requires_full_remaining_rest_proof() -> None:
             assert not p.wall_frame("writer", data, s, t, t)
             if missing:
                 assert p.stamp == previous
+        assert p.rest_ready(NOW + 100_000_000) == (count == 2)
+        assert not p.rest_ready(NOW + FRESH_NS)
         assert p.launch(NOW + 100_000_000) == (
             "" if count == 2 else "wall_rest_unverified"
         )

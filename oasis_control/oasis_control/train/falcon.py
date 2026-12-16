@@ -266,6 +266,17 @@ class FalconArcReturn(FalconReturn):
     # generalize that separate landing to the intervening blind poses.
     seats = (*range(24, 31), 56)
 
+    def rest_ready(self, now: int) -> bool:
+        return (
+            self.view.away
+            and not self.view.approach
+            and self.view.recording
+            and min(self.view.until, self.fresh_until) > now
+            and len(self.window) >= 24
+            and self.stamp - self.window[0][0] >= REST_NS
+            and all(x == self.current for _, x in self.window)
+        )
+
     def launch(self, now: int) -> str:
         issue = super().launch(now)
         if not issue:
