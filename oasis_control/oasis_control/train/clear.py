@@ -100,13 +100,13 @@ class Evidence:
             return "invalid_time_or_source:" + topic
         previous: int = self.deadlines.get(topic, now + 1)
         if now >= previous:
-            # A local meter or conductor report can be in the FIFO when the
+            # A local meter, ADC or conductor report can be in the FIFO when the
             # callback runs. Require proof of delivery before the preceding
             # scan expired on both clocks. The current scan must still be
             # fresh at dispatch and tick. No backdating or extra lease time.
             arrival: int = rec.dds_received_ns or 0
             if (
-                topic not in (*topics.METERS, topics.CONDUCTOR)
+                topic not in (*topics.METERS, topics.CONDUCTOR, topics.ADC)
                 or not stamp <= source <= arrival <= rec.received_ns
                 or arrival - self.stamps[topic] >= FRESH_NS
                 or now - (rec.received_ns - arrival) >= previous

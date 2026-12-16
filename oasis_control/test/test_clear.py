@@ -237,7 +237,7 @@ def test_takeover() -> None:
     assert trial.role.reason == "manual_takeover"
 
 
-@pytest.mark.parametrize("meter", (*t.METERS, t.CONDUCTOR))
+@pytest.mark.parametrize("meter", (*t.METERS, t.CONDUCTOR, t.ADC))
 @pytest.mark.parametrize(
     "receipt,dispatch,expected",
     [
@@ -289,3 +289,26 @@ def test_meter_queue_does_not_reopen_an_expired_session() -> None:
     trial.frame()
     assert trial.role.reason.startswith("stale:")
     assert trial.role.stopped
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_l54_adc_dispatch(supervisor: bool) -> None:
+    trial = Trial(supervisor)
+    trial.move()
+    evidence = trial.role.inputs
+    base = trial.now
+    data = dict(trial.data[t.ADC])
+    # Sequence 643643 relative to the preceding physical ADC sample.
+    sec, nano = divmod(base + 106_872_000, 10**9)
+    data["header"] = {"stamp": {"sec": sec, "nanosec": nano}}
+    scan = Record(
+        t.ADC,
+        base + 274_893_722,
+        data,
+        base + 107_738_139,
+        base + 108_186_638,
+        publisher="publisher",
+    )
+    assert not evidence.observe(scan, base + 274_893_722)
+    assert evidence.deadlines[t.ADC] == base + 356_872_000
+    assert evidence.paired_until <= base + 250_000_000
