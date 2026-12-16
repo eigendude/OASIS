@@ -256,7 +256,10 @@ class Clearance:
             view = self.plan.view
             pending = not self.start and not self.plan.active
             issue: str = view.update(rec, now, bool(self.ready), pending=pending)
-            if pending and view.waiting and now < view.until and view.recording:
+            # The archive trigger is emitted by READY. A fresh pose may
+            # admit reservation before then. Actual launch still requires
+            # both recording and fresh, continuous rest evidence.
+            if pending and view.waiting and now < view.until:
                 if self.plan.start_clear or view.still():
                     view.waiting = False
             if issue:
@@ -268,6 +271,15 @@ class Clearance:
             self.stop(issue)
             return
         status: dict[str, Any] = self.inputs.status
+        if (
+            rec.topic == topics.INPUT
+            and self.plan
+            and self.plan.batch
+            and not self.start
+            and (self.inputs.button or not self.inputs.clear)
+        ):
+            self.stop("manual_takeover")
+            return
         if not status:
             return
         if self.epoch and status["epoch"] != self.epoch:
@@ -458,6 +470,9 @@ class Clearance:
                     if self.plan.view.waiting or self.plan.view.until <= now:
                         return
                     reason: str = self.plan.launch(now)
+                    if reason in ("initial_rest_unverified", "wall_rest_unverified"):
+                        self.plan.view.waiting = True
+                        return
                     if reason:
                         self.stop(reason)
                         return

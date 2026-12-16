@@ -626,3 +626,30 @@ def test_final_turn(supervisor: bool, case: str) -> None:
                 "no_shift": "route_progress_uncertain",
             }[case]
         )
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+@pytest.mark.parametrize("interrupt", ["none", "manual", "estop"])
+def test_reacquire_wall_before_start(supervisor: bool, interrupt: str) -> None:
+    t = Wall(supervisor)
+    t.plan = FinalTurnRelease("camera", "hall")
+    t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
+    t.x = 1610
+    t.place()
+    t.plan.window.clear()
+    t.status.update(phase="confirmed")
+    for _ in range(12):
+        assert all(r.voltage == 0 for r in t.frame())
+    assert t.plan.view.waiting and not t.role.reason and not t.role.start
+    if interrupt == "manual":
+        t.data[topics.INPUT]["analog_buttons"][0]["magnitude"] = 0.2
+    if interrupt == "estop":
+        t.status["estop"] = True
+    for _ in range(30):
+        t.frame()
+        if t.role.reason or t.role.start:
+            break
+    if interrupt == "none":
+        assert not t.role.reason and t.role.start and t.plan.target == -2.95
+    else:
+        assert t.role.reason and not t.role.start

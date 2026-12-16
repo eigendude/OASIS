@@ -35,7 +35,9 @@ def open_segment(exit_ns: int, last_until: int, now: int, stage: int) -> bool:
     exposure = last_until - FRESH_NS
     if not exit_ns or stage not in (1, 2) or not exit_ns <= exposure <= now:
         return False
-    remaining = OPEN_MM - SPEED_BOUND * (exposure - exit_ns) / 1e9
+    # Exit is logged on dispatch. Charge a full freshness interval
+    # for the age of the image which established that exit.
+    remaining = OPEN_MM - SPEED_BOUND * (exposure - exit_ns + FRESH_NS) / 1e9
     return SPEED_BOUND * (now - exposure) / 1e9 + STOP_MM < remaining
 
 

@@ -1058,6 +1058,9 @@ def test_parked_frame_wait(supervisor: bool) -> None:
     )
     assert t.plan.view.waiting and not t.role.reason
     assert not t.plan.view.until and not t.plan.view.window
+    # READY has not triggered recording yet. Reacquisition must not
+    # deadlock on the evidence it will itself enable.
+    t.extra = {"recording": False}
     assert not t.role.tick(t.now)
     for _ in range(35):
         commands = t.frame()
