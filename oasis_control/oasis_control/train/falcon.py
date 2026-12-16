@@ -29,7 +29,6 @@ from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import REST_NS
 from oasis_control.train.reposition import RoundTrip
-from oasis_control.train.wall import CURVE_V
 from oasis_control.train.wall import WallReturn
 
 
@@ -437,6 +436,13 @@ class FrontReturn(FalconArcReturn):
     def _load_witness(self) -> bool:
         return self.speed is not None and self.speed < 18
 
+    @property
+    def climb_v(self) -> float:
+        # R72 remained fully loaded at PWM 61. Only the registered
+        # lower bridge seat gets count 62, subject to the same load,
+        # freshness, ramp, breakaway and cumulative stall checks.
+        return 2.99 if 452 <= self.anchor <= 465 else super().climb_v
+
     def _motion(self, stamp: int, mm: float) -> bool:
         history = self.samples_mm
         if history and stamp <= history[-1][0]:
@@ -455,13 +461,13 @@ class FrontReturn(FalconArcReturn):
     @property
     def goal(self) -> float:
         if self.restored and not self.reduced and not self.braking:
-            return CURVE_V
+            return self.climb_v
         return super().goal
 
     @property
     def target(self) -> float:
         if self.curve_load and not self.hold and not self.braking:
-            return RUN_V if self.reduced else CURVE_V
+            return RUN_V if self.reduced else self.climb_v
         return super().target
 
     def _braking_transition(self, request: float, now: int) -> bool:
@@ -471,7 +477,7 @@ class FrontReturn(FalconArcReturn):
             and self.taper
             and now - self.braking < FRESH_NS
             and now - self.taper < FRESH_NS
-            and request == CURVE_V
+            and request == self.climb_v
         )
 
     def _hill_note(self, phase: str, now: int, s: dict[str, Any]) -> None:
@@ -519,7 +525,7 @@ class FrontReturn(FalconArcReturn):
             if not self.applied:
                 if (
                     status > self.step_at
-                    and s["requested_voltage"] == CURVE_V
+                    and s["requested_voltage"] == self.climb_v
                     and pwm > self.step_pwm
                 ):
                     self.applied = status
@@ -550,7 +556,7 @@ class FrontReturn(FalconArcReturn):
                 and 0.53 <= station / (station + far) <= 0.70
                 and v >= 1.5
                 and s["requested_voltage"] == RUN_V
-                and 0 < pwm < int(CURVE_V * MOTOR_DUTY_CYCLE_PER_VOLT * 1023)
+                and 0 < pwm < int(self.climb_v * MOTOR_DUTY_CYCLE_PER_VOLT * 1023)
             )
         ):
             self.restored = True

@@ -119,3 +119,19 @@ def test_operator_latch_before_recovery(monkeypatch, tmp_path):
     for dt in (-1, 250_000_000):
         with pytest.raises(RuntimeError):
             _study_lease(stamp + dt)
+
+
+@pytest.mark.parametrize(
+    "anchor, count", [(451, 61), (452, 62), (460, 62), (465, 62), (466, 61), (505, 61)]
+)
+def test_lower_bridge_loaded_step(anchor, count):
+    p = FrontReturn("station", "falcon")
+    p.anchor = anchor
+    assert p.goal != 2.99
+    p.curve_load = True
+    assert p.target == p.goal == p.climb_v
+    assert int(p.goal * 1023 * MOTOR_DUTY_CYCLE_PER_VOLT) == count
+    assert p.goal < 3
+    assert p._allowed(p.target)
+    p.reduced = True
+    assert p.target == 2.55

@@ -286,11 +286,15 @@ class WallReturn(Flying):
         return ""
 
     @property
+    def climb_v(self) -> float:
+        return CURVE_V
+
+    @property
     def goal(self) -> float:
         if self.curve_load and (
             not self.taper or self._observed_at - self.taper < 2 * FRESH_NS
         ):
-            return CURVE_V
+            return self.climb_v
         if self.curve_load and not self.exit_time:
             return self.rolling_v
         return super().goal
@@ -311,7 +315,7 @@ class WallReturn(Flying):
         # lease only and the measured 2 V/s slew for a second lease.
         if self.taper and self._observed_at - self.taper < 2 * FRESH_NS:
             if (
-                s["requested_voltage"] == CURVE_V
+                s["requested_voltage"] == self.climb_v
                 and self._observed_at - self.taper >= FRESH_NS
             ):
                 return False
