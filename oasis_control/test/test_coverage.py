@@ -219,3 +219,25 @@ def test_arc_missing_mask_cannot_refresh_or_vote() -> None:
     assert (
         p.wall_frame("writer", json.dumps(m), s, t, t) == "falcon_landmark_unverified"
     )
+
+
+def test_weak_rest_match_requires_full_remaining_rest_proof() -> None:
+    for count in (2, 4):
+        p = FalconArcReturn("station", "writer")
+        p.view.recording = True
+        p.view.until = NOW + FRESH_NS
+        for i in range(-34, 1):
+            data, s, _ = arc(i, 56)
+            t = s + 80_000_000
+            missing = -14 <= i < -14 + count
+            if missing:
+                m = json.loads(data)
+                m["arc"][2] = 0.89
+                data = json.dumps(m)
+            previous = p.stamp
+            assert not p.wall_frame("writer", data, s, t, t)
+            if missing:
+                assert p.stamp == previous
+        assert p.launch(NOW + 100_000_000) == (
+            "" if count == 2 else "wall_rest_unverified"
+        )

@@ -300,11 +300,21 @@ class FalconArcReturn(FalconReturn):
             # progress. Out-of-path or conflicting evidence still trips.
             index, alignment, score, rival, area = m["arc"]
             if (
-                self.launched
-                and self.active
-                and self.arc
+                self.arc
                 and type(index) is int
-                and self.current - 1 <= index <= min(70, self.current + 3)
+                and (
+                    (
+                        self.launched
+                        and self.active
+                        and self.current - 1 <= index <= min(70, self.current + 3)
+                    )
+                    or (
+                        not self.launched
+                        and self.window
+                        and index == self.current
+                        and now < self.fresh_until
+                    )
+                )
                 and 0.93 <= alignment <= 1
                 and 0.85 <= score < 0.90
                 and 0 <= rival <= score - 0.045
