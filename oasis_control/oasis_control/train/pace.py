@@ -22,10 +22,42 @@ from pathlib import Path
 
 MIN_MV = 2420
 REFERENCE_MV = 2550
-# The prior cruise range ends at duty 59. Motor 01 may transfer on the
-# departure straight through the final distinct count under the 3 V grant.
+# Starting cruise and rolling exploration have different admission rules.
 MAX_MV = 2850
-ROLLING_MV: tuple[int, ...] = (2890, 2935, 2980)
+
+
+def rolling_mv(count: int) -> int:
+    """Center the request within a bridge count, below nominal, without boost."""
+    from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
+    from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+
+    mv = round((count + 0.5) * 1000 / (1023 * MOTOR_DUTY_CYCLE_PER_VOLT))
+    if type(count) is not int or count < 60 or mv > 1000 * NOMINAL_MOTOR_VOLTAGE:
+        raise ValueError("Outside nominal rolling range")
+    return mv
+
+
+def rolling_setting(mv: int) -> bool:
+    from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+
+    if mv in (2890, 2935, 2980):
+        return True
+    if mv < 3000 or mv > 7300:
+        return False
+    return mv == rolling_mv(int(mv * MOTOR_DUTY_CYCLE_PER_VOLT * 1.023))
+
+
+def transit_bound(v: float) -> float:
+    """Increase the clearance reserve with drive beyond the L87 baseline."""
+    return 500.0 * max(1.0, v / 2.83)
+
+
+def transfer_seconds(v: float) -> float:
+    # 1920 mm half-straight. Reserve three watchdog periods for exit,
+    # dispatch and expiry and 300 ms for observed runout, rounded up.
+    return min(2.0, 1920.0 / transit_bound(v) - 1.05)
+
+
 CONSIST = "rebuilt reference boxcar"
 
 
@@ -53,7 +85,7 @@ class Pace:
 
         def permitted(mv: int) -> bool:
             return MIN_MV <= mv <= MAX_MV or (
-                self.motor == "01" and not self.target and mv in ROLLING_MV
+                self.motor == "01" and not self.target and rolling_setting(mv)
             )
 
         if not (self.low <= self.high and permitted(self.low) and permitted(self.high)):
@@ -83,10 +115,18 @@ class Pace:
         for before, after in zip((self.initial, *self.steps), self.steps):
             if after > MAX_MV and before < 2830:
                 raise ValueError("Establish PWM 59 before testing a higher speed")
+            if after > 3000 and (
+                after - before > 500 or transfer_seconds(after / 1000) < 1.5
+            ):
+                raise ValueError("Insufficient straight for ramp and rail verification")
         if self.steps and returns != 2 * (1 + len(self.steps)):
             raise ValueError("Need one transition between calibrated intervals")
         if not 1 <= returns <= 6 or (self.target and returns < 2):
             raise ValueError("Pace feedback requires a flying interval")
+
+    @property
+    def elevated_wire(self) -> str:
+        return self.wire if self.steps and max(self.steps) > 3000 else ""
 
     @property
     def wire(self) -> str:

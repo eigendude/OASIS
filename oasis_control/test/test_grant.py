@@ -92,3 +92,25 @@ def test_reject_and_never_defer(tmp_path: Path, problem: str) -> None:
         assert pending.exists()
         return
     assert accept(tmp_path, g.epoch, 2, True) is None
+
+
+def test_extended_grant_is_bound_to_rolling_park(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from oasis_control.train.grant import issue_lap
+    from oasis_control.train.pace import Pace
+    from oasis_control.train.pace import rolling_mv
+
+    tmp_path.chmod(0o700)
+    p = Pace("01", 0, 2830, 2830, 0, 0, (rolling_mv(64), rolling_mv(68)))
+    g = replace(token(), entry="covered", flying=True, study=p.wire)
+    assert g.limits.max_voltage == 3.262 and g.limits.rolling_only
+    assert Grant.parse(g.line, g.epoch, 0) == g
+    with pytest.raises(ValueError):
+        replace(g, flying=False)
+    with pytest.raises(ValueError):
+        replace(g, study=replace(p, steps=(rolling_mv(80),)).wire)
+    with pytest.raises(ValueError):
+        issue_lap(tmp_path, g, 0, experiment="flying", park_after=6)
+    issue_lap(tmp_path, g, 0, experiment="flying", park_after=6, pace=p)
+    assert accept(tmp_path, g.epoch, 1, True) == g

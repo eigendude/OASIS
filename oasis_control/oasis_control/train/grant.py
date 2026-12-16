@@ -41,6 +41,7 @@ class Grant:
     camera: str
     entry: str
     flying: bool = False
+    study: str = ""
 
     def __post_init__(self) -> None:
         """Keep the camera and command roles distinct."""
@@ -51,6 +52,15 @@ class Grant:
             raise ValueError("Invalid campaign mode or initial pose")
         if type(self.flying) is not bool or self.flying and self.entry != "covered":
             raise ValueError("A flying session must begin covered")
+        if self.study:
+            pace = Pace.parse(self.study)
+            pace.validate_returns(2 * (len(pace.steps) + 1))
+            if (
+                not self.flying
+                or self.mode != "live"
+                or pace.elevated_wire != self.study
+            ):
+                raise ValueError("Expected a live rolling study")
         ids: set[str] = {self.epoch, self.driver, self.supervisor, self.camera}
         if len(ids) != 4 or not all(
             re.fullmatch("[a-f0-9]{32}", i) and int(i, 16) for i in ids
@@ -64,7 +74,8 @@ class Grant:
             driver=self.driver,
             supervisor=self.supervisor,
             immediate_zero=True,
-            max_voltage=3.0,
+            max_voltage=max(Pace.parse(self.study).steps) / 1000 if self.study else 3.0,
+            rolling_only=bool(self.study),
             acceleration=1.0,
             deceleration=2.0,
         )
@@ -75,20 +86,29 @@ class Grant:
         return (
             f"{name} {self.mode} {self.driver} {self.supervisor} "
             f"5 {self.camera} {self.entry} {self.epoch} {self.expires}"
+            + (" " + self.study if self.study else "")
         )
 
     @classmethod
     def parse(cls, line: str, epoch: str, now: int) -> Grant:
         f: list[str] = line.split()
         if (
-            len(f) != 9
+            len(f) not in (9, 10)
             or f[0] not in ("reposition", "flying")
             or f[4] != "5"
             or f[7] != epoch
         ):
             raise ValueError("Wrong campaign or expired Station epoch")
         result: Grant = cls(
-            epoch, int(f[8]), f[1], f[2], f[3], f[5], f[6], f[0] == "flying"
+            epoch,
+            int(f[8]),
+            f[1],
+            f[2],
+            f[3],
+            f[5],
+            f[6],
+            f[0] == "flying",
+            f[9] if len(f) == 10 else "",
         )
         if result.line != line or not 0 < result.expires - now <= ADMISSION_NS:
             raise ValueError("Invalid or expired local grant")
@@ -150,6 +170,22 @@ def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
     grant: Grant = Grant.parse(claimed.read_text(encoding="ascii"), epoch, now)
     if grant.flying and not purpose_matches(active, grant.line, "flying"):
         raise ValueError("Missing continuous circuit authorization")
+    if grant.study:
+        mission = active.with_suffix(".mission")
+        info = mission.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_mode & 0o077
+            or info.st_uid != os.geteuid()
+            or info.st_size > 640
+        ):
+            raise ValueError("Missing private rolling plan")
+        plan = mission.read_text(encoding="ascii")
+        if (
+            not plan.endswith(" " + grant.line)
+            or ("pace-v1 " + grant.study + " ") not in plan
+        ):
+            raise ValueError("Wrong rolling plan")
     claimed.replace(active)
     return grant
 
@@ -157,22 +193,24 @@ def accept(root: Path, epoch: str, now: int, ready: bool) -> Grant | None:
 def _purpose(line: str, experiment: str) -> str:
     # Bind the narrower client plan to every byte of Station's existing
     # envelope, including both writers, camera, admission deadline and boot.
-    from oasis_control.train.bridge_load import profile
-    from oasis_control.train.campaign import CRUISE
-    from oasis_control.train.lap import BREAKAWAY_NS
     from oasis_control.train.lap import LAP_NS
-    from oasis_control.train.lap import LEFT_DOCK_V
     from oasis_control.train.lap import RUN_V
-    from oasis_control.train.lap import TAPER_MM
     from oasis_control.train.reposition import FORWARD
-    from oasis_control.train.reposition import LEG_NS
-    from oasis_control.train.reposition import PROGRESS_MM
 
     if experiment in ("flyby", "flying"):
         from oasis_control.train.flying import RETURNS
 
         count: int = RETURNS if experiment == "flying" else 1
         return f"{experiment}-v1 covered forward {count} {FORWARD} {RUN_V} per-circuit {LAP_NS} {line}"
+
+    from oasis_control.train.bridge_load import profile
+    from oasis_control.train.campaign import CRUISE
+    from oasis_control.train.lap import BREAKAWAY_NS
+    from oasis_control.train.lap import LEFT_DOCK_V
+    from oasis_control.train.lap import TAPER_MM
+    from oasis_control.train.reposition import LEG_NS
+    from oasis_control.train.reposition import PROGRESS_MM
+
     if experiment == "covered_step":
         return (
             f"covered-step-v4 covered forward 1 {FORWARD} 75 near {abs(LEFT_DOCK_V)} "
@@ -343,6 +381,8 @@ def issue_lap(
         or reseated is not None
     ):
         raise ValueError("Release requires a dedicated covered return")
+    if grant.study != (pace.elevated_wire if pace else ""):
+        raise ValueError("Rolling authority must match the exact plan")
     if pace and not park_after:
         raise ValueError("Pace needs a final park")
     # Validate the final exposure before claiming any single-use paths.

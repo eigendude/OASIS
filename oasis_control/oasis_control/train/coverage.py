@@ -19,6 +19,7 @@ from dataclasses import field
 from typing import Any
 
 from oasis_control.train import topics
+from oasis_control.train.pace import transit_bound
 from oasis_control.train.cruise import MAX_EXPOSURE_NS
 from oasis_control.train.cruise import OPEN_MM
 from oasis_control.train.cruise import SPEED_BOUND
@@ -377,8 +378,12 @@ class Coverage:
         # The higher-speed envelope has no borrowed low-speed allowance.
         # Charge exit latency, travel to the last observation, one common
         # missing interval, full command lease and empirically bounded coast.
-        speed = 500.0 if voltage > 2.65 else SPEED_BOUND
-        stop = speed * FRESH_NS * 1e-9 + 50.0 if voltage > 2.65 else STOP_MM
+        speed = transit_bound(voltage) if voltage > 2.65 else SPEED_BOUND
+        stop = (
+            speed * (FRESH_NS * 1e-9 + (0.30 if voltage > 2.85 else 0.10))
+            if voltage > 2.65
+            else STOP_MM
+        )
         remaining = OPEN_MM - speed * (self.anchor - exit_ns + FRESH_NS) * 1e-9
         travel = speed * (now - self.anchor) * 1e-9
         if travel + stop >= remaining:

@@ -1272,7 +1272,9 @@ def test_late_bursts_through_park(
 
 
 @pytest.mark.parametrize("supervisor", [False, True])
-@pytest.mark.parametrize("steps", [(2890, 2935), (2935, 2980), (2980, 2627)])
+@pytest.mark.parametrize(
+    "steps", [(2890, 2935), (2935, 2980), (2980, 2627), (3072, 3262), (3262, 2627)]
+)
 def test_higher_setting_transitions(supervisor: bool, steps: tuple[int, int]) -> None:
     class Timed(Flight):
         def cruise(self) -> None:

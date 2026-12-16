@@ -27,6 +27,7 @@ from oasis_control.train.lap import LapView
 from oasis_control.train.lap_score import Streak
 from oasis_control.train.pace import MAX_MV
 from oasis_control.train.pace import Pace
+from oasis_control.train.pace import transfer_seconds
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import MIN_FRAMES
 from oasis_control.train.placement import STABLE_NS
@@ -207,6 +208,8 @@ class Flying(Lap):
         self.rolling_v = pace.initial / 1000 if pace else RUN_V
         self.next_v = self.rolling_v
         self.proving_step: int = 0
+        self.rail_until: int = 0
+        self.rail_tail: float = 0.0
         self.drive_scans: list[float] = []
         self.last_drive_scan: int = 0
         self.prior_v = 0.0
@@ -400,15 +403,18 @@ class Flying(Lap):
         elif self.view.bridge:
             event.update(edge="flow", x=None, position_mm=None)
 
+    @property
+    def measured_limit(self) -> float:
+        if not self.departed or not self.forward:
+            return super().measured_limit
+        return max(super().measured_limit, self.rolling_v, self.rail_tail)
+
     def _verify_step(self, s: dict[str, Any], now: int, wall: int) -> str:
         """Check the actual step early on the departure straight in both roles."""
         if not self.proving_step:
             return ""
-        # Half of S30 is 1920 mm. At 500 mm/s reserve 250 ms each for
-        # exit latency, dispatch and lease expiry, plus 50 mm coasting.
-        # Two seconds of verification leaves 495 mm beyond these reserves.
         elapsed: int = now - self.proving_step
-        if elapsed >= 2 * SECOND:
+        if elapsed >= transfer_seconds(self.rolling_v) * SECOND:
             return "unverified_cruise_step"
         scan: int = self.route.last
         if not (scan > self.last_drive_scan and 0 <= wall - scan < FRESH_NS):
@@ -430,7 +436,7 @@ class Flying(Lap):
         if (
             elapsed >= SECOND
             and len(self.drive_scans) >= 3
-            and min(self.drive_scans[-3:]) > 2.6065
+            and min(self.drive_scans[-3:]) > max(2.6065, self.rolling_v - 0.30)
             and self.route.stage == 1
             and now < self.view.until
             and self.view.away
@@ -455,6 +461,8 @@ class Flying(Lap):
     ) -> str:
         if problem := self._verify_step(s, now, wall):
             return problem
+        if now >= self.rail_until:
+            self.rail_tail = 0.0
         if self.prior_v and now >= self.changing_until:
             self.prior_v = 0.0
         if (not self.edge and not self.unknown) or self.hold:
@@ -588,7 +596,12 @@ class Flying(Lap):
                         self.last_drive_scan = self.route.last
                     # Change setpoint only after leaving the optical transfer.
                     self.prior_v, self.rolling_v = self.rolling_v, self.next_v
-                    self.changing_until = now + FRESH_NS
+                    # Allow the prior ramp to decay at 2 V/s plus a dispatch
+                    # period, then retain only the filtered rail tail.
+                    decay = max(0.0, self.prior_v - self.rolling_v) / 2
+                    self.changing_until = now + FRESH_NS + int(decay * SECOND)
+                    self.rail_until = self.changing_until + SECOND
+                    self.rail_tail = self.prior_v
                     self.events[-1].update(
                         prior_v=self.prior_v, target_v=self.rolling_v
                     )

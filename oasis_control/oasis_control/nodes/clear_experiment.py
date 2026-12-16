@@ -419,6 +419,19 @@ class Participant:
             # the missing half, not an extra scan on the leading side.
             if channel in urgent or until - now <= 100_000_000:
                 self._take(self.streams[channel])
+        # A blocked publish in L90 stranded more than one ordered status.
+        # Drain oldest-first, rotating streams within the same poll budget.
+        # Run the normal callbacks, including every revoke and takeover.
+        while urgent and not role.reason and not self.stopped:
+            remaining = []
+            for channel in urgent:
+                now = time.monotonic_ns()
+                if now >= cutoff or role.reason or self.stopped:
+                    return
+                if evidence.deadlines.get(channel, 0) - now <= 200_000_000:
+                    if self._take(self.streams[channel]):
+                        remaining.append(channel)
+            urgent = tuple(remaining)
 
     def _take_ready(self, index: int) -> bool:
         if not self._wait.is_ready("subscription", index):
@@ -752,7 +765,9 @@ class Participant:
                 raise ValueError("Station epoch changed during admission")
             if not self.status.enabled:
                 return
-            fields = fields[:-2]
+            if grant.study != (self.pace.elevated_wire if self.pace else ""):
+                raise ValueError("Rolling plan differs from Station grant")
+            fields = fields[:7]
         if (
             self.experiment
             in ("lap", "dock_left", "flyby", "flying", "wall_return", "covered_step")

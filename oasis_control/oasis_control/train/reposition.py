@@ -263,6 +263,10 @@ class RoundTrip:
             return self.phase + "_timeout"
         return self.camera_error(now)
 
+    @property
+    def measured_limit(self) -> float:
+        return CEILING
+
     def _within_limits(self, s: dict[str, Any]) -> bool:
         sign: int = 1 if self.forward else -1
         goal: float = self.goal
@@ -276,7 +280,7 @@ class RoundTrip:
             or not math.isclose(
                 s["duty_cycle"], ramp * MOTOR_DUTY_CYCLE_PER_VOLT, abs_tol=1e-6
             )
-            or not -ZERO_VOLTS <= sign * measured <= CEILING
+            or not -ZERO_VOLTS <= sign * measured <= self.measured_limit
         )
 
     def observe(

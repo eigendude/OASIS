@@ -61,6 +61,7 @@ class Limits:
     deceleration: float = 2.0
     # An explicit zero setpoint can brake immediately without ending a lease
     immediate_zero: bool = False
+    rolling_only: bool = False
 
     def __post_init__(self) -> None:
         """Reject invalid startup policies before hardware initialization."""
@@ -373,7 +374,8 @@ class Control:
             limit: float = self.limits.max_voltage
             if self.output.limited == 0 and self._ramp == 0:
                 self._step_ns = state.now_ns
-            self.output.limited = max(-limit, min(limit, cmd.voltage))
+            reverse = min(limit, 3.0) if self.limits.rolling_only else limit
+            self.output.limited = max(-reverse, min(limit, cmd.voltage))
         elif op == Operation.HEARTBEAT:
             self._heartbeat = deadline
         else:
