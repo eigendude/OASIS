@@ -158,6 +158,16 @@ class Trial:
         assert self.role.running
 
 
+def test_r60_renew_before_driver_dispatch_gap() -> None:
+    driver = Trial(False)
+    driver.move()
+    assert not driver.role.tick(driver.now + 24_000_000)
+    request = [Request(Op.HEARTBEAT, "token"), Request(Op.SET_VOLTAGE, "token", TARGET)]
+    assert driver.role.tick(driver.now + 76_000_000) == request
+    assert driver.role.tick(driver.now + 216_000_000) == request
+    assert driver.role.tick(driver.now + 251_000_000) == [Request(Op.CANCEL, "token")]
+
+
 def test_permit_during_last_healthy_poll_before_scheduler_gap() -> None:
     # L81 lost 162 ms of decision time and the next ack took 41 ms.
     # L80 had a healthy poll 57 ms after its final accepted renewal.
