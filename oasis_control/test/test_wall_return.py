@@ -748,3 +748,15 @@ def test_apex(supervisor: bool, case: str) -> None:
                 "no_shift": "route_progress_uncertain",
             }[case]
         )
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_reordered_wall(supervisor: bool) -> None:
+    t = Wall(supervisor)
+    t.start()
+    before = t.plan.stamp, t.plan.current, t.plan.fresh_until
+    for delay in (1, 300, 0, 521):
+        stamp = before[0] - delay * 1_000_000
+        data = json.dumps({"stamp_ns": stamp, "fingerprint": 66, "x": 550, "y": 630})
+        assert not t.plan.wall_frame("hall", data, stamp, t.now, t.now)
+        assert before == (t.plan.stamp, t.plan.current, t.plan.fresh_until)

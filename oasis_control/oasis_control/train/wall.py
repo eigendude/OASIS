@@ -24,6 +24,7 @@ from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.lap import SECOND
 from oasis_control.train.lap import Route
 from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.reposition import MARGIN
 from oasis_control.train.reposition import REST_NS
 from oasis_control.train.reposition import REVERSE
@@ -52,6 +53,8 @@ class BendWatch:
         try:
             obs = json.loads(data)
             stamp, x, y, crc = (obs[k] for k in ("stamp_ns", "x", "y", "fingerprint"))
+            if obsolete_exposure(stamp, self.window[-1][0] if self.window else 0, wall):
+                return False
             if not (
                 writer
                 and obs.get("landmark") == "return-bend"
@@ -124,6 +127,8 @@ class WallReturn(Flying):
         try:
             m = json.loads(data)
             stamp, crc = m["stamp_ns"], m["fingerprint"]
+            if obsolete_exposure(stamp, self.stamp, wall):
+                return ""
             x, y = m["x"], m["y"]
             score, tag = m["match"], m["tag"]
             if (
@@ -193,8 +198,6 @@ class WallReturn(Flying):
             now >= self.fresh_until or stamp - self.stamp >= FRESH_NS
         ):
             self.window.clear()
-            if self.launched:
-                return "wall_timeout"
         self.stamp, self.fingerprint, self.fresh_until = (
             stamp,
             crc,

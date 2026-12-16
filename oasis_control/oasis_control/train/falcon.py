@@ -18,6 +18,7 @@ from typing import Any
 from oasis_control.train.flying import Flying
 from oasis_control.train.lap import BREAKAWAY_NS
 from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.reposition import FORWARD
 from oasis_control.train.reposition import REST_NS
 from oasis_control.train.wall import WallReturn
@@ -83,6 +84,11 @@ class FalconReturn(WallReturn):
         if not self.hallway or writer != self.hallway:
             return "wrong_falcon_writer"
         try:
+            candidate = json.loads(data)
+            if isinstance(candidate, dict) and obsolete_exposure(
+                candidate.get("stamp_ns"), self.stamp, wall
+            ):
+                return ""
             m = decode(data, source, wall)
             stamp, crc, x = m["stamp_ns"], m["fingerprint"], m["end"]
             if (
@@ -104,8 +110,6 @@ class FalconReturn(WallReturn):
             return "falcon_landmark_unverified" if self.launched else ""
         if now >= self.fresh_until + self.overlap_ns or stamp - self.stamp >= FRESH_NS:
             self.window.clear()
-            if self.launched and (self.active or self._launch_progress()):
-                return "falcon_timeout"
         self.camera = m["source"]
         self.stamp, self.fingerprint, self.fresh_until = (
             stamp,

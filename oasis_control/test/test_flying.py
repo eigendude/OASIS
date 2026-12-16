@@ -1184,3 +1184,31 @@ def test_lower_rail_anchor_at_speed(supported: bool, expected: int) -> None:
         True,
     )
     assert view.position == expected - 28
+
+
+@pytest.mark.parametrize("supervisor", [True, False])
+def test_delayed_burst_does_not_displace_pose(supervisor: bool) -> None:
+    t = Flight(supervisor)
+    t.frame()
+    v = t.plan.view
+    before = v.stamp, v.until, v.x, list(v.window)
+    assert v.stamp
+    for age in (314, 500, 181, 112, 400):
+        stamp = v.stamp - age * 1_000_000
+        t.role.observe(
+            Record(
+                MOTION,
+                t.now,
+                {
+                    "data": json.dumps(
+                        {"stamp_ns": stamp, "fingerprint": 1, "x": 30, "mm": -100}
+                    )
+                },
+                stamp,
+                stamp,
+                "camera",
+            ),
+            t.now,
+        )
+        assert not t.role.reason
+        assert before == (v.stamp, v.until, v.x, list(v.window))

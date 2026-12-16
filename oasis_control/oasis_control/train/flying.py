@@ -313,11 +313,18 @@ class Flying(Lap):
                 self._vision_event("vision_unavailable", now)
             if now - self.vision_lost >= RECOVERY_NS:
                 return "vision_recovery_timeout"
-            if now >= self.coverage.fallback_until and not self.cruise.advancing(
-                self.route.stage, now
+            turn = (
+                not self.start_clear
+                and self.view.allow_delay
+                and self.coverage.turn_covered(self.route.stage, self.rolling_v, now)
+            )
+            if (
+                not turn
+                and now >= self.coverage.fallback_until
+                and not self.cruise.advancing(self.route.stage, now)
             ):
                 return "vision_progress_unverified"
-            if (
+            if not turn and (
                 self.start_clear
                 or self.rolling_v > 2.65
                 or not self.exit_time

@@ -179,6 +179,12 @@ def test_no_reverse_on_uncertain_rest(fault: str) -> None:
             {"stale": topics.METERS[0], "camera": MOTION}.get(fault, "")
         )
         assert all(not r.voltage for r in commands)
+    if fault == "camera":
+        assert not rig.role.reason and rig.plan.view.waiting and rig.plan.forward
+        assert not rig.plan.vote
+        rig.agree()
+        assert not rig.plan.forward
+        return
     assert rig.role.reason and rig.plan.forward
     assert rig.frame() == []
 
@@ -204,8 +210,8 @@ def test_reject_frozen_camera_and_held_confirmation() -> None:
     "arrival,dispatch,reason",
     [
         (190, 270, ""),
-        (260, 270, "invalid_camera_stream"),
-        (195, 320, "invalid_camera_stream"),
+        (260, 270, ""),
+        (195, 320, ""),
     ],
 )
 def test_camera_queued_at_dispatch(arrival: int, dispatch: int, reason: str) -> None:
@@ -377,7 +383,7 @@ def test_unexplained_zero_still_ends_batch() -> None:
         (171_000, 170_000, 171_000, True),
         (171_001, 170_000, 172_000, False),
         (170_063, 170_000, 170_010, False),
-        (250_020, 250_000, 250_500, False),
+        (250_020, 250_000, 250_500, True),
         (170_000, 170_000, 317_000, False),
         (67_010, 66_999, 67_050, False),
     ],
@@ -401,6 +407,9 @@ def test_remote_motion_publication_clock(
         "camera",
     )
     result: str = rig.plan.view.update(rec, rec.received_ns, True)
+    if wall == 317_000:
+        assert result == "" and rig.plan.view.stamp == previous
+        return
     assert result == ("" if valid else "invalid_camera_stream")
     if valid:
         assert rig.plan.view.until == frame + 250_000_000

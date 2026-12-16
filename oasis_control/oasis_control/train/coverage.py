@@ -24,6 +24,7 @@ from oasis_control.train.cruise import OPEN_MM
 from oasis_control.train.cruise import SPEED_BOUND
 from oasis_control.train.cruise import STOP_MM
 from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.placement import obsolete_exposure
 
 
 @dataclass
@@ -44,6 +45,73 @@ class Coverage:
 
     images: deque[tuple[int, int, int]] = field(default_factory=deque)
     camera: str = ""
+    latest_optical: int = 0
+
+    turn: deque[tuple[int, int, int, int]] = field(default_factory=deque)
+    turn_writer: str = ""
+    turn_stamp: int = 0
+    turn_until: int = 0
+
+    def hallway(self, writer: str, data: str, source: int, wall: int, now: int) -> None:
+        """Corroborate travel round the last curve, never a Station edge."""
+        try:
+            m = json.loads(data)
+            stamp = m["stamp_ns"]
+            if obsolete_exposure(stamp, self.turn_stamp, wall):
+                return
+            if not (
+                writer
+                and (not self.turn_writer or self.turn_writer == writer)
+                and type(stamp) is int
+                and 0 < stamp <= source <= wall
+                and m["landmark"] == "return-bend"
+            ):
+                raise ValueError
+            self.turn_stamp = stamp
+            x, y, w, h, area = m["apex"]
+            crc = m["fingerprint"]
+            if not (
+                all(type(k) is int for k in (x, y, w, h, area, crc))
+                and 0.90 <= m["tag"] <= 1
+                and 1480 <= x <= 1526
+                and 560 <= y <= 576
+                and 42 <= w <= 90
+                and 43 <= h <= 62
+                and 820 <= area <= 3300
+            ):
+                raise ValueError
+            if self.turn:
+                t, px, py, _ = self.turn[-1]
+                if (
+                    stamp - t >= FRESH_NS
+                    or any(z[-1] == crc for z in self.turn)
+                    or not (-1 <= x - px <= 10 and -1 <= py - y <= 5)
+                ):
+                    self.turn.clear()
+        except (ValueError, KeyError, TypeError):
+            self.turn.clear()
+            self.turn_until = 0
+            return
+        self.turn_writer = writer
+        self.turn.append((stamp, x, y, crc))
+        while stamp - self.turn[0][0] > 450_000_000:
+            self.turn.popleft()
+        start, u, v, _ = self.turn[0]
+        if (
+            len(self.turn) >= 4
+            and stamp - start >= 185_000_000
+            and x - u >= 4
+            and v - y >= 1
+            and self.turn[-3][1] < x
+        ):
+            self.turn_until = now + FRESH_NS - (wall - stamp)
+
+    def turn_covered(self, stage: int, voltage: float, now: int) -> bool:
+        # Seven passes from this landmark, earliest measured arrival
+        # 12.81 s. Reserve just a single 128 mm straight of that path
+        # after the curve plus four R40 pieces. At 500 mm/s a 100 ms
+        # gap plus full lease, image latency and 50 mm coast use 350 mm.
+        return stage == 3 and 2.42 <= voltage <= 2.785 and now < self.turn_until
 
     def optical(
         self, writer: str, data: str, source: int, wall: int, now: int, exit_ns: int
@@ -51,7 +119,10 @@ class Coverage:
         """One registered view of outbound travel, never an arrival vote."""
         try:
             m = json.loads(data)
-            stamp, y = m["stamp_ns"], m["outbound"]
+            stamp = m["stamp_ns"]
+            if obsolete_exposure(stamp, self.latest_optical, wall):
+                return
+            y = m["outbound"]
             if not (
                 m["landmark"] == "station-curve"
                 and 0.9 <= m["tag"] <= 1
@@ -81,6 +152,7 @@ class Coverage:
             self.images.clear()
             self.fallback_until = 0
             return
+        self.latest_optical = stamp
         self.camera = identity
         self.images.append((stamp, y, m["fingerprint"]))
         while stamp - self.images[0][0] > 500_000_000:
@@ -118,7 +190,8 @@ class Coverage:
         self.restored = 0
         if not output:
             return "output_feedback_unverified"
-        if not steady or not 2.42 <= voltage <= 2.65 or duty <= 0:
+        turn = set(lost) == {"vision"} and self.turn_covered(stage, voltage, now)
+        if not steady or not (turn or 2.42 <= voltage <= 2.65) or duty <= 0:
             return "fresh_landmark_or_feedback_required"
         oldest = min(lost.values()) - FRESH_NS
         if not self.anchor:
@@ -127,6 +200,15 @@ class Coverage:
         self.anchor = min(self.anchor, oldest)
         if abs(self.held - duty) > 1e-6:
             return "output_changed_during_observation_gap"
+        if (
+            turn
+            and exit_ns
+            and exit_ns <= self.anchor
+            and now - self.anchor < MAX_EXPOSURE_NS
+        ):
+            if idle:
+                return "no_load_during_observation_gap"
+            return ""
         if not exit_ns or stage not in (1, 2) or self.anchor < exit_ns:
             return "vision_clearance_unverified"
         # The higher-speed envelope has no borrowed low-speed allowance.
@@ -167,6 +249,7 @@ class Coverage:
         if paired <= now:
             lost["pair"] = paired
         vision = plan.view.lost_at or plan.vision_lost or plan.view.until
+        vision = min(vision, deadlines.get(topics.CHECKERBOARD, vision))
         if now >= vision:
             lost["vision"] = vision
         if not lost and not self.anchor:

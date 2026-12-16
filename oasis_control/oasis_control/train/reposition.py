@@ -21,6 +21,7 @@ from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train import topics
 from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.placement import FRESH_NS
+from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.record import Record
 
 
@@ -81,12 +82,15 @@ class View:
             stamp: int = m["stamp_ns"]
             crc: int = m["fingerprint"]
             source: int = rec.source_ns or 0
-            # Check continuous delivery at DDS. A queued frame must itself
-            # still be fresh at dispatch and again at every voltage renewal
+            if rec.publisher != self.writer:
+                return "invalid_camera_stream"
+            if obsolete_exposure(stamp, self.stamp, rec.received_ns):
+                if pending and now >= self.until:
+                    self.waiting = True
+                return ""
             receipt: int = rec.dds_received_ns or rec.received_ns
             if (
-                rec.publisher != self.writer
-                or type(stamp) is not int
+                type(stamp) is not int
                 or not self.stamp < stamp <= receipt <= rec.received_ns
                 or not stamp <= source <= rec.received_ns
                 or source - receipt > MAX_PUBLICATION_SKEW_NS
@@ -94,30 +98,14 @@ class View:
                 or crc == self.crc
             ):
                 return "invalid_camera_stream"
-            late = rec.received_ns - stamp >= FRESH_NS
-            gap = self.stamp and receipt - self.stamp >= FRESH_NS
-            if pending and (late or gap):
+            if self.stamp and stamp - self.stamp >= FRESH_NS:
                 self.overlap_since = 0
                 self.window.clear()
-                self.waiting = True
-                if late:
-                    # Preserve the original timestamp and identity, but never
-                    # turn a delayed frame into a pose or a fresh deadline.
-                    self.stamp, self.crc, self.until = stamp, crc, 0
-                    self.recording = False
-                    return ""
-            elif late or (locked and gap):
-                if not self.allow_delay:
-                    return "invalid_camera_stream"
-                self.lost_at = self.lost_at or self.until
+                self.waiting = pending
             self.stamp = stamp
             self.crc = crc
             self.until = now + FRESH_NS - (rec.received_ns - stamp)
             self.recording = m["recording"] is True
-            # No stale pose, direction, or rolling exit may enter control.
-            if late:
-                self.window.clear()
-                return ""
             return self._point(m, locked)
         except (KeyError, ValueError, TypeError, OverflowError):
             return "invalid_camera_sample"

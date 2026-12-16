@@ -106,4 +106,29 @@ def test_curve_from_registered_rest() -> None:
     assert not observe(1, 309)
     assert not observe(2, 307)
     assert p._launch_progress()
-    assert observe(2, 307) == "falcon_landmark_unverified"
+    previous = p.stamp, p.fresh_until, p.high_water
+    assert not observe(2, 307)
+    assert not observe(1, 299)
+    assert previous == (p.stamp, p.fresh_until, p.high_water)
+
+
+def test_apex_and_reordered_turn() -> None:
+    c = Coverage()
+    for i in range(5):
+        stamp = NOW - (4 - i) * 66_666_667
+        data = json.dumps(
+            {
+                "stamp_ns": stamp,
+                "fingerprint": i,
+                "tag": 0.93,
+                "landmark": "return-bend",
+                "apex": [1518 + i, 567 - i, 55, 50, 980],
+            }
+        )
+        c.hallway("h", data, stamp, stamp, stamp)
+    assert c.turn_covered(3, 2.785, NOW)
+    c.hallway("h", json.dumps({"stamp_ns": NOW - 180000000}), NOW, NOW, NOW)
+    assert c.turn_covered(3, 2.785, NOW)
+    assert not c.turn_covered(3, 2.8, NOW)
+    assert not c.turn_covered(4, 2.785, NOW)
+    assert not c.turn_covered(3, 2.785, NOW + FRESH_NS)

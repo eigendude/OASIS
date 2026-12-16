@@ -87,3 +87,16 @@ class Placement:
         ):
             return self._first
         return 0
+
+
+def obsolete_exposure(stamp: object, latest: int, wall: int) -> bool:
+    """Drop superseded or expired pixels. Never advance a clock on receipt.
+
+    The caller checks the writer and handles malformed/future observations.
+    All channels from one exposure share its original age.
+    """
+    return (
+        type(stamp) is int
+        and 0 < stamp <= wall
+        and (stamp <= latest or wall - stamp >= FRESH_NS)
+    )

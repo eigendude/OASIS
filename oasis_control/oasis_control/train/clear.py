@@ -25,9 +25,11 @@ from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.mission import StationMission
 from oasis_control.train.placement import FRESH_NS
 from oasis_control.train.placement import Placement
+from oasis_control.train.placement import obsolete_exposure
 from oasis_control.train.record import Record
 from oasis_control.train.recovery import Pickup
 from oasis_control.train.reposition import MOTION
+from oasis_control.train.reposition import STOP_NS as WAIT_REST_NS
 from oasis_control.train.reposition import RoundTrip
 
 
@@ -87,6 +89,13 @@ class Evidence:
             if topic != topics.CHECKERBOARD
             else source
         )
+        if (
+            topic == topics.CHECKERBOARD
+            and rec.publisher
+            and self.writers.get(topic, rec.publisher) == rec.publisher
+            and obsolete_exposure(stamp, self.stamps.get(topic, 0), rec.received_ns)
+        ):
+            return ""
         age: int = rec.received_ns - min(source, stamp)
         if (
             not rec.publisher
@@ -97,7 +106,11 @@ class Evidence:
         ):
             return "invalid_time_or_source:" + topic
         previous: int = self.deadlines.get(topic, now + 1)
-        if now >= previous and not (covered and topic in (*topics.METERS, topics.ADC)):
+        if (
+            topic != topics.CHECKERBOARD
+            and now >= previous
+            and not (covered and topic in (*topics.METERS, topics.ADC))
+        ):
             # A local meter, ADC or conductor report can be in the FIFO when the
             # callback runs. Require proof of delivery before the preceding
             # scan expired on both clocks. The current scan must still be
@@ -247,6 +260,43 @@ class Clearance:
     def stop(self, reason: str) -> None:
         self.reason = self.reason or reason
 
+    def _waiting_at_rest(self, now: int) -> bool:
+        # No grace for a late stop acknowledgment, unexpected output,
+        # takeover or a changing controller lease. At settled zero, only
+        # the optical rest window needs to be rebuilt.
+        p = self.plan
+        s = self.inputs.status
+        if not (
+            p
+            and p.hold
+            and p.zero
+            and not p.vote
+            and s
+            and not any(
+                s[k]
+                for k in (
+                    "requested_voltage",
+                    "ramped_voltage",
+                    "limited_voltage",
+                    "duty_cycle",
+                )
+            )
+            and abs(s["measured_voltage"]) <= ZERO_VOLTS
+        ):
+            return False
+        if (
+            now >= p.view.until
+            or now >= self.inputs.deadlines.get(topics.CHECKERBOARD, 0)
+            or (hasattr(p, "fresh_until") and not p.forward and now >= p.fresh_until)
+        ):
+            p.view.window.clear()
+            p.view.waiting = True
+            p.rest = 0
+            p.until = now + WAIT_REST_NS
+            return True
+        p.view.waiting = False
+        return False
+
     def _at_zero(self, now: int) -> bool:
         s = self.inputs.status
         return bool(
@@ -261,7 +311,7 @@ class Clearance:
             and all(
                 now < self.inputs.deadlines.get(k, 0)
                 for k in REQUIRED
-                if k not in (*topics.METERS, topics.ADC)
+                if k not in (*topics.METERS, topics.ADC, topics.CHECKERBOARD)
             )
         )
 
@@ -282,10 +332,13 @@ class Clearance:
         if self.plan and rec.topic == MOTION:
             view = self.plan.view
             pending = not self.start and not self.plan.active
+            prior = view.stamp
             issue: str = view.update(rec, now, bool(self.ready), pending=pending)
             # The archive trigger is emitted by READY. A fresh pose may
             # admit reservation before then. Actual launch still requires
             # both recording and fresh, continuous rest evidence.
+            if not issue and view.stamp == prior:
+                return
             if pending and view.waiting and now < view.until:
                 if self.plan.start_clear or view.still():
                     view.waiting = False
@@ -293,6 +346,15 @@ class Clearance:
                 self.stop(issue)
                 return
         else:
+            if (
+                rec.topic == topics.CHECKERBOARD
+                and rec.publisher
+                and rec.publisher == self.inputs.writers.get(rec.topic, rec.publisher)
+                and obsolete_exposure(
+                    rec.source_ns, self.inputs.stamps.get(rec.topic, 0), rec.received_ns
+                )
+            ):
+                return
             covered = self._at_zero(now)
             if (
                 rec.topic in (*topics.METERS, topics.ADC)
@@ -532,6 +594,8 @@ class Clearance:
         ):
             self.stop("ownership_lost")
             return
+        if self._waiting_at_rest(now):
+            return
         before: float = self.plan.target
         reason: str = self.plan.observe(
             s, self.inputs.visible, self.inputs.stamps[topics.CHECKERBOARD], now, wall
@@ -565,13 +629,27 @@ class Clearance:
     def tick(self, now: int) -> list[Request]:
         s: dict[str, Any] = self.inputs.status
         missing: str = self.inputs.missing(now)
-        if self.start and isinstance(self.plan, StationMission) and self.plan.exit_time:
-            # Authority, output and board keep their own deadlines.
+        settling = self._waiting_at_rest(now)
+        if settling:
+            missing = next(
+                (
+                    "stale:" + k
+                    for k in REQUIRED
+                    if k != topics.CHECKERBOARD
+                    and now >= self.inputs.deadlines.get(k, 0)
+                ),
+                "unpaired_meters" if now >= self.inputs.paired_until else "",
+            )
+        elif (
+            self.start and isinstance(self.plan, StationMission) and self.plan.exit_time
+        ):
+            # Authority and output keep their own deadlines. The board
+            # and rear landmark share the Station camera budget.
             hard = next(
                 (
                     "stale:" + k
                     for k in REQUIRED
-                    if k not in (*topics.METERS, topics.ADC)
+                    if k not in (*topics.METERS, topics.ADC, topics.CHECKERBOARD)
                     and now >= self.inputs.deadlines.get(k, 0)
                 ),
                 "",
@@ -588,7 +666,7 @@ class Clearance:
             missing = ""
         if self.epoch and missing:
             self.stop(missing)
-        if self.plan and self.epoch:
+        if self.plan and self.epoch and not settling:
             issue: str = self.plan.expired(now)
             if issue == "camera_timeout" and not self.start and not self.plan.active:
                 self.plan.view.waiting = True

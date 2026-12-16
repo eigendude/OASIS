@@ -147,6 +147,13 @@ def test_fault_during_recovery_blocks_restart(issue: str) -> None:
         cmds.extend(
             rig.frame("/oasis/station/boxcar_motion" if issue == "lost_camera" else "")
         )
+    if issue == "lost_camera":
+        assert not rig.role.reason and rig.plan.view.waiting
+        assert not rig.plan.retries and not any(r.voltage for r in cmds)
+        rig.buttons["x"] = True
+        rig.frame()
+        assert rig.role.reason == "manual_takeover"
+        return
     assert rig.role.reason and rig.plan.retries == 0
     assert cmds[-1].operation == Op.CANCEL and all(not r.voltage for r in cmds)
 

@@ -396,6 +396,8 @@ class Participant:
                 return
             if topic == WALL:
                 track = self.role.plan
+                if isinstance(track, StationMission) and not self.stopped:
+                    track.coverage.hallway(writer, data["data"], source, wall, now)
                 if isinstance(track, WallReturn) and not self.stopped:
                     issue = track.wall_frame(writer, data["data"], source, wall, now)
                     if issue:
@@ -427,6 +429,9 @@ class Participant:
                 if not 0 <= wall - source < FRESH_NS:
                     return
                 if topic == topics.CHECKERBOARD:
+                    if source <= self.role.inputs.stamps.get(topic, 0):
+                        return
+                    self.role.inputs.stamps[topic] = source
                     self.last_board = now + FRESH_NS - (wall - source)
                     self.visible = data["data"]
                 if topic == topics.STATUS:
@@ -480,6 +485,7 @@ class Participant:
                         if not data["accepted"]
                         else "invalid_acknowledgment"
                     )
+            previous = self.role.plan.view.stamp if self.role.plan else 0
             self.role.observe(
                 Record(
                     topic,
@@ -493,7 +499,7 @@ class Participant:
             )
             if (
                 self.role.plan
-                and not self.role.start
+                and (not self.role.start or self.role.plan.hold)
                 and self.role.plan.view.waiting != self.waiting_vision
             ):
                 self.waiting_vision = self.role.plan.view.waiting
@@ -515,7 +521,12 @@ class Participant:
             ):
                 self.pickup_reported = True
                 self.event("paired_load", scan_ns=self.role.pickup.verified)
-            if topic == MOTION and self.trace and self.role.plan:
+            if (
+                topic == MOTION
+                and self.trace
+                and self.role.plan
+                and self.role.plan.view.stamp > previous
+            ):
                 self.trace.receive(
                     self.role.plan.view.stamp,
                     source,
