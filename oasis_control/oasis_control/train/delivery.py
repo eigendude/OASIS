@@ -29,21 +29,32 @@ class DecisionTrace:
         self.lost: int = 0
         self.recent: deque[tuple[str, int, int, int, int]] = deque(maxlen=512)
         self.incidents: list[dict[str, object]] = []
-        self.driving = False
+        self.driving: bool = False
+        self.commands: deque[tuple[int, int, str, float, str]] = deque(maxlen=48)
+        self.cutoff: int = 0
+        self.pending: list[tuple[str, int, int, int, int]] = []
 
     def dispatch(
         self, topic: str, source: int, dds: int, callback: int, processed: int
     ) -> None:
-        self.recent.append((topic, source, dds, callback, processed))
+        row: tuple[str, int, int, int, int] = (topic, source, dds, callback, processed)
+        self.recent.append(row)
+        # Post-roll can prove that a packet was already local before zero.
+        # Never infer an empty queue from a missing callback or DDS stamp.
+        if self.cutoff and 0 < dds <= self.cutoff < processed:
+            self.pending.append(row)
 
     def command(
         self, role: str, op: str, volts: float, reason: str, decision: int, sent: int
     ) -> None:
+        self.commands.append((decision, sent, op, volts, reason))
         if op == "SET_VOLTAGE" and volts:
             self.driving = True
         elif op in ("CANCEL", "WITHDRAW", "RELEASE") or (
             self.driving and op == "SET_VOLTAGE"
         ):
+            self.cutoff = decision
+            self.pending = []
             self.incidents.append(
                 {
                     "role": role,
@@ -51,7 +62,9 @@ class DecisionTrace:
                     "condition": reason,
                     "decision_ns": decision,
                     "sent_ns": sent,
+                    "commands": list(self.commands),
                     "callbacks": list(self.recent),
+                    "received_before_zero_processed_later": self.pending,
                 }
             )
             self.driving = False

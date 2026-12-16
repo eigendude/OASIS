@@ -35,3 +35,32 @@ def test_delivery(tmp_path: Path) -> None:
     assert rows[1]["previous_age_ns"] == "267"
     assert rows[3]["previous_age_ns"] == "275"
     assert rows[3]["current_age_ns"] == "208"
+
+
+def test_command_and_callback_cut_at_first_zero(tmp_path: Path) -> None:
+    import json
+
+    trace: DecisionTrace = DecisionTrace(tmp_path / "driver.csv")
+    trace.dispatch("station", 90, 95, 96, 99)
+    trace.command("driver", "SET_VOLTAGE", 2.785, "cruise", 100, 101)
+    trace.command("driver", "CANCEL", 0, "camera_timeout", 120, 122)
+    trace.dispatch("station", 105, 110, 125, 128)
+    trace.dispatch("adc", 115, 119, 119, 130)
+    trace.dispatch("station", 116, 124, 130, 132)
+    trace.dispatch("missing", 119, 0, 121, 140)
+    trace.command("driver", "RELEASE", 0, "released", 150, 151)
+    trace.save()
+    first, second = [
+        json.loads(line)
+        for line in trace.path.with_suffix(".incidents.jsonl").read_text().splitlines()
+    ]
+    assert first["commands"] == [
+        [100, 101, "SET_VOLTAGE", 2.785, "cruise"],
+        [120, 122, "CANCEL", 0, "camera_timeout"],
+    ]
+    assert first["callbacks"] == [["station", 90, 95, 96, 99]]
+    assert first["received_before_zero_processed_later"] == [
+        ["station", 105, 110, 125, 128],
+        ["adc", 115, 119, 119, 130],
+    ]
+    assert second["received_before_zero_processed_later"] == []
