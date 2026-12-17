@@ -21,16 +21,16 @@ Camera.height: 540
 #
 # Scale intrinsics by 1/2 to go from 1920x1080 to 960x540 while preserving
 # the same principal point in normalized coordinates.
-Camera1.fx: 414.7298249   # 829.4596498 * 0.5
-Camera1.fy: 417.9458305   # 835.89166107 * 0.5
-Camera1.cx: 478.2035441   # 956.40708822 * 0.5
-Camera1.cy: 270.8604794   # 541.72095873 * 0.5
+Camera1.fx: 416.39656764
+Camera1.fy: 415.47243714
+Camera1.cx: 479.78650784
+Camera1.cy: 274.10477777
 
 # Distortion parameters
-Camera1.k1: 0.67444594
-Camera1.k2: -2.66765432
-Camera1.k3: 7.70263566
-Camera1.k4: -6.625675
+Camera1.k1: 0.02797883
+Camera1.k2: 1.20940341
+Camera1.k3: -1.27338848
+Camera1.k4: 0.34684039
 
 # Camera frames per second
 Camera.fps: 30
