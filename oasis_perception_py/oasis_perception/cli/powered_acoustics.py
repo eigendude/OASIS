@@ -47,7 +47,7 @@ def playback(pcm: np.ndarray) -> tuple[np.ndarray, float]:
 
 
 def movie(
-    camera: Path, rows: list[Row], zero: int, wav: Path, seconds: float, output: Path
+    camera: Path, rows: list[Row], zero: int, track: Path, seconds: float, output: Path
 ) -> Path:
     from oasis_perception.cli.experiment_video import FPS
     from oasis_perception.cli.experiment_video import frames
@@ -111,7 +111,7 @@ def movie(
         "-i",
         "-",
         "-i",
-        str(wav),
+        str(track),
         "-vf",
         "scale=1920:1080:flags=lanczos",
         "-c:v",
@@ -165,8 +165,8 @@ def review(session: Path, reference: Path, output: Path, camera: Path | None) ->
     for segment in segments:
         segment.mix(pcm, zero)
     listening, gain = playback(pcm)
-    wav: Path = output / "listening.wav"
-    listening_copy(wav, listening)
+    track: Path = output / "listening.flac"
+    listening_copy(track, listening)
     cost: Row = overhead(meta)
     cost["playback_gain_db"] = gain
     (output / "overhead.json").write_text(json.dumps(cost, indent=2))
@@ -175,10 +175,10 @@ def review(session: Path, reference: Path, output: Path, camera: Path | None) ->
     findings: str = assessment(rows, fits, output, zero, motion.reason, spectra)
     data: list[list[object]] = points(rows, spectra, zero, 0, seconds, session.name)
     report(
-        output / "index.html", wav, seconds, data, details=details, findings=findings
+        output / "index.html", track, seconds, data, details=details, findings=findings
     )
     if camera:
-        video: Path = movie(camera, rows, zero, wav, seconds, output)
+        video: Path = movie(camera, rows, zero, track, seconds, output)
         report(
             output / "index.html",
             video,

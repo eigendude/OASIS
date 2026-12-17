@@ -65,7 +65,7 @@ def main() -> None:
     pcm: np.ndarray = np.zeros(round(duration * RATE), dtype="<i2")
     for segment in segments:
         segment.mix(pcm, zero)
-    audio: Path = output / f"{source.name}.wav"
+    audio: Path = output / f"{source.name}.flac"
     listening_copy(audio, pcm)
     report(
         output / "index.html",

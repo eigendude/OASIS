@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from oasis_perception.acoustics.lossless import read
 
 
 RATE: int = 48000
@@ -65,7 +66,7 @@ def load(session: Path) -> list[Segment]:
     meta: dict[str, Any] = json.loads((path / "audio.json").read_text())
     if (meta["rate"], meta["format"], meta["channels"]) != (RATE, "S16_LE", 1):
         raise ValueError("Unexpected PCM format")
-    samples: np.ndarray = np.fromfile(path / "audio.pcm", dtype="<i2")
+    samples: np.ndarray = np.frombuffer(read(path), dtype="<i2")
     starts: list[int] = []
     offsets: list[int] = []
     end: int = 0

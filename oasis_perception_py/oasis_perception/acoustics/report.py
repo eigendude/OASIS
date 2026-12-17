@@ -15,6 +15,8 @@ from __future__ import annotations
 import html
 import json
 import re
+import subprocess
+import tempfile
 import wave
 from pathlib import Path
 from urllib.parse import quote
@@ -28,9 +30,84 @@ from oasis_perception.acoustics.telemetry import Row
 
 
 def listening_copy(path: Path, pcm: np.ndarray) -> None:
+    if path.suffix == ".flac":
+        with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+            dest: Path = Path(scratch) / "audio.flac"
+            subprocess.run(
+                [
+                    "flac",
+                    "-s",
+                    "-5",
+                    "--verify",
+                    "--no-padding",
+                    "--no-seektable",
+                    "--force-raw-format",
+                    "--endian=little",
+                    "--sign=signed",
+                    "--channels=1",
+                    "--bps=16",
+                    f"--sample-rate={RATE}",
+                    "-o",
+                    str(dest),
+                    "-",
+                ],
+                input=pcm.astype("<i2", copy=False).tobytes(),
+                check=True,
+            )
+            dest.replace(path)
+        return
     with wave.open(str(path), "wb") as out:
         out.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
         out.writeframes(pcm.tobytes())
+
+
+def listening_path(folder: Path, stem: str) -> Path:
+    """Prefer a FLAC listening track and allow historical WAV reports."""
+    path: Path = folder / (stem + ".flac")
+    return path if path.is_file() else folder / (stem + ".wav")
+
+
+def listening_samples(path: Path) -> np.ndarray:
+    """Decode the mono Station preview at its native sample rate."""
+    if path.suffix == ".flac":
+        data: bytes = subprocess.check_output(
+            [
+                "flac",
+                "-s",
+                "-d",
+                "-c",
+                "--force-raw-format",
+                "--endian=little",
+                "--sign=signed",
+                str(path),
+            ]
+        )
+    else:
+        with wave.open(str(path)) as f:
+            data = f.readframes(f.getnframes())
+    return np.frombuffer(data, dtype="<i2")
+
+
+def listening_duration(path: Path) -> float:
+    """Read sample count from STREAMINFO without decoding a whole study."""
+    if path.suffix == ".flac":
+        with path.open("rb") as handle:
+            header: bytes = handle.read(26)
+        if (
+            len(header) != 26
+            or header[:4] != b"fLaC"
+            or header[4] & 127
+            or header[5:8] != bytes([0, 0, 34])
+        ):
+            raise ValueError("Missing FLAC STREAMINFO")
+        # STREAMINFO packs rate (20), channels-1 (3), bits-1 (5), samples (36)
+        fields: int = int.from_bytes(header[18:26], "big")
+        samples: int = fields & ((1 << 36) - 1)
+        if fields >> 44 != RATE or (fields >> 36) & 255 != 15 or not samples:
+            raise ValueError("Expected a complete mono 16-bit Station track")
+        return samples / RATE
+    with wave.open(str(path)) as stream:
+        return stream.getnframes() / stream.getframerate()
 
 
 def points(

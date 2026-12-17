@@ -24,9 +24,11 @@ from oasis_perception.acoustics.conditions import route
 from oasis_perception.acoustics.room_environment import door_pairs
 from oasis_perception.acoustics.room_environment import motor_stats
 from oasis_perception.acoustics.study_queue import DEST
+from oasis_perception.acoustics.study_queue import IDLE
 from oasis_perception.acoustics.study_queue import MEDIA
 from oasis_perception.acoustics.study_queue import RAW
 from oasis_perception.acoustics.study_queue import enqueue
+from oasis_perception.acoustics.study_queue import stage_idle
 from oasis_perception.acoustics.study_queue import verify_destination
 from oasis_perception.acoustics.telemetry import Row
 
@@ -183,7 +185,13 @@ def test_destination_requires_rehash(tmp_path: Path) -> None:
             }
         )
     )
-    (session / "microphone/audio.json").write_text('{"frames":1}')
+    (session / "microphone/audio.pcm").write_bytes(bytes(1920))
+    (session / "microphone/audio.jsonl").write_text(
+        '{"first":0,"stamp_ns":1,"frames":960}\n'
+    )
+    (session / "microphone/audio.json").write_text(
+        '{"frames":960,"rate":48000,"channels":1,"format":"S16_LE","elapsed_s":0.02}'
+    )
     result: Row = {"runs": [{"id": name, "run": "L09"}]}
     enqueue(tmp_path, root, [session], result)
     record: Path = queue / (name + ".json")
@@ -191,14 +199,42 @@ def test_destination_requires_rehash(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         verify_destination(queue, queue, name)
     shutil.copytree(queue / name, remote / name)
-    pcm: Path = remote / name / "microphone/audio.pcm"
+    pcm: Path = remote / name / "microphone/audio.flac"
+    original: bytes = pcm.read_bytes()
     pcm.write_bytes(b"02")
     with pytest.raises(ValueError):
         verify_destination(queue, remote, name)
     assert json.loads(record.read_text())["state"] == "pending"
-    pcm.write_bytes(b"01")
+    pcm.write_bytes(original)
     verify_destination(queue, remote, name)
     assert json.loads(record.read_text())["state"] == "verified"
     (root / name / "environment.json").write_bytes(b"updated")
     enqueue(tmp_path, root, [session], result)
     assert json.loads(record.read_text())["state"] == "pending"
+
+
+def test_idle_verification_survives_unchanged_refresh(tmp_path: Path) -> None:
+    session: Path = tmp_path / "idle-baseline"
+    mic: Path = session / "microphone"
+    mic.mkdir(parents=True)
+    (session / "manifest.yaml").write_text('{"started_ns":1797305742897285000}')
+    (mic / "audio.pcm").write_bytes(bytes(1920))
+    (mic / "audio.jsonl").write_text('{"first":0,"stamp_ns":1,"frames":960}\n')
+    (mic / "audio.json").write_text(
+        '{"frames":960,"rate":48000,"channels":1,"format":"S16_LE","elapsed_s":0.02}'
+    )
+    fingerprint: Path = tmp_path / "idle-review/fingerprint.csv"
+    fingerprint.parent.mkdir()
+    fingerprint.write_text("baseline")
+    queue: Path = tmp_path / "abn-queue"
+    remote: Path = tmp_path / "mounted"
+    record: Path = queue / (IDLE + ".json")
+    stage_idle(tmp_path)
+    shutil.copytree(queue / IDLE, remote / IDLE)
+    verify_destination(queue, remote, IDLE)
+    stage_idle(tmp_path)
+    assert json.loads(record.read_text())["state"] == "verified"
+    fingerprint.write_text("new analysis")
+    stage_idle(tmp_path)
+    assert json.loads(record.read_text())["state"] == "pending"
+    assert (mic / "audio.pcm").exists()

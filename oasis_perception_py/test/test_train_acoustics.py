@@ -138,3 +138,50 @@ def test_study_template_uses_muxed_video(tmp_path: Path) -> None:
     assert 'src="new%20video.mp4"' in target.read_text()
     assert "ac-track" in target.read_text()
     assert "original.mp4" in source.read_text()
+
+
+def test_archival_roundtrip(tmp_path: Path) -> None:
+    from oasis_perception.acoustics import lossless
+
+    original: np.ndarray = fixture(tmp_path, gap=80_000_000)
+    mic: Path = tmp_path / "microphone"
+    info: Path = mic / "audio.json"
+    meta: dict[str, Any] = json.loads(info.read_text())
+    with pytest.raises(ValueError):
+        lossless.archive(mic, retire=True)
+    meta.update(elapsed_s=1, error="incomplete session", gain_step=8)
+    info.write_text(json.dumps(meta))
+    index: bytes = (mic / "audio.jsonl").read_bytes()
+    before: list[int] = [s.stamp(0) for s in load(tmp_path)]
+    (mic / ".audio.pending.flac").write_bytes(b"interrupted")
+    first: dict[str, Any] = lossless.archive(mic)
+    assert (mic / "audio.pcm").is_file()
+    assert first["pcm_bytes"] == original.nbytes
+    assert lossless.archive(mic, retire=True) == first
+    assert not (mic / "audio.pcm").exists()
+    assert lossless.archive(mic, retire=True) == first
+    assert lossless.read(mic) == original.tobytes()
+    assert [s.stamp(0) for s in load(tmp_path)] == before
+    assert json.loads(info.read_text()) == meta
+    assert index == (mic / "audio.jsonl").read_bytes()
+
+
+def test_wrong_flac_keeps_original(tmp_path: Path) -> None:
+    from oasis_perception.acoustics import lossless
+
+    original: np.ndarray = fixture(tmp_path)
+    mic: Path = tmp_path / "microphone"
+    path: Path = mic / "audio.json"
+    meta: dict[str, Any] = json.loads(path.read_text())
+    meta.update(elapsed_s=1)
+    path.write_text(json.dumps(meta))
+    lossless.archive(mic)
+    (mic / lossless.RECEIPT).unlink()
+    source: Path = mic / lossless.PCM
+    source.write_bytes(bytes(original.nbytes))
+    with pytest.raises(ValueError):
+        lossless.archive(mic, retire=True)
+    assert source.read_bytes() == bytes(original.nbytes)
+    source.write_bytes(original.tobytes())
+    lossless.archive(mic, retire=True)
+    assert lossless.read(mic) == original.tobytes()

@@ -16,7 +16,6 @@ import argparse
 import fcntl
 import json
 import os
-import wave
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +28,8 @@ from oasis_perception.acoustics.indoor import features
 from oasis_perception.acoustics.indoor import session_data
 from oasis_perception.acoustics.indoor import sustained
 from oasis_perception.acoustics.report import listening_copy
+from oasis_perception.acoustics.report import listening_path
+from oasis_perception.acoustics.report import listening_samples
 from oasis_perception.acoustics.room_environment import align
 from oasis_perception.acoustics.room_environment import door_pairs
 from oasis_perception.acoustics.room_environment import motor_stats
@@ -82,14 +83,13 @@ def study(state: Path, root: Path, sessions: list[Path]) -> Row:
             align(folder, runs[-1], labels, sensors, data, estimates)
     if not runs:
         raise ValueError("No reviewed sessions")
-    with wave.open(str(source / "idle-baseline.wav")) as f:
-        pcm: np.ndarray = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
+    pcm: np.ndarray = listening_samples(listening_path(source, "idle-baseline"))
     gain: float = min(
         [r["gain"] for r in runs]
         + [-3 - 20 * float(np.log10(max(1, np.max(np.abs(pcm.astype(float)))) / 32768))]
     )
     listening_copy(
-        root / "parked.wav",
+        root / "parked.flac",
         np.rint(pcm.astype(float) * 10 ** (gain / 20)).astype("<i2"),
     )
     passed: list[Row] = []

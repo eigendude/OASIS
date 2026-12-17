@@ -59,7 +59,7 @@ details{margin-top:18px}summary{cursor:pointer;color:#65e6c4}table{width:100%;te
 <p id="contact"></p><p id="cost"></p></section>
 <div class="grid"><section><small>NEGATIVE CONTROL &nbsp; / &nbsp; UNATTRIBUTED</small><h2 id="ambiguous"></h2>
 <p id="idleNote"></p><button id="idle">▶ Hear the parked peak</button> <button id="idleAB">Inspect spectrum</button>
-<audio id="room" src="parked.wav" preload="metadata"></audio>
+<audio id="room" src="parked.flac" preload="metadata"></audio>
 </section><section><h2>Motor comparison</h2><p id="matches"></p><p id="gain"></p></section></div>
 <section><div class="flex"><h2>Air around the recording</h2><a id="history">Sensor journal &amp; gaps ↗</a></div>
 <p>90 minutes either side · room recording shaded · gaps left blank. Home Assistant provides an outdoor weather estimate. AirLab eCO₂ is a gas proxy. Direct CO₂ and PM₂.₅ were unavailable at discovery.</p>

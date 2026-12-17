@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import csv
 import json
-import wave
 from bisect import bisect_right
 from collections import defaultdict
 from pathlib import Path
@@ -27,6 +26,8 @@ from oasis_perception.acoustics.conditions import match_key
 from oasis_perception.acoustics.conditions import route
 from oasis_perception.acoustics.recording import NS
 from oasis_perception.acoustics.recording import RATE
+from oasis_perception.acoustics.report import listening_duration
+from oasis_perception.acoustics.report import listening_path
 from oasis_perception.acoustics.spectrum import SIZE
 from oasis_perception.acoustics.spectrum import WINDOW
 from oasis_perception.acoustics.telemetry import Row
@@ -352,8 +353,8 @@ def session_data(
                     and study.zero <= entry.get("received_ns", 0) <= study.stamps[-1]
                 ):
                     supervisor = entry["reason"]
-    with wave.open(str(folder / "listening.wav")) as stream:
-        duration: float = stream.getnframes() / stream.getframerate()
+    track: Path = listening_path(folder, "listening")
+    duration: float = listening_duration(track)
     cost: Row = json.loads((folder / "overhead.json").read_text())
     # Keep original source stamps for the joins, including changes inside a song
     history: list[Row] = sorted(
@@ -367,7 +368,7 @@ def session_data(
         "run": session.parents[2].name.upper(),
         "motor": study.rows[0]["motors"],
         "src": session.name
-        + ("/station.mp4" if (folder / "station.mp4").exists() else "/listening.wav"),
+        + ("/station.mp4" if (folder / "station.mp4").exists() else "/" + track.name),
         "zero": str(study.zero),
         "routes": [
             [round((s - study.zero) / NS, 5), context.at(s)["route"]]
