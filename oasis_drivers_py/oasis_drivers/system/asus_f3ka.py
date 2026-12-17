@@ -48,6 +48,17 @@ def rpm(period: int) -> int:
 def sample(clock_ns: Callable[[], int], path: Path = SAMPLE) -> dict[str, float]:
     """Return a live tachometer reading or omit this sensor."""
     try:
+        # The BIOS freezes TAH0 during a manual override. The bounded
+        # controller supplies the alternate TACH reading during that time.
+        manual: Path = path.with_name("manual.json")
+        if manual.exists():
+            override: dict[str, int] = json.loads(manual.read_text())
+            if (
+                0 <= clock_ns() - override["stamp_ns"] <= MAX_AGE_NS
+                and 0 <= override["rpm"] < 6000
+            ):
+                return {SENSOR: float(override["rpm"])}
+            return {}
         row: dict[str, int] = json.loads(path.read_text())
         if 0 <= clock_ns() - row["stamp_ns"] <= MAX_AGE_NS:
             return {SENSOR: float(rpm(row["period"]))}

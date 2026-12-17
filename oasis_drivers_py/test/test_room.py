@@ -83,3 +83,50 @@ def test_nvml_tachometer() -> None:
     lib.nvmlDeviceGetFanSpeedRPM.side_effect = None
     lib.nvmlDeviceGetFanSpeedRPM.return_value = 3
     assert readings(lib) == {}
+
+
+def test_speed_metadata(tmp_path: Path) -> None:
+    import json
+
+    from oasis_drivers.system.room import load_references
+    from oasis_drivers.system.room import speed_metadata
+
+    p: Path = tmp_path / "references.json"
+    assert load_references(p, "nas") == {}
+    p.write_text(
+        json.dumps(
+            {
+                "rpm/nas/chip/fan1": {
+                    "rpm": 1000,
+                    "source": "measured",
+                    "recording": "run",
+                },
+                "rpm/nas/chip/fan2": {"rpm": 0},
+                "rpm/bar/chip/fan1": {
+                    "rpm": 2000,
+                    "source": "measured",
+                    "recording": "run",
+                },
+            }
+        )
+    )
+    assert speed_metadata(
+        {"chip/hwmon6/fan1": 1010, "chip/hwmon6/fan2": 0}, load_references(p, "nas")
+    )["rpm_pct"] == {"chip/hwmon6/fan1": 101.0}
+    assert speed_metadata({"chip/hwmon2/fan1": 0}, load_references(p, "nas"))[
+        "rpm_pct"
+    ] == {"chip/hwmon2/fan1": 0.0}
+
+
+def test_manual_tachometer(tmp_path: Path) -> None:
+    from oasis_drivers.system.asus_f3ka import SENSOR
+    from oasis_drivers.system.asus_f3ka import sample
+
+    path: Path = tmp_path / "fan.json"
+    path.write_text('{"stamp_ns": 10,"period":522}')
+    manual: Path = tmp_path / "manual.json"
+    manual.write_text('{"stamp_ns": 10,"rpm":5120}')
+    assert sample(lambda: 10, path) == {SENSOR: 5120}
+    assert sample(lambda: 4000000010, path) == {}
+    manual.unlink()
+    assert sample(lambda: 10, path) == {SENSOR: 4480}

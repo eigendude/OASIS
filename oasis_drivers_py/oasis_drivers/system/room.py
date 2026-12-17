@@ -12,9 +12,12 @@
 
 from __future__ import annotations
 
+import json
 import math
+import re
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from oasis_drivers.system.asus_f3ka import sample
 from oasis_drivers.system.nvidia_fans import gpu_fans
@@ -45,3 +48,51 @@ def tachometers(root: Path = Path("/sys/class/hwmon")) -> dict[str, float]:
         except (ValueError, OSError):
             continue
     return values
+
+
+def load_references(path: Path, host: str) -> dict[str, dict[str, Any]]:
+    """Load host-specific reference RPM with source and recording ID."""
+    result: dict[str, dict[str, Any]] = {}
+    try:
+        rows: Any = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return result
+    if not isinstance(rows, dict):
+        return result
+    prefix: str = f"rpm/{host}/"
+    key: str
+    row: Any
+    for key, row in rows.items():
+        if not key.startswith(prefix) or not isinstance(row, dict):
+            continue
+        limit: Any = row.get("rpm")
+        if (
+            type(limit) in (int, float)
+            and 0 < limit < 100000
+            and isinstance(row.get("source"), str)
+            and isinstance(row.get("recording"), str)
+        ):
+            result[key[len(prefix) :]] = {
+                "rpm": limit,
+                "source": row["source"],
+                "recording": row["recording"],
+            }
+    return result
+
+
+def speed_metadata(
+    readings: dict[str, float], references: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Report observed percent of a reference, omitting unknown denominators."""
+    pct: dict[str, float] = {}
+    refs: dict[str, dict[str, Any]] = {}
+    key: str
+    value: float
+    for key, value in readings.items():
+        # Kernel hwmon numbers can change after a reboot
+        stable: str = re.sub(r"/hwmon[0-9]+/", "/", key)
+        if stable in references:
+            refs[key] = references[stable]
+            # Keep overspeed visible when nominal and actual RPM differ
+            pct[key] = round(100 * value / refs[key]["rpm"], 2)
+    return {"rpm_pct": pct, "rpm_references": refs}

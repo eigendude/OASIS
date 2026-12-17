@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import rclpy
@@ -28,6 +29,8 @@ from std_msgs.msg import String
 
 from oasis_drivers.system.apple_smc import read_fan_rpm
 from oasis_drivers.system.room import linux_fans
+from oasis_drivers.system.room import load_references
+from oasis_drivers.system.room import speed_metadata
 
 
 class Room(Node):
@@ -46,6 +49,9 @@ class Room(Node):
                 Float32, "properties/internal_speaker_volume_pct", 1
             )
         self.host: str = host
+        self.references: dict[str, dict[str, Any]] = load_references(
+            Path.home() / ".local/state/oasis/noise-fans/references.json", host
+        )
 
     def send(self, data: dict[str, Any]) -> String:
         data["host"] = self.host
@@ -61,7 +67,14 @@ class Room(Node):
         except (ValueError, OSError, AttributeError):
             readings = {}
         self.fans.publish(
-            self.send({"kind": "fans", "rpm": readings, "stamp_ns": time.time_ns()})
+            self.send(
+                {
+                    "kind": "fans",
+                    "rpm": readings,
+                    "stamp_ns": time.time_ns(),
+                    **speed_metadata(readings, self.references),
+                }
+            )
         )
 
     def watch(self, executable: str) -> None:
