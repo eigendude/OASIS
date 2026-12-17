@@ -43,6 +43,7 @@ class Authorization(Protocol):
     """
 
     operator: str
+    optional_pad: bool
     exclusive: bool
     authorized_ns: int
     running: bool

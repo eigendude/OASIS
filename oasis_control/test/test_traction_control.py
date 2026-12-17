@@ -588,3 +588,84 @@ def test_motor01_rolling_grant_to_output() -> None:
     assert rig.control.output.limited == -3.0
     assert rig.send(Op.WITHDRAW)
     assert rig.motor.pwm == 0
+
+
+def wireless_run() -> Rig:
+    r = Rig()
+    r.policy = Initialization(0.001, preapproved=True, optional_pad=True)
+    r.control.gate = r.policy
+    r.reserve()
+    r.condition = r.ns
+    for _ in range(6):
+        assert r.send(Op.PERMIT) and r.send(Op.HEARTBEAT)
+        r.control.tick(r.sample(80))
+    assert r.policy.phase == "confirmed"
+    assert r.send(Op.SET_VOLTAGE, 2.2)
+    r.control.tick(r.sample(50))
+    assert r.motor.pwm > 0
+    return r
+
+
+def test_wireless_disconnect_is_not_a_motion_lease() -> None:
+    r = wireless_run()
+    session = r.control.session
+    r.pad()
+    r.control.disconnect("controller")
+    r.pad(clear=False)
+    for _ in range(900):
+        assert r.send(Op.PERMIT) and r.send(Op.HEARTBEAT)
+        assert r.send(Op.SET_VOLTAGE, 2.2)
+        r.control.tick(r.sample(100))
+        assert r.control.session == session and r.motor.pwm > 0
+    assert [e.reason for e in r.policy.events if e.reason.startswith("controller_")][
+        -2:
+    ] == ["controller_online", "controller_unavailable"]
+    r.pad(clear=False)
+    r.pad(clear=False)
+    assert r.motor.pwm > 0
+    r.pad()
+    r.pad(clear=False)
+    r.stopped("manual_takeover")
+    assert r.control.takeover
+
+
+@pytest.mark.parametrize(
+    "op,reason",
+    [
+        (Op.PERMIT, "supervision_timeout"),
+        (Op.SET_VOLTAGE, "command_timeout"),
+        (Op.HEARTBEAT, "heartbeat_timeout"),
+    ],
+)
+def test_optional_pad_keeps_leases(op: Op, reason: str) -> None:
+    r = wireless_run()
+    for _ in range(4):
+        for other in (Op.HEARTBEAT, Op.PERMIT, Op.SET_VOLTAGE):
+            if other != op:
+                assert r.send(other, 2.2 if other == Op.SET_VOLTAGE else 0)
+        r.control.tick(r.sample(70))
+        if not r.control.session:
+            break
+    r.stopped(reason)
+
+
+@pytest.mark.parametrize("button", [True, False])
+def test_optional_pad_stop(button: bool) -> None:
+    r = wireless_run()
+    if button:
+        r.station._on_peripheral_input(_input_message([_button("b")]))
+    else:
+        r.station.engage_estop("independent service")
+    r.stopped("estop")
+    assert r.station.estop
+
+
+def test_park_does_not_require_a_pad_to_readmit() -> None:
+    r = wireless_run()
+    assert r.send(Op.SET_VOLTAGE, 0)
+    r.control.tick(r.sample(100))
+    assert r.send(Op.RELEASE)
+    r.stopped("release")
+    assert not r.control.takeover and not r.control.manual.neutral
+    r.pad(clear=False)
+    assert r.control.owner == "none"

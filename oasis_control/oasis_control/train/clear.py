@@ -72,7 +72,11 @@ class Request:
 class Evidence:
     """Each process checks original sensor reports against its own clock."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, optional_pad: bool = False) -> None:
+        self.optional_pad = optional_pad
+        self.required = tuple(
+            k for k in REQUIRED if k != topics.INPUT or not optional_pad
+        )
         self.deadlines: dict[str, int] = {}
         self.stamps: dict[str, int] = {}
         self.writers: dict[str, str] = {}
@@ -218,7 +222,7 @@ class Evidence:
         return ""
 
     def missing(self, now: int) -> str:
-        for topic in REQUIRED:
+        for topic in self.required:
             if now >= self.deadlines.get(topic, 0):
                 return "stale:" + topic
         return "unpaired_meters" if now >= self.paired_until else ""
@@ -237,6 +241,7 @@ class Clearance:
         *,
         pickup: Pickup | None = None,
         reseat_mm: float | None = None,
+        optional_pad: bool = False,
     ) -> None:
         if driver == supervisor or any(
             len(g) != 32 or not int(g, 16) or g != format(int(g, 16), "032x")
@@ -249,7 +254,7 @@ class Clearance:
         self.supervising: bool = supervising
         self.driver: str = driver
         self.supervisor: str = supervisor
-        self.inputs: Evidence = Evidence()
+        self.inputs: Evidence = Evidence(optional_pad=optional_pad)
         self.epoch: str = ""
         self.session: str = ""
         self.reason: str = ""
@@ -319,7 +324,7 @@ class Clearance:
             and abs(s["measured_voltage"]) <= ZERO_VOLTS
             and all(
                 now < self.inputs.deadlines.get(k, 0)
-                for k in REQUIRED
+                for k in self.inputs.required
                 if k not in (*topics.METERS, topics.ADC, topics.CHECKERBOARD)
             )
         )
@@ -332,11 +337,16 @@ class Clearance:
                 self.inputs.deadlines,
                 self.inputs.paired_until,
                 self.inputs.status,
+                optional_pad=self.inputs.optional_pad,
             )
         return self.inputs.missing(now)
 
     def observe(self, rec: Record, now: int) -> None:
         if self.reason:
+            return
+        if self.inputs.optional_pad and rec.topic == topics.INPUT:
+            # Station arbitrates B and takeover before interpreting manual
+            # controls. The archive subscription has no lease or vote.
             return
         if self.plan and rec.topic == MOTION:
             view = self.plan.view
@@ -407,7 +417,10 @@ class Clearance:
             and self.plan
             and self.plan.batch
             and not self.start
-            and (self.inputs.button or not self.inputs.clear)
+            and (
+                self.inputs.button
+                or not (self.inputs.optional_pad or self.inputs.clear)
+            )
         ):
             self.stop("manual_takeover")
             return
@@ -451,7 +464,10 @@ class Clearance:
             return
         phase: str = status["phase"]
         if self.start:
-            if not self.inputs.clear or self.inputs.button:
+            if (
+                not (self.inputs.optional_pad or self.inputs.clear)
+                or self.inputs.button
+            ):
                 self.stop("manual_takeover")
             elif phase not in ("confirmed", "running") or (
                 self.running and phase != "running"
@@ -523,7 +539,7 @@ class Clearance:
         if (
             self._at_zero(now)
             and self.inputs.missing(now)
-            and self.inputs.clear
+            and (self.inputs.optional_pad or self.inputs.clear)
             and not self.inputs.button
         ):
             return
@@ -532,7 +548,7 @@ class Clearance:
                 now, visible=bool(self.plan and self.plan.start_clear)
             )
             and not self.inputs.missing(now)
-            and self.inputs.clear
+            and (self.inputs.optional_pad or self.inputs.clear)
             and status["mode"] == "free"
             and not status["awaiting_neutral"]
             and not any(
@@ -561,7 +577,10 @@ class Clearance:
             phase not in ("ready", "pressed", "confirmed")
             or status["owner"] != "reserved"
             or status["owner_id"] != self.driver
-            or status["operator_address"] != self.inputs.address
+            or (
+                not self.inputs.optional_pad
+                and status["operator_address"] != self.inputs.address
+            )
             or not status["placement_stable"]
         ):
             self.stop("reservation_mismatch")
@@ -575,7 +594,10 @@ class Clearance:
             if self.inputs.button or phase == "pressed":
                 self.stop("manual_takeover")
                 return
-            self.released = self.inputs.stamps[topics.INPUT] > self.ready
+            self.released = (
+                self.inputs.optional_pad
+                or self.inputs.stamps[topics.INPUT] > self.ready
+            )
         elif (
             rec.topic == topics.INPUT and self.inputs.stamps[topics.INPUT] > self.ready
         ):
@@ -624,7 +646,10 @@ class Clearance:
             s["owner"] != ("autonomous" if self.running else "reserved")
             or s["owner_id"] != self.driver
             or s["mode"] != "free"
-            or s["operator_address"] != self.inputs.address
+            or (
+                not self.inputs.optional_pad
+                and s["operator_address"] != self.inputs.address
+            )
             or s["awaiting_neutral"]
         ):
             self.stop("ownership_lost")
@@ -648,7 +673,10 @@ class Clearance:
             s["owner"] != ("autonomous" if self.running else "reserved")
             or s["owner_id"] != self.driver
             or s["mode"] != "free"
-            or s["operator_address"] != self.inputs.address
+            or (
+                not self.inputs.optional_pad
+                and s["operator_address"] != self.inputs.address
+            )
             or s["awaiting_neutral"]
             or (self.running and s["requested_voltage"] != TARGET)
             or s["requested_voltage"] not in (0, TARGET)
@@ -669,7 +697,7 @@ class Clearance:
             missing = next(
                 (
                     "stale:" + k
-                    for k in REQUIRED
+                    for k in self.inputs.required
                     if k != topics.CHECKERBOARD
                     and now >= self.inputs.deadlines.get(k, 0)
                 ),
@@ -683,7 +711,7 @@ class Clearance:
             hard = next(
                 (
                     "stale:" + k
-                    for k in REQUIRED
+                    for k in self.inputs.required
                     if k not in (*topics.METERS, topics.ADC, topics.CHECKERBOARD)
                     and now >= self.inputs.deadlines.get(k, 0)
                 ),

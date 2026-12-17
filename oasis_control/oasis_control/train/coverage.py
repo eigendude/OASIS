@@ -423,6 +423,8 @@ class Coverage:
         deadlines: dict[str, int],
         paired: int,
         status: dict[str, Any],
+        *,
+        optional_pad: bool = False,
     ) -> str:
         lost = {
             k: deadlines.get(k, 0)
@@ -459,6 +461,7 @@ class Coverage:
                 < min(
                     deadlines.get(k, 0)
                     for k in (topics.CONDUCTOR, topics.STATUS, topics.INPUT)
+                    if k != topics.INPUT or not optional_pad
                 )
             ),
             idle=bool(plan.route.idle),

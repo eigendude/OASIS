@@ -18,13 +18,34 @@ work and disruptive restarts during experiments. The historical
 [interlock proposal](train-connected-maintenance.md) and commissioning
 notes below are deferred and do not gate ordinary operation.
 
+## Conductor restart admission
+
+The December 16 inventory found no remotely operable traction switch with
+independent isolation feedback and no verified external bridge inhibit.
+The three Hue plugs serve other loads. The Train UPS switches its entire
+load. Neither the saturated supply ADC nor a quiet PWM reading proves
+isolation. Leave the conductor up when these capabilities are missing.
+
+For a future automatic restart, first verify rest, released ownership,
+no pending grant and fresh zero request, duty and feedback. Record the
+original power state and E-stop. Acquire an exclusive maintenance hold.
+Before stopping the conductor require independent continuous proof that
+the traction source is isolated or the motor bridge is hardware inhibited.
+Keep the bridge service and Uno running. Validate the new single conductor,
+new epoch, idle output, latch persistence, pad outage, delivered B, takeover
+and lease expiry under isolation. Exercise deliberate fault inputs in the
+isolated test instance. Never clear a real latch. Abort restoration on
+lost proof, ambiguity, operator action or a failed check. Only undo a
+power-off made by this transaction with unchanged operator intent.
+Verify fresh idle again before a separate pose check and new grant.
+
 ## What requires a stop
 
 | Operation | Current behavior | Required boundary |
 | --- | --- | --- |
 | Prepare, analyze, replace idle campaign clients | One conductor stays up. No local grant means no autonomous authority. | No service restart or feeder change. Check the previous session ended. |
 | Replace a live driver or supervisor | Missing renewal expires. A new writer cannot inherit its predecessor's lease. | Stop, verify rest and revoke before any new grant. Never recover automatically from E-stop. |
-| Restart, crash or update conductor | Shutdown requests zero for manual and autonomous owners when ROS is available. A crash can leave the last PWM active. | Avoid routine restarts. A host-only reload needs verified idle, fresh zero, no owner, maintained serial bridge and a startup check. Defer if those conditions cannot be met. |
+| Restart, crash or update conductor | Shutdown requests zero for manual and autonomous owners when ROS is available. A crash can leave the last PWM active. | Require the independent isolation or inhibit above, an uninterrupted serial bridge and a fresh startup check. |
 | Stop or replace Telemetrix, reconnect USB, restore cache | Best effort zero on orderly stop. D5 is restored at zero before other outputs. Live duty is never queued for replay. A fresh post-restore zero is required. | Defer until isolated. A serial open can reset the Uno. |
 | Reset, bootload, flash or power-cycle the Uno, reboot Station | The MCU may reset or stay powered across host loss. Neither path proves output off. | Defer until isolated. Keep driver power and both feeders isolated throughout. |
 | Work on track, wiring, power, motor, interlock or measurement gear | Software cannot exclude backfeed, a shorted output or welded contacts. | Physical isolation and independent verification regardless of routine software qualification. |

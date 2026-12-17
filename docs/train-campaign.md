@@ -21,7 +21,7 @@ change a running policy, synthesize a writer identity or use this path
 to clear E-stop. Use the running bridge and Uno. Defer unqualified resets and uploads.
 
 Before issuing a grant, obtain the current idle epoch, warm the camera,
-confirm a stable calibrated pose, fresh streams, neutral input, no fault
+confirm a stable calibrated pose, fresh control streams, released ownership, no fault
 or lease, zero feedback and enough time for the whole recording. Start
 both standby roles using the same `--approval "$INBOX/$EPOCH.active"`
 and distinct fresh writers. On Station, call `train.grant.issue` from
@@ -33,6 +33,14 @@ record against running status. A late request cannot extend a lease.
 End both clients and verify revocation and fresh zero before replacing
 them. Retired files do not authorize another epoch. No restart or
 feeder change is needed just to replace these clients.
+
+For dynamic live grants the conductor journals pad availability independently
+of command, heartbeat and supervision leases. Each expires in 250 ms.
+A delivered B stops immediately. A reconnect needs neutral before manual
+takeover. Without radio delivery use `train estop` from another process.
+This service depends on ROS and the conductor, and cannot clear the latch.
+A clean park requires fresh neutral before manual driving can take over.
+Operator-confirmed and disconnected sessions retain their input checks.
 
 ### Legacy fixed policy
 

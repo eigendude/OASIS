@@ -401,7 +401,12 @@ class StationInput:
             self.manual.deadline = deadline
 
         b_down: bool = any(b.name == "b" and b.pressed for b in msg.digital_buttons)
-        self._update_estop(address, b_down, previous_stamp > 0, stamp_ns)
+        self._update_estop(
+            address,
+            b_down,
+            previous_stamp > 0 and wall_ns - previous_stamp < COMMAND_TIMEOUT_SEC * 1e9,
+            stamp_ns,
+        )
         if (
             not self._ready
             or self._estop
@@ -417,6 +422,14 @@ class StationInput:
             and all(abs(b.magnitude) <= MOTOR_EPSILON for b in msg.analog_buttons)
             and all(abs(stick.y) <= MOTOR_EPSILON for stick in msg.analog_sticks)
         )
+        if (
+            self.control.session
+            and self.control.gate
+            and self.control.gate.optional_pad
+        ):
+            clear = clear and all(
+                abs(stick.x) <= MOTOR_EPSILON for stick in msg.analog_sticks
+            )
         intent: Intent = Intent(
             address, confirm, clear, stamp_ns, wall_ns, int(now * 1e9)
         )

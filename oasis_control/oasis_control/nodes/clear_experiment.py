@@ -180,6 +180,11 @@ class Participant:
         self.required: tuple[str, ...] = (
             REPOSITION_INPUTS if experiment != "clear" else REQUIRED
         )
+        self.optional_pad = bool(
+            entry and approval.suffix == ".active" and mode == "live"
+        )
+        if self.optional_pad:
+            self.required = tuple(k for k in self.required if k != topics.INPUT)
         self.bend_watch = BendWatch()
         self.waiting_vision = False
         # For pace trials Hallway may veto a loaded cruise, never clear a
@@ -331,6 +336,7 @@ class Participant:
                     topics.CONDUCTOR,
                     *topics.METERS,
                 )
+                if key in self.required
             ):
                 return
         # At 15 ms the busiest archive topic usually holds one or two
@@ -420,7 +426,10 @@ class Participant:
             *topics.METERS,
         )
         urgent = pending_control(evidence.deadlines, now, role.renew)
-        ordered = sorted(channels, key=lambda k: evidence.deadlines.get(k, 0))
+        ordered = sorted(
+            (k for k in channels if k in self.required),
+            key=lambda k: evidence.deadlines.get(k, 0),
+        )
         # Service the affected input/status FIFO ahead of routine extra
         # scans, in the same 10 ms budget. Never skip an older report.
         for channel in (*urgent, *(k for k in ordered if k not in urgent)):
@@ -982,6 +991,7 @@ class Participant:
             plan,
             pickup=Pickup(self.motors) if self.mode == "live" else None,
             reseat_mm=reseat_mm,
+            optional_pad=self.optional_pad,
         )
         self.approved = line
         self.event("approved", driver=driver, supervisor=supervisor, mode=self.mode)

@@ -264,7 +264,9 @@ class TractionEndpoint:
         self._standby_until = grant.expires
         self.entry = grant.entry
         self.placement.reset()
-        self.initialization = Initialization(preapproved=True)
+        self.initialization = Initialization(
+            preapproved=True, optional_pad=grant.mode == "live"
+        )
         control.gate = self.initialization
         control.command = None
         control.accepted = False

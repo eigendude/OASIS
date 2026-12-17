@@ -178,6 +178,10 @@ class Control:
                 now, wall = time.monotonic_ns(), time.time_ns()
             if active:
                 self._release_output(self.gate.operator, wall, reason)
+                if self.gate.optional_pad and reason == "release":
+                    # A clean park may be followed by a pad-free dispatch.
+                    # Manual acquisition still needs its own fresh neutral.
+                    self._takeover = ""
             self.gate.end(reason, now, wall)
 
     @property
@@ -185,7 +189,12 @@ class Control:
         return bool(self._takeover)
 
     def disconnect(self, address: str) -> None:
-        if self.session and self.gate and self.gate.operator == address:
+        if (
+            self.session
+            and self.gate
+            and not self.gate.optional_pad
+            and self.gate.operator == address
+        ):
             self.revoke("operator_disconnected")
         self.manual.neutral.pop(address, None)
         if address == self._takeover:
@@ -201,6 +210,19 @@ class Control:
         if self.session and self.gate:
             exclusive: bool = self.exclusive
             reason: str = self.gate.report(intent)
+            if self.gate.optional_pad:
+                # An uninterrupted neutral-to-active edge is deliberate.
+                # Silence expires only this address's takeover eligibility.
+                # StationInput consumes B independently before this point.
+                if not 0 <= intent.wall_ns - intent.stamp_ns < TIMEOUT_NS:
+                    return False
+                if intent.neutral:
+                    self.manual.neutral[address] = deadline
+                elif now < self.manual.neutral.get(address, 0.0):
+                    reason = "manual_takeover"
+                else:
+                    self.manual.reason = "neutral_required"
+                    return False
             if reason:
                 self.revoke(reason, intent.now_ns, intent.wall_ns)
                 if reason == "manual_takeover":
@@ -273,7 +295,8 @@ class Control:
             if not available:
                 return "ownership_conflict"
             self.manual.owner = ""
-            self.manual.neutral.clear()
+            if not self.gate.optional_pad:
+                self.manual.neutral.clear()
             self.output.stop()
         if exclusive and not self.exclusive:
             self._release_output(

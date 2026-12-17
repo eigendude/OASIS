@@ -143,8 +143,18 @@ class Flight(Circuit):
 
 @pytest.mark.parametrize("supervisor", [False, True])
 @pytest.mark.parametrize("single", [False, True])
-def test_continuous(supervisor: bool, single: bool) -> None:
-    t: Flight = Flight(supervisor, single)
+@pytest.mark.parametrize("offline", [False, True])
+def test_continuous(supervisor: bool, single: bool, offline: bool) -> None:
+    class WirelessFlight(Flight):
+        def frame(self, omit: str = "") -> list[Request]:
+            return super().frame(topics.INPUT if offline else omit)
+
+    t: Flight = WirelessFlight(supervisor, single)
+    if offline:
+        t.role = Clearance(
+            supervisor, DRIVER, SUPERVISOR, t.now, t.plan, optional_pad=True
+        )
+        t.status["operator_address"] = ""
     t.leave()
     for i in range(1, t.plan.required + 1):
         t.cross()
@@ -153,6 +163,8 @@ def test_continuous(supervisor: bool, single: bool) -> None:
             t.depart()
     events = [e for e in t.plan.events if e["phase"] == "moving_return"]
     assert events[0]["interval_ns"] is None
+    if offline:
+        assert topics.INPUT not in t.role.inputs.deadlines
     assert len(events) == (1 if single else 6)
     assert all(e["interval_ns"] > 50_000_000_000 for e in events[1:])
     t.end = 480
@@ -1267,7 +1279,7 @@ def test_late_bursts_through_park(
             )
 
     monkeypatch.setattr(Clearance, "observe", burst)
-    test_continuous(supervisor, False)
+    test_continuous(supervisor, False, False)
     assert {"forward", "approach", "arrival_stop"} <= affected
 
 

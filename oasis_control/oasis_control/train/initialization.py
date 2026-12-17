@@ -52,9 +52,14 @@ class Initialization:
         tolerance: float = ZERO_VOLTS,
         *,
         preapproved: bool = False,
+        optional_pad: bool = False,
     ) -> None:
         if not math.isfinite(seconds) or seconds <= 0 or not 0 < tolerance <= 0.5:
             raise ValueError("Invalid settling period or zero voltage tolerance")
+        if optional_pad and not preapproved:
+            raise ValueError("Operator confirmation requires a controller")
+        self.optional_pad = optional_pad
+        self._online: bool | None = None
         self.preapproved: bool = preapproved
         self._consumed: bool = False
         self._neutral_stamp: int = 0
@@ -138,10 +143,12 @@ class Initialization:
     def evaluate(self, now: int, wall: int, available: bool) -> str:
         """Evaluate at request time and again immediately before each tick."""
         # A running experiment ends on completion, withdrawal or a fault.
-        # The operator deadline below applies even after motion begins.
+        # Only operator-bound sessions depend on the pad deadline.
         if self.consumed:
             return "authorization_consumed"
-        if now >= self._deadline:
+        if self.optional_pad:
+            self._availability(now, wall)
+        elif now >= self._deadline:
             self._since = None
             return "operator_timeout" if self.exclusive else ""
         if self.running:
@@ -154,11 +161,10 @@ class Initialization:
                     return "readiness_lost"
                 self._reposition("readiness_lost", now, wall)
             elif self.preapproved and self.phase == "ready":
-                # Keep READY observable for 300 ms and require a subsequent
-                # fresh physical neutral report, even for an approved batch
-                if (
-                    now - self._reserved_ns >= 300_000_000
-                    and self._neutral_stamp > self._reserved_wall
+                # Keep READY observable. Operator-bound batches require a
+                # subsequent neutral report even without A confirmation.
+                if now - self._reserved_ns >= 300_000_000 and (
+                    self.optional_pad or self._neutral_stamp > self._reserved_wall
                 ):
                     self.authorized_ns = wall
                     self._enter("confirmed", "preapproved_session", now, wall)
@@ -173,11 +179,28 @@ class Initialization:
             self._enter("ready", "settled", now, wall)
         return ""
 
+    def _availability(self, now: int, wall: int) -> None:
+        online = now < self._deadline
+        if self._online != online:
+            self._online = online
+            self._enter(
+                self.phase,
+                "controller_online" if online else "controller_unavailable",
+                now,
+                wall,
+            )
+
     def report(self, intent: Intent) -> str:
         """Consume confirmation only while reserved. Reject late renewals."""
         now: int = intent.now_ns
         wall: int = intent.wall_ns
         age: int = wall - intent.stamp_ns
+        if self.optional_pad:
+            # Control routes fresh, neutral-qualified takeover independently.
+            if 0 <= age < FRESH_NS and intent.stamp_ns > self.opened_wall:
+                self._deadline = max(self._deadline, now + FRESH_NS - age)
+                self._availability(now, wall)
+            return ""
         if now >= self._deadline:
             self._since = None
             if self.exclusive:
