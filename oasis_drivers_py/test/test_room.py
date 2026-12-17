@@ -25,3 +25,61 @@ def test_distinguish_stopped_from_missing(tmp_path: Path) -> None:
         "asus/hwmon5/fan1/cpu_fan": 1542,
         "asus/hwmon5/fan2": 0,
     }
+
+
+def test_f3ka_read_only_and_expiry(tmp_path: Path) -> None:
+    import json
+
+    import pytest
+
+    from oasis_drivers.system.asus_f3ka import MAX_AGE_NS
+    from oasis_drivers.system.asus_f3ka import SENSOR
+    from oasis_drivers.system.asus_f3ka import read_period
+    from oasis_drivers.system.asus_f3ka import rpm
+    from oasis_drivers.system.asus_f3ka import sample
+
+    path: Path = tmp_path / "ec"
+    path.write_bytes(bytes(0x93) + bytes.fromhex("0a02"))
+    with path.open("rb") as f:
+        period: int = read_period(f.fileno())
+    assert period == 522 and rpm(period) == 4480
+    assert rpm(521) == 4490
+    assert rpm(0) == rpm(65535) == 0
+    with pytest.raises(ValueError):
+        rpm(1)
+    path.write_bytes(b"")
+    with path.open("rb") as f, pytest.raises(OSError):
+        read_period(f.fileno())
+    assert sample(10, path) == {}
+    path.write_text(json.dumps({"stamp_ns": 10, "period": period}))
+    assert sample(10, path) == {SENSOR: 4480}
+    assert sample(9, path) == sample(MAX_AGE_NS + 11, path) == {}
+
+
+def test_nvml_tachometer() -> None:
+    from typing import Any
+    from unittest.mock import Mock
+
+    from oasis_drivers.system.nvidia_fans import readings
+
+    lib: Mock = Mock()
+
+    def one(p: Any) -> int:
+        p._obj.value = 1
+        return 0
+
+    def value(dev: Any, p: Any) -> int:
+        assert p._obj[0] == 0x100000C
+        p._obj[2] = 1199
+        return 0
+
+    lib.nvmlInit_v2.return_value = 0
+    lib.nvmlDeviceGetCount_v2.side_effect = one
+    lib.nvmlDeviceGetHandleByIndex_v2.return_value = 0
+    lib.nvmlDeviceGetNumFans.side_effect = lambda dev, p: one(p)
+    lib.nvmlDeviceGetFanSpeedRPM.side_effect = value
+    assert readings(lib) == {"NVML/gpu0/fan0": 1199.0}
+    lib.nvmlShutdown.assert_called_once()
+    lib.nvmlDeviceGetFanSpeedRPM.side_effect = None
+    lib.nvmlDeviceGetFanSpeedRPM.return_value = 3
+    assert readings(lib) == {}

@@ -26,7 +26,7 @@ from std_msgs.msg import Float32
 from std_msgs.msg import String
 
 from oasis_drivers.system.apple_smc import read_fan_rpm
-from oasis_drivers.system.room import tachometers
+from oasis_drivers.system.room import linux_fans
 
 
 class Room(Node):
@@ -55,7 +55,9 @@ class Room(Node):
     def fan_sample(self) -> None:
         try:
             readings: dict[str, float] = (
-                read_fan_rpm() if sys.platform == "darwin" else tachometers()
+                read_fan_rpm()
+                if sys.platform == "darwin"
+                else linux_fans(time.time_ns())
             )
         except (ValueError, OSError, AttributeError):
             readings = {}
