@@ -75,17 +75,16 @@ fi
 # Install dependencies
 ################################################################################
 
+# Home Assistant's NumPy wheel bundles OpenBLAS. Leave the system BLAS and
+# LAPACK packages to the ROS and OpenCV installers.
 sudo apt update
 sudo apt-get install -y \
   autoconf \
   bluez \
   build-essential \
   ffmpeg \
-  libatlas-base-dev \
   libffi-dev \
   libjpeg-dev \
-  liblapack-dev \
-  liblapack3 \
   libopenjp2-7 \
   libssl-dev \
   libtiff6 \
@@ -117,27 +116,21 @@ fi
 sudo mkdir -p "${HASS_VENV_PATH}"
 sudo chown "${HASS_USERNAME}:${HASS_USERNAME}" "${HASS_VENV_PATH}"
 
-# Create the virtual environment for Home Assistant Core. This is done as the
-# `homeassistant` account.
-sudo -u "${HASS_USERNAME}" -H bash <<EOF
+# Use the venv interpreter directly so a failed setup cannot fall back to
+# system pip. Ignore Python paths inherited from the ROS environment.
+sudo -u "${HASS_USERNAME}" -H bash -e <<EOF
 cd "${HASS_VENV_PATH}"
 
-# Create a virtual environment for Home Assistant Core if one doesn't exist
-if [ ! -d "bin" ]; then
-  python3 -m venv .
+if [ ! -x bin/python3 ]; then
+  python3 -I -m venv .
 fi
 
-# Activate the virtual environment
-source bin/activate
-
-# Install required Python packages
-python3 -m pip install --upgrade \
+bin/python3 -I -m pip install --upgrade \
   pip \
   setuptools \
   wheel
 
-# Install Home Assistant Core
-pip3 install --upgrade homeassistant
+bin/python3 -I -m pip install --upgrade homeassistant
 EOF
 
 ################################################################################
