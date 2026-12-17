@@ -140,9 +140,13 @@ def test_study_template_uses_muxed_video(tmp_path: Path) -> None:
     assert "original.mp4" in source.read_text()
 
 
-def test_archival_roundtrip(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", ["flac", None])
+def test_archival_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: str | None
+) -> None:
     from oasis_perception.acoustics import lossless
 
+    monkeypatch.setattr(lossless, "NATIVE", native)
     original: np.ndarray = fixture(tmp_path, gap=80_000_000)
     mic: Path = tmp_path / "microphone"
     info: Path = mic / "audio.json"
@@ -160,6 +164,9 @@ def test_archival_roundtrip(tmp_path: Path) -> None:
     assert lossless.archive(mic, retire=True) == first
     assert not (mic / "audio.pcm").exists()
     assert lossless.archive(mic, retire=True) == first
+    assert lossless.read(mic) == original.tobytes()
+    # Both decoders must accept archives created by either backend
+    monkeypatch.setattr(lossless, "NATIVE", None if native else "flac")
     assert lossless.read(mic) == original.tobytes()
     assert [s.stamp(0) for s in load(tmp_path)] == before
     assert json.loads(info.read_text()) == meta

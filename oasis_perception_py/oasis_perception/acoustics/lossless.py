@@ -16,7 +16,9 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,9 @@ RATE: int = 48000
 PCM: str = "audio.pcm"
 FLAC: str = "audio.flac"
 RECEIPT: str = "audio.flac.json"
+# Use the native encoder on macOS and preserve standalone Station installs
+NATIVE: str | None = shutil.which("flac") if sys.platform == "darwin" else None
+RAW: tuple[str, ...] = ("--force-raw-format", "--endian=little", "--sign=signed")
 FFMPEG: tuple[str, ...] = ("ffmpeg", "-nostdin", "-v", "error", "-xerror")
 
 
@@ -66,21 +71,23 @@ def decode(path: Path) -> bytes:
     size: int = native_size(path)
     if path.name == PCM:
         return path.read_bytes()
+    if NATIVE:
+        cmd: list[str] = [NATIVE, "-s", "-dc", *RAW, str(path)]
+    else:
+        cmd = [
+            *FFMPEG,
+            "-threads",
+            "1",
+            "-i",
+            str(path),
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ]
     try:
-        data: bytes = subprocess.check_output(
-            [
-                *FFMPEG,
-                "-threads",
-                "1",
-                "-i",
-                str(path),
-                "-c:a",
-                "pcm_s16le",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ]
-        )
+        data: bytes = subprocess.check_output(cmd)
     except subprocess.CalledProcessError as exc:
         raise ValueError("Invalid FLAC stream") from exc
     if len(data) != size or not size:
@@ -151,6 +158,48 @@ def _sync(path: Path) -> None:
         os.fsync(stream.fileno())
 
 
+def _encode(pcm: Path, pending: Path) -> None:
+    """Encode a closed recording for subsequent full PCM verification."""
+    if NATIVE:
+        # The default single thread minimizes CPU cost for background archiving
+        cmd: list[str] = [
+            NATIVE,
+            "-s",
+            "-5",
+            "--no-padding",
+            "--no-seektable",
+            *RAW,
+            f"--sample-rate={RATE}",
+            "--channels=1",
+            "--bps=16",
+            "-o",
+            str(pending),
+            str(pcm),
+        ]
+    else:
+        cmd = [
+            *FFMPEG,
+            "-n",
+            "-f",
+            "s16le",
+            "-ar",
+            str(RATE),
+            "-ac",
+            "1",
+            "-i",
+            str(pcm),
+            "-c:a",
+            "flac",
+            "-compression_level",
+            "5",
+            "-threads",
+            "1",
+            "-bitexact",
+            str(pending),
+        ]
+    subprocess.run(cmd, check=True)
+
+
 def _archive(
     folder: Path, lock: int, retire: bool, shared: Path | None
 ) -> dict[str, Any]:
@@ -195,29 +244,7 @@ def _archive(
             os.link(shared, pending)
         else:
             start: float = time.monotonic()
-            subprocess.run(
-                [
-                    *FFMPEG,
-                    "-n",
-                    "-f",
-                    "s16le",
-                    "-ar",
-                    str(RATE),
-                    "-ac",
-                    "1",
-                    "-i",
-                    str(pcm),
-                    "-c:a",
-                    "flac",
-                    "-compression_level",
-                    "5",
-                    "-threads",
-                    "1",
-                    "-bitexact",
-                    str(pending),
-                ],
-                check=True,
-            )
+            _encode(pcm, pending)
             elapsed = time.monotonic() - start
             pending.chmod(0o600)
         _sync(pending)
