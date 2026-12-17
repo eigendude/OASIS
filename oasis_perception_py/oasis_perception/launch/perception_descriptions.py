@@ -546,11 +546,12 @@ class PerceptionDescriptions:
         output_topic: str | None = None,
         camera_info: str = "camera_info",
         publish_standard: bool = True,
+        publish_full: bool = True,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
         RESOLUTION_SUFFIX = f"_{input_resolution}" if input_resolution else ""
 
-        # Both display projections use the native distorted pair. Keep the
+        # Display projections use the native distorted pair. Keep the
         # calibrated projection used by detectors and registered depth separate.
         output: str = output_topic or (
             "image_rect" if input_topic == "image_raw" else f"{input_topic}_rect"
@@ -572,12 +573,15 @@ class PerceptionDescriptions:
                         {
                             "output": output,
                             "image_transport": image_transport,
+                            "publish_full": publish_full,
                             **{
                                 f"{output}_{mode}.enable_pub_plugins": [
                                     "image_transport/raw",
                                     "image_transport/compressed",
                                 ]
-                                for mode in ("crop", "full")
+                                for mode in (
+                                    ("crop", "full") if publish_full else ("crop",)
+                                )
                             },
                         }
                     ],

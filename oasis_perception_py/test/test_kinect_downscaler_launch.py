@@ -100,13 +100,12 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
         )
     )
     assert {
-        f"{res}/image_{channel}_rect_{mode}"
+        f"{res}/image_{channel}_rect_crop"
         for res in ("hd", "qhd", "sd")
         for channel in ("color", "mono")
-        for mode in ("crop", "full")
         if res != "sd" or channel == "color"
     } <= topics
-    assert "sd/image_mono_rect_full" not in topics
+    assert not any(topic.endswith("_full") for topic in topics)
     assert preview.node_name == "hallway_preview"
     assert any(
         p.name == "enable_video" and p.value.bool_value for p in preview.parameters
@@ -203,6 +202,12 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         r for r in requests if r.plugin_name == "oasis_perception::ImageRectifier"
     ]
     assert len(rectifiers) == 7
+    for entry in rectifiers:
+        assert any(
+            p.name == "publish_full" and not p.value.bool_value
+            for p in entry.parameters
+        )
+        assert not any("_full." in p.name for p in entry.parameters)
     sd: Any = next(
         r for r in rectifiers if r.node_name == "rectify_hallway_sd_image_color"
     )
@@ -232,9 +237,8 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
             if p.name == "topics"
         )
     ) == {
-        f"sd/{topic}_{mode}"
-        for topic in ("image_ir_rect", "image_depth_rect_viridis")
-        for mode in ("full", "crop")
+        "sd/image_ir_rect_crop",
+        "sd/image_depth_rect_viridis_crop",
     }
     assert len(requests) == 19
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {

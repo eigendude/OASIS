@@ -379,7 +379,7 @@ def generate_launch_description() -> LaunchDescription:
 
         # SD registered color uses the depth grid. Use the separate RGB
         # downscaler and its own camera model for the display projections.
-        framed_previews: list[str] = []
+        crop_previews: list[str] = []
         for resolution in ("hd", "qhd", "sd"):
             for source in (
                 ("image_color",)
@@ -396,10 +396,9 @@ def generate_launch_description() -> LaunchDescription:
                         "color_camera_info" if resolution == "sd" else "camera_info"
                     ),
                     publish_standard=False,
+                    publish_full=False,
                 )
-                framed_previews.extend(
-                    f"{resolution}/{source}_rect_{mode}" for mode in ("crop", "full")
-                )
+                crop_previews.append(f"{resolution}/{source}_rect_crop")
 
         preview_topics: list[str] = [
             f"{resolution}/{image}"
@@ -431,7 +430,7 @@ def generate_launch_description() -> LaunchDescription:
                 # Intel VAAPI requires at least 128 rows for HEVC
                 parameters=[
                     {
-                        "topics": preview_topics + framed_previews,
+                        "topics": preview_topics + crop_previews,
                         "enable_video": True,
                         "max_height": 128,
                     }
@@ -455,8 +454,9 @@ def generate_launch_description() -> LaunchDescription:
                     input_topic=source,
                     output_topic=output,
                     publish_standard=False,
+                    publish_full=False,
                 )
-                sd_previews.extend(f"sd/{output}_{mode}" for mode in ("full", "crop"))
+                sd_previews.append(f"sd/{output}_crop")
 
             composable_nodes.append(
                 ComposableNode(

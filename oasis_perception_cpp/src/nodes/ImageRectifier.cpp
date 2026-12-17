@@ -8,12 +8,12 @@
 
 #include "image/Rectification.h"
 
-#include <array>
 #include <chrono>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <cv_bridge/cv_bridge.hpp>
 #include <image_geometry/pinhole_camera_model.hpp>
@@ -36,6 +36,9 @@ public:
   {
     m_transport = declare_parameter<std::string>("image_transport", "raw");
     const auto base = declare_parameter<std::string>("output", "image_rect");
+    m_views.emplace_back(Framing::Crop);
+    if (declare_parameter<bool>("publish_full", true))
+      m_views.emplace_back(Framing::Full);
     for (auto& view : m_views)
     {
       const std::string topic = base + (view.framing == Framing::Full ? "_full" : "_crop");
@@ -149,7 +152,7 @@ private:
   std::string m_transport;
   image_geometry::PinholeCameraModel m_model;
   cv::Size m_size;
-  std::array<View, 2> m_views{View(Framing::Crop), View(Framing::Full)};
+  std::vector<View> m_views;
   image_transport::CameraSubscriber m_input;
   rclcpp::TimerBase::SharedPtr m_timer;
 };
