@@ -18,7 +18,25 @@ work and disruptive restarts during experiments. The historical
 [interlock proposal](train-connected-maintenance.md) and commissioning
 notes below are deferred and do not gate ordinary operation.
 
-## Conductor restart admission
+## Host-only reload at verified zero
+
+On December 16 the operator authorized a conductor-only reload with the
+supply energized. The site has no traction switch. This exception applies
+to the host process only. There is residual risk of unintended output and
+B is unavailable while the conductor is down. Never infer isolation from
+these checks or extend this permission to Telemetrix, firmware or resets.
+
+For that scope serialize on the maintenance and study locks. Require
+no pending grants, hold the private grant directory read-only and keep
+the serial bridge running. Verify rest and five seconds of fresh zero
+request, duty and feedback, no owner, no lease, no fault and no latch.
+Preserve configuration and the old epoch. Restart only oasis_control.service.
+Check the new process and source, unchanged bridge PID and fresh idle epoch
+using the same zero checks. Keep grants blocked on failure. Verify pinned
+client versions before releasing the grant hold. Never carry a command
+or grant across a restart. Reacquire the actual pose under a new grant.
+
+## Independent isolation for other restarts
 
 The December 16 inventory found no remotely operable traction switch with
 independent isolation feedback and no verified external bridge inhibit.
@@ -45,7 +63,7 @@ Verify fresh idle again before a separate pose check and new grant.
 | --- | --- | --- |
 | Prepare, analyze, replace idle campaign clients | One conductor stays up. No local grant means no autonomous authority. | No service restart or feeder change. Check the previous session ended. |
 | Replace a live driver or supervisor | Missing renewal expires. A new writer cannot inherit its predecessor's lease. | Stop, verify rest and revoke before any new grant. Never recover automatically from E-stop. |
-| Restart, crash or update conductor | Shutdown requests zero for manual and autonomous owners when ROS is available. A crash can leave the last PWM active. | Require the independent isolation or inhibit above, an uninterrupted serial bridge and a fresh startup check. |
+| Restart, crash or update conductor | Shutdown requests zero for manual and autonomous owners when ROS is available. A crash can leave the last PWM active. | Use the explicit host-only exception above when authorized. Otherwise defer without isolation or an independent inhibit. |
 | Stop or replace Telemetrix, reconnect USB, restore cache | Best effort zero on orderly stop. D5 is restored at zero before other outputs. Live duty is never queued for replay. A fresh post-restore zero is required. | Defer until isolated. A serial open can reset the Uno. |
 | Reset, bootload, flash or power-cycle the Uno, reboot Station | The MCU may reset or stay powered across host loss. Neither path proves output off. | Defer until isolated. Keep driver power and both feeders isolated throughout. |
 | Work on track, wiring, power, motor, interlock or measurement gear | Software cannot exclude backfeed, a shorted output or welded contacts. | Physical isolation and independent verification regardless of routine software qualification. |
