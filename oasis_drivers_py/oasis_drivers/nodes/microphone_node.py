@@ -23,6 +23,7 @@ from rclpy.publisher import Publisher
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 
+from oasis_drivers.audio import core_audio
 from oasis_drivers.audio.internal_mic import NS
 from oasis_drivers.audio.internal_mic import capture
 from oasis_drivers.audio.live_flac import RATE
@@ -52,7 +53,7 @@ class MicrophoneNode(Node):
         self._stop: Event = Event()
         self._pending: Queue[Block] = Queue(CAPACITY)
         self._ready: GuardCondition = self.create_guard_condition(self._publish)
-        self._worker: Thread = Thread(target=self._run, name="alsa_capture")
+        self._worker: Thread = Thread(target=self._run, name="microphone_capture")
         self._worker.start()
 
     def _active(self) -> bool:
@@ -63,9 +64,13 @@ class MicrophoneNode(Node):
             if not self._active():
                 continue
             try:
-                with capture(self._card) as blocks:
+                with (
+                    core_audio.capture()
+                    if self._card == core_audio.CARD
+                    else capture(self._card)
+                ) as blocks:
                     pump(blocks, self._active, self._pending, self._ready.trigger)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, ImportError) as exc:
                 self.get_logger().warning(
                     f"Microphone unavailable: {exc}", throttle_duration_sec=10.0
                 )

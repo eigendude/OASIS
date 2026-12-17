@@ -1,8 +1,11 @@
 bleak==3.1.0
+cffi==2.1.1; sys_platform == "darwin"
 dbus-fast==5.2.0
 psutil==7.2.2
+pycparser==3.12; sys_platform == "darwin"
 pymata-express @ git+https://github.com/eigendude/pymata-express@c9b9470137ed96ef786e09574f5dcf4e9edd63e1
 pyobjc-core==13.0; sys_platform == "darwin"
 pyobjc-framework-Cocoa==13.0; sys_platform == "darwin"
 pyserial==3.5
+sounddevice==0.5.6; sys_platform == "darwin"
 telemetrix-aio==1.25
