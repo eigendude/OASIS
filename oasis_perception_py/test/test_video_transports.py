@@ -57,13 +57,34 @@ def test_falcon_video_transport(stream: str) -> None:
         codec: str = "hevc" if stream == "h265" else "h264"
         assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
 
-    assert len(requests) == 14
+    assert len(requests) == 15
     assert {
         r.node_namespace
         for r in requests
         if r.plugin_name == "oasis_perception::ImageRectifier"
     } == {"/oasis/falcon/hd", "/oasis/falcon/sd"}
     assert sum(r.plugin_name == "image_proc::RectifyNode" for r in requests) == 2
+    detectors = {r.node_name: r for r in requests if r.plugin_name == "AprilTagNode"}
+    standard = detectors["apriltag_detector_falcon"]
+    assert "image_rect:=falcon/hd/image_rect" in standard.remap_rules
+    assert "detections:=falcon/hd/apriltags" in standard.remap_rules
+    full = detectors["apriltag_detector_falcon_apriltags_full"]
+    assert "image_rect:=falcon/hd/image_rect_full" in full.remap_rules
+    assert (
+        "falcon/hd/camera_info:=falcon/hd/image_rect_full/camera_info"
+        in full.remap_rules
+    )
+    assert "detections:=falcon/hd/apriltags_full" in full.remap_rules
+    assert any(
+        p.name == "pose_estimation_method" and p.value.string_value == ""
+        for p in full.parameters
+    )
+    hud = next(
+        r for r in requests if r.plugin_name == "oasis_perception::AprilTagVizComponent"
+    )
+    assert "falcon_image:=falcon/hd/image_rect_full" in hud.remap_rules
+    assert "falcon_apriltags:=falcon/hd/apriltags_full" in hud.remap_rules
+    assert "falcon_apriltags_image:=falcon/hd/apriltags_image" in hud.remap_rules
     for plugin, topic in (
         ("AprilTagVizComponent", "apriltags_image"),
         ("MapVizComponent", "slam_map_image"),

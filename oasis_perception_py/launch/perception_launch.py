@@ -176,10 +176,24 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     )
     # Disable NVENC's output queue and keep thin overlay lines legible.
     hevc_options: str = "tune:ull,zerolatency:1,delay:0,rc:constqp,qp:23"
+    # The HUD needs corners in the full projection. Keep map detections
+    # on the standard rectified grid and publish tag transforms only once.
+    PerceptionDescriptions.add_apriltag_detector(
+        nodes,
+        ["falcon"],
+        input_topic="image_rect_full",
+        input_resolution="hd",
+        image_transport="raw",
+        camera_info="image_rect_full/camera_info",
+        detections="apriltags_full",
+        estimate_pose=False,
+        intra_process=True,
+    )
     PerceptionDescriptions.add_apriltag_visualizer(
         nodes,
         ["falcon"],
-        input_image="image_raw",
+        input_image="image_rect_full",
+        detections="apriltags_full",
         input_resolution="hd",
         output_image="apriltags_image",
         image_transport="raw",
