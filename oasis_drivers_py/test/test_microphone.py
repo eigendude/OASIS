@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes.util
 import os
+import struct
 from collections.abc import Iterator
 from queue import Queue
 from unittest.mock import Mock
@@ -21,6 +22,8 @@ from unittest.mock import Mock
 import pytest
 
 from oasis_drivers.audio.internal_mic import right_channel
+from oasis_drivers.audio.live_flac import _narrow
+from oasis_drivers.audio.live_flac import _widen
 from oasis_drivers.audio.live_flac import decode
 from oasis_drivers.audio.live_flac import encode
 from oasis_drivers.audio.stream import Block
@@ -71,3 +74,20 @@ def test_independent_lossless_packets() -> None:
         decode(packet, 959)
     assert decode(packet, 960) == original
     assert decode(encode(bytes(1920)), 960) == bytes(1920)
+
+
+def test_signed_pcm_conversion() -> None:
+    """Check every signed 16-bit value against a separate native packing."""
+    samples: range = range(-32768, 32768)
+    pcm: bytes = struct.pack("<65536h", *samples)
+    native: bytes = struct.pack("=65536i", *samples)
+    assert _widen(pcm) == native
+    assert _narrow(native) == pcm
+
+
+@pytest.mark.skipif(not ctypes.util.find_library("FLAC"), reason="Requires libFLAC")
+def test_partial_flac_block() -> None:
+    pcm: bytes = struct.pack("<5h", -32768, -1, 0, 1, 32767)
+    assert decode(encode(pcm), 5) == pcm
+    with pytest.raises(ValueError):
+        encode(pcm[:-1])

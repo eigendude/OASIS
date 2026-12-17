@@ -15,7 +15,6 @@ from __future__ import annotations
 import ctypes as ct
 import ctypes.util
 import sys
-from array import array
 from functools import lru_cache
 from typing import Any
 
@@ -71,6 +70,34 @@ def _library() -> Any:
     return lib
 
 
+# Map the high byte of S16_LE to the two sign-extension bytes for libFLAC
+_SIGN: bytes = bytes(128) + b"\xff" * 128
+
+
+def _widen(pcm: bytes) -> bytearray:
+    """Expand little-endian PCM to native FLAC__int32 without boxing samples."""
+    high: bytes = pcm[1::2]
+    sign: bytes = high.translate(_SIGN)
+    data: bytearray = bytearray(2 * len(pcm))
+    if sys.byteorder == "little":
+        data[::4], data[1::4] = pcm[::2], high
+        data[2::4] = data[3::4] = sign
+    else:
+        data[3::4], data[2::4] = pcm[::2], high
+        data[::4] = data[1::4] = sign
+    return data
+
+
+def _narrow(data: bytes) -> bytes:
+    """Pack decoded native 32-bit values from a validated 16-bit stream."""
+    pcm: bytearray = bytearray(len(data) // 2)
+    if sys.byteorder == "little":
+        pcm[::2], pcm[1::2] = data[::4], data[1::4]
+    else:
+        pcm[::2], pcm[1::2] = data[3::4], data[2::4]
+    return bytes(pcm)
+
+
 def encode(pcm: bytes) -> bytes:
     """Compress a single block of native mono S16_LE into a FLAC stream."""
     count: int = len(pcm) // WIDTH
@@ -84,10 +111,7 @@ def encode(pcm: bytes) -> bytes:
         result.extend(ct.string_at(data, size))
         return 0
 
-    source: array[int] = array("h", pcm)
-    if sys.byteorder != "little":
-        source.byteswap()
-    values: array[int] = array("i", source)
+    values: ct.Array[ct.c_int32] = (ct.c_int32 * count).from_buffer(_widen(pcm))
     enc: int = lib.FLAC__stream_encoder_new()
     if not enc:
         raise MemoryError
@@ -102,7 +126,7 @@ def encode(pcm: bytes) -> bytes:
             and lib.FLAC__stream_encoder_init_stream(enc, write, None, None, None, None)
             == 0
             and lib.FLAC__stream_encoder_process_interleaved(
-                enc, values.buffer_info()[0], count
+                enc, ct.addressof(values), count
             )
             and lib.FLAC__stream_encoder_finish(enc)
         ):
@@ -147,11 +171,7 @@ def decode(flac: bytes, sample_count: int) -> bytes:
             or lib.FLAC__stream_decoder_get_blocksize(dec) != sample_count
         ):
             return 1
-        values: array[int] = array("i", ct.string_at(channels[0], sample_count * 4))
-        samples: array[int] = array("h", values)
-        if sys.byteorder != "little":
-            samples.byteswap()
-        result = samples.tobytes()
+        result = _narrow(ct.string_at(channels[0], sample_count * 4))
         return 0
 
     @_Error
