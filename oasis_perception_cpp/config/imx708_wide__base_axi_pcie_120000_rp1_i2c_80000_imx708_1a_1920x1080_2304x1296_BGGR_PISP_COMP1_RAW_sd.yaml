@@ -20,16 +20,16 @@ Camera.height: 360
 # Left Camera calibration and distortion parameters (OpenCV)
 #
 # The downscaler keeps aspect ratio, so 1920x1080 -> 640x360 uses a 1/3 scale.
-Camera1.fx: 276.4865499
-Camera1.fy: 278.6305537
-Camera1.cx: 318.8023627
-Camera1.cy: 180.5736529
+Camera1.fx: 277.59771176
+Camera1.fy: 276.98162476
+Camera1.cx: 319.85767189
+Camera1.cy: 182.73651851
 
 # Distortion parameters
-Camera1.k1: 0.67444594
-Camera1.k2: -2.66765432
-Camera1.k3: 7.70263566
-Camera1.k4: -6.625675
+Camera1.k1: 0.02797883
+Camera1.k2: 1.20940341
+Camera1.k3: -1.27338848
+Camera1.k4: 0.34684039
 
 # Camera frames per second
 Camera.fps: 30

@@ -17,16 +17,16 @@ Camera.width: 1920
 Camera.height: 1080
 
 # Left Camera calibration and distortion parameters (OpenCV)
-Camera1.fx: 829.4596498
-Camera1.fy: 835.89166107
-Camera1.cx: 956.40708822
-Camera1.cy: 541.72095873
+Camera1.fx: 832.79313527
+Camera1.fy: 830.94487428
+Camera1.cx: 959.57301568
+Camera1.cy: 548.20955553
 
 # Distortion parameters
-Camera1.k1: 0.67444594
-Camera1.k2: -2.66765432
-Camera1.k3: 7.70263566
-Camera1.k4: -6.625675
+Camera1.k1: 0.02797883
+Camera1.k2: 1.20940341
+Camera1.k3: -1.27338848
+Camera1.k4: 0.34684039
 
 # Camera frames per second
 Camera.fps: 30
