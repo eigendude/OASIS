@@ -525,9 +525,57 @@ class PerceptionDescriptions:
         system_ids: list[str],
         input_resolution: str,
         image_transport: str,
+        *,
+        input_topic: str = "image_raw",
+        output_topic: str | None = None,
+        camera_info: str = "camera_info",
+        publish_standard: bool = True,
+        publish_full: bool = True,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
         RESOLUTION_SUFFIX = f"_{input_resolution}" if input_resolution else ""
+
+        # Display projections use the native distorted pair. Keep the
+        # calibrated projection used by detectors and registered depth separate.
+        output: str = output_topic or (
+            "image_rect" if input_topic == "image_raw" else f"{input_topic}_rect"
+        )
+        for system_id in system_ids:
+            namespace: str = f"/{ROS_NAMESPACE}/{system_id}/{RESOLUTION_PREFIX}".rstrip(
+                "/"
+            )
+            rules: list[tuple[str, str]] = [("image", input_topic)]
+            if camera_info != "camera_info":
+                rules.append(("camera_info", camera_info))
+            composable_nodes.append(
+                ComposableNode(
+                    namespace=namespace,
+                    package=CPP_PACKAGE_NAME,
+                    plugin="oasis_perception::ImageRectifier",
+                    name=f"rectify_{system_id}{RESOLUTION_SUFFIX}_{input_topic}",
+                    parameters=[
+                        {
+                            "output": output,
+                            "image_transport": image_transport,
+                            "publish_full": publish_full,
+                            **{
+                                f"{output}_{mode}.enable_pub_plugins": [
+                                    "image_transport/raw",
+                                    "image_transport/compressed",
+                                ]
+                                for mode in (
+                                    ("crop", "full") if publish_full else ("crop",)
+                                )
+                            },
+                        }
+                    ],
+                    remappings=rules,
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
+            )
+
+        if not publish_standard:
+            return
 
         composable_nodes.extend(
             [

@@ -68,6 +68,7 @@ find_package(apriltag_msgs)
 find_package(bgslibrary REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(image_geometry REQUIRED)
 find_package(image_transport REQUIRED)
 find_package(MediaPipe)
 find_package(message_filters REQUIRED)
@@ -389,8 +390,28 @@ rclcpp_components_register_node(
 )
 
 #
-# Image previews for remote camera controls
+# Rectified display projections and remote camera previews
 #
+
+add_library(image_rectifier SHARED
+  src/image/Rectification.cpp
+  src/nodes/ImageRectifier.cpp
+)
+target_link_libraries(image_rectifier PRIVATE
+  cv_bridge::cv_bridge
+  image_geometry::image_geometry
+  image_transport::image_transport
+  ${OpenCV_LIBS}
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${sensor_msgs_TARGETS}
+)
+install(TARGETS image_rectifier DESTINATION lib)
+rclcpp_components_register_node(
+  image_rectifier
+  PLUGIN "oasis_perception::ImageRectifier"
+  EXECUTABLE image_rectifier_node
+)
 
 add_library(image_preview_publisher SHARED
   src/image/ImagePreview.cpp
@@ -944,6 +965,14 @@ if(BUILD_TESTING)
     if(TARGET test_AprilTagOverlay)
       target_link_libraries(test_AprilTagOverlay apriltag_viz_component)
     endif()
+  endif()
+
+  ament_add_gtest(test_Rectification
+    test/image/test_Rectification.cpp
+    src/image/Rectification.cpp
+  )
+  if(TARGET test_Rectification)
+    target_link_libraries(test_Rectification ${OpenCV_LIBS})
   endif()
 
   ament_add_gtest(test_CheckerboardDetector

@@ -259,6 +259,14 @@ def generate_launch_description() -> LaunchDescription:
             ],
         )
 
+        PerceptionDescriptions.add_image_rectifier(
+            composable_nodes,
+            ["station"],
+            input_resolution="sd",
+            image_transport="raw",
+            publish_standard=False,
+        )
+
         # Checkerboard detection
         PerceptionDescriptions.add_checkerboard_detector(
             composable_nodes,
@@ -326,6 +334,29 @@ def generate_launch_description() -> LaunchDescription:
             output_transports=("raw", "compressed"),
         )
 
+        # SD registered color uses the depth grid. Use the separate RGB
+        # downscaler and its own camera model for the display projections.
+        crop_previews: list[str] = []
+        for resolution in ("hd", "qhd", "sd"):
+            for source in (
+                ("image_color",)
+                if resolution == "sd"
+                else ("image_color", "image_mono")
+            ):
+                PerceptionDescriptions.add_image_rectifier(
+                    composable_nodes,
+                    [ZONE_ID],
+                    input_resolution=resolution,
+                    image_transport="raw",
+                    input_topic=source,
+                    camera_info=(
+                        "color_camera_info" if resolution == "sd" else "camera_info"
+                    ),
+                    publish_standard=False,
+                    publish_full=False,
+                )
+                crop_previews.append(f"{resolution}/{source}_rect_crop")
+
         preview_topics: list[str] = [
             f"{resolution}/{image}"
             for resolution in ("hd", "qhd")
@@ -355,10 +386,50 @@ def generate_launch_description() -> LaunchDescription:
                 name="hallway_preview",
                 # Intel VAAPI requires at least 128 rows for HEVC
                 parameters=[
-                    {"topics": preview_topics, "enable_video": True, "max_height": 128}
+                    {
+                        "topics": preview_topics + crop_previews,
+                        "enable_video": True,
+                        "max_height": 128,
+                    }
                 ],
             )
         )
+
+        # Native SD infrared and colorized depth share sd/camera_info.
+        # HD and QHD depth are already registered on a pinhole grid.
+        if kinect is not None:
+            sd_sources: dict[str, str] = {"image_ir": "image_ir_rect"}
+            if kinect.publish_viridis:
+                sd_sources["image_depth_viridis"] = "image_depth_rect_viridis"
+            sd_previews: list[str] = []
+            for source, output in sd_sources.items():
+                PerceptionDescriptions.add_image_rectifier(
+                    composable_nodes,
+                    [ZONE_ID],
+                    input_resolution="sd",
+                    image_transport="raw",
+                    input_topic=source,
+                    output_topic=output,
+                    publish_standard=False,
+                    publish_full=False,
+                )
+                sd_previews.append(f"sd/{output}_crop")
+
+            composable_nodes.append(
+                ComposableNode(
+                    namespace=f"/oasis/{ZONE_ID}",
+                    package="oasis_perception_cpp",
+                    plugin="oasis_perception::ImagePreviewPublisher",
+                    name="hallway_sd_rect_preview",
+                    parameters=[
+                        {
+                            "topics": sd_previews,
+                            "max_height": 128,
+                            "enable_video": False,
+                        }
+                    ],
+                )
+            )
 
         # Keep the four colorized depth tiles alongside the numerical previews.
         # Preview publishers poll DDS with take(), so leave their inputs on DDS.

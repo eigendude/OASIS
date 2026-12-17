@@ -94,6 +94,18 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
         if request.plugin_name == "oasis_perception::ImagePreviewPublisher"
     )
     assert preview.node_namespace == "/oasis/hallway"
+    topics: set[str] = set(
+        next(
+            p.value.string_array_value for p in preview.parameters if p.name == "topics"
+        )
+    )
+    assert {
+        f"{res}/image_{channel}_rect_crop"
+        for res in ("hd", "qhd", "sd")
+        for channel in ("color", "mono")
+        if res != "sd" or channel == "color"
+    } <= topics
+    assert not any(topic.endswith("_full") for topic in topics)
     assert preview.node_name == "hallway_preview"
     assert any(
         p.name == "enable_video" and p.value.bool_value for p in preview.parameters
@@ -186,8 +198,56 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         p.name == "publish_native_color" and p.value.bool_value
         for p in bridge.parameters
     )
-    assert len(requests) == 11
+    rectifiers: list[Any] = [
+        r for r in requests if r.plugin_name == "oasis_perception::ImageRectifier"
+    ]
+    assert len(rectifiers) == 7
+    for entry in rectifiers:
+        assert any(
+            p.name == "publish_full" and not p.value.bool_value
+            for p in entry.parameters
+        )
+        assert not any("_full." in p.name for p in entry.parameters)
+    sd: Any = next(
+        r for r in rectifiers if r.node_name == "rectify_hallway_sd_image_color"
+    )
+    assert list(sd.remap_rules) == [
+        "image:=image_color",
+        "camera_info:=color_camera_info",
+    ]
+    for source, output in (
+        ("image_ir", "image_ir_rect"),
+        ("image_depth_viridis", "image_depth_rect_viridis"),
+    ):
+        rectifier: Any = next(
+            r for r in rectifiers if r.node_name == f"rectify_hallway_sd_{source}"
+        )
+        assert list(rectifier.remap_rules) == [f"image:={source}"]
+        assert any(
+            p.name == "output" and p.value.string_value == output
+            for p in rectifier.parameters
+        )
+    sd_preview: Any = next(
+        r for r in requests if r.node_name == "hallway_sd_rect_preview"
+    )
+    assert set(
+        next(
+            p.value.string_array_value
+            for p in sd_preview.parameters
+            if p.name == "topics"
+        )
+    ) == {
+        "sd/image_ir_rect_crop",
+        "sd/image_depth_rect_viridis_crop",
+    }
+    assert len(requests) == 19
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
+        *{
+            f"/oasis/hallway/{res}/rectify_hallway_{res}_image_{channel}"
+            for res in ("hd", "qhd", "sd")
+            for channel in ("color", "mono")
+            if res != "sd" or channel == "color"
+        },
         "/oasis/kinect2_bridge_hallway",
         "/oasis/apriltag_detector_hallway",
         "/oasis/hallway/hd/image_annotator",
@@ -197,6 +257,9 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         "/oasis/image_downscaler_hallway_sd",
         "/oasis/hallway/hallway_preview",
         "/oasis/hallway/hallway_viridis_preview",
+        "/oasis/hallway/sd/rectify_hallway_sd_image_ir",
+        "/oasis/hallway/sd/rectify_hallway_sd_image_depth_viridis",
+        "/oasis/hallway/hallway_sd_rect_preview",
         "/oasis/hallway/sd/pose_landmarker_hallway_sd",
         "/oasis/hallway/hd/pose_landmarker_hallway_hd",
     }

@@ -56,8 +56,9 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
         launch()
     nodes: list[ComposableNode] = container.call_args.args[2]
     scaler: Any
+    rectifier: Any
     detector: Any
-    scaler, detector = [
+    scaler, rectifier, detector = [
         get_composable_node_load_request(node, LaunchContext()) for node in nodes
     ]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
@@ -68,6 +69,9 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     assert (
         "station/camera_info:=station/image_raw/h264/camera_info" in scaler.remap_rules
     )
+    assert rectifier.node_namespace == "/oasis/station/sd"
+    assert rectifier.plugin_name == "oasis_perception::ImageRectifier"
+    assert list(rectifier.remap_rules) == ["image:=image_raw"]
     assert detector.node_name == "checkerboard_detector_station"
     assert "image:=station/sd/image_raw" in detector.remap_rules
     for topic in ("checkerboard_status", "checkerboard_detection"):
