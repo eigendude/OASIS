@@ -269,6 +269,16 @@ class Trial:
         return result
 
 
+def trial_approaches(events: list[Row]) -> list[tuple[Row, bool]]:
+    """Pair approaches with witnessed returns only by explicit trial ID."""
+    # Drive launches are sequence events too, but have no trial identity
+    sequence: list[Row] = [
+        e for e in events if e["event"] == "sequence" and e.get("trial") is not None
+    ]
+    returns: set[int] = {e["trial"] for e in sequence if e["phase"] == "moving_return"}
+    return [(e, e["trial"] in returns) for e in sequence if e["phase"] == "approach"]
+
+
 def session_data(
     session: Path, folder: Path, context: Context, threshold: float
 ) -> Row:
@@ -279,10 +289,7 @@ def session_data(
     ]
     stops: list[Row] = [e for e in events if e["event"] == "stop"]
     passes: list[Row] = []
-    sequence: list[Row] = [e for e in events if e["event"] == "sequence"]
-    for e in sequence:
-        if e["phase"] != "approach":
-            continue
+    for e, returned in trial_approaches(events):
         # Anchor to camera approach independently of the microphone signal
         i: int = bisect_right(study.stamps, e["camera_ns"] + 120_000_000)
         if not study.indices(i):
@@ -298,9 +305,7 @@ def session_data(
             )
             >= 4
         )
-        sample["return"] = any(
-            a["trial"] == e["trial"] and a["phase"] == "moving_return" for a in sequence
-        )
+        sample["return"] = returned
         sample["powered"] = all(
             study.rows[k]["energized"] == "True" for k in study.indices(i)
         )

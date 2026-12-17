@@ -21,6 +21,7 @@ from oasis_perception.acoustics import air
 from oasis_perception.acoustics.air import STEP
 from oasis_perception.acoustics.conditions import comparable
 from oasis_perception.acoustics.conditions import route
+from oasis_perception.acoustics.indoor import trial_approaches
 from oasis_perception.acoustics.room_environment import door_pairs
 from oasis_perception.acoustics.room_environment import motor_stats
 from oasis_perception.acoustics.study_queue import DEST
@@ -238,3 +239,18 @@ def test_idle_verification_survives_unchanged_refresh(tmp_path: Path) -> None:
     stage_idle(tmp_path)
     assert json.loads(record.read_text())["state"] == "pending"
     assert (mic / "audio.pcm").exists()
+
+
+def test_trial_approaches_skip_unidentified_sequences() -> None:
+    first: Row = {"event": "sequence", "phase": "approach", "trial": 0}
+    second: Row = {"event": "sequence", "phase": "approach", "trial": 1}
+    events: list[Row] = [
+        {"event": "sequence", "phase": "drive_launch"},
+        first,
+        {"event": "sequence", "phase": "moving_return", "trial": 0},
+        second,
+        {"event": "sequence", "phase": "approach"},
+        {"event": "sequence", "phase": "moving_return"},
+        {"event": "sequence", "phase": "moving_return", "trial": None},
+    ]
+    assert trial_approaches(events) == [(first, True), (second, False)]
