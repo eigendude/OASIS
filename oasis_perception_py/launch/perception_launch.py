@@ -439,6 +439,41 @@ def generate_launch_description() -> LaunchDescription:
             )
         )
 
+        # Native SD infrared and colorized depth share sd/camera_info.
+        # HD and QHD depth are already registered on a pinhole grid.
+        if kinect is not None:
+            sd_sources: dict[str, str] = {"image_ir": "image_ir_rect"}
+            if kinect.publish_viridis:
+                sd_sources["image_depth_viridis"] = "image_depth_rect_viridis"
+            sd_previews: list[str] = []
+            for source, output in sd_sources.items():
+                PerceptionDescriptions.add_image_rectifier(
+                    composable_nodes,
+                    [ZONE_ID],
+                    input_resolution="sd",
+                    image_transport="raw",
+                    input_topic=source,
+                    output_topic=output,
+                    publish_standard=False,
+                )
+                sd_previews.extend(f"sd/{output}_{mode}" for mode in ("full", "crop"))
+
+            composable_nodes.append(
+                ComposableNode(
+                    namespace=f"/oasis/{ZONE_ID}",
+                    package="oasis_perception_cpp",
+                    plugin="oasis_perception::ImagePreviewPublisher",
+                    name="hallway_sd_rect_preview",
+                    parameters=[
+                        {
+                            "topics": sd_previews,
+                            "max_height": 128,
+                            "enable_video": False,
+                        }
+                    ],
+                )
+            )
+
         # Keep the four colorized depth tiles alongside the numerical previews.
         # Preview publishers poll DDS with take(), so leave their inputs on DDS.
         if kinect is not None and kinect.publish_viridis:

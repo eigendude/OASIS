@@ -543,6 +543,7 @@ class PerceptionDescriptions:
         image_transport: str,
         *,
         input_topic: str = "image_raw",
+        output_topic: str | None = None,
         camera_info: str = "camera_info",
         publish_standard: bool = True,
     ) -> None:
@@ -551,7 +552,7 @@ class PerceptionDescriptions:
 
         # Both display projections use the native distorted pair. Keep the
         # calibrated projection used by detectors and registered depth separate.
-        output: str = (
+        output: str = output_topic or (
             "image_rect" if input_topic == "image_raw" else f"{input_topic}_rect"
         )
         for system_id in system_ids:

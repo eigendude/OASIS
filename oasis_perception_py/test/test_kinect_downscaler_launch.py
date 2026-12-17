@@ -202,13 +202,41 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
     rectifiers: list[Any] = [
         r for r in requests if r.plugin_name == "oasis_perception::ImageRectifier"
     ]
-    assert len(rectifiers) == 5
-    sd: Any = next(r for r in rectifiers if r.node_namespace == "/oasis/hallway/sd")
+    assert len(rectifiers) == 7
+    sd: Any = next(
+        r for r in rectifiers if r.node_name == "rectify_hallway_sd_image_color"
+    )
     assert list(sd.remap_rules) == [
         "image:=image_color",
         "camera_info:=color_camera_info",
     ]
-    assert len(requests) == 16
+    for source, output in (
+        ("image_ir", "image_ir_rect"),
+        ("image_depth_viridis", "image_depth_rect_viridis"),
+    ):
+        rectifier: Any = next(
+            r for r in rectifiers if r.node_name == f"rectify_hallway_sd_{source}"
+        )
+        assert list(rectifier.remap_rules) == [f"image:={source}"]
+        assert any(
+            p.name == "output" and p.value.string_value == output
+            for p in rectifier.parameters
+        )
+    sd_preview: Any = next(
+        r for r in requests if r.node_name == "hallway_sd_rect_preview"
+    )
+    assert set(
+        next(
+            p.value.string_array_value
+            for p in sd_preview.parameters
+            if p.name == "topics"
+        )
+    ) == {
+        f"sd/{topic}_{mode}"
+        for topic in ("image_ir_rect", "image_depth_rect_viridis")
+        for mode in ("full", "crop")
+    }
+    assert len(requests) == 19
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
         *{
             f"/oasis/hallway/{res}/rectify_hallway_{res}_image_{channel}"
@@ -225,6 +253,9 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         "/oasis/image_downscaler_hallway_sd",
         "/oasis/hallway/hallway_preview",
         "/oasis/hallway/hallway_viridis_preview",
+        "/oasis/hallway/sd/rectify_hallway_sd_image_ir",
+        "/oasis/hallway/sd/rectify_hallway_sd_image_depth_viridis",
+        "/oasis/hallway/hallway_sd_rect_preview",
         "/oasis/hallway/sd/pose_landmarker_hallway_sd",
         "/oasis/hallway/hd/pose_landmarker_hallway_hd",
     }
