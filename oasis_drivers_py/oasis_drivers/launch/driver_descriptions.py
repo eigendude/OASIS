@@ -192,6 +192,24 @@ class DriverDescriptions:
             )
         )
 
+    @staticmethod
+    def add_room_observer(ld: LaunchDescription, host_id: str) -> None:
+        # Output telemetry is optional and independent of SMC fan reads
+        helper: Path = Path.home() / ".local/state/oasis/train-acoustics/room-audio"
+        arguments: list[str] = [host_id]
+        if helper.is_file() and os.access(helper, os.X_OK):
+            arguments.extend(["--core-audio", str(helper)])
+        ld.add_action(
+            Node(
+                package=PYTHON_PACKAGE_NAME,
+                executable="room_observer",
+                arguments=arguments,
+                output="screen",
+                respawn=True,
+                respawn_delay=3.0,
+            )
+        )
+
     #
     # Internal microphone
     #
@@ -203,6 +221,8 @@ class DriverDescriptions:
                 namespace=ROS_NAMESPACE,
                 package=PYTHON_PACKAGE_NAME,
                 executable="microphone",
+                respawn=True,
+                respawn_delay=3.0,
                 name=f"microphone_{host_id}",
                 output="screen",
                 parameters=[{"card": card, "frame_id": f"{host_id}_microphone"}],

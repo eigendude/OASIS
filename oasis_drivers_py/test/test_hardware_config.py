@@ -227,6 +227,19 @@ def test_macbook_alias_launches_one_dedicated_camera(
     monkeypatch.setattr("oasis_drivers.launch.driver_descriptions.Node", node)
     generate()
 
+    for executable in ("room_observer", "microphone"):
+        launches: list[Mapping[str, Any]] = [
+            item.kwargs
+            for item in node.call_args_list
+            if item.kwargs["executable"] == executable
+        ]
+        assert len(launches) == 1 and launches[0]["respawn"]
+        if executable == "microphone":
+            assert launches[0]["parameters"][0]["card"] == "CoreAudio:MacBook"
+            assert launches[0]["remappings"] == [("microphone", "macbook/microphone")]
+        else:
+            assert launches[0]["arguments"][0] == "macbook"
+
     cameras: list[Mapping[str, Any]] = [
         call.kwargs
         for call in node.call_args_list

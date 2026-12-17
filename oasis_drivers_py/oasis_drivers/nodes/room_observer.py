@@ -22,6 +22,7 @@ from typing import Any
 
 import rclpy
 from rclpy.node import Node
+from rclpy.utilities import remove_ros_args
 from std_msgs.msg import Float32
 from std_msgs.msg import String
 
@@ -84,8 +85,8 @@ def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser()
     parser.add_argument("host")
     parser.add_argument("--core-audio")
-    args: argparse.Namespace = parser.parse_args()
-    with rclpy.init(args=[]):
+    args: argparse.Namespace = parser.parse_args(remove_ros_args(args=sys.argv)[1:])
+    with rclpy.init():
         node: Room = Room(args.host)
         if args.core_audio:
             threading.Thread(

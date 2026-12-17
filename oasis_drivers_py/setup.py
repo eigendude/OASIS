@@ -108,6 +108,7 @@ setuptools.setup(
             "display_server = oasis_drivers.cli.display_server_cli:main",
             "firmata_bridge = oasis_drivers.cli.firmata_bridge_cli:main",
             "microphone = oasis_drivers.cli.microphone_cli:main",
+            "room_observer = oasis_drivers.nodes.room_observer:main",
             "serial_scanner = oasis_drivers.cli.serial_scanner_cli:main",
             "system_monitor = oasis_drivers.cli.system_monitor_cli:main",
             "telemetrix_bridge = oasis_drivers.cli.telemetrix_bridge_cli:main",
