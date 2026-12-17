@@ -50,10 +50,10 @@ def test_f3ka_read_only_and_expiry(tmp_path: Path) -> None:
     path.write_bytes(b"")
     with path.open("rb") as f, pytest.raises(OSError):
         read_period(f.fileno())
-    assert sample(10, path) == {}
+    assert sample(lambda: 10, path) == {}
     path.write_text(json.dumps({"stamp_ns": 10, "period": period}))
-    assert sample(10, path) == {SENSOR: 4480}
-    assert sample(9, path) == sample(MAX_AGE_NS + 11, path) == {}
+    assert sample(lambda: 10, path) == {SENSOR: 4480}
+    assert sample(lambda: 9, path) == sample(lambda: MAX_AGE_NS + 11, path) == {}
 
 
 def test_nvml_tachometer() -> None:

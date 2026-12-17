@@ -13,15 +13,16 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 from oasis_drivers.system.asus_f3ka import sample
 from oasis_drivers.system.nvidia_fans import gpu_fans
 
 
-def linux_fans(now_ns: int) -> dict[str, float]:
+def linux_fans(clock_ns: Callable[[], int]) -> dict[str, float]:
     """Combine hwmon, an optional board-specific reader and NVML."""
-    return {**tachometers(), **sample(now_ns), **gpu_fans()}
+    return {**tachometers(), **sample(clock_ns), **gpu_fans()}
 
 
 def tachometers(root: Path = Path("/sys/class/hwmon")) -> dict[str, float]:

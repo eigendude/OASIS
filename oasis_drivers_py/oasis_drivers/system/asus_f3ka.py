@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -44,11 +45,11 @@ def rpm(period: int) -> int:
     return value
 
 
-def sample(now_ns: int, path: Path = SAMPLE) -> dict[str, float]:
+def sample(clock_ns: Callable[[], int], path: Path = SAMPLE) -> dict[str, float]:
     """Return a live tachometer reading or omit this sensor."""
     try:
         row: dict[str, int] = json.loads(path.read_text())
-        if 0 <= now_ns - row["stamp_ns"] <= MAX_AGE_NS:
+        if 0 <= clock_ns() - row["stamp_ns"] <= MAX_AGE_NS:
             return {SENSOR: float(rpm(row["period"]))}
     except (KeyError, OSError, TypeError, ValueError):
         pass

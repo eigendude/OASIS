@@ -55,9 +55,7 @@ class Room(Node):
     def fan_sample(self) -> None:
         try:
             readings: dict[str, float] = (
-                read_fan_rpm()
-                if sys.platform == "darwin"
-                else linux_fans(time.time_ns())
+                read_fan_rpm() if sys.platform == "darwin" else linux_fans(time.time_ns)
             )
         except (ValueError, OSError, AttributeError):
             readings = {}
