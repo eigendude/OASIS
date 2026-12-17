@@ -239,7 +239,7 @@ def _purpose(line: str, experiment: str) -> str:
         if os.environ.get("OASIS_TRAIN_CURVE") == "apex":
             prefix = "apex-v1 at-y560 until-y555 forward-only approach-22s"
         if os.environ.get("OASIS_TRAIN_CURVE") == "barrier":
-            prefix = "barrier-v1 at-1089-1095 rejoin-1124 forward-only"
+            prefix = "barrier-v2 at-1089-1095 rejoin-1124 or-1121-1130 advance-16 forward-only"
         if os.environ.get("OASIS_TRAIN_CURVE") == "final":
             prefix = "final-turn-v1 at-1608-1612 rejoin-1626 approach-11s"
         if os.environ.get("OASIS_TRAIN_CURVE") in ("release", "bend", "final-release"):

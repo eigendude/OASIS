@@ -90,6 +90,83 @@ class BendWatch:
         )
 
 
+def bend_stop(result: dict[str, Any]) -> bool:
+    """Identify an eligible outcome only. Require separate load and pose evidence."""
+    roles = result.get("roles", {})
+    if (
+        set(roles) != {"test", "supervise"}
+        or result.get("parked")
+        or not result.get("released")
+        or result.get("needs_nudge")
+    ):
+        return False
+    reasons = {r.get("reason") for r in roles.values()}
+    return all(r.get("zero") for r in roles.values()) and (
+        (
+            "bend_no_progress" in reasons
+            and reasons <= {"bend_no_progress", "withdraw", "cancel"}
+        )
+        or (
+            str(result.get("attempt", "")).startswith("r")
+            and reasons == {"route_progress_uncertain"}
+        )
+    )
+
+
+def bend_body(m: dict[str, Any], *, resting: bool) -> tuple[int, int, float, float]:
+    x, y, score, tag = m["x"], m["y"], m["match"], m["tag"]
+    if not (
+        resting
+        and m.get("landmark") == "return-bend"
+        and type(x) is int
+        and type(y) is int
+        and 1295 <= x <= 1301
+        and abs(y - 579) <= 3
+        and 0.9 <= score <= 1
+        and 0.90 <= tag <= 1
+    ):
+        raise ValueError("need registered return bend")
+    return x, y, score, tag
+
+
+def barrier_stop(result: dict[str, Any]) -> bool:
+    """Two released, matching observer interruptions in the return sector."""
+    roles = result.get("roles", {})
+    return bool(
+        set(roles) == {"test", "supervise"}
+        and result.get("released")
+        and not result.get("parked")
+        and not result.get("needs_nudge")
+        and all(
+            r.get("zero")
+            and r.get("segment") == 3
+            and r.get("bridge_interruption") is False
+            and r.get("failure_class") == "technical"
+            and r.get("reason") == "gap:/oasis/megapegasus/input"
+            and r.get("returns_ns") == []
+            for r in roles.values()
+        )
+    )
+
+
+def barrier_body(m: dict[str, Any], *, resting: bool) -> tuple[int, int, float, float]:
+    """L65 and L90 cross this registered part of the return straight."""
+    x, y, score, rival = m["barrier"]
+    tag = m["tag"]
+    if not (
+        type(x) is int
+        and type(y) is int
+        and all(type(v) in (int, float) for v in (score, rival, tag))
+        and (1121 <= x <= 1130 if resting else 1116 <= x <= 1154)
+        and abs(y - (619 - 0.19 * (x - 1092))) <= 3
+        and (0.86 if resting else 0.8) <= score <= 1
+        and -1 <= rival <= score - 0.10
+        and 0.90 <= tag <= 1
+    ):
+        raise ValueError("Uncertain return-straight landmark")
+    return x, y, score, tag
+
+
 def spacecraft_stop(result: dict[str, Any]) -> bool:
     """Only a released, co-witnessed outbound observation fault can rejoin."""
     roles = result.get("roles", {})
@@ -188,7 +265,10 @@ class WallReturn(Flying):
             stamp, crc = m["stamp_ns"], m["fingerprint"]
             if obsolete_exposure(stamp, self.stamp, wall):
                 return ""
-            if self.spacecraft:
+            if self.barrier and "barrier" in m:
+                x, y, score, tag = barrier_body(m, resting=not self.launched)
+                m = dict(m, landmark="yellow-barrier")
+            elif self.spacecraft:
                 x, y, score, tag = outbound_body(m, resting=not self.launched)
             else:
                 x, y = m["x"], m["y"]
@@ -284,7 +364,13 @@ class WallReturn(Flying):
         elif (
             (self.crossover and 812 <= x <= 816 and score >= 0.92)
             or (self.apex and x == 560 and abs(y - 1519) <= 1 and score >= 0.93)
-            or (self.barrier and 1089 <= x <= 1095 and score >= 0.92)
+            or (
+                self.barrier
+                and (
+                    (1089 <= x <= 1095 and score >= 0.92)
+                    or ("barrier" in m and 1121 <= x <= 1130)
+                )
+            )
             or (self.last_turn and 1608 <= x <= 1612 and score >= 0.88)
             or self.spacecraft
             or (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
@@ -328,6 +414,8 @@ class WallReturn(Flying):
             self.required_px = 690 - self.anchor if self.mission else 40
             if self.bend:
                 self.required_px = (1124 if self.barrier else 1314) - self.anchor
+                if self.barrier and self.anchor >= 1121:
+                    self.required_px = 16
             if self.crossover:
                 self.required_px = 831 - self.anchor
             if self.apex:
@@ -582,7 +670,7 @@ class BarrierReturn(WallReturn):
     bend = True
 
     def launch(self, now: int) -> str:
-        if not 1089 <= self.current <= 1095:
+        if not (1089 <= self.current <= 1095 or 1121 <= self.current <= 1130):
             return "barrier_unverified"
         return super().launch(now)
 

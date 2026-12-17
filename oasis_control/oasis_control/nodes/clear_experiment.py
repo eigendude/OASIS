@@ -583,8 +583,8 @@ class Participant:
                         self.role.stop(issue)
                 if (
                     isinstance(track, (StationMission, OutboundReturn))
-                    and not self.stopped
-                ):
+                    or (isinstance(track, BarrierReturn) and track.exit_time)
+                ) and not self.stopped:
                     if (
                         track.active
                         and track.view.away

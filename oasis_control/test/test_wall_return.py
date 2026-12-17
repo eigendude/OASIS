@@ -104,6 +104,8 @@ class Wall(Flight):
                     landmark="yellow-barrier",
                     y=round(619 - 0.19 * (self.x - 1092)) + self.offset,
                 )
+                if getattr(self, "straight", False):
+                    payload["barrier"] = [self.x, payload["y"], 0.888, 0.43]
             if self.plan.last_turn:
                 payload.update(landmark="final-turn", y=501 + self.offset)
             if self.plan.spacecraft:
@@ -693,11 +695,13 @@ def test_reacquire_wall_before_start(supervisor: bool, interrupt: str) -> None:
 
 @pytest.mark.parametrize("supervisor", [True, False])
 @pytest.mark.parametrize("case", ["exit", "lost", "stall", "wrong_way", "no_shift"])
-def test_yellow_barrier(supervisor: bool, case: str) -> None:
+@pytest.mark.parametrize("start", [1092, 1121, 1126, 1130])
+def test_yellow_barrier(supervisor: bool, case: str, start: int) -> None:
     t = Wall(supervisor)
     t.plan = BarrierReturn("camera", "hall")
     t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
-    t.x = 1092
+    t.x = start
+    setattr(t, "straight", start > 1100)
     t.start()
     t.currents(0.1, 0.145)
     for i in range(90):
@@ -706,7 +710,9 @@ def test_yellow_barrier(supervisor: bool, case: str) -> None:
             t.offset = 6
         if case == "wrong_way":
             t.x -= 2
-        if case in ("exit", "no_shift") and t.x < 1124:
+        if case in ("exit", "no_shift") and t.x < (
+            start + 16 if start > 1100 else 1124
+        ):
             t.x += 2
         if t.plan.exit_time and case == "no_shift":
             t.currents(0.145, 0.105)
@@ -866,3 +872,53 @@ def test_spacecraft_requires_a_unique_registered_return() -> None:
     ):
         with pytest.raises(ValueError):
             outbound_body({"outbound": sample}, resting=True)
+
+
+def test_return_straight_disputes() -> None:
+    from oasis_control.train.wall import barrier_body
+
+    for point in [
+        [1126, 612, 0.89, 0.85],
+        [1126, 603, 0.89, 0.25],
+        [1147, 609, 0.89, 0.22],
+        [1126, 612, 0.76, 0.13],
+    ]:
+        with pytest.raises(ValueError):
+            barrier_body({"barrier": point, "tag": 0.93}, resting=True)
+
+
+def test_loaded_bend_reentry_evidence() -> None:
+    from oasis_control.train.wall import bend_body
+    from oasis_control.train.wall import bend_stop
+
+    observation = {
+        "landmark": "return-bend",
+        "x": 1298,
+        "y": 579,
+        "match": 0.97,
+        "tag": 0.976,
+    }
+    assert bend_body(observation, resting=True)[0] == 1298
+    for invalid in (
+        {"x": 1294},
+        {"y": 591},
+        {"match": 0.5},
+        {"tag": 0.3},
+        {"landmark": "other"},
+    ):
+        with pytest.raises(ValueError):
+            bend_body(dict(observation, **invalid), resting=True)
+    stop = {"reason": "route_progress_uncertain", "zero": True}
+    result = {
+        "attempt": "r75",
+        "released": True,
+        "roles": {"test": stop, "supervise": stop},
+    }
+    assert bend_stop(result)
+    for failure in (
+        {"released": False},
+        {"needs_nudge": True},
+        {"attempt": "l75"},
+        {"roles": {"test": stop, "supervise": {"reason": "estop", "zero": True}}},
+    ):
+        assert not bend_stop(dict(result, **failure))
