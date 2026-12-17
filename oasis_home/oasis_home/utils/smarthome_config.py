@@ -40,6 +40,7 @@ class SmarthomeConfig:
     ############################################################################
 
     HOME_ASSISTANT_ID: str = "homeassistant"
+    WIFI_SYSTEM_ID: str = "router"
 
     # The zone ID used for the Kinect V2 camera
     KINECT_V2_ZONE_ID: str = "hallway"

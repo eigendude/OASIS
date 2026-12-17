@@ -34,6 +34,7 @@ import rclpy.service
 from builtin_interfaces.msg import Time as TimeMsg
 
 from oasis_home.nodes.router_wifi_reporter import RouterWifiReporter
+from oasis_home.utils.smarthome_config import SmarthomeConfig
 from oasis_msgs.msg import RGB as RGBMsg
 from oasis_msgs.msg import Plug as PlugMsg
 from oasis_msgs.msg import PowerMode as PowerModeMsg
@@ -143,8 +144,11 @@ class HassMqttBridgeNode(rclpy.node.Node):
         router: str = self.declare_parameter(
             "wifi_router", os.environ.get("OASIS_WIFI_ROUTER", "")
         ).value
+        wifi_system_id: str = self.declare_parameter(
+            "wifi_system_id", SmarthomeConfig.WIFI_SYSTEM_ID
+        ).value
         self._wifi: RouterWifiReporter | None = (
-            RouterWifiReporter(self, router) if router else None
+            RouterWifiReporter(self, router, wifi_system_id) if router else None
         )
         self.get_logger().info("Home Assistant bridge initialized")
 

@@ -1,14 +1,15 @@
 # Router Wi-Fi telemetry
 
 The OASIS Home Assistant bridge can collect Wi-Fi statistics from an ASUS
-router with the Broadcom `wl` utility. The bridge polls the router over SSH
-every 30 seconds and publishes a timestamped `diagnostic_msgs/msg/DiagnosticArray`
-on `/oasis/homeassistant/wifi`. Each poll enumerates the current radios, their
-BSS interfaces, and associated clients. All queries run on the serving channel.
+router with the Broadcom `wl` utility. Every 30 seconds a worker polls the
+router over SSH on the serving channels. The bridge publishes one
+`oasis_msgs/msg/Wifi` snapshot on `/oasis/router/wifi`. Subscribers using
+`diagnostic_msgs/msg/DiagnosticArray` on `/oasis/homeassistant/wifi` need to
+change both the topic and the message type.
 
 ## Enable on the Home Assistant host
 
-Build and install the updated `oasis_home` package in your usual OASIS workspace.
+Build and install `oasis_msgs` and `oasis_home` in your OASIS workspace.
 Choose an SSH destination (for example, an existing alias named `oasis-router`).
 The account running `oasis_home.service` needs a working SSH identity and a
 verified known-hosts entry for this destination. You can check the account with
@@ -32,22 +33,43 @@ Restart the service and read a report from a shell with OASIS sourced.
 
 ```sh
 sudo systemctl restart oasis_home.service
-ros2 topic echo /oasis/homeassistant/wifi --once
+ros2 topic type /oasis/router/wifi
+ros2 topic echo /oasis/router/wifi --once --full-length
 ```
 
-For a foreground launch, set the same environment variable before running
-`ros2 launch oasis_home home_launch.py`. An empty destination disables polling.
+For a foreground launch, set the same environment variable or specify the
+bridge's `wifi_router` parameter. An empty SSH destination disables polling.
+The separate `wifi_system_id` launch argument sets the bridge parameter of
+the same name. It defaults to `router` and selects `/oasis/<wifi_system_id>/wifi`.
+For example, this publishes on `/oasis/upstairs/wifi` without moving the plug
+or RGB topics.
 
-## Read a report
+```sh
+OASIS_WIFI_ROUTER=oasis-router ros2 launch oasis_home home_launch.py wifi_system_id:=upstairs
+```
 
-- `wifi/radio/<radio>` includes the channel specification, total busy percentage,
-  in-BSS, other-BSS, transmit airtime percentages and noise floor (dBm).
-  The weekday and ISO local time use the Home Assistant host's timezone.
-- `wifi/bss/<radio>/<interface>` gives the count of currently associated clients
-  on that interface. A successful empty association list has count zero.
-- `wifi/station/<radio>/<interface>/<MAC>` includes signal strength (dBm),
-  the most recent TX and RX PHY rates (kbps), unicast TX and data RX byte
-  counters, TX retries, and retry-exhausted packets when the driver supplies
-  them. TX and RX are relative to the router. Counters can reset on reassociation.
-- An SSH failure produces an error status for the router. An unreadable radio,
-  BSS, or station produces an error on that entry. Subsequent polls retry.
+## Read a snapshot
+
+`header.stamp` is the ROS publication time. The polling host supplies
+`local_time` (ISO 8601 with UTC offset) and `local_weekday` once per poll.
+`system_id` identifies the logical router and `router` gives its SSH destination.
+
+- Each entry in `radios` has a radio name, channel specification, busy,
+  in-BSS, other-BSS and transmit airtime percentages, and noise in dBm.
+- Each radio's `interfaces` contains the primary and virtual BSS interfaces.
+  When the interface's `error` is empty, `associated_clients` is the number of
+  entries in `clients`. Zero means the query succeeded and nobody is connected.
+  A nonempty interface error means the count is unknown.
+- Each client has a MAC address, smoothed RSSI in dBm, last TX and RX PHY
+  rates in kbps, unicast TX and data RX byte counters, TX retries and packets
+  that exhausted retries. TX and RX are relative to the router. The 64-bit
+  counters can reset on reassociation.
+
+Check the corresponding `has_*` flag before reading a radio or client
+measurement. For example, `has_tx_retries` distinguishes zero retries from
+an unavailable counter. An empty `chanspec` means the channel is unavailable.
+
+A failed SSH poll sets the snapshot's `error` and leaves `radios` empty.
+Individual query failures set `error` on the affected record. A failed
+channel query can still have readable interfaces, and a client whose
+statistics failed still counts as associated. The next poll retries.
