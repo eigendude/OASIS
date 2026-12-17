@@ -58,6 +58,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     pyobjc-framework-Cocoa \
     pyserial \
     semver \
+    'sounddevice~=0.5' \
     'git+https://github.com/eigendude/pymata-express@master#egg=pymata-express' \
     telemetrix-aio \
     tox

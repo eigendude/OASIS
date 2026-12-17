@@ -97,6 +97,7 @@ setuptools.setup(
     install_requires=[
         "psutil",
         "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
+        "sounddevice~=0.5; sys_platform == 'darwin'",
         "pyserial",
         "setuptools",
         "telemetrix-aio",

@@ -237,6 +237,18 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
         call.kwargs["executable"] != "avfoundation_camera"
         for call in standalone.call_args_list
     )
+    for executable in ("room_observer", "microphone"):
+        launches: list[Mapping[str, Any]] = [
+            item.kwargs
+            for item in standalone.call_args_list
+            if item.kwargs["executable"] == executable
+        ]
+        assert len(launches) == 1 and launches[0]["respawn"]
+        if executable == "microphone":
+            assert launches[0]["parameters"][0]["card"] == "CoreAudio:MacBook"
+            assert launches[0]["remappings"] == [("microphone", "macbook/microphone")]
+        else:
+            assert launches[0]["arguments"][0] == "macbook"
     container.assert_called_once()
     host: Mapping[str, Any] = container.call_args.kwargs
     assert host["namespace"] == "oasis"

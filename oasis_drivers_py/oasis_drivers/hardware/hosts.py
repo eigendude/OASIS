@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 
+from oasis_drivers.audio.core_audio import CARD as MACBOOK_MIC
 from oasis_drivers.hardware.config import AhrsConfig
 from oasis_drivers.hardware.config import AhrsMountingConfig
 from oasis_drivers.hardware.config import AvFoundationConfig
@@ -197,6 +198,7 @@ def get_host_hardware_config(
         )
     if host_id == "macbook":
         return HostHardwareConfig(
+            microphone_card=MACBOOK_MIC,
             cameras=(
                 CameraConfig(
                     implementation=CameraImplementation.AVFOUNDATION,
@@ -205,7 +207,7 @@ def get_host_hardware_config(
                     jpeg_quality=80,
                     avfoundation=AvFoundationConfig(),
                 ),
-            )
+            ),
         )
 
     if host_id == "nas":

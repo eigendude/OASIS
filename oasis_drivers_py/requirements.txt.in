@@ -2,4 +2,5 @@ psutil
 pyobjc-framework-Cocoa; sys_platform == "darwin"
 git+https://github.com/eigendude/pymata-express@master#egg=pymata-express
 pyserial
+sounddevice~=0.5; sys_platform == "darwin"
 telemetrix-aio
