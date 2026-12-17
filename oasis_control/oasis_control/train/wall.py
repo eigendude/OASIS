@@ -90,6 +90,33 @@ class BendWatch:
         )
 
 
+def early_bend_taper(result: dict[str, Any], records: list[dict[str, Any]]) -> bool:
+    """Allow one revised profile only after a witnessed premature reduction."""
+    roles = result.get("roles", {})
+    if (
+        set(roles) != {"test", "supervise"}
+        or result.get("parked")
+        or not result.get("released")
+        or result.get("needs_nudge")
+        or not all(
+            r.get("zero") and r.get("reason") == "forward_no_progress"
+            for r in roles.values()
+        )
+    ):
+        return False
+    spans = [
+        (r.get("phase"), r.get("wall_x", 0))
+        for r in records
+        if r.get("event") == "sequence"
+        and r.get("phase") in ("curve_rest", "curve_load", "curve_taper", "wall_exit")
+    ]
+    return bool(
+        [phase for phase, _ in spans] == ["curve_rest", "curve_load", "curve_taper"]
+        and all(type(x) is int and 1270 <= x <= 1295 for _, x in spans)
+        and 6 <= spans[-1][1] - spans[0][1] <= 12
+    )
+
+
 def bend_stop(result: dict[str, Any]) -> bool:
     """Identify an eligible outcome only. Require separate load and pose evidence."""
     roles = result.get("roles", {})
@@ -120,7 +147,7 @@ def bend_body(m: dict[str, Any], *, resting: bool) -> tuple[int, int, float, flo
         and m.get("landmark") == "return-bend"
         and type(x) is int
         and type(y) is int
-        and 1295 <= x <= 1301
+        and 1295 <= x <= 1305
         and abs(y - 579) <= 3
         and 0.9 <= score <= 1
         and 0.90 <= tag <= 1
@@ -374,7 +401,7 @@ class WallReturn(Flying):
             or (self.last_turn and 1608 <= x <= 1612 and score >= 0.88)
             or self.spacecraft
             or (self.outbound and 1412 <= x <= 1416 and score >= 0.90)
-            or (self.bend and 1295 <= x <= 1301)
+            or (self.bend and 1295 <= x <= 1305)
             or 1007 <= x <= 1017
             or (not self.apex and 541 <= x <= 551)
             or inside
@@ -435,6 +462,12 @@ class WallReturn(Flying):
         if self.apex:
             self.events[-1]["wall_axis"] = "y"
         return ""
+
+    def _ready_to_taper(self, now: int) -> bool:
+        return (
+            self.high_water >= (5 if self.apex else 6)
+            or now - self.began >= BREAKAWAY_NS
+        )
 
     @property
     def climb_v(self) -> float:
@@ -538,10 +571,7 @@ class WallReturn(Flying):
             self.curve_load
             and not self.front_start
             and not self.taper
-            and (
-                self.high_water >= (5 if self.apex else 6)
-                or now - self.began >= BREAKAWAY_NS
-            )
+            and (self._ready_to_taper(now))
         ):
             self.taper = now
             self._enter("curve_taper", now)
@@ -724,7 +754,7 @@ class CurveReturn(WallReturn):
             1608 <= self.current <= 1612
             if self.last_turn
             else (
-                1295 <= self.current <= 1301
+                1295 <= self.current <= 1305
                 if self.bend
                 else 668 <= self.current <= 674
             )
@@ -839,6 +869,12 @@ class BendReturn(CurveReturn):
     """One release from the return bend independently registered by Hallway."""
 
     bend = True
+
+    def _ready_to_taper(self, now: int) -> bool:
+        # R76 broke away at x1288, then stalled after the early reduction.
+        # Require the same fresh, witnessed exit as the route handoff.
+        # expired() still applies the progress and absolute deadlines.
+        return self.current >= 1314 and self.advances >= 4 and now < self.fresh_until
 
 
 class FinalTurnRelease(CurveReturn):

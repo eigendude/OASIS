@@ -247,7 +247,7 @@ def _purpose(line: str, experiment: str) -> str:
 
             prefix = f"wall-v3 at-668-674 back-once {REVERSE} until-6 max-25"
             if os.environ["OASIS_TRAIN_CURVE"] == "bend":
-                prefix = f"bend-v1 at-1295-1301 back-once {REVERSE} until-6 max-25 rejoin-1314"
+                prefix = f"bend-v2 at-1295-1305 carry-until-1314 progress-250ms-after-3750ms max-4750ms back-once {REVERSE} until-6 max-25 rejoin-1314"
             if os.environ["OASIS_TRAIN_CURVE"] == "final-release":
                 prefix = f"final-release-v1 at-1608-1612 back-once {REVERSE} until-6 min-x1589 rejoin-1626 approach-11s"
         return f"{prefix} clear forward 1 {FORWARD} {RUN_V} loaded-curve {CURVE_V} {BREAKAWAY_NS} {RETURN_NS} {line}"

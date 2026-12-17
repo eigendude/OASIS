@@ -421,7 +421,7 @@ def test_signed_curve_relief(supervisor: bool, case: str, route: str) -> None:
         "camera", "hall"
     )
     t.role = Clearance(supervisor, DRIVER, SUPERVISOR, t.now, t.plan)
-    t.x = 1610 if last else 1298 if bend else 671
+    t.x = 1610 if last else 1303 if bend else 671
     t.place()
     t.status.update(phase="confirmed")
     t.frame()
@@ -464,7 +464,7 @@ def test_signed_curve_relief(supervisor: bool, case: str, route: str) -> None:
         assert t.role.reason and not t.plan.forward
         return
     for x in (
-        [1608, 1606, 1603] if last else [1296, 1294, 1291] if bend else [669, 667, 664]
+        [1608, 1606, 1603] if last else [1301, 1299, 1296] if bend else [669, 667, 664]
     ):
         t.x = x
         t.frame()
@@ -519,6 +519,8 @@ def test_signed_curve_relief(supervisor: bool, case: str, route: str) -> None:
         if last
         else range(1291, 1318, 3) if bend else range(664, 693, 3)
     ):
+        if bend:
+            assert t.plan.target == 2.95
         t.x = x
         req = t.plan.target
         t.status.update(requested_voltage=req, limited_voltage=req)
