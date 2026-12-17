@@ -299,12 +299,64 @@ class Handoff:
             return False
         return True
 
+    def operator_check(
+        self, prior: Path, study: Path, epoch: str, first_ns: int
+    ) -> None:
+        """Bind a human observation to one released alarm and one new study."""
+        plan = json.loads((study / "plan.json").read_text())
+        report = plan["operator_motion"]
+        verdict = json.loads((prior / "mission-result.json").read_text())
+        issued = report["reported_ns"]
+        attempts = (study / "attempts").read_text().split()
+        if not (
+            len(attempts) == 1
+            and (prior.parent / attempts[0] / "queue-ticket").read_text().split()
+            == [study.name, "none"]
+            and plan["motor"] == self.evidence.motor == "01"
+            and self.evidence.source == "paired_feeders"
+            and type(issued) is int
+            and self.evidence.stamp_ns < issued < first_ns
+            and report["after"] == verdict["attempt"] == prior.name
+            and verdict["released"] is True
+            and not verdict["needs_nudge"]
+            and (prior / "epoch").read_text().strip() == self.epoch
+            and (prior / "post-idle.epoch").read_text().strip() == epoch
+            and self.epoch != epoch
+        ):
+            raise ValueError("Operator observation unrelated to held pickup")
+        for role in ("test", "supervise"):
+            result = verdict["roles"][role]
+            if not (result["zero"] is True and result["reason"] == "pickup_loss"):
+                raise ValueError("Unresolved prior stop")
+            records = [
+                json.loads(line)
+                for line in (prior / (role + ".log")).read_text().splitlines()
+                if line.startswith("{")
+            ]
+            final = records[-1]
+            if not (
+                final["event"] == "finished"
+                and final["reason"] == "pickup_loss"
+                and final["zero_requested"]
+                and final["measured_near_zero"]
+                and self.evidence.stamp_ns < final["received_ns"] < issued
+                and any(
+                    e["event"] == "pickup_evidence"
+                    and e["source"] == self.evidence.source
+                    and e["motor"] == self.evidence.motor
+                    and abs(e["scan_ns"] - self.evidence.stamp_ns) < FRESH_NS
+                    for e in records
+                )
+            ):
+                raise ValueError("Unverified pickup stop before operator report")
+
     def repositioned(
         self,
         frames: list[dict[str, Any]],
         wall: int,
         *,
         same_pose: bool = False,
+        operator: tuple[Path, Path] | None = None,
         evidence_root: Path | None = None,
         epoch: str = "",
     ) -> float:
@@ -315,6 +367,8 @@ class Handoff:
             raise ValueError("No comparable pickup pose")
         stamps = [m["stamp_ns"] for m in frames]
         positions = [m["mm"] for m in frames]
+        if operator:
+            self.operator_check(*operator, epoch, stamps[0])
         if not (
             self.evidence.stamp_ns < stamps[0]
             and stamps[-1] - stamps[0] >= 2_000_000_000
@@ -336,7 +390,8 @@ class Handoff:
                 max(abs(x - self.rear_mm) for x in positions) <= 2
                 if same_pose
                 else (
-                    min(abs(x - self.rear_mm) for x in positions) >= 15
+                    operator is not None
+                    or min(abs(x - self.rear_mm) for x in positions) >= 15
                     or (
                         evidence_root is not None
                         and self.witnessed_shift(evidence_root, epoch, frames)

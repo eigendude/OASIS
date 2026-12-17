@@ -354,6 +354,7 @@ def issue_lap(
     pace: Pace | None = None,
     reseated: list[dict[str, Any]] | None = None,
     recheck: Path | None = None,
+    operator: tuple[Path, Path] | None = None,
 ) -> None:
     """Publish a bounded plan before enabling the pinned clients."""
     if grant.mode == "live":
@@ -394,7 +395,9 @@ def issue_lap(
     # A stale frame must leave the pickup hold and the idle epoch intact.
     prior: Handoff | None = None
     hold = root / "pickup.hold"
-    if recheck is not None and not (
+    if operator is not None and (recheck is not None or not hold.is_file()):
+        raise ValueError("Expected one held alarm")
+    if (operator is not None or recheck is not None) and not (
         grant.mode == "live" and reseated and pace and pace.motor == "01" and park_after
     ):
         raise ValueError("Recheck requires a live Motor 01 study")
@@ -416,6 +419,7 @@ def issue_lap(
             reseated,
             time.time_ns(),
             same_pose=recheck is not None,
+            operator=operator,
             evidence_root=root if pace and pace.motor == "01" and park_after else None,
             epoch=grant.epoch,
         )
@@ -426,6 +430,9 @@ def issue_lap(
             mission.chmod(0o600)
             output.write(plan)
     if prior is not None:
+        if operator is not None:
+            with path.with_suffix(".operator-motion").open("x") as report:
+                report.write((operator[1] / "plan.json").read_text())
         if recheck is not None:
             with path.with_suffix(".recheck").open("x") as note:
                 note.write(prior.epoch)

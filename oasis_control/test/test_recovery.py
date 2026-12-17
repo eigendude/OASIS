@@ -282,3 +282,108 @@ def test_small_reseat_needs_correlated_flow_and_epoch(tmp_path: Path) -> None:
     ):
         path.write_text(json.dumps(dict(d, **change)))
         assert not h.witnessed_shift(tmp_path, epoch, frames)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "stale",
+        "other",
+        "old",
+        "unreleased",
+        "repeat",
+        "intervention",
+        "new_epoch",
+        "no_report",
+    ],
+)
+def test_operator_witnessed_drive(tmp_path: Path, fault: str) -> None:
+    tmp_path.chmod(0o700)
+    now = time.time_ns()
+    scan = now - 9_000_000_000
+    prior, study, current = (tmp_path / n for n in ("l95", "q" + "a" * 16, "l96"))
+    for folder in (prior, study, current):
+        folder.mkdir()
+    h = Handoff("1" * 32, 49.6, Loss(scan, "01", "paired_feeders", 0.106, 0.058))
+    h.block(tmp_path)
+    g = Grant("2" * 32, 90, "live", "3" * 32, "4" * 32, "5" * 32, "covered", True)
+    (prior / "epoch").write_text(h.epoch)
+    (prior / "post-idle.epoch").write_text(
+        "f" * 32 if fault == "new_epoch" else g.epoch
+    )
+    (current / "queue-ticket").write_text(study.name + " none")
+    (study / "attempts").write_text("l96\nl97" if fault == "repeat" else "l96")
+    report = {
+        "after": "l94" if fault == "other" else prior.name,
+        "reported_ns": scan if fault == "old" else scan + 1_000_000_000,
+    }
+    (study / "plan.json").write_text(
+        json.dumps({"operator_motion": report, "motor": "01"})
+    )
+    roles = {}
+    for name in ("test", "supervise"):
+        reason = (
+            "manual_takeover"
+            if fault == "intervention" and name == "test"
+            else "pickup_loss"
+        )
+        roles[name] = {"zero": True, "reason": reason}
+        events = [
+            {
+                "event": "pickup_evidence",
+                "scan_ns": scan,
+                "motor": "01",
+                "source": "paired_feeders",
+            },
+            {
+                "event": "finished",
+                "reason": reason,
+                "zero_requested": True,
+                "measured_near_zero": True,
+                "received_ns": scan + 500_000_000,
+            },
+        ]
+        (prior / (name + ".log")).write_text("\n".join(map(json.dumps, events)))
+    verdict = {
+        "attempt": prior.name,
+        "released": fault != "unreleased",
+        "needs_nudge": False,
+        "roles": roles,
+    }
+    (prior / "mission-result.json").write_text(json.dumps(verdict))
+    frames = [
+        {
+            "stamp_ns": now - i * 66666667 - (300000000 if fault == "stale" else 0),
+            "rail_version": 1,
+            "mm": 49.6,
+            "x": 431,
+            "exit_mm": -110.0,
+        }
+        for i in range(32, -1, -1)
+    ]
+
+    def admit() -> None:
+        issue_lap(
+            tmp_path,
+            g,
+            20,
+            experiment="flying",
+            park_after=2,
+            pace=Pace("01", 0, 2627, 2627, 0, 0),
+            reseated=frames,
+            operator=None if fault == "no_report" else (prior, study),
+        )
+
+    if fault:
+        with pytest.raises(ValueError):
+            admit()
+        assert Handoff.read(tmp_path) == h
+        assert not (tmp_path / (g.epoch + ".pending")).exists()
+    else:
+        admit()
+        assert not (tmp_path / "pickup.hold").exists()
+        assert (tmp_path / (g.epoch + ".previous-loss")).is_file()
+        assert (tmp_path / (g.epoch + ".operator-motion")).is_file()
+        with pytest.raises((FileExistsError, ValueError)):
+            admit()
