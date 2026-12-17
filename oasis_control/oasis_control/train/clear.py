@@ -21,6 +21,7 @@ from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.traction.output import MOTOR_EPSILON
 from oasis_control.train import topics
 from oasis_control.train.falcon import FalconArcReturn
+from oasis_control.train.flying import Flying
 from oasis_control.train.initialization import SETTLE_SECONDS
 from oasis_control.train.initialization import ZERO_VOLTS
 from oasis_control.train.mission import StationMission
@@ -660,6 +661,13 @@ class Clearance:
         reason: str = self.plan.observe(
             s, self.inputs.visible, self.inputs.stamps[topics.CHECKERBOARD], now, wall
         )
+        if (
+            not reason
+            and not self.reason
+            and isinstance(self.plan, Flying)
+            and self.plan.drive
+        ):
+            reason = self.plan.drive.update(self.plan, s, now, wall)
         if reason:
             self.stop(reason)
         if before != self.plan.target:

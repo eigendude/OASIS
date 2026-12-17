@@ -172,7 +172,11 @@ class FalconReturn(WallReturn):
             self.curve_load
             and not self.front_start
             and not self.taper
-            and (self._launch_progress() or now - self.began >= BREAKAWAY_NS)
+            and (
+                self._launch_progress()
+                or (not self.drive and now - self.began >= BREAKAWAY_NS)
+            )
+            and (not self.drive or (self.view.approach and now < self.fresh_until))
         ):
             self.taper = now
             self._enter("curve_taper", now)
@@ -545,6 +549,17 @@ class FrontReturn(FalconArcReturn):
         if (
             self.reduced
             and slow
+            and (
+                not self.drive
+                or (
+                    self.speed is not None
+                    and self.speed > 0
+                    and len(self.samples_mm) >= 3
+                    and self.samples_mm[-3][1]
+                    > self.samples_mm[-2][1]
+                    > self.samples_mm[-1][1]
+                )
+            )
             and not self.restored
             and (
                 self.view.x > 400
@@ -570,6 +585,7 @@ class FrontReturn(FalconArcReturn):
             not self.reduced
             and steady
             and self._launch_progress()
+            and (not self.drive or self.view.x <= 430)
             and (not self.restored or (not self.step_at and self.view.x <= 430))
         ):
             self.taper = now

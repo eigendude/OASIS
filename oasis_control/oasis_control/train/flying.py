@@ -19,6 +19,7 @@ from oasis_control.train.coverage import Coverage
 from oasis_control.train.cruise import RECOVERY_NS
 from oasis_control.train.cruise import CruiseProgress
 from oasis_control.train.cruise import open_segment
+from oasis_control.train.drive import RouteDrive
 from oasis_control.train.lap import LAP_NS
 from oasis_control.train.lap import RUN_V
 from oasis_control.train.lap import SECOND
@@ -204,6 +205,7 @@ class Flying(Lap):
         self.mission: bool = bool(park_after)
         if pace:
             pace.validate_returns(park_after)
+        self.drive: RouteDrive | None = None
         self.pace = pace
         self.rolling_v = pace.initial / 1000 if pace else RUN_V
         self.next_v = self.rolling_v
@@ -244,7 +246,7 @@ class Flying(Lap):
     def target(self) -> float:
         if self.braking and not self.hold:
             return FORWARD
-        if self.departed and not self.hold and self.pace:
+        if self.departed and not self.hold and (self.pace or self.drive):
             return self.rolling_v
         return super().target
 
@@ -256,16 +258,20 @@ class Flying(Lap):
         return super().goal
 
     def _allowed(self, request: float) -> bool:
-        if self.pace and self.departed:
+        if (self.pace or self.drive) and self.departed:
             return request in (0, FORWARD, self.rolling_v, self.prior_v)
         return super()._allowed(request)
 
     def _pace_sample(self, interval: int | None) -> None:
         assert self.pace
+        # A temporary climb setting is not next lap's baseline.
+        base = self.rolling_v
+        if self.drive and self.drive.trial == self.trial and self.drive.base:
+            base = self.drive.base
         event = self.events[-1]
         event.update(
             motor=self.pace.motor,
-            cruise_v=self.rolling_v,
+            cruise_v=base,
             pace_lpm=self.pace.target / 1000 or None,
         )
         if interval is None:
@@ -274,11 +280,11 @@ class Flying(Lap):
             # Exit after each scored interval at the next setting. The first
             # interval through that change is kept but never scored.
             event["transition"] = self.count % 2 == 1
-            updated = self.rolling_v
+            updated = base
             if self.count < self.required and self.count % 2 == 0:
                 updated = self.pace.steps[self.count // 2 - 1] / 1000
         else:
-            updated = self.pace.update(round(1000 * self.rolling_v), interval) / 1000
+            updated = self.pace.update(round(1000 * base), interval) / 1000
         event.update(observed_lpm=60e9 / interval, estimate_v=updated)
         # The last arrival is already slowing to park. Never re-accelerate it.
         if self.count < self.required:

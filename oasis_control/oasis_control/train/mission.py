@@ -16,6 +16,7 @@ from typing import Any
 
 from oasis_control.train import topics
 from oasis_control.train.bridge_load import Feeder
+from oasis_control.train.drive import COUNTS
 from oasis_control.train.flying import PARK_MAX
 from oasis_control.train.flying import Flying
 from oasis_control.train.initialization import ZERO_VOLTS
@@ -90,10 +91,17 @@ class StationMission(Flying):
             and self.view.plan
             and not self.view.away
             and now < self.view.until
-            and 450 < self.view.x <= PARK_MAX
+            and (
+                450 < self.view.x <= PARK_MAX
+                or (
+                    self.drive
+                    and self.drive.launch_count >= int(FORWARD * COUNTS)
+                    and 385 <= self.view.x <= PARK_MAX
+                )
+            )
             and self.progress < PROGRESS_MM
             and s["requested_voltage"] == FORWARD
-            and s["ramped_voltage"] >= 1.9
+            and s["ramped_voltage"] >= (1.7 if self.drive else 1.9)
             and s["measured_voltage"] >= 1.5
             and 0 <= wall - stamp < FRESH_NS
             and station >= 0.14
@@ -117,7 +125,7 @@ class StationMission(Flying):
                     "far_a": far,
                     "target_v": RUN_V,
                     "prior_progress_mm": self.progress,
-                    "adjustment": "early cruise at loaded parking edge",
+                    "adjustment": "early cruise under witnessed launch load",
                 }
             )
         self.load_stamp = stamp

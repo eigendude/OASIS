@@ -464,6 +464,13 @@ class WallReturn(Flying):
         return ""
 
     def _ready_to_taper(self, now: int) -> bool:
+        if self.drive:
+            return (
+                self.advances >= 4
+                and self.high_water >= self.required_px
+                and now < self.fresh_until
+                and now - self.last_advance < FRESH_NS
+            )
         return (
             self.high_water >= (5 if self.apex else 6)
             or now - self.began >= BREAKAWAY_NS

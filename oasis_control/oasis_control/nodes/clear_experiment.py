@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
+import json
 import os
 import re
 import signal
@@ -57,6 +59,8 @@ from oasis_control.train.clear import Clearance
 from oasis_control.train.clear import Request
 from oasis_control.train.delivery import DecisionTrace
 from oasis_control.train.delivery import pending_control
+from oasis_control.train.drive import Profile
+from oasis_control.train.drive import RouteDrive
 from oasis_control.train.falcon import FALCON
 from oasis_control.train.falcon import FalconArcReturn
 from oasis_control.train.falcon import FalconReturn
@@ -172,6 +176,14 @@ class Participant:
         self.release_x = 0
         token = os.getenv("OASIS_TRAIN_PACE", "")
         self.pace = Pace.parse(token) if token else None
+        self.drive_profile: Profile | None = None
+        if digest := os.getenv("OASIS_DRIVE_SHA256"):
+            if self.motors != ("01",) or experiment not in ("wall_return", "flying"):
+                raise ValueError("Wrong motor or plan for route profile")
+            blob: bytes = Path(os.environ["OASIS_DRIVE_PROFILE"]).read_bytes()
+            if hashlib.sha256(blob).hexdigest() != digest:
+                raise ValueError("Drive profile changed before standby")
+            self.drive_profile = Profile(json.loads(blob))
         if self.pace:
             self.pace.validate_returns(park_after)
         if self.pace and self.motors != (self.pace.motor,):
@@ -575,6 +587,12 @@ class Participant:
                 return
             if topic == WALL:
                 track = self.role.plan
+                if isinstance(track, Flying) and track.drive and not self.stopped:
+                    try:
+                        match: dict[str, Any] = json.loads(data["data"])
+                    except (ValueError, TypeError):
+                        match = {}
+                    track.drive.view.observe(writer, match, source, wall)
                 if isinstance(track, StationMission) and not self.stopped:
                     track.coverage.hallway(writer, data["data"], source, wall, now)
                 if isinstance(track, WallReturn) and not self.stopped:
@@ -972,6 +990,8 @@ class Participant:
             plan = Campaign(fields[5], self.entry)
         elif reposition:
             plan = RoundTrip(self.batch, fields[5])
+        if isinstance(plan, Flying) and self.drive_profile:
+            plan.drive = RouteDrive(self.drive_profile)
         reseat_mm = None
         if local and self.mode == "live":
             if (
