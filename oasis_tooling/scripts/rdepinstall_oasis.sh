@@ -43,6 +43,8 @@ trap 'rm -f "${numpy_constraint}"' EXIT
 python3 -c 'import numpy; print(f"numpy=={numpy.__version__}")' > "${numpy_constraint}"
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # FLAC command for studies and libFLAC for live microphone packets
+  brew install --formula flac
   python3 -m pip install --upgrade \
     --constraint "${numpy_constraint}" \
     black \
@@ -79,6 +81,9 @@ APT_PACKAGES=(
   # Needed for resolving hostnames for WoL
   avahi-daemon
   avahi-utils
+
+  # The FLAC command also pulls in the native libFLAC runtime
+  flac
 
   # Python dependencies
   python3-psutil
