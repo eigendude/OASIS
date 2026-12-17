@@ -98,6 +98,10 @@ rosidl_generate_interfaces(
     msg/UsbDevice.msg
     msg/Vibration.msg
     msg/Wheel.msg
+    msg/Wifi.msg
+    msg/WifiClient.msg
+    msg/WifiInterface.msg
+    msg/WifiRadio.msg
     srv/AnalogRead.srv
     srv/CaptureInput.srv
     srv/ConfigureEffect.srv
