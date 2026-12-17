@@ -280,6 +280,14 @@ def generate_launch_description() -> LaunchDescription:
             ],
         )
 
+        PerceptionDescriptions.add_image_rectifier(
+            composable_nodes,
+            ["station"],
+            input_resolution="sd",
+            image_transport="raw",
+            publish_standard=False,
+        )
+
         # Checkerboard detection
         PerceptionDescriptions.add_checkerboard_detector(
             composable_nodes,
@@ -347,6 +355,30 @@ def generate_launch_description() -> LaunchDescription:
             output_transports=("raw", "compressed"),
         )
 
+        # SD registered color uses the depth grid. Use the separate RGB
+        # downscaler and its own camera model for the display projections.
+        framed_previews: list[str] = []
+        for resolution in ("hd", "qhd", "sd"):
+            for source in (
+                ("image_color",)
+                if resolution == "sd"
+                else ("image_color", "image_mono")
+            ):
+                PerceptionDescriptions.add_image_rectifier(
+                    composable_nodes,
+                    [ZONE_ID],
+                    input_resolution=resolution,
+                    image_transport="raw",
+                    input_topic=source,
+                    camera_info=(
+                        "color_camera_info" if resolution == "sd" else "camera_info"
+                    ),
+                    publish_standard=False,
+                )
+                framed_previews.extend(
+                    f"{resolution}/{source}_rect_{mode}" for mode in ("crop", "full")
+                )
+
         preview_topics: list[str] = [
             f"{resolution}/{image}"
             for resolution in ("hd", "qhd")
@@ -376,7 +408,11 @@ def generate_launch_description() -> LaunchDescription:
                 name="hallway_preview",
                 # Intel VAAPI requires at least 128 rows for HEVC
                 parameters=[
-                    {"topics": preview_topics, "enable_video": True, "max_height": 128}
+                    {
+                        "topics": preview_topics + framed_previews,
+                        "enable_video": True,
+                        "max_height": 128,
+                    }
                 ],
             )
         )

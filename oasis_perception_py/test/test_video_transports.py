@@ -57,7 +57,14 @@ def test_falcon_video_transport(stream: str) -> None:
         codec: str = "hevc" if stream == "h265" else "h264"
         assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
 
-    assert len(requests) == 12
+    assert len(requests) == 14
+    assert {
+        r.node_namespace
+        for r in requests
+        if r.plugin_name == "oasis_perception::ImageRectifier"
+    } == {"/oasis/falcon/hd", "/oasis/falcon/sd"}
+    assert sum(r.plugin_name == "image_proc::RectifyNode" for r in requests) == 2
+
     pose = next(
         request for request in requests if request.node_name == "pose_landmarker_falcon"
     )
@@ -91,8 +98,9 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
         launch()
     nodes: list[ComposableNode] = container.call_args.args[2]
     scaler: Any
+    rectifier: Any
     detector: Any
-    scaler, detector = [
+    scaler, rectifier, detector = [
         get_composable_node_load_request(node, LaunchContext()) for node in nodes
     ]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
@@ -103,6 +111,9 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     assert (
         "station/camera_info:=station/image_raw/h264/camera_info" in scaler.remap_rules
     )
+    assert rectifier.node_namespace == "/oasis/station/sd"
+    assert rectifier.plugin_name == "oasis_perception::ImageRectifier"
+    assert list(rectifier.remap_rules) == ["image:=image_raw"]
     assert detector.node_name == "checkerboard_detector_station"
     assert "image:=station/sd/image_raw" in detector.remap_rules
     for topic in ("checkerboard_status", "checkerboard_detection"):

@@ -94,6 +94,19 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
         if request.plugin_name == "oasis_perception::ImagePreviewPublisher"
     )
     assert preview.node_namespace == "/oasis/hallway"
+    topics: set[str] = set(
+        next(
+            p.value.string_array_value for p in preview.parameters if p.name == "topics"
+        )
+    )
+    assert {
+        f"{res}/image_{channel}_rect_{mode}"
+        for res in ("hd", "qhd", "sd")
+        for channel in ("color", "mono")
+        for mode in ("crop", "full")
+        if res != "sd" or channel == "color"
+    } <= topics
+    assert "sd/image_mono_rect_full" not in topics
     assert preview.node_name == "hallway_preview"
     assert any(
         p.name == "enable_video" and p.value.bool_value for p in preview.parameters
@@ -186,8 +199,23 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         p.name == "publish_native_color" and p.value.bool_value
         for p in bridge.parameters
     )
-    assert len(requests) == 11
+    rectifiers: list[Any] = [
+        r for r in requests if r.plugin_name == "oasis_perception::ImageRectifier"
+    ]
+    assert len(rectifiers) == 5
+    sd: Any = next(r for r in rectifiers if r.node_namespace == "/oasis/hallway/sd")
+    assert list(sd.remap_rules) == [
+        "image:=image_color",
+        "camera_info:=color_camera_info",
+    ]
+    assert len(requests) == 16
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
+        *{
+            f"/oasis/hallway/{res}/rectify_hallway_{res}_image_{channel}"
+            for res in ("hd", "qhd", "sd")
+            for channel in ("color", "mono")
+            if res != "sd" or channel == "color"
+        },
         "/oasis/kinect2_bridge_hallway",
         "/oasis/apriltag_detector_hallway",
         "/oasis/hallway/hd/image_annotator",
