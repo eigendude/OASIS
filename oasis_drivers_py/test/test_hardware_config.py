@@ -86,7 +86,7 @@ def test_v4l2_hosts_use_the_default_video_device(host_id: str) -> None:
 
 @pytest.mark.parametrize(
     ("hostname", "camera_zones"),
-    [("bar", []), ("cinder", []), ("station", ["station"])],
+    [("bar", []), ("cinder", []), ("station", [])],
 )
 def test_driver_launch_respects_camera_zones(
     monkeypatch: pytest.MonkeyPatch, hostname: str, camera_zones: list[str]
@@ -102,6 +102,35 @@ def test_driver_launch_respects_camera_zones(
     generate()
 
     assert [call.args[3] for call in add_camera.call_args_list] == camera_zones
+
+
+@pytest.mark.parametrize("role", ["camera", "bridge", "unknown"])
+def test_station_driver_ownership(monkeypatch: pytest.MonkeyPatch, role: str) -> None:
+    monkeypatch.setattr(SmarthomeConfig, "HOSTNAME", "station")
+    monkeypatch.setenv("OASIS_STATION_DRIVER", role)
+    launch: Path = Path(__file__).parents[1] / "launch"
+    with (
+        patch.object(DriverNodes, "add_mcu") as mcu,
+        patch.object(DriverNodes, "add_camera") as camera,
+    ):
+        runpy.run_path(str(launch / "drivers_launch.py"))[
+            "generate_launch_description"
+        ]()
+        mcu.assert_not_called()
+        camera.assert_not_called()
+        generate: Callable[[], LaunchDescription] = runpy.run_path(
+            str(launch / "station_launch.py")
+        )["generate_launch_description"]
+        if role == "unknown":
+            with pytest.raises(ValueError):
+                generate()
+        else:
+            generate()
+        assert mcu.call_count == int(role == "bridge")
+        assert camera.call_count == int(role == "camera")
+        monkeypatch.setattr(SmarthomeConfig, "HOSTNAME", "bar")
+        with pytest.raises(RuntimeError):
+            generate()
 
 
 def test_nas_has_kinect_v2_camera_without_storing_deployment_zone() -> None:

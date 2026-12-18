@@ -80,6 +80,7 @@ setuptools.setup(
             os.path.join("share", PACKAGE_NAME),
             [
                 "launch/drivers_launch.py",
+                "launch/station_launch.py",
                 "launch/ups_launch.py",
             ],
         ),

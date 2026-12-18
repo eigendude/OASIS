@@ -200,7 +200,7 @@ class DriverDescriptions:
     @staticmethod
     def add_room_observer(ld: LaunchDescription, host_id: str) -> None:
         # Output telemetry is optional and independent of SMC fan reads
-        helper: Path = Path.home() / ".local/state/oasis/train-acoustics/room-audio"
+        helper: Path = Path.home() / ".local/state/oasis/room-observer/room-audio"
         arguments: list[str] = [host_id]
         if helper.is_file() and os.access(helper, os.X_OK):
             arguments.extend(["--core-audio", str(helper)])

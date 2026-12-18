@@ -9,6 +9,7 @@
 ################################################################################
 
 import queue
+import socket
 from datetime import datetime
 from typing import Callable
 from typing import Tuple
@@ -27,6 +28,7 @@ from oasis_drivers.mcu.mcu_readings import AnalogReadingSample
 from oasis_drivers.mcu.mcu_readings import DigitalReadingSample
 from oasis_drivers.ros.mcu_reading_messages import make_analog_reading_msg
 from oasis_drivers.ros.mcu_reading_messages import make_digital_reading_msg
+from oasis_drivers.serial.serial_owner import claim_serial_port
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
 from oasis_msgs.msg import AVRConstants as AVRConstantsMsg
 from oasis_msgs.msg import CPUFanSpeed as CPUFanSpeedMsg
@@ -97,6 +99,7 @@ class FirmataBridgeNode(rclpy.node.Node, FirmataCallback):
 
         # Initialize members
         com_port: str = str(self.get_parameter(PARAM_COM_PORT).value)
+        self._serial_owner: socket.socket | None = claim_serial_port(com_port)
         self._bridge = FirmataBridge(self, com_port)
 
         # Guard condition and queue for dispatching callbacks onto the ROS thread

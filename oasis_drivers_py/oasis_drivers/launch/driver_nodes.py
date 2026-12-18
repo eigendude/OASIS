@@ -16,13 +16,41 @@ from launch_ros.descriptions import ComposableNode
 from oasis_drivers.hardware.config import AhrsConfig
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.config import CameraImplementation
+from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.config import MCUConfig
 from oasis_drivers.hardware.config import MCUImplementation
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions as Drivers
 from oasis_drivers.launch.mcu_descriptions import MCUDescriptions as MCU
+from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
 class DriverNodes:
+    @staticmethod
+    def add_cameras(
+        ld: LaunchDescription, config: SmarthomeConfig, hardware: HostHardwareConfig
+    ) -> None:
+        camera_composable_nodes: list[ComposableNode] = []
+        if config.ZONE_ID in config.CAMERA_ZONES:
+            for camera in hardware.cameras:
+                # The perception service owns the Kinect and its consumers together
+                if camera.implementation is CameraImplementation.KINECT_V2:
+                    continue
+                DriverNodes.add_camera(
+                    ld,
+                    camera_composable_nodes,
+                    camera,
+                    config.ZONE_ID,
+                    config.KINECT_V2_ZONE_ID,
+                )
+
+        Drivers.add_driver_components(
+            ld,
+            config.HOST_ID,
+            camera_composable_nodes,
+            log_level="info",
+            container_name=f"camera_container_{config.HOST_ID}",
+        )
+
     @staticmethod
     def add_camera(
         ld: LaunchDescription,

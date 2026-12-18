@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -40,6 +41,7 @@ from oasis_drivers.ros.mcu_reading_messages import make_analog_reading_msg
 from oasis_drivers.ros.mcu_reading_messages import make_analog_readings_msg
 from oasis_drivers.ros.mcu_reading_messages import make_digital_reading_msg
 from oasis_drivers.ros.ros_translator import RosTranslator
+from oasis_drivers.serial.serial_owner import claim_serial_port
 from oasis_drivers.telemetrix.command_gate import TelemetrixCommandGate
 from oasis_drivers.telemetrix.motor_window import MotorWindow
 from oasis_drivers.telemetrix.motor_window import writer_id
@@ -181,6 +183,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
         # Initialize members
         self._com_port: str = str(self.get_parameter(PARAM_COM_PORT).value)
+        # Hold ownership even while the bridge reconnects
+        self._serial_owner: socket.socket | None = claim_serial_port(self._com_port)
         configured_cache_path: str = str(self.get_parameter(PARAM_CACHE_PATH).value)
         ping_period_s: float = float(self.get_parameter(PARAM_PING_PERIOD_S).value)
         self._ping_timeout_s: float = float(

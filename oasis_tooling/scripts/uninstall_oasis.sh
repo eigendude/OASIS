@@ -60,6 +60,12 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
       echo "Uninstalling ${SERVICE_FILE}"
 
+      if [[ "${SERVICE_FILE}" == "oasis_drivers@.service" ]]; then
+        for instance in camera bridge; do
+          sudo rm -f "${SYSTEMD_SERVICE_DIRECTORY}/multi-user.target.wants/oasis_drivers@${instance}.service"
+        done
+      fi
+
       # Disable systemd service/timer
       sudo rm -f "${SYSTEMD_SERVICE_DIRECTORY}/multi-user.target.wants/${SERVICE_FILE}"
       sudo rm -f "${SYSTEMD_SERVICE_DIRECTORY}/timers.target.wants/${TIMER_FILE}"

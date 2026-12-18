@@ -241,6 +241,10 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       # Get timer filename
       TIMER_FILE="$(basename -- "${SYSTEMD_TIMER}")"
 
+      if [[ "${SERVICE_FILE}" == "oasis_drivers@.service" && "${HOSTNAME}" != station ]]; then
+        continue
+      fi
+
       # Install systemd service
       echo "Installing ${SERVICE_FILE}"
       sudo install -m 0644 "${SYSTEMD_SERVICE}" "${SYSTEMD_SERVICE_DIRECTORY}"
@@ -298,7 +302,12 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
         fi
       else
         # Otherwise enable the service (unless it's a template unit)
-        if [[ "${SERVICE_FILE}" == *@.service ]]; then
+        if [[ "${SERVICE_FILE}" == "oasis_drivers@.service" ]]; then
+          if [[ "${HOSTNAME}" == station ]]; then
+            sudo systemctl enable oasis_drivers@camera.service
+            sudo systemctl enable oasis_drivers@bridge.service
+          fi
+        elif [[ "${SERVICE_FILE}" == *@.service ]]; then
           echo "Skipping template unit ${SERVICE_FILE}"
         else
           echo "Enabling ${SERVICE_FILE}"
