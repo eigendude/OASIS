@@ -18,7 +18,7 @@ writer. A dropped trace row or dead recorder also ended the run.
 
 ### Evidence at each decision
 
-| Evidence | Use and limit in control v14 |
+| Evidence | Use and limit in control v15 |
 |---|---|
 | Demand and calculated PWM | The adapter checks the qualified bin and float conversion. A trace or ROS message records intent. A scored PWM labels the requested setting. Physical D5 count remains inferred. |
 | Serial, MCU and timer | The bridge checks command age, continuity and ownership. A serial write measures transport. The current firmware supplies no acknowledgment of parser receipt, D4 level, Timer0 configuration or watchdog expiry. |
@@ -38,17 +38,66 @@ rail contacts or motion. No firmware change is needed for signed response.
 The estimator uses the demand curve only when measured volts agree.
 It leaves `Response.applied` unknown. Zero allows ±50 mV. For forward
 drive the consistency band is 88–96% of calculated bin-center voltage.
-After a responding nonzero setting, a change also needs a signed shift
-of at least 13 mV. Overlapping bands and noise can conceal a small count
-error. These tests detect incompatible response, without identifying a
-unique timer setting or qualifying a new speed.
+A compatible scan can support continued driving. A new setting needs
+sustained evidence. [Motion](../oasis_control/oasis_control/train/control.py)
+compares a nonzero change with the median of up to nine preceding compatible
+scans. [Step](../oasis_control/oasis_control/train/electrical.py) requires
+the correct sign and the larger of five ADC bins (67.175 mV) and half the
+expected loaded change (0.92 × the change of bin centers). Adjacent groups
+of nine at fixed demand in the 14 recordings below shifted by up to four
+bins (53.74 mV), with per-run 99th percentiles at most three. The half-step
+threshold requires a response proportional to larger requests. Neither
+threshold is a confidence interval. Tiny steps may be unresolvable.
+Supply or load changes that imitate a persistent voltage step remain
+indistinguishable without independent evidence. Never claim a timer count.
 
-An inconsistent sample breaks steady credit immediately. [Motion](../oasis_control/oasis_control/train/control.py)
-holds at zero on a mismatch lasting 250 ms once four filter constants
-plus 250 ms have elapsed since the change (544.12 ms total allowance).
-Reverse voltage below −50 mV, over-limit voltage, alarms and lost required
-feedback have their own checks. The allowance never extends the command
-watchdog. A new measurement interval needs a fresh settled response.
+Require at least three distinct compatible source times spanning four tap
+constants (294.12 ms). Keep the baseline test active for the whole setting.
+A mismatch lasting 250 ms stops drive after the 544.12 ms onset allowance.
+A new command that still has no coherent response after another 294.12 ms
+also stops. Reverse rail below −50 mV, over-limit voltage, alarms, input
+expiry and watchdog enforcement stay independent. An increase waits for
+current matching inputs, settled response and loaded feeders below both
+the suspect threshold and the next setting's limit.
+
+### Source-time scoring on v15
+
+At `12a9091e` a live dip cleared the pending electrical window before the
+camera watermark reached an earlier crossing. Now a bounded ordered list
+retains rail scans, pairs, changes and qualification events. Each crossing
+consumes records through its own interpolated exposure. Otherwise the
+cursor trails the optical watermark by one bracket span. A conflicting
+or incompatible observation breaks the chain at its source time. Gaps
+of 250 ms lose coverage. Live safety never waits for historical scoring.
+A relaunch clears optical arming when the cursor reaches the new launch.
+A released owner can drain delayed observations without issuing decisions.
+
+The [regressions](../oasis_control/test/test_station_scoring.py) use
+the production adapter, a synthetic plant, voltage-only observations
+and the +40 mm plane. These are **simulation** results.
+
+| Case | v14 | v15 |
+|---|---|---|
+| Clean 59, edges 40.57635, 80.25135 and 119.92635 s | 64 at 126.00 s | Same two 39.675 s intervals and change time |
+| 2.486 V at 122.00 s | One false exclusion, 64 at 247.05 s, 121.05 s and 3.0518 extra circuits, no zero | No false exclusion, extra time, extra circuit or zero |
+| Same dip at dispatch | Live confidence needed | Both laps retained, 64 at 126.35 s after settling |
+| Stuck at 59 or 64 with one positive ADC bin | Two false 64 laps and two false 68 laps across the two tests | Zero false laps, protective zero after 550 ms in each test |
+
+The stuck tests use overlapping 25–49 s bounds. The voltage excursions
+were 2.713883 → 2.727318 V and 2.901974 → 2.915409 V, each reverting
+on the next scan. All 30 ordered transitions among 55, 59, 64, 68, 72 and
+75 cover unchanged output, one-bin noise, nominal response, slower settling,
+35 mV supply variation, loss of feedback and reversion. The upper settings
+are synthetic. No operating envelope follows from the tests.
+
+Injections on the last tick before and first tick after each of the three
+edges matched when delivered in order or reordered by 150 ms. A bad last
+scan before an edge leaves the edge unqualified. After an edge the prior
+interval survives. Interrupting a required interval cost 41.70–121.05 s
+to earn a new consecutive pair. Dropping just that scan and image cost
+0–50 ms where coverage remained. Longer gaps across each crossing were
+tested separately. See `matrix.csv`, `baseline.log`, `corrected.log`
+and `variation.log` under `~/.local/state/oasis/motor01-scoring` on the Mac.
 
 Replaying the real ADC callback for fixed +40 mm intervals on L47, L48,
 L65, L67 and L80 gave 2,209 complete scans at 0.88583–0.95000 of the

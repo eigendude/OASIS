@@ -1,6 +1,6 @@
 # Motor 01 commissioning · Station · 18 December 2026
 
-**Control v14 runs without a pin sampler. No powered dispatch.** Station
+**Control v15 runs without a pin sampler. No powered dispatch.** Station
 uses measured signed A3/A4, paired feeder current and registered images.
 The conductor owns the only motor writer. A fresh command remains necessary
 for every renewal. The bridge and firmware watchdog paths are unchanged.
@@ -9,40 +9,88 @@ acknowledgment. The current physical gates are listed below.
 
 ## Live admission on 18 December
 
-At 14:01:15 PST the control-only transaction installed OASIS `07f81137`.
-The 132 control source files matched the Mac digest `ad16e8af93a7` and
-the installed Python modules matched the build inputs. The 407-entry
-manifest passed. Control stopped at 14:00:48.735 and initialized at
-14:01:08.309. Camera v13, bridge v12 and telemetry v12 continued running.
-The retained Uno did not require an open, reset or firmware change.
+Control v15 runs `447c53f3` including the [source-time fixes](train-control.md#source-time-scoring-on-v15)
+in `e30cb188`. The detached control-only replacement completed at 14:40:29
+PST. The release matched all 408 manifest entries. The 45.715 s transaction
+included 17.658 s from stop to initialization. The retained Uno session,
+camera v13, bridge v12 and telemetry v12 stayed in place.
 
-In six read-only previews each for `check` and `study`, all 12 saw a
-single connected writer, neutral controller, no stop or alarm, idle
-duty, fresh electrical zero, paired meters and visible rear. Maximum
-ages were 110.16 ms at the ADC, 104.46 ms for paired current and 551.23
-ms for vision. A second subscriber verified 293 registered views at
-+65.64 to +66.01 mm, 900 neutral pad reports, 359 zero rail reports,
-184 zero conductor reports with clear fault counters and 191 good
-same-stamp pairs at median 113.31 / 56.65 mA. A0 stayed saturated.
+Six partial check and six unconfigured study previews used the live
+writer at idle. All passed the sensor, neutral, endpoint and stop checks.
+Maximum owner ages were 120.14 ms at the ADC, 156.34 ms for paired current
+and 897.09 ms for vision. A separate survey resolved all 291 exposures
+at +65.64 to +66.01 mm and saw 987 neutral pad reports, 381 zero rail
+readings, 200 idle reports and 199 healthy pairs at median 111.13 mA
+Station and 56.29 mA far. A0 remained saturated. Some ADC messages reached
+that separate subscriber as late as 340.53 ms. Its callback ages do not
+measure owner deadlines. A 30 s direct follow-up took 601 owner samples,
+all idle at zero with a connected endpoint. Maximum ADC, paired current
+and image ages were 108.54, 92.02 and 217.73 ms respectively.
 
-All twelve unconfigured previews reported two issues. Line numbers refer to
-`07f81137`. Physical evidence behind each check is separate from the
-conditions the software can evaluate.
+In the isolated DDS and pseudo-terminal test 79 active writes among 645
+matched (64 at 57 and 15 at 59). Maximum decision to terminal was 55.750 ms.
+The largest active renewal gap was 98.620 ms. The last active write
+before forced owner loss preceded the replacement owner's first zero by
+6.560 s. The simulated watchdog
+expired. The recorder recovered, manual priority and missing feedback
+stopped separate trials, and B persisted through owner replacement.
+No measured hardware cutoff time follows from this test.
 
-| Failed predicate | Available evidence | Evidence still needed and reason |
-|---|---|---|
-| [Current clearance, motor01.py 411–412](../oasis_control/oasis_control/nodes/motor01.py#L411-L412) | Valid local request time, neutral input, stationary boxcar and zero differential. No clearance asserted. | Establish the installed motor, protected route including the drop, available exposure, independent stop across both feeds and actual loss-of-command and manual handoff behavior. A camera pose cannot establish these. This is a condition of a powered dispatch, separate from software deployment. |
-| [Qualified profile, motor01.py 431–438](../oasis_control/oasis_control/nodes/motor01.py#L431-L438) | No physical profile installed. The historical 57 intervals support a candidate starting request. They provide no safe stall or thermal budget. | For either operation the [common checks, commission.py 99–125](../oasis_control/oasis_control/train/commission.py#L99-L125) need independently bounded voltage, feeder and suspect-load limits, maximum duration, breakaway, exposure and current-squared budget. These must cover stopping and observation delay. The [idle load check, motor01.py 439–447](../oasis_control/oasis_control/nodes/motor01.py#L439-L447) cannot be qualified against an unknown ceiling. |
+Raw logs are at `~/.local/state/oasis/motor01-scoring` on the Mac and
+`~/.local/state/oasis/motor01-commission/scoring` on Station.
 
-For [check, lines 126–149](../oasis_control/oasis_control/train/commission.py#L126-L149)
-one bounded starting request suffices. A lower rolling test is optional.
-For [study, lines 151–200](../oasis_control/oasis_control/train/commission.py#L151-L200)
-the absent profile also leaves through drive, speeds, acceleration,
-drift, recovery, non-aliasing lap bounds, peak margins, braking scatter,
-approach and parking limits unresolved. The first ladder needs 55 and
-59. These downstream fields were unevaluated on the missing profile.
-They are not prerequisites to the first bounded check.
+### First bounded check
 
+Use the [partial check request](motor01-check.partial.json) with
+`motor01 check --preview --profile PATH`. It cannot start the motor.
+The [owner](../oasis_control/oasis_control/nodes/motor01.py#L429-L465)
+checks request clearance separately from measured faults. A missing
+profile or clearance is a request omission. The five null limits below
+prevent constructing a run and comparing idle load with a qualified cap.
+[Check](../oasis_control/oasis_control/train/commission.py#L99-L176)
+needs no speed ladder, lap, rolling test, brake fit or parking result.
+
+The Mac archive under `~/Datasets/Train/reports/phase-3/motor-01/characterization/health`
+contains 19 forward ramp starts in `starts.csv`. First displacement
+took 1.3426–2.5016 s and confirmation took 1.4759–2.6349 s from first
+duty. L29 and L53 reached inferred 46 at first motion. At the first
+46 plateau their complete tap scans had a median 1.9884 V each.
+L65/L67 at 57 are rolling references. R42's 3.071 s was a separate
+apex recovery. None of these was a direct step from zero on today's
+consist. In particular the lower count cannot be assumed to climb.
+
+| Field | Evidence, use and smallest remaining check |
+|---|---|
+| `mode`, `motor` | `check`, requested 01. Verify fitted motor and consist identity before clearance. The panel alone does not encode either. |
+| `start`, `counts`, `roll` | One request at 46, no taper. All 19 historical 2.20 V targets map to this count. A protected shot must measure actual first motion and sustained travel. |
+| `max_volts` | 2.214 V is the lowest configured ceiling allowing the bin-center request for 46. Confirm rail polarity, gain and cutoff with a reference on a bounded load. This software ceiling cannot limit pulse voltage or certify a safe supply. |
+| `breakaway` | Candidate performance deadline 2.65 s, rounding the longest observed forward confirmation up to a 50 ms tick. Timing begins at response in the controller. Measure the direct step to two advances within independent protection. Shorten or omit the test if safe time is less. |
+| `max_amps` | Unset. Verify each feeder's scale with a known load and the independent current trip and delay across both paths. Set a conservative channel ceiling covering the actual motor, driver and wiring. A supply label and quiet RMS are insufficient. |
+| `suspect_a` | Unset. Measure normal start and loaded advance on the protected setup, with separate simultaneous RMS readings. Check the warning below the hard cap. Either channel at 160 mA missed 31 of 37 archived stationary windows. Treat a hidden jam as possible even below the warning. |
+| `exposure` | Unset. Establish a tolerable stationary interval from a verified motor rating or a current-limited load and temperature test with initial condition and cooling known. It must cover the chosen breakaway deadline. |
+| `max_a2_s` | Unset. Correlate the protected shot's two feeder RMS traces to a bounded motor load and heating limit. Integrate the larger squared RMS, reserve the stopping tail and debit prior attempts. Idle bias and split current preclude inferring winding heat from a lap. |
+| `seconds` | Unset. Measure worst-case loss-of-demand to inactive rail on the protected load. Bound total time by thermal headroom, contained travel and the longest safe blind stall, including communication and stopping delay. The 0.50 s software reserve covers only the nominal scheduling, dispatch and watchdog terms. |
+
+One instrumented protected load test can cover polarity, scales, loss
+of drive and independent cutoff. Verify real manual priority and B with
+motion prevented. Then use one contained, current-limited start within
+the resulting hard bounds to measure motion and loading. No need to
+cause an unprotected stall. Reuse measured calibration and limits for
+unchanged equipment, orientation, cooling and load. Recheck current
+pose, identity, route containment against **3 foot failure**, cutoff
+state and remaining exposure before dispatch. Never reuse a clearance.
+If no safe current-duration bound is established the check stays idle.
+
+A subsequent [study](../oasis_control/oasis_control/train/commission.py#L177)
+needs measured speeds, loaded through drive, acceleration, drift, retry
+budget, non-aliasing time bounds, peak margins, braking scatter, approach
+and parking limits. The first ladder requires only 55 and 59. None of
+those study inputs block the first check.
+
+### Earlier v14 admission
+
+The v14 build at `07f81137` passed all 12 sensor previews without a pin
+sampler. It lacked clearance and profiles.
 Two further **format-only** previews passed test fixtures via stdin,
 with the same live sensors and no clearance. Both built the controller
 and validated the adapter and idle load comparison. Only clearance
@@ -172,10 +220,9 @@ plus effective protection can avoid permanent temperature instrumentation.
    shutdown bounds for one shot before restoring traction.
    Do not require a measured lap, brake model or thermal curve to take that
    first observation.
-3. Choose **one** supported launch within those bounds. Inferred 57 has
-   the strongest nearby historical pace evidence (about 2.51 V loaded).
-   Allow for observed 3.071 s breakaway only if permitted by the independent
-   limits. Measure command time, rail rise, paired RMS, time to two advances,
+3. Use **one** bounded launch within those limits, starting with the
+   [partial request](#first-bounded-check) if the protected setup supports
+   it. Measure command time, rail rise, paired RMS, time to two advances,
    grade response and thermal change. Stop if unresolved. Loaded stationary
    behavior warrants checking drag or effort. Normal voltage with sustained
    near-idle pairs warrants a contact investigation. A single dip, sound
@@ -208,17 +255,17 @@ The release fixes ROS prefix order and checks imports and calibration.
 A relocated colcon setup previously added the same base via an extra
 build path. Checksums cover the install, launchers, unit overrides, PyAV
 and calibration. Check that the selected release matches the source.
-Control runs v14 with v12 as its compatible idle fallback. The camera
-runs v13 and the bridge and telemetry run v12. Reverting control to v12
-also reverts its admission model.
+Control runs v15 with v14 as its compatible idle fallback. The camera
+runs v13 and the bridge and telemetry run v12. Reverting control to v14
+restores the two scoring defects. Use the fallback only at idle.
 
 ```sh
 base="$HOME/.local/state/oasis/motor01-commission"
 run="$HOME/.local/state/oasis/motor01"
 scripts="$HOME/Documents/oasis/oasis_tooling/scripts/station"
 stage="$HOME/Documents/oasis/oasis_control/scripts/stage-motor01.sh"
-release="$base/stage/v14"
-fallback="$base/stage/v12"
+release="$base/stage/v15"
+fallback="$base/stage/v14"
 # For a new deployment, set release to an unused path before building
 ~/.local/bin/oasis-agent-run --emoji 🚉 --label Station --detach station-build \
   "$stage" "$release" "$fallback/cal" "$fallback/av"
