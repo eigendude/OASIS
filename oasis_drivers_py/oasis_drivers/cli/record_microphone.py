@@ -16,6 +16,7 @@ import argparse
 import ctypes as ct
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,9 @@ from oasis_drivers.audio.live_flac import RATE
 from oasis_drivers.audio.live_flac import WIDTH
 
 
-def record(session: Path, seconds: int) -> None:
+def record(
+    session: Path, seconds: int, monitor: Callable[[int, bytes], bool] | None = None
+) -> None:
     if seconds <= 0:
         raise ValueError("Expected a positive number of seconds")
     lib: Any = ct.CDLL("libasound.so.2")
@@ -74,6 +77,8 @@ def record(session: Path, seconds: int) -> None:
                         + "\n"
                     )
                     meta["frames"] += frames
+                    if monitor and not monitor(stamp, data):
+                        break
                 if now >= start + seconds:
                     break
             if not meta["frames"]:

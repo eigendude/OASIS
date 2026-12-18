@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Local Motor 01 commands. A stop needs only the standard library."""
+"""Station train commands. A stop needs only the standard library."""
 
 from __future__ import annotations
 
@@ -30,7 +30,32 @@ def directory() -> Path:
 
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "study", "status", "stop"))
+    parser.add_argument(
+        "action",
+        choices=(
+            "check",
+            "study",
+            "status",
+            "stop",
+            "observe",
+            "lap",
+            "return",
+            "drive",
+            "move",
+            "accelerate",
+            "park",
+        ),
+    )
+    parser.add_argument(
+        "amount", nargs="?", type=float, help="circuits, seconds or millimeters"
+    )
+    parser.add_argument(
+        "--motor", default="01", choices=[f"{n:02d}" for n in range(1, 10)]
+    )
+    parser.add_argument("--pwm", type=int)
+    parser.add_argument(
+        "--audio", action="store_true", help="include native Station microphone"
+    )
     parser.add_argument("--profile", type=Path)
     parser.add_argument(
         "--preview",
@@ -40,27 +65,42 @@ def main() -> None:
     parser.add_argument(
         "--clear",
         action="store_true",
-        help="Confirm Motor 01, clear route and available exposure budget",
+        help="Confirm selected motor, clear route and available exposure budget",
     )
     args: argparse.Namespace = parser.parse_args()
-    request: dict[str, Any] = {"action": args.action, "clear": args.clear}
-    if args.action in ("check", "study"):
+    root: Path = directory()
+    request: dict[str, Any] = {
+        "action": args.action,
+        "clear": args.clear,
+        "audio": args.audio,
+        "motor": args.motor,
+        "pwm": args.pwm,
+        "amount": args.amount if args.amount is not None else int(args.action == "lap"),
+    }
+    if (
+        args.action in ("drive", "observe", "move", "accelerate")
+        and args.amount is None
+    ):
+        parser.error("specify duration or distance")
+    if args.action in ("status", "stop", "observe"):
+        if args.preview or args.profile or args.pwm is not None:
+            parser.error("no motion profile for this operation")
+    else:
         if args.preview:
             request.update(action="preview", mode=args.action)
-        elif not args.profile or not args.clear:
-            parser.error("supply the measured profile and --clear")
-    elif args.preview:
-        parser.error("--preview requires check or study")
-    if args.profile and args.action in ("check", "study"):
-        # Validate the measured settings once, at the owner. No ROS
-        # environment, vision imports or numerical runtime on the client
+        elif not args.clear:
+            parser.error("supply current clearance with --clear")
+        name: str = args.action if args.action in ("check", "study") else "motion"
+        path: Path = args.profile or root / args.motor / f"{name}.json"
         try:
-            request["profile"] = json.loads(args.profile.read_text())
+            request["profile"] = json.loads(path.read_text())
             if len(json.dumps(request, allow_nan=False).encode()) > 16000:
                 parser.error("profile too large")
+        except FileNotFoundError:
+            if args.profile or not args.preview:
+                parser.error(f"missing profile {path}")
         except (OSError, ValueError) as exc:
             parser.error(f"invalid profile ({exc})")
-    root: Path = directory()
     if not (root / "control.sock").is_socket():
         parser.error("Station commissioning is inactive")
     with tempfile.TemporaryDirectory(dir=root) as folder, socket.socket(

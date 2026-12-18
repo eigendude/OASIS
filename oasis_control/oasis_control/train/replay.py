@@ -35,6 +35,8 @@ def decode(row: dict[str, Any]) -> Inputs:
         sample: dict[str, Any] | None = data.get(name)
         if sample:
             data[name] = Sample(**dict(sample, value=cls(**sample["value"])))
+    if data.get("audio"):
+        data["audio"] = Sample(**data["audio"])
     for key in ("views", "history"):
         data[key] = tuple(
             Sample(**dict(x, value=View(**x["value"]))) for x in data.get(key, ())

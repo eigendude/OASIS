@@ -390,3 +390,50 @@ def test_partial_check_lists_all_missing_limits(owner: StationRun) -> None:
     with pytest.raises(ValueError, match="missing fields"):
         owner.dispatch(dict(msg, action="check", clear=True), i)
     assert not owner.station.studying and not owner.manager.motor_duty_cycle
+
+
+def test_manual_observation_never_claims_writer(owner: StationRun) -> None:
+    i: Inputs = Inputs(12)
+    owner.dispatch({"action": "observe", "amount": 4}, i)
+    owner.step(i)
+    assert owner.manual and not owner.station.studying
+    owner.step(Inputs(17))
+    assert not owner.manual and not owner.station.studying
+    assert owner.state["phase"] == "observed"
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_native_pretrigger(owner: StationRun, present: bool) -> None:
+    from .test_train_objective import profile
+
+    now: float = 10
+    with patch.object(time, "monotonic", lambda: now), patch.object(
+        time, "time", lambda: now
+    ):
+        owner.offset = 0
+        i: Inputs = snapshot(owner, now, 0)
+        owner.dispatch(
+            {
+                "action": "accelerate",
+                "profile": profile(),
+                "clear": True,
+                "sent": now,
+                "amount": 50,
+            },
+            i,
+        )
+        for n in range(70):
+            now = 10 + n * 0.05
+            if present:
+                owner.writer.send(
+                    json.dumps(
+                        {"stamp": round((now - 0.02) * 1e9), "level": 0.02, "done": now}
+                    ).encode()
+                )
+            owner.step(snapshot(owner, now, 0))
+            if owner.manager.motor_duty_cycle or not owner.station.studying:
+                break
+        assert now >= 10.5
+        assert bool(owner.manager.motor_duty_cycle) == present
+        if not present:
+            assert owner.state["reason"] == "missing audio pre-trigger"

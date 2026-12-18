@@ -1,0 +1,183 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from oasis_control.train.commission import configure
+from oasis_control.train.observations import Rail
+from oasis_control.train.observations import Sample
+from oasis_control.train.observations import View
+from oasis_control.train.simulate import LENGTH
+from oasis_control.train.simulate import Plant
+
+
+def profile() -> dict[str, Any]:
+    return {
+        "motor": "01",
+        "mode": "motion",
+        "counts": [59, 38, 46],
+        "start": 59,
+        "max_volts": 3.7,
+        "max_amps": 0.35,
+        "suspect_a": 0.16,
+        "seconds": 450,
+        "max_a2_s": 12,
+        "exposure": 6.2,
+        "breakaway": 3.1,
+        "circuit": {"59": [30, 50, 1.6]},
+        "position": {
+            "59": {
+                "delay": 0.22,
+                "visible_to": -100,
+                "loss": 0.55,
+                "clear_to": -255,
+                "max_speed": 202,
+                "tolerance": 9,
+                "acceleration": 0.5,
+                "brake": 0.098,
+                "drift": 0.25,
+                "coast_spread": 0.04,
+                "verify": 3,
+            }
+        },
+        "speeds": {"38": 16, "46": 105, "59": 164},
+        "acceleration": 0.5,
+        "drift": 0.25,
+        "parking": {
+            "approach": 46,
+            "crawl": 38,
+            "brake": 0.12,
+            "coast_spread": 0.04,
+            "return_drive": True,
+            "goal": 50,
+            "tolerance": 15,
+            "verify": 5,
+            "approach_budget": 440,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "mode,amount",
+    [
+        ("lap", 1),
+        ("lap", 2),
+        ("return", 0),
+        ("park", 0),
+        ("drive", 4),
+        ("move", 10),
+        ("accelerate", 20),
+        ("move", 50),
+        ("move", 100),
+    ],
+)
+@pytest.mark.parametrize("lag", [0, 0.05, 0.1, 0.5, 1.5])
+def test_physical_objective(mode: str, amount: int, lag: float) -> None:
+    p = Plant()
+    params = profile()
+    if amount == 10:
+        params["position"]["59"]["tolerance"] = 6
+    a = configure(params, False, mode=mode, amount=amount).control
+    pending: list[Sample[View]] = []
+    for k in range(9200):
+        now = k * 0.05
+        i = p.advance(now)
+        delay = 0 if now < 0.5 else lag
+        assert i.view and i.rail
+        if k % 4 != 2:
+            pending.append(replace(i.view, received=now + delay, done=now + delay))
+        frames = tuple(f for f in pending if (f.done or 0) <= now)
+        pending = [f for f in pending if (f.done or 0) > now]
+        i = replace(
+            i, rail=replace(i.rail, value=Rail(None, p.volts)), view=None, views=frames
+        )
+        d = a.tick(i)
+        p.write(now, d.pwm)
+        if d.phase in ("hold", "parked"):
+            break
+    assert not p.count
+    travel = p.distance + 50
+    if mode == "lap":
+        assert (
+            d.reason == "circuit complete" and amount <= travel / LENGTH < amount + 0.05
+        )
+    elif mode == "return":
+        assert d.reason == "observed return" and (travel < LENGTH) == (lag < 0.5)
+    elif mode == "drive":
+        assert (
+            d.reason == "duration reached"
+            and now - a.motion.started == pytest.approx(amount)
+        )
+    elif mode == "park":
+        assert d.phase == "parked" and abs(travel - LENGTH) < 15
+    elif lag > 0.22 and amount >= 50:
+        assert d.reason == "lost positioning feedback"
+    elif d.reason == "distance outside tolerance":
+        assert abs(travel - amount) > params["position"]["59"]["tolerance"] - 4
+    else:
+        assert (
+            d.reason == "distance verified"
+            and abs(travel - amount) <= params["position"]["59"]["tolerance"] - 4
+        )
+
+
+@pytest.mark.parametrize(
+    "mode", ["check", "lap", "return", "drive", "move", "accelerate", "park", "study"]
+)
+def test_at_every_phase(mode: str) -> None:
+    from .test_motor01 import setup_check
+    from .test_motor01 import setup_study
+
+    data = (
+        setup_check()
+        if mode == "check"
+        else setup_study() if mode == "study" else profile()
+    )
+    run = configure(
+        data,
+        mode == "check",
+        mode=mode,
+        amount={"drive": 5, "move": 50, "accelerate": 50, "lap": 1}.get(mode, 0),
+    )
+    p = Plant()
+    from copy import deepcopy
+
+    phases: set[str] = set()
+    for k in range(3000):
+        i = p.advance(k * 0.05)
+        d = run.control.tick(i)
+        p.write(i.now, d.pwm)
+        if d.phase not in phases:
+            phases.add(d.phase)
+            test = deepcopy(run.control)
+            stop = test.tick(replace(i, now=i.now + 0.01, stop="E-stop"))
+            assert not stop.pwm and stop.phase in ("hold", "parked")
+        if d.phase in ("parked", "hold"):
+            break
+    assert "launch" in phases
+
+
+def test_profile_scope() -> None:
+    data = profile()
+    for n in range(1, 10):
+        data["motor"] = motor = f"{n:02d}"
+        configure(data, False, mode="lap", amount=1, motor=motor)
+    with pytest.raises(ValueError):
+        configure(data, False, mode="lap", amount=1)
+    for amount in (0, 1.5, 999):
+        with pytest.raises(ValueError):
+            configure(profile(), False, mode="lap", amount=amount)
+    with pytest.raises(ValueError):
+        configure(profile(), False, mode="return", pwm=38)

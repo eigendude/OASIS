@@ -19,6 +19,7 @@ import socket
 import time
 from dataclasses import asdict
 from dataclasses import replace
+from math import ceil
 from math import isfinite
 from multiprocessing import get_context
 from multiprocessing.process import BaseProcess
@@ -48,7 +49,11 @@ from oasis_control.train.control import Measurements
 from oasis_control.train.control import Motion
 from oasis_control.train.estimate import BATCH
 from oasis_control.train.estimate import LAG
+from oasis_control.train.estimate import Dynamics
+from oasis_control.train.estimate import Response
+from oasis_control.train.estimate import Timeline
 from oasis_control.train.motor import MotorAdapter
+from oasis_control.train.objective import Objective
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
@@ -108,6 +113,13 @@ class StationRun:
         self.pin_quality: str = "missing" if self.pins else "disabled"
         self.offset: float = time.monotonic() - time.time()
         self.run: Run | None = None
+        self.manual: Timeline | None = None
+        self.until: float = 0
+        self.session: int = 0
+        self.audio: bool = False
+        self.level: Sample[float] | None = None
+        self.audio_error: str = ""
+        self.first_audio: float | None = None
         self.tail: Measurements | None = None
         self.since: float = 0
         self.last: float = 0
@@ -165,6 +177,7 @@ class StationRun:
                 return
 
     def write_trace(self, row: dict[str, Any]) -> None:
+        row["session"] = self.session
         row["trace_incomplete"] = bool(self.lost)
         try:
             if send(self.log, row):
@@ -172,6 +185,35 @@ class StationRun:
         except (ValueError, TypeError):
             pass
         self.lost += 1
+
+    def start_trace(self, msg: dict[str, Any], now: float, seconds: float) -> None:
+        self.session = time.time_ns()
+        self.lost = 0
+        self.since = self.last = now
+        self.level = None
+        self.first_audio = None
+        self.audio_error = ""
+        self.audio = msg.get("audio") is True or msg["action"] == "accelerate"
+        self.write_trace(
+            {
+                "start": now,
+                "operation": msg["action"],
+                "amount": msg.get("amount"),
+                "pwm": msg.get("pwm"),
+                "motor": msg.get("motor", "01"),
+                "profile": msg.get("profile"),
+                "plane_mm": STATION_PLANE.position,
+                "offset": self.offset,
+                "wall_ns": time.time_ns(),
+            }
+        )
+        if self.audio:
+            self.write_trace(
+                {
+                    "audio_start": self.session,
+                    "seconds": ceil(seconds + EXTENDED + WATCHDOG + 1),
+                }
+            )
 
     def close(self) -> None:
         if self.run:
@@ -208,6 +250,8 @@ class StationRun:
         self.state.update(phase="stopped", reason=reason, pwm=0)
         stamp: float = time.monotonic()
         self.stopped = stamp
+        if self.tail:
+            self.tail.history.add(stamp, 0)
         self.write_trace(dict(self.state, stop=stamp))
 
     def read_pins(self, now: float) -> None:
@@ -306,10 +350,29 @@ class StationRun:
         if abs(time.monotonic() - time.time() - self.offset) > DISPATCH:
             self.fault = "clock change"
         self.supervise(now)
+        if self.audio:
+            for _ in range(BATCH):
+                try:
+                    msg = json.loads(self.log.recv(4096))
+                except BlockingIOError:
+                    break
+                if "error" in msg:
+                    self.audio_error = msg["error"]
+                    continue
+                stamp: float = msg["stamp"] / 1e9 + self.offset
+                if self.since <= stamp <= msg["done"] <= now:
+                    if self.first_audio is None:
+                        self.first_audio = stamp
+                    self.level = Sample(stamp, msg["done"], now, msg["level"])
         return replace(
             i,
             feed=feed,
             rail=rail,
+            audio=(
+                self.level
+                if self.level and now - self.level.source < WATCHDOG
+                else None
+            ),
             endpoint=self.manager.single_writer,
             stop=self.fault,
         )
@@ -317,11 +380,25 @@ class StationRun:
     def step(self, i: Inputs) -> None:
         active: Run | None = self.run
         if active is None:
+            if self.manual:
+                self.manual.update(
+                    Response(i.now, 0, None, i.rail.value.volts if i.rail else None),
+                    i.history + i.views,
+                    Dynamics({}, 0, 0, 0, 0),
+                )
+                self.state.update(
+                    rear=self.manual.pose.x, velocity=self.manual.pose.velocity
+                )
+                if i.now >= self.until:
+                    self.manual = None
+                    self.state.update(phase="observed")
+                    self.stopped = i.now
             # Keep braking, rail decay and delayed exposures after the stop.
             # Never retain command authority for observation
-            if i.now < self.stopped + EXTENDED + WATCHDOG:
+            if self.manual or i.now < self.stopped + EXTENDED + WATCHDOG:
                 if (
-                    not self.manager.motor_duty_cycle
+                    not self.manual
+                    and not self.manager.motor_duty_cycle
                     and i.rail
                     and i.rail.source >= self.stopped + SETTLE + WATCHDOG
                     and not i.rail.value.matches(0)
@@ -338,7 +415,12 @@ class StationRun:
                 self.write_trace(
                     {
                         "seq": self.seq,
-                        "phase": "after stop",
+                        "phase": "manual" if self.manual else "after stop",
+                        "wall_ns": time.time_ns(),
+                        "clock": time.monotonic(),
+                        "estop": self.station.estop,
+                        "pins": self.count,
+                        "pin_quality": self.pin_quality,
                         "scored": self.state.get("scored"),
                         "lap": self.state.get("lap"),
                         "inputs": asdict(i),
@@ -346,12 +428,15 @@ class StationRun:
                         "pin_end": self.pin_time,
                     },
                 )
+            elif self.audio:
+                self.write_trace({"audio_end": self.session})
+                self.audio = False
             return
         if not self.station.studying:
             self.finish("E-stop" if self.station.estop else "manual takeover")
             return
         now: float = i.now
-        control: Controller | Motion = active.control
+        control: Controller | Objective = active.control
         # Charge gaps at the configured ceiling. Reserve the full watchdog
         # tail for a stopped process. RMS exposure is a proxy, not joules
         limit: float = active.motion.limits.max_amps
@@ -363,7 +448,18 @@ class StationRun:
             or self.cost + limit**2 * RESERVE >= active.amp2_seconds
         ):
             i = replace(i, stop="time or current exposure")
-        i = replace(i, authority=True, clear=True)
+        ready: bool = True
+        if self.audio and not active.motion.started:
+            ready = bool(
+                i.audio
+                and self.first_audio is not None
+                and i.audio.source - self.first_audio >= 0.5
+                and not self.audio_error
+                and not self.lost
+            )
+            if not ready and (self.audio_error or now - self.since > 3):
+                i = replace(i, stop=i.stop or "missing audio pre-trigger")
+        i = replace(i, authority=True, clear=ready)
         d: Decision = self.station.step_study(i)
         dispatched: float = time.monotonic()
         cpu: float = time.thread_time() - self.begin_cpu
@@ -389,9 +485,17 @@ class StationRun:
                 reliable=control.passages.reliable,
                 lap=asdict(control.study.laps[-1]) if control.study.laps else None,
             )
+        else:
+            self.state.update(circuits=control.circuits, origin=control.origin)
         self.write_trace(
             dict(
                 self.state,
+                duty=self.manager.motor_duty_cycle,
+                estimate=(
+                    asdict(active.motion.timeline.estimate)
+                    if active.motion.timeline.estimate
+                    else None
+                ),
                 inputs=asdict(i),
                 crossing=d.crossing,
                 dispatched=dispatched,
@@ -420,15 +524,27 @@ class StationRun:
         if action == "stop":
             if self.run:
                 self.finish("local stop")
+            if self.manual:
+                self.manual = None
+                self.stopped = i.now
+                self.state.update(phase="observation stopped")
             return None
         preview: bool = action == "preview"
         mode: str = msg["mode"] if preview else action
-        if mode not in ("check", "study"):
-            raise ValueError("unknown operation")
+        if action == "observe":
+            seconds: float = msg["amount"]
+            if not 0 < seconds <= 3600 or self.run or self.manual or self.audio:
+                raise ValueError("need idle recorder and duration in (0,3600]")
+            self.tail = None
+            self.manual = Timeline()
+            self.until = i.now + seconds
+            self.state = {"phase": "observing"}
+            self.start_trace(msg, i.now, seconds)
+            return None
         issues: list[str] = []
         if msg.get("clear") is not True or not 0 <= i.now - msg["sent"] < WATCHDOG:
             issues.append("request lacks current route, motor and exposure clearance")
-        if self.run or self.station.studying:
+        if self.run or self.station.studying or self.manual or self.audio:
             issues.append("already running")
         try:
             self.station.require_neutral()
@@ -448,7 +564,14 @@ class StationRun:
             issues.append("need recent visible rear")
         active: Run | None = None
         try:
-            active = configure(msg.get("profile", {}), mode == "check")
+            active = configure(
+                msg.get("profile", {}),
+                mode == "check",
+                mode=mode,
+                amount=msg.get("amount", 0),
+                pwm=msg.get("pwm"),
+                motor=msg.get("motor", "01"),
+            )
             # The adapter constructor validates the bin map without writing
             if preview:
                 MotorAdapter(self.manager, active.control, active.counts)
@@ -471,16 +594,8 @@ class StationRun:
         self.tail = None
         self.run = active
         self.cost = 0
-        self.since = self.last = i.now
         self.state = {"phase": "acquire"}
-        self.lost = 0
-        self.write_trace(
-            {
-                "start": i.now,
-                "profile": msg["profile"],
-                "plane_mm": STATION_PLANE.position,
-            },
-        )
+        self.start_trace(msg, i.now, active.seconds)
         return None
 
     def tick(self) -> None:
@@ -537,6 +652,10 @@ class StationRun:
                     adc_age=now - (taps[0] + self.offset) if taps else None,
                     fault=i.stop,
                     trace=str(self.trace),
+                    session=self.session,
+                    audio=str(self.root / str(self.session)) if self.audio else None,
+                    audio_error=self.audio_error,
+                    audio_rms=i.audio.value if i.audio else None,
                 )
                 try:
                     self.commands.sendto(json.dumps(reply).encode(), address)

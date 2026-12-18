@@ -47,6 +47,7 @@ from oasis_control.train.passages import Progress
 PERIOD: float = 0.05
 WATCHDOG: float = MAX_AGE
 DISPATCH: float = 0.1
+RESERVE: float = PERIOD + 2 * DISPATCH + WATCHDOG
 # Allow one missed 10 Hz pair plus a decision period
 FEED_AGE: float = MAX_AGE
 
@@ -68,6 +69,8 @@ class Inputs:
     views: tuple[Sample[View], ...] = ()
     # Additional registered exposures, independent of the live callback
     history: tuple[Sample[View], ...] = ()
+    # Most recent native block RMS relative to digital full scale
+    audio: Sample[float] | None = None
 
 
 @dataclass(frozen=True)
@@ -428,6 +431,8 @@ class Motion:
             ):
                 self.slow = True
         count: int = l.crawl if self.slow else l.approach
+        if self.pwm != count and self.response.step.pwm and not self.steady:
+            return self.output(t, self.pwm)
         state: Estimate | None = self.timeline.estimate
         if (
             state

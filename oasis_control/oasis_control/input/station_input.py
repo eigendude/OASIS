@@ -36,6 +36,7 @@ from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
 from oasis_control.train.control import Motion
 from oasis_control.train.motor import MotorAdapter
+from oasis_control.train.objective import Objective
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
@@ -206,7 +207,7 @@ class StationInput:
         return self._study is not None
 
     def begin_study(
-        self, controller: Controller | Motion, qualified: frozenset[int]
+        self, controller: Controller | Motion | Objective, qualified: frozenset[int]
     ) -> None:
         """Only an explicit local request may claim the neutral writer."""
         self.require_neutral()

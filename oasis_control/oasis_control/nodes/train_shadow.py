@@ -22,6 +22,8 @@ from multiprocessing import get_context
 from multiprocessing import parent_process
 from multiprocessing.process import BaseProcess
 from pathlib import Path
+from threading import Event
+from threading import Thread
 from typing import Any
 
 from oasis_control.measurement.electrical import Meter
@@ -305,10 +307,30 @@ def observe(
             rclpy.shutdown()
 
 
+def microphone(pipe: socket.socket, session: Path, seconds: int, stop: Event) -> None:
+    """Native archive and optional live levels outside the writer process."""
+    import numpy as np
+
+    from oasis_drivers.cli.record_microphone import record as capture
+
+    def monitor(stamp: int, data: bytes) -> bool:
+        samples: np.ndarray = np.frombuffer(data, dtype="<i2").astype(float)
+        rms: float = float(np.sqrt(np.mean(samples**2))) / 32768
+        send(pipe, {"stamp": stamp, "level": rms, "done": time.monotonic()})
+        return not stop.is_set()
+
+    try:
+        capture(session, seconds, monitor)
+    except Exception as exc:
+        send(pipe, {"error": str(exc)})
+
+
 def record(pipe: socket.socket, path: Path, end: float, stress: bool) -> None:
     """Bounded IPC is lossy. Missing sequence numbers invalidate replay."""
     parent: BaseProcess | None = parent_process()
     pipe.settimeout(0.3)
+    stop: Event = Event()
+    mic: Thread | None = None
     with path.open("xb") as stream:
         sync: float = 0
         while time.monotonic() < end + 1:
@@ -320,6 +342,25 @@ def record(pipe: socket.socket, path: Path, end: float, stress: bool) -> None:
                 continue
             if not row:
                 break
+            if row.startswith(b'{"audio_start":'):
+                msg: dict[str, Any] = json.loads(row)
+                if mic and mic.is_alive():
+                    send(pipe, {"error": "microphone busy"})
+                else:
+                    stop = Event()
+                    mic = Thread(
+                        target=microphone,
+                        args=(
+                            pipe,
+                            path.parent / str(int(msg["audio_start"])),
+                            int(msg["seconds"]),
+                            stop,
+                        ),
+                        daemon=True,
+                    )
+                    mic.start()
+            elif row.startswith(b'{"audio_end":'):
+                stop.set()
             stream.write(row + b"\n")
             if stress:
                 # Drain bursts without a separate storage barrier per decision
@@ -329,6 +370,9 @@ def record(pipe: socket.socket, path: Path, end: float, stress: bool) -> None:
                     sync = time.monotonic() + WATCHDOG
         stream.flush()
         os.fsync(stream.fileno())
+    stop.set()
+    if mic:
+        mic.join(timeout=1)
 
 
 def distribution(values: list[float]) -> list[float]:

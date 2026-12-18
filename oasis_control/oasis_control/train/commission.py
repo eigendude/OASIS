@@ -8,11 +8,12 @@
 #
 ################################################################################
 
-"""Motor 01 physical inputs. No simulation values or permission at startup."""
+"""Station physical inputs. No simulation values or permission at startup."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import replace
 from math import isfinite
 from typing import Any
 
@@ -20,15 +21,16 @@ import numpy as np
 
 from oasis_control.input.motor_voltage import MAX_MOTOR_VOLTAGE
 from oasis_control.measurement.electrical import center_mv
-from oasis_control.train.control import DISPATCH
-from oasis_control.train.control import PERIOD
-from oasis_control.train.control import WATCHDOG
+from oasis_control.train.control import RESERVE as RESERVE
 from oasis_control.train.control import Controller
 from oasis_control.train.control import Limits
 from oasis_control.train.control import Motion
+from oasis_control.train.estimate import LAG
 from oasis_control.train.estimate import Dynamics
 from oasis_control.train.motor01 import Setting
 from oasis_control.train.motor01 import Study
+from oasis_control.train.objective import Objective
+from oasis_control.train.observations import NOISE_MM
 from oasis_control.train.passages import Passages
 from oasis_control.train.passages import Plane
 
@@ -41,10 +43,6 @@ STATION_PLANE: Plane = Plane(40, 105, 120)
 # D4 is bit zero and D5 bit one. The prefix is the local monotonic end ns
 BLOCK: int = 32_000
 WINDOW: float = 0.008
-
-# One slot, local and bridge dispatch and independent firmware expiry.
-# USB transport and the hardware cutoff still require measurement
-RESERVE: float = PERIOD + 2 * DISPATCH + WATCHDOG
 
 
 def pin_count(data: bytes) -> int:
@@ -82,22 +80,40 @@ def positive(x: Any) -> float:
 class Run:
     """Fresh run and its independent time and per-feeder exposure ceilings."""
 
-    control: Controller | Motion
+    control: Controller | Objective
     counts: frozenset[int]
     seconds: float
     amp2_seconds: float
 
     @property
     def motion(self) -> Motion:
-        return (
-            self.control.motion
-            if isinstance(self.control, Controller)
-            else self.control
-        )
+        return self.control.motion
 
 
-def configure(data: dict[str, Any], check: bool) -> Run:
-    """A single bounded start needs no lap model, brake fit or speed ladder."""
+def configure(
+    data: dict[str, Any],
+    check: bool,
+    *,
+    mode: str = "",
+    amount: float = 0,
+    pwm: int | None = None,
+    motor: str = "01",
+) -> Run:
+    mode = mode or ("check" if check else "study")
+    if check != (mode == "check"):
+        raise ValueError("inconsistent operation")
+    if mode not in (
+        "check",
+        "study",
+        "lap",
+        "drive",
+        "return",
+        "move",
+        "accelerate",
+        "park",
+    ):
+        raise ValueError("unknown operation")
+    profile: str = mode if mode in ("check", "study") else "motion"
     required: tuple[str, ...] = (
         "motor",
         "mode",
@@ -111,7 +127,7 @@ def configure(data: dict[str, Any], check: bool) -> Run:
         "exposure",
         "seconds",
     )
-    if not check:
+    if mode == "study":
         required += (
             "loaded",
             "speeds",
@@ -124,7 +140,11 @@ def configure(data: dict[str, Any], check: bool) -> Run:
     missing: list[str] = [key for key in required if data.get(key) is None]
     if missing:
         raise ValueError("missing fields " + ", ".join(missing))
-    if data["motor"] != "01" or data["mode"] != ("check" if check else "study"):
+    if (
+        motor not in {f"{n:02d}" for n in range(1, 10)}
+        or data["motor"] != motor
+        or data["mode"] != profile
+    ):
         raise ValueError("wrong motor or operation")
     duration: float = positive(data["seconds"])
     budget: float = positive(data["max_a2_s"])
@@ -132,6 +152,10 @@ def configure(data: dict[str, Any], check: bool) -> Run:
     warning: float = positive(data["suspect_a"])
     volts: float = positive(data["max_volts"])
     start: int = data["start"]
+    if pwm is not None:
+        if profile != "motion" or pwm not in data.get("starts", [start]):
+            raise ValueError("unqualified launch")
+        start = pwm
     stall: float = positive(data["breakaway"])
     exposure: float = positive(data["exposure"])
     counts: frozenset[int] = frozenset(data["counts"])
@@ -149,9 +173,13 @@ def configure(data: dict[str, Any], check: bool) -> Run:
         or budget <= cap**2 * RESERVE
     ):
         raise ValueError("inconsistent drive or exposure limits")
-    if check:
-        roll: int = data.get("roll", start)
-        if type(roll) is not int or roll > start or counts != {start, roll}:
+    if mode in ("drive", "move", "accelerate", "lap"):
+        amount = positive(amount)
+    elif amount:
+        raise ValueError("unexpected argument")
+    if mode not in ("study", "park"):
+        roll: int = data.get("roll", start) if check else start
+        if type(roll) is not int or roll > start or (check and counts != {start, roll}):
             raise ValueError("need a launch and at most one lower rolling test")
         # A lower count may test sustained motion after witnessed departure.
         # No second start, lap prediction, scoring or automatic parking
@@ -172,7 +200,51 @@ def configure(data: dict[str, Any], check: bool) -> Run:
             0,
             0,
         )
-        return Run(Motion(limits), counts, duration, budget)
+        objective: Objective = Objective(Motion(limits), mode, amount)
+        if mode == "drive" and amount + RESERVE >= duration:
+            raise ValueError("drive exceeds time budget")
+        if mode == "lap":
+            low, high, delay = data["circuit"][str(start)]
+            objective.fastest = positive(low)
+            objective.slowest = positive(high)
+            objective.delay = positive(delay)
+            if not (
+                amount.is_integer()
+                and delay <= LAG
+                and delay + 1 < low < high < 2 * low
+                and amount * high + delay + RESERVE < duration
+            ):
+                raise ValueError("need distinct, bounded circuits")
+        if mode in ("move", "accelerate"):
+            zone = data["position"][str(start)]
+            objective.delay = positive(zone["delay"])
+            edge: float = zone["clear_to"]
+            objective.visible = zone["visible_to"]
+            objective.loss = max(RESERVE, positive(zone["loss"]))
+            speed = positive(zone["max_speed"])
+            tolerance = positive(zone["tolerance"])
+            if (
+                not isfinite(edge)
+                or not isfinite(objective.visible)
+                or objective.delay > LAG
+                or not 2 * NOISE_MM < tolerance < amount
+            ):
+                raise ValueError("unresolved displacement")
+            objective.clearance = edge
+            dynamics = Dynamics(
+                {start: speed},
+                positive(zone["acceleration"]),
+                positive(zone["brake"]),
+                positive(zone["drift"]),
+                positive(zone["coast_spread"]),
+            )
+            objective.motion.limits = replace(
+                limits,
+                model=dynamics,
+                verify=positive(zone["verify"]),
+                tolerance=tolerance - 2 * NOISE_MM,
+            )
+        return Run(objective, counts, duration, budget)
 
     p: dict[str, Any] = data["parking"]
     speeds: dict[int, float] = {int(k): positive(v) for k, v in data["speeds"].items()}
@@ -187,7 +259,7 @@ def configure(data: dict[str, Any], check: bool) -> Run:
     )
     limits = Limits(
         start,
-        data["loaded"],
+        data["loaded"] if mode == "study" else start,
         p["approach"],
         volts,
         cap,
@@ -198,17 +270,17 @@ def configure(data: dict[str, Any], check: bool) -> Run:
         positive(p["tolerance"]),
         stall,
         exposure,
-        positive(data["retry_budget"]),
+        positive(data["retry_budget"]) if mode == "study" else duration,
         positive(p["verify"]),
         positive(p["approach_budget"]),
         p["return_drive"],
     )
     ladder: tuple[Setting, ...] = tuple(
         Setting(n, positive(low), positive(high), positive(a))
-        for n, low, high, a in data["ladder"]
+        for n, low, high, a in (data["ladder"] if mode == "study" else [])
     )
     if (
-        len(ladder) < 2
+        (mode == "study" and len(ladder) < 2)
         or any(
             type(s.pwm) is not int or s.pwm not in counts or s.max_a > cap
             for s in ladder
@@ -221,6 +293,8 @@ def configure(data: dict[str, Any], check: bool) -> Run:
         or speeds[limits.crawl] > speeds[limits.approach]
     ):
         raise ValueError("unqualified drive or approach")
+    if mode == "park":
+        return Run(Objective(Motion(limits), mode), counts, duration, budget)
     control: Controller = Controller(
         Motion(limits), Study(ladder), Passages(STATION_PLANE)
     )

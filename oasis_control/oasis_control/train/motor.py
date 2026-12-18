@@ -26,6 +26,7 @@ from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
 from oasis_control.train.control import Limits
 from oasis_control.train.control import Motion
+from oasis_control.train.objective import Objective
 
 
 if TYPE_CHECKING:
@@ -38,12 +39,13 @@ class MotorAdapter:
     def __init__(
         self,
         manager: StationManager,
-        controller: Controller | Motion,
+        controller: Controller | Motion | Objective,
         qualified: frozenset[int],
     ) -> None:
-        self.motion: Motion = (
-            controller.motion if isinstance(controller, Controller) else controller
+        self.controller: Controller | Objective = (
+            Objective(controller) if isinstance(controller, Motion) else controller
         )
+        self.motion: Motion = self.controller.motion
         limits: Limits = self.motion.limits
         counts: set[int] = (
             {s.pwm for s in controller.study.settings}
@@ -65,7 +67,6 @@ class MotorAdapter:
                 raise ValueError("Invalid Station voltage request")
             self.duty[n] = volts * MOTOR_DUTY_CYCLE_PER_VOLT
         self.manager: StationManager = manager
-        self.controller: Controller | Motion = controller
         self.ready: bool = False
         self.sent: float | None = None
 
@@ -76,23 +77,7 @@ class MotorAdapter:
     def tick(self, i: Inputs) -> Decision:
         """Decide once, check elapsed monotonic time again at dispatch."""
         m: Motion = self.motion
-        d: Decision
-        if isinstance(self.controller, Controller):
-            d = self.controller.tick(i)
-        else:
-            # One launch. A lower rolling test needs observed advance and
-            # established output first. Stop on the first moving return
-            d = m.step(i, m.limits.start)
-            if m.retry or d.phase == "recover":
-                d = m.stop(i.now, d.reason or "interrupted check", terminal=True)
-            elif (
-                d.pwm
-                and m.pose.armed_at >= m.started
-                and m.pose.forward >= m.pose.armed_at
-            ):
-                d = m.stop(i.now, "observed return", terminal=True)
-            elif d.pwm and m.departed and m.steady:
-                d = m.output(i.now, m.limits.approach)
+        d: Decision = self.controller.tick(i)
         now: float = time.monotonic()
         late: bool = not 0 <= now - i.now < DISPATCH
         if (
