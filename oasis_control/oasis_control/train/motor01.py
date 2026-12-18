@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Fixed-count Motor 01 study. The caller supplies the qualified ladder."""
+"""Fixed-count flying lap study. The caller supplies the qualified ladder."""
 
 from __future__ import annotations
 
@@ -132,9 +132,8 @@ class Study:
         """Count only adjacent steady crossings. A missed lap cannot alias one."""
         w: Window = self.window
         s: Setting = self.target
-        progress = self.progress(stamp)
         self.window = Window(stamp, radius)
-        if w.start is None or progress is None:
+        if w.start is None:
             return
         dt: float = stamp - w.start
         error: float = w.radius + radius
@@ -161,8 +160,12 @@ class Study:
         )
         self.scored += 1
         self.streak += 1
-        if self.streak < 2:
-            return
+        if self.streak == 2:
+            self.select()
+
+    def select(self) -> None:
+        """Choose the next qualified request from a completed pair."""
+        s: Setting = self.target
         pair: deque[Lap] = self.laps
         pace: float = mean(l.seconds for l in pair)
         # Require headroom for another entire observed repeat spread

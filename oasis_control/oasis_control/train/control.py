@@ -12,16 +12,15 @@
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
 from math import isfinite
-from statistics import median
 
 from oasis_control.train.electrical import MAX_AGE
+from oasis_control.train.electrical import SETTLE as SETTLE
 from oasis_control.train.electrical import History
-from oasis_control.train.electrical import Step
+from oasis_control.train.electrical import ResponseBand
 from oasis_control.train.estimate import BATCH
 from oasis_control.train.estimate import LAG
 from oasis_control.train.estimate import Dynamics
@@ -48,8 +47,6 @@ from oasis_control.train.passages import Progress
 PERIOD: float = 0.05
 WATCHDOG: float = MAX_AGE
 DISPATCH: float = 0.1
-# Four differential tap time constants reach 98% of a step
-SETTLE: float = 4 * 0.07353
 # Allow one missed 10 Hz pair plus a decision period
 FEED_AGE: float = MAX_AGE
 
@@ -137,23 +134,17 @@ class Motion:
     energy: float = 0
     coast: float = 0
     last_velocity: float | None = None
-    response_since: float | None = None
-    # Freeze a robust pre-change voltage. Keep checking it after acceptance
-    transition: Step = Step()
-    recent: deque[float] = field(default_factory=lambda: deque(maxlen=9))
-    qualified: bool = False
+    response: ResponseBand = field(default_factory=ResponseBand)
+
+    @property
+    def response_since(self) -> float | None:
+        return self.response.since
 
     @property
     def steady(self) -> bool:
-        return (
-            self.response_since is not None
-            and self.rail.last is not None
-            and len(self.recent) >= 3
-            and self.rail.last.source - self.response_since >= SETTLE
-        )
+        return self.response.steady
 
     fresh_rail: bool = False
-    fresh_feed: bool = False
     crossing: float | None = None
     evidence: float | None = None
     anomaly: float | None = None
@@ -163,16 +154,11 @@ class Motion:
 
     def output(self, now: float, count: int) -> Decision:
         if count != self.pwm:
-            self.transition = Step(
-                count, self.pwm, median(self.recent) if self.recent else None
-            )
-            self.recent.clear()
-            self.qualified = False
+            self.response.change(count, self.pwm)
             self.previous, self.pwm = self.pwm, count
             self.changed = now
             self.mismatch = None
             self.anomaly = None
-            self.response_since = None
             self.zero = None
         return Decision(count, self.phase, self.reason, self.crossing, self.evidence)
 
@@ -198,7 +184,7 @@ class Motion:
 
     def observe(self, i: Inputs) -> None:
         self.fresh_rail = self.rail.accept(i.rail, i.now, WATCHDOG)
-        self.fresh_feed = self.feed.accept(i.feed, i.now, FEED_AGE)
+        self.feed.accept(i.feed, i.now, FEED_AGE)
         self.crossing = self.evidence = None
         feedback: Rail | None = (
             self.rail.last.value
@@ -224,20 +210,13 @@ class Motion:
             self.crossing = None
         if self.fresh_rail and i.rail:
             r: Rail = i.rail.value
-            consistent: bool = (
-                i.rail.source >= self.changed and self.transition.matches(r, self.pwm)
+            consistent: bool = i.rail.source >= self.changed and self.response.observe(
+                i.rail.source, r, self.pwm
             )
-            if self.pwm and consistent:
-                self.recent.append(r.volts)
+            if consistent:
                 self.mismatch = None
-                if self.response_since is None:
-                    self.response_since = i.rail.source
-                self.qualified |= self.steady
-            else:
-                self.recent.clear()
-                if self.pwm and self.mismatch is None:
-                    self.mismatch = i.rail.source
-                self.response_since = None
+            elif self.pwm and self.mismatch is None:
+                self.mismatch = i.rail.source
             if not self.pwm and consistent:
                 if self.zero is None:
                     self.zero = i.rail.source
@@ -340,8 +319,8 @@ class Motion:
         # Even alternating in-band spikes must resolve into a sustained
         # response within one settling interval after the onset deadline
         if (
-            self.transition.pwm
-            and not self.qualified
+            self.response.step.pwm
+            and not self.response.qualified
             and t - self.changed > 2 * SETTLE + WATCHDOG
         ):
             return self.stop(t, "unsettled response", terminal=True, since=self.changed)
@@ -474,12 +453,62 @@ class Motion:
 
 
 @dataclass
-class Controller:
-    motion: Motion
+class Measurements:
+    """No writer, actuator, deadline, clock access or recovery state."""
+
     study: Study
-    passages: Passages = field(default_factory=Passages)
-    progress: Progress = field(default_factory=Progress)
+    passages: Passages
+    max_amps: float
     history: History = field(default_factory=History)
+
+    def observe(self, i: Inputs, pwm: int, start: float) -> float | None:
+        """Drain delayed evidence without deciding, renewing or owning drive."""
+        s: Study = self.study
+        overflow: bool = (
+            len(i.history) > BATCH or len(i.views) + int(i.view is not None) > BATCH
+        )
+        live: tuple[Sample[View], ...] = i.views[-BATCH:]
+        if i.view:
+            live = live[1 - BATCH :] + (i.view,)
+        # A physical decision is already made. Only an ordered historical
+        # bracket may advance the study or change its target on the next tick
+        edge: float | None = None
+        if overflow:
+            self.passages.lost["ingress"] += 1
+            self.passages.invalidate(i.now)
+        else:
+            edge = self.passages.update(i.now, start, live + i.history)
+        cut: float = edge if edge is not None else self.passages.watermark - SPAN
+        h: History = self.history
+        if not h.collect(i.now, pwm, i.rail, i.feed):
+            self.passages.reject("electrical history overflow")
+            self.history = History(cut=i.now)
+            s.break_chain()
+            return edge
+        while h.pending and h.pending[0][0] <= cut:
+            stamp, value = h.pending.pop(0)
+            h.consume(s, stamp, value, self.max_amps)
+        h.cut = max(h.cut, cut)
+        if edge is not None:
+            h.cross(s, edge, self.passages.radius or 0)
+        return edge
+
+
+class Controller:
+    def __init__(self, motion: Motion, study: Study, passages: Passages) -> None:
+        self.motion: Motion = motion
+        self.measurements: Measurements = Measurements(
+            study, passages, motion.limits.max_amps
+        )
+        self.progress: Progress = Progress()
+
+    @property
+    def study(self) -> Study:
+        return self.measurements.study
+
+    @property
+    def passages(self) -> Passages:
+        return self.measurements.passages
 
     def tick(self, i: Inputs) -> Decision:
         m: Motion = self.motion
@@ -514,35 +543,14 @@ class Controller:
             m.departed = True
         if prior != (s.stage, s.index):
             self.progress = Progress()
-            self.history = History()
             if s.stage == "park" and edge is not None:
                 m.reserve(edge, s.target.fastest)
             return d
         return self.check(i.now, dt, speed, d) if d.pwm else d
 
     def measure(self, i: Inputs) -> float | None:
-        """Drain delayed evidence without deciding, renewing or owning drive."""
-        s: Study = self.study
-        m: Motion = self.motion
-        overflow: bool = (
-            len(i.history) > BATCH or len(i.views) + int(i.view is not None) > BATCH
-        )
-        live: tuple[Sample[View], ...] = i.views[-BATCH:]
-        if i.view:
-            live = live[1 - BATCH :] + (i.view,)
-        # A physical decision is already made. Only an ordered historical
-        # bracket may advance the study or change its target on the next tick
-        self.passages.lag = EXTENDED if self.progress.focus else HISTORY
-        edge: float | None = None
-        if overflow:
-            self.passages.lost["ingress"] += 1
-            self.passages.invalidate(i.now)
-        else:
-            edge = self.passages.update(i.now, m.started, live + i.history)
-        cut: float = edge if edge is not None else self.passages.watermark - SPAN
-        if not self.history.score(s, i, m, cut, edge, self.passages.radius):
-            self.passages.reject("electrical history overflow")
-        return edge
+        self.measurements.passages.lag = EXTENDED if self.progress.focus else HISTORY
+        return self.measurements.observe(i, self.motion.pwm, self.motion.started)
 
     def check(self, now: float, dt: float, speed: float, d: Decision) -> Decision:
         s: Study = self.study

@@ -13,23 +13,22 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import deque
 from dataclasses import dataclass
 from dataclasses import field
 from math import isfinite
 from operator import itemgetter
-from typing import TYPE_CHECKING
+from statistics import median
 
 from oasis_control.measurement.electrical import center_mv
 from oasis_control.train.motor01 import Study
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Rail
+from oasis_control.train.observations import Sample
 from oasis_control.train.passages import DEPTH
 
 
-if TYPE_CHECKING:
-    from oasis_control.train.control import Inputs
-    from oasis_control.train.control import Motion
-
+SETTLE: float = 4 * 0.07353
 # Same source freshness for scoring and live rail and feeder feedback
 MAX_AGE: float = 0.25
 
@@ -57,102 +56,130 @@ class Step:
 
 
 @dataclass
-class History:
-    """Order command boundaries and both source clocks up to the optical cut."""
+class ResponseBand:
+    """One step response. Fold once for protection and once in source order."""
 
-    pending: list[tuple[float, Rail | Feed | Step]] = field(default_factory=list)
+    step: Step = Step()
+    recent: deque[float] = field(default_factory=lambda: deque(maxlen=9))
+    since: float | None = None
+    last: float = -1
+    qualified: bool = False
+
+    @property
+    def steady(self) -> bool:
+        return (
+            self.since is not None
+            and len(self.recent) >= 3
+            and self.last - self.since >= SETTLE
+        )
+
+    def change(self, pwm: int, old: int) -> None:
+        self.step = Step(pwm, old, median(self.recent) if self.recent else None)
+        self.recent.clear()
+        self.since = None
+        self.qualified = False
+
+    def observe(self, t: float, r: Rail, pwm: int) -> bool:
+        matches: bool = self.step.matches(r, pwm)
+        if not matches or not pwm or t - self.last >= MAX_AGE:
+            self.recent.clear()
+            self.since = None
+        self.last = t
+        if matches and pwm:
+            self.recent.append(r.volts)
+            if self.since is None:
+                self.since = t
+            self.qualified |= self.steady
+        return matches
+
+
+Event = Rail | Feed | int
+
+
+@dataclass
+class History:
+    """Source-time fold. A command is a boundary, never a confirmation."""
+
+    pending: list[tuple[float, Event]] = field(default_factory=list)
     cut: float = -1
-    changed: float = -1
-    confirmed: bool = False
-    setting: Step = Step()
-    volts: float = -1
+    demand: int = 0
+    response: ResponseBand = field(default_factory=ResponseBand)
     load: float = -1
     valid: bool = False
 
-    def add(self, t: float, value: Rail | Feed | Step) -> None:
+    def add(self, t: float, value: Event) -> None:
         if t <= self.cut:
             return
         n: int = bisect_left(self.pending, t, key=itemgetter(0))
         while n < len(self.pending) and self.pending[n][0] == t:
-            other: Rail | Feed | Step = self.pending[n][1]
+            other: Event = self.pending[n][1]
             if type(value) is type(other):
                 if value != other:
-                    # Conflicting reports invalidate this stamp
-                    self.pending[n] = (
-                        t,
-                        (
-                            Feed(0, 0, True)
-                            if isinstance(value, Feed)
-                            else Rail(None, float("nan"))
-                        ),
-                    )
+                    self.pending[n] = t, conflict(value)
                 return
+            # Feedback at the decision instant preceded dispatch.
+            if isinstance(other, int):
+                break
             n += 1
         self.pending.insert(n, (t, value))
 
-    def score(
-        self,
-        s: Study,
-        i: Inputs,
-        m: Motion,
-        cut: float,
-        edge: float | None,
-        radius: float | None,
+    def collect(
+        self, now: float, pwm: int, rail: Sample[Rail] | None, feed: Sample[Feed] | None
     ) -> bool:
-        if m.changed != self.changed:
-            self.changed = m.changed
-            self.confirmed = False
-            self.add(m.changed, Step())
-        if m.qualified and not self.confirmed:
-            self.confirmed = True
-            self.add(i.now, m.transition)
-        for sample in (i.rail, i.feed):
+        for sample in (rail, feed):
             if (
                 sample
                 and sample.done is not None
-                and 0 <= sample.source <= sample.received <= sample.done <= i.now
+                and 0 <= sample.source <= sample.received <= sample.done <= now
             ):
                 self.add(sample.source, sample.value)
-        # Two sensor streams plus rare changes. Never silently evict data
-        if len(self.pending) > 2 * DEPTH:
-            self.pending.clear()
-            self.cut = i.now
-            self.valid = self.confirmed = False
-            self.setting = Step()
+        if pwm != self.demand:
+            self.add(now, pwm)
+            self.demand = pwm
+        return len(self.pending) <= 2 * DEPTH
+
+    def consume(self, s: Study, stamp: float, value: Event, cap: float) -> None:
+        band: ResponseBand = self.response
+        if isinstance(value, int):
+            band.change(value, band.step.pwm)
+            self.valid = False
+        elif isinstance(value, Rail):
+            if stamp - band.last >= MAX_AGE:
+                s.break_chain()
+            count: int = band.step.pwm
+            self.valid = (
+                band.observe(stamp, value, count)
+                and band.qualified
+                and count == s.target.pwm
+            )
+            if self.valid:
+                s.window.add(value.volts, None)
+        else:
+            if value.alarm or not all(
+                isfinite(a) and 0 <= a <= cap for a in (value.station, value.far)
+            ):
+                self.load = -1
+                s.break_chain()
+                return
+            if stamp - self.load >= MAX_AGE:
+                s.break_chain()
+            self.load = stamp
+            s.window.add(None, value)
+        if not self.valid and s.window.start is not None:
             s.break_chain()
-            return False
-        while self.pending and self.pending[0][0] <= cut:
-            stamp, value = self.pending.pop(0)
-            if isinstance(value, Step):
-                self.setting = value
-                self.valid = False
-            elif isinstance(value, Rail):
-                if stamp - self.volts >= MAX_AGE:
-                    s.break_chain()
-                self.volts = stamp
-                self.valid = self.setting.pwm == s.target.pwm and self.setting.matches(
-                    value, s.target.pwm
-                )
-                if self.valid:
-                    s.window.add(value.volts, None)
-            else:
-                if value.alarm or not all(
-                    isfinite(a) and 0 <= a <= m.limits.max_amps
-                    for a in (value.station, value.far)
-                ):
-                    self.load = -1
-                    s.break_chain()
-                    continue
-                if stamp - self.load >= MAX_AGE:
-                    s.break_chain()
-                self.load = stamp
-                s.window.add(None, value)
-            if not self.valid and s.window.start is not None:
-                s.break_chain()
-        self.cut = max(self.cut, cut)
-        if edge is not None:
-            if self.valid and edge - min(self.volts, self.load) < MAX_AGE:
-                s.cross(edge, radius or 0)
-            else:
-                s.break_chain()
-        return True
+
+    def cross(self, s: Study, edge: float, radius: float) -> None:
+        if (
+            self.valid
+            and self.response.step.pwm == s.target.pwm
+            and edge - min(self.response.last, self.load) < MAX_AGE
+        ):
+            s.cross(edge, radius)
+        else:
+            s.break_chain()
+
+
+def conflict(value: Event) -> Event:
+    if isinstance(value, Feed):
+        return Feed(0, 0, True)
+    return 0 if isinstance(value, int) else Rail(None, float("nan"))

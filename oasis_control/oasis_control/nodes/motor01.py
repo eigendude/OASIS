@@ -44,6 +44,7 @@ from oasis_control.train.control import WATCHDOG
 from oasis_control.train.control import Controller
 from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
+from oasis_control.train.control import Measurements
 from oasis_control.train.control import Motion
 from oasis_control.train.estimate import BATCH
 from oasis_control.train.estimate import LAG
@@ -107,7 +108,7 @@ class StationRun:
         self.pin_quality: str = "missing" if self.pins else "disabled"
         self.offset: float = time.monotonic() - time.time()
         self.run: Run | None = None
-        self.tail: Controller | None = None
+        self.tail: Measurements | None = None
         self.since: float = 0
         self.last: float = 0
         self.pending: bytes | None = None
@@ -202,8 +203,7 @@ class StationRun:
     def finish(self, reason: str) -> None:
         self.station.end_study()
         if self.run and isinstance(self.run.control, Controller):
-            self.tail = self.run.control
-            self.tail.motion.output(time.monotonic(), 0)
+            self.tail = self.run.control.measurements
         self.run = None
         self.state.update(phase="stopped", reason=reason, pwm=0)
         stamp: float = time.monotonic()
@@ -328,7 +328,7 @@ class StationRun:
                 ):
                     self.state["stop_fault"] = "unexpected output"
                 if self.tail and self.tail.passages.start >= 0:
-                    self.tail.measure(i)
+                    self.tail.observe(i, 0, self.tail.passages.start)
                     study = self.tail.study
                     if study.laps and study.scored != self.state.get("scored"):
                         self.state.update(
@@ -401,7 +401,7 @@ class StationRun:
                 pin_quality=self.pin_quality,
                 response_since=active.motion.response_since,
                 settled=active.motion.steady,
-                baseline=active.motion.transition.baseline,
+                baseline=active.motion.response.step.baseline,
                 taps=self.manager.traction_sample,
                 through_cpu=cpu,
                 dispatch=dispatched - now,
@@ -409,7 +409,7 @@ class StationRun:
         )
         if not self.station.studying:
             if isinstance(control, Controller):
-                self.tail = control
+                self.tail = control.measurements
             self.run = None
             self.stopped = dispatched
 

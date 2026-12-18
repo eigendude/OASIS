@@ -39,6 +39,7 @@ from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
 from oasis_control.train.passages import Passages
 from oasis_control.train.passages import Plane
+from oasis_control.train.replay import decode
 from oasis_control.train.report import Report
 
 
@@ -106,6 +107,9 @@ class Plant:
     count: int = 0
     armed: bool = False
     last: float = 0
+    gain: float = 1
+    inertia: float = 0.5
+    brake: float = BRAKE
 
     def write(self, now: float, pwm: int) -> None:
         if now - self.written >= WATCHDOG:
@@ -130,13 +134,13 @@ class Plant:
         stuck: bool = fault == "stall" or fault == "hill" and self.count < 61
         open_circuit: bool = fault == "pickup"
         target: float = (
-            LENGTH / SECONDS[self.count] * drag
+            LENGTH / SECONDS[self.count] * drag * self.gain
             if self.count and not (stuck or open_circuit)
             else 0
         )
         # Test inertia reaches ~98% cruise in two seconds
         self.speed += (target - self.speed) * (
-            1 - exp(-dt / (0.5 if target else BRAKE))
+            1 - exp(-dt / (self.inertia if target else self.brake))
         )
         self.distance += self.speed * dt
         x: float = LENGTH / 2 - (self.distance + LENGTH / 2) % LENGTH
@@ -183,18 +187,7 @@ def restore(log: Path, c: Controller, report: Report) -> Plant:
             row: dict[str, Any] = json.loads(line)
             if row["seq"] != seq:
                 raise ValueError("Incomplete journal")
-            data: dict[str, Any] = row["inputs"]
-            for name, cls in (("rail", Rail), ("feed", Feed), ("view", View)):
-                sample: dict[str, Any] | None = data[name]
-                if sample:
-                    sample["value"] = cls(**sample["value"])
-                    data[name] = Sample(**sample)
-            for key in ("views", "history"):
-                data[key] = tuple(
-                    Sample(x["source"], x["received"], x["done"], View(**x["value"]))
-                    for x in data.get(key, [])
-                )
-            i: Inputs = Inputs(**data)
+            i: Inputs = decode(row)
             d: Decision = c.tick(i)
             if asdict(d) != row["decision"]:
                 raise ValueError(f"Decision mismatch at {seq}")
