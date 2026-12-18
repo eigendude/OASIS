@@ -29,6 +29,10 @@ from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.train.control import Controller
+from oasis_control.train.control import Decision
+from oasis_control.train.control import Inputs
+from oasis_control.train.motor import MotorAdapter
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
@@ -102,6 +106,7 @@ class StationInput:
 
         # MCU configuration spins ROS callbacks before the watchdog is running
         self._ready: bool = False
+        self._study: Optional[MotorAdapter] = None
 
         # Initialize input state
         self._controller_deadline = 0.0
@@ -188,6 +193,43 @@ class StationInput:
     def estop(self) -> bool:
         return self._estop
 
+    def begin_study(self, controller: Controller, qualified: frozenset[int]) -> None:
+        """Local opt-in only. No service, timer or startup path selects it."""
+        if (
+            not self._ready
+            or self._study
+            or self._controller_owner
+            or self._estop
+            or self._awaiting_neutral
+            or self._kid_mode
+            or self._person_cruise.active
+            or self._park_mode.active
+            or self._hold_speed
+            or self._magnitude
+            or self._reverse
+        ):
+            raise RuntimeError("Station writer is unavailable")
+        self._study = MotorAdapter(self._station_manager, controller, qualified)
+
+    def end_study(self) -> None:
+        if self._study:
+            adapter: MotorAdapter = self._study
+            self._study = None
+            adapter.stop()
+
+    def step_study(self, i: Inputs) -> Decision:
+        """Serialize with peripheral input. Never replay the previous demand."""
+        if self._study is None:
+            raise RuntimeError("Study does not own the writer")
+        try:
+            decision: Decision = self._study.tick(i)
+        except Exception:
+            self.end_study()
+            raise
+        if decision.phase in ("parked", "hold"):
+            self.end_study()
+        return decision
+
     def update_checkerboard_status(
         self,
         checkerboard_visible: bool,
@@ -249,6 +291,8 @@ class StationInput:
             or frame_ns <= self._last_scene_stamp_ns
         ):
             return
+        if self._study:
+            return
         self._last_scene_stamp_ns = frame_ns
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
         if self._estop or self._awaiting_neutral:
@@ -286,6 +330,7 @@ class StationInput:
                 self._awaiting_neutral = True
                 self._neutral_deadlines.clear()
                 if self._estop and self._ready:
+                    self.end_study()
                     self._magnitude = 0.0
                     self._station_manager.set_motor_pwm(0.0, self._reverse)
                 if not self._estop:
@@ -341,6 +386,7 @@ class StationInput:
                     return False
                 if now >= self._neutral_deadlines.pop(address, 0.0):
                     return False
+                self.end_study()
                 self._controller_owner = address
                 self._controller_deadline = deadline
                 self._neutral_deadlines.clear()

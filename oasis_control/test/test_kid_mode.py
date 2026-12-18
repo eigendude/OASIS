@@ -24,6 +24,11 @@ from oasis_control.input.station_input import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.input.station_input import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.station_input import StationInput
 from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.train.control import Controller
+from oasis_control.train.control import Decision
+from oasis_control.train.control import Inputs
+from oasis_control.train.simulate import Plant
+from oasis_control.train.simulate import experiment
 from oasis_msgs.msg import AnalogButton as AnalogButtonMsg
 from oasis_msgs.msg import AnalogStick as AnalogStickMsg
 from oasis_msgs.msg import BoundingBox as BoundingBoxMsg
@@ -416,3 +421,39 @@ def test_overlapping_stops_preserve_latch_and_hold_speed() -> None:
     assert station.estop and station.hold_speed and motor.pwm == 0.0
     station._on_peripheral_input(_input_message([_button("b")]))
     assert station.estop
+
+
+@pytest.mark.parametrize("event", ["manual", "estop", "replay"])
+def test_study_yields_writer(monkeypatch: pytest.MonkeyPatch, event: str) -> None:
+    now: float = 0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    station, _, writer = _make_station_input()
+    plant: Plant = Plant()
+    c: Controller = experiment()
+    qualified: frozenset[int] = frozenset(c.motion.limits.model.speeds)
+    station.begin_study(c, qualified)
+    for n in range(16):
+        now = n * 0.05
+        sample: Inputs = plant.advance(now)
+        d: Decision = station.step_study(sample)
+        plant.write(now, d.pwm)
+    assert writer.pwm > 0
+    if event == "replay":
+        with pytest.raises(ValueError, match="clock"):
+            station.step_study(sample)
+    else:
+        station._on_peripheral_input(_input_message())
+        assert writer.pwm > 0
+        msg: PeripheralInputMsg = (
+            _input_message([_button("b")])
+            if event == "estop"
+            else _input_message([_button("a")], [_trigger("righttrigger", 1.0)])
+        )
+        station._on_peripheral_input(msg)
+        with pytest.raises(RuntimeError, match="unavailable"):
+            station.begin_study(experiment(), qualified)
+    prior: float = writer.pwm
+    assert bool(prior) == (event == "manual")
+    with pytest.raises(RuntimeError, match="own"):
+        station.step_study(sample)
+    assert writer.pwm == prior

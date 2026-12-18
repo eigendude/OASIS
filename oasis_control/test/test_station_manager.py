@@ -35,6 +35,15 @@ from oasis_control.lego_models.station_manager import VSS_R1
 from oasis_control.lego_models.station_manager import VSS_R2
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
+from oasis_control.train.control import PERIOD
+from oasis_control.train.control import Controller
+from oasis_control.train.control import Decision
+from oasis_control.train.control import Inputs
+from oasis_control.train.delays import Delivery
+from oasis_control.train.motor import MotorAdapter
+from oasis_control.train.simulate import Plant
+from oasis_control.train.simulate import experiment
+from oasis_drivers.telemetrix.motor_window import MotorWindow
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
 from oasis_msgs.msg import PowerMeter as PowerMeterMsg
 
@@ -499,3 +508,66 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
     assert supply_publisher.messages == []
     assert traction_publisher.messages == []
     assert power_publisher.messages == []
+
+
+def test_study_writer_through_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Closed loop using the real writer and bridge gate with publisher doubles."""
+    manager, pwm, direction = _make_pwm_station_manager()
+    controller: Controller = experiment()
+    counts: frozenset[int] = frozenset(controller.motion.limits.model.speeds)
+    with pytest.raises(ValueError, match="qualified"):
+        MotorAdapter(manager, controller, counts - {38})
+    adapter: MotorAdapter = MotorAdapter(manager, controller, counts)
+    now: float = 0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    plant: Plant = Plant()
+    gate: MotorWindow = MotorWindow()
+    gate.restored(1)
+    queue: Delivery = Delivery("variable")
+    writer: bytes = bytes(range(16))
+    for n in range(20000):
+        now = n * PERIOD
+        i: Inputs = queue.deliver(plant.advance(now), controller.motion.phase)
+        d: Decision = adapter.tick(i)
+        manager.refresh_idle(False)
+        for seq, msg in enumerate(pwm.messages):
+            stamp: int = 1_000_000 + round(now * 1e9) + seq
+            duty: float = msg.duty_cycle
+            deadline: int | None = gate.admit(duty, writer, stamp, stamp, stamp)
+            assert not duty or deadline is not None
+            plant.write(now, int(duty * 1023))
+        pwm.messages.clear()
+        assert plant.count == d.pwm
+        if d.phase in ("parked", "hold"):
+            break
+    assert d.phase == "parked" and len(controller.study.laps) == 16
+    assert len(direction.messages) == 1 and not direction.messages[0].digital_value
+
+
+@pytest.mark.parametrize("fault", ["late", "endpoint", "feedback", "freeze"])
+def test_study_stops_on_lost_control(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    manager, pwm, _ = _make_pwm_station_manager()
+    controller: Controller = experiment()
+    adapter: MotorAdapter = MotorAdapter(
+        manager, controller, frozenset(controller.motion.limits.model.speeds)
+    )
+    plant: Plant = Plant()
+    now: float = 0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    for n in range(30):
+        now = n * PERIOD
+        d: Decision = adapter.tick(plant.advance(now))
+        plant.write(now, d.pwm)
+    assert plant.count and pwm.messages[-1].duty_cycle
+    for n in range(30, 39):
+        now = n * PERIOD
+        if fault == "freeze" and n < 37:
+            continue
+        i: Inputs = plant.advance(now, fault)
+        if fault == "late":
+            now += 0.11
+        d = adapter.tick(i)
+        plant.write(now, d.pwm)
+    assert not plant.count and not pwm.messages[-1].duty_cycle
