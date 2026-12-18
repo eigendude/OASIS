@@ -19,6 +19,8 @@
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>apriltag_ros</exec_depend>
   <exec_depend>camera_calibration</exec_depend>
+  <exec_depend>flac</exec_depend>
+  <exec_depend>ffmpeg</exec_depend>
   <exec_depend>ffmpeg_image_transport</exec_depend>
   <exec_depend>image_transport</exec_depend>
   <exec_depend>image_transport_py</exec_depend>

@@ -91,6 +91,7 @@ setuptools.setup(
     install_requires=[],
     entry_points={
         "console_scripts": [
+            "train_acoustics = oasis_perception.cli.train_acoustics:main",
             "boxcar_motion = oasis_perception.cli.boxcar_motion_cli:main",
             "battery_gauge = oasis_perception.cli.battery_gauge_cli:main",
             "camera_calibrator = oasis_perception.cli.camera_calibrator_cli:main",
