@@ -14,8 +14,8 @@
 
 import rclpy.client
 import rclpy.node
-import rclpy.task
 
+from oasis_control.ros.configuration import apply_setting
 from oasis_msgs.srv import SetSamplingInterval as SetSamplingIntervalSvc
 
 
@@ -54,10 +54,6 @@ class SamplingManager:
         )
 
     def initialize(self, sampling_interval_ms: int) -> bool:
-        self._logger.debug("Waiting for sampling services")
-        self._logger.debug("  - Waiting for set_sampling_interval...")
-        self._set_sampling_interval_client.wait_for_service()
-
         self._logger.debug("Starting sampling configuration")
 
         # Sampling interval
@@ -74,15 +70,6 @@ class SamplingManager:
         set_sampling_interval_svc = SetSamplingIntervalSvc.Request()
         set_sampling_interval_svc.sampling_interval_ms = sampling_interval_ms
 
-        # Call service
-        future: rclpy.task.Future = self._set_sampling_interval_client.call_async(
-            set_sampling_interval_svc
+        return apply_setting(
+            self._node, self._set_sampling_interval_client, set_sampling_interval_svc
         )
-
-        # Wait for result
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._logger.error(f"Exception while calling service: {future.exception()}")
-            return False
-
-        return True

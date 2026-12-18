@@ -21,10 +21,10 @@ import rclpy.node
 import rclpy.publisher
 import rclpy.qos
 import rclpy.subscription
-import rclpy.task
 from builtin_interfaces.msg import Time as TimeMsg
 from std_msgs.msg import Float32 as Float32Msg
 
+from oasis_control.ros.configuration import apply_setting
 from oasis_control.train.observations import Feed
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
@@ -343,12 +343,6 @@ class StationManager:
         return self._motor_ff2_count
 
     def initialize(self) -> bool:
-        self._node.get_logger().debug("Waiting for station services")
-        self._node.get_logger().debug("  - Waiting for set_analog_mode...")
-        self._set_analog_mode_client.wait_for_service()
-        self._node.get_logger().debug("  - Waiting for set_digital_mode...")
-        self._set_digital_mode_client.wait_for_service()
-
         self._node.get_logger().debug("Starting station configuration")
 
         # Voltage supply source (VSS)
@@ -672,20 +666,7 @@ class StationManager:
         vss_analog_svc.analog_pin = analog_pin
         vss_analog_svc.analog_mode = RosTranslator.analog_mode_to_ros(analog_mode)
 
-        # Call service
-        future: rclpy.task.Future = self._set_analog_mode_client.call_async(
-            vss_analog_svc
-        )
-
-        # Wait for result
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
-            return False
-
-        return True
+        return apply_setting(self._node, self._set_analog_mode_client, vss_analog_svc)
 
     def _set_digital_mode(self, digital_pin: int, digital_mode: DigitalMode) -> bool:
         # Create message
@@ -693,20 +674,7 @@ class StationManager:
         motor_pwm_svc.digital_pin = digital_pin
         motor_pwm_svc.digital_mode = RosTranslator.digital_mode_to_ros(digital_mode)
 
-        # Call service
-        future: rclpy.task.Future = self._set_digital_mode_client.call_async(
-            motor_pwm_svc
-        )
-
-        # Wait for result
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
-            return False
-
-        return True
+        return apply_setting(self._node, self._set_digital_mode_client, motor_pwm_svc)
 
     def _on_analog_readings(self, analog_readings_msg: AnalogReadingsMsg) -> None:
         timestamp_sec: float = self._time_msg_to_sec(analog_readings_msg.header.stamp)

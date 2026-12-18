@@ -23,6 +23,7 @@ import rclpy.subscription
 import rclpy.task
 from builtin_interfaces.msg import Time as TimeMsg
 
+from oasis_control.ros.configuration import apply_setting
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_drivers.ros.ros_translator import RosTranslator
 from oasis_drivers.telemetrix.telemetrix_types import AnalogMode
@@ -212,16 +213,6 @@ class HelipadManager:
     def initialize(self) -> bool:
         self._initializing = True
 
-        self._node.get_logger().debug("Waiting for helipad services")
-        self._node.get_logger().debug("  - Waiting for configure_effect...")
-        self._configure_effect_client.wait_for_service()
-        self._node.get_logger().debug("  - Waiting for set_analog_mode...")
-        self._set_analog_mode_client.wait_for_service()
-        self._node.get_logger().debug("  - Waiting for set_digital_mode...")
-        self._set_digital_mode_client.wait_for_service()
-        self._node.get_logger().debug("  - Waiting for set_effect...")
-        self._set_effect_client.wait_for_service()
-
         try:
             self._node.get_logger().debug("Starting helipad configuration")
 
@@ -263,54 +254,23 @@ class HelipadManager:
         configure_req.analog_pins = [self._ir_pin]
         configure_req.pwm_pins = [self._led_pair_a_pin, self._led_pair_b_pin]
 
-        future: rclpy.task.Future = self._configure_effect_client.call_async(
-            configure_req
-        )
-
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
-            return False
-
-        return True
+        return apply_setting(self._node, self._configure_effect_client, configure_req)
 
     def _set_analog_mode(self, analog_pin: int, analog_mode: AnalogMode) -> bool:
         analog_mode_req: SetAnalogModeSvc.Request = SetAnalogModeSvc.Request()
         analog_mode_req.analog_pin = analog_pin
         analog_mode_req.analog_mode = RosTranslator.analog_mode_to_ros(analog_mode)
 
-        future: rclpy.task.Future = self._set_analog_mode_client.call_async(
-            analog_mode_req
-        )
-
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
-            return False
-
-        return True
+        return apply_setting(self._node, self._set_analog_mode_client, analog_mode_req)
 
     def _set_digital_mode(self, digital_pin: int, digital_mode: DigitalMode) -> bool:
         digital_mode_req: SetDigitalModeSvc.Request = SetDigitalModeSvc.Request()
         digital_mode_req.digital_pin = digital_pin
         digital_mode_req.digital_mode = RosTranslator.digital_mode_to_ros(digital_mode)
 
-        future: rclpy.task.Future = self._set_digital_mode_client.call_async(
-            digital_mode_req
+        return apply_setting(
+            self._node, self._set_digital_mode_client, digital_mode_req
         )
-
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
-            return False
-
-        return True
 
     def _set_mode(self, mode: HelipadMode) -> bool:
         if self._mode == mode:
@@ -321,15 +281,8 @@ class HelipadManager:
         set_effect_req.instance_id = 0
         set_effect_req.mode = self._mode_to_ros(mode)
 
-        future: rclpy.task.Future = self._set_effect_client.call_async(set_effect_req)
-
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
+        if not apply_setting(self._node, self._set_effect_client, set_effect_req):
             return False
-
         self._mode = mode
         return True
 
