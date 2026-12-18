@@ -82,6 +82,32 @@ echo 'export NEEDRESTART_MODE="a"'
 echo
 
 ################################################################################
+# Disable Wi-Fi power saving
+################################################################################
+
+# Override Ubuntu's default-wifi-powersave-on.conf for new connections
+sudo install -d /etc/NetworkManager/conf.d
+sudo tee /etc/NetworkManager/conf.d/oasis-wifi-powersave.conf > /dev/null <<'EOF'
+[connection]
+wifi.powersave=2
+EOF
+
+if systemctl is-active --quiet NetworkManager.service; then
+  sudo nmcli general reload conf
+fi
+
+# Apply the setting to an active link without disconnecting SSH
+if [[ -d /sys/class/net/wlan0/phy80211 ]]; then
+  if ! command -v iw > /dev/null; then
+    sudo apt-get install -y --no-install-recommends iw
+  fi
+  if [[ "$(cat /sys/class/net/wlan0/operstate)" == "up" ]]; then
+    sudo iw dev wlan0 set power_save off
+    iw dev wlan0 get power_save
+  fi
+fi
+
+################################################################################
 # Disable the wait-online service to prevent the system from waiting on a
 # network connection and prevent the service from starting if requested by
 # another service
