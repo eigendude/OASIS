@@ -79,5 +79,7 @@ private:
   bool m_publishDebugImage{true};
   int64_t m_processingInterval{1};
   uint64_t m_frameCount{0};
+  int64_t m_lastStamp{0};
+  bool m_pendingMiss{false};
 };
 } // namespace OASIS

@@ -8,6 +8,7 @@
 
 #include "calibration/CheckerboardDetector.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
@@ -162,4 +163,154 @@ TEST(CheckerboardDetector, InvalidDimensionsThrow)
   options = CreateDefaultOptions();
   options.checkerboardHeight = 0;
   EXPECT_THROW(CheckerboardDetector{options}, std::invalid_argument);
+}
+
+TEST(CheckerboardDetector, RejectCoveredOuterSquareEvenWithAllInnerCorners)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  options.checkCells = true;
+  const CheckerboardDetector detector{options};
+  cv::Mat image = CreateCheckerboardImage(options.checkerboardWidth, options.checkerboardHeight);
+  EXPECT_TRUE(detector.Detect(image).found);
+  cv::Mat dim;
+  image.convertTo(dim, CV_8U, 0.15, 10);
+  EXPECT_TRUE(detector.Detect(dim).found);
+
+  // Occlude only the middle of one outside square, away from its corner.
+  image(cv::Rect{86, 86, 44, 44}).setTo(cv::Scalar{255});
+  EXPECT_TRUE(CheckerboardDetector{CreateDefaultOptions()}.Detect(image).found);
+  const CheckerboardDetection detection = detector.Detect(image);
+  EXPECT_FALSE(detection.found);
+  EXPECT_TRUE(detection.corners.empty());
+}
+
+TEST(CheckerboardDetector, ShadingCorrectionUsesCurrentCellsAndOriginalPixelCoordinates)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  options.checkCells = true;
+  options.correctShading = true;
+  const CheckerboardDetector detector{options};
+
+  // Project the fixture's 72 pixel squares onto the Station grid at half
+  // that pitch and vary the illumination across the board by almost 10x.
+  cv::Mat image;
+  cv::resize(CreateCheckerboardImage(8, 6), image, {}, 0.5, 0.5, cv::INTER_AREA);
+  for (int y = 0; y < image.rows; ++y)
+  {
+    for (int x = 0; x < image.cols; ++x)
+    {
+      auto& intensity = image.at<unsigned char>(y, x);
+      intensity = intensity == 0 ? 2 : static_cast<unsigned char>(12 + 100 * x / image.cols);
+    }
+  }
+  const cv::Mat original = image.clone();
+  const auto clear = detector.Detect(image);
+  ASSERT_TRUE(clear.found);
+  ASSERT_EQ(clear.corners.size(), 48U);
+  EXPECT_EQ(cv::countNonZero(original != image), 0);
+
+  // Either order is legal. First inner corners are two pitches from the edges.
+  const auto limits = cv::boundingRect(clear.corners);
+  EXPECT_NEAR(limits.x, 72, 2);
+  EXPECT_NEAR(limits.y, 72, 2);
+  EXPECT_NEAR(limits.width, 7 * 36, 3);
+  EXPECT_NEAR(limits.height, 5 * 36, 3);
+
+  // Hide just the center of the outside black cell, leaving inner corners
+  image(cv::Rect{43, 43, 22, 22}).setTo(cv::Scalar{28});
+  EXPECT_FALSE(detector.Detect(image).found);
+  EXPECT_FALSE(detector.Detect(cv::Mat::zeros(image.size(), CV_8UC1)).found);
+  EXPECT_TRUE(detector.Detect(original).found);
+}
+
+TEST(CheckerboardDetector, RejectWarpedGridEvenWhenAllSquaresAlternate)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  const cv::Mat print = CreateCheckerboardImage(8, 6);
+  // Bend a lower row or right column while keeping the square interiors intact.
+  // The smaller bend moves the corner just under a tenth of a 72 px square.
+  for (const cv::Point2f offset : {cv::Point2f{0, 14}, cv::Point2f{0, 7}, cv::Point2f{7, 0}})
+  {
+    const cv::Point center = offset.x == 0 ? cv::Point{576, 504} : cv::Point{648, 432};
+    cv::Mat map(print.size(), CV_32FC2);
+    for (int y = 0; y < print.rows; ++y)
+      for (int x = 0; x < print.cols; ++x)
+      {
+        const double radius = cv::norm(cv::Point(x, y) - center);
+        const double weight = std::clamp((60.0 - radius) / 36.0, 0.0, 1.0);
+        map.at<cv::Vec2f>(y, x) = {static_cast<float>(x + offset.x * weight),
+                                   static_cast<float>(y + offset.y * weight)};
+      }
+    cv::Mat bent;
+    cv::remap(print, bent, map, {}, cv::INTER_LINEAR);
+    options.checkCells = false;
+    ASSERT_TRUE(CheckerboardDetector{options}.Detect(bent).found);
+    options.checkCells = true;
+    options.strictGrid = true;
+    const CheckerboardDetection result = CheckerboardDetector{options}.Detect(bent);
+    EXPECT_FALSE(result.found);
+    EXPECT_TRUE(result.corners.empty());
+  }
+}
+
+TEST(CheckerboardDetector, RejectSkewBetweenAdjacentOuterCorners)
+{
+  // Each end moves only five pixels on a 72 px square. The connecting
+  // side changes by ten. There is no complete chord at the outer corner.
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  const cv::Mat print = CreateCheckerboardImage(8, 6);
+  cv::Mat map(print.size(), CV_32FC2);
+  for (int y = 0; y < print.rows; ++y)
+    for (int x = 0; x < print.cols; ++x)
+    {
+      const double weight = std::clamp((60.0 - std::abs(x - 144)) / 36.0, 0.0, 1.0);
+      const double bend =
+          std::clamp((y - 396.0) / 36.0, 0.0, 1.0) - 2 * std::clamp((y - 450.0) / 36.0, 0.0, 1.0);
+      map.at<cv::Vec2f>(y, x) = {static_cast<float>(x + 5 * weight * bend), static_cast<float>(y)};
+    }
+  cv::Mat bent;
+  cv::remap(print, bent, map, {}, cv::INTER_LINEAR);
+  options.checkCells = false;
+  ASSERT_TRUE(CheckerboardDetector{options}.Detect(bent).found);
+  options.checkCells = true;
+  options.strictGrid = true;
+  EXPECT_FALSE(CheckerboardDetector{options}.Detect(bent).found);
+}
+
+TEST(CheckerboardDetector, RejectDarkExtensionAcrossEitherOuterEdge)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  options.checkCells = true;
+  const CheckerboardDetector detector(options);
+  const cv::Mat print = CreateCheckerboardImage(8, 6);
+  for (const int x : {0, 8})
+    for (const int y : {0, 6})
+      for (const bool horizontal : {false, true})
+      {
+        cv::Mat covered = print.clone();
+        const int u = (x + 1) * 72;
+        const int v = (y + 1) * 72;
+        const cv::Rect mask = horizontal ? cv::Rect{u + (x ? 48 : -30), v + 8, 54, 56}
+                                         : cv::Rect{u + 8, v + (y ? 48 : -30), 56, 54};
+        covered(mask).setTo(cv::Scalar{0});
+        EXPECT_FALSE(detector.Detect(covered).found);
+      }
+  EXPECT_TRUE(detector.Detect(print).found);
+}
+
+TEST(CheckerboardDetector, AcceptProjectiveGridAtDifferentScales)
+{
+  CheckerboardDetectorOptions options = CreateDefaultOptions();
+  options.checkCells = true;
+  const cv::Mat print = CreateCheckerboardImage(8, 6);
+  const cv::Matx33d transform{0.9, 0.05, 10, -0.02, 1.0, 32, 0.00025, 0.00012, 1.0};
+  cv::Mat oblique;
+  cv::warpPerspective(print, oblique, transform, print.size(), cv::INTER_LINEAR,
+                      cv::BORDER_CONSTANT, cv::Scalar(255));
+  for (double scale : {1.0, 0.65})
+  {
+    cv::Mat image;
+    cv::resize(oblique, image, {}, scale, scale, cv::INTER_AREA);
+    EXPECT_TRUE(CheckerboardDetector{options}.Detect(image).found);
+  }
 }

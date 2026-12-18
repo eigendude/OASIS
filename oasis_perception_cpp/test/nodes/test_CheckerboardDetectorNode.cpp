@@ -120,7 +120,7 @@ TEST_F(CheckerboardDetectorNodeTest, DetectionExceptionIsContainedAndLaterFrameI
   EXPECT_NO_THROW(OASIS::CheckerboardDetectorNodeTestAccess::OnImage(detectorNode, imageMessage));
 
   EXPECT_EQ(detectionCallCount, 2U);
-  EXPECT_EQ(statuses, (std::vector<bool>{false, true}));
+  EXPECT_EQ(statuses, (std::vector<bool>{true}));
 }
 
 TEST_F(CheckerboardDetectorNodeTest, DebugExceptionDoesNotReplaceDetectionStatus)
@@ -176,7 +176,7 @@ TEST_F(CheckerboardDetectorNodeTest, Mono16IsConvertedAndUnsupportedDepthIsRejec
       detectorNode, CreateImage(mono16Image, sensor_msgs::image_encodings::MONO16)));
 
   EXPECT_EQ(detectionCallCount, 1U);
-  EXPECT_EQ(statuses, (std::vector<bool>{false, true}));
+  EXPECT_EQ(statuses, (std::vector<bool>{true}));
 }
 
 TEST_F(CheckerboardDetectorNodeTest, PublishesOnlyCurrentOrderedPointsOnProcessedFrames)
@@ -227,7 +227,7 @@ TEST_F(CheckerboardDetectorNodeTest, PublishesOnlyCurrentOrderedPointsOnProcesse
   }
 
   EXPECT_EQ(calls, 3);
-  EXPECT_EQ(statuses, (std::vector<bool>{true, false, false, false}));
+  EXPECT_EQ(statuses, (std::vector<bool>{true, false}));
   ASSERT_EQ(results.size(), 4U);
   for (size_t i = 0; i < results.size(); ++i)
   {
@@ -249,5 +249,40 @@ TEST_F(CheckerboardDetectorNodeTest, PublishesOnlyCurrentOrderedPointsOnProcesse
     EXPECT_EQ(results.front().corners_xy[2 * i + 1], i + 0.75f);
   }
   detector.Deinitialize();
+}
+
+TEST_F(CheckerboardDetectorNodeTest, ParkNeedsDistinctValidMisses)
+{
+  using Access = OASIS::CheckerboardDetectorNodeTestAccess;
+  rclcpp::NodeOptions options;
+  options.append_parameter_override("check_cells", true);
+  options.append_parameter_override("publish_debug_image", false);
+  rclcpp::Node node{"park_visibility", options};
+  OASIS::CheckerboardDetectorNode detector{node};
+  ASSERT_TRUE(detector.Initialize());
+  std::vector<bool> statuses;
+  Access::SetStatusCallback(detector, [&](bool found) { statuses.push_back(found); });
+  int calls = 0;
+  Access::SetDetectionCallback(detector,
+                               [&](const cv::Mat&, OASIS::CALIBRATION::CheckerboardDetection& d)
+                               {
+                                 if (++calls == 1)
+                                 {
+                                   d.found = true;
+                                   d.corners.resize(48);
+                                 }
+                                 d.valid = calls != 3;
+                               });
+  for (int ns : {1, 2, 3, 4, 4, 3})
+  {
+    auto image = std::make_shared<sensor_msgs::msg::Image>(*CreateMono8Image());
+    image->header.stamp.nanosec = ns;
+    Access::OnImage(detector, image);
+  }
+  EXPECT_EQ(statuses, (std::vector<bool>{true}));
+  auto image = std::make_shared<sensor_msgs::msg::Image>(*CreateMono8Image());
+  image->header.stamp.nanosec = 5;
+  Access::OnImage(detector, image);
+  EXPECT_EQ(statuses, (std::vector<bool>{true, false}));
 }
 } // namespace
