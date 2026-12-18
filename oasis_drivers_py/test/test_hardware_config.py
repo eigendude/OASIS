@@ -108,8 +108,10 @@ def test_driver_launch_respects_camera_zones(
 def test_station_driver_ownership(monkeypatch: pytest.MonkeyPatch, role: str) -> None:
     monkeypatch.setattr(SmarthomeConfig, "HOSTNAME", "station")
     monkeypatch.setenv("OASIS_STATION_DRIVER", role)
+    monkeypatch.setenv("WATCHDOG_USEC", "45000000")
     launch: Path = Path(__file__).parents[1] / "launch"
     with (
+        patch("launch.actions.ExecuteProcess", create=True) as monitor,
         patch.object(DriverNodes, "add_mcu") as mcu,
         patch.object(DriverNodes, "add_camera") as camera,
     ):
@@ -128,6 +130,7 @@ def test_station_driver_ownership(monkeypatch: pytest.MonkeyPatch, role: str) ->
             generate()
         assert mcu.call_count == int(role == "bridge")
         assert camera.call_count == int(role == "camera")
+        assert monitor.call_count == int(role == "camera")
         monkeypatch.setattr(SmarthomeConfig, "HOSTNAME", "bar")
         with pytest.raises(RuntimeError):
             generate()

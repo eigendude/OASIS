@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from oasis_drivers.launch.camera_watchdog import fresh
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions
 
 
@@ -27,3 +28,12 @@ def test_planar_camera_has_one_h264_source(zone: str) -> None:
         "image_transport/compressed",
         "image_transport/h265",
     ]
+
+
+def test_only_advancing_recent_frames_refresh_the_camera_watchdog() -> None:
+    now = 5_000_000_000
+    assert fresh(now - 10, now - 20, now)
+    assert not fresh(now - 20, now - 20, now)
+    assert not fresh(now - 30, now - 20, now)
+    assert not fresh(now + 10, now - 20, now)
+    assert not fresh(now - 10**9, 0, now)

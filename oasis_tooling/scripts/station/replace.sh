@@ -130,7 +130,12 @@ apply() {
     if ! cmp -s "$backup/$base" "$etc/$base"; then
       sudo -n install -m644 "$backup/$base" "$etc/$base"
     fi
-    sudo -n install -Dm644 "$release/$conf" "$etc/$unit.d/$conf"
+    # Keep the same destination when rolling back to pre-watchdog units
+    if [[ $unit == "$camera" && -f $release/90-camera.conf ]]; then
+      sudo -n install -Dm644 "$release/90-camera.conf" "$etc/$unit.d/$conf"
+    else
+      sudo -n install -Dm644 "$release/$conf" "$etc/$unit.d/$conf"
+    fi
   done
   system daemon-reload
   for unit in "${units[@]}"; do

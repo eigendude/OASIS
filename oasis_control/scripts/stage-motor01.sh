@@ -79,6 +79,13 @@ Restart=always
 RestartSec=3s
 Environment=OASIS_ENV=$dest/bridge.bash
 EOF
+cp 90-station.conf 90-camera.conf
+cat >> 90-camera.conf <<EOF
+NotifyAccess=all
+WatchdogSec=45s
+WatchdogSignal=SIGINT
+TimeoutAbortSec=10s
+EOF
 source "$dest/overlay.bash"
 test "$(ros2 pkg prefix oasis_control)" = "$dest/install"
 test "$(ros2 pkg prefix oasis_drivers_py)" = "$dest/install"
