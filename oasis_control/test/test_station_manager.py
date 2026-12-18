@@ -250,6 +250,15 @@ def test_live_constant_motor_duty_refreshes_and_zero_is_immediate(
     manager.set_motor_pwm(0.0, False)
     assert len(pwm_publisher.messages) == len(sent) + 1
     assert pwm_publisher.messages[-1].duty_cycle == 0.0
+    manager.refresh_idle(False)
+    manager.refresh_idle(False)
+    assert len(pwm_publisher.messages) == len(sent) + 2
+    assert pwm_publisher.messages[-1].duty_cycle == 0.0
+    manager.set_motor_pwm(0.1, True)
+    now[0] += 1.0
+    manager.refresh_idle(True)
+    assert len(pwm_publisher.messages) == len(sent) + 3
+    assert pwm_publisher.messages[-1].duty_cycle == 0.1
 
 
 def test_motor_direction_side_effect_resets_duplicate_pwm_cache() -> None:
@@ -259,7 +268,7 @@ def test_motor_direction_side_effect_resets_duplicate_pwm_cache() -> None:
     manager.set_motor_direction(True)
     manager.set_motor_pwm(0.5, True)
 
-    assert len(pwm_publisher.messages) == 2
+    assert [m.duty_cycle for m in pwm_publisher.messages] == [0.5, 0.0, 0.5]
     assert len(direction_publisher.messages) == 1
     assert manager.motor_duty_cycle == pytest.approx(-0.5)
 

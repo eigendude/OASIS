@@ -173,7 +173,9 @@ class StationInput:
         return self._reverse
 
     def initialize(self) -> bool:
+        # A restarted producer can inherit the bridge's cached reverse pin.
         self._station_manager.set_motor_pwm(0.0, False)
+        self._station_manager.set_motor_direction(False)
         self._ready = True
         return True
 

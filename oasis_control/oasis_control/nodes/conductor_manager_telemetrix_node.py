@@ -315,6 +315,8 @@ class ConductorManagerNode(rclpy.node.Node):
 
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()
+        if not self._station_input.magnitude:
+            self._station_manager.refresh_idle(self._station_input.reverse)
 
     def _on_checkerboard_status(self, checkerboard_status_msg: BoolMsg) -> None:
         checkerboard_visible: bool = bool(checkerboard_status_msg.data)

@@ -312,7 +312,7 @@ def test_initialization_keeps_controller_and_camera_traction_disarmed() -> None:
     assert motor.events == []
 
     assert station.initialize()
-    assert motor.events == [("pwm", 0.0)]
+    assert motor.events == [("pwm", 0.0), ("direction", False)]
     station._on_peripheral_input(drive)
     station.update_camera_scene(occupied, 1.2, time.time_ns())
     assert motor.pwm == 0.0
