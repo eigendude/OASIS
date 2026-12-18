@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from dataclasses import field
 from statistics import mean
@@ -87,7 +88,9 @@ class Study:
     index: int = 1
     winner: int = 1
     best: float = float("inf")
-    laps: list[Lap] = field(default_factory=list)
+    # The decision path needs only a consecutive pair. Report owns the archive
+    laps: deque[Lap] = field(default_factory=lambda: deque(maxlen=2))
+    scored: int = 0
     window: Window = field(default_factory=Window)
     streak: int = 0
     excluded: int = 0
@@ -144,10 +147,11 @@ class Study:
                 w.peak,
             )
         )
+        self.scored += 1
         self.streak += 1
         if self.streak < 2:
             return
-        pair: list[Lap] = self.laps[-2:]
+        pair: deque[Lap] = self.laps
         pace: float = mean(l.seconds for l in pair)
         # Require headroom for another entire observed repeat spread
         spread: float = abs(pair[0].seconds - pair[1].seconds)

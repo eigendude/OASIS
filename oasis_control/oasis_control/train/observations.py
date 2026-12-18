@@ -25,6 +25,9 @@ FRAME_GAP: float = 3 / 15
 # Half a second spans at most 200 mm at the simulated 400 mm/s ceiling.
 # Require a continuous, visible panel for interpolation across that gap
 TRACK_GAP: float = 0.5
+# Wider brackets are useful only for crossing interpolation. Thinning the
+# archived approaches to 800 ms kept edge error under one 50 ms tick
+CROSSING_GAP: float = 0.8
 # Rest must span five nominal exposures, within the registered noise band
 REST: float = 5 / 15
 NOISE_MM: float = 2.0
@@ -148,6 +151,20 @@ class Pose:
         self.clear_since = None
         dt: float = t - self.time
         crossing: float | None = None
+        if (
+            self.armed
+            and continuous
+            and self.x is not None
+            and 0 < dt <= CROSSING_GAP
+            and self.x > 0 >= x
+            and (
+                (dt <= TRACK_GAP and self.approach)
+                or (self.x > NOISE_MM and x < -NOISE_MM)
+            )
+        ):
+            crossing = self.time + self.x * dt / (self.x - x)
+            self.crossed = crossing
+            self.armed = False
         if self.x is None or not continuous or not 0 < dt <= TRACK_GAP:
             self.advances = 0
             self.anchor, self.since = x, t
@@ -163,13 +180,6 @@ class Pose:
                 if self.advances >= 2:
                     self.forward = t
                 self.anchor, self.since = x, t
-            # A sparse pass can still bracket the mark if both endpoints
-            # are outside the noise band. Near zero require a prior trend
-            bracket: bool = self.x > NOISE_MM and x < -NOISE_MM
-            if self.armed and (self.approach or bracket) and self.x > 0 >= x and dx < 0:
-                crossing = self.time - self.x * dt / dx
-                self.crossed = crossing
-                self.armed = False
             self.approach = dx < 0 and (dx < -NOISE_MM or self.advances >= 2) and x > 0
         self.time, self.x = t, x
         if self.still():

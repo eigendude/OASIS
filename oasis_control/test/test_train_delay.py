@@ -18,13 +18,22 @@ from typing import Any
 import pytest
 
 from oasis_control.train.approaches import errors
+from oasis_control.train.approaches import sparse_errors
+from oasis_control.train.control import PERIOD
+from oasis_control.train.control import Motion
 from oasis_control.train.delays import CASES
 from oasis_control.train.delays import trial
 from oasis_control.train.estimate import BATCH
 from oasis_control.train.estimate import CAPACITY
 from oasis_control.train.estimate import LAG
+from oasis_control.train.estimate import Dynamics
 from oasis_control.train.estimate import Response
 from oasis_control.train.estimate import Timeline
+from oasis_control.train.motor01 import Study
+from oasis_control.train.observations import CROSSING_GAP
+from oasis_control.train.observations import TRACK_GAP
+from oasis_control.train.observations import Feed
+from oasis_control.train.observations import Pose
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
 from oasis_control.train.simulate import experiment
@@ -52,7 +61,7 @@ def test_delay_matrix(case: str) -> None:
 
 def test_sparse_bracket_requires_direction_and_displacement() -> None:
     for a, b, valid in [(50, -20, True), (1, -0.5, False), (-50, 20, False)]:
-        pose = experiment().motion.pose
+        pose: Pose = experiment().motion.pose
         for t in (0, 0.2):
             pose.observe(Sample(t, t, t, View(None, True)))
         pose.observe(frame(0.65, a))
@@ -62,12 +71,35 @@ def test_sparse_bracket_requires_direction_and_displacement() -> None:
     for t in (0, 0.1, 0.2, 0.3, 0.4):
         pose.observe(frame(t, 50))
     assert pose.observe(frame(0.5, -2)) is None
+    for dt in (0.7, 0.85):
+        pose = Pose(armed=True)
+        pose.observe(frame(1, 50))
+        assert (pose.observe(frame(1 + dt, -20)) is not None) == (dt <= CROSSING_GAP)
+        assert pose.velocity is None
+
+
+def test_isolated_scores_do_not_grow_controller_memory() -> None:
+    study: Study = experiment().study
+    study.cross(0)
+    for n in range(1000):
+        study.window.add(2.6, Feed(0.1, 0.1))
+        study.cross(n * 117 + 39)
+        study.cross((n + 1) * 117)
+    assert study.scored == study.excluded == 1000
+    assert study.target.pwm == 59 and len(study.laps) == 2
 
 
 def test_withheld_approaches() -> None:
     data: dict[str, list[list[float]]] = json.loads(
         (DATA / "approaches.json").read_text()
     )
+    sparse: list[float] = [
+        e
+        for clip in data.values()
+        for dt, e in sparse_errors(clip)
+        if TRACK_GAP < dt <= CROSSING_GAP
+    ]
+    assert len(sparse) == 225 and max(sparse) < 1000 * PERIOD
     rows: list[dict[str, float]] = [r for clip in data.values() for r in errors(clip)]
     assert len(rows) == 913
     assert all(r["error"] <= r["radius"] for r in rows)
@@ -84,7 +116,7 @@ def frame(t: float, x: float) -> Sample[View]:
 def test_replay_through_drive_change_and_coast() -> None:
     a: Timeline = Timeline()
     b: Timeline = Timeline()
-    model = experiment().motion.limits.model
+    model: Dynamics = experiment().motion.limits.model
     for n in range(1, 16):
         t: float = n / 10
         count: int = 59 if n < 4 else 46 if n < 8 else 0
@@ -108,7 +140,7 @@ def test_replay_through_drive_change_and_coast() -> None:
 
 
 def test_conflict_history_and_ingress_limits() -> None:
-    m = experiment().motion
+    m: Motion = experiment().motion
     q: Timeline = m.timeline
     q.update(
         Response(0.2, 0, 0, 0),

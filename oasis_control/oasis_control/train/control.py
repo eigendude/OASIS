@@ -18,6 +18,7 @@ from dataclasses import field
 from math import isfinite
 
 from oasis_control.measurement.electrical import center_mv
+from oasis_control.train.estimate import BATCH
 from oasis_control.train.estimate import CAPACITY
 from oasis_control.train.estimate import LAG
 from oasis_control.train.estimate import Dynamics
@@ -25,9 +26,9 @@ from oasis_control.train.estimate import Estimate
 from oasis_control.train.estimate import Response
 from oasis_control.train.estimate import Timeline
 from oasis_control.train.motor01 import Study
+from oasis_control.train.observations import CROSSING_GAP
 from oasis_control.train.observations import NOISE_MM
 from oasis_control.train.observations import REST
-from oasis_control.train.observations import TRACK_GAP
 from oasis_control.train.observations import Channel
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Pose
@@ -178,9 +179,11 @@ class Motion:
             feedback.count if feedback else None,
             feedback.volts if feedback else None,
         )
-        self.crossing = self.timeline.update(
-            response, i.views + ((i.view,) if i.view else ()), self.limits.model
-        )
+        frames: tuple[Sample[View], ...] = i.views
+        if i.view:
+            self.timeline.dropped += max(0, len(frames) + 1 - BATCH)
+            frames = frames[1 - BATCH :] + (i.view,)
+        self.crossing = self.timeline.update(response, frames, self.limits.model)
         if self.crossing is not None and self.crossing < self.started:
             self.crossing = None
         if self.fresh_rail and i.rail:
@@ -424,7 +427,9 @@ class Controller:
             self.volts.append(i.rail)
         if i.feed and m.fresh_feed:
             self.loads.append(i.feed)
-        cut: float = d.crossing if d.crossing is not None else i.now - LAG - TRACK_GAP
+        cut: float = (
+            d.crossing if d.crossing is not None else i.now - LAG - CROSSING_GAP
+        )
         while self.volts and self.volts[0].source <= cut:
             s.window.add(self.volts.popleft().value.volts, None)
         while self.loads and self.loads[0].source <= cut:

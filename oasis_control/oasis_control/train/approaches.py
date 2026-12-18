@@ -23,8 +23,10 @@ from oasis_control.measurement.replay import records
 from oasis_control.train.estimate import Dynamics
 from oasis_control.train.estimate import Estimate
 from oasis_control.train.estimate import Response
+from oasis_control.train.observations import CROSSING_GAP
 from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.observations import NOISE_MM
+from oasis_control.train.observations import TRACK_GAP
 
 
 # Reference speeds local to the incoming panel, distinct from route means
@@ -103,6 +105,29 @@ def errors(
     return result
 
 
+def sparse_errors(clip: list[list[float]]) -> list[tuple[float, float]]:
+    """Thin a measured moving pass. Return bracket width (s) and edge error (ms)."""
+    result: list[tuple[float, float]] = []
+    for n in range(1, len(clip)):
+        u, y, *_ = clip[n - 1]
+        t, x, count, _ = clip[n]
+        if not (x <= 0 < y and 0 < t - u <= FRAME_GAP and count > 0):
+            continue
+        dense: float = u + (t - u) * y / (y - x)
+        for a, b, h, _ in clip[:n]:
+            for c, d, j, _ in clip[n:]:
+                if (
+                    b > NOISE_MM
+                    and d < -NOISE_MM
+                    and 0 < c - a <= 1
+                    and h == j == count
+                ):
+                    result.append(
+                        (c - a, 1000 * abs(dense - (a + (c - a) * b / (b - d))))
+                    )
+    return result
+
+
 def summarize(rows: list[dict[str, float]]) -> dict[str, Any]:
     report: dict[str, Any] = {}
     for name, low, high in (
@@ -140,12 +165,22 @@ if __name__ == "__main__":
     all_errors: list[dict[str, float]] = [
         r for clip in clips.values() for r in errors(clip)
     ]
-    print(
-        json.dumps(
-            {
-                key: summarize([r for r in all_errors if r["count"] in counts])
-                for key, counts in (("approach", [46]), ("rolling", [53, 55, 57, 58]))
-            },
-            indent=2,
-        )
-    )
+    report: dict[str, Any] = {
+        "rolling": summarize([r for r in all_errors if r["count"] != 46]),
+        "approach": summarize(
+            [r for r in all_errors if r["count"] == 46 and not r["braked"]]
+        ),
+        "after_zero": summarize(
+            [r for r in all_errors if r["count"] == 46 and r["braked"]]
+        ),
+    }
+    edges: list[tuple[float, float]] = [
+        pair for clip in clips.values() for pair in sparse_errors(clip)
+    ]
+    for low, high in ((0.0, TRACK_GAP), (TRACK_GAP, CROSSING_GAP), (CROSSING_GAP, 1.0)):
+        ms: list[float] = [e for gap, e in edges if low < gap <= high]
+        report[f"bracket_{low}-{high}s"] = {
+            "n": len(ms),
+            "worst_ms": max(ms, default=None),
+        }
+    print(json.dumps(report, indent=2))

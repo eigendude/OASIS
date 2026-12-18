@@ -21,6 +21,7 @@ from oasis_control.train.control import WATCHDOG
 from oasis_control.train.control import Controller
 from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
+from oasis_control.train.motor01 import Lap
 
 
 @dataclass
@@ -37,6 +38,7 @@ class Incident:
 @dataclass
 class Report:
     cycles: int = 0
+    laps: list[Lap] = field(default_factory=list)
     start: float | None = None
     last: float = 0
     phase: str = ""
@@ -53,6 +55,8 @@ class Report:
     events: list[Incident] = field(default_factory=list)
 
     def record(self, i: Inputs, d: Decision, c: Controller) -> None:
+        if c.study.scored > len(self.laps):
+            self.laps.append(c.study.laps[-1])
         now: float = i.now
         if self.start is None:
             self.start = self.last = now
@@ -108,7 +112,7 @@ class Report:
 
     def summary(self, c: Controller) -> dict[str, Any]:
         elapsed: float = self.last - (self.start or 0)
-        laps: int = len(c.study.laps)
+        laps: int = c.study.scored
         lost: dict[str, float] = {"software": 0, "physical": 0, "unclassified": 0}
         for n, e in enumerate(self.events):
             end: float = (
@@ -137,7 +141,7 @@ class Report:
             "laps_per_hour": 3600 * laps / elapsed if elapsed else None,
             "avoidable_per_lap": self.avoidable / laps if laps else None,
             "excluded": c.study.excluded,
-            "laps": [asdict(l) for l in c.study.laps],
+            "laps": [asdict(l) for l in self.laps],
         }
 
 

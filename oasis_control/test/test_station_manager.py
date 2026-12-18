@@ -540,7 +540,8 @@ def test_study_writer_through_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
         assert plant.count == d.pwm
         if d.phase in ("parked", "hold"):
             break
-    assert d.phase == "parked" and len(controller.study.laps) == 16
+    assert d.phase == "parked" and controller.study.scored == 16
+    assert len(controller.study.laps) == 2
     assert len(direction.messages) == 1 and not direction.messages[0].digital_value
 
 

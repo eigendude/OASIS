@@ -167,8 +167,8 @@ def trial(case: str, measured: tuple[tuple[float, float], ...] = ()) -> dict[str
             truth.append(t - PERIOD * (p.distance - mark) / (p.distance - old))
         if d.crossing is not None:
             edges += 1
-        if len(c.study.laps) > prior:
-            prior = len(c.study.laps)
+        if c.study.scored > prior:
+            prior = c.study.scored
             if len(truth) < 2:
                 invalid += 1
             else:
