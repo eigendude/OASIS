@@ -25,6 +25,10 @@
   <exec_depend>image_transport</exec_depend>
   <exec_depend>image_transport_py</exec_depend>
   <exec_depend>message_filters</exec_depend>
+  <exec_depend>oasis_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>rosidl_runtime_py</exec_depend>
+  <exec_depend>python3-pil</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>

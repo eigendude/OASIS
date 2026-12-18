@@ -28,3 +28,36 @@ In a native L120 departure replay after tilt registration, 30 rear
 measurements ran from x479 to x64. The historical endpoints were 479
 and 63. The new print fit residual was 0.65 px. This checks consistency
 with the previous estimator. It is not absolute displacement ground truth.
+
+## Capture and review
+
+`boxcar_video NEW_CLIP --seconds 20` subscribes to CameraInfo and the
+native compressed BGR JPEG topic under `--topic` (default
+/oasis/station/sd) and to the stamped `--detections` topic. It needs no
+traction node. Use `--reference BOARD.jpg --seed X` to additionally
+publish motion JSON with the original stamp. Add `--current-board` and
+optionally `--tilted-from` for changed registration. The JPEG subscription
+expects a reliable publisher. A calibration change ends the clip.
+
+delivery.csv separates exposure, DDS source and receipt, callback,
+decode, tracker completion, return from publish and disk times (Unix ns).
+Missing DDS timestamps stay unknown. Transport delay alone does not
+invalidate a measurement. Reordered images remain in frames.csv and
+duplicates have separate files. Neither updates live motion.
+
+Run `boxcar_video CLIP --verify` to check the closed indexes and JPEG
+hashes. Bounded writer overflow, invalid frames and write errors make
+the archive incomplete without interrupting publication. With no close
+receipt treat a recording as unverified. Callback accounting cannot
+guarantee upstream delivery. Check maximum exposure gap and unmatched
+detector stamps. Missing or conflicting detector data stays unknown.
+
+Use `experiment_video CLIP NEW.mp4` for SD review or
+`experiment_video REPORT CAMERAS NEW.mp4` for existing synchronized.csv
+and chapters.csv. Chapter source names select camera subdirectories.
+Each chapter supplies title, local_zero_ns and cumulative end_frame
+at 15 fps. Match rows by run and camera_ns. Supply a session column
+for separate audio. Allow an Arial or DejaVu Sans font for rendering.
+Repeated pictures are labeled HELD. Live metadata is matched by exact
+exposure and frame ID. Only archives without a detector file support
+explicit retrospective `--offline-detection`. It uses OpenCV defaults.
