@@ -437,3 +437,98 @@ def test_native_pretrigger(owner: StationRun, present: bool) -> None:
         assert bool(owner.manager.motor_duty_cycle) == present
         if not present:
             assert owner.state["reason"] == "missing audio pre-trigger"
+
+
+def test_station_acceleration_archive(owner: StationRun, tmp_path: Path) -> None:
+    import runpy
+
+    import numpy as np
+
+    from oasis_control.train.observations import Sample
+
+    from .test_train_objective import profile
+
+    now: float = 10
+    rows: list[dict[str, Any]] = []
+    owner.offset = 0
+    owner.writer.setblocking(False)
+    plant: Plant = Plant(last=now)
+    audio: list[np.ndarray] = []
+    with patch.object(time, "monotonic", lambda: now), patch.object(
+        time, "time_ns", lambda: round(now * 1e9)
+    ), patch.object(time, "time", lambda: now):
+        i = snapshot(owner, now, 0)
+        owner.dispatch(
+            {
+                "action": "accelerate",
+                "profile": profile(),
+                "clear": True,
+                "sent": now,
+                "amount": 50,
+            },
+            i,
+        )
+        owner.first_audio = 10
+        for n in range(100):
+            now = 10 + n * 0.05
+            i = plant.advance(now)
+            assert i.rail
+            owner.step(
+                replace(
+                    i,
+                    audio=Sample(now, now, now, 0.01),
+                    rail=replace(i.rail, value=Rail(None, plant.volts)),
+                )
+            )
+            plant.write(now, int(1023 * owner.manager.motor_duty_cycle))
+            audio.append(
+                (4000 if plant.count else 0)
+                * np.sin(np.arange(2400) * 2 * np.pi * 976.5625 / 48000)
+            )
+            while True:
+                try:
+                    rows.append(json.loads(owner.writer.recv(65536)))
+                except BlockingIOError:
+                    break
+    assert not owner.station.studying and owner.state["reason"] == "distance verified"
+    assert rows[-1]["phase"] == "after stop" and not owner.manager.motor_duty_cycle
+    session: Path = tmp_path / str(owner.session)
+    mic = session / "microphone"
+    mic.mkdir(parents=True)
+    samples = np.concatenate(audio).astype("<i2")
+    (mic / "audio.pcm").write_bytes(samples.tobytes())
+    (mic / "audio.json").write_text(
+        json.dumps(
+            {"rate": 48000, "frames": len(samples), "format": "S16_LE", "channels": 1}
+        )
+    )
+    (mic / "audio.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "stamp_ns": 10**10 + n * 20000000,
+                    "query_ns": 1000,
+                    "first": 960 * n,
+                    "frames": 960,
+                }
+            )
+            + "\n"
+            for n in range(len(samples) // 960)
+        )
+    )
+    script = Path(__file__).resolve().parents[1] / "scripts/measure_train.py"
+    analyze = runpy.run_path(str(script))["analyze"]
+    result = analyze(rows, session)
+    assert result == analyze(list(reversed(rows)), session)
+    assert result["displacement"] == pytest.approx(plant.distance + 50, abs=1)
+    assert result["trigger"] < result["rail_onset"] < result["zero_command"]
+    assert result["trigger"] < result["first_resolved_motion"] < result["zero_command"]
+    assert result["excitation_window"][0] <= result["trigger"] + 0.05
+    assert result["coast_from_last_exposure"] > 0
+    assert any(
+        b.get("acceleration") and b.get("feed") and b.get("pwm")
+        for b in result["audio"]
+    )
+    assert not any(b.get("applied") for b in result["audio"])
+    rows[-1]["clock"] += 1
+    assert analyze(rows, session)["audio"] == []
