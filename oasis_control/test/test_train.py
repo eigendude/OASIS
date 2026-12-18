@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -178,3 +179,107 @@ def test_dock_requires_fresh_pose() -> None:
     c.study.stage = "park"
     i: Inputs = Plant().advance(0.1, "camera")
     assert c.tick(i).reason == "dock vision"
+
+
+def test_resume_and_replay(tmp_path: Path) -> None:
+    log: Path = tmp_path / "journal"
+    first: dict[str, Any] = run(log=log, until=100)
+    resumed: dict[str, Any] = run(log=log, resume=2, until=145)
+    assert resumed["elapsed_s"] > first["elapsed_s"] + 2
+    assert resumed["recoveries"] == 1
+    assert resumed["laps"][:1] == first["laps"][:1]
+    log.write_text(log.read_text().replace('"seq": 2,', '"seq": 1,', 1))
+    with pytest.raises(ValueError, match="Incomplete journal"):
+        run(log=log, resume=1)
+
+
+@pytest.mark.parametrize(
+    "phase", ["acquire", "launch", "rolling", "recover", "approach", "dock", "brake"]
+)
+@pytest.mark.parametrize(
+    "kind", ["missing", "queued", "delayed", "reordered", "conflict"]
+)
+def test_vision_faults(phase: str, kind: str) -> None:
+    c: Controller = experiment()
+    m = c.motion
+    m.phase = phase
+    m.started = m.changed = 0.9
+    m.pwm = 0 if phase in ("acquire", "recover", "brake") else 59
+    if phase in ("dock", "approach", "brake"):
+        c.study.stage = "park"
+    m.camera.last = Sample(0.6, 0.6, 0.6, View(50, False))
+    view: Sample[View] | None = {
+        "missing": None,
+        "queued": Sample(0.99, 1, None, View(50, False)),
+        "delayed": Sample(0.61, 0.62, 1, View(50, False)),
+        "reordered": Sample(0.59, 0.6, 1, View(50, False)),
+        "conflict": Sample(1, 1, 1, View(50, True)),
+    }[kind]
+    i: Inputs = replace(
+        Plant().advance(1),
+        view=view,
+        rail=Sample(1, 1, 1, Rail(m.pwm, 2.6 if m.pwm else 0)),
+    )
+    d: Decision = c.tick(i)
+    assert bool(d.pwm) == (phase in ("rolling", "approach"))
+    assert not c.study.laps
+    if phase == "dock":
+        assert d.phase == "hold"
+
+
+def test_confirmed_stall_after_motion_and_energy() -> None:
+    c: Controller = experiment()
+    p: Plant = Plant()
+    stops: list[Decision] = []
+    for n in range(200):
+        t: float = n * PERIOD
+        i: Inputs = p.advance(t, "stall" if t >= 1 else "")
+        d: Decision = c.tick(i)
+        if p.count and not d.pwm:
+            stops.append(d)
+        p.write(t, d.pwm)
+    assert stops[0].reason == "loaded stall"
+    assert d.phase == "hold" and c.motion.insufficient == 61
+    assert c.motion.energy > 0 and c.motion.suspect <= c.motion.limits.exposure + PERIOD
+
+
+@pytest.mark.parametrize("fault", ["pickup", "stall"])
+def test_hidden_mechanical_state_is_unknown(fault: str) -> None:
+    c: Controller = experiment()
+    p: Plant = Plant()
+    for n in range(200):
+        t: float = n * PERIOD
+        d: Decision = c.tick(p.advance(t, fault if t > 4 else ""))
+        p.write(t, d.pwm)
+    assert d.phase == "hold" and d.reason == "unresolved load"
+
+
+def test_staircase_refuses_low_margin() -> None:
+    s: Study = experiment().study
+    for t in (10, 49, 88):
+        s.window.add(2.6, Feed(0.31, 0.15))
+        s.cross(t)
+    assert s.stage == "hold"
+    assert s.target.pwm == 59
+
+
+def test_torque_is_sustained_after_breakaway() -> None:
+    c: Controller = experiment()
+    p: Plant = Plant()
+    for n in range(600):
+        t: float = n * PERIOD
+        d: Decision = c.tick(p.advance(t, "hill"))
+        p.write(t, d.pwm)
+        if t > 5:
+            assert d.pwm == 61
+    assert c.motion.departed and not c.study.laps
+
+
+def test_docking_age_is_bounded_by_geometry() -> None:
+    c: Controller = experiment()
+    c.study.stage = "park"
+    c.motion.phase = "dock"
+    c.motion.pwm = 46
+    c.motion.changed = 0.9
+    i: Inputs = replace(Plant().advance(1), view=Sample(0.86, 0.98, 1, View(69, False)))
+    assert c.tick(i).reason == "dock uncertainty"

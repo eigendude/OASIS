@@ -112,15 +112,23 @@ class Study:
         self.window = Window()
         self.streak = 0
 
+    def progress(self, stamp: float) -> tuple[float, float] | None:
+        """Elapsed lap fractions conditional on uninterrupted steady running."""
+        if self.window.start is None:
+            return None
+        elapsed: float = stamp - self.window.start
+        return elapsed / self.target.slowest, elapsed / self.target.fastest
+
     def cross(self, stamp: float) -> None:
         """Count only adjacent steady crossings. A missed lap cannot alias one."""
         w: Window = self.window
         s: Setting = self.target
+        progress = self.progress(stamp)
         self.window = Window(stamp)
-        if w.start is None:
+        if w.start is None or progress is None:
             return
         dt: float = stamp - w.start
-        if not s.fastest <= dt <= s.slowest or not w.readings or not w.pairs:
+        if not progress[0] <= 1 <= progress[1] or not w.readings or not w.pairs:
             self.excluded += 1
             self.streak = 0
             return
@@ -149,7 +157,9 @@ class Study:
         )
         self.window = Window()
         self.streak = 0
-        if self.stage == "search":
+        if not margin and self.stage != "search":
+            self.stage = "hold"
+        elif self.stage == "search":
             improved: bool = pace < self.best
             if improved and margin:
                 self.winner, self.best = self.index, pace

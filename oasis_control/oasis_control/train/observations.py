@@ -47,9 +47,9 @@ class View:
 
 @dataclass(frozen=True)
 class Rail:
-    """Independent output reading, signed applied count and differential volts."""
+    """Signed applied count if known, and differential volts."""
 
-    count: int
+    count: int | None
     volts: float
 
 
@@ -104,6 +104,8 @@ class Pose:
     anchor: float = 0
     since: float = 0
     moving: float = -float("inf")
+    forward: float = -float("inf")
+    advances: int = 0
     armed: bool = False
     approach: bool = False
     covered: bool = False
@@ -143,6 +145,7 @@ class Pose:
         dt: float = t - self.time
         crossing: float | None = None
         if self.x is None or not 0 < dt <= FRAME_GAP:
+            self.advances = 0
             self.anchor, self.since = x, t
             self.velocity = None
             self.approach = False
@@ -151,6 +154,9 @@ class Pose:
             self.velocity = dx / dt
             if abs(x - self.anchor) > NOISE_MM:
                 self.moving = t
+                self.advances = self.advances + 1 if x < self.anchor else 0
+                if self.advances >= 2:
+                    self.forward = t
                 self.anchor, self.since = x, t
             if self.armed and self.approach and self.x > 0 >= x and dx < 0:
                 crossing = self.time - self.x * dt / dx

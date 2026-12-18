@@ -36,6 +36,7 @@ class Incident:
 
 @dataclass
 class Report:
+    cycles: int = 0
     start: float | None = None
     last: float = 0
     phase: str = ""
@@ -73,7 +74,7 @@ class Report:
                 Incident(
                     d.reason,
                     now,
-                    now - d.evidence if d.evidence is not None else None,
+                    now - d.evidence if d.evidence is not None else 0.0,
                     failed=d.phase == "hold",
                 )
             )
@@ -92,10 +93,10 @@ class Report:
             if (
                 e.zero is not None
                 and e.motion_s is None
-                and c.motion.pose.moving > e.zero
+                and c.motion.pose.forward > e.zero
                 and d.pwm
             ):
-                e.motion_s = c.motion.pose.moving - e.zero
+                e.motion_s = c.motion.pose.forward - e.zero
             if (
                 not e.failed
                 and e.progress_s is None

@@ -75,6 +75,8 @@ def experiment() -> Controller:
         46,
         3.7,
         0.35,
+        # Between the largest normal (145 mA) and jammed (180 mA) plant load
+        0.16,
         BRAKE,
         GOAL,
         15,
@@ -167,38 +169,108 @@ class Plant:
         )
 
 
-def run(faults: bool = False, log: Path | None = None) -> dict[str, Any]:
-    c: Controller = experiment()
+def restore(log: Path, c: Controller, report: Report) -> Plant:
+    """Rebuild the decision state first. Reject gaps or policy drift."""
     p: Plant = Plant()
+    with log.open() as stream:
+        for seq, line in enumerate(stream):
+            row: dict[str, Any] = json.loads(line)
+            if row["seq"] != seq:
+                raise ValueError("Incomplete journal")
+            data: dict[str, Any] = row["inputs"]
+            for name, cls in (("rail", Rail), ("feed", Feed), ("view", View)):
+                sample: dict[str, Any] | None = data[name]
+                if sample:
+                    sample["value"] = cls(**sample["value"])
+                    data[name] = Sample(**sample)
+            i: Inputs = Inputs(**data)
+            d: Decision = c.tick(i)
+            if asdict(d) != row["decision"]:
+                raise ValueError(f"Decision mismatch at {seq}")
+            report.record(i, d, c)
+            p = Plant(**row["plant"])
+            report.cycles = seq + 1
+    if not report.cycles:
+        raise ValueError("Empty journal")
+    return p
+
+
+def run(
+    faults: bool = False,
+    log: Path | None = None,
+    *,
+    resume: float | None = None,
+    until: float = 3600,
+) -> dict[str, Any]:
+    """Resume a virtual experiment after an explicit, unpowered clock gap."""
+    c: Controller = experiment()
     report: Report = Report()
-    history: list[str] = []
-    # An hour of virtual time catches non-progress regressions
-    for cycle in range(int(3600 / PERIOD)):
-        t: float = cycle * PERIOD
-        fault: str = ""
-        if faults:
-            if t < 5:
-                fault = "hill"
-            elif 60 <= t < 60.5:
-                fault = "feedback"
-            elif 150 <= t < 150.5:
-                fault = "freeze"
-            elif 200 <= t < 210:
-                fault = "camera"
-        i: Inputs = p.advance(t, fault)
-        if fault == "freeze":
-            continue
-        d: Decision = c.tick(i)
-        report.record(i, d, c)
-        if i.endpoint:
-            p.write(t, d.pwm)
-        if log:
-            history.append(json.dumps([asdict(i), asdict(d)]))
-        if d.phase in ("hold", "parked"):
-            break
-    if log:
-        with log.open("x") as stream:
-            stream.writelines(line + "\n" for line in history)
+    p: Plant = Plant()
+    first: int = 0
+    if resume is not None:
+        if log is None or resume < WATCHDOG:
+            raise ValueError("Need a journal and at least one watchdog interval")
+        p = restore(log, c, report)
+        if report.phase in ("hold", "parked"):
+            raise ValueError("Closed experiment")
+        first = round((p.last + resume) / PERIOD)
+        # Leave the endpoint alone during the outage
+        for gap in range(round(p.last / PERIOD) + 1, first):
+            p.advance(gap * PERIOD)
+    stream = log.open("a" if resume is not None else "x", buffering=1) if log else None
+    try:
+        for cycle in range(first, int(until / PERIOD)):
+            t: float = cycle * PERIOD
+            fault: str = ""
+            if faults:
+                if t < 5:
+                    fault = "hill"
+                elif 60 <= t < 60.5:
+                    fault = "feedback"
+                elif 150 <= t < 150.5:
+                    fault = "freeze"
+                elif 200 <= t < 210:
+                    fault = "camera"
+            i: Inputs = p.advance(t, fault)
+            if fault == "freeze":
+                continue
+            try:
+                d: Decision = c.tick(i)
+            except Exception as exc:
+                if stream:
+                    stream.write(
+                        json.dumps(
+                            {
+                                "seq": report.cycles,
+                                "inputs": asdict(i),
+                                "error": repr(exc),
+                                "plant": asdict(p),
+                            }
+                        )
+                        + "\n"
+                    )
+                raise
+            report.record(i, d, c)
+            if i.endpoint:
+                p.write(t, d.pwm)
+            if stream:
+                stream.write(
+                    json.dumps(
+                        {
+                            "seq": report.cycles,
+                            "inputs": asdict(i),
+                            "decision": asdict(d),
+                            "plant": asdict(p),
+                        }
+                    )
+                    + "\n"
+                )
+            report.cycles += 1
+            if d.phase in ("hold", "parked"):
+                break
+    finally:
+        if stream:
+            stream.close()
     return dict(kind="simulation", park_mm=c.motion.pose.x, **report.summary(c))
 
 
@@ -206,5 +278,11 @@ if __name__ == "__main__":
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--faults", action="store_true")
     parser.add_argument("--log", type=Path)
+    parser.add_argument("--resume", type=float, metavar="DOWNTIME_S")
+    parser.add_argument("--until", type=float, default=3600)
     args: argparse.Namespace = parser.parse_args()
-    print(json.dumps(run(args.faults, args.log), indent=2))
+    print(
+        json.dumps(
+            run(args.faults, args.log, resume=args.resume, until=args.until), indent=2
+        )
+    )
