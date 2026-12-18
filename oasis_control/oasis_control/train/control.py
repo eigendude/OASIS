@@ -12,14 +12,22 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from dataclasses import field
 from math import isfinite
 
 from oasis_control.measurement.electrical import center_mv
+from oasis_control.train.estimate import CAPACITY
+from oasis_control.train.estimate import LAG
+from oasis_control.train.estimate import Dynamics
+from oasis_control.train.estimate import Estimate
+from oasis_control.train.estimate import Response
+from oasis_control.train.estimate import Timeline
 from oasis_control.train.motor01 import Study
-from oasis_control.train.observations import FRAME_GAP
+from oasis_control.train.observations import NOISE_MM
 from oasis_control.train.observations import REST
+from oasis_control.train.observations import TRACK_GAP
 from oasis_control.train.observations import Channel
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Pose
@@ -36,8 +44,6 @@ DISPATCH: float = 0.1
 SETTLE: float = 4 * 0.07353
 # Allow one missed 10 Hz pair plus a decision period
 FEED_AGE: float = 2 / 10 + PERIOD
-# Three nominal Station frames plus two periods for image delivery
-VIEW_AGE: float = FRAME_GAP + 2 * PERIOD
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,7 @@ class Inputs:
     clear: bool = False
     # Affirmative external findings only. Any nonempty indication latches
     stop: str = ""
+    views: tuple[Sample[View], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -66,8 +73,9 @@ class Limits:
     max_volts: float
     max_amps: float
     suspect_a: float
-    # Exponential braking time (s), observed rear goal and acceptance band (mm)
-    brake: float
+    # Separate qualified slow roll and observed rear goal and tolerance (mm)
+    crawl: int
+    model: Dynamics
     goal: float
     tolerance: float
     # Measured start envelope (s), cumulative suspect stall seconds and
@@ -75,9 +83,8 @@ class Limits:
     breakaway: float
     exposure: float
     retry_budget: float
-    # Conservative upper speed (mm/s) and allowed unwitnessed travel (s)
-    speed: float
-    unseen: float
+    # Deadline for reporting unverified parking while already at zero (s)
+    verify: float
 
 
 @dataclass(frozen=True)
@@ -92,10 +99,14 @@ class Decision:
 @dataclass
 class Motion:
     limits: Limits
-    pose: Pose = field(default_factory=Pose)
+    timeline: Timeline = field(default_factory=Timeline)
+
+    @property
+    def pose(self) -> Pose:
+        return self.timeline.pose
+
     rail: Channel[Rail] = field(default_factory=Channel)
     feed: Channel[Feed] = field(default_factory=Channel)
-    camera: Channel[View] = field(default_factory=Channel)
     phase: str = "acquire"
     reason: str = ""
     last: float | None = None
@@ -104,11 +115,11 @@ class Motion:
     changed: float = 0
     zero: float | None = None
     started: float = 0
-    witnessed: float = 0
     departed: bool = False
     retry: bool = False
     insufficient: int = 0
     suspect: float = 0
+    accounted: float = 0
     energy: float = 0
     coast: float = 0
     last_velocity: float | None = None
@@ -119,7 +130,8 @@ class Motion:
     evidence: float | None = None
     anomaly: float | None = None
     mismatch: float | None = None
-    unseen_restart: bool = False
+    slow: bool = False
+    approach_start: float | None = None
 
     def output(self, now: float, count: int) -> Decision:
         if count != self.pwm:
@@ -142,8 +154,9 @@ class Motion:
         if self.phase in ("brake", "dock"):
             terminal = True
         if self.pwm:
-            self.last_velocity = self.pose.velocity if self.pose.covered else None
-            self.coast = max(0, -(self.last_velocity or 0)) * self.limits.brake
+            state: Estimate | None = self.timeline.estimate
+            self.last_velocity = state.v if state else None
+            self.coast = max(0, -(self.last_velocity or 0)) * self.limits.model.brake
             self.retry = True
         self.reason = reason
         self.evidence = since
@@ -154,8 +167,22 @@ class Motion:
         self.fresh_rail = self.rail.accept(i.rail, i.now, WATCHDOG)
         self.fresh_feed = self.feed.accept(i.feed, i.now, FEED_AGE)
         self.crossing = self.evidence = None
-        if self.camera.accept(i.view, i.now, VIEW_AGE) and i.view:
-            self.crossing = self.pose.observe(i.view)
+        feedback: Rail | None = (
+            self.rail.last.value
+            if self.rail.last and self.rail.age(i.now) < WATCHDOG
+            else None
+        )
+        response: Response = Response(
+            i.now,
+            self.pwm,
+            feedback.count if feedback else None,
+            feedback.volts if feedback else None,
+        )
+        self.crossing = self.timeline.update(
+            response, i.views + ((i.view,) if i.view else ()), self.limits.model
+        )
+        if self.crossing is not None and self.crossing < self.started:
+            self.crossing = None
         if self.fresh_rail and i.rail:
             r: Rail = i.rail.value
             # The historical under-load differential is about 92% of request.
@@ -189,7 +216,7 @@ class Motion:
         """One bounded update. Positive D5 demand is a proposal, never a write."""
         t: float = i.now
         dt: float = 0 if self.last is None else t - self.last
-        if dt < 0 or not isfinite(t) or t < 0:
+        if (self.last is not None and dt <= 0) or not isfinite(t) or t < 0:
             raise ValueError("Decision clock regression")
         self.last = t
         self.observe(i)
@@ -236,25 +263,25 @@ class Motion:
                 if rail.count and t - self.changed > WATCHDOG:
                     return self.stop(t, "unexpected output", terminal=True)
                 return self.output(t, 0)
+            # Rest at exposure remains evidence through an uninterrupted
+            # measured zero. Never accept pre-brake or pre-recovery frames
+            rest: bool = p.still() and p.time >= self.zero + REST
             if self.phase == "brake":
-                if p.resting(t) and p.time >= self.changed + REST and p.x is not None:
+                if rest and p.x is not None:
                     if abs(p.x - l.goal) > l.tolerance:
                         return self.stop(t, "parking outside tolerance", terminal=True)
                     self.phase = "parked"
-                elif t - self.zero > l.unseen:
+                elif t - self.zero > l.verify:
                     return self.stop(t, "unverified rest", terminal=True)
                 return self.output(t, 0)
             if (
                 not i.clear
                 or p.conflict
-                or not (p.resting(t) or self.retry and self.departed and not p.covered)
+                or not (rest or self.retry and self.departed and not p.covered)
             ):
                 return self.output(t, 0)
             self.phase, self.reason = "launch", ""
-            self.unseen_restart = not p.resting(t)
-            self.started = self.witnessed = t
-            self.pose.armed = False
-            self.pose.advances = 0
+            self.started = t
             self.departed = False
             return self.output(
                 t, max(target, l.loaded if self.insufficient else l.start)
@@ -267,15 +294,13 @@ class Motion:
             and t - self.changed > SETTLE + WATCHDOG
         ):
             return self.stop(t, "response", terminal=True, since=self.mismatch)
-        if self.crossing is not None:
-            self.witnessed = self.crossing
-        if t - self.witnessed > l.unseen:
-            return self.stop(t, "unresolved", terminal=True, since=self.witnessed)
-        if p.covered and t - p.time <= VIEW_AGE and p.forward >= self.started:
+        if p.forward >= self.started:
             self.departed = True
+        # Charge the retry until an observed return, independently of
+        # the additional holdback for ordering and scoring the interval
+        if p.crossed >= self.started:
+            self.retry = False
         if self.phase == "launch":
-            if not self.departed and t - p.time > VIEW_AGE and not self.unseen_restart:
-                return self.stop(t, "launch vision")
             # Hold loaded drive until a witnessed return, including the grade
             if self.crossing is not None:
                 self.phase = "rolling"
@@ -283,21 +308,32 @@ class Motion:
                 self.retry = False
         # Sustained electrical anomalies outside the view cannot identify a
         # stall. Bound exposure without demanding any particular spatial share
+        still: bool = (
+            self.applied is not None and p.still() and p.time >= self.applied + REST
+        )
         if self.applied is not None and (
             not feed.loaded() or max(feed.station, feed.far) >= l.suspect_a
         ):
             if self.anomaly is None:
                 self.anomaly = self.feed.last.source
-            if t - self.anomaly >= l.breakaway and not p.resting(t):
+            if t - self.anomaly >= l.breakaway and not still:
                 return self.stop(
                     t, "unresolved load", terminal=True, since=self.anomaly
                 )
         else:
             self.anomaly = None
-        if self.applied is not None and p.resting(t):
-            self.suspect += min(dt, WATCHDOG)
+        if self.applied is not None and still:
             stall: float = max(self.applied, p.since)
-            if t - stall >= (REST if self.departed else l.breakaway):
+            # Charge each witnessed stationary span once. Do not keep
+            # accruing stall time by rereading one frozen image
+            self.suspect += max(0, p.time - max(self.accounted, stall))
+            self.accounted = max(p.time, self.accounted)
+            sustained: bool = (
+                self.anomaly is not None and t - self.anomaly >= l.breakaway
+            )
+            if self.suspect >= l.exposure:
+                return self.stop(t, "exposure", terminal=True)
+            if sustained or p.time - stall >= (REST if self.departed else l.breakaway):
                 if not feed.loaded():
                     return self.stop(t, "pickup suspect", terminal=True, since=stall)
                 self.insufficient = max(self.insufficient, self.pwm)
@@ -308,28 +344,61 @@ class Motion:
                     since=stall,
                 )
         if parking:
-            if self.phase != "dock":
-                self.phase = "approach"
-            if p.covered and p.armed and p.x is not None:
-                self.phase = "dock"
-            if self.phase == "dock":
-                if p.conflict or not p.covered or t - p.time > FRAME_GAP or p.x is None:
-                    return self.stop(t, "dock vision", terminal=True)
-                if p.uncertainty(t, l.speed) > l.tolerance or (p.velocity or 0) > 0:
-                    return self.stop(t, "dock uncertainty", terminal=True, since=p.time)
-                speed: float = max(0, -(p.velocity or 0))
-                self.coast = speed * l.brake
-                if p.x - speed * (t - p.time + PERIOD) - self.coast <= l.goal:
-                    self.phase = "brake"
-                    return self.output(t, 0)
-            return self.output(t, l.approach)
+            return self.park(t, target)
         return self.output(t, self.pwm if self.phase == "launch" else target)
+
+    def park(self, t: float, reference: int) -> Decision:
+        """Keep the through route open until a stop fits inside the band."""
+        l: Limits = self.limits
+        p: Pose = self.pose
+        self.phase = "approach"
+        if self.approach_start is not None and t < self.approach_start:
+            return self.output(t, reference)
+        if self.crossing is not None:
+            self.slow = True
+        # Reserve the entire stopping error, including one tick and coast
+        # variability. Choose the slower profile before entering the view
+        if not self.slow:
+            delay: float = (
+                t - self.timeline.frames[-1].source if self.timeline.frames else LAG
+            )
+            speed: float = l.model.speeds[l.approach]
+            if (
+                NOISE_MM
+                + speed * (l.model.drift * delay + l.model.coast_spread + PERIOD)
+                > l.tolerance
+            ):
+                self.slow = True
+        count: int = l.crawl if self.slow else l.approach
+        state: Estimate | None = self.timeline.estimate
+        if (
+            state
+            and p.armed
+            and p.advances >= 2
+            and state.v < 0
+            and self.pwm == count
+            and self.applied is not None
+            and state.source >= self.applied + SETTLE
+        ):
+            self.phase = "dock"
+            self.coast = -state.v * l.model.brake
+            predicted: float = state.x - self.coast
+            radius: float = state.radius - state.v * l.model.coast_spread
+            if (
+                abs(predicted - l.goal) + radius <= l.tolerance
+                and predicted + state.v * PERIOD <= l.goal
+            ):
+                self.phase = "brake"
+                return self.output(t, 0)
+        return self.output(t, count)
 
 
 @dataclass
 class Controller:
     motion: Motion
     study: Study
+    volts: deque[Sample[Rail]] = field(default_factory=lambda: deque(maxlen=CAPACITY))
+    loads: deque[Sample[Feed]] = field(default_factory=lambda: deque(maxlen=CAPACITY))
 
     def tick(self, i: Inputs) -> Decision:
         m: Motion = self.motion
@@ -340,18 +409,35 @@ class Controller:
         if s.stage == "park":
             return d
         if (
-            m.pose.conflict
-            or d.pwm != s.target.pwm
-            or d.phase != "rolling"
+            d.pwm != s.target.pwm
+            or d.phase not in ("launch", "rolling")
             or m.applied is None
             or i.now - m.applied < SETTLE
         ):
             s.break_chain()
-        else:
-            s.window.add(
-                i.rail.value.volts if i.rail and m.fresh_rail else None,
-                i.feed.value if i.feed and m.fresh_feed else None,
-            )
-            if d.crossing is not None and d.crossing >= m.applied + SETTLE:
-                s.cross(d.crossing)
+            self.volts.clear()
+            self.loads.clear()
+            return d
+        # Finalize electrical aggregates at the same source-time edge as
+        # vision. Never assign a later transition to the preceding lap
+        if i.rail and m.fresh_rail:
+            self.volts.append(i.rail)
+        if i.feed and m.fresh_feed:
+            self.loads.append(i.feed)
+        cut: float = d.crossing if d.crossing is not None else i.now - LAG - TRACK_GAP
+        while self.volts and self.volts[0].source <= cut:
+            s.window.add(self.volts.popleft().value.volts, None)
+        while self.loads and self.loads[0].source <= cut:
+            s.window.add(None, self.loads.popleft().value)
+        if d.crossing is not None and d.crossing >= m.applied + SETTLE:
+            s.cross(d.crossing)
+            if s.stage == "park":
+                # Earliest plausible next return, less four acceleration
+                # constants for the approach and time to traverse the panel
+                m.approach_start = (
+                    d.crossing
+                    + s.target.fastest
+                    - 4 * m.limits.model.acceleration
+                    - 2 * m.limits.goal / m.limits.model.speeds[m.limits.crawl]
+                )
         return d

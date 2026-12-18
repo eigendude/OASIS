@@ -22,6 +22,9 @@ T = TypeVar("T")
 
 # At 15 Hz allow two missing exposures before breaking correspondence
 FRAME_GAP: float = 3 / 15
+# Half a second spans at most 200 mm at the simulated 400 mm/s ceiling.
+# Require a continuous, visible panel for interpolation across that gap
+TRACK_GAP: float = 0.5
 # Rest must span five nominal exposures, within the registered noise band
 REST: float = 5 / 15
 NOISE_MM: float = 2.0
@@ -101,26 +104,26 @@ class Pose:
     x: float | None = None
     time: float = -float("inf")
     velocity: float | None = None
+    baseline: float = 0
     anchor: float = 0
     since: float = 0
     moving: float = -float("inf")
     forward: float = -float("inf")
     advances: int = 0
     armed: bool = False
+    crossed: float = -float("inf")
     approach: bool = False
     covered: bool = False
     clear_since: float | None = None
     conflict: bool = False
 
-    def resting(self, now: float) -> bool:
-        return (
-            self.covered
-            and now - self.time <= FRAME_GAP
-            and self.time - self.since >= REST
-        )
+    def still(self) -> bool:
+        """Source-time displacement only. Caller must check intervening drive."""
+        return self.covered and self.time - self.since >= REST
 
-    def uncertainty(self, now: float, max_speed: float) -> float:
-        return NOISE_MM + max_speed * (now - self.time)
+    def resting(self, now: float) -> bool:
+        """Recent optical rest for diagnostic display only."""
+        return self.still() and 0 <= now - self.time <= FRAME_GAP
 
     def observe(self, frame: Sample[View]) -> float | None:
         """Return interpolated exposure of a leftward rear crossing, once."""
@@ -128,13 +131,14 @@ class Pose:
         t: float = frame.source
         x: float | None = v.rear
         self.conflict = x is not None and (not isfinite(x) or v.clear is True)
+        continuous: bool = self.covered
         self.covered = x is not None and v.clear is False and not self.conflict
         if not self.covered or x is None:
             self.approach = False
             if v.clear and not self.conflict:
                 if self.clear_since is None:
                     self.clear_since = t
-                elif 0 < t - self.clear_since <= FRAME_GAP:
+                elif 0 < t - self.clear_since <= TRACK_GAP:
                     self.armed = True
                 else:
                     self.clear_since = t
@@ -144,7 +148,7 @@ class Pose:
         self.clear_since = None
         dt: float = t - self.time
         crossing: float | None = None
-        if self.x is None or not 0 < dt <= FRAME_GAP:
+        if self.x is None or not continuous or not 0 < dt <= TRACK_GAP:
             self.advances = 0
             self.anchor, self.since = x, t
             self.velocity = None
@@ -152,15 +156,24 @@ class Pose:
         else:
             dx: float = x - self.x
             self.velocity = dx / dt
+            self.baseline = dt
             if abs(x - self.anchor) > NOISE_MM:
                 self.moving = t
                 self.advances = self.advances + 1 if x < self.anchor else 0
                 if self.advances >= 2:
                     self.forward = t
                 self.anchor, self.since = x, t
-            if self.armed and self.approach and self.x > 0 >= x and dx < 0:
+            # A sparse pass can still bracket the mark if both endpoints
+            # are outside the noise band. Near zero require a prior trend
+            bracket: bool = self.x > NOISE_MM and x < -NOISE_MM
+            if self.armed and (self.approach or bracket) and self.x > 0 >= x and dx < 0:
                 crossing = self.time - self.x * dt / dx
+                self.crossed = crossing
                 self.armed = False
-            self.approach = dx < -NOISE_MM and x > 0
+            self.approach = dx < 0 and (dx < -NOISE_MM or self.advances >= 2) and x > 0
         self.time, self.x = t, x
+        if self.still():
+            # Leaving a stationary covered mark is not a return
+            self.armed = False
+            self.advances = 0
         return crossing

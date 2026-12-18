@@ -30,6 +30,7 @@ from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
 from oasis_control.train.control import Limits
 from oasis_control.train.control import Motion
+from oasis_control.train.estimate import Dynamics
 from oasis_control.train.motor01 import Setting
 from oasis_control.train.motor01 import Study
 from oasis_control.train.observations import Feed
@@ -41,6 +42,8 @@ from oasis_control.train.report import Report
 
 # Synthetic 6.4 m closed route. Only 55 and 57 are anchored in witnessed pace
 SECONDS: dict[int, float] = {
+    # Deliberately hypothetical stable crawl for the last approach only
+    38: 400,
     46: 61,
     55: 44.416,
     57: 42.198,
@@ -55,13 +58,11 @@ LENGTH: float = 6400
 # Synthetic coast time and registered parking band in mm
 BRAKE: float = 0.12
 GOAL: float = 50
-# 50 ms tick, 6400 mm in 19.8 seconds plus 10% plant headroom
-MAX_SPEED: float = 360
 
 
 def experiment() -> Controller:
     # Test plant admits +/-20% lap variation, 300 mA operating margin and
-    # hard 350 mA cutoff. Permit one missed return at the slowest setting
+    # hard 350 mA cutoff. The verification timeout only applies at zero
     ladder: tuple[Setting, ...] = tuple(
         Setting(n, SECONDS[n] * 0.8, SECONDS[n] * 1.2, 0.30)
         for n in (55, 59, 64, 68, 72, 75)
@@ -77,13 +78,13 @@ def experiment() -> Controller:
         0.35,
         # Between the largest normal (145 mA) and jammed (180 mA) plant load
         0.16,
-        BRAKE,
+        38,
+        Dynamics({n: LENGTH / s for n, s in SECONDS.items()}, 0.5, BRAKE, 0.25, 0.04),
         GOAL,
         15,
         3.1,
         6.2,
         (61 / 255) ** 2 * SECONDS[46] * 1.2,
-        MAX_SPEED,
         SECONDS[46] * 2.4,
     )
     return Controller(Motion(limits), Study(ladder))
@@ -183,6 +184,10 @@ def restore(log: Path, c: Controller, report: Report) -> Plant:
                 if sample:
                     sample["value"] = cls(**sample["value"])
                     data[name] = Sample(**sample)
+            data["views"] = tuple(
+                Sample(x["source"], x["received"], x["done"], View(**x["value"]))
+                for x in data.get("views", [])
+            )
             i: Inputs = Inputs(**data)
             d: Decision = c.tick(i)
             if asdict(d) != row["decision"]:

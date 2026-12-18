@@ -1,0 +1,129 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+"""Delivery can change a decision, never the time of a witnessed crossing."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from oasis_control.train.approaches import errors
+from oasis_control.train.delays import CASES
+from oasis_control.train.delays import trial
+from oasis_control.train.estimate import BATCH
+from oasis_control.train.estimate import CAPACITY
+from oasis_control.train.estimate import LAG
+from oasis_control.train.estimate import Response
+from oasis_control.train.estimate import Timeline
+from oasis_control.train.observations import Sample
+from oasis_control.train.observations import View
+from oasis_control.train.simulate import experiment
+
+
+DATA: Path = Path(__file__).with_name("train")
+
+
+@pytest.mark.parametrize("case", (*CASES, "measured"))
+def test_delay_matrix(case: str) -> None:
+    measured: tuple[tuple[float, float], ...] = ()
+    if case == "measured":
+        measured = tuple(json.loads((DATA / "delivery.json").read_text()))
+    r: dict[str, Any] = trial(case, measured)
+    assert r["phase"] == "parked" and abs(r["park_error_mm"]) <= 15
+    assert r["laps"] >= 16 and not r["bad_scores"]
+    assert r["predictions"] and not r["outside"]
+    assert r["stops"] == (2 if case == "recovery" else 0)
+    assert r["recoveries"] == (3 if case == "recovery" else 0)
+    if case == "missed dock":
+        assert r["missed_dock"] == 1
+    if case == "reorder":
+        assert r["reordered"] > 0
+
+
+def test_sparse_bracket_requires_direction_and_displacement() -> None:
+    for a, b, valid in [(50, -20, True), (1, -0.5, False), (-50, 20, False)]:
+        pose = experiment().motion.pose
+        for t in (0, 0.2):
+            pose.observe(Sample(t, t, t, View(None, True)))
+        pose.observe(frame(0.65, a))
+        assert (pose.observe(frame(1.05, b)) is not None) == valid
+    pose = experiment().motion.pose
+    pose.armed = True
+    for t in (0, 0.1, 0.2, 0.3, 0.4):
+        pose.observe(frame(t, 50))
+    assert pose.observe(frame(0.5, -2)) is None
+
+
+def test_withheld_approaches() -> None:
+    data: dict[str, list[list[float]]] = json.loads(
+        (DATA / "approaches.json").read_text()
+    )
+    rows: list[dict[str, float]] = [r for clip in data.values() for r in errors(clip)]
+    assert len(rows) == 913
+    assert all(r["error"] <= r["radius"] for r in rows)
+    moving: list[float] = [
+        r["seconds"] for r in rows if r["count"] == 46 and not r["braked"]
+    ]
+    assert len(moving) == 11 and max(moving) < 0.27
+
+
+def frame(t: float, x: float) -> Sample[View]:
+    return Sample(t, t, t, View(x, False))
+
+
+def test_replay_through_drive_change_and_coast() -> None:
+    a: Timeline = Timeline()
+    b: Timeline = Timeline()
+    model = experiment().motion.limits.model
+    for n in range(1, 16):
+        t: float = n / 10
+        count: int = 59 if n < 4 else 46 if n < 8 else 0
+        response: Response = Response(
+            t, count, count, {0: 0.0, 46: 2.04, 59: 2.6}[count]
+        )
+        a.update(response, (frame(t, 100 - 150 * t),) if n <= 2 else (), model)
+        b.update(
+            response,
+            (frame(0.2, 70), frame(0.1, 85), frame(0.2, 70)) if n == 11 else (),
+            model,
+        )
+        if n >= 11:
+            assert a.estimate == b.estimate and a.estimate is not None
+            assert a.estimate.x < 0 and -10 < a.estimate.v < 0 and a.estimate.radius > 2
+    assert b.duplicates == b.reordered == 1
+    b.update(Response(1.6, 0, None, None), (), model)
+    assert b.estimate is None
+    with pytest.raises(ValueError, match="regression"):
+        b.update(Response(1, 0, 0, 0), (), model)
+
+
+def test_conflict_history_and_ingress_limits() -> None:
+    m = experiment().motion
+    q: Timeline = m.timeline
+    q.update(
+        Response(0.2, 0, 0, 0),
+        (frame(0.1, 10), frame(0.2, 5), frame(0.2, 4)),
+        m.limits.model,
+    )
+    assert q.estimate is None and q.quality == "conflict"
+    for n in range(1, 201):
+        t: float = n / 20 + 1
+        q.update(
+            Response(t, 0, 0, 0),
+            tuple(frame(t - k / 1000, 50) for k in range(50)),
+            m.limits.model,
+        )
+        assert len(q.frames) <= CAPACITY and len(q.history) <= CAPACITY
+    assert q.dropped >= 200 * (50 - BATCH)
+    q.update(Response(12, 0, 0, 0), (frame(11 - LAG, -4),), m.limits.model)
+    assert q.quality == "outside history" and q.pose.x == 50

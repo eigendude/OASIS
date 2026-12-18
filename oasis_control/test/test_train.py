@@ -172,13 +172,14 @@ def test_outside_view_and_conflicting_low_load() -> None:
     assert d.phase == "rolling"
 
 
-def test_dock_requires_fresh_pose() -> None:
+def test_missed_pose_keeps_a_clear_route_open() -> None:
     c: Controller = experiment()
     c.motion.phase = "dock"
     c.motion.pwm = 46
     c.study.stage = "park"
     i: Inputs = Plant().advance(0.1, "camera")
-    assert c.tick(i).reason == "dock vision"
+    assert c.tick(i).pwm == c.motion.limits.crawl
+    assert c.tick(replace(i, now=0.15, clear=False)).reason == "clearance"
 
 
 def test_resume_and_replay(tmp_path: Path) -> None:
@@ -207,7 +208,7 @@ def test_vision_faults(phase: str, kind: str) -> None:
     m.pwm = 0 if phase in ("acquire", "recover", "brake") else 59
     if phase in ("dock", "approach", "brake"):
         c.study.stage = "park"
-    m.camera.last = Sample(0.6, 0.6, 0.6, View(50, False))
+    m.timeline.insert(Sample(0.6, 0.6, 0.6, View(50, False)), 0.6)
     view: Sample[View] | None = {
         "missing": None,
         "queued": Sample(0.99, 1, None, View(50, False)),
@@ -221,10 +222,10 @@ def test_vision_faults(phase: str, kind: str) -> None:
         rail=Sample(1, 1, 1, Rail(m.pwm, 2.6 if m.pwm else 0)),
     )
     d: Decision = c.tick(i)
-    assert bool(d.pwm) == (phase in ("rolling", "approach"))
+    assert bool(d.pwm) == (phase in ("launch", "rolling", "approach", "dock"))
     assert not c.study.laps
     if phase == "dock":
-        assert d.phase == "hold"
+        assert d.phase == "approach"
 
 
 def test_confirmed_stall_after_motion_and_energy() -> None:
@@ -275,11 +276,11 @@ def test_torque_is_sustained_after_breakaway() -> None:
     assert c.motion.departed and not c.study.laps
 
 
-def test_docking_age_is_bounded_by_geometry() -> None:
+def test_docking_with_one_sample_cannot_commit_to_braking() -> None:
     c: Controller = experiment()
     c.study.stage = "park"
     c.motion.phase = "dock"
     c.motion.pwm = 46
     c.motion.changed = 0.9
     i: Inputs = replace(Plant().advance(1), view=Sample(0.86, 0.98, 1, View(69, False)))
-    assert c.tick(i).reason == "dock uncertainty"
+    assert c.tick(i).pwm == c.motion.limits.crawl

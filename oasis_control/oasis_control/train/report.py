@@ -145,8 +145,6 @@ SOFTWARE: set[str] = {
     "scheduler",
     "feedback",
     "feed",
-    "launch vision",
-    "dock vision",
     "endpoint",
     "restart",
 }

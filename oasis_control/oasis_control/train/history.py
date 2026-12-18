@@ -28,7 +28,6 @@ from oasis_control.measurement.electrical import Meter
 from oasis_control.measurement.electrical import Pair
 from oasis_control.measurement.electrical import paired
 from oasis_control.measurement.replay import records
-from oasis_control.train.control import VIEW_AGE
 from oasis_control.train.observations import NOISE_MM
 from oasis_control.train.observations import Channel
 from oasis_control.train.observations import Feed
@@ -50,17 +49,18 @@ class Exposure:
 
 
 def crossings(frames: list[Exposure]) -> list[int]:
-    """Use the same registered rear edge and delivery gate as the control loop."""
+    """Reconstruct registered rear edges in exposure order from a closed clip."""
     pose: Pose = Pose()
     channel: Channel[View] = Channel()
     edges: list[int] = []
-    base: int = frames[0].ns if frames else 0
-    for f in frames:
+    base: int = min((f.ns for f in frames), default=0)
+    # A closed recording has no live memory or delivery deadline
+    for f in sorted(frames, key=lambda f: f.ns):
         now: float = (f.callback - base) / 1e9
         sample: Sample[View] = Sample(
             (f.ns - base) / 1e9, now, now, View(f.rear, f.clear)
         )
-        if channel.accept(sample, now, VIEW_AGE):
+        if channel.accept(sample, now, float("inf")):
             edge: float | None = pose.observe(sample)
             if edge is not None:
                 edges.append(base + round(edge * 1e9))
@@ -144,7 +144,7 @@ def analyze(path: Path, features: Path, fixture: Path | None = None) -> dict[str
                     obs["stamp_ns"],
                     record.received_ns,
                     rear,
-                    board if abs(board_ns - obs["stamp_ns"]) < VIEW_AGE * 1e9 else None,
+                    board if abs(board_ns - obs["stamp_ns"]) < SPAN * 1e9 else None,
                 )
             )
         elif k == "traction_voltage":

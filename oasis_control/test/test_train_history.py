@@ -18,6 +18,10 @@ import pytest
 
 from oasis_control.train.control import Inputs
 from oasis_control.train.control import Motion
+from oasis_control.train.delays import DELAYS
+from oasis_control.train.estimate import LAG
+from oasis_control.train.estimate import Response
+from oasis_control.train.estimate import Timeline
 from oasis_control.train.history import Exposure
 from oasis_control.train.history import crossings
 from oasis_control.train.observations import Feed
@@ -31,6 +35,33 @@ def load(suffix: str) -> tuple[list[Exposure], list[list[float]]]:
     with path.open() as stream:
         header: dict[str, list[list[float]]] = json.loads(next(stream))
         return [Exposure(*json.loads(row)) for row in stream], header["powered"]
+
+
+@pytest.mark.parametrize("delay", (*DELAYS, None))
+def test_same_exposures_same_lap(delay: float | None) -> None:
+    frames, _ = load("93ad4495")
+    base: int = frames[0].ns
+    packets: list[Sample[View]] = []
+    for n, f in enumerate(frames):
+        t: float = (f.ns - base) / 1e9
+        due: float = t + (delay if delay is not None else DELAYS[n % len(DELAYS)])
+        packets.append(Sample(t, due, due, View(f.rear, f.clear)))
+    packets.append(packets[17])
+    packets.sort(key=lambda s: s.received, reverse=True)
+    model = experiment().motion.limits.model
+    q: Timeline = Timeline()
+    edges: list[int] = []
+    for k in range(1, int((packets[0].received + LAG + 1) * 20)):
+        now: float = k / 20
+        batch: list[Sample[View]] = []
+        while packets and packets[-1].received <= now:
+            batch.append(packets.pop())
+        edge: float | None = q.update(Response(now, 57, 57, 2.5), tuple(batch), model)
+        if edge is not None:
+            edges.append(base + round(edge * 1e9))
+    assert q.duplicates == 1
+    assert q.reordered or delay is not None
+    assert len(edges) == 2 and edges == crossings(frames)
 
 
 def test_flying_and_queued_exposures() -> None:

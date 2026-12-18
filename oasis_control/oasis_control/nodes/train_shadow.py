@@ -30,6 +30,8 @@ from oasis_control.train.control import WATCHDOG
 from oasis_control.train.control import Controller
 from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
+from oasis_control.train.delays import Delivery
+from oasis_control.train.estimate import BATCH
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
@@ -39,9 +41,6 @@ from oasis_control.train.simulate import experiment
 
 
 BASE: str = "/oasis/station/"
-# Budget 100 rail publications/s plus 15 exposures and 10 meter pairs/s
-# across one watchdog interval, rounded up to whole datagrams
-BATCH: int = 32
 
 
 def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
@@ -115,7 +114,7 @@ def observe(
                 1920,
             ):
                 return
-            if stamp <= last:
+            if stamp == last:
                 return
             # Stress delayed processing and DDS latest-only replacement
             if stress and int(time.monotonic()) % 5 == 0:
@@ -254,14 +253,17 @@ def passive_inputs(now: float, wall: int, rows: list[dict[str, Any]]) -> Inputs:
             now + (r["done"] - wall) / 1e9,
         )
 
-    a: dict[str, Any] | None = latest.get("view")
     b: dict[str, Any] | None = latest.get("feed")
-    image: Sample[View] | None = Sample(*stamp(a), View(*a["value"])) if a else None
+    frames: tuple[Sample[View], ...] = tuple(
+        Sample(*stamp(row), View(*row["value"]))
+        for row in rows
+        if row["kind"] == "view"
+    )
     pair: Sample[Feed] | None = Sample(*stamp(b), Feed(*b["value"])) if b else None
     v: dict[str, Any] | None = latest.get("rail")
     rail: Sample[Rail] | None = Sample(*stamp(v), Rail(*v["value"])) if v else None
     # No endpoint, authority, count or clearance on the live side
-    return Inputs(now, view=image, feed=pair, rail=rail)
+    return Inputs(now, views=frames, feed=pair, rail=rail)
 
 
 def verify(path: Path) -> int:
@@ -270,13 +272,17 @@ def verify(path: Path) -> int:
     synthetic: Controller = experiment()
     plant: Plant = Plant()
     cycles: int = 0
-    expected: int = json.loads(path.with_suffix(".json").read_text())["cycles"]
+    summary: dict[str, Any] = json.loads(path.with_suffix(".json").read_text())
+    expected: int = summary["cycles"]
+    queue: Delivery = Delivery("variable" if summary.get("stress") else "0")
     with path.open() as stream:
         for line in stream:
             row: dict[str, Any] = json.loads(line)
             now: float = row["now"]
             d: Decision = live.tick(passive_inputs(now, row["wall"], row["inputs"]))
-            test: Decision = synthetic.tick(plant.advance(now))
+            test: Decision = synthetic.tick(
+                queue.deliver(plant.advance(now), synthetic.motion.phase)
+            )
             if row["gap"] >= WATCHDOG:
                 raise ValueError("Trace exceeded continuity budget")
             plant.write(now, test.pwm if row["dispatch"] < DISPATCH else 0)
@@ -289,7 +295,7 @@ def verify(path: Path) -> int:
                 or row["phase"] != test.phase
                 or row["reason"] != test.reason
                 or row["rest"] != live.motion.pose.resting(now)
-                or row["view_quality"] != live.motion.camera.quality
+                or row["view_quality"] != live.motion.timeline.quality
                 or row["feed_quality"] != live.motion.feed.quality
             ):
                 raise ValueError(f"Trace mismatch at cycle {cycles}")
@@ -322,6 +328,7 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
     live: Controller = experiment()
     synthetic: Controller = experiment()
     plant: Plant = Plant()
+    queue: Delivery = Delivery("variable" if stress else "0")
     deadline: float = time.monotonic()
     previous: float = deadline
     count: int = 0
@@ -365,7 +372,9 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
         passive: Decision = live.tick(passive_inputs(now, wall, rows))
         if passive.pwm:
             raise RuntimeError("Nonzero passive proposal")
-        test: Decision = synthetic.tick(plant.advance(now))
+        test: Decision = synthetic.tick(
+            queue.deliver(plant.advance(now), synthetic.motion.phase)
+        )
         sent: float = time.monotonic()
         age: float = sent - begin
         gap: float = sent - previous
@@ -379,7 +388,7 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
                 "now": now,
                 "inputs": rows,
                 "passive": passive.pwm,
-                "view_quality": live.motion.camera.quality,
+                "view_quality": live.motion.timeline.quality,
                 "feed_quality": live.motion.feed.quality,
                 "rest": live.motion.pose.resting(now),
                 "simulated": test.pwm,
@@ -436,6 +445,7 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
         "poses": len(timings["rear_mm"]),
         "min_margin_ms": min(timings["renewal"]),
         "stress": stress,
+        "reordered": synthetic.motion.timeline.reordered,
         "quantiles_ms_or_named_units": {k: distribution(v) for k, v in timings.items()},
     }
 
