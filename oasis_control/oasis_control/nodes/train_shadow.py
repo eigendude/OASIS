@@ -19,6 +19,7 @@ import os
 import socket
 import time
 from multiprocessing import get_context
+from multiprocessing import parent_process
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Any
@@ -60,11 +61,15 @@ def observe(
     history: str = "",
 ) -> None:
     """A worker has subscriptions only. Parent never imports ROS."""
+    # Leave the conductor's scheduling preference with the writer.
+    # The production camera has bounded queues and its own process
+    if end == float("inf") and os.nice(0) < 0:
+        os.nice(-os.nice(0))
     import rclpy
     from rclpy.qos import QoSProfile
     from rclpy.qos import ReliabilityPolicy
 
-    rclpy.init()
+    rclpy.init(args=[])
     node: Any = rclpy.create_node(
         (
             "train_shadow_history"
@@ -284,29 +289,46 @@ def observe(
             node.create_subscription(
                 PowerMeter, BASE + "power/power_meter_" + str(n), meter, qos
             )
+    parent: BaseProcess | None = parent_process()
     try:
-        while time.monotonic() < end:
+        while time.monotonic() < end and (not parent or parent.is_alive()):
+            if end == float("inf"):
+                try:
+                    if not pipe.recv(1, socket.MSG_DONTWAIT):
+                        break
+                except BlockingIOError:
+                    pass
             rclpy.spin_once(node, timeout_sec=0.2)
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 def record(pipe: socket.socket, path: Path, end: float, stress: bool) -> None:
     """Bounded IPC is lossy. Missing sequence numbers invalidate replay."""
+    parent: BaseProcess | None = parent_process()
     pipe.settimeout(0.3)
     with path.open("xb") as stream:
+        sync: float = 0
         while time.monotonic() < end + 1:
             try:
                 row: bytes = pipe.recv(65536)
             except TimeoutError:
+                if parent and not parent.is_alive():
+                    break
                 continue
             if not row:
                 break
             stream.write(row + b"\n")
             if stress:
+                # Drain bursts without a separate storage barrier per decision
                 stream.flush()
-                os.fsync(stream.fileno())
+                if time.monotonic() >= sync:
+                    os.fsync(stream.fileno())
+                    sync = time.monotonic() + WATCHDOG
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def distribution(values: list[float]) -> list[float]:
@@ -581,7 +603,7 @@ def run(
         # Skip missed periods. Never replay a backlog of commands
         deadline += PERIOD * max(1, int((time.monotonic() - deadline) / PERIOD) + 1)
     for process in processes:
-        process.join(timeout=5)
+        process.join(timeout=15)
         if process.is_alive():
             process.terminate()
             process.join()

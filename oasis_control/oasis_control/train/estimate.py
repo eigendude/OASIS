@@ -75,7 +75,12 @@ class Dynamics:
         baseline: float = 0,
     ) -> Estimate | None:
         """Propagate a corrected exposure forward across actual drive changes."""
-        if not history or source < history[-1].end - LAG or source > history[-1].end:
+        if (
+            not self.speeds
+            or not history
+            or source < history[-1].end - LAG
+            or source > history[-1].end
+        ):
             return None
         if source < history[0].end and len(history) == CAPACITY:
             return None

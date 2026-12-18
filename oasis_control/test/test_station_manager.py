@@ -77,6 +77,9 @@ def _make_station_manager(motor_voltage_reversed: bool = False) -> StationManage
     manager._motor_voltage_reversed = motor_voltage_reversed
     manager._last_motor_pwm_cmd = None
     manager._last_motor_pwm_time = 0.0
+    manager._unpaired = {}
+    manager._alarm = False
+    manager._paired_feed = None
     manager._power_meter_0_current = None
     manager._power_meter_1_current = None
     manager_any: Any = manager
@@ -587,3 +590,42 @@ def test_study_renews_each_fresh_active_decision(
     clock[0] += 0.1
     manager.refresh_idle(False)
     assert len(pwm.messages) == 4
+
+
+def test_study_accepts_only_paired_fresh_meter_reports() -> None:
+    manager: StationManager = _make_station_manager()
+    a: PowerMeterMsg = _power_meter(0.1)
+    b: PowerMeterMsg = _power_meter(0.2)
+    a.header.frame_id = "power_meter_0"
+    b.header.frame_id = "power_meter_1"
+    a.header.stamp.sec = 1
+    b.header.stamp.sec = 2
+    manager._on_power_meter_0(a)
+    manager._on_power_meter_1(b)
+    assert manager.feeder_sample is None
+    a.header.stamp.sec = 2
+    manager._on_power_meter_0(a)
+    assert manager.feeder_sample and manager.feeder_sample[0] == 2
+    assert manager.feeder_sample[1].far == 0.2
+    a.header.stamp.sec = b.header.stamp.sec = 3
+    b.status = PowerMeterMsg.STATUS_STALE
+    b.overcurrent = True
+    manager._on_power_meter_0(a)
+    manager._on_power_meter_1(b)
+    assert manager.feeder_sample[0] == 2 and manager.traction_alarm
+
+
+def test_skewed_meter_queues_do_not_hide_a_fresh_pair() -> None:
+    manager: StationManager = _make_station_manager()
+    for number, tick in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 1)]:
+        msg: PowerMeterMsg = _power_meter(0.1 * tick)
+        msg.header.frame_id = f"power_meter_{number}"
+        msg.header.stamp.sec = 1
+        msg.header.stamp.nanosec = 100_000_000 * tick
+        if number:
+            manager._on_power_meter_1(msg)
+        else:
+            manager._on_power_meter_0(msg)
+    assert manager.feeder_sample is not None
+    assert manager.feeder_sample[0] == 1.2
+    assert manager.feeder_sample[1].station == 0.2

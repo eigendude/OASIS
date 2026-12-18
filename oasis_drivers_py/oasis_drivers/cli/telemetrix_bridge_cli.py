@@ -16,6 +16,9 @@
 #   * telemetrix-aio
 #
 
+import gc
+import os
+
 import rclpy
 
 from oasis_drivers.nodes.telemetrix_bridge_node import TelemetrixBridgeNode
@@ -27,6 +30,11 @@ from oasis_drivers.nodes.telemetrix_bridge_node import TelemetrixBridgeNode
 
 
 def main(args=None) -> None:
+    if os.environ.get("OASIS_STATION_DRIVER") == "bridge":
+        # Exclude the long-lived import graph before opening ROS or the
+        # device. Cyclic collection stays enabled for all runtime objects
+        gc.collect()
+        gc.freeze()
     rclpy.init(args=args)
 
     node = TelemetrixBridgeNode()

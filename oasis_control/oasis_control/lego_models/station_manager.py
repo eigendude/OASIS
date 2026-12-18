@@ -25,6 +25,7 @@ import rclpy.task
 from builtin_interfaces.msg import Time as TimeMsg
 from std_msgs.msg import Float32 as Float32Msg
 
+from oasis_control.train.observations import Feed
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_drivers.ros.ros_translator import RosTranslator
@@ -200,6 +201,9 @@ class StationManager:
         self._motor_ff2_count: int = 0
         self._last_motor_pwm_cmd: Optional[tuple[int, float]] = None
         self._last_motor_pwm_time: float = 0.0
+        self._unpaired: dict[int, tuple[int, float]] = {}
+        self._paired_feed: Optional[tuple[float, Feed]] = None
+        self._alarm: bool = False
         self._power_meter_0_current: Optional[float] = None
         self._power_meter_1_current: Optional[float] = None
 
@@ -579,10 +583,61 @@ class StationManager:
             return None
         return msg.current
 
+    @property
+    def single_writer(self) -> bool:
+        """The local D4/D5 publishers must be alone and connected."""
+        return all(
+            pub.get_subscription_count() == 1
+            and self._node.count_publishers(pub.topic_name) == 1
+            for pub in (self._motor_dir_cmd_pub, self._motor_pwm_cmd_pub)
+        )
+
+    @property
+    def traction_sample(self) -> Optional[tuple[float, float]]:
+        """Older bridge report stamp in Unix seconds and signed differential V."""
+        a: Optional[float] = self._motor_voltage_a_timestamp_sec
+        b: Optional[float] = self._motor_voltage_b_timestamp_sec
+        if a is None or b is None or abs(a - b) > MAX_MOTOR_VOLTAGE_SKEW_SECS:
+            return None
+        return min(a, b), self._motor_voltage
+
+    @property
+    def feeder_sample(self) -> Optional[tuple[float, Feed]]:
+        return self._paired_feed
+
+    @property
+    def traction_alarm(self) -> bool:
+        return self._alarm or bool(self._motor_ff1_count or self._motor_ff2_count)
+
+    def _pair_meters(self, channel: int, msg: PowerMeterMsg) -> None:
+        self._alarm |= msg.overcurrent
+        if (
+            msg.header.frame_id != f"power_meter_{channel}"
+            or msg.status != PowerMeterMsg.STATUS_OK
+        ):
+            return
+        # Callbacks from the two subscriptions can interleave. Keep up to
+        # three outstanding 10 Hz stamps. Never move a good pair backward
+        stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        other: Optional[tuple[int, float]] = self._unpaired.pop(stamp, None)
+        if other is None or other[0] == channel:
+            self._unpaired[stamp] = channel, msg.current
+            if len(self._unpaired) > 3:
+                del self._unpaired[min(self._unpaired)]
+            return
+        t: float = self._time_msg_to_sec(msg.header.stamp)
+        if self._paired_feed is None or t > self._paired_feed[0]:
+            station, far = (
+                (other[1], msg.current) if channel else (msg.current, other[1])
+            )
+            self._paired_feed = t, Feed(station, far, self._alarm)
+
     def _on_power_meter_0(self, msg: PowerMeterMsg) -> None:
+        self._pair_meters(0, msg)
         self._power_meter_0_current = self._usable_power_meter_current(msg)
 
     def _on_power_meter_1(self, msg: PowerMeterMsg) -> None:
+        self._pair_meters(1, msg)
         self._power_meter_1_current = self._usable_power_meter_current(msg)
 
     def _update_motor_voltage_channel_a(

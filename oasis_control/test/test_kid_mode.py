@@ -57,7 +57,7 @@ class _StationManager:
 
 
 def _make_station_input(
-    *, initialize: bool = True
+    *, initialize: bool = True, commissioning: bool = False
 ) -> tuple[StationInput, TrainParkMode, _StationManager]:
     node: rclpy.node.Node = rclpy.node.Node("kid_mode_test")
     park_mode: TrainParkMode = TrainParkMode(
@@ -69,6 +69,7 @@ def _make_station_input(
         node,
         cast(StationManager, station_manager),
         park_mode,
+        commissioning=commissioning,
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
     if initialize:
@@ -457,3 +458,17 @@ def test_study_yields_writer(monkeypatch: pytest.MonkeyPatch, event: str) -> Non
     with pytest.raises(RuntimeError, match="own"):
         station.step_study(sample)
     assert writer.pwm == prior
+
+
+@pytest.mark.parametrize("button", ["y", "start", "back"])
+def test_commissioning_permits_direct_takeover_only(button: str) -> None:
+    station, park, writer = _make_station_input(commissioning=True)
+    station._on_peripheral_input(_input_message([_button(button)]))
+    assert not (station.hold_speed or park.active or station.kid_mode)
+    assert writer.pwm == 0
+    station._on_peripheral_input(
+        _input_message([_button("a")], [_trigger("righttrigger", 0.1)])
+    )
+    assert writer.pwm > 0
+    station._on_peripheral_input(_input_message([_button("b")]))
+    assert station.estop and writer.pwm == 0

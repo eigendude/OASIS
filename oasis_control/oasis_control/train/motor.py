@@ -36,14 +36,27 @@ class MotorAdapter:
     """Called exclusively by StationInput, in its manual/E-stop callback group."""
 
     def __init__(
-        self, manager: StationManager, controller: Controller, qualified: frozenset[int]
+        self,
+        manager: StationManager,
+        controller: Controller | Motion,
+        qualified: frozenset[int],
     ) -> None:
-        limits: Limits = controller.motion.limits
-        counts: set[int] = {s.pwm for s in controller.study.settings}
+        self.motion: Motion = (
+            controller.motion if isinstance(controller, Controller) else controller
+        )
+        limits: Limits = self.motion.limits
+        counts: set[int] = (
+            {s.pwm for s in controller.study.settings}
+            if isinstance(controller, Controller)
+            else set()
+        )
         counts.update((limits.start, limits.loaded, limits.approach, limits.crawl))
-        if controller.motion.last is not None or controller.motion.pwm:
+        if self.motion.last is not None or self.motion.pwm:
             raise ValueError("Need a fresh controller at zero")
-        if not counts <= qualified or not counts <= limits.model.speeds.keys():
+        if not counts <= qualified or (
+            isinstance(controller, Controller)
+            and not counts <= limits.model.speeds.keys()
+        ):
             raise ValueError("Missing qualified drive setting")
         self.duty: dict[int, float] = {0: 0.0}
         for n in counts:
@@ -52,7 +65,7 @@ class MotorAdapter:
                 raise ValueError("Invalid Station voltage request")
             self.duty[n] = volts * MOTOR_DUTY_CYCLE_PER_VOLT
         self.manager: StationManager = manager
-        self.controller: Controller = controller
+        self.controller: Controller | Motion = controller
         self.ready: bool = False
         self.sent: float | None = None
 
@@ -62,8 +75,24 @@ class MotorAdapter:
 
     def tick(self, i: Inputs) -> Decision:
         """Decide once, check elapsed monotonic time again at dispatch."""
-        d: Decision = self.controller.tick(i)
-        m: Motion = self.controller.motion
+        m: Motion = self.motion
+        d: Decision
+        if isinstance(self.controller, Controller):
+            d = self.controller.tick(i)
+        else:
+            # One launch. A lower rolling test needs observed advance and
+            # established output first. Stop on the first moving return
+            d = m.step(i, m.limits.start)
+            if m.retry or d.phase == "recover":
+                d = m.stop(i.now, d.reason or "interrupted check", terminal=True)
+            elif (
+                d.pwm
+                and m.pose.armed_at >= m.started
+                and m.pose.forward >= m.pose.armed_at
+            ):
+                d = m.stop(i.now, "observed return", terminal=True)
+            elif d.pwm and m.departed and m.applied is not None:
+                d = m.output(i.now, m.limits.approach)
         now: float = time.monotonic()
         late: bool = not 0 <= now - i.now < DISPATCH
         if (

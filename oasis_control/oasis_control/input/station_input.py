@@ -32,6 +32,7 @@ from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.train.control import Controller
 from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
+from oasis_control.train.control import Motion
 from oasis_control.train.motor import MotorAdapter
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
@@ -92,6 +93,8 @@ class StationInput:
         node: rclpy.node.Node,
         station_manager: StationManager,
         park_mode: TrainParkMode,
+        *,
+        commissioning: bool = False,
     ) -> None:
         """
         Initialize resources.
@@ -100,6 +103,7 @@ class StationInput:
         self._node = node
         self._station_manager: StationManager = station_manager
         self._park_mode: TrainParkMode = park_mode
+        self._commissioning: bool = commissioning
 
         # Initialize peripheral state
         self._joysticks: Dict[str, str] = {}
@@ -193,8 +197,14 @@ class StationInput:
     def estop(self) -> bool:
         return self._estop
 
-    def begin_study(self, controller: Controller, qualified: frozenset[int]) -> None:
-        """Local opt-in only. No service, timer or startup path selects it."""
+    @property
+    def studying(self) -> bool:
+        return self._study is not None
+
+    def begin_study(
+        self, controller: Controller | Motion, qualified: frozenset[int]
+    ) -> None:
+        """Only an explicit local request may claim the neutral writer."""
         if (
             not self._ready
             or self._study
@@ -291,7 +301,7 @@ class StationInput:
             or frame_ns <= self._last_scene_stamp_ns
         ):
             return
-        if self._study:
+        if self._study or self._commissioning:
             return
         self._last_scene_stamp_ns = frame_ns
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
@@ -432,6 +442,10 @@ class StationInput:
                 if digital_button_name == "back":
                     select_button = pressed
 
+            if self._commissioning:
+                # Retain deliberate trigger takeover and B. No latching
+                # cruise, alternate stick mapping or legacy reverse parking
+                y_button = start_button = select_button = False
             select_changed: bool = self._last_select_button != select_button
             self._last_select_button = select_button
             if select_changed and select_button:

@@ -1,11 +1,217 @@
 # Station train control
 
-**Offline and passive operation only.** Station owns the clock and decisions.
-The plant and a private pseudo-terminal receive test proposals. The
-deployed writer has no study enabled. No physical configuration is supplied.
+**Motor 01 is staged on Station, with physical dispatch disabled.** See the
+[commissioning record](motor01-commissioning.md) for the hardware survey,
+requirements, sequence, dispatch commands and rollback. No new physical
+lap has been run. Earlier simulation, passive and historical results below
+retain their original references. Use +40 mm for the staged physical study.
 
-See [progress and qualification](#progress-and-qualification) for the
-current results. Tables marked 8d2e38e7 retain the comparison baseline.
+## Decision and output timing
+
+### Incident at 02:01:40 PST
+
+In `train-progress/long.jsonl` time zero below is the dispatch of cycle
+12,927. The stored wall stamp follows input draining. It does not give
+the wakeup or exact dispatch time. The differences below use monotonic gaps
+and the measured elapsed time from waking to dispatch.
+
+| Cycle | Wall seconds within minute after input | Start relative ms | Work to output ms | Output relative ms | Disconnected plant |
+|---|---:|---:|---:|---:|---|
+|12,927|40.429177|−2.462|2.462|0|55|
+|12,928|40.484660|53.703|170.243|223.946|55 proposed, zero applied|
+|12,929|40.680439|249.318|1.856|251.174|55 accepted|
+
+The second cycle exceeded the 100 ms control budget by 70.243 ms.
+Three 50 ms opportunities were skipped. Zero arrived 26.054 ms inside the
+nominal 250 ms limit and lasted 27.228 ms. Active-to-active spanned
+251.174 ms with that intervening zero. No motor DDS writer, admission gate,
+PTY or Uno participated in this miss. It says nothing about actual expiry.
+
+The delayed iteration took two zero rail rows (callback entries 40.450407
+and 40.456777) and one feeder pair (40.467707–40.467782). No image callback
+ran on that thread. The next view callback in another process spanned
+40.501985–40.656704. Info, feeders and rail updates continued. The old
+loop drained IPC, evaluated both passive and synthetic paths, wrote the
+plant, then sent its trace to a separate process doing per-row fsync.
+The decoder and control processes do not share a Python interpreter lock. The four-core
+02:00–02:10 sample showed 75.96% user, 23.94% system, 0.09% idle, zero
+reported I/O wait, 24 runnable and 6.34 GB available. Two concurrent
+compilers and camera work competed for CPU. No matching kernel failure
+was found. Peak whole-cycle work was 186.987 ms and peak wall less thread
+CPU was 154.236 ms. These bound the bad dispatch to at least 16.007 ms
+thread CPU. The original trace cannot assign exact CPU, GC, preemption,
+storage or wait time to that row.
+
+### What changed and what failed
+
+Keep each fresh 20 Hz decision. A 49 ms interval formerly suppressed
+a legitimate renewal. This separate writer defect did not cause the
+disconnected miss. Keep zero first, writer identity, monotonic age,
+bridge 100 ms gate through async dispatch, 250 ms continuity and the
+independent MCU cutoff. No stale refresh task. The conductor runs one
+controller in the serialized input timer. H.264 and trace I/O have separate
+processes. Observe wake, preparation, thread CPU and elapsed time together.
+
+The first two 1,260 s detached runs on Station used two concurrent C++ `-O2` builds,
+live shared H.264 decoding, sensor subscriptions, disk logging and the
+running split services. The separate test network and IPC namespaces had
+loopback only. Variable observation delays and synthetic electrical feedback
+drove the real StationInput, adapter, StationManager, Fast DDS, bridge gate,
+MotorWindow, Telemetrix asyncio and PTY. Feedback in this duration test
+followed the plant's proposals. Count every missing terminal write against
+the run, regardless of simulated success.
+
+**First run failed.** Both test processes had nice −5 inside the user load.
+25,199 decisions, 25,148 active, zero local dispatch misses. Median/p95/p99/max
+through publication were 3.480/10.629/16.150/36.144 ms. Wake delay peaked
+at 28.349 ms. The slowest decision used 2.579 ms thread CPU with 33.356 ms
+of reported run queue wait. Two slots skipped. Source gaps peaked at
+90.307 ms. Of 25,184 D5 callbacks, 24,449 reached async submission and
+24,444 reached the terminal. Five admitted writes expired before serial
+dispatch. At 02:45:12.141292 and .190661, callback ages reached 108.406
+and 123.338 ms, including 96.017 and 115.093 ms after DDS receipt.
+The first broke continuity. 735 commands including those two were refused
+until zero, a **36.754 s** gap from active output to zero. A real watchdog
+would have had time to expire. The 171.357 ms maximum between adjacent
+nonzero frames hides this failure. No local receiver GC event coincided.
+Another private conductor test also ran then. The separate passive log
+lost 272 rows and one worker exceeded the join timeout. Replay rejected it.
+
+Among delivered active commands in the first run, median/p95/p99/max
+milliseconds were 12.711/31.595/48.202/96.995 from publication to serial
+dispatch and 16.352/37.989/59.142/182.215 from decision to PTY. These
+use ordered frame and deadline matching, excluding the missing commands.
+
+The second run separated the endpoints from compiler sessions in a normal
+Linux systemd CPU group with weight 200 and nice −5, matching the bridge
+policy. The staged control unit requests the same policy. No real-time
+scheduling, CPU reservation or fleet idle period. The bridge bench now
+waits on ROS events with a fixed exit timer, removing per-wait timeout
+timer creation. The recorder batches storage barriers at 250 ms and syncs
+on close. An incomplete trace remains invalid.
+
+**Second run failed at the receiver.** No slots skipped and no control
+dispatch misses in 25,201 decisions. All 25,151 active decisions reached
+DDS. For the two rejections on age, publication-to-receipt was only
+0.653 and 3.630 ms. The receiver's generation-2 Python collection ran
+03:06:17.151130–17.347951, 196.821 ms wall and 125.860 ms thread CPU.
+It overlapped the missed serial submission and both delayed callbacks.
+Gate ages reached 155.178 and 118.527 ms. Two queued writes expired
+and 2,915 were rejected until zero. This left 145.871 s without a new
+terminal write. The synthetic plant still parked. Discard that result.
+The passive recorder lost 786 rows, concentrated around concurrent OS
+package activity. All its workers exited normally. Its trace failed replay.
+
+The extra measurement lists in that test retained per-event Python objects.
+Repeated full collections on Station used 74–80 ms of thread CPU after
+bridge imports alone and 92–103 ms with 13,582 records per list.
+Switch the bench to preallocated byte buffers and encoded sender records.
+In the staged Station bridge and opt-in conductor, collect once and freeze
+the static import graph **before** ROS initialization, serial ownership or
+worker creation. Runtime cycles remain collectable. The old bridge stays
+live pending independently verified isolation. The original miss has no
+GC trace. The later event proves a failure mechanism in a different run.
+
+**Bounded trace repeat, 1,260 s.** With the v3 install and two compiler
+loops (69 completed compilations), all 25,185 D5 frames matched, including
+25,150 active. No missed slots, 100 ms deadline violations or 250 ms
+renewal gaps. Maximum decision-to-PTY was 79.989 ms and maximum
+active-to-next gap 106.053 ms. A 288.370 ms generation-2 pause ended
+3.929 s before first active output. The accompanying shared-camera trace
+replayed 25,197 cycles with 15,313 decoded frames, 12,551 pairs, no
+recorder losses and all live outputs zero. Its 15,131 rail publications
+had 29 source gaps ≥250 ms, maximum 410.723 ms. Those publications
+are downstream of the old conductor. The staged path reads the ADC
+callbacks directly, with unchanged expiry. This is a remaining physical
+continuity risk.
+
+**Staged v4, 1,260 s.** A separate namespace overlapped the v3 run and
+its camera and two compiler loops for about 18 minutes. Two compilation
+loops covered the remaining interval. The installed-conductor exercise
+also overlapped. Both endpoints used the staged pre-ROS import collection
+and freeze, nice −5 and CPU weight 200. Force 12 full collections per
+process during active output. The longest took 12.501 ms in the sender
+and 8.365 ms in the receiver, with thread CPU maxima of 3.146 and
+1.806 ms respectively. The receiver tracked 1,084 objects before export.
+The 25,201 decisions included 25,152 active commands. All 25,186 D5
+frames, including 34 zeros, arrived in order. Zero skipped slots, gate
+rejections, expired writes, 100 ms misses or 250 ms gaps.
+
+| Interval, ms | Median | p95 | p99 | Max |
+|---|---:|---:|---:|---:|
+|Scheduled wake delay|0.294|4.285|7.407|32.300|
+|Decision spacing|50.001|53.122|55.752|77.151|
+|Decision through publish|1.751|7.356|11.157|25.262|
+|Thread CPU|1.445|1.966|2.371|5.302|
+|Run queue wait|0.192|5.994|9.756|23.702|
+|Publish to ROS callback|5.720|14.472|20.725|48.366|
+|Age at gate|6.428|15.389|21.880|49.536|
+|Active publish to serial dispatch|11.724|25.161|35.262|64.365|
+|Serial dispatch to PTY|0.987|9.803|14.314|50.641|
+|Active decision to PTY|15.808|31.225|41.893|79.818|
+|Active PTY to next, including zero|49.965|65.275|73.669|117.931|
+
+These are nearest-rank distributions. The longest control iteration
+spent 1.556 ms on CPU and 23.702 ms runnable. The worst terminal gap
+left 132.069 ms to nominal expiry at this endpoint. A PTY stops short of
+USB, MCU receipt and applied pins. The test bounds observed behavior under
+load. It gives no hard real-time guarantee or credit for a physical lap.
+
+## One physical reference
+
+Use the rear stripe end at `PANEL_ROW`, projected by
+`tracking_pixel_to_board_right_down`, crossing **+40 mm right of print
+center**, moving left. The registered 8×6 grid, 201 mm face offset and
+0.649 px registration residual apply to this camera and consist. Recheck
+alignment after movement. The midpoint of +105 to −25 mm leaves 65 mm on
+each side. Two clear exposures arm a passage. Ignore entry beyond +105,
+bracket above +42 and below +38, interpolate exposure time, and use
+120 mm/s² empirical curvature, 1 s maximum span and 50 ms error limit.
+Rest and the parking goal stay in print coordinates. Never mix planes.
+
+Reprocessed all 71 compatible native `caml*` sets from L31 onward, 100,159
+JPEGs. Set aside the seven previously used clips L37/43/46/47/48/65/67
+(20,912 frames). In the other 64 clips (79,247 frames), compare one-to-one
+with decreasing dense motion-export brackets ≤200 ms apart, within 500 ms.
+The export and board landmarks share the optics. This tests new recordings
+and processing, with no independent claim of absolute physical accuracy.
+
+| Held-out rear plane | Raw / armed detected | False | Mean signed / SD / max absolute ms | 65% loss with delay, detected | p95 / max absolute ms |
+|---|---|---:|---:|---:|---:|
+|Center|11/18 · 11/11|0|+0.110 / 0.348 / 1.211|128/220|5.383 / 8.414|
+|+40|12/19 · 12/12|0|−0.339 / 1.145 / 2.820|191/240|29.986 / 102.868|
+
+Seven departures lacked a prior clear pair. Both planes found 12/12
+on the seven earlier clips. The thinning test repeats the same 20 masks
+per clip with 0.1–5.9 s shuffled delivery. Zero unmatched detections.
+L60 was coasting across +40 after demand went to zero, with no supported
+center interval. On ten matched passages with unchanged nonzero requested
+count and rail above 1 V around the crossing (±1 s, ≥1.7 s coverage),
+center recovered 114/200, +40 recovered 164/200. P95/max absolute errors
+were 5.348/8.414 and 24.749/41.228 ms respectively. Choose +40 for higher
+coverage, accepting greater interpolation scatter. Repeated masks test
+delivery sensitivity only.
+
+Historical seconds below preserve each reference. Board is the recorded
+mission landmark, native is archived occlusion exposure, center is the
+current bracket scorer at zero, and +40 is the selected scoring plane.
+Counts are inferred from fixed requests between the +40 marks.
+
+| Run | Count | Board | Native | Center | +40 | +40 minus board ms |
+|---|---:|---:|---:|---:|---:|---:|
+|L47|53|48.521482|48.523956|48.526432|48.527977|+6.496|
+|L48|55|44.793157|44.791452|44.741282|44.738079|−55.078|
+|L65 first|57|42.529981|42.525080|42.396829|42.411432|−118.549|
+|L67|57|41.866166|41.858617|41.852147|41.847526|−18.640|
+|L80 first|58|43.062944|—|43.011683|43.025173|−37.771|
+
+L67's two +40 marks follow the recorded landmarks by 726.513 and
+707.873 ms. The original dense rear center result remains 41.847107 s.
+The scorer's ±2 mm exclusion changes that interval by 5.040 ms. The two
+57 examples at +40 average 42.129479 s with 0.281953 s population SD.
+Exclude L60 and the mixed second L65 and L80 intervals. Isolated inferred
+59 returns in L88, L90 and L109 do not establish a pair. No setting has
+been physically qualified on the new controller.
 
 ## From D5 to a witnessed lap
 
@@ -29,14 +235,14 @@ The [camera](boxcar.md) sees a local 8×6 inner grid and the near panel about
 fits, projects cell centers into raw RGB, and checks alternating contrast
 relative to the upper grid. It measures the registered stripe end separately.
 A missing grid cannot identify a car. Two clear exposures arm a return.
-A decreasing rear coordinate followed by a leftward zero crossing yields
-one interpolated exposure at print center. The camera is normally clear for
-most of a lap. Use a clear pair after launch to distinguish a return from
-departure. In L29 the entering edge barely changed for 400 ms before
-regular advance. Keep the crossing armed through this ambiguity. Require
-resolved motion on that return before diagnosing a visible stall. The
-independent overload and unresolved-load limits still apply. A changed
-print, camera or panel requires fresh calibration.
+The original leftward crossing at zero gives an interpolated print-center
+exposure. The physical scorer uses the same rear coordinate at +40 mm.
+The camera is normally clear for most of a lap. Use a clear pair after
+launch to distinguish a return from departure. In L29 the entering edge
+barely changed for 400 ms before regular advance. Keep the crossing armed
+through this ambiguity. Require resolved motion on that return before
+diagnosing a visible stall. The independent overload and unresolved-load
+limits still apply. A changed print, camera or panel requires fresh calibration.
 
 ## What the archives establish
 
@@ -174,7 +380,8 @@ settings. It checks bin conversion and Station's voltage ceiling. At
 measured zero it establishes D4 and sends a fresh D5 zero. It checks
 monotonic decision age again at dispatch. A manual claim or E-stop releases
 the study before any subsequent command. An idle pad cannot claim it.
-No launch file, service, timer or shadow path selects this adapter.
+Only the staged Station override plus explicit local dispatch selects
+the adapter. Startup and passive observation never select a study.
 
 Station's refresh period is 50 ms. The [bridge](motor-pwm.md) requires a
 fresh zero, advancing writer time, under 100 ms to dispatch and continuity
@@ -208,8 +415,8 @@ independent repeat of the fastest clean pair, then 55 and parking. The
 controller retains two laps, cumulative outcomes and a finite time budget.
 Offline reporting keeps isolated measurements as well as successful pairs.
 
-Only [simulation](../oasis_control/oasis_control/train/simulate.py) supplies
-limits. The 6.4 m route, drag, 0.5 s acceleration, 120 ms braking time,
+The following limits belong to [simulation](../oasis_control/oasis_control/train/simulate.py).
+The 6.4 m route, drag, 0.5 s acceleration, 120 ms braking time,
 current limits, ±20% pace bands and higher-count table exercise decisions.
 55 and 57 use historical pace anchors. The 3.1 s start allowance covers a
 3.071 s observed start. The retry model limits suspected stall time to two
@@ -594,8 +801,9 @@ near −25 mm. Masking the departure there caused **60/60 failures**
 in both original and revised joint trials at print center. A second
 fixed plane at +40 mm centers the 130 mm between a supported +105 mm
 entry and −25 mm exit. Score all three crossings at this same plane.
-Never combine marks or change the braking goal. Keep the center as
-the default pending actual qualification.
+Never combine marks or change the braking goal. The offline default stays
+at center. The staged scorer now fixes +40 using the held-out comparison
+above.
 
 Reusing center calibration here gave a 65.94 ms outlier. Exclude
 the unresolved entry plateau beyond +105 mm. Fit equivalent curvature
@@ -750,16 +958,9 @@ restart. Crash recovery under powered travel, USB-to-pin timing,
 deployed watchdog and physical pad handoff still require the isolated
 fixture. SSH detached, but the Mac remained on the network.
 
-Before energized tests, verify isolation of traction power and both
-feeder paths independently at Station. Keep power disconnected through
-pin, watchdog, lost-input, restart and handoff tests. For powered
-qualification provide calibrated current and temperature logging,
-a contained consist, independent stop, verified clearance and continuous
-independent observation of off-camera travel. Qualify breakaway and
-minimum sustained drive on the grade, stopping distributions and missed
-approaches before admitting settings. Neither current split nor tone
-discriminates ordinary motion from every hidden jam. No physical
-59/64/68, faster repeat, descending 55 or park was attempted here.
+See the [commissioning audit](motor01-commissioning.md#minimum-physical-work)
+for the revised hardware requirements. No physical 59/64/68, faster
+repeat, descending 55 or park was attempted here.
 
 ### Audit files and paired replay
 

@@ -244,6 +244,8 @@ class _PowerMeter:
     STATUS_ERROR: int = 3
 
     def __init__(self) -> None:
+        self.header: _Header = _Header()
+        self.overcurrent: bool = False
         self.current: float = 0.0
         self.status: int = self.STATUS_OK
 

@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Fixed-count Motor 01 study. Only the simulator supplies a qualified ladder."""
+"""Fixed-count Motor 01 study. The caller supplies the qualified ladder."""
 
 from __future__ import annotations
 
