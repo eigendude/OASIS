@@ -1,14 +1,63 @@
 # Motor 01 commissioning · Station · 18 December 2026
 
-**Station services replaced. No powered dispatch.** The production
-conductor and bridge run locally with independent camera and telemetry
-units. Fresh zero differential and idle commands are visible. The
-independent pin observation is absent. The run directory contains no
-powered profile. No new movement, circuit, failure under power, PWM 59
-pair, higher setting, fastest repeat, descending 55 or verified park.
-The [representative simulation](train-control.md#one-shared-station-reader)
-is complete. Historical recordings and synthetic timing have separate
-evidence below.
+**Control v14 runs without a pin sampler. No powered dispatch.** Station
+uses measured signed A3/A4, paired feeder current and registered images.
+The conductor owns the only motor writer. A fresh command remains necessary
+for every renewal. The bridge and firmware watchdog paths are unchanged.
+The installed controller has no `pins.sock`, sample generator or inferred
+acknowledgment. The current physical gates are listed below.
+
+## Live admission on 18 December
+
+At 14:01:15 PST the control-only transaction installed OASIS `07f81137`.
+The 132 control source files matched the Mac digest `ad16e8af93a7` and
+the installed Python modules matched the build inputs. The 407-entry
+manifest passed. Control stopped at 14:00:48.735 and initialized at
+14:01:08.309. Camera v13, bridge v12 and telemetry v12 continued running.
+The retained Uno did not require an open, reset or firmware change.
+
+In six read-only previews each for `check` and `study`, all 12 saw a
+single connected writer, neutral controller, no stop or alarm, idle
+duty, fresh electrical zero, paired meters and visible rear. Maximum
+ages were 110.16 ms at the ADC, 104.46 ms for paired current and 551.23
+ms for vision. A second subscriber verified 293 registered views at
++65.64 to +66.01 mm, 900 neutral pad reports, 359 zero rail reports,
+184 zero conductor reports with clear fault counters and 191 good
+same-stamp pairs at median 113.31 / 56.65 mA. A0 stayed saturated.
+
+All twelve unconfigured previews reported two issues. Line numbers refer to
+`07f81137`. Physical evidence behind each check is separate from the
+conditions the software can evaluate.
+
+| Failed predicate | Available evidence | Evidence still needed and reason |
+|---|---|---|
+| [Current clearance, motor01.py 411–412](../oasis_control/oasis_control/nodes/motor01.py#L411-L412) | Valid local request time, neutral input, stationary boxcar and zero differential. No clearance asserted. | Establish the installed motor, protected route including the drop, available exposure, independent stop across both feeds and actual loss-of-command and manual handoff behavior. A camera pose cannot establish these. This is a condition of a powered dispatch, separate from software deployment. |
+| [Qualified profile, motor01.py 431–438](../oasis_control/oasis_control/nodes/motor01.py#L431-L438) | No physical profile installed. The historical 57 intervals support a candidate starting request. They provide no safe stall or thermal budget. | For either operation the [common checks, commission.py 99–125](../oasis_control/oasis_control/train/commission.py#L99-L125) need independently bounded voltage, feeder and suspect-load limits, maximum duration, breakaway, exposure and current-squared budget. These must cover stopping and observation delay. The [idle load check, motor01.py 439–447](../oasis_control/oasis_control/nodes/motor01.py#L439-L447) cannot be qualified against an unknown ceiling. |
+
+For [check, lines 126–149](../oasis_control/oasis_control/train/commission.py#L126-L149)
+one bounded starting request suffices. A lower rolling test is optional.
+For [study, lines 151–200](../oasis_control/oasis_control/train/commission.py#L151-L200)
+the absent profile also leaves through drive, speeds, acceleration,
+drift, recovery, non-aliasing lap bounds, peak margins, braking scatter,
+approach and parking limits unresolved. The first ladder needs 55 and
+59. These downstream fields were unevaluated on the missing profile.
+They are not prerequisites to the first bounded check.
+
+Two further **format-only** previews passed test fixtures via stdin,
+with the same live sensors and no clearance. Both built the controller
+and validated the adapter and idle load comparison. Only clearance
+remained in those replies. The test values supplied no physical evidence.
+Neither preview claimed ownership, issued a drive or wrote a run record.
+The [CLI](../oasis_control/oasis_control/cli/motor01_cli.py) sends a
+distinct preview operation. The owner returns before `begin_study`.
+Acquisition still requires a continuous measured zero and optical
+rest before any nonzero output. The preview is never a stored permit.
+
+No new launch, circuit, PWM 59 pair, 64, 68, fastest repeat, descending
+55 or parking measurement. The 38 crawl is still synthetic. Evidence
+is under `~/.local/state/oasis/motor01-feedback` on the Mac and
+`~/.local/state/oasis/motor01-commission/feedback` on Station. Earlier
+records below describe their own builds.
 
 **Decision.** The 223.946 ms gap included a late control iteration and a
 simulated stop. The 21-minute v4 timing test delivered 25,186/25,186
@@ -73,13 +122,14 @@ repeat or a new 55 reference. The film uses nearest Station exposures
 of 2,392 microphone blocks left 5.383 ms maximum timestamp residual.
 There is no acoustic latency calibration or view of the whole route.
 
-## Minimum physical work
+## Qualification by operation
 
 | Item | First use, existing evidence and substitute | Duration and blocker |
 |---|---|---|
-|Traction and both feeders|Prevent motion or backfeed on configuration, reset and loss tests. Independently check supply removal and both disconnected paths at the work site. Neither software zero nor old confirmation suffices.|Blocks hardware output tests. Maintain through isolated work and recheck after wiring or reset-capable maintenance.|
-|D4/D5|Verify direction, pulses, true low and loss of drive with a 5 V-safe timed logic recorder or scope at the driver. Capture the UART RX too for exact last-frame-to-cutoff timing, or report bounds. Preserve complete waveforms and short pulses.|Blocks output qualification. The current scorer also needs fresh applied counts in operation. A validated equivalent readback could replace the sampler. No permanent laboratory scope mandate.|
-|Current|Confirm feeder identity, bias and scale with a known safe load and suitable reference. Check supply protection independently. Observe running and breakaway load during the bounded start.|No block on isolated pins. Sound limits and valid paired readings for powered tests, both monitored continuously. Separate precision logger optional.|
+|Warm replacement|Retained tty and fresh feedback. The operating system and device stay up.|Already verified. No cold-reset experiment or feeder manipulation for a warm study.|
+|Cold reset, wiring or USB loss|Separate possible DTR, reset and backfeed paths. Verify inactive behavior through the event or inhibit both feeds independently.|Only for those operations. Leave existing isolation intact.|
+|Output verification|Commission forward polarity, response and loss of output against a bounded load with train motion prevented. An independent timed rail observation can bound output decay. Direct 5 V-compatible D4/D5 and UART capture is useful for pulse shape or exact watchdog latency.|One-time evidence after relevant changes. A filtered tap cannot measure the last digital pulse. No continuous waveform or MCU readback requirement for the controller.|
+|Current|Confirm feeder identity, bias and scale with a known safe load and suitable reference. Check supply protection independently. Observe running and breakaway load during the bounded start.|No block on isolated work. Sound limits and valid paired readings for powered tests, both monitored continuously. Separate precision logger optional.|
 |Temperature|Unknown motor and driver heating. Check initial and post-shot temperature and cooling with an appropriate surface probe or validated equivalent. Temperature at the case lags winding temperature.|No block on isolated work. Limit energy and observe during first shots. For sustained operation use a validated time/load envelope or direct monitoring and cutoff. No permanent logger implied.|
 |Containment|Inspect consist, grade, clearances and falling hazards. Motor 06 had a reported 3 foot failure. Use a physical catch or equivalent contained route.|Before any motion and throughout. Motor 06 incidents supply no Motor 01 speed limit.|
 |Stop|Verify the local manual B latch, timeout and independent accessible traction cutoff covering both feeds. Wireless delivery can fail and a delivered B stop persists across replacement.|Test B isolated. An effective independent stop is needed throughout powered work. A software stop alone is insufficient.|
@@ -89,26 +139,25 @@ There is no acoustic latency calibration or view of the whole route.
 
 ### First unresolved physical boundary
 
-No physical change is needed for the verified warm service transaction.
-The first missing observation is independently timed D4/D5 at the driver
-under verified no-traction conditions. The installed setup has neither
-a verified capture path nor evidence that both feeds can be inhibited
-remotely. For unattended powered work the minimum functions are independent
-removal of drive covering both paths, verifiable trip and output state,
-and a bounded response to excessive load or a hidden stall. If an
-existing protected common feed cannot provide that, fit a fail-inactive
-monitored disconnect covering both paths after tracing the actual split
-and backfeeds. Use a 5 V-compatible capture input or equivalent applied
-output readback. No particular relay topology is established by the
-available wiring record. Recovery still needs independent load and
-exposure limits and verified physical containment. The 12 V adapter
-rating and filtered ADC readings cannot supply those limits.
+The first powered check lacks a verified safe load and exposure envelope
+and route clearance. A bounded supply or known protected load can support
+the first response measurement without requiring completed lap data.
+The actual adapter label, pegged A0, quiet feeder medians and host
+CPU temperature cannot bound winding heating in a jam. The observed
+feeder ranges overlap in motion and at rest. Off-camera, a normal-looking
+current does not rule out a stalled train. A jam must be safe through
+the longest permitted blind interval or independently detected and cut
+off. Verify the existing protection first. If it cannot interrupt both
+paths on a stuck driver, the minimum added function is a fail-inactive
+disconnect with verifiable state covering both feeds. Trace the split
+and possible backfeeds before selecting a device. A time/load envelope
+plus effective protection can avoid permanent temperature instrumentation.
 
 ## Short commissioning sequence
 
 1. With independently verified isolation, preserve any operator stop.
-   Check fresh zero and neutral. Check the idle waveform, configuration,
-   D4 direction at zero and short manual drive through the sole owner.
+   Check fresh zero and neutral. Verify configuration and direction through
+   the sole owner on the isolated output or a protected dummy load.
    Once cleared for the isolated test, start neutral, use A with a light
    right trigger, release to neutral and verify zero. Check lost reports,
    deliberate takeover and B separately. Preserve any latched stop.
@@ -126,7 +175,7 @@ rating and filtered ADC readings cannot supply those limits.
 3. Choose **one** supported launch within those bounds. Inferred 57 has
    the strongest nearby historical pace evidence (about 2.51 V loaded).
    Allow for observed 3.071 s breakaway only if permitted by the independent
-   limits. Measure pin onset, rail rise, paired RMS, time to two advances,
+   limits. Measure command time, rail rise, paired RMS, time to two advances,
    grade response and thermal change. Stop if unresolved. Loaded stationary
    behavior warrants checking drag or effort. Normal voltage with sustained
    near-idle pairs warrants a contact investigation. A single dip, sound
@@ -159,23 +208,23 @@ The release fixes ROS prefix order and checks imports and calibration.
 A relocated colcon setup previously added the same base via an extra
 build path. Checksums cover the install, launchers, unit overrides, PyAV
 and calibration. Check that the selected release matches the source.
-The working releases here are v12 for control, bridge and telemetry,
-v13 for the camera. v11 remains a compatible fallback for v12. For
-camera replacement use v12 as the fallback for v13.
+Control runs v14 with v12 as its compatible idle fallback. The camera
+runs v13 and the bridge and telemetry run v12. Reverting control to v12
+also reverts its admission model.
 
 ```sh
 base="$HOME/.local/state/oasis/motor01-commission"
 run="$HOME/.local/state/oasis/motor01"
 scripts="$HOME/Documents/oasis/oasis_tooling/scripts/station"
 stage="$HOME/Documents/oasis/oasis_control/scripts/stage-motor01.sh"
-release="$base/stage/v12"
-fallback="$base/stage/v11"
+release="$base/stage/v14"
+fallback="$base/stage/v12"
 # For a new deployment, set release to an unused path before building
 ~/.local/bin/oasis-agent-run --emoji 🚉 --label Station --detach station-build \
   "$stage" "$release" "$fallback/cal" "$fallback/av"
 # After successful build and source verification
 ~/.local/bin/oasis-agent-run --emoji 🚉 --label Station --detach station-install \
-  bash "$scripts/replace.sh" all "$release" "$fallback"
+  bash "$scripts/replace.sh" control "$release" "$fallback"
 ```
 
 The [transaction](../oasis_tooling/scripts/station/replace.sh) takes the
@@ -207,6 +256,8 @@ unsuitable as the independent emergency cutoff.
 
 ```sh
 "$release/motor01" status
+"$release/motor01" check --preview
+"$release/motor01" study --preview
 "$release/motor01" stop
 "$release/motor01" check --profile "$run/check.json" --clear
 "$release/motor01" study --profile "$run/study.json" --clear
@@ -248,7 +299,7 @@ unsuitable as the independent emergency cutoff.
   forced-loss gap in `both9` includes process replacement. The fixture
   expired. Physical B delivery, pin cutoff and movement remain untested.
 
-### Verified release
+### Earlier v12 deployment
 
 At 04:41:52 PST v12 replaced all four units. The released code matches
 OASIS `36f607e5` on both the Mac and Station. A local bundle fast-forwarded
@@ -277,7 +328,7 @@ kill left 6.846 s until the next zero. The synthetic board expired.
 A separate B test preserved a true latch through replacement and refused
 dispatch. There was no forced live input or live watchdog test.
 
-### Current physical observation
+### Earlier v12 physical observation
 
 A passive 20 s Station observation after recovery matched calibration on
 295 camera info reports. All 294 registered exposures resolved a stationary
@@ -351,17 +402,13 @@ available alongside the report or in the retained host directories.
   with `approach`, `crawl`, `brake` and `coast_spread` in seconds,
   `return_drive` permission, `goal` and `tolerance` in mm, `verify` and
   `approach_budget` in seconds. Use measured settings and current limits.
-- [Receiver](../oasis_control/oasis_control/nodes/motor01.py) at
-  `$run/pins.sock` expects local Unix datagrams. Eight little-endian bytes
-  give Station monotonic capture-end nanoseconds, followed by 32,000
-  contiguous bytes at 4 MS/s, bit 0 D4, bit 1 D5, others zero. Supply
-  20 windows/s with clock alignment and gap reporting. Six complete stable
-  cycles, period 4096 ±48 samples and 256 × high/period − 1 within 0.25
-  of the same bin, or continuous low. Mixed windows, stale data or wrong
-  direction fail closed. These 8 ms samples cannot exclude pulses between
-  windows. Keep the uninterrupted qualification capture separately.
-  **No physical sampler or device-specific adapter has been verified.**
-  Never inject requests, inferred voltage or test samples as feedback.
+- Optional diagnostics only. `OASIS_PIN_DIAGNOSTICS=1` enables
+  `pins.sock` on startup for a connected test instrument. A datagram
+  consists of eight little-endian monotonic capture-end nanoseconds
+  and 32,000 samples at 4 MS/s, D4 bit zero and D5 bit one. An 8 ms
+  window can miss pulses outside its span. The [feedback contract](train-control.md#production-feedback)
+  distinguishes missing, mixed and contradictory evidence. No physical
+  sampler is installed. Never use an echo of the command as readback.
 - Station retains `run-*.jsonl` with settings, plane, decisions, observations,
   exclusions, crossings and stop evidence. Reject incomplete traces.
   The Mac and Station retain `~/.local/state/oasis/motor01-commission`.

@@ -6,6 +6,100 @@ requirements, sequence, dispatch commands and rollback. No new physical
 lap has been run. Earlier simulation, passive and historical results below
 retain their original references. Use +40 mm for the physical study.
 
+## Production feedback
+
+At `89d783d2` the owner built a rail sample only when an independent
+D4/D5 capture was fresh. No such instrument was installed. This blocked
+both operations even with valid signed rail measurements. A strict
+single-setting decoder could also fault a legitimate change. A later
+good packet in the same tick updated the count but left the fault set.
+Launch and acceleration both entered hold, wrote zero and released the
+writer. A dropped trace row or dead recorder also ended the run.
+
+### Evidence at each decision
+
+| Evidence | Use and limit in control v14 |
+|---|---|
+| Demand and calculated PWM | The adapter checks the qualified bin and float conversion. A trace or ROS message records intent. A scored PWM labels the requested setting. Physical D5 count remains inferred. |
+| Serial, MCU and timer | The bridge checks command age, continuity and ownership. A serial write measures transport. The current firmware supplies no acknowledgment of parser receipt, D4 level, Timer0 configuration or watchdog expiry. |
+| Driver inputs | Optional timed diagnostics can identify polarity, stable duty, outliers and short pulses within a window. Only a bench capture covering the event could exclude a gap between windows. |
+| Electrical response | Two valid taps in one ADC scan give signed, filtered rail volts. Equal-stamp, healthy meter pairs give individual RMS loads. Both sources expire independently at 250 ms. Invalid taps, driver faults, overcurrent and configured exposure limits protect the run. |
+| Movement and scoring | Registered Station exposures witness motion and returns. The microphone is diagnostic. No electrical value can certify a circuit. Require three matched +40 mm crossings on one settled request with uninterrupted response for the flying pair. |
+| Independent protection | Check polarity, loss of drive, load bounds and stopping on the actual setup before travel. Host measurements cannot interrupt a stuck driver, measure winding temperature or exclude an unseen jam. See [qualification by operation](motor01-commissioning.md#qualification-by-operation). |
+
+A future firmware readback could bind a command sequence to parser
+acceptance, timer output mode and compare registers, pin configuration,
+direction and watchdog status. It would need validation against timed
+hardware measurements. It still could not verify the downstream driver,
+rail contacts or motion. No firmware change is needed for signed response.
+
+[StationRun](../oasis_control/oasis_control/nodes/motor01.py) now constructs
+`Rail(None, volts)` directly from the complete scan and its timestamp.
+The estimator uses the demand curve only when measured volts agree.
+It leaves `Response.applied` unknown. Zero allows ±50 mV. For forward
+drive the consistency band is 88–96% of calculated bin-center voltage.
+After a responding nonzero setting, a change also needs a signed shift
+of at least 13 mV. Overlapping bands and noise can conceal a small count
+error. These tests detect incompatible response, without identifying a
+unique timer setting or qualifying a new speed.
+
+An inconsistent sample breaks steady credit immediately. [Motion](../oasis_control/oasis_control/train/control.py)
+holds at zero on a mismatch lasting 250 ms once four filter constants
+plus 250 ms have elapsed since the change (544.12 ms total allowance).
+Reverse voltage below −50 mV, over-limit voltage, alarms and lost required
+feedback have their own checks. The allowance never extends the command
+watchdog. A new measurement interval needs a fresh settled response.
+
+Replaying the real ADC callback for fixed +40 mm intervals on L47, L48,
+L65, L67 and L80 gave 2,209 complete scans at 0.88583–0.95000 of the
+calculated target. Nine additional recordings (L37, L46, L53, L54, L58,
+L60, L61, L66, L81) gave 5,981 settled scans with three isolated low
+outliers and no consecutive misses. These records cover inferred
+53–58 only. The replay and inputs are indexed by `scans.py` and
+`scans.log` under `~/.local/state/oasis/motor01-feedback` on the Mac.
+
+### Transition and worker regressions
+
+The [receiver tests](../oasis_control/test/test_station_feedback.py)
+slide an 8 ms capture across a Timer0 boundary at all 32,000 offsets.
+Each period has 4,096 samples and a nonzero high width of 16 × (PWM + 1).
+Stable 0, 59 and 64 decode correctly. Counts below describe the strict
+decoder on synthetic mixed windows, never the chance of a failed lap.
+
+| Change | Undecodable windows | Fraction | v14 false faults |
+|---|---:|---:|---:|
+| 0 → 59 | 24,576 | 76.80% | 0 |
+| 59 → 64 | 23,807 | 74.40% | 0 |
+| 64 → 59 | 23,807 | 74.40% | 0 |
+| 59 → 0 | 25,536 | 79.80% | 0 |
+
+The socket is disabled by default. When enabled, the receiver keeps the
+diagnostic capture clock separate. During a commanded change it allows
+the previous count or an ambiguous window for at most 250 + 8 ms.
+Missing, stale or ambiguous captures supply no independent count.
+Wrong direction, continuous high and unexpected stable output still
+fault even if a good packet immediately follows. Separate tests exercise
+the owner through dispatch, zero, loss of authority and the full synthetic
+ladder with no pin data.
+
+Recording is nonblocking. A dropped row or recorder exit during the run
+marks the trace incomplete. A new file cannot repair the missing evidence.
+Reject broken sequences for replay and verify surviving intervals separately.
+Worker replacement runs off the command clock with retries at least three
+seconds apart. Observer failure clears the admission pose. Missing views
+affect scoring, approach and progress limits. Neither worker renews demand.
+
+On Station the isolated v14 conductor and bridge used synthetic sensors,
+loopback DDS and a pseudo-terminal without a sampler. All 77 active frames
+among 596 matched the decisions. Maximum decision-to-terminal time was
+34.090 ms and maximum active renewal gap was 80.312 ms. Killing the
+recorder preserved demand, marked trace loss and started a new worker.
+Local stop, manual takeover, ADC expiry and B stopped the test segments.
+Killing the owner left 6.788 s to the next zero including replacement.
+The simulated watchdog expired and the restarted owner stayed idle.
+The B latch survived replacement. These are software measurements.
+Physical pad delivery, watchdog cutoff and movement remain unverified.
+
 ## Decision and output timing
 
 ### Incident at 02:01:40 PST
@@ -210,7 +304,7 @@ The test terminates on loss of feedback, without retrying demand.
 |Decision to PTY|24.709|49.387|63.814|94.646|
 |Active receipt to next including zero|50.764|82.458|100.965|185.149|
 
-### Final v12 pairing
+### Earlier v12 pairing
 
 The private v12 run lasted 481.650 s from first to last active decision
 with 23 completed C++ compilations, trace recording, one-to-two-second
@@ -413,9 +507,9 @@ Overflow breaks correspondence. Later measurements can still reach the independe
 passage ledger. A correction never rolls back a command or the clock.
 
 Every tick integrates local rear position and signed velocity from the
-last usable optical segment through the intervening requests, applied
-counts and rail readings. For each held segment, velocity approaches the
-count-specific speed exponentially. Integrate displacement as target
+last usable optical segment through the intervening requests, rail
+readings and independently known counts when available. For each held
+segment, velocity approaches the count-specific speed exponentially. Integrate displacement as target
 speed × elapsed time minus time constant × velocity change. Correct speed
 by the measured fraction of nominal loaded voltage, bounded to ±10% while
 the taps settle. Each missing or unknown required response makes that
@@ -471,14 +565,14 @@ all six fixed delays and mixed, shuffled delivery with a duplicate.
 | Maneuver | Evidence and consequence |
 |---|---|
 |Stationary verification|A covered panel within 2 mm for 333 ms after confirmed electrical zero. Preserve it while zero remains uninterrupted.|
-|Breakaway|Require authority, endpoint, forward clearance, paired feeders and known applied output. Evaluate only after rail response. A loaded failure permits one higher qualified effort.|
+|Breakaway|Require authority, endpoint, forward clearance, paired feeders and zero at rest. Evaluate only after signed rail response. A loaded failure permits one higher qualified effort.|
 |Departure|Two resolved advances witness movement. Keep launch torque through the grade even if those images arrive late.|
 |Acceleration|Propagate the changed drive with inertia. Exclude transitions from steady laps.|
 |Cruise|Renew only on a new decision with independent electrical protection and clearance. No camera or controller heartbeat.|
 |Off-camera travel|Maintain conditional progress. A sustained abnormal load limits exposure even where the cause is unresolved.|
 |Return|Two clear views arm a decreasing rear crossing. Leaving a stationary covered mark does not count.|
 |Scoring|Finalize the passage ledger six seconds behind the control clock, eight under observation pressure. Split electrical aggregates at that edge. Bound unsuccessful attempts.|
-|Speed change|Confirm applied count and settled rail, then establish a new same-setting anchor. No mixed-drive credit.|
+|Speed change|Confirm the requested step and settled rail response, then establish a new same-setting anchor. No mixed-drive credit.|
 |Approach|After the 55 reference, reserve four acceleration constants and panel travel before the earliest next pass. Select a slower qualified count if the projected stopping band is too wide.|
 |Braking|Require independent through clearance, an armed moving rear, two advances and settled approach drive. Project position now and coast to rest. Brake when the next tick would pass the goal and the full stop interval fits. Otherwise continue to a supported opportunity.|
 |Parking|Verify post-brake zero and covered rest inside tolerance. Hold at zero if unverified.|
@@ -631,9 +725,9 @@ and the larger compilation tail are normal inputs. Load B is retained as
 exposure spacing and age in `oasis_control/test/train/delivery.json`. Its 26 scores
 include isolated laps that could not form a consecutive pair.
 
-**Before power.** Independently establish applied D5 and direction,
-feedback timestamps, containment, clearance, thermal limits and the
-deployed watchdog and manual handoff with traction physically isolated.
+**Before travel.** Establish output polarity and response, feedback
+timestamps, containment, clearance, thermal limits and the deployed
+watchdog and manual handoff with train motion prevented.
 There is no count acknowledgment today. A duty request cannot fill that
 field. Qualify grade starts, slow rolling and a missed pass under load,
 then braking distributions at the actual approach settings, with
@@ -1040,7 +1134,7 @@ Single pulses are unreliable. The replay included short pulses near
 renewals as well as 22,773 complete 59 cycles. The raw edge log is `pins.csv`.
 The origin of those short pulses is unresolved. No current physical pin capture exists.
 
-For actual applied count, capture D4 and D5 at the driver inputs on
+For diagnostics requiring the exact count, capture D4 and D5 on
 an independent, timestamped instrument. Calibrate against known stable
 bins, including true continuous low. Preserve the entire waveform,
 transition pulses, polarity, sample gaps, reset transients and clock
@@ -1069,7 +1163,7 @@ restart. Crash recovery under powered travel, USB-to-pin timing,
 deployed watchdog and physical pad handoff still require the isolated
 fixture. SSH detached, but the Mac remained on the network.
 
-See the [commissioning audit](motor01-commissioning.md#minimum-physical-work)
+See the [commissioning audit](motor01-commissioning.md#qualification-by-operation)
 for the revised hardware requirements. No physical 59/64/68, faster
 repeat, descending 55 or park was attempted here.
 
