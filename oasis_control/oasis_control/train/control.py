@@ -15,18 +15,17 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from math import isfinite
 
 from oasis_control.measurement.electrical import center_mv
 from oasis_control.train.estimate import BATCH
-from oasis_control.train.estimate import CAPACITY
 from oasis_control.train.estimate import LAG
 from oasis_control.train.estimate import Dynamics
 from oasis_control.train.estimate import Estimate
 from oasis_control.train.estimate import Response
 from oasis_control.train.estimate import Timeline
 from oasis_control.train.motor01 import Study
-from oasis_control.train.observations import CROSSING_GAP
 from oasis_control.train.observations import NOISE_MM
 from oasis_control.train.observations import REST
 from oasis_control.train.observations import Channel
@@ -35,6 +34,12 @@ from oasis_control.train.observations import Pose
 from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
+from oasis_control.train.passages import DEPTH
+from oasis_control.train.passages import EXTENDED
+from oasis_control.train.passages import HISTORY
+from oasis_control.train.passages import SPAN
+from oasis_control.train.passages import Passages
+from oasis_control.train.passages import Progress
 
 
 # One opportunity per existing Station refresh. Same-host bridge and Uno limits
@@ -62,6 +67,8 @@ class Inputs:
     # Affirmative external findings only. Any nonempty indication latches
     stop: str = ""
     views: tuple[Sample[View], ...] = ()
+    # Additional registered exposures, independent of the live callback
+    history: tuple[Sample[View], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,10 @@ class Limits:
     retry_budget: float
     # Deadline for reporting unverified parking while already at zero (s)
     verify: float
+    # Explicit maximum approach duration in seconds and permission to
+    # resume reference drive after a witnessed, missed docking pass
+    approach_budget: float
+    return_drive: bool = False
 
 
 @dataclass(frozen=True)
@@ -359,6 +370,16 @@ class Motion:
             return self.park(t, target)
         return self.output(t, self.pwm if self.phase == "launch" else target)
 
+    def reserve(self, crossing: float, earliest: float) -> None:
+        """Schedule from measured passage time, never declare a timed arrival."""
+        l: Limits = self.limits
+        # Reserve four response constants plus two goal offsets of travel
+        # at the incoming approach speed before the earliest possible return
+        speed: float = l.model.speeds[l.approach if l.return_drive else l.crawl]
+        self.approach_start = (
+            crossing + earliest - 4 * l.model.acceleration - 2 * l.goal / speed
+        )
+
     def park(self, t: float, reference: int) -> Decision:
         """Keep the through route open until a stop fits inside the band."""
         l: Limits = self.limits
@@ -410,49 +431,118 @@ class Motion:
 class Controller:
     motion: Motion
     study: Study
-    volts: deque[Sample[Rail]] = field(default_factory=lambda: deque(maxlen=CAPACITY))
-    loads: deque[Sample[Feed]] = field(default_factory=lambda: deque(maxlen=CAPACITY))
+    passages: Passages = field(default_factory=Passages)
+    progress: Progress = field(default_factory=Progress)
+    volts: deque[Sample[Rail]] = field(default_factory=lambda: deque(maxlen=DEPTH))
+    loads: deque[Sample[Feed]] = field(default_factory=lambda: deque(maxlen=DEPTH))
 
     def tick(self, i: Inputs) -> Decision:
         m: Motion = self.motion
         s: Study = self.study
         if s.stage == "hold":
             return m.stop(i.now, "insufficient margin", terminal=True)
-        d: Decision = m.step(i, s.target.pwm, s.stage == "park")
-        if s.stage == "park":
+        park: bool = s.stage == "park"
+        dt: float = i.now - m.last if m.last is not None else 0
+        speed: float = m.limits.model.speeds.get(m.pwm, 0)
+        overflow: bool = (
+            len(i.history) > BATCH or len(i.views) + int(i.view is not None) > BATCH
+        )
+        live: tuple[Sample[View], ...] = i.views[-BATCH:]
+        if i.view:
+            live = live[1 - BATCH :] + (i.view,)
+        # On an overdue milestone or approach, let the live estimator use
+        # fresh parallel observations too. Historical ones stay ledger-only
+        if (park or self.progress.focus) and i.history:
+            extra: tuple[Sample[View], ...] = tuple(
+                f for f in i.history[-BATCH:] if i.now - LAG < f.source <= i.now
+            )
+            if extra:
+                i = replace(i, views=(extra + i.views[-BATCH:])[-BATCH:])
+        d: Decision = m.step(i, s.target.pwm, park)
+        if not d.pwm:
+            if not park:
+                self.interrupt()
             return d
+        if park:
+            if d.crossing is not None and m.limits.return_drive:
+                m.reserve(d.crossing, s.target.fastest)
+            return self.check(i.now, dt, speed, d)
+        # A physical decision is already made. Only an ordered historical
+        # bracket may advance the study or change its target on the next tick
+        self.passages.lag = EXTENDED if self.progress.focus else HISTORY
+        edge: float | None = None
+        if overflow:
+            self.passages.lost["ingress"] += 1
+            self.passages.invalidate(i.now)
+        else:
+            edge = self.passages.update(i.now, m.started, live + i.history)
+        d = replace(d, crossing=edge)
+        if edge is not None and m.phase == "launch":
+            m.phase = "rolling"
+            m.retry = False
+            m.departed = True
+        prior: tuple[str, int] = (s.stage, s.index)
+        self.score(i, d)
+        if prior != (s.stage, s.index):
+            self.progress = Progress()
+            self.volts.clear()
+            self.loads.clear()
+            if s.stage == "park" and edge is not None:
+                m.reserve(edge, s.target.fastest)
+            return d
+        return self.check(i.now, dt, speed, d)
+
+    def check(self, now: float, dt: float, speed: float, d: Decision) -> Decision:
+        s: Study = self.study
+        park: bool = s.stage == "park"
+        rank: int = 0 if s.window.start is None else 1 + s.streak
+        bound: float = self.motion.limits.approach_budget if park else s.target.slowest
+        if self.progress.step(now, dt, speed, bound, rank, park):
+            why: str = self.passages.last_rejection or "no resolved passage"
+            last: float | None = self.passages.last_observed
+            if last is None or now - last > bound + EXTENDED:
+                why = "no recent observations"
+            if park:
+                why = "no supported braking window"
+            elif not self.passages.reliable and self.passages.lost["late"]:
+                why = "outside scoring history"
+            return self.motion.stop(
+                now, f"progress: {self.progress.needed}, {why}", terminal=True
+            )
+        return d
+
+    def interrupt(self) -> None:
+        self.study.break_chain()
+        self.volts.clear()
+        self.loads.clear()
+
+    def score(self, i: Inputs, d: Decision) -> None:
+        s: Study = self.study
+        m: Motion = self.motion
         if (
             d.pwm != s.target.pwm
             or d.phase not in ("launch", "rolling")
             or m.applied is None
             or i.now - m.applied < SETTLE
         ):
-            s.break_chain()
-            self.volts.clear()
-            self.loads.clear()
-            return d
+            self.interrupt()
+            return
         # Finalize electrical aggregates at the same source-time edge as
         # vision. Never assign a later transition to the preceding lap
+        if len(self.volts) == DEPTH or len(self.loads) == DEPTH:
+            self.interrupt()
+            self.passages.reject("electrical history overflow")
+            return
         if i.rail and m.fresh_rail:
             self.volts.append(i.rail)
         if i.feed and m.fresh_feed:
             self.loads.append(i.feed)
         cut: float = (
-            d.crossing if d.crossing is not None else i.now - LAG - CROSSING_GAP
+            d.crossing if d.crossing is not None else self.passages.watermark - SPAN
         )
         while self.volts and self.volts[0].source <= cut:
             s.window.add(self.volts.popleft().value.volts, None)
         while self.loads and self.loads[0].source <= cut:
             s.window.add(None, self.loads.popleft().value)
         if d.crossing is not None and d.crossing >= m.applied + SETTLE:
-            s.cross(d.crossing)
-            if s.stage == "park":
-                # Earliest plausible next return, less four acceleration
-                # constants for the approach and time to traverse the panel
-                m.approach_start = (
-                    d.crossing
-                    + s.target.fastest
-                    - 4 * m.limits.model.acceleration
-                    - 2 * m.limits.goal / m.limits.model.speeds[m.limits.crawl]
-                )
-        return d
+            s.cross(d.crossing, self.passages.radius or 0)

@@ -86,6 +86,9 @@ def experiment() -> Controller:
         6.2,
         (61 / 255) ** 2 * SECONDS[46] * 1.2,
         SECONDS[46] * 2.4,
+        # One full slow circuit plus grade and response margin per attempt
+        SECONDS[38] * 1.2,
+        return_drive=True,
     )
     return Controller(Motion(limits), Study(ladder))
 
@@ -184,10 +187,11 @@ def restore(log: Path, c: Controller, report: Report) -> Plant:
                 if sample:
                     sample["value"] = cls(**sample["value"])
                     data[name] = Sample(**sample)
-            data["views"] = tuple(
-                Sample(x["source"], x["received"], x["done"], View(**x["value"]))
-                for x in data.get("views", [])
-            )
+            for key in ("views", "history"):
+                data[key] = tuple(
+                    Sample(x["source"], x["received"], x["done"], View(**x["value"]))
+                    for x in data.get(key, [])
+                )
             i: Inputs = Inputs(**data)
             d: Decision = c.tick(i)
             if asdict(d) != row["decision"]:

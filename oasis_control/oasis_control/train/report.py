@@ -141,6 +141,11 @@ class Report:
             "laps_per_hour": 3600 * laps / elapsed if elapsed else None,
             "avoidable_per_lap": self.avoidable / laps if laps else None,
             "excluded": c.study.excluded,
+            "exclusions": dict(c.study.exclusions),
+            "progress": asdict(c.progress),
+            "crossings": c.passages.reliable,
+            "rejected_passages": dict(c.passages.rejected),
+            "lost_evidence": dict(c.passages.lost),
             "laps": [asdict(l) for l in self.laps],
         }
 

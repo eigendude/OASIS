@@ -48,6 +48,17 @@ def test_delay_matrix(case: str) -> None:
     if case == "measured":
         measured = tuple(json.loads((DATA / "delivery.json").read_text()))
     r: dict[str, Any] = trial(case, measured)
+    if case == "measured":
+        # A sparse-only replay must expose its shortfall at zero. Add the
+        # separate recorded delivery schedule to the same live workload
+        assert r["phase"] == "hold" and r["reason"].startswith("progress")
+        assert r["laps"] > 0 and r["focus"] and r["rejected"]
+        assert not r["bad_scores"]
+        history: tuple[tuple[float, float], ...] = tuple(
+            json.loads((DATA / "passage.json").read_text())
+        )
+        r = trial(case, measured, history=history)
+        assert r["elapsed"] <= 867 * 1.25
     assert r["phase"] == "parked" and abs(r["park_error_mm"]) <= 15
     assert r["laps"] >= 16 and not r["bad_scores"]
     assert r["predictions"] and not r["outside"]

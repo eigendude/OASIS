@@ -20,6 +20,8 @@ from typing import Any
 import pytest
 
 from oasis_control.nodes.train_shadow import passive_inputs
+from oasis_control.nodes.train_shadow import previous
+from oasis_control.nodes.train_shadow import seal
 from oasis_control.nodes.train_shadow import send
 from oasis_control.nodes.train_shadow import verify
 from oasis_control.train.control import Inputs
@@ -80,6 +82,15 @@ def test_audit_rejects_missing_or_active_rows(tmp_path: Path) -> None:
     }
     path.write_text(json.dumps(row))
     assert verify(path) == 1
+    archived: Path = tmp_path / "archive.jsonl"
+    archived.write_bytes(path.read_bytes())
+    seal(archived, {"cycles": 1, "lost": 0, "exit": [0]})
+    assert len(previous(archived)) == 64
+    with pytest.raises(FileExistsError):
+        seal(archived, {"cycles": 1})
+    archived.write_bytes(archived.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="damaged"):
+        previous(archived)
     row["passive"] = 1
     path.write_text(json.dumps(row))
     with pytest.raises(ValueError, match="mismatch"):

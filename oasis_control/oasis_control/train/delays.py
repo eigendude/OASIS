@@ -51,14 +51,14 @@ CASES: tuple[str, ...] = tuple(str(x) for x in DELAYS) + (
 )
 
 
-def trace(path: Path) -> tuple[tuple[float, float], ...]:
+def trace(path: Path, kind: str = "view") -> tuple[tuple[float, float], ...]:
     """Preserve exposure spacing and age together, including worker gaps."""
     frames: list[tuple[int, int]] = []
     with path.open() as stream:
         for line in stream:
             row: dict[str, Any] = json.loads(line)
             frames.extend(
-                (r["source"], row["wall"]) for r in row["inputs"] if r["kind"] == "view"
+                (r["source"], row["wall"]) for r in row["inputs"] if r["kind"] == kind
             )
     frames.sort()
     if len(frames) < 2:
@@ -127,8 +127,14 @@ class Delivery:
         return replace(i, view=None, views=tuple(batch))
 
 
-def trial(case: str, measured: tuple[tuple[float, float], ...] = ()) -> dict[str, Any]:
+def trial(
+    case: str,
+    measured: tuple[tuple[float, float], ...] = (),
+    *,
+    history: tuple[tuple[float, float], ...] = (),
+) -> dict[str, Any]:
     q: Delivery = Delivery(case, measured)
+    evidence: Delivery | None = Delivery(case, history) if history else None
     c: Controller = experiment()
     p: Plant = Plant()
     r: Report = Report()
@@ -157,6 +163,8 @@ def trial(case: str, measured: tuple[tuple[float, float], ...] = ()) -> dict[str
         if fault == "freeze":
             continue
         i: Inputs = q.deliver(actual, c.motion.phase)
+        if evidence is not None:
+            i = replace(i, history=evidence.deliver(actual, c.motion.phase).views)
         d: Decision = c.tick(i)
         r.record(i, d, c)
         p.write(t, d.pwm)
@@ -209,6 +217,13 @@ def trial(case: str, measured: tuple[tuple[float, float], ...] = ()) -> dict[str
         "bad_scores": invalid,
         "score_error_ms": stats([x * 1000 for x in score]),
         "edges": edges,
+        "exclusions": dict(c.study.exclusions),
+        "rejected": dict(c.passages.rejected),
+        "lost": dict(c.passages.lost),
+        "nominal_mm": c.progress.nominal_mm,
+        "since": c.progress.since,
+        "needed": c.progress.needed,
+        "focus": c.progress.focus,
         "reordered": c.motion.timeline.reordered,
         "missed_dock": passes,
         "prediction_mm": stats(error),

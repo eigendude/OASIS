@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections import deque
 from dataclasses import dataclass
 from dataclasses import field
@@ -56,11 +57,14 @@ class Lap:
     far_a: float
     peak_a: float
     direction: int = 1
+    # Sum of the two empirical timestamp allowances in seconds
+    uncertainty: float = 0
 
 
 @dataclass
 class Window:
     start: float | None = None
+    radius: float = 0
     voltage: float = 0
     readings: int = 0
     station: float = 0
@@ -94,6 +98,7 @@ class Study:
     window: Window = field(default_factory=Window)
     streak: int = 0
     excluded: int = 0
+    exclusions: Counter[str] = field(default_factory=Counter)
 
     def __post_init__(self) -> None:
         """Validate the required prefix without qualifying new counts."""
@@ -112,6 +117,7 @@ class Study:
     def break_chain(self) -> None:
         if self.window.start is not None:
             self.excluded += 1
+            self.exclusions["drive interruption"] += 1
         self.window = Window()
         self.streak = 0
 
@@ -122,17 +128,22 @@ class Study:
         elapsed: float = stamp - self.window.start
         return elapsed / self.target.slowest, elapsed / self.target.fastest
 
-    def cross(self, stamp: float) -> None:
+    def cross(self, stamp: float, radius: float = 0) -> None:
         """Count only adjacent steady crossings. A missed lap cannot alias one."""
         w: Window = self.window
         s: Setting = self.target
         progress = self.progress(stamp)
-        self.window = Window(stamp)
+        self.window = Window(stamp, radius)
         if w.start is None or progress is None:
             return
         dt: float = stamp - w.start
-        if not progress[0] <= 1 <= progress[1] or not w.readings or not w.pairs:
+        error: float = w.radius + radius
+        single: bool = s.fastest <= dt - error and dt + error <= s.slowest
+        if not single or not w.readings or not w.pairs:
             self.excluded += 1
+            self.exclusions[
+                "outside single lap" if not single else "missing electrical"
+            ] += 1
             self.streak = 0
             return
         self.laps.append(
@@ -145,6 +156,7 @@ class Study:
                 w.station / w.pairs,
                 w.far / w.pairs,
                 w.peak,
+                uncertainty=error,
             )
         )
         self.scored += 1

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import socket
@@ -52,7 +53,11 @@ def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
 
 
 def observe(
-    pipe: socket.socket, calibration: Path | None, end: float, stress: bool
+    pipe: socket.socket,
+    calibration: Path | None,
+    end: float,
+    stress: bool,
+    history: str = "",
 ) -> None:
     """A worker has subscriptions only. Parent never imports ROS."""
     import rclpy
@@ -61,11 +66,17 @@ def observe(
 
     rclpy.init()
     node: Any = rclpy.create_node(
-        "train_shadow_camera" if calibration else "train_shadow_pairs",
+        (
+            "train_shadow_history"
+            if history
+            else "train_shadow_camera" if calibration else "train_shadow_pairs"
+        ),
         enable_rosout=False,
         start_parameter_services=False,
     )
     qos: Any = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+
+    callbacks: int = 0
 
     def emit(
         kind: str, stamp: int, info: dict[str, Any], entry: int, value: list[Any]
@@ -74,6 +85,8 @@ def observe(
             pipe,
             {
                 "kind": kind,
+                "sequence": info.get("publication_sequence_number"),
+                "callback": callbacks,
                 "source": stamp,
                 "publish": info["source_timestamp"],
                 "receipt": info["received_timestamp"] or entry,
@@ -97,14 +110,25 @@ def observe(
         last: int = 0
         matched: bool = False
 
-        def camera(msg: Any) -> None:
+        def camera(msg: Any, meta: dict[str, Any]) -> None:
             nonlocal matched
             matched = msg.distortion_model == info["model"] and all(
                 np.allclose(getattr(msg, k), info[k]) for k in ("k", "p", "d", "r")
             )
 
+            if history:
+                stamp: Any = msg.header.stamp
+                emit(
+                    "info",
+                    stamp.sec * 10**9 + stamp.nanosec,
+                    meta,
+                    time.time_ns(),
+                    [matched],
+                )
+
         def frame(msg: Any, meta: dict[str, Any]) -> None:
-            nonlocal last
+            nonlocal last, callbacks
+            callbacks += 1
             entry: int = time.time_ns()
             stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
             if not matched or (msg.width, msg.height, msg.encoding, msg.step) != (
@@ -115,6 +139,14 @@ def observe(
             ):
                 return
             if stamp == last:
+                return
+            if history:
+                native: np.ndarray = np.frombuffer(msg.data, np.uint8).reshape(
+                    480, 640, 3
+                )
+                hit: View = detector.observe(native, native_rgb=True)
+                last = stamp
+                emit("history", stamp, meta, entry, [hit.rear, hit.clear])
                 return
             # Stress delayed processing and DDS latest-only replacement
             if stress and int(time.monotonic()) % 5 == 0:
@@ -127,8 +159,63 @@ def observe(
             result: View = detector.observe(bgr)
             emit("view", stamp, meta, entry, [result.rear, result.clear])
 
-        node.create_subscription(CameraInfo, BASE + "camera_info", camera, qos)
-        node.create_subscription(Image, BASE + "image_raw", frame, qos)
+        if history:
+            # Half a second at 15 Hz, bounded independently of live delivery
+            qos = QoSProfile(depth=8, reliability=ReliabilityPolicy.BEST_EFFORT)
+        if history == "h264":
+            from importlib import import_module
+
+            import av  # type: ignore[import-not-found]
+
+            packet_type: Any = import_module(
+                "ffmpeg_image_transport_msgs.msg"
+            ).FFMPEGPacket
+
+            decoder: Any = av.CodecContext.create("h264", "r")
+            decoder.thread_count = 1
+
+            def packet(msg: Any, meta: dict[str, Any]) -> None:
+                nonlocal last, callbacks
+                entry: int = time.time_ns()
+                callbacks += 1
+                stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+                if stamp == last or not matched:
+                    return
+                last = stamp
+                result: View = View(None, None)
+                # This source is intra-only. Never assign a delayed, damaged
+                # or reference-dependent picture the current packet's stamp
+                if (
+                    msg.flags & 1
+                    and msg.encoding.split(";")[0] == "h264"
+                    and (msg.width, msg.height) == (640, 480)
+                ):
+                    encoded: Any = av.Packet(msg.data)
+                    encoded.pts = stamp
+                    try:
+                        images: list[Any] = decoder.decode(encoded)
+                    except av.error.FFmpegError:
+                        images = []
+                        decoder.flush_buffers()
+                    if len(images) == 1:
+                        image: Any = images[0]
+                        if (
+                            image.pts == stamp
+                            and image.key_frame
+                            and not image.is_corrupt
+                            and (image.width, image.height) == (640, 480)
+                        ):
+                            result = detector.observe(
+                                image.to_ndarray(format="rgb24"), native_rgb=True
+                            )
+                emit("history", stamp, meta, entry, [result.rear, result.clear])
+
+            topic: str = BASE + "image_raw/h264"
+            node.create_subscription(CameraInfo, topic + "/camera_info", camera, qos)
+            node.create_subscription(packet_type, topic, packet, qos)
+        else:
+            node.create_subscription(CameraInfo, BASE + "camera_info", camera, qos)
+            node.create_subscription(Image, BASE + "image_raw", frame, qos)
     else:
         from math import isfinite
 
@@ -263,7 +350,12 @@ def passive_inputs(now: float, wall: int, rows: list[dict[str, Any]]) -> Inputs:
     v: dict[str, Any] | None = latest.get("rail")
     rail: Sample[Rail] | None = Sample(*stamp(v), Rail(*v["value"])) if v else None
     # No endpoint, authority, count or clearance on the live side
-    return Inputs(now, views=frames, feed=pair, rail=rail)
+    history: tuple[Sample[View], ...] = tuple(
+        Sample(*stamp(row), View(*row["value"]))
+        for row in rows
+        if row["kind"] == "history"
+    )
+    return Inputs(now, views=frames, feed=pair, rail=rail, history=history)
 
 
 def verify(path: Path) -> int:
@@ -273,6 +365,8 @@ def verify(path: Path) -> int:
     plant: Plant = Plant()
     cycles: int = 0
     summary: dict[str, Any] = json.loads(path.with_suffix(".json").read_text())
+    if summary.get("lost") or any(code != 0 for code in summary.get("exit", [])):
+        raise ValueError("Recorder or worker failure")
     expected: int = summary["cycles"]
     queue: Delivery = Delivery("variable" if summary.get("stress") else "0")
     with path.open() as stream:
@@ -305,11 +399,15 @@ def verify(path: Path) -> int:
     return cycles
 
 
-def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str, Any]:
+def run(
+    path: Path, calibration: Path, seconds: float, stress: bool, history: str = ""
+) -> dict[str, Any]:
     if path.exists() or not 0 < seconds <= 3600:
         raise ValueError("Need a new trace and duration in (0,3600]")
     ctx: Any = get_context("spawn")
     incoming, worker = socket.socketpair(type=socket.SOCK_DGRAM)
+    archive, camera_worker = socket.socketpair(type=socket.SOCK_DGRAM)
+    archive.setblocking(False)
     writer, out = socket.socketpair(type=socket.SOCK_DGRAM)
     incoming.setblocking(False)
     start: float = time.monotonic()
@@ -321,6 +419,12 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
     if stress:
         processes[1] = ctx.Process(
             target=stress_camera, args=(worker, calibration, end)
+        )
+    if history:
+        processes.append(
+            ctx.Process(
+                target=observe, args=(camera_worker, calibration, end, False, history)
+            )
         )
     processes.append(ctx.Process(target=record, args=(writer, path, end, stress)))
     for process in processes:
@@ -346,6 +450,11 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
             "rail_queue",
             "rail_v",
             "feed_age",
+            "history_age",
+            "history_queue",
+            "history_processing",
+            "info_age",
+            "info_queue",
             "view_age",
             "feed_queue",
             "view_queue",
@@ -360,12 +469,15 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
         begin: float = time.monotonic()
         cpu: float = time.thread_time()
         rows: list[dict[str, Any]] = []
-        for _ in range(BATCH):
-            try:
-                row: dict[str, Any] = json.loads(incoming.recv(4096))
-            except BlockingIOError:
-                break
-            rows.append(row)
+        # A congested evidence stream cannot fill the feedback socket.
+        # Drain feedback first and keep a single finite budget per tick
+        for channel in (incoming, archive):
+            for _ in range(BATCH - len(rows)):
+                try:
+                    row: dict[str, Any] = json.loads(channel.recv(4096))
+                except BlockingIOError:
+                    break
+                rows.append(row)
         wall: int = time.time_ns()
         now: float = time.monotonic() - start
 
@@ -388,6 +500,17 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
                 "now": now,
                 "inputs": rows,
                 "passive": passive.pwm,
+                "study": {
+                    "needed": synthetic.progress.needed,
+                    "since": synthetic.progress.since,
+                    "nominal_mm": synthetic.progress.nominal_mm,
+                    "focused": synthetic.progress.focus,
+                    "reliable": synthetic.passages.reliable,
+                    "rejected": dict(synthetic.passages.rejected),
+                    "lost": dict(synthetic.passages.lost),
+                    "scored": synthetic.study.scored,
+                    "excluded": dict(synthetic.study.exclusions),
+                },
                 "view_quality": live.motion.timeline.quality,
                 "feed_quality": live.motion.feed.quality,
                 "rest": live.motion.pose.resting(now),
@@ -405,7 +528,11 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
             k = r["kind"]
             timings[k + "_age"].append((wall - r["source"]) / 1e6)
             timings[k + "_queue"].append((r["entry"] - r["receipt"]) / 1e6)
-            if k == "rail":
+            if k == "info":
+                continue
+            if k == "history":
+                timings["history_processing"].append((r["done"] - r["entry"]) / 1e6)
+            elif k == "rail":
                 timings["rail_v"].append(r["value"][1])
             elif k == "view":
                 timings["view_processing"].append((r["done"] - r["entry"]) / 1e6)
@@ -450,6 +577,33 @@ def run(path: Path, calibration: Path, seconds: float, stress: bool) -> dict[str
     }
 
 
+def seal(path: Path, summary: dict[str, Any]) -> None:
+    """Persist a closed passive trace. Any incomplete file fails verification."""
+    with path.open("rb") as stream:
+        os.fsync(stream.fileno())
+        summary["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    with path.with_suffix(".json").open("x") as target:
+        json.dump(summary, target, allow_nan=False)
+        target.flush()
+        os.fsync(target.fileno())
+    directory: int = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def previous(path: Path) -> str:
+    """Recover evidence only. Never restore a command or ownership."""
+    summary: dict[str, Any] = json.loads(path.with_suffix(".json").read_text())
+    with path.open("rb") as stream:
+        digest: str = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != summary.get("sha256"):
+        raise ValueError("Unsealed or damaged trace")
+    verify(path)
+    return digest
+
+
 if __name__ == "__main__":
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
@@ -457,14 +611,27 @@ if __name__ == "__main__":
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--seconds", type=float, default=60)
     parser.add_argument("--stress", action="store_true")
+    parser.add_argument("--history", choices=("raw", "h264"), default="")
+    parser.add_argument("--seal", action="store_true")
+    parser.add_argument("--previous", type=Path)
     args: argparse.Namespace = parser.parse_args()
     if args.verify:
         print(verify(args.path))
         raise SystemExit
     if not args.calibration:
         parser.error("Supply a calibration directory")
-    print(
-        json.dumps(
-            run(args.path, args.calibration, args.seconds, args.stress), indent=2
-        )
+    if args.previous and not args.seal:
+        parser.error("Use --seal for a continued recording")
+    if args.seal and (
+        args.path.suffix != ".jsonl" or args.path.with_suffix(".json").exists()
+    ):
+        parser.error("Need a new .jsonl segment and summary")
+    prior: str | None = previous(args.previous) if args.previous else None
+    result: dict[str, Any] = run(
+        args.path, args.calibration, args.seconds, args.stress, args.history
     )
+    if args.seal:
+        result["previous"] = prior
+        seal(args.path, result)
+        previous(args.path)
+    print(json.dumps(result, indent=2))

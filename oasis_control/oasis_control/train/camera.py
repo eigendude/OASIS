@@ -63,7 +63,14 @@ class Camera:
         offsets: np.ndarray = np.indices((3, 3)).reshape(2, -1).T - 1
         self.grid: np.ndarray = (centers + offsets * 3).astype(np.float32)
 
-    def observe(self, bgr: np.ndarray) -> View:
+        # locate reads only rows 275 through 382, including the dim fallback.
+        # Keep original row coordinates and reuse the scratch image
+        self.strip: np.ndarray = np.empty((480, 640, 3), np.uint8)
+
+    def observe(self, bgr: np.ndarray, *, native_rgb: bool = False) -> View:
+        """Use the native RGB buffer directly until a covered grid needs a strip."""
+        if bgr.shape != (480, 640, 3) or bgr.dtype != np.uint8:
+            raise ValueError("Expected a calibrated Station image")
         cells: np.ndarray = (
             cv2.remap(bgr, self.grid, None, cv2.INTER_LINEAR).max(axis=2).mean(axis=1)
         )
@@ -77,7 +84,18 @@ class Camera:
         if clear:
             self.edge = None
             return View(None, True)
-        registered: np.ndarray = self.view.rectify(bgr)
+        registered: np.ndarray
+        if native_rgb:
+            raw: np.ndarray = cv2.remap(
+                bgr,
+                self.view.maps[0][275:383],
+                self.view.maps[1][275:383],
+                cv2.INTER_LINEAR,
+            )
+            cv2.cvtColor(raw, cv2.COLOR_RGB2BGR, dst=self.strip[275:383])
+            registered = self.strip
+        else:
+            registered = self.view.rectify(bgr)
         if self.edge is not None:
             self.edge = locate(registered, self.edge, verify_end=True)
         if self.edge is None:
