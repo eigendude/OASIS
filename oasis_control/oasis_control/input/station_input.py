@@ -12,7 +12,9 @@
 # Manager for a LEGO train station's input
 #
 
+import os
 import time
+from pathlib import Path
 from typing import Dict
 from typing import Optional
 
@@ -95,6 +97,7 @@ class StationInput:
         park_mode: TrainParkMode,
         *,
         commissioning: bool = False,
+        stop_file: Optional[Path] = None,
     ) -> None:
         """
         Initialize resources.
@@ -118,7 +121,8 @@ class StationInput:
         self._report_stamps: dict[str, int] = {}
         self._b_held: set[str] = set()
         self._neutral_deadlines: dict[str, float] = {}
-        self._estop: bool = False
+        self._stop_file: Optional[Path] = stop_file
+        self._estop: bool = stop_file is not None and os.path.lexists(stop_file)
         self._awaiting_neutral: bool = False
         self._estop_release_stamp_ns: int = 0
         self._last_scene_stamp_ns: int = 0
@@ -343,6 +347,18 @@ class StationInput:
                     self.end_study()
                     self._magnitude = 0.0
                     self._station_manager.set_motor_pwm(0.0, self._reverse)
+                # Send zero first. Only a fresh physical toggle can
+                # remove a persisted stop, never a restart or dispatch
+                if self._stop_file is not None:
+                    if self._estop:
+                        self._stop_file.touch(mode=0o600)
+                    else:
+                        self._stop_file.unlink(missing_ok=True)
+                    parent: int = os.open(self._stop_file.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(parent)
+                    finally:
+                        os.close(parent)
                 if not self._estop:
                     self._estop_release_stamp_ns = stamp_ns
                 self._node.get_logger().info(

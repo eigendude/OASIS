@@ -197,7 +197,9 @@ class StationRun:
         if abs(time.monotonic() - time.time() - self.offset) > DISPATCH:
             self.fault = "clock change"
         if not all(w.is_alive() for w in self.workers):
-            self.fault = "observation or recording worker failed"
+            # The outer tick drops study ownership before propagating.
+            # Restart the service inactive with a fresh pair of workers
+            raise RuntimeError("observation or recording worker failed")
         return replace(
             i,
             feed=feed,
@@ -375,7 +377,14 @@ class StationRun:
                     pins=(
                         self.count if now - self.pin_time + WINDOW < WATCHDOG else None
                     ),
-                    volts=i.rail.value.volts if i.rail else None,
+                    # A fresh differential ADC reading is useful even
+                    # without the independent pin sampler. Keep these
+                    # distinct. Admission still requires both
+                    volts=(
+                        taps[1]
+                        if taps and 0 <= now - (taps[0] + self.offset) < WATCHDOG
+                        else None
+                    ),
                     feed=asdict(i.feed.value) if i.feed else None,
                     estop=self.station.estop,
                     camera_age=now - self.pose if self.pose else None,

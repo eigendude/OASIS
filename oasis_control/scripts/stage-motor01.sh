@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build a private Station control overlay. No upload, unit edits or restarts.
-set -e
+set -eo pipefail
 if [[ $# != 3 || $(hostname -s) != station ]]; then
     echo "On Station use $0 NEW_DIRECTORY CAMERA_CALIBRATION PYAV_DIRECTORY" >&2
     exit 2
@@ -8,14 +8,23 @@ fi
 src=$(cd "$(dirname "$0")/.." && pwd)
 cal=$(realpath -e "$2")
 av=$(realpath -e "$3")
-base="$HOME/Documents/oasis/ros-ws/oasis-lyrical/install"
+ws="$HOME/Documents/oasis/ros-ws"
 root="$HOME/.local/state/oasis/motor01"
 mkdir -m 700 "$1"
 dest=$(realpath -e "$1")
 [[ $dest =~ ^/[a-zA-Z0-9_./-]+$ ]]
 export PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1
-source "$base/setup.bash"
 cd "$dest"
+# A relocated colcon setup.bash can pull in its original build prefix
+cat > underlay.bash <<EOF
+unset COLCON_CURRENT_PREFIX AMENT_PREFIX_PATH COLCON_PREFIX_PATH CMAKE_PREFIX_PATH PYTHONPATH
+export PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1
+export LD_LIBRARY_PATH="$ws/cv/install/lib"
+source "$ws/ros2-desktop-lyrical/install/local_setup.bash"
+source "$ws/oasis-depends-lyrical/install/local_setup.bash"
+source "$ws/oasis-lyrical/install/local_setup.bash"
+EOF
+source ./underlay.bash
 colcon --log-base log build --base-paths "$src" "$src/../oasis_drivers_py" \
     --packages-select oasis_control oasis_drivers_py \
     --merge-install --build-base build --install-base "$dest/install"
@@ -24,12 +33,31 @@ mkdir cal
 cp "$cal"/{full.jpg,tilted.jpg,intrinsics.json,registration.json} cal/
 cp -R "$av" av
 cat > bridge.bash <<EOF
-source "$base/setup.bash"
+source "$dest/underlay.bash"
 source "$dest/install/local_setup.bash"
 EOF
+uno=/dev/serial/by-id/usb-Arduino__www.arduino.cc__0043_758303334383514071D1-if00
+cat > run-bridge <<EOF
+#!/bin/bash
+set -e
+source "$dest/bridge.bash"
+exec "$dest/install/lib/oasis_drivers_py/telemetrix_bridge"
+EOF
+chmod 755 run-bridge
 cat > 90-motor01-bridge.conf <<EOF
 [Service]
+Restart=always
+RestartSec=3s
+# Compete alongside control in system.slice, independent of the camera
+Slice=system.slice
+FileDescriptorStoreMax=1
+FileDescriptorStorePreserve=yes
+NonBlocking=true
+NotifyAccess=main
 Environment=OASIS_ENV=$dest/bridge.bash
+Environment=OASIS_UNO=$uno
+ExecStart=
+ExecStart=$dest/run-bridge
 EOF
 cat > overlay.bash <<EOF
 export PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1
@@ -38,10 +66,18 @@ export PYTHONPATH="$dest/av:/usr/lib/python3/dist-packages:\$PYTHONPATH"
 EOF
 cat > 90-motor01.conf <<EOF
 [Service]
+Restart=always
+RestartSec=3s
 Environment=OASIS_ENV=$dest/overlay.bash
 Environment=OASIS_MOTOR01_DIR=$root
 Nice=-5
 CPUWeight=200
+EOF
+cat > 90-station.conf <<EOF
+[Service]
+Restart=always
+RestartSec=3s
+Environment=OASIS_ENV=$dest/bridge.bash
 EOF
 source "$dest/overlay.bash"
 test "$(ros2 pkg prefix oasis_control)" = "$dest/install"
@@ -69,3 +105,6 @@ exec /usr/bin/python3 -I "$cli" "\$@"
 EOF
 chmod 755 motor01
 ./motor01 --help
+find install cal av -type f ! -path '*/__pycache__/*' -print0 |
+  LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+sha256sum 90-*.conf *.bash motor01 run-bridge >> SHA256SUMS

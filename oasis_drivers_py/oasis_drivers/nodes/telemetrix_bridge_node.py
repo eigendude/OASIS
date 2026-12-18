@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from collections.abc import Sequence
+from concurrent.futures import Future
 from datetime import datetime
 from pathlib import Path
 from typing import List
@@ -384,8 +385,12 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         )
 
         # Timers
+        self._ping: Future[int] | None = None
+        self._ping_due: float = 0
+        self._ping_expiry: float = 0
+        self._ping_period: float = ping_period_s
         self._ping_timer: rclpy.timer.Timer = self.create_timer(
-            ping_period_s, self._on_ping_timer
+            min(ping_period_s, 0.05), self._on_ping_timer
         )
 
         self.get_logger().info(
@@ -402,7 +407,17 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             return
 
         try:
-            uptime_ms: int = self._bridge.ping_uptime_ms(timeout_s=self._ping_timeout_s)
+            now: float = time.monotonic()
+            if self._ping is None:
+                if now >= self._ping_due:
+                    self._ping = self._bridge.request_uptime()
+                    self._ping_due = now + self._ping_period
+                    self._ping_expiry = now + self._ping_timeout_s
+                return
+            if not self._ping.done() and now < self._ping_expiry:
+                return
+            pending, self._ping = self._ping, None
+            uptime_ms: int = pending.result(timeout=0)
         except Exception as exc:
             if not self._ping_failed:
                 self._ping_failed = True

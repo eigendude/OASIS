@@ -170,6 +170,9 @@ class ConductorManagerNode(rclpy.node.Node):
             self._station_manager,
             self._park_mode,
             commissioning=bool(os.environ.get("OASIS_MOTOR01_DIR")),
+            stop_file=(
+                directory() / "estop" if os.environ.get("OASIS_MOTOR01_DIR") else None
+            ),
         )
         self._wol_manager_input: Optional[WolManager] = WolManager(self, INPUT_HOSTNAME)
         self._wol_manager_vision: Optional[WolManager] = WolManager(

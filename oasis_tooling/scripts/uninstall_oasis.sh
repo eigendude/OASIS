@@ -24,6 +24,13 @@ SCRIPT_DIR="$(cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd -P)"
 # Import OASIS paths and config
 source "${SCRIPT_DIR}/env_oasis.sh"
 
+# Use the same local lock as the Station release switch
+if [[ $(hostname -s) == station ]]; then
+  mkdir -p "$HOME/.local/state/oasis"
+  exec 9>"$HOME/.local/state/oasis/station.lock"
+  flock -n 9
+fi
+
 # Directory where systemd services are installed
 SYSTEMD_SERVICE_DIRECTORY="/etc/systemd/system/"
 FALCON_CPU_CAP_SERVICE="oasis_falcon_cpu_cap.service"
@@ -48,6 +55,13 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
       # Get service filename
       SERVICE_FILE="$(basename -- "${SYSTEMD_SERVICE}")"
+      # Managed Station units and the retained tty move together through
+      # station/replace.sh. Generic fleet installs must leave them intact
+      if [[ $(hostname -s) == station && -f /etc/systemd/system/oasis_drivers@bridge.service.d/90-motor01-bridge.conf ]]; then
+        case "$SERVICE_FILE" in
+          oasis_control.service|oasis_drivers.service|oasis_drivers@.service) continue;;
+        esac
+      fi
 
       # Get timer filename
       TIMER_FILE="$(basename -- "${SYSTEMD_TIMER}")"

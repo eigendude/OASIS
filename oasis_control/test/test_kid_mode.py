@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -57,7 +58,7 @@ class _StationManager:
 
 
 def _make_station_input(
-    *, initialize: bool = True, commissioning: bool = False
+    *, initialize: bool = True, commissioning: bool = False, stop: Path | None = None
 ) -> tuple[StationInput, TrainParkMode, _StationManager]:
     node: rclpy.node.Node = rclpy.node.Node("kid_mode_test")
     park_mode: TrainParkMode = TrainParkMode(
@@ -70,6 +71,7 @@ def _make_station_input(
         cast(StationManager, station_manager),
         park_mode,
         commissioning=commissioning,
+        stop_file=stop,
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
     if initialize:
@@ -472,3 +474,18 @@ def test_commissioning_permits_direct_takeover_only(button: str) -> None:
     assert writer.pwm > 0
     station._on_peripheral_input(_input_message([_button("b")]))
     assert station.estop and writer.pwm == 0
+
+
+def test_commissioning_preserves_stop_through_replacement(tmp_path: Path) -> None:
+    marker: Path = tmp_path / "estop"
+    first, _, _ = _make_station_input(commissioning=True, stop=marker)
+    first._on_peripheral_input(_input_message([_button("b")]))
+    assert marker.exists()
+    replacement, _, writer = _make_station_input(commissioning=True, stop=marker)
+    replacement._on_peripheral_input(
+        _input_message([_button("a")], [_trigger("righttrigger", 0.1)])
+    )
+    assert replacement.estop and writer.pwm == 0
+    replacement._on_peripheral_input(_input_message())
+    replacement._on_peripheral_input(_input_message([_button("b")]))
+    assert not marker.exists() and not replacement.estop and writer.pwm == 0

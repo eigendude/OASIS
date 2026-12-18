@@ -9,6 +9,7 @@
 ################################################################################
 
 import asyncio
+import os
 import threading
 import time
 from collections.abc import Sequence
@@ -88,7 +89,12 @@ class TelemetrixBridge:
         self._uptime_waiter: Optional[Future[int]] = None
 
     def _create_board(self) -> telemetrix_aio.TelemetrixAIO:
-        board = telemetrix_aio.TelemetrixAIO(
+        impl: type = telemetrix_aio.TelemetrixAIO
+        if os.environ.get("OASIS_STATION_DRIVER") == "bridge":
+            from oasis_drivers.serial.inherited import RetainedBoard
+
+            impl = RetainedBoard
+        board = impl(
             com_port=self._com_port,
             arduino_instance_id=self.ARDUINO_INSTANCE_ID,
             arduino_wait=self.ARDUINO_WAIT_SECS,
@@ -132,7 +138,8 @@ class TelemetrixBridge:
                 future.result(timeout=self.ARDUINO_WAIT_SECS + 2.0)
                 self._log_reported_features()
                 return True
-            except Exception:
+            except Exception as error:
+                print(f"Telemetrix handshake failed {error!r}", flush=True)
                 self._shutdown_board_best_effort()
                 self._board = self._create_board()
                 if attempt < self.HANDSHAKE_ATTEMPTS:
@@ -708,36 +715,33 @@ class TelemetrixBridge:
         # Wait for completion
         future.result()
 
-    def ping_uptime_ms(self, timeout_s: float = 0.5) -> int:
-        """
-        Ping the microcontroller for its uptime.
-
-        :param timeout_s: Timeout in seconds for send + response
-
-        :return: Uptime, in milliseconds
-        """
+    def request_uptime(self) -> Future[int]:
+        """Send one asynchronous query without blocking PWM callbacks."""
         waiter: Future[int] = Future()
-
         with self._uptime_lock:
+            if self._uptime_waiter is not None and not self._uptime_waiter.done():
+                raise RuntimeError("uptime already pending")
             self._uptime_waiter = waiter
 
-        coroutine: Awaitable[None] = self._board._send_command(
-            [TelemetrixConstants.GET_UPTIME_COMMAND]
-        )
-        send_future: Future = asyncio.run_coroutine_threadsafe(
-            _to_coroutine(coroutine), self._loop
-        )
+        async def send() -> None:
+            try:
+                await self._board._send_command(
+                    [TelemetrixConstants.GET_UPTIME_COMMAND]
+                )
+            except Exception as exc:
+                if not waiter.done():
+                    waiter.set_exception(exc)
 
+        asyncio.run_coroutine_threadsafe(send(), self._loop)
+        return waiter
+
+    def ping_uptime_ms(self, timeout_s: float = 0.5) -> int:
+        """Wait for startup validation in the restoration worker only."""
+        waiter: Future[int] = self.request_uptime()
         try:
-            send_future.result(timeout=timeout_s)
-            uptime_ms: int = waiter.result(timeout=timeout_s)
-        except Exception:
-            with self._uptime_lock:
-                if self._uptime_waiter is waiter:
-                    self._uptime_waiter = None
-            raise
-
-        return uptime_ms
+            return waiter.result(timeout=timeout_s)
+        finally:
+            waiter.cancel()
 
     def servo_write(self, digital_pin: int, position: float) -> None:
         """
