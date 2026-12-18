@@ -13,32 +13,22 @@
 from __future__ import annotations
 
 import ctypes as ct
-import errno
-import time
 from array import array
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from oasis_drivers.audio.live_flac import FRAMES
+from oasis_drivers.audio.alsa import CAPTURE
+from oasis_drivers.audio.alsa import INTERLEAVED
+from oasis_drivers.audio.alsa import NONBLOCK
+from oasis_drivers.audio.alsa import blocks
+from oasis_drivers.audio.alsa import check
 from oasis_drivers.audio.live_flac import RATE
-from oasis_drivers.audio.live_flac import WIDTH
 
 
-NS: int = 1_000_000_000
-# ALSA pcm.h and control.h enum values
-CAPTURE: int = 1
-NONBLOCK: int = 1
-INTERLEAVED: int = 3
 CARD_INTERFACE: int = 0
 CHANNELS: int = 2
-
-
-def check(result: int) -> int:
-    if result < 0:
-        raise OSError(-result, f"ALSA error {result}")
-    return result
 
 
 def right_channel(raw: bytes) -> bytes:
@@ -92,24 +82,7 @@ def _blocks(
     lib: Any, pcm: ct.c_void_p, ctl: ct.c_void_p, jack: ct.c_void_p
 ) -> Iterator[tuple[int, bytes]]:
     """Yield first sample Unix ns and mono S16_LE, or empty data while waiting."""
-    data: ct.Array[ct.c_char] = ct.create_string_buffer(FRAMES * CHANNELS * WIDTH)
-    queued: ct.c_long = ct.c_long()
-    delay: ct.c_long = ct.c_long()
-    while True:
-        available: int = check(lib.snd_pcm_avail(pcm))
-        if available < FRAMES:
-            time.sleep((FRAMES - available) / RATE)
-            yield 0, b""
-            continue
-        size: int = lib.snd_pcm_readi(pcm, data, ct.c_ulong(FRAMES))
-        if size in (0, -errno.EAGAIN):
-            yield 0, b""
-            continue
-        check(size)
-        # Match Station's midpoint estimate, subtracting unread and read frames
-        before: int = time.time_ns()
-        check(lib.snd_pcm_avail_delay(pcm, ct.byref(queued), ct.byref(delay)))
-        after: int = time.time_ns()
-        stamp: int = (before + after) // 2 - round((size + delay.value) * NS / RATE)
-        _require_internal(lib, ctl, jack)
-        yield stamp, right_channel(data.raw[: size * CHANNELS * WIDTH])
+    for stamp, _, data in blocks(lib, pcm, CHANNELS):
+        if data:
+            _require_internal(lib, ctl, jack)
+        yield stamp, right_channel(data)
