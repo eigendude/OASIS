@@ -28,6 +28,7 @@ from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
@@ -44,10 +45,6 @@ from oasis_msgs.srv import CaptureInput as CaptureInputSvc
 
 # The Kodi controller profile that peripheral input is translated to
 CONTROLLER_PROFILE = "game.controller.default"
-
-# Duty cycle per volt calibrated from measured 7.00 V. Under load at 7.00 V,
-# in the current train configuration, the voltage sags to around 6.7 V.
-MOTOR_DUTY_CYCLE_PER_VOLT: float = 0.020527
 
 # Unitless command cap while X is pressed, derived from the boosted voltage
 # target divided by the nominal voltage target
