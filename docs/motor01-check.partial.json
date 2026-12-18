@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "motor": "01",
+  "counts": [46],
+  "start": 46,
+  "max_volts": 2.214,
+  "breakaway": 2.65,
+  "max_amps": null,
+  "suspect_a": null,
+  "max_a2_s": null,
+  "exposure": null,
+  "seconds": null
+}

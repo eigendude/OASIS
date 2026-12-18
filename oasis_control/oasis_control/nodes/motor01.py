@@ -427,7 +427,7 @@ class StationRun:
             raise ValueError("unknown operation")
         issues: list[str] = []
         if msg.get("clear") is not True or not 0 <= i.now - msg["sent"] < WATCHDOG:
-            issues.append("need a fresh local clearance")
+            issues.append("request lacks current route, motor and exposure clearance")
         if self.run or self.station.studying:
             issues.append("already running")
         try:
@@ -448,12 +448,12 @@ class StationRun:
             issues.append("need recent visible rear")
         active: Run | None = None
         try:
-            active = configure(msg["profile"], mode == "check")
+            active = configure(msg.get("profile", {}), mode == "check")
             # The adapter constructor validates the bin map without writing
             if preview:
                 MotorAdapter(self.manager, active.control, active.counts)
         except (KeyError, ValueError, TypeError, OverflowError, AttributeError) as exc:
-            issues.append(f"need a qualified {mode} profile ({exc})")
+            issues.append(f"{mode} request profile incomplete or invalid ({exc})")
         if (
             active
             and i.feed

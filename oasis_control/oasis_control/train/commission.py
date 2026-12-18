@@ -98,6 +98,32 @@ class Run:
 
 def configure(data: dict[str, Any], check: bool) -> Run:
     """A single bounded start needs no lap model, brake fit or speed ladder."""
+    required: tuple[str, ...] = (
+        "motor",
+        "mode",
+        "counts",
+        "start",
+        "max_volts",
+        "breakaway",
+        "max_amps",
+        "suspect_a",
+        "max_a2_s",
+        "exposure",
+        "seconds",
+    )
+    if not check:
+        required += (
+            "loaded",
+            "speeds",
+            "ladder",
+            "acceleration",
+            "drift",
+            "retry_budget",
+            "parking",
+        )
+    missing: list[str] = [key for key in required if data.get(key) is None]
+    if missing:
+        raise ValueError("missing fields " + ", ".join(missing))
     if data["motor"] != "01" or data["mode"] != ("check" if check else "study"):
         raise ValueError("wrong motor or operation")
     duration: float = positive(data["seconds"])

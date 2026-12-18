@@ -364,3 +364,29 @@ def test_preview_reports_all_missing_inputs_without_claim(owner: StationRun) -> 
     )
     assert missing and len(missing) == 6
     assert not owner.station.studying and not owner.manager.motor_duty_cycle
+
+
+def test_partial_check_lists_all_missing_limits(owner: StationRun) -> None:
+    profile: dict[str, Any] = setup_check()
+    missing: tuple[str, ...] = (
+        "max_amps",
+        "suspect_a",
+        "max_a2_s",
+        "exposure",
+        "seconds",
+    )
+    profile.update(dict.fromkeys(missing))
+    now: float = time.monotonic()
+    i: Inputs = snapshot(owner, now, 0)
+    assert not i.stop
+    msg: dict[str, Any] = {
+        "action": "preview",
+        "mode": "check",
+        "sent": now,
+        "profile": profile,
+    }
+    issues = owner.dispatch(msg, i)
+    assert issues and len(issues) == 2 and all(key in issues[1] for key in missing)
+    with pytest.raises(ValueError, match="missing fields"):
+        owner.dispatch(dict(msg, action="check", clear=True), i)
+    assert not owner.station.studying and not owner.manager.motor_duty_cycle
