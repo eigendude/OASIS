@@ -1,10 +1,10 @@
 # Station train control
 
-**Motor 01 is staged on Station, with physical dispatch disabled.** See the
+**Station is running the replacement conductor and bridge at idle.** See the
 [commissioning record](motor01-commissioning.md) for the hardware survey,
 requirements, sequence, dispatch commands and rollback. No new physical
 lap has been run. Earlier simulation, passive and historical results below
-retain their original references. Use +40 mm for the staged physical study.
+retain their original references. Use +40 mm for the physical study.
 
 ## Decision and output timing
 
@@ -108,8 +108,7 @@ bridge imports alone and 92–103 ms with 13,582 records per list.
 Switch the bench to preallocated byte buffers and encoded sender records.
 In the staged Station bridge and opt-in conductor, collect once and freeze
 the static import graph **before** ROS initialization, serial ownership or
-worker creation. Runtime cycles remain collectable. The old bridge stays
-live pending independently verified isolation. The original miss has no
+worker creation. Runtime cycles remain collectable. The original miss has no
 GC trace. The later event proves a failure mechanism in a different run.
 
 **Bounded trace repeat, 1,260 s.** With the v3 install and two compiler
@@ -156,6 +155,118 @@ spent 1.556 ms on CPU and 23.702 ms runnable. The worst terminal gap
 left 132.069 ms to nominal expiry at this endpoint. A PTY stops short of
 USB, MCU receipt and applied pins. The test bounds observed behavior under
 load. It gives no hard real-time guarantee or credit for a physical lap.
+
+### Installed services on 18 December
+
+The installed runtime is in [the commissioning record](motor01-commissioning.md).
+With v11 and two simultaneous C++ compiler loops on Station, the live
+idle conductor answered 2,348 local status requests over 240 s
+including disk syncs. Eighteen compilations finished. The input reports
+below are ages at the idle conductor. Idle has no applied-pin input,
+no active command sample and no right to renew traction.
+
+| Interval, ms | Median | p95 | p99 | Max |
+|---|---:|---:|---:|---:|
+|Camera age|654.434|791.812|928.592|1191.606|
+|Equal-stamp feeder age|93.252|147.461|168.998|213.311|
+|Differential ADC age|72.711|128.565|152.066|199.005|
+|Local status round trip|31.878|62.843|80.426|120.450|
+
+Every sample reported idle, zero PWM, zero duty and zero measured
+differential. No timeout or bridge ping failure. These observations
+describe finite idle load. Delayed images enter the existing history.
+An expired required electrical pair cannot advance the drive decision.
+
+The paired loaded test ran an additional copy of the installed conductor
+and bridge in a private network and IPC namespace. It used a simulated
+Uno on a PTY, feeder and pin emulation, one-to-two-second delayed H.264,
+recording and a concurrent C++ compiler. Test demand held 57 with an
+artificially long breakaway limit. No real outputs were connected.
+The test terminates on loss of feedback, without retrying demand.
+
+- Earlier runs had receiver logging overhead. A v5 trial expired ADC
+  feedback after about a minute. With fixed storage v6 received all 2,638
+  active writes but expired a feeder. The maximum decision-to-PTY time
+  was 100.559 ms. Serial admission precedes PTY observation. Two extra
+  compiler loops alongside two stacks caused v8 to refuse one launch.
+  With one loop, v8 delivered all 5,513 writes before feed expiry.
+- v11 with a background package build delivered all 7,169 active writes
+  in order over 368.974 s before a hold at sequence 7,219. Last usable
+  pair age was 155.2 ms at 7,218. The next tick came 103.8 ms later
+  without a usable replacement. The prior pair was now about 259 ms old.
+  The command channel remained inside the watchdog window. The earlier
+  fixture did not time each publish, so the exact source of that missing
+  pair is unresolved. Record both sides of publication on subsequent runs.
+- The controller timestamp after dispatch follows the asynchronous write
+  request. An independent PTY can observe a frame before that timestamp.
+  Use decision start to PTY, compare in order and include the transition
+  from active to zero. Do not infer a negative transport delay.
+
+| v11 paired diagnostic, ms | Median | p95 | p99 | Max |
+|---|---:|---:|---:|---:|
+|Decision spacing|50.624|71.579|87.066|148.367|
+|Decision through dispatch|7.930|18.860|25.493|40.156|
+|Thread CPU through dispatch|3.678|5.224|5.969|8.363|
+|Decision to PTY|24.709|49.387|63.814|94.646|
+|Active receipt to next including zero|50.764|82.458|100.965|185.149|
+
+### Final v12 pairing
+
+The private v12 run lasted 481.650 s from first to last active decision
+with 23 completed C++ compilations, trace recording, one-to-two-second
+delayed replay images and all four real service processes at idle. The fixture
+now logs start and completion of both feeder publications to a fixed
+buffer. It omits unused ADC object construction and caches at most four
+synthetic pin blocks. The PTY sends its own ADC packets. This trial did
+not also build a release or run a second compiler. The different loads
+prevent attributing the prior failure to any one change.
+
+All 9,559 active decisions matched 9,559 consecutive PTY D5 frames
+at synthetic 57. There were 9,785 D5 frames in total. No intervening
+zero, 100 ms decision-to-PTY miss or 250 ms renewal gap. Local stop
+produced zero 70.835 ms after the last active receipt. No ping failure
+in the live bridge. The experiment tests fresh decisions, without
+measuring physical motion, UART arrival or pin cutoff.
+
+| Interval, ms | Median | p95 | p99 | Max |
+|---|---:|---:|---:|---:|
+|Decision spacing|49.983|64.768|78.230|120.968|
+|Decision through dispatch|5.355|14.326|20.281|37.782|
+|Thread CPU through dispatch|3.541|4.790|5.558|7.523|
+|Decision to PTY|19.091|41.335|54.149|83.313|
+|Active receipt to next including zero|49.944|76.801|91.036|140.596|
+|Feeder publisher processing|3.734|10.140|13.906|25.300|
+|Feeder source spacing|99.987|108.901|117.033|151.999|
+|Feeder age used in active decisions|75.862|112.833|155.967|228.040|
+
+A 120.968 ms decision spacing includes scheduling and the preceding
+cycle. It differs from the 37.782 ms maximum work through dispatch.
+Feeder age left only 21.960 ms to expiry in the worst observed decision.
+Continue enforcing expiration even under overload. The earlier sustained
+21-minute test used a different entry point. The full deployed pair
+has no successful 21-minute loaded qualification in this record.
+
+### Live camera interruption
+
+The live encoder stopped producing images around 04:47:09 PST during
+that test. The real conductor kept reporting an increasing image age.
+A second subscriber saw neither H.264 nor CameraInfo. At 04:52:26 the
+age exceeded 317 s. A worker in the active component container was
+waiting in the VideoCore DMA buffer import path during V4L2 queueing
+on video11. This establishes a blocked call, without identifying its
+trigger. Replay kept supplying the isolated pair. Do not count the
+whole interval as simultaneous live camera coverage.
+
+A camera-only restart restored output. Station retains hardware encoding
+with a keyframe per exposure. Software encoding defaults to a longer
+keyframe interval. The camera unit now sends the
+[systemd watchdog](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#WatchdogSec=)
+a notification only for a nonempty keyframe with an advancing exposure
+less than a second old. Timeout is 45 s, independent of the motor
+watchdog, measurement validity and traction decisions. The camera
+monitor does not issue motor commands. The conductor still validates
+calibration and decoding. The [commissioning record](motor01-commissioning.md#camera-recovery)
+covers the induced freeze and recovery.
 
 ## One physical reference
 
@@ -380,7 +491,7 @@ settings. It checks bin conversion and Station's voltage ceiling. At
 measured zero it establishes D4 and sends a fresh D5 zero. It checks
 monotonic decision age again at dispatch. A manual claim or E-stop releases
 the study before any subsequent command. An idle pad cannot claim it.
-Only the staged Station override plus explicit local dispatch selects
+Only the installed Station override plus explicit local dispatch selects
 the adapter. Startup and passive observation never select a study.
 
 Station's refresh period is 50 ms. The [bridge](motor-pwm.md) requires a
@@ -1060,7 +1171,7 @@ python -m oasis_control.train.delays > "$a/cases.jsonl"
 
 A simulation journal records inputs, decisions and plant state per tick.
 Resume replays from the beginning and adds explicit virtual downtime.
-Deployment still needs restart validation under load with real feedback.
+The deployment record separates real idle restarts from synthetic drive.
 The [firmware simulator](../oasis_mcu/test/README.md) is a separate build.
 
 For a detached passive repeat from the Mac use a fresh run directory.

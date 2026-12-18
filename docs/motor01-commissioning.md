@@ -1,25 +1,23 @@
 # Motor 01 commissioning · Station · 18 December 2026
 
-**Staged, disabled.** The live checkout stays at `87c5e03b`. No physical
-demand, restart, upload or reset. No new driving time, unsuccessful starts,
-recoveries, interventions, laps or parking results. The prior
-[simulation target](train-control.md#one-shared-station-reader) is complete.
-All synthetic counts below are bench stimuli. The next hardware operation
-is a power-isolated output and takeover check.
+**Station services replaced. No powered dispatch.** The production
+conductor and bridge run locally with independent camera and telemetry
+units. Fresh zero differential and idle commands are visible. The
+independent pin observation is absent. The run directory contains no
+powered profile. No new movement, circuit, failure under power, PWM 59
+pair, higher setting, fastest repeat, descending 55 or verified park.
+The [representative simulation](train-control.md#one-shared-station-reader)
+is complete. Historical recordings and synthetic timing have separate
+evidence below.
 
 **Decision.** The 223.946 ms gap included a late control iteration and a
-simulated stop. The final 21-minute loaded test delivered 25,186/25,186
+simulated stop. The 21-minute v4 timing test delivered 25,186/25,186
 frames, maximum decision to PTY 79.818 ms and maximum renewal interval
 117.931 ms. Hardware timing is open. The rear stripe end now crosses
 +40 mm right of print center. On held-out armed returns the scorer found
 12/12 with no false crossings. Historical L67 at inferred 57 measures
 41.847526 s there, versus the recorded landmark at 41.866166 s.
 No physical speed, including 38 for parking, is qualified on this build.
-
-**Cost before requesting assistance.** About 76 minutes of engineering
-from 02:29 PST including overlapping tests. Two failed 21-minute bench
-runs are included. Zero operator wait, physical drive, failed launch or
-recovery time through this checkpoint.
 
 See the [timing and crossing analysis](train-control.md#decision-and-output-timing) for the measurements.
 
@@ -49,6 +47,32 @@ followed by recovery. Keep expiry and overcurrent checks in force.
 The Station USB survey found no logic recorder or motor thermometer.
 A CPU thermal sensor does not measure motor or driver temperature.
 
+## Historical electrical comparison
+
+Mac artifacts in `~/.local/state/oasis/motor01-commission/unattended/`
+include `Motor-01.html`, `archive.json`, `Motor-01-L67.mp4`, `Ledger.md`
+and `cost.csv`. The sheet switches timing references, traces simultaneous
+currents and links the L67 time cursor to the film. Voltage and current
+medians below cover each first +40 mm interval. Current pairs have the
+same header timestamp, valid status and no overcurrent flag. The timing
+radius sums the two empirical bracket allowances. It excludes absolute
+camera alignment and clock systematics. Counts are inferred requests.
+
+| Run | PWM | Target V | Rail V | Station mA | Far mA | Pairs | Seconds | Radius ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| L47 | 53 | 2.559 | 2.324 | 82.80 | 95.15 | 485 | 48.527977 | 22.09 |
+| L48 | 55 | 2.627 | 2.418 | 84.98 | 96.60 | 447 | 44.738079 | 20.79 |
+| L65 | 57 | 2.740 | 2.512 | 86.43 | 99.69 | 424 | 42.411432 | 20.49 |
+| L67 | 57 | 2.740 | 2.512 | 86.07 | 99.14 | 419 | 41.847526 | 20.16 |
+| L80 | 58 | 2.785 | 2.553 | 86.07 | 103.50 | 430 | 43.025173 | 19.18 |
+
+The two 57 intervals differ by 0.563906 s. The single 58 did not beat
+either 57. No evidence here qualifies a higher count, the fastest
+repeat or a new 55 reference. The film uses nearest Station exposures
+(maximum offset 33.33 ms) and verified 48 kHz mono PCM. Median alignment
+of 2,392 microphone blocks left 5.383 ms maximum timestamp residual.
+There is no acoustic latency calibration or view of the whole route.
+
 ## Minimum physical work
 
 | Item | First use, existing evidence and substitute | Duration and blocker |
@@ -57,11 +81,28 @@ A CPU thermal sensor does not measure motor or driver temperature.
 |D4/D5|Verify direction, pulses, true low and loss of drive with a 5 V-safe timed logic recorder or scope at the driver. Capture the UART RX too for exact last-frame-to-cutoff timing, or report bounds. Preserve complete waveforms and short pulses.|Blocks output qualification. The current scorer also needs fresh applied counts in operation. A validated equivalent readback could replace the sampler. No permanent laboratory scope mandate.|
 |Current|Confirm feeder identity, bias and scale with a known safe load and suitable reference. Check supply protection independently. Observe running and breakaway load during the bounded start.|No block on isolated pins. Sound limits and valid paired readings for powered tests, both monitored continuously. Separate precision logger optional.|
 |Temperature|Unknown motor and driver heating. Check initial and post-shot temperature and cooling with an appropriate surface probe or validated equivalent. Temperature at the case lags winding temperature.|No block on isolated work. Limit energy and observe during first shots. For sustained operation use a validated time/load envelope or direct monitoring and cutoff. No permanent logger implied.|
-|Containment|Inspect consist, grade, clearances and falling hazards. Prior Motor 06 incidents included a three-foot fall. Use a physical catch or equivalent contained route.|Before any motion and throughout. Motor 06 incidents supply no Motor 01 speed limit.|
-|Stop|Verify the local manual B latch, timeout and independent accessible traction cutoff covering both feeds. Wireless delivery can fail and the latch is process-local.|Test B isolated. An effective independent stop is needed throughout powered work. A software stop alone is insufficient.|
-|Off-camera observation|A jam can draw ordinary current. An on-site observer with the stop can verify travel and hidden hazards, or use an existing independent view with adequate coverage.|During powered qualification and while blind hazards remain uncontrolled. Keep this evidence outside the product. No new camera needed.|
+|Containment|Inspect consist, grade, clearances and falling hazards. Motor 06 had a reported 3 foot failure. Use a physical catch or equivalent contained route.|Before any motion and throughout. Motor 06 incidents supply no Motor 01 speed limit.|
+|Stop|Verify the local manual B latch, timeout and independent accessible traction cutoff covering both feeds. Wireless delivery can fail and a delivered B stop persists across replacement.|Test B isolated. An effective independent stop is needed throughout powered work. A software stop alone is insufficient.|
+|Off-camera observation|A jam can draw ordinary current. Unattended operation needs a bounded safe response even when no Station images show the train. An independent commissioning view can test hidden behavior.|During powered qualification and while blind hazards remain uncontrolled. Keep this evidence outside the product. No new camera needed.|
 |Controller handoff|Exercise real neutral, deliberate claim, release, timeout and B with traction removed. USB presence, passive traffic and synthetic input cover only parts of the chain.|Once per relevant change before powered handoff. Keep manual priority available. An idle pad is no propulsion heartbeat.|
 |Mac independence|Loopback-only detached execution, local CLI and owner replacement remove the remote client from the control path.|Software check completed. No physical Mac unplug or permanent Mac condition required.|
+
+### First unresolved physical boundary
+
+No physical change is needed for the verified warm service transaction.
+The first missing observation is independently timed D4/D5 at the driver
+under verified no-traction conditions. The installed setup has neither
+a verified capture path nor evidence that both feeds can be inhibited
+remotely. For unattended powered work the minimum functions are independent
+removal of drive covering both paths, verifiable trip and output state,
+and a bounded response to excessive load or a hidden stall. If an
+existing protected common feed cannot provide that, fit a fail-inactive
+monitored disconnect covering both paths after tracing the actual split
+and backfeeds. Use a 5 V-compatible capture input or equivalent applied
+output readback. No particular relay topology is established by the
+available wiring record. Recovery still needs independent load and
+exposure limits and verified physical containment. The 12 V adapter
+rating and filtered ADC readings cannot supply those limits.
 
 ## Short commissioning sequence
 
@@ -75,11 +116,11 @@ A CPU thermal sensor does not measure motor or driver temperature.
    to continuous low independently. Verify no resumed output until fresh
    zero, neutral and new intentional demand. A commanded zero tests a
    different mechanism. Leave power off on any anomaly. Do not open a
-   second serial port. Reopening the bridge can reset the Uno. No upload is needed.
+   second serial port. A cold serial open can reset the Uno. No upload is needed.
 2. Verify the actual supply, current protection and feeder scale. Use a
    bounded known load for rail sign, gain and settling. Check the camera
    fit and motor identity. Establish electrical, thermal, clearance and
-   shutdown bounds for one shot before restoring traction by agreement.
+   shutdown bounds for one shot before restoring traction.
    Do not require a measured lap, brake model or thermal curve to take that
    first observation.
 3. Choose **one** supported launch within those bounds. Inferred 57 has
@@ -94,7 +135,7 @@ A CPU thermal sensor does not measure motor or driver temperature.
    once supported. `check` stops at the first moving return or earlier
    limit. Measure brake-to-rest from output, rail and post-stop images.
    Test a lower `roll` only after established movement. Compare 55 and
-   53 first if authorized, then bracket by small steps on the actual grade.
+   53 first within measured limits, then bracket by small steps on the actual grade.
    Keep the lowest repeatable through drive and measured coast scatter.
    Do not assume 38 can move. A failed rolling step ends the check.
 5. With qualified settings, stop band and temperature budget, `study`
@@ -110,145 +151,189 @@ A CPU thermal sensor does not measure motor or driver temperature.
 
 ## Station release and rollback
 
-The mode-0700 directory is private to the Station management account.
-The [stager](../oasis_control/scripts/stage-motor01.sh) builds `oasis_control` and `oasis_drivers_py`
-against the existing Lyrical install. The prepared prefix contains private
-PyAV and the four matched camera files. The launch description resolves to
-conductor and WoL in both environments. The bridge instance launches
-Telemetrix alone. The optional override selects the bridge startup change
-only on the bridge instance. No boot enablement, camera, telemetry, input
-host or perception change. One D4/D5 publisher and one
-bridge subscriber were observed. No installed traction worker, campaign
-service or active old overlay was found. Historical archives are inert.
-ROS graph counts detect extra endpoints, but cannot authenticate an
-impersonating publisher. Keep the trusted graph and sole Uno owner under
-observation. Stop on any unexpected participant.
-
-Offline systemd verification passed on copies of both units with and
-without the overrides. Fresh shells resolved both package prefixes, launch
-targets and calibration files. The two source trees matched the staged
-copies, as did the installed Python modules. The SHA-256 digests of the
-sorted file checksum lists start with `8cd1d3243421` for control and
-`7b84024ab3ca` for drivers. The Mac passed 385 control tests,
-192 driver tests, formatting, imports, lint and typing. The Linux-only
-serial ownership test passed on Station. At 03:43 PST the four original
-unit PIDs were unchanged, bridge PID 1928829 alone held ttyACM0, duty
-and traction voltage read zero, both feeders updated, E-stop was false
-and neither override was installed. Bridge and control stayed boot-disabled.
-
-The installed-conductor trial used a private loopback network and IPC,
-two concurrent compilers, ROS services simulating device setup, a
-re-stamped Station keyframe, feedback generated from PTY reception and
-synthetic pad messages. No network path to the Mac existed. Earlier
-attempts exposed a clearance race, stale samples and pin blocks finishing
-during observation. They stayed at zero or stopped. Timestamp the decision
-after command receipt, carry a new capture into the next decision with
-its original timestamp and retain three outstanding feeder stamps to
-match interleaved callbacks.
-
-Both modes, local stop, deliberate manual claim, lost pin data, forced
-owner loss, idle replacement, B latch and refused restart passed twice.
-All 710 PWM frames matched before the import change (`full6`), then
-869/869 in `full7`, including 25 at 57 and 20 at 59. Maximum timer work
-through dispatch was 23.962 ms. Active publication to PTY had median
-15.397 ms, p95 36.603, p99 and max 41.906. The largest adjacent active
-receipt gap was 92.972 ms. The intentional SIGKILL produced an 8.541 s
-gap to the next zero. The test fixture expired and a new dispatch was
-required. The real watchdog remains unverified. The shell stop took
-0.900 s under load. Do not rely on it as the emergency cutoff.
-Only the installed timer trial used the full conductor entry point.
-The long bench clocks the same writer directly and bypasses board
-discovery, boot, restoration and physical sensing.
-
-Use these shell variables in the Station management shell. Agent invocations
-also go through `~/.local/bin/oasis-agent-run --emoji 🚉 --label Motor01`
-outside sudo. Files in `stage/iso*` and `stage/full*` contain synthetic
-test inputs. Never copy them into the run directory.
+The [stager](../oasis_control/scripts/stage-motor01.sh) builds only
+`oasis_control` and `oasis_drivers_py` into a new prefix. Use a clean
+Station management shell with a complete source copy, the four matching
+camera files, the private PyAV install and a known compatible fallback.
+The release fixes ROS prefix order and checks imports and calibration.
+A relocated colcon setup previously added the same base via an extra
+build path. Checksums cover the install, launchers, unit overrides, PyAV
+and calibration. Check that the selected release matches the source.
+The working releases here are v12 for control, bridge and telemetry,
+v13 for the camera. v11 remains a compatible fallback for v12. For
+camera replacement use v12 as the fallback for v13.
 
 ```sh
-base="$HOME/.local/state/oasis/motor01-commission/stage"
-release="$base/v4"
+base="$HOME/.local/state/oasis/motor01-commission"
 run="$HOME/.local/state/oasis/motor01"
-drop=/etc/systemd/system/oasis_control.service.d/90-motor01.conf
-bridge=/etc/systemd/system/oasis_drivers@bridge.service.d/90-motor01-bridge.conf
+scripts="$HOME/Documents/oasis/oasis_tooling/scripts/station"
+stage="$HOME/Documents/oasis/oasis_control/scripts/stage-motor01.sh"
+release="$base/stage/v12"
+fallback="$base/stage/v11"
+# For a new deployment, set release to an unused path before building
+~/.local/bin/oasis-agent-run --emoji 🚉 --label Station --detach station-build \
+  "$stage" "$release" "$fallback/cal" "$fallback/av"
+# After successful build and source verification
+~/.local/bin/oasis-agent-run --emoji 🚉 --label Station --detach station-install \
+  bash "$scripts/replace.sh" all "$release" "$fallback"
 ```
 
-The prepared prefix already exists. To rebuild into a **new** directory
-from both verified package copies in `stage/src`, run the following.
+The [transaction](../oasis_tooling/scripts/station/replace.sh) takes the
+same nonblocking Station lock as generic install and uninstall. It checks
+both manifests and expected unit overrides, checks idle with fresh data,
+installs definitions, loads the selected prefix and verifies the actual
+executables, mappings, ROS graph and output. Roles are `control`,
+`traction` (bridge and control), `camera`, `telemetry` and `all`. A bridge
+change stops control first. The [retained tty](motor-pwm.md#station-software-replacement)
+separates ordinary service replacement from hardware reset. PID 1 holds
+a passive reference. Preserve the runtime target link. The active
+Telemetrix process alone exchanges frames. Never clear the descriptor
+store, reactivate a legacy opener, upload or power cycle as a fallback.
 
-```sh
-"$base/src/oasis_control/scripts/stage-motor01.sh" "$base/new" \
-  "$release/cal" "$release/av"
-```
+On failure the same checks apply to the fallback and the job reports
+failure even if restored. If both fail, the transaction stops affected
+control. Diagnose from the Screen log, journal, `$run/replacement.*`
+and the actual selected prefix. For a deliberate rollback reverse
+release and fallback arguments. An updated operator stop survives process
+replacement. Startup never resumes a study. No physical profile is
+installed. There is no dependency on the Mac after dispatch.
 
-**Inactive procedure.** Combine the new bridge startup with the
-isolated watchdog and restoration test. This is a reset-capable operation.
-Require explicit permission, physically verified isolation, rest, neutral
-pad, unlatched stop, fresh ADC and commanded zero, correct split units and
-sole by-id owner. Preserve the current boot policy. Stop on any failure.
-
-```sh
-test ! -e "$run/cal" && cp -R "$release/cal" "$run/cal"
-diff -qr "$release/cal" "$run/cal" &&
-  test ! -e "$drop" && test ! -e "$bridge" &&
-  sudo -n systemctl stop oasis_control.service &&
-  sudo -n systemctl stop oasis_drivers@bridge.service
-sudo -n fuser -v /dev/ttyACM0
-```
-
-Check actual release and the same Uno identity before proceeding. Leave
-both feeds isolated. Keep the capture running through serial open.
-
-```sh
-sudo -n install -Dm 0644 "$release/90-motor01-bridge.conf" "$bridge" &&
-  sudo -n install -m 0644 "$release/90-motor01.conf" "$drop" &&
-  sudo -n systemctl daemon-reload &&
-  sudo -n systemctl start oasis_drivers@bridge.service
-sudo -n fuser -v /dev/ttyACM0
-```
-
-Confirm the replacement bridge alone holds the tty, restored D5 low,
-a completed replay and fresh ADC reports before
-`sudo -n systemctl start oasis_control.service`. Verify the staged
-conductor, single writer, fresh voltage and duty zero, feeder stamps,
-camera alignment, pin recording and E-stop state. For a later change
-limited to control, restart only `oasis_control.service` at verified zero.
-Do not reopen the port to inspect it.
-
-The following are separate local commands.
-`--clear` is a new one-run authorization after the physical checks. No
-power profile is provisioned. A failed reply never implies stopped output.
+Use the following local client commands inside a marked Station shell.
+The last two are alternatives for a qualified physical operation only.
+`--clear` asserts present vehicle, route and exposure conditions. It cannot
+supply missing feedback or clear an E-stop. Never copy bench inputs from
+`stage` to the run directory. A local stop uses the control timer and is
+unsuitable as the independent emergency cutoff.
 
 ```sh
 "$release/motor01" status
+"$release/motor01" stop
 "$release/motor01" check --profile "$run/check.json" --clear
 "$release/motor01" study --profile "$run/study.json" --clear
-"$release/motor01" stop
-"$release/motor01" status
 ```
 
-`stop` requests study zero. Verify actual pins and rail separately. It leaves
-manual authority and B intact. A neutral pad already in control remains
-owner while its reports renew. Confirm release before local dispatch.
-Commissioning disables the legacy park, hold and kid-mode toggles. To roll back
-under the same isolated, unlatched, fresh-zero conditions, remove only the
-matching overrides. Verify the port release again before starting the
-bridge. Confirm the original prefix, sole owner, low output and fresh
-feedback before starting control. Repeat the writer and zero checks.
+### Deployment observations
 
-```sh
-cmp "$release/90-motor01.conf" "$drop" &&
-  cmp "$release/90-motor01-bridge.conf" "$bridge" &&
-  sudo -n systemctl stop oasis_control.service &&
-  sudo -n systemctl stop oasis_drivers@bridge.service &&
-  sudo -n rm -- "$drop" "$bridge" &&
-  sudo -n systemctl daemon-reload
-sudo -n fuser -v /dev/ttyACM0
-# After verifying release
-sudo -n systemctl start oasis_drivers@bridge.service
-# After verifying bridge restoration
-sudo -n systemctl start oasis_control.service
-```
+- At 03:04–03:12 PST the original bridge logged seven ping timeouts and
+  reconnects during earlier load tests. Its PID stayed unchanged. The old
+  code could reopen the port. Unobserved DTR resets and short pulses
+  cannot be excluded. There was no commanded train movement.
+- At 04:01 the transaction transferred the already open ttyACM0, inode
+  2162, to systemd. The first activation and v5 fallback failed. The
+  earlier initialization reset the running sampling clock. A retained-fd
+  recovery drained 4,196 pending bytes and returned board identity,
+  protocol 5.0.0 and increasing uptime. The new handshake omits RESET_DATA.
+  The archived image on simavr had zero D5 rises across four initial
+  parser states. Neither this replay nor filtered zero measures live D5.
+- Early v7 checks failed on partial ADC batches during configuration.
+  Require a complete A3/A4 scan and three seconds of fresh zero scans.
+  Control then passed at 04:09. Full traction replacement passed at 04:11.
+  The old template grouped camera and bridge under one CPU weight.
+  Duplicate test workloads coincided with seven live v8 ping failures.
+  The retained connection recovered each time. The final reader drains
+  bounded batches, yields without an artificial packet timer and handles
+  uptime asynchronously. The bridge now competes directly in system.slice.
+- The first four-unit check rejected the power-meter library because
+  procfs resolved the base install symlink. Both names were the same inode.
+  Compare canonical paths and independently verify prefix order. At
+  04:25:11 all four v11 roles passed, including the actual camera and
+  meter libraries. At 04:25:59 a deliberately failed control start led to
+  automatic restoration of v11, verified idle at 04:26:25. No script
+  changed firmware, cold boot policy, wiring or traction supply.
+- The private paired test used the installed bridge and conductor,
+  loopback-only network and IPC, a terminal standing in for the Uno,
+  re-stamped H.264 and synthetic electrical and pad inputs. Local stop,
+  deliberate takeover, lost pin data, forced owner loss, inactive startup,
+  B latch through replacement and refused dispatch passed. The 7.955 s
+  forced-loss gap in `both9` includes process replacement. The fixture
+  expired. Physical B delivery, pin cutoff and movement remain untested.
+
+### Verified release
+
+At 04:41:52 PST v12 replaced all four units. The released code matches
+OASIS `36f607e5` on both the Mac and Station. A local bundle fast-forwarded
+the Station checkout from `87c5e03b` without changing its edited MCU
+submodules. The sorted source checksum digests start with `b1ef0f2c49d0`
+for control, `ac9cacdd2997` for drivers and `efb264a441f7` for maintenance.
+Both installed Python module trees matched. The transaction checked all
+405 manifest entries, both loaded C++ libraries, control and bridge
+executables, Fast DDS, prefix order, one D4/D5 publisher and subscriber
+and fresh data. No retired study service was found.
+
+Each required Station container or conductor exit now shuts down its
+launcher so systemd replaces the unit. Auxiliary monitor and WoL nodes
+respawn separately. The bridge is its own main process. At 04:42:05 a
+deliberate SIGTERM to the idle conductor triggered automatic replacement.
+The next initialization completed after 20.279 s. The latch remained
+false, duty and rail zero. Camera observations resumed after decoder
+warmup. The retained Uno uptime increased from 2,995,218 ms at the
+first handover to 5,362,481 ms at the last bridge start.
+
+Mac checks passed formatting, imports, lint, typing, 386 control tests
+and 196 driver tests. Four Linux tests including alias exclusion and
+the retained protocol passed. The v12 loopback trial matched 16 writes
+at 57 and 16 at 59. Maximum decision to PTY was 53.184 ms. The forced
+kill left 6.846 s until the next zero. The synthetic board expired.
+A separate B test preserved a true latch through replacement and refused
+dispatch. There was no forced live input or live watchdog test.
+
+### Current physical observation
+
+A passive 20 s Station observation after recovery matched calibration on
+295 camera info reports. All 294 registered exposures resolved a stationary
+rear at +65.64 to +66.38 mm, median +66.01 mm. The largest exposure gap
+was 66.899 ms. The camera identifies the visible boxcar, without verifying
+which motor is fitted. The 1,194 input reports contained no button or
+trigger demand. All 219 D5 requests, 356 rail reports and 177 conductor
+duties were zero. The 164 equal-stamp feeder pairs had medians 117.48
+and 51.93 mA with maximum source gap 112.43 ms. A0 was full scale.
+The 198 ADC reports and these windowed readings cannot rule out brief
+transients. This is a starting pose observation, with no parking attempt.
+
+The second passive capture, after restarting the stalled encoder,
+resolved 285 exposures. All 240 D5 requests and 376 rail reports were
+zero. The 196 matched feeder pairs had medians 118.75 and 52.66 mA.
+The 12 s excerpt in `Station-rest.mp4` contains 120 matched pairs,
+179 exposure timestamps within the interval and 180 output frames.
+Maximum nearest exposure offset was 42.91 ms. The audio index residual
+was at most 1.742 ms across 949 blocks. This measures timestamp fit
+only. The first failed recording with no frames remains separate.
+
+### Camera recovery
+
+Only the camera changed to v13 (`0d4902f1`) at 04:58:40 PST. The
+release includes a [keyframe check](../oasis_drivers_py/oasis_drivers/launch/camera_watchdog.py).
+Checksums cover 407 entries. The original encoder stall in the
+[timing record](train-control.md#live-camera-interruption) needed
+a camera restart. To test the fix, suspend only the camera container
+with the conductor idle. At 04:58:59.953 the induced freeze stopped
+frames. At 04:59:45.022 systemd timed out the unit. At 05:00:06.254
+the conductor reported a 150 ms old observation. Total recovery took
+66.301 s. Control, bridge and telemetry kept the same processes and
+restart counts. Duty remained zero. This reproduces the missing stream,
+without forcing a kernel fault. It does not prove recovery from an
+uninterruptible driver hang. Mac retest passed 386 control and 197
+driver tests. Linux abstract socket coverage is separate.
+
+The recovered camera ran through two minutes with two concurrent C++
+compiler loops and synchronous status recording. The two loops completed
+ten compilations including drain. All 1,176 status samples were idle
+with a valid endpoint and zero rail and duty. No timeouts or alarms.
+Maximum sensor ages were 1.389 s for processed images, 229.63 ms for
+the feeder pair and 184.71 ms for ADC. The camera watchdog follows
+source keyframes, so processing latency is measured separately. A
+subsequent full health check saw 58 H.264 and 31 ADC messages and 31
+readings from each feeder. Both motor topics had the single expected
+writer and reader. The retained descriptor still referred to inode
+2162. The final camera source digests start `2c6a098dbf72` (control),
+`6cfc829880cd` (drivers) and `7cfe2eeb5652` (maintenance). Both active
+release manifests passed.
+
+The Mac report is in `~/Datasets/Train/reports/motor-01-20261218/`.
+Open `Motor-01.html` next to the two videos. `Ledger.md` and `cost.csv`
+separate engineering, installations, recovery, passive observations
+and private tests. The capture data and both verification logs remain
+available alongside the report or in the retained host directories.
 
 ## Measurement inputs
 
