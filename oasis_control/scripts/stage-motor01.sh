@@ -48,7 +48,7 @@ cat > 90-motor01-bridge.conf <<EOF
 [Service]
 Restart=always
 RestartSec=3s
-# Compete alongside control in system.slice, independent of the camera
+# Keep the bridge in system.slice, independent of the camera
 Slice=system.slice
 FileDescriptorStoreMax=1
 FileDescriptorStorePreserve=yes
@@ -70,6 +70,9 @@ Restart=always
 RestartSec=3s
 Environment=OASIS_ENV=$dest/overlay.bash
 Environment=OASIS_MOTOR01_DIR=$root
+# Give the conductor its own scheduling share alongside login sessions
+# and system services. The camera reader still runs at normal priority.
+Slice=oasiscontrol.slice
 Nice=-5
 CPUWeight=200
 EOF

@@ -1,6 +1,6 @@
 # Motor 01 commissioning · Station · 18 December 2026
 
-**Control v15 runs without a pin sampler. No powered dispatch.** Station
+**Control v19 runs without a pin sampler. No powered dispatch.** Station
 uses measured signed A3/A4, paired feeder current and registered images.
 The conductor owns the only motor writer. A fresh command remains necessary
 for every renewal. The bridge and firmware watchdog paths are unchanged.
@@ -9,7 +9,25 @@ acknowledgment. The current physical gates are listed below.
 
 ## Live admission on 18 December
 
-Control v15 runs `447c53f3` including the [source-time fixes](train-control.md#source-time-scoring-on-v15)
+The control-only v18 replacement from `c522c62e` completed at 15:20:58 PST.
+Control v19 applied the same runtime with the offline replay utility in
+the source checkout and a separate control scheduling slice at 15:28:44.
+All 411 entries matched the release manifest. The effective overlay and
+running child matched v19. The retained bridge and telemetry run v12. Camera v13 recovered through
+systemd. The [current commands](train-control.md) support passive manual
+observation, single objectives and studies on motors 01–09. See the
+[load tests and rollback](train-lab-validation.md) for limits.
+
+Current check, lap, acceleration and study previews found no installed
+qualified profiles or clearance. The partial check identified exactly
+`max_amps`, `suspect_a`, `max_a2_s`, `exposure` and `seconds` as missing.
+At rest, registration and passive native capture worked. These observations
+cannot identify the fitted motor, qualify a powered step, certify an
+independent stop or exclude a jam. No start, lap or park was attempted.
+
+### Prior v15 admission
+
+Control v15 ran `447c53f3` including the [source-time fixes](train-validation.md#source-time-scoring-on-v15)
 in `e30cb188`. The detached control-only replacement completed at 14:40:29
 PST. The release matched all 408 manifest entries. The 45.715 s transaction
 included 17.658 s from stop to initialization. The retained Uno session,
@@ -47,7 +65,7 @@ The [owner](../oasis_control/oasis_control/nodes/motor01.py#L429-L465)
 checks request clearance separately from measured faults. A missing
 profile or clearance is a request omission. The five null limits below
 prevent constructing a run and comparing idle load with a qualified cap.
-[Check](../oasis_control/oasis_control/train/commission.py#L99-L176)
+[Check](../oasis_control/oasis_control/train/commission.py)
 needs no speed ladder, lap, rolling test, brake fit or parking result.
 
 The Mac archive under `~/Datasets/Train/reports/phase-3/motor-01/characterization/health`
@@ -81,7 +99,7 @@ pose, identity, route containment against **3 foot failure**, cutoff
 state and remaining exposure before dispatch. Never reuse a clearance.
 If no safe current-duration bound is established the check stays idle.
 
-A subsequent [study](../oasis_control/oasis_control/train/commission.py#L177)
+A subsequent [study](../oasis_control/oasis_control/train/commission.py)
 needs measured speeds, loaded through drive, acceleration, drift, retry
 budget, non-aliasing time bounds, peak margins, braking scatter, approach
 and parking limits. The first ladder requires only 55 and 59. None of
@@ -116,7 +134,7 @@ frames, maximum decision to PTY 79.818 ms and maximum renewal interval
 41.847526 s there, versus the recorded landmark at 41.866166 s.
 No physical speed, including 38 for parking, is qualified on this build.
 
-See the [timing and crossing analysis](train-control.md#decision-and-output-timing) for the measurements.
+See the [timing and crossing analysis](train-validation.md#decision-and-output-timing) for the measurements.
 
 ## What can be observed
 
@@ -402,7 +420,7 @@ only. The first failed recording with no frames remains separate.
 Only the camera changed to v13 (`0d4902f1`) at 04:58:40 PST. The
 release includes a [keyframe check](../oasis_drivers_py/oasis_drivers/launch/camera_watchdog.py).
 Checksums cover 407 entries. The original encoder stall in the
-[timing record](train-control.md#live-camera-interruption) needed
+[timing record](train-validation.md#live-camera-interruption) needed
 a camera restart. To test the fix, suspend only the camera container
 with the conductor idle. At 04:58:59.953 the induced freeze stopped
 frames. At 04:59:45.022 systemd timed out the unit. At 05:00:06.254
@@ -453,7 +471,7 @@ available alongside the report or in the retained host directories.
   `pins.sock` on startup for a connected test instrument. A datagram
   consists of eight little-endian monotonic capture-end nanoseconds
   and 32,000 samples at 4 MS/s, D4 bit zero and D5 bit one. An 8 ms
-  window can miss pulses outside its span. The [feedback contract](train-control.md#production-feedback)
+  window can miss pulses outside its span. The [feedback contract](train-validation.md#production-feedback)
   distinguishes missing, mixed and contradictory evidence. No physical
   sampler is installed. Never use an echo of the command as readback.
 - Station retains `run-*.jsonl` with settings, plane, decisions, observations,

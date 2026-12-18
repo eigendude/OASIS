@@ -102,8 +102,18 @@ date -Ins | tee "$backup/start"
 systemctl cat "${units[@]}" >"$backup/before"
 if ! has "$control" && systemctl is-active --quiet "$control"; then
   "$next/motor01" status | tee "$backup/status"
-  grep -F '"phase": "idle"' "$backup/status"
-  grep -F '"duty": 0.0' "$backup/status"
+  # Completed objectives retain their outcome in status after release.
+  # Check the whole demand value. A text prefix also matches 0.05.
+  python3 -I - "$backup/status" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    state = json.load(stream)
+terminal = {"idle", "hold", "parked", "stopped", "observed", "observation stopped"}
+if state["phase"] not in terminal or state["duty"] != 0 or state.get("audio"):
+    sys.exit("Station has an active owner, demand or capture")
+PYTHON
 fi
 if has "$control"; then
   if [[ ! -e $run/cal ]]; then cp -R "$next/cal" "$run/cal"; fi
