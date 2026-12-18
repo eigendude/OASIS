@@ -66,11 +66,6 @@ def test_sparse_bracket_requires_direction_and_displacement() -> None:
             pose.observe(Sample(t, t, t, View(None, True)))
         pose.observe(frame(0.65, a))
         assert (pose.observe(frame(1.05, b)) is not None) == valid
-    pose = experiment().motion.pose
-    pose.armed = True
-    for t in (0, 0.1, 0.2, 0.3, 0.4):
-        pose.observe(frame(t, 50))
-    assert pose.observe(frame(0.5, -2)) is None
     for dt in (0.7, 0.85):
         pose = Pose(armed=True)
         pose.observe(frame(1, 50))

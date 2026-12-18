@@ -114,7 +114,8 @@ class Pose:
     forward: float = -float("inf")
     advances: int = 0
     armed: bool = False
-    crossed: float = -float("inf")
+    armed_at: float = -float("inf")
+    crossed_from: float = -float("inf")
     approach: bool = False
     covered: bool = False
     clear_since: float | None = None
@@ -143,6 +144,7 @@ class Pose:
                     self.clear_since = t
                 elif 0 < t - self.clear_since <= TRACK_GAP:
                     self.armed = True
+                    self.armed_at = t
                 else:
                     self.clear_since = t
             else:
@@ -163,7 +165,7 @@ class Pose:
             )
         ):
             crossing = self.time + self.x * dt / (self.x - x)
-            self.crossed = crossing
+            self.crossed_from = self.armed_at
             self.armed = False
         if self.x is None or not continuous or not 0 < dt <= TRACK_GAP:
             self.advances = 0
@@ -183,7 +185,5 @@ class Pose:
             self.approach = dx < 0 and (dx < -NOISE_MM or self.advances >= 2) and x > 0
         self.time, self.x = t, x
         if self.still():
-            # Leaving a stationary covered mark is not a return
-            self.armed = False
             self.advances = 0
         return crossing

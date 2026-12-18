@@ -1,10 +1,8 @@
 # Station train control
 
-**Offline and passive only.** Station owns the clock and decisions. There is
-no motor publisher, serial client, arming service or powered launch option.
-The only sink for nonzero proposals is the in-memory plant. Live observations
-enter a second controller with no authority, clearance or endpoint. The
-installed conductor, bridge, camera and telemetry are independent of this code.
+**Offline and passive operation only.** Station owns the clock and decisions.
+Only the in-memory plant receives powered proposals in the supplied runs.
+The Station writer adapter is dormant. No physical configuration is supplied.
 
 ## From D5 to a witnessed lap
 
@@ -30,7 +28,12 @@ relative to the upper grid. It measures the registered stripe end separately.
 A missing grid cannot identify a car. Two clear exposures arm a return.
 A decreasing rear coordinate followed by a leftward zero crossing yields
 one interpolated exposure at print center. The camera is normally clear for
-most of a lap. A changed print, camera or panel requires fresh calibration.
+most of a lap. Use a clear pair after launch to distinguish a return from
+departure. In L29 the entering edge barely changed for 400 ms before
+regular advance. Keep the crossing armed through this ambiguity. Require
+resolved motion on that return before diagnosing a visible stall. The
+independent overload and unresolved-load limits still apply. A changed
+print, camera or panel requires fresh calibration.
 
 ## What the archives establish
 
@@ -77,59 +80,130 @@ lasted only about 122 ms. The Motor 06 derailment near +7.215 V and
 rebounded to 364 mA. These operator labels supply neither warning time nor
 a speed limit for a different motor.
 
-## Control contract and failure review
+## State at the control clock
 
-[Motion](../oasis_control/oasis_control/train/control.py) takes explicit
-seconds and a bounded sample per channel. It returns one unsigned D5
-proposal (forward only here), phase, cause and timestamps. Station runs
-Python in a separate process. ROS, OpenCV and storage have independent
-processes, depth-one subscriptions and nonblocking datagrams. Each tick
-drains at most 32 rows and selects newest source per channel. Skipped frames
-are disposable. The observer never uses a backlog as a reason to reissue an
-old decision. A slow writer can lose trace rows. Verification checks sequence,
-count and both decisions against the closed trace.
+[Motion](../oasis_control/oasis_control/train/control.py) uses explicit
+monotonic seconds. [Timeline](../oasis_control/oasis_control/train/estimate.py)
+retains exposure, receipt, completion and decision times. An ordered
+four-second window holds 80 nominal decisions and about 60 images, capped at
+100 of each. Accept up to 32 frames per tick. Replay the small optical
+window from a committed pose, including any late insertion. Duplicates
+have no weight. A disagreement at the same stamp invalidates that view.
+Overflow breaks correspondence. Beyond the window a recording can still
+be scored offline. A correction never rolls back a command or the clock.
+
+Every tick integrates local rear position and signed velocity from the
+last usable optical segment through the intervening requests, applied
+counts and rail readings. For each held segment, velocity approaches the
+count-specific speed exponentially. Integrate displacement as target
+speed × elapsed time minus time constant × velocity change. Correct speed
+by the measured fraction of nominal loaded voltage, bounded to ±10% while
+the taps settle. Each missing or unknown required response makes that
+projection unavailable. Outside view retain the last evidence, with
+conditional lap progress from elapsed time and qualified pace bounds.
+Absolute position, movement and hidden mechanical state can be unknown.
+
+Start the error radius at 2 mm. Add 25% of predicted travel, half the
+velocity sampling interval times accumulated speed change, command
+mismatch and a 40 ms coast spread times speed at zero. From rest include
+no breakaway. These empirical allowances carry no statistical coverage
+guarantee. The estimator cannot certify traction from current or voltage.
+
+### Independent approach checks
+
+[Approaches](../oasis_control/oasis_control/train/approaches.py) pairs the
+archived rear coordinate with the last prior demand and rail reading.
+Forecast from two resolved advances to later withheld positions, replaying
+the observed drive between them. This tests correction with known command
+history. It cannot predict the effect of a different command. For L37/43/46
+the largest rolling residual above 2 mm was 20.7% of predicted travel.
+Round up to 25%. The historical model uses 105 mm/s at 46 and 210–235 mm/s
+at 53–58, 0.5 s acceleration and 60 ms braking. The five observed approaches
+to zero at 46 have only 4–7 powered rear samples each. The last powered
+sample and first zero sample bracket the command change at frame resolution.
+
+| Held-out L47/48/65/67 endpoint | Pairs | Median / p95 / max absolute error, mm |
+|---|---:|---:|
+|Rolling, <150 ms|207|1.19 / 3.46 / 4.53|
+|Rolling, 150–350 ms|243|3.56 / 10.33 / 14.32|
+|Rolling, 350–600 ms|198|6.28 / 15.05 / 21.44|
+|Rolling, 600–1,000 ms|55|15.38 / 25.09 / 29.18|
+|Still at 46, through 267 ms|11|0.77 / 3.27 / 3.27|
+|From 46 through zero, up to 2 s|199|1.66 / 5.91 / 5.91|
+
+All 913 overlapping comparisons fit the radius. They are correlated.
+Only L47 and L48 contribute the low-speed holdout. Many later endpoints
+are stationary. There is no moving two-second validation. The largest
+rolling holdout horizon is 867 ms. The historical and synthetic models
+have separate speed and braking tables.
+
+For scoring, thin each measured pass and compare against its dense
+interpolated edge. In 225 held-out brackets of 500–800 ms the maximum
+shift was 35.4 ms, below one tick. In 28 wider brackets through 1 s it
+reached 52.7 ms. Keep the 800 ms limit for a clear sign change outside
+both noise bands. Velocity and near-zero trend still need ≤500 ms between
+corresponding points. These gaps refer to exposure separation, independent
+of delivery time. The L67 fixture gives identical nanosecond crossings for
+all six fixed delays and mixed, shuffled delivery with a duplicate.
+
+## Control contract and failure review
 
 | Maneuver | Evidence and consequence |
 |---|---|
-|Acquire or restart|Require authority, endpoint, surveyed forward clearance, confirmed zero rail and count for five nominal exposures (333 ms), plus a stationary covered panel. After witnessed departure, a supported unseen restart needs separate clearance. Keep direction, last pose, velocity, estimated coast, prior demand and response history. Never reverse.|
-|Launch|Require two advances above the 2 mm jitter band. First movement cannot taper torque. Keep the qualified start demand through the grade until a witnessed return. Charge stationary exposure only after measured response. A loaded failure gets one higher qualified count if available. Sustained high or quiet unseen load ends unresolved.|
-|Rolling|Track conditional elapsed lap fraction from the qualified time range. Loss of sight is normal. A missing crossing can cost a score without costing power. The test bound allows two slow circuits. No inference of a unique position, derailment or rest outside view.|
-|Approach and brake|After reference, reduce drive for the next approach. Reacquire the moving rear. Project delay plus one decision period and exponential coast. Stop on contradiction or when 2 mm plus age × speed bound exceeds tolerance. Require both electrical zero and covered rest inside the band.|
-|Interruption|A control lapse, missing endpoint, lost authority or expired required feedback gives zero. Reacquire at zero without discarding accepted stationary evidence. A manual takeover, E-stop, thermal alarm, overcurrent or confirmed mechanical incident latches a hold. Pickup suspicion never triggers an automatic reseat request.|
+|Stationary verification|A covered panel within 2 mm for 333 ms after confirmed electrical zero. Preserve it while zero remains uninterrupted.|
+|Breakaway|Require authority, endpoint, forward clearance, paired feeders and known applied output. Evaluate only after rail response. A loaded failure permits one higher qualified effort.|
+|Departure|Two resolved advances witness movement. Keep launch torque through the grade even if those images arrive late.|
+|Acceleration|Propagate the changed drive with inertia. Exclude transitions from steady laps.|
+|Cruise|Renew only on a new decision with independent electrical protection and clearance. No camera or controller heartbeat.|
+|Off-camera travel|Maintain conditional progress. A sustained abnormal load limits exposure even where the cause is unresolved.|
+|Return|Two clear views arm a decreasing rear crossing. Leaving a stationary covered mark does not count.|
+|Scoring|Finalize in exposure order four seconds behind the control clock. Split electrical aggregates at that edge. Skip unmeasured laps without stopping.|
+|Speed change|Confirm applied count and settled rail, then establish a new same-setting anchor. No mixed-drive credit.|
+|Approach|After the 55 reference, reserve four acceleration constants and panel travel before the earliest next pass. Select a slower qualified count if the projected stopping band is too wide.|
+|Braking|Require independent through clearance, an armed moving rear, two advances and settled approach drive. Project position now and coast to rest. Brake when the next tick would pass the goal and the full stop interval fits. Otherwise continue to a supported opportunity.|
+|Parking|Verify post-brake zero and covered rest inside tolerance. Hold at zero if unverified.|
+|Recovery|A lost endpoint, authority, required feedback or missed renewal gives zero. Require fresh zero and clearance, plus rest or a supported unseen restart after witnessed departure. Retain direction, drive history, pose and coast. Manual, E-stop, thermal, overcurrent and confirmed mechanical incidents latch. No automatic reverse or pickup reseat.|
 
-The 50 ms period follows Station's existing refresh. The [independent
-bridge](motor-pwm.md) requires fresh zero, advancing writer time, less
-than 100 ms through dispatch and continuity under 250 ms. The Uno watchdog
-uses 250 ms even inside a partial frame. In [simavr](../oasis_mcu/test/README.md)
-last rise was 249.8682 ms. No reset or bootloader behavior was tested.
-The plant models inhibition separately. A missing rail observation expires
-at one watchdog interval. Feeder pairs allow two 10 Hz periods plus a tick.
-A fresh image may use three 15 Hz periods plus two ticks for delivery.
-Queued, delayed, reordered and clock-invalid samples cannot replace current
-evidence. The differential response gate allows four 73.53 ms filter
-constants plus one watchdog interval. These are engineering budgets.
+The forward-only [motor adapter](../oasis_control/oasis_control/train/motor.py)
+runs inside the existing serialized StationInput owner. It requires an
+explicit set of qualified counts including launch, retry and both approach
+settings. It checks bin conversion and Station's voltage ceiling. At
+measured zero it establishes D4 and sends a fresh D5 zero. It checks
+monotonic decision age again at dispatch. A manual claim or E-stop releases
+the study before any subsequent command. An idle pad cannot claim it.
+No launch file, service, timer or shadow path selects this adapter.
 
-**Failure classes.** L67/L90/L97/L107/L109/L117 motivated latest-source
-selection. L87/L89/L110–112, R86 and L96 lose the separate supervision,
-wireless and shared-camera scheduling dependencies. R88/R93 no longer need
-repeated admissions. R46/R47, R76/R77 and L115/L116 motivated sustained drive
-and measured, cumulative recovery limits. L82, R81 and R85/R105 rule out
-location gates and instantaneous contact diagnoses. R106/R110 show why
-more torque cannot be an unconditional recovery. OS starvation, unnoticed
-pickup loss, a hidden jam at ordinary current and sudden rollover remain
-possible. A timeout limits exposure without diagnosing the cause.
+Station's refresh period is 50 ms. The [bridge](motor-pwm.md) requires a
+fresh zero, advancing writer time, under 100 ms to dispatch and continuity
+under 250 ms. The Uno watchdog covers partial frames. In
+[simavr](../oasis_mcu/test/README.md) the last rise was 249.8682 ms from
+final frame start. Rail feedback expires after one watchdog interval.
+Feeder pairs allow two 10 Hz periods plus a tick. The differential response
+gate allows four 73.53 ms filter constants plus one watchdog interval.
+
+**Failure classes.** L67/L107/L109/L117 motivated source-time replay.
+L90/L97 retain newest valid electrical inputs and independent expiry.
+L87/L89/L110–112, R86 and L96 motivated isolated control and removal of
+supervision, wireless and camera renewal dependencies. R88/R93 motivated
+retaining rest evidence. R46/R47, R76/R77 and L115/L116 motivated sustained
+drive and cumulative retry limits. L82, R81 and R85/R105 rule out location
+gates and instantaneous contact diagnoses. R106/R110 show why more torque
+cannot be unconditional. OS starvation, unseen pickup loss, hidden jams
+at ordinary current and sudden rollover remain possible.
 
 ## Motor 01 and cost
 
 [Study](../oasis_control/oasis_control/train/motor01.py) accepts only a
 supplied ladder. Three matched same-direction crossings produce two
-consecutive laps. Demand changes, interrupted output, unresolved response
-and contradictory frames break the chain. The first settled crossing anchors
-a new window. The slowest qualified time must be less than twice the fastest
+consecutive laps. Demand changes, interrupted output and unresolved response
+break the chain. Ambiguous edges earn no credit. The first settled crossing
+anchors a new window. The slowest qualified time must be less than twice the fastest
 to reject doubled intervals. Continue while both measured laps leave room for
 their spread, peak load stays in bounds, mean time improves and exceeds
 20 s, and a higher qualified count exists. Run a lower setting before an
-independent repeat of the fastest clean pair, then 55 and parking.
+independent repeat of the fastest clean pair, then 55 and parking. The
+controller keeps two laps and a count even if missing every third crossing
+prevents progression indefinitely. Only offline reporting keeps all laps.
 
 Only [simulation](../oasis_control/oasis_control/train/simulate.py) supplies
 limits. The 6.4 m route, drag, 0.5 s acceleration, 120 ms braking time,
@@ -141,65 +215,109 @@ These values do not establish safe energy, temperature or speed.
 
 | Simulation | PWM pairs in order | Elapsed / driving / zero s | Returns / launches | Laps/h | Avoidable stops/lap | Rest mm |
 |---|---|---|---|---:|---:|---:|
-|Clean|59, 64, 68, 72, 75, 72, 75, 55|749.2 / 748.2 / 1.0|1/1|76.88|0|56.58|
-|Faults|same, all 16 laps scored|948.1 / 945.1 / 3.0|3/4|60.75|0.125|54.30|
+|Clean|59, 64, 68, 72, 75, 72, 75, 55|736.60 / 735.60 / 1.00|1/1|78.20|0|56.57|
+|Faults|same, 16 scored laps|894.85 / 891.85 / 3.00|3/4|64.37|0.125|56.49|
 
-The simulation integrates proposed drive time up to the watchdog cutoff.
-The fault run recovered three times. Detection / zero-to-witnessed-motion /
-interruption-to-return took 3.10 / 0.50 / 38.10 s for loaded start,
-0.25 / 19.65 / 20.50 s for rail loss and 0.30 / 9.25 / 9.90 s for a freeze.
-Off-camera movement can precede its witness. Costs to resumed progress
-were 38.1 physical and 30.4 software seconds, excluding subsequent lost
-scoring opportunities. Acquisition took 0.35 s. No manual or Codex events
-were injected. These counters require explicit events. Fastest simulated
-pair at 75 was about 20.14 s per lap. No physical speed above 57 is qualified.
+The plant integrates proposed drive time up to watchdog cutoff. Detection /
+zero-to-witnessed-motion / interruption-to-return took 3.10 / 0.50 / 42.10 s
+for loaded start, 0.25 / 19.35 / 24.20 s for rail loss and 0.30 / 8.70 /
+13.30 s for a freeze. Motion can precede its witness. Resumed progress
+cost 42.1 physical and 37.5 software seconds, excluding lost scores.
+Acquisition took 0.35 s. No manual or Codex events were injected in these
+runs. The fastest simulated pair was 20.137 s at 75. The 20 s target remains
+open. The adapter test completes the variable-delay study through the
+existing StationManager and MotorWindow using in-memory publisher doubles.
 
-## Station measurements, December 18
+### Delivery trials
 
-Detached on Station (Pi 4, Lyrical, Fast DDS). The separate deployment
-changed during this task. Bridge and control went from inactive to active,
-still disabled at boot. Neither was operated by this test. Both runs below
-used local raw 640×480 RGB, CameraInfo, paired meters and optional
-`traction_voltage`. All 2,153 received rail publications read zero.
-This cannot establish electrical isolation. No live proposal was nonzero.
-Station and far medians were about 118 and 52 mA. The stationary rear
-estimate was about 66 mm. The load run added delayed processing, depth-one
-callback replacement, a camera process restart and fsync per trace row.
+[Trials](../oasis_control/oasis_control/train/delays.py) sample the plant
+at 20 Hz with nominal 15 Hz exposures or repeated measured intervals and
+source ages. All 21 schedules parked. The zero-delay comparison takes
+736.65 s. The synthetic crawl at 38 gives 16 mm/s and costs about 130 s
+versus the faster approach at 46. Its ability to sustain motion on this
+route remains unproven. The target rear position is +50 ±15 mm. Repeating
+a short trace can synchronize with lap timing. These time costs apply to the sampled scenarios.
 
-| ms, median / p95 / p99 / max | Baseline 60 s | Load 120 s |
+| Delivery | Extra s | Scored / excluded | Max lap error ms | p95 position error / radius mm | Signed rest error mm |
+|---|---:|---:|---:|---:|---:|
+|100 ms|130.40|16 / 0|0.33|1.14 / 14.12|0.52|
+|250 ms|130.85|16 / 0|0.35|3.02 / 23.82|0.98|
+|500 ms|131.10|16 / 0|0.35|5.94 / 42.40|0.88|
+|750 ms|131.65|16 / 0|0.33|8.23 / 48.15|0.52|
+|1 s|132.25|16 / 0|0.35|9.09 / 54.50|0.47|
+|2 s|134.25|16 / 0|0.35|5.24 / 143.75|0.47|
+|100 ms–2 s changing every 11 frames|130.70|16 / 0|0.33|5.04 / 31.09|0.52|
+|One-second batches|131.35|16 / 0|0.35|5.73 / 40.97|0.98|
+|Reordered|130.55|16 / 0|0.35|1.54 / 17.87|0.53|
+|Every fourth frame dropped|130.90|16 / 0|0.44|3.33 / 26.24|0.47|
+|Worker absent 35–85 s|209.85|16 / 0|0.35|2.97 / 23.63|0.76|
+|First parking pass hidden for 20 s|537.90|16 / 0|0.35|3.01 / 23.82|0.98|
+|Variable with three injected faults|289.15|16 / 1|0.27|8.74 / 35.33|1.09|
+|Station 60 s baseline|130.75|16 / 0|2.36|2.80 / 22.20|0.56|
+|Station 105 s compilation A|4,146.45|25 / 33|7.74|7.39 / 35.85|−6.65|
+|Station 105 s compilation B|2,803.15|26 / 25|9.70|7.49 / 42.40|0.55|
+
+The four earlier Station traces cost 131–367 extra seconds. There were
+zero camera-induced stops. Only the injected feedback loss and freeze
+counted as avoidable interruptions. All three faults recovered. Truth
+uses unwrapped plant distance. No accepted lap differed by a full tick.
+Position statistics require both a projection and a visible powered
+ground-truth point. At two seconds only 75 such points survive, versus
+546 at 100 ms. No simulated error exceeded its radius in those comparisons.
+The zero-delay rest error was +7.16 mm. None of this qualifies hardware.
+
+## Passive Station measurements, December 18
+
+Pi 4, Lyrical, Fast DDS, local raw RGB and CameraInfo, paired meters
+and optional rail publications. The Python decision process uses
+nonblocking datagrams and skips missed periods. Camera, electrical ROS
+callbacks and recording run separately. At most 32 rows enter per cycle.
+Backpressure can discard work. Sequence verification detects trace loss.
+The observer has no motor client. It supplies no authority, clearance,
+endpoint or count. A separate in-memory plant sees variable delay in
+stress runs. The deployed checkout stayed at `87c5e03b` with split
+drivers, bridge and control already running. No service was changed.
+
+The detached 60 s baseline and 105 s load B returned 1,201 / 2,100 cycles,
+433 / 228 poses and 569 / 984 pairs. All 1,956 rail publications and all
+live PWM proposals were zero. This cannot establish electrical isolation.
+The rear was near 66 mm. Load added two repeating C++ compilations,
+fsync per row, camera delays and worker restart. The simulated stream
+reordered 298 views. No recording rows were lost. Dispatch here ends
+at the synthetic sink. It excludes DDS-to-serial delivery.
+
+| ms, median / p95 / p99 / max | Baseline | Load B |
 |---|---|---|
-|Simulated renewal interval|49.99 / 51.84 / 53.25 / 58.39|49.99 / 51.86 / 53.26 / 64.56|
-|Wake lateness|0.12 / 2.03 / 3.57 / 8.84|0.12 / 1.79 / 3.24 / 11.12|
-|Cycle work|0.86 / 2.57 / 4.03 / 6.37|0.84 / 2.60 / 4.43 / 9.23|
-|Work wall less thread CPU|0.00 / 1.37 / 2.75 / 4.54|0.00 / 1.37 / 3.03 / 8.52|
-|Through simulated dispatch|0.57 / 1.52 / 2.68 / 5.43|0.57 / 1.46 / 2.85 / 9.00|
-|Exposure age|156 / 187 / 204 / 236|167 / 471 / 558 / 663|
-|Camera DDS to callback|6.6 / 11.1 / 13.2 / 25.1|7.5 / 82.8 / 169 / 236|
-|Pair age|40 / 42 / 44 / 90|47 / 48 / 50 / 99|
-|Rail publication age|33 / 51 / 53 / 65|27 / 51 / 55 / 102|
+|Simulated renewal interval|50.01 / 52.46 / 54.44 / 56.55|50.03 / 56.65 / 60.68 / 70.64|
+|Wake lateness|0.13 / 1.74 / 3.37 / 7.79|1.07 / 6.08 / 9.46 / 15.82|
+|Cycle work|1.55 / 4.25 / 5.66 / 8.00|2.82 / 9.50 / 13.80 / 21.34|
+|Work wall less thread CPU|0.00 / 2.28 / 3.64 / 5.69|1.44 / 7.68 / 11.93 / 19.07|
+|Through simulated dispatch|1.23 / 3.36 / 4.97 / 7.67|1.22 / 6.29 / 9.17 / 15.91|
+|Exposure age|158 / 179 / 194 / 210|370 / 781 / 997 / 1,166|
+|Camera DDS to callback|6.65 / 11.27 / 13.77 / 19.67|20.53 / 149.31 / 326.68 / 501.67|
+|Pair age|37 / 38 / 41 / 92|69 / 74 / 108 / 121|
+|Rail publication age|27 / 51 / 54 / 60|31 / 62 / 71 / 158|
 
-All 1,201 and 2,401 cycles replayed, with 403/722 poses and 573/1,172
-pairs. Worst renewal margin was 185.44 ms. The final packaged 60 s stress
-repeat also replayed on Station and Mac (1,201 cycles, 344 poses, 571 pairs,
-702 voltage publications, 59.68 ms maximum renewal interval). A separate
-45 s stress run overlapped a Mac build of the Uno application and simulator.
-All 901 rows replayed, with a 56.45 ms maximum renewal interval. The first
-full-grid detector took 580 ms median versus 25.6 ms baseline for registered
-sampling. Work minus thread CPU includes preemption and waiting. These
-measurements exclude physical DDS-to-serial dispatch. No real-time guarantee
-or controlled network-delay test follows. Normal execution uses local data.
+Load A overlapped the Mac Uno simulator build, with 2,100 cycles and
+65.33 ms worst renewal. All 5,401 rows replayed on both hosts, including
+with the revised scoring logic. The worst observed simulated renewal
+margin was 179.36 ms. Wall less thread CPU includes preemption and waiting.
+SSH ended after dispatch. The Mac remained online. There was no deliberate
+network partition or real-time guarantee. The earlier 156–663 ms ages
+and the larger compilation tail are normal inputs. Load B is retained as
+exposure spacing and age in `oasis_control/test/train/delivery.json`. Its 26 scores
+include isolated laps that could not form a consecutive pair.
 
-**Before power.** Physical docking fails the test envelope at typical live
-age. With ±15 mm tolerance, 2 mm noise and 360 mm/s bound, only 36 ms
-remain for age. Measure speed-specific braking, tracking through moving
-approaches and uncertainty before changing that bound. Validate forward
-clearance, grade starts, rolling load, safe current-duration and thermal
-limits, pickup discrimination and mechanical containment independently.
-No camera-free stall sensor or reverse maneuver is qualified. A future
-isolated hardware adapter must establish applied output and fresh feedback,
-honor the existing neutral/manual and E-stop path, and verify deployed
-watchdog, writer, direction and reset behavior with traction physically
-isolated. No part of this study authorizes that change.
+**Before power.** Independently establish applied D5 and direction,
+feedback timestamps, containment, clearance, thermal limits and the
+deployed watchdog and manual handoff with traction physically isolated.
+There is no count acknowledgment today. A duty request cannot fill that
+field. Qualify grade starts, slow rolling and a missed pass under load,
+then braking distributions at the actual approach settings, with
+independent moving observations through the intended prediction horizons.
+Verify pickup discrimination and failure protection. No camera-free stall
+sensor, reverse maneuver or Motor 01 speed above 57 is qualified. The high-speed
+ladder, parking tolerance and crawl are simulation inputs only.
 
 ## Reproduce
 
@@ -225,6 +343,10 @@ d="$HOME/Datasets/Train"
 python -m oasis_control.train.history "$d" \
   "$d"/studies/train-phase2e5/{l09,l22,l23,l29,l37,l43,l46,l47,l48,l65,l67,l82,l97,r46,r47,r106}/data/sessions/* \
   "$d"/sessions/*{b8a6b7fd,0d3a7da3}*
+e="$d/studies/train-phase2e5"
+python -m oasis_control.train.approaches "$e"/{l37,l43,l46}/data/sessions/* --save "$a/fit.json"
+python -m oasis_control.train.approaches "$e"/{l47,l48,l65,l67}/data/sessions/* --save "$a/test.json"
+python -m oasis_control.train.delays > "$a/cases.jsonl"
 ```
 
 A simulation journal records inputs, decisions and plant state per tick.
@@ -232,11 +354,11 @@ Resume replays from the beginning and adds explicit virtual downtime.
 Deployment still needs durable restart validation outside simulation.
 The [firmware simulator](../oasis_mcu/test/README.md) is a separate build.
 
-For a detached passive repeat from the Mac use a fresh run name in place
-of `review` on subsequent runs. The destination is outside the deployment.
-The system NumPy path matches Station's OpenCV ABI. SSH returns after dispatch.
-Inspect the matching JSON summary, JSONL trace and verified row count under
-`~/.local/state/oasis/train-shadow/review` on Station.
+For a detached passive repeat from the Mac use a fresh run directory.
+This stages a source snapshot outside the deployed checkout. The two
+compiler loops are test load. They can be omitted for observation only.
+The system NumPy path matches Station's OpenCV ABI. Both shells run
+under the fleet command wrapper.
 
 ```bash
 (
@@ -251,17 +373,40 @@ cp -R oasis_perception_py/oasis_perception/{motion,__init__.py} "$s/oasis_percep
 cp "$d/train-phase2e5/caml120/"{intrinsics,registration}.json "$s/cal/"
 cp "$d/train-phase2e5/current25.jpg" "$s/cal/full.jpg"
 cp "$d/train-missions/vision/anchor.jpg" "$s/cal/tilted.jpg"
-rsync -a --rsync-path='.local/bin/oasis-agent-run --emoji 🚉 --label TrainShadow rsync' --exclude=__pycache__ "$s/" oasis-station:.local/state/oasis/train-shadow/review/
+rsync -a --rsync-path='.local/bin/oasis-agent-run --emoji 🚉 --label TrainShadow rsync' --exclude=__pycache__ "$s/" oasis-station:.local/state/oasis/train-delay-repeat/
 )
 run=$(cat <<'END'
 export PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp FASTDDS_DEFAULT_PROFILES_FILE=/etc/oasis/fastdds-registration-only.xml ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 source ~/Documents/oasis/ros-ws/oasis-lyrical/install/setup.bash
 export PYTHONPATH="/usr/lib/python3/dist-packages:$PYTHONPATH"
-cd ~/.local/state/oasis/train-shadow/review
+cd ~/.local/state/oasis/train-delay-repeat || exit 1
 export PYTHONPATH="$PWD:$PYTHONPATH" PYTHONDONTWRITEBYTECODE=1 ROS_LOG_DIR="$PWD/roslog"
-python3 -m oasis_control.nodes.train_shadow review.jsonl cal --seconds 60 --stress > review.json &&
-python3 -m oasis_control.nodes.train_shadow review.jsonl --verify > verified.txt
+python3 -m oasis_control.nodes.train_shadow base.jsonl cal --seconds 60 > base.json &&
+python3 -m oasis_control.nodes.train_shadow base.jsonl --verify > base.txt
+scratch=$(mktemp -d) || exit 1
+echo "#include <regex>" > "$scratch/load.cpp"
+echo "bool match(std::string s){return std::regex_match(s,std::regex(\"[0-9]+\"));}" >> "$scratch/load.cpp"
+until_s=$((SECONDS+92))
+for k in 1 2
+do
+ (while ((SECONDS<until_s)); do c++ -O2 -c "$scratch/load.cpp" -o "$scratch/$k.o" || break; echo "$SECONDS"; done) > "build-$k.log" 2>&1 &
+done
+python3 -m oasis_control.nodes.train_shadow stress.jsonl cal --seconds 105 --stress > stress.json &&
+python3 -m oasis_control.nodes.train_shadow stress.jsonl --verify > verified.txt
+wait
+rm -rf "$scratch"
 END
 )
-ssh oasis-station "~/.local/bin/oasis-agent-run --emoji 🚉 --label TrainShadow --detach review bash -c '$run'"
+ssh oasis-station "~/.local/bin/oasis-agent-run --emoji 🚉 --label TrainShadow --detach station-delay bash -c '$run'"
+```
+
+After both detached summaries and verified counts appear, fetch the
+closed traces. Run in the same prepared Mac environment.
+
+```bash
+rsync -a --rsync-path='.local/bin/oasis-agent-run --emoji 🚉 --label TrainShadow rsync' --include='*.json*' --include='*.log' --include='*.txt' --exclude='*' oasis-station:.local/state/oasis/train-delay-repeat/ "$a/"
+for k in base stress; do
+  python -m oasis_control.nodes.train_shadow "$a/$k.jsonl" --verify
+done
+python -m oasis_control.train.delays "$a"/{base,stress}.jsonl
 ```

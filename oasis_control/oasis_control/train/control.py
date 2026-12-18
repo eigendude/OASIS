@@ -184,7 +184,11 @@ class Motion:
             self.timeline.dropped += max(0, len(frames) + 1 - BATCH)
             frames = frames[1 - BATCH :] + (i.view,)
         self.crossing = self.timeline.update(response, frames, self.limits.model)
-        if self.crossing is not None and self.crossing < self.started:
+        # A pre-launch clear pair cannot turn departure into a return
+        if (
+            self.crossing is not None
+            and self.timeline.committed.crossed_from < self.started
+        ):
             self.crossing = None
         if self.fresh_rail and i.rail:
             r: Rail = i.rail.value
@@ -301,7 +305,7 @@ class Motion:
             self.departed = True
         # Charge the retry until an observed return, independently of
         # the additional holdback for ordering and scoring the interval
-        if p.crossed >= self.started:
+        if p.crossed_from >= self.started:
             self.retry = False
         if self.phase == "launch":
             # Hold loaded drive until a witnessed return, including the grade
@@ -312,7 +316,12 @@ class Motion:
         # Sustained electrical anomalies outside the view cannot identify a
         # stall. Bound exposure without demanding any particular spatial share
         still: bool = (
-            self.applied is not None and p.still() and p.time >= self.applied + REST
+            self.applied is not None
+            and p.still()
+            and p.time >= self.applied + REST
+            # A newly occluded edge can stay fixed until the rear enters
+            # the frame. Require correspondence before diagnosing a stall
+            and (p.armed_at < self.started or p.forward >= p.armed_at)
         )
         if self.applied is not None and (
             not feed.loaded() or max(feed.station, feed.far) >= l.suspect_a
@@ -377,6 +386,7 @@ class Motion:
         if (
             state
             and p.armed
+            and p.armed_at >= self.started
             and p.advances >= 2
             and state.v < 0
             and self.pwm == count

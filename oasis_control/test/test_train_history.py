@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
 from oasis_control.train.control import Motion
 from oasis_control.train.delays import DELAYS
@@ -25,8 +26,10 @@ from oasis_control.train.estimate import Timeline
 from oasis_control.train.history import Exposure
 from oasis_control.train.history import crossings
 from oasis_control.train.observations import Feed
+from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
+from oasis_control.train.simulate import Plant
 from oasis_control.train.simulate import experiment
 
 
@@ -62,6 +65,48 @@ def test_same_exposures_same_lap(delay: float | None) -> None:
     assert q.duplicates == 1
     assert q.reordered or delay is not None
     assert len(edges) == 2 and edges == crossings(frames)
+
+
+def test_covered_entry_preserves_return_without_claiming_a_stall() -> None:
+    frames, _ = load("ddda1b91")
+    edges: list[int] = crossings(frames)
+    assert len(edges) == 5
+    assert [(b - a) / 1e9 for a, b in zip(edges, edges[1:])] == pytest.approx(
+        [49.018797, 48.687741, 48.864391, 46.919195]
+    )
+    # Replay just the slow-to-resolve entry under simulated rolling load
+    m: Motion = experiment().motion
+    m.phase = "rolling"
+    m.pwm = 53
+    m.departed = True
+    for f in frames:
+        if abs(f.ns - edges[2]) > 2e9:
+            continue
+        t: float = (f.ns - edges[2]) / 1e9 + 3
+        i: Inputs = Inputs(
+            t,
+            Sample(t, t, t, Rail(53, 2.32)),
+            Sample(t, t, t, Feed(0.09, 0.11)),
+            Sample(t, t, t, View(f.rear, f.clear)),
+            True,
+            True,
+            True,
+        )
+        assert m.step(i, 53).pwm == 53
+
+
+def test_clear_before_launch_cannot_score_departure() -> None:
+    m: Motion = experiment().motion
+    plant: Plant = Plant()
+    for n in range(140):
+        t: float = n * 0.05
+        i: Inputs = plant.advance(t)
+        if n < 2:
+            i = replace(i, view=Sample(t, t, t, View(None, True)))
+        d: Decision = m.step(i, 59)
+        plant.write(t, d.pwm)
+        assert d.crossing is None
+    assert m.departed and m.phase == "launch"
 
 
 def test_flying_and_queued_exposures() -> None:
