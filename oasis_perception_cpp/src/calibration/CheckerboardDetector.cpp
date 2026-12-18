@@ -70,8 +70,7 @@ bool BentLine(cv::Point2d before, cv::Point2d center, cv::Point2d after)
 bool GridConsistent(const cv::Size& grid,
                     const std::vector<cv::Point2f>& corners,
                     const std::vector<cv::Point2f>& ideal,
-                    const cv::Mat& homography,
-                    bool strict)
+                    const cv::Mat& homography)
 {
   // Station clear-board residuals stayed below 0.09 square. Even one
   // displaced corner matters, so do not average it away or use RANSAC.
@@ -90,9 +89,6 @@ bool GridConsistent(const cv::Size& grid,
       const double error = cv::norm(corners[i] - projected[i]);
       if (!std::isfinite(pitch) || pitch <= 0 || !(error <= maxFraction * pitch))
         return false;
-
-      if (!strict)
-        continue;
 
       // A covered outer corner has no neighbors on its far side. Its
       // fitted position can pass even when one side of the adjoining cell
@@ -128,8 +124,7 @@ bool GridConsistent(const cv::Size& grid,
 // brightness threshold. Either polarity and either corner order are valid.
 bool CellsVisible(const cv::Mat& gray,
                   const cv::Size& grid,
-                  const std::vector<cv::Point2f>& corners,
-                  bool strict)
+                  const std::vector<cv::Point2f>& corners)
 {
   if (grid.width < 2 || grid.height < 2 || corners.size() != static_cast<size_t>(grid.area()))
     return false;
@@ -142,7 +137,7 @@ bool CellsVisible(const cv::Mat& gray,
 
   const cv::Mat homography = cv::findHomography(ideal, corners);
   if (homography.empty() || !cv::checkRange(homography) ||
-      !GridConsistent(grid, corners, ideal, homography, strict))
+      !GridConsistent(grid, corners, ideal, homography))
     return false;
 
   const cv::Size size{(grid.width + 1) * cell, (grid.height + 1) * cell};
@@ -225,12 +220,8 @@ CheckerboardDetector::CheckerboardDetector(CheckerboardDetectorOptions options) 
 CheckerboardDetection CheckerboardDetector::Detect(const cv::Mat& grayImage) const
 {
   CheckerboardDetection detection{};
-  if (grayImage.empty() || grayImage.type() != CV_8UC1 ||
-      (m_options.checkCells && !cv::hasNonZero(grayImage != grayImage.at<uchar>(0, 0))))
-  {
-    detection.valid = false;
+  if (grayImage.empty() || grayImage.type() != CV_8UC1)
     return detection;
-  }
 
   const cv::Size patternSize{m_options.checkerboardWidth, m_options.checkerboardHeight};
 
@@ -285,16 +276,12 @@ CheckerboardDetection CheckerboardDetector::Detect(const cv::Mat& grayImage) con
       cv::resize(background, background, grayImage.size());
       cv::divide(grayImage, background, corrected, MEAN_LEVEL);
     }
-    if (!CellsVisible(corrected.empty() ? grayImage : corrected, patternSize, detection.corners,
-                      m_options.strictGrid))
+    if (!CellsVisible(corrected.empty() ? grayImage : corrected, patternSize, detection.corners))
     {
-      detection.valid = false;
       detection.found = false;
       detection.corners.clear();
     }
   }
-  if (!detection.found)
-    detection.corners.clear();
   return detection;
 }
 } // namespace CALIBRATION

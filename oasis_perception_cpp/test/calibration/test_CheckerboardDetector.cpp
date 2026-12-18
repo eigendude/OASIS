@@ -246,7 +246,6 @@ TEST(CheckerboardDetector, RejectWarpedGridEvenWhenAllSquaresAlternate)
     options.checkCells = false;
     ASSERT_TRUE(CheckerboardDetector{options}.Detect(bent).found);
     options.checkCells = true;
-    options.strictGrid = true;
     const CheckerboardDetection result = CheckerboardDetector{options}.Detect(bent);
     EXPECT_FALSE(result.found);
     EXPECT_TRUE(result.corners.empty());
@@ -273,7 +272,6 @@ TEST(CheckerboardDetector, RejectSkewBetweenAdjacentOuterCorners)
   options.checkCells = false;
   ASSERT_TRUE(CheckerboardDetector{options}.Detect(bent).found);
   options.checkCells = true;
-  options.strictGrid = true;
   EXPECT_FALSE(CheckerboardDetector{options}.Detect(bent).found);
 }
 

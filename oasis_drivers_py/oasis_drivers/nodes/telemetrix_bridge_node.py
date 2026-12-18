@@ -554,8 +554,6 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
     def stop(self) -> None:
         """Stop the bridge and cleanup ROS resources"""
         self._stopping.set()
-        # Finish admitted writes before queuing the final zero.
-        self._command_gate.defer_commands()
         failed_count: int = self._command_gate.fail_deferred(
             RuntimeError("Telemetrix bridge stopped before command execution")
         )
@@ -631,19 +629,13 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         duty_cycle: float = msg.duty_cycle
         deadline_ns: Optional[int] = None
         if digital_pin == self._reset_pwm_pin:
-            # Telemetrix scales to ten bits but the Uno motor accepts one byte.
-            # Reject out-of-range requests before queueing a serial write.
-            if not 0.0 <= duty_cycle < 256 / TelemetrixBridge.PWM_MAX:
-                self._motor_window.restored(time.time_ns())
-                duty_cycle = 0.0
-            else:
-                deadline_ns = self._motor_window.admit(
-                    duty_cycle,
-                    writer_id(info.get("publisher_gid")),
-                    info.get("source_timestamp", 0),
-                    time.time_ns(),
-                    time.monotonic_ns(),
-                )
+            deadline_ns = self._motor_window.admit(
+                duty_cycle,
+                writer_id(info.get("publisher_gid")),
+                info["source_timestamp"],
+                time.time_ns(),
+                time.monotonic_ns(),
+            )
             if duty_cycle != 0.0 and deadline_ns is None:
                 return
 
@@ -1131,7 +1123,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         analog_pins: List[int] = request.analog_pins
         digital_pins: List[int] = request.digital_pins
         pwm_pins: List[int] = request.pwm_pins
-        if self._reset_pwm_pin in pwm_pins or self._reset_pwm_pin in digital_pins:
+        if self._reset_pwm_pin in pwm_pins:
             return response
 
         if effect_kind not in (EffectKindMsg.HELIPAD, EffectKindMsg.LED_THRUSTER):

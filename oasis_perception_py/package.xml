@@ -14,21 +14,17 @@
   <!-- We don't want Colcon to block building this package for runtime dependencies -->
   <!--<exec_depend>oasis_drivers_py</exec_depend>-->
   <!--<exec_depend>oasis_home</exec_depend>-->
+  <!--<exec_depend>oasis_msgs</exec_depend>-->
   <!--<exec_depend>oasis_perception_cpp</exec_depend>-->
 
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>apriltag_ros</exec_depend>
   <exec_depend>camera_calibration</exec_depend>
-  <exec_depend>flac</exec_depend>
-  <exec_depend>ffmpeg</exec_depend>
   <exec_depend>ffmpeg_image_transport</exec_depend>
   <exec_depend>image_transport</exec_depend>
   <exec_depend>image_transport_py</exec_depend>
   <exec_depend>message_filters</exec_depend>
-  <exec_depend>oasis_msgs</exec_depend>
-  <exec_depend>std_msgs</exec_depend>
   <exec_depend>rosidl_runtime_py</exec_depend>
-  <exec_depend>python3-pil</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>

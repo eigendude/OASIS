@@ -10,7 +10,6 @@
 
 #include "calibration/CheckerboardDetector.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <exception>
 #include <string>
@@ -256,7 +255,6 @@ CheckerboardDetectorNode::CheckerboardDetectorNode(rclcpp::Node& node)
   m_node.declare_parameter<std::string>(IMAGE_TRANSPORT_PARAMETER.data(),
                                         DEFAULT_IMAGE_TRANSPORT.data());
   m_node.declare_parameter<bool>(PUBLISH_DEBUG_IMAGE_PARAMETER.data(), DEFAULT_PUBLISH_DEBUG_IMAGE);
-  m_node.declare_parameter<bool>("strict_grid", false);
   m_node.declare_parameter<bool>(CHECK_CELLS_PARAMETER.data(), false);
   m_node.declare_parameter<bool>(CORRECT_SHADING_PARAMETER.data(), false);
   m_node.declare_parameter<bool>(USE_SB_DETECTOR_PARAMETER.data(), DEFAULT_USE_SB_DETECTOR);
@@ -298,7 +296,6 @@ bool CheckerboardDetectorNode::Initialize()
 
   options.checkerboardWidth = static_cast<int>(checkerboardWidth);
   options.checkerboardHeight = static_cast<int>(checkerboardHeight);
-  m_node.get_parameter("strict_grid", options.strictGrid);
   m_node.get_parameter(CHECK_CELLS_PARAMETER.data(), options.checkCells);
   m_node.get_parameter(CORRECT_SHADING_PARAMETER.data(), options.correctShading);
   m_node.get_parameter(USE_SB_DETECTOR_PARAMETER.data(), options.useSbDetector);
@@ -378,8 +375,6 @@ void CheckerboardDetectorNode::Deinitialize()
   m_resultPublisher.reset();
   m_detector.reset();
   m_frameCount = 0;
-  m_lastStamp = 0;
-  m_pendingMiss = false;
 }
 
 void CheckerboardDetectorNode::OnImage(const sensor_msgs::msg::Image::ConstSharedPtr& imageMsg)
@@ -486,8 +481,7 @@ void CheckerboardDetectorNode::PublishResult(const sensor_msgs::msg::Image& imag
 {
   try
   {
-    if (detection && detection->valid && (!m_detector || !m_detector->Options().checkCells))
-      m_statusCallback(detection->found);
+    m_statusCallback(detection && detection->found);
   }
   catch (const std::exception& e)
   {
@@ -508,16 +502,12 @@ void CheckerboardDetectorNode::PublishResult(const sensor_msgs::msg::Image& imag
     result.image_height = image.height;
     result.pattern_width = options.checkerboardWidth;
     result.pattern_height = options.checkerboardHeight;
-    result.valid = detection && detection->valid;
-    if (result.valid && detection->found)
+    result.valid = detection != nullptr;
+    if (detection && detection->found)
     {
       const std::size_t count =
           static_cast<std::size_t>(result.pattern_width) * result.pattern_height;
-      result.valid =
-          detection->corners.size() == count &&
-          std::all_of(
-              detection->corners.begin(), detection->corners.end(), [&](const auto& pt)
-              { return pt.x >= 0 && pt.x < image.width && pt.y >= 0 && pt.y < image.height; });
+      result.valid = detection->corners.size() == count;
       result.found = result.valid;
       if (result.found)
       {
@@ -530,18 +520,6 @@ void CheckerboardDetectorNode::PublishResult(const sensor_msgs::msg::Image& imag
       }
     }
     m_resultPublisher->publish(result);
-    if (options.checkCells)
-    {
-      const auto stamp = rclcpp::Time(image.header.stamp).nanoseconds();
-      if (stamp <= m_lastStamp)
-        return;
-      m_lastStamp = stamp;
-      // The park consumer treats a falling edge as a crossing.
-      // Require consecutive misses on distinct exposures.
-      if (result.valid && (result.found || m_pendingMiss))
-        m_statusCallback(result.found);
-      m_pendingMiss = result.valid && !result.found;
-    }
   }
   catch (const std::exception& e)
   {

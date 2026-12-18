@@ -21,7 +21,6 @@ import numpy as np
 from oasis_perception.acoustics.recording import NS
 from oasis_perception.acoustics.recording import RATE
 from oasis_perception.acoustics.recording import Segment
-from oasis_perception.acoustics.telemetry import Environment
 from oasis_perception.acoustics.telemetry import Row
 from oasis_perception.acoustics.telemetry import Telemetry
 
@@ -165,10 +164,8 @@ def analyze(
     samples: Path | None = None,
 ) -> tuple[list[Row], np.ndarray]:
     telemetry: Telemetry = Telemetry(samples or session / "samples.jsonl")
-    path: Path = session / "manifest.yaml"
-    manifest: Row = json.loads(path.read_text()) if path.exists() else {}
-    motors: list[str] = manifest.get("metadata", {}).get("motor_ids") or []
-    air: Environment = Environment(session)
+    manifest: Row = json.loads((session / "manifest.yaml").read_text())
+    motors: list[str] = manifest["metadata"].get("motor_ids") or []
     rows: list[Row] = []
     spectra: list[np.ndarray] = []
     for segment in segments:
@@ -177,7 +174,6 @@ def analyze(
             stamp: int = segment.stamp(i + SIZE // 2)
             row, spectrum = features(segment.samples[i : i + SIZE])
             row.update(telemetry.at(stamp))
-            row.update(air.at(stamp))
             row.update(
                 stamp_ns=stamp,
                 first_frame=segment.first + i,

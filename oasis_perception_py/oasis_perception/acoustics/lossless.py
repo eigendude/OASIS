@@ -12,11 +12,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
 import shutil
 import subprocess
-import tempfile
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +28,8 @@ RATE: int = 48000
 PCM: str = "audio.pcm"
 FLAC: str = "audio.flac"
 RECEIPT: str = "audio.flac.json"
-# FFmpeg can also read existing archives on hosts without the FLAC CLI.
-NATIVE: str | None = shutil.which("flac")
+# Use the native encoder on macOS and preserve standalone Station installs
+NATIVE: str | None = shutil.which("flac") if sys.platform == "darwin" else None
 RAW: tuple[str, ...] = ("--force-raw-format", "--endian=little", "--sign=signed")
 FFMPEG: tuple[str, ...] = ("ffmpeg", "-nostdin", "-v", "error", "-xerror")
 
@@ -105,13 +108,6 @@ def read(folder: Path) -> bytes:
     receipt: Path = folder / RECEIPT
     if path.name == FLAC and receipt.exists():
         row: dict[str, Any] = json.loads(receipt.read_text())
-        for key, name in (
-            ("metadata_sha256", "audio.json"),
-            ("index_sha256", "audio.jsonl"),
-            ("flac_sha256", FLAC),
-        ):
-            if key in row and digest(folder / name) != row[key]:
-                raise ValueError(f"Changed recording file {name}")
         if (
             row["pcm_bytes"] != len(data)
             or row["pcm_sha256"] != hashlib.sha256(data).hexdigest()
@@ -157,7 +153,12 @@ def verify(path: Path, size: int, sha: str) -> None:
         raise ValueError(f"Lossless verification failed for {path}")
 
 
-def encode(pcm: Path, pending: Path) -> None:
+def _sync(path: Path) -> None:
+    with path.open("rb") as stream:
+        os.fsync(stream.fileno())
+
+
+def _encode(pcm: Path, pending: Path) -> None:
     """Encode a closed recording for subsequent full PCM verification."""
     if NATIVE:
         # The default single thread minimizes CPU cost for background archiving
@@ -165,7 +166,6 @@ def encode(pcm: Path, pending: Path) -> None:
             NATIVE,
             "-s",
             "-5",
-            "--verify",
             "--no-padding",
             "--no-seektable",
             *RAW,
@@ -200,30 +200,96 @@ def encode(pcm: Path, pending: Path) -> None:
     subprocess.run(cmd, check=True)
 
 
-def archive(source: Path, destination: Path) -> None:
-    """Create a separate portable copy, with the receipt written last."""
-    stats: dict[str, Any] = evidence(source)
-    pcm: Path = source / PCM
-    if pcm.stat().st_size != stats["pcm_bytes"]:
-        raise ValueError("PCM size differs from the index")
-    sha: str = digest(pcm)
-    destination.mkdir(parents=True)
-    for name in ("audio.json", "audio.jsonl"):
-        shutil.copyfile(source / name, destination / name)
-    with tempfile.TemporaryDirectory(dir=destination) as tmp:
-        pending: Path = Path(tmp) / FLAC
-        encode(pcm, pending)
-        verify(pending, stats["pcm_bytes"], sha)
+def _archive(
+    folder: Path, lock: int, retire: bool, shared: Path | None
+) -> dict[str, Any]:
+    pcm: Path = folder / PCM
+    target: Path = folder / FLAC
+    receipt: Path = folder / RECEIPT
+    pending: Path = folder / ".audio.pending.flac"
+    temp: Path = folder / ".receipt.pending"
+    for p in (pcm, target, receipt, pending, temp):
+        if p.is_symlink():
+            raise ValueError("Unexpected archive symlink")
+    pending.unlink(missing_ok=True)
+    temp.unlink(missing_ok=True)
+    info: dict[str, Any] = evidence(folder)
+    previous: dict[str, Any] = (
+        json.loads(receipt.read_text()) if receipt.exists() else {}
+    )
+    if not pcm.exists():
         if (
-            stats != evidence(destination)
-            or stats != evidence(source)
-            or sha != digest(pcm)
+            not previous
+            or not target.is_file()
+            or digest(target) != previous["flac_sha256"]
         ):
-            raise ValueError("Recording changed during encoding")
-        stats.update(
-            pcm_sha256=sha,
-            flac_sha256=digest(pending),
-            flac_bytes=pending.stat().st_size,
-        )
-        pending.rename(destination / FLAC)
-    (destination / RECEIPT).write_text(json.dumps(stats, indent=2))
+            raise ValueError("Missing source or unverified FLAC")
+        if any(previous[k] != v for k, v in info.items()):
+            raise ValueError("Metadata changed after archival")
+        verify(target, info["pcm_bytes"], previous["pcm_sha256"])
+        return previous
+    before: os.stat_result = pcm.stat()
+    if before.st_size != info["pcm_bytes"]:
+        raise ValueError("PCM length differs from native index")
+    sha: str = digest(pcm)
+    if previous and (
+        previous["pcm_sha256"] != sha or any(previous[k] != v for k, v in info.items())
+    ):
+        raise ValueError("Conflicting archive receipt")
+    elapsed: float | None = previous.get("encode_seconds")
+    candidate: Path = target
+    if not target.exists():
+        candidate = pending
+        if shared is not None:
+            os.link(shared, pending)
+        else:
+            start: float = time.monotonic()
+            _encode(pcm, pending)
+            elapsed = time.monotonic() - start
+            pending.chmod(0o600)
+        _sync(pending)
+    verify(candidate, before.st_size, sha)
+    info.update(
+        pcm_sha256=sha,
+        decoded_sha256=sha,
+        decoded_bytes=before.st_size,
+        flac_sha256=digest(candidate),
+        flac_bytes=candidate.stat().st_size,
+        encode_seconds=elapsed,
+        format="S16_LE",
+        channels=1,
+        rate=RATE,
+    )
+    if candidate == pending:
+        pending.replace(target)
+        os.fsync(lock)
+    temp.write_text(json.dumps(info, indent=2) + "\n")
+    temp.chmod(0o600)
+    _sync(temp)
+    temp.replace(receipt)
+    os.fsync(lock)
+    if retire:
+        after: os.stat_result = pcm.stat()
+        if (
+            not os.path.samestat(before, after)
+            or before.st_mtime_ns != after.st_mtime_ns
+            or digest(pcm) != sha
+            or digest(target) != info["flac_sha256"]
+            or any(info[k] != v for k, v in evidence(folder).items())
+        ):
+            raise ValueError("Archive changed during conversion")
+        pcm.unlink()
+        os.fsync(lock)
+    return info
+
+
+def archive(
+    folder: Path, *, retire: bool = False, shared: Path | None = None
+) -> dict[str, Any]:
+    """Lock one closed directory and publish verified FLAC before retiring PCM."""
+    fd: int = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _archive(folder, fd, retire, shared)
+    finally:
+        os.close(fd)

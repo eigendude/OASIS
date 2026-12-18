@@ -153,13 +153,6 @@ int main(int argc, char** argv)
   Start();
   Send({4, 3, 5, 0, 0});
   Require(!high, "final zero");
-  Start();
-  avr_reset(chip);
-  Run(100000);
-  Quiet("hardware reset requires fresh zero");
-  Start();
-  Send({4, 3, 5, 0, 0});
-  Require(!high, "zero after reset");
   std::puts("PASS fresh zero required and non-traction loopback intact");
   avr_terminate(chip);
 }

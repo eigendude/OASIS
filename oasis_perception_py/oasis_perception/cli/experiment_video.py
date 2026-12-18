@@ -27,6 +27,7 @@ from typing import Any
 import cv2
 import numpy as np
 from oasis_perception.acoustics.review import attach
+from oasis_perception.motion.boxcar import SIZE
 from oasis_perception.motion.checkerboard import MISSING
 from oasis_perception.motion.checkerboard import NS
 from oasis_perception.motion.checkerboard import Detection
@@ -36,7 +37,6 @@ from oasis_perception.motion.checkerboard import read_results
 from oasis_perception.motion.checkerboard import review_states
 from oasis_perception.motion.checkerboard import transitions
 from oasis_perception.motion.edge import PANEL_ROW
-from oasis_perception.motion.geometry import SIZE
 from PIL import Image
 from PIL import ImageDraw
 from PIL import ImageFont
@@ -221,8 +221,6 @@ def frames(
     if not stamps or stamps != sorted(set(stamps)):
         raise ValueError("Expected increasing camera timestamps")
     zero: int = int(chapter["local_zero_ns"])
-    if zero < stamps[0]:
-        raise ValueError("Chapter starts before the first exposure")
     source: Path = cam / "checkerboard.jsonl"
     if historical and source.exists():
         raise ValueError("Offline detection cannot replace recorded metadata")
@@ -260,8 +258,7 @@ def frames(
     )
     events: dict[int, str] = transitions(used, states, duration)
     held: list[bool] = [
-        (i > 0 and indices[i - 1] == idx) or abs(ticks[i] - stamps[idx]) > HOLD_NS
-        for i, idx in enumerate(indices)
+        abs(ticks[i] - stamps[idx]) > HOLD_NS for i, idx in enumerate(indices)
     ]
     labels: list[str] = [
         "" if held[i] else events.get(stamps[idx], "") for i, idx in enumerate(indices)
@@ -308,37 +305,13 @@ def frames(
         )
 
 
-def clip_rows(clip: Path) -> tuple[list[Row], list[Row]]:
-    """Build a single review directly from the recorder indexes."""
-    with (clip / "frames.csv").open() as stream:
-        rows: list[Row] = sorted(
-            csv.DictReader(stream), key=lambda r: int(r["camera_ns"])
-        )
-    if not rows:
-        raise ValueError("Empty camera clip")
-    first: int = int(rows[0]["camera_ns"])
-    last: int = int(rows[-1]["camera_ns"])
-    for row in rows:
-        row.update(run=clip.name, relative_s=str((int(row["camera_ns"]) - first) / NS))
-    # A registered tracker uses a different pixel grid after a camera move.
-    # Do not draw such coordinates on a merely undistorted image.
-    return rows, [
-        {
-            "source": clip.name,
-            "title": "Camera review",
-            "local_zero_ns": str(first),
-            "end_frame": str((last - first) * FPS // NS + 1),
-        }
-    ]
-
-
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "report", type=Path, help="Contains synchronized.csv and chapters.csv"
     )
     parser.add_argument(
-        "cameras", type=Path, nargs="?", help="Camera root for multi-chapter reports"
+        "cameras", type=Path, help="One camera directory per chapter source"
     )
     parser.add_argument("output", type=Path)
     parser.add_argument("--baseline", type=Path, help="Matched acoustic off.npy")
@@ -349,17 +322,10 @@ def main() -> None:
         "--offline-detection", action="store_true", help="Historical JPEGs only"
     )
     args: argparse.Namespace = parser.parse_args()
-    if args.output.exists():
-        parser.error("Choose a new video filename")
-    if args.cameras is None:
-        args.report = args.report.resolve()
-        args.cameras = args.report.parent
-        rows, chapters = clip_rows(args.report)
-    else:
-        with (args.report / "synchronized.csv").open() as stream:
-            rows = list(csv.DictReader(stream))
-        with (args.report / "chapters.csv").open() as stream:
-            chapters = list(csv.DictReader(stream))
+    with (args.report / "synchronized.csv").open() as stream:
+        rows: list[Row] = list(csv.DictReader(stream))
+    with (args.report / "chapters.csv").open() as stream:
+        chapters: list[Row] = list(csv.DictReader(stream))
     cv2.setNumThreads(2)
     command: list[str] = [
         "ffmpeg",

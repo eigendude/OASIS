@@ -20,7 +20,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from oasis_perception.motion.geometry import CORNERS
+from oasis_perception.motion.boxcar import CORNERS
 
 
 NS: int = 1_000_000_000

@@ -15,12 +15,17 @@ from typing import Any
 
 import cv2
 import numpy as np
-from oasis_perception.motion.geometry import CORNERS
-from oasis_perception.motion.geometry import DEFAULT_FACE_MM
-from oasis_perception.motion.geometry import EDGE_ROW
-from oasis_perception.motion.geometry import PITCH_MM
-from oasis_perception.motion.geometry import SIZE
-from oasis_perception.motion.geometry import TRACK_MM
+
+
+# Station's 9 by 7 square calibration print, at full size
+CORNERS: tuple[int, int] = (8, 6)
+PITCH_MM: float = 25.0
+SIZE: tuple[int, int] = (640, 480)
+# Right edge of the camera-facing yellow panel, above the black stripe
+EDGE_ROW: int = 318
+# Four studs of body width put the visible side two studs nearer the lens
+TRACK_MM: float = 185.0
+DEFAULT_FACE_MM: float = TRACK_MM + 2 * 8.0
 
 
 def _lower_grid(gray: np.ndarray, predicted: np.ndarray) -> bool:
@@ -28,9 +33,7 @@ def _lower_grid(gray: np.ndarray, predicted: np.ndarray) -> bool:
     # Four rightmost corners in both rows. Require alternating saddle points
     # close to the projection. A row shift can fit all 32 upper corners but
     # cannot predict both remaining rows on the 9 by 7 print.
-    coords: np.ndarray = (
-        predicted.reshape(6, 8, 2)[4:, 4:].reshape(-1, 2).astype(np.float32)
-    )
+    coords = predicted.reshape(6, 8, 2)[4:, 4:].reshape(-1, 2).astype(np.float32)
     if not np.all((coords >= 10) & (coords < np.array(SIZE) - 10)):
         return False
     # The grid has at least 24 pixels per cell here. Use a quarter-cell
@@ -41,13 +44,13 @@ def _lower_grid(gray: np.ndarray, predicted: np.ndarray) -> bool:
     if not np.all(np.linalg.norm(refined - coords, axis=1) <= 2):
         return False
     for index, (x, y) in enumerate(np.rint(refined).astype(int)):
-        values: list[float] = [
+        values = [
             np.median(gray[j - 2 : j + 3, i - 2 : i + 3])
             for j in (y - 6, y + 6)
             for i in (x - 6, x + 6)
         ]
-        black: list[float] = [values[0], values[3]]
-        white: list[float] = [values[1], values[2]]
+        black = [values[0], values[3]]
+        white = [values[1], values[2]]
         if (index // 4 + index % 4) % 2:
             black, white = white, black
         if max(black) >= min(white):
@@ -109,9 +112,7 @@ class SideView:
         gray: np.ndarray = cv2.normalize(
             corrected.max(axis=2), None, 0, 255, cv2.NORM_MINMAX
         )
-        pattern: tuple[int, int] = (
-            (CORNERS[0], 4) if tilted_from is not None else CORNERS
-        )
+        pattern = (CORNERS[0], 4) if tilted_from is not None else CORNERS
         found: bool
         corners: np.ndarray
         found, corners = cv2.findChessboardCornersSB(
@@ -128,7 +129,7 @@ class SideView:
         points[:, :2] = (grid - grid.mean(axis=0)) * PITCH_MM
         # Keep the origin of the full print. A cropped grid has a different
         # centroid, and the fit residual cannot detect an integer row shift.
-        full_grid: np.ndarray = points
+        full_grid = points
         points = points[: len(corners)]
         rotation: np.ndarray
         shift: np.ndarray
@@ -150,9 +151,9 @@ class SideView:
         extrinsic[:3, :3] = axes @ np.diag([1.0, -1.0, -1.0])
         extrinsic[:3, 3] = shift[:, 0]
         if tilted_from is not None:
-            prior: np.ndarray = tilted_from.camera_from_board
-            old_center: np.ndarray = -prior[:3, :3].T @ prior[:3, 3]
-            center: np.ndarray = -extrinsic[:3, :3].T @ extrinsic[:3, 3]
+            prior = tilted_from.camera_from_board
+            old_center = -prior[:3, :3].T @ prior[:3, 3]
+            center = -extrinsic[:3, :3].T @ extrinsic[:3, 3]
             if (
                 tilted_from.face_mm != face_mm
                 or not np.isfinite(center).all()
@@ -179,7 +180,7 @@ class SideView:
         )
         projected: np.ndarray = cv2.perspectiveTransform(corners, transform)
         # Bound extrapolation over the image, then require full coverage
-        # of the local track window used for leading and trailing edges.
+        # of the local track window used for campaign entry and return.
         if not np.isfinite(projected).all() or np.max(np.abs(projected - corners)) > 64:
             raise ValueError("Camera moved outside the local registration range")
 
@@ -212,9 +213,9 @@ class SideView:
         """Register through the last full view and reject lost tracking pixels."""
         # Each step has its own displacement and extrapolation checks. Only
         # maps are composed here. The live frame still gets one resampling.
-        result: SideView = self.registered(anchor.registered(current))
+        result = self.registered(anchor.registered(current))
         for channel, limit in zip(result.maps, SIZE):
-            roi: np.ndarray = channel[216:430, 35:592]
+            roi = channel[216:430, 35:592]
             if not np.all((roi >= 0) & (roi < limit - 1)):
                 raise ValueError("Tilt cropped the tracking area")
             # Catch partially interpolated border values from either step.

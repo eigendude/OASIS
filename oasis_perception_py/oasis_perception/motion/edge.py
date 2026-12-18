@@ -12,9 +12,12 @@
 
 from __future__ import annotations
 
+import zlib
+
 import cv2
 import numpy as np
-from oasis_perception.motion.geometry import EDGE_ROW
+from oasis_perception.motion.boxcar import EDGE_ROW
+from oasis_perception.motion.boxcar import SideView
 
 
 # At 15 fps the clearance reached 34 px/frame. A 50 px search allows
@@ -139,3 +142,40 @@ def locate(
     if shifted is None and verify_end:
         return _dim_panel(image, previous, radius)
     return shifted
+
+
+class Panel:
+    """Publish observations only. Renew coordinates only on a positive match."""
+
+    verify_end: bool = False
+
+    def __init__(self, view: SideView, seed: int) -> None:
+        self.view: SideView = view
+        self.x: int = seed
+
+    def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
+        """Expose source ns, x in px and mm, and a repeated-frame check."""
+        return self._measure(stamp, pixels, self.view.rectify(pixels))
+
+    def _measure(
+        self, stamp: int, pixels: np.ndarray, registered: np.ndarray
+    ) -> dict[str, int | float | None]:
+        edge: int | None = locate(registered, self.x, verify_end=self.verify_end)
+        if edge is not None:
+            self.x = edge
+        wall = self.view.panel_xyz(edge, PANEL_ROW) if edge is not None else None
+        optical = self.view.optical_xyz(wall) if wall is not None else None
+        return {
+            "stamp_ns": stamp,
+            "x": edge,
+            "mm": wall[0] if wall is not None else None,
+            "left_cell_overlap_mm": (
+                wall[0] - self.view.left_cell_at_track() if wall is not None else None
+            ),
+            "wall_y_mm": wall[1] if wall is not None else None,
+            "assumed_face_z_mm": wall[2] if wall is not None else None,
+            "camera_x_mm": float(optical[0]) if optical is not None else None,
+            "camera_y_mm": float(optical[1]) if optical is not None else None,
+            "camera_z_mm": float(optical[2]) if optical is not None else None,
+            "fingerprint": zlib.crc32(pixels.tobytes()),
+        }

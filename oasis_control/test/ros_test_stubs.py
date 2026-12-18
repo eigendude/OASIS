@@ -913,6 +913,7 @@ def _install_oasis_msgs_stub() -> None:
     _set_module_attr(oasis_msgs_msg_module, "AnalogButton", _AnalogButton)
     _set_module_attr(oasis_msgs_msg_module, "AnalogStick", _AnalogStick)
     _set_module_attr(oasis_msgs_msg_module, "ConductorState", _ConductorState)
+    _set_module_attr(oasis_msgs_msg_module, "TractionState", _Message)
     _set_module_attr(oasis_msgs_msg_module, "DigitalButton", _DigitalButton)
     _set_module_attr(oasis_msgs_msg_module, "DigitalWriteCommand", _DigitalWriteCommand)
     _set_module_attr(oasis_msgs_msg_module, "EffectKind", _EffectKind)

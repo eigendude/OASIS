@@ -83,9 +83,6 @@ struct CheckerboardDetectorOptions
 
   //! Divide by local background for large, unevenly lit prints in SB mode
   bool correctShading{false};
-
-  //! Check adjacent pitch and local straightness as well as reprojection
-  bool strictGrid{false};
 };
 
 /*!
@@ -100,9 +97,6 @@ struct CheckerboardDetection
    * return value for the latest processed image.
    */
   bool found{false};
-
-  //! False for unusable images or inconsistent detections
-  bool valid{true};
 
   /*!
    * \brief Detected inner-corner coordinates in image pixel coordinates

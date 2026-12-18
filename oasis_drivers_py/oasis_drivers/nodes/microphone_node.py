@@ -24,7 +24,7 @@ from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 
 from oasis_drivers.audio import core_audio
-from oasis_drivers.audio.alsa import NS
+from oasis_drivers.audio.internal_mic import NS
 from oasis_drivers.audio.internal_mic import capture
 from oasis_drivers.audio.live_flac import RATE
 from oasis_drivers.audio.live_flac import WIDTH

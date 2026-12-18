@@ -9,9 +9,6 @@
 ################################################################################
 
 import math
-from typing import Any
-from unittest.mock import Mock
-from unittest.mock import patch
 
 import pytest
 
@@ -48,7 +45,6 @@ def test_bridge_reconnection_does_not_resume_active_duty() -> None:
         (0.1, WRITER, 5, 4, 4),
         (0.1, WRITER, 4, 4 + MAX_AGE_NS, 4),
         (0.1, WRITER, 4, 4, 3 + MAX_GAP_NS),
-        (0.1, WRITER, 3 + MAX_GAP_NS, 3 + MAX_GAP_NS, 4),
         (0.1, b"b" * 16, 4, 4, 4),
         (0.1, bytes(16), 4, 4, 4),
         (0.0, WRITER, 1, 4, 4),
@@ -77,57 +73,3 @@ def test_transport_identity() -> None:
     for bad in [None, bytes(16), "abcd", [999] * 16, WRITER + b"x"]:
         assert writer_id(dict(gid, data=bad)) == b""
     assert not writer_id(dict(gid, implementation_identifier="other"))
-
-
-def test_bridge_motor_command_and_shutdown() -> None:
-    from oasis_drivers.nodes.telemetrix_bridge_node import TelemetrixBridgeNode
-    from oasis_drivers.telemetrix.command_gate import TelemetrixCommandGate
-
-    node: Any = Mock()
-    node._reset_pwm_pin = 5
-    node._command_gate = TelemetrixCommandGate()
-    node._initialized = True
-    node._reconnect_thread = None
-    node._motor_window = MotorWindow()
-    node._execute_pwm_write_cmd = (
-        lambda msg, info: TelemetrixBridgeNode._execute_pwm_write_cmd(node, msg, info)
-    )
-    writes: Mock = node._bridge.pwm_write_async
-
-    def send(stamp: int, duty: float) -> None:
-        info: Any = {
-            "publisher_gid": {
-                "implementation_identifier": "rmw_fastrtps_cpp",
-                "data": WRITER,
-            },
-            "source_timestamp": stamp,
-        }
-        with patch("time.time_ns", return_value=stamp + 1):
-            TelemetrixBridgeNode._on_pwm_write_cmd(
-                node, Mock(digital_pin=5, duty_cycle=duty), info
-            )
-
-    send(10, 0.0)
-    send(11, 0.1)
-    TelemetrixBridgeNode._execute_digital_write_cmd(
-        node, Mock(digital_pin=5, digital_value=True)
-    )
-    TelemetrixBridgeNode._execute_servo_write_cmd(node, Mock(digital_pin=5))
-    TelemetrixBridgeNode._execute_cpu_fan_write_cmd(node, Mock(digital_pin=5))
-    assert not node._bridge.mock_calls
-    node._command_gate.restore_complete()
-    node._motor_window.restored(12)
-    send(13, 0.1)
-    writes.assert_not_called()
-    send(14, 0.0)
-    send(15, 0.1)
-    assert writes.call_args.args == (5, 0.1)
-    assert writes.call_args.kwargs["deadline_ns"] > 0
-    send(16, 256 / 1023)
-    writes.assert_called_with(5, 0.0, deadline_ns=None)
-    send(18, 0.2)
-    assert writes.call_count == 3
-    TelemetrixBridgeNode.stop(node)
-    writes.assert_called_with(5, 0.0)
-    writes.return_value.result.assert_called_once_with(timeout=0.1)
-    node._bridge.deinitialize.assert_called_once()

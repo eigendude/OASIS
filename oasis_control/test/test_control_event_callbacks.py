@@ -62,5 +62,5 @@ def test_conductor_topic_entities_pass_fresh_event_callback_factories() -> None:
             assert isinstance(factory_call.func, ast.Name)
             assert factory_call.func.id == expected_factory
 
-    assert publisher_calls == 8
+    assert publisher_calls == 9
     assert subscription_calls == 10

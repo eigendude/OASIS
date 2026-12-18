@@ -107,7 +107,6 @@ setuptools.setup(
             "agent_monitor = oasis_drivers.cli.agent_monitor_cli:main",
             "display_server = oasis_drivers.cli.display_server_cli:main",
             "firmata_bridge = oasis_drivers.cli.firmata_bridge_cli:main",
-            "record_microphone = oasis_drivers.cli.record_microphone:main",
             "microphone = oasis_drivers.cli.microphone_cli:main",
             "room_observer = oasis_drivers.nodes.room_observer:main",
             "serial_scanner = oasis_drivers.cli.serial_scanner_cli:main",

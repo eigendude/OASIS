@@ -73,7 +73,7 @@ def load(session: Path) -> list[Segment]:
     with (path / "audio.jsonl").open() as index:
         for line in index:
             row: dict[str, int] = json.loads(line)
-            if row["first"] != end or row["frames"] <= 0 or row["stamp_ns"] <= 0:
+            if row["first"] != end or row["frames"] <= 0:
                 raise ValueError("Noncontiguous native PCM index")
             starts.append(end)
             offsets.append(row["stamp_ns"] - round(end * NS / RATE))

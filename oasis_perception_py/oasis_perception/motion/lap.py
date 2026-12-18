@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+from oasis_perception.motion.edge import PANEL_ROW
+from oasis_perception.motion.edge import Panel
 
 
 def front(image: np.ndarray, *, narrow: bool = False) -> int | None:
@@ -59,15 +61,47 @@ def body_support(image: np.ndarray, rail: int) -> bool:
     # Under blue light the narrow foot survives beyond x=380. Its body
     # edge rises 55 px behind it near x=370 and 63 px near x=410.
     # Demand an independent, aligned edge in each half of the upper face.
-    offset: int = round(0.20 * rail - 19)
-    left: int = rail + offset - 12
+    offset = round(0.20 * rail - 19)
+    left = rail + offset - 12
     edges: list[int] = []
     for y in (275, 296):
         line: np.ndarray = image[y : y + 20, left - 6 : left + 31, 2].mean(axis=0)
         line = cv2.GaussianBlur(line[None, :], (9, 1), 2)[0]
         rising: np.ndarray = line[12:] - line[:-12]
-        k: int = int(rising.argmax())
+        k = int(rising.argmax())
         if rising[k] < 9 or k < 2 or k > 22:
             return False
         edges.append(k)
     return abs(edges[1] - edges[0]) <= 9
+
+
+class LapPanel(Panel):
+    """An absent edge is normal off camera. Keep recording every exposure."""
+
+    def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
+        registered: np.ndarray = self.view.rectify(pixels)
+        return self.landmarks(stamp, pixels, registered)
+
+    def landmarks(
+        self, stamp: int, pixels: np.ndarray, registered: np.ndarray
+    ) -> dict[str, int | float | None]:
+        """Use the same registered exposure for both landmarks."""
+        reading = self._measure(stamp, pixels, registered)
+        leading: int | None = front(registered)
+        candidate = front(registered, narrow=True) if leading is None else leading
+        supported = candidate is not None and body_support(registered, candidate)
+        if supported:
+            leading = candidate
+        reading["front_supported"] = supported
+        # First column with enough pixels to verify a trailing stripe.
+        reading["exit_mm"] = self.view.panel_xyz(35, PANEL_ROW)[0]
+        reading.update(
+            # Approximate rail x on the registered side plane. Keep this
+            # landmark distinct from the rear. The platform is wider.
+            rail_version=1,
+            front_x=leading,
+            front_mm=(
+                self.view.panel_xyz(leading, 394)[0] if leading is not None else None
+            ),
+        )
+        return reading

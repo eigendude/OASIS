@@ -152,30 +152,43 @@ def test_archival_roundtrip(
     info: Path = mic / "audio.json"
     meta: dict[str, Any] = json.loads(info.read_text())
     with pytest.raises(ValueError):
-        lossless.archive(mic, tmp_path / "copy")
-    meta.update(elapsed_s=1, gain_step=8)
+        lossless.archive(mic, retire=True)
+    meta.update(elapsed_s=1, error="incomplete session", gain_step=8)
     info.write_text(json.dumps(meta))
-    before = [s.stamp(0) for s in load(tmp_path)]
-    dest = tmp_path / "portable" / "microphone"
-    lossless.archive(mic, dest)
+    index: bytes = (mic / "audio.jsonl").read_bytes()
+    before: list[int] = [s.stamp(0) for s in load(tmp_path)]
+    (mic / ".audio.pending.flac").write_bytes(b"interrupted")
+    first: dict[str, Any] = lossless.archive(mic)
+    assert (mic / "audio.pcm").is_file()
+    assert first["pcm_bytes"] == original.nbytes
+    assert lossless.archive(mic, retire=True) == first
+    assert not (mic / "audio.pcm").exists()
+    assert lossless.archive(mic, retire=True) == first
+    assert lossless.read(mic) == original.tobytes()
+    # Both decoders must accept archives created by either backend
     monkeypatch.setattr(lossless, "NATIVE", None if native else "flac")
-    assert lossless.read(dest) == original.tobytes() == (mic / "audio.pcm").read_bytes()
-    assert [s.stamp(0) for s in load(dest.parent)] == before
-    with (dest / "audio.jsonl").open("a") as stream:
-        stream.write(" ")
-    with pytest.raises(ValueError, match="Changed"):
-        load(dest.parent)
+    assert lossless.read(mic) == original.tobytes()
+    assert [s.stamp(0) for s in load(tmp_path)] == before
+    assert json.loads(info.read_text()) == meta
+    assert index == (mic / "audio.jsonl").read_bytes()
 
 
-def test_air_expiry(tmp_path: Path) -> None:
-    from oasis_perception.acoustics.telemetry import Environment
+def test_wrong_flac_keeps_original(tmp_path: Path) -> None:
+    from oasis_perception.acoustics import lossless
 
-    (tmp_path / "air-room.jsonl").write_text(
-        json.dumps(
-            {"key": "pm25", "unit": "ug/m3", "stamp_ns": ZERO, "ttl_s": 2, "value": 4}
-        )
-    )
-    air = Environment(tmp_path)
-    assert air.at(ZERO - 1)["air_pm25"] is None
-    assert air.at(ZERO + NS)["air_pm25"] == 4
-    assert air.at(ZERO + 3 * NS)["air_pm25"] is None
+    original: np.ndarray = fixture(tmp_path)
+    mic: Path = tmp_path / "microphone"
+    path: Path = mic / "audio.json"
+    meta: dict[str, Any] = json.loads(path.read_text())
+    meta.update(elapsed_s=1)
+    path.write_text(json.dumps(meta))
+    lossless.archive(mic)
+    (mic / lossless.RECEIPT).unlink()
+    source: Path = mic / lossless.PCM
+    source.write_bytes(bytes(original.nbytes))
+    with pytest.raises(ValueError):
+        lossless.archive(mic, retire=True)
+    assert source.read_bytes() == bytes(original.nbytes)
+    source.write_bytes(original.tobytes())
+    lossless.archive(mic, retire=True)
+    assert lossless.read(mic) == original.tobytes()

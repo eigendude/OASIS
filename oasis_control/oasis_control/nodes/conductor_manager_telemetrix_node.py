@@ -39,6 +39,8 @@ from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import ConductorState as ConductorStateMsg
+from oasis_msgs.msg import PeripheralInput as PeripheralInputMsg
+from oasis_msgs.msg import TractionState as TractionStateMsg
 
 
 ################################################################################
@@ -95,6 +97,7 @@ INPUT_STATE_PERIOD_SECS = 0.05
 
 # Publisher
 PUBLISH_CONDUCTOR_STATE = "conductor_state"
+PUBLISH_TRACTION_STATE: str = "traction_state"
 PUBLISH_ESTOP: str = "estop"
 PUBLISH_KID_MODE: str = "kid_mode"
 
@@ -117,10 +120,13 @@ class ConductorManagerNode(rclpy.node.Node):
     A ROS node that manages a LEGO train power conductor's conductor.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, restart_inhibited: bool = True) -> None:
         """
         Initialize resources.
         """
+        from oasis_control.nodes.traction_endpoint import TractionEndpoint
+        from oasis_control.nodes.traction_endpoint import load_limits
+
         super().__init__(NODE_NAME)
 
         # Enable debug logging
@@ -166,6 +172,13 @@ class ConductorManagerNode(rclpy.node.Node):
             self,
             self._station_manager,
             self._park_mode,
+            report_traction=self._publish_traction_state,
+            limits=load_limits(self),
+        )
+        if restart_inhibited:
+            self._station_input.engage_estop("unclean or unknown startup")
+        self._traction: TractionEndpoint = TractionEndpoint(
+            self, self._station_input, self._station_manager
         )
         self._wol_manager_input: Optional[WolManager] = WolManager(self, INPUT_HOSTNAME)
         self._wol_manager_vision: Optional[WolManager] = WolManager(
@@ -186,6 +199,16 @@ class ConductorManagerNode(rclpy.node.Node):
                 msg_type=ConductorStateMsg,
                 topic=PUBLISH_CONDUCTOR_STATE,
                 qos_profile=state_qos_profile,
+                event_callbacks=publisher_event_callbacks(),
+            )
+        )
+
+        # A passive observer must never backpressure the controller
+        self._traction_state_pub: rclpy.publisher.Publisher[TractionStateMsg] = (
+            self.create_publisher(
+                msg_type=TractionStateMsg,
+                topic=PUBLISH_TRACTION_STATE,
+                qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
                 event_callbacks=publisher_event_callbacks(),
             )
         )
@@ -264,8 +287,13 @@ class ConductorManagerNode(rclpy.node.Node):
         self._publish_timer = self.create_timer(
             timer_period_sec=PUBLISH_STATE_PERIOD_SECS, callback=self._publish_state
         )
+        from rclpy.clock import Clock
+        from rclpy.clock import ClockType
+
         self._input_state_timer = self.create_timer(
-            timer_period_sec=INPUT_STATE_PERIOD_SECS, callback=self._update_input_state
+            timer_period_sec=INPUT_STATE_PERIOD_SECS,
+            callback=self._update_input_state,
+            clock=Clock(clock_type=ClockType.STEADY_TIME),
         )
 
         # Accept traction commands once the hardware and watchdog are ready
@@ -313,14 +341,60 @@ class ConductorManagerNode(rclpy.node.Node):
         estop.data = self._station_input.estop
         self._estop_pub.publish(estop)
 
+        self._publish_traction_state(None, False)
+        if not self._traction.control.limits.enabled:
+            self._traction.publish()
+
+    def _publish_traction_state(
+        self, report: Optional[PeripheralInputMsg], accepted: bool
+    ) -> None:
+        # Publish after the control decision. Failure of diagnostics must not
+        # unwind an input callback or prevent the next watchdog check
+        try:
+            station: StationInput = self._station_input
+            state: TractionStateMsg = TractionStateMsg()
+            state.header = HeaderMsg()
+            state.header.stamp = self.get_clock().now().to_msg()
+            if report is not None:
+                state.input_address = report.address
+                state.input_stamp_ns = (
+                    report.header.stamp.sec * 10**9 + report.header.stamp.nanosec
+                )
+            state.input_accepted = accepted
+            state.mode = station.mode
+            state.estop = station.estop
+            state.awaiting_neutral = station.awaiting_neutral
+            state.requested_command = station.requested_command
+            state.target_voltage = station.target_voltage
+            state.duty_cycle = self._station_manager.motor_duty_cycle
+            state.reverse = station.reverse
+            self._traction_state_pub.publish(state)
+        except Exception as error:
+            self.get_logger().warning(
+                f"Traction telemetry failed: {error}", throttle_duration_sec=5.0
+            )
+
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()
+        self._traction.tick()
         if not self._station_input.magnitude:
             self._station_manager.refresh_idle(self._station_input.reverse)
 
-    def _on_checkerboard_status(self, checkerboard_status_msg: BoolMsg) -> None:
-        checkerboard_visible: bool = bool(checkerboard_status_msg.data)
-        self._station_input.update_checkerboard_status(checkerboard_visible)
+    def cancel_traction(self) -> bool:
+        idle: bool = self._station_input.shutdown()
+        self._traction.publish()
+        return idle and not self._station_manager.motor_fault
+
+    def _on_checkerboard_status(
+        self, checkerboard_status_msg: BoolMsg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        visible: bool = bool(checkerboard_status_msg.data)
+        self._traction.visibility(visible, info)
+        self._park_mode.observe(
+            self._station_input.park_input_enabled,
+            visible,
+            self._station_input.finish_park,
+        )
 
     def _on_camera_scene(
         self, camera_scene_msg: CameraSceneMsg, info: rclpy.subscription.MessageInfo

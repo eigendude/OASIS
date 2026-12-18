@@ -15,15 +15,13 @@ from __future__ import annotations
 import html
 import json
 import re
+import subprocess
 import tempfile
 import wave
 from pathlib import Path
 from urllib.parse import quote
 
 import numpy as np
-from oasis_perception.acoustics.lossless import decode
-from oasis_perception.acoustics.lossless import encode
-from oasis_perception.acoustics.lossless import native_size
 from oasis_perception.acoustics.recording import NS
 from oasis_perception.acoustics.recording import RATE
 from oasis_perception.acoustics.spectrum import FREQ
@@ -35,9 +33,27 @@ def listening_copy(path: Path, pcm: np.ndarray) -> None:
     if path.suffix == ".flac":
         with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
             dest: Path = Path(scratch) / "audio.flac"
-            raw: Path = Path(scratch) / "audio.pcm"
-            pcm.astype("<i2", copy=False).tofile(raw)
-            encode(raw, dest)
+            subprocess.run(
+                [
+                    "flac",
+                    "-s",
+                    "-5",
+                    "--verify",
+                    "--no-padding",
+                    "--no-seektable",
+                    "--force-raw-format",
+                    "--endian=little",
+                    "--sign=signed",
+                    "--channels=1",
+                    "--bps=16",
+                    f"--sample-rate={RATE}",
+                    "-o",
+                    str(dest),
+                    "-",
+                ],
+                input=pcm.astype("<i2", copy=False).tobytes(),
+                check=True,
+            )
             dest.replace(path)
         return
     with wave.open(str(path), "wb") as out:
@@ -54,7 +70,18 @@ def listening_path(folder: Path, stem: str) -> Path:
 def listening_samples(path: Path) -> np.ndarray:
     """Decode the mono Station preview at its native sample rate."""
     if path.suffix == ".flac":
-        data: bytes = decode(path)
+        data: bytes = subprocess.check_output(
+            [
+                "flac",
+                "-s",
+                "-d",
+                "-c",
+                "--force-raw-format",
+                "--endian=little",
+                "--sign=signed",
+                str(path),
+            ]
+        )
     else:
         with wave.open(str(path)) as f:
             data = f.readframes(f.getnframes())
@@ -64,10 +91,21 @@ def listening_samples(path: Path) -> np.ndarray:
 def listening_duration(path: Path) -> float:
     """Read sample count from STREAMINFO without decoding a whole study."""
     if path.suffix == ".flac":
-        size: int = native_size(path)
-        if not size:
-            raise ValueError("Empty listening track")
-        return size / (2 * RATE)
+        with path.open("rb") as handle:
+            header: bytes = handle.read(26)
+        if (
+            len(header) != 26
+            or header[:4] != b"fLaC"
+            or header[4] & 127
+            or header[5:8] != bytes([0, 0, 34])
+        ):
+            raise ValueError("Missing FLAC STREAMINFO")
+        # STREAMINFO packs rate (20), channels-1 (3), bits-1 (5), samples (36)
+        fields: int = int.from_bytes(header[18:26], "big")
+        samples: int = fields & ((1 << 36) - 1)
+        if fields >> 44 != RATE or (fields >> 36) & 255 != 15 or not samples:
+            raise ValueError("Expected a complete mono 16-bit Station track")
+        return samples / RATE
     with wave.open(str(path)) as stream:
         return stream.getnframes() / stream.getframerate()
 
@@ -108,18 +146,13 @@ def points(
 
 
 def summary(session: Path, rows: list[Row], spectra: np.ndarray) -> str:
-    path: Path = session / "manifest.yaml"
-    meta: Row = (
-        json.loads(path.read_text()).get("metadata", {}) if path.exists() else {}
-    )
+    meta: Row = json.loads((session / "manifest.yaml").read_text())["metadata"]
     mic: Row = json.loads((session / "microphone/audio.json").read_text())
     placement: Row = meta.get("microphone_placement", {})
     setup: list[str] = [
         str(meta.get("model") or mic.get("usb_id") or "Station microphone"),
         "48 kHz mono PCM",
     ]
-    if mic.get("error"):
-        setup.append("Incomplete capture " + str(mic["error"]))
     if "gain_step" in mic:
         setup.append(f"Gain step {mic['gain_step']}")
     if "motor_to_mic_surface_cm" in placement:

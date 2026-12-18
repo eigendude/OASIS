@@ -12,16 +12,12 @@
 
 from __future__ import annotations
 
-import zlib
-from typing import TypedDict
-
 import cv2
 import numpy as np
 from oasis_perception.motion.boxcar import SideView
 from oasis_perception.motion.edge import PANEL_ROW
 from oasis_perception.motion.edge import locate
-from oasis_perception.motion.geometry import TIP_OFFSET
-from oasis_perception.motion.lap import body_support
+from oasis_perception.motion.lap import LapPanel
 from oasis_perception.motion.lap import front
 
 
@@ -118,13 +114,13 @@ def side_translation(before: np.ndarray, after: np.ndarray) -> tuple[float | Non
     usable: int = 0
     for y in range(6, 175, 40):
         for x in range(8, 280, 52):
-            old: tuple[int, int] | None = _match(after, before, x, y)
+            old = _match(after, before, x, y)
             if old is None:
                 continue
             usable += 1
             if old[0] <= x:
                 continue
-            back: tuple[int, int] | None = _match(before, after, *old)
+            back = _match(before, after, *old)
             if back and abs(back[0] - x) <= 2 and abs(back[1] - y) <= 2:
                 matches.append((x, y, x - old[0]))
     minimum: int = max(8, usable // 2 + 1)
@@ -170,8 +166,8 @@ def lower_corners(
     # The bridge pitches the side up far enough to put the front corner
     # on a dark stripe. Require coherent edges in two adjacent bands
     # above the stripe. Never substitute the rectification boundary.
-    upper: tuple[int, int] | None = _lower_pair(image, maps, x, 348, 358)
-    lower: tuple[int, int] | None = _lower_pair(image, maps, x, 358, 366)
+    upper = _lower_pair(image, maps, x, 348, 358)
+    lower = _lower_pair(image, maps, x, 358, 366)
     return bool(upper and lower and all(abs(a - b) <= 8 for a, b in zip(upper, lower)))
 
 
@@ -192,7 +188,7 @@ def _lower_pair(
         return None
     # Remap padding must never act as the falling edge.
     for field, limit in zip(maps, (639, 479)):
-        values: np.ndarray = field[top:bottom, front : rear + 14]
+        values = field[top:bottom, front : rear + 14]
         if not np.all((values > 0) & (values < limit)):
             return None
     return front, rear
@@ -236,56 +232,18 @@ def rear_tip(image: np.ndarray) -> int | None:
     return x + round(float(support @ np.arange(-3, 4)) / float(support.sum()))
 
 
-class Observation(TypedDict, total=False):
-    """One exposure. Unknown coordinates are None, absent flags are false.
-
-    Positions in px refer to the registered SD view. Metric x is rightward
-    in the plane of the near panel, relative to the wall print center.
-    Tip transfers are inferred. Flow is displacement since flow_from_ns.
-    """
-
-    stamp_ns: int
-    fingerprint: int
-    x: int | None
-    mm: float | None
-    camera_x_mm: float | None
-    camera_y_mm: float | None
-    camera_z_mm: float | None
-    wall_y_mm: float | None
-    assumed_face_z_mm: float | None
-    left_cell_overlap_mm: float | None
-    exit_mm: float
-    rail_version: int
-    front_supported: bool
-    front_x: int | None
-    front_mm: float | None
-    rear_tip_x: int | None
-    rear_tip_mm: float | None
-    via_tip: bool
-    lower_corners: bool
-    side_flow: bool
-    rail_flow: bool
-    narrow_rail: bool
-    return_via_tip: bool
-    return_x: int | None
-    return_mm: float | None
-    flow_from_ns: int
-    flow_px: float | None
-    flow_count: int
+# Paired visible landmarks put the near guard 34–39 px to the right of
+# the end face in this registered view. Keep its source separate.
+TIP_OFFSET: int = 37
 
 
-class BoxcarTracker:
-    """Track two stripe searches and the platform on one rectified frame."""
+class FlyingPanel(LapPanel):
+    """Publish both end observations and inter-exposure optical evidence."""
 
-    def __init__(
-        self, view: SideView, seed: int, *, frame_period_ns: int = 66_666_667
-    ) -> None:
-        if not 0 <= seed < 640 or frame_period_ns <= 0:
-            raise ValueError("Invalid SD seed or capture period")
-        self.view: SideView = view
-        self.x: int = seed
-        # Break optical correspondence for a skipped frame at the nominal rate
-        self.max_pair_ns: int = frame_period_ns * 3 // 2
+    verify_end: bool = True
+
+    def __init__(self, view: SideView, seed: int) -> None:
+        super().__init__(view, seed)
         self.previous: np.ndarray | None = None
         self.front: int | None = None
         self.stamp: int = 0
@@ -295,15 +253,12 @@ class BoxcarTracker:
         self.tip: int | None = None
         self.guard_start: bool = 43 <= seed <= 85
 
-    def sample(self, stamp: int, pixels: np.ndarray) -> Observation:
-        if stamp <= self.stamp:
-            raise ValueError("Exposure must advance")
-        if stamp - self.stamp > self.max_pair_ns:
-            self.previous = None
-            self.front = self.tip = None
+    def sample(self, stamp: int, pixels: np.ndarray) -> dict[str, int | float | None]:
         previous_x: int = self.x
         registered: np.ndarray = self.view.rectify(pixels)
-        reading: Observation = self.landmarks(stamp, pixels, registered)
+        reading: dict[str, int | float | None] = self.landmarks(
+            stamp, pixels, registered
+        )
         tip: int | None = rear_tip(registered)
         reading["rear_tip_x"] = tip
         reading["rear_tip_mm"] = (
@@ -318,14 +273,12 @@ class BoxcarTracker:
                 registered, tip - TIP_OFFSET, verify_end=True, radius=5
             )
             reading.update(
-                Observation(
-                    x=panel,
-                    mm=(
-                        self.view.panel_xyz(panel, PANEL_ROW)[0]
-                        if panel is not None
-                        else None
-                    ),
-                )
+                x=panel,
+                mm=(
+                    self.view.panel_xyz(panel, PANEL_ROW)[0]
+                    if panel is not None
+                    else None
+                ),
             )
             if panel is not None and panel >= 100:
                 self.x = panel
@@ -343,10 +296,8 @@ class BoxcarTracker:
             and 0 < previous_x - substitute <= 50
         ):
             self.x = substitute
-            reading.update(
-                Observation(x=substitute, mm=reading["rear_tip_mm"], via_tip=True)
-            )
-        edge: int | None = reading["x"]
+            reading.update(x=substitute, mm=reading["rear_tip_mm"], via_tip=True)
+        edge = reading["x"]
         reading["lower_corners"] = type(edge) is int and lower_corners(
             registered, self.view.maps, edge
         )
@@ -359,8 +310,8 @@ class BoxcarTracker:
         roi: np.ndarray = wide[50:190, 77:352]
         shift: float | None = None
         count: int = 0
-        leading: int | None = reading["front_x"]
-        measured: int | None = leading if type(leading) is int else None
+        leading = reading["front_x"]
+        measured = leading if type(leading) is int else None
         method: str = "corners"
         if self.previous is not None:
             previous: np.ndarray = self.previous[50:190, 77:352]
@@ -375,11 +326,9 @@ class BoxcarTracker:
             measured = narrow_step(registered, self.front, shift, count)
             if measured is not None:
                 reading.update(
-                    Observation(
-                        front_x=measured,
-                        front_mm=self.view.panel_xyz(measured, 394)[0],
-                        narrow_rail=True,
-                    )
+                    front_x=measured,
+                    front_mm=self.view.panel_xyz(measured, 394)[0],
+                    narrow_rail=True,
                 )
         # During approach the narrow end search can follow an interior
         # handle leftward, away from the real rear entering on the right.
@@ -415,75 +364,13 @@ class BoxcarTracker:
             rear = locate(registered, 520, verify_end=True)
         self.right = rear if rear is not None else 520
         reading.update(
-            Observation(
-                flow_from_ns=self.stamp if self.previous is not None else 0,
-                flow_px=shift,
-                flow_count=count,
-                return_x=rear,
-                return_mm=(
-                    self.view.panel_xyz(rear, PANEL_ROW)[0]
-                    if rear is not None
-                    else None
-                ),
-            )
+            flow_from_ns=self.stamp,
+            flow_px=shift,
+            flow_count=count,
+            return_x=rear,
+            return_mm=(
+                self.view.panel_xyz(rear, PANEL_ROW)[0] if rear is not None else None
+            ),
         )
         self.previous, self.stamp = wide, stamp
-        # Recompute all projections from the final edge after handoff
-        x: int | None = reading["x"]
-        wall: tuple[float, float, float] | None = (
-            self.view.panel_xyz(x, PANEL_ROW) if x is not None else None
-        )
-        optical: np.ndarray | None = (
-            self.view.optical_xyz(wall) if wall is not None else None
-        )
-        reading.update(
-            Observation(
-                mm=wall[0] if wall else None,
-                wall_y_mm=wall[1] if wall else None,
-                assumed_face_z_mm=wall[2] if wall else None,
-                left_cell_overlap_mm=(
-                    wall[0] - self.view.left_cell_at_track() if wall else None
-                ),
-                camera_x_mm=float(optical[0]) if optical is not None else None,
-                camera_y_mm=float(optical[1]) if optical is not None else None,
-                camera_z_mm=float(optical[2]) if optical is not None else None,
-            )
-        )
-        return reading
-
-    def landmarks(
-        self, stamp: int, pixels: np.ndarray, registered: np.ndarray
-    ) -> Observation:
-        """Use the same registered exposure for both landmarks."""
-        edge: int | None = locate(registered, self.x, verify_end=True)
-        if edge is not None:
-            self.x = edge
-        reading: Observation = {
-            "stamp_ns": stamp,
-            "x": edge,
-            "fingerprint": zlib.crc32(memoryview(np.ascontiguousarray(pixels))),
-        }
-        leading: int | None = front(registered)
-        candidate: int | None = (
-            front(registered, narrow=True) if leading is None else leading
-        )
-        supported: bool = candidate is not None and body_support(registered, candidate)
-        if supported:
-            leading = candidate
-        reading["front_supported"] = supported
-        # First column with enough pixels to verify a trailing stripe.
-        reading["exit_mm"] = self.view.panel_xyz(35, PANEL_ROW)[0]
-        reading.update(
-            Observation(
-                # Approximate rail x on the registered side plane. Keep this
-                # landmark distinct from the rear. The platform is wider.
-                rail_version=1,
-                front_x=leading,
-                front_mm=(
-                    self.view.panel_xyz(leading, 394)[0]
-                    if leading is not None
-                    else None
-                ),
-            )
-        )
         return reading

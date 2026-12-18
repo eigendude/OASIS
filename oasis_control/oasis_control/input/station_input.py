@@ -13,6 +13,7 @@
 #
 
 import time
+from collections.abc import Callable
 from typing import Dict
 from typing import Optional
 
@@ -28,7 +29,14 @@ from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
-from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.traction.control import Control
+from oasis_control.traction.control import Limits
+from oasis_control.traction.manual import ManualAuthority
+from oasis_control.traction.output import MAX_BOOSTED_TRAIN_COMMAND
+from oasis_control.traction.output import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.traction.output import MOTOR_EPSILON
+from oasis_control.traction.output import Output
+from oasis_control.traction.reservation import Intent
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
@@ -46,12 +54,6 @@ from oasis_msgs.srv import CaptureInput as CaptureInputSvc
 # The Kodi controller profile that peripheral input is translated to
 CONTROLLER_PROFILE = "game.controller.default"
 
-# Unitless command cap while X is pressed, derived from the boosted voltage
-# target divided by the nominal voltage target
-MAX_BOOSTED_TRAIN_COMMAND: float = MAX_MOTOR_VOLTAGE / NOMINAL_MOTOR_VOLTAGE
-
-# Motor duty commands below this magnitude are treated as stopped
-MOTOR_EPSILON: float = 0.001
 COMMAND_TIMEOUT_SEC = 0.25
 
 # Unitless duty-cycle delta required before repeating train command debug logs.
@@ -88,35 +90,39 @@ class StationInput:
         node: rclpy.node.Node,
         station_manager: StationManager,
         park_mode: TrainParkMode,
+        report_traction: Optional[
+            Callable[[Optional[PeripheralInputMsg], bool], None]
+        ] = None,
+        *,
+        limits: Limits = Limits(),
     ) -> None:
         """
         Initialize resources.
         """
         # Construction parameters
         self._node = node
-        self._station_manager: StationManager = station_manager
+        self.output: Output = Output(station_manager)
+        self.manual: ManualAuthority = ManualAuthority()
+        self.control: Control = Control(self.output, self.manual, limits)
         self._park_mode: TrainParkMode = park_mode
+        self._report_traction = report_traction
 
         # Initialize peripheral state
         self._joysticks: Dict[str, str] = {}
 
         # MCU configuration spins ROS callbacks before the watchdog is running
         self._ready: bool = False
+        self._started_ns: int = 0
 
         # Initialize input state
-        self._controller_deadline = 0.0
-        self._controller_owner = ""
         self._report_stamps: dict[str, int] = {}
         self._b_held: set[str] = set()
-        self._neutral_deadlines: dict[str, float] = {}
         self._estop: bool = False
         self._awaiting_neutral: bool = False
         self._estop_release_stamp_ns: int = 0
         self._last_scene_stamp_ns: int = 0
         self._scene_deadline = 0.0
         self._scene_needs_clear = True
-        self._magnitude: float = 0.0
-        self._reverse: bool = False  # True if magnitude is in reverse (high DIR pin)
         self._last_y_button: bool = False  # Set to the last value of the Y button
         self._x_button: bool = False
         self._last_x_button: bool = False  # Set to the last logged X button value
@@ -162,19 +168,72 @@ class StationInput:
         )
 
     @property
+    def requested_command(self) -> float:
+        return self.output.request
+
+    @property
+    def target_voltage(self) -> float:
+        return self.output.voltage
+
+    @property
+    def awaiting_neutral(self) -> bool:
+        return self._awaiting_neutral or self.control.takeover
+
+    @property
+    def inhibit(self) -> str:
+        """Manual gates that must be clear for a supervised session."""
+        if not self._ready:
+            return "not_ready"
+        if self._estop:
+            return "estop"
+        if self.awaiting_neutral:
+            return "neutral_required"
+        if self.mode != "free" or self._person_cruise.active:
+            return "manual_mode"
+        return ""
+
+    @property
+    def mode(self) -> str:
+        if self._kid_mode:
+            return "kid"
+        if self._park_mode.active:
+            return "park"
+        if self._hold_speed:
+            return "hold"
+        return "free"
+
+    @property
     def magnitude(self) -> float:
-        return self._magnitude
+        return self.output.magnitude
 
     @property
     def reverse(self) -> bool:
-        return self._reverse
+        return self.output.reverse
 
     def initialize(self) -> bool:
-        # A restarted producer can inherit the bridge's cached reverse pin.
-        self._station_manager.set_motor_pwm(0.0, False)
-        self._station_manager.set_motor_direction(False)
+        self.output.initialize()
+        self._started_ns = time.time_ns()
+        self._report_stamps.clear()
+        self.manual.neutral.clear()
         self._ready = True
         return True
+
+    def shutdown(self) -> bool:
+        """Stop even a manual owner. Only an idle, clear exit can be clean."""
+        idle: bool = (
+            self._ready
+            and not self.estop
+            and not self.control.session
+            and not self.control.permitted
+            and not self.output.request
+            and not self.output.magnitude
+        )
+        self._ready = False
+        try:
+            self.control.revoke("shutdown")
+        finally:
+            self.output.stop()
+        return idle
 
     @property
     def hold_speed(self) -> bool:
@@ -188,19 +247,19 @@ class StationInput:
     def estop(self) -> bool:
         return self._estop
 
-    def update_checkerboard_status(
-        self,
-        checkerboard_visible: bool,
-    ) -> None:
-        if self._estop or self._awaiting_neutral:
-            return
-        if self._park_mode.update_checkerboard_status(checkerboard_visible):
+    @property
+    def park_input_enabled(self) -> bool:
+        return not (self.control.exclusive or self._estop or self.awaiting_neutral)
+
+    def finish_park(self) -> None:
+        if self.park_input_enabled:
             self._stop_train()
             self._node.get_logger().info("Park mode complete; train parked")
 
     def _expire_commands(self, now: float) -> None:
-        if self._controller_owner and now >= self._controller_deadline:
-            self._controller_owner = ""
+        if self.manual.expire(now):
+            if not self._estop:
+                self.control.stop_reason = "controller_timeout"
             if not self._person_cruise.active:
                 self._cancel_park_mode()
                 self._stop_train()
@@ -218,7 +277,12 @@ class StationInput:
 
     def update_autonomous_train_control(self) -> None:
         self.check_command_timeout()
-        if self._estop or self._awaiting_neutral or self._kid_mode:
+        if (
+            self.control.exclusive
+            or self._estop
+            or self.awaiting_neutral
+            or self._kid_mode
+        ):
             return
 
         if self._park_mode.active:
@@ -246,12 +310,13 @@ class StationInput:
         frame_ns: int = stamp.sec * 10**9 + stamp.nanosec
         if (
             not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
+            or published_ns <= self._started_ns
             or frame_ns <= self._last_scene_stamp_ns
         ):
             return
         self._last_scene_stamp_ns = frame_ns
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
-        if self._estop or self._awaiting_neutral:
+        if self.control.exclusive or self._estop or self.awaiting_neutral:
             return
         if self._scene_needs_clear:
             if camera_scene_msg.bounding_boxes:
@@ -273,6 +338,24 @@ class StationInput:
         elif self._person_cruise.active:
             self._apply_hold_speed()
 
+    def engage_estop(self, source: str) -> None:
+        """Latch a stop on the Station executor without taking input ownership.
+
+        A supervisor can receive just this bound callback. Repeated calls
+        cannot release the latch or bypass the neutral interlock.
+        """
+        if self._estop:
+            return
+        self._estop = True
+        self.control.stop_reason = "estop"
+        active: bool = bool(self.control.exclusive)
+        self.control.revoke("estop")
+        self._awaiting_neutral = True
+        self.manual.neutral.clear()
+        if self._ready and not active:
+            self.output.stop()
+        self._node.get_logger().info(f"Train E-stop engaged by {source}")
+
     def _update_estop(
         self, address: str, b_down: bool, previously_seen: bool, stamp_ns: int
     ) -> None:
@@ -280,19 +363,17 @@ class StationInput:
         # always stop, but must report B released before it can clear a stop
         if b_down:
             if address not in self._b_held and (
-                not self._estop or (not self._b_held and previously_seen)
+                not self._estop
+                or (self._ready and not self._b_held and previously_seen)
             ):
-                self._estop = not self._estop
-                self._awaiting_neutral = True
-                self._neutral_deadlines.clear()
-                if self._estop and self._ready:
-                    self._magnitude = 0.0
-                    self._station_manager.set_motor_pwm(0.0, self._reverse)
-                if not self._estop:
+                if self._estop:
+                    self._estop = False
+                    self._awaiting_neutral = True
+                    self.manual.neutral.clear()
                     self._estop_release_stamp_ns = stamp_ns
-                self._node.get_logger().info(
-                    f"Train E-stop {'engaged' if self._estop else 'cleared'} by {address}"
-                )
+                    self._node.get_logger().info(f"Train E-stop cleared by {address}")
+                else:
+                    self.engage_estop(address)
             self._b_held.add(address)
         else:
             self._b_held.discard(address)
@@ -302,173 +383,195 @@ class StationInput:
         now: float = time.monotonic()
         self._expire_commands(now)
         stamp_ns: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        age: float = (time.time_ns() - stamp_ns) * 1e-9
+        wall_ns: int = time.time_ns()
+        age: float = (wall_ns - stamp_ns) * 1e-9
         previous_stamp: int = self._report_stamps.get(address, 0)
         if (
             not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
+            or stamp_ns <= self._started_ns
             or stamp_ns <= previous_stamp
         ):
+            if address == self.manual.owner:
+                self.manual.interrupt_idle()
+            self.manual.reason = "stale_or_duplicate"
             return False
         self._report_stamps[address] = stamp_ns
         deadline: float = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
-        if address == self._controller_owner:
-            self._controller_deadline = deadline
+        if address == self.manual.owner:
+            self.manual.deadline = deadline
 
         b_down: bool = any(b.name == "b" and b.pressed for b in msg.digital_buttons)
-        self._update_estop(address, b_down, previous_stamp > 0, stamp_ns)
+        self._update_estop(
+            address,
+            b_down,
+            previous_stamp > 0 and wall_ns - previous_stamp < COMMAND_TIMEOUT_SEC * 1e9,
+            stamp_ns,
+        )
         if (
             not self._ready
             or self._estop
             or b_down
             or stamp_ns <= self._estop_release_stamp_ns
         ):
+            self.manual.interrupt_idle()
+            self.manual.reason = "not_ready" if not self._ready else "estop_gate"
             return False
-        if self._controller_owner and address != self._controller_owner:
-            return False
-
-        if not self._controller_owner or self._awaiting_neutral:
-            neutral: bool = (
-                not any(b.pressed for b in msg.digital_buttons)
-                and not any(
-                    abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons
-                )
-                and not any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
+        confirm: bool = any(b.name == "a" and b.pressed for b in msg.digital_buttons)
+        clear: bool = (
+            not any(b.name != "a" and b.pressed for b in msg.digital_buttons)
+            and all(abs(b.magnitude) <= MOTOR_EPSILON for b in msg.analog_buttons)
+            and all(abs(stick.y) <= MOTOR_EPSILON for stick in msg.analog_sticks)
+        )
+        if (
+            self.control.session
+            and self.control.gate
+            and self.control.gate.optional_pad
+        ):
+            clear = clear and all(
+                abs(stick.x) <= MOTOR_EPSILON for stick in msg.analog_sticks
             )
-            if not self._controller_owner:
-                # An idle supervisor's reports must not claim the driving seat
-                if neutral:
-                    self._neutral_deadlines[address] = deadline
-                    return False
-                if now >= self._neutral_deadlines.pop(address, 0.0):
-                    return False
-                self._controller_owner = address
-                self._controller_deadline = deadline
-                self._neutral_deadlines.clear()
-            elif not neutral:
-                return False
-            if self._awaiting_neutral:
+        intent: Intent = Intent(
+            address, confirm, clear, stamp_ns, wall_ns, int(now * 1e9)
+        )
+        if not self.control.accept_manual(
+            intent, now, deadline, self._awaiting_neutral
+        ):
+            # An ownerless neutral report satisfies the interlock even
+            # while autonomous grants are disabled. It confers no ownership
+            # and must never reach the motion or mode interpreters.
+            if intent.neutral and self.manual.reason == "neutral":
                 self._awaiting_neutral = False
-                self._last_y_button = False
-                self._last_start_button = False
-                self._last_select_button = False
-                if self._park_mode.active:
-                    self._park_mode.activate(self._now_sec())
+            return False
+        if self._awaiting_neutral:
+            self._awaiting_neutral = False
+            self._last_y_button = False
+            self._last_start_button = False
+            self._last_select_button = False
+            if self._park_mode.active:
+                self._park_mode.activate(self._now_sec())
         return True
 
     def _on_peripheral_input(self, peripheral_input_msg: PeripheralInputMsg) -> None:
-        if (
+        self.manual.reason = "unknown_device"
+        accepted: bool = (
             peripheral_input_msg.address in self._joysticks
             and self._accept_driver_report(peripheral_input_msg)
-        ):
-            # Look for button states
-            a_button: bool = False
-            x_button: bool = False
-            y_button: bool = False
-            start_button: bool = False
-            select_button: bool = False
-            left_trigger: float = 0.0
-            right_trigger: float = 0.0
-            left_y: float = 0.0
-            right_y: float = 0.0
+        )
+        if accepted:
+            self._apply_driver_report(peripheral_input_msg)
+        if self._ready and self._report_traction is not None:
+            self._report_traction(peripheral_input_msg, accepted)
 
-            for digital_button in peripheral_input_msg.digital_buttons:
-                digital_button_name: str = digital_button.name
-                pressed: bool = True if digital_button.pressed else False
+    def _apply_driver_report(self, peripheral_input_msg: PeripheralInputMsg) -> None:
+        # Look for button states
+        a_button: bool = False
+        x_button: bool = False
+        y_button: bool = False
+        start_button: bool = False
+        select_button: bool = False
+        left_trigger: float = 0.0
+        right_trigger: float = 0.0
+        left_y: float = 0.0
+        right_y: float = 0.0
 
-                if digital_button_name == "a":
-                    a_button = pressed
-                if digital_button_name == "x":
-                    x_button = pressed
-                if digital_button_name == "y":
-                    y_button = pressed
-                if digital_button_name == "start":
-                    start_button = pressed
-                if digital_button_name == "back":
-                    select_button = pressed
+        for digital_button in peripheral_input_msg.digital_buttons:
+            digital_button_name: str = digital_button.name
+            pressed: bool = True if digital_button.pressed else False
 
-            select_changed: bool = self._last_select_button != select_button
-            self._last_select_button = select_button
-            if select_changed and select_button:
-                self._kid_mode = not self._kid_mode
-                self._cancel_park_mode()
-                self._end_cruise()
-                self._stop_train()
-                self._node.get_logger().info(
-                    f"Kid mode {'enabled' if self._kid_mode else 'disabled'}"
-                )
-                return
+            if digital_button_name == "a":
+                a_button = pressed
+            if digital_button_name == "x":
+                x_button = pressed
+            if digital_button_name == "y":
+                y_button = pressed
+            if digital_button_name == "start":
+                start_button = pressed
+            if digital_button_name == "back":
+                select_button = pressed
 
-            if self._kid_mode:
-                for analog_stick in peripheral_input_msg.analog_sticks:
-                    stick_name: str = analog_stick.name
+        select_changed: bool = self._last_select_button != select_button
+        self._last_select_button = select_button
+        if select_changed and select_button:
+            self._kid_mode = not self._kid_mode
+            self._cancel_park_mode()
+            self._end_cruise()
+            self._stop_train()
+            self._node.get_logger().info(
+                f"Kid mode {'enabled' if self._kid_mode else 'disabled'}"
+            )
+            return
 
-                    if stick_name == "leftstick":
-                        left_y = analog_stick.y
-                    elif stick_name == "rightstick":
-                        right_y = analog_stick.y
+        if self._kid_mode:
+            for analog_stick in peripheral_input_msg.analog_sticks:
+                stick_name: str = analog_stick.name
 
-                kid_train_command: float = kid_mode_train_command(
-                    left_y,
-                    right_y,
-                )
-                self._apply_train_command(
-                    kid_train_command,
-                    boost_enabled=False,
-                )
-                return
+                if stick_name == "leftstick":
+                    left_y = analog_stick.y
+                elif stick_name == "rightstick":
+                    right_y = analog_stick.y
 
-            for analog_button in peripheral_input_msg.analog_buttons:
-                analog_button_name: str = analog_button.name
-                analog_magnitude: float = analog_button.magnitude
+            kid_train_command: float = kid_mode_train_command(
+                left_y,
+                right_y,
+            )
+            self._apply_train_command(
+                kid_train_command,
+                boost_enabled=False,
+            )
+            return
 
-                if analog_button_name == "lefttrigger":
-                    left_trigger = analog_magnitude
-                elif analog_button_name == "righttrigger":
-                    right_trigger = analog_magnitude
+        for analog_button in peripheral_input_msg.analog_buttons:
+            analog_button_name: str = analog_button.name
+            analog_magnitude: float = analog_button.magnitude
 
-            self._x_button = x_button
+            if analog_button_name == "lefttrigger":
+                left_trigger = analog_magnitude
+            elif analog_button_name == "righttrigger":
+                right_trigger = analog_magnitude
 
-            # Raw controller trigger command, normalized to [-1, 1]
-            trigger_command: float = right_trigger - left_trigger
-            manual_train_command_active: bool = abs(trigger_command) >= MOTOR_EPSILON
+        self._x_button = x_button
 
-            # Zero train command if A or X buttons are not pressed
-            train_command: float = trigger_command
-            if not a_button and not x_button:
-                train_command = 0.0
+        # Raw controller trigger command, normalized to [-1, 1]
+        trigger_command: float = right_trigger - left_trigger
+        manual_train_command_active: bool = abs(trigger_command) >= MOTOR_EPSILON
 
-            # Toggle hold speed when Y button is pressed
-            if self._last_y_button != y_button:
-                self._last_y_button = y_button
-                if y_button:
-                    self._hold_speed = not self._hold_speed
+        # Zero train command if A or X buttons are not pressed
+        train_command: float = trigger_command
+        if not a_button and not x_button:
+            train_command = 0.0
 
-            if self._last_start_button != start_button:
-                self._last_start_button = start_button
-                if start_button:
-                    self._activate_park_mode()
+        # Toggle hold speed when Y button is pressed
+        if self._last_y_button != y_button:
+            self._last_y_button = y_button
+            if y_button:
+                self._hold_speed = not self._hold_speed
 
-            # Disable hold speed if manual train ownership or park mode is active
-            if a_button or manual_train_command_active or self._park_mode.active:
-                self._person_cruise.cancel()
-                self._hold_speed = False
+        if self._last_start_button != start_button:
+            self._last_start_button = start_button
+            if start_button:
+                self._activate_park_mode()
 
-            if a_button or y_button:
-                self._cancel_park_mode()
+        # Disable hold speed if manual train ownership or park mode is active
+        if a_button or manual_train_command_active or self._park_mode.active:
+            self._person_cruise.cancel()
+            self._hold_speed = False
 
-            if self._park_mode.active:
-                self._end_cruise()
+        if a_button or y_button:
+            self._cancel_park_mode()
+
+        if self._park_mode.active:
+            self._end_cruise()
+            self.update_autonomous_train_control()
+            return
+
+        self._log_boost_change(x_button)
+
+        if self._hold_speed:
+            if not self._person_cruise.active:
                 self.update_autonomous_train_control()
-                return
+            return
 
-            self._log_boost_change(x_button)
-
-            if self._hold_speed:
-                if not self._person_cruise.active:
-                    self.update_autonomous_train_control()
-                return
-
-            self._apply_train_command(train_command, boost_enabled=x_button)
+        self._apply_train_command(train_command, boost_enabled=x_button)
 
     def _apply_hold_speed(self) -> None:
         if not self._hold_speed:
@@ -503,49 +606,11 @@ class StationInput:
         reverse_when_stopped: bool = False,
         command_is_effective: bool = False,
     ) -> None:
-        input_limit: float = MAX_BOOSTED_TRAIN_COMMAND if command_is_effective else 1.0
-        unboosted_safe_train_command: float = max(
-            -input_limit,
-            min(command, input_limit),
+        self.output.manual(
+            command, boost_enabled, reverse_when_stopped, command_is_effective
         )
-
-        # X scales the command toward the measured maximum voltage target
-        safe_train_command: float = unboosted_safe_train_command
-        if boost_enabled:
-            safe_train_command *= MAX_BOOSTED_TRAIN_COMMAND
-
-        safe_train_command = max(
-            -MAX_BOOSTED_TRAIN_COMMAND,
-            min(safe_train_command, MAX_BOOSTED_TRAIN_COMMAND),
-        )
-
-        reverse: bool = safe_train_command < 0.0 or (
-            safe_train_command == 0.0 and reverse_when_stopped
-        )
-        target_motor_voltage: float = safe_train_command * NOMINAL_MOTOR_VOLTAGE
-        motor_duty_command: float = (
-            abs(target_motor_voltage) * MOTOR_DUTY_CYCLE_PER_VOLT
-        )
-
-        # Update direction
-        if self._reverse != reverse:
-            self._reverse = reverse
-
-            self._node.get_logger().debug(
-                f"Direction: {'backward' if reverse else 'forward'}"
-            )
-
-            self._station_manager.set_motor_direction(reverse)
-
-        # Snap magnitude to 0 if nearby
-        if motor_duty_command < MOTOR_EPSILON:
-            motor_duty_command = 0.0
-
-        if motor_duty_command == 0.0:
-            target_motor_voltage = 0.0
-
-        # Update magnitude
-        self._magnitude = motor_duty_command
+        motor_duty_command: float = self.output.magnitude
+        target_motor_voltage: float = self.output.voltage
 
         previous_logged_duty: Optional[float] = self._last_logged_motor_duty_command
         should_log_train_command: bool = previous_logged_duty is None
@@ -565,13 +630,9 @@ class StationInput:
             self._node.get_logger().debug(
                 "Train command: "
                 f"v={target_motor_voltage:.2f}V "
-                f"cmd={safe_train_command:.3f} "
+                f"cmd={command:.3f} "
                 f"duty={motor_duty_command:.3f}"
             )
-
-        # HUD motor voltage is measured separately from ADC telemetry;
-        # this value is only the H-bridge duty command
-        self._station_manager.set_motor_pwm(motor_duty_command, self._reverse)
 
     def _log_boost_change(self, x_button: bool) -> None:
         if x_button == self._last_x_button:
@@ -606,12 +667,10 @@ class StationInput:
 
     def _stop_train(self) -> None:
         self._end_cruise()
-        self._magnitude = 0.0
-        self._reverse = False
         self._last_logged_motor_duty_command = None
-
-        self._station_manager.set_motor_direction(False)
-        self._station_manager.set_motor_pwm(0.0, False)
+        self.output.stop(reset_direction=True)
+        if self._ready and self._report_traction is not None:
+            self._report_traction(None, False)
 
     def _enable_person_cruise(self) -> None:
         self._hold_speed = True
@@ -666,9 +725,8 @@ class StationInput:
                 del self._joysticks[address]
                 self._b_held.discard(address)
                 self._report_stamps.pop(address, None)
-                self._neutral_deadlines.pop(address, None)
-                if address == self._controller_owner:
-                    self._controller_deadline = 0.0
+                self.control.disconnect(address)
+                if address == self.manual.owner:
                     self._expire_commands(time.monotonic())
 
     def _open_joystick(self, peripheral_address: str, controller_profile: str) -> None:

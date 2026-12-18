@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from oasis_control.input.motor_voltage import NOMINAL_MOTOR_VOLTAGE
@@ -190,6 +191,12 @@ class TrainParkMode:
         self._last_checkerboard_visible = False
 
         return was_active
+
+    def observe(
+        self, enabled: bool, visible: bool, on_complete: Callable[[], None]
+    ) -> None:
+        if enabled and self.update_checkerboard_status(visible):
+            on_complete()
 
     def update_checkerboard_status(self, checkerboard_visible: bool) -> bool:
         if not self._active:

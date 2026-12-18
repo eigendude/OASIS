@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 import rclpy.node
@@ -24,6 +25,7 @@ from oasis_control.input.station_input import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.input.station_input import NOMINAL_MOTOR_VOLTAGE
 from oasis_control.input.station_input import StationInput
 from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.traction.control import Limits
 from oasis_msgs.msg import AnalogButton as AnalogButtonMsg
 from oasis_msgs.msg import AnalogStick as AnalogStickMsg
 from oasis_msgs.msg import BoundingBox as BoundingBoxMsg
@@ -52,7 +54,7 @@ class _StationManager:
 
 
 def _make_station_input(
-    *, initialize: bool = True
+    *, initialize: bool = True, limits: Limits = Limits()
 ) -> tuple[StationInput, TrainParkMode, _StationManager]:
     node: rclpy.node.Node = rclpy.node.Node("kid_mode_test")
     park_mode: TrainParkMode = TrainParkMode(
@@ -64,10 +66,13 @@ def _make_station_input(
         node,
         cast(StationManager, station_manager),
         park_mode,
+        limits=limits,
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
     if initialize:
-        assert station_input.initialize()
+        # Separate setup and the first neutral report even on coarse clocks
+        with patch("time.time_ns", return_value=time.time_ns() - 1_000_000):
+            assert station_input.initialize()
     station_input._on_peripheral_input(_input_message())
     return station_input, park_mode, station_manager
 
@@ -311,8 +316,11 @@ def test_initialization_keeps_controller_and_camera_traction_disarmed() -> None:
     station.update_autonomous_train_control()
     assert motor.events == []
 
+    # Simulate a restart after a previous conductor stopped in reverse
+    motor.direction = True
     assert station.initialize()
     assert motor.events == [("pwm", 0.0), ("direction", False)]
+    assert not motor.direction
     station._on_peripheral_input(drive)
     station.update_camera_scene(occupied, 1.2, time.time_ns())
     assert motor.pwm == 0.0
@@ -320,7 +328,7 @@ def test_initialization_keeps_controller_and_camera_traction_disarmed() -> None:
     station._on_peripheral_input(
         _input_message([_button("a")], [_trigger("righttrigger", 1.0)])
     )
-    assert motor.pwm > 0.0
+    assert motor.pwm > 0.0 and not motor.direction
 
 
 def test_watchdog_never_renews_manual_cruise_from_cached_input(
@@ -416,3 +424,98 @@ def test_overlapping_stops_preserve_latch_and_hold_speed() -> None:
     assert station.estop and station.hold_speed and motor.pwm == 0.0
     station._on_peripheral_input(_input_message([_button("b")]))
     assert station.estop
+
+
+def test_passive_traction_reports_preserve_motor_writes_and_b_latch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(StationInput, "_now_sec", lambda self: 1.0)
+    control, _, baseline = _make_station_input()
+    observed, _, motor = _make_station_input()
+    snapshots: list[tuple[str, bool, float, bool]] = []
+
+    def record(report: PeripheralInputMsg | None, accepted: bool) -> None:
+        if report is not None:
+            snapshots.append(
+                (observed.mode, accepted, observed.requested_command, observed.estop)
+            )
+
+    observed._report_traction = record
+    stamp_ns: int = time.time_ns()
+    for message in (
+        _input_message([_button("a")], [_trigger("righttrigger", 0.5)]),
+        _input_message([_button("b")]),
+        _input_message([_button("b")]),
+        _input_message(),
+        _input_message([_button("b")]),
+        _input_message(),
+        _input_message([_button("y")]),
+        _input_message([_button("start")]),
+        _input_message([_button("back")]),
+    ):
+        stamp_ns += 1_000_000
+        message.header.stamp.sec, message.header.stamp.nanosec = divmod(stamp_ns, 10**9)
+        control._on_peripheral_input(message)
+        observed._on_peripheral_input(message)
+        assert motor.events == baseline.events
+        assert control.estop == observed.estop
+        assert control.mode == observed.mode
+    assert snapshots[0] == ("free", True, 0.5, False)
+    assert snapshots[1:4] == [("free", False, 0.0, True)] * 3
+    assert snapshots[4] == ("free", False, 0.0, False)
+    assert [row[0] for row in snapshots[-3:]] == ["hold", "park", "kid"]
+
+
+def test_supervisor_stop_is_idempotent_and_only_b_can_clear() -> None:
+    station, _, motor = _make_station_input()
+    stamp_ns: int = time.time_ns()
+
+    def send(message: PeripheralInputMsg) -> None:
+        nonlocal stamp_ns
+        stamp_ns += 1_000_000
+        message.header.stamp.sec, message.header.stamp.nanosec = divmod(stamp_ns, 10**9)
+        station._on_peripheral_input(message)
+
+    drive: PeripheralInputMsg = _input_message(
+        [_button("a")], [_trigger("lefttrigger", 0.5)]
+    )
+    send(drive)
+    assert station.reverse and motor.pwm > 0
+    owner: str = station.manual.owner
+    deadline: float = station.manual.deadline
+    motor.events.clear()
+    station.engage_estop("supervisor")
+    station.engage_estop("second request")
+    assert station.manual.owner == owner
+    assert station.manual.deadline == deadline
+    assert station.estop and station.awaiting_neutral
+    assert station.requested_command == station.target_voltage == 0
+    assert motor.events == [("pwm", 0.0)]
+    send(_input_message())
+    send(drive)
+    assert station.estop and motor.pwm == 0
+    send(_input_message([_button("b")]))
+    assert not station.estop and station.awaiting_neutral
+    send(drive)
+    assert motor.pwm == 0
+    send(_input_message())
+    send(drive)
+    assert motor.pwm > 0
+
+
+def test_supervisor_stop_before_station_ready() -> None:
+    station, _, motor = _make_station_input(initialize=False)
+    station.engage_estop("supervisor")
+    assert station.estop and not motor.events
+    assert station.initialize()
+    assert station.estop and motor.pwm == 0
+
+
+def test_live_manual_reversal_zeros_pwm_before_direction_change() -> None:
+    station, _, motor = _make_station_input()
+    station._apply_train_command(0.5, boost_enabled=False)
+    motor.events.clear()
+    station._apply_train_command(-1.0, boost_enabled=True)
+    assert motor.events[:2] == [("pwm", 0.0), ("direction", True)]
+    assert motor.pwm == pytest.approx(8.45 * MOTOR_DUTY_CYCLE_PER_VOLT)
+    assert station.target_voltage == pytest.approx(-8.45)

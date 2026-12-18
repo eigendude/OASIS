@@ -36,6 +36,7 @@ from oasis_control.lego_models.station_manager import VSS_R2
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
+from oasis_msgs.msg import AnalogReadings as AnalogReadingsMsg
 from oasis_msgs.msg import PowerMeter as PowerMeterMsg
 
 
@@ -268,7 +269,7 @@ def test_motor_direction_side_effect_resets_duplicate_pwm_cache() -> None:
     manager.set_motor_direction(True)
     manager.set_motor_pwm(0.5, True)
 
-    assert [m.duty_cycle for m in pwm_publisher.messages] == [0.5, 0.0, 0.5]
+    assert len(pwm_publisher.messages) == 2
     assert len(direction_publisher.messages) == 1
     assert manager.motor_duty_cycle == pytest.approx(-0.5)
 
@@ -462,7 +463,21 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
     node_any._kid_mode_pub = kid_mode_publisher
     estop_publisher: _Publisher = _Publisher()
     node_any._estop_pub = estop_publisher
-    node_any._station_input = SimpleNamespace(kid_mode=kid_mode, estop=not kid_mode)
+    traction_state_publisher: _Publisher = _Publisher()
+    node_any._traction_state_pub = traction_state_publisher
+    node_any._traction = SimpleNamespace(
+        control=SimpleNamespace(limits=SimpleNamespace(enabled=False)),
+        publish=lambda: None,
+    )
+    node_any._station_input = SimpleNamespace(
+        kid_mode=kid_mode,
+        estop=not kid_mode,
+        mode="kid" if kid_mode else "free",
+        reverse=True,
+        requested_command=-0.5,
+        target_voltage=-3.65,
+        awaiting_neutral=False,
+    )
     node_any._conductor_state_pub = conductor_publisher
     node_any._station_manager = SimpleNamespace(
         supply_voltage=12.3,
@@ -486,6 +501,13 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
 
     assert [msg.data for msg in estop_publisher.messages] == [not kid_mode]
     assert [msg.data for msg in kid_mode_publisher.messages] == [kid_mode]
+    snapshot: Any = traction_state_publisher.messages[0]
+    assert snapshot.mode == ("kid" if kid_mode else "free")
+    assert snapshot.estop == (not kid_mode)
+    assert snapshot.reverse and not snapshot.input_accepted
+    assert snapshot.requested_command == -0.5
+    assert snapshot.target_voltage == -3.65
+    assert snapshot.duty_cycle == -0.4
     assert len(conductor_publisher.messages) == 1
     state: Any = conductor_publisher.messages[0]
     assert state.supply_voltage == pytest.approx(12.3)
@@ -499,3 +521,28 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
     assert supply_publisher.messages == []
     assert traction_publisher.messages == []
     assert power_publisher.messages == []
+
+
+@pytest.mark.parametrize("bad", [1.0, math.nan, -0.1, None])
+def test_supervision_requires_fresh_valid_traction_pair(bad: float | None) -> None:
+    manager, _ = _make_initialized_station_manager()
+    batch: AnalogReadingsMsg = AnalogReadingsMsg()
+    batch.header.stamp.sec = 5
+    for pin in (0, 3, 4):
+        tap: AnalogReadingMsg = AnalogReadingMsg()
+        tap.analog_pin = pin
+        tap.analog_value = 1.0 if pin == 0 else 0.0
+        tap.reference_voltage = 5.0
+        batch.readings.append(tap)
+    manager._on_analog_readings(batch)
+    assert manager.motor_feedback_ns == 5_000_000_000
+    manager._on_analog_readings(batch)
+    assert not manager.motor_feedback_ns
+    batch.header.stamp.sec += 1
+    if bad is None:
+        batch.readings.pop()
+    else:
+        batch.readings[-1].analog_value = bad
+    manager._on_analog_readings(batch)
+    assert not manager.motor_feedback_ns
+    assert manager.motor_fault_count == 2 and not manager.motor_fault

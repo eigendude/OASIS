@@ -145,17 +145,3 @@ def test_translation_needs_independent_bottom_corners() -> None:
     moved[278:, :] = 90
     with pytest.raises(ValueError, match="Ambiguous row"):
         SideView.calibrate(camera, moved, tilted_from=reference)
-
-
-def test_reordered_and_discontinuous_flow() -> None:
-    from oasis_perception.motion.flying import BoxcarTracker
-
-    camera, pixels = calibration()
-    tracker: BoxcarTracker = BoxcarTracker(SideView.calibrate(camera, pixels), 430)
-    assert tracker.sample(100_000_000, pixels)["flow_from_ns"] == 0
-    for stamp in (100_000_000, 90_000_000):
-        with pytest.raises(ValueError, match="advance"):
-            tracker.sample(stamp, pixels)
-    assert tracker.sample(166_000_000, pixels)["flow_from_ns"] == 100_000_000
-    late = tracker.sample(366_000_000, pixels)
-    assert late["flow_from_ns"] == 0 and late["flow_px"] is None

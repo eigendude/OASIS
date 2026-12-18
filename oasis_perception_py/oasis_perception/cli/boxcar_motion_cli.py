@@ -18,9 +18,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from oasis_perception.motion.boxcar import DEFAULT_FACE_MM
 from oasis_perception.motion.boxcar import SideView
 from oasis_perception.motion.boxcar import side_edge
-from oasis_perception.motion.geometry import DEFAULT_FACE_MM
 
 
 def measure(clip: Path, board: Path, output: Path, face_mm: float) -> None:
@@ -40,9 +40,7 @@ def measure(clip: Path, board: Path, output: Path, face_mm: float) -> None:
         writer.writerow(
             ("camera_ns", "received_ns", "interval_ms", "edge_px", "edge_mm")
         )
-        for row in sorted(
-            csv.DictReader(source), key=lambda item: int(item["camera_ns"])
-        ):
+        for row in csv.DictReader(source):
             stamp: int = int(row["camera_ns"])
             if stamp <= previous:
                 raise ValueError("Non-increasing frame time")

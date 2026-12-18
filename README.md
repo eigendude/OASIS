@@ -26,6 +26,8 @@ A Raspberry Pi subscribes to the input, and controls an Arduino connected to a r
 
 [![LEGO Train via PS4 Controller](https://img.youtube.com/vi/zMA9HYPH4Tw/hqdefault.jpg)](https://youtu.be/zMA9HYPH4Tw)
 
+[Record a manual LEGO train session](docs/train-observation.md) with `train start`.
+
 ## Firmata Protocol implementation
 
 To communicate with the Arduino, I added a complete Firmata implementation with additional support for temperature and humidity sensors, I2C, sonar, stepper motors, SPI, servos and CPU fans.

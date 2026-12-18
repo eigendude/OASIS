@@ -8,6 +8,8 @@
 #
 ################################################################################
 
+import os
+
 from launch.launch_description import LaunchDescription
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
@@ -144,7 +146,14 @@ class ControlDescriptions:
             executable=f"{mcu_node}_manager_telemetrix",
             name=f"{mcu_node}_manager_telemetrix_{host_id}",
             output="screen",
-            parameters=[{"motor_voltage_reversed": motor_voltage_reversed}],
+            parameters=[
+                {"motor_voltage_reversed": motor_voltage_reversed},
+                *(
+                    [os.environ["OASIS_TRACTION_POLICY"]]
+                    if os.environ.get("OASIS_TRACTION_POLICY")
+                    else []
+                ),
+            ],
             remappings=[
                 (f"{mcu_node}_state", f"{host_id}/{mcu_node}_state"),
                 ("analog_readings", f"{mcu_node}/analog_readings"),
@@ -174,6 +183,11 @@ class ControlDescriptions:
                 ("set_effect", f"{mcu_node}/set_effect"),
                 ("set_sampling_interval", f"{mcu_node}/set_sampling_interval"),
                 ("supply_voltage", f"{host_id}/supply_voltage"),
+                ("traction_command", f"{host_id}/traction_command"),
+                ("traction_event", f"{host_id}/traction_event"),
+                ("traction_status", f"{host_id}/traction_status"),
+                ("engage_estop", f"{host_id}/engage_estop"),
+                ("traction_state", f"{host_id}/traction_state"),
                 ("traction_power", f"{host_id}/traction_power"),
                 ("traction_voltage", f"{host_id}/traction_voltage"),
                 ("wol", f"{host_id}/wol"),

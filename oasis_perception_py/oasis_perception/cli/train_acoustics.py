@@ -36,11 +36,6 @@ def main() -> None:
     parser.add_argument(
         "--baseline", type=Path, help="Matched off.npy from an idle recording"
     )
-    parser.add_argument(
-        "--archive",
-        action="store_true",
-        help="Create a verified FLAC session copy instead of a report",
-    )
     parser.add_argument("--samples", type=Path, help="Separate derived samples.jsonl")
     parser.add_argument("--video", type=Path, help="Original continuous lap study MP4")
     parser.add_argument(
@@ -51,11 +46,6 @@ def main() -> None:
     output: Path = args.output
     if output.exists():
         parser.error("Choose a new destination")
-    if args.archive:
-        from oasis_perception.acoustics.lossless import archive
-
-        archive(source / "microphone", output / "microphone")
-        return
     if args.video:
         if not attach(
             args.video,

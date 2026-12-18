@@ -25,10 +25,6 @@ def writer_id(gid: object) -> bytes:
         data: object = gid.get("data")
         if isinstance(data, (bytes, bytearray, list, tuple, memoryview)):
             try:
-                if isinstance(data, (list, tuple)) and any(
-                    type(item) is not int for item in data
-                ):
-                    return b""
                 raw: bytes = bytes(data)
                 if len(raw) == 16 and any(raw):
                     return raw
@@ -58,9 +54,6 @@ class MotorWindow:
         A stale zero may stop but cannot arm. Only the current connection's
         writer can renew. DDS identity is a continuity check, not authentication.
         """
-        if type(stamp) is not int:
-            self._writer = b""
-            return None
         age: int = wall - stamp
         valid: bool = (
             self._stamp > 0
@@ -76,7 +69,6 @@ class MotorWindow:
             not valid
             or not self._writer
             or self._writer != writer
-            or stamp - self._stamp >= MAX_GAP_NS
             or not 0 <= now - self._last < MAX_GAP_NS
         ):
             self._writer = b""

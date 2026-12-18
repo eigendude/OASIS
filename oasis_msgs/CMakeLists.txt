@@ -71,6 +71,7 @@ rosidl_generate_interfaces(
     msg/MCUMemory.msg
     msg/MCUString.msg
     msg/MediaItem.msg
+    msg/Microphone.msg
     msg/MicrophoneFlac.msg
     msg/NetworkAddress.msg
     msg/NetworkInterface.msg
@@ -93,7 +94,9 @@ rosidl_generate_interfaces(
     msg/ServoWriteCommand.msg
     msg/SystemTelemetry.msg
     msg/Throttle.msg
+    msg/TractionCommand.msg
     msg/TractionState.msg
+    msg/TractionStatus.msg
     msg/UPSStatus.msg
     msg/UsbDevice.msg
     msg/Vibration.msg
