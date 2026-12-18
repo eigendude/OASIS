@@ -52,6 +52,7 @@ from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
+from oasis_control.train.passages import EXTENDED
 
 
 if TYPE_CHECKING:
@@ -106,6 +107,7 @@ class StationRun:
         self.pin_quality: str = "missing" if self.pins else "disabled"
         self.offset: float = time.monotonic() - time.time()
         self.run: Run | None = None
+        self.tail: Controller | None = None
         self.since: float = 0
         self.last: float = 0
         self.pending: bytes | None = None
@@ -152,7 +154,7 @@ class StationRun:
             if index == 0:
                 self.pose = 0
                 self.rear = None
-            elif self.run or now < self.stopped + LAG + 2:
+            elif self.run or now < self.stopped + EXTENDED + WATCHDOG:
                 self.lost = max(1, self.lost)
             if now >= self.retry_at:
                 # Bound retries even when the disk stays full
@@ -199,6 +201,9 @@ class StationRun:
 
     def finish(self, reason: str) -> None:
         self.station.end_study()
+        if self.run and isinstance(self.run.control, Controller):
+            self.tail = self.run.control
+            self.tail.motion.output(time.monotonic(), 0)
         self.run = None
         self.state.update(phase="stopped", reason=reason, pwm=0)
         stamp: float = time.monotonic()
@@ -314,7 +319,7 @@ class StationRun:
         if active is None:
             # Keep braking, rail decay and delayed exposures after the stop.
             # Never retain command authority for observation
-            if i.now < self.stopped + LAG + 2:
+            if i.now < self.stopped + EXTENDED + WATCHDOG:
                 if (
                     not self.manager.motor_duty_cycle
                     and i.rail
@@ -322,11 +327,20 @@ class StationRun:
                     and not i.rail.value.matches(0)
                 ):
                     self.state["stop_fault"] = "unexpected output"
+                if self.tail and self.tail.passages.start >= 0:
+                    self.tail.measure(i)
+                    study = self.tail.study
+                    if study.laps and study.scored != self.state.get("scored"):
+                        self.state.update(
+                            scored=study.scored, lap=asdict(study.laps[-1])
+                        )
                 self.seq += 1
                 self.write_trace(
                     {
                         "seq": self.seq,
                         "phase": "after stop",
+                        "scored": self.state.get("scored"),
+                        "lap": self.state.get("lap"),
                         "inputs": asdict(i),
                         "duty": self.manager.motor_duty_cycle,
                         "pin_end": self.pin_time,
@@ -386,12 +400,16 @@ class StationRun:
                 pins=self.count,
                 pin_quality=self.pin_quality,
                 response_since=active.motion.response_since,
+                settled=active.motion.steady,
+                baseline=active.motion.transition.baseline,
                 taps=self.manager.traction_sample,
                 through_cpu=cpu,
                 dispatch=dispatched - now,
             ),
         )
         if not self.station.studying:
+            if isinstance(control, Controller):
+                self.tail = control
             self.run = None
             self.stopped = dispatched
 
@@ -450,6 +468,7 @@ class StationRun:
         if issues or not active:
             raise ValueError(", ".join(issues))
         self.station.begin_study(active.control, active.counts)
+        self.tail = None
         self.run = active
         self.cost = 0
         self.since = self.last = i.now

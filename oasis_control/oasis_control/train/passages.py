@@ -84,6 +84,7 @@ class Passages:
     watermark: float = -1
     lag: float = HISTORY
     start: float = -1
+    launches: list[float] = field(default_factory=list)
     clear: float | None = None
     armed: bool = False
     covered: bool = False
@@ -157,17 +158,23 @@ class Passages:
         self.reliable += 1
         return u + (t - u) * y / (y - x)
 
+    def advance_launch(self, t: float) -> None:
+        # Keep frames from before a recovery until their scoring deadline.
+        # Never reuse a pre-launch clear pair to count a new departure
+        while self.launches and self.launches[0] <= t:
+            self.start = self.launches.pop(0)
+            self.clear = self.before = None
+            self.armed = self.covered = False
+            self.reason = ""
+
     def update(
         self, now: float, start: float, frames: tuple[Sample[View], ...]
     ) -> float | None:
         """Only drain a bounded batch. Never overwrite unresolved evidence."""
-        if start != self.start:
-            self.pending.clear()
-            self.start = start
-            self.clear = None
-            self.before = None
-            self.armed = self.covered = False
-            self.reason = ""
+        if start > (self.launches[-1] if self.launches else self.start):
+            self.launches.append(start)
+            if self.start < 0:
+                self.advance_launch(start)
         if len(frames) > 2 * BATCH:
             self.lost["ingress"] += len(frames)
             self.invalidate(now)
@@ -176,7 +183,7 @@ class Passages:
             if f.done is None or not 0 <= f.source <= f.received <= f.done <= now:
                 self.lost["clock or pending"] += 1
                 continue
-            if f.source < start:
+            if f.source < self.start:
                 continue
             if f.source <= self.watermark or now - f.source > self.lag:
                 self.lost["late"] += 1
@@ -198,7 +205,9 @@ class Passages:
         edge: float | None = None
         for _ in range(BATCH):
             if not self.pending or self.pending[0].source > self.watermark:
+                self.advance_launch(self.watermark)
                 return edge
+            self.advance_launch(self.pending[0].source)
             hit: float | None = self.observe(self.pending.pop(0))
             if hit is not None:
                 if edge is not None:
@@ -212,6 +221,7 @@ class Passages:
 
     def invalidate(self, now: float) -> None:
         self.pending.clear()
+        self.advance_launch(now)
         self.watermark = now
         self.clear = None
         self.reject("evidence overflow")
