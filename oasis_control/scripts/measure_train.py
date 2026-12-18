@@ -29,6 +29,7 @@ from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.observations import NOISE_MM
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
+from oasis_control.train.passages import Plane
 from oasis_control.train.replay import decode
 from oasis_control.train.replay import detect_crossings
 from oasis_control.train.replay import reconstruct
@@ -278,6 +279,16 @@ def analyze(rows: list[Row], native: Path | None) -> Row:
         result["audio_index_sha256"] = hashlib.sha256(
             (native / "microphone/audio.jsonl").read_bytes()
         ).hexdigest()
+    if head["operation"] == "lap":
+        origin: float | None = next(
+            (r["origin"] for r in log if r.get("origin") is not None), None
+        )
+        start: float | None = next((c["decision"] for c in commands if c["pwm"]), None)
+        if origin is not None and start is not None:
+            result["origin_mm"] = origin
+            result["return_brackets"] = detect_crossings(
+                frames, Plane(origin, 105, 120), (start,), spatial=True
+            )
     if head["operation"] in ("study", "pair"):
         profile = head["profile"]
         study = Study(

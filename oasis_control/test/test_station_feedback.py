@@ -59,6 +59,9 @@ def owner(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OASIS_PIN_DIAGNOSTICS", getattr(request, "param", "1"))
     tmp_path.chmod(0o700)
+    from .test_qualification import fixture
+
+    fixture(tmp_path, "01")
     station, _, _ = _make_station_input(commissioning=True)
     manager, _ = _make_initialized_station_manager()
     manager._motor_voltage_reversed = True
@@ -362,7 +365,7 @@ def test_preview_reports_all_missing_inputs_without_claim(owner: StationRun) -> 
     missing: list[str] | None = owner.dispatch(
         {"action": "preview", "mode": "check"}, Inputs(1)
     )
-    assert missing and len(missing) == 6
+    assert missing and len(missing) == 7
     assert not owner.station.studying and not owner.manager.motor_duty_cycle
 
 
@@ -370,7 +373,6 @@ def test_partial_check_lists_all_missing_limits(owner: StationRun) -> None:
     profile: dict[str, Any] = setup_check()
     missing: tuple[str, ...] = (
         "max_amps",
-        "suspect_a",
         "max_a2_s",
         "exposure",
         "seconds",
@@ -386,7 +388,8 @@ def test_partial_check_lists_all_missing_limits(owner: StationRun) -> None:
         "profile": profile,
     }
     issues = owner.dispatch(msg, i)
-    assert issues and len(issues) == 2 and all(key in issues[1] for key in missing)
+    assert issues and len(issues) == 3 and all(key in issues[-1] for key in missing)
+    assert "suspect_a" not in issues[-1]
     with pytest.raises(ValueError, match="missing fields"):
         owner.dispatch(dict(msg, action="check", clear=True), i)
     assert not owner.station.studying and not owner.manager.motor_duty_cycle
@@ -532,3 +535,40 @@ def test_station_acceleration_archive(owner: StationRun, tmp_path: Path) -> None
     assert not any(b.get("applied") for b in result["audio"])
     rows[-1]["clock"] += 1
     assert analyze(rows, session)["audio"] == []
+
+
+def test_first_shot_without_learned_threshold(owner: StationRun) -> None:
+    now: float = 10
+    owner.offset = 0
+    request: dict[str, Any] = setup_check()
+    for key in ("suspect_a", "max_amps", "max_a2_s", "breakaway", "exposure"):
+        del request[key]
+    request["seconds"] = 4
+    msg: dict[str, Any] = {
+        "action": "check",
+        "profile": request,
+        "amount": 1,
+        "clear": True,
+        "sent": now,
+    }
+    with patch.object(time, "time", lambda: now), patch.object(
+        time, "monotonic", lambda: now
+    ):
+        i = snapshot(owner, now, 0)
+        owner.dispatch(msg, i)
+        assert owner.run and owner.run.motion.limits.suspect_a is None
+        p = Plant(last=now)
+        for n in range(50):
+            now = 10 + n * 0.05
+            owner.step(p.advance(now))
+            p.write(now, int(owner.manager.motor_duty_cycle * 1023))
+            if not owner.station.studying:
+                break
+        assert owner.state["reason"] == "check window complete"
+        assert p.distance > -50 and not p.count
+        record = Path("01/exposure.json")
+        assert json.loads(record.read_text())["seconds"] == 4
+        owner.dispatch(
+            dict(msg, action="preview", mode="check", sent=now), snapshot(owner, now, 0)
+        )
+        assert json.loads(record.read_text())["seconds"] == 4

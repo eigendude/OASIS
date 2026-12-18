@@ -82,7 +82,7 @@ class Limits:
     approach: int
     max_volts: float
     max_amps: float
-    suspect_a: float
+    suspect_a: float | None
     # Separate qualified slow roll and observed rear goal and tolerance (mm)
     crawl: int
     model: Dynamics
@@ -352,7 +352,8 @@ class Motion:
             and (p.armed_at < self.started or p.forward >= p.armed_at)
         )
         if self.response_since is not None and (
-            not feed.loaded() or max(feed.station, feed.far) >= l.suspect_a
+            not feed.loaded()
+            or (l.suspect_a is not None and max(feed.station, feed.far) >= l.suspect_a)
         ):
             if self.anomaly is None:
                 self.anomaly = self.feed.last.source
@@ -391,6 +392,7 @@ class Motion:
         elif target > self.pwm and (
             self.anomaly is not None
             or not feed.loaded()
+            or l.suspect_a is None
             or max(feed.station, feed.far) >= min(l.suspect_a, margin)
             or i.rail is None
             or i.rail.source != self.rail.last.source

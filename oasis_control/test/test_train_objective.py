@@ -26,6 +26,9 @@ from oasis_control.train.simulate import Plant
 def profile() -> dict[str, Any]:
     return {
         "motor": "01",
+        "conditions": "test",
+        "evidence": "synthetic",
+        "valid_until": 4e9,
         "mode": "motion",
         "counts": [59, 38, 46],
         "start": 59,
@@ -311,3 +314,19 @@ def test_pair_parks_without_higher_settings() -> None:
     assert list(c.study.laps) == reconstruct(
         rows, Study(c.study.settings), 0.35, STATION_PLANE
     )
+
+
+def test_missing_terminal_view_never_adds_a_circuit() -> None:
+    from oasis_control.train.objective import Objective
+
+    c = configure(profile(), False, mode="lap", amount=1).control
+    assert isinstance(c, Objective)
+    p = Plant()
+    for k in range(7500):
+        i = p.advance(k * 0.05, "camera" if p.distance > LENGTH - 95 else "")
+        d = c.tick(i)
+        p.write(i.now, d.pwm)
+        if d.phase == "hold":
+            break
+    assert d.phase == "hold" and not c.circuits and not p.count
+    assert p.distance < 2 * LENGTH - 50

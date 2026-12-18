@@ -45,7 +45,11 @@ def decode(row: dict[str, Any]) -> Inputs:
 
 
 def detect_crossings(
-    frames: Iterable[Sample[View]], plane: Plane, launches: Iterable[float] = (0,)
+    frames: Iterable[Sample[View]],
+    plane: Plane,
+    launches: Iterable[float] = (0,),
+    *,
+    spatial: bool = False,
 ) -> list[tuple[float, float]]:
     """Canonicalize once for a closed clip. No live buffer or latency cut."""
     views: dict[float, View] = {}
@@ -53,7 +57,9 @@ def detect_crossings(
         if f.done is not None and 0 <= f.source <= f.received <= f.done:
             if views.setdefault(f.source, f.value) != f.value:
                 views[f.source] = View(None, None)
-    detector: Passages = Passages(plane, launches=sorted(set(launches)))
+    detector: Passages = Passages(
+        plane, launches=sorted(set(launches)), spatial=spatial
+    )
     result: list[tuple[float, float]] = []
     for t, v in sorted(views.items()):
         detector.advance_launch(t)

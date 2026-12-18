@@ -84,6 +84,7 @@ class Run:
     counts: frozenset[int]
     seconds: float
     amp2_seconds: float
+    reserve: float = RESERVE
 
     @property
     def motion(self) -> Motion:
@@ -126,11 +127,12 @@ def configure(
         "max_volts",
         "breakaway",
         "max_amps",
-        "suspect_a",
         "max_a2_s",
         "exposure",
         "seconds",
     )
+    if not check:
+        required += ("suspect_a",)
     if profile == "study":
         required += (
             "loaded",
@@ -153,7 +155,10 @@ def configure(
     duration: float = positive(data["seconds"])
     budget: float = positive(data["max_a2_s"])
     cap: float = positive(data["max_amps"])
-    warning: float = positive(data["suspect_a"])
+    reserve: float = max(RESERVE, positive(data.get("reserve", RESERVE)))
+    warning: float | None = (
+        positive(data["suspect_a"]) if data.get("suspect_a") is not None else None
+    )
     volts: float = positive(data["max_volts"])
     start: int = data["start"]
     if pwm is not None:
@@ -171,13 +176,14 @@ def configure(
         or type(start) is not int
         or start not in counts
         or volts > MAX_MOTOR_VOLTAGE
-        or warning >= cap
+        or (warning is not None and warning >= cap)
+        or (warning is None and (not check or duration > exposure))
         or stall > exposure
-        or duration <= RESERVE
-        or budget <= cap**2 * RESERVE
+        or duration <= reserve
+        or budget <= cap**2 * reserve
     ):
         raise ValueError("inconsistent drive or exposure limits")
-    if mode in ("drive", "move", "accelerate", "lap"):
+    if mode in ("drive", "move", "accelerate", "lap") or (check and amount):
         amount = positive(amount)
     elif amount:
         raise ValueError("unexpected argument")
@@ -207,14 +213,14 @@ def configure(
             0,
         )
         objective: Objective = Objective(Motion(limits), mode, amount)
-        if mode == "drive" and amount + RESERVE >= duration:
+        if mode in ("check", "drive") and amount + reserve >= duration:
             raise ValueError("drive exceeds time budget")
         if mode in ("move", "accelerate"):
             zone = data["position"][str(start)]
             objective.delay = positive(zone["delay"])
             edge: float = zone["clear_to"]
             objective.visible = zone["visible_to"]
-            objective.loss = max(RESERVE, positive(zone["loss"]))
+            objective.loss = max(reserve, positive(zone["loss"]))
             speed = positive(zone["max_speed"])
             tolerance = positive(zone["tolerance"])
             if (
@@ -238,7 +244,7 @@ def configure(
                 verify=positive(zone["verify"]),
                 tolerance=tolerance - 2 * NOISE_MM,
             )
-        return Run(objective, counts, duration, budget)
+        return Run(objective, counts, duration, budget, reserve)
 
     p: dict[str, Any] = data["parking"]
     speeds: dict[int, float] = {int(k): positive(v) for k, v in data["speeds"].items()}
@@ -298,7 +304,7 @@ def configure(
                 amount.is_integer()
                 and delay <= LAG
                 and delay + 1 < low < high < 2 * low
-                and amount * high + delay + RESERVE < duration
+                and amount * high + delay + reserve < duration
             ):
                 raise ValueError("need distinct, bounded circuits")
             if through and not limits.return_drive:
@@ -312,11 +318,11 @@ def configure(
                     + approach
                     + limits.verify
                     + delay
-                    + RESERVE
+                    + reserve
                     >= duration
                 ):
                     raise ValueError("insufficient time to verify parking")
-        return Run(objective, counts, duration, budget)
+        return Run(objective, counts, duration, budget, reserve)
     if mode == "pair":
         ladder = tuple(s for s in ladder if s.pwm == 59)
         if len(ladder) != 1:
@@ -324,4 +330,4 @@ def configure(
     control: Controller = Controller(
         Motion(limits), Study(ladder), Passages(STATION_PLANE)
     )
-    return Run(control, counts, duration, budget)
+    return Run(control, counts, duration, budget, reserve)

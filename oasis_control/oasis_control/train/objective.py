@@ -134,6 +134,12 @@ class Objective:
                         t, "insufficient visible or clear distance", terminal=True
                     )
                 m.limits = replace(l, goal=goal)
+        if self.mode == "check" and self.amount and t - m.started >= self.amount:
+            return m.stop(
+                t,
+                "check window complete" if m.steady else "unverified response",
+                terminal=True,
+            )
         if self.mode in ("check", "return"):
             if p.armed_at >= m.started and p.forward >= p.armed_at:
                 return m.stop(t, "observed return", terminal=True)

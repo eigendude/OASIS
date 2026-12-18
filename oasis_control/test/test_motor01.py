@@ -36,6 +36,9 @@ def setup_check() -> dict[str, Any]:
     return {
         "mode": "check",
         "motor": "01",
+        "conditions": "test",
+        "evidence": "synthetic",
+        "valid_until": 4e9,
         "start": 57,
         "counts": [57],
         "max_volts": 3.7,

@@ -33,7 +33,6 @@ from oasis_control.nodes.train_shadow import passive_inputs
 from oasis_control.nodes.train_shadow import record
 from oasis_control.nodes.train_shadow import send
 from oasis_control.train.commission import BLOCK
-from oasis_control.train.commission import RESERVE
 from oasis_control.train.commission import STATION_PLANE
 from oasis_control.train.commission import WINDOW
 from oasis_control.train.commission import Run
@@ -59,6 +58,8 @@ from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
 from oasis_control.train.passages import EXTENDED
+from oasis_control.train.qualification import Reservation
+from oasis_control.train.qualification import qualify
 
 
 if TYPE_CHECKING:
@@ -442,11 +443,18 @@ class StationRun:
         # tail for a stopped process. RMS exposure is a proxy, not joules
         limit: float = active.motion.limits.max_amps
         peak: float = max(i.feed.value.station, i.feed.value.far) if i.feed else limit
+        # A new reading cannot fill a preceding gap in acquisition
+        if (
+            not i.feed
+            or now - self.last >= WATCHDOG
+            or i.feed.source - self.last >= WATCHDOG
+        ):
+            peak = limit
         self.cost += (now - self.last) * peak**2
         self.last = now
         if (
-            now - self.since + RESERVE >= active.seconds
-            or self.cost + limit**2 * RESERVE >= active.amp2_seconds
+            now - self.since + active.reserve >= active.seconds
+            or self.cost + limit**2 * active.reserve >= active.amp2_seconds
         ):
             i = replace(i, stop="time or current exposure")
         ready: bool = True
@@ -571,9 +579,26 @@ class StationRun:
         if self.rear is None or not self.pose or not 0 <= i.now - self.pose < LAG:
             issues.append("need recent visible rear")
         active: Run | None = None
+        debit: Reservation | None = None
+        motor: str = msg.get("motor", "01")
+        profile: dict[str, Any] = msg.get("profile", {})
+        if not self.run and not self.manager.motor_duty_cycle:
+            try:
+                profile, debit = qualify(
+                    self.root, motor, profile, i.now, i.now - self.offset
+                )
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                AttributeError,
+                TypeError,
+                OverflowError,
+            ) as exc:
+                issues.append(f"protection unavailable ({exc})")
         try:
             active = configure(
-                msg.get("profile", {}),
+                profile,
                 mode == "check",
                 mode=mode,
                 amount=msg.get("amount", 0),
@@ -603,8 +628,15 @@ class StationRun:
             issues.append("idle current outside load limits")
         if preview:
             return issues
-        if issues or not active:
-            raise ValueError(", ".join(issues))
+        if issues or not active or not debit:
+            raise ValueError(", ".join(issues) or "need idle protection check")
+        try:
+            debit.save()
+        except (OSError, ValueError) as exc:
+            raise ValueError("cannot reserve motor exposure") from exc
+        if time.monotonic() - msg["sent"] >= WATCHDOG:
+            raise ValueError("expired request after exposure reservation")
+        msg["profile"] = profile
         self.station.begin_study(active.control, active.counts)
         self.tail = None
         self.run = active

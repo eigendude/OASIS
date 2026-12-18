@@ -18,6 +18,7 @@ import os
 import socket
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,61 @@ def directory() -> Path:
     return Path(
         os.environ.get("OASIS_MOTOR01_DIR", "~/.local/state/oasis/motor01")
     ).expanduser()
+
+
+def readiness(
+    root: Path, motor: str, send: Callable[[dict[str, Any]], dict[str, Any]]
+) -> dict[str, Any]:
+    """Run the actual previews. No clearance or positive request."""
+    records: dict[str, Any] = {}
+    for name in ("equipment", "limits", "exposure", "check", "motion", "study"):
+        path: Path = (root if name == "equipment" else root / motor) / f"{name}.json"
+        try:
+            records[name] = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            records[name] = None
+            if not isinstance(exc, FileNotFoundError):
+                records[name + "_error"] = str(exc)
+    operations: dict[str, Any] = {}
+    for mode in ("check", "return", "lap", "park", "pair", "study"):
+        key: str = (
+            "study"
+            if mode in ("pair", "study")
+            else "check" if mode == "check" else "motion"
+        )
+        if not records[key]:
+            operations[mode] = [f"need {motor}/{key}.json"]
+            continue
+        preview: dict[str, Any] = send(
+            {
+                "action": "preview",
+                "mode": mode,
+                "motor": motor,
+                "profile": records[key],
+                "amount": int(mode == "lap"),
+            }
+        )
+        operations[mode] = [
+            reason
+            for reason in preview.get("admission_issues") or []
+            if not reason.startswith("request lacks current")
+        ]
+        if preview["error"]:
+            operations[mode].append(preview["error"])
+    return {
+        "motor": motor,
+        "records": records,
+        "blocked_by": operations,
+        "eligible_with_fresh_clearance": [k for k, v in operations.items() if not v],
+        "measurements": {
+            "equipment": "Protected load. Verify rail, both feeder scales and bias, supply, independent cutoff, command loss, pad, B and containment",
+            "limits": "Establish hard current, time and cooling from a rating or protected thermal measurement",
+            "check": "Bound one direct start. Measure voltage, breakaway, load and coast with audio",
+            "motion": "Measure sustained roll, loaded return, stopping spread and relative pose error before lap",
+            "study": "Qualify continuous drive and non-aliasing timing. Pair needs only 59 on the ladder",
+        },
+        "clearance": "Check installed motor, conditions, route, independent stop and thermal headroom now",
+    }
 
 
 def main() -> None:
@@ -37,6 +93,7 @@ def main() -> None:
             "study",
             "pair",
             "status",
+            "ready",
             "stop",
             "observe",
             "lap",
@@ -91,7 +148,7 @@ def main() -> None:
         and args.amount is None
     ):
         parser.error("specify duration or distance")
-    if args.action in ("status", "stop", "observe"):
+    if args.action in ("status", "ready", "stop", "observe"):
         if args.preview or args.profile or args.pwm is not None:
             parser.error("no motion profile for this operation")
     else:
@@ -121,15 +178,24 @@ def main() -> None:
     ) as sock:
         sock.bind(str(Path(folder) / "reply"))
         sock.settimeout(1)
-        request["sent"] = time.monotonic()
-        try:
-            sock.sendto(
-                json.dumps(request, allow_nan=False).encode(),
-                str(root / "control.sock"),
-            )
-            result: dict[str, Any] = json.loads(sock.recv(16384))
-        except OSError as exc:
-            parser.error(f"no confirmation ({exc}), check output independently")
+
+        def send(data: dict[str, Any]) -> dict[str, Any]:
+            data["sent"] = time.monotonic()
+            try:
+                body: bytes = json.dumps(data, allow_nan=False).encode()
+                if len(body) > 16384:
+                    raise ValueError("request too large")
+                sock.sendto(body, str(root / "control.sock"))
+                return dict(json.loads(sock.recv(16384)))
+            except (OSError, ValueError) as exc:
+                parser.error(f"no confirmation ({exc}), check output independently")
+
+        result: dict[str, Any]
+        if args.action == "ready":
+            result = send({"action": "status"})
+            result["commissioning"] = readiness(root, args.motor, send)
+        else:
+            result = send(request)
         print(json.dumps(result, indent=2))
         if result["error"]:
             raise SystemExit(1)
