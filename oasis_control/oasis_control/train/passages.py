@@ -43,19 +43,43 @@ CURVATURE: float = 80.0
 PRECISION: float = 0.05
 
 
-def uncertainty(seconds: float, travel: float) -> float:
+@dataclass(frozen=True)
+class Plane:
+    """One fixed registration for every interval in the study.
+
+    Position and last usable entry coordinate are mm right of print
+    center. Curvature is the empirical interpolation allowance in mm/s².
+    """
+
+    position: float = 0
+    entry: float = float("inf")
+    curvature: float = CURVATURE
+
+    def __post_init__(self) -> None:
+        """Require space for a resolved approach before the plane."""
+        if not (
+            isfinite(self.position)
+            and self.entry > self.position + NOISE_MM
+            and isfinite(self.curvature)
+            and self.curvature > 0
+        ):
+            raise ValueError("Invalid measurement plane")
+
+
+def uncertainty(seconds: float, travel: float, curvature: float) -> float:
     """Empirical timestamp radius in seconds for a resolved rear bracket."""
     if not 0 < seconds <= SPAN or not isfinite(travel) or travel <= 0:
         return float("inf")
     # Linear interpolation of a curve with bounded second derivative has
     # peak deviation A dt² / 8. Convert the total mm allowance at secant speed
-    return (NOISE_MM + CURVATURE * seconds**2 / 8) * seconds / travel
+    return (NOISE_MM + curvature * seconds**2 / 8) * seconds / travel
 
 
 @dataclass
 class Passages:
     """Leftward crossings only. Watermark, timestamps and error in seconds."""
 
+    plane: Plane = Plane()
     pending: list[Sample[View]] = field(default_factory=list)
     watermark: float = -1
     lag: float = HISTORY
@@ -103,6 +127,11 @@ class Passages:
                 self.reason = "lost correspondence"
             return None
         self.covered = True
+        if x > self.plane.entry:
+            self.before = None
+            self.reason = "outside calibrated entry"
+            return None
+        x -= self.plane.position
         if x > NOISE_MM:
             if self.before and x > self.before[1] + 2 * NOISE_MM:
                 self.reject("reversal")
@@ -118,7 +147,7 @@ class Passages:
             self.reject(self.reason or "missing approach")
             return None
         u, y = self.before
-        self.radius = uncertainty(t - u, y - x)
+        self.radius = uncertainty(t - u, y - x, self.plane.curvature)
         if self.radius > PRECISION:
             self.reject("bracket span" if t - u > SPAN else "timestamp uncertainty")
             return None

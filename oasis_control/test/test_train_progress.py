@@ -13,11 +13,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from oasis_control.train.control import Decision
 from oasis_control.train.control import Inputs
+from oasis_control.train.delays import trial
 from oasis_control.train.estimate import LAG
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Sample
@@ -26,6 +28,7 @@ from oasis_control.train.passages import DEPTH
 from oasis_control.train.passages import EXTENDED
 from oasis_control.train.passages import HISTORY
 from oasis_control.train.passages import Passages
+from oasis_control.train.passages import Plane
 from oasis_control.train.passages import Progress
 from oasis_control.train.simulate import Plant
 from oasis_control.train.simulate import experiment
@@ -162,3 +165,37 @@ def test_reacquire_after_unresolved_entry() -> None:
     )
     assert p.update(8, 0, ()) == pytest.approx(1.75)
     assert p.reliable == 1 and not p.rejected
+
+
+def test_fixed_plane_requires_supported_approach() -> None:
+    with pytest.raises(ValueError):
+        Plane(40, 40, 120)
+    p: Passages = Passages(Plane(40, 105, 120))
+    p.update(
+        1, 0, (point(0.1, None), point(0.2, None), point(0.4, 113), point(0.8, 25))
+    )
+    assert p.update(8, 0, ()) is None and p.rejected["outside calibrated entry"] == 1
+    p.update(
+        9,
+        0,
+        (
+            point(8.1, None),
+            point(8.2, None),
+            point(8.3, 113),
+            point(8.4, 70),
+            point(8.6, 10),
+        ),
+    )
+    assert p.update(15, 0, ()) == pytest.approx(8.5)
+
+
+def test_shared_reader_on_short_departure() -> None:
+    # At 12 Hz alternate prompt and delayed delivery. Preserve the full
+    # fixed-plane bracket across batches without changing live geometry
+    schedule: tuple[tuple[float, float], ...] = ((1 / 12, 0.35), (1 / 12, 0.15))
+    result: dict[str, Any] = trial(
+        "shared", schedule, plane=Plane(40, 105, 120), departure_mm=25
+    )
+    assert result["phase"] == "parked"
+    assert result["laps"] == 16 and not result["bad_scores"]
+    assert not result["stops"] and result["elapsed"] < 867 * 1.25

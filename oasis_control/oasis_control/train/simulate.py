@@ -37,6 +37,8 @@ from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
+from oasis_control.train.passages import Passages
+from oasis_control.train.passages import Plane
 from oasis_control.train.report import Report
 
 
@@ -60,7 +62,7 @@ BRAKE: float = 0.12
 GOAL: float = 50
 
 
-def experiment() -> Controller:
+def experiment(*, plane: Plane = Plane()) -> Controller:
     # Test plant admits +/-20% lap variation, 300 mA operating margin and
     # hard 350 mA cutoff. The verification timeout only applies at zero
     ladder: tuple[Setting, ...] = tuple(
@@ -90,7 +92,7 @@ def experiment() -> Controller:
         SECONDS[38] * 1.2,
         return_drive=True,
     )
-    return Controller(Motion(limits), Study(ladder))
+    return Controller(Motion(limits), Study(ladder), Passages(plane))
 
 
 @dataclass

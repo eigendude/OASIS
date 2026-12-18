@@ -98,3 +98,20 @@ def test_audit_rejects_missing_or_active_rows(tmp_path: Path) -> None:
     path.write_text("")
     with pytest.raises(ValueError, match="Incomplete"):
         verify(path)
+
+
+def test_shared_reader_preserves_earlier_exposures() -> None:
+    rows: list[dict[str, Any]] = [
+        {
+            "source": n * 100000000,
+            "receipt": 800000000,
+            "done": 900000000,
+            "kind": "shared",
+            "value": [float(n), False],
+        }
+        for n in (2, 4, 3)
+    ]
+    i: Inputs = passive_inputs(1, 1000000000, rows)
+    assert len(i.views) == 1 and i.views[0].source == pytest.approx(0.4)
+    assert [f.source for f in i.history] == pytest.approx([0.2, 0.3])
+    assert not i.endpoint and not i.authority and not i.clear

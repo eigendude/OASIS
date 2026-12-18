@@ -32,6 +32,7 @@ from oasis_control.train.estimate import CAPACITY
 from oasis_control.train.estimate import Estimate
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
+from oasis_control.train.passages import Plane
 from oasis_control.train.report import Report
 from oasis_control.train.simulate import GOAL
 from oasis_control.train.simulate import LENGTH
@@ -132,10 +133,12 @@ def trial(
     measured: tuple[tuple[float, float], ...] = (),
     *,
     history: tuple[tuple[float, float], ...] = (),
+    plane: Plane = Plane(),
+    departure_mm: float | None = None,
 ) -> dict[str, Any]:
     q: Delivery = Delivery(case, measured)
     evidence: Delivery | None = Delivery(case, history) if history else None
-    c: Controller = experiment()
+    c: Controller = experiment(plane=plane)
     p: Plant = Plant()
     r: Report = Report()
     truth: deque[float] = deque(maxlen=4)
@@ -162,16 +165,29 @@ def trial(
         actual: Inputs = p.advance(t, fault)
         if fault == "freeze":
             continue
+        if (
+            departure_mm is not None
+            and actual.view
+            and actual.view.value.rear is not None
+            and actual.view.value.rear < -departure_mm
+        ):
+            actual = replace(actual, view=replace(actual.view, value=View(None, True)))
         i: Inputs = q.deliver(actual, c.motion.phase)
-        if evidence is not None:
+        if case == "shared" and i.views:
+            latest: Sample[View] = max(i.views, key=lambda f: f.source)
+            i = replace(
+                i, views=(latest,), history=tuple(f for f in i.views if f is not latest)
+            )
+        elif evidence is not None:
             i = replace(i, history=evidence.deliver(actual, c.motion.phase).views)
         d: Decision = c.tick(i)
         r.record(i, d, c)
         p.write(t, d.pwm)
         # The plant's unwrapped coordinate is never an estimator input
-        if floor(p.distance / LENGTH) > floor(old / LENGTH) and old > 0:
+        turn: int = floor((p.distance + plane.position) / LENGTH)
+        if turn > floor((old + plane.position) / LENGTH) and old > 0:
             passes += int(d.phase in ("approach", "dock"))
-            mark: float = floor(p.distance / LENGTH) * LENGTH
+            mark: float = turn * LENGTH - plane.position
             truth.append(t - PERIOD * (p.distance - mark) / (p.distance - old))
         if d.crossing is not None:
             edges += 1

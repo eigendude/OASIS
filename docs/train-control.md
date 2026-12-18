@@ -1,8 +1,11 @@
 # Station train control
 
 **Offline and passive operation only.** Station owns the clock and decisions.
-Only the in-memory plant receives powered proposals in the supplied runs.
-The Station writer adapter is dormant. No physical configuration is supplied.
+The plant and a private pseudo-terminal receive test proposals. The
+deployed writer has no study enabled. No physical configuration is supplied.
+
+See [progress and qualification](#progress-and-qualification) for the
+current results. Tables marked 8d2e38e7 retain the comparison baseline.
 
 ## From D5 to a witnessed lap
 
@@ -89,8 +92,8 @@ four-second window holds 80 nominal decisions and about 60 images, capped at
 100 of each. Accept up to 32 frames per tick. Replay the small optical
 window from a committed pose, including any late insertion. Duplicates
 have no weight. A disagreement at the same stamp invalidates that view.
-Overflow breaks correspondence. Beyond the window a recording can still
-be scored offline. A correction never rolls back a command or the clock.
+Overflow breaks correspondence. Later measurements can still reach the independent
+passage ledger. A correction never rolls back a command or the clock.
 
 Every tick integrates local rear position and signed velocity from the
 last usable optical segment through the intervening requests, applied
@@ -140,8 +143,8 @@ have separate speed and braking tables.
 For scoring, thin each measured pass and compare against its dense
 interpolated edge. In 225 held-out brackets of 500–800 ms the maximum
 shift was 35.4 ms, below one tick. In 28 wider brackets through 1 s it
-reached 52.7 ms. Keep the 800 ms limit for a clear sign change outside
-both noise bands. Velocity and near-zero trend still need ≤500 ms between
+reached 52.7 ms. The live pose retains the 800 ms rule for a sign change
+outside both noise bands. Velocity and near-zero trend still need ≤500 ms between
 corresponding points. These gaps refer to exposure separation, independent
 of delivery time. The L67 fixture gives identical nanosecond crossings for
 all six fixed delays and mixed, shuffled delivery with a duplicate.
@@ -157,7 +160,7 @@ all six fixed delays and mixed, shuffled delivery with a duplicate.
 |Cruise|Renew only on a new decision with independent electrical protection and clearance. No camera or controller heartbeat.|
 |Off-camera travel|Maintain conditional progress. A sustained abnormal load limits exposure even where the cause is unresolved.|
 |Return|Two clear views arm a decreasing rear crossing. Leaving a stationary covered mark does not count.|
-|Scoring|Finalize in exposure order four seconds behind the control clock. Split electrical aggregates at that edge. Skip unmeasured laps without stopping.|
+|Scoring|Finalize the passage ledger six seconds behind the control clock, eight under observation pressure. Split electrical aggregates at that edge. Bound unsuccessful attempts.|
 |Speed change|Confirm applied count and settled rail, then establish a new same-setting anchor. No mixed-drive credit.|
 |Approach|After the 55 reference, reserve four acceleration constants and panel travel before the earliest next pass. Select a slower qualified count if the projected stopping band is too wide.|
 |Braking|Require independent through clearance, an armed moving rear, two advances and settled approach drive. Project position now and coast to rest. Brake when the next tick would pass the goal and the full stop interval fits. Otherwise continue to a supported opportunity.|
@@ -202,8 +205,8 @@ to reject doubled intervals. Continue while both measured laps leave room for
 their spread, peak load stays in bounds, mean time improves and exceeds
 20 s, and a higher qualified count exists. Run a lower setting before an
 independent repeat of the fastest clean pair, then 55 and parking. The
-controller keeps two laps and a count even if missing every third crossing
-prevents progression indefinitely. Only offline reporting keeps all laps.
+controller retains two laps, cumulative outcomes and a finite time budget.
+Offline reporting keeps isolated measurements as well as successful pairs.
 
 Only [simulation](../oasis_control/oasis_control/train/simulate.py) supplies
 limits. The 6.4 m route, drag, 0.5 s acceleration, 120 ms braking time,
@@ -212,6 +215,8 @@ current limits, ±20% pace bands and higher-count table exercise decisions.
 3.071 s observed start. The retry model limits suspected stall time to two
 such starts and cumulative squared duty × seconds to one loaded slow leg.
 These values do not establish safe energy, temperature or speed.
+
+### Original plant results at 8d2e38e7
 
 | Simulation | PWM pairs in order | Elapsed / driving / zero s | Returns / launches | Laps/h | Avoidable stops/lap | Rest mm |
 |---|---|---|---|---:|---:|---:|
@@ -228,7 +233,7 @@ runs. The fastest simulated pair was 20.137 s at 75. The 20 s target remains
 open. The adapter test completes the variable-delay study through the
 existing StationManager and MotorWindow using in-memory publisher doubles.
 
-### Delivery trials
+### Original delivery trials at 8d2e38e7
 
 [Trials](../oasis_control/oasis_control/train/delays.py) sample the plant
 at 20 Hz with nominal 15 Hz exposures or repeated measured intervals and
@@ -266,7 +271,7 @@ ground-truth point. At two seconds only 75 such points survive, versus
 546 at 100 ms. No simulated error exceeded its radius in those comparisons.
 The zero-delay rest error was +7.16 mm. None of this qualifies hardware.
 
-## Passive Station measurements, December 18
+## Original passive Station measurements at 8d2e38e7, December 18
 
 Pi 4, Lyrical, Fast DDS, local raw RGB and CameraInfo, paired meters
 and optional rail publications. The Python decision process uses
@@ -319,6 +324,509 @@ Verify pickup discrimination and failure protection. No camera-free stall
 sensor, reverse maneuver or Motor 01 speed above 57 is qualified. The high-speed
 ladder, parking tolerance and crawl are simulation inputs only.
 
+## Progress and qualification
+
+### Where the time went
+
+Replayed the retained Station source spacings and decision ages with
+8d2e38e7. The totals use the original zero-delay 736.65 s comparison.
+The performance target uses **867 × 1.25 = 1,083.75 s**. The measured
+normal schedule itself ran 867.40 s.
+
+Charge each interval of simulated travel once, to the passage at its end.
+The final three crossings of a setting supply the required anchor and
+two laps. An earlier anchor that ultimately failed to form the pair is
+charged as a broken chain. A valid isolated interval remains in the
+measurements. Parking starts at the first tick after the reference pair.
+Timing the last edge through that tick separately avoids counting scoring
+latency twice. Numbers below are differences in seconds, rounded by row.
+
+| Cause | A passages | A extra s | B passages | B extra s |
+|---|---:|---:|---:|---:|
+|Acquisition at zero| |1.050| |0.700|
+|No sampled panel|26|831.267|18|406.849|
+|Missing positive side|19|493.259|28|656.981|
+|Missing negative side|10|241.281|19|480.704|
+|Bracket over 800 ms|5|220.422|5|214.908|
+|800 ms rounded above the comparison|0|0|1|26.450|
+|Noise band without supporting trend|3|94.013|3|77.305|
+|Earlier anchor, waiting for a new chain|33|1,062.783|25|589.139|
+|Valid isolated interval|9|254.736|10|216.623|
+|Required anchors, including drive changes|8|2.077|8|1.563|
+|Final clean laps|16|0.022|16|0.030|
+|Final scoring wait| |0.039| |0.049|
+|Powered parking, including missed opportunities|2 misses|944.550|0 misses|130.250|
+|Park verification| |0.950| |1.600|
+|**Total**| |**4,146.450**| |**2,803.150**|
+
+The 33 and 25 excluded intervals all spanned unscored passages.
+Each costs its missing passage rows plus any broken chain above.
+A separate cause row for these intervals would double count travel.
+The same eight settings ran in the same order. No extra speed change,
+scheduler stop, independent tracking rejection or late score contributed.
+Extra circuits at a setting are already in the passage rows. The
+500 ms rule affected near-zero trend support. At 806.195 s in B the
+16-tick separation evaluated to 0.8000000000000682 s. A's 860.545 s
+pass shows the other problem. The immediately following −1.346 mm
+observation obscured a usable +23.269 to −25.451 mm bracket.
+
+At the first missed dock in A, the predicted stop passed 49.62 mm at
+4,066.95 s with only one resolved advance. When two were available
+again the predicted stop was 31.22 ± 4.44 mm. On the second attempt
+there were zero advances at 4,473.95 s and the first supported stop
+was 39.90 ± 5.44 mm. Both failed the 50 ± 15 mm containment test.
+The third opportunity supplied 42.98 ± 3.84 mm. Time successive
+returns at +100 mm to split A's powered parking penalty into two
+extra circuits of 407.0425 s each and 130.465 s of approach cost.
+B's first opportunity gave 50.17 ± 8.24 mm and cost no extra circuit.
+
+The original runs had a stationary panel. A and B retained 202 and
+228 completed poses, all located. Each tick carrying a view had one.
+At most 1.016 s in A and 1.166 s in B elapsed before the decision.
+The simulator cycles 201 and 227 successive differences respectively,
+omitting startup and the final unpaired observation. Maximum gaps were 13.797 and 9.665 s. The
+simulator generated no additional capture, pre-processing, perception
+or late-delivery failures. The physical breakdown upstream of those
+poses is **unknown**. Neither exposure counters nor rejected frames
+were logged. A missing simulated side cannot establish a missed
+physical exposure. No moving train passed during these recordings.
+
+### Evidence and limits
+
+[Passages](../oasis_control/oasis_control/train/passages.py) orders both
+readers independently of the four-second live cursor. It caps pending
+views and each electrical buffer at 272 entries, accepts up to 32 views
+per input per tick and drains at most 32 finalized views. Conflicts
+destroy the matching observation. Overflow clears unresolved correspondence.
+A clear pair after launch arms a passage. Clear observations witness
+absence and need no velocity estimate. A missing stripe invalidates
+its bracket. Two newly resolved signs can still measure the same pass.
+A near-zero sample cannot erase the last definite approach. A resolved
+reversal disarms. A correction can advance the next target but cannot
+issue a past command. Crossing credit requires uninterrupted settled
+power and the whole interval, including both timestamp allowances, inside
+the single-lap band. A timing gap cannot create a crossing.
+
+Use the secant speed v in mm/s and exposure span h in seconds. The
+interpolation allowance is (2 mm + 80 mm/s² × h² / 8) / v. The
+coefficient comes from the maximum equivalent curvature on L37/43/46
+after allowing 2 mm, 53.3 mm/s², rounded up with margin. Reject above
+50 ms or outside the tested 1 s span. This empirical screen can reject
+a slow short bracket and accept a resolved longer one. It supplies no
+confidence interval or qualification at the higher speeds.
+
+Reprocessed 20,912 original SD JPEGs in L37/43/46/47/48/65/67.
+The calibrated strip and full-image paths agreed. Compare against the
+separately archived dense motion export with consecutive sign changes
+within 200 ms. The independent replays share the same optics,
+geometry and position sensor. Dense and shuffled 0.1–5.9 s
+delivery each recovered 12/12 crossings, maximum difference 5.04 ms.
+At 6.1 s without adaptation none survived. Removing ±700 ms around
+each passage also yielded zero. Across 20 seeds, one in eight samples
+gave 59/240, irregular 65% loss 147/240, and adding uniform ±2 mm
+noise to irregular sampling 148/240. Maximum errors were 6.59, 9.33
+and 15.70 ms respectively. No unmatched crossing was accepted.
+
+On held-out L47/48/65/67, thin the JPEG positions before admission.
+The 208 overlapping brackets through 1.2 s yielded the following errors.
+Partial grid visibility persisted across these brackets. The data cannot
+separate coverage from geometry or establish performance on another tilt.
+
+| Slice | n | p95 / worst absolute ms |
+|---|---:|---:|
+|Through 200 ms|43|5.71 / 6.88|
+|200–500 ms|72|6.40 / 8.19|
+|500–800 ms|77|21.10 / 30.60|
+|800–1,000 ms|16|36.88 / 46.26|
+|100–150 mm/s|12|34.87 / 46.26|
+|150–200 mm/s|100|30.60 / 36.88|
+|200–250 mm/s|96|5.95 / 8.19|
+|Side speeds differ by more than 40 mm/s|28|36.88 / 46.26|
+|Smaller variation|180|10.50 / 23.27|
+|Crossing in first / last quarter|7 / 145|0.40 / 0.40 and 32.39 / 46.26|
+
+For partial coverage, count low-contrast checker pairs at each endpoint
+and take the smaller count. At one, two and three affected pairs the
+sample counts were 66, 102 and 40. The respective p95 / worst errors
+were 34.87 / 46.26, 22.00 / 35.22 and 6.88 / 9.41 ms.
+
+Random subsets of 2, 3, 4, 6 and 8 observations with a surviving
+bracket through 800 ms gave p95 errors of 14.79, 6.89, 6.55, 6.40
+and 5.95 ms. Worst endpoint perturbations of ±2 and ±4 mm raised the
+maximum over all widths to 59.93 and 73.60 ms. The 80 mm/s² screen
+accepted 182 of 208 clean candidates, including 67 beyond 500 ms and
+none beyond 800 ms. Keep the live correspondence rule unchanged.
+
+### Progress budget and parking
+
+Report nominal travel and seconds since the best milestone, reliable
+and rejected returns, loss reasons, interval exclusions and the missing
+measurement. Nominal distance integrates model speed under demand. It
+cannot establish motion. After one overdue opportunity or a broken
+streak, consume timely secondary observations for live pose too and
+extend future scoring retention from six to eight seconds. Never reopen
+a finalized interval. A setting gets six slowest-lap durations plus
+seven seconds of ordering and bracket allowance. Only a completed
+stage resets that deadline. Parking gets two configured approach budgets
+plus seven seconds. Exhaustion latches zero with a reason. None of these
+budgets supersedes an earlier protective stop.
+
+The simulated through profile holds 55 longer before a possible downshift.
+Reserve four acceleration constants and 100 mm at the incoming approach
+speed before the earliest return. The actual brake still needs resolved
+motion, response, clearance and the full projected stop band. A witnessed
+miss can return to reference speed on a separately qualified through
+route. A completely hidden pass gives no such evidence. The 20 s blackout
+still costs a slow circuit. Neither reversal nor a blind boost is qualified.
+
+Across 90 leftward Phase 2E5 exports, the longest uninterrupted reported
+count spans at 38, 42 and 46 were 54, 88 and 2,142 ms, splitting at
+250 ms gaps. These are demand spans. They establish neither minimum
+sustainable drive nor grade breakaway. The previous brief stops at 46
+do not validate braking at 38 or 42. The model sees ±120 mm, leaving
+only 70 mm before the +50 mm goal for observation, response and braking.
+Check the real, asymmetric visibility window before relying on these times.
+
+### Loaded delivery and paired replay
+
+In a 1,120 s detached passive run, both compiler loops recorded 27
+completions. Station retained 22,391 cycles, 11,092 pairs and 13,004
+rail publications. All passive commands were zero. The recorder lost
+no cycles and verification passed on Station and the Mac using the
+recording revision. Raw history retained 2,706 observations across
+11,010 publication sequence numbers. Live retained 2,513 across 11,005.
+The raw history worker uses depth eight and a registered 108-row strip
+on occlusion. Its 2.46 Hz delivery remains inadequate. The matching
+CameraInfo channel saw 10,889 stamps. A sequence gap counts publications
+absent from the record. It cannot locate a loss at DDS, callback,
+validation or IPC without a matching observation at each boundary.
+The raw history callback numbers ran from 1 through 2,706 without
+a gap. The two live workers also had no internal callback gaps.
+No recorded callback in these runs produced a missing position.
+
+An independent H.264 reader used the already published keyframes, original
+header stamps, matching CameraInfo and the same strip detector. Refuse
+a dependent, delayed, corrupt or mismatched picture. It retained 4,029
+located poses across 4,056 sequence numbers over 551.69 s. In the common
+546.76 s of recorded exposure time, 876 stamps matched the 1,150 live
+observations. H.264 supplied 3,113 additional stamps. Of 5,361 raw
+CameraInfo stamps, 1,159 appeared in neither image stream. The 52
+different same-stamp estimates differed by at most 0.371 mm on a stationary
+panel. The plant uses exact positions for sampled frames, so these
+differences and actual detection failures are absent from its results.
+
+The comparison below uses 20 evenly spaced sample offsets, 20 random
+rotations with shuffled contiguous 10 s bursts and the same 20 schedules
+with independent ±4% period changes each lap. Seeds 0–19, pace seeds
+80000–80019. Preserve source spacings and observed ages together. The
+joint test rotates both streams on a common clock. It repeats after the
+common span. A and B combine original live delivery with the separate
+H.264 recording, a counterfactual. The long raw comparison also includes
+a continuous first 1,100 s before wrapping. Times are median / nearest-rank
+p95 / worst **finished** seconds. Report every hold and two-hour timeout
+separately. The fixed 20 Hz plant does not simulate OS scheduling.
+
+| Delivery and policy | Finished s | Failed / 60 | Within 1,083.75 s |
+|---|---|---:|---:|
+|A, original|4,077 / 6,182 / 7,008|0|0|
+|B, original|3,322 / 4,652 / 5,255|1|0|
+|Joint live, original|4,711 / 6,475 / 6,993|4|0|
+|Long raw live, original|3,779 / 5,878 / 6,542|0|0|
+|Long raw with extra raw subscriber|1,427 / 1,427 / 1,427|59|0|
+|A, B or joint live alone, new scorer|No completions|60 each|0|
+|A with H.264, original approach|867 / 879 / 907|0|60|
+|B with H.264, original approach|867 / 887 / 920|0|60|
+|Joint with H.264, original approach|868 / 927 / 940|0|60|
+|A with H.264, later downshift|824 / 837 / 865|0|60|
+|B with H.264, later downshift|824 / 845 / 878|0|60|
+|Joint with H.264, later downshift|826 / 884 / 898|0|60|
+|Joint, hypothetical 42 at 32 mm/s|773 / 838 / 911|0|60|
+|Joint, 46 at 105 mm/s throughout approach|792 / 792 / 792|59|1|
+
+For 42 the A/B medians were 771/772 s, p95 778/788 and maxima 812/825,
+all finished. At 46 the A/B medians were 826/837 s and p95 and maxima
+840/840 with 55/53 failures. Many approaches never provided a safe
+brake window. Keep these alternatives experimental.
+
+On the original traces alone, the revised study held at 713.30 s
+in A with eight measured laps and 525.30 s in B with three. Both
+needed an approach. The fixed normal and constant two-second schedules
+parked at 846.50 and 827.25 s. The missed dock blackout took 1,230.75 s,
+outside target. The forced feedback and scheduler faults cost two
+interruptions and finished at 982.70 s. All four completed with 16
+measured laps and no invalid scores.
+
+Periodicity matters, particularly in the tail. Original A's median
+fell from 4,254 s at fixed offsets to 3,527 with shuffled bursts, then
+4,079 with pace variation. B gave 3,336 / 3,332 / 3,222. Alignment
+cannot explain all the runs still incomplete after two simulated hours. In the joint comparison
+the live-only baseline matched 4,168 of 10,241 true returns, versus
+1,451/1,462 with historical delivery and later downshift. No extra
+crossings were recorded. Maximum absolute timestamp errors were
+12.91 and 7.64 ms. No avoidable traction interruption occurred in
+these two fixed-clock sets. A diagnostic hold is a failed study.
+
+| Fixed alignment | A before / after | B before / after |
+|---|---:|---:|
+|Total s|4,883.10 / 824.55|3,539.80 / 824.20|
+|Required travel through scoring, s|690.79 / 689.50|690.29 / 689.25|
+|Extra pre-park circulation, s|3,197.76 / 0|2,668.96 / 0|
+|Valid laps / excluded intervals before|25 / 33|26 / 25|
+|Valid laps / excluded intervals after|16 / 0|16 / 0|
+|Passes detected before → after|67/131 → 24/24|59/133 → 24/24|
+|Maximum crossing error ms|8.37 / 1.64|10.18 / 2.27|
+|First pair decision s|244.30 / 127.75|283.85 / 126.95|
+|59 s, including acquisition|244.35 / 127.80|283.90 / 127.00|
+|64 s|196.65 / 98.45|261.15 / 98.85|
+|68 s|899.80 / 80.55|556.30 / 80.50|
+|72 s|135.00 / 68.15|783.75 / 68.20|
+|75 s|201.70 / 61.10|584.50 / 61.20|
+|72 separation s|424.65 / 66.35|66.60 / 66.25|
+|75 repeat s|302.65 / 61.05|423.45 / 61.10|
+|55 reference s|1,485.15 / 127.45|400.65 / 127.20|
+|Parking including verification s|993.15 / 133.65|179.50 / 133.90|
+|Signed parking error mm|−6.65 / +0.61|+0.55 / +0.60|
+
+### Sensitivity to the measured field of view
+
+The ±120 mm plant is optimistic. Some recorded returns became clear
+near −25 mm. Masking the departure there caused **60/60 failures**
+in both original and revised joint trials at print center. A second
+fixed plane at +40 mm centers the 130 mm between a supported +105 mm
+entry and −25 mm exit. Score all three crossings at this same plane.
+Never combine marks or change the braking goal. Keep the center as
+the default pending actual qualification.
+
+Reusing center calibration here gave a 65.94 ms outlier. Exclude
+the unresolved entry plateau beyond +105 mm. Fit equivalent curvature
+at +40 mm separately, 115.3 mm/s² on the fit clips and 116.8 on the
+holdout. A 120 mm/s² allowance recovered 12/12 dense and delayed
+crossings with a maximum 1.42 ms difference. One-in-eight, irregular
+and noisy subsampling recovered 83, 192 and 192 of 240 respectively,
+with worst errors 34.62, 32.57 and 39.72 ms. No false return was
+recorded. On masked joint delivery the revised plane completed 42/60,
+median 926 s, p95 1,054 s, worst 1,168 s. Only 40/60 met target.
+A completed 44/60 with 865.50 / 996.50 / 1,001.25 s. B completed
+45/60 with 897.90 / 1,007.85 / 1,052.95 s. All other runs in A
+and B held. Visibility and sampling need to be qualified together.
+
+### One shared Station reader
+
+Use one H.264 subscription for both consumers. Deliver the newest pose
+in each batch to live control and the others to the passage ledger.
+The ledger also sees live poses. Process a grid first, then rectify
+only the 108-row strip when covered. Decoding still materializes an RGB
+frame. Keep no image queue in the controller. Two nonblocking datagram
+sockets isolate camera load from electrical feedback, drained first,
+with a combined limit of 32 rows per cycle. Recording has its own socket
+and process. The control tick still performs bounded ordered bookkeeping
+before dispatch. Include that cost when measuring the deadline.
+
+A separate 185 s Station run with two compiler loops (six completions
+each) and per-row recorder sync retained 2,103 located stationary poses
+over 175.50 s, about 12 Hz. The longest exposure gap was 267 ms.
+Of 2,172 publisher sequence numbers, 69 were absent. Callback
+numbers 1–2,103 all survived. Of 2,101 CameraInfo stamps in range,
+25 had no matching image in the log. Another 27 images lacked a
+same-stamp CameraInfo. The reader checks the latest calibration and
+each packet's decoded stamp. Thirty cycles had two images, retaining
+30 older poses that newest-only processing would have lost. No view
+exceeded 1.074 s in age. We cannot distinguish upstream capture loss
+from a publication that never reached an image callback.
+
+Both machines replayed all 3,700 cycles. No recorder loss, nonzero
+passive proposal or worker error occurred. Worst simulated renewal
+gap was 70.85 ms, worst time through dispatch 30.06 ms. The shadow
+command used 132.26 user and 14.68 system CPU seconds over 195.68 s,
+peak RSS 279,716 KiB. Removing the duplicate raw reader also removed
+its artificial sleeps and restart. The timing difference from the
+long trial cannot be attributed to the codec alone.
+
+Replay the same 60 offset, burst and pace schedules on that one stream.
+This repeats a shorter trace under real compilation. It does not test
+a continuous moving consist. With ±120 mm visible the original center
+policy and revised center policy both finished 60/60 on time, taking
+867.88 / 880.05 / 882.00 and 824.30 / 836.25 / 838.65 s respectively.
+With the same −25 mm departure mask the results change substantially.
+
+| Shared delivery, narrow view | Median / p95 / worst finished s | Failed / 60 | Within target |
+|---|---|---:|---:|
+|Original, newest only at center|1,128.22 / 1,529.65 / 1,985.35|0|24|
+|Revised, center, later downshift|929.77 / 1,054.75 / 1,060.60|30|30|
+|+40 mm, original approach|868.98 / 881.65 / 913.95|0|60|
+|**+40 mm, later downshift to 38**|**826.55 / 839.15 / 871.15**|**0**|**60**|
+|+40 mm, hypothetical 42|772.42 / 779.45 / 817.30|0|60|
+|+40 mm, hypothetical 46|783.65 / 837.40 / 837.40|51|9|
+
+The original and highlighted cases matched 1,805/2,235 and 1,441/1,443
+true passages. Neither produced a false match or a traction interruption.
+Maximum simulated timestamp error fell from 1.459 to 0.679 ms and
+maximum absolute parking error from 1.384 to 1.328 mm. Median Mac CPU
+seconds and peak worker MiB were 0.461 and 27.08 versus 0.416 and
+27.27. The model supplies exact rear coordinates. Actual compression,
+location error and loss during a moving return remain unqualified.
+
+At the unshifted alignment the original took 1,070.40 s, including
+204.77 s lost to missing departure evidence and broken chains. Both
+excluded intervals spanned missing returns. The revised run took
+826.05 s with no such losses. Both measured 16 laps. First pair times
+were 124.55 and 126.25 s. Parking took 178.05 and 136.25 s with signed
+errors +0.590 and +0.848 mm. Revised stage durations from 59 through
+the descending reference were 126.30, 98.85, 80.55, 68.15, 61.10,
+66.35, 61.05 and 127.45 s. Keep the offset an explicit experimental
+parameter. No powered selection follows from this comparison.
+
+### Command path and restart
+
+The long Station run used 622 CPU seconds and 262,192 KiB peak RSS
+for the shadow command. The independent H.264 probe used 178 CPU
+seconds and 279,488 KiB peak RSS in 562 s. Process accounting reports peak RSS
+separately for each command. On the Mac the original
+and revised joint trials used median 1.137 and 0.335 CPU seconds per
+experiment and peak worker RSS 30.0 and 30.8 MiB. Original A/B took
+0.903/0.737 CPU seconds and 26.2 MiB, revised 0.336/0.337 and 30.8 MiB.
+Simulated duration differs widely. These do not establish a per-tick
+speedup.
+
+**One real timing failure in the disconnected plant.** The long observation
+run reached 223.946 ms between synthetic renewals. Cycle 12,928 took
+170.243 ms through simulated dispatch and emitted zero instead of 55
+once. The cycle contained two rail rows and a pair, no camera callback.
+Wall time less thread CPU peaked at 154.236 ms. That includes preemption
+and waiting. No causal diagnosis follows. Count this as a missed deadline
+even though the trace replayed exactly and the gap stayed under 250 ms.
+The earlier maxima were 65.33/70.64 ms in A/B. All live proposals
+and observed rail publications stayed at zero.
+
+The private Station test in `loop.py` used an isolated ROS domain, randomly named
+namespace, actual StationInput, StationManager, MotorAdapter, Fast DDS,
+bridge handlers, command gate, MotorWindow, Telemetrix asyncio dispatch,
+serial framing and a newly allocated pseudo-terminal. It bypassed
+hardware discovery, pin setup and connection restoration. Simulated
+feedback drove the writer. Of 311 PWM frames, 296 decoded to 59 and
+15 to zero. All matched. DDS source to callback median/p95/max was
+6.39/14.85/52.02 ms, through terminal receipt 17.27/35.64/77.84 ms.
+The longest consecutive active receipt gap was 155.93 ms. Neutral then
+deliberate synthetic input took ownership. A separate B test latched
+and released the study. Both ended at zero. No application messages
+were sent to the deployed conductor or bridge.
+
+The rebuilt 14,298-byte Uno application matches the December isolated
+readback SHA-256, 87077263204f7606c8ada595b0149b0d6f664dfbd487e5a6ba073d9a8e419ca1.
+The standard simavr suite passed, including partial-frame expiry with
+last rise 249.8682 ms from frame start. A separate instrumented replay
+fed the terminal bytes into that virtual Uno. A period of 16,384 cycles
+and 3,840 cycles high decodes to 59 via 256 × high / period − 1.
+Single pulses are unreliable. The replay included short pulses near
+renewals as well as 22,773 complete 59 cycles. The raw edge log is `pins.csv`.
+The origin of those short pulses is unresolved. No current physical pin capture exists.
+
+For actual applied count, capture D4 and D5 at the driver inputs on
+an independent, timestamped instrument. Calibrate against known stable
+bins, including true continuous low. Preserve the entire waveform,
+transition pulses, polarity, sample gaps, reset transients and clock
+alignment with serial traffic and loaded rail response. Require stable
+cycles, fresh agreement and an explicit unknown on gaps or conflicts.
+Do not fill Rail.count from a request, pseudo-terminal or filtered
+voltage. The [Uno reset circuit](https://store.arduino.cc/products/arduino-uno-rev3)
+makes a new serial connection a reset risk. The
+[driver](https://www.pololu.com/product/755) lacks general thermal and
+overcurrent protection. No safe current-duration curve follows from
+the archived RMS observations.
+
+The Linux serial ownership test used an absent temporary path and
+an alias. It passed on Station with the same test and implementation
+hashes as on the Mac. The active bridge retained sole ownership of
+the real Uno, PID 1928829. The split drivers, camera, bridge and control
+remained active on 87c5e03b. Bridge and control stayed disabled at boot.
+
+Station independently sealed two 32 s passive segments across process
+exit and restart. Both hosts verified 639 and 640 cycles, zero passive
+outputs and a matching previous-segment digest. The recorder flushes
+the trace, SHA-256 summary and directory. A damaged predecessor blocks
+continuation. Only closed evidence survives. No active ownership,
+demand or power permission is restored. This checks a clean passive
+restart. Crash recovery under powered travel, USB-to-pin timing,
+deployed watchdog and physical pad handoff still require the isolated
+fixture. SSH detached, but the Mac remained on the network.
+
+Before energized tests, verify isolation of traction power and both
+feeder paths independently at Station. Keep power disconnected through
+pin, watchdog, lost-input, restart and handoff tests. For powered
+qualification provide calibrated current and temperature logging,
+a contained consist, independent stop, verified clearance and continuous
+independent observation of off-camera travel. Qualify breakaway and
+minimum sustained drive on the grade, stopping distributions and missed
+approaches before admitting settings. Neither current split nor tone
+discriminates ordinary motion from every hidden jam. No physical
+59/64/68, faster repeat, descending 55 or park was attempted here.
+
+### Audit files and paired replay
+
+On the Mac the retained run is in `~/.local/state/oasis/train-progress`.
+`original-{A,B}-passages.json` preserve the actual simulated return,
+setting, decision, charge and nearby samples as triples of seconds
+relative to the return, position in mm and delivery age in seconds.
+B's single “no correspondence” row is the 800 ms rounding case above.
+See `parking-{A,B,Z}.csv` for the tick-by-tick approaches from `dock.py`.
+`original.jsonl` includes the zero-delay accounting reference.
+`before.jsonl`, `*-final.jsonl`, `adjusted.jsonl`, `single-*.jsonl` and `shared-*.jsonl`
+contain the trial results. The original source schedules are in the
+sibling `train-delay` directory. `closed/long.jsonl` is the complete raw
+recording. `long.jsonl` is its prefix for the overlap with `codec.jsonl`.
+`shared.jsonl` is the independent single-reader run. Use the recording
+revision for exact shadow verification of old traces.
+
+In the prepared OASIS root environment below, regenerate into a fresh
+sibling directory. The local audit scripts use the same plant and
+delivery code as their respective checkouts. A and B need the original
+schedules, J needs the two simultaneous streams and S needs only the
+single stream. Use `FULL=1` with R for the paired long raw run,
+L for live alone. The R comparison uses the `original` and `raw` policies.
+
+```bash
+(
+set -e
+a="$HOME/.local/state/oasis/train-progress"
+b="$HOME/.local/state/oasis/train-progress-replay-$(date +%s)"
+mkdir "$b"
+cp "$a"/{bench,table}.py "$b/"
+ln -s "$a"/{long.jsonl,codec.jsonl,shared.jsonl,closed} "$b/"
+s=$(mktemp -d)
+trap 'rm -rf "$s"' EXIT
+git archive 8d2e38e7 oasis_control/oasis_control | tar -x -C "$s"
+modes=exact,offset,blocks,pace
+PYTHONPATH="$s/oasis_control:$PYTHONPATH" python "$b/bench.py" original Z exact > "$b/zero.jsonl"
+PYTHONPATH="$s/oasis_control:$PYTHONPATH" python "$b/bench.py" original ABJ "$modes" > "$b/baseline.jsonl"
+python "$b/bench.py" profile ABJ "$modes" > "$b/profile.jsonl"
+CROP=25 PYTHONPATH="$s/oasis_control:$PYTHONPATH" python "$b/bench.py" original S "$modes" > "$b/old.jsonl"
+LINE=40 CROP=25 python "$b/bench.py" profile S "$modes" > "$b/new.jsonl"
+python "$b/table.py" "$b"/{baseline,profile,old,new}.jsonl
+python "$a/paired-replay.py"
+LINE=40 python "$a/paired-replay.py"
+)
+```
+
+`native.py` produced the JPEG measurements. `sparse.py`, `coverage.py`
+and `fit40.py` summarize candidate brackets. The paired replay keeps
+the same dropped frames and ages when adding noise. For a single
+in-tree replay use `trial("shared", trace(path, "shared"), plane=Plane(40, 105, 120), departure_mm=25)`
+from `oasis_control.train.delays` with a Path and the Plane class.
+
+In the staged Station environment below with the ROS FFmpeg packet
+messages and isolated PyAV 19.1 available, substitute the following
+for the stress run and extend the compiler loops through the test.
+Use fresh paths. The seal writes the JSON sidecar itself. For a
+separate history reader alongside raw live input use `--history raw`
+or `--history h264`.
+
+```bash
+python3 -m oasis_control.nodes.train_shadow shared.jsonl cal --seconds 185 --stress --history shared --seal
+python3 -m oasis_control.nodes.train_shadow shared.jsonl --verify
+python3 -m oasis_control.nodes.train_shadow next.jsonl cal --seconds 32 --history shared --previous shared.jsonl --seal
+python3 -m oasis_control.nodes.train_shadow next.jsonl --verify
+```
+
 ## Reproduce
 
 From the OASIS root in the prepared Mac environment, inside the fleet
@@ -327,7 +835,7 @@ is needed. Use a new artifact directory for each run.
 
 ```bash
 export PATH="$PWD/.tox/py315/bin:$PATH"
-export PYTHONPATH=oasis_control:oasis_drivers_py:oasis_perception_py
+export PYTHONPATH="$PWD/ros-ws/cv/install/python/cv2/python-3.15":oasis_control:oasis_drivers_py:oasis_perception_py
 python -m compileall -q oasis_control/oasis_control/{train,nodes/train_shadow.py}
 black --check oasis_control && isort --check-only oasis_control
 flake8 oasis_control && mypy oasis_control
@@ -351,7 +859,7 @@ python -m oasis_control.train.delays > "$a/cases.jsonl"
 
 A simulation journal records inputs, decisions and plant state per tick.
 Resume replays from the beginning and adds explicit virtual downtime.
-Deployment still needs durable restart validation outside simulation.
+Deployment still needs restart validation under load with real feedback.
 The [firmware simulator](../oasis_mcu/test/README.md) is a separate build.
 
 For a detached passive repeat from the Mac use a fresh run directory.

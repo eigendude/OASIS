@@ -162,7 +162,7 @@ def observe(
         if history:
             # Half a second at 15 Hz, bounded independently of live delivery
             qos = QoSProfile(depth=8, reliability=ReliabilityPolicy.BEST_EFFORT)
-        if history == "h264":
+        if history in ("shared", "h264"):
             from importlib import import_module
 
             import av  # type: ignore[import-not-found]
@@ -208,7 +208,13 @@ def observe(
                             result = detector.observe(
                                 image.to_ndarray(format="rgb24"), native_rgb=True
                             )
-                emit("history", stamp, meta, entry, [result.rear, result.clear])
+                emit(
+                    "shared" if history == "shared" else "history",
+                    stamp,
+                    meta,
+                    entry,
+                    [result.rear, result.clear],
+                )
 
             topic: str = BASE + "image_raw/h264"
             node.create_subscription(CameraInfo, topic + "/camera_info", camera, qos)
@@ -353,8 +359,14 @@ def passive_inputs(now: float, wall: int, rows: list[dict[str, Any]]) -> Inputs:
     history: tuple[Sample[View], ...] = tuple(
         Sample(*stamp(row), View(*row["value"]))
         for row in rows
-        if row["kind"] == "history"
+        if row["kind"] in ("history", "shared")
     )
+    if "shared" in latest:
+        # Keep the single newest live observation. Every other timestamp
+        # still enters scoring through the separate bounded history
+        newest: Sample[View] = max(history, key=lambda f: f.source)
+        frames = (newest,)
+        history = tuple(f for f in history if f is not newest)
     return Inputs(now, views=frames, feed=pair, rail=rail, history=history)
 
 
@@ -416,7 +428,9 @@ def run(
         ctx.Process(target=observe, args=(worker, folder, end, stress))
         for folder in (None, calibration)
     ]
-    if stress:
+    if history == "shared":
+        processes.pop()
+    elif stress:
         processes[1] = ctx.Process(
             target=stress_camera, args=(worker, calibration, end)
         )
@@ -526,6 +540,8 @@ def run(
         count += 1
         for r in rows:
             k = r["kind"]
+            if k == "shared":
+                k = "history"
             timings[k + "_age"].append((wall - r["source"]) / 1e6)
             timings[k + "_queue"].append((r["entry"] - r["receipt"]) / 1e6)
             if k == "info":
@@ -568,6 +584,7 @@ def run(
         "exit": [p.exitcode for p in processes],
         "voltages": len(timings["rail_v"]),
         "pairs": len(timings["feed_age"]),
+        "history_frames": len(timings["history_age"]),
         "images": len(timings["view_age"]),
         "poses": len(timings["rear_mm"]),
         "min_margin_ms": min(timings["renewal"]),
@@ -611,7 +628,7 @@ if __name__ == "__main__":
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--seconds", type=float, default=60)
     parser.add_argument("--stress", action="store_true")
-    parser.add_argument("--history", choices=("raw", "h264"), default="")
+    parser.add_argument("--history", choices=("raw", "h264", "shared"), default="")
     parser.add_argument("--seal", action="store_true")
     parser.add_argument("--previous", type=Path)
     args: argparse.Namespace = parser.parse_args()
