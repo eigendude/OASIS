@@ -19,9 +19,11 @@ import socket
 import time
 from dataclasses import asdict
 from dataclasses import replace
+from math import isfinite
 from multiprocessing import get_context
 from multiprocessing.process import BaseProcess
 from pathlib import Path
+from threading import Thread
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -37,6 +39,7 @@ from oasis_control.train.commission import Run
 from oasis_control.train.commission import configure
 from oasis_control.train.commission import pin_count
 from oasis_control.train.control import DISPATCH
+from oasis_control.train.control import SETTLE
 from oasis_control.train.control import WATCHDOG
 from oasis_control.train.control import Controller
 from oasis_control.train.control import Decision
@@ -44,9 +47,11 @@ from oasis_control.train.control import Inputs
 from oasis_control.train.control import Motion
 from oasis_control.train.estimate import BATCH
 from oasis_control.train.estimate import LAG
+from oasis_control.train.motor import MotorAdapter
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
+from oasis_control.train.observations import View
 
 
 if TYPE_CHECKING:
@@ -75,7 +80,13 @@ class StationRun:
         self.station: StationInput = station
         self.manager: StationManager = manager
         self.commands: socket.socket = listener(root / "control.sock")
-        self.pins: socket.socket = listener(root / "pins.sock")
+        self.pins: socket.socket | None = None
+        path: Path = root / "pins.sock"
+        if os.environ.get("OASIS_PIN_DIAGNOSTICS") == "1":
+            self.pins = listener(path)
+        elif path.is_socket():
+            # The previous owner always created this socket
+            path.unlink()
         images: socket.socket
         writer: socket.socket
         self.camera: socket.socket
@@ -84,23 +95,15 @@ class StationRun:
         self.camera.setblocking(False)
         self.log, writer = socket.socketpair(type=socket.SOCK_DGRAM)
         self.log.setblocking(False)
+        self.root: Path = root
+        self.images: socket.socket = images
+        self.writer: socket.socket = writer
         self.trace: Path = root / f"run-{time.time_ns()}.jsonl"
-        self.workers: list[BaseProcess] = [
-            get_context("spawn").Process(
-                target=observe,
-                args=(images, root / "cal", float("inf"), False, "shared"),
-                daemon=True,
-            ),
-            get_context("spawn").Process(
-                target=record,
-                args=(writer, self.trace, float("inf"), True),
-                daemon=True,
-            ),
-        ]
-        for worker in self.workers:
-            worker.start()
-        images.close()
-        writer.close()
+        self.workers: list[BaseProcess] = [self.worker(0), self.worker(1)]
+        self.repair: Thread | None = None
+        self.retry_at: float = 0
+        self.lost: int = 0
+        self.pin_quality: str = "missing" if self.pins else "disabled"
         self.offset: float = time.monotonic() - time.time()
         self.run: Run | None = None
         self.since: float = 0
@@ -109,16 +112,69 @@ class StationRun:
         self.pin_time: float = 0
         self.count: int | None = None
         self.pose: float = 0
+        self.rear: float | None = None
         self.cost: float = 0
         self.seq: int = 0
         self.begin_cpu: float = 0
-        self.after_stop: float = 0
+        self.stopped: float = -float("inf")
         self.state: dict[str, Any] = {"phase": "idle", "pwm": 0}
         self.fault: str = ""
+
+    def worker(self, index: int) -> BaseProcess:
+        if index == 0:
+            child: BaseProcess = get_context("spawn").Process(
+                target=observe,
+                args=(self.images, self.root / "cal", float("inf"), False, "shared"),
+                daemon=True,
+            )
+        else:
+            child = get_context("spawn").Process(
+                target=record,
+                args=(self.writer, self.trace, float("inf"), True),
+                daemon=True,
+            )
+        child.start()
+        return child
+
+    def restore(self, index: int) -> None:
+        # Keep spawn and filesystem work off the command timer. The parent
+        # retains the other socket ends, so no live channel changes hands
+        if index == 1:
+            self.trace = self.root / f"run-{time.time_ns()}.jsonl"
+        self.workers[index] = self.worker(index)
+
+    def supervise(self, now: float) -> None:
+        if self.repair and self.repair.is_alive():
+            return
+        for index, worker in enumerate(self.workers):
+            if worker.is_alive():
+                continue
+            if index == 0:
+                self.pose = 0
+                self.rear = None
+            elif self.run or now < self.stopped + LAG + 2:
+                self.lost = max(1, self.lost)
+            if now >= self.retry_at:
+                # Bound retries even when the disk stays full
+                self.retry_at = now + 3
+                self.repair = Thread(target=self.restore, args=(index,), daemon=True)
+                self.repair.start()
+                return
+
+    def write_trace(self, row: dict[str, Any]) -> None:
+        row["trace_incomplete"] = bool(self.lost)
+        try:
+            if send(self.log, row):
+                return
+        except (ValueError, TypeError):
+            pass
+        self.lost += 1
 
     def close(self) -> None:
         if self.run:
             self.finish("conductor shutdown")
+        if self.repair:
+            self.repair.join()
         for channel in (self.log, self.camera):
             try:
                 channel.send(b"", socket.MSG_DONTWAIT)
@@ -129,7 +185,15 @@ class StationRun:
             if worker.is_alive():
                 worker.terminate()
                 worker.join(timeout=1)
-        for sock in (self.commands, self.pins, self.camera, self.log):
+        if self.pins:
+            self.pins.close()
+        for sock in (
+            self.commands,
+            self.camera,
+            self.log,
+            self.images,
+            self.writer,
+        ):
             sock.close()
         os.close(self.lock)
 
@@ -138,11 +202,17 @@ class StationRun:
         self.run = None
         self.state.update(phase="stopped", reason=reason, pwm=0)
         stamp: float = time.monotonic()
-        self.after_stop = stamp + LAG + 2
-        send(self.log, dict(self.state, stop=stamp))
+        self.stopped = stamp
+        self.write_trace(dict(self.state, stop=stamp))
 
     def read_pins(self, now: float) -> None:
-        # A bad window is never replaced with the last requested PWM
+        # Optional diagnostics have their own clock. Never lend an ADC
+        # timestamp to a pin block or substitute a request for missing data
+        if self.pins is None:
+            return
+        if self.pin_time and now - self.pin_time + WINDOW >= WATCHDOG:
+            self.count = None
+            self.pin_quality = "stale"
         for _ in range(4):
             raw: bytes
             if self.pending is not None:
@@ -163,13 +233,35 @@ class StationRun:
                 not self.pin_time < stamp <= time.monotonic()
                 or not 0 <= now - stamp + WINDOW < WATCHDOG
             ):
-                self.fault = "pin timestamp"
+                self.pin_quality = "pin timestamp"
                 continue
             self.pin_time = stamp
+            motion: Motion | None = self.run.motion if self.run else None
+            transition: bool = bool(
+                motion
+                and motion.previous != motion.pwm
+                and stamp <= motion.changed + WATCHDOG + WINDOW
+            )
+            block: bytes = raw[8:]
             try:
-                self.count = pin_count(raw[8:])
+                self.count = pin_count(block)
             except ValueError as error:
-                self.fault = str(error)
+                self.pin_quality = str(error)
+                if self.pin_quality == "direction or invalid pin level":
+                    self.fault = self.pin_quality
+                elif block.count(2) == BLOCK:
+                    self.fault = "unexpected high output"
+                elif transition and len(block) == BLOCK:
+                    self.pin_quality = "transition"
+                continue
+            self.pin_quality = "stable"
+            if motion is None and self.count and not self.manager.motor_duty_cycle:
+                self.fault = "unexpected applied count"
+            if motion and self.count != motion.pwm:
+                if transition and self.count == motion.previous:
+                    self.pin_quality = "transition"
+                else:
+                    self.fault = "unexpected applied count"
 
     def feedback(self, now: float) -> Inputs:
         rows: list[dict[str, Any]] = []
@@ -180,26 +272,35 @@ class StationRun:
                 break
         i: Inputs = passive_inputs(now, round((now - self.offset) * 1e9), rows)
         if i.views:
-            self.pose = max(self.pose, i.views[0].source)
+            view: Sample[View] = i.views[0]
+            if (
+                view.done is not None
+                and 0 <= view.source <= view.received <= view.done <= now
+            ):
+                self.pose = view.source
+                self.rear = (
+                    view.value.rear
+                    if view.value.rear is not None
+                    and isfinite(view.value.rear)
+                    and view.value.clear is False
+                    else None
+                )
         self.read_pins(now)
         taps: tuple[float, float] | None = self.manager.traction_sample
         meters: tuple[float, Feed] | None = self.manager.feeder_sample
         rail: Sample[Rail] | None = None
         feed: Sample[Feed] | None = None
-        if taps and self.count is not None:
-            source: float = min(self.pin_time - WINDOW, taps[0] + self.offset)
+        if taps:
+            source: float = taps[0] + self.offset
             if 0 <= now - source < WATCHDOG:
-                rail = Sample(source, now, now, Rail(self.count, taps[1]))
+                rail = Sample(source, now, now, Rail(None, taps[1]))
         if meters and 0 <= now - (meters[0] + self.offset) < WATCHDOG:
             feed = Sample(meters[0] + self.offset, now, now, meters[1])
         if self.manager.traction_alarm:
             self.fault = "driver or feeder alarm"
         if abs(time.monotonic() - time.time() - self.offset) > DISPATCH:
             self.fault = "clock change"
-        if not all(w.is_alive() for w in self.workers):
-            # The outer tick drops study ownership before propagating.
-            # Restart the service inactive with a fresh pair of workers
-            raise RuntimeError("observation or recording worker failed")
+        self.supervise(now)
         return replace(
             i,
             feed=feed,
@@ -213,10 +314,16 @@ class StationRun:
         if active is None:
             # Keep braking, rail decay and delayed exposures after the stop.
             # Never retain command authority for observation
-            if i.now < self.after_stop:
+            if i.now < self.stopped + LAG + 2:
+                if (
+                    not self.manager.motor_duty_cycle
+                    and i.rail
+                    and i.rail.source >= self.stopped + SETTLE + WATCHDOG
+                    and not i.rail.value.matches(0)
+                ):
+                    self.state["stop_fault"] = "unexpected output"
                 self.seq += 1
-                if not send(
-                    self.log,
+                self.write_trace(
                     {
                         "seq": self.seq,
                         "phase": "after stop",
@@ -224,8 +331,7 @@ class StationRun:
                         "duty": self.manager.motor_duty_cycle,
                         "pin_end": self.pin_time,
                     },
-                ):
-                    self.state["trace_incomplete"] = True
+                )
             return
         if not self.station.studying:
             self.finish("E-stop" if self.station.estop else "manual takeover")
@@ -243,11 +349,7 @@ class StationRun:
             or self.cost + limit**2 * RESERVE >= active.amp2_seconds
         ):
             i = replace(i, stop="time or current exposure")
-        if self.count is None or now - self.pin_time + WINDOW >= WATCHDOG:
-            i = replace(i, stop=i.stop or "lost pin feedback")
         i = replace(i, authority=True, clear=True)
-        if self.count and self.count not in active.counts:
-            i = replace(i, stop="unexpected applied count")
         d: Decision = self.station.step_study(i)
         dispatched: float = time.monotonic()
         cpu: float = time.thread_time() - self.begin_cpu
@@ -273,8 +375,7 @@ class StationRun:
                 reliable=control.passages.reliable,
                 lap=asdict(control.study.laps[-1]) if control.study.laps else None,
             )
-        if not send(
-            self.log,
+        self.write_trace(
             dict(
                 self.state,
                 inputs=asdict(i),
@@ -282,68 +383,93 @@ class StationRun:
                 dispatched=dispatched,
                 wall_ns=time.time_ns(),
                 pin_end=self.pin_time,
+                pins=self.count,
+                pin_quality=self.pin_quality,
+                response_since=active.motion.response_since,
                 taps=self.manager.traction_sample,
                 through_cpu=cpu,
                 dispatch=dispatched - now,
             ),
-        ):
-            self.finish("recording lost")
+        )
         if not self.station.studying:
             self.run = None
-            self.after_stop = dispatched + LAG + 2
+            self.stopped = dispatched
 
-    def dispatch(self, msg: dict[str, Any], i: Inputs) -> None:
+    def dispatch(self, msg: dict[str, Any], i: Inputs) -> list[str] | None:
         action: str = msg["action"]
         if action == "status":
-            return
+            return None
         if action == "stop":
             if self.run:
                 self.finish("local stop")
-            return
-        if (
-            action not in ("check", "study")
-            or msg.get("clear") is not True
-            or not 0 <= i.now - msg["sent"] < WATCHDOG
-        ):
-            raise ValueError("need a fresh local clearance")
+            return None
+        preview: bool = action == "preview"
+        mode: str = msg["mode"] if preview else action
+        if mode not in ("check", "study"):
+            raise ValueError("unknown operation")
+        issues: list[str] = []
+        if msg.get("clear") is not True or not 0 <= i.now - msg["sent"] < WATCHDOG:
+            issues.append("need a fresh local clearance")
         if self.run or self.station.studying:
-            raise ValueError("already running")
+            issues.append("already running")
+        try:
+            self.station.require_neutral()
+        except RuntimeError as error:
+            issues.append(str(error))
+        if i.stop:
+            issues.append(i.stop)
+        if not i.endpoint:
+            issues.append("need sole connected writer")
+        if not i.feed or i.feed.value.alarm:
+            issues.append("need fresh paired feeders without alarm")
+        if not i.rail or not i.rail.value.matches(0) or self.manager.motor_duty_cycle:
+            issues.append("need fresh zero rail and idle demand")
+        if self.count:
+            issues.append("unexpected applied count")
+        if self.rear is None or not self.pose or not 0 <= i.now - self.pose < LAG:
+            issues.append("need recent visible rear")
+        active: Run | None = None
+        try:
+            active = configure(msg["profile"], mode == "check")
+            # The adapter constructor validates the bin map without writing
+            if preview:
+                MotorAdapter(self.manager, active.control, active.counts)
+        except (KeyError, ValueError, TypeError, OverflowError, AttributeError) as exc:
+            issues.append(f"need a qualified {mode} profile ({exc})")
         if (
-            i.stop
-            or not i.endpoint
-            or not i.feed
-            or i.feed.value.alarm
-            or not i.rail
-            or i.rail.value.count != 0
-            or not abs(i.rail.value.volts) <= 0.05
-            or not self.pose
-            or not 0 <= i.now - self.pose < LAG
-        ):
-            raise ValueError(
-                i.stop or "need fresh zero, feeders, camera and sole endpoint"
+            active
+            and i.feed
+            and not all(
+                0 <= current <= active.motion.limits.max_amps
+                for current in (i.feed.value.station, i.feed.value.far)
             )
-        active: Run = configure(msg["profile"], action == "check")
+        ):
+            issues.append("idle current outside load limits")
+        if preview:
+            return issues
+        if issues or not active:
+            raise ValueError(", ".join(issues))
         self.station.begin_study(active.control, active.counts)
         self.run = active
         self.cost = 0
         self.since = self.last = i.now
         self.state = {"phase": "acquire"}
-        if not send(
-            self.log,
+        self.lost = 0
+        self.write_trace(
             {
                 "start": i.now,
                 "profile": msg["profile"],
                 "plane_mm": STATION_PLANE.position,
             },
-        ):
-            self.finish("recording unavailable")
-            raise ValueError("recording unavailable")
+        )
+        return None
 
     def tick(self) -> None:
         try:
             address: str | None = None
             data: bytes | None = None
             error: str = ""
+            issues: list[str] | None = None
             try:
                 data, address = self.commands.recvfrom(16384)
             except BlockingIOError:
@@ -356,8 +482,9 @@ class StationRun:
             i: Inputs = self.feedback(now)
             if data is not None:
                 try:
-                    self.dispatch(json.loads(data), i)
+                    issues = self.dispatch(json.loads(data), i)
                 except (
+                    AttributeError,
                     ValueError,
                     TypeError,
                     KeyError,
@@ -372,22 +499,21 @@ class StationRun:
                 reply: dict[str, Any] = dict(
                     self.state,
                     error=error,
+                    admission_issues=issues,
                     endpoint=i.endpoint,
                     duty=self.manager.motor_duty_cycle,
                     pins=(
                         self.count if now - self.pin_time + WINDOW < WATCHDOG else None
                     ),
-                    # A fresh differential ADC reading is useful even
-                    # without the independent pin sampler. Keep these
-                    # distinct. Admission still requires both
-                    volts=(
-                        taps[1]
-                        if taps and 0 <= now - (taps[0] + self.offset) < WATCHDOG
-                        else None
-                    ),
+                    pin_quality=self.pin_quality,
+                    trace_incomplete=bool(self.lost),
+                    observer=self.workers[0].is_alive(),
+                    recorder=self.workers[1].is_alive(),
+                    volts=i.rail.value.volts if i.rail else None,
                     feed=asdict(i.feed.value) if i.feed else None,
                     estop=self.station.estop,
                     camera_age=now - self.pose if self.pose else None,
+                    rear_mm=self.rear if now - self.pose < LAG else None,
                     feed_age=now - (pair[0] + self.offset) if pair else None,
                     adc_age=now - (taps[0] + self.offset) if taps else None,
                     fault=i.stop,

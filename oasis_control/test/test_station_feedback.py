@@ -1,0 +1,366 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Station sensor assembly through the actual owner and PWM publisher."""
+
+from __future__ import annotations
+
+import json
+import socket
+import time
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+from unittest.mock import patch
+
+import pytest
+
+from oasis_control.nodes.motor01 import StationRun
+from oasis_control.train.commission import BLOCK
+from oasis_control.train.control import Controller
+from oasis_control.train.control import Decision
+from oasis_control.train.control import Inputs
+from oasis_control.train.control import Motion
+from oasis_control.train.motor import MotorAdapter
+from oasis_control.train.observations import Rail
+from oasis_control.train.simulate import Plant
+from oasis_control.train.simulate import experiment
+from oasis_msgs.msg import AnalogReading
+from oasis_msgs.msg import AnalogReadings
+from oasis_msgs.msg import PowerMeter
+
+from .test_kid_mode import _make_station_input
+from .test_motor01 import setup_check
+from .test_motor01 import setup_study
+from .test_station_manager import _make_initialized_station_manager
+from .test_station_manager import _power_meter
+
+
+def wave(n: int) -> bytes:
+    high: int = 16 * (n + 1) if n else 0
+    return (bytes([2]) * high + bytes(4096 - high)) * 8
+
+
+@pytest.fixture()
+def owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[StationRun]:
+    # Real local sockets, no ROS graph or device. Only the workers and
+    # publisher transport are doubles
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OASIS_PIN_DIAGNOSTICS", getattr(request, "param", "1"))
+    tmp_path.chmod(0o700)
+    station, _, _ = _make_station_input(commissioning=True)
+    manager, _ = _make_initialized_station_manager()
+    manager._motor_voltage_reversed = True
+    station._station_manager = manager
+    monkeypatch.setattr(type(manager), "single_writer", True)
+    with patch.object(StationRun, "worker", side_effect=lambda index: Mock()):
+        session: StationRun = StationRun(station, manager, Path("."))
+        if session.pins:
+            session.pins.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * BLOCK)
+        session.writer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * BLOCK)
+        session.log.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, BLOCK)
+        try:
+            yield session
+        finally:
+            session.close()
+
+
+def scan(
+    owner: StationRun, stamp: float, volts: float, pins: tuple[int, ...] = (3, 4)
+) -> None:
+    msg: AnalogReadings = AnalogReadings()
+    msg.header.stamp.sec = int(stamp)
+    msg.header.stamp.nanosec = round((stamp - int(stamp)) * 1e9)
+    for pin in pins:
+        tap: AnalogReading = AnalogReading()
+        tap.analog_pin = pin
+        tap.reference_voltage = 5.0
+        tap.analog_value = max(0, volts if pin == 4 else -volts) / 13.75
+        msg.readings.append(tap)
+    owner.manager._on_analog_readings(msg)
+
+
+def snapshot(
+    owner: StationRun, now: float, volts: float, *, feed: bool = True, adc: bool = True
+) -> Inputs:
+    wall: float = now - owner.offset
+    if adc:
+        scan(owner, wall - 0.01, volts)
+    if feed:
+        for n, current in enumerate((0.108, 0.1)):
+            msg: PowerMeter = _power_meter(current)
+            msg.header.stamp.sec = int(wall - 0.01)
+            msg.header.stamp.nanosec = round(((wall - 0.01) % 1) * 1e9)
+            msg.header.frame_id = f"power_meter_{n}"
+            owner.manager._pair_meters(n, msg)
+    ns: int = round((wall - 0.02) * 1e9)
+    owner.images.send(
+        json.dumps(
+            {
+                "kind": "shared",
+                "source": ns,
+                "receipt": ns,
+                "done": ns,
+                "value": [66, False],
+            }
+        ).encode()
+    )
+    owner.fault = ""
+    return owner.feedback(now)
+
+
+def launch(owner: StationRun, check: bool = False) -> float:
+    now: float = 10
+    profile: dict[str, Any] = setup_check() if check else setup_study()
+    mode: str = profile["mode"]
+    with patch.object(time, "monotonic", lambda: now), patch.object(
+        time, "time", lambda: now
+    ):
+        owner.offset = 0
+        i: Inputs = snapshot(owner, now, 0)
+        assert i.rail and i.rail.value == Rail(None, 0)
+        assert (
+            owner.dispatch(
+                {
+                    "action": "preview",
+                    "mode": mode,
+                    "sent": now,
+                    "clear": True,
+                    "profile": profile,
+                },
+                i,
+            )
+            == []
+        )
+        assert not owner.station.studying and not owner.manager.motor_duty_cycle
+        owner.dispatch(
+            {"action": mode, "sent": now, "clear": True, "profile": profile}, i
+        )
+        for _ in range(12):
+            owner.step(snapshot(owner, now, 0))
+            if owner.manager.motor_duty_cycle:
+                break
+            now += 0.05
+    assert owner.station.studying and owner.run
+    assert int(owner.manager.motor_duty_cycle * 1023) == (57 if check else 59)
+    return now
+
+
+@pytest.mark.parametrize(
+    "old,new,rejected",
+    [(0, 59, 24576), (59, 64, 23807), (64, 59, 23807), (59, 0, 25536)],
+)
+def test_every_timer_boundary_offset(
+    owner: StationRun, old: int, new: int, rejected: int
+) -> None:
+    launch(owner)
+    assert owner.run
+    m: Motion = owner.run.motion
+    m.previous, m.pwm, m.changed = old, new, 19.9
+    before, after = wave(old), wave(new)
+    missed: int = 0
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as source, patch.object(
+        time, "monotonic", return_value=20
+    ):
+        source.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2 * BLOCK)
+        for pos in range(BLOCK):
+            block: bytes = before[len(before) - pos :] + after[: BLOCK - pos]
+            source.sendto(
+                (19_950_000_000 + pos).to_bytes(8, "little") + block, "pins.sock"
+            )
+            owner.read_pins(20)
+            assert not owner.fault
+            assert owner.count in (old, new, None)
+            missed += owner.count is None
+    assert missed == rejected
+
+
+@pytest.mark.parametrize(
+    "old,new,volts", [(0, 59, 1.2), (59, 64, 2.65), (64, 59, 2.78)]
+)
+@pytest.mark.parametrize("stable", [False, True])
+def test_straddling_capture_keeps_owner(
+    owner: StationRun, old: int, new: int, volts: float, stable: bool
+) -> None:
+    t: float = launch(owner)
+    assert owner.run and isinstance(owner.run.control, Controller)
+    c: Controller = owner.run.control
+    m: Motion = c.motion
+    m.phase = "rolling"
+    m.previous, m.pwm = old, new
+    c.study.index = 1 if new == 59 else 2
+    now: float = t + 0.05
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as source, patch.object(
+        time, "monotonic", lambda: now
+    ), patch.object(time, "time", lambda: now):
+        source.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2 * BLOCK)
+        mixed: bytes = wave(old)[-16000:] + wave(new)[:16000]
+        source.sendto(
+            round((now - 0.02) * 1e9).to_bytes(8, "little") + mixed, "pins.sock"
+        )
+        if stable:
+            source.sendto(
+                round((now - 0.01) * 1e9).to_bytes(8, "little") + wave(new)[:BLOCK],
+                "pins.sock",
+            )
+        owner.step(snapshot(owner, now, volts))
+        assert owner.count == (new if stable else None)
+        assert not owner.fault and owner.station.studying
+        assert int(owner.manager.motor_duty_cycle * 1023) == new
+        assert not c.study.scored
+        for _ in range(12):
+            now += 0.05
+            owner.step(snapshot(owner, now, 2.61 if new == 59 else 2.83))
+        assert owner.count is None and owner.pin_quality == "stale"
+        assert owner.station.studying and m.response_since and m.rail.last
+        assert m.rail.last.value.count is None
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["reverse", "high", "wrong", "voltage", "missing", "feed", "stuck", "alarm"],
+)
+def test_actual_fault_drops_check(owner: StationRun, fault: str) -> None:
+    now: float = launch(owner, True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as source, patch.object(
+        time, "monotonic", lambda: now
+    ), patch.object(time, "time", lambda: now):
+        source.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2 * BLOCK)
+        for _ in range(14):
+            now += 0.05
+            if fault in ("reverse", "high", "wrong"):
+                block: bytes = {
+                    "reverse": bytes([1]) * BLOCK,
+                    "high": bytes([2]) * BLOCK,
+                    "wrong": wave(64)[:BLOCK],
+                }[fault]
+                source.sendto(
+                    round((now - 0.02) * 1e9).to_bytes(8, "little") + block, "pins.sock"
+                )
+                source.sendto(
+                    round((now - 0.01) * 1e9).to_bytes(8, "little") + wave(57)[:BLOCK],
+                    "pins.sock",
+                )
+            owner.manager._alarm = fault == "alarm"
+            volts: float = {"voltage": -1.0, "stuck": 0.0}.get(fault, 2.51)
+            owner.step(
+                snapshot(
+                    owner, now, volts, adc=fault != "missing", feed=fault != "feed"
+                )
+            )
+            if not owner.station.studying:
+                break
+    assert not owner.manager.motor_duty_cycle and not owner.station.studying
+    assert owner.state["phase"] == "hold"
+
+
+def test_separate_adc_reports_cannot_synthesize_a_scan(owner: StationRun) -> None:
+    scan(owner, 1, 2.5, (3,))
+    scan(owner, 1.01, 2.5, (4,))
+    assert owner.manager.traction_sample is None
+    scan(owner, 1.2, 2.5)
+    assert owner.manager.traction_sample and owner.manager.traction_sample[0] == 1.2
+    scan(owner, 1.3, 13.75)
+    assert owner.manager.traction_alarm
+
+
+@pytest.mark.parametrize("loss", ["row", "recorder", "observer"])
+def test_measurement_loss_does_not_revoke_motor(owner: StationRun, loss: str) -> None:
+    now: float = launch(owner) + 0.05
+    with patch.object(time, "monotonic", lambda: now), patch.object(
+        time, "time", lambda: now
+    ):
+        if loss == "row":
+            owner.log.close()
+        else:
+            worker: Any = owner.workers[int(loss == "recorder")]
+            worker.is_alive.return_value = False
+        owner.step(snapshot(owner, now, 1.5))
+        if owner.repair:
+            owner.repair.join()
+        assert owner.station.studying and owner.manager.motor_duty_cycle
+        assert all(w.is_alive() for w in owner.workers)
+        assert bool(owner.lost) == (loss != "observer")
+        owner.dispatch({"action": "stop"}, snapshot(owner, now + 0.05, 2.6))
+        assert not owner.station.studying and not owner.manager.motor_duty_cycle
+
+
+def test_rail_only_ladder_keeps_independent_count_unknown(owner: StationRun) -> None:
+    c: Controller = experiment()
+    writer: MotorAdapter = MotorAdapter(
+        owner.manager, c, frozenset(c.motion.limits.model.speeds)
+    )
+    plant: Plant = Plant()
+    now: float = 0
+    with patch.object(time, "monotonic", lambda: now):
+        for k in range(20000):
+            now = k * 0.05
+            i: Inputs = plant.advance(now)
+            assert i.rail
+            d: Decision = writer.tick(
+                replace(i, rail=replace(i.rail, value=Rail(None, i.rail.value.volts)))
+            )
+            plant.write(now, int(1023 * owner.manager.motor_duty_cycle))
+            if d.phase in ("hold", "parked"):
+                break
+    assert d.phase == "parked" and c.study.scored == 16
+    assert all(r.applied is None for r in c.motion.timeline.history)
+
+
+@pytest.mark.parametrize("owner", ["0"], indirect=True)
+@pytest.mark.parametrize("check", [False, True])
+def test_default_launch_without_pin_listener(owner: StationRun, check: bool) -> None:
+    assert owner.pins is None and not Path("pins.sock").exists()
+    owner.log.close()
+    now: float = launch(owner, check)
+    assert owner.lost and owner.station.studying
+    # The signed rail must respond even with no diagnostic stream
+    with patch.object(time, "monotonic", lambda: now), patch.object(
+        time, "time", lambda: now
+    ):
+        for _ in range(14):
+            now += 0.05
+            owner.step(snapshot(owner, now, 0))
+    assert owner.state["reason"] == "response"
+    assert not owner.manager.motor_duty_cycle and not owner.station.studying
+
+
+def test_unresponsive_step_even_with_overlapping_voltage(owner: StationRun) -> None:
+    now: float = launch(owner)
+    assert owner.run and isinstance(owner.run.control, Controller)
+    c: Controller = owner.run.control
+    m: Motion = c.motion
+    with patch.object(time, "monotonic", lambda: now), patch.object(
+        time, "time", lambda: now
+    ):
+        m.phase = "rolling"
+        # Both 59 and 64 accept 2.71 V. A stuck voltage cannot verify a step
+        for _ in range(9):
+            now += 0.05
+            owner.step(snapshot(owner, now, 2.71))
+        assert m.response_since
+        c.study.index = 2
+        for _ in range(15):
+            now += 0.05
+            owner.step(snapshot(owner, now, 2.71))
+    assert not owner.station.studying and owner.state["reason"] == "response"
+    assert not c.study.scored
+
+
+def test_preview_reports_all_missing_inputs_without_claim(owner: StationRun) -> None:
+    missing: list[str] | None = owner.dispatch(
+        {"action": "preview", "mode": "check"}, Inputs(1)
+    )
+    assert missing and len(missing) == 6
+    assert not owner.station.studying and not owner.manager.motor_duty_cycle

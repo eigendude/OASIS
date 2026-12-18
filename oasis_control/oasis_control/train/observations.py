@@ -17,6 +17,8 @@ from math import isfinite
 from typing import Generic
 from typing import TypeVar
 
+from oasis_control.measurement.electrical import center_mv
+
 
 T = TypeVar("T")
 
@@ -53,10 +55,24 @@ class View:
 
 @dataclass(frozen=True)
 class Rail:
-    """Signed applied count if known, and differential volts."""
+    """Independently known count or None, and measured signed rail volts."""
 
     count: int | None
     volts: float
+
+    def matches(self, demand: int) -> bool:
+        """A compatible electrical response does not identify a timer count."""
+        if self.count is not None and self.count != demand:
+            return False
+        if not demand:
+            return abs(self.volts) <= 0.05
+        target: float = center_mv(demand) / 1000
+        # L47/48/65/67/80 complete scans spanned 0.886 to 0.950 of request.
+        # Round outward to hundredths for the rail-only consistency test
+        if self.count is None:
+            return 0.88 * target <= self.volts <= 0.96 * target
+        # A separately observed count can resolve a wider sag range
+        return 0.8 * target <= self.volts <= 1.1 * target
 
 
 @dataclass(frozen=True)

@@ -110,7 +110,7 @@ def test_bounded_check_never_retries(
     assert pwm.messages[-1].duty_cycle == 0
 
 
-def test_study_requires_all_measured_settings() -> None:
+def setup_study() -> dict[str, Any]:
     data: dict[str, Any] = setup_check()
     data.update(
         mode="study",
@@ -133,6 +133,11 @@ def test_study_requires_all_measured_settings() -> None:
             "approach_budget": 80,
         },
     )
+    return data
+
+
+def test_study_requires_all_measured_settings() -> None:
+    data: dict[str, Any] = setup_study()
     run: Run = configure(data, False)
     assert isinstance(run.control, Controller)
     assert run.control.passages.plane == STATION_PLANE
@@ -174,6 +179,7 @@ def test_lower_count_only_after_confirmed_motion(
 
 def test_pin_block_arriving_during_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
     session: StationRun = StationRun.__new__(StationRun)
+    session.run = None
     session.pending = None
     session.pin_time = 1.0
     session.count = 57
@@ -189,4 +195,5 @@ def test_pin_block_arriving_during_feedback(monkeypatch: pytest.MonkeyPatch) -> 
     session.read_pins(1.08)
     assert session.count == 0 and session.pin_time == 1.07
     session.read_pins(1.08)
-    assert session.count is None and session.fault == "pin timestamp"
+    assert session.count is None and session.pin_quality == "pin timestamp"
+    assert not session.fault

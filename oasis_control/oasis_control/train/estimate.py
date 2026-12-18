@@ -24,6 +24,7 @@ from operator import attrgetter
 from oasis_control.measurement.electrical import center_mv
 from oasis_control.train.observations import NOISE_MM
 from oasis_control.train.observations import Pose
+from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
 
@@ -94,21 +95,23 @@ class Dynamics:
                 continue
             dt: float = r.end - t
             t = r.end
-            if (
-                dt > LAG
-                or r.applied is None
-                or r.volts is None
-                or not isfinite(r.volts)
-            ):
+            if dt > LAG or r.volts is None or not isfinite(r.volts):
                 return None
-            if r.applied:
-                if r.applied not in self.speeds:
+            # Select a calibrated speed curve only with matching rail response.
+            # Never populate the independent applied field from a request
+            setting: int | None = r.applied
+            if setting is None:
+                if not Rail(None, r.volts).matches(r.demand):
+                    return None
+                setting = r.demand
+            if setting:
+                if setting not in self.speeds:
                     return None
                 # Rail sag is relative to the measured count-bin voltage.
                 # Bound correction during ADC settling after a command change
-                nominal: float = 0.92 * center_mv(r.applied) / 1000
+                nominal: float = 0.92 * center_mv(setting) / 1000
                 gain: float = min(1.1, max(0.9, r.volts / nominal))
-                target: float = -self.speeds[r.applied] * gain
+                target: float = -self.speeds[setting] * gain
                 tau: float = self.acceleration
             else:
                 target = 0
@@ -116,11 +119,11 @@ class Dynamics:
             # Integrate first-order velocity exactly over each held segment
             change: float = (target - v) * (1 - exp(-dt / tau))
             dx: float = target * dt - change * tau
-            if r.demand != r.applied:
+            if r.demand != setting:
                 radius += abs(target - v) * dt
-            if prior != r.applied and not r.applied:
+            if prior != setting and not setting:
                 radius += abs(v) * self.coast_spread
-            prior = r.applied
+            prior = setting
             # A two-point velocity is centered half a frame interval behind
             # the anchor. Allow for that lag during acceleration and braking
             radius += abs(change) * baseline / 2 + abs(dx) * self.drift

@@ -33,6 +33,11 @@ def main() -> None:
     parser.add_argument("action", choices=("check", "study", "status", "stop"))
     parser.add_argument("--profile", type=Path)
     parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="List failed admission checks without claiming the motor",
+    )
+    parser.add_argument(
         "--clear",
         action="store_true",
         help="Confirm Motor 01, clear route and available exposure budget",
@@ -40,8 +45,13 @@ def main() -> None:
     args: argparse.Namespace = parser.parse_args()
     request: dict[str, Any] = {"action": args.action, "clear": args.clear}
     if args.action in ("check", "study"):
-        if not args.profile or not args.clear:
+        if args.preview:
+            request.update(action="preview", mode=args.action)
+        elif not args.profile or not args.clear:
             parser.error("supply the measured profile and --clear")
+    elif args.preview:
+        parser.error("--preview requires check or study")
+    if args.profile and args.action in ("check", "study"):
         # Validate the measured settings once, at the owner. No ROS
         # environment, vision imports or numerical runtime on the client
         try:

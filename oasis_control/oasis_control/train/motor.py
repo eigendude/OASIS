@@ -91,7 +91,7 @@ class MotorAdapter:
                 and m.pose.forward >= m.pose.armed_at
             ):
                 d = m.stop(i.now, "observed return", terminal=True)
-            elif d.pwm and m.departed and m.applied is not None:
+            elif d.pwm and m.departed and m.response_since is not None:
                 d = m.output(i.now, m.limits.approach)
         now: float = time.monotonic()
         late: bool = not 0 <= now - i.now < DISPATCH

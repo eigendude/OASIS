@@ -18,7 +18,6 @@ from dataclasses import field
 from dataclasses import replace
 from math import isfinite
 
-from oasis_control.measurement.electrical import center_mv
 from oasis_control.train.estimate import BATCH
 from oasis_control.train.estimate import LAG
 from oasis_control.train.estimate import Dynamics
@@ -135,7 +134,8 @@ class Motion:
     energy: float = 0
     coast: float = 0
     last_velocity: float | None = None
-    applied: float | None = None
+    response_since: float | None = None
+    before_step: float | None = None
     fresh_rail: bool = False
     fresh_feed: bool = False
     crossing: float | None = None
@@ -147,11 +147,19 @@ class Motion:
 
     def output(self, now: float, count: int) -> Decision:
         if count != self.pwm:
+            self.before_step = (
+                self.rail.last.value.volts
+                if self.pwm
+                and count
+                and self.rail.last
+                and self.response_since is not None
+                else None
+            )
             self.previous, self.pwm = self.pwm, count
             self.changed = now
             self.mismatch = None
             self.anomaly = None
-            self.applied = None
+            self.response_since = None
             self.zero = None
         return Decision(count, self.phase, self.reason, self.crossing, self.evidence)
 
@@ -203,28 +211,23 @@ class Motion:
             self.crossing = None
         if self.fresh_rail and i.rail:
             r: Rail = i.rail.value
-            # The historical under-load differential is about 92% of request.
-            # Broad simulator tolerance includes sag and ADC quantization
-            target: float = center_mv(self.pwm) / 1000
-            if (
-                self.pwm
-                and r.count == self.pwm
-                and 0.8 * target <= r.volts <= 1.1 * target
-                and i.rail.source >= self.changed
-            ):
+            # A small change can leave the old voltage inside the new band.
+            # Require a measured step in the requested direction as well
+            consistent: bool = i.rail.source >= self.changed and r.matches(self.pwm)
+            if self.before_step is not None and r.count is None:
+                sign: int = 1 if self.pwm > self.previous else -1
+                # One differential ADC bin is approximately 13 mV
+                consistent &= sign * (r.volts - self.before_step) >= 0.013
+            if self.pwm and consistent:
+                self.before_step = None
                 self.mismatch = None
-                if self.applied is None:
-                    self.applied = i.rail.source
+                if self.response_since is None:
+                    self.response_since = i.rail.source
             else:
                 if self.pwm and self.mismatch is None:
                     self.mismatch = i.rail.source
-                self.applied = None
-            if (
-                not self.pwm
-                and r.count == 0
-                and abs(r.volts) <= 0.05
-                and i.rail.source >= self.changed
-            ):
+                self.response_since = None
+            if not self.pwm and consistent:
                 if self.zero is None:
                     self.zero = i.rail.source
             else:
@@ -265,11 +268,10 @@ class Motion:
         if (
             not isfinite(rail.volts)
             or not -0.05 <= rail.volts <= l.max_volts
-            or rail.count is None
-            or not 0 <= rail.count <= 255
+            or (rail.count is not None and not 0 <= rail.count <= 255)
         ):
             return self.stop(t, "rail fault", terminal=True)
-        if not self.feed.last or self.feed.age(t) > FEED_AGE:
+        if not self.feed.last or self.feed.age(t) >= FEED_AGE:
             return self.stop(
                 t, "feed", since=self.feed.last.source if self.feed.last else t
             )
@@ -278,12 +280,14 @@ class Motion:
             return self.stop(t, "current fault", terminal=True)
         if not self.pwm:
             if self.zero is None or self.zero > self.rail.last.source - REST:
-                if rail.count and t - self.changed > WATCHDOG:
+                if (rail.count and t - self.changed > WATCHDOG) or (
+                    abs(rail.volts) > 0.05 and t - self.changed > SETTLE + WATCHDOG
+                ):
                     return self.stop(t, "unexpected output", terminal=True)
                 return self.output(t, 0)
             # Rest at exposure remains evidence through an uninterrupted
             # measured zero. Never accept pre-brake or pre-recovery frames
-            rest: bool = p.still() and p.time >= self.zero + REST
+            rest: bool = p.still() and p.time >= self.zero + REST and t - p.time < LAG
             if self.phase == "brake":
                 if rest and p.x is not None:
                     if abs(p.x - l.goal) > l.tolerance:
@@ -327,14 +331,14 @@ class Motion:
         # Sustained electrical anomalies outside the view cannot identify a
         # stall. Bound exposure without demanding any particular spatial share
         still: bool = (
-            self.applied is not None
+            self.response_since is not None
             and p.still()
-            and p.time >= self.applied + REST
+            and p.time >= self.response_since + REST
             # A newly occluded edge can stay fixed until the rear enters
             # the frame. Require correspondence before diagnosing a stall
             and (p.armed_at < self.started or p.forward >= p.armed_at)
         )
-        if self.applied is not None and (
+        if self.response_since is not None and (
             not feed.loaded() or max(feed.station, feed.far) >= l.suspect_a
         ):
             if self.anomaly is None:
@@ -345,8 +349,8 @@ class Motion:
                 )
         else:
             self.anomaly = None
-        if self.applied is not None and still:
-            stall: float = max(self.applied, p.since)
+        if self.response_since is not None and still:
+            stall: float = max(self.response_since, p.since)
             # Charge each witnessed stationary span once. Do not keep
             # accruing stall time by rereading one frozen image
             self.suspect += max(0, p.time - max(self.accounted, stall))
@@ -411,8 +415,8 @@ class Motion:
             and p.advances >= 2
             and state.v < 0
             and self.pwm == count
-            and self.applied is not None
-            and state.source >= self.applied + SETTLE
+            and self.response_since is not None
+            and state.source >= self.response_since + SETTLE
         ):
             self.phase = "dock"
             self.coast = -state.v * l.model.brake
@@ -522,8 +526,8 @@ class Controller:
         if (
             d.pwm != s.target.pwm
             or d.phase not in ("launch", "rolling")
-            or m.applied is None
-            or i.now - m.applied < SETTLE
+            or m.response_since is None
+            or i.now - m.response_since < SETTLE
         ):
             self.interrupt()
             return
@@ -544,5 +548,5 @@ class Controller:
             s.window.add(self.volts.popleft().value.volts, None)
         while self.loads and self.loads[0].source <= cut:
             s.window.add(None, self.loads.popleft().value)
-        if d.crossing is not None and d.crossing >= m.applied + SETTLE:
+        if d.crossing is not None and d.crossing >= m.response_since + SETTLE:
             s.cross(d.crossing, self.passages.radius or 0)

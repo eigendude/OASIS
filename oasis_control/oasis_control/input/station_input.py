@@ -209,6 +209,11 @@ class StationInput:
         self, controller: Controller | Motion, qualified: frozenset[int]
     ) -> None:
         """Only an explicit local request may claim the neutral writer."""
+        self.require_neutral()
+        self._study = MotorAdapter(self._station_manager, controller, qualified)
+
+    def require_neutral(self) -> None:
+        """Check writer availability without acquiring it or issuing a command."""
         if (
             not self._ready
             or self._study
@@ -223,7 +228,6 @@ class StationInput:
             or self._reverse
         ):
             raise RuntimeError("Station writer is unavailable")
-        self._study = MotorAdapter(self._station_manager, controller, qualified)
 
     def end_study(self) -> None:
         if self._study:

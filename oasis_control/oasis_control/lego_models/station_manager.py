@@ -202,6 +202,7 @@ class StationManager:
         self._last_motor_pwm_cmd: Optional[tuple[int, float]] = None
         self._last_motor_pwm_time: float = 0.0
         self._unpaired: dict[int, tuple[int, float]] = {}
+        self._traction_sample: Optional[tuple[float, float]] = None
         self._paired_feed: Optional[tuple[float, Feed]] = None
         self._alarm: bool = False
         self._power_meter_0_current: Optional[float] = None
@@ -594,12 +595,8 @@ class StationManager:
 
     @property
     def traction_sample(self) -> Optional[tuple[float, float]]:
-        """Older bridge report stamp in Unix seconds and signed differential V."""
-        a: Optional[float] = self._motor_voltage_a_timestamp_sec
-        b: Optional[float] = self._motor_voltage_b_timestamp_sec
-        if a is None or b is None or abs(a - b) > MAX_MOTOR_VOLTAGE_SKEW_SECS:
-            return None
-        return min(a, b), self._motor_voltage
+        """Latest complete A3/A4 acquisition, Unix seconds and signed volts."""
+        return self._traction_sample
 
     @property
     def feeder_sample(self) -> Optional[tuple[float, Feed]]:
@@ -615,6 +612,9 @@ class StationManager:
             msg.header.frame_id != f"power_meter_{channel}"
             or msg.status != PowerMeterMsg.STATUS_OK
         ):
+            return
+        if not 0 <= msg.current < math.inf:
+            self._alarm = True
             return
         # Callbacks from the two subscriptions can interleave. Keep up to
         # three outstanding 10 Hz stamps. Never move a good pair backward
@@ -711,8 +711,25 @@ class StationManager:
     def _on_analog_readings(self, analog_readings_msg: AnalogReadingsMsg) -> None:
         timestamp_sec: float = self._time_msg_to_sec(analog_readings_msg.header.stamp)
 
+        # The HUD also accepts skewed individual updates. Control may only
+        # consume both distinct taps from this one complete ADC report
+        taps: set[int] = set()
         for analog_reading_msg in analog_readings_msg.readings:
+            pin: int = analog_reading_msg.analog_pin
+            if pin in (self._motor_voltage_a_pin, self._motor_voltage_b_pin):
+                if (
+                    pin in taps
+                    or not 0 <= analog_reading_msg.analog_value < 1
+                    or not 0 < analog_reading_msg.reference_voltage < math.inf
+                ):
+                    self._alarm = True
+                    return
+                taps.add(pin)
             self._handle_analog_reading(analog_reading_msg, timestamp_sec)
+        if len(taps) == 2 and (
+            self._traction_sample is None or timestamp_sec > self._traction_sample[0]
+        ):
+            self._traction_sample = timestamp_sec, self._motor_voltage
 
     def _handle_analog_reading(
         self, analog_reading_msg: AnalogReadingMsg, timestamp_sec: float
