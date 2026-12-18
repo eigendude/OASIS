@@ -572,3 +572,18 @@ def test_study_stops_on_lost_control(
         d = adapter.tick(i)
         plant.write(now, d.pwm)
     assert not plant.count and not pwm.messages[-1].duty_cycle
+
+
+def test_study_renews_each_fresh_active_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, pwm, _ = _make_pwm_station_manager()
+    clock: list[float] = [1.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    for t in (1.0, 1.049, 1.102, 1.145):
+        clock[0] = t
+        manager.set_motor_pwm(0.05, False, renew=True)
+    assert len(pwm.messages) == 4
+    clock[0] += 0.1
+    manager.refresh_idle(False)
+    assert len(pwm.messages) == 4

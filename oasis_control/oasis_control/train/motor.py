@@ -80,7 +80,7 @@ class MotorAdapter:
             elif not self.ready:
                 d = m.stop(i.now, "scheduler" if late else "endpoint")
             else:
-                self.manager.set_motor_pwm(self.duty[d.pwm], False)
+                self.manager.set_motor_pwm(self.duty[d.pwm], False, renew=True)
                 return d
         self.manager.set_motor_pwm(0.0, False)
         if (

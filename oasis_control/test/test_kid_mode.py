@@ -51,7 +51,7 @@ class _StationManager:
         self.direction = reverse
         self.events.append(("direction", reverse))
 
-    def set_motor_pwm(self, pwm: float, reverse: bool) -> None:
+    def set_motor_pwm(self, pwm: float, reverse: bool, *, renew: bool = False) -> None:
         self.pwm = pwm
         self.events.append(("pwm", pwm))
 

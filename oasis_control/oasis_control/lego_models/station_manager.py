@@ -424,14 +424,16 @@ class StationManager:
             self._last_motor_pwm_cmd = None
             self.set_motor_pwm(0.0, reverse)
 
-    def set_motor_pwm(self, target_magnitude: float, reverse: bool) -> None:
-        """Publish command for motor PWM"""
+    def set_motor_pwm(
+        self, target_magnitude: float, reverse: bool, *, renew: bool = False
+    ) -> None:
+        """Publish each fresh study decision, even just before the idle interval."""
+
         motor_duty_cycle: float = -target_magnitude if reverse else target_magnitude
         motor_pwm_cmd: tuple[int, float] = (self._motor_pwm_pin, motor_duty_cycle)
         now: float = time.monotonic()
-        refresh: bool = (
-            target_magnitude != 0.0
-            and now - self._last_motor_pwm_time >= MOTOR_PWM_REFRESH_SECS
+        refresh: bool = target_magnitude != 0.0 and (
+            renew or now - self._last_motor_pwm_time >= MOTOR_PWM_REFRESH_SECS
         )
         if motor_pwm_cmd != self._last_motor_pwm_cmd or refresh:
             pwm_cmd = PWMWriteCommandMsg()

@@ -506,6 +506,9 @@ def run(
         gap: float = sent - previous
         plant.write(sent - start, test.pwm if age < DISPATCH else 0)
         previous = sent
+        # Preserve the per-cycle split. Aggregated maxima cannot identify
+        # whether a particular miss came from wakeup, work or waiting
+        through_cpu: float = time.thread_time() - cpu
         sent_ok: bool = send(
             out,
             {
@@ -534,6 +537,10 @@ def run(
                 "reason": test.reason,
                 "gap": gap,
                 "dispatch": age,
+                "through_cpu": through_cpu,
+                "wake_late": begin - deadline,
+                "input_elapsed": now + start - begin,
+                "missed_dispatch": age >= DISPATCH,
             },
         )
         lost += int(not sent_ok)
