@@ -35,6 +35,7 @@ def main() -> None:
         choices=(
             "check",
             "study",
+            "pair",
             "status",
             "stop",
             "observe",
@@ -58,6 +59,11 @@ def main() -> None:
     )
     parser.add_argument("--profile", type=Path)
     parser.add_argument(
+        "--through",
+        action="store_true",
+        help="lap only, stop after ordered finish without docking",
+    )
+    parser.add_argument(
         "--preview",
         action="store_true",
         help="List failed admission checks without claiming the motor",
@@ -68,11 +74,14 @@ def main() -> None:
         help="Confirm selected motor, clear route and available exposure budget",
     )
     args: argparse.Namespace = parser.parse_args()
+    if args.through and args.action != "lap":
+        parser.error("--through requires lap")
     root: Path = directory()
     request: dict[str, Any] = {
         "action": args.action,
         "clear": args.clear,
         "audio": args.audio,
+        "through": args.through,
         "motor": args.motor,
         "pwm": args.pwm,
         "amount": args.amount if args.amount is not None else int(args.action == "lap"),
@@ -90,7 +99,11 @@ def main() -> None:
             request.update(action="preview", mode=args.action)
         elif not args.clear:
             parser.error("supply current clearance with --clear")
-        name: str = args.action if args.action in ("check", "study") else "motion"
+        name: str = (
+            "study"
+            if args.action in ("study", "pair")
+            else "check" if args.action == "check" else "motion"
+        )
         path: Path = args.profile or root / args.motor / f"{name}.json"
         try:
             request["profile"] = json.loads(path.read_text())

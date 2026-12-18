@@ -181,3 +181,133 @@ def test_profile_scope() -> None:
             configure(profile(), False, mode="lap", amount=amount)
     with pytest.raises(ValueError):
         configure(profile(), False, mode="return", pwm=38)
+
+
+@pytest.mark.parametrize("seed", range(9))
+@pytest.mark.parametrize("x", [50, 66.01])
+def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) -> None:
+    import time
+
+    from oasis_control.train.objective import Objective
+    from oasis_control.train.simulate import SECONDS
+
+    from .test_kid_mode import _make_station_input
+    from .test_station_manager import _make_pwm_station_manager
+
+    station, _, _ = _make_station_input(commissioning=True)
+    manager, _, _ = _make_pwm_station_manager()
+    station._station_manager = manager
+    p = Plant(
+        distance=-x,
+        gain=0.94 + seed * 0.015,
+        inertia=0.32 + 0.04 * seed,
+        brake=0.1 + 0.005 * seed,
+    )
+    params = profile()
+    params["motor"] = motor = f"{seed + 1:02d}"
+    params["speeds"] = {str(n): LENGTH / SECONDS[n] * p.gain for n in (59, 46, 38)}
+    params["acceleration"] = p.inertia
+    params["parking"]["brake"] = p.brake
+    pending: list[Sample[View]] = []
+    k: int = 0
+    now: float = 0
+    exposure: float = 0
+    archive: list[tuple[float, int, float]] = []
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    for laps in (0, 1, 1, 3, 0, 1):
+        base: float = p.distance
+        r = configure(params, False, mode="lap", amount=max(1, laps), motor=motor)
+        a = r.control
+        assert isinstance(a, Objective)
+        if laps:
+            station.begin_study(a, r.counts)
+        lag: float = (0, 0.2, 0.5, 1.5)[seed % 4]
+        for j in range(9200 if laps else 52):
+            k += 1
+            now = k * 0.05
+            i = p.advance(now)
+            assert i.view and i.rail and i.feed
+            delay: float = lag + 0.1 * (k % 7 == 0)
+            if k % 4 != 2:
+                pending.append(replace(i.view, received=now + delay, done=now + delay))
+            frames = tuple(f for f in pending if (f.done or 0) <= now)
+            pending = [f for f in pending if (f.done or 0) > now]
+            exposure += 0.05 * max(i.feed.value.station, i.feed.value.far) ** 2
+            archive.append((now, p.count, exposure))
+            if not laps:
+                assert not station.studying and not p.count
+                continue
+            noise: float = 0.013435 * ((k % 3) - 1) if p.count else 0
+            d = station.step_study(
+                replace(
+                    i,
+                    rail=replace(i.rail, value=Rail(None, p.volts + noise)),
+                    view=None,
+                    views=frames,
+                )
+            )
+            p.write(now, int(manager.motor_duty_cycle * 1023))
+            if not station.studying:
+                break
+        if laps:
+            assert d.phase == "parked", (d, seed, x, laps, p.distance - base)
+            assert a.circuits == laps
+            assert 0 <= p.distance - base - laps * LENGTH < 30
+            assert abs((p.distance + 50 + LENGTH / 2) % LENGTH - LENGTH / 2) < 15
+            assert p.speed < 0.1 and p.volts < 0.05 and not p.count
+            assert a.motion.zero and a.motion.pose.still()
+            station.require_neutral()
+            assert a.motion.pose.x is not None
+            a.plan(a.motion.pose.x)
+    assert archive[-1][2] > archive[52][2] > 0
+
+
+def test_incompatible_finish_and_explicit_through() -> None:
+    from oasis_control.train.objective import Objective
+
+    for through in (False, True):
+        c = configure(profile(), False, mode="lap", amount=1, through=through).control
+        assert isinstance(c, Objective)
+        p = Plant(distance=-36)
+        for n in range(1300):
+            d = c.tick(p.advance(n * 0.05))
+            p.write(n * 0.05, d.pwm)
+            if d.phase == "hold":
+                break
+        assert not p.count
+        if through:
+            assert d.reason == "circuit complete" and p.distance + 36 >= LENGTH
+        else:
+            assert d.reason == "no forward finish in parking band" and p.distance == -36
+    params = profile()
+    params["parking"]["return_drive"] = False
+    with pytest.raises(ValueError):
+        configure(params, False, mode="lap", amount=1, through=True)
+
+
+def test_pair_parks_without_higher_settings() -> None:
+    from oasis_control.train.commission import STATION_PLANE
+    from oasis_control.train.control import Controller
+    from oasis_control.train.motor01 import Study
+    from oasis_control.train.replay import reconstruct
+
+    params = profile()
+    params.update(mode="study", loaded=59, retry_budget=2, ladder=[[59, 30, 50, 0.25]])
+    c = configure(params, False, mode="pair").control
+    assert isinstance(c, Controller)
+    p = Plant()
+    rows = []
+    for n in range(9000):
+        i = p.advance(n * 0.05)
+        assert i.rail
+        i = replace(i, rail=replace(i.rail, value=Rail(None, p.volts)))
+        d = c.tick(i)
+        rows.append((i, d.pwm))
+        p.write(i.now, d.pwm)
+        if d.phase in ("hold", "parked"):
+            break
+    assert d.phase == "parked" and not p.count
+    assert c.study.scored == 2 and c.passages.reliable == 3
+    assert list(c.study.laps) == reconstruct(
+        rows, Study(c.study.settings), 0.35, STATION_PLANE
+    )

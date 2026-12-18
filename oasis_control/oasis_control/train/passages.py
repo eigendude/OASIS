@@ -80,6 +80,8 @@ class Passages:
     """Leftward crossings only. Watermark, timestamps and error in seconds."""
 
     plane: Plane = Plane()
+    # Slow spatial returns need both signs, without a flying time claim
+    spatial: bool = False
     pending: list[Sample[View]] = field(default_factory=list)
     watermark: float = -1
     lag: float = HISTORY
@@ -149,7 +151,7 @@ class Passages:
             return None
         u, y = self.before
         self.radius = uncertainty(t - u, y - x, self.plane.curvature)
-        if self.radius > PRECISION:
+        if t - u > SPAN or (not self.spatial and self.radius > PRECISION):
             self.reject("bracket span" if t - u > SPAN else "timestamp uncertainty")
             return None
         self.armed = self.covered = False

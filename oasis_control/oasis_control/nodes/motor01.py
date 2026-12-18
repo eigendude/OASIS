@@ -199,6 +199,7 @@ class StationRun:
                 "start": now,
                 "operation": msg["action"],
                 "amount": msg.get("amount"),
+                "through": msg.get("through", False),
                 "pwm": msg.get("pwm"),
                 "motor": msg.get("motor", "01"),
                 "profile": msg.get("profile"),
@@ -486,7 +487,14 @@ class StationRun:
                 lap=asdict(control.study.laps[-1]) if control.study.laps else None,
             )
         else:
-            self.state.update(circuits=control.circuits, origin=control.origin)
+            self.state.update(
+                circuits=control.circuits,
+                origin=control.origin,
+                last_crossing=control.last_edge,
+                rear=control.motion.pose.x,
+                zero_since=control.motion.zero,
+                braking_mm=control.motion.coast,
+            )
         self.write_trace(
             dict(
                 self.state,
@@ -571,7 +579,14 @@ class StationRun:
                 amount=msg.get("amount", 0),
                 pwm=msg.get("pwm"),
                 motor=msg.get("motor", "01"),
+                through=msg.get("through") is True,
             )
+            if (
+                mode == "lap"
+                and isinstance(active.control, Objective)
+                and self.rear is not None
+            ):
+                active.control.plan(self.rear)
             # The adapter constructor validates the bin map without writing
             if preview:
                 MotorAdapter(self.manager, active.control, active.counts)

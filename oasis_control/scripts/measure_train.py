@@ -157,6 +157,34 @@ def trial(
             ),
             None,
         )
+        # Only use contiguous forward launch observations. A later return
+        # or a second start cannot supply the missing displacement
+        markers: dict[int, Row] = {}
+        previous: Row | None = None
+        for point in points:
+            if point["time"] < start:
+                previous = point
+                continue
+            if (
+                previous is None
+                or "velocity" not in point
+                or (end and point["time"] > end)
+            ):
+                break
+            for mm in (10, 20, 50, 100):
+                if (
+                    previous["displacement"] < mm <= point["displacement"]
+                    and mm not in markers
+                ):
+                    markers[mm] = {
+                        "seconds": [previous["time"] - start, point["time"] - start],
+                        "velocity": point["velocity"],
+                        "acceleration": point.get("acceleration"),
+                        "a_radius": point.get("a_radius"),
+                        "v_radius": point["v_radius"],
+                    }
+            previous = point
+        result["launch_mm"] = markers
         continuous: bool = all("velocity" in p for p in points if p["time"] >= start)
         if (
             end
@@ -250,17 +278,18 @@ def analyze(rows: list[Row], native: Path | None) -> Row:
         result["audio_index_sha256"] = hashlib.sha256(
             (native / "microphone/audio.jsonl").read_bytes()
         ).hexdigest()
-    if head["operation"] == "study":
+    if head["operation"] in ("study", "pair"):
         profile = head["profile"]
-        study = Study(tuple(Setting(*s) for s in profile["ladder"]))
+        study = Study(
+            tuple(
+                Setting(*s)
+                for s in profile["ladder"]
+                if head["operation"] == "study" or s[0] == 59
+            )
+        )
         laps = reconstruct(records, study, profile["max_amps"], STATION_PLANE)
         result["candidate_laps" if gaps else "laps"] = [asdict(lap) for lap in laps]
-    if head["operation"] in ("move", "accelerate"):
-        result.update(trial(frames, electrical, commands, audio))
-    else:
-        points = trajectory(frames)
-        align(points, electrical, commands, audio)
-        result.update(trajectory=points, audio=audio)
+    result.update(trial(frames, electrical, commands, audio))
     return result
 
 

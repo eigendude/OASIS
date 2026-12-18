@@ -154,6 +154,8 @@ class Motion:
     mismatch: float | None = None
     slow: bool = False
     approach_start: float | None = None
+    # Latest acceptable rear in mm for an origin-relative finish
+    finish: float | None = None
 
     def output(self, now: float, count: int) -> Decision:
         if count != self.pwm:
@@ -448,10 +450,20 @@ class Motion:
             self.coast = -state.v * l.model.brake
             predicted: float = state.x - self.coast
             radius: float = state.radius - state.v * l.model.coast_spread
+            goal: float = l.goal
+            if self.finish is not None:
+                # Prefer the first stop past the start, including a decision
+                # period for discretization. Verify the actual rear at rest
+                goal = min(goal, self.finish + state.v * PERIOD)
+                # Once aligned, waiting for a narrower prediction would
+                # drive past the only exit. Brake on the live estimate.
+                # Actual rest and circuit evidence decide success
+                if radius > l.tolerance or predicted + radius < l.goal - l.tolerance:
+                    return self.stop(t, "missed parking window", terminal=True)
             if (
                 abs(predicted - l.goal) + radius <= l.tolerance
-                and predicted + state.v * PERIOD <= l.goal
-            ):
+                or self.finish is not None
+            ) and predicted + state.v * (PERIOD if self.finish is None else 0) <= goal:
                 self.phase = "brake"
                 return self.output(t, 0)
         return self.output(t, count)

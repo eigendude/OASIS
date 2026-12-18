@@ -43,6 +43,38 @@ class Objective:
     detector: Passages | None = None
     circuits: int = 0
     last_edge: float | None = None
+    through: bool = False
+
+    def plan(self, x: float) -> float:
+        """Return seconds of cruise before the final approach."""
+        l: Limits = self.motion.limits
+        if not 0 < x < 105 - 2 * NOISE_MM:
+            raise ValueError("unresolved circuit origin")
+        speed: float = l.model.speeds[l.start]
+        crawl: float = l.model.speeds[l.crawl]
+        # Allow four response constants and travel from calibrated entry
+        # before the earliest return. Bound the remaining slow traversal
+        cruise: float = self.fastest - 4 * l.model.acceleration - (105 - x) / speed
+        if not self.through:
+            if (
+                x - NOISE_MM - crawl * PERIOD <= l.goal - l.tolerance
+                or l.goal + l.tolerance >= 105
+                or l.goal - l.tolerance <= 0
+            ):
+                raise ValueError("no forward finish in parking band")
+            if (
+                crawl > speed
+                or cruise <= self.delay + 1
+                or (self.slowest - cruise) * speed / crawl > l.approach_budget
+            ):
+                raise ValueError("insufficient final approach budget")
+            if (
+                NOISE_MM
+                + crawl * (l.model.drift * self.delay + l.model.coast_spread + PERIOD)
+                > l.tolerance
+            ):
+                raise ValueError("insufficient braking precision")
+        return cruise
 
     def tick(self, i: Inputs) -> Decision:
         m: Motion = self.motion
@@ -51,6 +83,14 @@ class Objective:
         if i.history:
             i = replace(i, views=(i.history[-BATCH:] + i.views)[-BATCH:])
         parking: bool = self.mode == "park" and m.departed
+        final: bool = (
+            self.detector is not None
+            and self.circuits >= self.amount - 1
+            and not self.through
+        )
+        if final and m.approach_start is not None and t >= m.approach_start:
+            parking = True
+            m.slow = True
         d: Decision = m.step(i, l.start, parking)
         p: Pose = m.pose
         if d.reason == "parking outside tolerance" and self.mode in (
@@ -60,6 +100,8 @@ class Objective:
             return m.stop(t, "distance outside tolerance", terminal=True)
         if m.retry or d.phase == "recover":
             return m.stop(t, d.reason or "interrupted objective", terminal=True)
+        if self.detector is not None:
+            return self.circuit(i, d)
         if not d.pwm:
             if d.phase == "parked" and self.mode in ("move", "accelerate"):
                 return m.stop(t, "distance verified", terminal=True)
@@ -69,11 +111,16 @@ class Objective:
                 return m.stop(t, "unobserved start", terminal=True)
             self.origin = p.x
             if self.mode == "lap":
-                if not 0 < p.x < 105 - 2 * NOISE_MM:
-                    return m.stop(t, "unresolved circuit origin", terminal=True)
+                try:
+                    cruise: float = self.plan(p.x)
+                except ValueError as exc:
+                    return m.stop(t, str(exc), terminal=True)
                 self.detector = Passages(
-                    Plane(p.x - 2 * NOISE_MM, 105, 120), lag=self.delay
+                    Plane(p.x, 105, 120), lag=self.delay, spatial=True
                 )
+                if not self.through:
+                    m.finish = p.x - NOISE_MM
+                    m.approach_start = t + cruise
             if self.mode in ("move", "accelerate"):
                 goal: float = p.x - self.amount
                 if (
@@ -100,23 +147,59 @@ class Objective:
             )
         elif self.mode == "park" and t - m.started >= l.approach_budget:
             return m.stop(t, "unverified approach", terminal=True)
-        elif self.detector:
-            frames = i.views + ((i.view,) if i.view else ())
-            edge = self.detector.update(t, m.started, frames)
-            elapsed: float = (edge if edge is not None else t - self.delay) - (
-                self.last_edge or m.started
-            )
-            if elapsed > self.slowest or (edge is not None and elapsed < self.fastest):
-                return m.stop(t, "ambiguous circuit count", terminal=True)
-            if edge is not None:
-                self.last_edge = edge
-                self.circuits += 1
-                if self.circuits == self.amount:
-                    d = m.stop(t, "circuit complete", terminal=True)
-            return replace(d, crossing=edge)
         elif self.mode in ("move", "accelerate"):
             return self.position(t, d, p)
         return d
+
+    def circuit(self, i: Inputs, d: Decision) -> Decision:
+        """Ordered travel evidence continues during decay and rest."""
+        m: Motion = self.motion
+        l: Limits = m.limits
+        assert self.detector and self.origin is not None
+        frames = i.views + ((i.view,) if i.view else ())
+        edge: float | None = self.detector.update(i.now, m.started, frames)
+        start: float = self.last_edge or m.started
+        limit: float = start + self.slowest
+        if m.approach_start is not None and self.circuits == self.amount - 1:
+            # Only the terminal leg slows down. This deadline cannot earn
+            # credit. Require an observed signed bracket even at crawl
+            ratio: float = l.model.speeds[l.start] / l.model.speeds[l.crawl]
+            limit = m.approach_start + (limit - m.approach_start) * ratio
+        if d.phase == "hold":
+            return d
+        if (
+            d.pwm
+            and d.phase in ("approach", "dock")
+            and m.pose.armed_at >= m.started
+            and m.pose.forward >= m.pose.armed_at
+            and (not m.pose.covered or i.now - m.pose.time > self.delay + PERIOD)
+        ):
+            return m.stop(i.now, "lost final approach", terminal=True)
+        if self.circuits < self.amount and (
+            (edge or self.detector.watermark) > limit
+            or (edge is not None and edge - start < self.fastest)
+        ):
+            return m.stop(i.now, "ambiguous circuit count", terminal=True)
+        if edge is not None:
+            self.last_edge = edge
+            self.circuits += 1
+            if self.circuits == self.amount:
+                if self.through:
+                    d = m.stop(i.now, "circuit complete", terminal=True)
+            elif m.approach_start is not None:
+                m.approach_start = edge + self.plan(self.origin)
+        if d.phase == "parked":
+            if m.pose.x is None or m.pose.x >= self.origin - NOISE_MM:
+                return m.stop(i.now, "incomplete circuit at rest", terminal=True)
+            if self.circuits != self.amount:
+                if m.zero is not None and self.detector.watermark < m.zero + l.verify:
+                    m.phase = "brake"
+                    return m.output(i.now, 0)
+                return m.stop(i.now, "missing final crossing", terminal=True)
+            d = replace(d, reason="circuit complete")
+        elif d.pwm and self.circuits >= self.amount:
+            return m.stop(i.now, "missed parking window", terminal=True)
+        return replace(d, crossing=edge)
 
     def position(self, t: float, d: Decision, p: Pose) -> Decision:
         m: Motion = self.motion

@@ -103,6 +103,9 @@ class Study:
     def __post_init__(self) -> None:
         """Validate the required prefix without qualifying new counts."""
         counts: list[int] = [s.pwm for s in self.settings]
+        if counts == [59]:
+            self.index = self.winner = 0
+            return
         if (
             counts[:2] != [55, 59]
             or counts != sorted(set(counts))
@@ -176,7 +179,9 @@ class Study:
         )
         self.window = Window()
         self.streak = 0
-        if not margin and self.stage != "search":
+        if len(self.settings) == 1:
+            self.stage = "park"
+        elif not margin and self.stage != "search":
             self.stage = "hold"
         elif self.stage == "search":
             improved: bool = pace < self.best

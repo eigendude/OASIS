@@ -98,6 +98,7 @@ def configure(
     amount: float = 0,
     pwm: int | None = None,
     motor: str = "01",
+    through: bool = False,
 ) -> Run:
     mode = mode or ("check" if check else "study")
     if check != (mode == "check"):
@@ -105,6 +106,7 @@ def configure(
     if mode not in (
         "check",
         "study",
+        "pair",
         "lap",
         "drive",
         "return",
@@ -113,7 +115,9 @@ def configure(
         "park",
     ):
         raise ValueError("unknown operation")
-    profile: str = mode if mode in ("check", "study") else "motion"
+    profile: str = (
+        "check" if check else "study" if mode in ("study", "pair") else "motion"
+    )
     required: tuple[str, ...] = (
         "motor",
         "mode",
@@ -127,7 +131,7 @@ def configure(
         "exposure",
         "seconds",
     )
-    if mode == "study":
+    if profile == "study":
         required += (
             "loaded",
             "speeds",
@@ -177,7 +181,9 @@ def configure(
         amount = positive(amount)
     elif amount:
         raise ValueError("unexpected argument")
-    if mode not in ("study", "park"):
+    if through and mode != "lap":
+        raise ValueError("through requires lap")
+    if mode not in ("pair", "study", "park", "lap"):
         roll: int = data.get("roll", start) if check else start
         if type(roll) is not int or roll > start or (check and counts != {start, roll}):
             raise ValueError("need a launch and at most one lower rolling test")
@@ -203,18 +209,6 @@ def configure(
         objective: Objective = Objective(Motion(limits), mode, amount)
         if mode == "drive" and amount + RESERVE >= duration:
             raise ValueError("drive exceeds time budget")
-        if mode == "lap":
-            low, high, delay = data["circuit"][str(start)]
-            objective.fastest = positive(low)
-            objective.slowest = positive(high)
-            objective.delay = positive(delay)
-            if not (
-                amount.is_integer()
-                and delay <= LAG
-                and delay + 1 < low < high < 2 * low
-                and amount * high + delay + RESERVE < duration
-            ):
-                raise ValueError("need distinct, bounded circuits")
         if mode in ("move", "accelerate"):
             zone = data["position"][str(start)]
             objective.delay = positive(zone["delay"])
@@ -259,7 +253,7 @@ def configure(
     )
     limits = Limits(
         start,
-        data["loaded"] if mode == "study" else start,
+        data["loaded"] if profile == "study" else start,
         p["approach"],
         volts,
         cap,
@@ -270,14 +264,14 @@ def configure(
         positive(p["tolerance"]),
         stall,
         exposure,
-        positive(data["retry_budget"]) if mode == "study" else duration,
+        positive(data["retry_budget"]) if profile == "study" else duration,
         positive(p["verify"]),
         positive(p["approach_budget"]),
         p["return_drive"],
     )
     ladder: tuple[Setting, ...] = tuple(
         Setting(n, positive(low), positive(high), positive(a))
-        for n, low, high, a in (data["ladder"] if mode == "study" else [])
+        for n, low, high, a in (data["ladder"] if profile == "study" else [])
     )
     if (
         (mode == "study" and len(ladder) < 2)
@@ -293,8 +287,40 @@ def configure(
         or speeds[limits.crawl] > speeds[limits.approach]
     ):
         raise ValueError("unqualified drive or approach")
-    if mode == "park":
-        return Run(Objective(Motion(limits), mode), counts, duration, budget)
+    if mode in ("park", "lap"):
+        objective = Objective(Motion(limits), mode, amount, through=through)
+        if mode == "lap":
+            low, high, delay = data["circuit"][str(start)]
+            objective.fastest = positive(low)
+            objective.slowest = positive(high)
+            objective.delay = positive(delay)
+            if not (
+                amount.is_integer()
+                and delay <= LAG
+                and delay + 1 < low < high < 2 * low
+                and amount * high + delay + RESERVE < duration
+            ):
+                raise ValueError("need distinct, bounded circuits")
+            if through and not limits.return_drive:
+                raise ValueError("through route unavailable")
+            if not through:
+                cruise: float = objective.plan(limits.goal)
+                approach: float = (high - cruise) * speeds[start] / speeds[limits.crawl]
+                if (
+                    (amount - 1) * high
+                    + cruise
+                    + approach
+                    + limits.verify
+                    + delay
+                    + RESERVE
+                    >= duration
+                ):
+                    raise ValueError("insufficient time to verify parking")
+        return Run(objective, counts, duration, budget)
+    if mode == "pair":
+        ladder = tuple(s for s in ladder if s.pwm == 59)
+        if len(ladder) != 1:
+            raise ValueError("need one qualified 59 setting")
     control: Controller = Controller(
         Motion(limits), Study(ladder), Passages(STATION_PLANE)
     )
