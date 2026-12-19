@@ -66,3 +66,36 @@ def test_native_read() -> None:
         lib.snd_pcm_readi.assert_not_called()
         assert next(stream) == (10000001, 2, bytes(FRAMES * 2))
         assert len(next(stream)[2]) == 34
+
+
+def test_native_buffer_survives_recorder_stall(tmp_path: Path) -> None:
+    """Preserve the native period and buffer more than four periods."""
+    card = device(tmp_path)
+    params = card / "pcm0c/sub0/hw_params"
+    params.parent.mkdir(parents=True)
+    params.write_text(
+        "format: S16_LE\nchannels: 1\nrate: 48000 (48000/1)\n"
+        "period_size: 1920\nbuffer_size: 30720\n"
+    )
+    lib = Mock()
+    for name in (
+        "open",
+        "format_value",
+        "hw_params_malloc",
+        "hw_params_any",
+        "hw_params_set_access",
+        "hw_params_set_format",
+        "hw_params_set_channels",
+        "hw_params_set_rate",
+        "hw_params_set_period_size",
+        "hw_params_set_buffer_size",
+        "hw_params",
+        "start",
+    ):
+        getattr(lib, "snd_pcm_" + name).return_value = 0
+    with alsa.capture(lib, card):
+        size = lib.snd_pcm_hw_params_set_buffer_size.call_args
+        assert size and size.args[2].value >= 48000 // 2
+        assert lib.snd_pcm_hw_params_set_period_size.call_args.args[2].value == 1920
+    lib.snd_pcm_hw_params_free.assert_called_once()
+    lib.snd_pcm_close.assert_called_once()

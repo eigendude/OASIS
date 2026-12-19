@@ -87,9 +87,26 @@ def capture(lib: Any, card: Path) -> Iterator[ct.c_void_p]:
     try:
         if (card / "usbid").read_text().strip().lower() != USB_ID:
             raise ValueError("USB identity changed")
-        # No software rate conversion. Allow 160 ms of hardware buffering
+        # Keep native 40 ms periods while a descheduled recorder can fall
+        # behind by more than four periods. Blocks still drain immediately
+        # and use the hardware backlog to timestamp the oldest sample.
         fmt: int = check(lib.snd_pcm_format_value(b"S16_LE"))
-        check(lib.snd_pcm_set_params(pcm, fmt, INTERLEAVED, 1, RATE, 0, 160000))
+        hw = ct.c_void_p()
+        check(lib.snd_pcm_hw_params_malloc(ct.byref(hw)))
+        try:
+            check(lib.snd_pcm_hw_params_any(pcm, hw))
+            check(lib.snd_pcm_hw_params_set_access(pcm, hw, INTERLEAVED))
+            check(lib.snd_pcm_hw_params_set_format(pcm, hw, fmt))
+            check(lib.snd_pcm_hw_params_set_channels(pcm, hw, 1))
+            check(lib.snd_pcm_hw_params_set_rate(pcm, hw, RATE, 0))
+            period = RATE // 25
+            check(lib.snd_pcm_hw_params_set_period_size(pcm, hw, ct.c_ulong(period), 0))
+            check(
+                lib.snd_pcm_hw_params_set_buffer_size(pcm, hw, ct.c_ulong(16 * period))
+            )
+            check(lib.snd_pcm_hw_params(pcm, hw))
+        finally:
+            lib.snd_pcm_hw_params_free(hw)
         params: str = (card / "pcm0c/sub0/hw_params").read_text()
         if not all(
             field in params.splitlines()
