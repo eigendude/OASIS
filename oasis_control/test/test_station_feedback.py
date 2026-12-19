@@ -636,3 +636,122 @@ def test_pending_scan_before_snapshot(owner: StationRun) -> None:
     ]
     owner.manager.poll_rail()
     assert owner.manager.traction_sample == (15, 0)
+
+
+@pytest.mark.parametrize("prior", [False, True])
+def test_expiry_before_ownership_preserves_previous_exposure(
+    owner: StationRun, prior: bool
+) -> None:
+    from oasis_control.train.qualification import qualify
+
+    owner.offset = 0
+    data: dict[str, Any] = dict(setup_check(), seconds=4, exposure=4)
+    path: Path = Path("01/exposure.json")
+    if prior:
+        _, debit = qualify(Path("."), "01", data, 1, 1)
+        debit.save()
+    before: str | None = path.read_text() if prior else None
+    with patch.object(time, "time", return_value=10), patch.object(
+        time, "monotonic", return_value=10
+    ):
+        i: Inputs = snapshot(owner, 10, 0)
+        msg: dict[str, Any] = {
+            "action": "check",
+            "amount": 1,
+            "profile": data,
+            "clear": True,
+            "sent": 10,
+        }
+        with patch.object(time, "monotonic", return_value=10.26), pytest.raises(
+            ValueError, match="expired before ownership"
+        ):
+            owner.dispatch(msg, i)
+        assert not owner.station.studying and not owner.manager.motor_duty_cycle
+        assert (path.read_text() if path.exists() else None) == before
+        owner.dispatch(msg, i)
+        assert owner.station.studying and json.loads(path.read_text())["seconds"] == (
+            8 if prior else 4
+        )
+
+
+def test_supervised_start_is_one_timed_check(owner: StationRun) -> None:
+    path: Path = Path("equipment.json")
+    equipment = json.loads(path.read_text())
+    for key in ("cutoff", "takeover", "relative_position"):
+        del equipment[key]
+    owner.offset = 0
+    data: dict[str, Any] = dict(setup_check(), seconds=4, exposure=4)
+    msg: dict[str, Any] = {
+        "action": "check",
+        "amount": 1,
+        "profile": data,
+        "clear": True,
+        "sent": 10,
+    }
+    with patch.object(time, "time", return_value=10), patch.object(
+        time, "monotonic", return_value=10
+    ):
+        i: Inputs = snapshot(owner, 10, 0)
+        path.write_text(json.dumps(equipment))
+        with pytest.raises(ValueError, match="manual_cutoff"):
+            owner.dispatch(dict(msg, supervised=True), i)
+        equipment.update(manual_cutoff="synthetic", manual_loss_seconds=1.5)
+        path.write_text(json.dumps(equipment))
+        with pytest.raises(ValueError, match="cutoff"):
+            owner.dispatch(msg, i)
+        with pytest.raises(ValueError, match="explicit"):
+            owner.dispatch(dict(msg, supervised=True, amount=0), i)
+        with pytest.raises(ValueError, match="time budget"):
+            owner.dispatch(dict(msg, supervised=True, amount=3), i)
+        with pytest.raises(ValueError, match="only to a bounded check"):
+            owner.dispatch(dict(msg, action="drive", supervised=True), i)
+        owner.dispatch(dict(msg, supervised=True), i)
+        assert owner.run and owner.run.reserve == 1.5
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_pair_owner_reserves_completion_before_launch(
+    owner: StationRun, late: bool
+) -> None:
+    from .test_train_objective import profile
+
+    now: float = 10
+    owner.offset = 0
+    params: dict[str, Any] = profile()
+    params.update(mode="study", loaded=59, retry_budget=2, ladder=[[59, 30, 50, 0.25]])
+    msg: dict[str, Any] = {
+        "action": "pair",
+        "profile": params,
+        "sent": now,
+        "clear": True,
+        "audio": True,
+    }
+    with patch.object(time, "monotonic", lambda: now), patch.object(
+        time, "time", lambda: now
+    ):
+        i: Inputs = snapshot(owner, now, 0)
+        with pytest.raises(ValueError, match="insufficient time"):
+            owner.dispatch(dict(msg, profile=dict(params, seconds=70)), i)
+        assert not owner.station.studying and not Path("01/exposure.json").exists()
+        owner.dispatch(msg, i)
+        assert owner.run
+        # An optional recorder outage cannot force or prohibit a launch
+        owner.audio_error = "recording unavailable"
+        if late:
+            now += owner.run.seconds - owner.run.completion + 1
+            owner.step(snapshot(owner, now, 0))
+            assert not owner.station.studying and not owner.manager.motor_duty_cycle
+            assert "insufficient resources" in owner.state["reason"]
+            assert not Path("01/exposure.json").exists()
+            return
+        p: Plant = Plant(last=now)
+        for n in range(8000):
+            now = 10 + n * 0.05
+            owner.step(p.advance(now))
+            p.write(now, int(owner.manager.motor_duty_cycle * 1023))
+            if not owner.station.studying:
+                break
+        assert not p.count and owner.state["phase"] == "parked"
+        assert owner.state["scored"] == 2 and owner.state["reliable"] == 3
+        assert owner.state["still"] and owner.state["measured_zero"]
+        assert Path("01/exposure.json").exists()

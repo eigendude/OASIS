@@ -112,6 +112,24 @@ class Limits:
     transition: dict[int, tuple[float, float]] = field(default_factory=dict)
     loss: float = RESERVE
 
+    def approach_cruise(self, count: int, earliest: float, plane: Plane) -> float:
+        """Cruise left after the last flying crossing, in seconds."""
+        if count in self.transition and isfinite(plane.entry):
+            return earliest - self.lead(count, plane.entry - plane.position)
+        # Fallback allows four response constants and two goal offsets
+        speed: float = self.model.speeds[
+            self.approach if self.return_drive else self.crawl
+        ]
+        return earliest - 4 * self.model.acceleration - 2 * self.goal / speed
+
+    def approach_seconds(self, count: int, remainder: float) -> float:
+        """Allow the whole uncertain final distance at measured crawl."""
+        ratio: float = self.model.speeds[count] / self.model.speeds[self.crawl]
+        seconds: float = remainder * ratio
+        if ratio < 1 or remainder <= 0 or seconds > self.approach_budget:
+            raise ValueError("insufficient final approach budget")
+        return seconds
+
     def lead(self, count: int, gap: float) -> float:
         """Cruise seconds to reserve before the earliest registered return."""
         floor, distance = self.transition[count]
@@ -173,6 +191,8 @@ class Motion:
     evidence: float | None = None
     anomaly: float | None = None
     mismatch: float | None = None
+    # Onset of compatible live samples. Scoring still requires source continuity
+    onset: float | None = None
     slow: bool = False
     approach_start: float | None = None
     final_return: bool = False
@@ -191,6 +211,7 @@ class Motion:
             self.response.change(count, self.pwm)
             self.previous, self.pwm = self.pwm, count
             self.changed = now
+            self.onset = None
             self.mismatch = None
             self.anomaly = None
             self.zero = None
@@ -249,8 +270,12 @@ class Motion:
             )
             if consistent:
                 self.mismatch = None
-            elif self.pwm and self.mismatch is None:
-                self.mismatch = i.rail.source
+                if self.onset is None:
+                    self.onset = i.rail.source
+            else:
+                self.onset = None
+                if self.pwm and self.mismatch is None:
+                    self.mismatch = i.rail.source
             if not self.pwm and consistent:
                 if self.zero is None:
                     self.zero = i.rail.source
@@ -295,7 +320,7 @@ class Motion:
             return self.stop(t, "overcurrent", terminal=True)
         if self.pwm and self.retry:
             self.energy += min(dt, WATCHDOG) * (self.pwm / 255) ** 2
-        if self.energy >= l.retry_budget or self.suspect >= l.exposure:
+        if (self.retry and self.energy >= l.retry_budget) or self.suspect >= l.exposure:
             return self.stop(t, "exposure", terminal=True)
         if dt >= WATCHDOG:
             self.zero = None
@@ -363,12 +388,19 @@ class Motion:
             and t - self.changed > SETTLE + WATCHDOG
         ):
             return self.stop(t, "response", terminal=True, since=self.mismatch)
-        # Even alternating in-band spikes must resolve into a sustained
-        # response within one settling interval after the onset deadline
+        # A source gap can straddle two fresh decisions. If response began
+        # on time and remained compatible, allow one settling interval to
+        # rebuild the strict band. Never move either deadline on another gap
         if (
             self.response.step.pwm
             and not self.response.qualified
             and t - self.changed > 2 * SETTLE + WATCHDOG
+            and (
+                self.onset is None
+                or self.response_since == self.onset
+                or self.onset - self.changed > SETTLE + WATCHDOG
+                or t - self.changed > 3 * SETTLE + WATCHDOG
+            )
         ):
             return self.stop(t, "unsettled response", terminal=True, since=self.changed)
         if p.forward >= self.started:
@@ -447,18 +479,9 @@ class Motion:
     def reserve(self, crossing: float, earliest: float, plane: Plane) -> None:
         """Schedule from measured passage time, never declare a timed arrival."""
         l: Limits = self.limits
+        self.approach_start = crossing + l.approach_cruise(self.pwm, earliest, plane)
         if self.pwm in l.transition and isfinite(plane.entry):
-            self.approach_start = (
-                crossing + earliest - l.lead(self.pwm, plane.entry - plane.position)
-            )
             self.slow = True
-            return
-        # Reserve four response constants plus two goal offsets of travel
-        # at the incoming approach speed before the earliest possible return
-        speed: float = l.model.speeds[l.approach if l.return_drive else l.crawl]
-        self.approach_start = (
-            crossing + earliest - 4 * l.model.acceleration - 2 * l.goal / speed
-        )
 
     def park(self, t: float, reference: int) -> Decision:
         """Keep the through route open until a stop fits inside the band."""

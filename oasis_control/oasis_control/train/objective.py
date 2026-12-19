@@ -72,11 +72,8 @@ class Objective:
                 or l.goal - l.tolerance <= 0
             ):
                 raise ValueError("no forward finish in parking band")
-            if (
-                crawl > speed
-                or cruise <= self.delay + 1
-                or (self.slowest - cruise) * speed / crawl > l.approach_budget
-            ):
+            l.approach_seconds(l.start, self.slowest - cruise)
+            if cruise <= self.delay + 1:
                 raise ValueError("insufficient final approach budget")
             if (
                 NOISE_MM

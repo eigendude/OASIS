@@ -229,3 +229,48 @@ def test_missing_interval_across_crossing(source: str, crossing: int) -> None:
     assert c.study.scored < 2 and c.study.target.pwm == 59
     if crossing == 2:
         assert c.study.scored == 1
+
+
+@pytest.mark.parametrize("case", ["recover", "stale", "persistent", "noise"])
+def test_source_gap_at_downshift(case: str) -> None:
+    m: Motion = experiment().motion
+    m.commit(0, m.output(59))
+    m.phase = "rolling"
+    for n in range(1, 47):
+        now: float = n * 0.05
+        i: Inputs = Inputs(
+            now,
+            feed=Sample(now, now, now, Feed(0.11, 0.1)),
+            authority=True,
+            endpoint=True,
+            clear=True,
+        )
+        step: int = n - 12
+        # The last fresh decision at +550 ms used a 220 ms old sample.
+        # The next sees a new source after a 265 ms gap
+        stamp: float = now
+        if 6 <= step < 12:
+            stamp = 0.93 if step > 6 else now
+        if step == 12:
+            stamp = 1.195
+        if case == "stale" and step == 12:
+            stamp = 0.93
+        if case == "persistent" and step > 12:
+            stamp = 1.195 + ((step - 12) // 5) * 0.25
+        v: float = 0.92 * center_mv(59 if step < 5 else 38) / 1000
+        if case == "noise" and step == 14:
+            v = 2.61
+        d: Decision = m.step(
+            replace(i, rail=Sample(stamp, now, now, Rail(None, v))),
+            59 if step < 0 else 38,
+        )
+        if step == 17:
+            assert not m.steady
+        if not d.pwm:
+            break
+    if case == "recover":
+        assert d.pwm == 38 and m.steady
+    else:
+        assert not d.pwm and d.reason == (
+            "feedback" if case == "stale" else "unsettled response"
+        )

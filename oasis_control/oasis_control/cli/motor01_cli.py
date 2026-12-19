@@ -74,7 +74,7 @@ def readiness(
         "blocked_by": operations,
         "eligible_with_fresh_clearance": [k for k, v in operations.items() if not v],
         "measurements": {
-            "equipment": "Protected load. Verify rail, both feeder scales and bias, supply, independent cutoff, command loss, pad, B and containment",
+            "equipment": "Protected load. Verify rail, both feeder scales and bias, supply, command loss and containment. Verify automatic trip and pad or supervised check cutoff",
             "limits": "Establish hard current, time and cooling from a rating or protected thermal measurement",
             "check": "Bound one direct start. Measure voltage, breakaway, load and coast with audio",
             "motion": "Measure sustained roll, loaded return, stopping spread and relative pose error before lap",
@@ -110,6 +110,11 @@ def main() -> None:
     parser.add_argument(
         "--motor", default="01", choices=[f"{n:02d}" for n in range(1, 10)]
     )
+    parser.add_argument(
+        "--supervised",
+        action="store_true",
+        help="Timed check only. Attendant at the verified common power cutoff now",
+    )
     parser.add_argument("--pwm", type=int)
     parser.add_argument(
         "--audio", action="store_true", help="include native Station microphone"
@@ -131,12 +136,15 @@ def main() -> None:
         help="Confirm selected motor, clear route and available exposure budget",
     )
     args: argparse.Namespace = parser.parse_args()
+    if args.supervised and (args.action != "check" or not args.amount):
+        parser.error("--supervised requires a timed check")
     if args.through and args.action != "lap":
         parser.error("--through requires lap")
     root: Path = directory()
     request: dict[str, Any] = {
         "action": args.action,
         "clear": args.clear,
+        "supervised": args.supervised,
         "audio": args.audio,
         "through": args.through,
         "motor": args.motor,

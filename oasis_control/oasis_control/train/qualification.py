@@ -53,6 +53,24 @@ class Reservation:
 
     path: Path
     record: Row
+    previous: Row | None = None
+
+    def cancel_unused(self) -> None:
+        """Only the same locked owner, before transferring to the writer."""
+        if read(self.path) != self.record:
+            raise ValueError("exposure changed")
+        if self.previous is not None:
+            Reservation(self.path, self.previous).save()
+        else:
+            self.path.unlink()
+            self.sync()
+
+    def sync(self) -> None:
+        fd: int = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def save(self) -> None:
         # The conductor holds the exclusive lock on this private directory.
@@ -63,11 +81,7 @@ class Reservation:
             stream.flush()
             os.fsync(stream.fileno())
         temp.replace(self.path)
-        fd: int = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        self.sync()
 
 
 def qualify(
@@ -78,6 +92,7 @@ def qualify(
     wall: float,
     *,
     operation: str = "",
+    supervised: bool = False,
 ) -> tuple[Row, Reservation]:
     """Bind a measured request to equipment, thermal limits and remaining use."""
     if motor not in {f"{n:02d}" for n in range(1, 10)}:
@@ -92,13 +107,24 @@ def qualify(
         or label(limits, "conditions") != request["conditions"]
     ):
         raise ValueError("equipment, motor or conditions changed")
-    for key in ("rail", "feeders", "supply", "cutoff", "takeover", "containment"):
+    for key in ("rail", "feeders", "supply", "containment"):
         label(station, key)
+    if supervised:
+        if operation != "check" or request["mode"] != "check":
+            raise ValueError("supervision applies only to a bounded check")
+        # Operator at a tested common source control. This cannot be
+        # established by a Bluetooth stop, saved presence or quiet rail
+        label(station, "manual_cutoff")
+    else:
+        label(station, "cutoff")
+        label(station, "takeover")
     for record in (station, limits, request):
         label(record, "evidence")
         if not wall + positive(request["seconds"]) < positive(record["valid_until"]):
             raise ValueError("expired qualification")
     reserve: float = max(RESERVE, positive(station["loss_seconds"]))
+    if supervised:
+        reserve = max(reserve, positive(station["manual_loss_seconds"]))
     data: Row = dict(request, reserve=reserve, protection=station, limits=limits)
     for key in ("max_amps", "max_volts"):
         bound: float = min(positive(station[key]), positive(limits[key]))
@@ -123,6 +149,7 @@ def qualify(
     path: Path = directory / "exposure.json"
     boot: str = boot_id()
     last: Row = read(path) if path.exists() else {}
+    previous: Row | None = last or None
     # A first bounded shot may establish cooling. No automatic credit
     # while the interval is unknown. Always retain an older longer bound.
     cooling: float | None = (
@@ -147,4 +174,4 @@ def qualify(
         total[key] = spent + positive(data[key])
         if total[key] > positive(limits[key]):
             raise ValueError(f"insufficient remaining {key}, check cooling")
-    return data, Reservation(path, total)
+    return data, Reservation(path, total, previous)

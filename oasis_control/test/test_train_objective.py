@@ -514,3 +514,52 @@ def test_measured_terminal_transition(mode: str) -> None:
         assert c.study.scored == 2 and c.passages.reliable == 3
     else:
         assert c.circuits == 1 and first > 37 and now < 67
+
+
+def test_pair_requires_a_complete_return_and_park() -> None:
+    data: dict[str, Any] = profile()
+    data.update(
+        mode="study",
+        ladder=[[59, 35, 45, 0.8]],
+        max_amps=1,
+        max_a2_s=240,
+        suspect_a=0.6,
+        breakaway=2.5,
+        exposure=20,
+        reserve=0.5,
+        speeds={"38": 80, "46": 110, "59": 250},
+        acceleration=0.3,
+        drift=0.02,
+        loaded=59,
+        retry_budget=0.05,
+        seconds=240,
+    )
+    data["parking"].update(
+        brake=0.08, coast_spread=0.01, tolerance=12, verify=4, approach_budget=70
+    )
+    for seconds in (10, 60, 70, 70.5, 135, 180):
+        with pytest.raises(ValueError):
+            configure(dict(data, seconds=seconds), False, mode="pair")
+    run = configure(data, False, mode="pair")
+    assert 180 < run.completion < 240
+    assert run.fits(1, 0)
+    assert not run.fits(240 - run.completion, 0)
+    assert not run.fits(0, 240 - run.load)
+    run.motion.retry = True
+    assert not run.fits(0, 0)
+    for changes in (
+        {"max_a2_s": 1},
+        {"reserve": 40},
+        {"breakaway": 21},
+        {"parking": dict(data["parking"], approach_budget=5)},
+        {"parking": dict(data["parking"], verify=45)},
+        {"parking": dict(data["parking"], brake=1)},
+    ):
+        with pytest.raises(ValueError):
+            configure(dict(data, **changes), False, mode="pair")
+    data.pop("retry_budget")
+    data.pop("loaded")
+    fresh = configure(data, False, mode="pair")
+    assert fresh.fits(0, 0)
+    fresh.motion.retry = True
+    assert not fresh.fits(0, 0)

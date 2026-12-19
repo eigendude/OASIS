@@ -116,6 +116,7 @@ class StationRun:
         self.pin_quality: str = "missing" if self.pins else "disabled"
         self.offset: float = time.monotonic() - time.time()
         self.run: Run | None = None
+        self.unused: Reservation | None = None
         self.manual: Timeline | None = None
         self.until: float = 0
         self.session: int = 0
@@ -210,6 +211,7 @@ class StationRun:
                 "request": msg.get("sent"),
                 "admitted": time.monotonic(),
                 "operation": msg["action"],
+                "supervised": msg.get("supervised") is True,
                 "amount": msg.get("amount"),
                 "through": msg.get("through", False),
                 "pwm": msg.get("pwm"),
@@ -260,6 +262,7 @@ class StationRun:
         if self.run and isinstance(self.run.control, Controller):
             self.tail = self.run.control.measurements
         self.run = None
+        self.unused = None
         self.state.update(phase="stopped", reason=reason, pwm=0)
         stamp: float = time.monotonic()
         self.stopped = stamp
@@ -490,8 +493,20 @@ class StationRun:
             or self.cost + limit**2 * active.reserve >= active.amp2_seconds
         ):
             i = replace(i, stop="time or current exposure")
+        if (
+            not i.stop
+            and not active.motion.pwm
+            and active.motion.phase in ("acquire", "recover")
+            and not active.fits(now - self.since, self.cost)
+        ):
+            i = replace(i, stop="insufficient resources to complete objective")
         ready: bool = True
-        if self.audio and not active.motion.started:
+        if (
+            self.audio
+            and not active.motion.started
+            and isinstance(control, Objective)
+            and control.mode == "accelerate"
+        ):
             ready = bool(
                 i.audio
                 and self.first_audio is not None
@@ -508,6 +523,8 @@ class StationRun:
             else active.motion.limits.start
         )
         d: Decision = self.station.step_study(i)
+        if d.pwm:
+            self.unused = None
         dispatched: float = time.monotonic()
         cpu: float = time.thread_time() - self.begin_cpu
         self.seq += 1
@@ -592,6 +609,11 @@ class StationRun:
                 self.tail = control.measurements
             self.run = None
             self.stopped = dispatched
+            # Only a normal terminal decision without a positive write.
+            # Exceptions, owner loss and takeover never pass this path
+            if self.unused:
+                self.unused.cancel_unused()
+                self.unused = None
 
     def dispatch(self, msg: dict[str, Any], i: Inputs) -> list[str] | None:
         action: str = msg["action"]
@@ -620,6 +642,9 @@ class StationRun:
         issues: list[str] = []
         if msg.get("clear") is not True or not 0 <= i.now - msg["sent"] < WATCHDOG:
             issues.append("request lacks current route, motor and exposure clearance")
+        supervised: bool = msg.get("supervised") is True
+        if supervised and not msg.get("amount"):
+            issues.append("need explicit supervised check duration")
         if self.run or self.station.studying or self.manual or self.audio:
             issues.append("already running")
         try:
@@ -651,6 +676,7 @@ class StationRun:
                     i.now,
                     i.now - self.offset,
                     operation=mode,
+                    supervised=supervised,
                 )
             except (
                 OSError,
@@ -678,8 +704,7 @@ class StationRun:
             ):
                 active.control.plan(self.rear)
             # The adapter constructor validates the bin map without writing
-            if preview:
-                MotorAdapter(self.manager, active.control, active.counts)
+            MotorAdapter(self.manager, active.control, active.counts)
         except (KeyError, ValueError, TypeError, OverflowError, AttributeError) as exc:
             issues.append(f"{mode} request profile incomplete or invalid ({exc})")
         if (
@@ -697,14 +722,18 @@ class StationRun:
             raise ValueError(", ".join(issues) or "need idle protection check")
         try:
             debit.save()
+            expired: bool = time.monotonic() - msg["sent"] >= WATCHDOG
+            if expired:
+                debit.cancel_unused()
         except (OSError, ValueError) as exc:
-            raise ValueError("cannot reserve motor exposure") from exc
-        if time.monotonic() - msg["sent"] >= WATCHDOG:
-            raise ValueError("expired request after exposure reservation")
+            raise ValueError("cannot reconcile motor exposure") from exc
+        if expired:
+            raise ValueError("expired before ownership, reservation cancelled")
         msg["profile"] = profile
         self.station.begin_study(active.control, active.counts)
         self.tail = None
         self.run = active
+        self.unused = debit
         self.cost = 0
         self.state = {"phase": "acquire"}
         self.start_trace(msg, i.now, active.seconds)

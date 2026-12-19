@@ -21,7 +21,10 @@ import numpy as np
 
 from oasis_control.input.motor_voltage import MAX_MOTOR_VOLTAGE
 from oasis_control.measurement.electrical import center_mv
+from oasis_control.train.control import PERIOD
 from oasis_control.train.control import RESERVE as RESERVE
+from oasis_control.train.control import SETTLE
+from oasis_control.train.control import WATCHDOG
 from oasis_control.train.control import Controller
 from oasis_control.train.control import Limits
 from oasis_control.train.control import Motion
@@ -31,6 +34,9 @@ from oasis_control.train.motor01 import Setting
 from oasis_control.train.motor01 import Study
 from oasis_control.train.objective import Objective
 from oasis_control.train.observations import NOISE_MM
+from oasis_control.train.observations import REST
+from oasis_control.train.passages import EXTENDED
+from oasis_control.train.passages import SPAN
 from oasis_control.train.passages import Passages
 from oasis_control.train.passages import Plane
 
@@ -86,6 +92,63 @@ class Run:
     amp2_seconds: float
     reserve: float = RESERVE
 
+    # Remaining seconds from dispatch through verified rest and shutdown,
+    # and corresponding normal-operation feeder proxy in A² s
+    completion: float = 0
+    load: float = 0
+
+    def fits(self, elapsed: float, cost: float) -> bool:
+        """Recheck before launch, including any proposed powered recovery."""
+        if not self.completion:
+            return True
+        m: Motion = self.motion
+        l: Limits = m.limits
+        if m.retry and isinstance(self.control, Controller):
+            # Only observed return discharges retry effort. Allow a full
+            # blind return even when a position prediction looks favorable
+            setting: Setting = self.control.study.target
+            duty: float = max(setting.pwm, l.loaded) / 255
+            if (
+                m.energy + duty**2 * (setting.slowest + l.breakaway + self.reserve)
+                >= l.retry_budget
+            ):
+                return False
+        return (
+            elapsed + self.completion < self.seconds
+            and cost + self.load < self.amp2_seconds
+            and m.suspect + l.breakaway <= l.exposure
+        )
+
+    def plan(self, travel: float, delay: float, park: bool = True) -> Run:
+        """Budget one uninterrupted operation. Retry can use only surplus."""
+        l: Limits = self.motion.limits
+        # Launch from confirmed rest. Include a full electrical response
+        # window and the slower of breakaway and four acceleration constants
+        launch: float = (
+            3 * SETTLE + WATCHDOG + max(l.breakaway, 4 * l.model.acceleration)
+        )
+        finish: float = 0
+        if park:
+            # Zero can take the filter settling time plus one sample age.
+            # The rest deadline starts at that observation
+            if l.verify < max(REST, 6 * l.model.brake):
+                raise ValueError("insufficient time to verify braking")
+            finish = SETTLE + WATCHDOG + l.verify
+        transient: float = launch + finish + self.reserve
+        # Plan cruise at the sustained-load warning, transients at the
+        # hard cap. The live integral still charges actual peaks and gaps
+        assert l.suspect_a is not None
+        run: Run = replace(
+            self,
+            completion=transient + travel + delay,
+            load=transient * l.max_amps**2 + (travel + delay) * l.suspect_a**2,
+        )
+        if not run.fits(REST + PERIOD, 0):
+            raise ValueError(
+                "insufficient time or feeder exposure to complete objective"
+            )
+        return run
+
     @property
     def motion(self) -> Motion:
         return self.control.motion
@@ -138,14 +201,14 @@ def configure(
         required += ("suspect_a",)
     if profile == "study":
         required += (
-            "loaded",
             "speeds",
             "ladder",
             "acceleration",
             "drift",
-            "retry_budget",
             "parking",
         )
+        if mode == "study":
+            required += ("loaded", "retry_budget")
     missing: list[str] = [key for key in required if data.get(key) is None]
     if missing:
         raise ValueError("missing fields " + ", ".join(missing))
@@ -216,8 +279,16 @@ def configure(
             0,
         )
         objective: Objective = Objective(Motion(limits), mode, amount)
-        if mode in ("check", "drive") and amount + reserve >= duration:
-            raise ValueError("drive exceeds time budget")
+        if mode in ("check", "drive") and amount:
+            # Timed cuts occur on the first decision at or after the target.
+            # Include one decision and the independent loss reserve
+            window: float = amount + PERIOD + reserve
+            timed: Run = Run(
+                objective, counts, duration, budget, reserve, window, window * cap**2
+            )
+            if not timed.fits(REST + PERIOD, 0):
+                raise ValueError("drive exceeds time budget or current exposure")
+            return timed
         if mode in ("move", "accelerate"):
             zone = data["position"][str(start)]
             objective.delay = positive(zone["delay"])
@@ -262,9 +333,12 @@ def configure(
         positive(data["drift"]),
         positive(p["coast_spread"]),
     )
+    retry: float = duration
+    if profile == "study":
+        retry = positive(data["retry_budget"]) if "retry_budget" in data else 0
     limits = Limits(
         start,
-        data["loaded"] if profile == "study" else start,
+        data.get("loaded", start) if profile == "study" else start,
         p["approach"],
         volts,
         cap,
@@ -275,7 +349,7 @@ def configure(
         positive(p["tolerance"]),
         stall,
         exposure,
-        positive(data["retry_budget"]) if profile == "study" else duration,
+        retry,
         positive(p["verify"]),
         positive(p["approach_budget"]),
         p["return_drive"],
@@ -323,19 +397,12 @@ def configure(
                 raise ValueError("need distinct, bounded circuits")
             if through and not limits.return_drive:
                 raise ValueError("through route unavailable")
-            if not through:
-                cruise: float = objective.plan(limits.goal)
-                approach: float = (high - cruise) * speeds[start] / speeds[limits.crawl]
-                if (
-                    (amount - 1) * high
-                    + cruise
-                    + approach
-                    + limits.verify
-                    + delay
-                    + reserve
-                    >= duration
-                ):
-                    raise ValueError("insufficient time to verify parking")
+            run: Run = Run(objective, counts, duration, budget, reserve)
+            if through:
+                return run.plan(amount * high, delay, park=False)
+            cruise: float = objective.plan(limits.goal)
+            approach: float = limits.approach_seconds(start, high - cruise)
+            return run.plan((amount - 1) * high + cruise + approach, delay)
         return Run(objective, counts, duration, budget, reserve)
     if mode == "pair":
         ladder = tuple(s for s in ladder if s.pwm == 59)
@@ -344,4 +411,17 @@ def configure(
     control: Controller = Controller(
         Motion(limits), Study(ladder), Passages(STATION_PLANE)
     )
-    return Run(control, counts, duration, budget, reserve)
+    run = Run(control, counts, duration, budget, reserve)
+    if mode == "pair":
+        target: Setting = ladder[0]
+        if start > target.pwm:
+            raise ValueError("need qualified departure at pair setting")
+        cruise = limits.approach_cruise(target.pwm, target.fastest, STATION_PLANE)
+        # The third exposure starts the final return. Historical processing
+        # runs during cruise and must finish before the slowdown decision
+        if cruise <= EXTENDED + SPAN + PERIOD:
+            raise ValueError("insufficient cruise to resolve final crossing")
+        approach = limits.approach_seconds(target.pwm, target.slowest - cruise)
+        # One return establishes the anchor, two more complete the pair
+        return run.plan(3 * target.slowest + cruise + approach, 0)
+    return run
