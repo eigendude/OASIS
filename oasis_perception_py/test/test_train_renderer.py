@@ -96,7 +96,7 @@ def test_falcon_rejects_missing_car_and_draws_all_layers() -> None:
     assert np.any(image[200:340, 460:500])
     assert not np.any(image[:100])
     draw_tags(image, {0: np.array([[35, 90], [90, 90], [90, 35], [35, 35]])})
-    assert image[90, 35].any()
+    assert image[92, 35].any()
     for x in (0.2, 0.8):
         draw_person(
             image,
@@ -188,3 +188,31 @@ def test_attitude_noise_motion_loss_and_yaw_wrap() -> None:
         )
         assert wrapped[0, 0] < -0.99
     np.testing.assert_allclose(smooth.update(t + 600_000_000, 5.0, turn), turn)
+
+
+def test_tag_uses_only_data_cells_and_preserves_printed_frame() -> None:
+    from oasis_perception.train.renderer import TURQUOISE
+
+    # WORLD, decoded bottom-left first. Check against the actual print.
+    quad: np.ndarray = np.array([[64, 144], [144, 144], [144, 64], [64, 64]], float)
+    ink: np.ndarray = np.random.default_rng(17).integers(
+        15, 52, (180, 180, 3), np.uint8
+    )
+    image: np.ndarray = ink.copy()
+    draw_tags(image, {0: quad})
+    expected: np.ndarray = np.array(
+        [
+            [1, 1, 0, 1, 0, 1],
+            [0, 1, 1, 1, 0, 1],
+            [0, 1, 1, 0, 0, 0],
+            [1, 0, 1, 0, 0, 0],
+            [0, 1, 0, 1, 1, 0],
+            [0, 0, 0, 1, 0, 0],
+        ]
+    )
+    np.testing.assert_array_equal(image[79:134:10, 79:134:10, 0], 255 * expected)
+    y, x = np.indices(image.shape[:2])
+    radius: np.ndarray = np.maximum(abs(x - 104), abs(y - 104))
+    border: np.ndarray = (radius > 30) & (radius <= 40)
+    np.testing.assert_array_equal(image[border], ink[border])
+    np.testing.assert_array_equal(image[104, 62], TURQUOISE)
