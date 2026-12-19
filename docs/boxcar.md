@@ -61,3 +61,42 @@ for separate audio. Allow an Arial or DejaVu Sans font for rendering.
 Repeated pictures are labeled HELD. Live metadata is matched by exact
 exposure and frame ID. Only archives without a detector file support
 explicit retrospective `--offline-detection`. It uses OpenCV defaults.
+
+## Visual Cortex boxcar overlay
+
+Precision runs `train_renderer` on the full HD Falcon rectification. The
+black margins belong to the calibrated projection. The renderer joins
+`image_rect_full`, its CameraInfo, `apriltags_full` and the HD MediaPipe
+`combined_pose` by original timestamp and optical frame. The Train HUD
+reads `/oasis/falcon/hd/train_image/h265`. The original AprilTag and SD
+pose views remain independently available.
+
+The survey in `oasis_perception_py/config/boxcar.npz` uses millimeters.
+Its tag corners are in decoded bottom-left, bottom-right, top-right,
+top-left order, measured at the black border. The December 18 survey
+fit one shared 151.26 mm edge against a 25 mm checker pitch. WORLD is
+the center of ID 0. World +X points left along its print, +Y out from
+its face, +Z up the print. This is a survey convention. Gravity was
+not measured. The track transform includes the rigid correction fitted
+with the rear wheel at J1 in both cameras. The model's origin is the
+midpoint between the rear axle's two rail contacts. Its local +X points
+toward J2, +Y toward Station, and +Z above the rails.
+
+Station uses the native 640 by 480 JPEG and matching calibration from
+MegaPegasus. Its fixed extrinsic, side and end templates apply to this
+mount and straight through J1. Each crop uses two pixels per mm in the
+red channel. The side spans X from 157 to 1 mm at Y = 16 mm. The end
+spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
+with the last edge excluded. Re-register after moving Station, the
+straight or surveyed tags. Falcon solves its pose on each exposure
+using WORLD and at least two other surveyed tags. Both panels must
+match, with camera exposures within 100 ms and age under 467 ms.
+One Station miss clears the observation history. Do not extrapolate
+this observation to the rest of the track or use it for drive clearance.
+
+The live outputs are `/oasis/boxcar/pose` (PoseStamped, meters, world),
+dynamic TF from `world` to `boxcar/base_link` and an orientation-only
+Kodi vehicle adapter on `/oasis/boxcar/ahrs/imu`. The adapter uses the
+same optical estimate and flags acceleration and angular rate absent.
+All three outputs carry Falcon exposure time and stop together on loss.
+TF caches retain past transforms. Check timestamp freshness on receipt.

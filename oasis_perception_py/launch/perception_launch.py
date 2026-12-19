@@ -213,7 +213,44 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     )
 
     ld = LaunchDescription([SetEnvironmentVariable("EGL_PLATFORM", "surfaceless")])
+    # Analyze the actual full rectification including its black borders
+    hd: str = "/oasis/falcon/hd"
+    nodes.append(
+        ComposableNode(
+            namespace=hd,
+            package="oasis_perception_cpp",
+            plugin="oasis_perception::PoseLandmarkerComponent",
+            name="train_landmarker",
+            parameters=[{"pose_model": "full", "use_gpu": True, "lazy_input": True}],
+            remappings=[("image", "image_rect_full")],
+            extra_arguments=[{"use_intra_process_comms": True}],
+        )
+    )
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
+    ld.add_action(
+        Node(
+            namespace=hd,
+            package="oasis_perception_py",
+            executable="train_renderer",
+            output="screen",
+        )
+    )
+    ld.add_action(
+        Node(
+            namespace=hd,
+            package="image_transport",
+            executable="republish",
+            name="train_encoder",
+            parameters=[
+                {
+                    "in_transport": "raw",
+                    "out_transport": "h265",
+                    "train_image.h265.encoder_av_options": hevc_options,
+                }
+            ],
+            remappings=[("in", "train_render"), ("out", "train_image")],
+        )
+    )
     return [ld]
 
 

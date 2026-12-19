@@ -57,7 +57,11 @@ def test_falcon_video_transport(stream: str) -> None:
         codec: str = "hevc" if stream == "h265" else "h264"
         assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
 
-    assert len(requests) == 15
+    assert len(requests) == 16
+    train = next(r for r in requests if r.node_name == "train_landmarker")
+    assert train.node_namespace == "/oasis/falcon/hd"
+    assert train.plugin_name == "oasis_perception::PoseLandmarkerComponent"
+    assert "image:=image_rect_full" in train.remap_rules
     assert {
         r.node_namespace
         for r in requests
