@@ -358,13 +358,15 @@ private:
           board = Closest(m_boards, image->header, 0ms);
         else
         {
-          // Other views use only Station's latest result at or before
-          // exposure. Expire it after two 15 Hz intervals plus jitter.
+          // Hallway depth can arrive well before the corresponding Station
+          // video has even decoded. Hold the fixed print across transport
+          // gaps, but always let a newer miss clear the marks immediately.
+          const auto maxBoardAge = m_hallway ? 2s : 150ms;
           auto best = std::chrono::nanoseconds::max();
           for (const auto& sample : m_boards)
           {
             const auto age = CaptureTime(image->header.stamp) - CaptureTime(sample->header.stamp);
-            if (age >= 0ms && age <= 150ms && age < best)
+            if (age >= 0ms && age <= maxBoardAge && age < best)
             {
               board = sample;
               best = age;

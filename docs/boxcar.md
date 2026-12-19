@@ -279,12 +279,15 @@ to Station. Falcon projects its surveyed WORLD pose. Hallway applies the
 same registration as the wall tags. Both use the optical pose at exposure.
 
 All three views draw the print behind the track and car. Only Station
-detects the checkerboard. A full 8 by 6 observation adds OpenCV's colored
-corner drawing to that Station exposure. The other views take the most
-recent Station result at or before their exposure, up to 150 ms old.
-They intersect the measured rays with the print plane and reproject the
-drawing into their own images. A miss or expired result removes only
-the colored lines and markers. Rendering never feeds the park detector.
+detects the checkerboard. A full 8 by 6 observation draws six independent
+colored rows with black corner dots on the matching Station exposure.
+The other views take the latest Station result at or before their exposure,
+intersect its rays with the print plane and reproject the marks. Falcon
+accepts results up to 150 ms old. Hallway holds a result for up to two
+seconds across transport gaps because its depth frames often arrive before
+Station video decodes. A newer miss clears the colors immediately in both
+views. The grid remains visible when the marks expire.
+Rendering never feeds the park detector.
 
 MegaPegasus publishes WORLD PoseStamped on `/oasis/boxcar/pose`, TF
 from world to J1 and boxcar/base_link, and a J1-relative pose with

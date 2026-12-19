@@ -280,7 +280,7 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
   EXPECT_EQ(cv::norm(partial, expected, cv::NORM_INF), 0);
   cv::drawChessboardCorners(expected, {8, 6}, corners, true);
   // The inset scales 640 pixels down to 500. All six connecting strokes
-  // need a solid core with a dark edge and a white dot at each corner.
+  // need a solid core with a dark edge and a black dot at each corner.
   for (int y = 72; y <= 212; y += 28)
   {
     const auto color = complete.at<cv::Vec3b>(y, 205);
@@ -288,7 +288,8 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
       EXPECT_EQ(complete.at<cv::Vec3b>(y + offset, 205), color);
     EXPECT_GT(cv::norm(color, cv::NORM_INF), 240);
     EXPECT_LT(cv::norm(complete.at<cv::Vec3b>(y + 6, 205), cv::NORM_INF), 40);
-    EXPECT_EQ(complete.at<cv::Vec3b>(y, 190), cv::Vec3b(255, 255, 255));
+    for (int x = 190; x <= 400; x += 30)
+      EXPECT_EQ(complete.at<cv::Vec3b>(y, x), cv::Vec3b(0, 0, 0));
   }
   // No colored return stroke through the gap between adjacent rows.
   for (int y = 86; y < 212; y += 28)
@@ -321,6 +322,8 @@ TEST(TrainOverlay, ProjectedCheckerboardRowsStaySeparate)
     {
       EXPECT_GT(cv::norm(marked.at<cv::Vec3b>(y, 320), plain.at<cv::Vec3b>(y, 320), cv::NORM_INF),
                 80.);
+      for (int x = 180; x <= 460; x += 40)
+        EXPECT_LT(cv::norm(marked.at<cv::Vec3b>(y, x), cv::NORM_INF), 20.);
       if (y < 340)
         EXPECT_EQ(cv::norm(marked.row(y + 20), plain.row(y + 20), cv::NORM_INF), 0.);
     }

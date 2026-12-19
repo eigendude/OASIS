@@ -195,9 +195,12 @@ void DrawHallwayCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
   {
     const auto& color = colors[i / (cols - 1)];
     if (i % (cols - 1))
-      cv::line(image, corners[i - 1], corners[i], color, 2, cv::LINE_AA);
+      cv::line(image, corners[i - 1], corners[i], color, 4, cv::LINE_AA);
     cv::circle(image, corners[i], 5, color, cv::FILLED, cv::LINE_AA);
   }
+  // Keep the centers visible when the texture is reduced to a few pixels per cell.
+  for (const auto& point : corners)
+    cv::circle(image, point, 2, cv::Scalar::all(0), cv::FILLED, cv::LINE_AA);
 }
 
 // Draw opaque strokes with a dark edge over both black and white cells.
@@ -212,7 +215,7 @@ void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
   const cv::Scalar ink(12, 10, 10);
 
   // A side view compresses the columns much more than the rows. Limit
-  // the stroke by row separation, and omit white centers that would merge.
+  // the stroke by row separation and the black dots by column separation.
   const auto across = corners[count - 1] - corners[0];
   const double span = cv::norm(across);
   if (span < 1)
@@ -232,9 +235,12 @@ void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
       cv::circle(image, corners[i], radius + pad, color, cv::FILLED, cv::LINE_AA);
     }
   }
-  if (distinct && radius >= 5)
+  // Use subpixel radii for the narrow, oblique view from Falcon.
+  const double dot = std::min(.4 * radius, .20 * span / (count - 1));
+  if (dot >= .5)
     for (const auto& point : corners)
-      cv::circle(image, point, 2, cv::Scalar::all(255), cv::FILLED, cv::LINE_AA);
+      cv::circle(image, point * 16, cvRound(16 * dot), cv::Scalar::all(0), cv::FILLED, cv::LINE_AA,
+                 4);
 }
 } // namespace
 
