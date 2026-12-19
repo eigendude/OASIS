@@ -24,6 +24,7 @@ from oasis_perception.train.registration import project
 from oasis_perception.train.renderer import CarRenderer
 from oasis_perception.train.renderer import draw_person
 from oasis_perception.train.renderer import draw_tags
+from oasis_perception.train.station import Station
 from oasis_perception.train.timing import Consensus
 from oasis_perception.train.track import Track
 from oasis_perception.train.track import View
@@ -130,6 +131,73 @@ def test_reject_blank_and_stripe_only_station() -> None:
     blank[:h, 90 : 90 + w] = survey.side
     car = survey.locate(blank)
     assert car is not None and car == 10.0
+
+
+def station_frame(
+    survey: Registration, rail: Track, travel: float, panel: np.ndarray
+) -> np.ndarray:
+    """Trace raw pixel rays to the near wall in the boxcar frame."""
+    y, x = np.mgrid[180:394, 0:640]
+    pixels: np.ndarray = np.column_stack((x.ravel(), y.ravel())).astype(float)
+    rays: np.ndarray = cv.undistortPoints(
+        pixels, survey.station_k, survey.station_d
+    ).reshape(-1, 2)
+    pose: np.ndarray = rail.poses(np.array([rail.along[1] + travel]))[0]
+    camera: np.ndarray = np.linalg.inv(survey.station @ pose)
+    direction: np.ndarray = (
+        np.column_stack((rays, np.ones(len(rays)))) @ camera[:3, :3].T
+    )
+    # Side at Y = 16 mm. Reference starts at X = 157, Z = 118 mm at 2 px/mm.
+    wall: np.ndarray = (
+        camera[:3, 3] + direction * (16 - camera[1, 3]) / direction[:, 1:2]
+    )
+    uv: np.ndarray = (np.array([157, 118]) - wall[:, [0, 2]]) * 2
+    frame: np.ndarray = np.full((480, 640), 12, np.uint8)
+    frame[180:394] = cv.remap(
+        panel,
+        uv.reshape(*x.shape, 2).astype(np.float32),
+        None,
+        cv.INTER_LINEAR,
+        borderValue=12,
+    )
+    return frame
+
+
+def test_station_clipped_side_at_either_edge() -> None:
+    survey: Registration = rig()
+    rail: Track = track()
+    station: Station = Station(rail, survey)
+    # The right edge wraps behind J0. Only about 14% of the measured
+    # side fits in the two most distant exposures.
+    for travel in (-242, -199, -128, -80, -58, 44, 64, 120, 181, 208):
+        frame: np.ndarray = station_frame(survey, rail, travel, survey.side)
+        found: Fix | None = station.locate(frame)
+        assert found is not None
+        assert 0 <= found.s < rail.length
+        assert abs(rail.delta(found.s, rail.along[1] + travel)) <= 2
+        assert found.sigma > 0.7
+    full: Fix | None = station.locate(station_frame(survey, rail, 0, survey.side))
+    assert full is not None and full.sigma == 0.7
+    assert abs(full.s - rail.along[1]) <= 1
+
+
+def test_station_rejects_stripes_slivers_and_competing_edges() -> None:
+    survey: Registration = rig()
+    rail: Track = track()
+    station: Station = Station(rail, survey)
+    stripes: np.ndarray = np.broadcast_to(
+        survey.side.mean(1, keepdims=True).astype(np.uint8), survey.side.shape
+    )
+    for travel in (-224, 180, 208):
+        assert station.locate(station_frame(survey, rail, travel, stripes)) is None
+    for travel in (-260, 228):
+        assert station.locate(station_frame(survey, rail, travel, survey.side)) is None
+    left: np.ndarray = station_frame(survey, rail, 180, survey.side)
+    right: np.ndarray = station_frame(survey, rail, -200, survey.side)
+    left[:, 320:] = right[:, 320:]
+    assert station.locate(left) is None
+    assert station.locate(np.zeros_like(left)) is None
+    assert station.locate(right[:, :600]) is None
 
 
 def test_falcon_rejects_missing_car_and_draws_all_layers() -> None:

@@ -108,7 +108,9 @@ class Registration:
             self.station_d: np.ndarray = survey["station_d"]
             e: np.ndarray = survey["station"]
         self.station: np.ndarray = e
-        # Only search where the entire car side fits in the Station view
+        # Side coordinates in mm, in the same pixel order as the reference
+        self.side_xyz: np.ndarray = _grid(True, 0).reshape(*self.side.shape, 3)
+        # High-resolution search where the full side fits near J1
         self.margin: int = 55
         self.side_uv: np.ndarray = cv.projectPoints(
             _grid(True, self.margin),

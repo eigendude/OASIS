@@ -29,6 +29,7 @@ from oasis_perception.train.flow import Flow
 from oasis_perception.train.panels import Panels
 from oasis_perception.train.registration import Registration
 from oasis_perception.train.registration import camera_pose
+from oasis_perception.train.station import Station
 from oasis_perception.train.timing import Consensus
 from oasis_perception.train.track import Track
 from oasis_perception.train.track import View
@@ -62,9 +63,7 @@ class TrainObserver(Node):
         self.track: Track = Track(share / "config/track.npz")
         self.gate: Consensus = Consensus(self.track)
         self.panels: Panels = Panels(self.track, self.rig)
-        self.station: View = View(
-            self.rig.station, self.rig.station_k, self.rig.station_d
-        )
+        self.station: Station = Station(self.track, self.rig)
         self.flow: dict[str, Flow] = {
             name: Flow(self.track) for name in ("station", "hallway", "falcon")
         }
@@ -155,7 +154,7 @@ class TrainObserver(Node):
         frame: CompressedImage = frames.pop(t)
         info: CameraInfo = infos.pop(t)
         station: bool = name == "station"
-        view: View = self.station
+        view: View = self.station.view
         if not station:
             # Rectified mono corners and raw color share an optical frame
             # and timestamp. Raw lens distortion belongs only in the scan.
@@ -206,10 +205,7 @@ class TrainObserver(Node):
             ):
                 image: np.ndarray = decode_jpeg(bytes(frame.data), frame.format, shape)
                 if station:
-                    travel = self.rig.locate(image[:, :, 2])
-                    if travel is not None:
-                        # Station red panel has a 0.5 mm sampling pitch
-                        fix = Fix(float(self.track.along[1]) + travel, 0.7)
+                    fix = self.station.locate(image[:, :, 2])
                 else:
                     fix = self.panels.locate(image)
                 if fix is not None:

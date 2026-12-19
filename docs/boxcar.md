@@ -168,7 +168,15 @@ distorted color grid. The Viridis renderer uses the rectified pinhole grid.
 A missing camera fix cannot initiate a new Hallway detection.
 
 Hallway searches the full loop for the upper and lower yellow walls
-and the dark stripe. Station independently searches its short straight.
+and the dark stripe. Station first matches the complete side near J1.
+If that fails or reaches the limit of the central crop, it projects the side
+onto the raw image at 2 mm intervals along the surveyed track, including the
+curve before J0. Each hypothesis scores only the visible part of the panel
+and needs at least one eighth of it. A separate check removes the stripes
+to verify the grab rails and doors. Ambiguous peaks are rejected. The
+estimated standard deviation is 0.7 mm for the central match and 2 mm
+divided by the square root of the visible fraction for the wider search.
+
 A candidate restricts Falcon's search to the projected body. Falcon
 requires a visible stripe and panels or the calibrated end markings.
 A bounded residual shift of up to 20 pixels per axis corrects the mesh
