@@ -196,6 +196,9 @@ apply() {
         verify "$unit" "$release" camera oasis-depends-lyrical/install/lib/libcamera_component.so;;
       "$telemetry")
         health "$release" telemetry
+        if grep -q '^CPUWeight=' "$release/90-station.conf"; then
+          systemctl show "$unit" -p CPUWeight | grep -Fx -f "$release/90-station.conf"
+        fi
         verify "$unit" "$release" oasis_drivers_py/system_monitor
         verify "$unit" "$release" meter oasis-lyrical/install/lib/libacs37800_power_meter_component.so;;
     esac

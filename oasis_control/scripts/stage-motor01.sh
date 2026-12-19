@@ -83,6 +83,9 @@ RestartSec=3s
 Environment=OASIS_ENV=$dest/bridge.bash
 EOF
 cp 90-station.conf 90-camera.conf
+# Protect the two 10 Hz feeder reads from competing system services.
+# This is a relative share, with no reservation or real-time scheduling
+echo CPUWeight=800 >> 90-station.conf
 cat >> 90-camera.conf <<EOF
 NotifyAccess=all
 WatchdogSec=45s
