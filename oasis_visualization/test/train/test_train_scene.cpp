@@ -335,3 +335,28 @@ TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
     EXPECT_EQ(cv::norm(marked, fixed, cv::NORM_INF), 0);
   }
 }
+
+TEST(TrainOverlay, ObliqueViewKeepsBothLampFacesInFrontOfCabinet)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  SetCar(reply, scene, Observation(1, .128));
+  // Look along the instrument wall from the red end, with the rightmost
+  // lamp farther from the camera than the centre of the underlying brick.
+  const cv::Affine3d fromCar(cv::Matx33d(.8, -.6, 0, 0, 0, -1, .6, .8, 0),
+                             cv::Vec3d(-.0632, .072, .30));
+  reply.falcon_valid = true;
+  reply.falcon = Distribution(Transform(reply.boxcar) * fromCar.inv(), cv::Matx33d::zeros(), 0.);
+  Overlay renderer(Overlay::View::Falcon);
+  cv::Mat frame(1080, 1920, CV_8UC3, cv::Scalar::all(24));
+  renderer.Draw(frame, &reply, nullptr, 1.);
+  const auto lamp = [&](double x)
+  {
+    const cv::Point pixel = Lens{scene.falconK}.Project(fromCar * cv::Vec3d(x, -.0189, .0576));
+    return frame.at<cv::Vec3b>(pixel);
+  };
+  const auto red = lamp(.123), green = lamp(.147);
+  EXPECT_GT(red[2], 3 * red[1]);
+  EXPECT_GT(green[1], 3 * green[2]);
+  EXPECT_GT(green[1], 85);
+}

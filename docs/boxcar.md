@@ -97,6 +97,30 @@ maps only the 6 by 6 payload into each measured 8 by 8 black square.
 The turquoise stroke is outside the original ink. The OpenCV bitmap
 needs a half-turn for the detector's decoded corner order.
 
+### Exterior model
+
+[The mesh generator](../oasis_perception_py/oasis_perception/train/model.py)
+uses the four December 18 reference views. The 20 by 4 stud body spans
+X = −1 to 159 mm. The deck has 24 by 6 studs. The two double doors and
+lattice fences sit one stud toward the emblem end. The motor wheels sit
+under the red grilles. The shorter sprung bogie sits under the large
+emblem. The two gray bars face Station (+Y). Four yellow louver panels
+and the meter between red and green lenses face the opposite way (−Y).
+The roof has 6, 8 and 6 stud sections, with four pipes under a raised
+4 by 4 plate and a lifting eye open along Y.
+
+The 8 mm pitch and 3.2 mm plate height set the scale. The deck height
+uses the observed lower wall and five plates below it. Axle spacing
+beyond the rear contact, couplers, relief, markings and curved profiles
+are estimates from the photos. Hidden internals are omitted. The visual
+wheel centres are independent of the 160 mm chord used for tracking.
+
+Both renderers take the nearest surface at four samples per pixel.
+Check the far lamp at an oblique angle to catch accidental occlusion by
+the cabinet. For a mesh-only update, preserve the other scene matrices.
+The [model tests](../oasis_perception_py/test/test_boxcar_model.py) compare
+the native scene with the Python faces after unit conversion.
+
 ### Closed route and visibility
 
 The December 18 route in `config/track.npz` uses the 78 pieces in

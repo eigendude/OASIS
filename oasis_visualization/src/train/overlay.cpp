@@ -28,6 +28,55 @@ double Distance(const Quad& a, const Quad& b)
     distance = std::max(distance, cv::norm(a[j] - b[j]));
   return distance;
 }
+
+// Scan a convex face at twice the display resolution. Interpolating reciprocal
+// depth across the projected edges keeps a shallow fixture in front of its
+// wall even when the centre of the wall is closer than the fixture.
+void RasterFace(cv::Mat& layer, cv::Mat& depth, const cv::Vec3f* points, int count, cv::Vec3b color)
+{
+  float low = points[0][1], high = low;
+  for (int i = 1; i < count; ++i)
+  {
+    low = std::min(low, points[i][1]);
+    high = std::max(high, points[i][1]);
+  }
+  const int bottom = std::min(layer.rows, cvCeil(high));
+  for (int y = std::max(0, cvCeil(low)); y < bottom; ++y)
+  {
+    cv::Vec3f left{}, right{};
+    bool first = true;
+    for (int i = 0, j = count - 1; i < count; j = i++)
+    {
+      const auto& a = points[j];
+      const auto& b = points[i];
+      // Half-open intervals count a shared vertex exactly once
+      if ((a[1] > y) == (b[1] > y))
+        continue;
+      const auto hit = a + (b - a) * ((y - a[1]) / (b[1] - a[1]));
+      if (first || hit[0] < left[0])
+        left = hit;
+      if (first || hit[0] > right[0])
+        right = hit;
+      first = false;
+    }
+    const int x0 = std::max(0, cvCeil(left[0]));
+    const int x1 = std::min(layer.cols, cvCeil(right[0]));
+    if (x0 >= x1)
+      continue;
+    const float slope = (right[2] - left[2]) / (right[0] - left[0]);
+    auto* row = layer.ptr<cv::Vec3b>(y);
+    auto* nearest = depth.ptr<float>(y);
+    for (int x = x0; x < x1; ++x)
+    {
+      const float inverse = left[2] + slope * (x - left[0]);
+      if (inverse > nearest[x])
+      {
+        nearest[x] = inverse;
+        row[x] = color;
+      }
+    }
+  }
+}
 } // namespace
 
 void Overlay::Draw(cv::Mat& image,
@@ -153,7 +202,7 @@ void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const Lens& lens
   if (origin[2] < .15)
     return;
   std::vector<cv::Vec3d> xyz;
-  std::vector<cv::Point> uv;
+  std::vector<cv::Point2f> uv;
   xyz.reserve(m_scene.vertices.rows);
   uv.reserve(m_scene.vertices.rows);
   for (int i = 0; i < m_scene.vertices.rows; ++i)
@@ -174,15 +223,18 @@ void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const Lens& lens
   bounds &= cv::Rect(0, 0, image.cols, image.rows);
   if (bounds.empty())
     return;
-  for (auto& p : uv)
-    p -= bounds.tl();
-  struct Face
+  cv::Mat roi = image(bounds);
+  cv::Mat samples;
+  cv::resize(roi, samples, {}, 2, 2, cv::INTER_NEAREST);
+  cv::Mat depth = cv::Mat::zeros(samples.size(), CV_32F);
+  std::vector<cv::Vec3f> projected;
+  projected.reserve(uv.size());
+  for (size_t i = 0; i < uv.size(); ++i)
   {
-    int start, count;
-    double depth;
-    cv::Scalar color;
-  };
-  std::vector<Face> faces;
+    // Sample centres straddle each integer camera pixel by a quarter pixel
+    projected.emplace_back(2 * (uv[i].x - bounds.x) + .5f, 2 * (uv[i].y - bounds.y) + .5f,
+                           static_cast<float>(1. / xyz[i][2]));
+  }
   const cv::Vec3d light(-.27, -.15, -.20);
   int start = 0;
   for (int i = 0; i < m_scene.faces.rows; ++i)
@@ -192,27 +244,16 @@ void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const Lens& lens
     const auto n = cv::normalize((xyz[start + 1] - a).cross(xyz[start + 2] - a));
     if (n.dot(a) < 0)
     {
-      double z = 0;
-      for (int j = 0; j < f[0]; ++j)
-        z += xyz[start + j][2];
-      // Lift the ambient floor while retaining side and roof shading
-      const double shade = std::clamp(1.02 + .65 * n.dot(light), .85, 1.26);
-      faces.push_back(
-          {start, f[0], z / f[0], cv::Scalar(f[1] * shade, f[2] * shade, f[3] * shade)});
+      const double shade = std::clamp(.91 + .8 * n.dot(light), .68, 1.22);
+      const cv::Vec3b color = cv::Vec3d(f[1], f[2], f[3]) * shade;
+      RasterFace(samples, depth, projected.data() + start, f[0], color);
     }
     start += f[0];
   }
-  std::sort(faces.begin(), faces.end(),
-            [](const auto& a, const auto& b) { return a.depth > b.depth; });
-  cv::Mat roi = image(bounds);
-  cv::Mat layer = roi.clone();
-  cv::Mat silhouette = cv::Mat::zeros(bounds.size(), CV_8U);
-  for (const auto& f : faces)
-  {
-    const auto* points = uv.data() + f.start;
-    cv::fillConvexPoly(layer, points, f.count, f.color, cv::LINE_AA);
-    cv::fillConvexPoly(silhouette, points, f.count, 255);
-  }
+  cv::Mat layer, coverage;
+  cv::resize(samples, layer, roi.size(), 0, 0, cv::INTER_AREA);
+  cv::resize(depth, coverage, roi.size(), 0, 0, cv::INTER_AREA);
+  cv::Mat silhouette = coverage > 0;
   // Dilate the exact mesh coverage, including recesses between wheels.
   // Composite the brighter body over the video with a fully opaque rim.
   static const cv::Mat brush =

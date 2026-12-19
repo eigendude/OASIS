@@ -125,6 +125,57 @@ def draw_tags(image: np.ndarray, detections: dict[int, np.ndarray]) -> None:
             )
 
 
+def _spans(
+    start: np.ndarray, stop: np.ndarray, limit: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Expand half-open scan intervals into segment indices and pixel indices."""
+    low: np.ndarray = np.clip(np.ceil(start), 0, limit).astype(int)
+    lengths: np.ndarray = np.maximum(
+        0, np.clip(np.ceil(stop), 0, limit).astype(int) - low
+    )
+    segment: np.ndarray = np.repeat(np.arange(len(low)), lengths)
+    origin: np.ndarray = low + lengths - np.cumsum(lengths)
+    return segment, np.arange(len(segment)) + origin[segment]
+
+
+def _raster(
+    image: np.ndarray,
+    projected: np.ndarray,
+    offset: np.ndarray,
+    visible: np.ndarray,
+    colors: np.ndarray,
+) -> np.ndarray:
+    """Interpolate inverse depth across each convex face, nearest sample wins."""
+    faces: np.ndarray = np.repeat(np.arange(len(visible)), np.diff(offset))
+    previous: np.ndarray = np.arange(len(projected)) - 1
+    previous[offset[:-1]] = offset[1:] - 1
+    end: np.ndarray = np.flatnonzero(visible[faces])
+    start: np.ndarray = previous[end]
+    a: np.ndarray = projected[start]
+    b: np.ndarray = projected[end]
+    edge, y = _spans(
+        np.minimum(a[:, 1], b[:, 1]), np.maximum(a[:, 1], b[:, 1]), image.shape[0]
+    )
+    # Each front-facing polygon crosses a scanline twice. Pair by face and row.
+    delta: np.ndarray = b[edge] - a[edge]
+    hit: np.ndarray = a[edge] + delta * ((y - a[edge, 1]) / delta[:, 1])[:, None]
+    face: np.ndarray = faces[end[edge]]
+    order: np.ndarray = np.lexsort((hit[:, 0], y, face))
+    left: np.ndarray = order[::2]
+    right: np.ndarray = order[1::2]
+    span, x = _spans(hit[left, 0], hit[right, 0], image.shape[1])
+    lo: np.ndarray = left[span]
+    hi: np.ndarray = right[span]
+    alpha: np.ndarray = (x - hit[lo, 0]) / (hit[hi, 0] - hit[lo, 0])
+    inverse: np.ndarray = hit[lo, 2] + alpha * (hit[hi, 2] - hit[lo, 2])
+    depth: np.ndarray = np.zeros(image.shape[:2])
+    row: np.ndarray = y[lo]
+    np.maximum.at(depth, (row, x), inverse)
+    keep: np.ndarray = depth[row, x] == inverse
+    image[row[keep], x[keep]] = colors[face[lo[keep]]]
+    return depth > 0
+
+
 class CarRenderer:
     """Project a translucent mesh so the real car remains visible underneath."""
 
@@ -140,7 +191,7 @@ class CarRenderer:
             return
         uvw: np.ndarray = xyz @ k.T
         uv: np.ndarray = uvw[:, :2] / uvw[:, 2:]
-        # Shade only front faces, far to near. Blend only the projected ROI
+        # Shade front faces and blend only the projected region
         first: np.ndarray = self.offset[:-1]
         normal: np.ndarray = np.cross(
             xyz[first + 1] - xyz[first], xyz[first + 2] - xyz[first]
@@ -148,7 +199,6 @@ class CarRenderer:
         visible: np.ndarray = np.sum(normal * xyz[first], axis=1) < 0
         normal /= np.linalg.norm(normal, axis=1)[:, None]
         light: np.ndarray = 0.69 - 0.27 * normal[:, 1] - 0.15 * normal[:, 2]
-        depth: np.ndarray = np.add.reduceat(xyz[:, 2], first) / np.diff(self.offset)
         low: np.ndarray = np.maximum(0, np.floor(uv.min(0)).astype(int) - 2)
         high: np.ndarray = np.minimum(
             image.shape[1::-1], np.ceil(uv.max(0)).astype(int) + 3
@@ -156,15 +206,19 @@ class CarRenderer:
         if (low >= high).any():
             return
         roi: np.ndarray = image[low[1] : high[1], low[0] : high[0]]
-        layer: np.ndarray = roi.copy()
-        pixels: np.ndarray = np.rint(uv - low).astype(np.int32)
-        for i in np.argsort(-depth):
-            if visible[i]:
-                shade: tuple[float, ...] = tuple(
-                    float(v * light[i]) for v in self.colors[i]
-                )
-                cv.fillConvexPoly(
-                    layer, pixels[first[i] : self.offset[i + 1]], shade, cv.LINE_AA
-                )
+        layer: np.ndarray = cv.resize(
+            roi, None, fx=2, fy=2, interpolation=cv.INTER_NEAREST
+        )
+        # Two samples per axis centred on the original camera pixel
+        projected: np.ndarray = np.column_stack((2 * (uv - low) + 0.5, 1 / xyz[:, 2]))
+        colors: np.ndarray = np.clip(np.asarray(self.colors) * light[:, None], 0, 255)
+        mask: np.ndarray = _raster(layer, projected, self.offset, visible, colors)
+        coverage: np.ndarray = (
+            mask.reshape(roi.shape[0], 2, roi.shape[1], 2)
+            .any(axis=(1, 3))
+            .astype(np.uint8)
+        )
+        layer = cv.resize(layer, roi.shape[1::-1], interpolation=cv.INTER_AREA)
         cv.addWeighted(layer, 0.62, roi, 0.38, 0, roi)
-        cv.polylines(roi, [cv.convexHull(pixels)], True, (255, 245, 90), 1, cv.LINE_AA)
+        rim: np.ndarray = cv.dilate(coverage, np.ones((3, 3), np.uint8)) - coverage
+        roi[rim != 0] = (255, 245, 90)
