@@ -82,28 +82,22 @@ the isolated inspection. FF1/FF2 are configured on D8/D7.
 
 ### Minimum common protection
 
-First trace any existing protection and test with a protected dummy load.
-If absent, use **one** independently actuated, normally off, DC-rated
-interrupt in the common adapter feed before V+. Require a verifiable open
-state, local emergency trip, independent current/time limit and a latched
-inhibit on fault or loss of enable. Include an independent maximum on-time
-or output discrepancy trip that still works with plausible current and
-stuck demand. Do not permit automatic restart when power returns. A relay
-driven only by the same control process leaves that failure uncovered.
-Coordinate fault protection with the weakest wire, contact and meter even
-if either branch carries all current. Check the trip's own failure modes
-including welded contacts. A supply-side PWM current can understate
-motor current during recirculation.
+A single working interruption upstream of the split can remove both
+feeds. Verify that it still works with stuck PWM or a failed bridge,
+including plausible current, the longest capacitor discharge, regeneration
+and any auxiliary supply path. With a bounded load check residual drive
+at both ends and confirm no unexpected restart on restoration. Compare
+normal braking with the longer possible coast after removal. Either branch
+can take the full load. Check the weakest wire, contact and meter. Supply
+current during PWM can understate motor current during recirculation.
 
-An input break works only if **both** injections lose drive inside the
-measured bound, including capacitor discharge, generation, bypass paths
-and the worst loaded state. Test ordinary brake and loss of drive separately.
-Allow for **coast** after opening. If decay is too slow or a path remains,
-remove the bypass or evaluate one ganged two-pole disconnect across the
-two switched conductors **before the split**, rated for switching inductive
-DC with transient control. Check stored energy and stopping again. Separate
-remote devices are justified only by an actual unbroken source path. No
-component rating or stop time follows from the photos.
+For an attended timed check, a reachable independent common source
+control would need a measured bound including recognition, action and
+decay. For unattended running the existing protection would have to act
+automatically in time. The owner reports B within reach and no independent
+switched outlet within reach. The contacts support de-energized separation.
+Neither that procedure nor a delivered B proves either interruption bound.
+No second device at the far end follows from the wiring.
 
 ## Supply investigation
 
@@ -117,7 +111,10 @@ At 1023 the old display simply computed 5 × 36.45 / 9.83 × 0.9781 =
 v25 preserves raw scans, publishes invalid supply and spread as NaN at
 full scale and restarts the estimator on a usable sample.
 
-The owner previously reported a failed R2 joint. An open return can pull
+The owner confirmed an unsoldered A0 resistor on 18 December. Earlier
+records implicate R2. All 2,311 independent A0 reports in `lab26/pad.jsonl`
+were full scale. Opening both LEGO connections leaves the divider upstream
+of the disconnection if it is wired to VIN. An open return can pull
 the tap toward VIN and endanger the input. With power removed verify
 continuity to Uno ground, R1, R2, junction and channel. Check VIN and
 polarity separately with a meter. With the ADC isolated verify divider

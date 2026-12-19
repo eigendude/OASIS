@@ -55,6 +55,10 @@ phase, reason and evidence before claiming completion.
 | park | Approach with the measured braking profile and verify the rear within the goal band at rest on measured zero. |
 | study | Score steady pairs, select the next admitted setting, separate and repeat the fastest, take the descending reference, then verify park. |
 
+For a first attended measurement, `check SECONDS --supervised --preview`
+uses [the timed check requirements](motor01-commissioning.md#first-bounded-check).
+An explicit duration and independent manual stop evidence are required.
+
 ### Circuit and park
 
 The [centerline](../oasis_control/oasis_control/train/track.py) starts at J00
@@ -98,6 +102,25 @@ the speed floor. This is the latest supported time to start slowing.
 Without a row, keep the four-response-time allowance and geometric
 reserve. Bound remaining slow travel against the approach budget.
 A zero-only check or a cruise lap cannot qualify a crawl.
+
+The [planner](../oasis_control/oasis_control/train/commission.py) uses
+the same final cruise as the running controller. A pair needs an anchor
+return and two complete intervals, each budgeted at the qualified slow
+bound. The final cruise must cover delayed scoring (extended history,
+bracket span and one decision). It runs concurrently with processing.
+Convert the rest of the slowest return to time at crawl using the speed
+ratio and check it against `approach_budget`. A parked lap instead slows
+on its last requested return. Both plans include acquisition, launch and
+settling, zero response, verified rest and shutdown reserve. Budget
+transients at the current cap and sustained travel at the warning level.
+Live peaks and missing feedback still consume the exposure allowance.
+
+Recheck with elapsed time and actual debit before launch. A powered
+retry must also afford a blind return at the applicable duty, a new
+breakaway and the shutdown tail. With no qualified retry budget the pair
+can start once. This does not prevent recovery before first dispatch.
+Missing optional audio leaves an evidence gap. Only `accelerate` waits
+for verified audio pre-trigger.
 
 The shared parking controller predicts
 from exposure time with the intervening drive history and measured
@@ -309,7 +332,7 @@ and [validation results](train-lab-validation.md).
 | `circuit[count] = [minimum, maximum, delay]` in seconds | Lap only | Include standing start and rolling return, maximum under twice minimum. Validate delivery bound and clear overrun. |
 | `position[count]` with `delay`, `loss`, `max_speed`, `visible_to`, `clear_to`, `tolerance`, `acceleration`, `drift`, `brake`, `coast_spread`, `verify` | Move or accelerate | Measure rear limits in mm, speed in mm/s, relative drift and time constants in seconds. Revalidate after layout or load changes. |
 | `speeds`, `acceleration`, `drift` and `parking` including approach, crawl, brake, spread, goal, tolerance, verification, approach duration and through permission | Lap, park, pair and study | Measure loaded rolling and stopping distribution. Synthetic crawl 38 has no physical qualification. |
-| `loaded`, `retry_budget` and `ladder` rows of count, minimum and maximum seconds, peak A margin | Pair and study | Qualify each drive and recovery. Optical accuracy and electrical coverage govern individual scores. |
+| `ladder` rows of count, minimum and maximum seconds, peak A margin | Pair and study | A pair needs the 59 row. Only a study requires explicit `loaded` and `retry_budget`. A pair defaults to its launch drive with powered retries disabled. |
 | Audio clock, calibration and trace completeness | Analysis, plus pre-trigger for acceleration | Check per session. Correct late evidence separately. |
 
 For another experiment choose the observations needed on each live tick,

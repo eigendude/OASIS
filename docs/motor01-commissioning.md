@@ -1,13 +1,40 @@
 # Station commissioning for motors 01 through 09
 
 Use [the operating commands](train-control.md) and [validation results](train-lab-validation.md).
-The v25 software uses the signed same-scan A3/A4 difference, both
+The v26 software uses the signed same-scan A3/A4 difference, both
 feeders, the Station camera and optional synchronized native microphone.
 A missing setting, missing calibration and a measured fault are distinct.
 
 ## Live admission on 18 December
 
-No new powered attempt. The rear was visible at +66.75 mm at
+**Motor 01 with yellow boxcar, owner identification.** During the v25
+`observe` recording, manual demand reached 2.069 V (inferred request
+43, applied count unknown). At 18:06:04.715 PST the filtered A4−A3
+reading peaked at +1.599 V. The nearest paired scan at .721 read
+132.2 mA Station and 101.7 mA far. The first subsequent scan within
+the zero band was at .916. The native microphone's median PWM-band
+level rose from −95.2 to −45.7 dBFS. The registered rear spanned
++66.75 to +67.49 mm across 3,000 exposures. No resolved movement or
++40 mm crossing. These observations cannot distinguish lost contact,
+insufficient drive or a loaded stall. No automatic launch or park.
+
+The owner reported both LEGO feeders disconnected, an unsoldered A0
+resistor and a protected route. Connection state during individual pulses
+is unknown. The last neutral B input and latch publications were at
+18:06:18.112 and .151 PST, after return to zero. The 39.445 ms difference
+includes clock uncertainty. It measures neither reaction time nor loaded
+stopping time. B remained latched through replacement. No independent
+common power-off control within reach was identified. See [failure modes](station-traction.md#failure-modes-and-existing-coverage).
+
+Station retains `observed-1797645916203326679.json` separately in the
+equipment directory and `01/`. These record observations only. Account
+for the two manual bursts in the trace and two earlier journal bursts
+when establishing the next initial thermal condition. Actual winding
+exposure is unknown. No limits, debit or permission were inferred.
+
+### Earlier passive surveys
+
+The rear was visible at +66.75 mm at
 17:08:45.358 PST (v22). The v23 recording starts on a clear grid at
 17:14:34.825. The independent v24 survey also shows empty rails.
 During the v24 combined workload, 3,416 clear observations were followed
@@ -48,7 +75,7 @@ electrical zero establishes isolation. No actual readmission was proven.
 ## Three levels of qualification
 
 1. **Station, shared by 01–09.** Bind the unchanged equipment, supply
-   measurement, signed voltage and both feeder scales, independent trip,
+   measurement, signed voltage and both feeder scales, applicable stop,
    loss through output decay, takeover and physical containment to the
    [installation tests](station-traction.md). Renew the affected evidence
    after changes. Reuse references for the rest. Relative registration
@@ -66,7 +93,7 @@ electrical zero establishes isolation. No actual readmission was proven.
    visible stopping room. A parked circuit adds calibrated +70 mm return,
    non-aliasing time bounds, measured approach, stable through drive,
    coast scatter and a goal that admits another departure. A pair adds
-   the loaded 59 row, margin, recovery budget and three settled +40 mm
+   the loaded 59 row, margin, any qualified retry and three settled +40 mm
    crossings. Budget the parking approach separately. A study adds the
    tested ladder, repeat and descent. No higher setting gates the pair.
 
@@ -117,7 +144,10 @@ conversion to winding RMS, electrical energy or winding temperature.
 Recovery duty² seconds are a separate effort bound.
 
 The reservation is a conservative debit, distinct from measured exposure.
-There is no refund on interruption. Unknown cooling gives no automatic
+Only the same owner can restore the exact prior record on pre-ownership
+expiry or normal termination with no positive dispatch. It first matches
+the debit on disk. Ambiguous delivery, takeover and owner loss retain it.
+Unknown cooling gives no automatic
 replenishment. Full cooling is timed from the
 latest reserved end on the same monotonic boot, or from boot after a
 host restart. A shorter later reservation cannot shorten the previous
@@ -127,6 +157,17 @@ clearance. Keep independent protection effective throughout. No archived
 result, preview or software reload grants clearance.
 
 ### First bounded check
+
+`check SECONDS --supervised --preview` evaluates a timed check for an
+attending person with a tested independent common stop. Only this check
+can substitute `manual_cutoff` evidence and `manual_loss_seconds` for
+the automatic `cutoff` and verified `takeover` references. Include
+intervention and decay in that time. Reserve the longest of this bound,
+`loss_seconds` and the software reserve. Keep all other checks, including
+fresh clearance, no latch, measured limits, stopping room and a neutral
+pad. The flag records no continuing attendance. A protected check
+can establish motion and current response before qualifying moving
+handoff. A lap or pair cannot use this exception.
 
 The [partial request](motor01-check.partial.json) documents the Motor 01
 candidate. `motor01 check --preview --profile PATH` never acquires the
@@ -146,7 +187,7 @@ consist. In particular the lower count cannot be assumed to climb.
 
 | Field | Evidence, use and smallest remaining check |
 |---|---|
-| `mode`, `motor` | `check`, requested 01. Verify fitted motor and consist identity before clearance. The panel alone does not encode either. |
+| `mode`, `motor` | `check`, owner confirms 01 and yellow boxcar. Bind to that consist and recheck if changed. The panel alone does not encode either. |
 | `start`, `counts`, `roll` | One request at 46, no taper. All 19 historical 2.20 V targets map to this count. A protected shot must measure actual first motion and sustained travel. |
 | `max_volts` | 2.214 V is the lowest configured ceiling allowing the bin-center request for 46. Confirm rail polarity, gain and cutoff with a reference on a bounded load. This software ceiling cannot limit pulse voltage or certify a safe supply. |
 | `breakaway` | Candidate performance deadline 2.65 s, rounding the longest observed forward confirmation up to a 50 ms tick. Timing begins at response in the controller. Measure the direct step to two advances within independent protection. Shorten or omit the test if safe time is less. |
@@ -274,17 +315,21 @@ There is no acoustic latency calibration or view of the whole route.
 ### First unresolved physical boundary
 
 The first powered check lacks a verified safe load and exposure envelope
-and route clearance. A bounded supply or known protected load can support
+and independent interruption. A bounded supply or known protected load can support
 the first response measurement without requiring completed lap data.
 The actual adapter label, pegged A0, quiet feeder medians and host
 CPU temperature cannot bound winding heating in a jam. The observed
 feeder ranges overlap in motion and at rest. Off-camera, a normal-looking
 current does not rule out a stalled train. A jam must be safe through
 the longest permitted blind interval or independently detected and cut
-off. Verify the existing protection first. If it cannot interrupt both
-paths on a stuck driver, the minimum added function is a fail-inactive
-disconnect with verifiable state covering both feeds. See [one common interrupt](station-traction.md#minimum-common-protection). A time/load envelope
-plus effective protection can avoid permanent temperature instrumentation.
+off. The owner's acceptance of **3 foot failure** does not bound heating
+or the electrical consequences of an open divider. A3/A4 remain useful
+for analysis. Excluding A0 from software cannot protect the Uno input.
+Repair and verify the [divider](station-traction.md#supply-investigation)
+with traction and affected logic supplies isolated for the repair. A
+separately verified safe input and supply would permit excluding A0.
+The [existing stop paths](station-traction.md#minimum-common-protection)
+have no verified independent interruption bound for this installation.
 
 ## Short commissioning sequence
 
@@ -351,17 +396,17 @@ The release fixes ROS prefix order and checks imports and calibration.
 A relocated colcon setup previously added the same base via an extra
 build path. Checksums cover the install, launchers, unit overrides, PyAV
 and calibration. Check that the selected release matches the source.
-Control uses v25 and telemetry v22, with idle fallbacks v24 and v12
+Control uses v26 and telemetry v22, with idle fallbacks v25 and v12
 respectively. The independent camera runs v13 and bridge v12. Keep
 fallback operation idle. Control v19 predates persistent exposure.
 
 ```sh
 base="$HOME/.local/state/oasis/motor01-commission"
 run="$HOME/.local/state/oasis/motor01"
-scripts="$base/lab25/src/oasis_tooling/scripts/station"
-stage="$base/lab25/src/oasis_control/scripts/stage-motor01.sh"
-release="$base/stage/v25"
-fallback="$base/stage/v24"
+scripts="$base/lab26/src/oasis_tooling/scripts/station"
+stage="$base/lab26/src/oasis_control/scripts/stage-motor01.sh"
+release="$base/stage/v26"
+fallback="$base/stage/v25"
 # For a new deployment, set release to an unused path before building
 ~/.local/bin/oasis-agent-run --emoji 🚉 --label Station --detach station-build \
   "$stage" "$release" "$fallback/cal" "$fallback/av"

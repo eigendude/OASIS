@@ -6,6 +6,86 @@ directory is `~/.local/state/oasis/train-consolidation`. Station's logs,
 source archives and isolated terminal traces remain under
 `~/.local/state/oasis/motor01-commission/{lab,lab17,lab18,stage}`.
 
+## v26 pair admission and Station verification
+
+At `fa0badb8` the supplied parser test accepted all four impossible
+durations (10, 60, 70 and 70.5 s). The 60 s single rejection and 240 s
+pair controls passed. The same file now passes unmodified. With its
+35–45 s synthetic bounds, the completion estimate from dispatch is
+214.408 s and the normal load plan is 82.740 A²s before allowing elapsed
+acquisition. These numbers belong only to the fixture. Permanent tests
+also cover elapsed time, feeder cost, no powered retries, a confirmed
+unused reservation, optional audio loss, the timed supervised check,
+unavailable feedback and repeated gaps. Plain tox without a developer
+import path passed 810 tests with two skips. The earlier archive test
+now imports the local perception package in the control test environment.
+
+### Physical observations and running software
+
+The [manual input record](motor01-commissioning.md#live-admission-on-18-december)
+was captured during `lab26/long` on v25. Under two C++ compilers (86
+compilations), synchronized writes, shared camera and 48 kHz audio, the
+348.28 s trace had 6,829 decisions with no stale electrical snapshots
+or trace gaps. Worst tick, drain, pair age, rail age and camera delay
+were 152.51, 57.66, 179.25, 217.90 and 1,797.83 ms. Maximum pair scan
+to last publication was 115.36 ms. Independent maxima for DDS delivery,
+queue wait and callback work were 86.40, 101.13 and 10.25 ms.
+
+Station installed `3133b769` (control tree `f39e52be3d83`, 413 manifest
+entries) at zero with B latched. Checked the active executable, package
+trees, overrides, overlays, service weights, endpoints, same-scan ADC,
+paired meters and advancing camera. Telemetry v22 retained CPUWeight 800,
+camera v13 and bridge v12 stayed running. Bridge PID 2004336 remained
+the sole communicator with PID 1 retaining tty inode 2162. Control was
+unavailable for 20.46 s from unit stopping to manager initialization.
+No reset, new exposure debit or motion request. All nine previews were
+ineligible. The live endpoint was connected. The latched stop precludes
+authority independently of missing conditions and limits.
+
+The second recording (`lab26/retained`, v26) spans 228.24 s with 74
+compilations. All 4,509 decisions saw B latched, zero demand, zero
+differential and fresh electrical snapshots. No trace gaps. Polling
+advanced 765 feeder and 991 rail snapshots, including one feeder pair
+where the prior value would have expired. The maximum pair and rail
+ages were 190.30 and 167.13 ms. Tick, drain and camera delay peaked
+at 144.22, 57.91 and 1,458.57 ms. Pair scan to publication reached
+67.35 ms. Individual feeder DDS delivery, callback wait and work peaked
+at 53.16, 103.25 and 7.97 ms. These maxima occurred independently.
+No new pad input, unlatched operation or motor thermal limit is inferred.
+The final lap and pair previews remained blocked.
+
+### Isolated tests and synthetic travel
+
+A private loopback DDS and serial fixture exercised lost configuration
+reply, writer loss and restart, recorder termination, stop, takeover,
+missing ADC, B persistence and rejected reacquisition. All 95 positive
+frames matched among 834 PWM frames. Worst decision spacing within
+active bursts was 94.44 ms. Dispatch reached 24.72 ms, decision to test
+terminal 74.03 ms, consecutive positive frames 122.54 ms. A 23.853 s
+gap from the killed writer's final positive frame to zero on restoration
+is downtime. This test cannot measure installed pin decay.
+
+On the original v24 clock (seed 1, offset 3000), two fresh decisions
+straddled a 265.2 ms ADC gap while slowing. Previously the second score
+survived but the controller held at 166.475 s. A timely compatible
+response that loses its continuity window now gets at most one extra
+settling interval to re-establish strict evidence. A new gap cannot
+extend the absolute deadline. No scoring, escalation or 250 ms live
+freshness exemption. The same replay parked at 181.780 s with both
+scores and no extra circuit. On `lab26/long` offsets 0 and 1430 the
+synthetic pairs agreed with closed scoring, parked at 183.140 and
+182.522 s and took 15.072 and 15.641 s to approach. The single parked
+at 62.072 s with 18.637 s approach. On the new v26 clock, seed 0 from
+offset zero completed a simulated pair in 185.059 s and a single in
+60.531 s with approaches of 14.985 and 17.788 s. All finished at simulated
+zero with a feasible next departure and no added circulation. Physical
+crawl and braking remain unknown.
+
+Raw evidence is on Station in `motor01-commission/lab26` and
+`stage/probe26r`. The Mac keeps `~/.local/state/oasis/train-pair`,
+including `final-replay.log`, native audio and the updated property sheet.
+The historical results below describe earlier windows.
+
 ## Installed controller and feedback path, v23–25
 
 These are **passive Station measurements** and **isolated tests**.
