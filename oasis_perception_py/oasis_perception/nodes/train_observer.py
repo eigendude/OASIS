@@ -205,7 +205,7 @@ class TrainObserver(Node):
             ):
                 image: np.ndarray = decode_jpeg(bytes(frame.data), frame.format, shape)
                 if station:
-                    fix = self.station.locate(image[:, :, 2])
+                    fix = self.station.locate(image)
                 else:
                     fix = self.panels.locate(image)
                 if fix is not None:

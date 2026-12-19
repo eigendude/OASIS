@@ -181,6 +181,49 @@ def test_station_clipped_side_at_either_edge() -> None:
     assert abs(full.s - rail.along[1]) <= 1
 
 
+def test_station_height_residual_in_dim_light() -> None:
+    survey: Registration = rig()
+    rail: Track = track()
+    station: Station = Station(rail, survey)
+    rng: np.random.Generator = np.random.default_rng(23)
+    # The right-edge stop put the stripe 4 px above the survey. Near J1
+    # it was 4 px below. Earlier moving passes reached 20 px below.
+    for travel, dy in [(-208, -4), (4, 4), (196, 20), (-236, 14), (170, -9)]:
+        raw: np.ndarray = station_frame(survey, rail, travel, survey.side)
+        shifted: np.ndarray = np.roll(raw, dy, axis=0)
+        assert station.locate(shifted) is not None
+        # Attenuate the red reference to the observed dim range and add
+        # four levels RMS of noise. Green still carries the stripe.
+        image: np.ndarray = shifted[:, :, None] * np.array([0.1, 0.36, 0.42])
+        image = np.clip(image + rng.normal(0, 4, image.shape), 0, 255).astype(np.uint8)
+        found: Fix | None = station.locate(image)
+        assert found is not None
+        assert abs(rail.delta(found.s, rail.along[1] + travel)) <= 2
+        # An empty frame after a good edge cannot inherit a detection
+        assert station.locate(np.zeros_like(image)) is None
+
+
+def test_station_vertical_search_rejects_false_edges() -> None:
+    survey: Registration = rig()
+    rail: Track = track()
+    station: Station = Station(rail, survey)
+    # Two convincing but mutually exclusive ends at different heights
+    left: np.ndarray = np.roll(
+        station_frame(survey, rail, 180, survey.side), 16, axis=0
+    )
+    right: np.ndarray = np.roll(
+        station_frame(survey, rail, -208, survey.side), -4, axis=0
+    )
+    left[:, 320:] = right[:, 320:]
+    assert station.locate(left) is None
+    stripes: np.ndarray = np.broadcast_to(
+        survey.side.mean(1, keepdims=True).astype(np.uint8), survey.side.shape
+    )
+    for travel in (-208, 180):
+        raw: np.ndarray = station_frame(survey, rail, travel, stripes)
+        assert station.locate(np.roll(raw, 12, axis=0)) is None
+
+
 def test_station_rejects_stripes_slivers_and_competing_edges() -> None:
     survey: Registration = rig()
     rail: Track = track()
