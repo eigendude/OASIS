@@ -293,9 +293,8 @@ apply_dependency_patches ros-perception/ffmpeg_encoder_decoder
 # Forward camera JPEGs through the configured compressed transport publisher
 apply_dependency_patches ros-perception/image_transport_plugins compressed_image_transport
 
-# Register both libraries with ament and export libfreenect2's static link flags
+# Register libcec with ament
 apply_dependency_patches depends/libcec
-apply_dependency_patches depends/libfreenect2
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   apply_dependency_patches ros-perception/ffmpeg_encoder_decoder ffmpeg_encoder_decoder/macos

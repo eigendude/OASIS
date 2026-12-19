@@ -10,7 +10,7 @@ repositories:
   # Requires: libturbojpeg0-dev libusb-1.0-0-dev ocl-icd-opencl-dev
   depends/libfreenect2:
     type: git
-    url: https://github.com/OpenKinect/libfreenect2.git
+    url: https://github.com/eigendude/libfreenect2.git
     version: master
   depends/ORB_SLAM_OASIS:
     type: git

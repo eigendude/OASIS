@@ -9,7 +9,7 @@
 
   <url type="website">https://github.com/OpenKinect/libfreenect2</url>
   <url type="bugtracker">https://github.com/OpenKinect/libfreenect2/issues</url>
-  <url type="repository">https://github.com/OpenKinect/libfreenect2.git</url>
+  <url type="repository">https://github.com/eigendude/libfreenect2.git</url>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
