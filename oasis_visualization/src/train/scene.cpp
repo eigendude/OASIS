@@ -34,7 +34,14 @@ Scene::Scene(const std::string& file)
   if (stationD.type() != CV_64F || stationD.size() != cv::Size(5, 1))
     throw std::runtime_error("Invalid Station distortion");
   fs["board"] >> board.matrix;
+  fs["station_from_board"] >> stationFromBoard.matrix;
+  if (!cv::checkRange(stationFromBoard.matrix) || stationFromBoard.translation()[2] < .2)
+    throw std::runtime_error("Invalid Station wall calibration");
   fs["hallway"] >> hallway.matrix;
+  fs["hallway_board"] >> hallwayBoard.matrix;
+  if (!cv::checkRange(hallwayBoard.matrix) ||
+      cv::norm(hallwayBoard.translation() - board.translation()) > .2)
+    throw std::runtime_error("Invalid Hallway wall calibration");
   fs["falcon_k"] >> falconK;
   fs["hallway_k"] >> hallwayK;
   fs["tags"] >> tags;

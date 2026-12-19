@@ -34,7 +34,8 @@ void Overlay::Draw(cv::Mat& image,
                    const Query::Response* reply,
                    const apriltag_msgs::msg::AprilTagDetectionArray* tags,
                    double time,
-                   const std::vector<cv::Point2f>& board)
+                   const std::vector<cv::Point2f>& board,
+                   const cv::Mat& depthMm)
 {
   if (m_view == View::Station)
   {
@@ -42,7 +43,7 @@ void Overlay::Draw(cv::Mat& image,
       return;
     const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
     const auto camera = m_scene.station.inv();
-    DrawBoard(image, board);
+    DrawStationBoard(image, m_scene.stationFromBoard, lens, board);
     m_rails.Draw(image, camera * m_scene.world, lens);
     if (reply && reply->boxcar_valid)
       Mesh(image, camera * Transform(reply->boxcar), lens);
@@ -62,7 +63,11 @@ void Overlay::Draw(cv::Mat& image,
   const auto& corners = hallway ? m_scene.hallwayTags : m_scene.tags;
 
   if (aligned)
-    m_rails.Draw(image, camera * m_scene.world, Lens{k});
+  {
+    DrawProjectedBoard(image, camera * (hallway ? m_scene.hallwayBoard : m_scene.board), Lens{k},
+                       m_scene, board);
+    m_rails.Draw(image, camera * m_scene.world, Lens{k}, depthMm);
+  }
 
   Corners measured;
   if (tags)

@@ -9,6 +9,7 @@
 #include "rails.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <opencv2/calib3d.hpp>
@@ -43,7 +44,10 @@ Rails::Rails(const Scene& scene)
   }
 }
 
-void Rails::Draw(cv::Mat& image, const cv::Affine3d& fromJ1, const Lens& lens) const
+void Rails::Draw(cv::Mat& image,
+                 const cv::Affine3d& fromJ1,
+                 const Lens& lens,
+                 const cv::Mat& depthMm) const
 {
   // Five studs between rail centers, eight across a sleeper. Rail heads
   // are 4 mm wide. Sleepers are one stud wide and below the running plane.
@@ -51,6 +55,7 @@ void Rails::Draw(cv::Mat& image, const cv::Affine3d& fromJ1, const Lens& lens) c
   struct Span
   {
     double depth;
+    double leftZ, rightZ, nextLeftZ, nextRightZ, aZ, bZ;
     cv::Point left, right, nextLeft, nextRight;
     cv::Point a, b;
     bool sleeper;
@@ -74,9 +79,12 @@ void Rails::Draw(cv::Mat& image, const cv::Affine3d& fromJ1, const Lens& lens) c
       continue;
     const auto dx = fromJ1.rotation() * x.across;
     const auto dy = fromJ1.rotation() * y.across;
-    visible.push_back({center[2], lens.Project(center - dx * halfGauge),
-                       lens.Project(center + dx * halfGauge), lens.Project(next - dy * halfGauge),
-                       lens.Project(next + dy * halfGauge),
+    visible.push_back({center[2], center[2] - dx[2] * halfGauge, center[2] + dx[2] * halfGauge,
+                       next[2] - dy[2] * halfGauge, next[2] + dy[2] * halfGauge,
+                       center[2] + down[2] - dx[2] * halfSleeper,
+                       center[2] + down[2] + dx[2] * halfSleeper,
+                       lens.Project(center - dx * halfGauge), lens.Project(center + dx * halfGauge),
+                       lens.Project(next - dy * halfGauge), lens.Project(next + dy * halfGauge),
                        lens.Project(center + down - dx * halfSleeper),
                        lens.Project(center + down + dx * halfSleeper), x.sleeper});
   }
@@ -84,6 +92,38 @@ void Rails::Draw(cv::Mat& image, const cv::Affine3d& fromJ1, const Lens& lens) c
     return;
   std::sort(visible.begin(), visible.end(),
             [](const auto& a, const auto& b) { return a.depth > b.depth; });
+  // A sparse depth buffer covers only the rail and sleeper strokes.
+  // Compare optical Z in millimetres, never the false-color intensity.
+  cv::Mat z;
+  if (!depthMm.empty() && depthMm.type() == CV_16U && depthMm.size() == image.size())
+    z = cv::Mat::zeros(image.size(), CV_16U);
+  auto raster = [&](cv::Point a, cv::Point b, double za, double zb, int width)
+  {
+    if (z.empty())
+      return;
+    // Include the antialiased fringe. Interpolate reciprocal depth in pixels.
+    const int radius = (width + 1) / 2 + 2;
+    const cv::Point2d v = b - a;
+    const double denom = std::max(1., v.dot(v));
+    const int x0 = std::max(0, std::min(a.x, b.x) - radius),
+              x1 = std::min(z.cols - 1, std::max(a.x, b.x) + radius);
+    const int y0 = std::max(0, std::min(a.y, b.y) - radius),
+              y1 = std::min(z.rows - 1, std::max(a.y, b.y) + radius);
+    for (int y = y0; y <= y1; ++y)
+    {
+      auto* row = z.ptr<uint16_t>(y);
+      for (int x = x0; x <= x1; ++x)
+      {
+        const cv::Point2d p(x - a.x, y - a.y);
+        const double u = std::clamp(p.dot(v) / denom, 0., 1.);
+        const auto delta = p - v * u;
+        if (delta.dot(delta) > radius * radius)
+          continue;
+        const auto mm = cv::saturate_cast<uint16_t>(1000. / ((1 - u) / za + u / zb));
+        row[x] = row[x] ? std::min(row[x], mm) : mm;
+      }
+    }
+  };
   cv::Mat layer = image.clone();
   for (const auto& span : visible)
   {
@@ -91,6 +131,7 @@ void Rails::Draw(cv::Mat& image, const cv::Affine3d& fromJ1, const Lens& lens) c
       continue;
     const double scale = lens.k(0, 0) / span.depth;
     const int tie = std::max(1, cvRound(.008 * scale));
+    raster(span.a, span.b, span.aZ, span.bZ, tie + 2);
     cv::line(layer, span.a, span.b, {28, 26, 24}, tie + 2, cv::LINE_AA);
     cv::line(layer, span.a, span.b, {109, 100, 91}, tie, cv::LINE_AA);
     if (tie >= 3)
@@ -112,62 +153,144 @@ void Rails::Draw(cv::Mat& image, const cv::Affine3d& fromJ1, const Lens& lens) c
       const int width = std::max(1, cvRound(.004 * lens.k(0, 0) / span.depth));
       const auto color = pass ? cv::Scalar(245, 235, 214) : cv::Scalar(68, 56, 43);
       const int size = pass ? width : width + 2;
+      if (!pass)
+      {
+        raster(span.left, span.nextLeft, span.leftZ, span.nextLeftZ, size);
+        raster(span.right, span.nextRight, span.rightZ, span.nextRightZ, size);
+      }
       cv::line(layer, span.left, span.nextLeft, color, size, cv::LINE_AA);
       cv::line(layer, span.right, span.nextRight, color, size, cv::LINE_AA);
     }
   }
+  if (!z.empty())
+  {
+    // At table grazing angles the visible rail itself measures up to
+    // 90 mm closer than the survey. Preserve unknown (zero) depth.
+    cv::Mat closer;
+    cv::subtract(z, depthMm, closer);
+    cv::compare(closer, 90, closer, cv::CMP_GT);
+    cv::bitwise_and(closer, depthMm != 0, closer);
+    image.copyTo(layer, closer);
+  }
   cv::addWeighted(layer, .76, image, .24, 0, image);
 }
 
-void DrawBoard(cv::Mat& image, const std::vector<cv::Point2f>& corners)
+namespace
 {
-  std::vector<cv::Point2f> found = corners;
-  if (found.empty())
-  {
-    // A parked car covers the bottom of the 9 by 7 print. Search only
-    // the top of the known Station mount, on the high-contrast red channel.
-    const cv::Rect top(118, 0, 377, 148);
-    cv::Mat red;
-    cv::extractChannel(image(top), red, 2);
-    cv::GaussianBlur(red, red, {5, 5}, 1);
-    cv::normalize(red, red, 0, 255, cv::NORM_MINMAX);
-    if (!cv::findChessboardCorners(red, {8, 3}, found,
-                                   cv::CALIB_CB_ADAPTIVE_THRESH | cv::CALIB_CB_NORMALIZE_IMAGE))
-      return;
-    for (auto& p : found)
-      p += cv::Point2f(top.tl());
-  }
-  if (found.size() != 48 && found.size() != 24)
-    return;
-  const int rows = static_cast<int>(found.size() / 8) + 1;
-  std::vector<cv::Point2f> grid;
-  for (int y = 1; y < rows; ++y)
-    for (int x = 1; x < 9; ++x)
-      grid.emplace_back(x, y);
-  const auto h = cv::findHomography(grid, found);
-  if (h.empty())
-    return;
-  std::vector<cv::Point2f> predicted;
-  cv::perspectiveTransform(grid, predicted, h);
-  if (!(cv::norm(predicted, found, cv::NORM_INF) < 4))
-    return;
-  grid.clear();
+constexpr int rows = 7, cols = 9;
+constexpr double pitch = .025;
+cv::Vec3d Vertex(int x, int y)
+{
+  return {(x - cols * .5) * pitch, (rows * .5 - y) * pitch, 0};
+}
+} // namespace
+
+void DrawStationBoard(cv::Mat& image,
+                      const cv::Affine3d& fromBoard,
+                      const Lens& lens,
+                      const std::vector<cv::Point2f>& corners)
+{
+  // Origin at the grid center, +Y up. Project every vertex through the
+  // raw lens so the board stays fixed when the boxcar hides lower rows.
+  std::array<cv::Point, (rows + 1) * (cols + 1)> grid;
   for (int y = 0; y <= rows; ++y)
-    for (int x = 0; x <= 9; ++x)
-      grid.emplace_back(x, y);
-  cv::perspectiveTransform(grid, predicted, h);
+    for (int x = 0; x <= cols; ++x)
+      grid[y * (cols + 1) + x] = lens.Project(fromBoard * Vertex(x, y));
   cv::Mat layer = image.clone();
   for (int y = 0; y < rows; ++y)
-    for (int x = 0; x < 9; ++x)
+    for (int x = 0; x < cols; ++x)
     {
-      const int i = 10 * y + x;
-      const cv::Point cell[] = {predicted[i], predicted[i + 1], predicted[i + 11],
-                                predicted[i + 10]};
+      const int i = (cols + 1) * y + x;
+      const cv::Point cell[] = {grid[i], grid[i + 1], grid[i + cols + 2], grid[i + cols + 1]};
       cv::fillConvexPoly(layer, cell, 4, cv::Scalar::all((x + y) % 2 ? 238 : 12), cv::LINE_AA);
     }
   cv::addWeighted(layer, .64, image, .36, 0, image);
-  const std::vector<cv::Point> edge = {predicted[0], predicted[9], predicted.back(),
-                                       predicted[10 * rows]};
+  const std::vector<cv::Point> edge = {grid.front(), grid[cols], grid.back(),
+                                       grid[rows * (cols + 1)]};
   cv::polylines(image, edge, true, {208, 224, 64}, 2, cv::LINE_AA);
+  if (corners.size() == (cols - 1) * (rows - 1))
+    cv::drawChessboardCorners(image, {cols - 1, rows - 1}, corners, true);
+}
+
+void DrawProjectedBoard(cv::Mat& image,
+                        const cv::Affine3d& fromBoard,
+                        const Lens& lens,
+                        const Scene& scene,
+                        const std::vector<cv::Point2f>& corners)
+{
+  // Only the printed face is visible. Reject points behind the near plane
+  // before perspective division, including a Falcon facing away from the wall.
+  if (fromBoard.inv().translation()[2] <= 0)
+    return;
+  std::vector<cv::Point2f> quad;
+  for (const auto& vertex : {Vertex(0, 0), Vertex(cols, 0), Vertex(cols, rows), Vertex(0, rows)})
+  {
+    const auto optical = fromBoard * vertex;
+    if (optical[2] < .05 || std::abs(optical[0]) > 4 * optical[2] ||
+        std::abs(optical[1]) > 4 * optical[2])
+      return;
+    quad.emplace_back(lens.Project(optical));
+  }
+  if (cv::contourArea(quad) < 12)
+    return;
+  auto bounds = cv::boundingRect(quad);
+  bounds += cv::Size(4, 4);
+  bounds -= cv::Point(2, 2);
+  bounds &= cv::Rect(0, 0, image.cols, image.rows);
+  if (bounds.empty())
+    return;
+
+  // Render the OpenCV marks in the plane of the print. Applying a full
+  // camera-pixel radius to the tiny foreshortened squares hides the grid.
+  constexpr int cell = 12;
+  static const cv::Mat print = []
+  {
+    cv::Mat texture(rows * cell, cols * cell, CV_8UC3, cv::Scalar::all(12));
+    for (int y = 0; y < rows; ++y)
+      for (int x = 0; x < cols; ++x)
+        if ((x + y) % 2)
+          texture(cv::Rect(x * cell, y * cell, cell, cell)).setTo(cv::Scalar::all(238));
+    return texture;
+  }();
+  cv::Mat texture = print;
+  if (corners.size() == (cols - 1) * (rows - 1))
+  {
+    // Intersect measured Station rays with z=0 in the board frame.
+    std::vector<cv::Point2f> measured;
+    cv::undistortPoints(corners, measured, scene.stationK, scene.stationD);
+    const auto toBoard = scene.stationFromBoard.inv();
+    const auto eye = toBoard.translation();
+    for (auto& point : measured)
+    {
+      const auto direction = toBoard.rotation() * cv::Vec3d(point.x, point.y, 1.);
+      const auto hit = eye - direction * (eye[2] / direction[2]);
+      point = cv::Point2f((hit[0] / pitch + cols * .5) * cell - .5,
+                          (rows * .5 - hit[1] / pitch) * cell - .5);
+    }
+    texture = print.clone();
+    cv::drawChessboardCorners(texture, {cols - 1, rows - 1}, measured, true);
+  }
+  // Supersample just the visible tile at small projected sizes.
+  const int scale = bounds.area() < 40000 ? 3 : 1;
+  std::vector<cv::Point> outline;
+  for (auto& p : quad)
+  {
+    p -= cv::Point2f(bounds.tl());
+    outline.emplace_back(p);
+    p = (p + cv::Point2f(.5f, .5f)) * scale - cv::Point2f(.5f, .5f);
+  }
+  const float right = print.cols - .5f, bottom = print.rows - .5f;
+  const std::vector<cv::Point2f> source{
+      {-.5f, -.5f}, {right, -.5f}, {right, bottom}, {-.5f, bottom}};
+  cv::Mat tile;
+  cv::warpPerspective(texture, tile, cv::getPerspectiveTransform(source, quad),
+                      bounds.size() * scale, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+  if (scale > 1)
+    cv::resize(tile, tile, bounds.size(), 0, 0, cv::INTER_AREA);
+  cv::Mat roi = image(bounds), mask = cv::Mat::zeros(bounds.size(), CV_8U);
+  cv::fillConvexPoly(mask, outline, 255);
+  cv::addWeighted(tile, .85, roi, .15, 0, tile);
+  tile.copyTo(roi, mask);
+  cv::polylines(roi, outline, true, {208, 224, 64}, 1, cv::LINE_AA);
 }
 } // namespace OASIS::TRAIN

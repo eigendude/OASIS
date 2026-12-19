@@ -238,13 +238,29 @@ a four-pixel dilation of its silhouette. The visual model assumes 40 mm
 between rail centers and four 64 mm sleepers per track piece. A missing
 tag is reprojected with the camera pose for that exposure.
 
+Cinder compares each rail and sleeper stroke with registered 16-bit
+depth in millimetres from the same optical frame and exposure as Viridis.
+A return more than 90 mm closer than the projected optical Z hides that
+stroke. The margin covers grazing-angle discrepancies on the rails.
+Missing measurements leave the overlay visible. Hallway panel scoring
+also uses a bright wall sample above J1 to compensate for colored lighting
+when that patch is sufficiently neutral.
+
 Station uses its own lens distortion and surveyed side-view transform.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station
 inset to toggle Kodi's `OasisStationMono` and view the original
-`/oasis/station/sd/checkerboard_image`. Color mode draws the checkerboard
-from matching full detections or detects its exposed top rows locally
-when the parked car masks the bottom. This fallback only affects display.
-It does not publish detections, register tags or run pose inference.
+`/oasis/station/sd/checkerboard_image`. Station runs no tag or human pose
+inference. The 9 by 7 print has 25 mm squares and a fixed direct calibration
+to Station. Falcon projects its surveyed WORLD pose. Hallway applies the
+same registration as the wall tags. Both use the optical pose at exposure.
+
+All three views draw the print behind the track and car. Only Station
+detects the checkerboard. A full 8 by 6 observation adds OpenCV's colored
+corner drawing to that Station exposure. The other views take the most
+recent Station result at or before their exposure, up to 150 ms old.
+They intersect the measured rays with the print plane and reproject the
+drawing into their own images. A miss or expired result removes only
+the colored lines and markers. Rendering never feeds the park detector.
 
 MegaPegasus publishes WORLD PoseStamped on `/oasis/boxcar/pose`, TF
 from world to J1 and boxcar/base_link, and a J1-relative pose with

@@ -34,7 +34,8 @@ public:
             const Query::Response* scene,
             const apriltag_msgs::msg::AprilTagDetectionArray* detections,
             double time,
-            const std::vector<cv::Point2f>& board = {});
+            const std::vector<cv::Point2f>& board = {},
+            const cv::Mat& depthMm = {});
 
 private:
   struct Landmark

@@ -34,13 +34,24 @@ class Rails
 {
 public:
   explicit Rails(const Scene& scene);
-  void Draw(cv::Mat& image, const cv::Affine3d& fromJ1, const Lens& lens) const;
+  void Draw(cv::Mat& image,
+            const cv::Affine3d& fromJ1,
+            const Lens& lens,
+            const cv::Mat& depthMm = {}) const;
 
 private:
   std::vector<Section> m_sections;
 };
 
-// Draw detected internal corners as a grid of alternating cells.
-// A partial observation only covers the visible top of the print.
-void DrawBoard(cv::Mat& image, const std::vector<cv::Point2f>& corners);
+// The fixed print is always present. Only complete observations add markers.
+void DrawStationBoard(cv::Mat& image,
+                      const cv::Affine3d& fromBoard,
+                      const Lens& lens,
+                      const std::vector<cv::Point2f>& corners);
+// Transfer the Station observation to the surveyed wall plane for rectified views.
+void DrawProjectedBoard(cv::Mat& image,
+                        const cv::Affine3d& fromBoard,
+                        const Lens& lens,
+                        const Scene& scene,
+                        const std::vector<cv::Point2f>& corners);
 } // namespace OASIS::TRAIN

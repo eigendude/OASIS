@@ -11,6 +11,8 @@
 #include "train/overlay.hpp"
 
 #include <gtest/gtest.h>
+#include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
 
 using namespace OASIS::TRAIN;
 namespace
@@ -207,17 +209,15 @@ TEST(TrainOverlay, StationDrawsCellsAndRailsBelowBrightOutlinedCar)
   const cv::Scalar background(24, 24, 24);
   cv::Mat empty(480, 640, CV_8UC3, background);
   cv::Mat rails = empty.clone();
-  std::vector<cv::Point2f> corners;
-  for (int y = 1; y < 7; ++y)
-    for (int x = 1; x < 9; ++x)
-      corners.emplace_back(150 + 30 * x, 24 + 30 * y);
-  station.Draw(rails, &reply, nullptr, 1., corners);
-  EXPECT_GT(rails.at<cv::Vec3b>(35, 195)[0], 120);
-  EXPECT_LT(rails.at<cv::Vec3b>(35, 165)[0], 30);
+  station.Draw(rails, &reply, nullptr, 1.);
+  EXPECT_GT(rails.at<cv::Vec3b>(58, 203)[0], 120);
+  EXPECT_LT(rails.at<cv::Vec3b>(58, 174)[0], 30);
+  EXPECT_GT(rails.at<cv::Vec3b>(219, 239)[0], 120);
+  EXPECT_LT(rails.at<cv::Vec3b>(219, 213)[0], 30);
   EXPECT_GT(cv::norm(rails.rowRange(350, 450), empty.rowRange(350, 450), cv::NORM_INF), 90);
   auto car = empty.clone();
   SetCar(reply, scene, Observation(1, .128));
-  station.Draw(car, &reply, nullptr, 1., corners);
+  station.Draw(car, &reply, nullptr, 1.);
   cv::Mat mask;
   const auto rim = cv::Scalar(208, 224, 64);
   cv::inRange(car, rim, rim, mask);
@@ -225,4 +225,95 @@ TEST(TrainOverlay, StationDrawsCellsAndRailsBelowBrightOutlinedCar)
   cv::inRange(car, cv::Scalar(0, 140, 190), cv::Scalar(65, 255, 255), mask);
   EXPECT_GT(cv::countNonZero(mask), 10000);
   EXPECT_GT(cv::norm(rails.rowRange(350, 450), car.rowRange(350, 450), cv::NORM_INF), 100);
+}
+
+TEST(TrainOverlay, RegisteredForegroundOccludesRailsOnly)
+{
+  Scene scene(SurveyPath());
+  Overlay renderer(Overlay::View::Hallway);
+  auto sceneAt = StaticScene(scene);
+  sceneAt.hallway_valid = true;
+  sceneAt.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  const cv::Mat original(1080, 1920, CV_8UC3, cv::Scalar(25, 80, 131));
+  cv::Mat depth = cv::Mat::zeros(original.size(), CV_16U);
+  auto draw = [&]()
+  {
+    auto image = original.clone();
+    renderer.Draw(image, &sceneAt, nullptr, 10., {}, depth);
+    return image;
+  };
+  const auto unknown = draw();
+  EXPECT_GT(cv::norm(unknown, original, cv::NORM_INF), 100);
+  depth.setTo(8000);
+  EXPECT_EQ(cv::norm(draw(), unknown, cv::NORM_INF), 0);
+  depth.colRange(0, 960).setTo(400);
+  const auto split = draw();
+  EXPECT_EQ(cv::norm(split.colRange(0, 960), original.colRange(0, 960), cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(split.colRange(960, 1920), unknown.colRange(960, 1920), cv::NORM_INF), 0);
+  depth.setTo(400);
+  // The foreground covers all rails, including those projected in front
+  // of the lower edge of the print. Only the fixed board should remain.
+  auto boardOnly = original.clone();
+  DrawProjectedBoard(boardOnly, Transform(sceneAt.hallway).inv() * scene.hallwayBoard,
+                     Lens{scene.hallwayK}, scene, {});
+  EXPECT_EQ(cv::norm(draw(), boardOnly, cv::NORM_INF), 0);
+  SetCar(sceneAt, scene, Observation(10, .128));
+  EXPECT_GT(cv::norm(draw().rowRange(460, 520).colRange(1540, 1620),
+                     original.rowRange(460, 520).colRange(1540, 1620), cv::NORM_INF),
+            100);
+}
+
+TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
+{
+  Overlay station(Overlay::View::Station);
+  cv::Mat base(480, 640, CV_8UC3, cv::Scalar::all(24));
+  auto expected = base.clone();
+  station.Draw(expected, nullptr, nullptr, 1.);
+  std::vector<cv::Point2f> corners;
+  for (int y = 1; y < 7; ++y)
+    for (int x = 1; x < 9; ++x)
+      corners.emplace_back(160 + 30 * x, 44 + 28 * y);
+  auto complete = base.clone();
+  station.Draw(complete, nullptr, nullptr, 2., corners);
+  auto partial = base.clone();
+  station.Draw(partial, nullptr, nullptr, 3., {corners.begin(), corners.end() - 1});
+  EXPECT_EQ(cv::norm(partial, expected, cv::NORM_INF), 0);
+  cv::drawChessboardCorners(expected, {8, 6}, corners, true);
+  EXPECT_EQ(cv::norm(complete, expected, cv::NORM_INF), 0);
+  EXPECT_GT(cv::norm(complete, partial, cv::NORM_INF), 150);
+}
+
+TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = reply.falcon_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  // Falcon optical pose at the December 18 side-on exposure.
+  const cv::Affine3d falcon(cv::Matx33d(.02448942, -.17592775, .98409842, -.99962635, -.01626546,
+                                        .02196805, .01214203, -.98426869, -.17626035),
+                            cv::Vec3d(-.44924206, .20237746, .09229097));
+  reply.falcon = Distribution(falcon, cv::Matx33d::zeros(), 0.);
+  const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  std::vector<cv::Point2f> corners;
+  for (int y = 1; y <= 6; ++y)
+    for (int x = 1; x <= 8; ++x)
+      corners.emplace_back(
+          lens.Project(scene.stationFromBoard * cv::Vec3d((x - 4.5) * .025, (3.5 - y) * .025, 0)));
+  for (auto view : {Overlay::View::Falcon, Overlay::View::Hallway})
+  {
+    Overlay renderer(view);
+    const cv::Rect wall =
+        view == Overlay::View::Falcon ? cv::Rect(1095, 611, 44, 162) : cv::Rect(1494, 443, 43, 68);
+    const cv::Mat base(1080, 1920, CV_8UC3, cv::Scalar::all(58));
+    auto fixed = base.clone(), marked = base.clone(), missed = base.clone();
+    renderer.Draw(fixed, &reply, nullptr, 10.);
+    renderer.Draw(marked, &reply, nullptr, 10.1, corners);
+    renderer.Draw(missed, &reply, nullptr, 10.2);
+    EXPECT_GT(cv::norm(fixed(wall), base(wall), cv::NORM_INF), 120);
+    EXPECT_GT(cv::norm(marked(wall), fixed(wall), cv::NORM_INF), 80);
+    EXPECT_EQ(cv::norm(missed, fixed, cv::NORM_INF), 0);
+    fixed(wall).copyTo(marked(wall));
+    EXPECT_EQ(cv::norm(marked, fixed, cv::NORM_INF), 0);
+  }
 }

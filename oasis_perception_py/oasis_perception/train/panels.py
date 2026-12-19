@@ -157,6 +157,17 @@ class Panels:
     def locate(self, image: np.ndarray) -> Fix | None:
         """Search the whole Hallway view. Reject competing distant peaks."""
         grid: tuple[np.ndarray, np.ndarray] = self.grid
+        # Estimate the color cast on the white wall above J1. Dynamic room
+        # lighting otherwise makes the yellow body pink or green. Only use
+        # a bright, nearly neutral reference and bound the channel gains.
+        j1: int = int(np.argmin(abs(self.steps - self.track.along[1])))
+        patch: np.ndarray = cv.remap(
+            image, grid[0][j1, :, 9:11].copy(), None, cv.INTER_LINEAR
+        )
+        wall: np.ndarray = np.median(patch, axis=(0, 1))
+        if wall.min() > 150 and wall.max() / wall.min() < 1.55 and np.ptp(wall) > 14:
+            gain: np.ndarray = np.clip(wall[1] / wall, 0.68, 1.35)
+            image = cv.transform(image, np.diag(gain))
         score: np.ndarray = evidence(image, *grid)
         i: int = int(score.argmax())
         # Maintain contrast above bridges and stationary yellow scenery

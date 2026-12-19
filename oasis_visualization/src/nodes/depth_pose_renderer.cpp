@@ -138,34 +138,51 @@ private:
         m_combined.reset();
         m_tags.reset();
         m_board.reset();
+        m_depth.reset();
         std::lock_guard lock(m_mutex);
         m_imagesByDeadline.clear();
         m_overlays.clear();
         m_detections.clear();
         m_boards.clear();
+        m_ranges.clear();
         m_pending.reset();
       }
     }
     else if (!m_images)
     {
       const auto qos = rclcpp::QoS(1).best_effort();
-      if (m_station)
+      if (m_hallway)
       {
-        m_board = create_subscription<Board>(
-            "/oasis/station/checkerboard_detection", rclcpp::SensorDataQoS(),
-            [this](Board::ConstSharedPtr msg)
+        // The registered 16UC1 stream shares Viridis exposures and pixels
+        m_depth = create_subscription<Image>(
+            "image_depth_rect", rclcpp::QoS(4).best_effort(),
+            [this](Image::ConstSharedPtr depth)
             {
-              if (!msg->valid || !msg->found || msg->image_width != 640 ||
-                  msg->image_height != 480 || msg->pattern_width != 8 || msg->pattern_height != 6 ||
-                  msg->corners_xy.size() != 96)
+              if (depth->encoding != "16UC1" || depth->is_bigendian || depth->width != 1920 ||
+                  depth->height != 1080 || depth->step < 3840 || depth->step % 2 ||
+                  depth->data.size() != static_cast<size_t>(depth->step) * depth->height)
                 return;
               std::lock_guard lock(m_mutex);
-              m_boards.push_front(std::move(msg));
-              if (m_boards.size() > OVERLAY_HISTORY)
-                m_boards.pop_back();
+              m_ranges.push_front(std::move(depth));
+              if (m_ranges.size() > MAX_BUFFERED_IMAGES)
+                m_ranges.pop_back();
             });
       }
-      else if (m_includeTags)
+      if (m_scene)
+      {
+        m_board = create_subscription<Board>("/oasis/station/checkerboard_detection",
+                                             rclcpp::SensorDataQoS(),
+                                             [this](Board::ConstSharedPtr msg)
+                                             {
+                                               // Save misses too. A failed observation cancels the previous
+                                               // colored pattern even on cameras with independent frame clocks.
+                                               std::lock_guard lock(m_mutex);
+                                               m_boards.push_front(std::move(msg));
+                                               if (m_boards.size() > OVERLAY_HISTORY)
+                                                 m_boards.pop_back();
+                                             });
+      }
+      if (!m_station && m_includeTags)
       {
         m_tags =
             create_subscription<Tags>("apriltags", qos,
@@ -315,6 +332,7 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Board::ConstSharedPtr board;
+      Image::ConstSharedPtr depth;
       {
         std::unique_lock lock(m_mutex);
         m_ready.wait(lock, [this] { return m_stopping || !m_imagesByDeadline.empty(); });
@@ -338,6 +356,23 @@ private:
         tags = Closest(m_detections, image->header, MAX_TAG_AGE);
         if (m_station)
           board = Closest(m_boards, image->header, 0ms);
+        else
+        {
+          // Other views use only Station's latest result at or before
+          // exposure. Expire it after two 15 Hz intervals plus jitter.
+          auto best = std::chrono::nanoseconds::max();
+          for (const auto& sample : m_boards)
+          {
+            const auto age = CaptureTime(image->header.stamp) - CaptureTime(sample->header.stamp);
+            if (age >= 0ms && age <= 150ms && age < best)
+            {
+              board = sample;
+              best = age;
+            }
+          }
+        }
+        if (m_hallway)
+          depth = Closest(m_ranges, image->header, 0ms);
       }
 
       try
@@ -372,11 +407,18 @@ private:
           if (!m_hallway && tags && tags->header.stamp != image->header.stamp)
             tags.reset();
           std::vector<cv::Point2f> points;
-          if (board && board->header.stamp == image->header.stamp)
+          if (board && (!m_station || board->header.stamp == image->header.stamp) && board->valid &&
+              board->found && board->image_width == 640 && board->image_height == 480 &&
+              board->pattern_width == 8 && board->pattern_height == 6 &&
+              board->corners_xy.size() == 96)
             for (size_t i = 0; i < board->corners_xy.size(); i += 2)
               points.emplace_back(board->corners_xy[i], board->corners_xy[i + 1]);
+          cv::Mat ranges;
+          if (depth && depth->header.stamp == image->header.stamp)
+            ranges = cv::Mat(depth->height, depth->width, CV_16U,
+                             const_cast<unsigned char*>(depth->data.data()), depth->step);
           m_scene->Draw(pixels, scene.get(), tags.get(),
-                        rclcpp::Time(image->header.stamp).seconds(), points);
+                        rclcpp::Time(image->header.stamp).seconds(), points, ranges);
         }
         else if (tags)
         {
@@ -402,6 +444,8 @@ private:
   rclcpp::Client<Query>::SharedPtr m_query;
   bool m_hallway{false};
   bool m_station{false};
+  rclcpp::Subscription<Image>::SharedPtr m_depth;
+  std::deque<Image::ConstSharedPtr> m_ranges;
   rclcpp::Subscription<Board>::SharedPtr m_board;
   std::deque<Board::ConstSharedPtr> m_boards;
   const bool m_includeTags;

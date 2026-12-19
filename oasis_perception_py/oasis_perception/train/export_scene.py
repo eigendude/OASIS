@@ -25,7 +25,7 @@ from .model import boxcar
 
 def hallway_landmarks(
     config: Path, data: np.lib.npyio.NpzFile, tags: np.ndarray
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray]:
     """Tie rectified AprilTag rays to the extrinsic fitted to the rails, in mm."""
     reference: dict[str, list] = json.loads(
         (config / "hallway_corners.json").read_text()
@@ -44,7 +44,11 @@ def hallway_landmarks(
     # The rail bundle adjusted the Hallway transform independently. Keep
     # that registration and store these camera-specific landmarks in WORLD.
     world: np.ndarray = data["world"] @ np.linalg.inv(data["hallway"])
-    return xyz.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3]
+    optical: np.ndarray = np.eye(4)
+    optical[:3, :3] = cv.Rodrigues(r)[0]
+    optical[:3, 3] = t.ravel()
+    # The print and tags share a wall. Map both into the rail registration.
+    return xyz.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3], world @ optical
 
 
 def export(config: Path, surveys: Path, target: Path) -> None:
@@ -55,6 +59,13 @@ def export(config: Path, surveys: Path, target: Path) -> None:
     tag_data: dict = json.loads(tags.read_text())["gaussian"]
     assert tag_data["id_order"][:10] == [str(i) for i in range(10)]
     reg: dict = json.loads(registration.read_text())
+    # Station observes the print directly. Its side-view rail fit and the
+    # room tag bundle have independent registration errors.
+    mount: Path = surveys / "station-camera-pose/20261218-193928/pose.json"
+    board: np.ndarray = np.array(
+        json.loads(mount.read_text())["board_to_opencv_camera"]
+    )
+    board[:3, 3] *= 0.001
     rotation: np.ndarray = np.array(reg["board_to_world"])[:3, :3]
     # Remove common WORLD translation before propagating tag center errors
     relative: np.ndarray = np.eye(30)
@@ -93,11 +104,13 @@ def export(config: Path, surveys: Path, target: Path) -> None:
             station: np.ndarray = data["world"] @ np.linalg.inv(rig["station"])
             station[:3, 3] *= 0.001
             fs.write("station", station)
+            fs.write("station_from_board", board)
             fs.write("hallway_k", data["hallway_k"])
-            fs.write(
-                "hallway_tags",
-                hallway_landmarks(config, data, rig["world_tags"]) * 0.001,
-            )
+            landmarks, alignment = hallway_landmarks(config, data, rig["world_tags"])
+            fs.write("hallway_tags", landmarks * 0.001)
+            hallway_board: np.ndarray = alignment @ np.array(reg["board_to_world"])
+            hallway_board[:3, 3] *= 0.001
+            fs.write("hallway_board", hallway_board)
             fs.write("falcon_k", np.array(reg["rectified_falcon_intrinsics"]))
             fs.write("tags", rig["world_tags"].reshape(-1, 3) * 0.001)
             fs.write("tag_cov", centers * 1e-6)
