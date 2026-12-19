@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+from launch.actions import Shutdown
 from launch.launch_description import LaunchDescription
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
@@ -143,6 +144,12 @@ class ControlDescriptions:
             package=CONTROL_PACKAGE_NAME,
             executable=f"{mcu_node}_manager_telemetrix",
             name=f"{mcu_node}_manager_telemetrix_{host_id}",
+            # Let systemd replace the whole Station unit if this child dies
+            on_exit=(
+                [Shutdown(reason="required Station process exited")]
+                if host_id == "station"
+                else None
+            ),
             output="screen",
             parameters=[{"motor_voltage_reversed": motor_voltage_reversed}],
             remappings=[

@@ -79,6 +79,8 @@ setuptools.setup(
             "lab_manager_firmata = oasis_control.cli.lab_manager_firmata_cli:main",
             "lab_manager_telemetrix = oasis_control.cli.lab_manager_telemetrix_cli:main",
             "leonardo_manager = oasis_control.cli.leonardo_manager_cli:main",
+            "motor01 = oasis_control.cli.motor01_cli:main",
+            "train_shadow = oasis_control.nodes.train_shadow:main",
             "train_hud_manager = oasis_control.cli.train_hud_cli:main",
             "zupt_detector = oasis_control.cli.zupt_detector_cli:main",
         ],

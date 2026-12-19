@@ -12,6 +12,7 @@
 # Manager for a model LEGO train station
 #
 
+import os
 from typing import Optional
 
 import rclpy.node
@@ -25,6 +26,7 @@ from rclpy.qos import ReliabilityPolicy
 from std_msgs.msg import Bool as BoolMsg
 from std_msgs.msg import Header as HeaderMsg
 
+from oasis_control.cli.motor01_cli import directory
 from oasis_control.input.park_mode import ParkModeLaunchProfile
 from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.station_input import StationInput
@@ -33,6 +35,7 @@ from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.managers.sampling_manager import SamplingManager
 from oasis_control.managers.wol_manager import WolManager
 from oasis_control.mcu.mcu_memory_manager import McuMemoryManager
+from oasis_control.nodes.motor01 import StationRun
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
 from oasis_drivers.hardware.hosts import STATION_MOTOR_PWM_PIN
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
@@ -166,6 +169,10 @@ class ConductorManagerNode(rclpy.node.Node):
             self,
             self._station_manager,
             self._park_mode,
+            commissioning=bool(os.environ.get("OASIS_MOTOR01_DIR")),
+            stop_file=(
+                directory() / "estop" if os.environ.get("OASIS_MOTOR01_DIR") else None
+            ),
         )
         self._wol_manager_input: Optional[WolManager] = WolManager(self, INPUT_HOSTNAME)
         self._wol_manager_vision: Optional[WolManager] = WolManager(
@@ -227,6 +234,7 @@ class ConductorManagerNode(rclpy.node.Node):
         # Timer parameters
         self._publish_timer: Optional[rclpy.node.Timer] = None
         self._input_state_timer: Optional[rclpy.node.Timer] = None
+        self._run: Optional[StationRun] = None
 
     def initialize(self) -> bool:
         # Initialize WoL managers
@@ -272,6 +280,12 @@ class ConductorManagerNode(rclpy.node.Node):
         if not self._station_input.initialize():
             return False
 
+        # Only the Station-specific service override enables local dispatch
+        if os.environ.get("OASIS_MOTOR01_DIR"):
+            self._run = StationRun(
+                self._station_input, self._station_manager, directory()
+            )
+
         # Wake the input host
         if self._wol_manager_input is not None:
             self._wol_manager_input.send_wol()
@@ -313,8 +327,15 @@ class ConductorManagerNode(rclpy.node.Node):
         estop.data = self._station_input.estop
         self._estop_pub.publish(estop)
 
+    def close_study(self) -> None:
+        if self._run:
+            self._run.close()
+            self._run = None
+
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()
+        if self._run:
+            self._run.tick()
         if not self._station_input.magnitude:
             self._station_manager.refresh_idle(self._station_input.reverse)
 

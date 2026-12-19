@@ -8,7 +8,13 @@
 #
 ################################################################################
 
+import gc
+import os
+import signal
+from typing import Optional
+
 import rclpy
+from rclpy.signals import SignalHandlerOptions
 
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
 
@@ -18,14 +24,33 @@ from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManag
 ################################################################################
 
 
-def main(args=None) -> None:
-    rclpy.init(args=args)
+def main(args: Optional[list[str]] = None) -> None:
+    # The unit uses SIGINT. In commissioning, let Python unwind before
+    # invalidating the ROS context so shutdown can still publish zero
+    local: bool = bool(os.environ.get("OASIS_MOTOR01_DIR"))
+    if local:
+        # Keep full collections off the static import graph. Freeze before
+        # creating ROS handles, the writer, or any measurement workers
+        gc.collect()
+        gc.freeze()
+    rclpy.init(
+        args=args, signal_handler_options=SignalHandlerOptions.NO if local else None
+    )
 
-    node = ConductorManagerNode()
-    if node.initialize():
-        rclpy.spin(node)
+    if local:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    node: ConductorManagerNode = ConductorManagerNode()
+    try:
+        if node.initialize():
+            rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.close_study()
 
         # Destroy the node explicitly. Problems can occur when the garbage
         # collector automatically destroys the node object after ROS has
         # shut down.
         node.destroy_node()
+        if local:
+            rclpy.try_shutdown()

@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
+from oasis_control.nodes.motor01 import StationRun
 from oasis_control.train.commission import BLOCK
 from oasis_control.train.commission import STATION_PLANE
 from oasis_control.train.commission import Run
@@ -176,3 +178,25 @@ def test_lower_count_only_after_confirmed_motion(
             break
     assert counts == [0, 57, 55, 0]
     assert d.reason == "observed return"
+
+
+def test_pin_block_arriving_during_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
+    session: StationRun = StationRun.__new__(StationRun)
+    session.run = None
+    session.pending = None
+    session.pin_time = 1.0
+    session.count = 57
+    session.fault = ""
+    now: float = 1.08
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    raw: bytes = (1_070_000_000).to_bytes(8, "little") + bytes(BLOCK)
+    target: Mock = Mock()
+    target.recv.side_effect = [raw, BlockingIOError, raw, BlockingIOError]
+    session.pins = target
+    session.read_pins(1.05)
+    assert session.count == 57 and not session.fault
+    session.read_pins(1.08)
+    assert session.count == 0 and session.pin_time == 1.07
+    session.read_pins(1.08)
+    assert session.count is None and session.pin_quality == "pin timestamp"
+    assert not session.fault
