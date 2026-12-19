@@ -10,6 +10,7 @@
 
 #include "scene.hpp"
 
+#include <array>
 #include <vector>
 
 namespace OASIS::TRAIN
@@ -24,6 +25,13 @@ struct Lens
 
 // Mask of registered foreground pixels, both input depths in uint16 mm
 cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm);
+
+// Foreground mask in the print's bounding box. Corners are full-frame
+// pixels in matching order with the four optical depths in metres.
+cv::Mat PrintForeground(const cv::Mat& depthMm,
+                        const cv::Rect& bounds,
+                        const std::array<cv::Point2d, 4>& corners,
+                        const cv::Vec4d& z);
 
 // Rail contact center, transverse direction and sleeper placement in J1
 struct Section
@@ -64,5 +72,6 @@ void DrawProjectedBoard(cv::Mat& image,
                         const Lens& lens,
                         const Scene& scene,
                         BoardStyle style,
-                        const std::vector<cv::Point2f>& corners);
+                        const std::vector<cv::Point2f>& corners,
+                        const cv::Mat& depthMm = {});
 } // namespace OASIS::TRAIN

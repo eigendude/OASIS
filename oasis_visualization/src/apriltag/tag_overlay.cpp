@@ -98,33 +98,69 @@ void DrawTag(cv::Mat& image,
               cv::LINE_AA);
   cv::putText(image, label, {x, y}, cv::FONT_HERSHEY_SIMPLEX, scale, cyan, thickness, cv::LINE_AA);
 }
+namespace
+{
+cv::Rect PatternBounds(cv::Size frame, const std::array<cv::Point2d, 4>& corners)
+{
+  std::array<cv::Point2f, 4> points;
+  for (size_t i = 0; i < points.size(); ++i)
+  {
+    const auto& p = corners[i];
+    if (!(p.x >= 0 && p.x < frame.width && p.y >= 0 && p.y < frame.height))
+      return {};
+    points[i] = p;
+  }
+  if (!cv::isContourConvex(points))
+    return {};
+  auto bounds = cv::boundingRect(points);
+  bounds.x -= 5;
+  bounds.y -= 5;
+  bounds.width += 10;
+  bounds.height += 10;
+  return bounds & cv::Rect(cv::Point(), frame);
+}
+
+cv::Point LabelOrigin(const cv::Rect& bounds)
+{
+  const int top = bounds.y - 10;
+  return {bounds.x + 5, top >= 21 ? top : bounds.br().y + 24};
+}
+
+std::string Label(int id)
+{
+  return id ? std::to_string(id) : "0 WORLD";
+}
+} // namespace
+
+cv::Rect CellBounds(cv::Size frame, int id, const std::array<cv::Point2d, 4>& corners)
+{
+  const auto bounds = PatternBounds(frame, corners);
+  if (bounds.empty())
+    return {};
+  const auto origin = LabelOrigin(bounds);
+  int baseline = 0;
+  const auto size = cv::getTextSize(Label(id), cv::FONT_HERSHEY_SIMPLEX, .65, 5, &baseline);
+  // Include the dark outline and antialiasing on either side of the text
+  const cv::Rect label(origin.x - 5, origin.y - size.height - 5, size.width + 10,
+                       size.height + baseline + 10);
+  return (bounds | label) & cv::Rect(cv::Point(), frame);
+}
+
 void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners)
 {
   static const std::unique_ptr<apriltag_family_t, decltype(&tag36h11_destroy)> family(
       tag36h11_create(), tag36h11_destroy);
   if (!family || id < 0 || static_cast<uint32_t>(id) >= family->ncodes)
     return;
-  std::array<cv::Point2f, 4> local;
-  for (size_t i = 0; i < 4; ++i)
-  {
-    const auto& p = corners[i];
-    if (!(p.x >= 0 && p.x < image.cols && p.y >= 0 && p.y < image.rows))
-      return;
-    local[i] = p;
-  }
-  if (!cv::isContourConvex(local))
+  const auto bounds = PatternBounds(image.size(), corners);
+  if (bounds.empty())
     return;
-  auto bounds = cv::boundingRect(local);
-  bounds.x -= 5;
-  bounds.y -= 5;
-  bounds.width += 10;
-  bounds.height += 10;
-  bounds &= cv::Rect(0, 0, image.cols, image.rows);
+  std::array<cv::Point2f, 4> local;
   cv::Mat tile = image(bounds);
   std::array<cv::Point, 4> edges;
   for (size_t i = 0; i < 4; ++i)
   {
-    local[i] -= cv::Point2f(bounds.tl());
+    local[i] = cv::Point2f(corners[i]) - cv::Point2f(bounds.tl());
     edges[i] = local[i] * 16.f;
   }
   const cv::Scalar turquoise(208, 224, 64);
@@ -145,12 +181,10 @@ void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners
       {{-1.5f, 6.5f}, {6.5f, 6.5f}, {6.5f, -1.5f}, {-1.5f, -1.5f}}};
   cv::warpPerspective(cells, tile, cv::getPerspectiveTransform(source.data(), local.data()),
                       tile.size(), cv::INTER_NEAREST, cv::BORDER_TRANSPARENT);
-  const std::string label = id ? std::to_string(id) : "0 WORLD";
-  const int top = bounds.y - 10;
-  const int y = top >= 21 ? top : bounds.br().y + 24;
-  if (y + 8 < image.rows)
+  const auto origin = LabelOrigin(bounds);
+  if (origin.y + 8 < image.rows)
   {
-    const cv::Point origin(bounds.x + 5, y);
+    const auto label = Label(id);
     cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {15, 20, 18}, 5, cv::LINE_AA);
     cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, turquoise, 2, cv::LINE_AA);
   }

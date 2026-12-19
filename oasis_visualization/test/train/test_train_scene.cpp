@@ -272,6 +272,54 @@ TEST(TrainOverlay, ViridisFallbackIsConservativeAndIgnoresUnknownColors)
   }
 }
 
+TEST(TrainOverlay, HallwayDepthClipsMeasuredAndReprojectedTagsIncludingLabels)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  auto& tag = tags.detections.emplace_back();
+  tag.id = 9;
+  tag.family = "tag36h11";
+  const auto camera = Transform(reply.hallway).inv();
+  for (int j = 0; j < 4; ++j)
+  {
+    const auto point = camera * cv::Vec3d(scene.hallwayTags.ptr<double>(4 * tag.id + j));
+    const auto pixel = Lens{scene.hallwayK}.Project(point);
+    tag.corners[j].x = pixel.x + .5;
+    tag.corners[j].y = pixel.y + .5;
+  }
+  const cv::Mat original(1080, 1920, CV_8UC3, cv::Scalar(32, 74, 126));
+  const cv::Rect area(1280, 339, 65, 115);
+  const cv::Rect label(1280, 339, 65, 39);
+  for (bool registered : {false, true})
+  {
+    Overlay renderer(Overlay::View::Hallway);
+    cv::Mat depth(original.size(), CV_16U, cv::Scalar(8000));
+    auto draw = [&](bool detected)
+    {
+      auto image = original.clone();
+      renderer.Draw(image, registered ? &reply : nullptr, detected ? &tags : nullptr, 1., {},
+                    depth);
+      return image;
+    };
+    const auto clear = draw(true);
+    EXPECT_GT(cv::norm(clear(label), original(label), cv::NORM_INF), 100);
+    depth.setTo(600);
+    EXPECT_EQ(cv::norm(draw(true), original, cv::NORM_INF), 0);
+    if (registered)
+      EXPECT_EQ(cv::norm(draw(false), original, cv::NORM_INF), 0);
+    depth.colRange(1306, 1920).setTo(0);
+    auto expected = clear.clone();
+    original.colRange(0, 1306).copyTo(expected.colRange(0, 1306));
+    const auto split = draw(true);
+    EXPECT_EQ(cv::norm(split(area), expected(area), cv::NORM_INF), 0);
+    if (registered)
+      EXPECT_EQ(cv::norm(draw(false)(area), expected(area), cv::NORM_INF), 0);
+  }
+}
+
 TEST(TrainOverlay, RegisteredForegroundOccludesRailsCarAndRim)
 {
   Scene scene(SurveyPath());
@@ -296,14 +344,9 @@ TEST(TrainOverlay, RegisteredForegroundOccludesRailsCarAndRim)
   EXPECT_EQ(cv::norm(split.colRange(0, 960), original.colRange(0, 960), cv::NORM_INF), 0);
   EXPECT_EQ(cv::norm(split.colRange(960, 1920), unknown.colRange(960, 1920), cv::NORM_INF), 0);
   depth.setTo(400);
-  // The foreground covers all rails, including those projected in front
-  // of the lower edge of the print. Only the fixed board should remain.
-  auto boardOnly = original.clone();
-  DrawProjectedBoard(boardOnly, Transform(sceneAt.hallway).inv() * scene.hallwayBoard,
-                     Lens{scene.hallwayK}, scene, BoardStyle::Hallway, {});
-  EXPECT_EQ(cv::norm(draw(), boardOnly, cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(draw(), original, cv::NORM_INF), 0);
   SetCar(sceneAt, scene, Observation(10, .128));
-  EXPECT_EQ(cv::norm(draw(), boardOnly, cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(draw(), original, cv::NORM_INF), 0);
 
   // A foreground edge must clip the body and its existing rim, without
   // tracing a new turquoise line where the person crosses the car.
@@ -319,7 +362,7 @@ TEST(TrainOverlay, RegisteredForegroundOccludesRailsCarAndRim)
   const int cut = car.x + outline.x + outline.width / 2;
   depth.colRange(0, cut).setTo(400);
   const auto partial = draw();
-  EXPECT_EQ(cv::norm(partial.colRange(0, cut), boardOnly.colRange(0, cut), cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(partial.colRange(0, cut), original.colRange(0, cut), cv::NORM_INF), 0);
   EXPECT_EQ(cv::norm(partial.colRange(cut, 1920), full.colRange(cut, 1920), cv::NORM_INF), 0);
 }
 
@@ -438,6 +481,20 @@ TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
       cv::Mat red;
       cv::inRange(marked(wall), cv::Scalar(0, 0, 248), cv::Scalar(50, 50, 255), red);
       EXPECT_GT(cv::countNonZero(red), 100);
+    }
+    if (view == Overlay::View::Hallway)
+    {
+      // Clip the detected RGB rows, dots and board at the same edge
+      cv::Mat near(base.size(), CV_16U, cv::Scalar(500));
+      auto covered = base.clone();
+      renderer.Draw(covered, &reply, nullptr, 10.3, corners, near);
+      EXPECT_EQ(cv::norm(covered, base, cv::NORM_INF), 0);
+      near.colRange(1515, 1920).setTo(0);
+      auto partial = base.clone();
+      renderer.Draw(partial, &reply, nullptr, 10.4, corners, near);
+      EXPECT_EQ(cv::norm(partial.colRange(0, 1515), base.colRange(0, 1515), cv::NORM_INF), 0);
+      EXPECT_EQ(cv::norm(partial.colRange(1515, 1920), marked.colRange(1515, 1920), cv::NORM_INF),
+                0);
     }
     EXPECT_EQ(cv::norm(missed, fixed, cv::NORM_INF), 0);
     fixed(wall).copyTo(marked(wall));

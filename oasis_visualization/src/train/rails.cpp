@@ -56,6 +56,47 @@ cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm)
   return closer;
 }
 
+cv::Mat PrintForeground(const cv::Mat& depthMm,
+                        const cv::Rect& bounds,
+                        const std::array<cv::Point2d, 4>& corners,
+                        const cv::Vec4d& z)
+{
+  // In a rectified view inverse optical depth varies linearly across
+  // the plane. Fit all four corners, including the measured pixel bias.
+  cv::Matx<double, 4, 3> rays;
+  cv::Vec4d inverse;
+  for (int i = 0; i < 4; ++i)
+  {
+    rays(i, 0) = corners[i].x - bounds.x;
+    rays(i, 1) = corners[i].y - bounds.y;
+    rays(i, 2) = 1;
+    inverse[i] = 1. / z[i];
+  }
+  const auto plane = rays.solve(inverse, cv::DECOMP_SVD);
+  cv::Mat mask = cv::Mat::zeros(bounds.size(), CV_8U);
+  for (int y = 0; y < bounds.height; ++y)
+  {
+    const auto* depth = depthMm.ptr<uint16_t>(bounds.y + y) + bounds.x;
+    auto* hidden = mask.ptr<uint8_t>(y);
+    for (int x = 0; x < bounds.width; ++x)
+    {
+      if (!depth[x])
+        continue;
+      const double inv = plane[0] * x + plane[1] * y + plane[2];
+      if (!(inv > 0))
+        continue;
+      const double mm = 1000. / inv;
+      // Live returns on the distant wall lead the survey by up to 150 mm
+      // at ID 8 and 230 mm near the board. Widen the 90 mm allowance
+      // between 3.2 and 4 m, retaining it for the nearer prints.
+      const double margin = std::clamp(90. + .2 * (mm - 3200.), 90., 250.);
+      if (depth[x] + margin < mm)
+        hidden[x] = 255;
+    }
+  }
+  return mask;
+}
+
 void Rails::Draw(cv::Mat& image,
                  const cv::Affine3d& fromJ1,
                  const Lens& lens,
@@ -291,19 +332,22 @@ void DrawProjectedBoard(cv::Mat& image,
                         const Lens& lens,
                         const Scene& scene,
                         BoardStyle style,
-                        const std::vector<cv::Point2f>& corners)
+                        const std::vector<cv::Point2f>& corners,
+                        const cv::Mat& depthMm)
 {
   // Only the printed face is visible. Reject points behind the near plane
   // before perspective division, including a Falcon facing away from the wall.
   if (fromBoard.inv().translation()[2] <= 0)
     return;
   std::vector<cv::Point2f> quad;
+  cv::Vec4d z;
   for (const auto& vertex : {Vertex(0, 0), Vertex(cols, 0), Vertex(cols, rows), Vertex(0, rows)})
   {
     const auto optical = fromBoard * vertex;
     if (optical[2] < .05 || std::abs(optical[0]) > 4 * optical[2] ||
         std::abs(optical[1]) > 4 * optical[2])
       return;
+    z[quad.size()] = optical[2];
     quad.emplace_back(lens.Project(optical));
   }
   if (cv::contourArea(quad) < 12)
@@ -314,6 +358,15 @@ void DrawProjectedBoard(cv::Mat& image,
   bounds &= cv::Rect(0, 0, image.cols, image.rows);
   if (bounds.empty())
     return;
+
+  cv::Mat hidden, background;
+  if (style == BoardStyle::Hallway && depthMm.type() == CV_16U && depthMm.size() == image.size())
+  {
+    std::array<cv::Point2d, 4> pixels;
+    std::copy(quad.begin(), quad.end(), pixels.begin());
+    hidden = PrintForeground(depthMm, bounds, pixels, z);
+    background = image(bounds).clone();
+  }
 
   // Render the OpenCV marks in the plane of the print. Applying a full
   // camera-pixel radius to the tiny foreshortened squares hides the grid.
@@ -383,5 +436,7 @@ void DrawProjectedBoard(cv::Mat& image,
     else
       DrawTrainCorners(roi, projected);
   }
+  if (!hidden.empty())
+    background.copyTo(roi, hidden);
 }
 } // namespace OASIS::TRAIN

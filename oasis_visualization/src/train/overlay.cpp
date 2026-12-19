@@ -30,6 +30,22 @@ double Distance(const Quad& a, const Quad& b)
   return distance;
 }
 
+// A detected print can precede the first multi-tag camera fix. Recover
+// its optical depth from the 151.26 mm square without updating WORLD.
+cv::Vec4d MeasuredDepth(const Quad& corners, const cv::Matx33d& k)
+{
+  const std::array<cv::Point2f, 4> square{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
+  std::array<cv::Point2f, 4> uv;
+  std::copy(corners.begin(), corners.end(), uv.begin());
+  const cv::Matx33d h =
+      k.inv() * cv::Matx33d(cv::getPerspectiveTransform(square.data(), uv.data()));
+  const double scale = .15126 * 2 / (cv::norm(h.col(0)) + cv::norm(h.col(1)));
+  cv::Vec4d z;
+  for (int j = 0; j < 4; ++j)
+    z[j] = scale * (h(2, 0) * square[j].x + h(2, 1) * square[j].y + h(2, 2));
+  return z;
+}
+
 // Scan a convex face at twice the display resolution. Interpolating reciprocal
 // depth across the projected edges keeps a shallow fixture in front of its
 // wall even when the centre of the wall is closer than the fixture.
@@ -156,7 +172,7 @@ void Overlay::Draw(cv::Mat& image,
   if (aligned)
   {
     DrawProjectedBoard(image, camera * (hallway ? m_scene.hallwayBoard : m_scene.board), Lens{k},
-                       m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board);
+                       m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board, depthMm);
     m_rails.Draw(image, camera * m_scene.world, Lens{k}, depthMm);
   }
 
@@ -181,6 +197,7 @@ void Overlay::Draw(cv::Mat& image,
       continue;
     // Reproject a missing print with the optical pose at this exposure
     Quad projected{};
+    cv::Vec4d zMeters;
     bool projectable = aligned;
     if (projectable)
     {
@@ -192,6 +209,7 @@ void Overlay::Draw(cv::Mat& image,
           projectable = false;
           break;
         }
+        zMeters[j] = xyz[2];
         projected[j] = Lens{k}.Project(xyz);
       }
     }
@@ -220,7 +238,21 @@ void Overlay::Draw(cv::Mat& image,
       for (int j = 0; j < 4; ++j)
         draw[j] = projected[j] + landmark.bias[j];
     }
-    APRILTAG::DrawCells(image, static_cast<int>(i), draw);
+    const int id = static_cast<int>(i);
+    cv::Mat background, hidden;
+    cv::Rect bounds;
+    if (hallway && depthMm.type() == CV_16U && depthMm.size() == image.size())
+    {
+      bounds = APRILTAG::CellBounds(image.size(), id, draw);
+      if (bounds.empty())
+        continue;
+      hidden =
+          PrintForeground(depthMm, bounds, draw, projectable ? zMeters : MeasuredDepth(draw, k));
+      background = image(bounds).clone();
+    }
+    APRILTAG::DrawCells(image, id, draw);
+    if (!hidden.empty())
+      background.copyTo(image(bounds), hidden);
   }
   if (aligned && reply && reply->boxcar_valid)
   {

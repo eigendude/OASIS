@@ -19,6 +19,9 @@ void DrawTag(cv::Mat& image,
              std::string_view family,
              int id,
              const std::array<cv::Point2d, 4>& corners);
+// Footprint of the cells, stroke and complete ID label, clipped to the frame
+cv::Rect CellBounds(cv::Size frame, int id, const std::array<cv::Point2d, 4>& corners);
+
 // Only the 36 interior cells. The outside stroke preserves the real ink.
 void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners);
 } // namespace OASIS::APRILTAG

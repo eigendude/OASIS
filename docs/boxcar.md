@@ -276,12 +276,21 @@ a four-pixel dilation of its silhouette. The visual model assumes 40 mm
 between rail centers and four 64 mm sleepers per track piece. A missing
 tag is reprojected with the camera pose for that exposure.
 
-Cinder compares rails, sleepers, the boxcar and its rim with registered
-16-bit depth in millimetres from the same optical frame and exposure as
-Viridis. Each car pixel uses the nearest of its four mesh samples. The
-rim inherits depth from the silhouette before the foreground clips it.
-A return more than 90 mm closer than the projected optical Z hides that
-pixel. The margin covers grazing-angle discrepancies on the rails.
+Cinder compares each rendered surface with registered 16-bit depth in
+millimetres from the same optical frame and exposure as Viridis. A return
+more than 90 mm closer than the projected optical Z hides that pixel on
+the rails, sleepers, boxcar and rim. Each car pixel uses the nearest of
+its four mesh samples. The rim inherits depth from the silhouette.
+
+For each print, the renderer interpolates inverse optical depth from the
+four surveyed corners. This clips both detected and reprojected tag cells,
+outlines and labels, plus the checkerboard, colored rows and corner dots.
+Before camera registration, a detected tag's 151.26 mm square provides a
+depth estimate for clipping only. To accommodate the measured difference
+between the wall and survey near ID 8 and the checkerboard, the margin
+for prints grows linearly from 90 mm at 3.2 m to 250 mm at 4 m and
+stays within those limits.
+
 If the metric packet is missing, the renderer reads the upper depth bound
 of each exact Viridis color in that same frame before drawing people.
 Black, saturated and unrecognized colors provide no depth. Unknown pixels
