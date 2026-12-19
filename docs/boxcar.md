@@ -90,7 +90,10 @@ spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
 with the last edge excluded. Re-register after moving Station, the
 straight or surveyed tags. Falcon solves its pose on each exposure
 using WORLD and at least two other surveyed tags. Both panels must
-match, with camera exposures within 100 ms and age under 467 ms.
+match, with camera exposures within 100 ms and age at most 650 ms.
+The newest Station confirmation must also be within 333 ms. Attitude
+smoothing operates on rotations, with a 0.38 degree deadband at rest.
+It resets on Station loss, a half-second gap, or travel beyond 2 mm.
 One Station miss clears the observation history. Do not extrapolate
 this observation to the rest of the track or use it for drive clearance.
 

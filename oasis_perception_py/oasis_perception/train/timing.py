@@ -22,7 +22,7 @@ class StationGate:
 
     def __init__(self) -> None:
         self.latest: int = 0
-        self.samples: deque[tuple[int, Side]] = deque(maxlen=6)
+        self.samples: deque[tuple[int, Side]] = deque(maxlen=11)
 
     def update(self, stamp: int, side: Side | None) -> None:
         if stamp <= self.latest:
@@ -37,10 +37,14 @@ class StationGate:
         if not self.samples:
             return None
         # At 15 Hz allow one frame of inter-camera skew plus 33 ms jitter.
-        # Budget seven frame periods for decode, inference and rendering
+        # Require a recent positive even while waiting for a delayed HD tag.
+        # No history survives a Station miss. The 650 ms exposure bound
+        # includes the renderer deadline and 50 ms for the nearest sample.
+        if not 0 <= now - self.latest <= 333_000_000:
+            return None
         stamp, side = min(self.samples, key=lambda pair: abs(pair[0] - exposure))
         if abs(stamp - exposure) > 100_000_000:
             return None
-        if not all(0 <= now - t <= 466_000_000 for t in (exposure, stamp, self.latest)):
+        if not all(0 <= now - t <= 650_000_000 for t in (exposure, stamp)):
             return None
         return side

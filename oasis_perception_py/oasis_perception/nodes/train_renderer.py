@@ -24,6 +24,7 @@ from apriltag_msgs.msg import AprilTagDetectionArray
 from geometry_msgs.msg import PoseStamped
 from geometry_msgs.msg import TransformStamped
 from oasis_perception.nodes.boxcar_video import decode_jpeg
+from oasis_perception.train.attitude import AttitudeFilter
 from oasis_perception.train.registration import Registration
 from oasis_perception.train.registration import camera_pose
 from oasis_perception.train.renderer import CarRenderer
@@ -61,7 +62,8 @@ class TrainRenderer(Node):
         self.rig: Registration = Registration(share / "config/boxcar.npz")
         self.mesh: CarRenderer = CarRenderer()
         self.gate: StationGate = StationGate()
-        self.images: deque[Image] = deque(maxlen=5)
+        self.filter: AttitudeFilter = AttitudeFilter()
+        self.images: deque[Image] = deque(maxlen=8)
         self.tags: dict[int, AprilTagDetectionArray] = {}
         self.people: dict[int, CombinedPoseArray] = {}
         self.info: dict[int, CameraInfo] = {}
@@ -136,14 +138,19 @@ class TrainRenderer(Node):
             or len(info.d) != len(self.rig.station_d)
             or not np.allclose(info.d, self.rig.station_d)
         ):
+            self.filter.reset()
             self.gate.update(t, None)
             return
         try:
             station: np.ndarray = decode_jpeg(
                 bytes(frame.data), frame.format, (480, 640)
             )
-            self.gate.update(t, self.rig.locate(station[:, :, 2]))
+            observation = self.rig.locate(station[:, :, 2])
+            if observation is None:
+                self.filter.reset()
+            self.gate.update(t, observation)
         except (cv.error, ValueError):
+            self.filter.reset()
             self.gate.update(t, None)
 
     def present(self) -> None:
@@ -151,9 +158,11 @@ class TrainRenderer(Node):
             return
         image: Image = self.images[0]
         t: int = stamp(image)
-        # Allow 200 ms for Wi-Fi and decode, then 200 ms for both detectors
-        if self.get_clock().now().nanoseconds - t < 400_000_000 and not (
-            t in self.tags and t in self.people and t in self.info
+        # Loaded HD tag latency can exceed 500 ms. Present immediately
+        # once each ordered stream has reached this exposure, even when
+        # MediaPipe skipped it. Never borrow a detection from another frame.
+        if self.get_clock().now().nanoseconds - t < 600_000_000 and any(
+            max(cache, default=0) < t for cache in (self.tags, self.people, self.info)
         ):
             return
         self.images.popleft()
@@ -180,7 +189,9 @@ class TrainRenderer(Node):
             quads: dict[int, np.ndarray] = {
                 d.id: np.array([(c.x, c.y) for c in d.corners]) - 0.5
                 for d in tags.detections
-                if d.family == "tag36h11" and d.hamming <= 2
+                if d.family == "tag36h11"
+                and d.hamming <= 2
+                and 0 <= d.id < len(self.rig.tags)
             }
             if (
                 info is not None
@@ -238,6 +249,7 @@ class TrainRenderer(Node):
             or self.gate.match(t, self.get_clock().now().nanoseconds) is None
         ):
             return
+        pose[:3, :3] = self.filter.update(t, side.travel, pose[:3, :3])
         self.mesh.draw(frame, camera @ pose, k)
         self.broadcast(header, pose)
 

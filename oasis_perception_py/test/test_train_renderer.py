@@ -147,3 +147,44 @@ def test_ros_gate_blocks_broadcast_on_loss() -> None:
                 assert emit.call_count == mesh.call_count == 1
         finally:
             renderer.destroy_node()
+
+
+def test_delayed_tags_still_require_current_station() -> None:
+    gate: StationGate = StationGate()
+    sample: Side = Side(0.0, np.zeros((1, 1)))
+    t: int = 1_000_000_000
+    gate.update(t, sample)
+    assert gate.match(t, t + 510_000_000) is None
+    gate.update(t + 450_000_000, sample)
+    assert gate.match(t, t + 510_000_000) is sample
+    assert gate.match(t, t + 651_000_000) is None
+    gate.update(t + 470_000_000, None)
+    assert gate.match(t, t + 510_000_000) is None
+
+
+def test_attitude_noise_motion_loss_and_yaw_wrap() -> None:
+    from oasis_perception.train.attitude import AttitudeFilter
+
+    smooth: AttitudeFilter = AttitudeFilter()
+    rng: np.random.Generator = np.random.default_rng(7)
+    output: list[np.ndarray] = []
+    t: int = 0
+    for noise in rng.normal(0, np.deg2rad(0.45), (180, 3)):
+        t += 70_000_000
+        output.append(smooth.update(t, 0.0, cv.Rodrigues(noise)[0]))
+    angles: np.ndarray = np.array([cv.Rodrigues(rot)[0].ravel() for rot in output[30:]])
+    assert np.rad2deg(angles.std(axis=0)).max() < 0.2
+    turn: np.ndarray = cv.Rodrigues(np.deg2rad([0.0, 0.0, 8.0]))[0]
+    for _ in range(5):
+        t += 70_000_000
+        latest: np.ndarray = smooth.update(t, 0.0, turn)
+    assert np.linalg.norm(cv.Rodrigues(latest.T @ turn)[0]) < np.deg2rad(1.1)
+    np.testing.assert_allclose(smooth.update(t + 70_000_000, 5.0, np.eye(3)), np.eye(3))
+    smooth.reset()
+    for angle in (179.85, -179.85):
+        t += 100_000_000
+        wrapped: np.ndarray = smooth.update(
+            t, 5.0, cv.Rodrigues(np.deg2rad([0.0, 0.0, angle]))[0]
+        )
+        assert wrapped[0, 0] < -0.99
+    np.testing.assert_allclose(smooth.update(t + 600_000_000, 5.0, turn), turn)
