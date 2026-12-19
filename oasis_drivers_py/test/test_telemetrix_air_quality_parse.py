@@ -22,6 +22,7 @@ class _RecordingCallback(TelemetrixCallback):
     def __init__(self) -> None:
         self.equivalent_co2_ppm: int = -1
         self.tvoc_ppb: int = -1
+        self.memory: list[tuple[int, int, Optional[int]]] = []
         self.air_quality_index: Optional[int] = None
 
     def on_air_quality(
@@ -100,12 +101,12 @@ class _RecordingCallback(TelemetrixCallback):
         stack_size: int,
         free_ram: int,
         free_heap: int,
+        cpu_percent: Optional[int],
     ) -> None:
-        _ = total_ram
+        self.memory.append((total_ram, free_ram, cpu_percent))
         _ = static_data_size
         _ = heap_size
         _ = stack_size
-        _ = free_ram
         _ = free_heap
 
     def on_string_data(self, data: str) -> None:
@@ -138,3 +139,16 @@ def test_parses_optional_aqi_from_air_quality_report() -> None:
     assert callback.equivalent_co2_ppm == 400
     assert callback.tvoc_ppb == 100
     assert callback.air_quality_index == 5
+
+
+def test_memory_reports_with_and_without_uno_cpu() -> None:
+    callback: _RecordingCallback = _RecordingCallback()
+    bridge: TelemetrixBridge = _bridge_with_callback(callback)
+    data: list[int] = [0, 8, 0] + [0] * 9 + [0, 2, 1, 0, 0, 0]
+    asyncio.run(bridge._memory_report(data[:-1]))
+    assert not callback.memory
+    for suffix in ([], [255], [0], [37], [100], [101]):
+        asyncio.run(bridge._memory_report(data + suffix))
+    assert callback.memory == [
+        (2048, 513, value) for value in (None, None, 0, 37, 100, None)
+    ]

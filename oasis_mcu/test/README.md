@@ -20,6 +20,23 @@ Uno clock rate. It watches D4 and D5, including the last rising edge after
 an interrupted packet. No serial device or upload target is used. The
 bootloader, reset transients and external bridge are outside this model.
 
+### Uno resource reports
+
+Both Uno profiles append a CPU estimate to the six big-endian 24-bit
+fields in Telemetrix memory report 21. The last byte is 0–100 percent
+or 255 while the first timing block fills. The scheduler continuously
+polls. The estimate measures lost polling capacity relative to the fastest
+block of 16 passes since reporting was configured. Serial waits and
+interrupts count as load. A steady workload present during calibration
+can be underestimated.
+
+Check the SRAM total against static data, heap span, stack and free gap.
+The stack pointer is an address in the AVR data space. The free gap
+includes the byte at SP. The HUD shows total minus the gap.
+Check both `/oasis/conductor/system_telemetry` and
+`/oasis/engineer/system_telemetry` at the display. Legacy packets
+still provide RAM. Temperature and missing CPU readings are NaN.
+
 ### Conductor analog batches
 
 The default test also enables A0 through A4, checks sustained paired

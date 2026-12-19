@@ -34,7 +34,7 @@ size_t MemoryUtils::GetTotalRAM()
 size_t MemoryUtils::GetStaticDataSize()
 {
 #if defined(ARDUINO_ARCH_AVR) || defined(ARDUINO_ARCH_MEGAAVR)
-  return reinterpret_cast<size_t>(__heap_start);
+  return reinterpret_cast<uintptr_t>(&__heap_start) - RAMSTART;
 #else
   return 0;
 #endif
@@ -50,11 +50,8 @@ size_t MemoryUtils::GetHeapSize()
 #else
   const uintptr_t heapPointer = GetHeapPointer();
 
-  const size_t heapSize =
-      (heapPointer > GetStaticDataSize() ? static_cast<size_t>(heapPointer - GetStaticDataSize())
-                                         : 0);
-
-  return heapSize;
+  const uintptr_t heapStart = reinterpret_cast<uintptr_t>(&__heap_start);
+  return heapPointer > heapStart ? heapPointer - heapStart : 0;
 #endif
 }
 
@@ -63,12 +60,8 @@ size_t MemoryUtils::GetStackSize()
 #if defined(ARDUINO_ARCH_ESP32)
   return 0;
 #else
-  const uintptr_t stackPointer = GetStackPointer();
-
-  const size_t stackSize =
-      (GetTotalRAM() > stackPointer ? static_cast<size_t>(GetTotalRAM() - stackPointer) : 0);
-
-  return stackSize;
+  // AVR SP points to the next free byte below the stack
+  return RAMEND - GetStackPointer();
 #endif
 }
 
@@ -80,8 +73,7 @@ size_t MemoryUtils::GetFreeRAM()
   const uintptr_t heapPointer = GetHeapPointer();
   const uintptr_t stackPointer = GetStackPointer();
 
-  const size_t freeRam =
-      (stackPointer > heapPointer ? static_cast<size_t>(stackPointer - heapPointer) : 0);
+  const size_t freeRam = (stackPointer >= heapPointer ? stackPointer - heapPointer + 1 : 0);
 
   return freeRam;
 #endif

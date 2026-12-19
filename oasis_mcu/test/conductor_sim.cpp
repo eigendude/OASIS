@@ -234,6 +234,8 @@ int main(int argc, char** argv)
   }
 #else
   Send({1, 17});
+  // Memory and CPU every 100 ms alongside 40 ms rail acquisitions
+  Send({5, 55, 0, 0, 0, 100});
   Send({2, 16, 40});
   for (uint8_t i = 0; i < 5; ++i)
     Send({6, 1, i, 3, 0, 0, 1});
@@ -244,6 +246,20 @@ int main(int argc, char** argv)
   Require(!high, "averaging preserves expiry");
   Send({4, 3, 5, 0, 128});
   Require(!high, "averaging preserves inhibit");
+  unsigned reports = 0;
+  for (size_t i = 0; i + 21 <= bytes.size(); ++i)
+  {
+    if (bytes[i] != 20 || bytes[i + 1] != 21)
+      continue;
+    const auto field = [i](size_t offset)
+    { return (bytes[i + offset] << 16) | (bytes[i + offset + 1] << 8) | bytes[i + offset + 2]; };
+    Require(field(2) == 2048 && field(5) + field(8) + field(11) + field(14) == field(2),
+            "static, heap, stack and free account for 2 KiB SRAM");
+    Require(bytes[i + 20] > 0 && bytes[i + 20] <= 100, "CPU load during acquisition");
+    std::printf("CPU %u%%, SRAM free %u bytes\n", bytes[i + 20], field(14));
+    ++reports;
+  }
+  Require(reports >= 2, "sustained resource reports");
   unsigned scans = 0;
   for (size_t i = 0; i + 50 <= bytes.size(); ++i)
   {

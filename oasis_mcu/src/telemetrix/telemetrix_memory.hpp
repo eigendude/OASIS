@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include "drivers/cpu_load.hpp"
 #include "utils/timer.hpp"
 
 #include <stdint.h>
@@ -20,13 +21,23 @@ namespace OASIS
 class TelemetrixMemory
 {
 public:
-  void SetReportingInterval(uint32_t intervalMs) { m_reportIntervalMs = intervalMs; }
+  void SetReportingInterval(uint32_t intervalMs)
+  {
+    m_reportIntervalMs = intervalMs;
+#if defined(ARDUINO_AVR_UNO)
+    m_load = CpuLoad{};
+#endif
+  }
 
   void ScanMemory();
 
   void ResetData();
 
 private:
+#if defined(ARDUINO_AVR_UNO)
+  CpuLoad m_load;
+#endif
+
   // Timing parameters
   Timer m_reportTimer;
   uint32_t m_reportIntervalMs{0};
