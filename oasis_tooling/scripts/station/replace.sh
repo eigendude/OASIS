@@ -92,7 +92,7 @@ done
 for unit in "${units[@]}"; do
   for path in $(systemctl show --value -p DropInPaths "$unit"); do
     case ${path##*/} in
-      90-oasis-fastdds-registration.conf|override.conf|95-split-launch.conf|90-motor01*.conf|90-station.conf) ;;
+      90-oasis-fastdds-registration.conf|override.conf|95-split-launch.conf|90-motor01*.conf|90-station.conf|95-uno-boot.conf) ;;
       *) echo "Unmanaged override $path" >&2; exit 1;;
     esac
   done
@@ -153,8 +153,8 @@ apply() {
   done
   if has "$bridge"; then
     # A live target reference keeps the inactive unit and its fd store
-    # loaded across explicit stops. No boot enablement
-    if [[ ! -L /run/systemd/system/multi-user.target.wants/$bridge ]]; then
+    # loaded across explicit stops. Preserve an installed boot dependency
+    if [[ ! -L $etc/multi-user.target.wants/$bridge && ! -L /run/systemd/system/multi-user.target.wants/$bridge ]]; then
       system enable --runtime "$bridge"
     fi
     if ! stored; then

@@ -430,7 +430,8 @@ executables, mappings, ROS graph and output. Roles are `control`,
 `traction` (bridge and control), `camera`, `telemetry` and `all`. A bridge
 change stops control first. The [retained tty](motor-pwm.md#station-software-replacement)
 separates ordinary service replacement from hardware reset. PID 1 holds
-a passive reference. Preserve the runtime target link. The active
+a passive reference. Preserve the [boot configuration](motor-pwm.md#station-boot)
+and multi-user target link. The active
 Telemetrix process alone exchanges frames. Never clear the descriptor
 store, reactivate a legacy opener, upload or power cycle as a fallback.
 

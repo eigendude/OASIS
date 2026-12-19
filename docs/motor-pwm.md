@@ -33,7 +33,7 @@ The [Station transaction](../oasis_tooling/scripts/station/replace.sh)
 uses the [systemd descriptor store](https://www.freedesktop.org/software/systemd/man/255/systemd.service.html#FileDescriptorStorePreserve=).
 While the operating system and USB device remain up, one duplicated
 open file description spans exit, install, restart, automatic retry and
-rollback. PID 1 never reads or writes. A runtime target dependency keeps
+rollback. PID 1 never reads or writes. A multi-user target dependency keeps
 the stopped unit loaded. Preserve both the store and the dependency.
 During migration only, validate the running owner, by-id device, serial
 settings and DTR and duplicate its descriptor with pidfd_getfd. Subsequent
@@ -59,7 +59,64 @@ default and braking at PWM low for either direction. The archived
 The matching firmware initializes inactive. This supports expected
 braking with intact wiring and bias. There is no high-bandwidth capture
 of the installed input during reset, USB or supply transitions. The
-warm procedure avoids that sequence. Loss of the last descriptor,
-device removal or reboot leaves the bridge unable to start. A qualified
-cold connection needs independent evidence through reset or an inhibit
-covering both feeds. Never clear the store to repair a software failure.
+warm procedure avoids that sequence. A missing descriptor during normal
+operation or device removal blocks the bridge. Never clear the store to
+repair a software failure. For a reset or ordinary serial open, establish
+inactive output independently or inhibit both feeds.
+
+## Station boot
+
+The retained file description expires on OS shutdown. Keep
+`oasis_drivers@bridge.service` and `oasis_control.service` enabled on disk.
+The bridge's [systemd condition](../oasis_tooling/scripts/station/95-uno-boot.conf)
+runs [boot.py](../oasis_tooling/scripts/station/boot.py) before its normal
+launcher. A populated store always takes the warm path. An empty store
+allows one attempt while systemd is starting. The marker in `/run`
+limits attempts. It carries no electrical clearance. Inhibit both feeds
+when qualifying changes to USB, kernel or power behavior.
+
+The helper checks the exact idle Uno and the installed CDC ACM module.
+On Linux 6.8 [USB probe](https://github.com/torvalds/linux/blob/v6.8/drivers/usb/core/driver.c#L327-L329)
+prefers dynamic IDs. The optional [reference pair](https://github.com/torvalds/linux/blob/v6.8/drivers/usb/core/driver.c#L73-L89)
+copies driver flags. Rebinding the communications interface with
+[20df:0001's single quirk](https://github.com/torvalds/linux/blob/v6.8/drivers/usb/class/cdc-acm.c#L1678-L1679)
+[suppresses control-line requests](https://github.com/torvalds/linux/blob/v6.8/drivers/usb/class/cdc-acm.c#L126-L135)
+while retaining line coding and data. The temporary match is removed
+immediately. An unknown module requires rechecking this behavior. There
+is no fallback to an ordinary opener. As ubuntu the helper latches stop,
+opens the tty once, sets exclusive access and 115200 baud, then passes it
+to PID 1 as `uno`. The normal bridge performs its usual identity check,
+zero and restoration. A host boot grants no authority to move.
+
+For initial installation on a verified retained-tty release, run from
+`oasis_tooling/scripts/station` in a marked Station shell under the
+Station maintenance lock. Keep the privileged helper root-owned.
+
+```sh
+exec 9>"$HOME/.local/state/oasis/station.lock"
+flock -n 9 || exit 1
+sudo -n install -Dm644 boot.py /usr/local/libexec/oasis/boot.py
+sudo -n install -Dm644 95-uno-boot.conf \
+  /etc/systemd/system/oasis_drivers@bridge.service.d/95-uno-boot.conf
+sudo -n systemctl daemon-reload
+sudo -n systemctl enable oasis_drivers@bridge.service oasis_control.service
+systemctl is-enabled oasis_drivers@bridge.service oasis_control.service
+exec 9>&-
+```
+
+On 18 December 2026 Station boot `e494a67e` used 6.8.0-1068-raspi.
+Both feeders were reported disconnected. At 40.51 and 40.72 s after
+boot, usbmon saw 9600 then 115200 line coding, zero SET_CONTROL_LINE_STATE
+requests and zero lost text events in the 32–117 s window. At 190.20 s
+the bridge read Uno uptime 205.51 s, excluding a reset at open. This
+does not cover power loss, a defective driver or physical pin transients.
+With high storage pressure the first probe timed out. Bridge v12 and
+control v26 reached fresh supply feedback without restarts. The camera
+recovered after four watchdog retries. The full check at 270 s confirmed
+one writer, one active serial owner plus PID 1, fresh camera, both
+meters, zero duty, zero differential and latched stop. Fifty A0 scans
+ranged from 674 to 685. All 25 fresh Kodi queries showed 12.0–12.1 V
+on Station. During discovery a cached value survived with no fresh
+sample. Check `IsActive(2)` and the two-second property at the consumer.
+See `~/.local/state/oasis/train-rc` on Station for the boot journal and
+raw scans.
