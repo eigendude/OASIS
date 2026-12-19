@@ -8,11 +8,10 @@
 #
 ################################################################################
 
-"""Two-camera registration on the straight through J1. Distances are mm."""
+"""Calibrated panel references and registration. Distances are mm."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import cv2 as cv
@@ -96,67 +95,6 @@ def _detail(image: np.ndarray) -> np.ndarray:
     return (image - image.mean(axis=1, keepdims=True)).astype(np.float32)
 
 
-@dataclass(frozen=True)
-class Side:
-    """Station observation. Travel is rear axle X in mm, panel is red intensity."""
-
-    travel: float
-    panel: np.ndarray
-
-
-def _flow(
-    ref: np.ndarray, image: np.ndarray, side: bool
-) -> tuple[np.ndarray, np.ndarray] | None:
-    """Track distinctive corners on each orthorectified face in half-mm pixels."""
-    a: np.ndarray = cv.normalize(ref, None, 0, 255, cv.NORM_MINMAX)
-    b: np.ndarray = cv.normalize(image, None, 0, 255, cv.NORM_MINMAX)
-    corners: np.ndarray | None = cv.goodFeaturesToTrack(a, 40, 0.025, 9)
-    if corners is None:
-        return None
-    moved, ok, err = cv.calcOpticalFlowPyrLK(
-        a, b, corners, None, winSize=(19, 19), maxLevel=1
-    )
-    good: np.ndarray = (
-        (ok == 1) & (err < 32) & (np.linalg.norm(moved - corners, axis=2) < 12)
-    ).ravel()
-    if good.sum() < 4:
-        return None
-    u, v = corners[good, 0].T
-    pts: np.ndarray = _panel((157 if side else 15) - u * 0.5, 118 - v * 0.5, side)
-    return pts, (moved - corners)[good, 0] * -0.5
-
-
-def _adjust(pairs: list[tuple[np.ndarray, np.ndarray, np.ndarray, int]]) -> np.ndarray:
-    """Linearized rigid pose fit about the rear wheel contact at J1."""
-    # Soft rail constraints in radians and mm limit poorly observed axes
-    prior: np.ndarray = np.diag(1 / np.array([0.035, 0.025, 0.03, 2.0, 1.5, 1.0]))
-    rows: list[np.ndarray] = [prior]
-    shifts: list[np.ndarray] = [np.zeros(6)]
-    for points, motion, eye, normal in pairs:
-        # Intersect sight lines with the nominal panel to differentiate
-        # projected displacement with respect to the six rigid motion axes
-        rays: np.ndarray = points - eye
-        basis: np.ndarray = np.eye(3)
-        jac: np.ndarray = (
-            basis - rays[:, :, None] / rays[:, normal, None, None] * basis[normal]
-        )
-        rot: np.ndarray = np.cross(basis[:, None, :], points).transpose(1, 2, 0)
-        design: np.ndarray = np.concatenate(
-            (rot, np.broadcast_to(basis, rot.shape)), axis=2
-        )
-        # The narrow end has lower pixel density than the Station side
-        sigma: float = 0.85 if normal == 1 else 1.8
-        rows.append((jac @ design)[:, [1 - normal, 2]].reshape(-1, 6) / sigma)
-        shifts.append(motion.ravel() / sigma)
-    step: np.ndarray = np.linalg.lstsq(
-        np.vstack(rows), np.concatenate(shifts), rcond=None
-    )[0]
-    m: np.ndarray = np.eye(4)
-    m[:3, :3] = cv.Rodrigues(step[:3])[0]
-    m[:3, 3] = step[3:]
-    return m
-
-
 class Registration:
     """Surveyed tag corners and two fixed appearance references at J1."""
 
@@ -169,7 +107,7 @@ class Registration:
             self.station_k: np.ndarray = survey["station_k"]
             self.station_d: np.ndarray = survey["station_d"]
             e: np.ndarray = survey["station"]
-        self.origin: np.ndarray = np.linalg.inv(e)[:3, 3]
+        self.station: np.ndarray = e
         # Only search where the entire car side fits in the Station view
         self.margin: int = 55
         self.side_uv: np.ndarray = cv.projectPoints(
@@ -179,9 +117,13 @@ class Registration:
             self.station_k,
             self.station_d,
         )[0][:, 0]
-        self.end_xyz: np.ndarray = _grid(False, 0)
+        # Subsample in both directions for a bank of candidate end panels
+        self.end_xyz: np.ndarray = (
+            _grid(False, 0).reshape(154, -1, 3)[::4, ::4].reshape(-1, 3)
+        )
+        self.end = self.end[::4, ::4]
 
-    def locate(self, red: np.ndarray) -> Side | None:
+    def locate(self, red: np.ndarray) -> float | None:
         """Find a complete side panel in a raw 640 by 480 Station exposure."""
         if red.shape != (480, 640):
             return None
@@ -200,33 +142,20 @@ class Registration:
             < 0.60
         ):
             return None
-        return Side(self.margin - shift * 0.5, crop)
+        return self.margin - shift * 0.5
 
-    def fuse(
-        self, side: Side, red: np.ndarray, k: np.ndarray, camera: np.ndarray
-    ) -> np.ndarray | None:
-        """Require a matching end on Falcon. Return world-from-car or no pose."""
-        initial: np.ndarray = self.track.copy()
-        initial[:3, 3] += side.travel * initial[:3, 0]
-        optical: np.ndarray = camera @ initial
-        eye: np.ndarray = np.linalg.inv(optical)[:3, 3]
-        # Limit foreshortening to views of the actual rear face
-        if eye[0] >= 0 or abs(eye[1]) > -eye[0] or optical[2, 3] < 200:
-            return None
-        uv: np.ndarray = project(optical, k, self.end_xyz)
-        if np.any(uv < 0) or np.any(uv >= np.array(red.shape[::-1]) - 1):
-            return None
-        crop: np.ndarray = _sample(red, uv)
-        if (
-            _score(crop, self.end) < 0.60
-            or _score(_detail(crop), _detail(self.end)) < 0.2
-        ):
-            return None
-        front = _flow(self.side, side.panel, True)
-        rear = _flow(self.end, crop, False)
-        if front is None or rear is None:
-            return None
-        correction: np.ndarray = _adjust(
-            [(*front, self.origin - [side.travel, 0, 0], 1), (*rear, eye, 0)]
+    def end_score(self, red: np.ndarray, uv: np.ndarray) -> np.ndarray:
+        """Match the distinctive red and black rear markings near Station."""
+        crops: np.ndarray = cv.remap(
+            red,
+            uv.astype(np.float32).reshape(-1, self.end.shape[1], 2),
+            None,
+            cv.INTER_LINEAR,
+        ).reshape(-1, *self.end.shape)
+        detail: np.ndarray = _detail(self.end)
+        return np.array(
+            [
+                _score(crop, self.end) if _score(_detail(crop), detail) > 0.2 else 0.0
+                for crop in crops
+            ]
         )
-        return initial @ correction

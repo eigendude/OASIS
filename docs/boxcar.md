@@ -89,17 +89,63 @@ red channel. The side spans X from 157 to 1 mm at Y = 16 mm. The end
 spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
 with the last edge excluded. Re-register after moving Station, the
 straight or surveyed tags. Falcon solves its pose on each exposure
-using WORLD and at least two other surveyed tags. Both panels must
-match, with camera exposures within 100 ms and age at most 650 ms.
-The newest Station confirmation must also be within 333 ms. Attitude
-smoothing operates on rotations, with a 0.38 degree deadband at rest.
-It resets on Station loss, a half-second gap, or travel beyond 2 mm.
-One Station miss clears the observation history. Do not extrapolate
-this observation to the rest of the track or use it for drive clearance.
+using WORLD and at least two other surveyed tags. Its AprilTag overlay
+maps only the 6 by 6 payload into each measured 8 by 8 black square.
+The turquoise stroke is outside the original ink. The OpenCV bitmap
+needs a half-turn for the detector's decoded corner order.
+
+### Closed route and visibility
+
+The December 18 route in `config/track.npz` uses the 78 pieces in
+`oasis_control.train.track`. Chainage in mm increases from J0 to J78,
+which closes at J0. The first straight points along local +X. The
+unadjusted layout misses closure by about 18 mm. Small angle changes
+at curved joints close the loop, preserving nominal piece lengths.
+`joints` holds the local rail contact centers and `along` their
+chainages. `deriv` gives the XY slopes for periodic interpolation.
+Heights interpolate linearly between joints. The front axle is one
+160 mm chord ahead of the rear contact. Pose follows that chord with
+zero local bank. Reported world RPY includes the print's tilt.
+
+Use 3.2 mm per plate and an assumed 9.6 mm from track base to running
+surface. J0 through J4 have 1, 3, 3, 1 and 0 plates of support. The
+baseline tabletop is 19.2 mm below J1. S2 at J52 raises the following
+section a plate, S3 at J56 lowers it, and S4 at J68 raises it through
+J77. The one-plate J0 support joins the raised return at the seam.
+Depth cannot resolve the individual steps. Their heights come from
+the supplied construction details.
+
+`world` anchors J1 at the measured rear wheel position and fits the
+track orientation to Falcon rail and car landmarks. `hallway` maps
+local coordinates into the raw Cinder optical frame. `hallway_k` and
+`hallway_d` describe that 1920 by 1080 camera. `covariance` stores
+one 3 by 3 world covariance per joint in square mm. The survey uses
+49 Hallway and 20 Falcon rail centers plus the J1 calibration. Its
+Gaussian model conditions joint play and length error on closure and
+the projected rails. Absolute uncertainty includes shared registration
+and angle errors. Nearby joint errors are correlated.
+
+Hallway searches the full loop for the upper and lower yellow walls
+and the dark stripe. Station independently searches its short straight.
+A candidate restricts Falcon's search to the projected body. Falcon
+requires a visible stripe and panels or the calibrated end markings.
+A bounded residual shift of up to 20 pixels per axis corrects the mesh
+overlay for survey error. It does not alter WORLD, the tags or people.
+For each view, forward and backward Lucas-Kanade tracks on the body
+refine distance along the rails after compensating for camera motion.
+A miss clears that camera's observations and optical flow history.
+
+Any two agreeing cameras suffice. Require exposure skew at most 100 ms
+and exposure age at most 650 ms. The latest Station or Hallway sample
+must be within 333 ms. Weight consistent distances by inverse visual
+variance across the loop seam. The attitude filter smooths residual
+rotation noise at rest. It resets on loss of consensus, a half-second
+gap or travel beyond 2 mm. Use this estimate for visualization only.
 
 The live outputs are `/oasis/boxcar/pose` (PoseStamped, meters, world),
 dynamic TF from `world` to `boxcar/base_link` and an orientation-only
-Kodi vehicle adapter on `/oasis/boxcar/ahrs/imu`. The adapter uses the
-same optical estimate and flags acceleration and angular rate absent.
-All three outputs carry Falcon exposure time and stop together on loss.
-TF caches retain past transforms. Check timestamp freshness on receipt.
+Kodi vehicle adapter on `/oasis/boxcar/ahrs/imu`. The adapter flags
+acceleration and angular rate absent. All three use Falcon exposure
+time, or Station time if Falcon video stops. They stop together on
+loss of consensus. TF caches retain past transforms. Check timestamp
+freshness on receipt.

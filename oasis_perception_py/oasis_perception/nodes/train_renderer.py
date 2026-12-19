@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from collections import deque
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -25,12 +26,17 @@ from geometry_msgs.msg import PoseStamped
 from geometry_msgs.msg import TransformStamped
 from oasis_perception.nodes.boxcar_video import decode_jpeg
 from oasis_perception.train.attitude import AttitudeFilter
+from oasis_perception.train.flow import Fix
+from oasis_perception.train.flow import Flow
+from oasis_perception.train.panels import Panels
 from oasis_perception.train.registration import Registration
 from oasis_perception.train.registration import camera_pose
 from oasis_perception.train.renderer import CarRenderer
 from oasis_perception.train.renderer import draw_person
 from oasis_perception.train.renderer import draw_tags
-from oasis_perception.train.timing import StationGate
+from oasis_perception.train.timing import Consensus
+from oasis_perception.train.track import Track
+from oasis_perception.train.track import View
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo
@@ -61,27 +67,42 @@ class TrainRenderer(Node):
         share: Path = Path(get_package_share_directory("oasis_perception_py"))
         self.rig: Registration = Registration(share / "config/boxcar.npz")
         self.mesh: CarRenderer = CarRenderer()
-        self.gate: StationGate = StationGate()
+        self.track: Track = Track(share / "config/track.npz")
+        self.gate: Consensus = Consensus(self.track)
+        self.panels: Panels = Panels(self.track, self.rig)
+        self.station: View = View(
+            self.rig.station, self.rig.station_k, self.rig.station_d
+        )
+        self.flow: dict[str, Flow] = {
+            name: Flow(self.track) for name in ("station", "hallway", "falcon")
+        }
+        self.emitted: int = 0
         self.filter: AttitudeFilter = AttitudeFilter()
         self.images: deque[Image] = deque(maxlen=8)
         self.tags: dict[int, AprilTagDetectionArray] = {}
         self.people: dict[int, CombinedPoseArray] = {}
         self.info: dict[int, CameraInfo] = {}
-        self.station_info: dict[int, CameraInfo] = {}
-        self.station_images: dict[int, CompressedImage] = {}
         self.last: int = 0
-        self.create_subscription(
-            CameraInfo,
-            "/oasis/station/sd/camera_info",
-            self.station_camera,
-            qos_profile_sensor_data,
-        )
-        self.create_subscription(
-            CompressedImage,
-            "/oasis/station/sd/image_raw/compressed",
-            self.station_frame,
-            qos_profile_sensor_data,
-        )
+        self.calibration: dict[str, dict[int, CameraInfo]] = {}
+        self.frames: dict[str, dict[int, CompressedImage]] = {}
+        for name, topic in (
+            ("station", "/oasis/station/sd/image_raw"),
+            ("hallway", "/oasis/hallway/hd/image_color"),
+        ):
+            self.calibration[name] = {}
+            self.frames[name] = {}
+            self.create_subscription(
+                CameraInfo,
+                topic.rsplit("/", 1)[0] + "/camera_info",
+                partial(self.input_frame, name),
+                qos_profile_sensor_data,
+            )
+            self.create_subscription(
+                CompressedImage,
+                topic + "/compressed",
+                partial(self.input_frame, name),
+                qos_profile_sensor_data,
+            )
         self.create_subscription(
             CameraInfo,
             "image_rect_full/camera_info",
@@ -112,46 +133,61 @@ class TrainRenderer(Node):
         self.tf: TransformBroadcaster = TransformBroadcaster(self)
         self.create_timer(0.01, self.present)
 
-    def station_camera(self, info: CameraInfo) -> None:
-        remember(self.station_info, info)
-        self.observe(stamp(info))
-
-    def station_frame(self, frame: CompressedImage) -> None:
-        remember(self.station_images, frame)
-        self.observe(stamp(frame))
-
-    def observe(self, t: int) -> None:
-        if (
-            t not in self.station_images
-            or t not in self.station_info
-            or t <= self.gate.latest
-        ):
+    def input_frame(self, name: str, message: CameraInfo | CompressedImage) -> None:
+        t: int = stamp(message)
+        if t <= self.gate.latest.get(name, 0):
             return
-        frame: CompressedImage = self.station_images.pop(t)
-        info: CameraInfo = self.station_info.pop(t)
-        if (
-            frame.header.frame_id != "camera"
-            or info.header.frame_id != "camera"
-            or (info.width, info.height) != (640, 480)
-            or info.distortion_model != "plumb_bob"
-            or not np.allclose(info.k, self.rig.station_k.ravel())
-            or len(info.d) != len(self.rig.station_d)
-            or not np.allclose(info.d, self.rig.station_d)
-        ):
-            self.filter.reset()
-            self.gate.update(t, None)
+        frames: dict[int, CompressedImage] = self.frames[name]
+        infos: dict[int, CameraInfo] = self.calibration[name]
+        if isinstance(message, CameraInfo):
+            remember(infos, message)
+        else:
+            remember(frames, message)
+        if t not in frames or t not in infos:
             return
+        frame: CompressedImage = frames.pop(t)
+        info: CameraInfo = infos.pop(t)
+        station: bool = name == "station"
+        view: View = self.station if station else self.panels.hall
+        shape: tuple[int, int] = (480, 640) if station else (1080, 1920)
+        frame_id: str = "camera" if station else "kinect2_rgb_optical_frame"
+        fix: Fix | None = None
         try:
-            station: np.ndarray = decode_jpeg(
-                bytes(frame.data), frame.format, (480, 640)
-            )
-            observation = self.rig.locate(station[:, :, 2])
-            if observation is None:
-                self.filter.reset()
-            self.gate.update(t, observation)
-        except (cv.error, ValueError):
-            self.filter.reset()
-            self.gate.update(t, None)
+            if (
+                frame.header.frame_id == info.header.frame_id == frame_id
+                and (info.height, info.width) == shape
+                and info.distortion_model == "plumb_bob"
+                and np.allclose(info.k, view.k.ravel())
+                and view.d is not None
+                and len(info.d) == view.d.size
+                and np.allclose(info.d, view.d.ravel())
+            ):
+                image: np.ndarray = decode_jpeg(bytes(frame.data), frame.format, shape)
+                if station:
+                    travel = self.rig.locate(image[:, :, 2])
+                    if travel is not None:
+                        # Station red panel has a 0.5 mm sampling pitch
+                        fix = Fix(float(self.track.along[1]) + travel, 0.7)
+                else:
+                    fix = self.panels.locate(image)
+                if fix is not None:
+                    fix = self.flow[name].update(t, image, view, fix)
+        except (cv.error, ValueError) as error:
+            self.get_logger().warning(str(error), throttle_duration_sec=5.0)
+            fix = None
+        self.record(name, t, fix)
+        # Station and Hallway must also work with Falcon disconnected.
+        # Prefer the HD exposure clock whenever that video is live.
+        if (
+            name == "station"
+            and self.get_clock().now().nanoseconds - self.last > 650_000_000
+        ):
+            self.output(frame.header, t)
+
+    def record(self, name: str, t: int, fix: Fix | None) -> None:
+        if fix is None:
+            self.flow[name].reset()
+        self.gate.update(name, t, fix)
 
     def present(self) -> None:
         if not self.images:
@@ -184,25 +220,52 @@ class TrainRenderer(Node):
         tags: AprilTagDetectionArray | None = self.tags.pop(t, None)
         info: CameraInfo | None = self.info.pop(t, None)
         people: CombinedPoseArray | None = self.people.pop(t, None)
+        quads: dict[int, np.ndarray] = {}
         if tags is not None and tags.header.frame_id == image.header.frame_id:
             # AprilTag uses pixel edges instead of centers as its origin
-            quads: dict[int, np.ndarray] = {
+            quads = {
                 d.id: np.array([(c.x, c.y) for c in d.corners]) - 0.5
                 for d in tags.detections
                 if d.family == "tag36h11"
                 and d.hamming <= 2
                 and 0 <= d.id < len(self.rig.tags)
             }
-            if (
-                info is not None
-                and info.header.frame_id == image.header.frame_id
-                and (info.width, info.height) == (image.width, image.height)
-            ):
-                try:
-                    self.localize(image.header, t, frame, quads, info)
-                except (cv.error, ValueError, np.linalg.LinAlgError) as error:
-                    self.get_logger().warning(str(error), throttle_duration_sec=5.0)
-            draw_tags(frame, quads)
+        camera: np.ndarray | None = None
+        k: np.ndarray | None = None
+        fix: Fix | None = None
+        if (
+            info is not None
+            and info.header.frame_id == image.header.frame_id
+            and (info.width, info.height) == (image.width, image.height)
+        ):
+            try:
+                k = np.asarray(info.k).reshape(3, 3)
+                camera = camera_pose(self.rig.tags, quads, k)
+                if camera is not None:
+                    view: View = View(camera @ self.track.world, k)
+                    now: int = self.get_clock().now().nanoseconds
+                    auxiliary = self.gate.sample("station", t, now) or self.gate.sample(
+                        "hallway", t, now
+                    )
+                    if auxiliary is not None:
+                        located = self.panels.confirm(frame, view, auxiliary[1])
+                        if located is not None:
+                            fix, offset = located
+                            # Only the boxcar projection uses the residual.
+                            # Keep tag and person pixels on the original grid.
+                            k = k.copy()
+                            k[:2, 2] += offset
+                            view = View(camera @ self.track.world, k)
+                    if fix is not None:
+                        fix = self.flow["falcon"].update(t, frame, view, fix)
+            except (cv.error, ValueError, np.linalg.LinAlgError) as error:
+                self.get_logger().warning(str(error), throttle_duration_sec=5.0)
+                fix = None
+        self.record("falcon", t, fix)
+        pose = self.output(image.header, t)
+        if pose is not None and camera is not None and k is not None:
+            self.mesh.draw(frame, camera @ pose, k)
+        draw_tags(frame, quads)
         if people is not None and people.header.frame_id == image.header.frame_id:
             for person in people.poses:
                 draw_person(
@@ -228,30 +291,18 @@ class TrainRenderer(Node):
             video.data = frame.tobytes()
             self.video.publish(video)
 
-    def localize(
-        self,
-        header: Header,
-        t: int,
-        frame: np.ndarray,
-        quads: dict[int, np.ndarray],
-        info: CameraInfo,
-    ) -> None:
-        side = self.gate.match(t, self.get_clock().now().nanoseconds)
-        if side is None:
-            return
-        k: np.ndarray = np.asarray(info.k).reshape(3, 3)
-        camera = camera_pose(self.rig.tags, quads, k)
-        if camera is None:
-            return
-        pose = self.rig.fuse(side, frame[:, :, 2], k, camera)
-        if (
-            pose is None
-            or self.gate.match(t, self.get_clock().now().nanoseconds) is None
-        ):
-            return
-        pose[:3, :3] = self.filter.update(t, side.travel, pose[:3, :3])
-        self.mesh.draw(frame, camera @ pose, k)
+    def output(self, header: Header, t: int) -> np.ndarray | None:
+        if t <= self.emitted:
+            return None
+        fix = self.gate.match(t, self.get_clock().now().nanoseconds)
+        if fix is None:
+            self.filter.reset()
+            return None
+        pose: np.ndarray = self.track.pose(fix.s)
+        pose[:3, :3] = self.filter.update(t, fix.s, pose[:3, :3])
         self.broadcast(header, pose)
+        self.emitted = t
+        return pose
 
     def broadcast(self, header: Header, pose: np.ndarray) -> None:
         result: PoseStamped = PoseStamped(
@@ -286,6 +337,7 @@ class TrainRenderer(Node):
 
 
 def main() -> None:
+    cv.setNumThreads(1)
     rclpy.init()
     node: TrainRenderer = TrainRenderer()
     try:

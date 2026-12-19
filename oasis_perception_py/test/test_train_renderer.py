@@ -14,33 +14,89 @@ from pathlib import Path
 
 import cv2 as cv
 import numpy as np
+from oasis_perception.train.flow import Fix
+from oasis_perception.train.flow import Flow
+from oasis_perception.train.flow import motion
+from oasis_perception.train.panels import Panels
 from oasis_perception.train.registration import Registration
-from oasis_perception.train.registration import Side
 from oasis_perception.train.registration import camera_pose
 from oasis_perception.train.registration import project
 from oasis_perception.train.renderer import CarRenderer
 from oasis_perception.train.renderer import draw_person
 from oasis_perception.train.renderer import draw_tags
-from oasis_perception.train.timing import StationGate
+from oasis_perception.train.timing import Consensus
+from oasis_perception.train.track import Track
+from oasis_perception.train.track import View
 
 
 def rig() -> Registration:
     return Registration(Path(__file__).parents[1] / "config/boxcar.npz")
 
 
-def test_gate_requires_live_station_and_rejects_reordered_positives() -> None:
-    gate: StationGate = StationGate()
+def track() -> Track:
+    return Track(Path(__file__).parents[1] / "config/track.npz")
+
+
+def test_route_closes_and_preserves_supports_and_table_steps() -> None:
+    rail: Track = track()
+    assert len(rail.along) == 79
+    np.testing.assert_allclose(rail.joints[0], rail.joints[-1])
+    np.testing.assert_allclose(rail.points(rail.along), rail.joints, atol=1e-8)
+    np.testing.assert_allclose(rail.joints[1], np.zeros(3))
+    np.testing.assert_allclose(rail.joints[:5, 2], [-6.4, 0, 0, -6.4, -9.6])
+    np.testing.assert_allclose(rail.joints[52:56, 2], -6.4)
+    np.testing.assert_allclose(rail.joints[56:68, 2], -9.6)
+    np.testing.assert_allclose(rail.joints[68:78, 2], -6.4)
+    np.testing.assert_allclose(rail.pose(0), rail.pose(rail.length))
+    np.testing.assert_allclose(rail.pose(128)[:3, 3], rail.world[:3, 3])
+    assert rail.pose(256)[2, 0] < rail.pose(128)[2, 0]
+    assert np.all(np.linalg.eigvalsh(rail.covariance) > 0)
+    np.testing.assert_allclose(rail.covariance[0], rail.covariance[-1])
+    r: np.ndarray = rail.poses(rail.along)[:, :3, :3]
+    np.testing.assert_allclose(np.linalg.det(r), 1.0, atol=1e-7)
+
+
+def test_any_two_distinct_live_cameras_must_agree() -> None:
+    from itertools import combinations
+
+    rail: Track = track()
     t: int = 2_000_000_000
-    sample: Side = Side(0.0, np.zeros((1, 1)))
-    assert gate.match(t, t) is None
-    gate.update(t, sample)
-    assert gate.match(t, t + 90_000_000) is sample
-    assert gate.match(t + 101_000_000, t + 110_000_000) is None
-    assert gate.match(t, t + 467_000_000) is None
-    assert gate.match(t, t - 1) is None
-    gate.update(t + 10, None)
-    gate.update(t + 5, sample)
-    assert gate.match(t + 10, t + 30) is None
+    for a, b in combinations(("station", "hallway", "falcon"), 2):
+        gate: Consensus = Consensus(rail)
+        gate.update(a, t, Fix(rail.length - 1, 2))
+        gate.update(a, t, Fix(0.0, 2))
+        assert gate.match(t, t) is None
+        gate.update(b, t, Fix(1, 2))
+        pair = gate.match(t, t + 90_000_000)
+        assert pair is not None and abs(rail.delta(pair.s, 0)) < 0.01
+        assert gate.match(t, t - 1) is None
+        assert gate.match(t, t + 467_000_000) is None
+        assert gate.match(t + 101_000_000, t + 110_000_000) is None
+        gate.update(b, t + 10, None)
+        gate.update(b, t + 5, Fix(1, 2))
+        assert gate.match(t, t + 30) is None
+        gate.update(b, t + 15, Fix(500.0, 2))
+        assert gate.match(t, t + 30) is None
+
+
+def test_optical_flow_follows_translation_and_smooths_stationary_noise() -> None:
+    rng: np.random.Generator = np.random.default_rng(10)
+    before: np.ndarray = rng.integers(0, 255, (190, 300), np.uint8)
+    hull: np.ndarray = np.array([[100, 60], [200, 60], [200, 135], [100, 135]])
+    step = motion(before, np.roll(before, 4, axis=1), hull)
+    assert step is not None
+    np.testing.assert_allclose(step, [4.0, 0.0], atol=0.15)
+    blank: np.ndarray = np.zeros_like(before)
+    assert motion(blank, blank, hull) is None
+    rail: Track = track()
+    view: View = View(rig().station, rig().station_k, rig().station_d)
+    smooth: Flow = Flow(rail)
+    frame: np.ndarray = rng.integers(0, 255, (480, 640, 3), np.uint8)
+    smooth.update(1, frame, view, Fix(128, 1))
+    assert abs(smooth.update(70_000_000, frame, view, Fix(130, 1)).s - 128) < 0.6
+    smooth.reset()
+    assert smooth.update(90_000_000, frame, view, Fix(130, 1)).s == 130
+    assert smooth.update(490_000_000, frame, view, Fix(128, 1)).s == 128
 
 
 def test_survey_recovers_camera_and_refuses_one_tag() -> None:
@@ -73,7 +129,7 @@ def test_reject_blank_and_stripe_only_station() -> None:
     assert survey.locate(blank) is None
     blank[:h, 90 : 90 + w] = survey.side
     car = survey.locate(blank)
-    assert car is not None and car.travel == 10.0
+    assert car is not None and car == 10.0
 
 
 def test_falcon_rejects_missing_car_and_draws_all_layers() -> None:
@@ -83,15 +139,9 @@ def test_falcon_rejects_missing_car_and_draws_all_layers() -> None:
     camera[:3, 3] = [0, 100, 900]
     image: np.ndarray = np.zeros((540, 960, 3), np.uint8)
     k: np.ndarray = np.array([[500.0, 0, 480], [0, 500.0, 270], [0, 0, 1]])
-    assert (
-        survey.fuse(
-            Side(0, survey.side),
-            image[:, :, 2],
-            k,
-            camera @ np.linalg.inv(survey.track),
-        )
-        is None
-    )
+    panels: Panels = Panels(track(), survey)
+    assert panels.confirm(image, View(camera, k), Fix(128, 0.7)) is None
+    assert panels.locate(np.zeros((1080, 1920, 3), np.uint8)) is None
     CarRenderer().draw(image, camera, k)
     assert np.any(image[200:340, 460:500])
     assert not np.any(image[:100])
@@ -116,7 +166,6 @@ def test_ros_gate_blocks_broadcast_on_loss() -> None:
 
     import rclpy
     from oasis_perception.nodes import train_renderer as node
-    from sensor_msgs.msg import CameraInfo
     from std_msgs.msg import Header
 
     share: Path = Path(__file__).parents[1]
@@ -127,38 +176,37 @@ def test_ros_gate_blocks_broadcast_on_loss() -> None:
         renderer: node.TrainRenderer = node.TrainRenderer()
         try:
             t: int = renderer.get_clock().now().nanoseconds
-            info: CameraInfo = CameraInfo()
-            image: np.ndarray = np.zeros((480, 640, 3), np.uint8)
-            sample: Side = Side(0.0, renderer.rig.side)
-            with patch.object(
-                node, "camera_pose", return_value=np.eye(4)
-            ), patch.object(renderer.rig, "fuse", return_value=np.eye(4)), patch.object(
-                renderer.mesh, "draw"
-            ) as mesh, patch.object(
-                renderer, "broadcast"
-            ) as emit:
-                renderer.localize(Header(), t, image, {}, info)
+            with patch.object(renderer, "broadcast") as emit:
+                renderer.record("hallway", t, Fix(130, 32))
+                assert renderer.output(Header(), t) is None
                 emit.assert_not_called()
-                renderer.gate.update(t, sample)
-                renderer.localize(Header(), t, image, {}, info)
-                assert emit.call_count == mesh.call_count == 1
-                renderer.gate.update(t + 1, None)
-                renderer.localize(Header(), t + 1, image, {}, info)
-                assert emit.call_count == mesh.call_count == 1
+                renderer.record("falcon", t, Fix(128, 6))
+                assert renderer.output(Header(), t) is not None
+                assert emit.call_count == 1
+                renderer.record("falcon", t + 1, None)
+                assert renderer.output(Header(), t + 1) is None
+                assert emit.call_count == 1
+                renderer.record("station", t + 2, Fix(128, 0.7))
+                assert renderer.output(Header(), t + 2) is not None
+                assert emit.call_count == 2
         finally:
             renderer.destroy_node()
 
 
-def test_delayed_tags_still_require_current_station() -> None:
-    gate: StationGate = StationGate()
-    sample: Side = Side(0.0, np.zeros((1, 1)))
+def test_delayed_falcon_rejects_stale_partner_and_conflicting_third() -> None:
+    gate: Consensus = Consensus(track())
+    sample: Fix = Fix(128, 1)
     t: int = 1_000_000_000
-    gate.update(t, sample)
+    gate.update("station", t, sample)
+    gate.update("falcon", t, sample)
+    gate.update("hallway", t, Fix(4000, 20))
+    pair = gate.match(t, t)
+    assert pair is not None and pair.s == 128
     assert gate.match(t, t + 510_000_000) is None
-    gate.update(t + 450_000_000, sample)
-    assert gate.match(t, t + 510_000_000) is sample
+    gate.update("station", t + 450_000_000, sample)
+    assert gate.match(t, t + 510_000_000) is not None
     assert gate.match(t, t + 651_000_000) is None
-    gate.update(t + 470_000_000, None)
+    gate.update("station", t + 470_000_000, None)
     assert gate.match(t, t + 510_000_000) is None
 
 
