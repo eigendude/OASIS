@@ -1,0 +1,219 @@
+#!/bin/bash
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+#
+# Station local replacement. The fallback is another installed release with
+# the same retained-tty contract. Never fall back to a serial-opening bridge.
+set -eo pipefail
+[[ $(hostname -s) == station && $(id -un) == ubuntu && $# == 3 ]] || {
+  echo "On Station: $0 traction|control|camera|telemetry|all RELEASE FALLBACK" >&2
+  exit 2
+}
+scripts=$(cd "$(dirname "$0")" && pwd)
+scope=$1
+next=$(realpath -e "$2")
+prior=$(realpath -e "$3")
+run=$HOME/.local/state/oasis/motor01
+etc=/etc/systemd/system
+control=oasis_control.service
+bridge=oasis_drivers@bridge.service
+camera=oasis_drivers@camera.service
+telemetry=oasis_drivers.service
+uno=/dev/serial/by-id/usb-Arduino__www.arduino.cc__0043_758303334383514071D1-if00
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1
+export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTDDS_DEFAULT_PROFILES_FILE=/etc/oasis/fastdds-registration-only.xml
+export LD_LIBRARY_PATH=$HOME/Documents/oasis/ros-ws/cv/install/lib
+cd /
+ws=$HOME/Documents/oasis/ros-ws
+exec 9>"$HOME/.local/state/oasis/station.lock"
+flock -n 9
+case "$scope" in
+  traction) units=("$bridge" "$control");;
+  control) units=("$control");;
+  camera) units=("$camera");;
+  telemetry) units=("$telemetry");;
+  all) units=("$telemetry" "$camera" "$bridge" "$control");;
+  *) exit 2;;
+esac
+system() { sudo -n systemctl "$@"; }
+has() { [[ " ${units[*]} " == *" $1 "* ]]; }
+health() {
+  (source "$1/bridge.bash"; timeout 60 python3 -B "$scripts/health.py" "$2")
+}
+stored() {
+  [[ $(systemctl show "$bridge" --value -p NFileDescriptorStore) == 1 ]] &&
+    sudo -n systemd-analyze fdstore "$bridge" | grep -F "$(realpath -e "$uno")"
+}
+owners() {
+  local pids
+  pids=$(sudo -n fuser "$uno" 2>/dev/null || :)
+  # PID 1 holds a passive reference and never reads or writes frames
+  printf '%s\n' $pids | awk 'NF && $1!=1 { print $1 }'
+}
+verify() {
+  local unit=$1 release=$2 process=$3 group pid env expected
+  systemctl is-active --quiet "$unit"
+  group=$(systemctl show "$unit" --value -p ControlGroup)
+  [[ -n $group ]]
+  expected="$release/install/lib/$process"
+  if [[ -n ${4:-} ]]; then
+    expected="$ws/ros2-desktop-lyrical/install/lib/rclcpp_components/component_container"
+  fi
+  for pid in $(cat "/sys/fs/cgroup$group/cgroup.procs"); do
+    if tr '\0' '\n' <"/proc/$pid/cmdline" | grep -Fx "$expected"; then
+      env=$(sudo -n cat "/proc/$pid/environ" | tr '\0' '\n')
+      grep -Fx "RMW_IMPLEMENTATION=rmw_fastrtps_cpp" <<<"$env"
+      grep -F "AMENT_PREFIX_PATH=$release/install:" <<<"$env"
+      grep -F "$release/install/lib/python" <<<"$env"
+      if [[ -n ${4:-} ]]; then
+        # procfs shows the resolved target of the current install symlink
+        sudo -n cat "/proc/$pid/maps" | grep -F " $(realpath -e "$ws/$4")" | sed -n 1p
+      fi
+      return
+    fi
+  done
+  echo "$unit missing $process" >&2
+  return 1
+}
+# Validate both prefixes before changing any units
+for prefix in "$next" "$prior"; do
+  [[ $prefix =~ ^/[a-zA-Z0-9_./-]+$ ]]
+  test -x "$prefix/run-bridge"
+  test -x "$prefix/motor01"
+  grep -Fx "ExecStart=$prefix/run-bridge" "$prefix/90-motor01-bridge.conf"
+  grep -Fx "Environment=OASIS_UNO=$uno" "$prefix/90-motor01-bridge.conf"
+  (cd "$prefix"; sha256sum --quiet -c SHA256SUMS)
+  # Older releases that source a relocated setup can import stale overlays
+  (source "$prefix/bridge.bash"
+   [[ $AMENT_PREFIX_PATH == "$prefix/install:$ws/oasis-lyrical/install:$ws/oasis-depends-lyrical/install:$ws/ros2-desktop-lyrical/install" ]])
+done
+# Serialize with install and uninstall. Reject old environment overrides
+for unit in "${units[@]}"; do
+  for path in $(systemctl show --value -p DropInPaths "$unit"); do
+    case ${path##*/} in
+      90-oasis-fastdds-registration.conf|override.conf|95-split-launch.conf|90-motor01*.conf|90-station.conf) ;;
+      *) echo "Unmanaged override $path" >&2; exit 1;;
+    esac
+  done
+done
+backup=$(mktemp -d "$HOME/.local/state/oasis/motor01/replacement.XXXXXXXX")
+date -Ins | tee "$backup/start"
+systemctl cat "${units[@]}" >"$backup/before"
+if ! has "$control" && systemctl is-active --quiet "$control"; then
+  "$next/motor01" status | tee "$backup/status"
+  # Completed objectives retain their outcome in status after release.
+  # Check the whole demand value. A text prefix also matches 0.05.
+  python3 -I - "$backup/status" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    state = json.load(stream)
+terminal = {"idle", "hold", "parked", "stopped", "observed", "observation stopped"}
+if state["phase"] not in terminal or state["duty"] != 0 or state.get("audio"):
+    sys.exit("Station has an active owner, demand or capture")
+PYTHON
+fi
+if has "$control"; then
+  if [[ ! -e $run/cal ]]; then cp -R "$next/cal" "$run/cal"; fi
+  diff -qr "$next/cal" "$run/cal"
+  diff -qr "$prior/cal" "$run/cal"
+  if systemctl is-active --quiet "$control"; then
+    health "$next" all | tee "$backup/idle"
+    if grep -Fx 'estop True' "$backup/idle"; then touch "$run/estop"; fi
+  fi
+fi
+apply() {
+  local release=$1 unit conf base package
+  echo "$(date -Ins) activating $scope from $release"
+  for unit in "${units[@]}"; do
+    package=oasis_drivers_py
+    base=$unit
+    case $unit in
+      "$bridge") base=oasis_drivers@.service; conf=90-motor01-bridge.conf;;
+      "$control") package=oasis_control; conf=90-motor01.conf;;
+      "$camera") base=oasis_drivers@.service; conf=90-station.conf;;
+      "$telemetry") conf=90-station.conf;;
+    esac
+    sed 's/@ROS2_DISTRO@/lyrical/g' "$release/install/share/$package/systemd/$base" >"$backup/$base"
+    if ! cmp -s "$backup/$base" "$etc/$base"; then
+      sudo -n install -m644 "$backup/$base" "$etc/$base"
+    fi
+    # Keep the same destination when rolling back to pre-watchdog units
+    if [[ $unit == "$camera" && -f $release/90-camera.conf ]]; then
+      sudo -n install -Dm644 "$release/90-camera.conf" "$etc/$unit.d/$conf"
+    else
+      sudo -n install -Dm644 "$release/$conf" "$etc/$unit.d/$conf"
+    fi
+  done
+  system daemon-reload
+  for unit in "${units[@]}"; do
+    systemctl show "$unit" -p Environment --value | grep -F "OASIS_ENV=$release/"
+  done
+  if has "$bridge"; then
+    # A live target reference keeps the inactive unit and its fd store
+    # loaded across explicit stops. No boot enablement
+    if [[ ! -L /run/systemd/system/multi-user.target.wants/$bridge ]]; then
+      system enable --runtime "$bridge"
+    fi
+    if ! stored; then
+      sudo -n python3 -I "$scripts/retain.py"
+      for i in {1..20}; do if stored; then break; fi; sleep .1; done
+      stored
+    fi
+  fi
+  if has "$control"; then system stop "$control"; fi
+  if has "$bridge"; then
+    system stop "$bridge"
+    stored
+    [[ -z $(owners) ]]
+  fi
+  for unit in "${units[@]}"; do
+    if systemctl is-failed --quiet "$unit"; then system reset-failed "$unit"; fi
+    system restart "$unit"
+    case $unit in
+      "$bridge")
+        health "$release" bridge
+        stored
+        [[ $(owners) == "$(systemctl show --value -p MainPID "$bridge")" ]]
+        verify "$unit" "$release" oasis_drivers_py/telemetrix_bridge;;
+      "$control")
+        health "$release" all
+        verify "$unit" "$release" oasis_control/conductor_manager_telemetrix
+        for i in {1..20}; do
+          "$release/motor01" status >"$backup/status"
+          if grep -Eq '"camera_age": [0-5]\.' "$backup/status"; then break; fi
+          sleep 1
+        done
+        cat "$backup/status"
+        grep -Eq '"camera_age": [0-5]\.' "$backup/status"
+        grep -F '"phase": "idle"' "$backup/status"
+        grep -F '"endpoint": true' "$backup/status"
+        grep -F '"fault": ""' "$backup/status";;
+      "$camera")
+        health "$release" camera
+        verify "$unit" "$release" camera oasis-depends-lyrical/install/lib/libcamera_component.so;;
+      "$telemetry")
+        health "$release" telemetry
+        if grep -q '^CPUWeight=' "$release/90-station.conf"; then
+          systemctl show "$unit" -p CPUWeight | grep -Fx -f "$release/90-station.conf"
+        fi
+        verify "$unit" "$release" oasis_drivers_py/system_monitor
+        verify "$unit" "$release" meter oasis-lyrical/install/lib/libacs37800_power_meter_component.so;;
+    esac
+    systemctl show "$unit" -p Environment --value | grep -F "OASIS_ENV=$release/"
+  done
+  systemctl cat "${units[@]}" >"$backup/after"
+  date -Ins | tee "$backup/end"
+}
+rollback() {
+  trap - ERR
+  echo "Replacement failed. Restoring $prior" >&2
+  trap 'if has "$control"; then system stop "$control"; fi' ERR
+  (apply "$prior")
+  exit 1
+}
+trap rollback ERR
+(apply "$next")
+trap - ERR
