@@ -20,44 +20,6 @@ extern "C"
 #include <apriltag/tag36h11.h>
 }
 
-namespace
-{
-// Match the Train HUD's nearest-neighbor sampling of the generated tag grid
-constexpr int PIXELS_PER_CELL = 8;
-
-void DrawPattern(cv::Mat& image,
-                 int id,
-                 const std::array<cv::Point2d, 4>& corners,
-                 const cv::Rect& bounds)
-{
-  static const std::unique_ptr<apriltag_family_t, decltype(&tag36h11_destroy)> family(
-      tag36h11_create(), tag36h11_destroy);
-  if (!family || id < 0 || static_cast<uint32_t>(id) >= family->ncodes)
-    return;
-
-  const std::unique_ptr<image_u8_t, decltype(&image_u8_destroy)> tag(
-      apriltag_to_image(family.get(), id), image_u8_destroy);
-  if (!tag)
-    return;
-
-  const cv::Mat gray(tag->height, tag->width, CV_8UC1, tag->buf, tag->stride);
-  cv::Mat scaled, bgr;
-  cv::resize(gray, scaled, {}, PIXELS_PER_CELL, PIXELS_PER_CELL, cv::INTER_NEAREST);
-  cv::cvtColor(scaled, bgr, cv::COLOR_GRAY2BGR);
-
-  // The detector starts at the bottom left. The bitmap starts at the top left.
-  const float right = static_cast<float>(bgr.cols - 1);
-  const float bottom = static_cast<float>(bgr.rows - 1);
-  const std::array<cv::Point2f, 4> source{{{0, bottom}, {right, bottom}, {right, 0}, {0, 0}}};
-  std::array<cv::Point2f, 4> target;
-  for (size_t i = 0; i < corners.size(); ++i)
-    target[i] = cv::Point2f(corners[i]) - cv::Point2f(bounds.tl());
-  const cv::Mat transform = cv::getPerspectiveTransform(source.data(), target.data());
-  cv::Mat tile = image(bounds);
-  cv::warpPerspective(bgr, tile, transform, tile.size(), cv::INTER_NEAREST, cv::BORDER_TRANSPARENT);
-}
-} // namespace
-
 namespace OASIS::APRILTAG
 {
 void DrawTag(cv::Mat& image,
@@ -65,6 +27,11 @@ void DrawTag(cv::Mat& image,
              int id,
              const std::array<cv::Point2d, 4>& corners)
 {
+  if (family == "tag36h11" || family == "36h11")
+  {
+    DrawCells(image, id, corners);
+    return;
+  }
   std::array<cv::Point, 4> outline;
   for (size_t i = 0; i < corners.size(); ++i)
   {
@@ -84,8 +51,7 @@ void DrawTag(cv::Mat& image,
   const int thickness = std::max(1, image.rows / 360);
   cv::polylines(image, outline, true, black, 4 * thickness + 2, cv::LINE_AA);
   cv::polylines(image, outline, true, cyan, 4 * thickness, cv::LINE_AA);
-  if (family == "tag36h11" || family == "36h11")
-    DrawPattern(image, id, corners, bounds);
+
 
   const std::string label = std::to_string(id);
   const double scale = std::max(0.4, image.rows / 1080.0);
@@ -163,30 +129,45 @@ void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners
     local[i] = cv::Point2f(corners[i]) - cv::Point2f(bounds.tl());
     edges[i] = local[i] * 16.f;
   }
-  const cv::Scalar turquoise(208, 224, 64);
+  const cv::Vec3b turquoise(208, 224, 64);
   cv::Mat stroke = cv::Mat::zeros(tile.size(), CV_8U);
   cv::polylines(stroke, edges, true, 255, 5, cv::LINE_AA, 4);
-  cv::fillConvexPoly(stroke, edges, 0, cv::LINE_8, 4);
-  tile.setTo(turquoise, stroke > 127);
+
   const std::unique_ptr<image_u8_t, decltype(&image_u8_destroy)> bitmap(
       apriltag_to_image(family.get(), id), image_u8_destroy);
   if (!bitmap || bitmap->width != 10 || bitmap->height != 10)
     return;
   const cv::Mat gray(10, 10, CV_8UC1, bitmap->buf, bitmap->stride);
-  cv::Mat cells;
-  cv::cvtColor(gray(cv::Rect(2, 2, 6, 6)), cells, cv::COLOR_GRAY2BGR);
-  // The measured corners are one cell beyond the data, on the outside
-  // edge of the black ink. Source pixel centers are integral coordinates.
-  const std::array<cv::Point2f, 4> source{
-      {{-1.5f, 6.5f}, {6.5f, 6.5f}, {6.5f, -1.5f}, {-1.5f, -1.5f}}};
-  cv::warpPerspective(cells, tile, cv::getPerspectiveTransform(source.data(), local.data()),
-                      tile.size(), cv::INTER_NEAREST, cv::BORDER_TRANSPARENT);
+  // Detector corners enclose eight cells including the one-cell ink frame.
+  // Classify each camera pixel once, so neither rasterized outlines nor
+  // rounding during the warp can paint the ink. The library also returns
+  // a white margin, hence the extra cell when indexing the 10x10 bitmap.
+  const std::array<cv::Point2f, 4> grid{{{0, 8}, {8, 8}, {8, 0}, {0, 0}}};
+  const cv::Matx33d map(cv::getPerspectiveTransform(local.data(), grid.data()));
+  for (int y = 0; y < tile.rows; ++y)
+  {
+    auto* row = tile.ptr<cv::Vec3b>(y);
+    const auto* line = stroke.ptr<uint8_t>(y);
+    for (int x = 0; x < tile.cols; ++x)
+    {
+      const auto p = map * cv::Vec3d(x, y, 1.);
+      if (p[2] == 0)
+        continue;
+      const double u = p[0] / p[2], v = p[1] / p[2];
+      const double inset = std::min({u, v, 8 - u, 8 - v});
+      if (inset < 0 && line[x] > 127)
+        row[x] = turquoise;
+      else if (inset > 1)
+        row[x] = cv::Vec3b::all(gray.at<uint8_t>(1 + int(v), 1 + int(u)));
+    }
+  }
   const auto origin = LabelOrigin(bounds);
   if (origin.y + 8 < image.rows)
   {
     const auto label = Label(id);
     cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {15, 20, 18}, 5, cv::LINE_AA);
-    cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, turquoise, 2, cv::LINE_AA);
+    cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, cv::Scalar(turquoise), 2,
+                cv::LINE_AA);
   }
 }
 } // namespace OASIS::APRILTAG

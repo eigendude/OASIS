@@ -230,7 +230,9 @@ void Overlay::Draw(cv::Mat& image,
       }
       landmark.visible = true;
     }
-    Quad draw = landmark.last;
+    // Use the exposure's actual ink boundary for Falcon. Filtered corners
+    // can cross the printed border even during a small camera movement.
+    Quad draw = !hallway && measured[i] ? *measured[i] : landmark.last;
     if (!measured[i])
     {
       if (!projectable)

@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string_view>
@@ -29,69 +29,12 @@ using namespace OASIS;
 
 namespace
 {
-// Drawing colours
-const cv::Scalar OUTLINE_COLOR(255, 255, 0, 255); // Aqua in BGRA
-
 // Keep outlines through brief detector misses without freezing the camera image
 constexpr auto TAG_HOLD = std::chrono::milliseconds(500);
 
 // Bound retained arrays even when camera timestamps stall or jump backwards.
 // At 15 fps the hold window contains about eight frames.
 constexpr size_t MAX_DETECTION_ARRAYS = 64;
-
-constexpr int OUTLINE_THICKNESS = 16;
-
-std::vector<cv::Point> CreateOutline(const std::array<cv::Point2f, 4>& corners,
-                                     float offsetDistance)
-{
-  std::vector<cv::Point> outline;
-  outline.reserve(corners.size());
-
-  double area = 0.0;
-  for (std::size_t index = 0; index < corners.size(); ++index)
-  {
-    const auto& current = corners[index];
-    const auto& next = corners[(index + 1) % corners.size()];
-    area += current.x * next.y - next.x * current.y;
-  }
-
-  const bool isCounterClockwise = area > 0.0;
-
-  std::array<cv::Point2f, 4> outwardNormals{};
-  for (std::size_t index = 0; index < corners.size(); ++index)
-  {
-    const auto& current = corners[index];
-    const auto& next = corners[(index + 1) % corners.size()];
-
-    const cv::Point2f edge = next - current;
-    const float length = std::hypot(edge.x, edge.y);
-
-    if (length == 0.0F)
-      continue;
-
-    if (isCounterClockwise)
-      outwardNormals[index] = cv::Point2f(edge.y / length, -edge.x / length);
-    else
-      outwardNormals[index] = cv::Point2f(-edge.y / length, edge.x / length);
-  }
-
-  for (std::size_t index = 0; index < corners.size(); ++index)
-  {
-    const cv::Point2f combinedNormal =
-        outwardNormals[index] + outwardNormals[(index + corners.size() - 1) % corners.size()];
-
-    const float magnitude = std::hypot(combinedNormal.x, combinedNormal.y);
-
-    const cv::Point2f direction =
-        magnitude > 0.0F ? combinedNormal * (1.0F / magnitude) : outwardNormals[index];
-
-    outline.emplace_back(
-        static_cast<int>(std::round(corners[index].x + direction.x * offsetDistance)),
-        static_cast<int>(std::round(corners[index].y + direction.y * offsetDistance)));
-  }
-
-  return outline;
-}
 
 } // namespace
 
@@ -172,42 +115,62 @@ std::array<cv::Point2f, 4> AprilTagVisualizer::ToCvCorners(
 
 void AprilTagVisualizer::DrawTag(cv::Mat& image, const apriltag_msgs::msg::AprilTagDetection& tag)
 {
-  const auto corners = ToCvCorners(tag.corners);
-  cv::polylines(image, CreateOutline(corners, static_cast<float>(OUTLINE_THICKNESS)), true,
-                OUTLINE_COLOR, OUTLINE_THICKNESS, cv::LINE_AA);
-
-  const cv::Mat tagImage = m_tagGenerator->Generate(tag.family, tag.id);
-  if (tagImage.empty())
+  // The square families have a one-cell white margin followed by one
+  // cell of black ink. Map the detector's outside edge to the latter.
+  // Leave the other families on their native generated grids.
+  const bool square = tag.family == "tag36h11" || tag.family == "tag36h10" ||
+                      tag.family == "tag25h9" || tag.family == "tag16h5";
+  const cv::Mat bitmap = m_tagGenerator->Generate(tag.family, tag.id, 1);
+  if (bitmap.empty())
+    return;
+  auto corners = ToCvCorners(tag.corners);
+  if (square)
+  {
+    // Detector coordinates start at the pixel corner, OpenCV at its center
+    for (auto& p : corners)
+      p -= cv::Point2f(.5F, .5F);
+  }
+  if (!cv::isContourConvex(corners))
     return;
 
-  cv::Mat tagColor;
-  if (image.channels() == 4)
-    cv::cvtColor(tagImage, tagColor, cv::COLOR_GRAY2BGRA);
-  else if (image.channels() == 3)
-    cv::cvtColor(tagImage, tagColor, cv::COLOR_GRAY2BGR);
-  else if (image.channels() == 1)
-    tagColor = tagImage;
-  else
-    return;
-
-  // The generated tag image has an inverted vertical axis relative to the detected corner
-  // ordering, so map the bottom row of the tag image to the first corner to render the
-  // tag right side up while preserving its left-right orientation.
-  const std::array<cv::Point2f, 4> sourceCorners = {
-      cv::Point2f(0.0F, static_cast<float>(tagColor.rows - 1)),
-      cv::Point2f(static_cast<float>(tagColor.cols - 1), static_cast<float>(tagColor.rows - 1)),
-      cv::Point2f(static_cast<float>(tagColor.cols - 1), 0.0F), cv::Point2f(0.0F, 0.0F)};
-
-  const auto bounds = cv::boundingRect(cv::Mat(corners)) & cv::Rect(cv::Point(), image.size());
+  // Allow room for a three-pixel exterior line and antialiasing
+  auto bounds = cv::boundingRect(corners);
+  bounds += cv::Size(10, 10);
+  bounds -= cv::Point(5, 5);
+  bounds &= cv::Rect(cv::Point(), image.size());
   if (bounds.empty())
     return;
-
-  auto localCorners = corners;
-  for (auto& corner : localCorners)
-    corner -= cv::Point2f(bounds.tl());
-
-  const cv::Mat homography = cv::getPerspectiveTransform(sourceCorners.data(), localCorners.data());
   cv::Mat tile = image(bounds);
-  cv::warpPerspective(tagColor, tile, homography, tile.size(), cv::INTER_NEAREST,
-                      cv::BORDER_TRANSPARENT);
+  std::array<cv::Point, 4> outline;
+  for (size_t i = 0; i < corners.size(); ++i)
+  {
+    corners[i] -= cv::Point2f(bounds.tl());
+    // Four fractional bits preserve oblique edges to 1/16 pixel
+    outline[i] = corners[i] * 16.F;
+  }
+
+  // The 8x8 grid for 36h11 contains the 6x6 payload with a transparent
+  // ink frame. Reserve distinct mask values for ink and outside paper.
+  constexpr uint8_t ink = 1;
+  constexpr uint8_t paper = 2;
+  cv::Mat grid = bitmap;
+  if (square)
+  {
+    grid = bitmap(cv::Rect(1, 1, bitmap.cols - 2, bitmap.rows - 2)).clone();
+    cv::rectangle(grid, cv::Rect(cv::Point(), grid.size()), ink);
+  }
+  // Detector order starts at bottom left. Outer boundaries are half a
+  // cell beyond the first and last pixel centers.
+  const float right = grid.cols - .5F;
+  const float bottom = grid.rows - .5F;
+  const std::array<cv::Point2f, 4> source{
+      {{-.5F, bottom}, {right, bottom}, {right, -.5F}, {-.5F, -.5F}}};
+  cv::Mat mask;
+  cv::warpPerspective(grid, mask, cv::getPerspectiveTransform(source.data(), corners.data()),
+                      tile.size(), cv::INTER_NEAREST, cv::BORDER_CONSTANT, paper);
+  cv::Mat stroke = cv::Mat::zeros(tile.size(), CV_8U);
+  cv::polylines(stroke, outline, true, 255, 5, cv::LINE_AA, 4);
+  tile.setTo(cv::Scalar(208, 224, 64, 255), (stroke > 127) & (mask == paper));
+  tile.setTo(cv::Scalar(0, 0, 0, 255), mask == 0);
+  tile.setTo(cv::Scalar::all(255), mask == 255);
 }

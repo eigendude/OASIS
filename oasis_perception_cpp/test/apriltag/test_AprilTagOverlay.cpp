@@ -63,6 +63,31 @@ protected:
   OASIS::AprilTagVisualizer visualizer{rclcpp::get_logger("tag_test")};
 };
 
+TEST_F(AprilTagOverlayTest, PreservesThePrintedFrameAndDrawsOnlyThePayload)
+{
+  auto tag = Tag(0, 80);
+  for (size_t i = 0; i < tag.corners.size(); ++i)
+  {
+    tag.corners[i].x = (i == 1 || i == 2) ? 120.25 : 40.25;
+    tag.corners[i].y = i < 2 ? 120.25 : 40.25;
+  }
+  Observe(1000, {tag});
+  cv::Mat camera(160, 160, CV_8UC3);
+  cv::randu(camera, 10, 90);
+  for (const int t : {1000, 1300})
+  {
+    auto frame = camera.clone();
+    visualizer.RenderDetections(frame, Header(t));
+    cv::Mat ring = cv::Mat::zeros(camera.size(), CV_8U);
+    ring(cv::Rect(40, 40, 80, 80)).setTo(255);
+    ring(cv::Rect(50, 50, 60, 60)).setTo(0);
+    EXPECT_EQ(cv::norm(frame, camera, cv::NORM_INF, ring), 0.);
+    EXPECT_EQ(frame.at<cv::Vec3b>(85, 38), cv::Vec3b(208, 224, 64));
+    EXPECT_EQ(frame.at<cv::Vec3b>(55, 55), cv::Vec3b(255, 255, 255));
+    EXPECT_EQ(frame.at<cv::Vec3b>(55, 75), cv::Vec3b(0, 0, 0));
+  }
+}
+
 TEST_F(AprilTagOverlayTest, HoldsEachTagAcrossPartialAndEmptyArraysThenExpiresIt)
 {
   Frame(1000);

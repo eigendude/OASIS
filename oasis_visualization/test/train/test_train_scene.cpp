@@ -121,6 +121,36 @@ TEST(TrainFilter, SlipAndStaleCommands)
   EXPECT_FALSE(rolling.At(5));
 }
 
+TEST(TrainOverlay, FalconPreservesCurrentInkWhenDetectionMovesInsideFilterGate)
+{
+  Overlay renderer(Overlay::View::Falcon);
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  auto& tag = tags.detections.emplace_back();
+  tag.family = "tag36h11";
+  tag.id = 0;
+  cv::Mat raw(1080, 1920, CV_8UC3);
+  cv::randu(raw, 5, 80);
+  double time = 1.;
+  for (int shift : {0, 2, 1})
+  {
+    // An 80 px print with ten pixels of real ink on each side
+    const int left = 64 + shift;
+    for (int i = 0; i < 4; ++i)
+    {
+      tag.corners[i].x = left + (i == 0 || i == 3 ? .25 : 80.25);
+      tag.corners[i].y = i < 2 ? 144.25 : 64.25;
+    }
+    auto frame = raw.clone();
+    renderer.Draw(frame, nullptr, &tags, time += .05);
+    for (const cv::Rect band : {cv::Rect(left, 64, 80, 10), cv::Rect(left, 134, 80, 10),
+                                cv::Rect(left, 74, 10, 60), cv::Rect(left + 70, 74, 10, 60)})
+      EXPECT_EQ(cv::norm(raw(band), frame(band), cv::NORM_INF), 0.);
+    EXPECT_EQ(frame.at<cv::Vec3b>(104, left - 2), cv::Vec3b(208, 224, 64));
+    EXPECT_EQ(frame.at<cv::Vec3b>(79, left + 15), cv::Vec3b(255, 255, 255));
+    EXPECT_EQ(frame.at<cv::Vec3b>(79, left + 35), cv::Vec3b(0, 0, 0));
+  }
+}
+
 TEST(TrainOverlay, StationaryTagRemainsAndInkIsUntouched)
 {
   Overlay hallway(Overlay::View::Hallway);
