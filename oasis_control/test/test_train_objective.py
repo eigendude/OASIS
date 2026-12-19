@@ -192,6 +192,7 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
     import time
 
     from oasis_control.train.objective import Objective
+    from oasis_control.train.replay import detect_crossings
     from oasis_control.train.simulate import SECONDS
 
     from .test_kid_mode import _make_station_input
@@ -219,6 +220,7 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
     monkeypatch.setattr(time, "monotonic", lambda: now)
     for laps in (0, 1, 1, 3, 0, 1):
         base: float = p.distance
+        seen: list[Sample[View]] = []
         r = configure(params, False, mode="lap", amount=max(1, laps), motor=motor)
         a = r.control
         assert isinstance(a, Objective)
@@ -235,6 +237,7 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
                 pending.append(replace(i.view, received=now + delay, done=now + delay))
             frames = tuple(f for f in pending if (f.done or 0) <= now)
             pending = [f for f in pending if (f.done or 0) > now]
+            seen.extend(frames)
             exposure += 0.05 * max(i.feed.value.station, i.feed.value.far) ** 2
             archive.append((now, p.count, exposure))
             if not laps:
@@ -254,7 +257,12 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
                 break
         if laps:
             assert d.phase == "parked", (d, seed, x, laps, p.distance - base)
-            assert a.circuits == laps
+            assert a.detector
+            closed = detect_crossings(
+                seen, a.detector.plane, (a.motion.started,), spatial=True
+            )
+            assert a.circuits == laps == len(closed)
+            assert a.last_edge == closed[-1][0]
             assert 0 <= p.distance - base - laps * LENGTH < 30
             assert abs((p.distance + 50 + LENGTH / 2) % LENGTH - LENGTH / 2) < 15
             assert p.speed < 0.1 and p.volts < 0.05 and not p.count

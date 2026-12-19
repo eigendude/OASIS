@@ -187,7 +187,9 @@ class Passages:
                 continue
             if f.source < self.start:
                 continue
-            if f.source <= self.watermark or now - f.source > self.lag:
+            # The first decision after a timely completion may run past
+            # the delay bound. Never reopen a previously finalized stamp
+            if f.source <= self.watermark or f.done > f.source + self.lag:
                 self.lost["late"] += 1
                 continue
             n: int = bisect_left(self.pending, f.source, key=attrgetter("source"))
