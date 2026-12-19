@@ -1,0 +1,23 @@
+{
+  "recorded": "2026-12-18",
+  "equipment": "station-uno-758303334383514071D1",
+  "owner_confirmed": {
+    "source": "One switching adapter, DC barrel into terminal adapter",
+    "nameplate": {"V_dc": 12, "A": 5, "W": 60},
+    "driver": "One Pololu H-bridge for both feeds",
+    "output_path": "Removable LEGO connections, alligator clips, two power meters",
+    "branches": ["Station injection", "far injection"],
+    "load": "Same continuous running rails. Either feed can energize the other end.",
+    "manual_separation": ["common DC barrel", "all feeder connectors together"]
+  },
+  "source_configuration": {
+    "driver_model": "Pololu md07a 18v15, product 755 per installation records",
+    "board": "Arduino Uno R3",
+    "pins": {"D4": "DIR", "D5": "PWM", "D8": "FF1", "D7": "FF2", "A0": "supply divider", "A1": "current tap", "A3": "blue", "A4": "green"},
+    "meter_0": "Station, ACS37800 address 0x60, mux channel 1",
+    "meter_1": "far, ACS37800 address 0x60, mux channel 6"
+  },
+  "inspection": "Exposed strands beside upper red clip. Isolate and inspect termination, clearance and strain relief before energizing.",
+  "unknown": ["present isolation", "actual VIN", "A0 divider integrity", "tap locations and loaded gain", "contact resistance", "independent automatic trip and decay", "motor identity and thermal limits"],
+  "evidence": "docs/station-traction.md and docs/media/station-traction/SHA256SUMS"
+}
