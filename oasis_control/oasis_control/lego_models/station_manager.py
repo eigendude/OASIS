@@ -72,7 +72,12 @@ VIN_GAIN: float = 0.9781  # Correction of -2.19%
 #
 MOTOR_VOLTAGE_GAIN: float = 0.9825  # Correction of -1.75%
 
-# Voltage dividers
+# A3 blue and A4 green each have 1 kΩ feeding 1 µF in parallel with 10 nF.
+# The original 10 µF parts were replaced on 18 December 2026. See
+# measurement.electrical for the driven RC model. Batch stamps are host
+# report times and cannot establish the PWM phase at either conversion.
+
+# A0 supply divider (independent of the two output filters)
 # R1 is the input-side resistor, R2 is the ground-side resistor
 VSS_R1: float = 26.62  # KΩ
 VSS_R2: float = 9.83  # KΩ

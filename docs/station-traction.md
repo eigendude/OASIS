@@ -137,7 +137,7 @@ provided required monitoring and protection still work.
 ### Where the volts go
 
 The owner replaced both 10 µF track capacitors with 1 µF on 18 December.
-Assume the parallel 10 nF parts remain. For a low-impedance driven step,
+The owner confirmed that both parallel 10 nF parts remain. For a low-impedance driven step,
 `τ = (R1 × R2 / (R1 + R2) + 1 kΩ) × 1.010 µF`. Each channel has its own
 filter. Neither affects the A0 supply scale.
 
@@ -148,8 +148,7 @@ filter. Neither affects the A0 supply scale.
 
 The [simulation](../oasis_control/oasis_control/train/simulate.py) uses
 their 7.419 ms mean. The old mean was 73.53 ms. Both inputs should settle
-within 1% by 34.3 ms for an ideal step. Component tolerances, source
-impedance and PWM ripple need measurement. Recheck loaded variation
+within 1% by 34.3 ms for an ideal step. See the [unloaded results](#unloaded-bursts) for measured response and ripple. Recheck loaded variation
 before reusing voltage bands from the original filters. Ordinary 10 Hz
 scans cannot resolve a 7 ms step. Keep the evidence window independent.
 
@@ -185,3 +184,37 @@ them. A1's ACS712 tap lacks calibration.
 
 Use the [one commissioning session](motor01-commissioning.md#short-commissioning-sequence)
 for these checks. No permanent external waveform reader is assumed.
+
+### Unloaded bursts
+
+On 18 December 2026 the operator reported both LEGO feeders disconnected.
+With them open, reverse PWM excited A3 blue and forward excited A4 green.
+The other channel stayed at zero in the corresponding ordinary scans.
+This supports driver-side sensing. Exact terminal placement and physical
+isolation still require inspection. Repaired A0 gave 669–689 counts over
+4,998 scans, 12.077 ± 0.059 V (mean ± SD with historical gain).
+
+The [bench image](../oasis_mcu/test/README.md#unloaded-voltage-burst)
+recorded 26 pulses at D5 counts 20, 38, 46 and 59. Each rise and fall
+has 52 MCU-timed samples at about 1.13 kHz. The fits account for phase
+ripple on rises and floor clipping on both edges. At count 20 the decay
+has few positive samples. For counts 38–59 the mean effective time
+constants and 95% repeatability intervals were
+
+| Tap | Rise (ms) | Fall (ms) | Nominal (ms) |
+|---|---|---|---|
+| A3 | 6.45 (6.12–6.78) | 6.22 (5.96–6.49) | 7.410 |
+| A4 | 5.84 (5.74–5.93) | 5.68 (5.48–5.88) | 7.429 |
+
+The data support a much faster filter. They cannot identify the individual
+capacitors. At count 46 the observed spans were 0.337 and 0.390 V,
+well above the 0.067 V minimum voltage shift for a step. PWM phase can
+move readings outside the loaded band. The inactive and settled zero
+samples stayed at code zero. A zero code can hide negative offset.
+One delayed zero coincided with stale feedback. Keep the 294.12 ms
+observation window and loaded thresholds separate from the RC model.
+Retain the 73.53 ms fallback for older journals.
+
+See the Mac dataset under
+`~/Datasets/Train/studies/station-electrical-h-bridge/20261219T041240Z/`.
+The full original flash image and 100 ms scans were restored.

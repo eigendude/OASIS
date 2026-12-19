@@ -8,7 +8,7 @@
     "output_path": "Removable LEGO connections, alligator clips, two power meters",
     "branches": ["Station injection", "far injection"],
     "load": "Same continuous running rails. Either feed can energize the other end.",
-    "service": "Owner reports 12 V repair and both 10 µF track capacitors replaced by 1 µF on 2026-12-18",
+    "service": "Owner reports 12 V repair and both 10 µF track capacitors replaced by 1 µF on 2026-12-18, retaining both parallel 10 nF parts",
     "manual_separation": ["common DC barrel", "all feeder connectors together"]
   },
   "source_configuration": {
