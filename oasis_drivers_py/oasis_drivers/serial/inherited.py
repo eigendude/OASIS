@@ -12,10 +12,15 @@
 
 import asyncio
 import os
+import select
 import termios
+import time
 from typing import Sequence
 
 from telemetrix_aio import telemetrix_aio
+
+from oasis_drivers.telemetrix.motor_window import MotorPermit
+from oasis_drivers.telemetrix.motor_window import motor_permit
 
 
 def inherited_tty(port: str) -> int:
@@ -43,10 +48,36 @@ class Transport:
         self.buffer: bytearray = bytearray()
 
     async def write(self, data: Sequence[int]) -> int:
-        # Never buffer or retry a motor command beyond its admission
-        if os.write(self.fd, bytes(data)) != len(data):
-            raise OSError("partial serial frame")
-        return len(data)
+        frame: bytes = bytes(data)
+        permit: MotorPermit | None = motor_permit.get()
+        written: int = 0
+        limit: float = time.monotonic() + 0.05
+        while written < len(frame):
+            try:
+                if written or permit is None:
+                    size: int = os.write(self.fd, frame[written:])
+                else:
+                    # No queue or await between the last check and submission.
+                    # After the first byte, finish even a withdrawn frame.
+                    with permit.fence.lock:
+                        if not permit.current():
+                            return 0
+                        size = os.write(self.fd, frame)
+                if not size:
+                    raise OSError("short serial frame")
+                written += size
+            except (BlockingIOError, InterruptedError):
+                remaining: float = limit - time.monotonic()
+                if remaining > 0 and select.select([], [self.fd], [], remaining)[1]:
+                    continue
+                if written:
+                    self.fd = -1
+                raise
+            except OSError:
+                if written:
+                    self.fd = -1
+                raise
+        return written
 
     async def read(self, size: int = 1) -> int | list[int]:
         loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()

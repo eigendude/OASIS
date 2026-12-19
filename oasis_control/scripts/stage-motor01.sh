@@ -50,6 +50,9 @@ Restart=always
 RestartSec=3s
 # Keep the bridge in system.slice, independent of the camera
 Slice=system.slice
+# Give the sole serial writer CPU time under concurrent camera and build load
+Nice=-5
+CPUWeight=800
 FileDescriptorStoreMax=1
 FileDescriptorStorePreserve=yes
 NonBlocking=true

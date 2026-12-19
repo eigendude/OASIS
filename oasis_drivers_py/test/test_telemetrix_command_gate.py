@@ -452,6 +452,7 @@ def test_queued_live_pwm_expires_before_serial_write() -> None:
         now: int = time.monotonic_ns()
         valid = bridge.pwm_write_async(5, 0.5, deadline_ns=now + 100_000_000)
         stale = bridge.pwm_write_async(5, 0.8, deadline_ns=now)
+        await asyncio.wrap_future(valid)
         neutral = bridge.pwm_write_async(5, 0.0)
         await asyncio.gather(
             *(asyncio.wrap_future(future) for future in (valid, stale, neutral))
@@ -459,3 +460,106 @@ def test_queued_live_pwm_expires_before_serial_write() -> None:
 
     asyncio.run(exercise())
     assert writes == [(5, 511), (5, 0)]
+
+
+def test_stop_cancels_fresh_positive_before_loop_dispatch() -> None:
+    from unittest.mock import patch
+
+    writes: list[int] = []
+
+    class Board:
+        async def analog_write(self, pin: int, value: int) -> None:
+            writes.append(value)
+
+    async def exercise() -> None:
+        bridge: TelemetrixBridge = TelemetrixBridge.__new__(TelemetrixBridge)
+        board: Any = bridge
+        board._board = Board()
+        bridge._loop = asyncio.get_running_loop()
+        with patch("time.monotonic_ns", return_value=10_000_000) as now:
+            pending = bridge.pwm_write_async(5, 250.5 / 1023, deadline_ns=110_000_000)
+            now.return_value = 15_000_000
+            stop = bridge.pwm_write_async(5, 0.0)
+            now.return_value = 109_000_000
+            await asyncio.gather(
+                asyncio.wrap_future(pending), asyncio.wrap_future(stop)
+            )
+
+    asyncio.run(exercise())
+    assert writes == [0]
+
+
+@pytest.mark.parametrize("expire", [True, False])
+def test_withdrawal_during_encoder_and_fresh_restart(expire: bool) -> None:
+    from unittest.mock import patch
+
+    from oasis_drivers.serial.inherited import Transport
+
+    async def exercise() -> None:
+        bridge: TelemetrixBridge = TelemetrixBridge.__new__(TelemetrixBridge)
+        active: Any = bridge
+        bridge._loop = asyncio.get_running_loop()
+        opened = asyncio.Event()
+        resume = asyncio.Event()
+        tty = Transport(99)
+
+        class Board:
+            async def analog_write(self, pin: int, value: int) -> None:
+                if value == 250:
+                    opened.set()
+                    await resume.wait()
+                await tty.write([4, 3, pin, 0, value])
+
+        active._board = Board()
+        with patch("time.monotonic_ns", return_value=10) as now, patch(
+            "os.write", return_value=5
+        ) as write:
+            pending = bridge.pwm_write_async(5, 250.5 / 1023, deadline_ns=110)
+            await opened.wait()
+            if expire:
+                now.return_value = 110
+            else:
+                bridge.revoke_motor()
+            resume.set()
+            await asyncio.wrap_future(pending)
+            write.assert_not_called()
+            await asyncio.wrap_future(bridge.pwm_write_async(5, 0.0))
+            for _ in range(2):
+                await asyncio.wrap_future(
+                    bridge.pwm_write_async(5, 59.5 / 1023, deadline_ns=200)
+                )
+            assert [c.args[1][-1] for c in write.call_args_list] == [0, 59, 59]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("committed", [0, 2])
+def test_stop_during_nonblocking_write(committed: int) -> None:
+    from unittest.mock import patch
+
+    from oasis_drivers.serial.inherited import Transport
+    from oasis_drivers.telemetrix.motor_window import MotorFence
+    from oasis_drivers.telemetrix.motor_window import MotorPermit
+    from oasis_drivers.telemetrix.motor_window import motor_permit
+
+    fence = MotorFence()
+    output = bytearray()
+
+    def submit(fd: int, data: bytes) -> int:
+        if len(output) == committed and not fence.generation:
+            raise BlockingIOError()
+        count = committed if not output else len(data)
+        output.extend(data[:count])
+        return count
+
+    def ready(*args: Any) -> tuple[list[int], list[int], list[int]]:
+        fence.revoke()
+        return [], [99], []
+
+    token = motor_permit.set(MotorPermit(fence, 0, time.monotonic_ns() + 100_000_000))
+    try:
+        with patch("os.write", submit), patch("select.select", ready):
+            assert asyncio.run(Transport(99).write(b"frame")) == (5 if committed else 0)
+            assert output == (b"frame" if committed else b"")
+    finally:
+        motor_permit.reset(token)
