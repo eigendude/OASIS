@@ -280,7 +280,7 @@ same registration as the wall tags. Both use the optical pose at exposure.
 
 All three views draw the print behind the track and car. Only Station
 detects the checkerboard. A full 8 by 6 observation draws six independent
-colored rows with black corner dots on the matching Station exposure.
+colored rows with white-rimmed black dots on the matching Station exposure.
 The other views take the latest Station result at or before their exposure,
 intersect its rays with the print plane and reproject the marks. Falcon
 accepts results up to 150 ms old. Hallway holds a result for up to two

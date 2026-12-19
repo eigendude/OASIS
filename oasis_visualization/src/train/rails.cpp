@@ -185,6 +185,27 @@ cv::Vec3d Vertex(int x, int y)
   return {(x - cols * .5) * pitch, (rows * .5 - y) * pitch, 0};
 }
 
+// Draw after projection so the white rim survives downsampling. Limit
+// the diameter using both grid axes, especially at oblique angles.
+void DrawCornerDots(cv::Mat& image, const std::vector<cv::Point2f>& corners)
+{
+  constexpr int count = cols - 1;
+  const double across = cv::norm(corners[count - 1] - corners.front()) / (count - 1);
+  const double down = cv::norm(corners[corners.size() - count] - corners.front()) / (rows - 2);
+  const double spacing = std::min(across, down);
+  if (spacing < 2.5)
+    return;
+
+  const int outer = spacing < 4 ? 1 : std::clamp(cvRound(.28 * spacing), 2, 6);
+  // Keep the smallest dots solid and their one-pixel borders crisp.
+  const int line = outer <= 2 ? cv::LINE_8 : cv::LINE_AA;
+  for (const cv::Point2f& point : corners)
+  {
+    cv::circle(image, point, outer, cv::Scalar::all(255), cv::FILLED, line);
+    cv::circle(image, point, 2 * outer / 3, cv::Scalar::all(0), cv::FILLED, line);
+  }
+}
+
 // OpenCV's full-pattern drawing joins the end of one row to the start
 // of the next. Connect only neighbours within each measured row.
 void DrawHallwayCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
@@ -198,9 +219,6 @@ void DrawHallwayCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
       cv::line(image, corners[i - 1], corners[i], color, 4, cv::LINE_AA);
     cv::circle(image, corners[i], 5, color, cv::FILLED, cv::LINE_AA);
   }
-  // Keep the centers visible when the texture is reduced to a few pixels per cell.
-  for (const auto& point : corners)
-    cv::circle(image, point, 2, cv::Scalar::all(0), cv::FILLED, cv::LINE_AA);
 }
 
 // Draw opaque strokes with a dark edge over both black and white cells.
@@ -215,7 +233,7 @@ void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
   const cv::Scalar ink(12, 10, 10);
 
   // A side view compresses the columns much more than the rows. Limit
-  // the stroke by row separation and the black dots by column separation.
+  // the stroke by row separation and the colored caps by column separation.
   const auto across = corners[count - 1] - corners[0];
   const double span = cv::norm(across);
   if (span < 1)
@@ -235,12 +253,7 @@ void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
       cv::circle(image, corners[i], radius + pad, color, cv::FILLED, cv::LINE_AA);
     }
   }
-  // Use subpixel radii for the narrow, oblique view from Falcon.
-  const double dot = std::min(.4 * radius, .20 * span / (count - 1));
-  if (dot >= .5)
-    for (const auto& point : corners)
-      cv::circle(image, point * 16, cvRound(16 * dot), cv::Scalar::all(0), cv::FILLED, cv::LINE_AA,
-                 4);
+  DrawCornerDots(image, corners);
 }
 } // namespace
 
@@ -332,12 +345,7 @@ void DrawProjectedBoard(cv::Mat& image,
       texture = print.clone();
       DrawHallwayCorners(texture, measured);
     }
-    else
-    {
-      // Draw in Falcon pixels after the warp so the oblique view and
-      // texture downsampling cannot wash out the colored lines.
-      projected = std::move(measured);
-    }
+    projected = std::move(measured);
   }
   // Supersample just the visible tile at small projected sizes.
   const int scale = bounds.area() < 40000 ? 3 : 1;
@@ -367,7 +375,10 @@ void DrawProjectedBoard(cv::Mat& image,
     cv::perspectiveTransform(projected, projected, warp);
     for (auto& point : projected)
       point = (point + cv::Point2f(.5f, .5f)) / scale - cv::Point2f(.5f, .5f);
-    DrawTrainCorners(roi, projected);
+    if (style == BoardStyle::Hallway)
+      DrawCornerDots(roi, projected);
+    else
+      DrawTrainCorners(roi, projected);
   }
 }
 } // namespace OASIS::TRAIN

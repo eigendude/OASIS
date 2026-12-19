@@ -289,7 +289,12 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
     EXPECT_GT(cv::norm(color, cv::NORM_INF), 240);
     EXPECT_LT(cv::norm(complete.at<cv::Vec3b>(y + 6, 205), cv::NORM_INF), 40);
     for (int x = 190; x <= 400; x += 30)
+    {
       EXPECT_EQ(complete.at<cv::Vec3b>(y, x), cv::Vec3b(0, 0, 0));
+      for (const auto& offset :
+           {cv::Point(6, 0), cv::Point(-6, 0), cv::Point(0, 6), cv::Point(0, -6)})
+        EXPECT_EQ(complete.at<cv::Vec3b>(cv::Point(x, y) + offset), cv::Vec3b(255, 255, 255));
+    }
   }
   // No colored return stroke through the gap between adjacent rows.
   for (int y = 86; y < 212; y += 28)
@@ -323,7 +328,10 @@ TEST(TrainOverlay, ProjectedCheckerboardRowsStaySeparate)
       EXPECT_GT(cv::norm(marked.at<cv::Vec3b>(y, 320), plain.at<cv::Vec3b>(y, 320), cv::NORM_INF),
                 80.);
       for (int x = 180; x <= 460; x += 40)
-        EXPECT_LT(cv::norm(marked.at<cv::Vec3b>(y, x), cv::NORM_INF), 20.);
+      {
+        EXPECT_EQ(marked.at<cv::Vec3b>(y, x), cv::Vec3b(0, 0, 0));
+        EXPECT_EQ(marked.at<cv::Vec3b>(y, x + 6), cv::Vec3b(255, 255, 255));
+      }
       if (y < 340)
         EXPECT_EQ(cv::norm(marked.row(y + 20), plain.row(y + 20), cv::NORM_INF), 0.);
     }
@@ -359,6 +367,12 @@ TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
     renderer.Draw(missed, &reply, nullptr, 10.2);
     EXPECT_GT(cv::norm(fixed(wall), base(wall), cv::NORM_INF), 120);
     EXPECT_GT(cv::norm(marked(wall), fixed(wall), cv::NORM_INF), 80);
+    // At these distances each corner still needs a solid center and a white rim.
+    cv::Mat black, white;
+    cv::inRange(marked(wall), cv::Scalar::all(0), cv::Scalar::all(0), black);
+    cv::inRange(marked(wall), cv::Scalar::all(255), cv::Scalar::all(255), white);
+    EXPECT_GE(cv::countNonZero(black), 48);
+    EXPECT_GE(cv::countNonZero(white), 48);
     if (view == Overlay::View::Falcon)
     {
       cv::Mat red;
