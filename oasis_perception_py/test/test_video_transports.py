@@ -118,6 +118,17 @@ def test_falcon_video_transport(stream: str) -> None:
     assert pose.node_namespace == renderer.node_namespace == "/oasis/falcon/sd"
     assert pose.remap_rules == renderer.remap_rules == ["image:=image_raw"]
     assert any(
+        p.name == "pose_image.enable_pub_plugins"
+        and {"image_transport/raw", "image_transport/h265"}
+        <= set(p.value.string_array_value)
+        for p in renderer.parameters
+    )
+    assert any(
+        p.name == "pose_image.h265.encoder_av_options"
+        and {"delay:0", "zerolatency:1"} <= set(p.value.string_value.split(","))
+        for p in renderer.parameters
+    )
+    assert any(
         param.name == "pose_model" and param.value.string_value == "full"
         for param in pose.parameters
     )

@@ -301,6 +301,11 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
     assert params["device_uid"] == ""
     assert params["frame_id"] == "camera_link"
     assert params["image_raw.compressed.jpeg_quality"] == 80
+    assert params["image_raw.enable_pub_plugins"] == [
+        "image_transport/raw",
+        "image_transport/compressed",
+        "image_transport/h265",
+    ]
 
 
 def test_avfoundation_selection_on_linux_explains_platform_requirement(

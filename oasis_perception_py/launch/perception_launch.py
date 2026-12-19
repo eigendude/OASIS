@@ -105,6 +105,8 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             intra_process=True,
         )
 
+    # Disable NVENC's output queue and keep thin overlay lines legible.
+    hevc_options: str = "tune:ull,zerolatency:1,delay:0,rc:constqp,qp:23"
     falcon_sd: str = "/oasis/falcon/sd"
     nodes.extend(
         [
@@ -131,7 +133,10 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
                         "pose_image.enable_pub_plugins": [
                             "image_transport/raw",
                             "image_transport/compressed",
+                            "image_transport/h265",
                         ],
+                        "pose_image.h265.encoder_av_options": hevc_options,
+                        "pose_image.h265.cv_bridge_target_format": "bgr8",
                     }
                 ],
                 remappings=[("image", "image_raw")],
@@ -174,8 +179,6 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             extra_arguments=[{"use_intra_process_comms": True}],
         )
     )
-    # Disable NVENC's output queue and keep thin overlay lines legible.
-    hevc_options: str = "tune:ull,zerolatency:1,delay:0,rc:constqp,qp:23"
     # The HUD needs corners in the full projection. Keep map detections
     # on the standard rectified grid and publish tag transforms only once.
     PerceptionDescriptions.add_apriltag_detector(

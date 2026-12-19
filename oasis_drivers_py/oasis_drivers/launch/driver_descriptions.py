@@ -99,6 +99,13 @@ class DriverDescriptions:
             "matrix_override": config.matrix_override,
             "qos_depth": config.qos_depth,
             "reliable": config.reliable,
+            "image_raw.enable_pub_plugins": [
+                "image_transport/raw",
+                "image_transport/compressed",
+                "image_transport/h265",
+            ],
+            "image_raw.h265.cv_bridge_target_format": "bgr8",
+            "image_raw.h265.gop_size": 1,
         }
         if camera.camera_frame_id is not None:
             parameters["frame_id"] = camera.camera_frame_id
