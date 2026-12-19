@@ -146,11 +146,13 @@ filter. Neither affects the A0 supply scale.
 | A3 blue | 17.80 / 9.84 | 7.337 | 7.410 ms | 21.48 Hz |
 | A4 green | 17.78 / 9.89 | 7.355 | 7.429 ms | 21.42 Hz |
 
-The [simulation](../oasis_control/oasis_control/train/simulate.py) uses
-their 7.419 ms mean. The old mean was 73.53 ms. Both inputs should settle
-within 1% by 34.3 ms for an ideal step. See the [unloaded results](#unloaded-bursts) for measured response and ripple. Recheck loaded variation
-before reusing voltage bands from the original filters. Ordinary 10 Hz
-scans cannot resolve a 7 ms step. Keep the evidence window independent.
+These are nominal component predictions. The [simulation](../oasis_control/oasis_control/train/simulate.py)
+uses the measured mean of 5.96 ms. The four rise/fall estimates are
+5.77/5.64 ms forward and 6.28/6.15 ms reverse. Retain explicitly logged
+poles on replay and the 73.53 ms fallback for journals without this field.
+See the [unloaded results](#unloaded-bursts) for response and ripple.
+A full-scale step can still take about 35 ms to cross a few ADC codes.
+Recheck variation under load before changing the protection bands.
 
 Station uses the same-scan signed difference
 (A4 minus A3 after scaling), gain 0.9825 and
@@ -252,3 +254,91 @@ callback. The first ordinary reported zero was 633 ms after publication.
 The Uno already read zero in the first conversion after the zero write.
 The physical cutoff instant and any earlier watchdog action are unknown.
 Keep the 8.45 V ordinary cap, loaded calibration and protection deadlines.
+
+### Paired voltage scans
+
+The conductor profile uses the Uno ADC in free-running mode for A3 and
+A4 when both inputs report continuously with zero differential threshold.
+It keeps AVCC as the reference. The first group samples the internal
+bandgap as an input and retains the last code for drift checks. No absolute
+gain correction follows from its nominal voltage. Each subsequent tap
+discards one conversion after the mux change and sums ten 10-bit codes.
+At 16 MHz with a prescaler of 128, the 104 µs spacing walks through
+one 1,024 µs PWM period in 1,040 µs. The ISR stops after each group and
+the foreground can keep parsing commands. No PWM timer changes are needed.
+See the [ATmega328P ADC timing and multiplexer tables](https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061A.pdf#page=249).
+
+A duty change, D4 write, inhibit or timeout invalidates an in-flight
+pair. Renewing the same count retains it. The sampling window does not
+remove analog settling after a change. Overlong conversions and missing
+space in the UART queue discard the batch. Output clipping remains a
+full-scale reading even if only one conversion clipped. The existing
+reader alarms on a full-scale rail. A0, A1 and A2 remain single readings.
+
+Report 26 retains the pin count and three-byte reading triples. After
+them comes the following 32-byte big-endian extension. The two ordinary
+tap values are rounded means. The updated reader cross-checks these
+against the sums, rejects invalid extensions and uses fractional codes.
+
+| Bytes | Meaning |
+| --- | --- |
+| 0–1 | Version 0xA1 and ten retained samples per tap |
+| 2–5 | A3 group start in wrapping Uno microseconds |
+| 6–9 | A4 start offset and elapsed time to framing, each in µs |
+| 10–13 | Bandgap code and output snapshot |
+| 14–21, 22–29 | Sum, minimum, maximum and conversion group span in µs for A3 and A4 |
+| 30–31 | TCCR0A and OCR0B |
+
+The snapshot high byte packs direction and endpoint PORTD bits 4 and 5,
+compare interrupt enabled in bit 6, PWM connected in bit 3 and Timer0
+waveform bits 0–1. The low byte is OCR0B, meaningful for active PWM only.
+A raw high or low endpoint must be interpreted with these flags.
+
+The bridge estimates the paired aperture midpoint from the elapsed
+time, start separation, sample aperture and 8N1 wire duration. It uses
+the earliest compatible recent arrival within a one-second window to
+limit the effect of host backlog. The shared batch header is an estimate.
+USB delay, oscillator drift, preemption and sequential tap skew remain.
+Retain DDS source and arrival separately for synchronization. The optional
+Station topic `/oasis/rail_scan` carries a UInt32MultiArray in this order.
+
+| Index | Value |
+| --- | --- |
+| 0–3 | Header and bridge receipt, each Unix seconds then residual µs |
+| 4–7 | Uno start, separation, elapsed µs and retained count |
+| 8–10 | Reference code, output snapshot and packed timer registers |
+| 11–14, 15–18 | A3 and A4 sum, minimum, maximum and span µs |
+
+The 294.12 ms interval in `train/electrical.py` is a minimum observation
+window for ResponseBand and response scoring. It also enters the slow
+response checks in `train/control.py`, zero confirmation in
+`nodes/motor01.py` and the passage budgets in `train/commission.py`.
+Those budgets include scheduler, rail and feeder confidence and loaded
+motion. Keep them independent of the fitted RC. The 100 ms dispatch
+deadline, 250 ms feedback age and 250 ms MCU watchdog serve different
+purposes. None is tuned from an unloaded voltage step.
+
+### Production rate and repeatability
+
+The December 19 UTC comparison is in the Train catalog under
+`studies/station-electrical-h-bridge/20261219T054146Z/`.
+Station reports the five channels every 40 ms. Fifty bytes per report at
+25 Hz consume 10.85% of the 115200 baud return link. The 20 ms trial
+doubled this cost. The 100 ms trial lost the recorder's freshness margin.
+At idle under camera, recording, compiler and storage load, 1,057 installed
+reports gave 25.04 Hz, with a maximum publication gap of 65.6 ms.
+
+With the same count and previous duty, within-step RMS scatter fell from
+41.7 to 7.0 mV. Comparing each steady sample to the older diagnostic burst
+gave 100.0 and 61.2 mV RMS respectively. The separate 25 and 50 Hz trials
+agreed to 5.5 mV RMS in their visit means. These statistics answer
+different questions and cannot establish absolute voltage accuracy.
+
+The old 77.75 mV forward offset existed before calibration. Across 12 low
+settings randomized above-minus-below approaches gave 3.0 mV on average
+with a count-level 95% interval of −10.3 to 16.4 mV. A separate repeat
+with matched previous counts changed by 37 mV on A3. Treat segment drift
+as a source of uncertainty. A coefficient proportional to off-time helped
+describe one between-run shift but has no established causal calibration.
+Keep a fixed reference in subsequent motor sessions. No unloaded result
+qualifies loaded traction, route distance or motor heating.

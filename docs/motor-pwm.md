@@ -16,7 +16,7 @@ A command publication cannot verify pin state.
 A fresh zero newer than bridge restoration identifies the live Fast DDS
 writer. Each nonzero command must advance source time, have the same
 valid 16-byte writer ID and remain younger than 100 ms through serial
-dispatch. A 250 ms gap or invalid continuity requires a new zero.
+submission. A 250 ms gap or invalid continuity requires a new zero.
 A stale zero can stop but cannot arm. A zero service call also disarms.
 Use same-host timestamps. Unsupported middleware identities fail closed.
 This is a continuity check, not publisher authentication.
@@ -26,6 +26,25 @@ Other pins retain their existing scaling. On shutdown the bridge tries
 a final zero before disconnecting. The MCU watchdog remains independent.
 The simulator and host tests do not assess output during the bootloader
 or physical reset. No connected maintenance guarantee follows.
+
+### Withdrawal and the first byte
+
+The ROS executor and the Telemetrix event loop are separate threads.
+Publication, middleware arrival, admission, enqueue, dispatch and the
+first successful tty write are distinct events. Trace the DDS source
+timestamp through each renewal. Pairing by PWM count alone can attribute
+a late write to a renewal that was discarded.
+
+The Station bridge revokes pending positives on zero, D4, writer loss,
+invalid continuity, disconnect and shutdown. The async encoder carries the
+connection's stop generation and monotonic deadline to the inherited tty.
+A short lock orders revocation against the last check and nonblocking
+submission. Would-block before the first byte releases the lock and
+requires revalidation. After any byte is committed the sole writer finishes
+the frame in order. A permanent partial-frame failure invalidates the
+transport. Reconnect uses the existing parser recovery and fresh zero.
+Neither Python scheduling nor the UART provides a hard real-time guarantee.
+The independent Uno inhibit still bounds lost renewals.
 
 ## Station software replacement
 
@@ -120,3 +139,10 @@ on Station. During discovery a cached value survived with no fresh
 sample. Check `IsActive(2)` and the two-second property at the consumer.
 See `~/.local/state/oasis/train-rc` on Station for the boot journal and
 raw scans.
+
+### Falcon serial ownership
+
+Falcon has a separate [retained engineer bridge](../oasis_tooling/scripts/falcon/README.md).
+It uses the same descriptor handoff and warm protocol recovery without a
+traction pin. Only Falcon requests the conventional first-open DTR reset
+on a cold host boot. Its BNO086 and camera stay with the driver launcher.
