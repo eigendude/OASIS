@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+import os
 import sys
 
 from launch.launch_description import LaunchDescription
@@ -136,6 +137,9 @@ class DriverNodes:
     ) -> None:
         """Add the configured serial microcontroller bridge"""
 
+        # The retained Uno is launched directly by systemd to inherit fd 3.
+        if host_id == "falcon" and os.getenv("OASIS_FALCON_UNO") == "external":
+            return
         if mcu.implementation is MCUImplementation.FIRMATA:
             MCU.add_firmata_bridge(
                 ld,

@@ -96,7 +96,10 @@ class TelemetrixBridge:
 
     def _create_board(self) -> telemetrix_aio.TelemetrixAIO:
         impl: type = telemetrix_aio.TelemetrixAIO
-        if os.environ.get("OASIS_STATION_DRIVER") == "bridge":
+        if (
+            os.environ.get("OASIS_STATION_DRIVER") == "bridge"
+            or os.getenv("OASIS_FALCON_UNO") == "bridge"
+        ):
             from oasis_drivers.serial.inherited import RetainedBoard
 
             impl = RetainedBoard

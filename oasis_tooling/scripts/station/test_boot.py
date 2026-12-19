@@ -49,6 +49,35 @@ class BootTest(unittest.TestCase):
             bind.assert_called_once()
             port.assert_not_called()
 
+    def test_falcon_only_opens_once_at_boot(self) -> None:
+        with (
+            patch.dict(os.environ, OASIS_UNO=str(boot.FALCON)),
+            patch("platform.node", return_value="falcon"),
+            patch.object(Path, "read_text", return_value="0::/" + boot.FALCON_UNIT),
+            patch("subprocess.check_output") as query,
+            patch.object(Path, "touch") as claim,
+            patch.object(boot, "suppress_dtr") as bind,
+            patch.object(boot, "device") as device,
+            patch("os.initgroups"),
+            patch("os.setgid"),
+            patch("os.setuid"),
+            patch("pwd.getpwnam") as user,
+            patch("os.open", side_effect=OSError) as port,
+        ):
+            user.return_value.pw_dir = "/home/ubuntu"
+            query.side_effect = [b"1", b"0", b"running", b"0", b"starting"]
+            boot.boot()
+            with self.assertRaisesRegex(RuntimeError, "outside system startup"):
+                boot.boot()
+            port.assert_not_called()
+            with self.assertRaises(OSError):
+                boot.boot()
+            port.assert_called_once()
+            self.assertEqual(port.call_args.args[0], boot.FALCON)
+            device.assert_called_once_with(boot.FALCON)
+            claim.assert_called_once()
+            bind.assert_not_called()
+
     def test_driver_guard_and_cleanup(self) -> None:
         with (
             patch.object(boot, "device", return_value=Path("uno")),
