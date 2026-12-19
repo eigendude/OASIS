@@ -407,7 +407,8 @@ def test_manual_observation_never_claims_writer(owner: StationRun) -> None:
 
 
 @pytest.mark.parametrize("present", [True, False])
-def test_native_pretrigger(owner: StationRun, present: bool) -> None:
+@pytest.mark.parametrize("mode", ["accelerate", "check"])
+def test_native_pretrigger(owner: StationRun, present: bool, mode: str) -> None:
     from .test_train_objective import profile
 
     now: float = 10
@@ -418,11 +419,12 @@ def test_native_pretrigger(owner: StationRun, present: bool) -> None:
         i: Inputs = snapshot(owner, now, 0)
         owner.dispatch(
             {
-                "action": "accelerate",
-                "profile": profile(),
+                "action": mode,
+                "audio": mode == "check",
+                "profile": profile() if mode == "accelerate" else setup_check(),
                 "clear": True,
                 "sent": now,
-                "amount": 50,
+                "amount": 50 if mode == "accelerate" else 1,
             },
             i,
         )

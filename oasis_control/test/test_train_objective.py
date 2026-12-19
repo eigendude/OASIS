@@ -563,3 +563,36 @@ def test_pair_requires_a_complete_return_and_park() -> None:
     assert fresh.fits(0, 0)
     fresh.motion.retry = True
     assert not fresh.fits(0, 0)
+
+
+@pytest.mark.parametrize("mode", ["move", "accelerate"])
+def test_contained_move_before_learning_warning(mode: str) -> None:
+    params: dict[str, Any] = dict(profile(), seconds=5, exposure=5)
+    for key in ("suspect_a", "parking", "circuit", "speeds"):
+        del params[key]
+    configure(params, False, mode=mode, amount=20)
+    with pytest.raises(ValueError):
+        configure(dict(params, exposure=4), False, mode=mode, amount=20)
+    with pytest.raises(ValueError, match="suspect_a"):
+        configure(params, False, mode="return")
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_timed_probe_never_rolls_blind(missing: bool) -> None:
+    from .test_motor01 import setup_check
+
+    p: Plant = Plant()
+    probe = configure(setup_check(), True, amount=2).control
+    for k in range(40):
+        i = p.advance(k * 0.05)
+        if probe.motion.started:
+            assert i.view
+            i = replace(
+                i, view=None if missing else replace(i.view, value=View(None, True))
+            )
+        d = probe.tick(i)
+        p.write(i.now, d.pwm)
+        if d.phase == "hold":
+            break
+    assert 0 < probe.motion.started < i.now and not p.count
+    assert d.reason == "lost check visibility"

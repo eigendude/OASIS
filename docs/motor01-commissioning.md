@@ -1,7 +1,7 @@
 # Station commissioning for motors 01 through 09
 
 Use [the operating commands](train-control.md) and [validation results](train-lab-validation.md).
-The v26 software uses the signed same-scan A3/A4 difference, both
+Station uses the signed same-scan A3/A4 difference, both
 feeders, the Station camera and optional synchronized native microphone.
 A missing setting, missing calibration and a measured fault are distinct.
 
@@ -136,7 +136,7 @@ cannot verify a physical claim.
 | `NN/exposure.json` | Single owner, atomic pre-charge. Preserve through deployment, relaunch and profile edits. Keep this record with the motor. |
 
 Use the tighter equipment and motor caps. Reserve the greater of measured
-loss time and 0.50 s for software delays. A protected `check` or timed `drive` without
+loss time and 0.50 s for software delays. A protected `check`, `drive`, `move` or `accelerate` without
 `suspect_a` must cover the whole duration as potentially stationary.
 `breakaway` can use that exposure ceiling. Hardware conditions must already
 make that interval tolerable. A check can establish the warning from
@@ -165,9 +165,29 @@ Account for any manual use or changed initial temperature in fresh
 clearance. Keep independent protection effective throughout. No archived
 result, preview or software reload grants clearance.
 
+### Admission by evidence scope
+
+| Scope | What belongs here |
+|---|---|
+| Shared installation | Uno identity, paired tap conversion and filter response, meter identities, camera registration, microphone format and gain, command expiry, watchdog and fresh-zero behavior. Keep the four Train electrical studies by reference. Their interrupted-renewal trial brackets inactive output at 248–285 ms after the last write on open outputs. |
+| Required before a powered probe | Verified current and stationary exposure envelope at the starting temperature, protected voltage and feeder bounds, measured loss through decay, independent common interruption, containment through worst coast, correct consist and fresh clearance. Bind equipment, motor, conditions, evidence and expiry. Check live feedback, writer, neutral, stop and exposure records. |
+| Measure on this motor | Direct breakaway, startup load, warning distribution, sound, velocity, rolling threshold, coast, cooling and direction dependence. Unknown cooling gives no credit. Keep independent records under each motor ID. |
+| Later restrictions | Visible displacement needs position and braking bounds. A circuit adds survey, non-aliasing times and a repeatable approach. A pair adds the 59 row and enough time and load for launch, three returns and a parking approach. A ladder, repeats and descent belong to the extended study. |
+| Unnecessary for a first check | Previous movement, learned warning, prior lap, parking model, measured cooling period and global survey. The feeder proxy reservation can be computed from a verified per-channel cap squared times the entire authorized duration. The cumulative ceiling still needs independent justification. |
+
+Recheck only affected properties after a change. A bounded reference load
+can establish both feeder scales and the loaded voltage response while
+timing independent power removal at **both** ends. Measure command loss
+separately. Verify no automatic restart. For stationary safety use the
+actual motor rating or independently bounded current, duration and thermal
+evidence including starting conditions. Do not derive that limit from RMS
+offsets, prior travel, software maxima or an unloaded hold.
+
 ### First bounded check
 
-`check SECONDS --supervised --preview` evaluates a timed check for an
+`ready SECONDS --motor NN --supervised` previews only that attended
+duration against installed records. A preview cannot reserve exposure.
+For an explicit profile, `check SECONDS --supervised --preview` evaluates a timed check for an
 attending person with a tested independent common stop. Only this check
 can substitute `manual_cutoff` evidence and `manual_loss_seconds` for
 the automatic `cutoff` and verified `takeover` references. Include
@@ -176,7 +196,12 @@ intervention and decay in that time. Reserve the longest of this bound,
 fresh clearance, no latch, measured limits, stopping room and a neutral
 pad. The flag records no continuing attendance. A protected check
 can establish motion and current response before qualifying moving
-handoff. A lap or pair cannot use this exception.
+handoff. Include the whole timed pulse, a decision period and the loss
+reserve in stationary exposure, even with a learned warning. The entire
+possible travel must fit before launch. The timed check stops on loss of
+panel correspondence or a pose older than the 0.5 s tracking window.
+With `--audio`, require half a second of fresh pre-trigger levels.
+This consumes acquisition time within the original reservation. A lap or pair cannot use this exception.
 
 The [partial request](motor01-check.partial.json) documents the Motor 01
 candidate. `motor01 check --preview --profile PATH` never acquires the
@@ -259,7 +284,7 @@ loaded entries. Verify the fixed target and next departure independently.
 | Link | Station evidence and limit |
 |---|---|
 |Request and calculation|Conductor publishes duty and D4 separately. Driver truncates 1023 × float32(0.020527 × abs(V)). Bin centers for 53/55/57/59/64/68 are 2.548/2.643/2.738/2.833/3.072/3.262 V.|
-|Serial and MCU|Trace publication, callback, gate, queued write and bytes at PTY separately. A USB write does not prove parser receipt. The Uno has no applied-duty reply. The December isolated 14,298-byte readback matched the watchdog build. simavr's last rise was 249.8682 ms after frame start. Neither checks today's devices.|
+|Serial and MCU|Trace publication, callback, gate, queued write and bytes at PTY separately. A USB write does not prove parser receipt. The paired scan now includes an output and timer snapshot. Check OC0B and PORTD5 before interpreting OCR0B. There is no per-write acknowledgement. The December isolated 14,298-byte readback matched the watchdog build. simavr's last rise was 249.8682 ms after frame start. Neither checks today's devices.|
 |Applied output|At the [Uno](https://store.arduino.cc/products/arduino-uno-rev3), D4 low commands forward, D5 uses Timer0 OC0B. DTR can reset the board. The [18v15](https://www.pololu.com/product/755) brakes at PWM low. D8/D7 fault flags are insufficient for general overcurrent and thermal protection.|
 |Rail|Signed A3/A4 divider difference, polarity reversed at Station, gain 0.9825 and nominal 7.41/7.43 ms time constants after the capacitor swap. Compare polarity, loaded gain and zero independently. A0 saturation invalidates the supply estimate. See the [divider diagnosis](station-traction.md#supply-investigation). A1 is an uncalibrated ACS712 tap.|
 |Loading|PCA9548A channels 1/6 multiplex two [ACS37800s](https://www.allegromicro.com/en/products/sense/current-sensor-ics/integrated-current-sensors/acs37800). Use equal-stamp OK pairs, both channels and their own idle bands. These windowed samples cannot resolve peak winding current, joules, position or contact alone.|
@@ -378,8 +403,8 @@ needed to resolve the decay bound. Do not switch clips or plugs under load.
    53 first within measured limits, then bracket by small steps on the actual grade.
    Keep the lowest repeatable through drive and measured coast scatter.
    Do not assume 38 can move. A failed rolling step ends the check.
-5. Verify one `lap`, fresh eligibility and a second independent parked
-   circuit before `pair --audio`. A normal
+5. Verify one `lap`, parked rest and fresh eligibility. Use measured
+   scatter and remaining exposure to decide whether to admit `pair --audio`. A normal
    launch with `--audio` can provide all four acceleration brackets.
    Keep the +40 mm reference fixed for flying intervals. Confirm parked
    rest and fresh readiness separately. For a later speed search, `study`

@@ -268,13 +268,18 @@ The header dates the host scan start for meters and the bridge report
 for ADC. Neither dates an individual conversion. Use the trace offset
 for comparisons. `poll`, `timer_cpu` and `gc_counts` help distinguish
 scheduling from timer work. Allocation counters cannot time a collection.
-A ROS dispatch is separate from
-serial delivery, actual PWM, measured rail response and witnessed travel.
+Record the zero decision, writer publication, bridge cancellation,
+serial write completion, first PWM-off snapshot, first near-zero packet,
+observer confirmation and optical rest separately. Use the publication
+as a common origin for latency comparisons. An unavailable timestamp
+stays unknown. In the prior stress trials the maxima to serial completion,
+near-zero packet and observer confirmation were 22.63, 85.63 and
+103.10 ms respectively. None measures loaded mechanical braking.
 Absent diagnostic count stays unknown. Independent transport traces use
 their own timestamps. The controller does not copy video or PCM.
 
 `--audio` uses the existing native 48 kHz mono S16_LE recording and index.
-The writer sees recent block RMS when available. Accelerate waits for
+The writer sees recent block RMS when available. Accelerate and audio-enabled checks wait for
 pre-trigger capture at zero. Later recording failure affects the evidence,
 without becoming a traction deadline. Keep each session directory and
 all trace fragments named in status. Use the source checkout with control,
@@ -328,14 +333,14 @@ and [validation results](train-lab-validation.md).
 |---|---|---|
 | Motor, direction, wiring, measured polarity and gain, loss to inactive and independent cutoff | All power | Establish on protected load, repeat after changes. Verify identity and protection available each run. |
 | Route, stopping room, thermal headroom and remaining budget | All power | Current per run. Unresolved containment, obstruction or **3 foot failure** risk stays stopped. |
-| `counts`, `start`, `max_volts`, `max_amps`, `suspect_a`, `breakaway`, `exposure`, `seconds`, `max_a2_s` | Check and subsequent powered modes | A protected check or timed drive can omit the learned warning only when its full duration fits stationary exposure. No automatic credit for unknown cooling. See the [profile contract](motor01-commissioning.md#evidence-and-reservations). |
+| `counts`, `start`, `max_volts`, `max_amps`, `suspect_a`, `breakaway`, `exposure`, `seconds`, `max_a2_s` | Check and subsequent powered modes | A protected check, drive, move or accelerate can omit the learned warning only when its full duration fits stationary exposure. No automatic credit for unknown cooling. See the [profile contract](motor01-commissioning.md#evidence-and-reservations). |
 | Sole owner, neutral pad, no latch, endpoint, paired meters, signed rail, visible rest | Powered acquisition | Check on admission. Supervise feedback, stop, ownership and scheduling continuously. |
 | `mode: motion`, optional `starts` for selectable launch counts | Simple motion and acceleration | Each selected launch independently qualified. Drive and return need no study ladder. |
 | `circuit[count] = [minimum, maximum, delay]` in seconds | Lap only | Include standing start and rolling return, maximum under twice minimum. Validate delivery bound and clear overrun. |
 | `position[count]` with `delay`, `loss`, `max_speed`, `visible_to`, `clear_to`, `tolerance`, `acceleration`, `drift`, `brake`, `coast_spread`, `verify` | Move or accelerate | Measure rear limits in mm, speed in mm/s, relative drift and time constants in seconds. Revalidate after layout or load changes. |
 | `speeds`, `acceleration`, `drift` and `parking` including approach, crawl, brake, spread, goal, tolerance, verification, approach duration and through permission | Lap, park, pair and study | Measure loaded rolling and stopping distribution. Synthetic crawl 38 has no physical qualification. |
 | `ladder` rows of count, minimum and maximum seconds, peak A margin | Pair and study | A pair needs the 59 row. Only a study requires explicit `loaded` and `retry_budget`. A pair defaults to its launch drive with powered retries disabled. |
-| Audio clock, calibration and trace completeness | Analysis, plus pre-trigger for acceleration | Check per session. Correct late evidence separately. |
+| Audio clock, calibration and trace completeness | Analysis, plus pre-trigger for acceleration and audio-enabled checks | Check per session. Correct late evidence separately. |
 
 For another experiment choose the observations needed on each live tick,
 return a proposal through the same supervisor and writer, and put any

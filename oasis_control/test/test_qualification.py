@@ -174,3 +174,28 @@ def test_only_use_the_requested_motion_calibration(tmp_path: Path) -> None:
         configure(dict(profile, exposure=3.5), False, mode="drive", amount=1)
     with pytest.raises(ValueError, match="relative_position"):
         qualify(tmp_path, "01", data, 1, 1, operation="lap")
+
+
+def test_attended_preview_is_scoped_to_one_duration(tmp_path: Path) -> None:
+    fixture(tmp_path, "09")
+    (tmp_path / "09/check.json").write_text(json.dumps(dict(setup_check(), motor="09")))
+
+    def send(msg: dict[str, Any]) -> dict[str, Any]:
+        assert msg["mode"] == "check" and msg["action"] == "preview"
+        assert msg["motor"] == "09" and msg["amount"] == 0.3
+        assert msg["supervised"] and "clear" not in msg
+        return {"error": "", "admission_issues": ["need manual_cutoff evidence"]}
+
+    result: dict[str, Any] = readiness(
+        tmp_path, "09", send, seconds=0.3, supervised=True
+    )
+    assert result["blocked_by"] == {"check": ["need manual_cutoff evidence"]}
+    assert not result["eligible_with_fresh_clearance"]
+    assert not (tmp_path / "09/exposure.json").exists()
+
+
+def test_timed_start_covers_stationary_loss_tail() -> None:
+    data: dict[str, Any] = dict(setup_check(), breakaway=0.3, exposure=1, reserve=0.7)
+    with pytest.raises(ValueError, match="stationary"):
+        configure(data, True, amount=0.3)
+    configure(data, True, amount=0.2)

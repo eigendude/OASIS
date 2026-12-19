@@ -505,7 +505,7 @@ class StationRun:
             self.audio
             and not active.motion.started
             and isinstance(control, Objective)
-            and control.mode == "accelerate"
+            and control.mode in ("accelerate", "check")
         ):
             ready = bool(
                 i.audio

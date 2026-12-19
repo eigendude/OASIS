@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import socket
 import tempfile
@@ -30,7 +31,12 @@ def directory() -> Path:
 
 
 def readiness(
-    root: Path, motor: str, send: Callable[[dict[str, Any]], dict[str, Any]]
+    root: Path,
+    motor: str,
+    send: Callable[[dict[str, Any]], dict[str, Any]],
+    *,
+    seconds: float | None = None,
+    supervised: bool = False,
 ) -> dict[str, Any]:
     """Run the actual previews. No clearance or positive request."""
     records: dict[str, Any] = {}
@@ -43,7 +49,10 @@ def readiness(
             if not isinstance(exc, FileNotFoundError):
                 records[name + "_error"] = str(exc)
     operations: dict[str, Any] = {}
-    for mode in ("check", "return", "lap", "park", "pair", "study"):
+    modes: tuple[str, ...] = ("check", "return", "lap", "park", "pair", "study")
+    if seconds is not None:
+        modes = ("check",)
+    for mode in modes:
         key: str = (
             "study"
             if mode in ("pair", "study")
@@ -58,7 +67,8 @@ def readiness(
                 "mode": mode,
                 "motor": motor,
                 "profile": records[key],
-                "amount": int(mode == "lap"),
+                "amount": seconds if seconds is not None else int(mode == "lap"),
+                "supervised": supervised,
             }
         )
         operations[mode] = [
@@ -70,12 +80,14 @@ def readiness(
             operations[mode].append(preview["error"])
     return {
         "motor": motor,
+        "check_seconds": seconds,
+        "supervised": supervised,
         "records": records,
         "blocked_by": operations,
         "eligible_with_fresh_clearance": [k for k, v in operations.items() if not v],
         "measurements": {
             "equipment": "Protected load. Verify rail, both feeder scales and bias, supply, command loss and containment. Verify automatic trip and pad or supervised check cutoff",
-            "limits": "Establish hard current, time and cooling from a rating or protected thermal measurement",
+            "limits": "Bound current and stationary time independently. No cooling credit until measured",
             "check": "Bound one direct start. Measure voltage, breakaway, load and coast with audio",
             "motion": "Measure sustained roll, loaded return, stopping spread and relative pose error before lap",
             "study": "Qualify continuous drive and non-aliasing timing. Pair needs only 59 on the ladder",
@@ -136,8 +148,11 @@ def main() -> None:
         help="Confirm selected motor, clear route and available exposure budget",
     )
     args: argparse.Namespace = parser.parse_args()
-    if args.supervised and (args.action != "check" or not args.amount):
-        parser.error("--supervised requires a timed check")
+    if args.action in ("check", "ready") and args.amount is not None:
+        if not math.isfinite(args.amount) or args.amount <= 0:
+            parser.error("check duration must be positive and finite")
+    if args.supervised and (args.action not in ("check", "ready") or not args.amount):
+        parser.error("--supervised requires a timed check or its readiness preview")
     if args.through and args.action != "lap":
         parser.error("--through requires lap")
     root: Path = directory()
@@ -201,7 +216,9 @@ def main() -> None:
         result: dict[str, Any]
         if args.action == "ready":
             result = send({"action": "status"})
-            result["commissioning"] = readiness(root, args.motor, send)
+            result["commissioning"] = readiness(
+                root, args.motor, send, seconds=args.amount, supervised=args.supervised
+            )
         else:
             result = send(request)
         print(json.dumps(result, indent=2))

@@ -22,6 +22,7 @@ from oasis_control.train.control import Limits
 from oasis_control.train.control import Motion
 from oasis_control.train.estimate import BATCH
 from oasis_control.train.observations import NOISE_MM
+from oasis_control.train.observations import TRACK_GAP
 from oasis_control.train.observations import Pose
 from oasis_control.train.passages import Passages
 from oasis_control.train.passages import Plane
@@ -135,6 +136,14 @@ class Objective:
             if d.phase == "parked" and self.mode in ("move", "accelerate"):
                 return m.stop(t, "distance verified", terminal=True)
             return d
+        # A timed first probe stays in continuous view. The historical
+        # reorder window is longer than live panel correspondence.
+        if (
+            self.mode == "check"
+            and self.amount
+            and (not p.covered or t - p.time > TRACK_GAP)
+        ):
+            return m.stop(t, "lost check visibility", terminal=True)
         if self.origin is None:
             if p.x is None:
                 return m.stop(t, "unobserved start", terminal=True)

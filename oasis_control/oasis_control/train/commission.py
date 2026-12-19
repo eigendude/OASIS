@@ -194,9 +194,9 @@ def configure(
         "exposure",
         "seconds",
     )
-    # A single timed drive, like a check, can spend its entire budget
-    # at standstill. All other modes require a calibrated load warning.
-    bounded: bool = check or mode == "drive"
+    # Single starts can spend the whole budget at standstill. Position
+    # checks still need the visible stopping bounds for this setting.
+    bounded: bool = check or mode in ("drive", "move", "accelerate")
     if not bounded:
         required += ("suspect_a",)
     if profile == "study":
@@ -288,6 +288,10 @@ def configure(
             )
             if not timed.fits(REST + PERIOD, 0):
                 raise ValueError("drive exceeds time budget or current exposure")
+            # A feeder warning cannot exclude a stationary motor. Cover
+            # the complete timed probe even with a learned warning.
+            if check and window > exposure:
+                raise ValueError("check exceeds stationary exposure including loss")
             return timed
         if mode in ("move", "accelerate"):
             zone = data["position"][str(start)]
