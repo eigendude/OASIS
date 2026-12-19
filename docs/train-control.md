@@ -195,7 +195,9 @@ on source-ordered measurements for attribution. A change freezes up to
 nine prior compatible scans. Voltage-only steps require the signed shift
 to exceed observed variation, at least five 13.435 mV bins and half the
 nominal loaded change. Require three distinct compatible scans spanning
-four 73.53 ms filter constants. A transient can lose an interval without
+at least 294.12 ms. This window remains unchanged with the
+[faster rail filters](station-traction.md#where-the-volts-go) because
+the ADC scan rate is unchanged. A transient can lose an interval without
 requiring a stop. An absent or unresolved response has its own hard
 deadline. Speed increases also require fresh live response and load margin.
 

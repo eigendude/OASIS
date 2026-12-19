@@ -8,6 +8,7 @@
     "output_path": "Removable LEGO connections, alligator clips, two power meters",
     "branches": ["Station injection", "far injection"],
     "load": "Same continuous running rails. Either feed can energize the other end.",
+    "service": "Owner reports 12 V repair and both 10 µF track capacitors replaced by 1 µF on 2026-12-18",
     "manual_separation": ["common DC barrel", "all feeder connectors together"]
   },
   "source_configuration": {
@@ -18,6 +19,6 @@
     "meter_1": "far, ACS37800 address 0x60, mux channel 6"
   },
   "inspection": "Exposed strands beside upper red clip. Isolate and inspect termination, clearance and strain relief before energizing.",
-  "unknown": ["present isolation", "actual VIN", "A0 divider integrity", "tap locations and loaded gain", "contact resistance", "independent automatic trip and decay", "motor identity and thermal limits"],
+  "unknown": ["present isolation", "independent VIN and A0 reference after repair", "tap locations and loaded gain", "contact resistance", "independent automatic trip and decay", "motor identity and thermal limits"],
   "evidence": "docs/station-traction.md and docs/media/station-traction/SHA256SUMS"
 }

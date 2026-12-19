@@ -22,6 +22,7 @@ from math import tau
 from pathlib import Path
 from typing import Any
 
+from oasis_control.measurement.electrical import RAIL_TAU
 from oasis_control.measurement.electrical import center_mv
 from oasis_control.train.control import PERIOD
 from oasis_control.train.control import WATCHDOG
@@ -111,6 +112,7 @@ class Plant:
     inertia: float = 0.5
     brake: float = BRAKE
     length: float = LENGTH
+    rail_tau: float = RAIL_TAU
 
     def write(self, now: float, pwm: int) -> None:
         if now - self.written >= WATCHDOG:
@@ -128,7 +130,7 @@ class Plant:
             self.count = 0
         # Nominal measured sag for the rebuilt boxcar
         applied: float = 0.92 * center_mv(self.count) / 1000
-        self.volts += (applied - self.volts) * (1 - exp(-dt / 0.07353))
+        self.volts += (applied - self.volts) * (1 - exp(-dt / self.rail_tau))
         fraction: float = (self.distance / self.length) % 1
         # Artificial grade loads the first tenth of the loop
         drag: float = 0.85 if fraction < 0.1 else 1
@@ -193,6 +195,8 @@ def restore(log: Path, c: Controller, report: Report) -> Plant:
             if asdict(d) != row["decision"]:
                 raise ValueError(f"Decision mismatch at {seq}")
             report.record(i, d, c)
+            # Journals without a filter field used the original 10 µF taps
+            row["plant"].setdefault("rail_tau", 0.07353)
             p = Plant(**row["plant"])
             report.cycles = seq + 1
     if not report.cycles:

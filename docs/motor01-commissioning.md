@@ -32,6 +32,15 @@ for the two manual bursts in the trace and two earlier journal bursts
 when establishing the next initial thermal condition. Actual winding
 exposure is unknown. No limits, debit or permission were inferred.
 
+The owner subsequently reported a supply repair and replacement of both
+10 µF rail capacitors with 1 µF. The [post-repair A0 readings](station-traction.md#supply-investigation)
+were unsaturated. Historical drive evidence predates the change in
+filtering. Recheck loaded response and noise before transferring limits.
+The subsequent Station journal shows manual B changes and nonzero
+requests between 19:40:34 and 19:41:13 PST. See `train-rc/manual.log`.
+These are requests only. Applied drive, exposure and travel during
+those inputs remain unknown. After idle checks the stop was restored.
+
 ### Earlier passive surveys
 
 The rear was visible at +66.75 mm at
@@ -252,7 +261,7 @@ loaded entries. Verify the fixed target and next departure independently.
 |Request and calculation|Conductor publishes duty and D4 separately. Driver truncates 1023 × float32(0.020527 × abs(V)). Bin centers for 53/55/57/59/64/68 are 2.548/2.643/2.738/2.833/3.072/3.262 V.|
 |Serial and MCU|Trace publication, callback, gate, queued write and bytes at PTY separately. A USB write does not prove parser receipt. The Uno has no applied-duty reply. The December isolated 14,298-byte readback matched the watchdog build. simavr's last rise was 249.8682 ms after frame start. Neither checks today's devices.|
 |Applied output|At the [Uno](https://store.arduino.cc/products/arduino-uno-rev3), D4 low commands forward, D5 uses Timer0 OC0B. DTR can reset the board. The [18v15](https://www.pololu.com/product/755) brakes at PWM low. D8/D7 fault flags are insufficient for general overcurrent and thermal protection.|
-|Rail|Signed A3/A4 divider difference, polarity reversed at Station, gain 0.9825 and roughly 73.53 ms time constant. Compare polarity, loaded gain and zero independently. A0 saturation invalidates the supply estimate. See the [divider diagnosis](station-traction.md#supply-investigation). A1 is an uncalibrated ACS712 tap.|
+|Rail|Signed A3/A4 divider difference, polarity reversed at Station, gain 0.9825 and nominal 7.41/7.43 ms time constants after the capacitor swap. Compare polarity, loaded gain and zero independently. A0 saturation invalidates the supply estimate. See the [divider diagnosis](station-traction.md#supply-investigation). A1 is an uncalibrated ACS712 tap.|
 |Loading|PCA9548A channels 1/6 multiplex two [ACS37800s](https://www.allegromicro.com/en/products/sense/current-sensor-ics/integrated-current-sensors/acs37800). Use equal-stamp OK pairs, both channels and their own idle bands. These windowed samples cannot resolve peak winding current, joules, position or contact alone.|
 |Motion|Only Station's registered 640×480 H.264 plus CameraInfo feeds the tracker. Confirm departure, returns and rest separately. A Logitech 046d:0a03 microphone is present on ALSA card 3. Tone corroborates load at most. Timing and gain are uncalibrated.|
 
@@ -317,17 +326,15 @@ There is no acoustic latency calibration or view of the whole route.
 The first powered check lacks a verified safe load and exposure envelope
 and independent interruption. A bounded supply or known protected load can support
 the first response measurement without requiring completed lap data.
-The actual adapter label, pegged A0, quiet feeder medians and host
+The adapter label, idle A0 readings, quiet feeder medians and host
 CPU temperature cannot bound winding heating in a jam. The observed
 feeder ranges overlap in motion and at rest. Off-camera, a normal-looking
 current does not rule out a stalled train. A jam must be safe through
 the longest permitted blind interval or independently detected and cut
 off. The owner's acceptance of **3 foot failure** does not bound heating
-or the electrical consequences of an open divider. A3/A4 remain useful
-for analysis. Excluding A0 from software cannot protect the Uno input.
-Repair and verify the [divider](station-traction.md#supply-investigation)
-with traction and affected logic supplies isolated for the repair. A
-separately verified safe input and supply would permit excluding A0.
+or establish electrical limits. Verify the repaired
+[divider](station-traction.md#supply-investigation) against an independent
+meter for loaded supply measurements.
 The [existing stop paths](station-traction.md#minimum-common-protection)
 have no verified independent interruption bound for this installation.
 

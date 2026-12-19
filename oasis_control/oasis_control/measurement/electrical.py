@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Offline normalization of Station ADC and ACS37800 observations."""
+"""Station divider parameters and normalization of electrical observations."""
 
 from __future__ import annotations
 
@@ -24,6 +24,27 @@ from typing import Any
 # Duty cycle per volt calibrated from measured 7.00 V. Under load at 7.00 V,
 # in the current train configuration, the voltage sags to around 6.7 V.
 MOTOR_DUTY_CYCLE_PER_VOLT: float = 0.020527
+
+# A3 blue and A4 green rail dividers in kΩ, source then ground
+MOTOR_VOLTAGE_A_R1: float = 17.80
+MOTOR_VOLTAGE_A_R2: float = 9.84
+MOTOR_VOLTAGE_B_R1: float = 17.78
+MOTOR_VOLTAGE_B_R2: float = 9.89
+
+
+def rail_time_constant(r1_kohm: float, r2_kohm: float) -> float:
+    """Nominal seconds for one Station rail tap with a driven input."""
+    # The divider's parallel resistance is in series with 1 kΩ to the ADC
+    resistance_kohm: float = r1_kohm * r2_kohm / (r1_kohm + r2_kohm) + 1
+    # Parallel 1 µF and 10 nF. kΩ times µF gives milliseconds
+    return resistance_kohm * (1.0 + 0.010) / 1000
+
+
+# One differential state approximates the mean of the two RC time constants
+RAIL_TAU: float = (
+    rail_time_constant(MOTOR_VOLTAGE_A_R1, MOTOR_VOLTAGE_A_R2)
+    + rail_time_constant(MOTOR_VOLTAGE_B_R1, MOTOR_VOLTAGE_B_R2)
+) / 2
 
 
 def bridge_count(volts: float) -> int:

@@ -26,6 +26,10 @@ import rclpy.subscription
 from builtin_interfaces.msg import Time as TimeMsg
 from std_msgs.msg import Float32 as Float32Msg
 
+from oasis_control.measurement.electrical import MOTOR_VOLTAGE_A_R1
+from oasis_control.measurement.electrical import MOTOR_VOLTAGE_A_R2
+from oasis_control.measurement.electrical import MOTOR_VOLTAGE_B_R1
+from oasis_control.measurement.electrical import MOTOR_VOLTAGE_B_R2
 from oasis_control.ros.configuration import apply_setting
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Rail
@@ -72,17 +76,6 @@ MOTOR_VOLTAGE_GAIN: float = 0.9825  # Correction of -1.75%
 # R1 is the input-side resistor, R2 is the ground-side resistor
 VSS_R1: float = 26.62  # KΩ
 VSS_R2: float = 9.83  # KΩ
-
-# Motor wire A (blue wire) voltage divider
-MOTOR_VOLTAGE_A_R1: float = 17.80  # KΩ
-MOTOR_VOLTAGE_A_R2: float = 9.84  # KΩ
-# R3: 1KΩ resistor to A3 pin, 10uF + 10nF caps to GND
-
-# Motor wire B (green wire) voltage divider
-MOTOR_VOLTAGE_B_R1: float = 17.78  # KΩ
-MOTOR_VOLTAGE_B_R2: float = 9.89  # KΩ
-# R3: 1KΩ resistor to A4 pin, 10uF + 10nF caps to GND
-
 
 ################################################################################
 # Filtering parameters

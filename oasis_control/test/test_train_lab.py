@@ -14,9 +14,12 @@ import json
 import random
 from dataclasses import asdict
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 
+from oasis_control.measurement.electrical import center_mv
 from oasis_control.train.commission import STATION_PLANE
 from oasis_control.train.control import Inputs
 from oasis_control.train.motor01 import Lap
@@ -26,8 +29,31 @@ from oasis_control.train.observations import Sample
 from oasis_control.train.observations import View
 from oasis_control.train.replay import decode
 from oasis_control.train.replay import reconstruct
+from oasis_control.train.report import Report
 from oasis_control.train.simulate import Plant
 from oasis_control.train.simulate import experiment
+from oasis_control.train.simulate import restore
+from oasis_control.train.simulate import run
+
+
+def test_rail_filter_step() -> None:
+    plant: Plant = Plant()
+    plant.write(0, 0)
+    plant.write(0, 59)
+    # Mean of the A3 and A4 poles, each with 1 µF in parallel with 10 nF.
+    # A first-order step reaches 1 - exp(-1) at one time constant
+    plant.advance(0.00741944)
+    target: float = 0.92 * center_mv(59) / 1000
+    assert plant.volts / target == pytest.approx(0.632121, abs=1e-6)
+
+
+def test_resume_original_rail_filter(tmp_path: Path) -> None:
+    log: Path = tmp_path / "plant.jsonl"
+    run(log=log, until=0.05)
+    row: dict[str, Any] = json.loads(log.read_text())
+    del row["plant"]["rail_tau"]
+    log.write_text(json.dumps(row))
+    assert restore(log, experiment(), Report()).rail_tau == 0.07353
 
 
 @pytest.mark.parametrize("seed", range(9))

@@ -28,7 +28,9 @@ from oasis_control.train.observations import Sample
 from oasis_control.train.passages import DEPTH
 
 
-SETTLE: float = 4 * 0.07353
+# Preserve the established observation window (formerly four 73.53 ms
+# time constants). Faster analog settling does not increase scan rate
+SETTLE: float = 0.29412
 # Same source freshness for scoring and live rail and feeder feedback
 MAX_AGE: float = 0.25
 

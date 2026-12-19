@@ -22,8 +22,9 @@ locations of the voltage taps still need tracing.
 
 [Inventory](media/station-traction/inventory.json) and
 [SHA-256](media/station-traction/SHA256SUMS) cover the original files
-from Downloads. The Station copy is under
-`~/.local/state/oasis/motor01-commission/lab25/wiring`. The installed
+from Downloads. Station retains the original photos and pre-repair inventory under
+`~/.local/state/oasis/motor01-commission/lab25/wiring`. The revised inventory
+is in `~/.local/state/oasis/train-rc`. The installed
 `equipment.json` keeps this information under `installation`, separate
 from measurements, references for qualification and expiry.
 
@@ -111,12 +112,20 @@ At 1023 the old display simply computed 5 × 36.45 / 9.83 × 0.9781 =
 v25 preserves raw scans, publishes invalid supply and spread as NaN at
 full scale and restarts the estimator on a usable sample.
 
-The owner confirmed an unsoldered A0 resistor on 18 December. Earlier
-records implicate R2. All 2,311 independent A0 reports in `lab26/pad.jsonl`
-were full scale. Opening both LEGO connections leaves the divider upstream
+On 18 December the owner reported an unsoldered A0 resistor, then
+reported repairing the 12 V circuit. Earlier records implicate R2.
+All 2,311 independent A0 reports in `lab26/pad.jsonl` were full scale.
+At 19:35 PST after repair with both feeders reported disconnected,
+50 scans gave 677–689 counts, median 682. The existing conversion gave
+12.001–12.214 V, median 12.089 V. The live Train HUD **Station** row
+showed 12.0–12.2 V in 25 checks. **Motor** read 0.0 V throughout.
+These are ADC estimates. Check VIN, reference and gain independently
+before using them for loaded limits. This check did not measure Vcc.
+
+Opening both LEGO connections leaves the divider upstream
 of the disconnection if it is wired to VIN. An open return can pull
-the tap toward VIN and endanger the input. With power removed verify
-continuity to Uno ground, R1, R2, junction and channel. Check VIN and
+the tap toward VIN and endanger the input. For diagnosis, remove power
+and verify continuity to Uno ground, R1, R2, junction and channel. Check VIN and
 polarity separately with a meter. With the ADC isolated verify divider
 output against a safe bounded source and measured reference **before**
 reconnecting. Compare VIN, tap, reference and raw code together under
@@ -127,9 +136,25 @@ provided required monitoring and protection still work.
 
 ### Where the volts go
 
-A3 blue uses 17.80/9.84 kΩ and A4 green 17.78/9.89 kΩ, each with
-1 kΩ then 10 µF and 10 nF. Station uses the same-scan signed difference
-(A4 minus A3 after scaling), gain 0.9825, about 74 ms filtering and
+The owner replaced both 10 µF track capacitors with 1 µF on 18 December.
+Assume the parallel 10 nF parts remain. For a low-impedance driven step,
+`τ = (R1 × R2 / (R1 + R2) + 1 kΩ) × 1.010 µF`. Each channel has its own
+filter. Neither affects the A0 supply scale.
+
+| Tap | R1 / R2 (kΩ) | Effective R (kΩ) | Nominal τ | Cutoff |
+|---|---|---|---|---|
+| A3 blue | 17.80 / 9.84 | 7.337 | 7.410 ms | 21.48 Hz |
+| A4 green | 17.78 / 9.89 | 7.355 | 7.429 ms | 21.42 Hz |
+
+The [simulation](../oasis_control/oasis_control/train/simulate.py) uses
+their 7.419 ms mean. The old mean was 73.53 ms. Both inputs should settle
+within 1% by 34.3 ms for an ideal step. Component tolerances, source
+impedance and PWM ripple need measurement. Recheck loaded variation
+before reusing voltage bands from the original filters. Ordinary 10 Hz
+scans cannot resolve a 7 ms step. Keep the evidence window independent.
+
+Station uses the same-scan signed difference
+(A4 minus A3 after scaling), gain 0.9825 and
 a ±0.05 V telemetry zero band. Trace the taps first. They measure one
 pair of points only. The independent feeder channels are mux 1 and 6,
 both 0x60, on the Pi. A0 clipping doesn't by itself erase these data.
