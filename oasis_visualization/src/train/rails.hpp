@@ -48,10 +48,18 @@ void DrawStationBoard(cv::Mat& image,
                       const cv::Affine3d& fromBoard,
                       const Lens& lens,
                       const std::vector<cv::Point2f>& corners);
+
+enum class BoardStyle
+{
+  Train,
+  Hallway
+};
+
 // Transfer the Station observation to the surveyed wall plane for rectified views.
 void DrawProjectedBoard(cv::Mat& image,
                         const cv::Affine3d& fromBoard,
                         const Lens& lens,
                         const Scene& scene,
+                        BoardStyle style,
                         const std::vector<cv::Point2f>& corners);
 } // namespace OASIS::TRAIN

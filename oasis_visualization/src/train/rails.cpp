@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
@@ -203,6 +204,49 @@ void DrawBoldCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
   }
   cv::drawChessboardCorners(image, pattern, corners, true);
 }
+
+// Preserve the OpenCV row order and diagonal joins. Draw opaque strokes
+// with a dark keyline so the pattern reads over both black and white cells.
+void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
+{
+  constexpr int count = cols - 1;
+  if (corners.size() != (rows - 1) * count)
+    return;
+  const std::array<cv::Scalar, rows - 1> colors{cv::Scalar(32, 36, 255), {0, 142, 255},
+                                                {0, 248, 255},           {42, 255, 28},
+                                                {255, 246, 0},           {255, 92, 36}};
+  const cv::Scalar ink(12, 10, 10);
+
+  // A side view compresses the columns much more than the rows. Limit
+  // the stroke by row separation, and omit white centers that would merge.
+  const auto across = corners[count - 1] - corners[0];
+  const double span = cv::norm(across);
+  if (span < 1)
+    return;
+  const double spacing =
+      std::abs(across.cross(corners[corners.size() - count] - corners[0])) / (span * (rows - 2));
+  const int width = std::clamp(cvRound(.43 * spacing), 2, 8);
+  const bool distinct = span / (count - 1) >= 14;
+  const int radius = distinct ? width : width / 2 + 1;
+  // Keep the diagonal joins behind the rows. On Falcon the two can
+  // otherwise overlap for several corners at the oblique viewing angle.
+  for (size_t i = count; i < corners.size(); i += count)
+    cv::line(image, corners[i - 1], corners[i], colors[i / count],
+             std::max(1, width / (distinct ? 2 : 3)), cv::LINE_AA);
+  for (const int pad : {2, 0})
+  {
+    for (size_t i = 0; i < corners.size(); ++i)
+    {
+      const cv::Scalar color = pad ? ink : colors[i / count];
+      if (i % count)
+        cv::line(image, corners[i - 1], corners[i], color, width + 2 * pad, cv::LINE_AA);
+      cv::circle(image, corners[i], radius + pad, color, cv::FILLED, cv::LINE_AA);
+    }
+  }
+  if (distinct && radius >= 5)
+    for (const auto& point : corners)
+      cv::circle(image, point, 2, cv::Scalar::all(255), cv::FILLED, cv::LINE_AA);
+}
 } // namespace
 
 void DrawStationBoard(cv::Mat& image,
@@ -228,13 +272,14 @@ void DrawStationBoard(cv::Mat& image,
   const std::vector<cv::Point> edge = {grid.front(), grid[cols], grid.back(),
                                        grid[rows * (cols + 1)]};
   cv::polylines(image, edge, true, {208, 224, 64}, 2, cv::LINE_AA);
-  DrawBoldCorners(image, corners);
+  DrawTrainCorners(image, corners);
 }
 
 void DrawProjectedBoard(cv::Mat& image,
                         const cv::Affine3d& fromBoard,
                         const Lens& lens,
                         const Scene& scene,
+                        BoardStyle style,
                         const std::vector<cv::Point2f>& corners)
 {
   // Only the printed face is visible. Reject points behind the near plane
@@ -272,6 +317,7 @@ void DrawProjectedBoard(cv::Mat& image,
     return texture;
   }();
   cv::Mat texture = print;
+  std::vector<cv::Point2f> projected;
   if (corners.size() == (cols - 1) * (rows - 1))
   {
     // Intersect measured Station rays with z=0 in the board frame.
@@ -286,8 +332,17 @@ void DrawProjectedBoard(cv::Mat& image,
       point = cv::Point2f((hit[0] / pitch + cols * .5) * cell - .5,
                           (rows * .5 - hit[1] / pitch) * cell - .5);
     }
-    texture = print.clone();
-    DrawBoldCorners(texture, measured);
+    if (style == BoardStyle::Hallway)
+    {
+      texture = print.clone();
+      DrawBoldCorners(texture, measured);
+    }
+    else
+    {
+      // Draw in Falcon pixels after the warp so the oblique view and
+      // texture downsampling cannot wash out the colored lines.
+      projected = std::move(measured);
+    }
   }
   // Supersample just the visible tile at small projected sizes.
   const int scale = bounds.area() < 40000 ? 3 : 1;
@@ -301,9 +356,10 @@ void DrawProjectedBoard(cv::Mat& image,
   const float right = print.cols - .5f, bottom = print.rows - .5f;
   const std::vector<cv::Point2f> source{
       {-.5f, -.5f}, {right, -.5f}, {right, bottom}, {-.5f, bottom}};
+  const auto warp = cv::getPerspectiveTransform(source, quad);
   cv::Mat tile;
-  cv::warpPerspective(texture, tile, cv::getPerspectiveTransform(source, quad),
-                      bounds.size() * scale, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+  cv::warpPerspective(texture, tile, warp, bounds.size() * scale, cv::INTER_LINEAR,
+                      cv::BORDER_REPLICATE);
   if (scale > 1)
     cv::resize(tile, tile, bounds.size(), 0, 0, cv::INTER_AREA);
   cv::Mat roi = image(bounds), mask = cv::Mat::zeros(bounds.size(), CV_8U);
@@ -311,5 +367,12 @@ void DrawProjectedBoard(cv::Mat& image,
   cv::addWeighted(tile, .85, roi, .15, 0, tile);
   tile.copyTo(roi, mask);
   cv::polylines(roi, outline, true, {208, 224, 64}, 1, cv::LINE_AA);
+  if (!projected.empty())
+  {
+    cv::perspectiveTransform(projected, projected, warp);
+    for (auto& point : projected)
+      point = (point + cv::Point2f(.5f, .5f)) / scale - cv::Point2f(.5f, .5f);
+    DrawTrainCorners(roi, projected);
+  }
 }
 } // namespace OASIS::TRAIN

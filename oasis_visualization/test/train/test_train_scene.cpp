@@ -255,7 +255,7 @@ TEST(TrainOverlay, RegisteredForegroundOccludesRailsOnly)
   // of the lower edge of the print. Only the fixed board should remain.
   auto boardOnly = original.clone();
   DrawProjectedBoard(boardOnly, Transform(sceneAt.hallway).inv() * scene.hallwayBoard,
-                     Lens{scene.hallwayK}, scene, {});
+                     Lens{scene.hallwayK}, scene, BoardStyle::Hallway, {});
   EXPECT_EQ(cv::norm(draw(), boardOnly, cv::NORM_INF), 0);
   SetCar(sceneAt, scene, Observation(10, .128));
   EXPECT_GT(cv::norm(draw().rowRange(460, 520).colRange(1540, 1620),
@@ -279,17 +279,19 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
   station.Draw(partial, nullptr, nullptr, 3., {corners.begin(), corners.end() - 1});
   EXPECT_EQ(cv::norm(partial, expected, cv::NORM_INF), 0);
   cv::drawChessboardCorners(expected, {8, 6}, corners, true);
-  // Between the first two markers, the native line is thin. Each of
-  // the six rows should keep its center color on both adjacent pixels.
+  // The inset scales 640 pixels down to 500. All six connecting strokes
+  // need a solid core with a dark edge and a white dot at each corner.
   for (int y = 72; y <= 212; y += 28)
   {
-    const auto color = expected.at<cv::Vec3b>(y, 205);
-    for (int offset = -1; offset <= 1; ++offset)
-      EXPECT_LT(cv::norm(complete.at<cv::Vec3b>(y + offset, 205), color, cv::NORM_INF), 32.);
-    EXPECT_EQ(complete.at<cv::Vec3b>(y + 5, 205), partial.at<cv::Vec3b>(y + 5, 205));
+    const auto color = complete.at<cv::Vec3b>(y, 205);
+    for (int offset = -3; offset <= 3; ++offset)
+      EXPECT_EQ(complete.at<cv::Vec3b>(y + offset, 205), color);
+    EXPECT_GT(cv::norm(color, cv::NORM_INF), 240);
+    EXPECT_LT(cv::norm(complete.at<cv::Vec3b>(y + 6, 205), cv::NORM_INF), 40);
+    EXPECT_EQ(complete.at<cv::Vec3b>(y, 190), cv::Vec3b(255, 255, 255));
   }
   EXPECT_GT(cv::norm(complete, partial, cv::NORM_L1),
-            1.5 * cv::norm(expected, partial, cv::NORM_L1));
+            2.5 * cv::norm(expected, partial, cv::NORM_L1));
   EXPECT_GT(cv::norm(complete, partial, cv::NORM_INF), 150);
 }
 
@@ -322,6 +324,12 @@ TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
     renderer.Draw(missed, &reply, nullptr, 10.2);
     EXPECT_GT(cv::norm(fixed(wall), base(wall), cv::NORM_INF), 120);
     EXPECT_GT(cv::norm(marked(wall), fixed(wall), cv::NORM_INF), 80);
+    if (view == Overlay::View::Falcon)
+    {
+      cv::Mat red;
+      cv::inRange(marked(wall), cv::Scalar(0, 0, 248), cv::Scalar(50, 50, 255), red);
+      EXPECT_GT(cv::countNonZero(red), 100);
+    }
     EXPECT_EQ(cv::norm(missed, fixed, cv::NORM_INF), 0);
     fixed(wall).copyTo(marked(wall));
     EXPECT_EQ(cv::norm(marked, fixed, cv::NORM_INF), 0);

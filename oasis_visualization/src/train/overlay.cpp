@@ -65,7 +65,7 @@ void Overlay::Draw(cv::Mat& image,
   if (aligned)
   {
     DrawProjectedBoard(image, camera * (hallway ? m_scene.hallwayBoard : m_scene.board), Lens{k},
-                       m_scene, board);
+                       m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board);
     m_rails.Draw(image, camera * m_scene.world, Lens{k}, depthMm);
   }
 
