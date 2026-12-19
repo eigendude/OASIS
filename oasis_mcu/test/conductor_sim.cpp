@@ -91,28 +91,37 @@ void Quiet(const char* test)
 }
 
 #ifdef ENABLE_RAIL_BURST
-void CheckBurst(bool rising, uint8_t pin)
+void CheckBurst(uint8_t before, uint8_t duty, uint8_t pin)
 {
-  constexpr size_t samples = 52;
-  constexpr size_t size = (samples + 5) * 5;
-  Run(202000);
+  constexpr size_t samples = 56;
+  constexpr size_t size = (samples + 9) * 5;
+  Run(147000);
   Require(bytes.size() == size, "one complete burst");
-  Require(bytes[2] == 240 && bytes[4] == 32 && bytes[7] == 241 && bytes[12] == 242 &&
-              bytes[17] == 243 && bytes[18] == rising && bytes[19] == pin,
+  Require(bytes[2] == 240 && bytes[4] == duty && bytes[7] == 241 && bytes[12] == 242 &&
+              bytes[17] == 243 && bytes[18] == before && bytes[19] == pin,
           "burst metadata");
+  const bool pwm = duty > 0 && duty < 255;
+  Require(bytes[22] == 245 && (bytes[23] & 0x33) == (pwm ? 0x23 : 3) && (!pwm || bytes[24] == duty),
+          "OC0B mode and compare");
+  const uint8_t flags = bytes[28];
+  Require(bytes[27] == 246 && bytes[29] == duty && (flags & 0x8f) == 0x83 &&
+              bool(flags & 64) == bool(duty) && bool(flags & 16) == (pin == 3) &&
+              (pwm || bool(flags & 32) == (duty == 255)),
+          "direction, watchdog and PORTD");
+  Require(bytes[32] == 247 && bytes[37] == 248, "timing metadata");
   uint8_t check = 0;
   int last = -1;
-  for (size_t i = 20; i < size - 5; i += 5)
+  for (size_t i = 40; i < size - 5; i += 5)
   {
     Require(bytes[i] == 4 && bytes[i + 1] == 99, "Telemetrix debug triple");
     const int us = bytes[i + 2] * 256 + (bytes[i + 3] & 252);
-    Require(us > last && us < 56000, "increasing ADC clock");
+    Require(us > last && us < 61000, "increasing ADC clock");
     last = us;
     check ^= bytes[i + 2] ^ bytes[i + 3] ^ bytes[i + 4];
   }
   Require(bytes[size - 3] == 244 && bytes[size - 2] == samples && bytes.back() == check,
           "burst count and checksum");
-  std::printf("PASS A%u %s through %d us\n", pin, rising ? "rise" : "fall", last);
+  std::printf("PASS A%u %u to %u through %d us\n", pin, before, duty, last);
   bytes.clear();
 }
 #endif
@@ -181,6 +190,17 @@ int main(int argc, char** argv)
   Start();
   Send({4, 3, 5, 0, 0});
   Require(!high, "final zero");
+  for (uint8_t duty : {1, 254, 255})
+  {
+    Send({4, 3, 5, 0, 0});
+    const auto initial = rises;
+    Send({4, 3, 5, 0, duty});
+    Require(rises > initial && (duty != 255 || high), "endpoint active");
+    Run(230000);
+    Require(duty != 255 || high, "constant HIGH active before timeout");
+    Run(30000);
+    Quiet("endpoint expiry and fresh-zero interlock");
+  }
   Start();
   avr_reset(chip);
   Run(100000);
@@ -196,10 +216,16 @@ int main(int argc, char** argv)
   {
     Send({3, 2, 4, dir});
     bytes.clear();
-    Start();
-    CheckBurst(true, dir ? 3 : 4);
-    Send({4, 3, 5, 0, 0});
-    CheckBurst(false, dir ? 3 : 4);
+    uint8_t prior = 0;
+    for (uint8_t value : {1, 254, 255, 254, 0, 255, 0})
+    {
+      Send({4, 3, 5, 0, value});
+      Send({4, 3, 5, 0, value});
+      CheckBurst(prior, value, dir ? 3 : 4);
+      if (value == 255 || value == 0)
+        Require(high == bool(value), "digital endpoint");
+      prior = value;
+    }
     Require(!high, "burst ends low");
   }
 #endif

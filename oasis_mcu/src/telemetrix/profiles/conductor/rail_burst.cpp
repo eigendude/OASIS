@@ -13,12 +13,15 @@
 
 namespace
 {
-// Keep the Uno stack clear. One tap per edge, 156 bytes of readings.
-// 52 x 884 us spans about six nominal time constants and walks PWM phase.
-constexpr uint8_t CAPACITY = 52;
-constexpr uint16_t PERIOD_US = 884;
-constexpr uint16_t LIMIT_US = 56000;
-constexpr uint16_t DRAIN_US = 2200;
+// Keep the Uno stack clear with one tap and 168 bytes of samples.
+// After the transient, walk 11/16 of a PWM cycle per nominal sample.
+constexpr uint8_t CAPACITY = 56;
+constexpr uint8_t TRANSIENT = 24;
+constexpr uint16_t EARLY_US = 1200;
+constexpr uint16_t LATE_US = 704;
+constexpr uint16_t LIMIT_US = 61000;
+constexpr uint16_t DRAIN_US = 720;
+constexpr uint8_t HEADER = 8;
 
 struct Sample
 {
@@ -36,8 +39,13 @@ uint8_t next;
 uint8_t duty;
 uint8_t sequence;
 uint8_t check;
-bool rising;
-bool active;
+uint8_t prior;
+uint8_t requested;
+uint8_t control;
+uint8_t compare;
+uint8_t flags;
+uint8_t writeUs;
+uint16_t conversionUs;
 bool filling;
 
 void Report(uint8_t id, uint16_t value)
@@ -47,28 +55,34 @@ void Report(uint8_t id, uint16_t value)
 }
 } // namespace
 
-void OASIS::RailBurst::ObserveWrite()
+void OASIS::RailBurst::ObserveWrite(uint8_t request, uint32_t receivedUs)
 {
-  // Read the state after the normal protected write. A refresh is not an edge.
+  // Read the effective drive after protection. When OC0B is disconnected
+  // analogWrite uses PORTD, leaving the previous OCR0B value in place.
   const uint32_t stamp = micros();
-  const bool enabled = (TIMSK0 & _BV(OCIE0B)) != 0;
-  if (active == enabled)
+  const uint8_t mode = TCCR0A;
+  const uint8_t port = PORTD;
+  const uint8_t ocr = OCR0B;
+  const uint8_t value = (mode & _BV(COM0B1)) ? ocr : ((port & _BV(PD5)) ? 255 : 0);
+  if (value == duty && request == value)
     return;
 
-  active = enabled;
-  if (enabled)
-  {
-    duty = OCR0B;
-    pin = (PORTD & _BV(PD4)) ? A3 : A4;
-  }
+  prior = duty;
+  duty = value;
+  requested = request;
+  control = mode;
+  compare = ocr;
+  flags = (TCCR0B & 0x0f) | (port & 0x30) | ((TIMSK0 & _BV(OCIE0B)) ? 64 : 0) |
+          ((DDRD & _BV(DDD5)) ? 128 : 0);
+  writeUs = min(stamp - receivedUs, 255UL);
+  conversionUs = 0;
+  pin = (port & _BV(PD4)) ? A3 : A4;
 
-  // New edges supersede an unfinished burst. Discard incomplete records
-  // at the receiver using the sequence, count and trailing check byte.
+  // New edges supersede an unfinished record. Renewals leave it intact.
   ++sequence;
   origin = stamp;
   due = stamp;
   count = next = check = 0;
-  rising = enabled;
   filling = true;
 }
 
@@ -89,14 +103,16 @@ void OASIS::RailBurst::Poll()
       // One read per visit. The upper 14 bits hold elapsed 4 us ticks,
       // the lower 10 bits preserve the raw ADC code. No catch-up samples.
       const uint16_t raw = analogRead(pin);
+      conversionUs += micros() - now;
       Sample& s = samples[count++];
       s.time = elapsed >> 8;
       s.low = (elapsed & 0xfc) | highByte(raw);
       s.code = lowByte(raw);
       check ^= s.time ^ s.low ^ s.code;
-      due += PERIOD_US;
+      const uint16_t spacing = count <= TRANSIENT ? EARLY_US : LATE_US;
+      due += spacing;
       if (static_cast<int32_t>(now - due) >= 0)
-        due = now + PERIOD_US;
+        due = now + spacing;
       if (count < CAPACITY)
         return;
     }
@@ -106,7 +122,7 @@ void OASIS::RailBurst::Poll()
   }
 
   // Never wait for UART space. Existing Telemetrix debug triples carry
-  // sequence/duty, micros(), edge/tap flags, samples, count and XOR.
+  // sequence/duty, micros(), registers and tap, samples, count and XOR.
   if (Serial.availableForWrite() < 5)
     return;
 
@@ -118,10 +134,18 @@ void OASIS::RailBurst::Poll()
   else if (next == 2)
     Report(242, origin);
   else if (next == 3)
-    Report(243, word(rising, pin == A3 ? 3 : 4));
-  else if (next < count + 4)
+    Report(243, word(prior, pin == A3 ? 3 : 4));
+  else if (next == 4)
+    Report(245, word(control, compare));
+  else if (next == 5)
+    Report(246, word(flags, requested));
+  else if (next == 6)
+    Report(247, writeUs);
+  else if (next == 7)
+    Report(248, conversionUs);
+  else if (next < count + HEADER)
   {
-    const Sample& s = samples[next - 4];
+    const Sample& s = samples[next - HEADER];
     Report(s.time, word(s.low, s.code));
   }
   else

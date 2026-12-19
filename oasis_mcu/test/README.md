@@ -24,21 +24,39 @@ bootloader, reset transients and external bridge are outside this model.
 
 For the isolated bench image only, add `-DOASIS_RAIL_BURST=ON` to the
 conductor configure command. Reconfigure the host tests too. The option is
-off by default. The image captures at every observed D5 enable transition.
-Restore the ordinary image before returning to service.
+off by default. Restore the ordinary verified image after the measurement.
+The host fixture checks intermediate PWM, digital HIGH, return to LOW,
+expiry, rearming and changes between two energized counts in both directions.
 
-Each burst uses one tap, A4 forward or A3 reverse, selected at the rising
-write. Repeated duty renewals do not retrigger. After the protected write
-the observer reads Timer0's compare interrupt enable, OCR0B and D4. This
-identifies a programmed count, not pin continuity. A watchdog cutoff on
-its own has no write timestamp. Reject incomplete or interrupted records.
-The sensor task polls between commands. Stalls and normal ADC scans can
-leave gaps. Use individual conversion start times.
+The observer snapshots D5 after each protected write. It uses OCR0B only
+when OC0B is connected. Otherwise PORTD5 determines LOW or HIGH. D4 selects
+A4 forward or A3 reverse. A change supersedes any unfinished record.
+Renewals leave the buffer intact. A rejected nonzero request can also
+produce a diagnostic record. Watchdog interrupts have no separate timestamp.
 
-Read the existing Telemetrix DEBUG_PRINT records as ID plus 16-bit value.
-IDs 240–243 give sequence and count (one byte each), high then low words
-of the Uno micros() origin, then rising flag and tap number. In a sample
-triple the top 14 bits are elapsed 4 µs ticks and the bottom 10 are the
-ADC code. ID 244 carries the sample count and XOR of the sample bytes.
-Check sequence, count, checksum and time ordering before analysis. See the
-[installed measurement](../../docs/station-traction.md#unloaded-bursts).
+The first 24 samples target 1,200 µs spacing. The next 32 target 704 µs,
+11/16 of a nominal Timer0 period. Polls do at most one read or one
+nonblocking debug write. Check the actual intervals, phase coverage and
+ADC time before using a record. Stalls can leave gaps. No capture is
+guaranteed if the next change arrives before the record drains.
+
+Each Telemetrix DEBUG_PRINT triple has one ID and a big-endian word.
+
+| ID | Word contents |
+|---|---|
+| 240 | Wrapping sequence byte and observed drive byte |
+| 241, 242 | High and low words of micros() immediately after the write |
+| 243 | Previous observed drive and ADC channel |
+| 245 | TCCR0A and OCR0B, including stale compare at digital endpoints |
+| 246 | Flags and parsed request byte |
+| 247 | Time bracketing the protected write in µs, capped at 255 |
+| 248 | Sum of conversion wall times in µs, including interruptions |
+| 0–238 | Top 14 bits of the triple hold elapsed 4 µs ticks, low 10 bits hold the ADC code |
+| 244 | Sample count and XOR of all sample bytes |
+
+Flag bits 0–3 carry the low nibble of TCCR0B. Bits 4 and 5 carry PORTD4
+and PORTD5. Bit 6 reports OCIE0B and bit 7 reports DDRD5. Check all
+metadata, sequence continuity, count, XOR and ordering at the receiver.
+The previous 52-sample format at revision 9e21e0a1 used ID 243 for
+rise/tap, omitted IDs 245–248 and recorded enable transitions only.
+See the [installed measurement](../../docs/station-traction.md#unloaded-bursts).

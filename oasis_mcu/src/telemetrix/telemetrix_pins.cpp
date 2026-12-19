@@ -219,9 +219,12 @@ void TelemetrixPins::AnalogWrite(uint8_t pin, unsigned int value)
   {
     if (value > 255)
       return MotorPwmWatchdog::Inhibit();
+#ifdef ENABLE_RAIL_BURST
+    const uint32_t received = micros();
+#endif
     MotorPwmWatchdog::Write(static_cast<uint8_t>(value));
 #ifdef ENABLE_RAIL_BURST
-    RailBurst::ObserveWrite();
+    RailBurst::ObserveWrite(value, received);
 #endif
     return;
   }

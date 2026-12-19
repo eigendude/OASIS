@@ -7,12 +7,14 @@
 
 #pragma once
 
+#include <stdint.h>
+
 namespace OASIS
 {
 namespace RailBurst
 {
 // Snapshot D5 timer state after a protected write. Never request output.
-void ObserveWrite();
+void ObserveWrite(uint8_t request, uint32_t receivedUs);
 // Acquire or transmit at most one item without delaying the next deadline
 void Poll();
 } // namespace RailBurst
