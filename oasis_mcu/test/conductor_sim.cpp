@@ -90,6 +90,34 @@ void Quiet(const char* test)
   std::printf("PASS %s\n", test);
 }
 
+#ifdef ENABLE_RAIL_BURST
+void CheckBurst(bool rising, uint8_t pin)
+{
+  constexpr size_t samples = 52;
+  constexpr size_t size = (samples + 5) * 5;
+  Run(202000);
+  Require(bytes.size() == size, "one complete burst");
+  Require(bytes[2] == 240 && bytes[4] == 32 && bytes[7] == 241 && bytes[12] == 242 &&
+              bytes[17] == 243 && bytes[18] == rising && bytes[19] == pin,
+          "burst metadata");
+  uint8_t check = 0;
+  int last = -1;
+  for (size_t i = 20; i < size - 5; i += 5)
+  {
+    Require(bytes[i] == 4 && bytes[i + 1] == 99, "Telemetrix debug triple");
+    const int us = bytes[i + 2] * 256 + (bytes[i + 3] & 252);
+    Require(us > last && us < 56000, "increasing ADC clock");
+    last = us;
+    check ^= bytes[i + 2] ^ bytes[i + 3] ^ bytes[i + 4];
+  }
+  Require(bytes[size - 3] == 244 && bytes[size - 2] == samples && bytes.back() == check,
+          "burst count and checksum");
+  std::printf("PASS A%u %s through %d us\n", pin, rising ? "rise" : "fall", last);
+  bytes.clear();
+}
+#endif
+
+
 void Start()
 {
   Send({4, 3, 5, 0, 0});
@@ -161,5 +189,19 @@ int main(int argc, char** argv)
   Send({4, 3, 5, 0, 0});
   Require(!high, "zero after reset");
   std::puts("PASS fresh zero required and non-traction loopback intact");
+#ifdef ENABLE_RAIL_BURST
+  Send({1, 17});
+  Run(200000);
+  for (uint8_t dir : {0, 1})
+  {
+    Send({3, 2, 4, dir});
+    bytes.clear();
+    Start();
+    CheckBurst(true, dir ? 3 : 4);
+    Send({4, 3, 5, 0, 0});
+    CheckBurst(false, dir ? 3 : 4);
+    Require(!high, "burst ends low");
+  }
+#endif
   avr_terminate(chip);
 }

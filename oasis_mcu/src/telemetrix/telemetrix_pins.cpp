@@ -12,6 +12,9 @@
 #include "telemetrix_pins.hpp"
 
 #include "motor_pwm_watchdog.hpp"
+#ifdef ENABLE_RAIL_BURST
+#include "rail_burst.hpp"
+#endif
 #include "telemetrix_reports.hpp"
 
 #include <Arduino.h>
@@ -113,6 +116,9 @@ void TelemetrixPins::scan_digital_inputs()
 
 void TelemetrixPins::scan_analog_inputs()
 {
+#ifdef ENABLE_RAIL_BURST
+  RailBurst::Poll();
+#endif
 #if defined(ENABLE_ANALOG) || defined(ENABLE_ANALOG_BATCH)
 #if defined(ENABLE_ANALOG)
   // Legacy per-pin reports are controlled by ENABLE_ANALOG
@@ -213,7 +219,11 @@ void TelemetrixPins::AnalogWrite(uint8_t pin, unsigned int value)
   {
     if (value > 255)
       return MotorPwmWatchdog::Inhibit();
-    return MotorPwmWatchdog::Write(static_cast<uint8_t>(value));
+    MotorPwmWatchdog::Write(static_cast<uint8_t>(value));
+#ifdef ENABLE_RAIL_BURST
+    RailBurst::ObserveWrite();
+#endif
+    return;
   }
 #if defined(ENABLE_DIGITAL)
   if (MotorPwmWatchdog::DirectionPin(pin))
