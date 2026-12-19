@@ -156,7 +156,13 @@ Cinder's HallwayRegistration component fits the optical pose to rectified
 HD AprilTag corners. It requires two prints spanning at least 240 pixels
 or three agreeing prints when more are available. It rejects entire prints
 with a corner residual above 3 pixels. The pose is retained for subpixel
-changes. `config/hallway_corners.json` holds median rectified corners from
+changes. If a full fit fails, a strict majority of visible prints must
+agree with the last pose within 3 pixels at every corner to confirm it.
+One matching print can confirm the mount with doubled standard deviations.
+Only a new multi-tag fit can initialize or move it. Empty views supply
+no confirmation. The scene server expires the pose after 750 ms.
+
+`config/hallway_corners.json` holds median rectified corners from
 84 exposures at the reference mount, in pixel-center coordinates. The
 exporter uses the PnP depths to tie the measured rays to the rail fit.
 These local projection corrections leave the WORLD survey unchanged.
@@ -270,11 +276,16 @@ a four-pixel dilation of its silhouette. The visual model assumes 40 mm
 between rail centers and four 64 mm sleepers per track piece. A missing
 tag is reprojected with the camera pose for that exposure.
 
-Cinder compares each rail and sleeper stroke with registered 16-bit
-depth in millimetres from the same optical frame and exposure as Viridis.
+Cinder compares rails, sleepers, the boxcar and its rim with registered
+16-bit depth in millimetres from the same optical frame and exposure as
+Viridis. Each car pixel uses the nearest of its four mesh samples. The
+rim inherits depth from the silhouette before the foreground clips it.
 A return more than 90 mm closer than the projected optical Z hides that
-stroke. The margin covers grazing-angle discrepancies on the rails.
-Missing measurements leave the overlay visible. Hallway panel scoring
+pixel. The margin covers grazing-angle discrepancies on the rails.
+If the metric packet is missing, the renderer reads the upper depth bound
+of each exact Viridis color in that same frame before drawing people.
+Black, saturated and unrecognized colors provide no depth. Unknown pixels
+leave the overlay visible. Hallway panel scoring
 also uses a bright wall sample above J1 to compensate for colored lighting
 when that patch is sufficiently neutral.
 

@@ -19,6 +19,10 @@
 
 namespace OASIS::TRAIN
 {
+// Recover conservative optical depth in mm from an unmarked BGR8 Kinect
+// frame if the registered metric packet for this exposure did not arrive.
+cv::Mat DepthFromViridis(const cv::Mat& bgr);
+
 // Per-view appearance residuals. The boxcar dynamics live only on MegaPegasus.
 class Overlay
 {
@@ -45,7 +49,10 @@ private:
     Quad bias{}; // Survey projection residuals in pixels
     double variance{4.};
   };
-  void Mesh(cv::Mat& pixels, const cv::Affine3d& optical, const Lens& lens);
+  void Mesh(cv::Mat& pixels,
+            const cv::Affine3d& optical,
+            const Lens& lens,
+            const cv::Mat& depthMm = {});
   Scene m_scene;
   Rails m_rails;
   View m_view;

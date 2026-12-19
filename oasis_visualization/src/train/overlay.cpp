@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include <opencv2/imgproc.hpp>
@@ -78,6 +79,47 @@ void RasterFace(cv::Mat& layer, cv::Mat& depth, const cv::Vec3f* points, int cou
   }
 }
 } // namespace
+
+cv::Mat DepthFromViridis(const cv::Mat& bgr)
+{
+  // Kinect's raw Viridis companion maps 0..4500 mm to 256 OpenCV bins.
+  // Index by green to limit the exact BGR comparison to at most four bins.
+  static const auto byGreen = []
+  {
+    std::array<std::vector<std::pair<cv::Vec3b, uint16_t>>, 256> table;
+    cv::Mat ramp(1, 256, CV_8U), colors;
+    for (int i = 0; i < 256; ++i)
+      ramp.at<uint8_t>(0, i) = i;
+    cv::applyColorMap(ramp, colors, cv::COLORMAP_VIRIDIS);
+    // Exclude missing and saturated depths. For repeated colors use the
+    // far edge of the farthest matching bin to avoid false occlusion.
+    for (int i = 254; i > 0; --i)
+    {
+      const auto color = colors.at<cv::Vec3b>(0, i);
+      table[color[1]].emplace_back(color, cvCeil((i + .5) * 4500. / 255.));
+    }
+    return table;
+  }();
+
+  cv::Mat depth = cv::Mat::zeros(bgr.size(), CV_16U);
+  for (int y = 0; y < bgr.rows; ++y)
+  {
+    const auto* row = bgr.ptr<cv::Vec3b>(y);
+    auto* mm = depth.ptr<uint16_t>(y);
+    for (int x = 0; x < bgr.cols; ++x)
+    {
+      for (const auto& [color, z] : byGreen[row[x][1]])
+      {
+        if (row[x] == color)
+        {
+          mm[x] = z;
+          break;
+        }
+      }
+    }
+  }
+  return depth;
+}
 
 void Overlay::Draw(cv::Mat& image,
                    const Query::Response* reply,
@@ -192,11 +234,14 @@ void Overlay::Draw(cv::Mat& image,
       adjusted(0, 2) += gain * reply->track.offset_u_px;
       adjusted(1, 2) += gain * reply->track.offset_v_px;
     }
-    Mesh(image, camera * Transform(reply->boxcar), Lens{adjusted});
+    Mesh(image, camera * Transform(reply->boxcar), Lens{adjusted}, hallway ? depthMm : cv::Mat{});
   }
 }
 
-void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const Lens& lens)
+void Overlay::Mesh(cv::Mat& image,
+                   const cv::Affine3d& optical,
+                   const Lens& lens,
+                   const cv::Mat& depthMm)
 {
   const auto origin = optical.translation();
   if (origin[2] < .15)
@@ -252,15 +297,43 @@ void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const Lens& lens
   }
   cv::Mat layer, coverage;
   cv::resize(samples, layer, roi.size(), 0, 0, cv::INTER_AREA);
-  cv::resize(depth, coverage, roi.size(), 0, 0, cv::INTER_AREA);
-  cv::Mat silhouette = coverage > 0;
-  // Dilate the exact mesh coverage, including recesses between wheels.
-  // Composite the brighter body over the video with a fully opaque rim.
+  const bool registered =
+      !depthMm.empty() && depthMm.type() == CV_16U && depthMm.size() == image.size();
+  if (registered)
+  {
+    // Take the nearest of each pixel's four inverse-Z samples. Averaging
+    // uncovered samples into a boundary pixel would push it into the wall.
+    static const cv::Mat cell = cv::Mat::ones(2, 2, CV_8U);
+    cv::dilate(depth, depth, cell, {0, 0});
+    cv::resize(depth, coverage, roi.size(), 0, 0, cv::INTER_NEAREST);
+  }
+  else
+    cv::resize(depth, coverage, roi.size(), 0, 0, cv::INTER_AREA);
+
+  // Form the rim before clipping so foreground objects do not get outlined
   static const cv::Mat brush =
       cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * radius + 1, 2 * radius + 1});
   cv::Mat rim;
-  cv::dilate(silhouette, rim, brush);
-  cv::subtract(rim, silhouette, rim);
+  if (registered)
+  {
+    // Extend the nearest surface into the four-pixel rim only. Keep the
+    // mesh's own depth for the body, including the gaps between wheels.
+    cv::Mat expanded;
+    cv::dilate(coverage, expanded, brush);
+    rim = (expanded > 0) & (coverage == 0);
+    expanded.copyTo(coverage, rim);
+    cv::Mat modelMm;
+    cv::divide(1000., coverage, modelMm, CV_16U);
+    const cv::Mat hidden = ForegroundMask(modelMm, depthMm(bounds));
+    roi.copyTo(layer, hidden);
+    rim.setTo(0, hidden);
+  }
+  else
+  {
+    const cv::Mat silhouette = coverage > 0;
+    cv::dilate(silhouette, rim, brush);
+    cv::subtract(rim, silhouette, rim);
+  }
   cv::addWeighted(layer, .92, roi, .08, 0, roi);
   roi.setTo(cv::Scalar(208, 224, 64), rim);
 }

@@ -45,6 +45,17 @@ Rails::Rails(const Scene& scene)
   }
 }
 
+cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm)
+{
+  // At table grazing angles the visible rail itself measures up to
+  // 90 mm closer than the survey. Preserve unknown (zero) depth.
+  cv::Mat closer;
+  cv::subtract(modelMm, depthMm, closer);
+  cv::compare(closer, 90, closer, cv::CMP_GT);
+  cv::bitwise_and(closer, depthMm != 0, closer);
+  return closer;
+}
+
 void Rails::Draw(cv::Mat& image,
                  const cv::Affine3d& fromJ1,
                  const Lens& lens,
@@ -164,15 +175,7 @@ void Rails::Draw(cv::Mat& image,
     }
   }
   if (!z.empty())
-  {
-    // At table grazing angles the visible rail itself measures up to
-    // 90 mm closer than the survey. Preserve unknown (zero) depth.
-    cv::Mat closer;
-    cv::subtract(z, depthMm, closer);
-    cv::compare(closer, 90, closer, cv::CMP_GT);
-    cv::bitwise_and(closer, depthMm != 0, closer);
-    image.copyTo(layer, closer);
-  }
+    image.copyTo(layer, ForegroundMask(z, depthMm));
   cv::addWeighted(layer, .76, image, .24, 0, image);
 }
 

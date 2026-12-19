@@ -22,6 +22,9 @@ struct Lens
   cv::Point2d Project(const cv::Vec3d& optical) const;
 };
 
+// Mask of registered foreground pixels, both input depths in uint16 mm
+cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm);
+
 // Rail contact center, transverse direction and sleeper placement in J1
 struct Section
 {

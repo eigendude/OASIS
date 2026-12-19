@@ -201,6 +201,32 @@ TEST(TrainScene, HallwayTracksARelocatedCameraWithoutWorldPrint)
   EXPECT_FALSE(RegisterHallway(scene, detections, initial));
 }
 
+TEST(TrainScene, HallwayCanConfirmButNotRelocateFromOnePrint)
+{
+  Scene scene(SurveyPath());
+  const auto optical = scene.hallway * scene.world.inv();
+  Corners seen;
+  for (int id : {1, 5, 8})
+  {
+    auto& quad = seen[id].emplace();
+    for (int j = 0; j < 4; ++j)
+      quad[j] = Lens{scene.hallwayK}.Project(optical *
+                                             cv::Vec3d(scene.hallwayTags.ptr<double>(4 * id + j)));
+  }
+  // Covering 9 still leaves enough baseline for a fresh solution
+  const auto pose = RegisterHallway(scene, seen, {});
+  ASSERT_TRUE(pose);
+  seen[5].reset();
+  seen[8].reset();
+  EXPECT_FALSE(RegisterHallway(scene, seen, {}));
+  (*seen[1])[0].x += .5;
+  EXPECT_TRUE(ConfirmsHallway(scene, seen, *pose));
+  (*seen[1])[2].y += 8;
+  EXPECT_FALSE(ConfirmsHallway(scene, seen, *pose));
+  seen[1].reset();
+  EXPECT_FALSE(ConfirmsHallway(scene, seen, *pose));
+}
+
 TEST(TrainOverlay, StationDrawsCellsAndRailsBelowBrightOutlinedCar)
 {
   Scene scene(SurveyPath());
@@ -227,7 +253,26 @@ TEST(TrainOverlay, StationDrawsCellsAndRailsBelowBrightOutlinedCar)
   EXPECT_GT(cv::norm(rails.rowRange(350, 450), car.rowRange(350, 450), cv::NORM_INF), 100);
 }
 
-TEST(TrainOverlay, RegisteredForegroundOccludesRailsOnly)
+TEST(TrainOverlay, ViridisFallbackIsConservativeAndIgnoresUnknownColors)
+{
+  cv::Mat ramp(1, 256, CV_8U), colors;
+  for (int i = 0; i < 256; ++i)
+    ramp.at<uint8_t>(0, i) = i;
+  cv::applyColorMap(ramp, colors, cv::COLORMAP_VIRIDIS);
+  colors.at<cv::Vec3b>(0, 0) = {0, 0, 0};
+  colors.at<cv::Vec3b>(0, 1) = {208, 224, 64};
+  const auto depth = DepthFromViridis(colors);
+  for (int i : {0, 1, 255})
+    EXPECT_EQ(depth.at<uint16_t>(0, i), 0);
+  for (int i = 2; i < 255; ++i)
+  {
+    // At most two adjacent bins share a color, each about 18 mm wide
+    EXPECT_GE(depth.at<uint16_t>(0, i), (i + .5) * 4500. / 255.);
+    EXPECT_LE(depth.at<uint16_t>(0, i), cvCeil((i + 1.5) * 4500. / 255.));
+  }
+}
+
+TEST(TrainOverlay, RegisteredForegroundOccludesRailsCarAndRim)
 {
   Scene scene(SurveyPath());
   Overlay renderer(Overlay::View::Hallway);
@@ -258,9 +303,24 @@ TEST(TrainOverlay, RegisteredForegroundOccludesRailsOnly)
                      Lens{scene.hallwayK}, scene, BoardStyle::Hallway, {});
   EXPECT_EQ(cv::norm(draw(), boardOnly, cv::NORM_INF), 0);
   SetCar(sceneAt, scene, Observation(10, .128));
-  EXPECT_GT(cv::norm(draw().rowRange(460, 520).colRange(1540, 1620),
-                     original.rowRange(460, 520).colRange(1540, 1620), cv::NORM_INF),
-            100);
+  EXPECT_EQ(cv::norm(draw(), boardOnly, cv::NORM_INF), 0);
+
+  // A foreground edge must clip the body and its existing rim, without
+  // tracing a new turquoise line where the person crosses the car.
+  const cv::Rect car(1520, 440, 95, 95);
+  depth.setTo(0);
+  const auto full = draw();
+  depth.setTo(8000);
+  EXPECT_EQ(cv::norm(draw(), full, cv::NORM_INF), 0);
+  cv::Mat rim;
+  cv::inRange(full(car), cv::Scalar(208, 224, 64), cv::Scalar(208, 224, 64), rim);
+  const auto outline = cv::boundingRect(rim);
+  ASSERT_GT(outline.width, 12);
+  const int cut = car.x + outline.x + outline.width / 2;
+  depth.colRange(0, cut).setTo(400);
+  const auto partial = draw();
+  EXPECT_EQ(cv::norm(partial.colRange(0, cut), boardOnly.colRange(0, cut), cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(partial.colRange(cut, 1920), full.colRange(cut, 1920), cv::NORM_INF), 0);
 }
 
 TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)

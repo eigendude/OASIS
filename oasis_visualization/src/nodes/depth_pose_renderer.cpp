@@ -396,6 +396,13 @@ private:
           cv::cvtColor(pixels, pixels, cv::COLOR_RGB2BGR);
           image->encoding = sensor_msgs::image_encodings::BGR8;
         }
+        // Recover depth, if needed, before the skeleton modifies Viridis
+        cv::Mat ranges;
+        if (depth && depth->header.stamp == image->header.stamp)
+          ranges = cv::Mat(depth->height, depth->width, CV_16U,
+                           const_cast<unsigned char*>(depth->data.data()), depth->step);
+        else if (m_hallway)
+          ranges = OASIS::TRAIN::DepthFromViridis(pixels);
         if (overlay && !overlay->people.empty())
         {
           for (const auto& person : overlay->people)
@@ -415,10 +422,6 @@ private:
               board->corners_xy.size() == 96)
             for (size_t i = 0; i < board->corners_xy.size(); i += 2)
               points.emplace_back(board->corners_xy[i], board->corners_xy[i + 1]);
-          cv::Mat ranges;
-          if (depth && depth->header.stamp == image->header.stamp)
-            ranges = cv::Mat(depth->height, depth->width, CV_16U,
-                             const_cast<unsigned char*>(depth->data.data()), depth->step);
           m_scene->Draw(pixels, scene.get(), tags.get(),
                         rclcpp::Time(image->header.stamp).seconds(), points, ranges);
         }

@@ -21,6 +21,12 @@ namespace
 // Maximum inlier error at 1080p, allowing for lens and survey residuals
 constexpr double INLIER_PX = 3.0;
 
+bool InFrame(const Quad& quad)
+{
+  return std::all_of(quad.begin(), quad.end(), [](const auto& p)
+                     { return p.x >= 0 && p.x < 1920 && p.y >= 0 && p.y < 1080; });
+}
+
 double Error(const cv::Affine3d& pose,
              const cv::Matx33d& k,
              const cv::Point3d& world,
@@ -32,6 +38,29 @@ double Error(const cv::Affine3d& pose,
   return cv::norm(cv::Point2d(p[0] / p[2], p[1] / p[2]) - uv);
 }
 } // namespace
+
+bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::Affine3d& pose)
+{
+  int support = 0;
+  int conflicts = 0;
+  for (size_t id = 0; id < observations.size(); ++id)
+  {
+    if (!observations[id] || !InFrame(*observations[id]))
+      continue;
+    bool agrees = true;
+    for (size_t j = 0; j < 4; ++j)
+    {
+      const cv::Point3d world(cv::Vec3d(scene.hallwayTags.ptr<double>(4 * id + j)));
+      agrees &= Error(pose, scene.hallwayK, world, (*observations[id])[j]) <= INLIER_PX;
+    }
+    if (agrees)
+      ++support;
+    else
+      ++conflicts;
+  }
+  // Never retain the pose on an empty frame or an even split
+  return support > conflicts;
+}
 
 std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
                                             const Corners& observations,
@@ -45,8 +74,7 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
     if (!observations[id])
       continue;
     const auto& quad = *observations[id];
-    if (std::any_of(quad.begin(), quad.end(), [](const auto& p)
-                    { return !(p.x >= 0 && p.x < 1920 && p.y >= 0 && p.y < 1080); }))
+    if (!InFrame(quad))
       continue;
     for (size_t j = 0; j < 4; ++j)
     {

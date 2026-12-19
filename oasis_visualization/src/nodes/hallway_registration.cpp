@@ -55,15 +55,20 @@ private:
     try
     {
       const auto pose = RegisterHallway(m_scene, corners, m_previous);
-      if (!pose)
+      if (pose)
+        m_previous = pose;
+      else if (!m_previous || !ConfirmsHallway(m_scene, corners, *m_previous))
         return;
-      m_previous = pose;
+
+      // A partial view can confirm the last transform at this exposure.
+      // Double the survey sigmas without a fresh multi-print baseline.
+      const double scale = pose ? 1. : 2.;
       Camera observation;
       observation.header = msg.header;
       observation.header.frame_id = "world";
-      // Retain the metric and angular floors from the Hallway survey
+      const cv::Matx33d covariance(.0033, 0, 0, 0, .0027, 0, 0, 0, .0019);
       observation.pose =
-          Distribution(pose->inv(), cv::Matx33d(.0033, 0, 0, 0, .0027, 0, 0, 0, .0019), .025);
+          Distribution(m_previous->inv(), covariance * (scale * scale), .025 * scale);
       m_camera->publish(observation);
     }
     catch (const cv::Exception& e)
