@@ -185,28 +185,22 @@ cv::Vec3d Vertex(int x, int y)
   return {(x - cols * .5) * pitch, (rows * .5 - y) * pitch, 0};
 }
 
-// OpenCV fixes the stroke at one pixel. Expand it one pixel on each
-// side before the HUD or the projected print is downsampled. Drawing
-// the original last keeps the measured centers and row colors intact.
-void DrawBoldCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
+// OpenCV's full-pattern drawing joins the end of one row to the start
+// of the next. Connect only neighbours within each measured row.
+void DrawHallwayCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
 {
-  const cv::Size pattern(cols - 1, rows - 1);
-  if (corners.size() != pattern.area())
-    return;
-
-  std::vector<cv::Point2f> shifted(corners.size());
-  for (const cv::Point2f delta :
-       {cv::Point2f(-1, 0), cv::Point2f(1, 0), cv::Point2f(0, -1), cv::Point2f(0, 1)})
+  const std::array<cv::Scalar, rows - 1> colors{cv::Scalar(0, 0, 255), {0, 128, 255}, {0, 255, 255},
+                                                {0, 255, 0},           {255, 255, 0}, {255, 0, 0}};
+  for (size_t i = 0; i < corners.size(); ++i)
   {
-    std::transform(corners.begin(), corners.end(), shifted.begin(),
-                   [delta](const auto& p) { return p + delta; });
-    cv::drawChessboardCorners(image, pattern, shifted, true);
+    const auto& color = colors[i / (cols - 1)];
+    if (i % (cols - 1))
+      cv::line(image, corners[i - 1], corners[i], color, 2, cv::LINE_AA);
+    cv::circle(image, corners[i], 5, color, cv::FILLED, cv::LINE_AA);
   }
-  cv::drawChessboardCorners(image, pattern, corners, true);
 }
 
-// Preserve the OpenCV row order and diagonal joins. Draw opaque strokes
-// with a dark keyline so the pattern reads over both black and white cells.
+// Draw opaque strokes with a dark edge over both black and white cells.
 void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
 {
   constexpr int count = cols - 1;
@@ -228,11 +222,6 @@ void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
   const int width = std::clamp(cvRound(.43 * spacing), 2, 8);
   const bool distinct = span / (count - 1) >= 14;
   const int radius = distinct ? width : width / 2 + 1;
-  // Keep the diagonal joins behind the rows. On Falcon the two can
-  // otherwise overlap for several corners at the oblique viewing angle.
-  for (size_t i = count; i < corners.size(); i += count)
-    cv::line(image, corners[i - 1], corners[i], colors[i / count],
-             std::max(1, width / (distinct ? 2 : 3)), cv::LINE_AA);
   for (const int pad : {2, 0})
   {
     for (size_t i = 0; i < corners.size(); ++i)
@@ -335,7 +324,7 @@ void DrawProjectedBoard(cv::Mat& image,
     if (style == BoardStyle::Hallway)
     {
       texture = print.clone();
-      DrawBoldCorners(texture, measured);
+      DrawHallwayCorners(texture, measured);
     }
     else
     {

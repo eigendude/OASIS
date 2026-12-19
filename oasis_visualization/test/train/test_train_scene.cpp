@@ -290,9 +290,41 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
     EXPECT_LT(cv::norm(complete.at<cv::Vec3b>(y + 6, 205), cv::NORM_INF), 40);
     EXPECT_EQ(complete.at<cv::Vec3b>(y, 190), cv::Vec3b(255, 255, 255));
   }
+  // No colored return stroke through the gap between adjacent rows.
+  for (int y = 86; y < 212; y += 28)
+    EXPECT_EQ(cv::norm(complete.row(y), partial.row(y), cv::NORM_INF), 0.);
   EXPECT_GT(cv::norm(complete, partial, cv::NORM_L1),
             2.5 * cv::norm(expected, partial, cv::NORM_L1));
   EXPECT_GT(cv::norm(complete, partial, cv::NORM_INF), 150);
+}
+
+TEST(TrainOverlay, ProjectedCheckerboardRowsStaySeparate)
+{
+  Scene scene(SurveyPath());
+  const Lens station{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  std::vector<cv::Point2f> corners;
+  for (int y = 1; y <= 6; ++y)
+    for (int x = 1; x <= 8; ++x)
+      corners.emplace_back(station.Project(scene.stationFromBoard *
+                                           cv::Vec3d((x - 4.5) * .025, (3.5 - y) * .025, 0)));
+
+  // A frontal projection gives exactly 40 pixels between corner rows.
+  const Lens lens{cv::Matx33d(800, 0, 320, 0, 800, 240, 0, 0, 1)};
+  const cv::Affine3d camera(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, 0, .5));
+  for (auto style : {BoardStyle::Train, BoardStyle::Hallway})
+  {
+    cv::Mat plain(480, 640, CV_8UC3, cv::Scalar::all(50));
+    auto marked = plain.clone();
+    DrawProjectedBoard(plain, camera, lens, scene, style, {});
+    DrawProjectedBoard(marked, camera, lens, scene, style, corners);
+    for (int y = 140; y <= 340; y += 40)
+    {
+      EXPECT_GT(cv::norm(marked.at<cv::Vec3b>(y, 320), plain.at<cv::Vec3b>(y, 320), cv::NORM_INF),
+                80.);
+      if (y < 340)
+        EXPECT_EQ(cv::norm(marked.row(y + 20), plain.row(y + 20), cv::NORM_INF), 0.);
+    }
+  }
 }
 
 TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
