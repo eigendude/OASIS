@@ -112,7 +112,7 @@ cv::Rect CellBounds(cv::Size frame, int id, const std::array<cv::Point2d, 4>& co
   return (bounds | label) & cv::Rect(cv::Point(), frame);
 }
 
-void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners)
+void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners, bool projected)
 {
   static const std::unique_ptr<apriltag_family_t, decltype(&tag36h11_destroy)> family(
       tag36h11_create(), tag36h11_destroy);
@@ -129,7 +129,7 @@ void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners
     local[i] = cv::Point2f(corners[i]) - cv::Point2f(bounds.tl());
     edges[i] = local[i] * 16.f;
   }
-  const cv::Vec3b turquoise(208, 224, 64);
+  const cv::Scalar turquoise(208, 224, 64);
   cv::Mat stroke = cv::Mat::zeros(tile.size(), CV_8U);
   cv::polylines(stroke, edges, true, 255, 5, cv::LINE_AA, 4);
 
@@ -144,10 +144,13 @@ void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners
   // a white margin, hence the extra cell when indexing the 10x10 bitmap.
   const std::array<cv::Point2f, 4> grid{{{0, 8}, {8, 8}, {8, 0}, {0, 0}}};
   const cv::Matx33d map(cv::getPerspectiveTransform(local.data(), grid.data()));
+  // Reserve two values outside the binary payload for ink and paper
+  constexpr uint8_t ink = 1;
+  constexpr uint8_t paper = 2;
+  cv::Mat mask(tile.size(), CV_8U, cv::Scalar(ink));
   for (int y = 0; y < tile.rows; ++y)
   {
-    auto* row = tile.ptr<cv::Vec3b>(y);
-    const auto* line = stroke.ptr<uint8_t>(y);
+    auto* row = mask.ptr<uint8_t>(y);
     for (int x = 0; x < tile.cols; ++x)
     {
       const auto p = map * cv::Vec3d(x, y, 1.);
@@ -155,19 +158,29 @@ void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners
         continue;
       const double u = p[0] / p[2], v = p[1] / p[2];
       const double inset = std::min({u, v, 8 - u, 8 - v});
-      if (inset < 0 && line[x] > 127)
-        row[x] = turquoise;
+      if (inset < 0)
+        row[x] = paper;
       else if (inset > 1)
-        row[x] = cv::Vec3b::all(gray.at<uint8_t>(1 + int(v), 1 + int(u)));
+        row[x] = gray.at<uint8_t>(1 + int(v), 1 + int(u));
     }
   }
+  if (projected)
+  {
+    // A held pose can differ from the next detection by a fraction of a
+    // pixel. Protect a pixel on both sides of the estimated ink boundary.
+    cv::Mat keep;
+    cv::dilate(mask == ink, keep, cv::Mat());
+    mask.setTo(ink, keep);
+  }
+  tile.setTo(turquoise, (stroke > 127) & (mask == paper));
+  tile.setTo(cv::Scalar::all(0), mask == 0);
+  tile.setTo(cv::Scalar::all(255), mask == 255);
   const auto origin = LabelOrigin(bounds);
   if (origin.y + 8 < image.rows)
   {
     const auto label = Label(id);
     cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {15, 20, 18}, 5, cv::LINE_AA);
-    cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, cv::Scalar(turquoise), 2,
-                cv::LINE_AA);
+    cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, turquoise, 2, cv::LINE_AA);
   }
 }
 } // namespace OASIS::APRILTAG

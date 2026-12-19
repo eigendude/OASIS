@@ -151,6 +151,18 @@ TEST(TrainOverlay, FalconPreservesCurrentInkWhenDetectionMovesInsideFilterGate)
   }
 }
 
+TEST(TrainOverlay, ProjectedInkToleratesOnePixelOfMotion)
+{
+  const std::array<cv::Point2d, 4> tag{
+      {{39.75, 119.75}, {119.75, 119.75}, {119.75, 39.75}, {39.75, 39.75}}};
+  cv::Mat frame(160, 160, CV_8UC3, cv::Scalar(9, 10, 11));
+  OASIS::APRILTAG::DrawCells(frame, 0, tag, true);
+  for (int x : {39, 40, 49, 50, 109, 110, 119, 120})
+    EXPECT_EQ(frame.at<cv::Vec3b>(85, x), cv::Vec3b(9, 10, 11));
+  EXPECT_EQ(frame.at<cv::Vec3b>(85, 38), cv::Vec3b(208, 224, 64));
+  EXPECT_EQ(frame.at<cv::Vec3b>(55, 55), cv::Vec3b(255, 255, 255));
+}
+
 TEST(TrainOverlay, StationaryTagRemainsAndInkIsUntouched)
 {
   Overlay hallway(Overlay::View::Hallway);

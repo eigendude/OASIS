@@ -252,7 +252,7 @@ void Overlay::Draw(cv::Mat& image,
           PrintForeground(depthMm, bounds, draw, projectable ? zMeters : MeasuredDepth(draw, k));
       background = image(bounds).clone();
     }
-    APRILTAG::DrawCells(image, id, draw);
+    APRILTAG::DrawCells(image, id, draw, !hallway && !measured[i]);
     if (!hidden.empty())
       background.copyTo(image(bounds), hidden);
   }

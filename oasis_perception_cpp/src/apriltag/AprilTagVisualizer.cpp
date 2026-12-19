@@ -96,7 +96,7 @@ void AprilTagVisualizer::RenderDetections(cv::Mat& image, const std_msgs::msg::H
     {
       const auto key = std::pair<std::string_view, int32_t>{detection.family, detection.id};
       if (latest.try_emplace(key, msg).first->second == msg)
-        DrawTag(image, detection);
+        DrawTag(image, detection, msg->header.stamp != cameraHeader.stamp);
     }
   }
 }
@@ -113,7 +113,9 @@ std::array<cv::Point2f, 4> AprilTagVisualizer::ToCvCorners(
   return cvCorners;
 }
 
-void AprilTagVisualizer::DrawTag(cv::Mat& image, const apriltag_msgs::msg::AprilTagDetection& tag)
+void AprilTagVisualizer::DrawTag(cv::Mat& image,
+                                 const apriltag_msgs::msg::AprilTagDetection& tag,
+                                 bool held)
 {
   // The square families have a one-cell white margin followed by one
   // cell of black ink. Map the detector's outside edge to the latter.
@@ -168,6 +170,14 @@ void AprilTagVisualizer::DrawTag(cv::Mat& image, const apriltag_msgs::msg::April
   cv::Mat mask;
   cv::warpPerspective(grid, mask, cv::getPerspectiveTransform(source.data(), corners.data()),
                       tile.size(), cv::INTER_NEAREST, cv::BORDER_CONSTANT, paper);
+  if (held && square)
+  {
+    // A previous detection can differ by a fraction of a pixel. Preserve a
+    // pixel of camera image on either side of the estimated ink boundary.
+    cv::Mat keep;
+    cv::dilate(mask == ink, keep, cv::Mat());
+    mask.setTo(ink, keep);
+  }
   cv::Mat stroke = cv::Mat::zeros(tile.size(), CV_8U);
   cv::polylines(stroke, outline, true, 255, 5, cv::LINE_AA, 4);
   tile.setTo(cv::Scalar(208, 224, 64, 255), (stroke > 127) & (mask == paper));

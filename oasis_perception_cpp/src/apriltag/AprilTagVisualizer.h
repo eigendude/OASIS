@@ -37,7 +37,7 @@ private:
   static std::array<cv::Point2f, 4> ToCvCorners(
       const std::array<apriltag_msgs::msg::Point, 4>& corners);
 
-  void DrawTag(cv::Mat& image, const apriltag_msgs::msg::AprilTagDetection& tag);
+  void DrawTag(cv::Mat& image, const apriltag_msgs::msg::AprilTagDetection& tag, bool held);
 
   rclcpp::Logger m_logger;
   std::unique_ptr<AprilTagGenerator> m_tagGenerator;

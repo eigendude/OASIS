@@ -10,6 +10,7 @@
 
 #include <cv_bridge/cv_bridge.hpp>
 #include <gtest/gtest.h>
+#include <opencv2/imgproc.hpp>
 #include <rclcpp/time.hpp>
 
 namespace
@@ -81,6 +82,8 @@ TEST_F(AprilTagOverlayTest, PreservesThePrintedFrameAndDrawsOnlyThePayload)
     cv::Mat ring = cv::Mat::zeros(camera.size(), CV_8U);
     ring(cv::Rect(40, 40, 80, 80)).setTo(255);
     ring(cv::Rect(50, 50, 60, 60)).setTo(0);
+    if (t > 1000)
+      cv::dilate(ring, ring, cv::Mat());
     EXPECT_EQ(cv::norm(frame, camera, cv::NORM_INF, ring), 0.);
     EXPECT_EQ(frame.at<cv::Vec3b>(85, 38), cv::Vec3b(208, 224, 64));
     EXPECT_EQ(frame.at<cv::Vec3b>(55, 55), cv::Vec3b(255, 255, 255));
