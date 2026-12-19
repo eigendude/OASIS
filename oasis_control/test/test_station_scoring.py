@@ -168,8 +168,8 @@ def test_voltage_steps(mode: str) -> None:
     # Both directions, including separation, repeat and descent
     for old, new in permutations([55, 59, 64, 68, 72, 75], 2):
         m: Motion = experiment().motion
+        m.commit(0, m.output(old))
         m.phase = "rolling"
-        m.output(0, old)
         base: float = 0.92 * center_mv(old) / 1000
         target: float = 0.92 * center_mv(new) / 1000
         for n in range(1, 42):

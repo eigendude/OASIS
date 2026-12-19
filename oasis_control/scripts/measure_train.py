@@ -17,6 +17,7 @@ import hashlib
 import json
 from bisect import bisect_right
 from dataclasses import asdict
+from dataclasses import replace
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -33,6 +34,7 @@ from oasis_control.train.passages import Plane
 from oasis_control.train.replay import decode
 from oasis_control.train.replay import detect_crossings
 from oasis_control.train.replay import reconstruct
+from oasis_control.train.track import chainage
 
 
 Row = dict[str, Any]
@@ -154,7 +156,8 @@ def trial(
             (
                 p["time"]
                 for p in points
-                if p["time"] >= start and p["displacement"] > 2 * NOISE_MM
+                if start <= p["time"] <= (end or float("inf"))
+                and p["displacement"] > 2 * NOISE_MM
             ),
             None,
         )
@@ -231,7 +234,8 @@ def analyze(rows: list[Row], native: Path | None) -> Row:
             gaps = True
         if gaps and n and r["seq"] != log[n - 1]["seq"] + 1:
             records.append((Inputs((records[-1][0].now + i.now) / 2), 0))
-        records.append((i, r.get("pwm", 0)))
+        sent: float = r.get("sent_at") or r.get("dispatched", i.now)
+        records.append((replace(i, now=sent), r.get("pwm", 0)))
         frames.extend(i.views + i.history + ((i.view,) if i.view else ()))
         if i.rail:
             rail[i.rail.source] = i.rail.value.volts
@@ -239,7 +243,9 @@ def analyze(rows: list[Row], native: Path | None) -> Row:
             feed[i.feed.source] = asdict(i.feed.value)
         commands.append(
             {
-                "time": r.get("dispatched", i.now),
+                "time": sent,
+                "requested": r.get("requested"),
+                "proposed": r.get("proposed"),
                 "duty": r.get("duty"),
                 "pwm": r.get("pwm"),
                 "applied": r.get("pins"),
@@ -283,11 +289,17 @@ def analyze(rows: list[Row], native: Path | None) -> Row:
         origin: float | None = next(
             (r["origin"] for r in log if r.get("origin") is not None), None
         )
-        start: float | None = next((c["decision"] for c in commands if c["pwm"]), None)
+        start: float | None = next((c["time"] for c in commands if c["pwm"]), None)
         if origin is not None and start is not None:
             result["origin_mm"] = origin
+            # Original clips used a departure-relative plane
+            plane = next(
+                (r["return_plane"] for r in log if r.get("return_plane") is not None),
+                origin,
+            )
+            result["return_plane_mm"] = plane
             result["return_brackets"] = detect_crossings(
-                frames, Plane(origin, 105, 120), (start,), spatial=True
+                frames, Plane(plane, 105, 120), (start,), spatial=True
             )
     if head["operation"] in ("study", "pair"):
         profile = head["profile"]
@@ -301,6 +313,12 @@ def analyze(rows: list[Row], native: Path | None) -> Row:
         laps = reconstruct(records, study, profile["max_amps"], STATION_PLANE)
         result["candidate_laps" if gaps else "laps"] = [asdict(lap) for lap in laps]
     result.update(trial(frames, electrical, commands, audio))
+    # Without a surveyed offset, keep the local camera coordinates
+    equipment = (head.get("profile") or {}).get("protection", {})
+    center = equipment.get("print_center_mm")
+    if isinstance(center, (float, int)) and not isinstance(center, bool):
+        for point in result["trajectory"]:
+            point["chainage_mm"] = chainage(center, point["rear"])
     return result
 
 

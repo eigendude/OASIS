@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from oasis_control.input.motor_voltage import MAX_MOTOR_VOLTAGE
@@ -67,17 +68,29 @@ class MotorAdapter:
                 raise ValueError("Invalid Station voltage request")
             self.duty[n] = volts * MOTOR_DUTY_CYCLE_PER_VOLT
         self.manager: StationManager = manager
-        self.ready: bool = False
+        self.armed_at: float | None = None
         self.sent: float | None = None
 
     def stop(self) -> None:
-        self.ready = False
-        self.manager.set_motor_pwm(0.0, False)
+        self.armed_at = None
+        self.manager.set_motor_pwm(0.0, False, renew=True)
 
     def tick(self, i: Inputs) -> Decision:
         """Decide once, check elapsed monotonic time again at dispatch."""
         m: Motion = self.motion
-        d: Decision = self.controller.tick(i)
+        # Rest can predate a restored endpoint. Establish D4 and send
+        # fresh zero before allowing the supervisor to enter launch
+        if not m.pwm and (
+            self.armed_at is None
+            or not i.rail
+            or i.rail.source <= self.armed_at
+            or (m.rail.last and i.rail.source <= m.rail.last.source)
+            or i.rail.done is None
+            or not 0 <= i.rail.source <= i.rail.received <= i.rail.done <= i.now
+        ):
+            i = replace(i, clear=False)
+        d: Decision = self.controller.propose(i)
+        proposed: int = d.pwm
         now: float = time.monotonic()
         late: bool = not 0 <= now - i.now < DISPATCH
         if (
@@ -86,19 +99,15 @@ class MotorAdapter:
             or not i.authority
             or (self.sent is not None and not 0 <= now - self.sent < WATCHDOG)
         ):
-            self.ready = False
+            self.armed_at = None
         self.sent = now
         if d.pwm:
             if d.pwm not in self.duty:
                 d = m.stop(i.now, "unqualified", terminal=True)
-            elif not self.ready:
+            elif self.armed_at is None:
                 d = m.stop(i.now, "scheduler" if late else "endpoint")
-            else:
-                self.manager.set_motor_pwm(self.duty[d.pwm], False, renew=True)
-                return d
-        self.manager.set_motor_pwm(0.0, False)
         if (
-            not self.ready
+            self.armed_at is None
             and not late
             and i.endpoint
             and i.authority
@@ -110,5 +119,8 @@ class MotorAdapter:
             # zero after D4 invalidates the manager's cached D5 command
             self.manager.set_motor_direction(False)
             self.manager.set_motor_pwm(0.0, False)
-            self.ready = True
-        return d
+            self.armed_at = time.monotonic()
+        else:
+            self.manager.set_motor_pwm(self.duty[d.pwm], False, renew=bool(d.pwm))
+        sent: float = time.monotonic()
+        return self.controller.commit(sent, replace(d, proposed=proposed, sent_at=sent))

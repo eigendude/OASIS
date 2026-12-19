@@ -431,8 +431,11 @@ class StationManager:
         motor_duty_cycle: float = -target_magnitude if reverse else target_magnitude
         motor_pwm_cmd: tuple[int, float] = (self._motor_pwm_pin, motor_duty_cycle)
         now: float = time.monotonic()
-        refresh: bool = target_magnitude != 0.0 and (
-            renew or now - self._last_motor_pwm_time >= MOTOR_PWM_REFRESH_SECS
+        # A failed positive publish may already have reached DDS. Force
+        # the subsequent stop even if the local cache still contains zero
+        refresh: bool = renew or (
+            target_magnitude != 0.0
+            and now - self._last_motor_pwm_time >= MOTOR_PWM_REFRESH_SECS
         )
         if motor_pwm_cmd != self._last_motor_pwm_cmd or refresh:
             pwm_cmd = PWMWriteCommandMsg()

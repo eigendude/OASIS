@@ -60,6 +60,7 @@ from oasis_control.train.observations import View
 from oasis_control.train.passages import EXTENDED
 from oasis_control.train.qualification import Reservation
 from oasis_control.train.qualification import qualify
+from oasis_control.train.track import travel
 
 
 if TYPE_CHECKING:
@@ -450,7 +451,10 @@ class StationRun:
             or i.feed.source - self.last >= WATCHDOG
         ):
             peak = limit
-        self.cost += (now - self.last) * peak**2
+        # The persistent reservation also covers acquisition and owner
+        # loss. The live proxy begins with dispatch and covers decay
+        if active.motion.started:
+            self.cost += max(0, now - max(self.last, active.motion.started)) * peak**2
         self.last = now
         if (
             now - self.since + active.reserve >= active.seconds
@@ -469,6 +473,11 @@ class StationRun:
             if not ready and (self.audio_error or now - self.since > 3):
                 i = replace(i, stop=i.stop or "missing audio pre-trigger")
         i = replace(i, authority=True, clear=ready)
+        requested: int = (
+            control.study.target.pwm
+            if isinstance(control, Controller)
+            else active.motion.limits.start
+        )
         d: Decision = self.station.step_study(i)
         dispatched: float = time.monotonic()
         cpu: float = time.thread_time() - self.begin_cpu
@@ -476,9 +485,15 @@ class StationRun:
         self.state = {
             "phase": d.phase,
             "reason": d.reason,
+            "requested": requested,
+            "proposed": d.proposed,
             "pwm": d.pwm,
+            "sent_at": d.sent_at,
+            "launch": active.motion.started or None,
+            "movement": active.motion.departed,
             "elapsed": now - self.since,
             "max_feeder_a2_s": self.cost,
+            "reserved_a2_s": active.amp2_seconds,
             "seq": self.seq,
             "plane_mm": STATION_PLANE.position,
         }
@@ -498,6 +513,19 @@ class StationRun:
             self.state.update(
                 circuits=control.circuits,
                 origin=control.origin,
+                return_plane=(
+                    control.detector.plane.position if control.detector else None
+                ),
+                nominal_travel_mm=(
+                    travel(control.circuits, control.origin, control.motion.pose.x)
+                    if (
+                        control.mode == "lap"
+                        and d.phase == "parked"
+                        and control.origin is not None
+                        and control.motion.pose.x is not None
+                    )
+                    else None
+                ),
                 last_crossing=control.last_edge,
                 rear=control.motion.pose.x,
                 zero_since=control.motion.zero,

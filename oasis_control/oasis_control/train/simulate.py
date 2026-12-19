@@ -110,6 +110,7 @@ class Plant:
     gain: float = 1
     inertia: float = 0.5
     brake: float = BRAKE
+    length: float = LENGTH
 
     def write(self, now: float, pwm: int) -> None:
         if now - self.written >= WATCHDOG:
@@ -128,13 +129,13 @@ class Plant:
         # Nominal measured sag for the rebuilt boxcar
         applied: float = 0.92 * center_mv(self.count) / 1000
         self.volts += (applied - self.volts) * (1 - exp(-dt / 0.07353))
-        fraction: float = (self.distance / LENGTH) % 1
+        fraction: float = (self.distance / self.length) % 1
         # Artificial grade loads the first tenth of the loop
         drag: float = 0.85 if fraction < 0.1 else 1
         stuck: bool = fault == "stall" or fault == "hill" and self.count < 61
         open_circuit: bool = fault == "pickup"
         target: float = (
-            LENGTH / SECONDS[self.count] * drag * self.gain
+            self.length / SECONDS[self.count] * drag * self.gain
             if self.count and not (stuck or open_circuit)
             else 0
         )
@@ -143,7 +144,7 @@ class Plant:
             1 - exp(-dt / (self.inertia if target else self.brake))
         )
         self.distance += self.speed * dt
-        x: float = LENGTH / 2 - (self.distance + LENGTH / 2) % LENGTH
+        x: float = self.length / 2 - (self.distance + self.length / 2) % self.length
         visible: bool = abs(x) <= 120
         frame: View = View(x if visible else None, not visible)
         # Two different idle bands, nonunique load split and independent noise

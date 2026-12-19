@@ -108,6 +108,8 @@ class Decision:
     reason: str
     crossing: float | None = None
     evidence: float | None = None
+    proposed: int | None = None
+    sent_at: float | None = None
 
 
 @dataclass
@@ -154,10 +156,18 @@ class Motion:
     mismatch: float | None = None
     slow: bool = False
     approach_start: float | None = None
-    # Latest acceptable rear in mm for an origin-relative finish
-    finish: float | None = None
+    final_return: bool = False
 
-    def output(self, now: float, count: int) -> Decision:
+    def output(self, count: int) -> Decision:
+        return Decision(count, self.phase, self.reason, self.crossing, self.evidence)
+
+    def commit(self, now: float, decision: Decision) -> Decision:
+        """Record the accepted command. Only independent samples prove response."""
+        count: int = decision.pwm
+        if count and not self.pwm:
+            self.phase, self.reason = "launch", ""
+            self.started = now
+            self.departed = False
         if count != self.pwm:
             self.response.change(count, self.pwm)
             self.previous, self.pwm = self.pwm, count
@@ -165,7 +175,7 @@ class Motion:
             self.mismatch = None
             self.anomaly = None
             self.zero = None
-        return Decision(count, self.phase, self.reason, self.crossing, self.evidence)
+        return decision
 
     def stop(
         self,
@@ -185,7 +195,7 @@ class Motion:
         self.reason = reason
         self.evidence = since
         self.phase = "hold" if terminal else "recover" if self.retry else "acquire"
-        return self.output(now, 0)
+        return self.output(0)
 
     def observe(self, i: Inputs) -> None:
         self.fresh_rail = self.rail.accept(i.rail, i.now, WATCHDOG)
@@ -228,7 +238,11 @@ class Motion:
             else:
                 self.zero = None
 
-    def step(
+    def step(self, i: Inputs, target: int) -> Decision:
+        """Standalone model with immediate, reliable dispatch."""
+        return self.commit(i.now, self.propose(i, target))
+
+    def propose(
         self,
         i: Inputs,
         target: int,
@@ -245,7 +259,7 @@ class Motion:
         l: Limits = self.limits
         p: Pose = self.pose
         if self.phase in ("hold", "parked"):
-            return self.output(t, 0)
+            return self.output(0)
         if i.stop:
             return self.stop(t, i.stop, terminal=True)
         if i.feed and i.feed.value.alarm:
@@ -285,33 +299,32 @@ class Motion:
                     abs(rail.volts) > 0.05 and t - self.changed > SETTLE + WATCHDOG
                 ):
                     return self.stop(t, "unexpected output", terminal=True)
-                return self.output(t, 0)
+                return self.output(0)
             # Rest at exposure remains evidence through an uninterrupted
             # measured zero. Never accept pre-brake or pre-recovery frames
             rest: bool = p.still() and p.time >= self.zero + REST and t - p.time < LAG
             if self.phase == "brake":
-                if rest and p.x is not None:
+                # Require both optical rest and decay through six measured
+                # braking constants, even when the stripe already looks still
+                if rest and p.x is not None and t - self.changed >= 6 * l.model.brake:
                     if abs(p.x - l.goal) > l.tolerance:
                         return self.stop(t, "parking outside tolerance", terminal=True)
                     self.phase = "parked"
                 elif t - self.zero > l.verify:
                     return self.stop(t, "unverified rest", terminal=True)
-                return self.output(t, 0)
+                return self.output(0)
             if (
                 not i.clear
                 or p.conflict
                 or not (rest or self.retry and self.departed and not p.covered)
             ):
-                return self.output(t, 0)
-            self.phase, self.reason = "launch", ""
-            self.started = t
-            self.departed = False
+                return self.output(0)
             # An earlier pair can finish while stopped. Recover at the
             # prior setting before admitting any newly earned increase
             if self.retry and self.previous:
                 target = min(target, self.previous)
-            return self.output(
-                t, max(target, l.loaded if self.insufficient else l.start)
+            return Decision(
+                max(target, l.loaded if self.insufficient else l.start), "launch", ""
             )
         if not i.clear:
             return self.stop(t, "clearance", terminal=True)
@@ -400,7 +413,7 @@ class Motion:
             or i.feed.source != self.feed.last.source
         ):
             target = self.pwm
-        return self.output(t, target)
+        return self.output(target)
 
     def reserve(self, crossing: float, earliest: float) -> None:
         """Schedule from measured passage time, never declare a timed arrival."""
@@ -418,7 +431,7 @@ class Motion:
         p: Pose = self.pose
         self.phase = "approach"
         if self.approach_start is not None and t < self.approach_start:
-            return self.output(t, reference)
+            return self.output(reference)
         if self.crossing is not None:
             self.slow = True
         # Reserve the entire stopping error, including one tick and coast
@@ -436,7 +449,7 @@ class Motion:
                 self.slow = True
         count: int = l.crawl if self.slow else l.approach
         if self.pwm != count and self.response.step.pwm and not self.steady:
-            return self.output(t, self.pwm)
+            return self.output(self.pwm)
         state: Estimate | None = self.timeline.estimate
         if (
             state
@@ -453,22 +466,20 @@ class Motion:
             predicted: float = state.x - self.coast
             radius: float = state.radius - state.v * l.model.coast_spread
             goal: float = l.goal
-            if self.finish is not None:
-                # Prefer the first stop past the start, including a decision
-                # period for discretization. Verify the actual rear at rest
-                goal = min(goal, self.finish + state.v * PERIOD)
+            if self.final_return:
                 # Once aligned, waiting for a narrower prediction would
                 # drive past the only exit. Brake on the live estimate.
                 # Actual rest and circuit evidence decide success
                 if radius > l.tolerance or predicted + radius < l.goal - l.tolerance:
                     return self.stop(t, "missed parking window", terminal=True)
             if (
-                abs(predicted - l.goal) + radius <= l.tolerance
-                or self.finish is not None
-            ) and predicted + state.v * (PERIOD if self.finish is None else 0) <= goal:
+                abs(predicted - l.goal) + radius <= l.tolerance or self.final_return
+            ) and predicted + state.v * (
+                PERIOD / 2 if self.final_return else PERIOD
+            ) <= goal:
                 self.phase = "brake"
-                return self.output(t, 0)
-        return self.output(t, count)
+                return self.output(0)
+        return self.output(count)
 
 
 @dataclass
@@ -530,6 +541,14 @@ class Controller:
         return self.measurements.passages
 
     def tick(self, i: Inputs) -> Decision:
+        return self.commit(i.now, self.propose(i))
+
+    def commit(self, now: float, d: Decision) -> Decision:
+        if self.motion.pwm != d.pwm:
+            self.measurements.history.collect(now, d.pwm, None, None)
+        return self.motion.commit(now, d)
+
+    def propose(self, i: Inputs) -> Decision:
         m: Motion = self.motion
         s: Study = self.study
         if s.stage == "hold":
@@ -546,8 +565,8 @@ class Controller:
             )
             if extra:
                 i = replace(i, views=(extra + i.views[-BATCH:])[-BATCH:])
-        d: Decision = m.step(i, s.target.pwm, park, s.target.max_a)
-        if not d.pwm and (park or self.passages.start < 0):
+        d: Decision = m.propose(i, s.target.pwm, park, s.target.max_a)
+        if not m.started or (not d.pwm and park):
             return d
         if park:
             if d.crossing is not None and m.limits.return_drive:
@@ -556,7 +575,7 @@ class Controller:
         prior: tuple[str, int] = (s.stage, s.index)
         edge: float | None = self.measure(original)
         d = replace(d, crossing=edge)
-        if edge is not None and edge >= m.started and m.phase == "launch":
+        if d.pwm and edge is not None and edge >= m.started and m.phase == "launch":
             m.phase = "rolling"
             m.retry = False
             m.departed = True

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from oasis_control.train import track
 from oasis_control.train.commission import configure
 from oasis_control.train.observations import Rail
 from oasis_control.train.observations import Sample
@@ -113,9 +114,7 @@ def test_physical_objective(mode: str, amount: int, lag: float) -> None:
     assert not p.count
     travel = p.distance + 50
     if mode == "lap":
-        assert (
-            d.reason == "circuit complete" and amount <= travel / LENGTH < amount + 0.05
-        )
+        assert d.reason == "circuit complete" and abs(travel - amount * LENGTH) < 2
     elif mode == "return":
         assert d.reason == "observed return" and (travel < LENGTH) == (lag < 0.5)
     elif mode == "drive":
@@ -203,13 +202,16 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
     station._station_manager = manager
     p = Plant(
         distance=-x,
+        length=track.LENGTH,
         gain=0.94 + seed * 0.015,
         inertia=0.32 + 0.04 * seed,
         brake=0.1 + 0.005 * seed,
     )
     params = profile()
     params["motor"] = motor = f"{seed + 1:02d}"
-    params["speeds"] = {str(n): LENGTH / SECONDS[n] * p.gain for n in (59, 46, 38)}
+    params["speeds"] = {
+        str(n): track.LENGTH / SECONDS[n] * p.gain for n in (59, 46, 38)
+    }
     params["acceleration"] = p.inertia
     params["parking"]["brake"] = p.brake
     pending: list[Sample[View]] = []
@@ -229,7 +231,9 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
         lag: float = (0, 0.2, 0.5, 1.5)[seed % 4]
         for j in range(9200 if laps else 52):
             k += 1
-            now = k * 0.05
+            # Include alternating callback delays on the second origin
+            tick = k * 0.05 + ((0, 0.02, 0.01, 0)[k % 4] if x > 50 else 0)
+            dt, now = tick - now, tick
             i = p.advance(now)
             assert i.view and i.rail and i.feed
             delay: float = lag + 0.1 * (k % 7 == 0)
@@ -238,7 +242,7 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
             frames = tuple(f for f in pending if (f.done or 0) <= now)
             pending = [f for f in pending if (f.done or 0) > now]
             seen.extend(frames)
-            exposure += 0.05 * max(i.feed.value.station, i.feed.value.far) ** 2
+            exposure += dt * max(i.feed.value.station, i.feed.value.far) ** 2
             archive.append((now, p.count, exposure))
             if not laps:
                 assert not station.studying and not p.count
@@ -247,11 +251,16 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
             d = station.step_study(
                 replace(
                     i,
+                    # Restore the connection after rest is already known.
+                    # The writer must send a fresh zero before launch
+                    endpoint=j >= 20 or seed % 2 == 1,
                     rail=replace(i.rail, value=Rail(None, p.volts + noise)),
                     view=None,
                     views=frames,
                 )
             )
+            if j <= 20 and seed % 2 == 0:
+                assert not manager.motor_duty_cycle
             p.write(now, int(manager.motor_duty_cycle * 1023))
             if not station.studying:
                 break
@@ -263,8 +272,15 @@ def test_persistent_route(monkeypatch: pytest.MonkeyPatch, seed: int, x: float) 
             )
             assert a.circuits == laps == len(closed)
             assert a.last_edge == closed[-1][0]
-            assert 0 <= p.distance - base - laps * LENGTH < 30
-            assert abs((p.distance + 50 + LENGTH / 2) % LENGTH - LENGTH / 2) < 15
+            rear = track.LENGTH / 2 - (p.distance + track.LENGTH / 2) % track.LENGTH
+            assert abs(rear - 50) < 3
+            assert a.origin is not None
+            assert p.distance - base == pytest.approx(
+                track.travel(laps, a.origin, rear), abs=0.1
+            )
+            assert abs(p.distance - base - laps * track.LENGTH) < (
+                18 if x > 50 and base < 0 else 4
+            )
             assert p.speed < 0.1 and p.volts < 0.05 and not p.count
             assert a.motion.zero and a.motion.pose.still()
             station.require_neutral()
@@ -338,3 +354,131 @@ def test_missing_terminal_view_never_adds_a_circuit() -> None:
             break
     assert d.phase == "hold" and not c.circuits and not p.count
     assert p.distance < 2 * LENGTH - 50
+
+
+def test_forward_chainage() -> None:
+    assert len(track.PIECES) == 78 and track.PIECES.count("S") == 46
+    assert [track.JOINTS[n] for n in (0, 1, 30, 40, 52, 56, 68, 78)] == pytest.approx(
+        [0, 128, 3840, 5096.637061, 6623.291886, 7125.946711, 8652.601535, 9909.238597],
+        abs=0.000001,
+        rel=0,
+    )
+    assert track.chainage(0, 40) == track.LENGTH - 40
+    assert track.chainage(track.LENGTH, 0) == 0
+    assert track.travel(1, 50, 51) == track.LENGTH - 1
+
+
+@pytest.mark.parametrize("mode", ["lap", "pair"])
+@pytest.mark.parametrize(
+    "loss", [*range(8), "offline", "zero", "reordered", "late", "restart", "timeout"]
+)
+def test_launch_after_writer_recovery(
+    monkeypatch: pytest.MonkeyPatch, mode: str, loss: int | str
+) -> None:
+    import time
+
+    from oasis_control.train.control import Controller
+    from oasis_control.train.motor import MotorAdapter
+
+    from .test_station_manager import _make_pwm_station_manager
+
+    params = profile()
+    if mode == "pair":
+        params.update(
+            mode="study", loaded=59, retry_budget=2, ladder=[[59, 30, 50, 0.25]]
+        )
+
+    manager, _, _ = _make_pwm_station_manager()
+
+    def fresh() -> MotorAdapter:
+        r = configure(params, False, mode=mode, amount=1 if mode == "lap" else 0)
+        return MotorAdapter(manager, r.control, r.counts)
+
+    writer = fresh()
+    plant = Plant()
+    issued = 0.0
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    rejected = False
+    for k in range(6000):
+        now = k * 0.05 + (0.101 if loss == "late" and k > 7 else 0)
+        i = plant.advance(now)
+        if loss == "restart" and k == 7:
+            writer.stop()
+            writer = fresh()
+        if loss == k or (loss == "offline" and k < 20):
+            i = replace(i, endpoint=False)
+        if loss == "timeout" and k < 60:
+            i = replace(i, authority=False)
+        if loss == "zero" and k < 20:
+            i = replace(i, rail=None)
+        elif loss == "reordered" and 2 <= k < 20:
+            i = replace(i, rail=Sample(0.05 if k % 2 else 0.0, now, now, Rail(None, 0)))
+        elif i.rail:
+            i = replace(i, rail=replace(i.rail, value=Rail(None, plant.volts)))
+        if loss == "late" and k == 7:
+            now += 0.101
+        d = writer.tick(i)
+        m = writer.motion
+        plant.write(now, int(manager.motor_duty_cycle * 1023))
+        assert d.pwm == plant.count
+        rejected |= bool(d.proposed and not d.pwm)
+        if not issued:
+            if d.pwm:
+                issued = now
+                assert writer.armed_at is not None and writer.armed_at < now
+                assert d.sent_at == m.started == now
+                if loss in ("offline", "zero", "reordered"):
+                    assert now >= 1
+            else:
+                assert m.started == 0 and not m.retry and not m.pwm
+                if isinstance(writer.controller, Controller):
+                    assert not writer.controller.measurements.history.demand
+        assert not m.retry and not m.energy
+        if d.phase in ("hold", "parked"):
+            break
+    assert rejected == (loss == "late")
+    assert d.phase == "parked" and not plant.count and m.zero and m.pose.still()
+    c = writer.controller
+    if isinstance(c, Controller):
+        assert c.study.scored == 2 and c.passages.reliable == 3
+    else:
+        assert c.circuits == 1 and abs(plant.distance + 50 - LENGTH) < 2
+
+
+@pytest.mark.parametrize("mode", ["lap", "pair"])
+def test_loss_after_dispatch(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    import time
+
+    from oasis_control.train.control import Controller
+    from oasis_control.train.motor import MotorAdapter
+
+    from .test_station_manager import _make_pwm_station_manager
+
+    params = profile()
+    if mode == "pair":
+        params.update(
+            mode="study", loaded=59, retry_budget=2, ladder=[[59, 30, 50, 0.25]]
+        )
+    run = configure(params, False, mode=mode, amount=1 if mode == "lap" else 0)
+    manager, _, _ = _make_pwm_station_manager()
+    writer = MotorAdapter(manager, run.control, run.counts)
+    p = Plant()
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    for k in range(6000):
+        now = k * 0.05
+        d = writer.tick(p.advance(now, "endpoint" if k == 300 else ""))
+        p.write(now, int(manager.motor_duty_cycle * 1023))
+        if k == 299:
+            assert p.count and writer.motion.departed
+        if k == 300:
+            assert not p.count and writer.motion.retry
+        if d.phase in ("hold", "parked"):
+            break
+    assert not p.count
+    if isinstance(run.control, Controller):
+        assert d.phase == "parked" and run.control.study.scored == 2
+        assert 0 < writer.motion.energy < 2
+    else:
+        assert d.phase == "hold" and d.reason == "endpoint" and not run.control.circuits

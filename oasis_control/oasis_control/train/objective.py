@@ -27,6 +27,10 @@ from oasis_control.train.passages import Passages
 from oasis_control.train.passages import Plane
 
 
+# Separate the return witness from the parking goal and flying timing plane
+RETURN = Plane(70, 105, 120)
+
+
 @dataclass
 class Objective:
     motion: Motion
@@ -54,11 +58,15 @@ class Objective:
         crawl: float = l.model.speeds[l.crawl]
         # Allow four response constants and travel from calibrated entry
         # before the earliest return. Bound the remaining slow traversal
-        cruise: float = self.fastest - 4 * l.model.acceleration - (105 - x) / speed
+        cruise: float = (
+            self.fastest
+            - 4 * l.model.acceleration
+            - (RETURN.entry - RETURN.position) / speed
+        )
         if not self.through:
             if (
-                x - NOISE_MM - crawl * PERIOD <= l.goal - l.tolerance
-                or l.goal + l.tolerance >= 105
+                x < l.goal - 2 * NOISE_MM
+                or max(x, l.goal + l.tolerance) + NOISE_MM >= RETURN.position
                 or l.goal - l.tolerance <= 0
             ):
                 raise ValueError("no forward finish in parking band")
@@ -77,6 +85,28 @@ class Objective:
         return cruise
 
     def tick(self, i: Inputs) -> Decision:
+        return self.commit(i.now, self.propose(i))
+
+    def commit(self, now: float, d: Decision) -> Decision:
+        if d.pwm and self.origin is None:
+            m = self.motion
+            x = m.pose.x
+            assert x is not None
+            self.origin = x
+            if self.mode == "lap":
+                self.detector = Passages(
+                    Plane(x, 105, 120) if self.through else RETURN,
+                    lag=self.delay,
+                    spatial=True,
+                )
+                if not self.through:
+                    m.final_return = True
+                    m.approach_start = now + self.plan(x)
+            elif self.mode in ("move", "accelerate"):
+                m.limits = replace(m.limits, goal=x - self.amount)
+        return self.motion.commit(now, d)
+
+    def propose(self, i: Inputs) -> Decision:
         m: Motion = self.motion
         l: Limits = m.limits
         t: float = i.now
@@ -91,7 +121,7 @@ class Objective:
         if final and m.approach_start is not None and t >= m.approach_start:
             parking = True
             m.slow = True
-        d: Decision = m.step(i, l.start, parking)
+        d: Decision = m.propose(i, l.start, parking)
         p: Pose = m.pose
         if d.reason == "parking outside tolerance" and self.mode in (
             "move",
@@ -109,18 +139,11 @@ class Objective:
         if self.origin is None:
             if p.x is None:
                 return m.stop(t, "unobserved start", terminal=True)
-            self.origin = p.x
             if self.mode == "lap":
                 try:
-                    cruise: float = self.plan(p.x)
+                    self.plan(p.x)
                 except ValueError as exc:
                     return m.stop(t, str(exc), terminal=True)
-                self.detector = Passages(
-                    Plane(p.x, 105, 120), lag=self.delay, spatial=True
-                )
-                if not self.through:
-                    m.finish = p.x - NOISE_MM
-                    m.approach_start = t + cruise
             if self.mode in ("move", "accelerate"):
                 goal: float = p.x - self.amount
                 if (
@@ -133,7 +156,7 @@ class Objective:
                     return m.stop(
                         t, "insufficient visible or clear distance", terminal=True
                     )
-                m.limits = replace(l, goal=goal)
+            return d
         if self.mode == "check" and self.amount and t - m.started >= self.amount:
             return m.stop(
                 t,
@@ -144,7 +167,7 @@ class Objective:
             if p.armed_at >= m.started and p.forward >= p.armed_at:
                 return m.stop(t, "observed return", terminal=True)
             if m.departed and m.steady:
-                return m.output(t, l.approach)
+                return m.output(l.approach)
         elif self.mode == "drive" and t - m.started >= self.amount:
             return m.stop(
                 t,
@@ -195,15 +218,30 @@ class Objective:
             elif m.approach_start is not None:
                 m.approach_start = edge + self.plan(self.origin)
         if d.phase == "parked":
-            if m.pose.x is None or m.pose.x >= self.origin - NOISE_MM:
+            if m.pose.x is None or m.pose.x > self.origin + 2 * NOISE_MM:
                 return m.stop(i.now, "incomplete circuit at rest", terminal=True)
             if self.circuits != self.amount:
                 if m.zero is not None and self.detector.watermark < m.zero + l.verify:
                     m.phase = "brake"
-                    return m.output(i.now, 0)
+                    return m.output(0)
                 return m.stop(i.now, "missing final crossing", terminal=True)
+            try:
+                self.plan(m.pose.x)
+            except ValueError:
+                return m.stop(i.now, "rest outside repeatable range", terminal=True)
             d = replace(d, reason="circuit complete")
-        elif d.pwm and self.circuits >= self.amount:
+        elif (
+            d.pwm
+            and self.circuits >= self.amount
+            and (
+                self.circuits > self.amount
+                or not m.pose.covered
+                or (
+                    m.approach_start is not None
+                    and i.now - m.approach_start > l.approach_budget
+                )
+            )
+        ):
             return m.stop(i.now, "missed parking window", terminal=True)
         return replace(d, crossing=edge)
 
@@ -229,5 +267,5 @@ class Objective:
             speed += accel * (p.baseline + horizon) / 2
         if p.x - l.goal <= speed * (horizon + l.model.brake):
             m.phase = "brake"
-            return m.output(t, 0)
+            return m.output(0)
         return d

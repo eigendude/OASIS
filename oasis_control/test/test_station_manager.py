@@ -629,3 +629,30 @@ def test_skewed_meter_queues_do_not_hide_a_fresh_pair() -> None:
     assert manager.feeder_sample is not None
     assert manager.feeder_sample[0] == 1.2
     assert manager.feeder_sample[1].station == 0.2
+
+
+def test_failed_publish_forces_new_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from .test_kid_mode import _make_station_input
+
+    station, _, _ = _make_station_input(commissioning=True)
+    manager, pwm, _ = _make_pwm_station_manager()
+    station._station_manager = manager
+    c = experiment()
+    station.begin_study(c, frozenset(c.motion.limits.model.speeds))
+    plant = Plant()
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    send = pwm.publish
+
+    def ambiguous(message: Any) -> None:
+        send(message)
+        if message.duty_cycle:
+            raise RuntimeError("delivery unknown")
+
+    monkeypatch.setattr(pwm, "publish", ambiguous)
+    with pytest.raises(RuntimeError, match="delivery unknown"):
+        for k in range(20):
+            now = k * PERIOD
+            station.step_study(plant.advance(now))
+    assert not station.studying
+    assert pwm.messages[-2].duty_cycle and not pwm.messages[-1].duty_cycle
