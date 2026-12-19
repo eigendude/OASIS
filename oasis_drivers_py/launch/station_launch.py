@@ -12,11 +12,13 @@ import os
 import sys
 
 from launch.actions import ExecuteProcess
+from launch.actions import OpaqueFunction
 from launch.launch_description import LaunchDescription
 
 from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.hosts import get_host_hardware_config
 from oasis_drivers.launch.driver_nodes import DriverNodes
+from oasis_drivers.launch.station_loader import local_loader
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -31,6 +33,7 @@ def generate_launch_description() -> LaunchDescription:
     ld: LaunchDescription = LaunchDescription()
     role: str = os.environ["OASIS_STATION_DRIVER"]
     if role == "camera":
+        ld.add_action(OpaqueFunction(function=local_loader))
         DriverNodes.add_cameras(ld, config, hardware)
         if os.environ.get("WATCHDOG_USEC"):
             ld.add_action(
