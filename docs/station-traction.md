@@ -218,3 +218,37 @@ Retain the 73.53 ms fallback for older journals.
 See the Mac dataset under
 `~/Datasets/Train/studies/station-electrical-h-bridge/20261219T041240Z/`.
 The full original flash image and 100 ms scans were restored.
+
+### Full unloaded range
+
+The second disconnected study on 18 December 2026 covered all 256 counts
+ascending and descending with each polarity, including bounded constant
+HIGH. See the standalone report and raw evidence on the Mac under
+`~/Datasets/Train/studies/station-electrical-h-bridge/20261219T045935Z/`.
+Timing aborts split the passes into segments. Each resumed at verified
+zero and approached the next count from its neighbor.
+
+The [Arduino AVR core](https://github.com/arduino/ArduinoCore-avr/blob/master/cores/arduino/wiring_analog.c)
+drives D5 digitally at 0 and 255. OCR0B can retain a different count.
+Use COM0B, PORTD5 and the interrupt mask together. Timer0 ran in fast PWM
+with TOP 255, so counts 1–254 gave nominal fractions (count + 1)/256.
+The bridge truncates a Float32 times 1023. Sending count/1023 directly
+loses a count in 135 bins. The temporary local diagnostic used zero or
+(count + 0.5)/1023. The [fixture](../oasis_mcu/test/README.md) exercises
+withdrawal and expiry at the endpoints.
+
+The two-approach estimates at 255 were +12.122 and −12.226 V against
+12.070 V average A0. Historical divider gains limit absolute accuracy.
+The first counts above 50 mV on both approaches were 10 forward and 9
+reverse. Maximum observed sweep ripple was 645 mV peak-to-peak at 122
+forward. Opposite-approach RMS disagreement fell from 125 mV for a single
+sample to 35 mV for 16 consecutive readings over 10.6 ms. Integration in
+PWM phase took 22.0 ms and gave 32 mV. Preserve the independent raw
+shutdown observations when experimenting with averages.
+
+Frame 358 followed a stale controller report. Zero took 189 ms from
+publication to serial completion, including 166 ms before the bridge
+callback. The first ordinary reported zero was 633 ms after publication.
+The Uno already read zero in the first conversion after the zero write.
+The physical cutoff instant and any earlier watchdog action are unknown.
+Keep the 8.45 V ordinary cap, loaded calibration and protection deadlines.
