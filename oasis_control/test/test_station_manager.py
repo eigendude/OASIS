@@ -35,6 +35,15 @@ from oasis_control.lego_models.station_manager import VSS_R1
 from oasis_control.lego_models.station_manager import VSS_R2
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
+from oasis_control.train.control import PERIOD
+from oasis_control.train.control import Controller
+from oasis_control.train.control import Decision
+from oasis_control.train.control import Inputs
+from oasis_control.train.delays import Delivery
+from oasis_control.train.motor import MotorAdapter
+from oasis_control.train.simulate import Plant
+from oasis_control.train.simulate import experiment
+from oasis_drivers.telemetrix.motor_window import MotorWindow
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
 from oasis_msgs.msg import PowerMeter as PowerMeterMsg
 
@@ -68,6 +77,13 @@ def _make_station_manager(motor_voltage_reversed: bool = False) -> StationManage
     manager._motor_voltage_reversed = motor_voltage_reversed
     manager._last_motor_pwm_cmd = None
     manager._last_motor_pwm_time = 0.0
+    from collections import deque
+
+    manager.pairs = deque(maxlen=16)
+    manager.scans = deque(maxlen=16)
+    manager._unpaired = {}
+    manager._alarm = False
+    manager._paired_feed = None
     manager._power_meter_0_current = None
     manager._power_meter_1_current = None
     manager_any: Any = manager
@@ -499,3 +515,188 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
     assert supply_publisher.messages == []
     assert traction_publisher.messages == []
     assert power_publisher.messages == []
+
+
+def test_study_writer_through_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Closed loop using the real writer and bridge gate with publisher doubles."""
+    manager, pwm, direction = _make_pwm_station_manager()
+    controller: Controller = experiment()
+    counts: frozenset[int] = frozenset(controller.motion.limits.model.speeds)
+    with pytest.raises(ValueError, match="qualified"):
+        MotorAdapter(manager, controller, counts - {38})
+    adapter: MotorAdapter = MotorAdapter(manager, controller, counts)
+    now: float = 0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    plant: Plant = Plant()
+    gate: MotorWindow = MotorWindow()
+    gate.restored(1)
+    queue: Delivery = Delivery("variable")
+    writer: bytes = bytes(range(16))
+    for n in range(20000):
+        now = n * PERIOD
+        i: Inputs = queue.deliver(plant.advance(now), controller.motion.phase)
+        d: Decision = adapter.tick(i)
+        manager.refresh_idle(False)
+        for seq, msg in enumerate(pwm.messages):
+            stamp: int = 1_000_000 + round(now * 1e9) + seq
+            duty: float = msg.duty_cycle
+            deadline: int | None = gate.admit(duty, writer, stamp, stamp, stamp)
+            assert not duty or deadline is not None
+            plant.write(now, int(duty * 1023))
+        pwm.messages.clear()
+        assert plant.count == d.pwm
+        if d.phase in ("parked", "hold"):
+            break
+    assert d.phase == "parked" and controller.study.scored == 16
+    assert len(controller.study.laps) == 2
+    assert len(direction.messages) == 1 and not direction.messages[0].digital_value
+
+
+@pytest.mark.parametrize("fault", ["late", "endpoint", "feedback", "freeze"])
+def test_study_stops_on_lost_control(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    manager, pwm, _ = _make_pwm_station_manager()
+    controller: Controller = experiment()
+    adapter: MotorAdapter = MotorAdapter(
+        manager, controller, frozenset(controller.motion.limits.model.speeds)
+    )
+    plant: Plant = Plant()
+    now: float = 0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    for n in range(30):
+        now = n * PERIOD
+        d: Decision = adapter.tick(plant.advance(now))
+        plant.write(now, d.pwm)
+    assert plant.count and pwm.messages[-1].duty_cycle
+    for n in range(30, 39):
+        now = n * PERIOD
+        if fault == "freeze" and n < 37:
+            continue
+        i: Inputs = plant.advance(now, fault)
+        if fault == "late":
+            now += 0.11
+        d = adapter.tick(i)
+        plant.write(now, d.pwm)
+    assert not plant.count and not pwm.messages[-1].duty_cycle
+
+
+def test_study_renews_each_fresh_active_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, pwm, _ = _make_pwm_station_manager()
+    clock: list[float] = [1.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    for t in (1.0, 1.049, 1.102, 1.145):
+        clock[0] = t
+        manager.set_motor_pwm(0.05, False, renew=True)
+    assert len(pwm.messages) == 4
+    clock[0] += 0.1
+    manager.refresh_idle(False)
+    assert len(pwm.messages) == 4
+
+
+def test_study_accepts_only_paired_fresh_meter_reports() -> None:
+    manager: StationManager = _make_station_manager()
+    a: PowerMeterMsg = _power_meter(0.1)
+    b: PowerMeterMsg = _power_meter(0.2)
+    a.header.frame_id = "power_meter_0"
+    b.header.frame_id = "power_meter_1"
+    a.header.stamp.sec = 1
+    b.header.stamp.sec = 2
+    manager._on_power_meter_0(a)
+    manager._on_power_meter_1(b)
+    assert manager.feeder_sample is None
+    a.header.stamp.sec = 2
+    manager._on_power_meter_0(a)
+    assert manager.feeder_sample and manager.feeder_sample[0] == 2
+    assert manager.feeder_sample[1].far == 0.2
+    a.header.stamp.sec = b.header.stamp.sec = 3
+    b.status = PowerMeterMsg.STATUS_STALE
+    b.overcurrent = True
+    manager._on_power_meter_0(a)
+    manager._on_power_meter_1(b)
+    assert manager.feeder_sample[0] == 2 and manager.traction_alarm
+
+
+def test_skewed_meter_queues_do_not_hide_a_fresh_pair() -> None:
+    manager: StationManager = _make_station_manager()
+    for number, tick in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 1)]:
+        msg: PowerMeterMsg = _power_meter(0.1 * tick)
+        msg.header.frame_id = f"power_meter_{number}"
+        msg.header.stamp.sec = 1
+        msg.header.stamp.nanosec = 100_000_000 * tick
+        if number:
+            manager._on_power_meter_1(msg)
+        else:
+            manager._on_power_meter_0(msg)
+    assert manager.feeder_sample is not None
+    assert manager.feeder_sample[0] == 1.2
+    assert manager.feeder_sample[1].station == 0.2
+
+
+def test_failed_publish_forces_new_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from .test_kid_mode import _make_station_input
+
+    station, _, _ = _make_station_input(commissioning=True)
+    manager, pwm, _ = _make_pwm_station_manager()
+    station._station_manager = manager
+    c = experiment()
+    station.begin_study(c, frozenset(c.motion.limits.model.speeds))
+    plant = Plant()
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    send = pwm.publish
+
+    def ambiguous(message: Any) -> None:
+        send(message)
+        if message.duty_cycle:
+            raise RuntimeError("delivery unknown")
+
+    monkeypatch.setattr(pwm, "publish", ambiguous)
+    with pytest.raises(RuntimeError, match="delivery unknown"):
+        for k in range(20):
+            now = k * PERIOD
+            station.step_study(plant.advance(now))
+    assert not station.studying
+    assert pwm.messages[-2].duty_cycle and not pwm.messages[-1].duty_cycle
+
+
+@pytest.mark.parametrize("lost", ["feed", "feedback"])
+def test_feedback_must_remain_fresh_through_publish(
+    monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    manager, pwm, _ = _make_pwm_station_manager()
+    c = experiment()
+    a = MotorAdapter(manager, c, frozenset(c.motion.limits.model.speeds))
+    p = Plant()
+    now: float = 0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    for k in range(34):
+        now = k * PERIOD
+        i = p.advance(now, lost if k >= 30 else "")
+        if k == 33:
+            assert p.count
+            now += 0.06
+        d = a.tick(i)
+        p.write(now, d.pwm)
+    assert d.proposed and not d.pwm and d.reason == lost
+    assert not pwm.messages[-1].duty_cycle and c.motion.retry
+
+
+def test_full_scale_supply_is_unknown_and_recovers() -> None:
+    manager, node = _make_initialized_station_manager()
+    published: Any = _publisher(node, PUBLISH_SUPPLY_VOLTAGE)
+    reading = AnalogReadingMsg()
+    reading.analog_pin = 0
+    reading.reference_voltage = 5.0
+    for k, value in enumerate((0.65, 1.0, 0.66)):
+        reading.analog_value = value
+        manager._handle_analog_reading(reading, float(k))
+        if k == 1:
+            assert math.isnan(manager.supply_voltage)
+            assert math.isnan(manager.supply_voltage_stddev)
+            assert math.isnan(published.messages[-1].data)
+    assert manager.supply_voltage == pytest.approx(11.97, abs=0.02)
+    assert manager.supply_voltage_stddev == 0
+    assert not manager.traction_alarm

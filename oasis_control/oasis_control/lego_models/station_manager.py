@@ -14,6 +14,8 @@
 
 import math
 import time
+from collections import deque
+from collections.abc import Callable
 from typing import Optional
 
 import rclpy.client
@@ -21,10 +23,12 @@ import rclpy.node
 import rclpy.publisher
 import rclpy.qos
 import rclpy.subscription
-import rclpy.task
 from builtin_interfaces.msg import Time as TimeMsg
 from std_msgs.msg import Float32 as Float32Msg
 
+from oasis_control.ros.configuration import apply_setting
+from oasis_control.train.observations import Feed
+from oasis_control.train.observations import Rail
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_drivers.ros.ros_translator import RosTranslator
@@ -46,7 +50,7 @@ from oasis_msgs.srv import SetDigitalMode as SetDigitalModeSvc
 ################################################################################
 
 #
-# Use the Arduino's internal analog reference for ADC scaling.
+# Telemetrix reports a nominal 5 V reference, not a measured Vcc.
 #
 # VIN_GAIN applies an empirical correction for the combined ADC reference,
 # resistor-divider, and component-tolerance error measured against a DMM.
@@ -172,11 +176,11 @@ class StationManager:
         self._motor_voltage_reversed: bool = motor_voltage_reversed
 
         # Initialize hardware state
-        self._supply_voltage: float = 0.0
+        self._supply_voltage: float = math.nan
         self._supply_voltage_mu: float = 0.0
         self._supply_voltage_var: float = 0.0
         self._supply_voltage_initialized: bool = False
-        self._supply_voltage_stddev: float = 0.0
+        self._supply_voltage_stddev: float = math.nan
         self._motor_voltage_a: float = 0.0
         self._motor_voltage_a_initialized: bool = False
         self._motor_voltage_a_timestamp_sec: Optional[float] = None
@@ -200,6 +204,16 @@ class StationManager:
         self._motor_ff2_count: int = 0
         self._last_motor_pwm_cmd: Optional[tuple[int, float]] = None
         self._last_motor_pwm_time: float = 0.0
+        # Bound raw callback telemetry and the evidence between decisions
+        self.meters: deque[tuple[int, int, int, int, float, float, bool, int]] = deque(
+            maxlen=32
+        )
+        self.pairs: deque[tuple[float, float, Feed]] = deque(maxlen=16)
+        self.scans: deque[tuple[float, float, Rail]] = deque(maxlen=16)
+        self._unpaired: dict[int, tuple[int, float]] = {}
+        self._traction_sample: Optional[tuple[float, float]] = None
+        self._paired_feed: Optional[tuple[float, Feed]] = None
+        self._alarm: bool = False
         self._power_meter_0_current: Optional[float] = None
         self._power_meter_1_current: Optional[float] = None
 
@@ -261,7 +275,7 @@ class StationManager:
         ] = self._node.create_subscription(
             msg_type=AnalogReadingsMsg,
             topic=SUBSCRIBE_ANALOG_READINGS,
-            callback=self._on_analog_readings,
+            callback=self._adc,
             qos_profile=qos_profile,
             event_callbacks=subscription_event_callbacks(),
         )
@@ -278,7 +292,7 @@ class StationManager:
             self._node.create_subscription(
                 msg_type=PowerMeterMsg,
                 topic=SUBSCRIBE_POWER_METER_0,
-                callback=self._on_power_meter_0,
+                callback=self._meter_callback(0),
                 qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
                 event_callbacks=subscription_event_callbacks(),
             )
@@ -287,7 +301,7 @@ class StationManager:
             self._node.create_subscription(
                 msg_type=PowerMeterMsg,
                 topic=SUBSCRIBE_POWER_METER_1,
-                callback=self._on_power_meter_1,
+                callback=self._meter_callback(1),
                 qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
                 event_callbacks=subscription_event_callbacks(),
             )
@@ -338,12 +352,6 @@ class StationManager:
         return self._motor_ff2_count
 
     def initialize(self) -> bool:
-        self._node.get_logger().debug("Waiting for station services")
-        self._node.get_logger().debug("  - Waiting for set_analog_mode...")
-        self._set_analog_mode_client.wait_for_service()
-        self._node.get_logger().debug("  - Waiting for set_digital_mode...")
-        self._set_digital_mode_client.wait_for_service()
-
         self._node.get_logger().debug("Starting station configuration")
 
         # Voltage supply source (VSS)
@@ -424,12 +432,17 @@ class StationManager:
             self._last_motor_pwm_cmd = None
             self.set_motor_pwm(0.0, reverse)
 
-    def set_motor_pwm(self, target_magnitude: float, reverse: bool) -> None:
-        """Publish command for motor PWM"""
+    def set_motor_pwm(
+        self, target_magnitude: float, reverse: bool, *, renew: bool = False
+    ) -> None:
+        """Publish each fresh study decision, even just before the idle interval."""
+
         motor_duty_cycle: float = -target_magnitude if reverse else target_magnitude
         motor_pwm_cmd: tuple[int, float] = (self._motor_pwm_pin, motor_duty_cycle)
         now: float = time.monotonic()
-        refresh: bool = (
+        # A failed positive publish may already have reached DDS. Force
+        # the subsequent stop even if the local cache still contains zero
+        refresh: bool = renew or (
             target_magnitude != 0.0
             and now - self._last_motor_pwm_time >= MOTOR_PWM_REFRESH_SECS
         )
@@ -577,10 +590,145 @@ class StationManager:
             return None
         return msg.current
 
+    @property
+    def single_writer(self) -> bool:
+        """The local D4/D5 publishers must be alone and connected."""
+        return all(
+            pub.get_subscription_count() == 1
+            and self._node.count_publishers(pub.topic_name) == 1
+            for pub in (self._motor_dir_cmd_pub, self._motor_pwm_cmd_pub)
+        )
+
+    @property
+    def traction_sample(self) -> Optional[tuple[float, float]]:
+        """Latest complete A3/A4 acquisition, Unix seconds and signed volts."""
+        return self._traction_sample
+
+    @property
+    def feeder_sample(self) -> Optional[tuple[float, Feed]]:
+        return self._paired_feed
+
+    @property
+    def traction_alarm(self) -> bool:
+        return self._alarm or bool(self._motor_ff1_count or self._motor_ff2_count)
+
+    def _adc(
+        self, msg: AnalogReadingsMsg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        self._scan(msg, info, False)
+
+    def _scan(
+        self, msg: AnalogReadingsMsg, info: rclpy.subscription.MessageInfo, polled: bool
+    ) -> None:
+        begin: float = time.monotonic()
+        self._on_analog_readings(msg)
+        stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        self.meters.append(
+            (
+                2,
+                stamp,
+                info["source_timestamp"],
+                info.get("received_timestamp", 0),
+                begin,
+                time.monotonic(),
+                polled,
+                0,
+            )
+        )
+
+    def poll_rail(self) -> None:
+        # The default analog reader keeps up to ten complete reports
+        sub = self._analog_readings_sub
+        with sub.handle:
+            for _ in range(10):
+                item = sub.handle.take_message(AnalogReadingsMsg, False)
+                if item is None:
+                    break
+                self._scan(item[0], item[1], True)
+
+    def _meter_callback(
+        self, channel: int
+    ) -> Callable[[PowerMeterMsg, rclpy.subscription.MessageInfo], None]:
+        def receive(msg: PowerMeterMsg, info: rclpy.subscription.MessageInfo) -> None:
+            self._meter(channel, msg, info, False)
+
+        return receive
+
+    def _meter(
+        self,
+        channel: int,
+        msg: PowerMeterMsg,
+        info: rclpy.subscription.MessageInfo,
+        polled: bool,
+    ) -> None:
+        begin: float = time.monotonic()
+        if channel:
+            self._on_power_meter_1(msg)
+        else:
+            self._on_power_meter_0(msg)
+        stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        self.meters.append(
+            (
+                channel,
+                stamp,
+                info["source_timestamp"],
+                info.get("received_timestamp", 0),
+                begin,
+                time.monotonic(),
+                polled,
+                msg.status,
+            )
+        )
+
+    def poll_meters(self) -> None:
+        """The serialized executor can run a ready timer before subscriptions."""
+        # Take from the original readers, never spin a nested executor.
+        # One sensor QoS depth per side, alternating to preserve pairs
+        for _ in range(5):
+            taken: bool = False
+            for channel, sub in enumerate(
+                (self._power_meter_0_sub, self._power_meter_1_sub)
+            ):
+                with sub.handle:
+                    item = sub.handle.take_message(PowerMeterMsg, False)
+                if item is not None:
+                    self._meter(channel, item[0], item[1], True)
+                    taken = True
+            if not taken:
+                break
+
+    def _pair_meters(self, channel: int, msg: PowerMeterMsg) -> None:
+        self._alarm |= msg.overcurrent
+        if (
+            msg.header.frame_id != f"power_meter_{channel}"
+            or msg.status != PowerMeterMsg.STATUS_OK
+        ):
+            return
+        if not 0 <= msg.current < math.inf:
+            self._alarm = True
+            return
+        # Callbacks from the two subscriptions can interleave. Keep up to
+        # one QoS depth of outstanding 10 Hz stamps. Never move a good pair backward
+        stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        other: Optional[tuple[int, float]] = self._unpaired.pop(stamp, None)
+        if other is None or other[0] == channel:
+            self._unpaired[stamp] = channel, msg.current
+            if len(self._unpaired) > 5:
+                del self._unpaired[min(self._unpaired)]
+            return
+        t: float = self._time_msg_to_sec(msg.header.stamp)
+        station, far = (other[1], msg.current) if channel else (msg.current, other[1])
+        pair: Feed = Feed(station, far, self._alarm)
+        self.pairs.append((t, time.monotonic(), pair))
+        if self._paired_feed is None or t > self._paired_feed[0]:
+            self._paired_feed = t, pair
+
     def _on_power_meter_0(self, msg: PowerMeterMsg) -> None:
+        self._pair_meters(0, msg)
         self._power_meter_0_current = self._usable_power_meter_current(msg)
 
     def _on_power_meter_1(self, msg: PowerMeterMsg) -> None:
+        self._pair_meters(1, msg)
         self._power_meter_1_current = self._usable_power_meter_current(msg)
 
     def _update_motor_voltage_channel_a(
@@ -615,20 +763,7 @@ class StationManager:
         vss_analog_svc.analog_pin = analog_pin
         vss_analog_svc.analog_mode = RosTranslator.analog_mode_to_ros(analog_mode)
 
-        # Call service
-        future: rclpy.task.Future = self._set_analog_mode_client.call_async(
-            vss_analog_svc
-        )
-
-        # Wait for result
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
-            return False
-
-        return True
+        return apply_setting(self._node, self._set_analog_mode_client, vss_analog_svc)
 
     def _set_digital_mode(self, digital_pin: int, digital_mode: DigitalMode) -> bool:
         # Create message
@@ -636,26 +771,34 @@ class StationManager:
         motor_pwm_svc.digital_pin = digital_pin
         motor_pwm_svc.digital_mode = RosTranslator.digital_mode_to_ros(digital_mode)
 
-        # Call service
-        future: rclpy.task.Future = self._set_digital_mode_client.call_async(
-            motor_pwm_svc
-        )
-
-        # Wait for result
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
-            return False
-
-        return True
+        return apply_setting(self._node, self._set_digital_mode_client, motor_pwm_svc)
 
     def _on_analog_readings(self, analog_readings_msg: AnalogReadingsMsg) -> None:
         timestamp_sec: float = self._time_msg_to_sec(analog_readings_msg.header.stamp)
 
+        # The HUD also accepts skewed individual updates. Control may only
+        # consume both distinct taps from this one complete ADC report
+        taps: set[int] = set()
         for analog_reading_msg in analog_readings_msg.readings:
+            pin: int = analog_reading_msg.analog_pin
+            if pin in (self._motor_voltage_a_pin, self._motor_voltage_b_pin):
+                if (
+                    pin in taps
+                    or not 0 <= analog_reading_msg.analog_value < 1
+                    or not 0 < analog_reading_msg.reference_voltage < math.inf
+                ):
+                    self._alarm = True
+                    return
+                taps.add(pin)
             self._handle_analog_reading(analog_reading_msg, timestamp_sec)
+        if len(taps) == 2:
+            self.scans.append(
+                (timestamp_sec, time.monotonic(), Rail(None, self._motor_voltage))
+            )
+        if len(taps) == 2 and (
+            self._traction_sample is None or timestamp_sec > self._traction_sample[0]
+        ):
+            self._traction_sample = timestamp_sec, self._motor_voltage
 
     def _handle_analog_reading(
         self, analog_reading_msg: AnalogReadingMsg, timestamp_sec: float
@@ -668,6 +811,13 @@ class StationManager:
         analog_voltage: float = analog_value * reference_voltage
 
         if analog_pin == self._vss_pin:
+            # A clipped divider cannot measure VIN. Invalidate both outputs
+            # without discarding the independent A3/A4 scan or raw A0 data.
+            if not 0 <= analog_value < 1 or not 0 < reference_voltage < math.inf:
+                self._supply_voltage_initialized = False
+                self._supply_voltage = self._supply_voltage_stddev = math.nan
+                self._supply_voltage_pub.publish(Float32Msg(data=math.nan))
+                return
             # Apply voltage divider formula
             supply_voltage: float = analog_voltage * (VSS_R1 + VSS_R2) / VSS_R2
 

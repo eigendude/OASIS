@@ -12,7 +12,9 @@
 # Manager for a LEGO train station's input
 #
 
+import os
 import time
+from pathlib import Path
 from typing import Dict
 from typing import Optional
 
@@ -29,6 +31,12 @@ from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.train.control import Controller
+from oasis_control.train.control import Decision
+from oasis_control.train.control import Inputs
+from oasis_control.train.control import Motion
+from oasis_control.train.motor import MotorAdapter
+from oasis_control.train.objective import Objective
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
@@ -88,6 +96,9 @@ class StationInput:
         node: rclpy.node.Node,
         station_manager: StationManager,
         park_mode: TrainParkMode,
+        *,
+        commissioning: bool = False,
+        stop_file: Optional[Path] = None,
     ) -> None:
         """
         Initialize resources.
@@ -96,12 +107,14 @@ class StationInput:
         self._node = node
         self._station_manager: StationManager = station_manager
         self._park_mode: TrainParkMode = park_mode
+        self._commissioning: bool = commissioning
 
         # Initialize peripheral state
         self._joysticks: Dict[str, str] = {}
 
         # MCU configuration spins ROS callbacks before the watchdog is running
         self._ready: bool = False
+        self._study: Optional[MotorAdapter] = None
 
         # Initialize input state
         self._controller_deadline = 0.0
@@ -109,7 +122,8 @@ class StationInput:
         self._report_stamps: dict[str, int] = {}
         self._b_held: set[str] = set()
         self._neutral_deadlines: dict[str, float] = {}
-        self._estop: bool = False
+        self._stop_file: Optional[Path] = stop_file
+        self._estop: bool = stop_file is not None and os.path.lexists(stop_file)
         self._awaiting_neutral: bool = False
         self._estop_release_stamp_ns: int = 0
         self._last_scene_stamp_ns: int = 0
@@ -188,6 +202,53 @@ class StationInput:
     def estop(self) -> bool:
         return self._estop
 
+    @property
+    def studying(self) -> bool:
+        return self._study is not None
+
+    def begin_study(
+        self, controller: Controller | Motion | Objective, qualified: frozenset[int]
+    ) -> None:
+        """Only an explicit local request may claim the neutral writer."""
+        self.require_neutral()
+        self._study = MotorAdapter(self._station_manager, controller, qualified)
+
+    def require_neutral(self) -> None:
+        """Check writer availability without acquiring it or issuing a command."""
+        if (
+            not self._ready
+            or self._study
+            or self._controller_owner
+            or self._estop
+            or self._awaiting_neutral
+            or self._kid_mode
+            or self._person_cruise.active
+            or self._park_mode.active
+            or self._hold_speed
+            or self._magnitude
+            or self._reverse
+        ):
+            raise RuntimeError("Station writer is unavailable")
+
+    def end_study(self) -> None:
+        if self._study:
+            adapter: MotorAdapter = self._study
+            self._study = None
+            adapter.stop()
+
+    def step_study(self, i: Inputs) -> Decision:
+        """Serialize with peripheral input. Never replay the previous demand."""
+        if self._study is None:
+            raise RuntimeError("Study does not own the writer")
+        try:
+            decision: Decision = self._study.tick(i)
+        except Exception:
+            self.end_study()
+            raise
+        if decision.phase in ("parked", "hold"):
+            self.end_study()
+        return decision
+
     def update_checkerboard_status(
         self,
         checkerboard_visible: bool,
@@ -249,6 +310,8 @@ class StationInput:
             or frame_ns <= self._last_scene_stamp_ns
         ):
             return
+        if self._study or self._commissioning:
+            return
         self._last_scene_stamp_ns = frame_ns
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
         if self._estop or self._awaiting_neutral:
@@ -286,8 +349,21 @@ class StationInput:
                 self._awaiting_neutral = True
                 self._neutral_deadlines.clear()
                 if self._estop and self._ready:
+                    self.end_study()
                     self._magnitude = 0.0
                     self._station_manager.set_motor_pwm(0.0, self._reverse)
+                # Send zero first. Only a fresh physical toggle can
+                # remove a persisted stop, never a restart or dispatch
+                if self._stop_file is not None:
+                    if self._estop:
+                        self._stop_file.touch(mode=0o600)
+                    else:
+                        self._stop_file.unlink(missing_ok=True)
+                    parent: int = os.open(self._stop_file.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(parent)
+                    finally:
+                        os.close(parent)
                 if not self._estop:
                     self._estop_release_stamp_ns = stamp_ns
                 self._node.get_logger().info(
@@ -341,6 +417,7 @@ class StationInput:
                     return False
                 if now >= self._neutral_deadlines.pop(address, 0.0):
                     return False
+                self.end_study()
                 self._controller_owner = address
                 self._controller_deadline = deadline
                 self._neutral_deadlines.clear()
@@ -386,6 +463,10 @@ class StationInput:
                 if digital_button_name == "back":
                     select_button = pressed
 
+            if self._commissioning:
+                # Retain deliberate trigger takeover and B. No latching
+                # cruise, alternate stick mapping or legacy reverse parking
+                y_button = start_button = select_button = False
             select_changed: bool = self._last_select_button != select_button
             self._last_select_button = select_button
             if select_changed and select_button:
