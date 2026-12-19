@@ -40,9 +40,9 @@ def test_rail_filter_step() -> None:
     plant: Plant = Plant()
     plant.write(0, 0)
     plant.write(0, 59)
-    # Mean of the A3 and A4 poles, each with 1 µF in parallel with 10 nF.
+    # Mean of the four measured A3 and A4 rise and fall constants.
     # A first-order step reaches 1 - exp(-1) at one time constant
-    plant.advance(0.00741944)
+    plant.advance(0.00596)
     target: float = 0.92 * center_mv(59) / 1000
     assert plant.volts / target == pytest.approx(0.632121, abs=1e-6)
 

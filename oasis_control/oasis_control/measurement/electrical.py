@@ -32,19 +32,10 @@ MOTOR_VOLTAGE_B_R1: float = 17.78
 MOTOR_VOLTAGE_B_R2: float = 9.89
 
 
-def rail_time_constant(r1_kohm: float, r2_kohm: float) -> float:
-    """Nominal seconds for one Station rail tap with a driven input."""
-    # The divider's parallel resistance is in series with 1 kΩ to the ADC
-    resistance_kohm: float = r1_kohm * r2_kohm / (r1_kohm + r2_kohm) + 1
-    # Parallel 1 µF and 10 nF. kΩ times µF gives milliseconds
-    return resistance_kohm * (1.0 + 0.010) / 1000
-
-
-# One differential state approximates the mean of the two RC time constants
-RAIL_TAU: float = (
-    rail_time_constant(MOTOR_VOLTAGE_A_R1, MOTOR_VOLTAGE_A_R2)
-    + rail_time_constant(MOTOR_VOLTAGE_B_R1, MOTOR_VOLTAGE_B_R2)
-) / 2
+# One differential state for the measured A4 and A3 rise/fall poles.
+# Historical logs serialize their own tau. This is the unloaded tap RC,
+# independent of motor response and controller qualification deadlines.
+RAIL_TAU: float = (5.77 + 5.64 + 6.28 + 6.15) / 4000
 
 
 def bridge_count(volts: float) -> int:

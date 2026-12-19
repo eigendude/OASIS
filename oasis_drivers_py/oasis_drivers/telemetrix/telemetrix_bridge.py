@@ -29,6 +29,8 @@ from telemetrix_aio import private_constants
 from telemetrix_aio import telemetrix_aio
 
 from oasis_drivers.mcu.mcu_readings import AnalogReadingSample
+from oasis_drivers.mcu.rail_scan import RailScan
+from oasis_drivers.mcu.rail_scan import ScanClock
 from oasis_drivers.telemetrix.motor_window import MotorFence
 from oasis_drivers.telemetrix.motor_window import MotorPermit
 from oasis_drivers.telemetrix.motor_window import motor_permit
@@ -79,6 +81,7 @@ class TelemetrixBridge:
     def __init__(self, callback: TelemetrixCallback, com_port: str) -> None:
         # Construction parameters
         self._callback = callback
+        self._scan_clock: ScanClock = ScanClock()
         self._com_port = com_port
 
         # Initialize asyncio event loop for running bridge in a new thread
@@ -840,12 +843,28 @@ class TelemetrixBridge:
             return
 
         timestamp: datetime = datetime.now(timezone.utc)
+        extension: Sequence[int] = report_data[1 + count * 3 :]
+        scan: RailScan | None = None
+        received: int = time.time_ns() // 1000
+        if extension:
+            scan = RailScan.decode(extension)
+            pins = report_data[1 : 1 + count * 3 : 3]
+            if scan is None or pins.count(3) != 1 or pins.count(4) != 1:
+                return
+            stamp: int = self._scan_clock.estimate(scan, received, len(report_data) + 2)
+            timestamp = datetime.fromtimestamp(stamp / 1_000_000, timezone.utc)
         readings: list[AnalogReadingSample] = []
         offset: int = 1
         for _ in range(count):
             analog_pin: int = report_data[offset]
             raw_value: int = (report_data[offset + 1] << 8) | report_data[offset + 2]
-            analog_value: float = float(raw_value) / self.ANALOG_MAX
+            value: float = float(raw_value)
+            if scan is not None and analog_pin in (3, 4):
+                average: float | None = scan.value(analog_pin, raw_value)
+                if average is None:
+                    return
+                value = average
+            analog_value: float = value / self.ANALOG_MAX
             readings.append(
                 AnalogReadingSample(
                     analog_pin=analog_pin,
@@ -856,6 +875,8 @@ class TelemetrixBridge:
             offset += 3
 
         self._callback.on_analog_readings(timestamp, readings)
+        if scan is not None:
+            self._callback.on_rail_scan(timestamp, received, scan)
 
     async def _on_cpu_fan_rpm(self, data: List[int]) -> None:
         """

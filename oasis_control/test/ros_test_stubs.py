@@ -16,6 +16,7 @@ import importlib
 import sys
 from pathlib import Path
 from types import ModuleType
+from types import SimpleNamespace
 from typing import Any
 
 
@@ -879,6 +880,7 @@ def _install_std_msgs_stub() -> None:
 
     _set_module_attr(std_msgs_msg_module, "Bool", _Bool)
     _set_module_attr(std_msgs_msg_module, "Float32", _Float32)
+    _set_module_attr(std_msgs_msg_module, "UInt32MultiArray", SimpleNamespace)
     _set_module_attr(std_msgs_msg_module, "Header", _Header)
     _set_module_attr(std_msgs_msg_module, "String", _String)
     _set_module_attr(std_msgs_module, "msg", std_msgs_msg_module)

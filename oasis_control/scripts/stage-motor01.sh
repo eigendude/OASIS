@@ -76,7 +76,7 @@ Environment=OASIS_MOTOR01_DIR=$root
 # Give the conductor its own scheduling share alongside login sessions
 # and system services. The camera reader still runs at normal priority.
 Slice=oasiscontrol.slice
-Nice=-5
+Nice=-10
 CPUWeight=200
 EOF
 cat > 90-station.conf <<EOF
