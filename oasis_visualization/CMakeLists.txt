@@ -26,6 +26,9 @@ endif()
 #
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(tf2_msgs REQUIRED)
 find_package(apriltag REQUIRED)
 find_package(apriltag_msgs REQUIRED)
 find_package(image_transport REQUIRED)
@@ -37,16 +40,38 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(Threads REQUIRED)
 
+# One surveyed coordinate system for asynchronous tracking and projection
+add_library(train_scene STATIC src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp)
+set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(train_scene PUBLIC cxx_std_20)
+target_include_directories(train_scene PUBLIC src)
+target_link_libraries(train_scene PUBLIC
+  ament_index_cpp::ament_index_cpp
+  ${geometry_msgs_TARGETS}
+  ${oasis_msgs_TARGETS}
+  ${OpenCV_LIBRARIES}
+  rclcpp::rclcpp
+)
+install(FILES config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
+
+add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp)
+target_link_libraries(train_tracker_component PRIVATE
+  train_scene rclcpp_components::component ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS})
+rclcpp_components_register_nodes(train_tracker_component "oasis_visualization::TrainTracker")
+install(TARGETS train_tracker_component LIBRARY DESTINATION lib)
+
 # Image-driven overlays for registered camera images
 add_library(depth_pose_visualizer_component SHARED
   src/apriltag/tag_overlay.cpp
   src/nodes/depth_pose_renderer.cpp
   src/pose/pose_overlay.cpp
+  src/train/overlay.cpp
 )
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)
 target_link_libraries(depth_pose_visualizer_component PRIVATE
   apriltag::apriltag
+  train_scene
   ${apriltag_msgs_TARGETS}
   image_transport::image_transport
   ${oasis_msgs_TARGETS}
@@ -248,7 +273,11 @@ ament_export_dependencies(OpenCV
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  find_package(ament_index_cpp REQUIRED)
+
+  ament_add_gtest(test_train_scene test/train/test_train_scene.cpp)
+  if(TARGET test_train_scene)
+    target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
+  endif()
 
   ament_add_gtest(test_depth_pose_renderer test/nodes/test_depth_pose_renderer.cpp)
   if(TARGET test_depth_pose_renderer)

@@ -165,30 +165,33 @@ def test_ros_gate_blocks_broadcast_on_loss() -> None:
     from unittest.mock import patch
 
     import rclpy
-    from oasis_perception.nodes import train_renderer as node
+    from oasis_perception.nodes import train_observer as node
     from std_msgs.msg import Header
 
     share: Path = Path(__file__).parents[1]
-    # No executor or sensor traffic. Mock all three output paths together
+    # No executor or sensor traffic. Check the visual correction stream in isolation
     with patch.object(
         node, "get_package_share_directory", return_value=str(share)
     ), rclpy.init(args=[]):
-        renderer: node.TrainRenderer = node.TrainRenderer()
+        renderer: node.TrainObserver = node.TrainObserver()
         try:
             t: int = renderer.get_clock().now().nanoseconds
-            with patch.object(renderer, "broadcast") as emit:
+            with patch.object(renderer.observations, "publish") as emit:
                 renderer.record("hallway", t, Fix(130, 32))
                 assert renderer.output(Header(), t) is None
                 emit.assert_not_called()
-                renderer.record("falcon", t, Fix(128, 6))
+                renderer.record("falcon", t, Fix(128, 6, 85.0, 25.0))
                 assert renderer.output(Header(), t) is not None
                 assert emit.call_count == 1
+                assert emit.call_args.args[0].cameras == 6
+                assert np.isclose(emit.call_args.args[0].velocity_mps, 0.085)
                 renderer.record("falcon", t + 1, None)
                 assert renderer.output(Header(), t + 1) is None
                 assert emit.call_count == 1
                 renderer.record("station", t + 2, Fix(128, 0.7))
                 assert renderer.output(Header(), t + 2) is not None
                 assert emit.call_count == 2
+                assert emit.call_args.args[0].cameras == 3
         finally:
             renderer.destroy_node()
 

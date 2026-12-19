@@ -57,7 +57,11 @@ def test_falcon_video_transport(stream: str) -> None:
         codec: str = "hevc" if stream == "h265" else "h264"
         assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
 
-    assert len(requests) == 16
+    assert len(requests) == 17
+    scene = next(r for r in requests if r.node_name == "train_renderer")
+    assert scene.plugin_name == "oasis_visualization::ImageAnnotator"
+    assert "image:=image_rect_full" in scene.remap_rules
+    assert "apriltags:=apriltags_full" in scene.remap_rules
     train = next(r for r in requests if r.node_name == "train_landmarker")
     assert train.node_namespace == "/oasis/falcon/hd"
     assert train.plugin_name == "oasis_perception::PoseLandmarkerComponent"
@@ -138,10 +142,11 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     scaler: Any
     rectifier: Any
     detector: Any
-    scaler, rectifier, detector = [
+    scaler, rectifier, detector, tracker = [
         get_composable_node_load_request(node, LaunchContext()) for node in nodes
     ]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
+    assert tracker.plugin_name == "oasis_visualization::TrainTracker"
     assert params["image_transport"] == "h264"
     assert params["station.image_raw.h264.decoders.h264"] == "h264"
     assert "hwaccel:vaapi" in params["station.image_raw.h264.decoder_av_options"]

@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Visual Cortex renderer and jointly observed boxcar pose."""
+"""Visual observations for the train world model on MegaPegasus."""
 
 from __future__ import annotations
 
@@ -22,18 +22,13 @@ import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from apriltag_msgs.msg import AprilTagDetectionArray
-from geometry_msgs.msg import PoseStamped
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped
 from oasis_perception.nodes.boxcar_video import decode_jpeg
-from oasis_perception.train.attitude import AttitudeFilter
 from oasis_perception.train.flow import Fix
 from oasis_perception.train.flow import Flow
 from oasis_perception.train.panels import Panels
 from oasis_perception.train.registration import Registration
 from oasis_perception.train.registration import camera_pose
-from oasis_perception.train.renderer import CarRenderer
-from oasis_perception.train.renderer import draw_person
-from oasis_perception.train.renderer import draw_tags
 from oasis_perception.train.timing import Consensus
 from oasis_perception.train.track import Track
 from oasis_perception.train.track import View
@@ -42,11 +37,9 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo
 from sensor_msgs.msg import CompressedImage
 from sensor_msgs.msg import Image
-from sensor_msgs.msg import Imu
 from std_msgs.msg import Header
-from tf2_ros import TransformBroadcaster
 
-from oasis_msgs.msg import CombinedPoseArray
+from oasis_msgs.msg import BoxcarEstimate
 
 
 def stamp(message: Any) -> int:
@@ -59,14 +52,13 @@ def remember(cache: dict[int, Any], message: Any) -> None:
         del cache[min(cache)]
 
 
-class TrainRenderer(Node):
+class TrainObserver(Node):
     """Fuse exact Falcon image, calibration and detector stamps on Precision."""
 
     def __init__(self) -> None:
-        super().__init__("train_renderer")
+        super().__init__("train_observer")
         share: Path = Path(get_package_share_directory("oasis_perception_py"))
         self.rig: Registration = Registration(share / "config/boxcar.npz")
-        self.mesh: CarRenderer = CarRenderer()
         self.track: Track = Track(share / "config/track.npz")
         self.gate: Consensus = Consensus(self.track)
         self.panels: Panels = Panels(self.track, self.rig)
@@ -77,10 +69,8 @@ class TrainRenderer(Node):
             name: Flow(self.track) for name in ("station", "hallway", "falcon")
         }
         self.emitted: int = 0
-        self.filter: AttitudeFilter = AttitudeFilter()
         self.images: deque[Image] = deque(maxlen=8)
         self.tags: dict[int, AprilTagDetectionArray] = {}
-        self.people: dict[int, CombinedPoseArray] = {}
         self.info: dict[int, CameraInfo] = {}
         self.last: int = 0
         self.calibration: dict[str, dict[int, CameraInfo]] = {}
@@ -116,21 +106,17 @@ class TrainRenderer(Node):
             qos_profile_sensor_data,
         )
         self.create_subscription(
-            CombinedPoseArray,
-            "combined_pose",
-            lambda m: remember(self.people, m),
-            qos_profile_sensor_data,
-        )
-        self.create_subscription(
             Image,
             "image_rect_full",
             lambda msg: self.images.append(msg),
             qos_profile_sensor_data,
         )
-        self.video = self.create_publisher(Image, "train_render", 1)
-        self.pose = self.create_publisher(PoseStamped, "/oasis/boxcar/pose", 1)
-        self.attitude = self.create_publisher(Imu, "/oasis/boxcar/ahrs/imu", 1)
-        self.tf: TransformBroadcaster = TransformBroadcaster(self)
+        self.observations = self.create_publisher(
+            BoxcarEstimate, "/oasis/boxcar/observation", 5
+        )
+        self.cameras = self.create_publisher(
+            PoseWithCovarianceStamped, "/oasis/falcon/optical_pose", 5
+        )
         self.create_timer(0.01, self.present)
 
     def input_frame(self, name: str, message: CameraInfo | CompressedImage) -> None:
@@ -195,10 +181,9 @@ class TrainRenderer(Node):
         image: Image = self.images[0]
         t: int = stamp(image)
         # Loaded HD tag latency can exceed 500 ms. Present immediately
-        # once each ordered stream has reached this exposure, even when
-        # MediaPipe skipped it. Never borrow a detection from another frame.
+        # once calibration and detections have reached this exposure.
         if self.get_clock().now().nanoseconds - t < 600_000_000 and any(
-            max(cache, default=0) < t for cache in (self.tags, self.people, self.info)
+            max(cache, default=0) < t for cache in (self.tags, self.info)
         ):
             return
         self.images.popleft()
@@ -214,12 +199,9 @@ class TrainRenderer(Node):
             .reshape(image.height, image.step)[:, : image.width * 3]
             .reshape(image.height, image.width, 3)
         )
-        frame: np.ndarray = (
-            pixels if image.encoding == "bgr8" else pixels[:, :, ::-1]
-        ).copy()
+        frame: np.ndarray = pixels if image.encoding == "bgr8" else pixels[:, :, ::-1]
         tags: AprilTagDetectionArray | None = self.tags.pop(t, None)
         info: CameraInfo | None = self.info.pop(t, None)
-        people: CombinedPoseArray | None = self.people.pop(t, None)
         quads: dict[int, np.ndarray] = {}
         if tags is not None and tags.header.frame_id == image.header.frame_id:
             # AprilTag uses pixel edges instead of centers as its origin
@@ -230,6 +212,7 @@ class TrainRenderer(Node):
                 and d.hamming <= 2
                 and 0 <= d.id < len(self.rig.tags)
             }
+        offset: np.ndarray = np.zeros(2)
         camera: np.ndarray | None = None
         k: np.ndarray | None = None
         fix: Fix | None = None
@@ -242,6 +225,7 @@ class TrainRenderer(Node):
                 k = np.asarray(info.k).reshape(3, 3)
                 camera = camera_pose(self.rig.tags, quads, k)
                 if camera is not None:
+                    self.camera_observation(image.header, camera)
                     view: View = View(camera @ self.track.world, k)
                     now: int = self.get_clock().now().nanoseconds
                     auxiliary = self.gate.sample("station", t, now) or self.gate.sample(
@@ -251,95 +235,65 @@ class TrainRenderer(Node):
                         located = self.panels.confirm(frame, view, auxiliary[1])
                         if located is not None:
                             fix, offset = located
-                            # Only the boxcar projection uses the residual.
-                            # Keep tag and person pixels on the original grid.
-                            k = k.copy()
-                            k[:2, 2] += offset
-                            view = View(camera @ self.track.world, k)
                     if fix is not None:
                         fix = self.flow["falcon"].update(t, frame, view, fix)
             except (cv.error, ValueError, np.linalg.LinAlgError) as error:
                 self.get_logger().warning(str(error), throttle_duration_sec=5.0)
                 fix = None
         self.record("falcon", t, fix)
-        pose = self.output(image.header, t)
-        if pose is not None and camera is not None and k is not None:
-            self.mesh.draw(frame, camera @ pose, k)
-        draw_tags(frame, quads)
-        if people is not None and people.header.frame_id == image.header.frame_id:
-            for person in people.poses:
-                draw_person(
-                    frame,
-                    [
-                        np.array([(v.x, v.y) for v in group])
-                        for group in (
-                            person.body,
-                            person.face,
-                            person.left_hand,
-                            person.right_hand,
-                        )
-                    ],
-                )
-        if self.video.get_subscription_count():
-            video: Image = Image(
-                header=image.header,
-                height=image.height,
-                width=image.width,
-                encoding="bgr8",
-                step=3 * image.width,
-            )
-            video.data = frame.tobytes()
-            self.video.publish(video)
+        self.output(image.header, t, offset)
 
-    def output(self, header: Header, t: int) -> np.ndarray | None:
+    def camera_observation(self, header: Header, optical: np.ndarray) -> None:
+        world: np.ndarray = np.linalg.inv(optical)
+        obs: PoseWithCovarianceStamped = PoseWithCovarianceStamped(
+            header=Header(stamp=header.stamp, frame_id="world")
+        )
+        point = obs.pose.pose.position
+        point.x, point.y, point.z = (world[:3, 3] * 0.001).tolist()
+        rv: np.ndarray = cv.Rodrigues(world[:3, :3])[0].ravel()
+        half: float = float(np.linalg.norm(rv)) * 0.5
+        q = obs.pose.pose.orientation
+        q.x, q.y, q.z = (rv * np.sinc(half / np.pi) * 0.5).tolist()
+        q.w = float(np.cos(half))
+        # Approximate survey floors in m and radians shared across frames
+        obs.pose.covariance = (
+            np.diag(np.square([0.014, 0.028, 0.018, 0.015, 0.018, 0.015]))
+            .ravel()
+            .tolist()
+        )
+        self.cameras.publish(obs)
+
+    def output(
+        self, header: Header, t: int, offset: np.ndarray | None = None
+    ) -> Fix | None:
         if t <= self.emitted:
             return None
         fix = self.gate.match(t, self.get_clock().now().nanoseconds)
         if fix is None:
-            self.filter.reset()
             return None
-        pose: np.ndarray = self.track.pose(fix.s)
-        pose[:3, :3] = self.filter.update(t, fix.s, pose[:3, :3])
-        self.broadcast(header, pose)
+        msg: BoxcarEstimate = BoxcarEstimate(
+            header=Header(stamp=header.stamp, frame_id="track")
+        )
+        msg.position_m = fix.s * 0.001
+        msg.velocity_mps = fix.speed * 0.001
+        msg.covariance = [
+            (fix.sigma * 0.001) ** 2,
+            0.0,
+            0.0,
+            (fix.speed_sigma * 0.001) ** 2 if fix.speed_sigma > 0 else -1.0,
+        ]
+        msg.cameras = fix.cameras
+        if fix.cameras & BoxcarEstimate.FALCON and offset is not None:
+            msg.offset_u_px, msg.offset_v_px = offset.tolist()
+        self.observations.publish(msg)
         self.emitted = t
-        return pose
-
-    def broadcast(self, header: Header, pose: np.ndarray) -> None:
-        result: PoseStamped = PoseStamped(
-            header=Header(stamp=header.stamp, frame_id="world")
-        )
-        point = result.pose.position
-        point.x, point.y, point.z = (pose[:3, 3] / 1000).tolist()
-        rv: np.ndarray = cv.Rodrigues(pose[:3, :3])[0].ravel()
-        half: float = float(np.linalg.norm(rv)) / 2
-        q = result.pose.orientation
-        q.x, q.y, q.z = (rv * np.sinc(half / np.pi) * 0.5).tolist()
-        q.w = float(np.cos(half))
-        tf: TransformStamped = TransformStamped(
-            header=result.header, child_frame_id="boxcar/base_link"
-        )
-        (
-            tf.transform.translation.x,
-            tf.transform.translation.y,
-            tf.transform.translation.z,
-        ) = (point.x, point.y, point.z)
-        tf.transform.rotation = q
-        # Kodi's vehicle reader consumes orientation in an Imu envelope.
-        # There is no measured angular velocity or acceleration on this path.
-        hud: Imu = Imu(
-            header=Header(stamp=header.stamp, frame_id="base_link"), orientation=q
-        )
-        hud.angular_velocity_covariance[0] = -1.0
-        hud.linear_acceleration_covariance[0] = -1.0
-        self.pose.publish(result)
-        self.tf.sendTransform(tf)
-        self.attitude.publish(hud)
+        return fix
 
 
 def main() -> None:
     cv.setNumThreads(1)
     rclpy.init()
-    node: TrainRenderer = TrainRenderer()
+    node: TrainObserver = TrainObserver()
     try:
         rclpy.spin(node)
     finally:

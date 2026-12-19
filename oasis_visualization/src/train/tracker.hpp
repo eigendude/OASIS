@@ -1,0 +1,53 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <optional>
+
+#include <opencv2/core.hpp>
+
+namespace OASIS::TRAIN
+{
+// Seconds on the ROS clock. V, A and W refer to the measured traction circuit.
+struct Drive
+{
+  double time{}, duty{}, supply{}, volts{}, amps{}, watts{};
+  bool meters{}; // Both power meters fresh and healthy
+};
+
+// A posterior or prediction along the surveyed loop, all units SI.
+struct State
+{
+  double time{}, observed{};
+  cv::Vec2d mean{}; // Unwrapped distance followed by signed speed
+  cv::Matx22d cov{};
+  uint8_t views{};
+  cv::Point2f offset{}; // Falcon residual in pixels at observation
+};
+
+// Only corrections advance the stored trajectory. Predictions are independent
+// reads, so out-of-order queries never change a subsequent filter update.
+class Tracker
+{
+public:
+  explicit Tracker(double length) : m_length(length) {}
+  void Input(const Drive& drive);
+  bool Correct(const State& observation);
+  std::optional<State> At(double seconds) const;
+
+private:
+  State Propagate(State state, double time) const;
+  double m_length;
+  std::deque<State> m_history;
+  std::deque<Drive> m_inputs;
+  std::optional<State> m_candidate;
+};
+} // namespace OASIS::TRAIN

@@ -95,7 +95,7 @@ setuptools.setup(
     install_requires=[],
     entry_points={
         "console_scripts": [
-            "train_renderer = oasis_perception.nodes.train_renderer:main",
+            "train_observer = oasis_perception.nodes.train_observer:main",
             "train_acoustics = oasis_perception.cli.train_acoustics:main",
             "boxcar_video = oasis_perception.nodes.boxcar_video:main",
             "experiment_video = oasis_perception.cli.experiment_video:main",

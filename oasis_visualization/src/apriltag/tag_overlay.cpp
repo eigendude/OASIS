@@ -98,4 +98,61 @@ void DrawTag(cv::Mat& image,
               cv::LINE_AA);
   cv::putText(image, label, {x, y}, cv::FONT_HERSHEY_SIMPLEX, scale, cyan, thickness, cv::LINE_AA);
 }
+void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners)
+{
+  static const std::unique_ptr<apriltag_family_t, decltype(&tag36h11_destroy)> family(
+      tag36h11_create(), tag36h11_destroy);
+  if (!family || id < 0 || static_cast<uint32_t>(id) >= family->ncodes)
+    return;
+  std::array<cv::Point2f, 4> local;
+  for (size_t i = 0; i < 4; ++i)
+  {
+    const auto& p = corners[i];
+    if (!(p.x >= 0 && p.x < image.cols && p.y >= 0 && p.y < image.rows))
+      return;
+    local[i] = p;
+  }
+  if (!cv::isContourConvex(local))
+    return;
+  auto bounds = cv::boundingRect(local);
+  bounds.x -= 5;
+  bounds.y -= 5;
+  bounds.width += 10;
+  bounds.height += 10;
+  bounds &= cv::Rect(0, 0, image.cols, image.rows);
+  cv::Mat tile = image(bounds);
+  std::array<cv::Point, 4> edges;
+  for (size_t i = 0; i < 4; ++i)
+  {
+    local[i] -= cv::Point2f(bounds.tl());
+    edges[i] = local[i] * 16.f;
+  }
+  const cv::Scalar turquoise(208, 224, 64);
+  cv::Mat stroke = cv::Mat::zeros(tile.size(), CV_8U);
+  cv::polylines(stroke, edges, true, 255, 5, cv::LINE_AA, 4);
+  cv::fillConvexPoly(stroke, edges, 0, cv::LINE_8, 4);
+  tile.setTo(turquoise, stroke > 127);
+  const std::unique_ptr<image_u8_t, decltype(&image_u8_destroy)> bitmap(
+      apriltag_to_image(family.get(), id), image_u8_destroy);
+  if (!bitmap || bitmap->width != 10 || bitmap->height != 10)
+    return;
+  const cv::Mat gray(10, 10, CV_8UC1, bitmap->buf, bitmap->stride);
+  cv::Mat cells;
+  cv::cvtColor(gray(cv::Rect(2, 2, 6, 6)), cells, cv::COLOR_GRAY2BGR);
+  // The measured corners are one cell beyond the data, on the outside
+  // edge of the black ink. Source pixel centers are integral coordinates.
+  const std::array<cv::Point2f, 4> source{
+      {{-1.5f, 6.5f}, {6.5f, 6.5f}, {6.5f, -1.5f}, {-1.5f, -1.5f}}};
+  cv::warpPerspective(cells, tile, cv::getPerspectiveTransform(source.data(), local.data()),
+                      tile.size(), cv::INTER_NEAREST, cv::BORDER_TRANSPARENT);
+  const std::string label = id ? std::to_string(id) : "0 WORLD";
+  const int top = bounds.y - 10;
+  const int y = top >= 21 ? top : bounds.br().y + 24;
+  if (y + 8 < image.rows)
+  {
+    const cv::Point origin(bounds.x + 5, y);
+    cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {15, 20, 18}, 5, cv::LINE_AA);
+    cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, turquoise, 2, cv::LINE_AA);
+  }
+}
 } // namespace OASIS::APRILTAG

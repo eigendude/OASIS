@@ -33,6 +33,11 @@ class Fix:
 
     s: float
     sigma: float
+    # Signed LK speed and standard deviation in mm/s. Negative sigma
+    # indicates an unavailable or rejected velocity observation.
+    speed: float = 0.0
+    speed_sigma: float = -1.0
+    cameras: int = 0
 
 
 def motion(
@@ -94,6 +99,8 @@ class Flow:
         """Re-anchor every prediction to an independent visual detection."""
         gray: np.ndarray = cv.cvtColor(image, cv.COLOR_BGR2GRAY)
         s: float = fix.s
+        self.speed: float = 0.0
+        self.speed_sigma: float = -1.0
         gap: float = (t - self.t) * 1e-9
         # A quarter second is the longest usable frame gap at 10-15 Hz
         if (
@@ -104,14 +111,14 @@ class Flow:
         ):
             step = motion(self.image, gray, self.hull)
             if step is not None:
-                s = self.refine(step, view, fix)
+                s = self.refine(step, view, fix, gap)
         self.s = s % self.track.length
         self.hull = view.project(self.track.poses(np.array([self.s])), BODY)[0]
         self.image = gray
         self.t = t
-        return Fix(self.s, fix.sigma)
+        return Fix(self.s, fix.sigma, self.speed, self.speed_sigma)
 
-    def refine(self, step: np.ndarray, view: View, fix: Fix) -> float:
+    def refine(self, step: np.ndarray, view: View, fix: Fix, gap: float) -> float:
         # Reproject the old pose to remove camera motion. Estimate pixels/mm
         # by central differences over 8 mm, one LEGO stud
         uv: np.ndarray = view.project(
@@ -130,6 +137,9 @@ class Flow:
             3.0, min(28.0, fix.sigma * 2.5)
         ):
             return fix.s
+        # Allow half a pixel of tracking error and a 25 mm/s floor.
+        self.speed = ds / gap
+        self.speed_sigma = max(25.0, 0.5 / (np.sqrt(scale) * gap))
         # Optical flow is relative. Correct a fifth of the absolute error
         # each exposure so a small bias cannot accumulate without bound.
         return self.s + ds + 0.20 * error

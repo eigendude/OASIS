@@ -64,10 +64,12 @@ explicit retrospective `--offline-detection`. It uses OpenCV defaults.
 
 ## Visual Cortex boxcar overlay
 
-Precision runs `train_renderer` on the full HD Falcon rectification. The
-black margins belong to the calibrated projection. The renderer joins
-`image_rect_full`, its CameraInfo, `apriltags_full` and the HD MediaPipe
-`combined_pose` by original timestamp and optical frame. The Train HUD
+Precision runs the native `train_renderer` component on the full HD
+Falcon rectification. The black margins belong to the calibrated
+projection. The observer pairs `image_rect_full`, its CameraInfo and
+`apriltags_full` by source stamp. The renderer keeps MediaPipe body,
+face and hands in 2D. It uses the optical frame and a limited age for
+these overlays. The Train HUD
 reads `/oasis/falcon/hd/train_image/h265`. The original AprilTag and SD
 pose views remain independently available.
 
@@ -138,14 +140,65 @@ A miss clears that camera's observations and optical flow history.
 Any two agreeing cameras suffice. Require exposure skew at most 100 ms
 and exposure age at most 650 ms. The latest Station or Hallway sample
 must be within 333 ms. Weight consistent distances by inverse visual
-variance across the loop seam. The attitude filter smooths residual
-rotation noise at rest. It resets on loss of consensus, a half-second
-gap or travel beyond 2 mm. Use this estimate for visualization only.
+variance across the loop seam. Precision publishes
+`/oasis/boxcar/observation` with a view mask and an optional optical
+velocity. Bits 1, 2 and 4 mean Station, Hallway and Falcon respectively.
+Only the accepted views contribute to velocity. A negative velocity
+variance means flow was unavailable. `/oasis/falcon/optical_pose`
+carries camera registration independently of car detection.
 
-The live outputs are `/oasis/boxcar/pose` (PoseStamped, meters, world),
-dynamic TF from `world` to `boxcar/base_link` and an orientation-only
-Kodi vehicle adapter on `/oasis/boxcar/ahrs/imu`. The adapter flags
-acceleration and angular rate absent. All three use Falcon exposure
-time, or Station time if Falcon video stops. They stop together on
-loss of consensus. TF caches retain past transforms. Check timestamp
-freshness on receipt.
+### Time-indexed scene
+
+MegaPegasus runs `oasis_visualization::TrainTracker` in its perception
+container. Its Kalman state is unwrapped distance along the loop and
+signed speed in SI units. Measurements use the nearest equivalent
+distance across the seam. The filter rejects isolated jumps and can
+reacquire after two matching observations when the car is moved by hand.
+Process uncertainty increases for unknown drive and possible slip.
+Station's `conductor_state` supplies signed PWM duty, motor voltage and
+supply voltage. The two `power/power_meter_*` topics supply measured
+current and watts. The control prior is a provisional acceleration model.
+A powered wheel can spin without moving the car. A stopped motor does
+not rule out manual movement. No control commands are sent.
+
+A client of `/oasis/scene_at` sends an `oasis_msgs/srv/SceneAt`
+request with `exposure.stamp` set to the image's source time on the
+shared ROS clock. Copy the image header into `exposure`. The reply
+uses the requested stamp and WORLD coordinates, except for the
+explicit J1 pose and scalar track state. Check `falcon_valid` and
+`boxcar_valid` before reading their dynamic poses. The respective
+observation headers report the last contributing observation. Fixed
+camera, checkerboard, J1 and tag poses include marginal covariances.
+The static survey file retains correlated tag-center errors. Angular
+and mounting floors are approximate. The camera model interpolates
+bracketing observations over short gaps and holds the last registration
+with growing uncertainty for up to 750 ms.
+
+The server retains eight seconds of corrections and timestamped drive
+inputs. Each request predicts from the latest correction at or before
+the query. Queries cannot advance the live filter. A boxcar prediction
+expires after two seconds without a correction or earlier if position
+sigma exceeds 180 mm. Inspect observation age even on a valid result.
+Use this estimate for visualization only.
+
+Precision and Cinder each request the scene at the image timestamp from
+their native `ImageAnnotator` worker. Replies have a 40 ms deadline.
+Falcon renders on the full rectified image. Cinder renders on the
+registered HD Viridis depth grid. Both use the same mesh, with tag
+corners retained on the fixed Kinect and reprojected through Falcon's
+camera when a known tag drops out. The local renderer does not integrate
+train motion.
+
+MegaPegasus publishes WORLD PoseStamped on `/oasis/boxcar/pose`, TF
+from world to J1 and boxcar/base_link, and a J1-relative pose with
+covariance on `/oasis/boxcar/j1/pose`. `/oasis/boxcar/track` carries
+the predicted distance, speed and covariance. The HUD adapters
+`/oasis/boxcar/ahrs/imu` and `/oasis/boxcar/ahrs/forward_twist`
+use Kodi's base_link body label. RPY is relative to J1. It reflects
+the modeled axle chord and grade. There is no physical boxcar IMU.
+
+To regenerate the versioned scene, run
+`python3 -m oasis_perception.train.export_scene` with the perception
+config directory, December 18 survey root and destination
+`oasis_visualization/config/train.yml.gz`. The exporter converts
+millimeters to meters and preserves calibration frame conventions.

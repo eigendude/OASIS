@@ -8,11 +8,13 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "pose/pose_overlay.hpp"
+#include "train/overlay.hpp"
 
 #include <array>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -72,8 +74,19 @@ protected:
     m_delay = std::chrono::milliseconds{declare_parameter<int>("presentation_delay_ms", 85)};
     if (m_delay < 0ms || m_delay > 250ms)
       throw std::invalid_argument("presentation_delay_ms must be between 0 and 250");
-    m_output = image_transport::create_publisher(*this, includeTags ? "annotated" : "pose_image",
-                                                 rclcpp::QoS(1));
+    const std::string view = declare_parameter<std::string>("scene_view", "");
+    if (!view.empty())
+    {
+      if (!includeTags || (view != "hallway" && view != "falcon"))
+        throw std::invalid_argument("Unknown scene view");
+      m_hallway = view == "hallway";
+      m_scene.emplace(m_hallway);
+      m_query = create_client<Query>("/oasis/scene_at");
+    }
+    const std::string output = view == "falcon" ? "train_image"
+                               : includeTags    ? "annotated"
+                                                : "pose_image";
+    m_output = image_transport::create_publisher(*this, output, rclcpp::QoS(1));
     m_demand = create_wall_timer(DEMAND_INTERVAL, [this] { UpdateSubscriptions(); });
     m_worker = std::thread([this] { RenderFrames(); });
   }
@@ -90,6 +103,7 @@ public:
   }
 
 private:
+  using Query = OASIS::TRAIN::Query;
   using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
   using Image = sensor_msgs::msg::Image;
   using Combined = oasis_msgs::msg::CombinedPoseArray;
@@ -250,6 +264,26 @@ private:
     return closest;
   }
 
+  Query::Response::SharedPtr SampleScene(const std_msgs::msg::Header& header)
+  {
+    if (!m_query->service_is_ready())
+      return {};
+    auto request = std::make_shared<Query::Request>();
+    request->exposure = header;
+    auto future = m_query->async_send_request(request);
+    // Only the worker waits. Neither executor callbacks nor the camera
+    // queue are locked. Remove pending RPCs on loss of MegaPegasus.
+    if (future.wait_for(40ms) != std::future_status::ready)
+    {
+      m_query->remove_pending_request(future);
+      return {};
+    }
+    auto response = future.get();
+    if (response->header.stamp != header.stamp)
+      return {};
+    return response;
+  }
+
   void RenderFrames()
   {
     while (true)
@@ -304,7 +338,17 @@ private:
           for (const auto& person : overlay->people)
             OASIS::POSE::DrawPose(pixels, person);
         }
-        if (tags)
+        if (m_scene)
+        {
+          const auto scene = SampleScene(image->header);
+          // A moving camera must never use image coordinates from a
+          // different exposure. Kinect color and depth have separate clocks.
+          if (!m_hallway && tags && tags->header.stamp != image->header.stamp)
+            tags.reset();
+          m_scene->Draw(pixels, scene.get(), tags.get(),
+                        rclcpp::Time(image->header.stamp).seconds());
+        }
+        else if (tags)
         {
           for (const auto& tag : tags->detections)
           {
@@ -324,6 +368,9 @@ private:
     }
   }
 
+  std::optional<OASIS::TRAIN::Overlay> m_scene;
+  rclcpp::Client<Query>::SharedPtr m_query;
+  bool m_hallway{false};
   const bool m_includeTags;
   bool m_confirm{false};
   std::optional<std_msgs::msg::Header> m_pending;

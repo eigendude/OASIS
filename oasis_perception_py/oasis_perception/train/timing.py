@@ -13,12 +13,16 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 from itertools import combinations
 
 import numpy as np
 
 from .flow import Fix
 from .track import Track
+
+
+VIEWS: dict[str, int] = {"station": 1, "hallway": 2, "falcon": 4}
 
 
 class Consensus:
@@ -39,7 +43,7 @@ class Consensus:
         if fix is None or not np.isfinite([fix.s, fix.sigma]).all() or fix.sigma <= 0:
             samples.clear()
         else:
-            samples.append((t, fix))
+            samples.append((t, replace(fix, cameras=VIEWS[name])))
 
     def sample(self, name: str, exposure: int, now: int) -> tuple[int, Fix] | None:
         """Fresh nearest detection from one view, or no candidate."""
@@ -81,8 +85,26 @@ class Consensus:
                     [self.track.delta(f.s, anchor) for _, f in group]
                 )
                 s: float = anchor + float(np.average(delta, weights=weights))
+                # Fuse only flow from the same spatially consistent views
+                valid: list[Fix] = [
+                    f for _, f in group if f.speed_sigma > 0 and np.isfinite(f.speed)
+                ]
+                speed: float = 0.0
+                spread: float = -1.0
+                if valid:
+                    precision: np.ndarray = np.array(
+                        [1 / f.speed_sigma**2 for f in valid]
+                    )
+                    speed = float(
+                        np.average([f.speed for f in valid], weights=precision)
+                    )
+                    spread = float(1 / np.sqrt(precision.sum()))
                 fused: Fix = Fix(
-                    s % self.track.length, float(1 / np.sqrt(weights.sum()))
+                    s % self.track.length,
+                    float(1 / np.sqrt(weights.sum())),
+                    speed,
+                    spread,
+                    sum(f.cameras for _, f in group),
                 )
                 if best is None or fused.sigma < best.sigma:
                     best = fused
