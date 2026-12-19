@@ -14,6 +14,8 @@
 #include "motor_pwm_watchdog.hpp"
 #ifdef ENABLE_RAIL_BURST
 #include "rail_burst.hpp"
+#elif defined(ENABLE_RAIL_SCAN)
+#include "rail_scan.hpp"
 #endif
 #include "telemetrix_reports.hpp"
 
@@ -144,14 +146,35 @@ void TelemetrixPins::scan_analog_inputs()
   // byte 4 = high order byte of value
   // byte 5 = low order byte of value
   // ...
-  uint8_t batch_message[3 + (MAX_ANALOG_PINS_SUPPORTED * 3)] = {0, ANALOG_BATCH_REPORT, 0};
+#ifdef ENABLE_RAIL_SCAN
+  constexpr uint8_t extra = RailScan::EXTRA;
+#else
+  constexpr uint8_t extra = 0;
+#endif
+  uint8_t batch_message[3 + (MAX_ANALOG_PINS_SUPPORTED * 3) + extra] = {0, ANALOG_BATCH_REPORT, 0};
   uint8_t batch_count = 0;
 #endif
 
   const unsigned long current_millis = millis();
+#ifdef ENABLE_RAIL_SCAN
+  const auto continuous = [this](uint8_t i)
+  {
+    const auto& pin = the_analog_pins[i];
+    return pin.pin_mode == AT_ANALOG && pin.reporting_enabled && !pin.differential;
+  };
+  const bool rails = continuous(3) && continuous(4);
+  if (RailScan::Poll(rails, current_millis - previous_millis >= analog_sampling_interval))
+  {
+    // Skip missed slots after a pause. Do not send a catch-up train.
+    if (current_millis - previous_millis >= 2UL * analog_sampling_interval)
+      previous_millis = current_millis;
+    else
+      previous_millis += analog_sampling_interval;
+#else
   if (current_millis - previous_millis > analog_sampling_interval)
   {
     previous_millis += analog_sampling_interval;
+#endif
 
     for (unsigned int i = 0; i < MAX_ANALOG_PINS_SUPPORTED; ++i)
     {
@@ -162,7 +185,12 @@ void TelemetrixPins::scan_analog_inputs()
           // If the value changed since last read adjust pin number for the
           // actual read
           const uint8_t adjusted_pin_number = static_cast<uint8_t>(analogReadPins[i]);
+#ifdef ENABLE_RAIL_SCAN
+          const int value =
+              rails && (i == 3 || i == 4) ? RailScan::Mean(i) : analogRead(adjusted_pin_number);
+#else
           const int value = analogRead(adjusted_pin_number);
+#endif
           const int differential = abs(value - the_analog_pins[i].last_value);
 
           if (differential >= the_analog_pins[i].differential)
@@ -192,7 +220,17 @@ void TelemetrixPins::scan_analog_inputs()
 #if defined(ENABLE_ANALOG_BATCH)
     if (batch_count > 0)
     {
-      const uint8_t packet_length = static_cast<uint8_t>(2 + (batch_count * 3));
+      uint8_t packet_length = static_cast<uint8_t>(2 + (batch_count * 3));
+#ifdef ENABLE_RAIL_SCAN
+      if (rails)
+      {
+        if (!RailScan::Append(batch_message + packet_length + 1))
+          return;
+        packet_length += extra;
+        if (Serial.availableForWrite() < packet_length + 1)
+          return;
+      }
+#endif
       batch_message[0] = packet_length;
       batch_message[2] = batch_count;
       Serial.write(batch_message, static_cast<size_t>(packet_length + 1));

@@ -25,6 +25,7 @@ avr_t* chip;
 avr_irq_t* rx;
 uint64_t rises = 0;
 uint64_t lastRise = 0;
+uint16_t lowWater = 0x900;
 bool high = false;
 bool reverse = false;
 std::vector<uint8_t> bytes;
@@ -65,6 +66,9 @@ void Run(uint32_t us)
   while (chip->cycle < end)
   {
     const int state = avr_run(chip);
+    const uint16_t sp = chip->data[0x5d] | (chip->data[0x5e] << 8);
+    if (sp >= 0x100 && sp < lowWater)
+      lowWater = sp;
     Require(state != cpu_Crashed && state != cpu_Done, "MCU running");
   }
 }
@@ -228,6 +232,34 @@ int main(int argc, char** argv)
     }
     Require(!high, "burst ends low");
   }
+#else
+  Send({1, 17});
+  Send({2, 16, 40});
+  for (uint8_t i = 0; i < 5; ++i)
+    Send({6, 1, i, 3, 0, 0, 1});
+  Run(60000);
+  bytes.clear();
+  Start();
+  Run(280000);
+  Require(!high, "averaging preserves expiry");
+  Send({4, 3, 5, 0, 128});
+  Require(!high, "averaging preserves inhibit");
+  unsigned scans = 0;
+  for (size_t i = 0; i + 50 <= bytes.size(); ++i)
+  {
+    if (bytes[i] == 49 && bytes[i + 1] == 26 && bytes[i + 2] == 5)
+    {
+      Require(bytes[i + 18] == 0xa1 && bytes[i + 19] == 10, "paired average format");
+      ++scans;
+    }
+  }
+  std::printf("Station scans %u in %zu bytes, max stack %u bytes\n", scans, bytes.size(),
+              0x900 - lowWater);
+  Require(scans >= 5, "sustained paired acquisition");
+  Send({4, 3, 5, 0, 0});
+  Start();
+  Send({4, 3, 5, 0, 0});
+  Require(!high, "zero while acquiring");
 #endif
   avr_terminate(chip);
 }

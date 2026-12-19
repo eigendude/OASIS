@@ -20,6 +20,14 @@ Uno clock rate. It watches D4 and D5, including the last rising edge after
 an interrupted packet. No serial device or upload target is used. The
 bootloader, reset transients and external bridge are outside this model.
 
+### Conductor analog batches
+
+The default test also enables A0 through A4, checks sustained paired
+reports across watchdog expiry and rearm, and records the lowest observed
+stack pointer. See [the Station measurement contract](../../docs/station-traction.md#paired-voltage-scans).
+The diagnostic build gives the ADC to the raw observer and retains the
+legacy single-read batch. It cannot be used to validate the paired averages.
+
 ### Unloaded voltage burst
 
 For the isolated bench image only, add `-DOASIS_RAIL_BURST=ON` to the
