@@ -244,6 +244,8 @@ class _PowerMeter:
     STATUS_ERROR: int = 3
 
     def __init__(self) -> None:
+        self.header: _Header = _Header()
+        self.overcurrent: bool = False
         self.current: float = 0.0
         self.status: int = self.STATUS_OK
 
@@ -963,6 +965,10 @@ def _install_launch_stub() -> None:
         return
 
     launch_module: ModuleType = _make_package("launch")
+    actions: ModuleType = ModuleType("launch.actions")
+    _set_module_attr(actions, "Shutdown", _LaunchNode)
+    _set_module_attr(launch_module, "actions", actions)
+    _register_module("launch.actions", actions)
     launch_context_module: ModuleType = ModuleType("launch.launch_context")
     launch_description_module: ModuleType = ModuleType("launch.launch_description")
     launch_substitutions_module: ModuleType = ModuleType("launch.substitutions")

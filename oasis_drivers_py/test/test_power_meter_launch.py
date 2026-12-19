@@ -34,6 +34,16 @@ def test_driver_container_removes_launch_process_prefix() -> None:
     container_arguments: dict[str, Any] = getattr(actions[0], "kwargs")
     assert container_arguments["output"] == "screen"
     assert container_arguments["output_format"] == "{line}"
+    assert container_arguments["on_exit"] is None
+
+
+def test_station_recovers_the_container_as_a_unit() -> None:
+    ld: LaunchDescription = LaunchDescription()
+    DriverDescriptions.add_driver_components(
+        ld, "station", [ComposableNode(package="test", plugin="test::Meter")]
+    )
+    actions: list[Any] = getattr(ld, "actions")
+    assert len(actions[0].kwargs["on_exit"]) == 1
 
 
 def test_power_meter_node_uses_root_namespace_and_configured_remappings() -> None:

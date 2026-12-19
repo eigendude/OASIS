@@ -14,6 +14,7 @@ from typing import Any
 from typing import Optional
 
 from ament_index_python import get_package_share_directory
+from launch.actions import Shutdown
 from launch.launch_description import LaunchDescription
 from launch_ros.actions import ComposableNodeContainer
 from launch_ros.actions import Node
@@ -173,6 +174,12 @@ class DriverDescriptions:
             name=resolved_container_name,
             package="rclcpp_components",
             executable="component_container",
+            # Let systemd replace the whole Station unit if this child dies
+            on_exit=(
+                [Shutdown(reason="required Station process exited")]
+                if host_id == "station"
+                else None
+            ),
             output="screen",
             output_format="{line}",
             prefix=launch_prefix,
@@ -189,6 +196,8 @@ class DriverDescriptions:
                 namespace=ROS_NAMESPACE,
                 package=PYTHON_PACKAGE_NAME,
                 executable="agent_monitor",
+                respawn=host_id == "station",
+                respawn_delay=3.0,
                 name=f"agent_monitor_{host_id}",
                 output="screen",
                 remappings=[
@@ -688,6 +697,8 @@ class DriverDescriptions:
             namespace=ROS_NAMESPACE,
             package=PYTHON_PACKAGE_NAME,
             executable="system_monitor",
+            respawn=host_id == "station",
+            respawn_delay=3.0,
             name=f"system_monitor_{host_id}",
             output="screen",
             remappings=[
@@ -811,6 +822,8 @@ class DriverDescriptions:
             namespace=ROS_NAMESPACE,
             package=PYTHON_PACKAGE_NAME,
             executable="wol_server",
+            respawn=system_id == "station",
+            respawn_delay=3.0,
             name=f"wol_server_{system_id}",
             output="screen",
             remappings=[

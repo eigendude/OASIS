@@ -16,7 +16,12 @@
 #   * telemetrix-aio
 #
 
+import gc
+import os
+import signal
+
 import rclpy
+from rclpy.signals import SignalHandlerOptions
 
 from oasis_drivers.nodes.telemetrix_bridge_node import TelemetrixBridgeNode
 
@@ -26,8 +31,46 @@ from oasis_drivers.nodes.telemetrix_bridge_node import TelemetrixBridgeNode
 ################################################################################
 
 
-def main(args=None) -> None:
-    rclpy.init(args=args)
+def station_args() -> list[str]:
+    # Run this single node as systemd's main process. A ROS launcher
+    # starts a subprocess and would lose the activation fd
+    from oasis_drivers.hardware.hosts import STATION_MOTOR_PWM_PIN
+    from oasis_drivers.launch.mcu_descriptions import telemetrix_remaps
+    from oasis_drivers.serial.inherited import inherited_tty
+
+    port: str = os.path.realpath(os.environ["OASIS_UNO"])
+    inherited_tty(port)
+    args: list[str] = [
+        "telemetrix_bridge",
+        "--ros-args",
+        "-r",
+        "__ns:=/oasis",
+        "-r",
+        "__node:=conductor_bridge_station",
+        "-p",
+        f"com_port:={port}",
+        "-p",
+        f"reset_pwm_pin:={STATION_MOTOR_PWM_PIN}",
+    ]
+    for src, dst in telemetrix_remaps("conductor"):
+        args.extend(["-r", f"{src}:={dst}"])
+    return args
+
+
+def main(args: list[str] | None = None) -> None:
+    station: bool = os.environ.get("OASIS_STATION_DRIVER") == "bridge"
+    if station:
+        args = station_args()
+        # Exclude the long-lived import graph before opening ROS or the
+        # device. Cyclic collection stays enabled for all runtime objects
+        gc.collect()
+        gc.freeze()
+    # Keep the context live through the shutdown zero and reader exit
+    rclpy.init(
+        args=args, signal_handler_options=SignalHandlerOptions.NO if station else None
+    )
+    if station:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
     node = TelemetrixBridgeNode()
 
@@ -37,3 +80,5 @@ def main(args=None) -> None:
         pass
     finally:
         node.stop()
+        if station:
+            rclpy.try_shutdown()

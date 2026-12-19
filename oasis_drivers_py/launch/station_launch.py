@@ -9,7 +9,9 @@
 ################################################################################
 
 import os
+import sys
 
+from launch.actions import ExecuteProcess
 from launch.launch_description import LaunchDescription
 
 from oasis_drivers.hardware.config import HostHardwareConfig
@@ -30,6 +32,12 @@ def generate_launch_description() -> LaunchDescription:
     role: str = os.environ["OASIS_STATION_DRIVER"]
     if role == "camera":
         DriverNodes.add_cameras(ld, config, hardware)
+        if os.environ.get("WATCHDOG_USEC"):
+            ld.add_action(
+                ExecuteProcess(
+                    cmd=[sys.executable, "-m", "oasis_drivers.launch.camera_watchdog"]
+                )
+            )
     elif role == "bridge" and hardware.mcu is not None:
         DriverNodes.add_mcu(ld, config.HOST_ID, hardware.mcu)
     else:
