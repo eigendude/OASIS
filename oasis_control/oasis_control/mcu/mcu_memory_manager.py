@@ -16,8 +16,8 @@ import rclpy.client
 import rclpy.node
 import rclpy.qos
 import rclpy.subscription
-import rclpy.task
 
+from oasis_control.ros.configuration import apply_setting
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import MCUMemory as MCUMemoryMsg
 from oasis_msgs.srv import ReportMCUMemory as ReportMCUMemorySvc
@@ -88,10 +88,6 @@ class McuMemoryManager:
         return self._ram_utilization
 
     def initialize(self, memory_report_interval: float) -> bool:
-        self._node.get_logger().debug("Waiting for MCU memory services")
-        self._node.get_logger().debug("  - Waiting for report_mcu_memory...")
-        self._report_mcu_memory_client.wait_for_service()
-
         self._node.get_logger().debug("Starting MCU memory configuration")
 
         # Memory reporting
@@ -108,20 +104,9 @@ class McuMemoryManager:
         report_memory_svc = ReportMCUMemorySvc.Request()
         report_memory_svc.reporting_period_ms = int(reporting_period_secs * 1000)
 
-        # Call service
-        future: rclpy.task.Future = self._report_mcu_memory_client.call_async(
-            report_memory_svc
+        return apply_setting(
+            self._node, self._report_mcu_memory_client, report_memory_svc
         )
-
-        # Wait for result
-        rclpy.spin_until_future_complete(self._node, future)
-        if future.result() is None:
-            self._node.get_logger().error(
-                f"Exception while calling service: {future.exception()}"
-            )
-            return False
-
-        return True
 
     def _on_mcu_memory(self, mcu_memory_msg: MCUMemoryMsg) -> None:
         # Translate parameters
