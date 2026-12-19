@@ -72,6 +72,8 @@ class TrainObserver(Node):
         self.images: deque[Image] = deque(maxlen=8)
         self.tags: dict[int, AprilTagDetectionArray] = {}
         self.info: dict[int, CameraInfo] = {}
+        self.registered: dict[int, View] = {}
+        self.last_camera: int = 0
         self.last: int = 0
         self.calibration: dict[str, dict[int, CameraInfo]] = {}
         self.frames: dict[str, dict[int, CompressedImage]] = {}
@@ -96,13 +98,13 @@ class TrainObserver(Node):
         self.create_subscription(
             CameraInfo,
             "image_rect_full/camera_info",
-            lambda m: remember(self.info, m),
+            self.registration_input,
             qos_profile_sensor_data,
         )
         self.create_subscription(
             AprilTagDetectionArray,
             "apriltags_full",
-            lambda m: remember(self.tags, m),
+            self.registration_input,
             qos_profile_sensor_data,
         )
         self.create_subscription(
@@ -175,6 +177,45 @@ class TrainObserver(Node):
             self.flow[name].reset()
         self.gate.update(name, t, fix)
 
+    def registration_input(self, message: CameraInfo | AprilTagDetectionArray) -> None:
+        """Register on matching metadata even when the full HD image drops."""
+        if isinstance(message, CameraInfo):
+            remember(self.info, message)
+        else:
+            remember(self.tags, message)
+        t: int = stamp(message)
+        tags: AprilTagDetectionArray | None = self.tags.get(t)
+        info: CameraInfo | None = self.info.get(t)
+        if (
+            t <= self.last_camera
+            or info is None
+            or tags is None
+            or info.header.frame_id != "camera_link"
+            or tags.header.frame_id != info.header.frame_id
+            or (info.width, info.height) != (1920, 1080)
+        ):
+            return
+        # AprilTag measures from pixel edges. OpenCV uses pixel centers.
+        quads: dict[int, np.ndarray] = {
+            d.id: np.array([(c.x, c.y) for c in d.corners]) - 0.5
+            for d in tags.detections
+            if d.family in ("tag36h11", "36h11")
+            and d.hamming <= 2
+            and 0 <= d.id < len(self.rig.tags)
+        }
+        try:
+            k: np.ndarray = np.asarray(info.k).reshape(3, 3)
+            camera: np.ndarray | None = camera_pose(self.rig.tags, quads, k)
+            if camera is None:
+                return
+            self.camera_observation(info.header, camera)
+            self.last_camera = t
+            self.registered[t] = View(camera @ self.track.world, k)
+            if len(self.registered) > 12:
+                del self.registered[min(self.registered)]
+        except (cv.error, ValueError, np.linalg.LinAlgError) as error:
+            self.get_logger().warning(str(error), throttle_duration_sec=5.0)
+
     def present(self) -> None:
         if not self.images:
             return
@@ -200,46 +241,23 @@ class TrainObserver(Node):
             .reshape(image.height, image.width, 3)
         )
         frame: np.ndarray = pixels if image.encoding == "bgr8" else pixels[:, :, ::-1]
-        tags: AprilTagDetectionArray | None = self.tags.pop(t, None)
-        info: CameraInfo | None = self.info.pop(t, None)
-        quads: dict[int, np.ndarray] = {}
-        if tags is not None and tags.header.frame_id == image.header.frame_id:
-            # AprilTag uses pixel edges instead of centers as its origin
-            quads = {
-                d.id: np.array([(c.x, c.y) for c in d.corners]) - 0.5
-                for d in tags.detections
-                if d.family == "tag36h11"
-                and d.hamming <= 2
-                and 0 <= d.id < len(self.rig.tags)
-            }
+        view: View | None = self.registered.pop(t, None)
         offset: np.ndarray = np.zeros(2)
-        camera: np.ndarray | None = None
-        k: np.ndarray | None = None
         fix: Fix | None = None
-        if (
-            info is not None
-            and info.header.frame_id == image.header.frame_id
-            and (info.width, info.height) == (image.width, image.height)
-        ):
-            try:
-                k = np.asarray(info.k).reshape(3, 3)
-                camera = camera_pose(self.rig.tags, quads, k)
-                if camera is not None:
-                    self.camera_observation(image.header, camera)
-                    view: View = View(camera @ self.track.world, k)
-                    now: int = self.get_clock().now().nanoseconds
-                    auxiliary = self.gate.sample("station", t, now) or self.gate.sample(
-                        "hallway", t, now
-                    )
-                    if auxiliary is not None:
-                        located = self.panels.confirm(frame, view, auxiliary[1])
-                        if located is not None:
-                            fix, offset = located
-                    if fix is not None:
+        if view is not None and (image.width, image.height) == (1920, 1080):
+            now: int = self.get_clock().now().nanoseconds
+            auxiliary = self.gate.sample("station", t, now) or self.gate.sample(
+                "hallway", t, now
+            )
+            if auxiliary is not None:
+                try:
+                    located = self.panels.confirm(frame, view, auxiliary[1])
+                    if located is not None:
+                        fix, offset = located
                         fix = self.flow["falcon"].update(t, frame, view, fix)
-            except (cv.error, ValueError, np.linalg.LinAlgError) as error:
-                self.get_logger().warning(str(error), throttle_duration_sec=5.0)
-                fix = None
+                except (cv.error, ValueError, np.linalg.LinAlgError) as error:
+                    self.get_logger().warning(str(error), throttle_duration_sec=5.0)
+                    fix = None
         self.record("falcon", t, fix)
         self.output(image.header, t, offset)
 

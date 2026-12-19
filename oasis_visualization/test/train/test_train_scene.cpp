@@ -19,6 +19,7 @@ State Observation(double t, double s)
 {
   State fix;
   fix.time = t;
+  fix.observedNs = static_cast<int64_t>(t * 1e9);
   fix.mean[0] = s;
   fix.views = 6;
   fix.cov = {.0001, 0, 0, -1};
@@ -40,6 +41,42 @@ TEST(TrainScene, RouteAndPose)
   EXPECT_GT(out.boxcar.covariance[0], out.boxcar_j1.covariance[0]);
   EXPECT_NEAR(out.tags[0].pose.position.x, 0, .001);
   EXPECT_LT(cv::norm(Transform(out.boxcar).translation() - scene.world.translation()), .00001);
+}
+
+TEST(TrainScene, SurveyClosesAndCarriesWorldUncertainty)
+{
+  Scene scene(SurveyPath());
+  const auto survey = RailSurvey(scene);
+  ASSERT_EQ(survey.header.frame_id, "world");
+  EXPECT_EQ(survey.joints[1].center, survey.j1.pose.position);
+  EXPECT_EQ(survey.joints.front().center, survey.joints.back().center);
+  EXPECT_NEAR(survey.joints.back().distance_m, scene.Length(), 1e-8);
+  double previous = -1.;
+  for (const auto& joint : survey.joints)
+  {
+    EXPECT_GT(joint.distance_m, previous);
+    previous = joint.distance_m;
+    EXPECT_GT(joint.covariance[0], 0.);
+    EXPECT_GT(joint.covariance[4], 0.);
+    EXPECT_GT(joint.covariance[8], 0.);
+    const auto& v = joint.planar_tangent;
+    EXPECT_NEAR(cv::norm(cv::Vec3d(v.x, v.y, v.z)), 1., .05);
+  }
+}
+
+TEST(TrainFilter, PredictionPreservesOriginalExposureToTheNanosecond)
+{
+  Scene scene(SurveyPath());
+  Tracker filter(scene.Length());
+  State obs = Observation(1797609600., .128);
+  obs.observedNs += 23;
+  ASSERT_TRUE(filter.Correct(obs));
+  auto out = StaticScene(scene);
+  auto future = filter.At(obs.time + .1);
+  ASSERT_TRUE(future);
+  SetCar(out, scene, *future);
+  EXPECT_EQ(out.boxcar_observation.stamp.sec, 1797609600);
+  EXPECT_EQ(out.boxcar_observation.stamp.nanosec, 23u);
 }
 
 TEST(TrainFilter, HistoryIsCausalAndPredictionExpires)

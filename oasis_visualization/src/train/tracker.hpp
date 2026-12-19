@@ -26,7 +26,9 @@ struct Drive
 // A posterior or prediction along the surveyed loop, all units SI.
 struct State
 {
-  double time{}, observed{};
+  double time{};
+  // Preserve the exact source timestamp alongside floating point integration
+  int64_t observedNs{};
   cv::Vec2d mean{}; // Unwrapped distance followed by signed speed
   cv::Matx22d cov{};
   uint8_t views{};

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 #include <ament_index_cpp/get_package_share_path.hpp>
 #include <opencv2/core/quaternion.hpp>
@@ -58,7 +59,7 @@ Query::Response StaticScene(const Scene& scene)
   Query::Response reply;
   reply.header.frame_id = "world";
   // Survey marginal floors. Fixed angular mounting error is in radians.
-  reply.j1 = Distribution(scene.world, scene.Covariance(.128, true), .021);
+  reply.j1 = Distribution(scene.world, scene.Covariance(scene.Distance(1), true), .021);
   reply.checkerboard = Distribution(scene.board, cv::Matx33d::eye() * .0001, .02);
   reply.station = Distribution(scene.station, cv::Matx33d::eye() * .0004, .03);
   reply.hallway = Distribution(scene.world * scene.hallway.inv(),
@@ -78,6 +79,31 @@ Query::Response StaticScene(const Scene& scene)
     reply.tags[i] = Distribution(cv::Affine3d(rot, center), cov, i == 0 ? 0. : .025);
   }
   return reply;
+}
+
+Survey RailSurvey(const Scene& scene)
+{
+  Survey survey;
+  survey.header.frame_id = "world";
+  survey.j1 = StaticScene(scene).j1;
+  if (static_cast<size_t>(scene.JointCount()) != survey.joints.size())
+    throw std::runtime_error("Survey length does not match TrackSurvey");
+  for (int i = 0; i < scene.JointCount(); ++i)
+  {
+    auto& joint = survey.joints[i];
+    joint.distance_m = scene.Distance(i);
+    const auto center = scene.world * scene.Point(joint.distance_m);
+    joint.center.x = center[0];
+    joint.center.y = center[1];
+    joint.center.z = center[2];
+    const auto tangent = scene.world.rotation() * scene.Tangent(i);
+    joint.planar_tangent.x = tangent[0];
+    joint.planar_tangent.y = tangent[1];
+    joint.planar_tangent.z = tangent[2];
+    const auto cov = scene.Covariance(joint.distance_m, true);
+    std::copy_n(cov.val, 9, joint.covariance.begin());
+  }
+  return survey;
 }
 
 namespace
@@ -107,8 +133,7 @@ void SetCar(Query::Response& reply, const Scene& scene, const State& state)
 {
   reply.boxcar_valid = true;
   reply.boxcar_observation.frame_id = "track";
-  reply.boxcar_observation.stamp =
-      rclcpp::Time(static_cast<int64_t>(std::llround(state.observed * 1e9)));
+  reply.boxcar_observation.stamp = rclcpp::Time(state.observedNs);
   reply.boxcar = BodyPose(scene, state, true);
   reply.boxcar_j1 = BodyPose(scene, state, false);
   auto& estimate = reply.track;

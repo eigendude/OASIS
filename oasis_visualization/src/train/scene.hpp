@@ -24,6 +24,15 @@ class Scene
 public:
   explicit Scene(const std::string& file);
   double Length() const;
+  // Survey rows include the closing repeat of the first joint
+  int JointCount() const { return m_rails.rows; }
+  double Distance(int joint) const { return m_rails.at<double>(joint, 0); }
+  // Plan tangent in the J1 plane per metre of route distance
+  cv::Vec3d Tangent(int joint) const
+  {
+    const auto* row = m_rails.ptr<double>(joint);
+    return {row[4], row[5], 0};
+  }
   cv::Vec3d Point(double s) const;
   cv::Affine3d Pose(double s) const;
   cv::Matx33d Covariance(double s, bool inWorld) const;

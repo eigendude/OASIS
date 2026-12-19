@@ -66,8 +66,9 @@ explicit retrospective `--offline-detection`. It uses OpenCV defaults.
 
 Precision runs the native `train_renderer` component on the full HD
 Falcon rectification. The black margins belong to the calibrated
-projection. The observer pairs `image_rect_full`, its CameraInfo and
-`apriltags_full` by source stamp. The renderer keeps MediaPipe body,
+projection. The observer registers Falcon as soon as its
+CameraInfo and `apriltags_full` match by source stamp. Boxcar detection
+additionally requires `image_rect_full` from the same exposure. The renderer keeps MediaPipe body,
 face and hands in 2D. It uses the optical frame and a limited age for
 these overlays. The Train HUD
 reads `/oasis/falcon/hd/train_image/h265`. The original AprilTag and SD
@@ -173,6 +174,40 @@ The static survey file retains correlated tag-center errors. Angular
 and mounting floors are approximate. The camera model interpolates
 bracketing observations over short gaps and holds the last registration
 with growing uncertainty for up to 750 ms.
+
+A Python ROS node can create the client once and issue an asynchronous
+request on each image. Keep the executor free to deliver replies.
+
+```python
+from oasis_msgs.srv import SceneAt
+
+client = node.create_client(SceneAt, "/oasis/scene_at")
+
+def on_image(image):
+    if client.service_is_ready():
+        request = SceneAt.Request(exposure=image.header)
+        client.call_async(request).add_done_callback(on_scene)
+
+def on_scene(future):
+    scene = future.result()
+    if scene.boxcar_valid and scene.falcon_valid:
+        render_matching_frame(scene.header.stamp, scene)
+```
+
+Keep the frame queue bounded and discard late replies once the associated
+frame expires. A fixed camera only needs `boxcar_valid` to draw the car.
+For a forecast, set `exposure.stamp` to the desired future ROS time.
+The reply stamp denotes that query time, while `boxcar_observation.stamp`
+preserves the exact accepted measurement time.
+
+Subscribe once to `/oasis/track/survey` with reliable, transient-local QoS
+and depth 1 to receive `oasis_msgs/msg/TrackSurvey`, even after startup.
+The static survey is separate from the per-frame reply. Joint index 0
+through 78 gives distance in metres from J0, the WORLD contact midpoint,
+its row-major XYZ covariance in square metres and a plan tangent rotated
+into WORLD. J78 is the closing copy of J0. To interpolate, transform the
+centers and rotate the tangents into J1, use cubic Hermite on X and Y
+and linearly interpolate Z. Adjacent joints have shared survey errors.
 
 The server retains eight seconds of corrections and timestamped drive
 inputs. Each request predicts from the latest correction at or before

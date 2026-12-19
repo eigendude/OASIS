@@ -58,7 +58,9 @@ public:
               std::abs(f.offset_v_px) > 20)
             return;
           State sample;
-          sample.time = rclcpp::Time(f.header.stamp).seconds();
+          const auto exposure = rclcpp::Time(f.header.stamp);
+          sample.time = exposure.seconds();
+          sample.observedNs = exposure.nanoseconds();
           sample.mean = {f.position_m, f.velocity_mps};
           sample.cov = cv::Matx22d(f.covariance.data());
           sample.views = f.cameras;
@@ -147,6 +149,12 @@ public:
     j1.transform.translation.z = m_map.j1.pose.position.z;
     j1.transform.rotation = m_map.j1.pose.orientation;
     m_static->publish(fixed);
+    // Send the 79 joint distributions once, including to late subscribers
+    m_survey = create_publisher<Survey>("/oasis/track/survey",
+                                        rclcpp::QoS(1).transient_local().reliable());
+    auto survey = RailSurvey(m_scene);
+    survey.header.stamp = j1.header.stamp;
+    m_survey->publish(survey);
     m_clock = create_wall_timer(33ms, [this] { Publish(); });
   }
 
@@ -260,6 +268,7 @@ private:
   rclcpp::Publisher<Twist>::SharedPtr m_velocity;
   rclcpp::Publisher<Estimate>::SharedPtr m_track;
   rclcpp::Publisher<TF>::SharedPtr m_tf, m_static;
+  rclcpp::Publisher<Survey>::SharedPtr m_survey;
   rclcpp::TimerBase::SharedPtr m_clock;
 };
 } // namespace oasis_visualization

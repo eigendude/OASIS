@@ -117,7 +117,6 @@ bool Tracker::Correct(const State& obs)
       (!m_history.empty() && obs.time <= m_history.back().time))
     return false;
   State s = obs;
-  s.observed = obs.time;
   const bool speed = obs.cov(1, 1) > 0 && std::isfinite(obs.cov(1, 1)) && std::abs(obs.mean[1]) < 4;
   s.mean[1] = speed ? obs.mean[1] : 0.;
   s.cov = cv::Matx22d(std::max(1e-6, obs.cov(0, 0)), 0., 0.,

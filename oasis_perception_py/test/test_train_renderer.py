@@ -196,6 +196,46 @@ def test_ros_gate_blocks_broadcast_on_loss() -> None:
             renderer.destroy_node()
 
 
+def test_register_camera_before_hd_image_and_only_on_matching_stamp() -> None:
+    from unittest.mock import patch
+
+    import rclpy
+    from apriltag_msgs.msg import AprilTagDetectionArray
+    from oasis_perception.nodes import train_observer as node
+    from sensor_msgs.msg import CameraInfo
+
+    share: Path = Path(__file__).parents[1]
+    with patch.object(
+        node, "get_package_share_directory", return_value=str(share)
+    ), rclpy.init(args=[]):
+        observer: node.TrainObserver = node.TrainObserver()
+        try:
+            info: CameraInfo = CameraInfo(width=1920, height=1080)
+            info.header.frame_id = "camera_link"
+            info.header.stamp.sec = 3
+            info.header.stamp.nanosec = 42
+            tags: AprilTagDetectionArray = AprilTagDetectionArray()
+            tags.header.frame_id = "camera_link"
+            tags.header.stamp.sec = 3
+            with patch.object(
+                node, "camera_pose", return_value=np.eye(4)
+            ), patch.object(observer.cameras, "publish") as emit:
+                observer.registration_input(tags)
+                observer.registration_input(info)
+                emit.assert_not_called()
+                pair: AprilTagDetectionArray = AprilTagDetectionArray(
+                    header=info.header
+                )
+                observer.registration_input(pair)
+                observer.registration_input(info)
+                emit.assert_called_once()
+                assert emit.call_args.args[0].header.stamp == info.header.stamp
+                assert not observer.images
+                assert 3_000_000_042 in observer.registered
+        finally:
+            observer.destroy_node()
+
+
 def test_delayed_falcon_rejects_stale_partner_and_conflicting_third() -> None:
     gate: Consensus = Consensus(track())
     sample: Fix = Fix(128, 1)
