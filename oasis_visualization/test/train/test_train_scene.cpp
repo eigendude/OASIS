@@ -279,7 +279,17 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
   station.Draw(partial, nullptr, nullptr, 3., {corners.begin(), corners.end() - 1});
   EXPECT_EQ(cv::norm(partial, expected, cv::NORM_INF), 0);
   cv::drawChessboardCorners(expected, {8, 6}, corners, true);
-  EXPECT_EQ(cv::norm(complete, expected, cv::NORM_INF), 0);
+  // Between the first two markers, the native line is thin. Each of
+  // the six rows should keep its center color on both adjacent pixels.
+  for (int y = 72; y <= 212; y += 28)
+  {
+    const auto color = expected.at<cv::Vec3b>(y, 205);
+    for (int offset = -1; offset <= 1; ++offset)
+      EXPECT_LT(cv::norm(complete.at<cv::Vec3b>(y + offset, 205), color, cv::NORM_INF), 32.);
+    EXPECT_EQ(complete.at<cv::Vec3b>(y + 5, 205), partial.at<cv::Vec3b>(y + 5, 205));
+  }
+  EXPECT_GT(cv::norm(complete, partial, cv::NORM_L1),
+            1.5 * cv::norm(expected, partial, cv::NORM_L1));
   EXPECT_GT(cv::norm(complete, partial, cv::NORM_INF), 150);
 }
 

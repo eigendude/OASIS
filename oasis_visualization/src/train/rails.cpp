@@ -183,6 +183,26 @@ cv::Vec3d Vertex(int x, int y)
 {
   return {(x - cols * .5) * pitch, (rows * .5 - y) * pitch, 0};
 }
+
+// OpenCV fixes the stroke at one pixel. Expand it one pixel on each
+// side before the HUD or the projected print is downsampled. Drawing
+// the original last keeps the measured centers and row colors intact.
+void DrawBoldCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
+{
+  const cv::Size pattern(cols - 1, rows - 1);
+  if (corners.size() != pattern.area())
+    return;
+
+  std::vector<cv::Point2f> shifted(corners.size());
+  for (const cv::Point2f delta :
+       {cv::Point2f(-1, 0), cv::Point2f(1, 0), cv::Point2f(0, -1), cv::Point2f(0, 1)})
+  {
+    std::transform(corners.begin(), corners.end(), shifted.begin(),
+                   [delta](const auto& p) { return p + delta; });
+    cv::drawChessboardCorners(image, pattern, shifted, true);
+  }
+  cv::drawChessboardCorners(image, pattern, corners, true);
+}
 } // namespace
 
 void DrawStationBoard(cv::Mat& image,
@@ -208,8 +228,7 @@ void DrawStationBoard(cv::Mat& image,
   const std::vector<cv::Point> edge = {grid.front(), grid[cols], grid.back(),
                                        grid[rows * (cols + 1)]};
   cv::polylines(image, edge, true, {208, 224, 64}, 2, cv::LINE_AA);
-  if (corners.size() == (cols - 1) * (rows - 1))
-    cv::drawChessboardCorners(image, {cols - 1, rows - 1}, corners, true);
+  DrawBoldCorners(image, corners);
 }
 
 void DrawProjectedBoard(cv::Mat& image,
@@ -242,7 +261,7 @@ void DrawProjectedBoard(cv::Mat& image,
 
   // Render the OpenCV marks in the plane of the print. Applying a full
   // camera-pixel radius to the tiny foreshortened squares hides the grid.
-  constexpr int cell = 12;
+  constexpr int cell = 16;
   static const cv::Mat print = []
   {
     cv::Mat texture(rows * cell, cols * cell, CV_8UC3, cv::Scalar::all(12));
@@ -268,7 +287,7 @@ void DrawProjectedBoard(cv::Mat& image,
                           (rows * .5 - hit[1] / pitch) * cell - .5);
     }
     texture = print.clone();
-    cv::drawChessboardCorners(texture, {cols - 1, rows - 1}, measured, true);
+    DrawBoldCorners(texture, measured);
   }
   // Supersample just the visible tile at small projected sizes.
   const int scale = bounds.area() < 40000 ? 3 : 1;
