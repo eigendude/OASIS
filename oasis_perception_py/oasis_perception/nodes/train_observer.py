@@ -75,6 +75,13 @@ class TrainObserver(Node):
         self.registered: dict[int, View] = {}
         self.last_camera: int = 0
         self.last: int = 0
+        self.hallway: dict[int, PoseWithCovarianceStamped] = {}
+        self.create_subscription(
+            PoseWithCovarianceStamped,
+            "/oasis/hallway/optical_pose",
+            partial(self.input_frame, "hallway"),
+            qos_profile_sensor_data,
+        )
         self.calibration: dict[str, dict[int, CameraInfo]] = {}
         self.frames: dict[str, dict[int, CompressedImage]] = {}
         for name, topic in (
@@ -121,7 +128,11 @@ class TrainObserver(Node):
         )
         self.create_timer(0.01, self.present)
 
-    def input_frame(self, name: str, message: CameraInfo | CompressedImage) -> None:
+    def input_frame(
+        self,
+        name: str,
+        message: CameraInfo | CompressedImage | PoseWithCovarianceStamped,
+    ) -> None:
         t: int = stamp(message)
         if t <= self.gate.latest.get(name, 0):
             return
@@ -129,14 +140,57 @@ class TrainObserver(Node):
         infos: dict[int, CameraInfo] = self.calibration[name]
         if isinstance(message, CameraInfo):
             remember(infos, message)
+        elif isinstance(message, PoseWithCovarianceStamped):
+            if message.header.frame_id != "world":
+                return
+            remember(self.hallway, message)
         else:
             remember(frames, message)
-        if t not in frames or t not in infos:
+        if (
+            t not in frames
+            or t not in infos
+            or (name == "hallway" and t not in self.hallway)
+        ):
             return
         frame: CompressedImage = frames.pop(t)
         info: CameraInfo = infos.pop(t)
         station: bool = name == "station"
-        view: View = self.station if station else self.panels.hall
+        view: View = self.station
+        if not station:
+            # Rectified mono corners and raw color share an optical frame
+            # and timestamp. Raw lens distortion belongs only in the scan.
+            pose = self.hallway.pop(t).pose.pose
+            q = pose.orientation
+            point = pose.position
+            quat: np.ndarray = np.array([q.x, q.y, q.z, q.w])
+            if not np.isclose(quat @ quat, 1.0):
+                self.record(name, t, None)
+                return
+            world: np.ndarray = np.eye(4)
+            world[:3, :3] = np.eye(3) + 2 * np.array(
+                [
+                    [
+                        -q.y * q.y - q.z * q.z,
+                        q.x * q.y - q.w * q.z,
+                        q.x * q.z + q.w * q.y,
+                    ],
+                    [
+                        q.x * q.y + q.w * q.z,
+                        -q.x * q.x - q.z * q.z,
+                        q.y * q.z - q.w * q.x,
+                    ],
+                    [
+                        q.x * q.z - q.w * q.y,
+                        q.y * q.z + q.w * q.x,
+                        -q.x * q.x - q.y * q.y,
+                    ],
+                ]
+            )
+            world[:3, 3] = np.array([point.x, point.y, point.z]) * 1000
+            if not np.isfinite(world).all():
+                self.record(name, t, None)
+                return
+            view = self.panels.register_hallway(np.linalg.inv(world) @ self.track.world)
         shape: tuple[int, int] = (480, 640) if station else (1080, 1920)
         frame_id: str = "camera" if station else "kinect2_rgb_optical_frame"
         fix: Fix | None = None

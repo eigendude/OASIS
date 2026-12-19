@@ -16,6 +16,8 @@ std_msgs/Header header
 geometry_msgs/PoseWithCovariance j1
 geometry_msgs/PoseWithCovariance checkerboard
 geometry_msgs/PoseWithCovariance station
+bool hallway_valid
+std_msgs/Header hallway_observation
 geometry_msgs/PoseWithCovariance hallway
 # Indexed by tag36h11 ID, +X right and +Y up the print.
 geometry_msgs/PoseWithCovariance[10] tags

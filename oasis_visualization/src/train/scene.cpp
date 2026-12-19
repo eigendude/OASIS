@@ -29,16 +29,22 @@ Scene::Scene(const std::string& file)
   fs["local_cov"] >> m_localCov;
   fs["world"] >> world.matrix;
   fs["station"] >> station.matrix;
+  fs["station_k"] >> stationK;
+  fs["station_d"] >> stationD;
+  if (stationD.type() != CV_64F || stationD.size() != cv::Size(5, 1))
+    throw std::runtime_error("Invalid Station distortion");
   fs["board"] >> board.matrix;
   fs["hallway"] >> hallway.matrix;
   fs["falcon_k"] >> falconK;
   fs["hallway_k"] >> hallwayK;
   fs["tags"] >> tags;
+  fs["hallway_tags"] >> hallwayTags;
   fs["tag_cov"] >> tagCov;
   fs["faces"] >> faces;
   fs["vertices"] >> vertices;
   if (m_rails.size() != cv::Size(6, 79) || m_rails.type() != CV_64F ||
       m_worldCov.size() != cv::Size(9, 79) || m_localCov.size() != m_worldCov.size() ||
+      hallwayTags.type() != CV_64F || hallwayTags.size() != tags.size() ||
       tags.size() != cv::Size(3, 40) || tagCov.size() != cv::Size(30, 30) || faces.cols != 4 ||
       vertices.cols != 3 || cv::sum(faces.col(0))[0] != vertices.rows || !cv::checkRange(m_rails) ||
       Length() <= 0)

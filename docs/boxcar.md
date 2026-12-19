@@ -68,8 +68,8 @@ Precision runs the native `train_renderer` component on the full HD
 Falcon rectification. The black margins belong to the calibrated
 projection. The observer registers Falcon as soon as its
 CameraInfo and `apriltags_full` match by source stamp. Boxcar detection
-additionally requires `image_rect_full` from the same exposure. The renderer keeps MediaPipe body,
-face and hands in 2D. It uses the optical frame and a limited age for
+additionally requires `image_rect_full` from the same exposure. The
+renderer keeps MediaPipe body, face and hands in 2D. It uses the optical frame and a limited age for
 these overlays. The Train HUD
 reads `/oasis/falcon/hd/train_image/h265`. The original AprilTag and SD
 pose views remain independently available.
@@ -120,13 +120,28 @@ the supplied construction details.
 
 `world` anchors J1 at the measured rear wheel position and fits the
 track orientation to Falcon rail and car landmarks. `hallway` maps
-local coordinates into the raw Cinder optical frame. `hallway_k` and
+local coordinates into the reference Cinder optical frame. `hallway_k` and
 `hallway_d` describe that 1920 by 1080 camera. `covariance` stores
 one 3 by 3 world covariance per joint in square mm. The survey uses
 49 Hallway and 20 Falcon rail centers plus the J1 calibration. Its
 Gaussian model conditions joint play and length error on closure and
 the projected rails. Absolute uncertainty includes shared registration
 and angle errors. Nearby joint errors are correlated.
+
+Cinder's HallwayRegistration component fits the optical pose to rectified
+HD AprilTag corners. It requires two prints spanning at least 240 pixels
+or three agreeing prints when more are available. It rejects entire prints
+with a corner residual above 3 pixels. The pose is retained for subpixel
+changes. `config/hallway_corners.json` holds median rectified corners from
+84 exposures at the reference mount, in pixel-center coordinates. The
+exporter uses the PnP depths to tie the measured rays to the rail fit.
+These local projection corrections leave the WORLD survey unchanged.
+
+Precision matches `/oasis/hallway/optical_pose`, raw color and calibration
+by exact exposure before using a Hallway observation. When the camera moves
+it reprojects the 3D panel samples along the whole 9.91 m loop into the
+distorted color grid. The Viridis renderer uses the rectified pinhole grid.
+A missing camera fix cannot initiate a new Hallway detection.
 
 Hallway searches the full loop for the upper and lower yellow walls
 and the dark stripe. Station independently searches its short straight.
@@ -166,8 +181,8 @@ A client of `/oasis/scene_at` sends an `oasis_msgs/srv/SceneAt`
 request with `exposure.stamp` set to the image's source time on the
 shared ROS clock. Copy the image header into `exposure`. The reply
 uses the requested stamp and WORLD coordinates, except for the
-explicit J1 pose and scalar track state. Check `falcon_valid` and
-`boxcar_valid` before reading their dynamic poses. The respective
+explicit J1 pose and scalar track state. Check `hallway_valid`,
+`falcon_valid` and `boxcar_valid` before reading dynamic poses. The respective
 observation headers report the last contributing observation. Fixed
 camera, checkerboard, J1 and tag poses include marginal covariances.
 The static survey file retains correlated tag-center errors. Angular
@@ -216,13 +231,20 @@ expires after two seconds without a correction or earlier if position
 sigma exceeds 180 mm. Inspect observation age even on a valid result.
 Use this estimate for visualization only.
 
-Precision and Cinder each request the scene at the image timestamp from
-their native `ImageAnnotator` worker. Replies have a 40 ms deadline.
-Falcon renders on the full rectified image. Cinder renders on the
-registered HD Viridis depth grid. Both use the same mesh, with tag
-corners retained on the fixed Kinect and reprojected through Falcon's
-camera when a known tag drops out. The local renderer does not integrate
-train motion.
+Precision, Cinder and MegaPegasus query the scene from native image
+workers with a 40 ms deadline. The shared renderer draws the rails and
+sleepers first. The brighter car uses an opaque turquoise rim formed by
+a four-pixel dilation of its silhouette. The visual model assumes 40 mm
+between rail centers and four 64 mm sleepers per track piece. A missing
+tag is reprojected with the camera pose for that exposure.
+
+Station uses its own lens distortion and surveyed side-view transform.
+The inset defaults to `/oasis/station/sd/train_image`. Select the Station
+inset to toggle Kodi's `OasisStationMono` and view the original
+`/oasis/station/sd/checkerboard_image`. Color mode draws the checkerboard
+from matching full detections or detects its exposed top rows locally
+when the parked car masks the bottom. This fallback only affects display.
+It does not publish detections, register tags or run pose inference.
 
 MegaPegasus publishes WORLD PoseStamped on `/oasis/boxcar/pose`, TF
 from world to J1 and boxcar/base_link, and a J1-relative pose with

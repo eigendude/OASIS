@@ -21,12 +21,6 @@ namespace OASIS::TRAIN
 {
 namespace
 {
-cv::Point2d Project(const cv::Matx33d& k, const cv::Vec3d& xyz)
-{
-  const auto p = k * xyz;
-  return {p[0] / p[2], p[1] / p[2]};
-}
-
 double Distance(const Quad& a, const Quad& b)
 {
   double distance = 0;
@@ -39,37 +33,38 @@ double Distance(const Quad& a, const Quad& b)
 void Overlay::Draw(cv::Mat& image,
                    const Query::Response* reply,
                    const apriltag_msgs::msg::AprilTagDetectionArray* tags,
-                   double time)
+                   double time,
+                   const std::vector<cv::Point2f>& board)
 {
+  if (m_view == View::Station)
+  {
+    if (image.cols != 640 || image.rows != 480)
+      return;
+    const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
+    const auto camera = m_scene.station.inv();
+    DrawBoard(image, board);
+    m_rails.Draw(image, camera * m_scene.world, lens);
+    if (reply && reply->boxcar_valid)
+      Mesh(image, camera * Transform(reply->boxcar), lens);
+    return;
+  }
+  const bool hallway = m_view == View::Hallway;
   if (image.cols != 1920 || image.rows != 1080)
     return;
   if (time < m_time || time - m_time > 3)
     m_landmarks = {};
   m_time = time;
-  const cv::Matx33d& k = m_hallway ? m_scene.hallwayK : m_scene.falconK;
-  const bool aligned = m_hallway || (reply && reply->falcon_valid);
+  const cv::Matx33d& k = hallway ? m_scene.hallwayK : m_scene.falconK;
+  const bool aligned = reply && (hallway ? reply->hallway_valid : reply->falcon_valid);
   cv::Affine3d camera;
-  if (m_hallway)
-    camera = m_scene.hallway * m_scene.world.inv();
-  else if (aligned)
-    camera = Transform(reply->falcon).inv();
+  if (aligned)
+    camera = Transform(hallway ? reply->hallway : reply->falcon).inv();
+  const auto& corners = hallway ? m_scene.hallwayTags : m_scene.tags;
 
-  if (aligned && reply && reply->boxcar_valid)
-  {
-    cv::Matx33d adjusted = k;
-    if (!m_hallway && (reply->track.cameras & Estimate::FALCON))
-    {
-      // A per-frame registration residual is not part of the world pose.
-      // Fade it out over a short visual outage as the camera may move.
-      const double age = time - rclcpp::Time(reply->boxcar_observation.stamp).seconds();
-      const double gain = std::clamp(1. - std::max(0., age - .15) / .30, 0., 1.);
-      adjusted(0, 2) += gain * reply->track.offset_u_px;
-      adjusted(1, 2) += gain * reply->track.offset_v_px;
-    }
-    Mesh(image, camera * Transform(reply->boxcar), adjusted);
-  }
+  if (aligned)
+    m_rails.Draw(image, camera * m_scene.world, Lens{k});
 
-  std::array<std::optional<Quad>, 10> measured;
+  Corners measured;
   if (tags)
   {
     for (const auto& d : tags->detections)
@@ -88,21 +83,20 @@ void Overlay::Draw(cv::Mat& image,
     auto& landmark = m_landmarks[i];
     if (!landmark.visible && !measured[i])
       continue;
-    // The fixed Kinect can retain corners on its native registered grid.
-    // A moving camera always reprojects the landmark at the exposure.
+    // Reproject a missing print with the optical pose at this exposure
     Quad projected{};
-    bool projectable = aligned && !m_hallway;
+    bool projectable = aligned;
     if (projectable)
     {
       for (int j = 0; j < 4; ++j)
       {
-        const auto xyz = camera * cv::Vec3d(m_scene.tags.ptr<double>(4 * i + j));
+        const auto xyz = camera * cv::Vec3d(corners.ptr<double>(4 * i + j));
         if (xyz[2] < .05)
         {
           projectable = false;
           break;
         }
-        projected[j] = Project(k, xyz);
+        projected[j] = Lens{k}.Project(xyz);
       }
     }
     if (measured[i])
@@ -111,7 +105,7 @@ void Overlay::Draw(cv::Mat& image,
       // Reset the pixel filter on large real motion, otherwise apply a
       // scalar Kalman update to the per-corner survey residuals.
       const bool reset = !landmark.visible || Distance(z, landmark.last) > 3;
-      const double prior = landmark.variance + (m_hallway ? .002 : .08);
+      const double prior = landmark.variance + (hallway ? .002 : .08);
       const double gain = reset ? 1. : prior / (prior + .36);
       landmark.variance = reset ? .36 : (1 - gain) * prior;
       for (int j = 0; j < 4; ++j)
@@ -123,7 +117,7 @@ void Overlay::Draw(cv::Mat& image,
       landmark.visible = true;
     }
     Quad draw = landmark.last;
-    if (!m_hallway && !measured[i])
+    if (!measured[i])
     {
       if (!projectable)
         continue;
@@ -132,9 +126,23 @@ void Overlay::Draw(cv::Mat& image,
     }
     APRILTAG::DrawCells(image, static_cast<int>(i), draw);
   }
+  if (aligned && reply && reply->boxcar_valid)
+  {
+    cv::Matx33d adjusted = k;
+    if (!hallway && (reply->track.cameras & Estimate::FALCON))
+    {
+      // A per-frame registration residual is not part of the world pose.
+      // Fade it out over a short visual outage as the camera may move.
+      const double age = time - rclcpp::Time(reply->boxcar_observation.stamp).seconds();
+      const double gain = std::clamp(1. - std::max(0., age - .15) / .30, 0., 1.);
+      adjusted(0, 2) += gain * reply->track.offset_u_px;
+      adjusted(1, 2) += gain * reply->track.offset_v_px;
+    }
+    Mesh(image, camera * Transform(reply->boxcar), Lens{adjusted});
+  }
 }
 
-void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const cv::Matx33d& k)
+void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const Lens& lens)
 {
   const auto origin = optical.translation();
   if (origin[2] < .15)
@@ -146,12 +154,19 @@ void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const cv::Matx33
   for (int i = 0; i < m_scene.vertices.rows; ++i)
   {
     const auto p = optical * cv::Vec3d(m_scene.vertices.ptr<double>(i));
-    if (p[2] < .05)
+    if (p[2] < .05 || std::abs(p[0]) > 3 * p[2] || std::abs(p[1]) > 3 * p[2])
       return;
     xyz.push_back(p);
-    uv.emplace_back(Project(k, p));
+    uv.emplace_back(lens.Project(p));
   }
-  const auto bounds = cv::boundingRect(uv) & cv::Rect(0, 0, image.cols, image.rows);
+  // Pad the tile so the entire four-pixel rim fits at 1080p
+  constexpr int radius = 4;
+  auto bounds = cv::boundingRect(uv);
+  bounds.x -= radius;
+  bounds.y -= radius;
+  bounds.width += 2 * radius;
+  bounds.height += 2 * radius;
+  bounds &= cv::Rect(0, 0, image.cols, image.rows);
   if (bounds.empty())
     return;
   for (auto& p : uv)
@@ -175,7 +190,8 @@ void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const cv::Matx33
       double z = 0;
       for (int j = 0; j < f[0]; ++j)
         z += xyz[start + j][2];
-      const double shade = std::clamp(.77 + n.dot(light), .48, 1.10);
+      // Lift the ambient floor while retaining side and roof shading
+      const double shade = std::clamp(1.02 + .65 * n.dot(light), .85, 1.26);
       faces.push_back(
           {start, f[0], z / f[0], cv::Scalar(f[1] * shade, f[2] * shade, f[3] * shade)});
     }
@@ -185,11 +201,21 @@ void Overlay::Mesh(cv::Mat& image, const cv::Affine3d& optical, const cv::Matx33
             [](const auto& a, const auto& b) { return a.depth > b.depth; });
   cv::Mat roi = image(bounds);
   cv::Mat layer = roi.clone();
+  cv::Mat silhouette = cv::Mat::zeros(bounds.size(), CV_8U);
   for (const auto& f : faces)
-    cv::fillConvexPoly(layer, uv.data() + f.start, f.count, f.color, cv::LINE_AA);
-  cv::addWeighted(layer, .62, roi, .38, 0, roi);
-  std::vector<cv::Point> outline;
-  cv::convexHull(uv, outline);
-  cv::polylines(roi, outline, true, {255, 245, 90}, 1, cv::LINE_AA);
+  {
+    const auto* points = uv.data() + f.start;
+    cv::fillConvexPoly(layer, points, f.count, f.color, cv::LINE_AA);
+    cv::fillConvexPoly(silhouette, points, f.count, 255);
+  }
+  // Dilate the exact mesh coverage, including recesses between wheels.
+  // Composite the brighter body over the video with a fully opaque rim.
+  static const cv::Mat brush =
+      cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * radius + 1, 2 * radius + 1});
+  cv::Mat rim;
+  cv::dilate(silhouette, rim, brush);
+  cv::subtract(rim, silhouette, rim);
+  cv::addWeighted(layer, .92, roi, .08, 0, roi);
+  roi.setTo(cv::Scalar(208, 224, 64), rim);
 }
 } // namespace OASIS::TRAIN

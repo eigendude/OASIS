@@ -398,6 +398,24 @@ def generate_launch_description() -> LaunchDescription:
             )
         )
 
+        composable_nodes.append(
+            ComposableNode(
+                namespace="/oasis/station/sd",
+                package="oasis_visualization",
+                plugin="oasis_visualization::ImageAnnotator",
+                name="station_renderer",
+                remappings=[("image", "image_raw")],
+                parameters=[
+                    {
+                        "scene_view": "station",
+                        "presentation_delay_ms": 67,
+                        "train_image.enable_pub_plugins": ["image_transport/raw"],
+                    }
+                ],
+                extra_arguments=[{"use_intra_process_comms": True}],
+            )
+        )
+
     # Hallway pipeline
     kinect: CameraConfig | None = None
     if ZONE_ID == CONFIG.KINECT_V2_ZONE_ID:
@@ -561,6 +579,15 @@ def generate_launch_description() -> LaunchDescription:
                 image_transport="raw",
                 estimate_pose=False,
                 intra_process=True,
+            )
+            composable_nodes.append(
+                ComposableNode(
+                    namespace=f"/oasis/{ZONE_ID}/hd",
+                    package="oasis_visualization",
+                    plugin="oasis_visualization::HallwayRegistration",
+                    name="hallway_registration",
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
             )
             composable_nodes.append(
                 ComposableNode(

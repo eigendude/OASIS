@@ -121,7 +121,7 @@ TEST(TrainFilter, SlipAndStaleCommands)
 
 TEST(TrainOverlay, StationaryTagRemainsAndInkIsUntouched)
 {
-  Overlay hallway(true);
+  Overlay hallway(Overlay::View::Hallway);
   cv::Mat pixels(1080, 1920, CV_8UC3, cv::Scalar(43, 42, 41));
   apriltag_msgs::msg::AprilTagDetectionArray tags;
   auto& tag = tags.detections.emplace_back();
@@ -132,13 +132,17 @@ TEST(TrainOverlay, StationaryTagRemainsAndInkIsUntouched)
     tag.corners[i].x = (i == 0 || i == 3) ? 64.5 : 144.5;
     tag.corners[i].y = i < 2 ? 144.5 : 64.5;
   }
-  hallway.Draw(pixels, nullptr, &tags, 1.);
+  Query::Response pose;
+  pose.hallway_valid = true;
+  pose.hallway =
+      Distribution(cv::Affine3d(cv::Matx33d::eye(), cv::Vec3d(0, 0, -2)), cv::Matx33d::zeros(), 0);
+  hallway.Draw(pixels, &pose, &tags, 1.);
   EXPECT_EQ(pixels.at<cv::Vec3b>(104, 68), cv::Vec3b(43, 42, 41));
   EXPECT_EQ(pixels.at<cv::Vec3b>(104, 62), cv::Vec3b(208, 224, 64));
   EXPECT_EQ(pixels.at<cv::Vec3b>(79, 79), cv::Vec3b(255, 255, 255));
   EXPECT_EQ(pixels.at<cv::Vec3b>(79, 99), cv::Vec3b(0, 0, 0));
   cv::Mat next(1080, 1920, CV_8UC3, cv::Scalar(43, 42, 41));
-  hallway.Draw(next, nullptr, nullptr, 1.5);
+  hallway.Draw(next, &pose, nullptr, 1.5);
   EXPECT_EQ(cv::norm(pixels, next, cv::NORM_INF), 0.);
 }
 
@@ -147,15 +151,78 @@ TEST(TrainOverlay, HallwayRendersOnlyValidCarOverDepth)
   Scene scene(SurveyPath());
   auto state = Observation(10, .128);
   auto reply = StaticScene(scene);
-  Overlay hallway(true);
+  Overlay hallway(Overlay::View::Hallway);
   cv::Mat pixels(1080, 1920, CV_8UC3, cv::Scalar(71, 44, 28));
   cv::Mat original = pixels.clone();
   hallway.Draw(pixels, &reply, nullptr, 10.);
   EXPECT_EQ(cv::norm(pixels, original, cv::NORM_INF), 0.);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  hallway.Draw(pixels, &reply, nullptr, 10.);
+  EXPECT_GT(cv::norm(pixels, original, cv::NORM_INF), 0.);
+  original = pixels.clone();
+  pixels.setTo(cv::Scalar(71, 44, 28));
   SetCar(reply, scene, state);
   hallway.Draw(pixels, &reply, nullptr, 10.);
   const cv::Rect car(1520, 440, 95, 95);
   EXPECT_GT(cv::norm(pixels(car), original(car), cv::NORM_INF), 50.);
   original(car).copyTo(pixels(car));
   EXPECT_EQ(cv::norm(pixels, original, cv::NORM_INF), 0.);
+}
+
+TEST(TrainScene, HallwayTracksARelocatedCameraWithoutWorldPrint)
+{
+  Scene scene(SurveyPath());
+  const auto initial = scene.hallway * scene.world.inv();
+  const cv::Affine3d motion(cv::Vec3d(.03, -.055, .04), cv::Vec3d(.125, -.04, .035));
+  const auto moved = motion * initial;
+  Corners detections;
+  for (int id : {1, 5, 8, 9})
+  {
+    auto& quad = detections[id].emplace();
+    for (int j = 0; j < 4; ++j)
+      quad[j] = Lens{scene.hallwayK}.Project(moved *
+                                             cv::Vec3d(scene.hallwayTags.ptr<double>(id * 4 + j)));
+  }
+  auto pose = RegisterHallway(scene, detections, initial);
+  ASSERT_TRUE(pose);
+  EXPECT_LT(cv::norm(pose->matrix - moved.matrix), 1e-5);
+  for (auto& p : *detections[9])
+    p.x += 85;
+  pose = RegisterHallway(scene, detections, initial);
+  ASSERT_TRUE(pose);
+  EXPECT_LT(cv::norm(pose->matrix - moved.matrix), 1e-5);
+  detections[9].reset();
+  detections[8].reset();
+  EXPECT_TRUE(RegisterHallway(scene, detections, initial));
+  detections[5].reset();
+  EXPECT_FALSE(RegisterHallway(scene, detections, initial));
+}
+
+TEST(TrainOverlay, StationDrawsCellsAndRailsBelowBrightOutlinedCar)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  Overlay station(Overlay::View::Station);
+  const cv::Scalar background(24, 24, 24);
+  cv::Mat empty(480, 640, CV_8UC3, background);
+  cv::Mat rails = empty.clone();
+  std::vector<cv::Point2f> corners;
+  for (int y = 1; y < 7; ++y)
+    for (int x = 1; x < 9; ++x)
+      corners.emplace_back(150 + 30 * x, 24 + 30 * y);
+  station.Draw(rails, &reply, nullptr, 1., corners);
+  EXPECT_GT(rails.at<cv::Vec3b>(35, 195)[0], 120);
+  EXPECT_LT(rails.at<cv::Vec3b>(35, 165)[0], 30);
+  EXPECT_GT(cv::norm(rails.rowRange(350, 450), empty.rowRange(350, 450), cv::NORM_INF), 90);
+  auto car = empty.clone();
+  SetCar(reply, scene, Observation(1, .128));
+  station.Draw(car, &reply, nullptr, 1., corners);
+  cv::Mat mask;
+  const auto rim = cv::Scalar(208, 224, 64);
+  cv::inRange(car, rim, rim, mask);
+  EXPECT_GT(cv::countNonZero(mask.rowRange(255, 460)), 1200);
+  cv::inRange(car, cv::Scalar(0, 140, 190), cv::Scalar(65, 255, 255), mask);
+  EXPECT_GT(cv::countNonZero(mask), 10000);
+  EXPECT_GT(cv::norm(rails.rowRange(350, 450), car.rowRange(350, 450), cv::NORM_INF), 100);
 }

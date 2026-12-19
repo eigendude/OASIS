@@ -100,7 +100,7 @@ def evidence(image: np.ndarray, pixels: np.ndarray, span: np.ndarray) -> np.ndar
 
 
 class Panels:
-    """Search at one-stud spacing. Reuse Hallway's fixed projection."""
+    """Search at one-stud spacing. Reuse the grid until Hallway moves."""
 
     def __init__(self, track: Track, rig: Registration) -> None:
         self.track: Track = track
@@ -109,6 +109,13 @@ class Panels:
         self.poses: np.ndarray = track.poses(self.steps)
         self.hall: View = View(track.hallway, track.k, track.d)
         self.grid: tuple[np.ndarray, np.ndarray] = sampling_grid(self.hall, self.poses)
+
+    def register_hallway(self, camera: np.ndarray) -> View:
+        """Project every 3D candidate into the raw color frame for this exposure."""
+        if not np.array_equal(camera, self.hall.camera):
+            self.hall = View(camera, self.track.k, self.track.d)
+            self.grid = sampling_grid(self.hall, self.poses)
+        return self.hall
 
     def confirm(
         self, image: np.ndarray, view: View, hint: Fix

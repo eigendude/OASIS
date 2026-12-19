@@ -142,10 +142,17 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     scaler: Any
     rectifier: Any
     detector: Any
-    scaler, rectifier, detector, tracker = [
+    scaler, rectifier, detector, tracker, station = [
         get_composable_node_load_request(node, LaunchContext()) for node in nodes
     ]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
+    assert station.node_name == "station_renderer"
+    assert station.node_namespace == "/oasis/station/sd"
+    assert list(station.remap_rules) == ["image:=image_raw"]
+    assert any(
+        p.name == "scene_view" and p.value.string_value == "station"
+        for p in station.parameters
+    )
     assert tracker.plugin_name == "oasis_visualization::TrainTracker"
     assert params["image_transport"] == "h264"
     assert params["station.image_raw.h264.decoders.h264"] == "h264"

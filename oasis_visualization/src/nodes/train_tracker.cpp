@@ -34,6 +34,7 @@ using namespace std::chrono_literals;
 class TrainTracker final : public rclcpp::Node
 {
   using Camera = geometry_msgs::msg::PoseWithCovarianceStamped;
+  using History = std::deque<Camera::ConstSharedPtr>;
   using PoseStamped = geometry_msgs::msg::PoseStamped;
   using Twist = geometry_msgs::msg::TwistWithCovarianceStamped;
   using Imu = sensor_msgs::msg::Imu;
@@ -67,22 +68,12 @@ public:
           sample.offset = {f.offset_u_px, f.offset_v_px};
           m_filter.Correct(sample);
         });
-    m_camera = create_subscription<Camera>(
-        "/oasis/falcon/optical_pose", qos,
-        [this](Camera::ConstSharedPtr c)
-        {
-          if (c->header.frame_id != "world" || !Fresh(c->header))
-            return;
-          if (!m_cameras.empty() &&
-              rclcpp::Time(c->header.stamp) <= rclcpp::Time(m_cameras.back()->header.stamp))
-            return;
-          m_cameras.push_back(c);
-          while (m_cameras.size() > 256 ||
-                 rclcpp::Time(c->header.stamp).seconds() -
-                         rclcpp::Time(m_cameras.front()->header.stamp).seconds() >
-                     8)
-            m_cameras.pop_front();
-        });
+    m_camera = create_subscription<Camera>("/oasis/falcon/optical_pose", qos,
+                                           [this](Camera::ConstSharedPtr c)
+                                           { ObserveCamera(m_cameras, c); });
+    m_hallway = create_subscription<Camera>("/oasis/hallway/optical_pose", qos,
+                                            [this](Camera::ConstSharedPtr c)
+                                            { ObserveCamera(m_hallwayHistory, c); });
     for (size_t i = 0; i < 2; ++i)
     {
       m_power[i] = create_subscription<Meter>(
@@ -120,18 +111,20 @@ public:
           }
           m_filter.Input(d);
         });
-    m_service = create_service<Query>("/oasis/scene_at",
-                                      [this](const std::shared_ptr<Query::Request> request,
-                                             std::shared_ptr<Query::Response> reply)
-                                      {
-                                        *reply = m_map;
-                                        reply->header.stamp = request->exposure.stamp;
-                                        const double t =
-                                            rclcpp::Time(reply->header.stamp).seconds();
-                                        if (auto estimate = m_filter.At(t))
-                                          SetCar(*reply, m_scene, *estimate);
-                                        CameraAt(t, *reply);
-                                      });
+    m_service = create_service<Query>(
+        "/oasis/scene_at",
+        [this](const std::shared_ptr<Query::Request> request,
+               std::shared_ptr<Query::Response> reply)
+        {
+          *reply = m_map;
+          reply->header.stamp = request->exposure.stamp;
+          const double t = rclcpp::Time(reply->header.stamp).seconds();
+          if (auto estimate = m_filter.At(t))
+            SetCar(*reply, m_scene, *estimate);
+          reply->falcon_valid = CameraAt(m_cameras, t, reply->falcon, reply->falcon_observation);
+          reply->hallway_valid =
+              CameraAt(m_hallwayHistory, t, reply->hallway, reply->hallway_observation);
+        });
     m_world = create_publisher<PoseStamped>("/oasis/boxcar/pose", 3);
     m_local = create_publisher<Camera>("/oasis/boxcar/j1/pose", 3);
     m_imu = create_publisher<Imu>("/oasis/boxcar/ahrs/imu", 3);
@@ -165,23 +158,39 @@ private:
     return age >= -.05 && age <= .75;
   }
 
-  void CameraAt(double t, Query::Response& reply) const
+  void ObserveCamera(History& history, const Camera::ConstSharedPtr& c)
+  {
+    if (c->header.frame_id != "world" || !Fresh(c->header))
+      return;
+    const auto stamp = rclcpp::Time(c->header.stamp);
+    if (!history.empty() && stamp <= rclcpp::Time(history.back()->header.stamp))
+      return;
+    history.push_back(c);
+    // Retain eight seconds at the maximum supported 30 Hz camera rate
+    while (history.size() > 256 ||
+           stamp.seconds() - rclcpp::Time(history.front()->header.stamp).seconds() > 8)
+      history.pop_front();
+  }
+
+  bool CameraAt(const History& history,
+                double t,
+                Pose& pose,
+                std_msgs::msg::Header& observation) const
   {
     // Interpolate a bracketed mobile camera on SO(3). Outside a bracket
     // retain its last pose briefly with increasing uncertainty.
-    auto next = std::upper_bound(m_cameras.begin(), m_cameras.end(), t, [](double a, const auto& b)
+    auto next = std::upper_bound(history.begin(), history.end(), t, [](double a, const auto& b)
                                  { return a < rclcpp::Time(b->header.stamp).seconds(); });
-    if (next == m_cameras.begin())
-      return;
+    if (next == history.begin())
+      return false;
     const auto& a = **std::prev(next);
     const double dt = t - rclcpp::Time(a.header.stamp).seconds();
     if (dt > .75)
-      return;
-    reply.falcon_observation = a.header;
-    reply.falcon_valid = true;
-    reply.falcon = a.pose;
+      return false;
+    observation = a.header;
+    pose = a.pose;
     double age = dt;
-    if (dt > 0 && next != m_cameras.end())
+    if (dt > 0 && next != history.end())
     {
       const auto& b = **next;
       const double gap =
@@ -194,12 +203,13 @@ private:
         const auto omega = cv::Affine3d(from.rotation().t() * to.rotation()).rvec();
         const cv::Affine3d result(from.rotation() * cv::Affine3d(omega * u).rotation(),
                                   from.translation() * (1 - u) + to.translation() * u);
-        reply.falcon.pose = Distribution(result, cv::Matx33d::zeros(), 0).pose;
+        pose.pose = Distribution(result, cv::Matx33d::zeros(), 0).pose;
         age = std::min(dt, gap - dt);
       }
     }
     for (size_t i = 0; i < 6; ++i)
-      reply.falcon.covariance[7 * i] += std::pow(age * (i < 3 ? .20 : .35), 2);
+      pose.covariance[7 * i] += std::pow(age * (i < 3 ? .20 : .35), 2);
+    return true;
   }
 
   void Publish()
@@ -255,12 +265,12 @@ private:
   Scene m_scene;
   Query::Response m_map;
   Tracker m_filter;
-  std::deque<Camera::ConstSharedPtr> m_cameras;
+  History m_cameras, m_hallwayHistory;
   std::array<Meter::ConstSharedPtr, 2> m_meters;
   std::array<rclcpp::Subscription<Meter>::SharedPtr, 2> m_power;
   rclcpp::Subscription<Control>::SharedPtr m_controls;
   rclcpp::Subscription<Estimate>::SharedPtr m_fixes;
-  rclcpp::Subscription<Camera>::SharedPtr m_camera;
+  rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway;
   rclcpp::Service<Query>::SharedPtr m_service;
   rclcpp::Publisher<PoseStamped>::SharedPtr m_world;
   rclcpp::Publisher<Camera>::SharedPtr m_local;

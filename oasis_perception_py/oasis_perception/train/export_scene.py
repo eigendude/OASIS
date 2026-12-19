@@ -23,6 +23,30 @@ from .model import Face
 from .model import boxcar
 
 
+def hallway_landmarks(
+    config: Path, data: np.lib.npyio.NpzFile, tags: np.ndarray
+) -> np.ndarray:
+    """Tie rectified AprilTag rays to the extrinsic fitted to the rails, in mm."""
+    reference: dict[str, list] = json.loads(
+        (config / "hallway_corners.json").read_text()
+    )
+    ids: list[int] = [int(key) for key in reference]
+    pixels: np.ndarray = np.asarray(list(reference.values())).reshape(-1, 2)
+    k: np.ndarray = data["hallway_k"]
+    ok, r, t = cv.solvePnP(tags[ids].reshape(-1, 3), pixels, k, None)
+    if not ok:
+        raise ValueError("Unusable Hallway reference")
+    # Put the global survey in the reference optical frame. For the four
+    # visible prints use the measured rays and the fitted corner depths.
+    xyz: np.ndarray = tags @ cv.Rodrigues(r)[0].T + t.ravel()
+    rays: np.ndarray = np.c_[pixels, np.ones(len(pixels))] @ np.linalg.inv(k).T
+    xyz[ids] = rays.reshape(-1, 4, 3) * xyz[ids, :, 2:]
+    # The rail bundle adjusted the Hallway transform independently. Keep
+    # that registration and store these camera-specific landmarks in WORLD.
+    world: np.ndarray = data["world"] @ np.linalg.inv(data["hallway"])
+    return xyz.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3]
+
+
 def export(config: Path, surveys: Path, target: Path) -> None:
     """Convert the December 18 survey bundle into SI, retaining correlations."""
     tags: Path = surveys / "falcon-tag-survey/20261218-201145/survey.json"
@@ -63,14 +87,21 @@ def export(config: Path, surveys: Path, target: Path) -> None:
                 transform: np.ndarray = data[name]
                 transform[:3, 3] *= 0.001
                 fs.write(name, transform)
+            fs.write("station_k", rig["station_k"])
+            fs.write("station_d", rig["station_d"].reshape(1, 5))
+            # Preserve Station's measured side-view geometry after the rail fit
+            station: np.ndarray = data["world"] @ np.linalg.inv(rig["station"])
+            station[:3, 3] *= 0.001
+            fs.write("station", station)
             fs.write("hallway_k", data["hallway_k"])
+            fs.write(
+                "hallway_tags",
+                hallway_landmarks(config, data, rig["world_tags"]) * 0.001,
+            )
             fs.write("falcon_k", np.array(reg["rectified_falcon_intrinsics"]))
             fs.write("tags", rig["world_tags"].reshape(-1, 3) * 0.001)
             fs.write("tag_cov", centers * 1e-6)
-        for source, key in (
-            ("world_from_station_camera", "station"),
-            ("board_to_world", "board"),
-        ):
+        for source, key in (("board_to_world", "board"),):
             fixed: np.ndarray = np.array(reg[source])
             fixed[:3, 3] *= 0.001
             fs.write(key, fixed)

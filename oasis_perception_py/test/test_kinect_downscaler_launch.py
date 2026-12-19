@@ -240,7 +240,7 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         "sd/image_ir_rect_crop",
         "sd/image_depth_rect_viridis_crop",
     }
-    assert len(requests) == 19
+    assert len(requests) == 20
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
         *{
             f"/oasis/hallway/{res}/rectify_hallway_{res}_image_{channel}"
@@ -251,6 +251,7 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         "/oasis/kinect2_bridge_hallway",
         "/oasis/apriltag_detector_hallway",
         "/oasis/hallway/hd/image_annotator",
+        "/oasis/hallway/hd/hallway_registration",
         "/oasis/hallway/resize_pose_color",
         "/oasis/hallway/sd/depth_pose_renderer",
         "/oasis/hallway/hd/depth_pose_renderer",

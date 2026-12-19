@@ -27,6 +27,7 @@
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
 #include <image_transport/image_transport.hpp>
+#include <oasis_msgs/msg/checkerboard_detection.hpp>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
 #include <opencv2/imgproc.hpp>
@@ -77,15 +78,17 @@ protected:
     const std::string view = declare_parameter<std::string>("scene_view", "");
     if (!view.empty())
     {
-      if (!includeTags || (view != "hallway" && view != "falcon"))
+      if (!includeTags || (view != "hallway" && view != "falcon" && view != "station"))
         throw std::invalid_argument("Unknown scene view");
       m_hallway = view == "hallway";
-      m_scene.emplace(m_hallway);
+      m_station = view == "station";
+      using View = OASIS::TRAIN::Overlay::View;
+      m_scene.emplace(m_station ? View::Station : m_hallway ? View::Hallway : View::Falcon);
       m_query = create_client<Query>("/oasis/scene_at");
     }
-    const std::string output = view == "falcon" ? "train_image"
-                               : includeTags    ? "annotated"
-                                                : "pose_image";
+    const std::string output = (view == "falcon" || m_station) ? "train_image"
+                               : includeTags                   ? "annotated"
+                                                               : "pose_image";
     m_output = image_transport::create_publisher(*this, output, rclcpp::QoS(1));
     m_demand = create_wall_timer(DEMAND_INTERVAL, [this] { UpdateSubscriptions(); });
     m_worker = std::thread([this] { RenderFrames(); });
@@ -104,6 +107,7 @@ public:
 
 private:
   using Query = OASIS::TRAIN::Query;
+  using Board = oasis_msgs::msg::CheckerboardDetection;
   using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
   using Image = sensor_msgs::msg::Image;
   using Combined = oasis_msgs::msg::CombinedPoseArray;
@@ -133,17 +137,35 @@ private:
         m_poses.reset();
         m_combined.reset();
         m_tags.reset();
+        m_board.reset();
         std::lock_guard lock(m_mutex);
         m_imagesByDeadline.clear();
         m_overlays.clear();
         m_detections.clear();
+        m_boards.clear();
         m_pending.reset();
       }
     }
     else if (!m_images)
     {
       const auto qos = rclcpp::QoS(1).best_effort();
-      if (m_includeTags)
+      if (m_station)
+      {
+        m_board = create_subscription<Board>(
+            "/oasis/station/checkerboard_detection", rclcpp::SensorDataQoS(),
+            [this](Board::ConstSharedPtr msg)
+            {
+              if (!msg->valid || !msg->found || msg->image_width != 640 ||
+                  msg->image_height != 480 || msg->pattern_width != 8 || msg->pattern_height != 6 ||
+                  msg->corners_xy.size() != 96)
+                return;
+              std::lock_guard lock(m_mutex);
+              m_boards.push_front(std::move(msg));
+              if (m_boards.size() > OVERLAY_HISTORY)
+                m_boards.pop_back();
+            });
+      }
+      else if (m_includeTags)
       {
         m_tags =
             create_subscription<Tags>("apriltags", qos,
@@ -157,8 +179,9 @@ private:
                                           m_detections.pop_back();
                                       });
       }
-      m_combined = create_subscription<Combined>(
-          "combined_pose", qos, [this](Combined::ConstSharedPtr msg) { SavePose(*msg); });
+      if (!m_station)
+        m_combined = create_subscription<Combined>(
+            "combined_pose", qos, [this](Combined::ConstSharedPtr msg) { SavePose(*msg); });
       m_images = create_subscription<Image>(
           "image", qos,
           [this](Image::UniquePtr image)
@@ -291,6 +314,7 @@ private:
       Image::UniquePtr image;
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
+      Board::ConstSharedPtr board;
       {
         std::unique_lock lock(m_mutex);
         m_ready.wait(lock, [this] { return m_stopping || !m_imagesByDeadline.empty(); });
@@ -312,6 +336,8 @@ private:
         } while (!m_imagesByDeadline.empty() && m_imagesByDeadline.front().due <= now);
         overlay = Closest(m_overlays, image->header, m_maxAge);
         tags = Closest(m_detections, image->header, MAX_TAG_AGE);
+        if (m_station)
+          board = Closest(m_boards, image->header, 0ms);
       }
 
       try
@@ -345,8 +371,12 @@ private:
           // different exposure. Kinect color and depth have separate clocks.
           if (!m_hallway && tags && tags->header.stamp != image->header.stamp)
             tags.reset();
+          std::vector<cv::Point2f> points;
+          if (board && board->header.stamp == image->header.stamp)
+            for (size_t i = 0; i < board->corners_xy.size(); i += 2)
+              points.emplace_back(board->corners_xy[i], board->corners_xy[i + 1]);
           m_scene->Draw(pixels, scene.get(), tags.get(),
-                        rclcpp::Time(image->header.stamp).seconds());
+                        rclcpp::Time(image->header.stamp).seconds(), points);
         }
         else if (tags)
         {
@@ -371,6 +401,9 @@ private:
   std::optional<OASIS::TRAIN::Overlay> m_scene;
   rclcpp::Client<Query>::SharedPtr m_query;
   bool m_hallway{false};
+  bool m_station{false};
+  rclcpp::Subscription<Board>::SharedPtr m_board;
+  std::deque<Board::ConstSharedPtr> m_boards;
   const bool m_includeTags;
   bool m_confirm{false};
   std::optional<std_msgs::msg::Header> m_pending;

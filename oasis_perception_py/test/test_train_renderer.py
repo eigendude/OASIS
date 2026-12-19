@@ -307,3 +307,29 @@ def test_tag_uses_only_data_cells_and_preserves_printed_frame() -> None:
     border: np.ndarray = (radius > 30) & (radius <= 40)
     np.testing.assert_array_equal(image[border], ink[border])
     np.testing.assert_array_equal(image[104, 62], TURQUOISE)
+
+
+def test_hallway_scan_follows_changed_optical_pose_in_raw_pixels() -> None:
+    rail: Track = track()
+    panels: Panels = Panels(rail, rig())
+    first: np.ndarray = panels.grid[0]
+    camera: np.ndarray = rail.hallway.copy()
+    camera[0, 3] += 170.0
+    camera[:3] = cv.Rodrigues(np.array([0.025, -0.085, 0.012]))[0] @ camera[:3]
+    view: View = panels.register_hallway(camera)
+    grid: np.ndarray = panels.grid[0]
+    assert np.median(np.abs(grid[:, :, :, 0] - first[:, :, :, 0])) > 20
+    assert view.d is not None
+    image: np.ndarray = np.zeros((1080, 1920, 3), np.uint8)
+    i: int = 110
+    for start, stop, color in (
+        (0, 3, (18, 200, 245)),
+        (3, 6, (0, 0, 0)),
+        (6, 9, (18, 200, 245)),
+    ):
+        for u, v in np.rint(grid[i, :, start:stop]).reshape(-1, 2).astype(int):
+            cv.circle(image, (int(u), int(v)), 2, color, -1)
+    found: Fix | None = panels.locate(image)
+    assert found is not None and abs(found.s - panels.steps[i]) < 45
+    panels.register_hallway(camera.copy())
+    assert panels.grid[0] is grid

@@ -62,8 +62,6 @@ Query::Response StaticScene(const Scene& scene)
   reply.j1 = Distribution(scene.world, scene.Covariance(scene.Distance(1), true), .021);
   reply.checkerboard = Distribution(scene.board, cv::Matx33d::eye() * .0001, .02);
   reply.station = Distribution(scene.station, cv::Matx33d::eye() * .0004, .03);
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(),
-                               cv::Matx33d(.0033, 0, 0, 0, .0027, 0, 0, 0, .0019), .025);
   for (int i = 0; i < scene.tags.rows / 4; ++i)
   {
     const auto row = [&](int n) { return cv::Vec3d(scene.tags.ptr<double>(i * 4 + n)); };

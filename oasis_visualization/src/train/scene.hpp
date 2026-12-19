@@ -40,8 +40,10 @@ public:
   cv::Affine3d world; // WORLD from J1
   cv::Affine3d hallway; // Rectified Hallway optical frame from J1
   cv::Affine3d board, station; // Fixed checkerboard and Station in WORLD
-  cv::Matx33d hallwayK, falconK;
+  cv::Matx33d hallwayK, falconK, stationK;
+  cv::Mat stationD;
   cv::Mat tags, tagCov; // Four XYZ corners per ID and joint center covariance
+  cv::Mat hallwayTags; // WORLD corners tied to the Hallway rail survey
   cv::Mat faces, vertices; // Vertex count and BGR per face, followed by XYZ rows
 private:
   int Segment(double& s) const;

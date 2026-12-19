@@ -41,7 +41,7 @@ find_package(std_msgs REQUIRED)
 find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
-add_library(train_scene STATIC src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp)
+add_library(train_scene STATIC src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/registration.cpp)
 set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(train_scene PUBLIC cxx_std_20)
 target_include_directories(train_scene PUBLIC src)
@@ -64,8 +64,10 @@ install(TARGETS train_tracker_component LIBRARY DESTINATION lib)
 add_library(depth_pose_visualizer_component SHARED
   src/apriltag/tag_overlay.cpp
   src/nodes/depth_pose_renderer.cpp
+  src/nodes/hallway_registration.cpp
   src/pose/pose_overlay.cpp
   src/train/overlay.cpp
+  src/train/rails.cpp
 )
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)
@@ -87,6 +89,7 @@ rclcpp_components_register_node(depth_pose_visualizer_component
 )
 rclcpp_components_register_nodes(depth_pose_visualizer_component
   "oasis_visualization::ImageAnnotator"
+  "oasis_visualization::HallwayRegistration"
 )
 install(TARGETS depth_pose_visualizer_component LIBRARY DESTINATION lib)
 

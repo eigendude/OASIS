@@ -9,6 +9,8 @@
 #pragma once
 
 #include "messages.hpp"
+#include "rails.hpp"
+#include "registration.hpp"
 
 #include <array>
 #include <optional>
@@ -17,17 +19,22 @@
 
 namespace OASIS::TRAIN
 {
-using Quad = std::array<cv::Point2d, 4>;
-
 // Per-view appearance residuals. The boxcar dynamics live only on MegaPegasus.
 class Overlay
 {
 public:
-  explicit Overlay(bool hallway) : m_scene(SurveyPath()), m_hallway(hallway) {}
+  enum class View
+  {
+    Falcon,
+    Hallway,
+    Station
+  };
+  explicit Overlay(View view) : m_scene(SurveyPath()), m_rails(m_scene), m_view(view) {}
   void Draw(cv::Mat& pixels,
             const Query::Response* scene,
             const apriltag_msgs::msg::AprilTagDetectionArray* detections,
-            double time);
+            double time,
+            const std::vector<cv::Point2f>& board = {});
 
 private:
   struct Landmark
@@ -37,9 +44,10 @@ private:
     Quad bias{}; // Survey projection residuals in pixels
     double variance{4.};
   };
-  void Mesh(cv::Mat& pixels, const cv::Affine3d& optical, const cv::Matx33d& k);
+  void Mesh(cv::Mat& pixels, const cv::Affine3d& optical, const Lens& lens);
   Scene m_scene;
-  bool m_hallway;
+  Rails m_rails;
+  View m_view;
   std::array<Landmark, 10> m_landmarks{};
   double m_time{};
 };
