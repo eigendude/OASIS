@@ -740,8 +740,6 @@ class StationManager:
         self._motor_voltage_a_timestamp_sec = timestamp_sec
         self._motor_voltage_a_initialized = True
 
-        self._update_motor_voltage()
-
     def _update_motor_voltage_channel_b(
         self,
         voltage: float,
@@ -752,8 +750,6 @@ class StationManager:
         self._motor_voltage_b = voltage
         self._motor_voltage_b_timestamp_sec = timestamp_sec
         self._motor_voltage_b_initialized = True
-
-        self._update_motor_voltage()
 
     def _set_analog_mode(self, analog_pin: int, analog_mode: AnalogMode) -> bool:
         # Create message
@@ -789,6 +785,11 @@ class StationManager:
                     return
                 taps.add(pin)
             self._handle_analog_reading(analog_reading_msg, timestamp_sec)
+
+        # Update the filter and HUD once, after both channels have advanced.
+        # A partial batch still uses the HUD's existing skew limit
+        if taps:
+            self._update_motor_voltage()
         if len(taps) == 2:
             self.scans.append(
                 (timestamp_sec, time.monotonic(), Rail(None, self._motor_voltage))

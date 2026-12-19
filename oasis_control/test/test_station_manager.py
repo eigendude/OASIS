@@ -45,6 +45,7 @@ from oasis_control.train.simulate import Plant
 from oasis_control.train.simulate import experiment
 from oasis_drivers.telemetrix.motor_window import MotorWindow
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
+from oasis_msgs.msg import AnalogReadings as AnalogReadingsMsg
 from oasis_msgs.msg import PowerMeter as PowerMeterMsg
 
 
@@ -428,17 +429,45 @@ def test_supply_adc_update_publishes_only_converted_supply_voltage() -> None:
     assert len(supply_publisher.messages) == 1
 
 
+@pytest.mark.parametrize("pins", [(3, 4), (4, 3)])
+def test_one_traction_update_per_scan(pins: tuple[int, int]) -> None:
+    manager, node = _make_initialized_station_manager()
+    manager._on_power_meter_0(_power_meter(0.1))
+    manager._on_power_meter_1(_power_meter(0.2))
+    voltage: Any = _publisher(node, PUBLISH_TRACTION_VOLTAGE)
+    power: Any = _publisher(node, PUBLISH_TRACTION_POWER)
+
+    # Shift both taps together. Mixing consecutive scans creates a false pulse
+    for index, value in enumerate((0.0, 0.25)):
+        batch: AnalogReadingsMsg = AnalogReadingsMsg()
+        batch.header.stamp.sec = 1
+        batch.header.stamp.nanosec = index * 40_000_000
+        for pin in pins:
+            reading: AnalogReadingMsg = AnalogReadingMsg()
+            reading.analog_pin = pin
+            reading.reference_voltage = 5.0
+            reading.analog_value = value
+            batch.readings.append(reading)
+        manager._on_analog_readings(batch)
+
+    assert len(voltage.messages) == len(power.messages) == len(manager.scans) == 2
+    assert max(abs(msg.data) for msg in voltage.messages) < 0.05
+    assert manager.motor_voltage_stddev < 0.05
+
+
 def test_incomplete_and_stale_motor_voltage_pairs_do_not_publish() -> None:
     manager, node = _make_initialized_station_manager()
     traction_publisher: Any = _publisher(node, PUBLISH_TRACTION_VOLTAGE)
 
     manager._update_motor_voltage_channel_a(8.0, 1.0)
+    manager._update_motor_voltage()
     assert traction_publisher.messages == []
 
     manager._update_motor_voltage_channel_b(
         2.0,
         1.0 + MAX_MOTOR_VOLTAGE_SKEW_SECS + 0.01,
     )
+    manager._update_motor_voltage()
     assert traction_publisher.messages == []
 
 
@@ -458,7 +487,9 @@ def test_completed_motor_voltage_pair_publishes_signed_value(
     traction_publisher: Any = _publisher(node, PUBLISH_TRACTION_VOLTAGE)
 
     manager._update_motor_voltage_channel_a(8.0, 1.0)
+    manager._update_motor_voltage()
     manager._update_motor_voltage_channel_b(2.0, 1.0)
+    manager._update_motor_voltage()
 
     assert len(traction_publisher.messages) == 1
     assert traction_publisher.messages[0].data == pytest.approx(expected_voltage)

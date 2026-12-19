@@ -42,7 +42,12 @@ def main(args: Optional[list[str]] = None) -> None:
     node: ConductorManagerNode = ConductorManagerNode()
     try:
         if node.initialize():
-            rclpy.spin(node)
+            if local:
+                from oasis_drivers.ros.station import spin_station
+
+                spin_station(node)
+            else:
+                rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:

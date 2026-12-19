@@ -68,9 +68,14 @@ def observe(
     if end == float("inf") and os.nice(0) < 0:
         os.nice(-os.nice(0))
     import rclpy
+    from rclpy.experimental.events_executor import EventsExecutor
     from rclpy.qos import QoSProfile
     from rclpy.qos import ReliabilityPolicy
 
+    if end == float("inf") and history == "shared":
+        from oasis_drivers.ros.station import local_camera_discovery
+
+        local_camera_discovery()
     rclpy.init(args=[])
     node: Any = rclpy.create_node(
         (
@@ -293,14 +298,16 @@ def observe(
             )
     parent: BaseProcess | None = parent_process()
     try:
-        while time.monotonic() < end and (not parent or parent.is_alive()):
-            if end == float("inf"):
-                try:
-                    if not pipe.recv(1, socket.MSG_DONTWAIT):
-                        break
-                except BlockingIOError:
-                    pass
-            rclpy.spin_once(node, timeout_sec=0.2)
+        with EventsExecutor() as executor:
+            executor.add_node(node)
+            while time.monotonic() < end and (not parent or parent.is_alive()):
+                if end == float("inf"):
+                    try:
+                        if not pipe.recv(1, socket.MSG_DONTWAIT):
+                            break
+                    except BlockingIOError:
+                        pass
+                executor.spin_once(timeout_sec=0.2)
     finally:
         node.destroy_node()
         if rclpy.ok():

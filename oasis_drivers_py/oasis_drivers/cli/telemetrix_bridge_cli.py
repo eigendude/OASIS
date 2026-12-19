@@ -80,7 +80,12 @@ def main(args: list[str] | None = None) -> None:
     node = TelemetrixBridgeNode()
 
     try:
-        rclpy.spin(node)
+        if station:
+            from oasis_drivers.ros.station import spin_station
+
+            spin_station(node)
+        else:
+            rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:
