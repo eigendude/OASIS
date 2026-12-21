@@ -22,12 +22,26 @@ uint32_t frameStartedMs = 0;
 volatile bool frameExpired = true;
 volatile bool inhibited = true;
 volatile uint32_t lastMotorFrameMs = 0;
+#ifdef ENABLE_RAIL_SCAN
+volatile uint8_t generation;
+uint8_t previousDuty;
+#endif
 } // namespace
+
+#ifdef ENABLE_RAIL_SCAN
+uint8_t OASIS::MotorPwmWatchdog::Generation()
+{
+  return generation;
+}
+#endif
 
 void OASIS::MotorPwmWatchdog::Inhibit()
 {
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE)
   {
+#ifdef ENABLE_RAIL_SCAN
+    ++generation;
+#endif
     inhibited = true;
     frameExpired = true;
     digitalWrite(MOTOR_PIN, LOW);
@@ -46,6 +60,9 @@ void OASIS::MotorPwmWatchdog::Direction(bool reverse)
       return Inhibit();
     if (TIMSK0 & _BV(OCIE0B))
       Inhibit();
+#ifdef ENABLE_RAIL_SCAN
+    ++generation;
+#endif
     digitalWrite(4, reverse ? HIGH : LOW);
   }
 }
@@ -76,6 +93,11 @@ void OASIS::MotorPwmWatchdog::Write(uint8_t duty)
       inhibited = false;
     if (inhibited)
       duty = 0;
+#ifdef ENABLE_RAIL_SCAN
+    if (duty != previousDuty)
+      ++generation;
+    previousDuty = duty;
+#endif
     analogWrite(MOTOR_PIN, duty);
     if (duty != 0)
     {
@@ -94,6 +116,9 @@ ISR(TIMER0_COMPB_vect)
   if (millis() - lastMotorFrameMs >= MOTOR_TIMEOUT_MS)
   {
     // A trailing byte from the interrupted frame must not reapply power
+#ifdef ENABLE_RAIL_SCAN
+    ++generation;
+#endif
     inhibited = true;
     frameExpired = true;
     digitalWrite(OASIS::MotorPwmWatchdog::MOTOR_PIN, LOW);

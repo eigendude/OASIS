@@ -27,6 +27,10 @@ constexpr bool HandlesPin(uint8_t pin)
 }
 
 // Disarm until a complete, unexpired zero PWM frame arrives
+#ifdef ENABLE_RAIL_SCAN
+// A scan must also notice a short pulse which ends between ADC polls.
+uint8_t Generation();
+#endif
 void Inhibit();
 void BeginFrame();
 void CheckFrameTimeout();

@@ -34,9 +34,11 @@ from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import Vector3 as Vector3Msg
 from sensor_msgs.msg import Imu as ImuMsg
 from std_msgs.msg import Header as HeaderMsg
+from std_msgs.msg import UInt32MultiArray
 
 from oasis_drivers.mcu.mcu_readings import AnalogReadingSample
 from oasis_drivers.mcu.mcu_readings import DigitalReadingSample
+from oasis_drivers.mcu.rail_scan import RailScan
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_drivers.ros.mcu_reading_messages import make_analog_reading_msg
@@ -238,6 +240,14 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             qos_profile=qos_profile,
             event_callbacks=publisher_event_callbacks(),
         )
+        self._rail_quality: rclpy.publisher.Publisher | None = None
+        if self._reset_pwm_pin == 5:
+            self._rail_quality = self.create_publisher(
+                UInt32MultiArray,
+                "rail_scan",
+                qos_profile,
+                event_callbacks=publisher_event_callbacks(),
+            )
         self._analog_readings_pub: rclpy.publisher.Publisher = self.create_publisher(
             msg_type=AnalogReadingsMsg,
             topic=ANALOG_READINGS_TOPIC,
@@ -789,6 +799,17 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         )
 
         self._analog_readings_pub.publish(msg)
+
+    def on_rail_scan(
+        self, timestamp: datetime, received_us: int, scan: RailScan
+    ) -> None:
+        """Report timing and ADC extrema on demand alongside the ordinary batch."""
+        pub = self._rail_quality
+        if self._initialized and pub is not None and pub.get_subscription_count():
+            stamp: int = round(timestamp.timestamp() * 1_000_000)
+            msg = UInt32MultiArray()
+            msg.data = scan.snapshot(stamp, received_us)
+            pub.publish(msg)
 
     def on_cpu_fan_rpm(self, timestamp: datetime, digital_pin: int, rpm: int) -> None:
         """Implement TelemetrixCallback"""

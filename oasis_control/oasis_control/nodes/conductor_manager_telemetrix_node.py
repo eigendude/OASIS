@@ -50,7 +50,7 @@ from oasis_msgs.msg import ConductorState as ConductorStateMsg
 REPORT_MCU_MEMORY_PERIOD_SECS: float = 1.0
 
 # Sampling interval, in ms
-SAMPLING_INTERVAL_MS = 100
+SAMPLING_INTERVAL_MS = 40
 
 # Station pin configuration
 VSS_PIN: int = 0  # A0 (orange wire)

@@ -88,6 +88,7 @@ rosidl_generate_interfaces(
     msg/PowerMeter.msg
     msg/PowerMode.msg
     msg/PWMWriteCommand.msg
+    msg/RailUncertainty.msg
     msg/RGB.msg
     msg/SceneScore.msg
     msg/SerialDevice.msg
