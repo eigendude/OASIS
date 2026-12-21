@@ -1,0 +1,465 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a7aab88..defec12 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -86,6 +86,22 @@ if(WITH_CUDA_COMPONENTS)
+     target_sources(${PROJECT_NAME} PRIVATE $<TARGET_OBJECTS:apriltag_cuda>)
+     target_link_libraries(${PROJECT_NAME} PRIVATE CUDA::cudart)
+ endif()
++option(WITH_OPENCL_COMPONENTS "Build optional GPU regions for APRILTAG_OPENCL=1" ON)
++if(WITH_OPENCL_COMPONENTS AND NOT WITH_CUDA_COMPONENTS)
++    find_package(OpenCL QUIET)
++    find_path(OPENCL_HPP_INCLUDE_DIR CL/opencl.hpp HINTS ${OpenCL_INCLUDE_DIRS})
++    if(OpenCL_FOUND AND OPENCL_HPP_INCLUDE_DIR)
++        enable_language(CXX)
++        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS opencl/components.cl)
++        file(READ opencl/components.cl OPENCL_SOURCE)
++        configure_file(opencl/components.inc.in components.inc @ONLY)
++        target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${OPENCL_HPP_INCLUDE_DIR})
++        target_compile_definitions(${PROJECT_NAME} PRIVATE APRILTAG_OPENCL_COMPONENTS)
++        target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
++        target_sources(${PROJECT_NAME} PRIVATE opencl/components.cpp)
++        target_link_libraries(${PROJECT_NAME} PRIVATE OpenCL::OpenCL)
++    endif()
++endif()
+ set_property(TARGET ${PROJECT_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)
+
+ if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT APPLE AND NOT CMAKE_C_SIMULATE_ID MATCHES "MSVC")
+diff --git a/apriltag_quad_thresh.c b/apriltag_quad_thresh.c
+index 0d3cf1a..c50d935 100644
+--- a/apriltag_quad_thresh.c
++++ b/apriltag_quad_thresh.c
+@@ -1990,12 +1990,105 @@ static zarray_t *cuda_clusters(apriltag_detector_t *td, image_u8_t *im)
+ }
+ #endif
+
++#ifdef APRILTAG_OPENCL_COMPONENTS
++extern int apriltag_opencl_labels(const uint8_t *src, int stride, int w, int h,
++                                  int contrast, uint32_t *labels);
++
++static zarray_t *opencl_clusters(apriltag_detector_t *td, image_u8_t *im)
++{
++    const char *enabled = getenv("APRILTAG_OPENCL");
++    const int w = im->width, h = im->height;
++
++    // Each label reserves 27 bits for the pixel index. Quad coordinates
++    // use half-pixel units in unsigned 16-bit fields.
++    if (!enabled || strcmp(enabled, "1") || td->debug || td->qtp.deglitch ||
++        w < 4 || h < 4 || w % 4 || h % 4 || w >= 32768 || h >= 32768 ||
++        im->stride < w || im->stride > INT32_MAX / h ||
++        w * h > (1 << 27))
++        return NULL;
++
++    // A camera may opt into a higher contrast floor for noisy dark scenes
++    int contrast = td->qtp.min_white_black_diff;
++    const char *minimum = getenv("APRILTAG_OPENCL_MIN_CONTRAST");
++    if (minimum) {
++        char *end;
++        long value = strtol(minimum, &end, 10);
++        if (end != minimum && !*end && value > contrast && value <= 255)
++            contrast = (int)value;
++    }
++    uint32_t *labels = malloc((size_t) w * h * sizeof(*labels));
++    if (!labels || !apriltag_opencl_labels(im->buf, im->stride, w, h,
++                                            contrast, labels)) {
++        free(labels);
++        return NULL;
++    }
++    // Group in raster order so equal-slope points keep their reference
++    // ordering. Each distinct black/white pair owns a single cluster.
++    const uint32_t id_mask = (1u << 27) - 1;
++    const int dx[] = {1, 0, -1, 1}, dy[] = {0, 1, 1, 1};
++    const int offset[] = {1, w, w - 1, w + 1};
++    // Size the table for one region per 25 pixels, the minimum region area
++    const size_t n = 1 + w * h / 25;
++    struct uint64_zarray_entry **table = calloc(n, sizeof(*table));
++    if (!table) {
++        free(labels);
++        return NULL;
++    }
++    zarray_t *clusters = zarray_create(sizeof(zarray_t *));
++    for (int y = 1; y < h - 1; ++y) {
++        for (int x = 1; x < w - 1; ++x) {
++            const int p = y * w + x;
++            const uint32_t label = labels[p];
++            const uint32_t edges = label >> 28;
++            if (!edges)
++                continue;
++            const uint64_t a = label & id_mask;
++            const int gradient = label & (1u << 27) ? 255 : -255;
++            for (int d = 0; d < 4; ++d) {
++                if (!(edges & (1u << d)))
++                    continue;
++                const uint64_t b = labels[p + offset[d]] & id_mask;
++                const uint64_t key = a < b ? (b << 32) | a : (a << 32) | b;
++                const size_t slot = u64hash_2(key) % n;
++                struct uint64_zarray_entry *entry = table[slot];
++                while (entry && entry->id != key)
++                    entry = entry->next;
++                if (!entry) {
++                    entry = malloc(sizeof(*entry));
++                    entry->id = key;
++                    entry->cluster = zarray_create(sizeof(struct pt));
++                    entry->next = table[slot];
++                    table[slot] = entry;
++                    zarray_add(clusters, &entry->cluster);
++                }
++                struct pt point = {.x = 2 * x + dx[d], .y = 2 * y + dy[d],
++                                   .gx = gradient * dx[d], .gy = gradient * dy[d]};
++                zarray_add(entry->cluster, &point);
++            }
++        }
++    }
++    for (size_t i = 0; i < n; ++i) {
++        while (table[i]) {
++            struct uint64_zarray_entry *entry = table[i];
++            table[i] = entry->next;
++            free(entry);
++        }
++    }
++    free(table);
++    free(labels);
++    return clusters;
++}
++#endif
++
+ zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
+ {
+     const int w = im->width, h = im->height;
+     zarray_t *clusters = NULL;
+ #ifdef APRILTAG_CUDA_COMPONENTS
+     clusters = cuda_clusters(td, im);
++#endif
++#ifdef APRILTAG_OPENCL_COMPONENTS
++    if (!clusters) clusters = opencl_clusters(td, im);
+ #endif
+     if (!clusters) clusters = cpu_clusters(td, im);
+     timeprofile_stamp(td->tp, "make clusters");
+diff --git a/opencl/components.cl b/opencl/components.cl
+new file mode 100644
+index 0000000..27bd104
+--- /dev/null
++++ b/opencl/components.cl
+@@ -0,0 +1,151 @@
++/*
++ * Copyright (C) 2026 Garrett Brown
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++// Match the reference detector's 4x4 tiles and 3x3 neighbourhood
++kernel void extrema(global const uchar *src, global uchar2 *ranges, int stride)
++{
++    int tx = get_global_id(0), ty = get_global_id(1);
++    uchar4 lo = 255, hi = 0;
++    for (int j = 0; j < 4; ++j) {
++        uchar4 v = vload4(tx, src + (4 * ty + j) * stride);
++        lo = min(lo, v);
++        hi = max(hi, v);
++    }
++    uchar2 a = min(lo.lo, lo.hi), b = max(hi.lo, hi.hi);
++    ranges[ty * get_global_size(0) + tx] = (uchar2)(min(a.x, a.y), max(b.x, b.y));
++}
++
++kernel void threshold(global const uchar *src, global const uchar2 *ranges,
++                      global uchar *mask, int stride, int contrast)
++{
++    int tx = get_global_id(0), ty = get_global_id(1);
++    int tw = get_global_size(0), th = get_global_size(1);
++    int lo = 255, hi = 0;
++    for (int j = max(0, ty - 1); j <= min(ty + 1, th - 1); ++j)
++        for (int i = max(0, tx - 1); i <= min(tx + 1, tw - 1); ++i) {
++            uchar2 v = ranges[j * tw + i];
++            lo = min(lo, (int)v.x);
++            hi = max(hi, (int)v.y);
++        }
++    for (int j = 0; j < 4; ++j) {
++        int y = 4 * ty + j;
++        uchar4 v = vload4(tx, src + y * stride);
++        uchar4 binary = as_uchar4(v > (uchar)((hi + lo) / 2));
++        vstore4(hi - lo < contrast ? (uchar4)127 : binary, tx, mask + y * 4 * tw);
++    }
++}
++
++// Seed horizontal runs and their link to the row above without atomics
++kernel void seed(global const uchar *mask, global uint *parents, global uint *sizes)
++{
++    int x = get_global_id(0), y = get_global_id(1), w = get_global_size(0);
++    int p = y * w + x, v = mask[p], parent = p;
++    if (x > 0 && x < w - 1 && v != 127) {
++        if (mask[p - 1] == v)
++            parent = p - 1;
++        else if (y && mask[p - w] == v)
++            parent = p - w;
++    }
++    parents[p] = parent;
++    sizes[p] = 0;
++}
++
++// Shorten long runs before joining components. Each pass skips four
++// ancestors with read-only loads instead of serializing an atomic per hop.
++kernel void shorten(global const uint *parents, global uint *result)
++{
++    uint p = get_global_id(0);
++    uint q = parents[p];
++    result[p] = parents[parents[parents[q]]];
++}
++
++// All links decrease the pixel index. Halve long chains while merging.
++uint root(global uint *parents, uint p)
++{
++    for (;;) {
++        uint q = atomic_add(parents + p, 0u);
++        if (q == p)
++            return p;
++        uint r = atomic_add(parents + q, 0u);
++        atomic_min(parents + p, r);
++        p = r;
++    }
++}
++
++void join(global uint *parents, uint a, uint b)
++{
++    for (;;) {
++        a = root(parents, a);
++        b = root(parents, b);
++        if (a == b)
++            return;
++        uint hi = max(a, b);
++        if (atomic_cmpxchg(parents + hi, hi, min(a, b)) == hi)
++            return;
++    }
++}
++
++kernel void merge(global const uchar *mask, global uint *parents)
++{
++    int x = get_global_id(0), y = get_global_id(1), w = get_global_size(0);
++    if (!y || !x || x >= w - 1)
++        return;
++    int p = y * w + x, v = mask[p];
++    if (v == 127)
++        return;
++    int left = mask[p - 1], up = mask[p - w], ul = mask[p - w - 1];
++    // Where both links were possible, seed chose left. The first column
++    // has no vertical links, so x == 1 needs a separate check.
++    if (v == left && v == up && (x == 1 || ul != v))
++        join(parents, p, p - w);
++    // Only light regions use diagonal connectivity
++    if (v == 255 && ul == v && (x == 1 || (left != v && up != v)))
++        join(parents, p, p - w - 1);
++    if (v == 255 && up != v && mask[p - w + 1] == v)
++        join(parents, p, p - w + 1);
++}
++
++kernel void flatten(global const uint *parents, global atomic_uint *sizes,
++                    global const uchar *mask, global uint *roots)
++{
++    uint p = get_global_id(0);
++    uint r = parents[p];
++    while (parents[r] != r)
++        r = parents[r];
++    roots[p] = r;
++    // Once a component qualifies, avoid contending for its counter
++    if (mask[p] != 127 && atomic_load_explicit(sizes + r, memory_order_relaxed) < 25)
++        atomic_fetch_add_explicit(sizes + r, 1u, memory_order_relaxed);
++}
++
++// The detector ignores connected regions smaller than 25 pixels
++bool boundary(global const uchar *mask, global const uint *parents,
++              global const uint *sizes, int a, int b)
++{
++    return mask[a] + mask[b] == 255 &&
++           sizes[parents[a]] >= 25 && sizes[parents[b]] >= 25;
++}
++
++kernel void boundaries(global const uchar *mask, global const uint *parents,
++                       global const uint *sizes, global uint *labels)
++{
++    int x = get_global_id(0), y = get_global_id(1);
++    int w = get_global_size(0), h = get_global_size(1);
++    int p = y * w + x;
++    uint r = parents[p], flags = 0;
++    if (x > 0 && y > 0 && x < w - 1 && y < h - 1 && sizes[r] >= 25) {
++        if (boundary(mask, parents, sizes, p, p + 1))
++            flags |= 1;
++        if (boundary(mask, parents, sizes, p, p + w))
++            flags |= 2;
++        // Suppress duplicate diagonal midpoints in raster order
++        if (boundary(mask, parents, sizes, p, p + w - 1) &&
++            (x == 1 || !boundary(mask, parents, sizes, p - 1, p + w)))
++            flags |= 4;
++        if (boundary(mask, parents, sizes, p, p + w + 1))
++            flags |= 8;
++    }
++    // Four edge directions, one gradient sign and a 27-bit region ID
++    labels[p] = (flags << 28) | ((uint)(mask[p] == 0) << 27) | r;
++}
+diff --git a/opencl/components.cpp b/opencl/components.cpp
+new file mode 100644
+index 0000000..98cbe71
+--- /dev/null
++++ b/opencl/components.cpp
+@@ -0,0 +1,133 @@
++/*
++ * Copyright (C) 2026 Garrett Brown
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#define CL_HPP_ENABLE_EXCEPTIONS
++#define CL_HPP_TARGET_OPENCL_VERSION 120
++#define CL_HPP_MINIMUM_OPENCL_VERSION 120
++#include <cstdint>
++#include <cstdio>
++#include <mutex>
++#include <stdexcept>
++
++#include <CL/opencl.hpp>
++
++namespace
++{
++const char source[] =
++#include "components.inc"
++    ;
++
++cl::Device gpu()
++{
++  std::vector<cl::Platform> platforms;
++  cl::Platform::get(&platforms);
++  for (const auto& platform : platforms)
++  {
++    std::vector<cl::Device> devices;
++    platform.getDevices(CL_DEVICE_TYPE_GPU, &devices);
++    if (!devices.empty())
++      return devices.front();
++  }
++  throw std::runtime_error("no OpenCL GPU");
++}
++
++class Detector
++{
++public:
++  Detector()
++  {
++    program.build({device}, "-cl-std=CL2.0");
++    extrema = cl::Kernel(program, "extrema");
++    threshold = cl::Kernel(program, "threshold");
++    seed = cl::Kernel(program, "seed");
++    shorten = cl::Kernel(program, "shorten");
++    merge = cl::Kernel(program, "merge");
++    flatten = cl::Kernel(program, "flatten");
++    boundaries = cl::Kernel(program, "boundaries");
++  }
++
++  void run(const uint8_t* src, int stride, int w, int h, int contrast, uint32_t* labels)
++  {
++    const size_t pixels = size_t(w) * h;
++    const size_t bytes = size_t(stride) * (h - 1) + w;
++    if (bytes > inputCapacity)
++    {
++      input = cl::Buffer(context, CL_MEM_READ_ONLY, bytes);
++      inputCapacity = bytes;
++    }
++    if (pixels > capacity)
++    {
++      ranges = cl::Buffer(context, CL_MEM_READ_WRITE, sizeof(cl_uchar2) * (pixels / 16));
++      mask = cl::Buffer(context, CL_MEM_READ_WRITE, pixels);
++      parents = cl::Buffer(context, CL_MEM_READ_WRITE, pixels * sizeof(cl_uint));
++      sizes = cl::Buffer(context, CL_MEM_READ_WRITE, pixels * sizeof(cl_uint));
++      result = cl::Buffer(context, CL_MEM_READ_WRITE, pixels * sizeof(cl_uint));
++      capacity = pixels;
++    }
++    // Blocking input keeps the caller's frame safe even if a later enqueue fails
++    queue.enqueueWriteBuffer(input, CL_TRUE, 0, bytes, src);
++    const cl::NDRange frame(w, h);
++    dispatch(extrema, cl::NDRange(w / 4, h / 4), input, ranges, stride);
++    dispatch(threshold, cl::NDRange(w / 4, h / 4), input, ranges, mask, stride, contrast);
++    dispatch(seed, frame, mask, parents, sizes);
++    dispatch(shorten, cl::NDRange(pixels), parents, result);
++    dispatch(shorten, cl::NDRange(pixels), result, parents);
++    dispatch(merge, frame, mask, parents);
++    dispatch(shorten, cl::NDRange(pixels), parents, result);
++    dispatch(shorten, cl::NDRange(pixels), result, parents);
++    dispatch(flatten, cl::NDRange(pixels), parents, sizes, mask, result);
++    dispatch(boundaries, frame, mask, result, sizes, parents);
++    queue.enqueueReadBuffer(parents, CL_TRUE, 0, pixels * sizeof(cl_uint), labels);
++    if (!reported)
++    {
++      std::fprintf(stderr,
++                   "AprilTag OpenCL threshold, connected components and gradient "
++                   "boundaries active on %s (contrast %d)\n",
++                   device.getInfo<CL_DEVICE_NAME>().c_str(), contrast);
++      reported = true;
++    }
++  }
++
++private:
++  template<typename... Args>
++  void dispatch(cl::Kernel& kernel, const cl::NDRange& range, const Args&... args)
++  {
++    cl_uint index = 0;
++    (kernel.setArg(index++, args), ...);
++    queue.enqueueNDRangeKernel(kernel, cl::NullRange, range);
++  }
++
++  cl::Device device = gpu();
++  cl::Context context{device};
++  cl::CommandQueue queue{context, device};
++  cl::Program program{context, source};
++  cl::Kernel extrema, threshold, seed, shorten, merge, flatten, boundaries;
++  cl::Buffer input, ranges, mask, parents, sizes, result;
++  size_t capacity = 0, inputCapacity = 0;
++  bool reported = false;
++};
++} // namespace
++
++extern "C" int apriltag_opencl_labels(
++    const uint8_t* src, int stride, int w, int h, int contrast, uint32_t* labels)
++{
++  static std::mutex mutex;
++  std::lock_guard<std::mutex> lock(mutex);
++  static bool failed = false;
++  if (failed)
++    return 0;
++  try
++  {
++    static Detector detector;
++    detector.run(src, stride, w, h, contrast, labels);
++    return 1;
++  }
++  catch (const std::exception& e)
++  {
++    failed = true;
++    std::fprintf(stderr, "AprilTag OpenCL failed (%s), using CPU\n", e.what());
++    return 0;
++  }
++}
+diff --git a/opencl/components.inc.in b/opencl/components.inc.in
+new file mode 100644
+index 0000000..5449fed
+--- /dev/null
++++ b/opencl/components.inc.in
+@@ -0,0 +1,5 @@
++/*
++ * Copyright (C) 2026 Garrett Brown
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++R"CLC(@OPENCL_SOURCE@)CLC"
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index ef9e3d7..cb6e2cc 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -21,6 +21,16 @@ foreach(IMG IN LISTS TEST_IMAGE_NAMES)
+     )
+ endforeach()
+
++# Exercise the optional detector and its CPU fallback on the same images
++if(WITH_OPENCL_COMPONENTS AND OPENCL_HPP_INCLUDE_DIR AND OpenCL_FOUND)
++    foreach(IMG IN LISTS TEST_IMAGE_NAMES)
++        add_test(NAME test_opencl_${IMG}
++                 COMMAND test_detection data/${IMG}
++                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
++        set_tests_properties(test_opencl_${IMG} PROPERTIES ENVIRONMENT "APRILTAG_OPENCL=1")
++    endforeach()
++endif()
++
+ # Add pose estimation tests for each image
+ foreach(IMG IN LISTS TEST_IMAGE_NAMES)
+     add_test(NAME test_tag_pose_estimation_${IMG}
