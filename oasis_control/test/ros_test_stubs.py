@@ -966,6 +966,7 @@ def _install_launch_stub() -> None:
 
     launch_module: ModuleType = _make_package("launch")
     actions: ModuleType = ModuleType("launch.actions")
+    _set_module_attr(actions, "OpaqueFunction", _LaunchNode)
     _set_module_attr(actions, "Shutdown", _LaunchNode)
     _set_module_attr(launch_module, "actions", actions)
     _register_module("launch.actions", actions)

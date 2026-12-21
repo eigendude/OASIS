@@ -8,12 +8,14 @@
 #
 ################################################################################
 
+from launch.actions import Shutdown
 from launch.launch_description import LaunchDescription
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 from oasis_control.hardware.config import EstopPanelConfig
+from oasis_drivers.launch.falcon_discovery import falcon_discovery
 
 
 ################################################################################
@@ -48,6 +50,7 @@ class ControlDescriptions:
             package=CONTROL_PACKAGE_NAME,
             executable="ahrs_speedometer",
             name=f"ahrs_speedometer_{host_id}",
+            additional_env=falcon_discovery(host_id, "megapegasus.local", "door.local"),
             output="screen",
             arguments=["--ros-args", "--log-level", "ahrs_speedometer:=debug"],
             remappings=[
@@ -143,6 +146,12 @@ class ControlDescriptions:
             package=CONTROL_PACKAGE_NAME,
             executable=f"{mcu_node}_manager_telemetrix",
             name=f"{mcu_node}_manager_telemetrix_{host_id}",
+            # Let systemd replace the whole Station unit if this child dies
+            on_exit=(
+                [Shutdown(reason="required Station process exited")]
+                if host_id == "station"
+                else None
+            ),
             output="screen",
             parameters=[{"motor_voltage_reversed": motor_voltage_reversed}],
             remappings=[
@@ -206,6 +215,7 @@ class ControlDescriptions:
             package=CONTROL_PACKAGE_NAME,
             executable=f"{mcu_node}_manager",
             name=f"{mcu_node}_manager_{host_id}",
+            additional_env=falcon_discovery(host_id, "station.local"),
             output="screen",
             remappings=remappings,
         )
@@ -306,6 +316,7 @@ class ControlDescriptions:
             package=VISUALIZATION_PACKAGE_NAME,
             executable="cockpit_visualizer",
             name=f"cockpit_visualizer_{host_id}",
+            additional_env=falcon_discovery(host_id),
             output="screen",
             parameters=[
                 {

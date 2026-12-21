@@ -23,6 +23,7 @@ from launch_ros.descriptions import ComposableNode
 from oasis_drivers.hardware.config import AvFoundationConfig
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.kinect import kinect_opencl_device
+from oasis_drivers.launch.falcon_discovery import falcon_discovery
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -169,6 +170,13 @@ class DriverDescriptions:
             "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
         }
 
+        if resolved_container_name == "camera_container_falcon":
+            environment.update(falcon_discovery(host_id, "precision.local"))
+        elif resolved_container_name == "driver_container_falcon":
+            environment.update(
+                falcon_discovery(host_id, "megapegasus.local", "door.local")
+            )
+
         driver_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
             name=resolved_container_name,
@@ -199,6 +207,7 @@ class DriverDescriptions:
                 respawn=host_id == "station",
                 respawn_delay=3.0,
                 name=f"agent_monitor_{host_id}",
+                additional_env=falcon_discovery(host_id, "door.local"),
                 output="screen",
                 remappings=[
                     ("agents/activity", f"{host_id}/agents/activity"),
@@ -519,6 +528,7 @@ class DriverDescriptions:
             package=CPP_PACKAGE_NAME,
             executable="mmc5983ma_magnetometer_driver",
             name=f"mmc5983ma_magnetometer_driver_{host_id}",
+            additional_env=falcon_discovery(host_id),
             output="screen",
             parameters=[
                 {"system_id": host_id},
