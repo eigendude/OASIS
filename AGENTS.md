@@ -74,3 +74,18 @@
   local sanity check when the ROS environment is unavailable, and must be
   reported as such
 - In deliverables, never include diffs or patch-style output; summarize file changes in prose instead
+
+## Measurement uncertainty
+
+- Characterize uncertainty at the first layer with the evidence to do so.
+  Pass source stamps, support, SI units, validity, calibration, shared
+  errors and unresolved terms through messages, estimates and archives.
+  Keep raw observations. Use ±1σ only for identified statistical scales.
+  Label dispersion, uncertainty of a mean, predictions, empirical ranges,
+  deterministic limits and systematic uncertainty separately.
+- Derive quantities jointly before estimating dispersion or propagate the
+  joint covariance. Repeated, filtered and reused evidence retains shared
+  errors. Test whole-session holdouts, clipping, delay and conflicting
+  copies. Consumers decide adequacy for each operation. Inconclusive
+  evidence cannot grant authority or override a trip. See
+  [Station measurement contracts](docs/station-measurements.md).

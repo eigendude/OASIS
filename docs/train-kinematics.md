@@ -1,6 +1,6 @@
 # Train kinematics
 
-Use the measurement handoff and the offline
+Use the [measurement handoff](train-measurements.md) and the offline
 study in `~/Datasets/Train/studies/train-kinematics/20261219T092331Z/`.
 The report opens from the Train catalog. Its README describes acquisition
 groups, replay methods and the distinction between repeatability and
