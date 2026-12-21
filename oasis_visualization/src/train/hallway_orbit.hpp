@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "bridges.hpp"
 #include "depth_mesh.hpp"
 #include "hallway_tags.hpp"
 #include "pose/pose_overlay.hpp"
@@ -53,7 +54,8 @@ public:
               const cv::Affine3d& boardInJ1,
               std::span<const POSE::Person> people = {},
               const Display& display = {},
-              std::span<const TagCorners> tags = {});
+              std::span<const TagCorners> tags = {},
+              const Bridges* bridges = nullptr);
 
 private:
   cv::Affine3d m_home;

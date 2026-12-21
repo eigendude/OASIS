@@ -87,6 +87,8 @@ add_library(depth_pose_visualizer_component SHARED
   src/nodes/depth_pose_renderer.cpp
   src/nodes/hallway_registration.cpp
   src/pose/pose_overlay.cpp
+  src/train/bridge_model.cpp
+  src/train/bridges.cpp
   src/train/depth_mesh.cpp
   src/train/hallway_orbit.cpp
   src/train/hallway_tags.cpp
@@ -306,8 +308,8 @@ if(BUILD_TESTING)
   ament_add_gtest(test_world_camera test/localization/test_camera.cpp)
   target_link_libraries(test_world_camera train_scene)
 
-  ament_add_gtest(test_train_scene test/train/test_train_scene.cpp test/train/test_depth_mesh.cpp
-    test/train/test_hallway_orbit.cpp test/train/test_tv.cpp)
+  ament_add_gtest(test_train_scene test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
+    test/train/test_hallway_orbit.cpp test/train/test_train_scene.cpp test/train/test_tv.cpp)
   if(TARGET test_train_scene)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()

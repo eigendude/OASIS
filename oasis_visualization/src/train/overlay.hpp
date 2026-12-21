@@ -70,6 +70,7 @@ private:
   std::optional<std::chrono::nanoseconds> m_verifiedAt;
   Scene m_scene;
   Rails m_rails;
+  Bridges m_bridges;
   View m_view;
   std::optional<DepthMesh> m_desk;
   std::optional<HallwayOrbit> m_orbit;

@@ -243,7 +243,8 @@ void HallwayOrbit::Render(cv::Mat& image,
                           const cv::Affine3d& boardInJ1,
                           std::span<const POSE::Person> people,
                           const Display& display,
-                          std::span<const TagCorners> tags)
+                          std::span<const TagCorners> tags,
+                          const Bridges* bridges)
 {
   if (elapsed <= 0 || elapsed >= DURATION)
     return;
@@ -347,6 +348,9 @@ void HallwayOrbit::Render(cv::Mat& image,
   };
   cv::parallel_for_(cv::Range(0, image.rows), project);
 
+  // The opposite faces and open bores are invisible to the source camera
+  if (bridges)
+    bridges->Draw(image, view, lens, {}, {}, m_nearest);
   DrawDisplay(image, display, lens.k, view, {}, m_nearest);
 
   // Finish all reads of the live image before replacing its pixels

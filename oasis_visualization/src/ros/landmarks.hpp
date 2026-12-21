@@ -38,11 +38,12 @@ inline rclcpp::QoS MapQuality()
 
 // J1 tabletop centers in metres and Rodrigues vectors in radians, from
 // Station towards the far turn. The top is two brick heights below J1.
-// Hallway corners and feet constrain plan position. The Falcon wall edge
-// refines the transverse offsets and the small rotation of the first desk.
-inline constexpr std::array<double, 18> DESK_SURVEY{-.028, .198, -.0192, 0., 0., -.006,
-                                                    1.767, .194, -.0192, 0., 0., 0.,
-                                                    3.570, .325, -.0192, 0., 0., 0.};
+// Fit X and yaw to the four girder ends on each run. Retain the camera
+// survey's transverse centers except at the far turn, where the back
+// guard needs 48 mm of desktop behind the rail centerline.
+inline constexpr std::array<double, 18> DESK_SURVEY{-.0009, .198, -.0192, 0., 0., .0104,
+                                                    1.7915, .194, -.0192, 0., 0., .0025,
+                                                    3.5841, .305, -.0192, 0., 0., -.0054};
 
 inline bool ValidDesks(std::span<const double> values)
 {

@@ -143,7 +143,8 @@ void Rails::Draw(cv::Mat& image,
                  const cv::Affine3d& fromJ1,
                  const Lens& lens,
                  const cv::Mat& depthMm,
-                 HudDepth* capture) const
+                 HudDepth* capture,
+                 const cv::Mat& bridgeMm) const
 {
   // Five studs between rail centers, eight across a tie (metres)
   constexpr double halfGauge = .020, halfTieLength = .032;
@@ -188,7 +189,8 @@ void Rails::Draw(cv::Mat& image,
   // A sparse depth buffer covers only the rail and tie strokes.
   // Compare optical Z in millimetres, never the false-color intensity.
   cv::Mat z;
-  if (!depthMm.empty() && depthMm.type() == CV_16U && depthMm.size() == image.size())
+  const bool registered = depthMm.type() == CV_16U && depthMm.size() == image.size();
+  if (registered || !bridgeMm.empty())
     z = cv::Mat::zeros(image.size(), CV_16U);
   int firstRow = image.rows, lastRow = -1;
   auto raster = [&](cv::Point a, cv::Point b, double za, double zb, int width)
@@ -308,7 +310,16 @@ void Rails::Draw(cv::Mat& image,
     const cv::Rect bounds(0, rows.start, image.cols, rows.size());
     auto original = image(bounds);
     auto painted = layer(bounds);
-    original.copyTo(painted, ForegroundMask(z(bounds), depthMm(bounds)));
+    if (registered)
+      original.copyTo(painted, ForegroundMask(z(bounds), depthMm(bounds)));
+    if (!bridgeMm.empty())
+    {
+      // At shallow angles the near cheek hides the ends of the ties.
+      // A tie depth stroke runs through its middle, up to 8 mm from
+      // either edge. Both surfaces come from the same rail survey.
+      const auto bridge = bridgeMm(bounds);
+      original.copyTo(painted, (bridge != 0) & (z(bounds) > bridge + 8));
+    }
     if (capture)
       capture->Record(bounds, original, painted, z(bounds));
     cv::addWeighted(painted, .76, original, .24, 0, original);

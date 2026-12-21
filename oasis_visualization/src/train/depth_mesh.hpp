@@ -42,13 +42,14 @@ public:
   // Each transform maps mesh coordinates into J1 in metres.
   // Opacity in [0, 1] applies once to the nearest visible surface.
   // The optional registered image is optical depth in mm, zero if missing.
-  void Draw(cv::Mat& image,
-            const cv::Affine3d& fromJ1,
-            const Lens& lens,
-            std::span<const cv::Affine3d> poses,
-            const cv::Mat& depthMm = {},
-            double opacity = 1.,
-            HudDepth* capture = nullptr) const;
+  // Return the nearest inverse metres for subsequent geometry.
+  cv::Mat Draw(cv::Mat& image,
+               const cv::Affine3d& fromJ1,
+               const Lens& lens,
+               std::span<const cv::Affine3d> poses,
+               const cv::Mat& depthMm = {},
+               double opacity = 1.,
+               HudDepth* capture = nullptr) const;
 
 private:
   // Add instances to a shared CV_32F buffer of nearest inverse metres

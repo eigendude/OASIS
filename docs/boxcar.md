@@ -357,8 +357,10 @@ Use this estimate for visualization only.
 Precision, Cinder and MegaPegasus query the scene from native image
 workers with a 40 ms deadline. Hallway projects three
 [Fredrik desks](../oasis_visualization/models/README.md) into the
-registered depth image before the shared renderer draws the rails
-and railroad ties. The brighter car uses an opaque turquoise rim formed by
+registered depth image. Hallway and Falcon draw four yellow
+[girder bridges](../oasis_visualization/models/README.md#girder-bridges)
+under the rails and railroad ties, including in the Hallway orbit.
+The brighter car uses an opaque turquoise rim formed by
 a four-pixel dilation of its silhouette. Rail centers are 40 mm apart in
 the survey. A missing tag is reprojected with the camera pose for that
 exposure.
