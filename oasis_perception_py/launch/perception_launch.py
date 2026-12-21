@@ -9,6 +9,7 @@
 ################################################################################
 
 import os
+from pathlib import Path
 
 from launch.actions import DeclareLaunchArgument
 from launch.actions import OpaqueFunction
@@ -59,6 +60,18 @@ print(f"Launching perception on {HOSTNAME} in zone {ZONE_ID}")
 ################################################################################
 # Launch description
 ################################################################################
+
+
+def world_camera(camera: str) -> ComposableNode:
+    """Estimate the optical pose from the camera's local, calibrated grid."""
+    return ComposableNode(
+        namespace=f"/oasis/{camera}",
+        package="oasis_visualization",
+        plugin="oasis_visualization::WorldCamera",
+        name="world_camera",
+        parameters=[{"camera": camera}],
+        extra_arguments=[{"use_intra_process_comms": True}],
+    )
 
 
 def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
@@ -234,6 +247,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     )
     for camera, feed in FIXED_CAMERAS.items():
         nodes.append(observer_decoder(camera, feed))
+    nodes.append(world_camera("falcon"))
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
     ld.add_action(
         Node(
@@ -386,6 +400,27 @@ def generate_launch_description() -> LaunchDescription:
         )
         """
 
+        composable_nodes.append(
+            ComposableNode(
+                namespace="/oasis/boxcar",
+                package="oasis_visualization",
+                plugin="oasis_visualization::TrainTracker",
+                name="train_tracker",
+            )
+        )
+
+        survey: Path = Path.home() / ".config/oasis/landmark_map.yaml"
+        composable_nodes.append(
+            ComposableNode(
+                namespace="/oasis",
+                package="oasis_visualization",
+                plugin="oasis_visualization::LandmarkMap",
+                parameters=[str(survey)] if survey.is_file() else [],
+                name="landmark_map",
+            )
+        )
+        composable_nodes.append(world_camera("station"))
+
     # Hallway pipeline
     kinect: CameraConfig | None = None
     if ZONE_ID == CONFIG.KINECT_V2_ZONE_ID:
@@ -405,6 +440,8 @@ def generate_launch_description() -> LaunchDescription:
                 ld, composable_nodes, kinect, ZONE_ID, CONFIG.KINECT_V2_ZONE_ID
             )
             composable_nodes.append(hallway_encoder())
+            if HOST_ID == "nas":
+                composable_nodes.append(world_camera("hallway"))
 
         PerceptionDescriptions.add_image_downscaler(
             composable_nodes,
@@ -550,6 +587,15 @@ def generate_launch_description() -> LaunchDescription:
                 image_transport="raw",
                 estimate_pose=False,
                 intra_process=True,
+            )
+            composable_nodes.append(
+                ComposableNode(
+                    namespace=f"/oasis/{ZONE_ID}/hd",
+                    package="oasis_visualization",
+                    plugin="oasis_visualization::HallwayRegistration",
+                    name="hallway_registration",
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
             )
             composable_nodes.append(
                 ComposableNode(

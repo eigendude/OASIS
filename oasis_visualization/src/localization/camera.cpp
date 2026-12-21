@@ -1,0 +1,253 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#include "camera.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
+
+namespace OASIS::LOCALIZATION
+{
+namespace
+{
+// A small fixed-axis rotation moves a displaced point by angle cross offset
+Cov Shift(cv::Vec3d p)
+{
+  Cov a = Cov::eye();
+  a(0, 4) = p[2];
+  a(0, 5) = -p[1];
+  a(1, 3) = -p[2];
+  a(1, 5) = p[0];
+  a(2, 3) = p[1];
+  a(2, 4) = -p[0];
+  return a;
+}
+
+// Propagate pixel noise and one correlated rigid displacement per print.
+// The origin error is added once by the caller, after combining landmarks.
+std::optional<Estimate> Fit(const std::vector<Print>& prints,
+                            const cv::Matx33d& k,
+                            const cv::Mat& d,
+                            cv::Vec3d r,
+                            cv::Vec3d t,
+                            double limit)
+{
+  std::vector<cv::Point3d> xyz;
+  std::vector<cv::Point2d> uv;
+  for (const auto& p : prints)
+  {
+    xyz.insert(xyz.end(), p.xyz.begin(), p.xyz.end());
+    uv.insert(uv.end(), p.uv.begin(), p.uv.end());
+  }
+  cv::solvePnPRefineLM(xyz, uv, k, d, r, t);
+  cv::Affine3d camera(r, t);
+  Estimate result{camera.inv()};
+  std::vector<cv::Point2d> projected;
+  cv::Mat jac;
+  cv::projectPoints(xyz, r, t, k, d, projected, jac);
+  cv::Mat cameraJac(jac.rows, 6, CV_64F), printJac(jac.rows, 6, CV_64F);
+  double squared = 0;
+  size_t i = 0;
+  for (const auto& p : prints)
+  {
+    for (const auto& x : p.xyz)
+    {
+      double error = cv::norm(projected[i] - uv[i]);
+      if (!(error <= limit) || !((camera * cv::Vec3d(x))[2] > 0))
+        return {};
+      squared += error * error;
+      // Columns 3..5 differentiate projection with respect to optical XYZ
+      int row = 2 * static_cast<int>(i++);
+      cv::Mat grad = jac(cv::Rect(3, row, 3, 2)) * cv::Mat(camera.rotation());
+      cameraJac.rowRange(row, row + 2) =
+          -grad * cv::Mat(Shift(cv::Vec3d(x) - result.pose.translation())).rowRange(0, 3);
+      printJac.rowRange(row, row + 2) =
+          grad * cv::Mat(Shift(cv::Vec3d(x) - p.landmark.pose.translation())).rowRange(0, 3);
+    }
+  }
+  cv::Mat inverse;
+  // Reject ill-conditioned geometry before converting pixels to metres
+  if (!(cv::invert(cameraJac, inverse, cv::DECOMP_SVD) > 1e-7))
+    return {};
+  // Residual variance after fitting six DOF, with a half-pixel noise floor
+  const double variance = std::max(.25, squared / (jac.rows - 6));
+  cv::Mat cov = variance * inverse * inverse.t();
+  int row = 0;
+  for (const auto& p : prints)
+  {
+    int end = row + 2 * static_cast<int>(p.xyz.size());
+    cv::Mat g = inverse.colRange(row, end) * printJac.rowRange(row, end);
+    cov += g * cv::Mat(p.landmark.covariance) * g.t();
+    row = end;
+  }
+  if (!cv::checkRange(cov))
+    return {};
+  result.covariance = Cov(cov);
+  return result;
+}
+} // namespace
+
+Cov Transport(const Cov& covariance, cv::Vec3d offset)
+{
+  const auto a = Shift(offset);
+  return a * covariance * a.t();
+}
+
+std::optional<Estimate> Tags(const std::vector<Print>& prints,
+                             const cv::Matx33d& k,
+                             double tolerance)
+{
+  std::vector<cv::Point3d> xyz;
+  std::vector<cv::Point2d> uv;
+  for (const auto& p : prints)
+  {
+    if (p.xyz.size() != 4 || p.uv.size() != 4)
+      return {};
+    xyz.insert(xyz.end(), p.xyz.begin(), p.xyz.end());
+    uv.insert(uv.end(), p.uv.begin(), p.uv.end());
+  }
+  if (prints.size() < 2)
+    return {};
+  cv::Vec3d r, t;
+  // Same 100-hypothesis RANSAC budget as the train registration
+  if (!cv::solvePnPRansac(xyz, uv, k, cv::noArray(), r, t, false, 100, tolerance))
+    return {};
+  std::vector<cv::Point2d> projected;
+  cv::projectPoints(xyz, r, t, k, cv::noArray(), projected);
+  std::vector<Print> accepted;
+  double span = 0;
+  for (size_t i = 0; i < prints.size(); ++i)
+  {
+    bool good = true;
+    for (size_t j = 4 * i; j < 4 * i + 4; ++j)
+      good &= cv::norm(projected[j] - uv[j]) <= tolerance;
+    if (good)
+    {
+      accepted.push_back(prints[i]);
+      span = std::max(span, cv::norm(accepted.front().uv[0] - prints[i].uv[0]));
+    }
+  }
+  // At least two whole prints spanning one eighth of the 1920 px grid
+  if (accepted.size() < 2 || accepted.size() * 2 <= prints.size() || span < 240)
+    return {};
+  return Fit(accepted, k, {}, r, t, tolerance);
+}
+
+std::optional<Estimate> Station(const cv::Mat& gray,
+                                const cv::Matx33d& k,
+                                const cv::Mat& distortion,
+                                const Estimate& board,
+                                const cv::Affine3d& opticalFromBoard)
+{
+  if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
+    return {};
+  // The wall grid has 8 by 6 inner corners on 25 mm centres, Y up
+  std::vector<cv::Point3d> local;
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      local.emplace_back(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+  std::vector<cv::Point2d> predicted;
+  cv::projectPoints(local, opticalFromBoard.rvec(), opticalFromBoard.translation(), k, distortion,
+                    predicted);
+  // Stay inside half a cell to keep the absolute grid index when the
+  // lower rows are hidden by the boxcar. The smallest cell spans 23 px.
+  std::vector<cv::Point2f> refined(predicted.begin(), predicted.end());
+  cv::cornerSubPix(gray, refined, {6, 6}, {-1, -1},
+                   {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 25, .01});
+  Print grid{board, {}, {}};
+  std::vector<int> ids;
+  for (int i = 0; i < 48; ++i)
+  {
+    const cv::Point c(refined[i]);
+    if (cv::norm(cv::Point2d(refined[i]) - predicted[i]) > 8 ||
+        !cv::Rect(6, 6, 628, 468).contains(c))
+      continue;
+    // Verify both diagonals against the known phase, sampling away
+    // from the edge. The dim Station view has ~20 levels of contrast.
+    auto at = [&](int x, int y) { return int(gray.at<uint8_t>(c.y + y, c.x + x)); };
+    int a = at(-5, -5), b = at(5, -5), d = at(5, 5), e = at(-5, 5);
+    if ((i % 8 + i / 8) % 2)
+    {
+      std::swap(a, b);
+      std::swap(d, e);
+    }
+    if (std::min(b, e) - std::max(a, d) < 7)
+      continue;
+    ids.push_back(i);
+    grid.xyz.emplace_back(board.pose * cv::Vec3d(local[i]));
+    grid.uv.emplace_back(refined[i]);
+  }
+  // Keep a half-pixel margin for the final joint refinement. Corners
+  // along the boxcar roof can pass a looser initial gate and spoil it.
+  constexpr double inlier = 1.5;
+  constexpr double limit = 2.;
+  cv::Vec3d r, t;
+  std::vector<int> inliers;
+  if (ids.size() < 12 ||
+      !cv::solvePnPRansac(grid.xyz, grid.uv, k, distortion, r, t, false, 100, inlier, .99, inliers))
+    return {};
+  Print good{board, {}, {}};
+  std::vector<cv::Point> cells;
+  for (int i : inliers)
+  {
+    good.xyz.push_back(grid.xyz[i]);
+    good.uv.push_back(grid.uv[i]);
+    cells.emplace_back(ids[i] % 8, ids[i] / 8);
+  }
+  // Require support across at least five columns and three rows
+  auto box = cv::boundingRect(cells);
+  if (cells.size() < 12 || box.width < 5 || box.height < 3)
+    return {};
+  auto result = Fit({good}, k, distortion, r, t, limit);
+  if (result)
+  {
+    // Reject the alternative planar solution outside the fixed mount's
+    // 5 cm and ~9 degree neighbourhood
+    auto delta = (result->pose.inv() * board.pose) * opticalFromBoard.inv();
+    if (cv::norm(delta.translation()) > .05 || cv::norm(delta.rvec()) > .16)
+      return {};
+  }
+  return result;
+}
+
+std::optional<Motion> Velocity::Update(int64_t stamp, const Estimate& sample)
+{
+  if (!m_history.empty() && stamp <= m_history.back().first)
+    return {};
+  // Never differentiate across a quarter-second loss of registration
+  if (!m_history.empty() && stamp - m_history.back().first > 250000000)
+    m_history.clear();
+  m_history.emplace_back(stamp, sample);
+  // Fit over 0.4 s of exposure time, requiring at least 3 observations
+  while (stamp - m_history.front().first > 400000000 || m_history.size() > 32)
+    m_history.pop_front();
+  if (m_history.size() < 3 || stamp - m_history.front().first < 100000000)
+    return {};
+  double mean = 0;
+  for (const auto& [time, pose] : m_history)
+    mean += double(time - stamp) * 1e-9;
+  mean /= m_history.size();
+  Motion motion;
+  double sum = 0;
+  for (const auto& [time, pose] : m_history)
+  {
+    const double dt = double(time - stamp) * 1e-9 - mean;
+    sum += dt * dt;
+    cv::Vec3d p = pose.pose.translation() - sample.pose.translation();
+    cv::Vec3d a = cv::Affine3d(pose.pose.rotation() * sample.pose.rotation().t()).rvec();
+    motion.rate += Vector(p[0], p[1], p[2], a[0], a[1], a[2]) * dt;
+    motion.covariance += pose.covariance * (dt * dt);
+  }
+  motion.rate *= 1. / sum;
+  motion.covariance *= 1. / (sum * sum);
+  return motion;
+}
+} // namespace OASIS::LOCALIZATION

@@ -86,6 +86,10 @@ class PerceptionDescriptions:
         if has_kinect:
             name = f"vision_container_{container_id}"
             environment.update(DriverDescriptions.kinect_environment())
+            if container_id == "nas":
+                # Ignore dark sensor noise below 24 grey levels on Hallway
+                environment["APRILTAG_OPENCL"] = "1"
+                environment["APRILTAG_OPENCL_MIN_CONTRAST"] = "24"
 
         load: LoadComposableNodes = LoadComposableNodes(
             target_container=f"/{ROS_NAMESPACE}/{name}",

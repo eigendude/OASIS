@@ -1,0 +1,30 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+
+#include "scene.hpp"
+
+#include <array>
+#include <optional>
+
+namespace OASIS::TRAIN
+{
+using Quad = std::array<cv::Point2d, 4>;
+// Rectified pixel centers indexed by decoded ID, in detector corner order
+using Corners = std::array<std::optional<Quad>, 10>;
+
+// Verify an established optical-from-WORLD pose without solving for motion
+bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::Affine3d& pose);
+
+// Recover optical-from-WORLD (metres) using the surveyed room prints.
+// The previous pose is only used to suppress subpixel jitter after a fit.
+std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
+                                            const Corners& observations,
+                                            const std::optional<cv::Affine3d>& previous);
+} // namespace OASIS::TRAIN
