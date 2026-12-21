@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 import rclpy.node
 from std_msgs.msg import Float32 as Float32Msg
+from std_msgs.msg import UInt32MultiArray
 
 from oasis_control.lego_models.station_manager import MAX_MOTOR_VOLTAGE_SKEW_SECS
 from oasis_control.lego_models.station_manager import MOTOR_VOLTAGE_GAIN
@@ -36,6 +37,7 @@ from oasis_control.lego_models.station_manager import VSS_R2
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
+from oasis_msgs.msg import AnalogReadings as AnalogReadingsMsg
 from oasis_msgs.msg import PowerMeter as PowerMeterMsg
 
 
@@ -53,13 +55,9 @@ def _make_station_manager(motor_voltage_reversed: bool = False) -> StationManage
     manager._motor_voltage_a = 0.0
     manager._motor_voltage_a_initialized = True
     manager._motor_voltage_a_timestamp_sec = 1.0
-    manager._prev_motor_voltage_a = None
-    manager._prev_motor_voltage_a_timestamp_sec = None
     manager._motor_voltage_b = 0.0
     manager._motor_voltage_b_initialized = True
     manager._motor_voltage_b_timestamp_sec = 1.0
-    manager._prev_motor_voltage_b = None
-    manager._prev_motor_voltage_b_timestamp_sec = None
     manager._motor_voltage = 0.0
     manager._motor_voltage_mu = 0.0
     manager._motor_voltage_base_var = 0.0
@@ -68,6 +66,16 @@ def _make_station_manager(motor_voltage_reversed: bool = False) -> StationManage
     manager._motor_voltage_reversed = motor_voltage_reversed
     manager._last_motor_pwm_cmd = None
     manager._last_motor_pwm_time = 0.0
+    from collections import deque
+
+    manager.pairs = deque(maxlen=16)
+    manager.scans = deque(maxlen=16)
+    from oasis_control.train.raw_power import RawPower
+
+    manager.raw_power = RawPower()
+    manager._unpaired = {}
+    manager._alarm = False
+    manager._paired_feed = None
     manager._power_meter_0_current = None
     manager._power_meter_1_current = None
     manager_any: Any = manager
@@ -412,17 +420,45 @@ def test_supply_adc_update_publishes_only_converted_supply_voltage() -> None:
     assert len(supply_publisher.messages) == 1
 
 
+@pytest.mark.parametrize("pins", [(3, 4), (4, 3)])
+def test_one_traction_update_per_scan(pins: tuple[int, int]) -> None:
+    manager, node = _make_initialized_station_manager()
+    manager._on_power_meter_0(_power_meter(0.1))
+    manager._on_power_meter_1(_power_meter(0.2))
+    voltage: Any = _publisher(node, PUBLISH_TRACTION_VOLTAGE)
+    power: Any = _publisher(node, PUBLISH_TRACTION_POWER)
+
+    # Shift both taps together. Mixing consecutive scans creates a false pulse
+    for index, value in enumerate((0.0, 0.25)):
+        batch: AnalogReadingsMsg = AnalogReadingsMsg()
+        batch.header.stamp.sec = 1
+        batch.header.stamp.nanosec = index * 40_000_000
+        for pin in pins:
+            reading: AnalogReadingMsg = AnalogReadingMsg()
+            reading.analog_pin = pin
+            reading.reference_voltage = 5.0
+            reading.analog_value = value
+            batch.readings.append(reading)
+        manager._on_analog_readings(batch)
+
+    assert len(voltage.messages) == len(power.messages) == len(manager.scans) == 2
+    assert max(abs(msg.data) for msg in voltage.messages) < 0.05
+    assert manager.motor_voltage_stddev < 0.05
+
+
 def test_incomplete_and_stale_motor_voltage_pairs_do_not_publish() -> None:
     manager, node = _make_initialized_station_manager()
     traction_publisher: Any = _publisher(node, PUBLISH_TRACTION_VOLTAGE)
 
     manager._update_motor_voltage_channel_a(8.0, 1.0)
+    manager._update_motor_voltage()
     assert traction_publisher.messages == []
 
     manager._update_motor_voltage_channel_b(
         2.0,
         1.0 + MAX_MOTOR_VOLTAGE_SKEW_SECS + 0.01,
     )
+    manager._update_motor_voltage()
     assert traction_publisher.messages == []
 
 
@@ -442,7 +478,9 @@ def test_completed_motor_voltage_pair_publishes_signed_value(
     traction_publisher: Any = _publisher(node, PUBLISH_TRACTION_VOLTAGE)
 
     manager._update_motor_voltage_channel_a(8.0, 1.0)
+    manager._update_motor_voltage()
     manager._update_motor_voltage_channel_b(2.0, 1.0)
+    manager._update_motor_voltage()
 
     assert len(traction_publisher.messages) == 1
     assert traction_publisher.messages[0].data == pytest.approx(expected_voltage)
@@ -499,3 +537,225 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
     assert supply_publisher.messages == []
     assert traction_publisher.messages == []
     assert power_publisher.messages == []
+
+
+def test_accepts_only_paired_fresh_meter_reports() -> None:
+    manager: StationManager = _make_station_manager()
+    a: PowerMeterMsg = _power_meter(0.1)
+    b: PowerMeterMsg = _power_meter(0.2)
+    a.header.frame_id = "power_meter_0"
+    b.header.frame_id = "power_meter_1"
+    a.header.stamp.sec = 1
+    b.header.stamp.sec = 2
+    manager._on_power_meter_0(a)
+    manager._on_power_meter_1(b)
+    assert manager.feeder_sample is None
+    a.header.stamp.sec = 2
+    manager._on_power_meter_0(a)
+    assert manager.feeder_sample and manager.feeder_sample[0] == 2
+    assert manager.feeder_sample[1].far == 0.2
+    a.header.stamp.sec = b.header.stamp.sec = 3
+    b.status = PowerMeterMsg.STATUS_STALE
+    b.overcurrent = True
+    manager._on_power_meter_0(a)
+    manager._on_power_meter_1(b)
+    assert manager.feeder_sample[0] == 2 and manager.traction_alarm
+
+
+def test_skewed_meter_queues_do_not_hide_a_fresh_pair() -> None:
+    manager: StationManager = _make_station_manager()
+    for number, tick in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 1)]:
+        msg: PowerMeterMsg = _power_meter(0.1 * tick)
+        msg.header.frame_id = f"power_meter_{number}"
+        msg.header.stamp.sec = 1
+        msg.header.stamp.nanosec = 100_000_000 * tick
+        if number:
+            manager._on_power_meter_1(msg)
+        else:
+            manager._on_power_meter_0(msg)
+    assert manager.feeder_sample is not None
+    assert manager.feeder_sample[0] == 1.2
+    assert manager.feeder_sample[1].station == 0.2
+
+
+def test_full_scale_supply_is_unknown_and_recovers() -> None:
+    manager, node = _make_initialized_station_manager()
+    published: Any = _publisher(node, PUBLISH_SUPPLY_VOLTAGE)
+    reading = AnalogReadingMsg()
+    reading.analog_pin = 0
+    reading.reference_voltage = 5.0
+    for k, value in enumerate((0.65, 1.0, 0.66)):
+        reading.analog_value = value
+        manager._handle_analog_reading(reading, float(k))
+        if k == 1:
+            assert math.isnan(manager.supply_voltage)
+            assert math.isnan(manager.supply_voltage_stddev)
+            assert math.isnan(published.messages[-1].data)
+    assert manager.supply_voltage == pytest.approx(11.97, abs=0.02)
+    assert manager.supply_voltage_stddev == 0
+    assert not manager.traction_alarm
+
+
+def test_preserve_signed_power_and_meter_voltage_in_stamp_order() -> None:
+    manager: StationManager = _make_station_manager()
+    for n in (1, 0):
+        msg = _power_meter(0.12 if not n else 0.06)
+        msg.header.frame_id = f"power_meter_{n}"
+        msg.header.stamp.sec = 2
+        msg.power = -0.037 if n else 0.056
+        msg.voltage = 3.05 if n else 3.01
+        manager._pair_meters(n, msg)
+    assert manager.feeder_sample
+    pair = manager.feeder_sample[1]
+    assert (pair.station_w, pair.far_w) == (0.056, -0.037)
+    assert (pair.station_v, pair.far_v) == (3.01, 3.05)
+    assert (pair.station, pair.far) == (0.12, 0.06)
+    msg.header.stamp.sec = 3
+    msg.power = math.nan
+    manager._pair_meters(0, msg)
+    msg.header.frame_id = "power_meter_1"
+    manager._pair_meters(1, msg)
+    assert manager.pairs[-1][2].station_w is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("snapshot_first", [False, True])
+def test_uncertainty_follows_acquisition(legacy: bool, snapshot_first: bool) -> None:
+    manager, node = _make_initialized_station_manager()
+    manager.enable_snapshots()
+    publisher: Any = _publisher(node, "rail_uncertainty")
+    batch: AnalogReadingsMsg = AnalogReadingsMsg()
+    batch.header.stamp.sec = 1
+    batch.header.stamp.nanosec = 123000
+    for pin, code in [(0, 700), (4, 100), (3, 0)]:
+        reading: AnalogReadingMsg = AnalogReadingMsg()
+        reading.analog_pin = pin
+        reading.reference_voltage = 5.0
+        reading.analog_value = code / 1023
+        batch.readings.append(reading)
+    # Five each of 98 and 102 on green, constant zero on blue
+    raw: list[int] = [
+        1,
+        123,
+        1,
+        8123,
+        10000,
+        1260,
+        2924,
+        10,
+        240,
+        19246,
+        9006,
+        0,
+        0,
+        0,
+        1160,
+        1000,
+        98,
+        102,
+        1156,
+    ]
+    if not legacy:
+        raw.extend([2, 0, 100040])
+    msg: Any = SimpleNamespace(data=raw)
+    if snapshot_first:
+        manager._snapshot(msg)
+    assert not publisher.messages
+    manager._on_power_meter_0(_power_meter(0.1))
+    manager._on_power_meter_1(_power_meter(0.2))
+    manager._on_analog_readings(batch)
+    manager._on_power_meter_1(_power_meter(0.6))
+    manager._snapshot(msg)
+    assert len(publisher.messages) == len(manager.scans) == 1
+    report: Any = publisher.messages[0]
+    assert report.header.stamp.sec == 1 and report.header.stamp.nanosec == 123000
+    assert report.firmware_reported == (not legacy)
+    assert report.blue_at_zero and not report.green_at_zero
+    green: float = 5 / 1023 * (17.78 + 9.89) / 9.89 * MOTOR_VOLTAGE_GAIN
+    blue: float = 5 / 1023 * (17.80 + 9.84) / 9.84 * MOTOR_VOLTAGE_GAIN
+    assert report.rail_typical_v == pytest.approx(2 * (blue + green))
+    assert report.supply_typical_v == pytest.approx(2 * report.supply_v / 700)
+    assert report.rail_excursion_v == pytest.approx(2 * green)
+    assert report.proxy_typical_w == pytest.approx(0.3 * report.rail_typical_v)
+    assert report.proxy_excursion_w == pytest.approx(0.3 * report.rail_excursion_v)
+    assert math.isnan(report.rail_stream_sd_v) and math.isnan(report.supply_stream_sd_v)
+    assert _publisher(node, "traction_sigma").messages[-1].data == ""
+    if legacy:
+        assert math.isnan(report.green_sd_v) and math.isnan(report.rail_sd_ceiling_v)
+    else:
+        assert report.blue_sd_v == 0
+        assert report.green_sd_v == report.rail_sd_ceiling_v == pytest.approx(2 * green)
+
+
+def test_rail_readers_keep_full_poll_history() -> None:
+    manager, node = _make_initialized_station_manager()
+    manager.enable_snapshots()
+    for sub in (manager._analog_readings_sub, manager._snapshot_sub):
+        assert sub.qos_profile.depth == 10
+        assert sub.qos_profile.reliability == rclpy.qos.QoSReliabilityPolicy.RELIABLE
+    manager._timer(
+        UInt32MultiArray(data=[1, 2]),
+        {
+            "source_timestamp": 31,
+            "received_timestamp": 37,
+            "publication_sequence_number": 1,
+            "reception_sequence_number": 1,
+            "publisher_gid": None,
+        },
+    )
+    assert manager.traction_alarm
+    assert manager.meters[-1][:4] == (3, 1000002000, 31, 37)
+    assert not manager.meters[-1][6]
+
+
+def test_raw_power_pairing() -> None:
+    from oasis_control.train.raw_power import RawPower
+
+    raw: RawPower = RawPower()
+    for j in range(4):
+        stamp: int = 1_000_000_000 + j * 100_000_000
+        raw.filtered(stamp)
+        raw.add(1, stamp, 0.0)
+        if j != 3:
+            raw.add(0, stamp, 0.0)
+        assert not raw.history(0.0)
+    raw.add(0, stamp, 0.07959628221465)
+    assert raw.history(0.0)[-1] == (1.3, 0.07959628221465, 0.0)
+    # A duplicate, even with a changed value, cannot vote twice
+    raw.add(0, stamp, 0.0)
+    assert not raw.history(0.0)
+    for j in range(5):
+        stamp += 100_000_000
+        raw.filtered(stamp)
+        raw.add(0, stamp + 1, 0.0)
+        raw.add(1, stamp, 0.0)
+    assert not raw.history(0.0)
+
+
+@pytest.mark.parametrize("branch", [0, 1])
+@pytest.mark.parametrize("order", [(0.4, 0.1), (0.1, 0.4)])
+def test_conflicting_filtered_half(branch: int, order: tuple[float, float]) -> None:
+    manager, node = _make_initialized_station_manager()
+    manager.enable_snapshots()
+    for amps in order:
+        msg = _power_meter(amps)
+        msg.header.frame_id = f"power_meter_{branch}"
+        msg.header.stamp.sec = 3
+        msg.voltage = 1.0
+        msg.power = 0.0
+        manager._meter(
+            branch,
+            msg,
+            {
+                "source_timestamp": 31,
+                "received_timestamp": 37,
+                "publication_sequence_number": 1,
+                "reception_sequence_number": 1,
+                "publisher_gid": None,
+            },
+            False,
+        )
+    assert manager.traction_alarm
+    evidence: dict[str, Any] = manager.measurements([])
+    assert evidence["rows"][-1]["quality"] == "conflict"
+    assert _publisher(node, "train_measurements").messages
