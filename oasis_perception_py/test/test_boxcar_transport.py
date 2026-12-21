@@ -16,9 +16,27 @@ import cv2
 import numpy as np
 import pytest
 from oasis_perception.nodes.boxcar_video import decode_jpeg
+from oasis_perception.train.video import FIXED_CAMERAS
+from oasis_perception.train.video import decoded_bgr
 
 
 FORMAT: str = "bgr8; jpeg compressed bgr8"
+
+
+def test_decoded_camera_raster() -> None:
+    storage: bytearray = bytearray(range(16))
+    frame: np.ndarray = decoded_bgr(storage, "bgr8", 2, 2, 8, (2, 2))
+    assert frame.shape == (2, 2, 3)
+    assert frame.tolist() == [[[0, 1, 2], [3, 4, 5]], [[8, 9, 10], [11, 12, 13]]]
+    assert np.shares_memory(frame, np.frombuffer(storage, dtype=np.uint8))
+    with pytest.raises(ValueError):
+        decoded_bgr(storage, "rgb8", 2, 2, 8, (2, 2))
+    with pytest.raises(ValueError):
+        decoded_bgr(storage, "bgr8", 2, 2, 8, (480, 640))
+    with pytest.raises(ValueError):
+        decoded_bgr(storage[:-1], "bgr8", 2, 2, 8, (2, 2))
+    with pytest.raises(ValueError):
+        decoded_bgr(storage[:8], "bgr8", 2, 2, 4, (2, 2))
 
 
 def test_native_station_jpeg() -> None:
@@ -111,3 +129,8 @@ def test_late_order_and_integrity(tmp_path: Path) -> None:
     (root / "4000000000.jpg").write_bytes(b"broken")
     with pytest.raises(ValueError, match="Changed image"):
         verify(root)
+
+
+def test_fixed_camera_calibration_follows_the_encoder() -> None:
+    assert FIXED_CAMERAS["station"].camera_info == "station/image_raw/h264/camera_info"
+    assert FIXED_CAMERAS["hallway"].camera_info == "hallway/hd/camera_info"

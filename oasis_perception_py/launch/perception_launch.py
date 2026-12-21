@@ -20,6 +20,9 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
+from oasis_perception.launch.train_video import hallway_encoder
+from oasis_perception.launch.train_video import observer_decoder
+from oasis_perception.train.video import FIXED_CAMERAS
 
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.config import CameraImplementation
@@ -105,6 +108,8 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             intra_process=True,
         )
 
+    # Disable NVENC's output queue and keep thin overlay lines legible.
+    hevc_options: str = "tune:ull,zerolatency:1,delay:0,rc:constqp,qp:23"
     falcon_sd: str = "/oasis/falcon/sd"
     nodes.extend(
         [
@@ -131,7 +136,10 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
                         "pose_image.enable_pub_plugins": [
                             "image_transport/raw",
                             "image_transport/compressed",
+                            "image_transport/h265",
                         ],
+                        "pose_image.h265.encoder_av_options": hevc_options,
+                        "pose_image.h265.cv_bridge_target_format": "bgr8",
                     }
                 ],
                 remappings=[("image", "image_raw")],
@@ -174,8 +182,6 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             extra_arguments=[{"use_intra_process_comms": True}],
         )
     )
-    # Disable NVENC's output queue and keep thin overlay lines legible.
-    hevc_options: str = "tune:ull,zerolatency:1,delay:0,rc:constqp,qp:23"
     # The HUD needs corners in the full projection. Keep map detections
     # on the standard rectified grid and publish tag transforms only once.
     PerceptionDescriptions.add_apriltag_detector(
@@ -213,6 +219,21 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     )
 
     ld = LaunchDescription([SetEnvironmentVariable("EGL_PLATFORM", "surfaceless")])
+    # Analyze the actual full rectification including its black borders
+    hd: str = "/oasis/falcon/hd"
+    nodes.append(
+        ComposableNode(
+            namespace=hd,
+            package="oasis_perception_cpp",
+            plugin="oasis_perception::PoseLandmarkerComponent",
+            name="train_landmarker",
+            parameters=[{"pose_model": "full", "use_gpu": True, "lazy_input": True}],
+            remappings=[("image", "image_rect_full")],
+            extra_arguments=[{"use_intra_process_comms": True}],
+        )
+    )
+    for camera, feed in FIXED_CAMERAS.items():
+        nodes.append(observer_decoder(camera, feed))
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
     return [ld]
 
@@ -282,7 +303,17 @@ def generate_launch_description() -> LaunchDescription:
         )
 
     if HOST_ID == "oceanplatform":
-        # Ingestion: Single source, fanout to nodes
+        # One network reader on MegaPegasus. Both decoders use its SD relay.
+        ld.add_action(
+            Node(
+                namespace="/oasis/station",
+                package="oasis_perception_py",
+                executable="station_h264",
+                output="screen",
+                respawn=True,
+                respawn_delay=2.0,
+            )
+        )
         PerceptionDescriptions.add_image_downscaler(
             composable_nodes,
             ["station"],
@@ -292,12 +323,15 @@ def generate_launch_description() -> LaunchDescription:
             image_transport="h264",
             max_width=640,
             max_height=480,
+            # Keep the SD H.264 topic exclusive to the packet relay
+            output_transports=("raw", "compressed"),
             transport_parameters={
                 "station.image_raw.h264.decoders.h264": "h264",
                 "station.image_raw.h264.output_encoding": "bgr8",
                 "station.image_raw.h264.decoder_av_options": "hwaccel:vaapi,flags:+low_delay",
             },
             transport_remappings=[
+                ("station/image_raw/h264", "station/sd/image_raw/h264"),
                 ("station/camera_info", "station/image_raw/h264/camera_info"),
             ],
         )
@@ -362,6 +396,7 @@ def generate_launch_description() -> LaunchDescription:
             DriverNodes.add_camera(
                 ld, composable_nodes, kinect, ZONE_ID, CONFIG.KINECT_V2_ZONE_ID
             )
+            composable_nodes.append(hallway_encoder())
 
         PerceptionDescriptions.add_image_downscaler(
             composable_nodes,

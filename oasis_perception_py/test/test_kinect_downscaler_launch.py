@@ -240,7 +240,20 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         "sd/image_ir_rect_crop",
         "sd/image_depth_rect_viridis_crop",
     }
-    assert len(requests) == 19
+    encoder: Any = next(r for r in requests if r.node_name == "hallway_color_hevc")
+    assert encoder.plugin_name == "image_transport::Republisher"
+    assert list(encoder.remap_rules) == [
+        "in:=hallway/hd/image_color",
+        "out:=hallway/hd/image_color",
+    ]
+    options: dict[str, Any] = {p.name: p.value for p in encoder.parameters}
+    assert options["in_transport"].string_value == "raw"
+    # A raw publisher on this topic would feed the republisher itself
+    assert list(
+        options["hallway.hd.image_color.enable_pub_plugins"].string_array_value
+    ) == ["image_transport/h265"]
+    assert options["hallway.hd.image_color.h265.vaapi_rgb_conversion"].bool_value
+    assert len(requests) == 20
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
         *{
             f"/oasis/hallway/{res}/rectify_hallway_{res}_image_{channel}"
@@ -249,6 +262,7 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
             if res != "sd" or channel == "color"
         },
         "/oasis/kinect2_bridge_hallway",
+        "/oasis/hallway_color_hevc",
         "/oasis/apriltag_detector_hallway",
         "/oasis/hallway/hd/image_annotator",
         "/oasis/hallway/resize_pose_color",

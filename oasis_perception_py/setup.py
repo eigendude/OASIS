@@ -91,6 +91,7 @@ setuptools.setup(
     install_requires=[],
     entry_points={
         "console_scripts": [
+            "station_h264 = oasis_perception.nodes.station_h264:main",
             "train_acoustics = oasis_perception.cli.train_acoustics:main",
             "boxcar_video = oasis_perception.nodes.boxcar_video:main",
             "experiment_video = oasis_perception.cli.experiment_video:main",

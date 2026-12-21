@@ -24,6 +24,10 @@ def main() -> None:
     from ffmpeg_image_transport_msgs.msg import FFMPEGPacket  # type: ignore
     from rclpy.qos import qos_profile_sensor_data
 
+    from oasis_drivers.ros.station import local_camera_discovery
+    from oasis_drivers.ros.station import spin_station
+
+    local_camera_discovery()
     address: str = os.environ["NOTIFY_SOCKET"]
     if address.startswith("@"):
         address = "\0" + address[1:]
@@ -46,7 +50,7 @@ def main() -> None:
             receive,
             qos_profile_sensor_data,
         )
-        rclpy.spin(node)
+        spin_station(node)
 
 
 if __name__ == "__main__":

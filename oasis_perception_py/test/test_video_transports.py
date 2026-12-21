@@ -57,7 +57,39 @@ def test_falcon_video_transport(stream: str) -> None:
         codec: str = "hevc" if stream == "h265" else "h264"
         assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
 
-    assert len(requests) == 15
+    assert len(requests) == 18
+    for camera, topic, decoded, transport, codec in (
+        (
+            "station",
+            "station/sd/image_raw",
+            "vision/station/sd/image_raw",
+            "h264",
+            "h264",
+        ),
+        (
+            "hallway",
+            "hallway/hd/image_color",
+            "vision/hallway/hd/image_color",
+            "h265",
+            "hevc",
+        ),
+    ):
+        decoder = next(r for r in requests if r.node_name == f"train_decode_{camera}")
+        assert decoder.plugin_name == "image_transport::Republisher"
+        assert decoder.node_namespace == "/oasis"
+        assert list(decoder.remap_rules) == [f"in:={topic}", f"out:={decoded}"]
+        settings: dict[str, str] = {
+            p.name: p.value.string_value for p in decoder.parameters
+        }
+        assert settings["in_transport"] == transport
+        assert settings["out_transport"] == "raw"
+        prefix: str = topic.replace("/", ".") + "." + transport
+        assert settings[prefix + ".decoders." + codec] == codec + "_cuvid"
+        assert settings[prefix + ".output_encoding"] == "bgr8"
+    train = next(r for r in requests if r.node_name == "train_landmarker")
+    assert train.node_namespace == "/oasis/falcon/hd"
+    assert train.plugin_name == "oasis_perception::PoseLandmarkerComponent"
+    assert "image:=image_rect_full" in train.remap_rules
     assert {
         r.node_namespace
         for r in requests
@@ -110,6 +142,17 @@ def test_falcon_video_transport(stream: str) -> None:
     assert pose.node_namespace == renderer.node_namespace == "/oasis/falcon/sd"
     assert pose.remap_rules == renderer.remap_rules == ["image:=image_raw"]
     assert any(
+        p.name == "pose_image.enable_pub_plugins"
+        and {"image_transport/raw", "image_transport/h265"}
+        <= set(p.value.string_array_value)
+        for p in renderer.parameters
+    )
+    assert any(
+        p.name == "pose_image.h265.encoder_av_options"
+        and {"delay:0", "zerolatency:1"} <= set(p.value.string_value.split(","))
+        for p in renderer.parameters
+    )
+    assert any(
         param.name == "pose_model" and param.value.string_value == "full"
         for param in pose.parameters
     )
@@ -139,6 +182,13 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     ]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
     assert params["image_transport"] == "h264"
+    assert "station/image_raw/h264:=station/sd/image_raw/h264" in scaler.remap_rules
+    plugins: list[str] = next(
+        list(p.value.string_array_value)
+        for p in scaler.parameters
+        if p.name == "station.sd.image_raw.enable_pub_plugins"
+    )
+    assert plugins == ["image_transport/raw", "image_transport/compressed"]
     assert params["station.image_raw.h264.decoders.h264"] == "h264"
     assert "hwaccel:vaapi" in params["station.image_raw.h264.decoder_av_options"]
     assert params["station.image_raw.h264.output_encoding"] == "bgr8"
@@ -219,3 +269,19 @@ def test_macbook_hallway_pose_relay() -> None:
         "image_transport/h264",
         "image_transport/h265",
     ]
+
+
+def test_station_relay_forwards_serialized_packets() -> None:
+    from oasis_perception.nodes import station_h264
+
+    with patch.object(station_h264, "rclpy") as ros:
+        station_h264.main()
+    node: Mock = ros.create_node.return_value
+    publisher: Mock = node.create_publisher.return_value
+    node.create_publisher.assert_called_once_with(
+        station_h264.FFMPEGPacket, "sd/image_raw/h264", 5
+    )
+    node.create_subscription.assert_called_once_with(
+        station_h264.FFMPEGPacket, "image_raw/h264", publisher.publish, 5, raw=True
+    )
+    node.destroy_node.assert_called_once_with()

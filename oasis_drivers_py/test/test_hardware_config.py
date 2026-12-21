@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import os
 import runpy
+import sys
 from collections.abc import Callable
 from collections.abc import Mapping
 from pathlib import Path
@@ -19,6 +21,7 @@ from unittest.mock import Mock
 from unittest.mock import patch
 
 import pytest
+from launch.launch_context import LaunchContext
 from launch.launch_description import LaunchDescription
 
 from oasis_drivers.hardware.config import CameraConfig
@@ -298,6 +301,11 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
     assert params["device_uid"] == ""
     assert params["frame_id"] == "camera_link"
     assert params["image_raw.compressed.jpeg_quality"] == 80
+    assert params["image_raw.enable_pub_plugins"] == [
+        "image_transport/raw",
+        "image_transport/compressed",
+        "image_transport/h265",
+    ]
 
 
 def test_avfoundation_selection_on_linux_explains_platform_requirement(
@@ -309,3 +317,33 @@ def test_avfoundation_selection_on_linux_explains_platform_requirement(
         DriverNodes.add_camera(
             LaunchDescription(), [], hardware.cameras[0], "office", "hallway"
         )
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_station_loader_restores_child_discovery(
+    monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    from oasis_drivers.launch.station_loader import local_loader
+
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET")
+    monkeypatch.setenv("ROS_STATIC_PEERS", "peer")
+    context: LaunchContext = LaunchContext()
+
+    def initialize(ctx: LaunchContext) -> None:
+        assert ctx is context
+        assert os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "LOCALHOST"
+        assert "ROS_STATIC_PEERS" not in os.environ
+        if fail:
+            raise RuntimeError("loader failed")
+
+    adapter: Mock = Mock()
+    adapter.get_ros_node.side_effect = initialize
+    monkeypatch.setitem(sys.modules, "launch_ros.ros_adapters", adapter)
+    if fail:
+        with pytest.raises(RuntimeError, match="loader failed"):
+            local_loader(context)
+    else:
+        local_loader(context)
+    adapter.get_ros_node.assert_called_once_with(context)
+    assert os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "SUBNET"
+    assert os.environ["ROS_STATIC_PEERS"] == "peer"
