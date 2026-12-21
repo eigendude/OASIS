@@ -130,4 +130,59 @@ and stripe, and visible sections of the near and far rails. The fit
 also limited changes at four earlier Hallway positions. It rotates
 the route about J1 in WORLD and adjusts the reference Hallway pose.
 The joint coordinates, lengths, Station projection and intrinsics stay
-fixed. The joint covariances rotate with the route.
+fixed. The joint covariances rotate with the route. The paired exposures
+and pixel checks are in [the registration test](../oasis_perception_py/test/test_train_renderer.py).
+Use additional stops to check the fit. Its residuals at the parked
+car alone cannot establish absolute accuracy around the loop.
+
+Precision matches `/oasis/hallway/optical_pose`, raw color and calibration
+by exact exposure before using a Hallway observation. When the camera moves
+it reprojects the 3D panel samples along the whole 9.91 m loop into the
+distorted color grid. The Viridis renderer uses the rectified pinhole grid.
+A missing camera fix cannot initiate a new Hallway detection.
+
+Hallway searches the full loop for the upper and lower yellow walls
+and the dark stripe. For panels at least 67 px wide that meet the
+minimum stripe and color score, a drop in yellow at both ends helps
+locate the car under a yellow cast. The best match must still beat
+other peaks more than 180 mm away. Station first matches the complete
+side near J1 in the red channel. If that fails or reaches the central crop limit, it
+projects the side onto the raw image at 2 mm intervals along the surveyed
+track, including the curve before J0.
+
+The wider search uses lightly smoothed luma to retain detail in dim or
+colored light. At each track position it samples five points across each
+visible row to align the side panel vertically within ±20 image pixels at
+2 px intervals. For example, the stripe was 4 px high at the right
+edge and 4 px low near J1. This correction affects sampling only.
+The survey, camera pose and track stay fixed.
+
+Station then scores the visible panel at full search density. It needs
+at least one eighth of the panel. A separate check removes the stripes
+to verify the grab rails and doors. Ambiguous peaks are rejected. The
+estimated standard deviation is 0.7 mm for the central match and 2 mm
+divided by the square root of the visible fraction for the wider search.
+
+A candidate restricts Falcon's search to the projected body. Falcon
+requires a visible stripe and panels or the calibrated end markings.
+For a projected side narrower than 25 px, the confirmation step can
+boost color by up to 1.5 times in dim light. The stripe contrast check
+always uses the original intensities.
+A bounded residual shift of up to 20 pixels per axis corrects the mesh
+overlay for survey error. It does not alter WORLD, the tags or people.
+For each view, forward and backward Lucas-Kanade tracks on the body
+refine distance along the rails after compensating for camera motion.
+A miss clears that camera's observations and optical flow history.
+
+Any two agreeing cameras suffice. Require exposure skew at most 100 ms
+and exposure age at most 650 ms. The latest Station or Hallway sample
+must be within 333 ms. Weight consistent distances by inverse visual
+variance across the loop seam. Date the result at the same weighted
+source time. Reused confirmations carry zero new weight. See
+[train kinematics](train-kinematics.md) for the recording schema,
+timing uncertainty and retrospective reconstruction. Precision publishes
+`/oasis/boxcar/observation` with a view mask and an optional optical
+velocity. Bits 1, 2 and 4 mean Station, Hallway and Falcon respectively.
+Only the accepted views contribute to velocity. A negative velocity
+variance means flow was unavailable. `/oasis/falcon/optical_pose`
+carries camera registration independently of car detection.

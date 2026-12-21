@@ -235,6 +235,14 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     for camera, feed in FIXED_CAMERAS.items():
         nodes.append(observer_decoder(camera, feed))
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
+    ld.add_action(
+        Node(
+            namespace=hd,
+            package="oasis_perception_py",
+            executable="train_observer",
+            output="screen",
+        )
+    )
     return [ld]
 
 
