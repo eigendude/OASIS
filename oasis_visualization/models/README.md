@@ -50,6 +50,31 @@ Falcon blends 33% mesh and 67%
 rectified camera color once per covered pixel. The board, track, tags,
 car and pose strokes are drawn over the result.
 
+## Hallway Kinect v2
+
+[The procedural model](../src/train/kinect.cpp) appears during the Hallway
+orbit. The head is 250 × 40 × 64 mm. The RGB optical centre lies 30 mm
+from the left end seen from the front. The depth aperture uses the IR
+centre from `197714640447/calib_pose.yaml`, about 52.46 mm towards the
+Xbox end. These are display dimensions and a measured baseline. Only the
+bridge calibration determines the actual image registration.
+
+The live registration supplies the RGB centre and bearing. The head uses
+the [exposure-matched downward angle](../../docs/camera-localization.md#downward-tilt)
+or the registered pitch if the angle is missing, stale or inconsistent.
+The microphone grille and foot stay level in J1 under the hinge. The
+front panel includes a lit Xbox emblem. Its radius grows from 6.3 mm
+up to 16 mm at room scale to keep the cutout readable.
+
+Four rays through the corners of the rectified HD colour image meet
+the cyan rectangle at 0.50 m of optical depth. This short guide shows
+the angular coverage. It does not specify the usable depth range.
+Use the physical intrinsics for these rays even as the orbit lens
+widens. The housing writes depth and the translucent guide preserves
+the depth and surface identity of objects behind it. The housing and guide
+fade in separately as their nearest points move from 5 to 50 cm in front
+of the orbit eye. The guide can enter the image before the RGB lens does.
+
 ## Girder bridges
 
 Hallway and the Falcon feed of Train HUD use the

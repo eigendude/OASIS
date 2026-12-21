@@ -86,7 +86,8 @@ void Overlay::Draw(cv::Mat& image,
                    const cv::Mat& color,
                    std::optional<double> orbitSeconds,
                    std::span<const POSE::Person> people,
-                   const Display& display)
+                   const Display& display,
+                   std::optional<double> downward)
 {
   if (m_view == View::Station)
   {
@@ -336,9 +337,12 @@ void Overlay::Draw(cv::Mat& image,
          capture);
   }
   if (capture)
+  {
+    const Kinect kinect(fromJ1, downward);
     m_orbit->Render(image, depthMm, *capture, fromJ1, *orbitSeconds,
-                    m_scene.world.inv() * m_scene.hallwayBoard, people, display, prints,
-                    &m_bridges);
+                    m_scene.world.inv() * m_scene.hallwayBoard, people, display, prints, &m_bridges,
+                    &kinect);
+  }
   else
   {
     if (hallway && aligned)

@@ -49,6 +49,33 @@ std::optional<Estimate> Fit(const std::vector<Print>& prints,
   }
   cv::solvePnPRefineLM(xyz, uv, k, d, r, t);
   cv::Affine3d camera(r, t);
+  if (d.empty())
+  {
+    // At the fitted optical center each rectified ray obeys a rotation
+    // homography H = K R between J1 directions and image pixels. Fit its
+    // three orthogonal axes to the accepted corners. This handles prints
+    // on different walls without treating them as a single flat board.
+    const auto eye = camera.inv().translation();
+    const auto inverseK = k.inv();
+    cv::Matx33d correlation = cv::Matx33d::zeros();
+    for (size_t j = 0; j < xyz.size(); ++j)
+    {
+      const auto world = cv::normalize(cv::Vec3d(xyz[j]) - eye);
+      const auto ray = cv::normalize(inverseK * cv::Vec3d(uv[j].x, uv[j].y, 1));
+      correlation += ray * world.t();
+    }
+    cv::Matx33d u, vt;
+    cv::Vec3d s;
+    cv::SVD::compute(correlation, s, u, vt);
+    // A planar view may leave the sign of the third singular vector free
+    if (cv::determinant(u * vt) < 0)
+      for (int j = 0; j < 3; ++j)
+        u(j, 2) *= -1;
+    const auto rotation = u * vt;
+    t = -(rotation * eye);
+    camera = cv::Affine3d(rotation, t);
+    r = camera.rvec();
+  }
   Estimate result{camera.inv()};
   std::vector<cv::Point2d> projected;
   cv::Mat jac;
