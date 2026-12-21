@@ -47,11 +47,13 @@ class Rails
 {
 public:
   explicit Rails(const Scene& scene);
+  // Registered depth and optional visible girder depth are in optical mm
   void Draw(cv::Mat& image,
             const cv::Affine3d& fromJ1,
             const Lens& lens,
             const cv::Mat& depthMm = {},
-            HudDepth* capture = nullptr) const;
+            HudDepth* capture = nullptr,
+            const cv::Mat& bridgeMm = {}) const;
 
 private:
   enum class Feature

@@ -48,7 +48,8 @@ cv::Vec4d MeasuredDepth(const Quad& corners, const cv::Matx33d& k)
 }
 } // namespace
 
-Overlay::Overlay(View view) : m_scene(SurveyPath()), m_rails(m_scene), m_view(view)
+Overlay::Overlay(View view)
+  : m_scene(SurveyPath()), m_rails(m_scene), m_bridges(m_scene), m_view(view)
 {
   if (view != View::Station)
     m_desk.emplace(DeskPath());
@@ -196,6 +197,7 @@ void Overlay::Draw(cv::Mat& image,
   const auto fromJ1 = camera * m_scene.world;
   if (aligned)
   {
+    cv::Mat deskInverse;
     // Falcon keeps 67% of the live color. Composite once, below the rails.
     if (m_desk && !desks.empty())
     {
@@ -203,8 +205,8 @@ void Overlay::Draw(cv::Mat& image,
       if (hallway && color.type() == CV_8UC3 && color.size() == image.size())
         objects =
             TabletopMask(image, depthMm, fromJ1, Lens{k}, desks, capture ? &objectMm : nullptr);
-      m_desk->Draw(image, fromJ1, Lens{k}, desks, hallway ? depthMm : cv::Mat{}, hallway ? 1. : .33,
-                   capture);
+      deskInverse = m_desk->Draw(image, fromJ1, Lens{k}, desks, hallway ? depthMm : cv::Mat{},
+                                 hallway ? 1. : .33, capture);
       if (!objects.empty())
       {
         color.copyTo(image, objects);
@@ -215,7 +217,10 @@ void Overlay::Draw(cv::Mat& image,
     DrawProjectedBoard(image, camera * (hallway ? m_scene.hallwayBoard : m_scene.board), Lens{k},
                        m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board, depthMm,
                        capture);
-    m_rails.Draw(image, fromJ1, Lens{k}, depthMm, capture);
+    cv::Mat bridgeMm;
+    if (!capture)
+      bridgeMm = m_bridges.Draw(image, fromJ1, Lens{k}, depthMm, deskInverse);
+    m_rails.Draw(image, fromJ1, Lens{k}, depthMm, capture, bridgeMm);
   }
 
   // Resolve the hanging print from this frame's TV pose for both views.
@@ -332,7 +337,8 @@ void Overlay::Draw(cv::Mat& image,
   }
   if (capture)
     m_orbit->Render(image, depthMm, *capture, fromJ1, *orbitSeconds,
-                    m_scene.world.inv() * m_scene.hallwayBoard, people, display, prints);
+                    m_scene.world.inv() * m_scene.hallwayBoard, people, display, prints,
+                    &m_bridges);
   else
   {
     if (hallway && aligned)

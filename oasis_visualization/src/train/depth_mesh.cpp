@@ -148,13 +148,13 @@ void DepthMesh::Rasterize(cv::Mat& nearest,
   }
 }
 
-void DepthMesh::Draw(cv::Mat& image,
-                     const cv::Affine3d& fromJ1,
-                     const Lens& lens,
-                     std::span<const cv::Affine3d> poses,
-                     const cv::Mat& depthMm,
-                     double opacity,
-                     HudDepth* capture) const
+cv::Mat DepthMesh::Draw(cv::Mat& image,
+                        const cv::Affine3d& fromJ1,
+                        const Lens& lens,
+                        std::span<const cv::Affine3d> poses,
+                        const cv::Mat& depthMm,
+                        double opacity,
+                        HudDepth* capture) const
 {
   const auto& colors = Palette();
   const bool registered = depthMm.type() == CV_16U && depthMm.size() == image.size();
@@ -190,5 +190,6 @@ void DepthMesh::Draw(cv::Mat& image,
     }
   };
   cv::parallel_for_(cv::Range(0, image.rows), shade);
+  return nearest;
 }
 } // namespace OASIS::TRAIN

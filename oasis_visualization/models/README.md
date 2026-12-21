@@ -33,11 +33,11 @@ The tabletop center is the origin. Map SolidWorks XYZ to J1 axes as
 ## Shared placement
 
 MegaPegasus publishes [the desk poses](../../docs/camera-localization.md#desk-poses)
-on `/oasis/world/desks`. The Hallway color view constrains the corners
-and feet. The rectified Falcon view refines the wall-side edges at
-Station and the middle desk. The distant edge is less distinct, so the
-far desk uses the Hallway fit. All three tops lie 19.2 mm below J1 in
-the [rail survey](../../docs/boxcar.md). The two gaps remain open under
+on `/oasis/world/desks`. Hallway corners and feet and the rectified Falcon
+wall edges constrain the initial placement. The girder ends refine X and
+yaw at each gap. The far desk moves 20 mm toward the wall to support the
+back guard. All three tops lie 19.2 mm below J1 in the
+[rail survey](../../docs/boxcar.md). The two gaps remain open under
 the girder bridges.
 
 Both views resolve the nearest mesh surface at each pixel, then look
@@ -49,6 +49,40 @@ from the camera, including their original black pixels.
 Falcon blends 33% mesh and 67%
 rectified camera color once per covered pixel. The board, track, tags,
 car and pose strokes are drawn over the result.
+
+## Girder bridges
+
+Hallway and the Falcon feed of Train HUD use the
+[front bridge](../src/train/bridge_model.cpp) at all four crossings.
+Two yellow, two-stud-wide girders support the outer rows of the track.
+Each is two bricks high and 50 studs long. The raised end guards are
+16 studs long and rest eight studs onto the approach side. The upright
+bricks have sideways studs. Each end has a pair of transverse 1×8
+bricks, 64 mm across like a railroad tie. The pin holes are open.
+
+[Placement](../src/train/bridges.cpp) follows the centerline between
+the outer junctions, with local +X pointing toward the middle desk.
+The rail tops are 9.6 mm above the girder tops. The stud pitch is 8 mm.
+
+| Run   | Gap beside Station | Gap beside far turn | Junctions from span center in studs |
+| ----- | ------------------ | ------------------- | ----------------------------------- |
+| Front | J63 through J60    | J45 through J48     | −24, −8, +8, +24                    |
+| Back  | J7 through J9      | J23 through J21     | −16, 0, +16                         |
+
+On the front run each outer seam sits between the two end studs. On
+the back run each end pair straddles the midpoint of a straight.
+The front spans leave about 7.6 mm more room between them than the
+back spans. Extend the plain ends facing the middle desk by 4 mm each
+on the front run. The junctions and the stud grid stay fixed.
+The [fit test](../test/train/test_bridges.cpp) measures the clearance
+at both edges of each 64 mm bearing against the three rotated desktops.
+With the default map the eight gaps measure 2.12 to 3.95 mm in plan.
+
+For a registered view the renderer tests bridge depth against the desks
+and any foreground return. It uses the visible bridge depth to hide rail
+strokes behind the near guard. During the Hallway orbit the renderer
+projects all four meshes directly into the moving camera's depth buffer
+so the far sides appear even when the Kinect cannot see them.
 
 ## Hallway orbit
 
