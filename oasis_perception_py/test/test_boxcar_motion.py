@@ -41,8 +41,15 @@ def calibration() -> tuple[dict[str, Any], np.ndarray]:
 
 def test_plane_depth_and_sign() -> None:
     camera, board = calibration()
-    view: SideView = SideView.calibrate(camera, board, 200)
-    assert view.left_cell_at_track() == pytest.approx(-63, abs=1)
+    view: SideView = SideView.calibrate(camera, board)
+    # The left column center is 100 mm from the origin. Its ray reaches
+    # the surveyed J1 plane after 156.5 mm of the 500 mm to the lens.
+    assert view.left_cell_at_track() == pytest.approx(-68.7, abs=1)
+    assert view.face_mm == pytest.approx(172.5)
+    assert view.horizontal_mm(380) - view.horizontal_mm(330) == pytest.approx(
+        32.75, abs=0.25
+    )
+    view = SideView.calibrate(camera, board, 200)
     assert view.board_mm == pytest.approx(500, abs=2)
     assert view.horizontal_mm(380) - view.horizontal_mm(330) == pytest.approx(
         30, abs=0.25
@@ -78,13 +85,13 @@ def test_missing_measurements_and_timing(tmp_path: Path) -> None:
     for t in [100, 300000100]:
         assert cv2.imwrite(str(tmp_path / f"{t}.jpg"), np.zeros_like(board))
     path: Path = tmp_path / "out.csv"
-    measure(tmp_path, tmp_path / "board.png", path, 201)
+    measure(tmp_path, tmp_path / "board.png", path, 200)
     assert path.read_text().splitlines()[1:] == [
         "100,130,,,",
         "300000100,300000120,300.0,,",
     ]
     with pytest.raises(FileExistsError):
-        measure(tmp_path, tmp_path / "board.png", path, 201)
+        measure(tmp_path, tmp_path / "board.png", path, 200)
 
 
 def test_side_plane_registration_corrects_a_camera_shift() -> None:
@@ -102,7 +109,7 @@ def test_side_plane_registration_corrects_a_camera_shift() -> None:
     assert view.optical_xyz(wall) == pytest.approx((30, -12, 300), abs=2)
     assert np.linalg.det(view.camera_from_board[:3, :3]) == pytest.approx(1)
     with pytest.raises(ValueError, match="depth"):
-        original.registered(SideView.calibrate(camera, board, 185))
+        original.registered(SideView.calibrate(camera, board))
     assert view.horizontal_mm(240) == pytest.approx(original.horizontal_mm(240))
     with pytest.raises(ValueError, match="range"):
         original.registered(SideView.calibrate(camera, np.roll(board, 65, axis=1), 200))

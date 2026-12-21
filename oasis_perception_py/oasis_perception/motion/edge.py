@@ -111,10 +111,9 @@ def locate(
     shifted: int | None = None
     for raw in indices[np.argsort(-score[indices - 3])]:
         x: int = int(raw)
-        if verify_end and 245 <= x <= 565:
-            # A handle can present a strong vertical edge while the body
-            # stripe continues to its right. Check beyond the end face
-            # inside the calibrated launch and moving acquisition band.
+        if verify_end and x <= 565:
+            # A full acquisition can pick either handle, even left of
+            # the launch area. Check stripe continuation past the end.
             # The wall cable can cross one patch. Require horizontal
             # continuation through both before rejecting a true end.
             if all(

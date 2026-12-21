@@ -63,10 +63,14 @@ setuptools.setup(
                 "launch/perception_launch.py",
             ],
         ),
-        # Falcon battery gauge calibration
+        # Camera survey and appearance calibration
         (
             os.path.join("share", PACKAGE_NAME, "config"),
-            ["config/falcon_battery_gauge.npz"],
+            [
+                "config/falcon_battery_gauge.npz",
+                "config/boxcar.npz",
+                "config/track.npz",
+            ],
         ),
         # Systemd services
         (

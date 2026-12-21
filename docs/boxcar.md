@@ -11,8 +11,12 @@ Fit `SideView.calibrate` with matching intrinsics and a clear 8×6 corner
 print. Register a moved camera against another clear observation before
 comparing pixels. For tilt use `registered_tilt` and retain the intermediate
 anchor. Refit if the print or track moves. Check reprojection residuals
-and the physical dimensions in `motion.geometry`. The face plane is
-estimated 201 mm toward the camera (185 mm to track center plus two studs).
+and the physical dimensions in `motion.geometry`. The December 18 Station
+survey places the midpoint between the rail tops at J1 about 156.5 mm
+from the checkerboard plane along its normal. For local side measurements
+we approximate the panel as parallel to the print, two studs closer to
+the lens, giving a default depth of 172.5 mm. For a saved registration
+use its own `face_mm` with its matching pixel transform.
 The print center is the origin. Positive x is right, y up and z toward
 the camera. These are local measurements. They give no route distance.
 
@@ -61,3 +65,69 @@ for separate audio. Allow an Arial or DejaVu Sans font for rendering.
 Repeated pictures are labeled HELD. Live metadata is matched by exact
 exposure and frame ID. Only archives without a detector file support
 explicit retrospective `--offline-detection`. It uses OpenCV defaults.
+
+### Exterior model
+
+[The mesh generator](../oasis_perception_py/oasis_perception/train/model.py)
+uses the four December 18 reference views. The 20 by 4 stud body spans
+X = −1 to 159 mm. The deck has 24 by 6 studs. The two double doors and
+lattice fences sit one stud toward the emblem end. The motor wheels sit
+under the red grilles. The shorter sprung bogie sits under the large
+emblem. The two gray bars face Station (+Y). Four yellow louver panels
+and the meter between red and green lenses face the opposite way (−Y).
+The roof has 6, 8 and 6 stud sections, with four pipes under a raised
+4 by 4 plate and a lifting eye open along Y.
+
+The 8 mm pitch and 3.2 mm plate height set the scale. The deck height
+uses the observed lower wall and five plates below it. Axle spacing
+beyond the rear contact, couplers, relief, markings and curved profiles
+are estimates from the photos. Hidden internals are omitted. The visual
+wheel centres are independent of the 160 mm chord used for tracking.
+
+Both renderers take the nearest surface at four samples per pixel.
+Check the far lamp at an oblique angle to catch accidental occlusion by
+the cabinet. For a mesh-only update, preserve the other scene matrices.
+The [model tests](../oasis_perception_py/test/test_boxcar_model.py) compare
+the native scene with the Python faces after unit conversion.
+
+### Closed route and visibility
+
+The December 18 route in `config/track.npz` uses the 78 pieces in
+`oasis_control.train.track`. Chainage in mm increases from J0 to J78,
+which closes at J0. The first straight points along local +X. The
+nominal layout has 46 straights, 24 left and 8 right R40 curves. The
+return ends at X = −18.193 mm relative to J0, with zero lateral error
+and a full 360° turn. Its X displacement in mm is
+`(30 − 16) × 128 − 4 × 320 × √2`. Small angle changes at curved
+joints close the model while preserving nominal piece lengths.
+`joints` holds the local rail contact centers and `along` their
+chainages. `deriv` gives the XY slopes for periodic interpolation.
+Heights interpolate linearly between joints. The front axle is one
+160 mm chord ahead of the rear contact. Pose follows that chord with
+zero local bank. Reported world RPY includes the print's tilt.
+
+Use 3.2 mm per plate and an assumed 9.6 mm from track base to running
+surface. J0 through J4 have 1, 3, 3, 1 and 0 plates of support. The
+baseline tabletop is 19.2 mm below J1. S2 at J52 raises the following
+section a plate, S3 at J56 lowers it, and S4 at J68 raises it through
+J77. The one-plate J0 support joins the raised return at the seam.
+Depth cannot resolve the individual steps. Their heights come from
+the supplied construction details.
+
+`world` anchors J1 at the measured rear wheel position and fits the
+track orientation to Falcon rail and car landmarks. `hallway` maps
+local coordinates into the reference Cinder optical frame. `hallway_k` and
+`hallway_d` describe that 1920 by 1080 camera. `covariance` stores
+one 3 by 3 world covariance per joint in square mm. The survey uses
+49 Hallway and 20 Falcon rail centers plus the J1 calibration. Its
+Gaussian model conditions joint play and length error on closure and
+the projected rails. Absolute uncertainty includes shared registration
+and angle errors. Nearby joint errors are correlated.
+
+On December 19 we refined the registration with the same parked car
+near J31 in both views. We fit one rear contact, the ends of the roof
+and stripe, and visible sections of the near and far rails. The fit
+also limited changes at four earlier Hallway positions. It rotates
+the route about J1 in WORLD and adjusts the reference Hallway pose.
+The joint coordinates, lengths, Station projection and intrinsics stay
+fixed. The joint covariances rotate with the route.
