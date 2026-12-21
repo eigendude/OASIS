@@ -75,6 +75,10 @@ struct Acs37800DeviceInfo
   //! Line-to-input voltage multiplier derived from RISO and RSENSE
   double voltage_multiplier;
 
+  //! Volatile 0x1F before and after programming the fixed sample count
+  std::uint32_t rms_before{};
+  std::uint32_t rms_readback{};
+
   //! Read-back state of bypass_n_en from register 0x1F bit 24
   bool bypass_n_en;
 

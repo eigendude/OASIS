@@ -131,7 +131,8 @@ protected:
 
   rclcpp::NodeOptions Options(const std::vector<std::string>& power_meter_ids = {"power_meter_0",
                                                                                  "power_meter_1"},
-                              std::int64_t filter_length = 3)
+                              std::int64_t filter_length = 3,
+                              std::int64_t count = 1023)
   {
     return rclcpp::NodeOptions().parameter_overrides({
         rclcpp::Parameter("boot_config_path", m_config.string()),
@@ -146,6 +147,7 @@ protected:
         rclcpp::Parameter("expected_crs_sns", static_cast<std::int64_t>(4)),
         rclcpp::Parameter("disconnect_after_failures", static_cast<std::int64_t>(2)),
         rclcpp::Parameter("filter_length", filter_length),
+        rclcpp::Parameter("rms_sample_count", count),
     });
   }
 
@@ -424,6 +426,32 @@ TEST_F(PowerMeterNodeTest, FatalProbeErrorAbortsStartup)
                std::runtime_error);
 }
 
+TEST_F(PowerMeterNodeTest, ValidatesWindowBeforeAccessAndPassesItToEachDevice)
+{
+  for (std::int64_t count : std::vector<std::int64_t>{-1, 3, 1024, 4294967787LL})
+  {
+    EXPECT_THROW(
+        (void)std::make_shared<Acs37800PowerMeterNode>(
+            Options({"meter"}, 3, count), std::make_unique<FakeI2cDeviceProbe>(), Factory({})),
+        std::invalid_argument);
+  }
+  AddChannel(1, 24);
+  AddChannel(6, 29);
+  auto probe = std::make_unique<FakeI2cDeviceProbe>();
+  for (const auto& path : {"/dev/i2c-24", "/dev/i2c-29"})
+    probe->results[path] = {I2cProbeStatus::Present, {}};
+  unsigned count = 0;
+  const auto node = std::make_shared<Acs37800PowerMeterNode>(
+      Options({"local_meter", "far_meter"}, 3, 491), std::move(probe),
+      [&](const std::string&, int, const OASIS::PowerMeter::Acs37800Config& config)
+      {
+        EXPECT_EQ(config.rms_sample_count, 491U);
+        ++count;
+        return std::make_unique<FakeDevice>(std::make_shared<FakeDeviceState>());
+      });
+  EXPECT_EQ(count, 2U);
+}
+
 TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
 {
   AddChannel(2, 22);
@@ -435,7 +463,7 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
     Sample sample;
     sample.voltage = voltage;
     sample.current = 1.0;
-    sample.power = voltage;
+    sample.power = -voltage * 0.079596282215;
     sample.status = Status::Ok;
     state->scripted_samples.push_back(sample);
   }
@@ -443,18 +471,32 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
       Options({"filtered_meter"}, 3), std::move(probe), Factory({{"/dev/i2c-22", state}}));
   const auto observer = std::make_shared<rclcpp::Node>("filter_observer");
   std::vector<double> voltages;
+  std::vector<oasis_msgs::msg::PowerMeter> raw;
+  std::vector<oasis_msgs::msg::PowerMeter> means;
+  const auto direct = observer->create_subscription<oasis_msgs::msg::PowerMeter>(
+      "/filtered_meter/unfiltered", rclcpp::SensorDataQoS(),
+      [&](const oasis_msgs::msg::PowerMeter& message) { raw.push_back(message); });
   const auto subscription = observer->create_subscription<oasis_msgs::msg::PowerMeter>(
       "/filtered_meter", rclcpp::SensorDataQoS(),
-      [&](const oasis_msgs::msg::PowerMeter& message) { voltages.push_back(message.voltage); });
+      [&](const oasis_msgs::msg::PowerMeter& message)
+      {
+        voltages.push_back(message.voltage);
+        means.push_back(message);
+      });
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
   executor.add_node(observer);
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  while (voltages.size() < 3 && std::chrono::steady_clock::now() < deadline)
+  while ((voltages.size() < 3 || raw.size() < 3) && std::chrono::steady_clock::now() < deadline)
     executor.spin_some();
   ASSERT_GE(voltages.size(), 3U);
   EXPECT_DOUBLE_EQ(voltages[0], 1.0);
   EXPECT_DOUBLE_EQ(voltages[1], 1.5);
   EXPECT_DOUBLE_EQ(voltages[2], 2.0);
+  ASSERT_GE(raw.size(), 3U);
+  EXPECT_EQ(raw[2].header.stamp, means[2].header.stamp);
+  EXPECT_DOUBLE_EQ(raw[2].power, -0.238788846645);
+  EXPECT_DOUBLE_EQ(means[2].power, -0.15919256443);
+  (void)direct;
   (void)subscription;
 }

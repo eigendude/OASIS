@@ -190,7 +190,7 @@ def test_station_power_meter_parameters_preserve_driver_values() -> None:
         "power_meter_1",
     )
     assert hardware.power_meter.as_parameters() == {
-        "publish_rate_hz": 10.0,
+        "publish_rate_hz": 30.0,
         "mux_address": 0x70,
         "power_meter_address": 0x60,
         "power_meter_ids": ["power_meter_0", "power_meter_1"],
@@ -198,8 +198,9 @@ def test_station_power_meter_parameters_preserve_driver_values() -> None:
         "voltage_divider_resistance_ohms": 2_000_000.0,
         "voltage_sense_resistance_ohms": 8_200.0,
         "expected_crs_sns": 4,
-        "disconnect_after_failures": 3,
+        "disconnect_after_failures": 9,
         "filter_length": 3,
+        "rms_sample_count": 1023,
     }
 
 

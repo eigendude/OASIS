@@ -31,6 +31,7 @@ DEFAULT_IMAGE_SIZE: tuple[int, int] = (640, 480)
 
 # White wire from Station conductor D5 to the traction motor driver
 STATION_MOTOR_PWM_PIN: int = 5
+STATION_METER_HZ: int = 30
 
 
 def get_host_hardware_config(
@@ -291,7 +292,7 @@ def get_host_hardware_config(
         #
         return HostHardwareConfig(
             power_meter=PowerMeterConfig(
-                publish_rate_hz=10.0,
+                publish_rate_hz=float(STATION_METER_HZ),
                 mux_address=0x70,
                 power_meter_address=0x60,
                 power_meter_ids=("power_meter_0", "power_meter_1"),
@@ -304,8 +305,9 @@ def get_host_hardware_config(
                 # crs_sns is checked against register 0x1B at startup; it does
                 # not select the physical current range used for SI conversion
                 expected_crs_sns=4,
-                disconnect_after_failures=3,
+                disconnect_after_failures=9,
                 filter_length=3,
+                rms_sample_count=1023,
             ),
             cameras=(
                 CameraConfig(

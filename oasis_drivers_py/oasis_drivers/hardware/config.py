@@ -253,6 +253,9 @@ class PowerMeterConfig:
     # At 10 Hz, three spans about 200 ms from oldest to newest sample
     filter_length: int
 
+    # Fixed volatile RMS and active power window, in 32 kHz samples
+    rms_sample_count: int = 1023
+
     def as_parameters(self) -> dict[str, object]:
         """Convert the configuration to ROS parameter names and values"""
 
@@ -268,6 +271,7 @@ class PowerMeterConfig:
             "expected_crs_sns": self.expected_crs_sns,
             "disconnect_after_failures": self.disconnect_after_failures,
             "filter_length": self.filter_length,
+            "rms_sample_count": self.rms_sample_count,
         }
 
 

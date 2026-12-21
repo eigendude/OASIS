@@ -54,6 +54,7 @@ constexpr const char* PARAM_VOLTAGE_SENSE_RESISTANCE_OHMS = "voltage_sense_resis
 constexpr const char* PARAM_EXPECTED_CRS_SNS = "expected_crs_sns";
 constexpr const char* PARAM_DISCONNECT_AFTER_FAILURES = "disconnect_after_failures";
 constexpr const char* PARAM_FILTER_LENGTH = "filter_length";
+constexpr const char* PARAM_RMS_SAMPLE_COUNT = "rms_sample_count";
 constexpr unsigned MAX_FILTER_LENGTH = 16;
 
 std::string HexAddress(int address)
@@ -140,6 +141,7 @@ void Acs37800PowerMeterNode::ReadConfig()
   declare_parameter(PARAM_EXPECTED_CRS_SNS, 4);
   declare_parameter(PARAM_DISCONNECT_AFTER_FAILURES, 3);
   declare_parameter(PARAM_FILTER_LENGTH, 3);
+  declare_parameter(PARAM_RMS_SAMPLE_COUNT, 1023);
 
   m_publishRateHz = get_parameter(PARAM_PUBLISH_RATE_HZ).as_double();
   m_bootConfigPath = get_parameter(PARAM_BOOT_CONFIG_PATH).as_string();
@@ -156,6 +158,11 @@ void Acs37800PowerMeterNode::ReadConfig()
   const auto expected_crs_sns = get_parameter(PARAM_EXPECTED_CRS_SNS).as_int();
   const auto disconnect_after_failures = get_parameter(PARAM_DISCONNECT_AFTER_FAILURES).as_int();
   const auto filter_length = get_parameter(PARAM_FILTER_LENGTH).as_int();
+  const auto count = get_parameter(PARAM_RMS_SAMPLE_COUNT).as_int();
+  // Check before narrowing ROS int64 to the ten-bit hardware field
+  if (count < 4 || count > 1023)
+    throw std::invalid_argument("rms_sample_count must be in [4, 1023]");
+  m_deviceConfig.rms_sample_count = static_cast<unsigned>(count);
   if (expected_crs_sns < 0)
     throw std::invalid_argument("expected_crs_sns must be in [0, 7]");
   if (disconnect_after_failures <= 0)
@@ -238,18 +245,21 @@ void Acs37800PowerMeterNode::DiscoverPowerMeters()
         "Power meter '%s': parent bus %d, mux channel %d, adapter %s, "
         "address %s, current range %.0f A, crs_sns %u, bypass_n_en=%d, n=%u, "
         "RMS window=%.6g ms, divider=%.9g ohm, sense=%.9g ohm, "
-        "voltage multiplier=%.9g, filter length=%u",
+        "voltage multiplier=%.9g, filter length=%u, current config=0x%08x, RMS before=0x%08x, RMS "
+        "readback=0x%08x, rate=%.6g Hz, PACTIVE scale=1.42",
         id.c_str(), mux.parent_bus, adapters[index].channel, adapters[index].device_path.c_str(),
         HexAddress(m_powerMeterAddress).c_str(), m_deviceConfig.current_sense_range_amps,
         info.crs_sns, info.bypass_n_en, info.rms_sample_count, info.rms_window_milliseconds,
         m_deviceConfig.voltage_divider_resistance_ohms,
-        m_deviceConfig.voltage_sense_resistance_ohms, info.voltage_multiplier, m_filterLength);
+        m_deviceConfig.voltage_sense_resistance_ohms, info.voltage_multiplier, m_filterLength,
+        info.current_config_register, info.rms_before, info.rms_readback, m_publishRateHz);
     m_powerMeters.push_back({id,
                              mux.parent_bus,
                              adapters[index].channel,
                              m_powerMeterAddress,
                              adapters[index],
                              std::move(device),
+                             nullptr,
                              nullptr,
                              0,
                              false,
@@ -287,6 +297,8 @@ void Acs37800PowerMeterNode::CreatePublishers()
   {
     meter.publisher =
         create_publisher<oasis_msgs::msg::PowerMeter>(meter.id, rclcpp::SensorDataQoS());
+    meter.unfiltered = create_publisher<oasis_msgs::msg::PowerMeter>(meter.id + "/unfiltered",
+                                                                     rclcpp::SensorDataQoS());
   }
 }
 
@@ -297,10 +309,11 @@ void Acs37800PowerMeterNode::PublishMeasurements()
   for (PowerMeterInstance& meter : m_powerMeters)
   {
     Sample sample;
+    Sample raw_sample;
     try
     {
       sample = meter.device->ReadSample();
-      const Sample raw_sample = sample;
+      raw_sample = sample;
       const double raw_apparent_power = raw_sample.voltage * raw_sample.current;
       if (meter.invariant_monitor.Evaluate(raw_sample, 0.1))
       {
@@ -376,6 +389,27 @@ void Acs37800PowerMeterNode::PublishMeasurements()
     message.overcurrent = sample.overcurrent;
     message.status = ToMessageStatus(sample.status);
     meter.publisher->publish(message);
+
+    // Retain the timer stamp and status. Never retry a device read or feed
+    // diagnostic delivery errors into the success window
+    try
+    {
+      if (meter.unfiltered->get_subscription_count() > 0)
+      {
+        if (sample.status == OASIS::PowerMeter::Status::Ok)
+        {
+          message.voltage = raw_sample.voltage;
+          message.current = raw_sample.current;
+          message.power = raw_sample.power;
+          message.overcurrent = raw_sample.overcurrent;
+        }
+        meter.unfiltered->publish(message);
+      }
+    }
+    catch (const std::exception& error)
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Unfiltered meter: %s", error.what());
+    }
   }
 }
 

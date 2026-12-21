@@ -50,6 +50,7 @@ private:
     OASIS::PowerMeter::MuxChannelAdapter adapter;
     std::unique_ptr<OASIS::PowerMeter::IAcs37800Device> device;
     rclcpp::Publisher<oasis_msgs::msg::PowerMeter>::SharedPtr publisher;
+    rclcpp::Publisher<oasis_msgs::msg::PowerMeter>::SharedPtr unfiltered;
     unsigned consecutive_failures{0};
     bool was_disconnected{false};
     OASIS::PowerMeter::SampleMovingAverage filter;
