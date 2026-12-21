@@ -1,0 +1,218 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#include "ros/landmarks.hpp"
+
+#include <array>
+#include <memory>
+#include <set>
+
+#include <apriltag_msgs/msg/april_tag_detection_array.hpp>
+#include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
+#include <opencv2/imgproc.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/float64.hpp>
+
+namespace oasis_visualization
+{
+using namespace OASIS::LOCALIZATION;
+using OASIS::TRAIN::Pose;
+using OASIS::TRAIN::Query;
+using OASIS::TRAIN::Scene;
+using OASIS::TRAIN::StaticScene;
+using OASIS::TRAIN::SurveyPath;
+using OASIS::TRAIN::Transform;
+using Detections = apriltag_msgs::msg::AprilTagDetectionArray;
+using Image = sensor_msgs::msg::Image;
+using Twist = geometry_msgs::msg::TwistWithCovarianceStamped;
+using Speed = std_msgs::msg::Float64;
+
+class WorldCamera final : public rclcpp::Node
+{
+public:
+  explicit WorldCamera(const rclcpp::NodeOptions& options) : Node("world_camera", options)
+  {
+    const auto camera = declare_parameter<std::string>("camera", "");
+    m_hallway = camera == "hallway";
+    if (!m_hallway && camera != "falcon" && camera != "station")
+      throw std::invalid_argument("Unknown camera survey");
+    const auto prefix = "/oasis/" + camera + "/";
+    m_pose = create_publisher<Stamped>(prefix + "pose", 5);
+    m_twist = create_publisher<Twist>(prefix + "twist", 5);
+    m_body = create_publisher<Twist>(prefix + "optical_twist", 5);
+    m_forward = create_publisher<Speed>(prefix + "forward_speed", 5);
+    m_originSub = create_subscription<Stamped>(
+        "/oasis/world/j1", MapQuality(), [this](Stamped::ConstSharedPtr msg) { m_origin = msg; });
+    if (camera == "station")
+    {
+      m_boardSub =
+          create_subscription<Stamped>("/oasis/world/checkerboard", MapQuality(),
+                                       [this](Stamped::ConstSharedPtr msg) { m_board = msg; });
+      m_frames = create_subscription<Image>(prefix + "sd/image_raw", rclcpp::SensorDataQoS(),
+                                            [this](Image::ConstSharedPtr msg) { Frame(*msg); });
+    }
+    else
+    {
+      m_mapSub = create_subscription<Map>("/oasis/world/apriltags", MapQuality(),
+                                          [this](Map::ConstSharedPtr msg) { m_map = msg; });
+      m_quads = create_subscription<Detections>(
+          prefix + (m_hallway ? "hd/apriltags" : "hd/apriltags_full"), rclcpp::SensorDataQoS(),
+          [this](Detections::ConstSharedPtr msg) { Detect(*msg); });
+    }
+  }
+
+private:
+  using Header = std_msgs::msg::Header;
+  bool Ready(const Header& exposure, const Header& map)
+  {
+    if (!m_origin || m_origin->header != map || map.frame_id != "J1")
+      return false;
+    const int64_t t = rclcpp::Time(exposure.stamp).nanoseconds();
+    if (t <= m_last)
+      return false;
+    m_last = t;
+    if (map.stamp != m_revision)
+    {
+      m_velocity = {};
+      m_revision = map.stamp;
+    }
+    return true;
+  }
+
+  Estimate Independent(const Pose& pose) const
+  {
+    auto landmark = Read(pose);
+    landmark.covariance -= Transport(Read(m_origin->pose).covariance, landmark.pose.translation());
+    return landmark;
+  }
+
+  void Detect(const Detections& detections)
+  {
+    if (!m_map ||
+        detections.header.frame_id != (m_hallway ? "kinect2_rgb_optical_frame" : "camera_link") ||
+        !Ready(detections.header, m_map->header))
+      return;
+    try
+    {
+      std::vector<Print> prints;
+      std::set<int> seen;
+      for (const auto& d : detections.detections)
+      {
+        if ((d.family != "tag36h11" && d.family != "36h11") || d.hamming < 0 || d.hamming > 2 ||
+            d.id < 0 || size_t(d.id) >= m_nominal.tags.size() || !seen.insert(d.id).second)
+          continue;
+        const auto it =
+            std::find_if(m_map->entries.begin(), m_map->entries.end(), [&](const auto& e)
+                         { return e.initialized && e.family == "tag36h11" && e.id == d.id; });
+        if (it == m_map->entries.end())
+          continue;
+        Print p{Independent(it->pose), {}, {}};
+        // Apply the global change to each print's measured corner geometry.
+        // Hallway's rail registration includes an optical residual per corner.
+        const auto fromSurvey = p.landmark.pose * Transform(m_nominal.tags[d.id]).inv();
+        const auto& corners = m_hallway ? m_scene.hallwayTags : m_scene.tags;
+        for (size_t i = 0; i < 4; ++i)
+        {
+          const double x = d.corners[i].x - .5, y = d.corners[i].y - .5;
+          if (!(x >= 0 && x < 1920 && y >= 0 && y < 1080))
+            break;
+          p.uv.emplace_back(x, y);
+          p.xyz.emplace_back(fromSurvey * cv::Vec3d(corners.ptr<double>(4 * d.id + i)));
+        }
+        if (p.uv.size() == 4)
+          prints.push_back(std::move(p));
+      }
+      // The calibrated full Falcon grid tolerates 5 px, Hallway 3 px
+      Publish(detections.header,
+              Tags(prints, m_hallway ? m_scene.hallwayK : m_scene.falconK, m_hallway ? 3. : 5.));
+    }
+    catch (const cv::Exception& e)
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Tag solve skipped: %s", e.what());
+    }
+  }
+
+  void Frame(const Image& msg)
+  {
+    if (!m_board || msg.header.frame_id != "camera" || msg.width != 640 || msg.height != 480 ||
+        msg.encoding != "bgr8" || msg.step < 3 * msg.width ||
+        msg.data.size() < size_t(msg.step) * msg.height || !Ready(msg.header, m_board->header))
+      return;
+    try
+    {
+      cv::Mat bgr(msg.height, msg.width, CV_8UC3, const_cast<uint8_t*>(msg.data.data()), msg.step);
+      cv::Mat gray;
+      cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+      Publish(msg.header, Station(gray, m_scene.stationK, m_scene.stationD,
+                                  Independent(m_board->pose), m_scene.stationFromBoard));
+    }
+    catch (const cv::Exception& e)
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Grid solve skipped: %s", e.what());
+    }
+  }
+
+  void Publish(const Header& exposure, std::optional<Estimate> pose)
+  {
+    if (!pose)
+      return;
+    // Static common translation cannot produce a velocity
+    const auto motion = m_velocity.Update(m_last, *pose);
+    const auto origin = Read(m_origin->pose).covariance;
+    pose->covariance += Transport(origin, pose->pose.translation());
+    Stamped msg;
+    msg.header = exposure;
+    msg.header.frame_id = "J1";
+    msg.pose = Message(*pose);
+    m_pose->publish(msg);
+    if (!motion)
+      return;
+    auto publish = [](auto& publisher, const Header& header, const Vector& v, const Cov& cov)
+    {
+      Twist t;
+      t.header = header;
+      auto& l = t.twist.twist.linear;
+      auto& a = t.twist.twist.angular;
+      l.x = v[0];
+      l.y = v[1];
+      l.z = v[2];
+      a.x = v[3];
+      a.y = v[4];
+      a.z = v[5];
+      std::copy_n(cov.val, 36, t.twist.covariance.begin());
+      publisher->publish(t);
+    };
+    const auto axes = Axes(pose->pose.rotation().t());
+    const auto local = axes * motion->rate;
+    publish(m_twist, msg.header, motion->rate, motion->covariance);
+    publish(m_body, exposure, local, axes * motion->covariance * axes.t());
+    Speed speed;
+    speed.data = local[2];
+    m_forward->publish(speed);
+  }
+
+  const Scene m_scene{SurveyPath()};
+  const Query::Response m_nominal = StaticScene(m_scene);
+  bool m_hallway = false;
+  int64_t m_last = 0;
+  Velocity m_velocity;
+  builtin_interfaces::msg::Time m_revision;
+  Stamped::ConstSharedPtr m_origin, m_board;
+  Map::ConstSharedPtr m_map;
+  rclcpp::Subscription<Map>::SharedPtr m_mapSub;
+  rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
+  rclcpp::Subscription<Image>::SharedPtr m_frames;
+  rclcpp::Subscription<Detections>::SharedPtr m_quads;
+  rclcpp::Publisher<Stamped>::SharedPtr m_pose;
+  rclcpp::Publisher<Twist>::SharedPtr m_twist, m_body;
+  rclcpp::Publisher<Speed>::SharedPtr m_forward;
+};
+} // namespace oasis_visualization
+RCLCPP_COMPONENTS_REGISTER_NODE(oasis_visualization::WorldCamera)

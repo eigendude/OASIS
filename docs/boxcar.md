@@ -135,6 +135,21 @@ and pixel checks are in [the registration test](../oasis_perception_py/test/test
 Use additional stops to check the fit. Its residuals at the parked
 car alone cannot establish absolute accuracy around the loop.
 
+Cinder's HallwayRegistration component fits the optical pose to rectified
+HD AprilTag corners. It requires two prints spanning at least 240 pixels
+or three agreeing prints when more are available. It rejects entire prints
+with a corner residual above 3 pixels. The pose is retained for subpixel
+changes. If a full fit fails, a strict majority of visible prints must
+agree with the last pose within 3 pixels at every corner to confirm it.
+One matching print can confirm the mount with doubled standard deviations.
+Only a new multi-tag fit can initialize or move it. Empty views supply
+no confirmation. The scene server expires the pose after 750 ms.
+
+`config/hallway_corners.json` holds median rectified corners from
+84 exposures at the reference mount, in pixel-center coordinates. The
+exporter uses the PnP depths to tie the measured rays to the rail fit.
+These local projection corrections leave the WORLD survey unchanged.
+
 Precision matches `/oasis/hallway/optical_pose`, raw color and calibration
 by exact exposure before using a Hallway observation. When the camera moves
 it reprojects the 3D panel samples along the whole 9.91 m loop into the
@@ -186,3 +201,55 @@ velocity. Bits 1, 2 and 4 mean Station, Hallway and Falcon respectively.
 Only the accepted views contribute to velocity. A negative velocity
 variance means flow was unavailable. `/oasis/falcon/optical_pose`
 carries camera registration independently of car detection.
+
+### Time-indexed scene
+
+MegaPegasus runs `oasis_visualization::TrainTracker` in its perception
+container. Its Kalman state is unwrapped distance along the loop and
+signed speed in SI units. Measurements use the nearest equivalent
+distance across the seam. The filter rejects isolated jumps and can
+reacquire after two matching observations when the car is moved by hand.
+Process uncertainty increases for unknown drive and possible slip.
+Station's `conductor_state` supplies signed PWM duty, motor voltage and
+supply voltage. The two `power/power_meter_*` topics supply measured
+current and watts. The control prior is a provisional acceleration model.
+A powered wheel can spin without moving the car. A stopped motor does
+not rule out manual movement. No control commands are sent.
+
+A client of `/oasis/scene_at` sends an `oasis_msgs/srv/SceneAt`
+request with `exposure.stamp` set to the image's source time on the
+shared ROS clock. Copy the image header into `exposure`. The reply
+uses the requested stamp and WORLD coordinates, except for the
+explicit J1 pose and scalar track state. Check `hallway_valid`,
+`falcon_valid` and `boxcar_valid` before reading dynamic poses. The respective
+observation headers report the last contributing observation. Fixed
+camera, checkerboard, J1 and tag poses include marginal covariances.
+The static survey file retains correlated tag-center errors. Angular
+and mounting floors are approximate. The camera model interpolates
+bracketing observations over short gaps and holds the last registration
+with growing uncertainty for up to 750 ms.
+
+A Python ROS node can create the client once and issue an asynchronous
+request on each image. Keep the executor free to deliver replies.
+
+```python
+from oasis_msgs.srv import SceneAt
+
+client = node.create_client(SceneAt, "/oasis/scene_at")
+
+def on_image(image):
+    if client.service_is_ready():
+        request = SceneAt.Request(exposure=image.header)
+        client.call_async(request).add_done_callback(on_scene)
+
+def on_scene(future):
+    scene = future.result()
+    if scene.boxcar_valid and scene.falcon_valid:
+        render_matching_frame(scene.header.stamp, scene)
+```
+
+Keep the frame queue bounded and discard late replies once the associated
+frame expires. A fixed camera only needs `boxcar_valid` to draw the car.
+For a forecast, set `exposure.stamp` to the desired future ROS time.
+The reply stamp denotes that query time, while `boxcar_observation.stamp`
+preserves the exact accepted measurement time.

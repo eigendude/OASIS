@@ -1,0 +1,68 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+
+#include <deque>
+#include <optional>
+#include <vector>
+
+#include <opencv2/core/affine.hpp>
+
+namespace OASIS::LOCALIZATION
+{
+using Cov = cv::Matx<double, 6, 6>;
+using Vector = cv::Vec<double, 6>;
+
+// Centre and fixed-axis orientation in J1. Covariance follows ROS ordering.
+struct Estimate
+{
+  cv::Affine3d pose; // J1 from object, metres
+  Cov covariance{}; // XYZ, rotation XYZ, metres and radians
+};
+
+// Transfer shared uncertainty from a reference origin to a point at offset m
+Cov Transport(const Cov& covariance, cv::Vec3d offset);
+
+// One identified print in a single exposure, including independent map error
+struct Print
+{
+  Estimate landmark; // J1 centre and covariance excluding shared origin error
+  std::vector<cv::Point3d> xyz; // Surveyed corners in J1, metres
+  std::vector<cv::Point2d> uv; // Corresponding pixel centres, OpenCV convention
+};
+
+// Resolve mapped AprilTags from a rectified HD exposure
+std::optional<Estimate> Tags(const std::vector<Print>& prints,
+                             const cv::Matx33d& k,
+                             double tolerance);
+
+// Register a partial Station grid near its independently surveyed mount
+std::optional<Estimate> Station(const cv::Mat& gray,
+                                const cv::Matx33d& k,
+                                const cv::Mat& distortion,
+                                const Estimate& board,
+                                const cv::Affine3d& opticalFromBoard);
+
+// Least-squares slope over recent exposures, expressed in J1
+struct Motion
+{
+  Vector rate{}; // Linear m/s then angular rad/s, XYZ
+  Cov covariance{}; // Velocity covariance from independent measurement errors
+};
+
+class Velocity
+{
+public:
+  // Source time in nanoseconds. Reset on a map revision or an observation gap.
+  std::optional<Motion> Update(int64_t stamp, const Estimate& sample);
+
+private:
+  std::deque<std::pair<int64_t, Estimate>> m_history;
+};
+} // namespace OASIS::LOCALIZATION

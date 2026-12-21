@@ -10,14 +10,50 @@
 
 """Check exterior landmarks and depth ordering in the surveyed frame."""
 
+from pathlib import Path
 
+import cv2 as cv
 import numpy as np
+from oasis_perception.motion.geometry import TRACK_MM
 from oasis_perception.train.model import SILVER
 from oasis_perception.train.model import YELLOW
 from oasis_perception.train.model import Face
 from oasis_perception.train.model import boxcar
 from oasis_perception.train.registration import project
 from oasis_perception.train.renderer import CarRenderer
+
+
+def test_native_scene_matches_mesh_and_station_depth_in_metres() -> None:
+    # The ROS package can also be tested in a workspace without visualization
+    scene: Path = (
+        Path(__file__).resolve().parents[2] / "oasis_visualization/config/train.yml.gz"
+    )
+    if not scene.exists():
+        import pytest
+
+        pytest.skip("Native train scene unavailable in this workspace")
+    data: cv.FileStorage = cv.FileStorage(str(scene), cv.FILE_STORAGE_READ)
+    try:
+        # Use the direct Station fit for the perpendicular distance from
+        # the print to J1. The room-wide tag bundle has its own residual.
+        board_from_j1: np.ndarray = np.linalg.solve(
+            data.getNode("station_from_board").mat(),
+            np.linalg.solve(data.getNode("station").mat(), data.getNode("world").mat()),
+        )
+        # The side-view depth is rounded to the nearest tenth of a mm
+        assert abs(1000 * board_from_j1[2, 3] - TRACK_MM) <= 0.05
+        mesh: list[Face] = boxcar()
+        np.testing.assert_array_equal(
+            data.getNode("faces").mat(), [[len(p), *c] for p, c in mesh]
+        )
+        np.testing.assert_allclose(
+            data.getNode("vertices").mat(),
+            np.vstack([p for p, _ in mesh]) * 0.001,
+            atol=1e-12,
+            rtol=0,
+        )
+    finally:
+        data.release()
 
 
 def test_stud_grid_and_running_surfaces() -> None:

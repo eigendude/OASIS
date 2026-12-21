@@ -187,6 +187,9 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         container.call_args.kwargs["additional_env"]["FASTDDS_DEFAULT_PROFILES_FILE"]
         == "/share/fastdds-kinect.xml"
     )
+    env: dict[str, str] = container.call_args.kwargs["additional_env"]
+    assert env["APRILTAG_OPENCL"] == "1"
+    assert env["APRILTAG_OPENCL_MIN_CONTRAST"] == "24"
     load.assert_called_once()
     assert load.call_args.kwargs["target_container"] == "/oasis/vision_container_nas"
     nodes: list[ComposableNode] = load.call_args.kwargs["composable_node_descriptions"]
@@ -253,7 +256,10 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         options["hallway.hd.image_color.enable_pub_plugins"].string_array_value
     ) == ["image_transport/h265"]
     assert options["hallway.hd.image_color.h265.vaapi_rgb_conversion"].bool_value
-    assert len(requests) == 20
+    assert len(requests) == 22
+    camera: Any = next(r for r in requests if r.node_name == "world_camera")
+    assert camera.plugin_name == "oasis_visualization::WorldCamera"
+    assert camera.parameters[0].value.string_value == "hallway"
     assert {f"{r.node_namespace}/{r.node_name}" for r in requests} == {
         *{
             f"/oasis/hallway/{res}/rectify_hallway_{res}_image_{channel}"
@@ -263,8 +269,10 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         },
         "/oasis/kinect2_bridge_hallway",
         "/oasis/hallway_color_hevc",
+        "/oasis/hallway/world_camera",
         "/oasis/apriltag_detector_hallway",
         "/oasis/hallway/hd/image_annotator",
+        "/oasis/hallway/hd/hallway_registration",
         "/oasis/hallway/resize_pose_color",
         "/oasis/hallway/sd/depth_pose_renderer",
         "/oasis/hallway/hd/depth_pose_renderer",
