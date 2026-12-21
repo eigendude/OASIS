@@ -38,6 +38,9 @@ def _unit(image: np.ndarray, mask: np.ndarray, rows: bool) -> np.ndarray:
 class Station:
     """Match the full calibrated side first, then search the surveyed track."""
 
+    # Two 128 mm straights in each direction from J1, including the J0 seam
+    RANGE_MM: float = 256.0
+
     def __init__(self, track: Track, rig: Registration) -> None:
         self.track: Track = track
         self.rig: Registration = rig
@@ -45,7 +48,7 @@ class Station:
         # Two track lengths either side of J1 cover the last visible end.
         # Search every 2 mm. On each side sample every 3 mm (six survey
         # pixels), fine enough to resolve the stripe and grab rails.
-        travel: np.ndarray = np.arange(-256.0, 257.0, 2.0)
+        travel: np.ndarray = np.arange(-self.RANGE_MM, self.RANGE_MM + 1, 2.0)
         s: np.ndarray = track.along[1] + travel
         side: np.ndarray = rig.side[::6, ::6]
         xyz: np.ndarray = rig.side_xyz[::6, ::6].reshape(-1, 3)

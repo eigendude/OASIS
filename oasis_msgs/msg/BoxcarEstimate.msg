@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-# Exposure time of the last accepted multi-camera fix. The rail coordinate
+# Observation exposure time or tracker prediction time. The rail coordinate
 # increases from J0 toward J1. Positions are periodic in the surveyed loop.
 std_msgs/Header header
 float64 position_m
@@ -17,7 +17,8 @@ float64 velocity_mps
 # velocity variance marks a visual observation without valid optical flow.
 float64[4] covariance
 
-# Views contributing to this observation, also retained in the posterior.
+# Views with new evidence, also retained in the posterior. Station can
+# provide a direct fix alone. Reused confirmations add no bits.
 uint8 STATION=1
 uint8 HALLWAY=2
 uint8 FALCON=4
