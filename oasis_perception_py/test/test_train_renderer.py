@@ -221,6 +221,47 @@ def test_survey_recovers_camera_and_refuses_one_tag() -> None:
     assert camera_pose(survey.tags, points, k) is None
 
 
+def test_falcon_registration_recovers_one_inconsistent_print() -> None:
+    """Replay Falcon exposure 1797817234083640951 on the rectified HD grid."""
+    survey: Registration = rig()
+    k: np.ndarray = np.array(
+        [[690.06562547, 0, 959.6446237], [0, 688.53412704, 550.78955965], [0, 0, 1]]
+    )
+    # Pixel centers in decoded corner order. Two corners of 7 pull one
+    # WORLD corner just outside the five-pixel gate in the initial fit.
+    points: dict[int, np.ndarray] = {
+        0: np.array(
+            [[1271.48, 654.70], [1373.15, 740.56], [1402.41, 463.24], [1288.83, 451.84]]
+        ),
+        3: np.array(
+            [[777.93, 499.98], [797.29, 500.42], [797.52, 480.14], [777.17, 479.54]]
+        ),
+        4: np.array(
+            [[334.93, 348.60], [374.48, 357.05], [371.69, 316.75], [331.47, 305.69]]
+        ),
+        7: np.array(
+            [[1000.50, 487.08], [1026.12, 486.92], [1026.12, 455.58], [1001.64, 456.71]]
+        ),
+    }
+    trace: dict = {}
+    camera: np.ndarray | None = camera_pose(survey.tags, points, k, trace)
+    assert camera is not None
+    np.testing.assert_array_equal(trace["inliers"], [True, True, True, False])
+    errors: np.ndarray = np.stack(
+        [project(camera, k, survey.tags[i]) - q for i, q in points.items()]
+    )
+    np.testing.assert_allclose(trace["corner_error_px"], errors, atol=1e-6)
+    assert np.linalg.norm(errors[:3], axis=2).max() < 3
+    assert np.linalg.norm(errors[3], axis=1).max() > 6
+
+    # A second bad print leaves only a pair. A bad WORLD is never optional.
+    points[3][0, 0] += 25
+    assert camera_pose(survey.tags, points, k) is None
+    points[3][0, 0] -= 25
+    points[0][1, 1] += 25
+    assert camera_pose(survey.tags, points, k) is None
+
+
 def test_reject_blank_and_stripe_only_station() -> None:
     survey: Registration = rig()
     blank: np.ndarray = np.zeros((480, 640), np.uint8)

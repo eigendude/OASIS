@@ -14,9 +14,16 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from typing import NamedTuple
 
 import cv2 as cv
 import numpy as np
+
+
+# Pixel gates for the rectified HD grid. RANSAC fits individual corners,
+# then the whole-print check allows one extra pixel of survey residual.
+_CORNER_PX: float = 4.0
+_PRINT_PX: float = 5.0
 
 
 def transform(matrix: np.ndarray, points: np.ndarray) -> np.ndarray:
@@ -27,6 +34,60 @@ def project(camera: np.ndarray, k: np.ndarray, points: np.ndarray) -> np.ndarray
     """Project points into a rectified pinhole camera."""
     uvw: np.ndarray = transform(camera, points) @ k.T
     return uvw[:, :2] / uvw[:, 2:]
+
+
+class _PrintFit(NamedTuple):
+    """Optical-from-world fit and its residuals in detector ID order."""
+
+    rotation: np.ndarray  # Rodrigues vector in radians
+    translation: np.ndarray  # Optical displacement in mm
+    error: np.ndarray  # Projected minus observed xy in px, four corners per ID
+    peak: np.ndarray  # Largest Euclidean corner error in px per ID
+
+
+def _check_prints(
+    xyz: np.ndarray, uv: np.ndarray, k: np.ndarray, r: np.ndarray, t: np.ndarray
+) -> _PrintFit:
+    """Test a proposed pose against all the corners, including excluded ones."""
+    error: np.ndarray = cv.projectPoints(xyz, r, t, k, None)[0][:, 0] - uv
+    error = error.reshape(-1, 4, 2)
+    return _PrintFit(r, t, error, np.max(np.linalg.norm(error, axis=2), axis=1))
+
+
+def _recover_print_fit(
+    xyz: np.ndarray,
+    uv: np.ndarray,
+    k: np.ndarray,
+    r: np.ndarray,
+    t: np.ndarray,
+    ids: list[int],
+) -> _PrintFit | None:
+    """Recover a unique fit with one inconsistent room print."""
+    # Removing a print must still leave WORLD and two independent landmarks
+    if len(ids) < 4:
+        return None
+    result: _PrintFit | None = None
+    for index, tag_id in enumerate(ids):
+        if tag_id == 0:
+            continue
+        keep: np.ndarray = np.arange(len(ids)) != index
+        corners: np.ndarray = np.repeat(keep, 4)
+        # OpenCV refines in place. Start each trial from the same RANSAC pose.
+        rotation: np.ndarray
+        translation: np.ndarray
+        rotation, translation = cv.solvePnPRefineLM(
+            xyz[corners], uv[corners], k, None, r.copy(), t.copy()
+        )
+        fit: _PrintFit = _check_prints(xyz, uv, k, rotation, translation)
+        # Require full corner support on every retained print. Dropping
+        # a different print can otherwise pull a second outlier just
+        # inside the looser whole-print gate.
+        if not (fit.peak[index] >= _PRINT_PX and np.all(fit.peak[keep] < _CORNER_PX)):
+            continue
+        if result is not None:
+            return None
+        result = fit
+    return result
 
 
 def camera_pose(
@@ -48,18 +109,28 @@ def camera_pose(
         or min(k[0, 0], k[1, 1]) <= 0
     ):
         return None
-    # A 4 px inlier limit allows the surveyed paper and lens residuals
-    ok, r, t, _ = cv.solvePnPRansac(xyz, uv, k, None, reprojectionError=4.0)
+    ok, r, t, _ = cv.solvePnPRansac(xyz, uv, k, None, reprojectionError=_CORNER_PX)
     if not ok:
         return None
-    error: np.ndarray = cv.projectPoints(xyz, r, t, k, None)[0][:, 0] - uv
-    good: np.ndarray = np.max(np.linalg.norm(error, axis=1).reshape(-1, 4), axis=1) < 5
+    fit: _PrintFit = _check_prints(xyz, uv, k, r, t)
+    good: np.ndarray = fit.peak < _PRINT_PX
+    if good[ids.index(0)] and good.sum() >= 3:
+        keep: np.ndarray = np.repeat(good, 4)
+        r, t = cv.solvePnPRefineLM(xyz[keep], uv[keep], k, None, r, t)
+    else:
+        # Corner RANSAC can keep part of a bad print and displace WORLD.
+        # Retry only a failed registration, using this exposure alone.
+        recovered: _PrintFit | None = _recover_print_fit(xyz, uv, k, r, t, ids)
+        if recovered is None:
+            if trace is not None:
+                trace.update(ids=ids, inliers=good, corner_error_px=fit.error)
+            return None
+        fit = recovered
+        good = fit.peak < _PRINT_PX
+        keep = np.repeat(good, 4)
+        r, t = fit.rotation, fit.translation
     if trace is not None:
-        trace.update(ids=ids, inliers=good, corner_error_px=error.reshape(-1, 4, 2))
-    if not good[ids.index(0)] or good.sum() < 3:
-        return None
-    keep: np.ndarray = np.repeat(good, 4)
-    r, t = cv.solvePnPRefineLM(xyz[keep], uv[keep], k, None, r, t)
+        trace.update(ids=ids, inliers=good, corner_error_px=fit.error)
     m: np.ndarray = np.eye(4)
     m[:3, :3] = cv.Rodrigues(r)[0]
     m[:3, 3] = t.ravel()

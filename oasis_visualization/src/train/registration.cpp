@@ -39,6 +39,48 @@ double Error(const cv::Affine3d& pose,
 }
 } // namespace
 
+FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const cv::Affine3d& pose)
+{
+  bool baseline = false;
+  std::optional<size_t> outlier;
+  size_t agreeing = 0;
+  double worst = 0.;
+  for (size_t id = 0; id < observations.size(); ++id)
+  {
+    if (!observations[id])
+      continue;
+    const auto& quad = *observations[id];
+    if (!InFrame(quad))
+      return {ProjectionSupport::Conflict};
+    double peak = 0.;
+    for (size_t j = 0; j < quad.size(); ++j)
+    {
+      const cv::Point3d world(cv::Vec3d(scene.tags.ptr<double>(4 * id + j)));
+      const double error = Error(pose, scene.falconK, world, quad[j]);
+      if (!std::isfinite(error))
+        return {ProjectionSupport::Conflict};
+      peak = std::max(peak, error);
+    }
+    // The full-grid survey allows 5 px per corner on a whole print
+    if (peak > 5.)
+    {
+      if (id == 0 || outlier)
+        return {ProjectionSupport::Conflict};
+      outlier = id;
+      continue;
+    }
+    ++agreeing;
+    worst = std::max(worst, peak);
+    // Require the same one-eighth-frame baseline as the J1 camera fit
+    baseline |= observations[0] && cv::norm(quad[0] - observations[0]->front()) >= 240.;
+  }
+  // As in the observer's retry, only WORLD plus two more complete prints
+  // inside the 4 px corner fit can outweigh a single inconsistent print.
+  if (outlier && (!baseline || agreeing < 3 || worst >= 4.))
+    return {ProjectionSupport::Conflict};
+  return {baseline ? ProjectionSupport::Verified : ProjectionSupport::Partial, outlier};
+}
+
 bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::Affine3d& pose)
 {
   int support = 0;

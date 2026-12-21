@@ -160,13 +160,67 @@ void Overlay::Draw(cv::Mat& image,
   if (image.cols != 1920 || image.rows != 1080)
     return;
   if (time < m_time || time - m_time > 3)
+  {
     m_landmarks = {};
+    m_falcon.reset();
+    m_verifiedAt.reset();
+  }
   m_time = time;
   const cv::Matx33d& k = hallway ? m_scene.hallwayK : m_scene.falconK;
-  const bool aligned = reply && (hallway ? reply->hallway_valid : reply->falcon_valid);
+  Corners measured;
+  if (tags)
+  {
+    for (const auto& d : tags->detections)
+    {
+      if ((d.family != "tag36h11" && d.family != "36h11") || d.hamming < 0 || d.hamming > 2 ||
+          static_cast<size_t>(d.id) >= measured.size())
+        continue;
+      Quad quad;
+      for (int j = 0; j < 4; ++j)
+        quad[j] = {d.corners[j].x - .5, d.corners[j].y - .5};
+      measured[d.id] = quad;
+    }
+  }
+
+  bool aligned = reply && (hallway ? reply->hallway_valid : reply->falcon_valid);
   cv::Affine3d camera;
   if (aligned)
     camera = Transform(hallway ? reply->hallway : reply->falcon).inv();
+  if (!hallway && aligned)
+  {
+    // A new registration needs its own evidence
+    if (!m_falcon || m_falcon->matrix != camera.matrix)
+      m_verifiedAt.reset();
+    m_falcon = camera;
+  }
+  if (!hallway && reply && tags)
+  {
+    using Ns = std::chrono::nanoseconds;
+    const Ns exposure{rclcpp::Time(reply->header.stamp).nanoseconds()};
+    const Ns detected{rclcpp::Time(tags->header.stamp).nanoseconds()};
+    if (m_falcon && detected <= exposure && exposure - detected <= FALCON_TAG_AGE)
+    {
+      const auto [support, outlier] = CheckFalcon(m_scene, measured, *m_falcon);
+      if (support == ProjectionSupport::Conflict)
+        m_verifiedAt.reset();
+      else if (support == ProjectionSupport::Verified)
+      {
+        m_verifiedAt = detected;
+        for (size_t i = 0; i < measured.size(); ++i)
+          if (measured[i] && i != outlier)
+            m_landmarks[i].visible = true;
+      }
+      // A missing print cannot renew the last pair's exposure deadline
+      if (m_verifiedAt && exposure - *m_verifiedAt <= FALCON_TAG_AGE)
+      {
+        aligned = true;
+        camera = *m_falcon;
+      }
+    }
+    // A delayed observation can verify a transform, never supply pixels
+    if (detected != exposure)
+      measured = {};
+  }
   const auto& corners = hallway ? m_scene.hallwayTags : m_scene.tags;
 
   if (aligned)
@@ -176,20 +230,6 @@ void Overlay::Draw(cv::Mat& image,
     m_rails.Draw(image, camera * m_scene.world, Lens{k}, depthMm);
   }
 
-  Corners measured;
-  if (tags)
-  {
-    for (const auto& d : tags->detections)
-    {
-      if ((d.family != "tag36h11" && d.family != "36h11") || d.hamming > 2 ||
-          static_cast<size_t>(d.id) >= measured.size())
-        continue;
-      Quad quad;
-      for (int j = 0; j < 4; ++j)
-        quad[j] = {d.corners[j].x - .5, d.corners[j].y - .5};
-      measured[d.id] = quad;
-    }
-  }
   for (size_t i = 0; i < measured.size(); ++i)
   {
     auto& landmark = m_landmarks[i];
