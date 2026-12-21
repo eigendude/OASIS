@@ -206,6 +206,10 @@ and pixel checks are in [the registration test](../oasis_perception_py/test/test
 Use additional stops to check the fit. Its residuals at the parked
 car alone cannot establish absolute accuracy around the loop.
 
+The observer and camera pose checks exclude
+[ID 7](camera-localization.md#paper-below-the-swivel-tv). Its sheet moves
+with the TV and cannot provide a fixed baseline with WORLD.
+
 Cinder's HallwayRegistration component fits the optical pose to rectified
 HD AprilTag corners. It requires two prints spanning at least 240 pixels
 or three agreeing prints when more are available. It rejects entire prints
@@ -376,8 +380,13 @@ the rails, ties, boxcar and rim. Each car pixel uses the nearest of
 its four mesh samples. The rim inherits depth from the silhouette.
 
 For each print, the renderer interpolates inverse optical depth from the
-four surveyed corners. This clips both detected and reprojected tag cells,
-outlines and labels, plus the checkerboard, colored rows and corner dots.
+four surveyed corners or the TV-relative corners for ID 7. This clips both detected and reprojected tag cells
+and outlines, plus the checkerboard, colored rows and corner dots.
+In the live view each upright tag label uses the optical depth of the
+nearest corner. Extending the print plane across a screen-facing label
+can put part of the text behind the wall at grazing angles. During the
+[orbit](../oasis_visualization/models/README.md#hallway-orbit), visible
+prints get their labels in the destination view.
 Before camera registration, a detected tag's 151.26 mm square provides a
 depth estimate for clipping only. To accommodate the measured difference
 between the wall and survey near ID 8 and the checkerboard, the margin

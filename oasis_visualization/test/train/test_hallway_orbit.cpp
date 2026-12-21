@@ -6,8 +6,11 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "apriltag/tag_overlay.hpp"
 #include "ros/landmarks.hpp"
 #include "train/overlay.hpp"
+
+#include <bit>
 
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
@@ -220,6 +223,9 @@ TEST_F(OrbitTest, RimStaysWithinFourScreenPixelsOfTheRotatedCar)
     ASSERT_GT(cv::countNonZero(rim), 0);
     cv::absdiff(image, background, difference);
     cv::inRange(difference, cv::Scalar(), cv::Scalar(), unchanged);
+    // Mapped tags have the same colour and are present without the car
+    rim.setTo(0, unchanged);
+    ASSERT_GT(cv::countNonZero(rim), 0);
     cv::dilate(~(unchanged | rim), nearby, brush);
     EXPECT_EQ(cv::countNonZero(rim & ~nearby), 0);
   }
@@ -233,29 +239,36 @@ TEST_F(OrbitTest, ReprojectsTheCurrentTrainAtTheSameOrbitAngle)
   reply.boxcar_valid = true;
   reply.boxcar = Distribution(scene.world * scene.Pose(.7), cv::Matx33d::zeros(), 0);
   Overlay renderer(Overlay::View::Hallway);
-  const auto rim = [](const cv::Mat& pixels)
+  const auto rim = [&](const cv::Mat& pixels, double time)
   {
+    cv::Mat background = cv::Mat::zeros(pixels.size(), pixels.type());
+    auto empty = reply;
+    empty.boxcar_valid = false;
+    renderer.Draw(background, &empty, nullptr, time, {}, depth, desks, {}, time);
     cv::Mat mask;
     const cv::Scalar color(208, 224, 64);
     cv::inRange(pixels, color, color, mask);
+    cv::Mat tags;
+    cv::inRange(background, color, color, tags);
+    mask.setTo(0, tags);
     return cv::countNonZero(mask);
   };
   // No Kinect returns. Only the depths of the visible paint are available.
   renderer.Draw(source, &reply, nullptr, 0., {}, depth, desks, {}, 0.);
-  EXPECT_GT(rim(source), 0);
+  EXPECT_GT(rim(source, 0.), 0);
   cv::Mat image = cv::Mat::zeros(source.size(), source.type());
   renderer.Draw(image, &reply, nullptr, 8., {}, depth, desks, {}, 8.);
-  EXPECT_GT(rim(image), 0);
+  EXPECT_GT(rim(image, 8.), 0);
   auto earlier = image.clone();
   image.setTo(0);
   reply.boxcar = Distribution(scene.world * scene.Pose(1.4), cv::Matx33d::zeros(), 0);
   renderer.Draw(image, &reply, nullptr, 8.1, {}, depth, desks, {}, 8.);
-  EXPECT_GT(rim(image), 0);
+  EXPECT_GT(rim(image, 8.), 0);
   EXPECT_GT(cv::norm(image, earlier, cv::NORM_INF), 0);
   image.setTo(0);
   reply.boxcar_valid = false;
   renderer.Draw(image, &reply, nullptr, 8.2, {}, depth, desks, {}, 8.);
-  EXPECT_EQ(rim(image), 0);
+  EXPECT_EQ(rim(image, 8.), 0);
 }
 
 TEST_F(OrbitTest, PersonEnteringMidTurnMovesWithLiveDepthAndLeavesNoGhost)
@@ -373,7 +386,204 @@ TEST_F(OrbitTest, IgnoresSensorSpikesAndEmptyPixels)
   EXPECT_EQ(cv::norm(source, cv::NORM_INF), 0);
 }
 
-TEST_F(OrbitTest, BackRejectsMeasuredInkAndReturnsToUnmodifiedLiveRegistration)
+TEST_F(OrbitTest, ShowsEveryMappedTagWithoutDetectionsAndKeepsWorldReadableFromBehind)
+{
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  Overlay renderer(Overlay::View::Hallway);
+  HallwayOrbit orbit(scene.hallway, desks, lens);
+  for (double t : {0., 10.})
+  {
+    auto image = source.clone();
+    renderer.Draw(image, &reply, nullptr, t, {}, depth, desks, {}, t);
+    const auto camera = orbit.View(t) * scene.world.inv();
+    for (int id = 0; id < 10; ++id)
+    {
+      // Only six lie inside the Kinect frame. All ten enter the virtual view.
+      if (t == 0 && (id == 2 || id == 3 || id == 4 || id == 6))
+        continue;
+      SCOPED_TRACE(t);
+      SCOPED_TRACE(id);
+      Quad quad;
+      for (int j = 0; j < 4; ++j)
+        quad[j] =
+            orbit.LensAt(t).Project(camera * cv::Vec3d(scene.hallwayTags.ptr<double>(4 * id + j)));
+      const auto bounds = OASIS::APRILTAG::CellBounds(image.size(), id, quad);
+      ASSERT_FALSE(bounds.empty());
+      cv::Mat ink;
+      cv::inRange(image(bounds), cv::Scalar(208, 224, 64), cv::Scalar(208, 224, 64), ink);
+      EXPECT_GT(cv::countNonZero(ink), 30);
+      if (id == 0)
+      {
+        // Compare the whole screen-space inscription with an upright glyph run
+        auto expected = source.clone();
+        OASIS::APRILTAG::DrawCells(expected, id, quad);
+        const cv::Rect label(bounds.x, bounds.y, bounds.width, 26);
+        EXPECT_GT(cv::norm(expected(label), cv::NORM_INF), 150);
+        EXPECT_EQ(cv::norm(image(label), expected(label), cv::NORM_INF), 0);
+      }
+    }
+  }
+}
+
+TEST_F(OrbitTest, HangingPrintFollowsTheTvWithoutVideoAndLeavesNoSurveyGhost)
+{
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  Overlay renderer(Overlay::View::Hallway);
+  const cv::Rect old(1042, 370, 15, 50), paper(1067, 370, 20, 50);
+  // Panel measured after the swivel. The paper is visible from the back.
+  const cv::Affine3d panel(cv::Vec3d(0.88255204, -1.69119329, -1.65844916),
+                           cv::Vec3d(2.64892, .32907, .87481));
+  const auto draw = [&](const Display& display, double t)
+  {
+    cv::Mat image = source.clone();
+    renderer.Draw(image, &reply, nullptr, 1., {}, depth, desks, {}, t, {}, display);
+    cv::Mat ink;
+    cv::inRange(image, cv::Scalar(208, 224, 64), cv::Scalar(208, 224, 64), ink);
+    return ink;
+  };
+  const auto survey = draw({}, 0.);
+  EXPECT_GT(cv::countNonZero(survey(old)), 30);
+  const auto attached = draw({panel, {}}, 0.);
+  EXPECT_EQ(cv::countNonZero(attached(old)), 0);
+  EXPECT_GT(cv::countNonZero(attached(paper)), 30);
+  // The TV crosses the usual label position. The whole numeral should
+  // appear below the ink both at rest and when the orbit begins.
+  const cv::Mat screen(1080, 1920, CV_8UC3, cv::Scalar(40, 40, 40));
+  const cv::Rect below(1045, 438, 85, 53);
+  const auto box = OASIS::APRILTAG::LabelBounds(source.size(), 7, paper);
+  cv::Mat glyph = cv::Mat::zeros(box.size(), source.type());
+  OASIS::APRILTAG::DrawLabel(glyph, 7, cv::Rect({}, box.size()));
+  cv::Mat mask;
+  cv::inRange(glyph, cv::Scalar(208, 224, 64), cv::Scalar(208, 224, 64), mask);
+  for (double t : {0., .01})
+  {
+    const auto frame = draw({panel, screen}, t);
+    cv::Mat scores;
+    cv::matchTemplate(frame(below), mask, scores, cv::TM_CCORR_NORMED);
+    EXPECT_EQ(cv::countNonZero(scores > .999), 1);
+  }
+  // Move sideways so neither the print nor its label overlaps the old ink
+  const auto shifted = panel.translate(cv::Vec3d(0., .16, 0.));
+  const auto moved = draw({shifted, {}}, 0.);
+  EXPECT_EQ(cv::countNonZero(moved(paper)), 0);
+  EXPECT_GT(cv::countNonZero(moved(cv::Rect(1120, 370, 26, 50))), 30);
+  // The orbit also follows the new pose
+  const auto before = draw({panel, {}}, 10.);
+  const auto after = draw({shifted, {}}, 10.);
+  EXPECT_GT(cv::norm(before, after, cv::NORM_L1), 10000.);
+}
+
+TEST_F(OrbitTest, ReplacingAMappedPrintMovesItsCalibratedCornersWithoutADetection)
+{
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  Map map;
+  map.header.frame_id = "J1";
+  for (int id = 9; id >= 0; --id)
+  {
+    auto& entry = map.entries.emplace_back();
+    entry.family = "tag36h11";
+    entry.initialized = true;
+    entry.id = id;
+    entry.pose =
+        Distribution(scene.world.inv() * Transform(reply.tags[id]), cv::Matx33d::zeros(), 0);
+  }
+  Overlay renderer(Overlay::View::Hallway);
+  auto draw = [&]()
+  {
+    auto image = source.clone();
+    renderer.Draw(image, &reply, nullptr, 1.);
+    return image;
+  };
+  const auto original = draw();
+  const auto poses = ReadTags(map);
+  ASSERT_TRUE(poses);
+  renderer.SetHallwayTags(*poses);
+  EXPECT_EQ(cv::norm(draw(), original, cv::NORM_INF), 0);
+
+  // Raise ID 9 by 40 cm. Its old footprint must be completely clear.
+  map.entries.front().pose.pose.position.z += .4;
+  const auto changed = ReadTags(map);
+  ASSERT_TRUE(changed);
+  renderer.SetHallwayTags(*changed);
+  const auto moved = draw();
+  const cv::Rect old(1280, 340, 70, 110), raised(1280, 190, 70, 110);
+  EXPECT_GT(cv::norm(original(old), cv::NORM_INF), 150);
+  EXPECT_EQ(cv::norm(moved(old), cv::NORM_INF), 0);
+  EXPECT_GT(cv::norm(moved(raised), cv::NORM_INF), 150);
+  renderer.SetHallwayTags(*poses);
+  EXPECT_EQ(cv::norm(draw(), original, cv::NORM_INF), 0);
+  map.entries.front().initialized = false;
+  EXPECT_FALSE(ReadTags(map));
+  map.entries.front().initialized = true;
+  map.entries.front().id = 8;
+  EXPECT_FALSE(ReadTags(map));
+}
+
+TEST(OrbitTags, RearPayloadAndLabelMatchFrontAndRespectForeground)
+{
+  const Lens k{cv::Matx33d(500, 0, 160, 0, 500, 120, 0, 0, 1)};
+  std::array<TagCorners, 1> tags{
+      {{{{-.16, .16, 2}, {.16, .16, 2}, {.16, -.16, 2}, {-.16, -.16, 2}}}}};
+  std::vector<uint64_t> depth(320 * 240);
+  const auto draw = [&]()
+  {
+    cv::Mat image(240, 320, CV_8UC3, cv::Scalar::all(31));
+    DrawOrbitTags(image, tags, {}, k, depth);
+    return image;
+  };
+  const auto front = draw();
+  EXPECT_GT(cv::norm(front, cv::NORM_INF), 200);
+  for (auto& point : tags[0])
+    point[0] *= -1;
+  EXPECT_EQ(cv::norm(front, draw(), cv::NORM_INF), 0);
+
+  // A metre of foreground covers the entire two-metre print and its label
+  std::fill(depth.begin(), depth.end(), uint64_t{std::bit_cast<uint32_t>(1.f)} << 32);
+  EXPECT_EQ(cv::norm(draw(), cv::NORM_INF), 31);
+  std::fill(depth.begin(), depth.end(), 0);
+  for (auto& point : tags[0])
+    point[0] += .62;
+  // The right edge clips the print. The full inscription must still fit.
+  const auto edge = draw();
+  const auto a = OASIS::APRILTAG::LabelBounds(front.size(), 0, {115, 75, 91, 91});
+  const auto b = OASIS::APRILTAG::LabelBounds(edge.size(), 0, {270, 75, 50, 91});
+  EXPECT_EQ(b.br().x, edge.cols);
+  EXPECT_EQ(cv::norm(front(a), edge(b), cv::NORM_INF), 0);
+  EXPECT_GT(cv::norm(edge(cv::Rect(270, 80, 50, 80)), cv::NORM_INF), 200);
+}
+
+TEST(OrbitTags, SeparatesCrowdedLabelsWithoutCoveringEitherPrint)
+{
+  const Lens k{cv::Matx33d(500, 0, 160, 0, 500, 120, 0, 0, 1)};
+  // Two 40 pixel prints with 70 pixels between centres. The WORLD label
+  // extends over the top of the neighbouring print.
+  std::array<TagCorners, 2> tags;
+  tags[0] = {{{-.24, .08, 2}, {-.08, .08, 2}, {-.08, -.08, 2}, {-.24, -.08, 2}}};
+  tags[1] = tags[0];
+  for (auto& point : tags[1])
+    point[0] += .28;
+  cv::Mat image = cv::Mat::zeros(240, 320, CV_8UC3);
+  std::vector<uint64_t> depth(image.total());
+  DrawOrbitTags(image, tags, {}, k, depth);
+  // Each complete glyph must match once, on opposite sides of the row
+  for (int id : {0, 1})
+  {
+    const auto box = OASIS::APRILTAG::LabelBounds(image.size(), id, {95 + 70 * id, 95, 51, 51});
+    cv::Mat glyph = cv::Mat::zeros(box.size(), image.type());
+    OASIS::APRILTAG::DrawLabel(glyph, id, cv::Rect({}, box.size()));
+    cv::Mat scores;
+    cv::matchTemplate(image, glyph, scores, cv::TM_CCORR_NORMED);
+    EXPECT_EQ(cv::countNonZero(scores > .999), 1);
+  }
+}
+
+TEST_F(OrbitTest, BackRetainsTagsAndReturnsToUnmodifiedLiveRegistration)
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
@@ -401,7 +611,8 @@ TEST_F(OrbitTest, BackRejectsMeasuredInkAndReturnsToUnmodifiedLiveRegistration)
   // A missing scene must not flash back to the source camera mid-turn
   image = live.clone();
   renderer.Draw(image, nullptr, &tags, 8., {}, {}, desks, {}, 8.);
-  EXPECT_EQ(cv::norm(image.rowRange(0, 480), cv::NORM_INF), 0);
+  // ID 4 is outside the source image and no scene reply arrived this frame
+  EXPECT_GT(cv::norm(image(cv::Rect(800, 250, 65, 90)), cv::NORM_INF), 150);
   EXPECT_GT(cv::norm(image, cv::NORM_INF), 100);
   auto changed = live.clone();
   reply.boxcar_valid = true;

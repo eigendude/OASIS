@@ -21,7 +21,7 @@ struct HudDepth
   enum Surface : uint8_t
   {
     Scene, // Ordinary depth samples, including desks and rails
-    Print, // Wall ink and labels hidden from behind
+    Print, // Wall checkerboard and its detection marks hidden from behind
     Boxcar // Visible body pixels that contribute to the screen outline
   };
 

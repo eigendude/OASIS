@@ -52,6 +52,27 @@ Overlay::Overlay(View view) : m_scene(SurveyPath()), m_rails(m_scene), m_view(vi
 {
   if (view != View::Station)
     m_desk.emplace(DeskPath());
+  if (view == View::Hallway)
+  {
+    const auto j1 = m_scene.world.inv();
+    for (size_t i = 0; i < m_hallwayTags.size(); ++i)
+      for (size_t j = 0; j < 4; ++j)
+        m_hallwayTags[i][j] = j1 * cv::Vec3d(m_scene.hallwayTags.ptr<double>(4 * i + j));
+  }
+}
+
+void Overlay::SetHallwayTags(std::span<const cv::Affine3d, 10> poses)
+{
+  // Carry each print's calibrated Hallway corner residuals with the print,
+  // just as WorldCamera does. Always start from the original survey.
+  const auto nominal = StaticScene(m_scene);
+  for (size_t i = 0; i < poses.size(); ++i)
+  {
+    const auto fromSurvey = poses[i] * Transform(nominal.tags[i]).inv();
+    for (size_t j = 0; j < 4; ++j)
+      m_hallwayTags[i][j] = fromSurvey * cv::Vec3d(m_scene.hallwayTags.ptr<double>(4 * i + j));
+  }
+  m_landmarks = {};
 }
 
 void Overlay::Draw(cv::Mat& image,
@@ -133,7 +154,7 @@ void Overlay::Draw(cv::Mat& image,
       {
         m_verifiedAt = detected;
         for (size_t i = 0; i < measured.size(); ++i)
-          if (measured[i] && i != outlier)
+          if (i != TV_TAG && measured[i] && i != outlier)
             m_landmarks[i].visible = true;
       }
       // A missing print cannot renew the last pair's exposure deadline
@@ -147,10 +168,9 @@ void Overlay::Draw(cv::Mat& image,
     if (detected != exposure)
       measured = {};
   }
-  const auto& corners = hallway ? m_scene.hallwayTags : m_scene.tags;
 
-  // Only the camera path persists. Compose the normal live HUD with
-  // this exposure's returns, scene, labels and pose strokes every time.
+  // Only the camera path persists. Compose this exposure's live surfaces
+  // first, then project the mapped prints into the destination view.
   if (turn && !m_orbit && aligned && desks.size() == 3)
     m_orbit.emplace(camera * m_scene.world, desks.first<3>(), Lens{k});
   cv::Mat depthMm = sourceDepth;
@@ -173,12 +193,12 @@ void Overlay::Draw(cv::Mat& image,
   }
   auto* capture = paint ? &*paint : nullptr;
 
+  const auto fromJ1 = camera * m_scene.world;
   if (aligned)
   {
     // Falcon keeps 67% of the live color. Composite once, below the rails.
     if (m_desk && !desks.empty())
     {
-      const auto fromJ1 = camera * m_scene.world;
       cv::Mat objects, objectMm;
       if (hallway && color.type() == CV_8UC3 && color.size() == image.size())
         objects =
@@ -195,13 +215,21 @@ void Overlay::Draw(cv::Mat& image,
     DrawProjectedBoard(image, camera * (hallway ? m_scene.hallwayBoard : m_scene.board), Lens{k},
                        m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board, depthMm,
                        capture);
-    m_rails.Draw(image, camera * m_scene.world, Lens{k}, depthMm, capture);
+    m_rails.Draw(image, fromJ1, Lens{k}, depthMm, capture);
   }
 
+  // Resolve the hanging print from this frame's TV pose for both views.
+  // Keep the retained survey unmodified across swivels and map updates.
+  auto prints = m_hallwayTags;
+  if (hallway && display.inJ1)
+    prints[TV_TAG] = TvTagCorners(*display.inJ1);
   for (size_t i = 0; i < measured.size(); ++i)
   {
+    // Falcon may draw the ink it sees, but never extrapolate moving paper
+    if (i == TV_TAG && !hallway && !measured[i])
+      continue;
     auto& landmark = m_landmarks[i];
-    if (!landmark.visible && !measured[i])
+    if (!measured[i] && (capture || (!hallway && !landmark.visible)))
       continue;
     // Reproject a missing print with the optical pose at this exposure
     Quad projected{};
@@ -211,7 +239,8 @@ void Overlay::Draw(cv::Mat& image,
     {
       for (int j = 0; j < 4; ++j)
       {
-        const auto xyz = camera * cv::Vec3d(corners.ptr<double>(4 * i + j));
+        const auto xyz = hallway ? fromJ1 * prints[i][j]
+                                 : camera * cv::Vec3d(m_scene.tags.ptr<double>(4 * i + j));
         if (xyz[2] < .05)
         {
           projectable = false;
@@ -221,6 +250,9 @@ void Overlay::Draw(cv::Mat& image,
         projected[j] = Lens{k}.Project(xyz);
       }
     }
+    // Old residuals belong to a different swivel angle
+    if (i == TV_TAG && hallway && display.inJ1)
+      landmark = {};
     if (measured[i])
     {
       const auto& z = *measured[i];
@@ -238,6 +270,9 @@ void Overlay::Draw(cv::Mat& image,
       }
       landmark.visible = true;
     }
+    // Keep the live filter warm without baking camera-facing ink into the wall
+    if (capture)
+      continue;
     // Use the exposure's actual ink boundary for Falcon. Filtered corners
     // can cross the printed border even during a small camera movement.
     Quad draw = !hallway && measured[i] ? *measured[i] : landmark.last;
@@ -249,23 +284,36 @@ void Overlay::Draw(cv::Mat& image,
         draw[j] = projected[j] + landmark.bias[j];
     }
     const int id = static_cast<int>(i);
-    cv::Mat background, hidden, printMm;
-    cv::Rect bounds;
-    if (hallway && depthMm.type() == CV_16U && depthMm.size() == image.size())
+    if (!hallway)
     {
-      bounds = APRILTAG::CellBounds(image.size(), id, draw);
-      if (bounds.empty())
-        continue;
-      hidden =
-          PrintForeground(depthMm, bounds, draw, projectable ? zMeters : MeasuredDepth(draw, k),
-                          capture ? &printMm : nullptr);
-      background = image(bounds).clone();
+      APRILTAG::DrawCells(image, id, draw, !measured[i]);
+      continue;
     }
-    APRILTAG::DrawCells(image, id, draw, !hallway && !measured[i]);
+    const auto pattern = APRILTAG::PatternBounds(image.size(), draw, true);
+    if (pattern.empty())
+      continue;
+    cv::Mat hidden;
+    if (depthMm.type() == CV_16U && depthMm.size() == image.size())
+    {
+      if (!projectable)
+        zMeters = MeasuredDepth(draw, k);
+      hidden = PrintForeground(depthMm, pattern, draw, zMeters);
+    }
+    if (!APRILTAG::DrawPattern(image, id, draw, pattern, false, hidden))
+      continue;
+    const auto label = HallwayLabelBounds(image.size(), id, pattern);
+    if (label.empty())
+      continue;
+    // Keep the entire upright label at the near edge of the print. Both
+    // the centre and the extrapolated plane can fall behind wall returns.
+    const auto background = image(label).clone();
+    APRILTAG::DrawLabel(image, id, label);
     if (!hidden.empty())
-      background.copyTo(image(bounds), hidden);
-    if (capture && !printMm.empty())
-      capture->Record(bounds, background, image(bounds), printMm, true);
+    {
+      const double mm = 1000. * std::min({zMeters[0], zMeters[1], zMeters[2], zMeters[3]});
+      const auto depth = depthMm(label);
+      background.copyTo(image(label), (depth != 0) & (depth < mm - PrintMarginMm(mm)));
+    }
   }
   if (aligned && reply && reply->boxcar_valid)
   {
@@ -283,12 +331,12 @@ void Overlay::Draw(cv::Mat& image,
          capture);
   }
   if (capture)
-    m_orbit->Render(image, depthMm, *capture, camera * m_scene.world, *orbitSeconds,
-                    m_scene.world.inv() * m_scene.hallwayBoard, people, display);
+    m_orbit->Render(image, depthMm, *capture, fromJ1, *orbitSeconds,
+                    m_scene.world.inv() * m_scene.hallwayBoard, people, display, prints);
   else
   {
     if (hallway && aligned)
-      DrawDisplay(image, display, k, camera * m_scene.world, depthMm);
+      DrawDisplay(image, display, k, fromJ1, depthMm);
     for (const auto& person : people)
       POSE::DrawPose(image, person);
   }

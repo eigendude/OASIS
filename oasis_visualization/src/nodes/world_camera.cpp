@@ -7,6 +7,7 @@
  */
 
 #include "ros/landmarks.hpp"
+#include "train/tv.hpp"
 
 #include <array>
 #include <memory>
@@ -106,7 +107,8 @@ private:
       for (const auto& d : detections.detections)
       {
         if ((d.family != "tag36h11" && d.family != "36h11") || d.hamming < 0 || d.hamming > 2 ||
-            d.id < 0 || size_t(d.id) >= m_nominal.tags.size() || !seen.insert(d.id).second)
+            d.id < 0 || d.id == OASIS::TRAIN::TV_TAG || size_t(d.id) >= m_nominal.tags.size() ||
+            !seen.insert(d.id).second)
           continue;
         const auto it =
             std::find_if(m_map->entries.begin(), m_map->entries.end(), [&](const auto& e)

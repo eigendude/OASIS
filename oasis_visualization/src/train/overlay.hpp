@@ -36,6 +36,8 @@ public:
     Station
   };
   explicit Overlay(View view);
+  // Replace the surveyed Hallway print poses with one retained J1 revision
+  void SetHallwayTags(std::span<const cv::Affine3d, 10> poses);
   void Draw(cv::Mat& pixels,
             const Query::Response* scene,
             const apriltag_msgs::msg::AprilTagDetectionArray* detections,
@@ -71,6 +73,7 @@ private:
   View m_view;
   std::optional<DepthMesh> m_desk;
   std::optional<HallwayOrbit> m_orbit;
+  HallwayTags m_hallwayTags{};
   std::array<Landmark, 10> m_landmarks{};
   double m_time{};
 };

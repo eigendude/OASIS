@@ -232,7 +232,7 @@ TEST(TrainFilter, SlipAndStaleCommands)
 
 TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
 {
-  // Full survey fix followed by only WORLD and 7 in dim light. The
+  // Full survey fix followed by only WORLD and 3 in dim light. The
   // detector is 300 ms behind the image presented for each scene query.
   Overlay renderer(Overlay::View::Falcon);
   Query::Response reply;
@@ -260,7 +260,7 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
     }
   };
   print(0, {{{1272, 655}, {1374, 741}, {1404, 464}, {1289, 452}}});
-  print(7, {{{1005, 487}, {1027, 487}, {1027, 456}, {1007, 457}}});
+  print(3, {{{778.3, 500.5}, {797.9, 501}, {798, 480.7}, {777.7, 480}}});
   const cv::Mat raw(1080, 1920, CV_8UC3, cv::Scalar::all(42));
   const auto frame = [&](unsigned ms, unsigned detected)
   {
@@ -301,7 +301,10 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
   tags.detections = {worldTag};
   EXPECT_EQ(cv::norm(frame(1250, 950), full, cv::NORM_INF), 0.);
   EXPECT_EQ(cv::norm(frame(1251, 951), raw, cv::NORM_INF), 0.);
-  tags.detections.push_back(distant);
+  // Even a matching sheet cannot renew the pose alongside WORLD
+  print(7, {{{1005, 487}, {1027, 487}, {1027, 456}, {1007, 457}}});
+  EXPECT_EQ(cv::norm(frame(1255, 955), raw, cv::NORM_INF), 0.);
+  tags.detections.back() = distant;
   EXPECT_EQ(cv::norm(frame(1260, 500), raw, cv::NORM_INF), 0.);
   EXPECT_EQ(cv::norm(frame(1300, 1310), raw, cv::NORM_INF), 0.);
 
@@ -368,14 +371,22 @@ TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)
   EXPECT_GT(cv::norm(image(world), raw(world), cv::NORM_INF), 80.);
   EXPECT_EQ(cv::norm(image(rejected), raw(rejected), cv::NORM_INF), 0.);
 
-  // A second conflict cancels support immediately. A pair alone
-  // cannot overrule another print, and WORLD must always agree.
+  // A single inconsistent fixed print can still be rejected
+  tags.detections.back().id = 6;
+  render();
+  EXPECT_GT(cv::norm(image(board), raw(board), cv::NORM_INF), 80.);
+  EXPECT_EQ(cv::norm(image(rejected), raw(rejected), cv::NORM_INF), 0.);
+  tags.detections.back().id = 7;
+
+  // The movable sheet cannot outvote a bad fixed print. Once the bad
+  // print is removed, WORLD and 4 can verify the pose on their own.
   tags.detections[1].corners[0].x += 20.;
   render();
   EXPECT_EQ(cv::norm(image, raw, cv::NORM_INF), 0.);
   tags.detections.erase(tags.detections.begin() + 1);
   render();
-  EXPECT_EQ(cv::norm(image, raw, cv::NORM_INF), 0.);
+  EXPECT_GT(cv::norm(image(board), raw(board), cv::NORM_INF), 80.);
+  EXPECT_EQ(cv::norm(image(rejected), raw(rejected), cv::NORM_INF), 0.);
   tags.detections.pop_back();
   tags.detections[0].corners[0].x += 20.;
   render();
@@ -473,6 +484,25 @@ TEST(TrainOverlay, HallwayRendersOnlyValidCarOverDepth)
   EXPECT_GT(cv::norm(pixels(car), original(car), cv::NORM_INF), 50.);
   original(car).copyTo(pixels(car));
   EXPECT_EQ(cv::norm(pixels, original, cv::NORM_INF), 0.);
+}
+
+TEST(TrainScene, HangingPrintCannotEstablishOrConfirmCameraRegistration)
+{
+  Scene scene(SurveyPath());
+  const auto pose = scene.hallway * scene.world.inv();
+  Corners observed;
+  auto& paper = observed[7].emplace();
+  for (int j = 0; j < 4; ++j)
+    paper[j] =
+        Lens{scene.hallwayK}.Project(pose * cv::Vec3d(scene.hallwayTags.ptr<double>(28 + j)));
+  EXPECT_FALSE(ConfirmsHallway(scene, observed, pose));
+  auto& fixed = observed[1].emplace();
+  for (int j = 0; j < 4; ++j)
+    fixed[j] = Lens{scene.hallwayK}.Project(pose * cv::Vec3d(scene.hallwayTags.ptr<double>(4 + j)));
+  EXPECT_FALSE(RegisterHallway(scene, observed, pose));
+  for (auto& p : paper)
+    p.x += 70.;
+  EXPECT_TRUE(ConfirmsHallway(scene, observed, pose));
 }
 
 TEST(TrainScene, HallwayTracksARelocatedCameraWithoutWorldPrint)
@@ -670,6 +700,41 @@ TEST(TrainOverlay, HallwayDepthClipsMeasuredAndReprojectedTagsIncludingLabels)
     EXPECT_EQ(cv::norm(split(area), expected(area), cv::NORM_INF), 0);
     if (registered)
       EXPECT_EQ(cv::norm(draw(false)(area), expected(area), cv::NORM_INF), 0);
+  }
+}
+
+TEST(TrainOverlay, ObliquePrintsKeepTheirWholeLabelsInFrontOfTheWall)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  Overlay renderer(Overlay::View::Hallway);
+  cv::Mat depth = cv::Mat::zeros(1080, 1920, CV_16U);
+  auto render = [&]()
+  {
+    cv::Mat image = cv::Mat::zeros(depth.size(), CV_8UC3);
+    renderer.Draw(image, &reply, nullptr, 1., {}, depth);
+    return image;
+  };
+  // ID 7 spans 2.19 to 2.36 m. Extending its almost edge-on plane across
+  // the numeral would put its right strokes behind the 2.44 m wall.
+  const cv::Rect seven(1035, 438, 40, 36);
+  // The nearest corner of ID 9 is 3.09 m away. A 3.01 m wall return is
+  // within the 90 mm allowance there, but not at its 3.14 m centre.
+  const cv::Rect nine(1280, 345, 40, 35);
+  const auto clear = render();
+  depth(seven).setTo(2440);
+  depth(nine).setTo(3010);
+  const auto wall = render();
+  depth(seven).setTo(1200);
+  depth(nine).setTo(1200);
+  const auto foreground = render();
+  for (const auto label : {seven, nine})
+  {
+    EXPECT_GT(cv::norm(clear(label), cv::NORM_INF), 150);
+    EXPECT_EQ(cv::norm(wall(label), clear(label), cv::NORM_INF), 0);
+    EXPECT_EQ(cv::norm(foreground(label), cv::NORM_INF), 0);
   }
 }
 

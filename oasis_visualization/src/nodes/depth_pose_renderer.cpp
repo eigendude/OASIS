@@ -92,20 +92,29 @@ protected:
       m_query = create_client<Query>("/oasis/scene_at");
       if (m_hallway)
       {
+        m_tagMap = create_subscription<OASIS::LOCALIZATION::Map>(
+            "/oasis/world/apriltags", OASIS::LOCALIZATION::MapQuality(),
+            [this](const OASIS::LOCALIZATION::Map& msg)
+            {
+              auto poses = OASIS::LOCALIZATION::ReadTags(msg);
+              if (!poses)
+              {
+                RCLCPP_WARN(get_logger(), "Ignoring invalid J1 AprilTag map");
+                return;
+              }
+              std::lock_guard lock(m_mutex);
+              m_pendingTags = *poses;
+              m_tagRevision = msg.header.stamp;
+            });
         m_tv = create_subscription<geometry_msgs::msg::PoseStamped>(
             "/oasis/world/tv", OASIS::LOCALIZATION::MapQuality(),
             [this](const geometry_msgs::msg::PoseStamped& msg)
             {
-              const auto& q = msg.pose.orientation;
-              const auto& p = msg.pose.position;
-              if (msg.header.frame_id != "J1" || !std::isfinite(p.x) || !std::isfinite(p.y) ||
-                  !std::isfinite(p.z) ||
-                  !(std::abs(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1.) < 1e-6))
+              const auto pose = OASIS::LOCALIZATION::ReadPose(msg.pose);
+              if (msg.header.frame_id != "J1" || !pose)
                 return;
-              OASIS::TRAIN::Pose pose;
-              pose.pose = msg.pose;
               std::lock_guard lock(m_mutex);
-              m_tvPose = OASIS::TRAIN::Transform(pose);
+              m_tvPose = *pose;
             });
         m_screen = image_transport::create_subscription(
             *this, "train_hud",
@@ -151,7 +160,13 @@ protected:
                 return;
               }
               std::lock_guard lock(m_mutex);
-              m_deskPoses = *poses;
+              // Before the first tag revision the installed survey is usable
+              if (!m_hallway || !m_deskPoses)
+                m_deskPoses = *poses;
+              if (!m_hallway)
+                return;
+              m_pendingDesks = *poses;
+              m_deskRevision = msg.header.stamp;
             });
     }
     const std::string output = (view == "falcon" || m_station) ? "train_image"
@@ -435,6 +450,7 @@ private:
       Board::ConstSharedPtr board;
       Image::ConstSharedPtr depth, color;
       std::optional<OASIS::LOCALIZATION::DeskPoses> desks;
+      std::optional<OASIS::LOCALIZATION::TagPoses> mappedTags;
       {
         std::unique_lock lock(m_mutex);
         m_ready.wait(lock, [this] { return m_stopping || !m_imagesByDeadline.empty(); });
@@ -454,6 +470,13 @@ private:
           image = std::move(m_imagesByDeadline.front().image);
           m_imagesByDeadline.pop_front();
         } while (!m_imagesByDeadline.empty() && m_imagesByDeadline.front().due <= now);
+        // Both retained topics come from a single landmark-map revision.
+        // Keep the last pair until the new one arrives in either order.
+        if (m_pendingTags && m_pendingDesks && m_tagRevision == m_deskRevision)
+        {
+          m_deskPoses = m_pendingDesks;
+          mappedTags.swap(m_pendingTags);
+        }
         desks = m_deskPoses;
         overlay = Closest(m_overlays, image->header, m_maxAge);
         // Falcon can verify a projection with a late observation, but
@@ -522,6 +545,8 @@ private:
           drawPeople();
         if (m_scene)
         {
+          if (mappedTags)
+            m_scene->SetHallwayTags(*mappedTags);
           const auto scene = SampleScene(image->header);
           // Without the stamped scene only exact Falcon pixels can be used
           if (m_falcon && !scene && tags && tags->header.stamp != image->header.stamp)
@@ -550,6 +575,8 @@ private:
           {
             std::lock_guard lock(m_mutex);
             const auto now = Clock::now();
+            // The paper below the bezel stays attached without a video frame
+            display.inJ1 = m_tvPose;
             // Never hold a frozen HUD through a lost stream. Retain the
             // decoded message while the renderer uses its BGR memory.
             if (m_tvPose && m_screenFrame && now - m_screenTime < 750ms &&
@@ -558,7 +585,6 @@ private:
                         .seconds()) < .75)
             {
               screen = m_screenFrame;
-              display.inJ1 = *m_tvPose;
               display.bgr = cv::Mat(screen->height, screen->width, CV_8UC3,
                                     const_cast<uint8_t*>(screen->data.data()), screen->step);
             }
@@ -605,6 +631,10 @@ private:
   rclcpp::Client<Query>::SharedPtr m_query;
   rclcpp::Subscription<OASIS::LOCALIZATION::DeskMap>::SharedPtr m_desks;
   std::optional<OASIS::LOCALIZATION::DeskPoses> m_deskPoses;
+  rclcpp::Subscription<OASIS::LOCALIZATION::Map>::SharedPtr m_tagMap;
+  std::optional<OASIS::LOCALIZATION::TagPoses> m_pendingTags;
+  std::optional<OASIS::LOCALIZATION::DeskPoses> m_pendingDesks;
+  builtin_interfaces::msg::Time m_tagRevision, m_deskRevision;
   bool m_hallway{false};
   bool m_falcon{false};
   bool m_station{false};

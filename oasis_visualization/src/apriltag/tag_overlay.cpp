@@ -9,8 +9,11 @@
 #include "apriltag/tag_overlay.hpp"
 
 #include <algorithm>
+#include <climits>
+#include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <opencv2/imgproc.hpp>
 
@@ -64,21 +67,33 @@ void DrawTag(cv::Mat& image,
               cv::LINE_AA);
   cv::putText(image, label, {x, y}, cv::FONT_HERSHEY_SIMPLEX, scale, cyan, thickness, cv::LINE_AA);
 }
-namespace
-{
-cv::Rect PatternBounds(cv::Size frame, const std::array<cv::Point2d, 4>& corners)
+
+cv::Rect PatternBounds(cv::Size frame, const std::array<cv::Point2d, 4>& corners, bool clip)
 {
   std::array<cv::Point2f, 4> points;
+  bool partial = false;
   for (size_t i = 0; i < points.size(); ++i)
   {
     const auto& p = corners[i];
-    if (!(p.x >= 0 && p.x < frame.width && p.y >= 0 && p.y < frame.height))
+    // Leave a sign bit and four fractional bits for the local stroke
+    if (!(std::abs(p.x) < INT_MAX / 32 && std::abs(p.y) < INT_MAX / 32))
       return {};
+    partial |= p.x < 0 || p.x >= frame.width || p.y < 0 || p.y >= frame.height;
     points[i] = p;
   }
-  if (!cv::isContourConvex(points))
+  if ((partial && !clip) || !cv::isContourConvex(points))
     return {};
   auto bounds = cv::boundingRect(points);
+  if (partial)
+  {
+    if ((bounds & cv::Rect({}, frame)).empty())
+      return {};
+    const float w = frame.width, h = frame.height;
+    const std::array<cv::Point2f, 4> screen{{{0, 0}, {w, 0}, {w, h}, {0, h}}};
+    std::vector<cv::Point2f> visible;
+    if (cv::intersectConvexConvex(points, screen, visible) <= 0)
+      return {};
+  }
   bounds.x -= 5;
   bounds.y -= 5;
   bounds.width += 10;
@@ -86,41 +101,66 @@ cv::Rect PatternBounds(cv::Size frame, const std::array<cv::Point2d, 4>& corners
   return bounds & cv::Rect(cv::Point(), frame);
 }
 
-cv::Point LabelOrigin(const cv::Rect& bounds)
+namespace
 {
-  const int top = bounds.y - 10;
-  return {bounds.x + 5, top >= 21 ? top : bounds.br().y + 24};
-}
-
 std::string Label(int id)
 {
   return id ? std::to_string(id) : "0 WORLD";
 }
 } // namespace
 
+cv::Rect LabelBounds(cv::Size frame, int id, cv::Rect pattern)
+{
+  const auto size = cv::getTextSize(Label(id), cv::FONT_HERSHEY_SIMPLEX, .65, 5, nullptr);
+  // Five pixels of padding on all sides and a five-pixel gap to the print
+  const int width = size.width + 10, height = size.height + 10;
+  if (width > frame.width || height > frame.height)
+    return {};
+  const int top = pattern.y - height - 5;
+  const int y = top >= 0 ? top : pattern.br().y + 5;
+  if (y + height > frame.height)
+    return {};
+  return {std::clamp(pattern.x, 0, frame.width - width), y, width, height};
+}
+
+void DrawLabel(cv::Mat& image, int id, cv::Rect bounds)
+{
+  if (bounds.empty())
+    return;
+  const cv::Point origin(bounds.x + 5, bounds.br().y - 5);
+  const auto label = Label(id);
+  cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {15, 20, 18}, 5, cv::LINE_AA);
+  cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {208, 224, 64}, 2, cv::LINE_AA);
+}
+
 cv::Rect CellBounds(cv::Size frame, int id, const std::array<cv::Point2d, 4>& corners)
 {
-  const auto bounds = PatternBounds(frame, corners);
+  const auto bounds = PatternBounds(frame, corners, true);
   if (bounds.empty())
     return {};
-  const auto origin = LabelOrigin(bounds);
-  int baseline = 0;
-  const auto size = cv::getTextSize(Label(id), cv::FONT_HERSHEY_SIMPLEX, .65, 5, &baseline);
-  // Include the dark outline and antialiasing on either side of the text
-  const cv::Rect label(origin.x - 5, origin.y - size.height - 5, size.width + 10,
-                       size.height + baseline + 10);
-  return (bounds | label) & cv::Rect(cv::Point(), frame);
+  return bounds | LabelBounds(frame, id, bounds);
 }
 
 void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners, bool projected)
 {
-  static const std::unique_ptr<apriltag_family_t, decltype(&tag36h11_destroy)> family(
-      tag36h11_create(), tag36h11_destroy);
-  if (!family || id < 0 || static_cast<uint32_t>(id) >= family->ncodes)
-    return;
-  const auto bounds = PatternBounds(image.size(), corners);
+  const auto bounds = PatternBounds(image.size(), corners, false);
   if (bounds.empty())
     return;
+  if (DrawPattern(image, id, corners, bounds, projected))
+    DrawLabel(image, id, LabelBounds(image.size(), id, bounds));
+}
+
+bool DrawPattern(cv::Mat& image,
+                 int id,
+                 const std::array<cv::Point2d, 4>& corners,
+                 cv::Rect bounds,
+                 bool projected,
+                 const cv::Mat& hidden)
+{
+  static const std::unique_ptr<apriltag_family_t, decltype(&tag36h11_destroy)> family(
+      tag36h11_create(), tag36h11_destroy);
+  if (!family || id < 0 || static_cast<uint32_t>(id) >= family->ncodes || bounds.empty())
+    return false;
   std::array<cv::Point2f, 4> local;
   cv::Mat tile = image(bounds);
   std::array<cv::Point, 4> edges;
@@ -136,13 +176,18 @@ void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners
   const std::unique_ptr<image_u8_t, decltype(&image_u8_destroy)> bitmap(
       apriltag_to_image(family.get(), id), image_u8_destroy);
   if (!bitmap || bitmap->width != 10 || bitmap->height != 10)
-    return;
+    return false;
   const cv::Mat gray(10, 10, CV_8UC1, bitmap->buf, bitmap->stride);
   // Detector corners enclose eight cells including the one-cell ink frame.
   // Classify each camera pixel once, so neither rasterized outlines nor
   // rounding during the warp can paint the ink. The library also returns
   // a white margin, hence the extra cell when indexing the 10x10 bitmap.
-  const std::array<cv::Point2f, 4> grid{{{0, 8}, {8, 8}, {8, 0}, {0, 0}}};
+  std::array<cv::Point2f, 4> grid{{{0, 8}, {8, 8}, {8, 0}, {0, 0}}};
+  // Front corners run bottom-left to bottom-right, then up. Reverse only
+  // payload X on the rear face, preserving the physical corner depths.
+  if ((local[1] - local[0]).cross(local[3] - local[0]) > 0)
+    for (auto& point : grid)
+      point.x = 8 - point.x;
   const cv::Matx33d map(cv::getPerspectiveTransform(local.data(), grid.data()));
   // Reserve two values outside the binary payload for ink and paper
   constexpr uint8_t ink = 1;
@@ -172,15 +217,12 @@ void DrawCells(cv::Mat& image, int id, const std::array<cv::Point2d, 4>& corners
     cv::dilate(mask == ink, keep, cv::Mat());
     mask.setTo(ink, keep);
   }
-  tile.setTo(turquoise, (stroke > 127) & (mask == paper));
+  if (!hidden.empty())
+    mask.setTo(ink, hidden);
+  const cv::Mat outline = (stroke > 127) & (mask == paper);
+  tile.setTo(turquoise, outline);
   tile.setTo(cv::Scalar::all(0), mask == 0);
   tile.setTo(cv::Scalar::all(255), mask == 255);
-  const auto origin = LabelOrigin(bounds);
-  if (origin.y + 8 < image.rows)
-  {
-    const auto label = Label(id);
-    cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {15, 20, 18}, 5, cv::LINE_AA);
-    cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, turquoise, 2, cv::LINE_AA);
-  }
+  return cv::countNonZero(outline) || cv::countNonZero(mask == 0) || cv::countNonZero(mask == 255);
 }
 } // namespace OASIS::APRILTAG

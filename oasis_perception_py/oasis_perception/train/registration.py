@@ -20,6 +20,9 @@ import cv2 as cv
 import numpy as np
 
 
+# The sheet below the swivel TV moves independently of the room
+_TV_TAG: int = 7
+
 # Pixel gates for the rectified HD grid. RANSAC fits individual corners,
 # then the whole-print check allows one extra pixel of survey residual.
 _CORNER_PX: float = 4.0
@@ -97,7 +100,7 @@ def camera_pose(
     trace: dict[str, Any] | None = None,
 ) -> np.ndarray | None:
     """Fit optical-from-world from distinct complete tag quads in one exposure."""
-    ids: list[int] = [i for i in quads if 0 <= i < len(tags)]
+    ids: list[int] = [i for i in quads if 0 <= i < len(tags) and i != _TV_TAG]
     # Require the nearby WORLD and two independent room landmarks
     if 0 not in ids or len(ids) < 3:
         return None

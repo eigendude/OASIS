@@ -16,7 +16,7 @@
 using namespace OASIS::TRAIN;
 namespace
 {
-TEST(Display, BothSidesStayUprightWithFixedUvAndForeground)
+TEST(Display, BothSidesReadLeftToRightWithForeground)
 {
   cv::Mat frame(240, 320, CV_8UC3, cv::Scalar::all(0));
   cv::Mat depth = cv::Mat::zeros(frame.size(), CV_16U);
@@ -38,10 +38,16 @@ TEST(Display, BothSidesStayUprightWithFixedUvAndForeground)
   cells[100 * 320 + 210] = near;
   DrawDisplay(frame, screen, k, back, {}, cells);
   EXPECT_EQ(cells[100 * 320 + 210], near);
-  EXPECT_EQ(cells[100 * 320 + 200] & 255, 25u);
-  EXPECT_EQ(cells[100 * 320 + 120] & 255, 12u);
+  EXPECT_EQ(cells[100 * 320 + 200] & 255, 12u);
+  EXPECT_EQ(cells[100 * 320 + 120] & 255, 25u);
+  EXPECT_EQ(cells[140 * 320 + 120] & 255, 12u);
   EXPECT_EQ(cells[140 * 320 + 200] & 255, 12u);
   EXPECT_EQ(cells[60 * 320 + 200], 0u);
+  frame.setTo(0);
+  DrawDisplay(frame, screen, k, back, depth);
+  EXPECT_EQ(frame.at<cv::Vec3b>(100, 120), cv::Vec3b(25, 75, 125));
+  EXPECT_EQ(frame.at<cv::Vec3b>(100, 130), cv::Vec3b());
+  EXPECT_EQ(frame.at<cv::Vec3b>(100, 200), cv::Vec3b(12, 34, 56));
   frame.setTo(0);
   DrawDisplay(frame, screen, k, cv::Affine3d(cv::Vec3d(), cv::Vec3d(0, 0, -2)), {});
   EXPECT_EQ(cv::countNonZero(frame.reshape(1)), 0);

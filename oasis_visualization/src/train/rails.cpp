@@ -75,6 +75,14 @@ cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm)
   return closer;
 }
 
+double PrintMarginMm(double mm)
+{
+  // Live returns on the distant wall lead the survey by up to 150 mm
+  // at ID 8 and 230 mm near the board. Widen the 90 mm allowance
+  // between 3.2 and 4 m, retaining it for the nearer prints.
+  return std::clamp(90. + .2 * (mm - 3200.), 90., 250.);
+}
+
 cv::Mat PrintForeground(const cv::Mat& depthMm,
                         const cv::Rect& bounds,
                         const std::array<cv::Point2d, 4>& corners,
@@ -113,10 +121,7 @@ cv::Mat PrintForeground(const cv::Mat& depthMm,
         printMm->at<uint16_t>(y, x) = cv::saturate_cast<uint16_t>(mm);
       if (!depth[x])
         continue;
-      // Live returns on the distant wall lead the survey by up to 150 mm
-      // at ID 8 and 230 mm near the board. Widen the 90 mm allowance
-      // between 3.2 and 4 m, retaining it for the nearer prints.
-      const double margin = std::clamp(90. + .2 * (mm - 3200.), 90., 250.);
+      const double margin = PrintMarginMm(mm);
       if (depth[x] + margin < mm)
         hidden[x] = 255;
       else if (printMm && depth[x] <= mm + margin)

@@ -89,6 +89,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/pose/pose_overlay.cpp
   src/train/depth_mesh.cpp
   src/train/hallway_orbit.cpp
+  src/train/hallway_tags.cpp
   src/train/tabletop.cpp
   src/train/overlay.cpp
   src/train/rails.cpp

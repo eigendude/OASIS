@@ -8,6 +8,8 @@
 
 #include "registration.hpp"
 
+#include "tv.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -47,7 +49,7 @@ FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const c
   double worst = 0.;
   for (size_t id = 0; id < observations.size(); ++id)
   {
-    if (!observations[id])
+    if (id == TV_TAG || !observations[id])
       continue;
     const auto& quad = *observations[id];
     if (!InFrame(quad))
@@ -87,7 +89,7 @@ bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::
   int conflicts = 0;
   for (size_t id = 0; id < observations.size(); ++id)
   {
-    if (!observations[id] || !InFrame(*observations[id]))
+    if (id == TV_TAG || !observations[id] || !InFrame(*observations[id]))
       continue;
     bool agrees = true;
     for (size_t j = 0; j < 4; ++j)
@@ -113,7 +115,7 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
   std::vector<cv::Point2d> uv;
   for (size_t id = 0; id < observations.size(); ++id)
   {
-    if (!observations[id])
+    if (id == TV_TAG || !observations[id])
       continue;
     const auto& quad = *observations[id];
     if (!InFrame(quad))

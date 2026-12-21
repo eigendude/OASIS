@@ -246,9 +246,18 @@ def test_falcon_registration_recovers_one_inconsistent_print() -> None:
     trace: dict = {}
     camera: np.ndarray | None = camera_pose(survey.tags, points, k, trace)
     assert camera is not None
+    assert trace["ids"] == [0, 3, 4]
+    assert camera_pose(survey.tags, {i: points[i] for i in (0, 3, 7)}, k) is None
+
+    # Replay the same error on a fixed room print to exercise recovery
+    fixed: np.ndarray = survey.tags.copy()
+    fixed[6] = fixed[7]
+    points[6] = points.pop(7)
+    camera = camera_pose(fixed, points, k, trace)
+    assert camera is not None
     np.testing.assert_array_equal(trace["inliers"], [True, True, True, False])
     errors: np.ndarray = np.stack(
-        [project(camera, k, survey.tags[i]) - q for i, q in points.items()]
+        [project(camera, k, fixed[i]) - q for i, q in points.items()]
     )
     np.testing.assert_allclose(trace["corner_error_px"], errors, atol=1e-6)
     assert np.linalg.norm(errors[:3], axis=2).max() < 3
@@ -256,10 +265,10 @@ def test_falcon_registration_recovers_one_inconsistent_print() -> None:
 
     # A second bad print leaves only a pair. A bad WORLD is never optional.
     points[3][0, 0] += 25
-    assert camera_pose(survey.tags, points, k) is None
+    assert camera_pose(fixed, points, k) is None
     points[3][0, 0] -= 25
     points[0][1, 1] += 25
-    assert camera_pose(survey.tags, points, k) is None
+    assert camera_pose(fixed, points, k) is None
 
 
 def test_reject_blank_and_stripe_only_station() -> None:
