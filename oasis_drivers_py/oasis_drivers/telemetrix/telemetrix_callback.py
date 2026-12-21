@@ -14,9 +14,15 @@ from datetime import datetime
 from typing import Optional
 
 from oasis_drivers.mcu.mcu_readings import AnalogReadingSample
+from oasis_drivers.mcu.rail_scan import RailScan
 
 
 class TelemetrixCallback:
+    def on_rail_scan(
+        self, timestamp: datetime, received_us: int, scan: RailScan
+    ) -> None:
+        """Optional Station quality data accompanying on_analog_readings."""
+
     @abc.abstractmethod
     def on_air_quality(
         self,

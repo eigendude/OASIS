@@ -16,6 +16,7 @@ import importlib
 import sys
 from pathlib import Path
 from types import ModuleType
+from types import SimpleNamespace
 from typing import Any
 
 
@@ -229,6 +230,11 @@ class _EffectMode:
     LED_THRUSTER_MOVING: int = 6
 
 
+class _RailUncertainty:
+    def __init__(self) -> None:
+        self.header: _Header = _Header()
+
+
 class _ConductorState:
     def __init__(self) -> None:
         self.header: _Header = _Header()
@@ -255,6 +261,8 @@ class _PowerMeter:
         self.header: _Header = _Header()
         self.overcurrent: bool = False
         self.current: float = 0.0
+        self.power: float = 0.0
+        self.voltage: float = 0.0
         self.status: int = self.STATUS_OK
 
 
@@ -890,6 +898,7 @@ def _install_std_msgs_stub() -> None:
 
     _set_module_attr(std_msgs_msg_module, "Bool", _Bool)
     _set_module_attr(std_msgs_msg_module, "Float32", _Float32)
+    _set_module_attr(std_msgs_msg_module, "UInt32MultiArray", SimpleNamespace)
     _set_module_attr(std_msgs_msg_module, "Header", _Header)
     _set_module_attr(std_msgs_msg_module, "String", _String)
     _set_module_attr(std_msgs_module, "msg", std_msgs_msg_module)
@@ -926,6 +935,7 @@ def _install_oasis_msgs_stub() -> None:
     _set_module_attr(oasis_msgs_msg_module, "AnalogButton", _AnalogButton)
     _set_module_attr(oasis_msgs_msg_module, "AnalogStick", _AnalogStick)
     _set_module_attr(oasis_msgs_msg_module, "ConductorState", _ConductorState)
+    _set_module_attr(oasis_msgs_msg_module, "RailUncertainty", _RailUncertainty)
     _set_module_attr(oasis_msgs_msg_module, "DigitalButton", _DigitalButton)
     _set_module_attr(oasis_msgs_msg_module, "DigitalWriteCommand", _DigitalWriteCommand)
     _set_module_attr(oasis_msgs_msg_module, "EffectKind", _EffectKind)

@@ -1,5 +1,6 @@
 # Conductor PWM continuity
 
+See the [installed wiring, isolation points and fault response](station-traction.md).
 Only the configured reset PWM pin (Station D5) has this contract. Startup
 and reconnect restore the pin at zero before replaying other configuration.
 Motor topic writes received during replay are discarded. The persisted

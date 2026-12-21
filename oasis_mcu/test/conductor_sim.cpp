@@ -179,6 +179,43 @@ void Quiet(const char* test)
   std::printf("PASS %s\n", test);
 }
 
+#ifdef ENABLE_RAIL_BURST
+void CheckBurst(uint8_t before, uint8_t duty, uint8_t pin)
+{
+  constexpr size_t samples = 56;
+  constexpr size_t size = (samples + 9) * 5;
+  Run(147000);
+  Require(bytes.size() == size, "one complete burst");
+  Require(bytes[2] == 240 && bytes[4] == duty && bytes[7] == 241 && bytes[12] == 242 &&
+              bytes[17] == 243 && bytes[18] == before && bytes[19] == pin,
+          "burst metadata");
+  const bool pwm = duty > 0 && duty < 255;
+  Require(bytes[22] == 245 && (bytes[23] & 0x33) == (pwm ? 0x23 : 3) && (!pwm || bytes[24] == duty),
+          "OC0B mode and compare");
+  const uint8_t flags = bytes[28];
+  Require(bytes[27] == 246 && bytes[29] == duty && (flags & 0x8f) == 0x83 &&
+              bool(flags & 64) == bool(duty) && bool(flags & 16) == (pin == 3) &&
+              (pwm || bool(flags & 32) == (duty == 255)),
+          "direction, watchdog and PORTD");
+  Require(bytes[32] == 247 && bytes[37] == 248, "timing metadata");
+  uint8_t check = 0;
+  int last = -1;
+  for (size_t i = 40; i < size - 5; i += 5)
+  {
+    Require(bytes[i] == 4 && bytes[i + 1] == 99, "Telemetrix debug triple");
+    const int us = bytes[i + 2] * 256 + (bytes[i + 3] & 252);
+    Require(us > last && us < 61000, "increasing ADC clock");
+    last = us;
+    check ^= bytes[i + 2] ^ bytes[i + 3] ^ bytes[i + 4];
+  }
+  Require(bytes[size - 3] == 244 && bytes[size - 2] == samples && bytes.back() == check,
+          "burst count and checksum");
+  std::printf("PASS A%u %u to %u through %d us\n", pin, before, duty, last);
+  bytes.clear();
+}
+#endif
+
+
 void Start()
 {
   Send({4, 3, 5, 0, 0});
@@ -270,5 +307,97 @@ int main(int argc, char** argv)
   Send({4, 3, 5, 0, 0});
   Require(!high, "zero after reset");
   std::puts("PASS fresh zero required and non-traction loopback intact");
+#ifdef ENABLE_RAIL_BURST
+  Send({1, 17});
+  Run(200000);
+  for (uint8_t dir : {0, 1})
+  {
+    Send({3, 2, 4, dir});
+    bytes.clear();
+    uint8_t prior = 0;
+    for (uint8_t value : {1, 254, 255, 254, 0, 255, 0})
+    {
+      Send({4, 3, 5, 0, value});
+      Send({4, 3, 5, 0, value});
+      CheckBurst(prior, value, dir ? 3 : 4);
+      if (value == 255 || value == 0)
+        Require(high == bool(value), "digital endpoint");
+      prior = value;
+    }
+    Require(!high, "burst ends low");
+  }
+#else
+  Send({1, 17});
+  // Exercise both 24-bit fields, including a sum beyond 16 bits
+  chip->avcc = 5000;
+  avr_raise_irq(avr_io_getirq(chip, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_ADC3), 1250);
+  // Toggle A4 at every conversion. Retaining ten codes must give five
+  // of each level, independent of which level was discarded.
+  avr_irq_register_notify(
+      avr_io_getirq(chip, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_OUT_TRIGGER),
+      [](avr_irq_t*, uint32_t, void*)
+      {
+        static bool upper = false;
+        upper = !upper;
+        avr_raise_irq(avr_io_getirq(chip, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_ADC4), upper ? 3750 : 2500);
+      },
+      nullptr);
+  // Memory and CPU every 100 ms alongside 40 ms rail acquisitions
+  Send({5, 55, 0, 0, 0, 100});
+  Send({2, 16, 40});
+  for (uint8_t i = 0; i < 5; ++i)
+    Send({6, 1, i, 3, 0, 0, 1});
+  Run(60000);
+  bytes.clear();
+  Start();
+  Run(280000);
+  Require(!high, "averaging preserves expiry");
+  Send({4, 3, 5, 0, 128});
+  Require(!high, "averaging preserves inhibit");
+  unsigned reports = 0;
+  for (size_t i = 0; i + 21 <= bytes.size(); ++i)
+  {
+    if (bytes[i] != 20 || bytes[i + 1] != 21)
+      continue;
+    const auto field = [i](size_t offset)
+    { return (bytes[i + offset] << 16) | (bytes[i + offset + 1] << 8) | bytes[i + offset + 2]; };
+    Require(field(2) == 2048 && field(5) + field(8) + field(11) + field(14) == field(2),
+            "static, heap, stack and free account for 2 KiB SRAM");
+    Require(bytes[i + 20] > 0 && bytes[i + 20] <= 100, "CPU load during acquisition");
+    std::printf("CPU %u%%, SRAM free %u bytes\n", bytes[i + 20], field(14));
+    ++reports;
+  }
+  Require(reports >= 2, "sustained resource reports");
+  unsigned scans = 0;
+  for (size_t i = 0; i + 57 <= bytes.size(); ++i)
+  {
+    if (bytes[i] == 56 && bytes[i + 1] == 26 && bytes[i + 2] == 5)
+    {
+      Require(bytes[i + 18] == 0xa2 && bytes[i + 19] == 10, "paired average format");
+      Require(bytes[i + 50] == 2, "ADC typical accuracy in codes");
+      for (unsigned tap = 0; tap < 2; ++tap)
+      {
+        const size_t offset = i + 51 + 3 * tap;
+        const unsigned squares =
+            (bytes[offset] << 16) | (bytes[offset + 1] << 8) | bytes[offset + 2];
+        const size_t group = i + 32 + 8 * tap;
+        const unsigned total = (bytes[group] << 8) | bytes[group + 1];
+        // simavr truncates millivolts * 1023 / AVCC
+        const unsigned low = tap ? 511 : 255;
+        const unsigned highCode = tap ? 767 : 255;
+        Require(total == 5 * (low + highCode) && squares == 5 * (low * low + highCode * highCode),
+                "first and second moments of retained ADC codes");
+      }
+      ++scans;
+    }
+  }
+  std::printf("Station scans %u in %zu bytes, max stack %u bytes\n", scans, bytes.size(),
+              0x900 - lowWater);
+  Require(scans >= 5, "sustained paired acquisition");
+  Send({4, 3, 5, 0, 0});
+  Start();
+  Send({4, 3, 5, 0, 0});
+  Require(!high, "zero while acquiring");
+#endif
   avr_terminate(chip);
 }
