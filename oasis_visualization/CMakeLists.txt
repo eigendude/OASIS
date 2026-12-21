@@ -43,7 +43,7 @@ find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
 add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/registration.cpp
-  src/localization/camera.cpp)
+  src/localization/camera.cpp src/localization/tilt.cpp)
 set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(train_scene PUBLIC cxx_std_20)
 target_include_directories(train_scene PUBLIC src)
@@ -91,6 +91,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/bridges.cpp
   src/train/depth_mesh.cpp
   src/train/hallway_orbit.cpp
+  src/train/kinect.cpp
   src/train/hallway_tags.cpp
   src/train/tabletop.cpp
   src/train/overlay.cpp
@@ -309,7 +310,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_world_camera train_scene)
 
   ament_add_gtest(test_train_scene test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
-    test/train/test_hallway_orbit.cpp test/train/test_train_scene.cpp test/train/test_tv.cpp)
+    test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
+    test/train/test_train_scene.cpp test/train/test_tv.cpp)
   if(TARGET test_train_scene)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()

@@ -7,6 +7,7 @@
  */
 
 #include "localization/camera.hpp"
+#include "localization/tilt.hpp"
 #include "train/messages.hpp"
 
 #include <gtest/gtest.h>
@@ -102,4 +103,109 @@ TEST(WorldCamera, TwistUsesExposureTimesAndResetsAcrossDropouts)
   EXPECT_GT(motion->covariance(2, 2), 0.);
   EXPECT_FALSE(velocity.Update(350000000, {}));
   EXPECT_FALSE(velocity.Update(1000000000, {}));
+}
+
+TEST(CameraTilt, MatchesExposureWithoutRelabelingOrUsingFutureGravity)
+{
+  TiltHistory history;
+  const cv::Matx33d cov = cv::Matx33d::eye() * .01;
+  const cv::Vec3d force(0, -9.8, 0);
+  history.Add(1'000'000'000, force, cov);
+  history.Add(1'100'000'000, force, cov, {.1, .002});
+  history.Add(1'100'000'000, force, cov);
+  EXPECT_FALSE(history.At(999'999'999));
+  const auto first = history.At(1'099'999'999);
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first->ns, 1'000'000'000);
+  EXPECT_DOUBLE_EQ(first->angle.radians, 0.);
+  EXPECT_NEAR(first->angle.variance, .01 / (9.8 * 9.8), 1e-12);
+  const auto last = history.At(1'300'000'000);
+  ASSERT_TRUE(last);
+  EXPECT_DOUBLE_EQ(last->angle.radians, .1);
+  EXPECT_NEAR(last->angle.variance, first->angle.variance + .002, 1e-12);
+  EXPECT_FALSE(history.At(1'300'000'001));
+
+  int64_t t = 1'150'000'000;
+  for (const auto& invalid : {cv::Vec3d{}, force * 2, -force, cv::Vec3d(NAN, 0, 1)})
+  {
+    history.Add(++t, force, cov);
+    history.Add(++t, invalid, cov);
+    EXPECT_FALSE(history.At(t));
+  }
+  for (const auto& invalid : {cv::Matx33d{}, -cov, cov * NAN})
+  {
+    history.Add(++t, force, invalid);
+    EXPECT_FALSE(history.At(t));
+  }
+}
+
+TEST(CameraTilt, ProjectsFullCovarianceAndPreservesSharedSurveyFloor)
+{
+  // Forward along +Y, local right along +X and optical down along -Z
+  Estimate camera{cv::Affine3d(cv::Vec3d(-CV_PI / 2, 0, 0)), Cov::eye() * .0004};
+  camera.covariance(0, 3) = camera.covariance(3, 0) = .0002;
+  const auto initial = CameraTilt(camera);
+  ASSERT_TRUE(initial);
+  EXPECT_NEAR(initial->radians, 0, 1e-12);
+  EXPECT_NEAR(initial->variance, .0004, 1e-12);
+  const auto before = camera;
+  EXPECT_TRUE(FuseTilt(camera, {.02, .0004}, {}, {}, 3));
+  auto result = CameraTilt(camera);
+  ASSERT_TRUE(result);
+  EXPECT_NEAR(result->radians, .01, 1e-12);
+  EXPECT_NEAR(result->variance, .0002, 1e-12);
+  EXPECT_NEAR(camera.pose.translation()[0], -.005, 1e-12);
+  EXPECT_NEAR(camera.covariance(0, 3), .0001, 1e-12);
+  const auto origin = Cov::eye() * .001;
+  camera.covariance += Transport(origin, camera.pose.translation());
+  EXPECT_NEAR(CameraTilt(camera)->variance, .0012, 1e-12);
+  // A high variance under the same innovation produces a smaller correction
+  auto noisy = before;
+  ASSERT_TRUE(FuseTilt(noisy, {.02, .01}, {}, {}, 3));
+  EXPECT_LT(CameraTilt(noisy)->radians, .001);
+  EXPECT_GT(CameraTilt(noisy)->variance, result->variance);
+}
+
+TEST(CameraTilt, RejectsAnIncompatibleMountAndProtectsTheMeasuredCorners)
+{
+  Estimate camera{cv::Affine3d(cv::Vec3d(-CV_PI / 2, 0, 0)), Cov::eye() * .0004};
+  const auto initial = camera;
+  const cv::Matx33d k(1000, 0, 960, 0, 1000, 540, 0, 0, 1);
+  const Print center{{}, {{0, 3, 0}}, {{960, 540}}};
+  EXPECT_FALSE(FuseTilt(camera, {.02, .0004}, {center}, k, 3));
+  EXPECT_FALSE(FuseTilt(camera, {.3, .1}, {}, k, 3));
+  EXPECT_FALSE(FuseTilt(camera, {.08, .00001}, {}, k, 3));
+  EXPECT_EQ(camera.pose.matrix, initial.pose.matrix);
+  EXPECT_EQ(camera.covariance, initial.covariance);
+}
+
+TEST(CameraTilt, RectifiedRotationHomographyRecoversTiltAcrossDifferentWalls)
+{
+  const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
+  const auto j1 = s.world.inv();
+  std::vector<Print> prints;
+  for (int id : {1, 5, 8, 9})
+  {
+    auto& print = prints.emplace_back();
+    for (int j = 0; j < 4; ++j)
+    {
+      const auto point = j1 * cv::Vec3d(s.hallwayTags.ptr<double>(4 * id + j));
+      print.xyz.emplace_back(point);
+      const auto uv = s.hallwayK * (s.hallway * point);
+      print.uv.emplace_back(uv[0] / uv[2], uv[1] / uv[2]);
+    }
+  }
+  auto pose = Tags(prints, s.hallwayK, 3.);
+  ASSERT_TRUE(pose);
+  const auto angle = CameraTilt(*pose);
+  ASSERT_TRUE(angle);
+  EXPECT_NEAR(angle->radians, -std::asin(s.hallway.rotation()(2, 2)), 1e-7);
+  EXPECT_GT(angle->variance, 0);
+  TiltHistory history;
+  history.Add(1, {-.383, -9.66, -1.56}, cv::Matx33d::eye());
+  const auto reading = history.At(1);
+  ASSERT_TRUE(reading);
+  EXPECT_NEAR(reading->angle.radians, .16, .001);
+  ASSERT_TRUE(FuseTilt(*pose, reading->angle, prints, s.hallwayK, 3.));
+  EXPECT_LT(CameraTilt(*pose)->variance, angle->variance);
 }

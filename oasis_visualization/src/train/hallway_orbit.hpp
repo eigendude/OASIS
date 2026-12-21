@@ -11,6 +11,7 @@
 #include "bridges.hpp"
 #include "depth_mesh.hpp"
 #include "hallway_tags.hpp"
+#include "kinect.hpp"
 #include "pose/pose_overlay.hpp"
 #include "tv.hpp"
 
@@ -55,7 +56,8 @@ public:
               std::span<const POSE::Person> people = {},
               const Display& display = {},
               std::span<const TagCorners> tags = {},
-              const Bridges* bridges = nullptr);
+              const Bridges* bridges = nullptr,
+              const Kinect* kinect = nullptr);
 
 private:
   cv::Affine3d m_home;

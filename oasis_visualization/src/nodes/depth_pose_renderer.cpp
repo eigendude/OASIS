@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -30,6 +31,7 @@
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <image_transport/image_transport.hpp>
+#include <oasis_msgs/msg/camera_tilt.hpp>
 #include <oasis_msgs/msg/checkerboard_detection.hpp>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
@@ -190,6 +192,7 @@ public:
 
 private:
   using Query = OASIS::TRAIN::Query;
+  using Tilt = oasis_msgs::msg::CameraTilt;
   using Board = oasis_msgs::msg::CheckerboardDetection;
   using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
   using Image = sensor_msgs::msg::Image;
@@ -224,6 +227,7 @@ private:
         m_board.reset();
         m_depth.reset();
         m_color.reset();
+        m_tilt.reset();
         std::lock_guard lock(m_mutex);
         m_playback = {};
         m_lastFix = {};
@@ -233,6 +237,7 @@ private:
         m_boards.clear();
         m_ranges.clear();
         m_colors.clear();
+        m_tilts.clear();
         m_pending.reset();
       }
     }
@@ -241,6 +246,14 @@ private:
       const auto qos = rclcpp::QoS(1).best_effort();
       if (m_hallway)
       {
+        m_tilt = create_subscription<Tilt>("/oasis/hallway/tilt", rclcpp::QoS(4).best_effort(),
+                                           [this](Tilt::ConstSharedPtr tilt)
+                                           {
+                                             std::lock_guard lock(m_mutex);
+                                             m_tilts.push_front(std::move(tilt));
+                                             if (m_tilts.size() > OVERLAY_HISTORY)
+                                               m_tilts.pop_back();
+                                           });
         // Color uses the same rectified grid but has its own 15 Hz clock
         m_color = create_subscription<Image>(
             "image_color_rect", rclcpp::QoS(4).best_effort(),
@@ -449,6 +462,7 @@ private:
       Tags::ConstSharedPtr tags;
       Board::ConstSharedPtr board;
       Image::ConstSharedPtr depth, color;
+      std::optional<double> downward;
       std::optional<OASIS::LOCALIZATION::DeskPoses> desks;
       std::optional<OASIS::LOCALIZATION::TagPoses> mappedTags;
       {
@@ -506,6 +520,10 @@ private:
         {
           depth = Closest(m_ranges, image->header, 0ms);
           color = Closest(m_colors, image->header, MAX_COLOR_LEAD);
+          // Keep at most three 15 Hz frames of pose support, never future
+          const auto tilt = Closest(m_tilts, image->header, 200ms, 0ms);
+          if (tilt && std::isfinite(tilt->variance_rad2) && tilt->variance_rad2 > 0)
+            downward = tilt->downward_rad;
         }
       }
 
@@ -599,7 +617,7 @@ private:
                         bgr, orbitSeconds,
                         overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
                                              : std::span<const OASIS::POSE::Person>{},
-                        display);
+                        display, downward);
         }
         else if (tags)
         {
@@ -642,6 +660,8 @@ private:
   std::deque<Image::ConstSharedPtr> m_ranges;
   rclcpp::Subscription<Image>::SharedPtr m_color;
   std::deque<Image::ConstSharedPtr> m_colors;
+  rclcpp::Subscription<Tilt>::SharedPtr m_tilt;
+  std::deque<Tilt::ConstSharedPtr> m_tilts;
   rclcpp::Subscription<Board>::SharedPtr m_board;
   std::deque<Board::ConstSharedPtr> m_boards;
   const bool m_includeTags;

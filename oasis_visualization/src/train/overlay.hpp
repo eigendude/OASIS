@@ -48,7 +48,8 @@ public:
             const cv::Mat& color = {},
             std::optional<double> orbitSeconds = {},
             std::span<const POSE::Person> people = {},
-            const Display& display = {});
+            const Display& display = {},
+            std::optional<double> downward = {});
   bool Orbiting() const { return m_orbit.has_value(); }
 
 private:

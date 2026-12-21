@@ -6,19 +6,24 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "localization/tilt.hpp"
 #include "ros/landmarks.hpp"
 #include "train/tv.hpp"
 
 #include <array>
+#include <limits>
 #include <memory>
 #include <set>
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
+#include <geometry_msgs/msg/accel_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
+#include <oasis_msgs/msg/camera_tilt.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/float64.hpp>
 
 namespace oasis_visualization
@@ -32,6 +37,9 @@ using OASIS::TRAIN::SurveyPath;
 using OASIS::TRAIN::Transform;
 using Detections = apriltag_msgs::msg::AprilTagDetectionArray;
 using Image = sensor_msgs::msg::Image;
+using Gravity = geometry_msgs::msg::AccelWithCovarianceStamped;
+using Imu = sensor_msgs::msg::Imu;
+using Depression = oasis_msgs::msg::CameraTilt;
 using Twist = geometry_msgs::msg::TwistWithCovarianceStamped;
 using Speed = std_msgs::msg::Float64;
 
@@ -61,6 +69,42 @@ public:
     }
     else
     {
+      m_tilt = create_publisher<Depression>(prefix + "tilt", 5);
+      if (m_hallway)
+        m_accel = create_subscription<Imu>(
+            prefix + "imu", rclcpp::SensorDataQoS(),
+            [this](const Imu& msg)
+            {
+              if (msg.header.frame_id != "kinect2_rgb_optical_frame")
+                return;
+              const auto& a = msg.linear_acceleration;
+              m_gravity.Add(rclcpp::Time(msg.header.stamp).nanoseconds(), {a.x, a.y, a.z},
+                            cv::Matx33d(msg.linear_acceleration_covariance.data()));
+            });
+      else
+        m_down = create_subscription<Gravity>(
+            prefix + "gravity", rclcpp::SensorDataQoS(),
+            [this](const Gravity& msg)
+            {
+              if (msg.header.frame_id != "imu_link")
+                return;
+              // Pre-mount physical down. The boot-leveled base_link stream
+              // has lost the fixed camera's inclination. Negate and convert
+              // forward/left/up to right/down/forward, including covariance.
+              const cv::Matx33d axes(0, 1, 0, 0, 0, 1, -1, 0, 0);
+              const auto& a = msg.accel.accel.linear;
+              const auto cov = Cov(msg.accel.covariance.data()).get_minor<3, 3>(0, 0);
+              // One stationary reference (see camera-localization.md).
+              // Retain both the survey marginal and the gravity direction
+              // error of that reference as mounting uncertainty.
+              constexpr double rad = CV_PI / 180;
+              constexpr double offset = (5.8524 - 11.1111) * rad;
+              constexpr double cameraSigma = 1.30 * rad;
+              constexpr double gravitySigma = .08 / 9.558;
+              m_gravity.Add(rclcpp::Time(msg.header.stamp).nanoseconds(),
+                            axes * cv::Vec3d(a.x, a.y, a.z), axes * cov * axes.t(),
+                            {offset, cameraSigma * cameraSigma + gravitySigma * gravitySigma});
+            });
       m_mapSub = create_subscription<Map>("/oasis/world/apriltags", MapQuality(),
                                           [this](Map::ConstSharedPtr msg) { m_map = msg; });
       m_quads = create_subscription<Detections>(
@@ -132,8 +176,44 @@ private:
           prints.push_back(std::move(p));
       }
       // The calibrated full Falcon grid tolerates 5 px, Hallway 3 px
-      Publish(detections.header,
-              Tags(prints, m_hallway ? m_scene.hallwayK : m_scene.falconK, m_hallway ? 3. : 5.));
+      const auto& k = m_hallway ? m_scene.hallwayK : m_scene.falconK;
+      const double limit = m_hallway ? 3. : 5.;
+      auto camera = Tags(prints, k, limit);
+      if (!camera)
+        return;
+
+      // Both estimates share the J1 datum. Condition the independent fit,
+      // then add that common covariance once, as for Publish below.
+      const auto origin = Read(m_origin->pose).covariance;
+      auto inclination = [&]()
+      {
+        return CameraTilt(
+            {camera->pose, camera->covariance + Transport(origin, camera->pose.translation())});
+      };
+      const auto visual = inclination();
+      const auto sample = m_gravity.At(m_last);
+      const bool fused = sample && FuseTilt(*camera, sample->angle, prints, k, limit);
+      const auto angle = inclination();
+      if (visual && angle)
+      {
+        Depression msg;
+        msg.header = detections.header;
+        msg.visual_rad = visual->radians;
+        msg.visual_variance_rad2 = visual->variance;
+        msg.downward_rad = angle->radians;
+        msg.variance_rad2 = angle->variance;
+        msg.gravity_used = fused;
+        msg.gravity_rad = msg.gravity_variance_rad2 = std::numeric_limits<double>::quiet_NaN();
+        if (fused)
+        {
+          msg.gravity_header.frame_id = m_hallway ? detections.header.frame_id : "imu_link";
+          msg.gravity_header.stamp = rclcpp::Time(sample->ns);
+          msg.gravity_rad = sample->angle.radians;
+          msg.gravity_variance_rad2 = sample->angle.variance;
+        }
+        m_tilt->publish(msg);
+      }
+      Publish(detections.header, camera);
     }
     catch (const cv::Exception& e)
     {
@@ -205,6 +285,10 @@ private:
   bool m_hallway = false;
   int64_t m_last = 0;
   Velocity m_velocity;
+  TiltHistory m_gravity;
+  rclcpp::Subscription<Imu>::SharedPtr m_accel;
+  rclcpp::Subscription<Gravity>::SharedPtr m_down;
+  rclcpp::Publisher<Depression>::SharedPtr m_tilt;
   builtin_interfaces::msg::Time m_revision;
   Stamped::ConstSharedPtr m_origin, m_board;
   Map::ConstSharedPtr m_map;

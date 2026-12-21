@@ -48,6 +48,7 @@ rosidl_generate_interfaces(
     msg/BoxcarEstimate.msg
     msg/CalibrationStatus.msg
     msg/CameraScene.msg
+    msg/CameraTilt.msg
     msg/CheckerboardDetection.msg
     msg/CombinedPose.msg
     msg/CombinedPoseArray.msg

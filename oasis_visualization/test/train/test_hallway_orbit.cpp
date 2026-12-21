@@ -106,6 +106,41 @@ TEST_F(OrbitTest, FullTurnAboutAllThreeCentersFromTheRegisteredCamera)
   }
 }
 
+TEST_F(OrbitTest, KinectGuideEasesInWhileTheEmitterIsStillOffScreen)
+{
+  // Quarter resolution, same field of view. Count light from the guide
+  // alone during the initial 1.5 s of lens widening at 30 frames/s.
+  Lens rgb = lens;
+  for (int i = 0; i < 2; ++i)
+    for (int j = 0; j < 3; ++j)
+      rgb.k(i, j) *= .25;
+  const cv::Size size(480, 270);
+  HallwayOrbit orbit(scene.hallway, desks, rgb);
+  const Kinect model(orbit.Home());
+  std::vector<uint64_t> pixels(size.area());
+  double previous = 0., peak = 0.;
+  for (int frame = 0; frame <= 45; ++frame)
+  {
+    std::ranges::fill(pixels, 0);
+    const double t = frame / 30.;
+    model.Draw(size, orbit.View(t), orbit.LensAt(t), rgb, pixels);
+    double blue = 0.;
+    for (const auto p : pixels)
+      blue += p & 255;
+    // A hard cut at 35 cm changes the frame mean by over four levels.
+    // Budget less than one BGR8 level of change per frame.
+    blue /= size.area();
+    EXPECT_LT(std::abs(blue - previous), 1.) << frame;
+    if (frame == 0)
+      EXPECT_DOUBLE_EQ(blue, 0.);
+    if (frame == 30)
+      EXPECT_GT(blue, 0.);
+    peak = std::max(peak, blue);
+    previous = blue;
+  }
+  EXPECT_GT(peak, 2.);
+}
+
 TEST_F(OrbitTest, MeasuredWallAndPrintedPixelsDisappearOnlyFromBehind)
 {
   const cv::Vec3b color(14, 20, 82);

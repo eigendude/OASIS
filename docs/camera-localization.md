@@ -168,6 +168,80 @@ the fit. The velocity variance approximates independent per-exposure errors.
 The older `optical_pose` topics remain available to the train HUD and observer
 in their original survey convention.
 
+## Downward tilt
+
+The `world_camera` nodes on Cinder and Precision publish
+[`oasis_msgs/CameraTilt`](../oasis_msgs/msg/CameraTilt.msg) at
+`/oasis/hallway/tilt` and `/oasis/falcon/tilt`. Pair the optical header
+stamp with the J1 `pose` stamp. Positive `downward_rad` points below
+horizontal. For degrees and a one-sigma error, multiply the angle and
+`sqrt(variance_rad2)` by 180/π. A camera without enough fixed prints
+publishes neither a tilt nor a pose.
+
+The visual fit uses the accepted tag corners to estimate the optical centre.
+From that centre a J1 direction maps to a rectified pixel by the rotation
+homography H = K R. Fitting unit rays with an orthogonal rotation lets
+prints on different walls contribute. The fit contributes one visual
+observation. The `visual_rad` and `visual_variance_rad2` fields preserve
+that observation before gravity enters the solve.
+
+| Camera | Gravity source | Frame and convention |
+| --- | --- | --- |
+| Hallway | `/oasis/hallway/imu` | Kinect v2 specific force, right/down/forward in `kinect2_rgb_optical_frame` |
+| Falcon | `/oasis/falcon/gravity` | Physical down from the BNO086, forward/left/up in `imu_link`, before AHRS boot leveling |
+
+Build the [accelerometer-capable driver](https://github.com/eigendude/libfreenect2)
+before the [Kinect bridge](https://github.com/eigendude/oasis_kinect2).
+Build `oasis_msgs` before `oasis_visualization`. Both inputs use sensor-data
+QoS. For Hallway, the bridge polls at 10 Hz on demand, reports m/s² and
+retains offset, gain, noise and cross-axis uncertainty. Its gyro and
+orientation are unavailable. A missing accelerometer leaves the visual fit
+available.
+
+For stationary specific force **a** in optical coordinates, depression is
+`atan2(-az, hypot(ax, ay))`. The estimator projects the 3×3 covariance
+through this angle's Jacobian. It accepts the latest sample at or before
+the exposure within 200 ms. It rejects invalid covariance, near-vertical
+views, inverted mounts, acceleration outside 0.9–1.1 g, and disagreements
+above three combined standard deviations or five degrees. A full pose
+correction uses translation/rotation correlations. A correction that moves
+any previously supported corner outside the pixel limit is discarded.
+
+The `pose` and `tilt` marginals include common J1 uncertainty once.
+The `gravity_header` preserves the input time and frame. A visual-only
+result has `gravity_used=false`, a zero gravity stamp and NaN gravity
+angle and variance. The [Hallway model](../oasis_visualization/models/README.md#hallway-kinect-v2)
+uses this same tilt. The train tracker retains the survey registration
+used for projecting live depth and pixels.
+
+### Fixed Falcon mount
+
+Falcon is stationary. AHRS levels `base_link` at boot, so
+`/oasis/falcon/ahrs/gravity` loses the inclination of the camera.
+Precision converts the pre-leveling measurement to optical specific
+force as (y, z, −x) and rotates its covariance the same way. The gravity
+report and gravity-included accelerometer come from the same chip.
+Use one report per exposure.
+
+The fixed pitch correction is −5.2587°. The stationary reference on
+2026-12-20 paired 172 visual exposures averaging 5.8524° with 286 gravity
+samples averaging 11.1111° on the sensor axes. The reference allowance
+combines 1.30° visual uncertainty and 0.08/9.558 radians for the gravity
+direction in quadrature. Each new measurement adds its own reported
+covariance. A single stationary orientation cannot separate sensor bias
+from mechanical alignment or establish an independent absolute heading.
+Repeated exposures share the mounting and survey errors.
+
+After remounting the camera or IMU, collect a new stationary reference
+with at least two widely separated fixed prints. Subtract the mean raw
+`atan2(gx, hypot(gy, gz))` from the mean `visual_rad`, check the marginal
+errors, and update the reference in
+[`world_camera.cpp`](../oasis_visualization/src/nodes/world_camera.cpp).
+Keep the reference across normal reboots. To verify it, compare
+`gravity_rad` to `visual_rad` at matching exposures and project the
+published pose back to the same prints. The maximum supported corner
+error is 5 px for Falcon and 3 px for Hallway.
+
 ## Hallway GPU selection
 
 Cinder enables the optional OpenCL front end for 4-pixel-aligned images.
