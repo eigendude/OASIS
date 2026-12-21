@@ -45,6 +45,7 @@ rosidl_generate_interfaces(
     msg/AnalogStick.msg
     msg/AVRConstants.msg
     msg/BoundingBox.msg
+    msg/BoxcarEstimate.msg
     msg/CalibrationStatus.msg
     msg/CameraScene.msg
     msg/CheckerboardDetection.msg
@@ -93,6 +94,8 @@ rosidl_generate_interfaces(
     msg/ServoWriteCommand.msg
     msg/SystemTelemetry.msg
     msg/Throttle.msg
+    msg/TrackJoint.msg
+    msg/TrackSurvey.msg
     msg/UPSStatus.msg
     msg/UsbDevice.msg
     msg/Vibration.msg
@@ -112,6 +115,7 @@ rosidl_generate_interfaces(
     srv/PowerControl.srv
     srv/PWMWrite.srv
     srv/ReportMCUMemory.srv
+    srv/SceneAt.srv
     srv/ServoWrite.srv
     srv/SetAnalogMode.srv
     srv/SetDigitalMode.srv

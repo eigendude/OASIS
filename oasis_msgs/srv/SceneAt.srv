@@ -1,0 +1,32 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+# Query by sensor exposure time on the shared ROS clock.
+std_msgs/Header exposure
+---
+# All poses are in WORLD, except boxcar_j1. Distances are SI.
+std_msgs/Header header
+geometry_msgs/PoseWithCovariance j1
+geometry_msgs/PoseWithCovariance checkerboard
+geometry_msgs/PoseWithCovariance station
+bool hallway_valid
+std_msgs/Header hallway_observation
+geometry_msgs/PoseWithCovariance hallway
+# Indexed by tag36h11 ID, +X right and +Y up the print.
+geometry_msgs/PoseWithCovariance[10] tags
+# Predicted dynamic objects are invalid outside the retained horizon.
+bool falcon_valid
+std_msgs/Header falcon_observation
+geometry_msgs/PoseWithCovariance falcon
+bool boxcar_valid
+std_msgs/Header boxcar_observation
+geometry_msgs/PoseWithCovariance boxcar
+geometry_msgs/PoseWithCovariance boxcar_j1
+oasis_msgs/BoxcarEstimate track
