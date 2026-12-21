@@ -12,19 +12,78 @@
 #include "train/messages.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <optional>
+#include <span>
+#include <stdexcept>
 
+#include <geometry_msgs/msg/pose_array.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <oasis_msgs/msg/april_tag_map.hpp>
+#include <opencv2/core/quaternion.hpp>
 #include <rclcpp/qos.hpp>
 
 namespace OASIS::LOCALIZATION
 {
 using Map = oasis_msgs::msg::AprilTagMap;
+using DeskMap = geometry_msgs::msg::PoseArray;
+using DeskPoses = std::array<cv::Affine3d, 3>;
 using Stamped = geometry_msgs::msg::PoseWithCovarianceStamped;
 
 inline rclcpp::QoS MapQuality()
 {
   return rclcpp::QoS(1).reliable().transient_local();
+}
+
+// J1 tabletop centers in metres and Rodrigues vectors in radians, from
+// Station towards the far turn. The top is two brick heights below J1.
+// Hallway corners and feet constrain plan position. The Falcon wall edge
+// refines the transverse offsets and the small rotation of the first desk.
+inline constexpr std::array<double, 18> DESK_SURVEY{-.028, .198, -.0192, 0., 0., -.006,
+                                                    1.767, .194, -.0192, 0., 0., 0.,
+                                                    3.570, .325, -.0192, 0., 0., 0.};
+
+inline bool ValidDesks(std::span<const double> values)
+{
+  return values.size() == DESK_SURVEY.size() &&
+         std::all_of(values.begin(), values.end(), [](double d) { return std::isfinite(d); });
+}
+
+inline DeskMap DeskLandmarks(std::span<const double> values)
+{
+  if (!ValidDesks(values))
+    throw std::invalid_argument("Expected three finite desk poses");
+  DeskMap map;
+  map.header.frame_id = "J1";
+  while (!values.empty())
+  {
+    const cv::Affine3d pose(cv::Vec3d(values.data() + 3), cv::Vec3d(values.data()));
+    map.poses.push_back(TRAIN::Distribution(pose, cv::Matx33d::zeros(), 0).pose);
+    values = values.subspan(6);
+  }
+  return map;
+}
+
+inline std::optional<DeskPoses> ReadDesks(const DeskMap& map)
+{
+  DeskPoses result;
+  if (map.header.frame_id != "J1" || map.poses.size() != result.size())
+    return {};
+  for (size_t i = 0; i < result.size(); ++i)
+  {
+    const auto& pose = map.poses[i];
+    const auto& p = pose.position;
+    const auto& o = pose.orientation;
+    const cv::Quatd q(o.w, o.x, o.y, o.z);
+    // Accept unit quaternions to within one part per million
+    if (!(std::abs(q.norm() - 1.) < 1e-6))
+      return {};
+    result[i] = cv::Affine3d(q.toRotMat3x3(), cv::Vec3d(p.x, p.y, p.z));
+    if (!cv::checkRange(result[i].matrix))
+      return {};
+  }
+  return result;
 }
 
 inline TRAIN::Pose Message(const Estimate& e)

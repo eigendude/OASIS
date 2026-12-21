@@ -351,8 +351,10 @@ sigma exceeds 180 mm. Inspect observation age even on a valid result.
 Use this estimate for visualization only.
 
 Precision, Cinder and MegaPegasus query the scene from native image
-workers with a 40 ms deadline. The shared renderer draws the rails and
-railroad ties first. The brighter car uses an opaque turquoise rim formed by
+workers with a 40 ms deadline. Hallway projects three
+[Fredrik desks](../oasis_visualization/models/README.md) into the
+registered depth image before the shared renderer draws the rails
+and railroad ties. The brighter car uses an opaque turquoise rim formed by
 a four-pixel dilation of its silhouette. Rail centers are 40 mm apart in
 the survey. A missing tag is reprojected with the camera pose for that
 exposure.
@@ -385,9 +387,29 @@ stays within those limits.
 If the metric packet is missing, the renderer reads the upper depth bound
 of each exact Viridis color in that same frame before drawing people.
 Black, saturated and unrecognized colors provide no depth. Unknown pixels
-leave the overlay visible. Hallway panel scoring
+leave the projected track, car and prints visible. Hallway panel scoring
 also uses a bright wall sample above J1 to compensate for colored lighting
 when that patch is sufficiently neutral.
+
+### Tabletop color
+
+Hallway pairs the depth exposure with the closest rectified HD color
+image in the same optical frame within 34 ms, half a color interval.
+Without a match it keeps the Viridis composite. The renderer unprojects
+each valid depth sample and tests it in each mapped desk frame. Points
+inside a tabletop footprint more than 12 mm above its plane qualify.
+The rear wall can measure as close as Y = −40 mm in J1, so points at
+or behind that limit stay in Viridis. To exclude the overhead display,
+each connected group on the 8 px grid needs a sample within 25 cm of a
+desktop. Taller objects can extend above its projected outline.
+
+A black depth pixel takes the classification of the nearest valid sample
+within 10 HD pixels. Equal distances favor the nearer optical depth.
+Fills never become measurements. The renderer copies the original color
+at the selected pixel, including black, before drawing the track and
+other overlays. Large gaps without measurements retain the base image.
+
+### Station inset
 
 Station uses its own lens distortion and surveyed side-view transform.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station

@@ -8,6 +8,7 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "pose/pose_overlay.hpp"
+#include "ros/landmarks.hpp"
 #include "train/overlay.hpp"
 
 #include <array>
@@ -86,6 +87,20 @@ protected:
       using View = OASIS::TRAIN::Overlay::View;
       m_scene.emplace(m_station ? View::Station : m_hallway ? View::Hallway : View::Falcon);
       m_query = create_client<Query>("/oasis/scene_at");
+      if (!m_station)
+        m_desks = create_subscription<OASIS::LOCALIZATION::DeskMap>(
+            "/oasis/world/desks", OASIS::LOCALIZATION::MapQuality(),
+            [this](const OASIS::LOCALIZATION::DeskMap& msg)
+            {
+              auto poses = OASIS::LOCALIZATION::ReadDesks(msg);
+              if (!poses)
+              {
+                RCLCPP_WARN(get_logger(), "Ignoring invalid J1 desk map");
+                return;
+              }
+              std::lock_guard lock(m_mutex);
+              m_deskPoses = *poses;
+            });
     }
     const std::string output = (view == "falcon" || m_station) ? "train_image"
                                : includeTags                   ? "annotated"
@@ -140,12 +155,14 @@ private:
         m_tags.reset();
         m_board.reset();
         m_depth.reset();
+        m_color.reset();
         std::lock_guard lock(m_mutex);
         m_imagesByDeadline.clear();
         m_overlays.clear();
         m_detections.clear();
         m_boards.clear();
         m_ranges.clear();
+        m_colors.clear();
         m_pending.reset();
       }
     }
@@ -154,6 +171,21 @@ private:
       const auto qos = rclcpp::QoS(1).best_effort();
       if (m_hallway)
       {
+        // Color uses the same rectified grid but has its own 15 Hz clock
+        m_color = create_subscription<Image>(
+            "image_color_rect", rclcpp::QoS(4).best_effort(),
+            [this](Image::ConstSharedPtr color)
+            {
+              if ((color->encoding != sensor_msgs::image_encodings::BGR8 &&
+                   color->encoding != sensor_msgs::image_encodings::RGB8) ||
+                  color->width != 1920 || color->height != 1080 || color->step < 5760 ||
+                  color->data.size() != static_cast<size_t>(color->step) * color->height)
+                return;
+              std::lock_guard lock(m_mutex);
+              m_colors.push_front(std::move(color));
+              if (m_colors.size() > MAX_BUFFERED_IMAGES)
+                m_colors.pop_back();
+            });
         // The registered 16UC1 stream shares Viridis exposures and pixels
         m_depth = create_subscription<Image>(
             "image_depth_rect", rclcpp::QoS(4).best_effort(),
@@ -334,7 +366,8 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Board::ConstSharedPtr board;
-      Image::ConstSharedPtr depth;
+      Image::ConstSharedPtr depth, color;
+      std::optional<OASIS::LOCALIZATION::DeskPoses> desks;
       {
         std::unique_lock lock(m_mutex);
         m_ready.wait(lock, [this] { return m_stopping || !m_imagesByDeadline.empty(); });
@@ -354,6 +387,7 @@ private:
           image = std::move(m_imagesByDeadline.front().image);
           m_imagesByDeadline.pop_front();
         } while (!m_imagesByDeadline.empty() && m_imagesByDeadline.front().due <= now);
+        desks = m_deskPoses;
         overlay = Closest(m_overlays, image->header, m_maxAge);
         // Falcon can verify a projection with a late observation, but
         // never use a future detection or skip over an explicit miss.
@@ -379,7 +413,10 @@ private:
           }
         }
         if (m_hallway)
+        {
           depth = Closest(m_ranges, image->header, 0ms);
+          color = Closest(m_colors, image->header, MAX_COLOR_LEAD);
+        }
       }
 
       try
@@ -408,11 +445,14 @@ private:
                            const_cast<unsigned char*>(depth->data.data()), depth->step);
         else if (m_hallway)
           ranges = OASIS::TRAIN::DepthFromViridis(pixels);
-        if (overlay && !overlay->people.empty())
+        const auto drawPeople = [&]()
         {
-          for (const auto& person : overlay->people)
-            OASIS::POSE::DrawPose(pixels, person);
-        }
+          if (overlay)
+            for (const auto& person : overlay->people)
+              OASIS::POSE::DrawPose(pixels, person);
+        };
+        if (!m_scene || m_station)
+          drawPeople();
         if (m_scene)
         {
           const auto scene = SampleScene(image->header);
@@ -426,8 +466,20 @@ private:
               board->corners_xy.size() == 96)
             for (size_t i = 0; i < board->corners_xy.size(); i += 2)
               points.emplace_back(board->corners_xy[i], board->corners_xy[i + 1]);
-          m_scene->Draw(pixels, scene.get(), tags.get(),
-                        rclcpp::Time(image->header.stamp).seconds(), points, ranges);
+          cv::Mat bgr;
+          if (color)
+          {
+            cv::Mat source(color->height, color->width, CV_8UC3,
+                           const_cast<unsigned char*>(color->data.data()), color->step);
+            if (color->encoding == sensor_msgs::image_encodings::RGB8)
+              cv::cvtColor(source, bgr, cv::COLOR_RGB2BGR);
+            else
+              bgr = source;
+          }
+          m_scene->Draw(
+              pixels, scene.get(), tags.get(), rclcpp::Time(image->header.stamp).seconds(), points,
+              ranges,
+              desks ? std::span<const cv::Affine3d>(*desks) : std::span<const cv::Affine3d>{}, bgr);
         }
         else if (tags)
         {
@@ -439,6 +491,9 @@ private:
             OASIS::APRILTAG::DrawTag(pixels, tag.family, tag.id, corners);
           }
         }
+        // Keep pose strokes visible on top of the modeled surfaces
+        if (m_scene && !m_station)
+          drawPeople();
         m_output.publish(std::move(image));
       }
       catch (const std::exception& e)
@@ -451,11 +506,15 @@ private:
 
   std::optional<OASIS::TRAIN::Overlay> m_scene;
   rclcpp::Client<Query>::SharedPtr m_query;
+  rclcpp::Subscription<OASIS::LOCALIZATION::DeskMap>::SharedPtr m_desks;
+  std::optional<OASIS::LOCALIZATION::DeskPoses> m_deskPoses;
   bool m_hallway{false};
   bool m_falcon{false};
   bool m_station{false};
   rclcpp::Subscription<Image>::SharedPtr m_depth;
   std::deque<Image::ConstSharedPtr> m_ranges;
+  rclcpp::Subscription<Image>::SharedPtr m_color;
+  std::deque<Image::ConstSharedPtr> m_colors;
   rclcpp::Subscription<Board>::SharedPtr m_board;
   std::deque<Board::ConstSharedPtr> m_boards;
   const bool m_includeTags;

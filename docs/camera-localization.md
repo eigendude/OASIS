@@ -15,6 +15,7 @@ even when the car is parked.
 | --- | --- | --- |
 | `/oasis/world/apriltags` | `oasis_msgs/AprilTagMap` | tag36h11 IDs 0–9, print centres and orientations |
 | `/oasis/world/checkerboard` | `geometry_msgs/PoseWithCovarianceStamped` | Station print centre, X right and Y up |
+| `/oasis/world/desks` | `geometry_msgs/PoseArray` | Three Fredrik tabletop poses in J1, from Station to the far turn |
 | `/oasis/world/j1` | `geometry_msgs/PoseWithCovarianceStamped` | Identity pose with the survey alignment error expressed on J1 axes |
 
 Use reliable, transient-local QoS with depth one. Match the revision stamps
@@ -25,6 +26,18 @@ removes this common contribution before propagating pixel and print errors
 through the pose fit, then adds it once at the camera centre. It treats the
 remaining print errors as independent. Map entries have no current pixel
 observation, so their reprojection error is NaN.
+
+### Desk poses
+
+The [Fredrik mesh](../oasis_visualization/models/README.md) has its
+origin at the tabletop center. The `desks` double-array parameter on
+`/oasis/landmark_map` updates all three poses in one operation. Supply
+three groups of six values, each containing XYZ in metres followed by a
+Rodrigues rotation vector in radians. The survey defaults are in
+[`DESK_SURVEY`](../oasis_visualization/src/ros/landmarks.hpp).
+The desk array carries no covariance and does not enter the camera solve.
+Both renderers consume the retained array. They leave out the desks until
+they have a valid map and a camera pose for the exposure.
 
 ### Updating a moved landmark
 

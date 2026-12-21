@@ -54,6 +54,7 @@ target_link_libraries(train_scene PUBLIC
   rclcpp::rclcpp
 )
 install(FILES config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
+install(FILES models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
 
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp)
 target_link_libraries(train_tracker_component PRIVATE
@@ -81,6 +82,8 @@ add_library(depth_pose_visualizer_component SHARED
   src/nodes/depth_pose_renderer.cpp
   src/nodes/hallway_registration.cpp
   src/pose/pose_overlay.cpp
+  src/train/depth_mesh.cpp
+  src/train/tabletop.cpp
   src/train/overlay.cpp
   src/train/rails.cpp
 )
@@ -295,7 +298,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_world_camera test/localization/test_camera.cpp)
   target_link_libraries(test_world_camera train_scene)
 
-  ament_add_gtest(test_train_scene test/train/test_train_scene.cpp)
+  ament_add_gtest(test_train_scene test/train/test_train_scene.cpp test/train/test_depth_mesh.cpp)
   if(TARGET test_train_scene)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()

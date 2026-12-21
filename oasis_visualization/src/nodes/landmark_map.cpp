@@ -33,6 +33,7 @@ public:
   {
     m_tags = create_publisher<Map>("/oasis/world/apriltags", MapQuality());
     m_board = create_publisher<Stamped>("/oasis/world/checkerboard", MapQuality());
+    m_desks = create_publisher<DeskMap>("/oasis/world/desks", MapQuality());
     m_origin = create_publisher<Stamped>("/oasis/world/j1", MapQuality());
     m_validate = add_on_set_parameters_callback(
         [](const auto& params)
@@ -41,6 +42,15 @@ public:
           result.successful = true;
           for (const auto& p : params)
           {
+            if (p.get_name() == "desks")
+            {
+              if (p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY &&
+                  ValidDesks(p.as_double_array()))
+                continue;
+              result.successful = false;
+              result.reason = "Expected three finite XYZ and Rodrigues vectors in J1";
+              return result;
+            }
             if (p.get_name() != "checkerboard" && !p.get_name().starts_with("tag_"))
               continue;
             if (p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY)
@@ -61,6 +71,7 @@ public:
     for (size_t i = 0; i < m_nominal.tags.size(); ++i)
       declare_parameter<std::vector<double>>("tag_" + std::to_string(i), std::vector<double>{});
     declare_parameter<std::vector<double>>("checkerboard", std::vector<double>{});
+    declare_parameter<std::vector<double>>("desks", {DESK_SURVEY.begin(), DESK_SURVEY.end()});
     m_survey = create_subscription<Survey>("/oasis/track/survey", MapQuality(),
                                            [this](Survey::ConstSharedPtr s)
                                            {
@@ -74,7 +85,8 @@ public:
         [this](const auto& parameters)
         {
           for (const auto& p : parameters)
-            if (p.get_name() == "checkerboard" || p.get_name().starts_with("tag_"))
+            if (p.get_name() == "desks" || p.get_name() == "checkerboard" ||
+                p.get_name().starts_with("tag_"))
             {
               Publish();
               return;
@@ -110,7 +122,8 @@ private:
     Map tags;
     tags.header.frame_id = "J1";
     tags.header.stamp = now();
-    j1.header = board.header = tags.header;
+    auto desks = DeskLandmarks(get_parameter("desks").as_double_array());
+    j1.header = board.header = desks.header = tags.header;
     const auto axes = Axes(Transform(m_j1->j1).rotation().t());
     const auto origin = axes * Read(m_j1->j1).covariance * axes.t();
     j1.pose = Message({cv::Affine3d::Identity(), origin});
@@ -136,6 +149,7 @@ private:
     m_origin->publish(j1);
     m_board->publish(board);
     m_tags->publish(tags);
+    m_desks->publish(desks);
   }
 
   const Scene m_scene{SurveyPath()};
@@ -143,6 +157,7 @@ private:
   Survey::ConstSharedPtr m_j1;
   rclcpp::Subscription<Survey>::SharedPtr m_survey;
   rclcpp::Publisher<Map>::SharedPtr m_tags;
+  rclcpp::Publisher<DeskMap>::SharedPtr m_desks;
   rclcpp::Publisher<Stamped>::SharedPtr m_board, m_origin;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr m_validate;
   rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr m_update;

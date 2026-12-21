@@ -24,6 +24,13 @@ std::string SurveyPath()
       .string();
 }
 
+std::string DeskPath()
+{
+  return (ament_index_cpp::get_package_share_path("oasis_visualization") /
+          "models/fredrik_desk.obj")
+      .string();
+}
+
 cv::Affine3d Transform(const Pose& pose)
 {
   const auto& q = pose.pose.orientation;
