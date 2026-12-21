@@ -39,6 +39,73 @@ The desk array carries no covariance and does not enter the camera solve.
 Both renderers consume the retained array. They leave out the desks until
 they have a valid map and a camera pose for the exposure.
 
+### Swivel TV
+
+Cinder's `tv_location` publishes the latest measured display on
+`/oasis/world/tv` as a reliable, transient-local `geometry_msgs/PoseStamped`.
+The pose maps the active screen centre into J1, with X right, Y up and Z
+toward a viewer facing the screen. Its timestamp is the Falcon exposure.
+This movable surface has its own revision. It never enters camera registration
+or resets the train tracker.
+
+Set `state_file` to an absolute path in a writable directory. The current
+Cinder unit uses `~/.local/state/oasis/tv/J1.pose`. It restores the original
+measurement stamp and pose on startup. A failed locate keeps both.
+For an initial measurement or manual override, run `scripts/train/locate-tv`
+from the agents checkout with the train stationary and the entire
+screen visible to Falcon. This calls `/oasis/world/locate_tv`
+(std_srvs/Trigger).
+
+Cinder enables `watch_motion` in the installed unit. Four times per second
+it pairs recent registered depth with a Hallway pose within 75 ms. The
+search extends half a screen width from the saved left edge, allowing
+the visible side to move beyond the grid fit's 85 mm correction radius.
+Each front endpoint is compared with the old edge at the same J1 height
+to account for mount lean. The median horizontal vector includes both
+lateral and range motion. The watcher requires 96 inlier rows spanning
+at least a quarter of the screen, with two thirds of candidate rows
+within 20 mm of the median.
+
+A displacement of at least 15 mm must stay within 8 mm of a fixed sample
+for two seconds. A missing fit or a gap over 600 ms resets the dwell.
+Automatic surveys need an existing pose, a grid subscriber, a recent
+Falcon pose and recent Station traction voltage below 0.1 V in magnitude.
+The watcher defers while the train is powered. It cannot detect a turn
+that leaves the measured edge stationary. Use the manual command for a
+small change, a hidden edge after it comes back into view, or movement
+beyond the search radius.
+
+Both paths request the same grid over the Train HUD by publishing
+`std_msgs/Bool` on `/oasis/oceanplatform/tv_calibration` during the
+nine-second measurement window. The last image control in TrainHUD.xml
+expires after two seconds without a refresh. The service clears the grid
+when it finishes and backs off automatic retries after a failed survey.
+Only a new two-camera fit replaces the pose. The depth displacement
+alone never updates the world map.
+
+The grid has ten by six squares, each 150 pixels across, centred on a
+1920 by 1080 canvas. The fit assumes a nominal 50-inch 16:9 active area
+(1.107 by 0.623 m). A different panel or overscan changes the scale.
+Falcon supplies the initial pose from 45 interior corners and its
+same-exposure camera pose. The reported grid RMS measures this initial
+fit in Falcon pixels.
+
+Hallway sees the side of the bezel at the panel's left edge. In the
+registered depth image the case extends left, behind the screen. For
+each scanline the locator starts at the rightmost depth discontinuity
+that has a continuous strip of case points running away from Falcon.
+It rejects isolated returns and requires support spanning a quarter of
+the panel height. Each accepted row contributes one front endpoint.
+
+The fit moves the display along its right and front axes and estimates
+the lean of the rim about the right axis. Falcon's swivel and centre
+height along the original up axis stay fixed. The service reports the
+shift in the original panel axes and the median 3D distance from the
+accepted endpoints to the corrected edge. To check alignment, project
+the new edge into a fresh Hallway frame and compare its horizontal
+position with the front of the side strip across rows. The service
+requires two consistent fits before publishing.
+
 ### Updating a moved landmark
 
 After measuring a new pose, set the corresponding double-array parameter

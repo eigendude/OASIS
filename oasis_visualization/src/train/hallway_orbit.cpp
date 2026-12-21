@@ -241,7 +241,8 @@ void HallwayOrbit::Render(cv::Mat& image,
                           const cv::Affine3d& fromJ1,
                           double elapsed,
                           const cv::Affine3d& boardInJ1,
-                          std::span<const POSE::Person> people)
+                          std::span<const POSE::Person> people,
+                          const Display& display)
 {
   if (elapsed <= 0 || elapsed >= DURATION)
     return;
@@ -344,6 +345,8 @@ void HallwayOrbit::Render(cv::Mat& image,
     }
   };
   cv::parallel_for_(cv::Range(0, image.rows), project);
+
+  DrawDisplay(image, display, lens.k, view, {}, m_nearest);
 
   // Finish all reads of the live image before replacing its pixels
   std::vector<cv::Rect> carRows(image.rows);

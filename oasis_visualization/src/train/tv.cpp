@@ -1,0 +1,331 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#include "tv.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+
+#include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
+
+namespace OASIS::TRAIN
+{
+namespace
+{
+struct Rim
+{
+  cv::Vec3d front; // Rightmost point, metres from the predicted left edge
+  int width; // Number of continuous side pixels ending at this point
+};
+
+double Median(std::vector<double> values)
+{
+  const auto mid = values.begin() + values.size() / 2;
+  std::nth_element(values.begin(), mid, values.end());
+  return *mid;
+}
+
+// The near side runs from the screen backwards into the case. Scan
+// from Hallway's right so the separate rear casing cannot win by area.
+std::optional<Rim> FrontEdge(const uint16_t* row,
+                             int cols,
+                             const cv::Vec3d& origin,
+                             const cv::Matx33d& rays,
+                             int y,
+                             double radius)
+{
+  // Separate the case from the mount at a 20 mm depth jump
+  constexpr int jump = 20;
+  const auto point = [&](int x) { return origin + (rays * cv::Vec3d(x, y, 1)) * (row[x] * .001); };
+  for (int end = cols - 2; end >= 3; --end)
+  {
+    if (!row[end] || std::abs(row[end + 1] - row[end]) < jump)
+      continue;
+    const auto front = point(end);
+    // Test the actual discontinuity before cropping to the search area.
+    if (std::abs(front[1]) > TV_HEIGHT / 2 || std::hypot(front[0], front[2]) > radius)
+      continue;
+    int start = end;
+    while (start > 0 && row[start - 1] && std::abs(row[start] - row[start - 1]) < jump)
+      --start;
+    // Require at least four contiguous samples. The side extends
+    // 6–70 mm behind the front with at most 25 mm lateral scatter.
+    const auto extent = front - point(start);
+    if (end - start >= 3 && extent[2] >= .006 && extent[2] <= .070 && std::abs(extent[0]) <= .025)
+      return Rim{front, end - start + 1};
+  }
+  return {};
+}
+} // namespace
+
+std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
+                                    const cv::Mat& depthMm,
+                                    const cv::Matx33d& hallwayK,
+                                    const cv::Affine3d& hallwayInJ1)
+{
+  if (depthMm.type() != CV_16U || panel.rotation()(2, 1) < .95)
+    return {};
+  const auto toPanel = panel.inv() * hallwayInJ1;
+  const auto rays = toPanel.rotation() * hallwayK.inv();
+  const auto origin = toPanel.translation() + cv::Vec3d(TV_WIDTH / 2, 0, 0);
+  const auto rotation = panel.rotation();
+  const cv::Vec3d up = rotation * cv::Vec3d(0, 1, 0);
+  std::vector<cv::Vec3d> points;
+  std::vector<double> xs, ys;
+  for (int y = 0; y < depthMm.rows; ++y)
+  {
+    // Search up to a half-width from the last rim, including swivels
+    // beyond the much smaller Falcon-to-Kinect registration allowance
+    const auto rim =
+        FrontEdge(depthMm.ptr<uint16_t>(y), depthMm.cols, origin, rays, y, TV_WIDTH / 2);
+    if (!rim)
+      continue;
+
+    // Subtract the old leaning edge at this return's J1 height
+    const auto p = rotation * rim->front;
+    const auto delta = p - up * (p[2] / up[2]);
+    points.emplace_back(delta[0], delta[1], p[2]);
+    xs.push_back(delta[0]);
+    ys.push_back(delta[1]);
+  }
+
+  // Demand a continuous population, so holes and short occluders
+  // cannot request a grid. One endpoint contributes per scanline.
+  if (points.size() < 96)
+    return {};
+  const cv::Vec2d shift(Median(xs), Median(ys));
+  double low = TV_HEIGHT, high = -TV_HEIGHT;
+  size_t inliers = 0;
+  for (const auto& p : points)
+  {
+    // Allow 20 mm of depth scatter and change of lean along the mount
+    if (std::hypot(p[0] - shift[0], p[1] - shift[1]) > .020)
+      continue;
+    ++inliers;
+    low = std::min(low, p[2]);
+    high = std::max(high, p[2]);
+  }
+  // At least two thirds of the rows spanning a quarter of the panel
+  if (inliers < 96 || inliers * 3 < points.size() * 2 || high - low < TV_HEIGHT / 4)
+    return {};
+  return shift;
+}
+
+bool DisplayMotion::Update(std::chrono::nanoseconds stamp, std::optional<cv::Vec2d> shift)
+{
+  using namespace std::chrono_literals;
+  if (stamp <= m_last)
+    return false;
+  // At 4 Hz tolerate one dropped sample. Ignore displacement below
+  // 15 mm (three times the observed median edge noise).
+  if (stamp - m_last > 600ms)
+    m_anchor.reset();
+  m_last = stamp;
+  if (!shift || !(cv::norm(*shift) >= .015))
+  {
+    m_anchor.reset();
+    return false;
+  }
+  // Compare with a fixed anchor so a slow pan cannot pass as rest
+  if (!m_anchor || cv::norm(*shift - *m_anchor) > .008)
+  {
+    m_anchor = shift;
+    m_since = stamp;
+  }
+  if (stamp - m_since < 2s)
+    return false;
+  m_anchor.reset();
+  return true;
+}
+
+std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
+                                        const cv::Matx33d& falconK,
+                                        const cv::Affine3d& falconInJ1,
+                                        const cv::Mat& depthMm,
+                                        const cv::Matx33d& hallwayK,
+                                        const cv::Affine3d& hallwayInJ1)
+{
+  if (falcon.empty() || falcon.type() != CV_8UC3 || depthMm.type() != CV_16U)
+    return {};
+  // service.oasis locate mode, ten by six squares on a 1920 by 1080 canvas
+  constexpr double square = TV_WIDTH * 150 / 1920;
+  std::vector<cv::Point3d> model;
+  for (int y = 2; y >= -2; --y)
+    for (int x = -4; x <= 4; ++x)
+      model.emplace_back(x * square, y * square, 0.);
+  std::vector<cv::Point2f> corners;
+  cv::Mat gray;
+  cv::cvtColor(falcon, gray, cv::COLOR_BGR2GRAY);
+  if (!cv::findChessboardCornersSB(gray, {9, 5}, corners,
+                                   cv::CALIB_CB_ACCURACY | cv::CALIB_CB_EXHAUSTIVE))
+    return {};
+  // The panel swivels but stays upright. Resolve the grid's half turn.
+  if (corners.front().x > corners[8].x)
+    std::reverse(corners.begin(), corners.end());
+  cv::Vec3d rotation, translation;
+  if (!cv::solvePnP(model, corners, falconK, {}, rotation, translation, false, cv::SOLVEPNP_IPPE))
+    return {};
+  cv::solvePnPRefineLM(model, corners, falconK, {}, rotation, translation);
+  const auto pose = falconInJ1 * cv::Affine3d(rotation, translation);
+  // Require a forward projection and a vertical axis within 18 degrees of up
+  if (!(translation[2] > TV_WIDTH / 2 && pose.rotation()(2, 1) > .95))
+    return {};
+  std::vector<cv::Point2d> projected;
+  cv::projectPoints(model, rotation, translation, falconK, {}, projected);
+  double sum = 0;
+  for (size_t i = 0; i < corners.size(); ++i)
+  {
+    const auto residual = projected[i] - cv::Point2d(corners[i]);
+    sum += residual.dot(residual);
+  }
+  // The real screen spans about 140 pixels. Reject even a one-pixel RMS.
+  const double rms = std::sqrt(sum / corners.size());
+  if (!(rms < 1.))
+    return {};
+
+  // Use coordinates at the predicted left edge, with +Z towards Falcon
+  const auto toEdge = pose.inv() * hallwayInJ1;
+  const auto rays = toEdge.rotation() * hallwayK.inv();
+  const auto origin = toEdge.translation() + cv::Vec3d(TV_WIDTH / 2, 0, 0);
+  std::vector<Rim> rows;
+  std::vector<double> xs, zs;
+  for (int y = 0; y < depthMm.rows; ++y)
+  {
+    // Allow up to 85 mm of discrepancy between camera surveys
+    if (auto rim = FrontEdge(depthMm.ptr<uint16_t>(y), depthMm.cols, origin, rays, y, .085))
+    {
+      rows.push_back(*rim);
+      xs.push_back(rim->front[0]);
+      zs.push_back(rim->front[2]);
+    }
+  }
+  // Use one vote per row regardless of the visible thickness. Remove
+  // endpoints more than 15 mm from the typical front corner.
+  if (rows.empty())
+    return {};
+  const double x = Median(xs), z = Median(zs);
+  std::erase_if(rows, [&](const Rim& row)
+                { return std::hypot(row.front[0] - x, row.front[2] - z) > .015; });
+  double low = TV_HEIGHT, high = -TV_HEIGHT;
+  size_t samples = 0;
+  std::vector<cv::Point2f> yz;
+  xs.clear();
+  zs.clear();
+  for (const auto& [p, width] : rows)
+  {
+    samples += width;
+    low = std::min(low, p[1]);
+    high = std::max(high, p[1]);
+    yz.emplace_back(p[1], p[2]);
+    xs.push_back(p[0]);
+  }
+  // Require at least 32 scanlines spanning a quarter of the panel
+  if (rows.size() < 32 || samples < 200 || high - low < TV_HEIGHT / 4)
+    return {};
+
+  // Fit only the lean about the screen's right axis, keeping Falcon's
+  // swivel and height. Downweight errors beyond 3 mm (Kinect noise).
+  cv::Vec4f line;
+  cv::fitLine(yz, line, cv::DIST_HUBER, .003, .0001, .0001);
+  // A tilt disagreement above three degrees indicates a different edge
+  if (std::abs(line[0]) < std::cos(CV_PI / 60))
+    return {};
+  const double slope = line[1] / line[0];
+  for (const auto& row : rows)
+    zs.push_back(row.front[2] - slope * row.front[1]);
+  const cv::Vec3d shift(Median(xs), 0, Median(zs));
+  const cv::Affine3d correction(cv::Vec3d(std::atan(slope), 0, 0), shift);
+  std::vector<double> distances;
+  const auto inverse = correction.inv();
+  for (const auto& row : rows)
+  {
+    const auto residual = inverse * row.front;
+    distances.push_back(std::hypot(residual[0], residual[2]));
+  }
+  return DisplayFix{pose * correction, rms, Median(distances), samples, shift};
+}
+
+void DrawDisplay(cv::Mat& image,
+                 const Display& display,
+                 const cv::Matx33d& k,
+                 const cv::Affine3d& fromJ1,
+                 const cv::Mat& depthMm,
+                 std::span<uint64_t> orbit)
+{
+  const auto& texture = display.bgr;
+  if (texture.empty() || texture.type() != CV_8UC3 ||
+      (!orbit.empty() && orbit.size() != image.total()) ||
+      (!depthMm.empty() && (depthMm.type() != CV_16U || depthMm.size() != image.size())))
+    return;
+  const auto panel = fromJ1 * display.inJ1;
+  auto plane = panel.rotation();
+  for (int i = 0; i < 3; ++i)
+    plane(i, 2) = panel.translation()[i];
+  // The inverse homography yields (local X / Z, local Y / Z, 1 / Z).
+  // Keep the same UV axes on both sides, even when the normal points away.
+  const auto h = k * plane;
+  cv::Matx33d inverse;
+  if (!cv::invert(h, inverse))
+    return;
+  cv::Rect bounds;
+  const cv::Rect frame({}, image.size());
+  for (double x : {-TV_WIDTH / 2, TV_WIDTH / 2})
+    for (double y : {-TV_HEIGHT / 2, TV_HEIGHT / 2})
+    {
+      const auto p = h * cv::Vec3d(x, y, 1);
+      // Fall back to per-ray clipping if a corner crosses the near plane
+      if (p[2] < .05)
+        bounds = frame;
+      else
+        bounds |= cv::Rect(cvFloor(p[0] / p[2]), cvFloor(p[1] / p[2]), 2, 2);
+    }
+  bounds &= frame;
+  if (bounds.empty())
+    return;
+  const double sx = texture.cols / TV_WIDTH, sy = texture.rows / TV_HEIGHT;
+  const cv::Matx33d uv(sx, 0, (texture.cols - 1) / 2., 0, -sy, (texture.rows - 1) / 2., 0, 0, 1);
+  const cv::Matx33d offset(1, 0, bounds.x, 0, 1, bounds.y, 0, 0, 1);
+  cv::Mat patch;
+  cv::warpPerspective(texture, patch, uv * inverse * offset, bounds.size(),
+                      cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REPLICATE);
+  for (int y = bounds.y; y < bounds.br().y; ++y)
+  {
+    auto* dst = image.ptr<cv::Vec3b>(y);
+    const auto* src = patch.ptr<cv::Vec3b>(y - bounds.y);
+    for (int x = bounds.x; x < bounds.br().x; ++x)
+    {
+      const auto p = inverse * cv::Vec3d(x, y, 1);
+      // The renderer clips at 5 cm, or 20 inverse metres
+      if (p[2] <= 0 || p[2] > 20 || std::abs(p[0]) > p[2] * TV_WIDTH / 2 ||
+          std::abs(p[1]) > p[2] * TV_HEIGHT / 2)
+        continue;
+      const auto color = src[x - bounds.x];
+      // Allow nearby returns from the case itself to lie ahead of the
+      // display when seen from behind. Preserve unrelated foreground.
+      constexpr double margin = .09;
+      if (!orbit.empty())
+      {
+        auto& cell = orbit[y * image.cols + x];
+        const float previous = std::bit_cast<float>(uint32_t(cell >> 32));
+        if (previous > 0 && 1. / previous + margin < 1. / p[2])
+          continue;
+        cell = (uint64_t{std::bit_cast<uint32_t>(float(p[2]))} << 32) | (color[2] << 16) |
+               (color[1] << 8) | color[0];
+      }
+      else
+      {
+        const int mm = depthMm.empty() ? 0 : depthMm.at<uint16_t>(y, x);
+        if (!mm || mm * .001 + margin >= 1. / p[2])
+          dst[x] = color;
+      }
+    }
+  }
+}
+} // namespace OASIS::TRAIN

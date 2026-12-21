@@ -42,7 +42,7 @@ find_package(std_srvs REQUIRED)
 find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
-add_library(train_scene STATIC src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/registration.cpp
+add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/registration.cpp
   src/localization/camera.cpp)
 set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(train_scene PUBLIC cxx_std_20)
@@ -56,6 +56,10 @@ target_link_libraries(train_scene PUBLIC
 )
 install(FILES config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
 install(FILES models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
+
+add_executable(tv_location src/nodes/tv_location.cpp)
+target_link_libraries(tv_location PRIVATE train_scene ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${std_srvs_TARGETS})
+install(TARGETS tv_location DESTINATION lib/${PROJECT_NAME})
 
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp)
 target_link_libraries(train_tracker_component PRIVATE
@@ -302,7 +306,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_world_camera train_scene)
 
   ament_add_gtest(test_train_scene test/train/test_train_scene.cpp test/train/test_depth_mesh.cpp
-    test/train/test_hallway_orbit.cpp)
+    test/train/test_hallway_orbit.cpp test/train/test_tv.cpp)
   if(TARGET test_train_scene)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()

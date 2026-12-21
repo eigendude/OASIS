@@ -645,10 +645,15 @@ def generate_launch_description() -> LaunchDescription:
                     package="oasis_visualization",
                     plugin="oasis_visualization::ImageAnnotator",
                     name="image_annotator",
-                    remappings=[("image", "image_depth_rect_viridis")],
+                    remappings=[
+                        ("image", "image_depth_rect_viridis"),
+                        ("train_hud/h265", "/oasis/train_hud/screen/h265"),
+                    ],
                     parameters=[
                         {
                             "scene_view": "hallway",
+                            "train_hud.h265.decoders.hevc": "hevc",
+                            "train_hud.h265.decoder_av_options": "hwaccel:vaapi,flags:+low_delay",
                             "presentation_delay_ms": 67,
                             "max_pose_age_ms": 300,
                             "confirm_new_pose": True,

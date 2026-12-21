@@ -63,7 +63,8 @@ void Overlay::Draw(cv::Mat& image,
                    std::span<const cv::Affine3d> desks,
                    const cv::Mat& color,
                    std::optional<double> orbitSeconds,
-                   std::span<const POSE::Person> people)
+                   std::span<const POSE::Person> people,
+                   const Display& display)
 {
   if (m_view == View::Station)
   {
@@ -283,10 +284,14 @@ void Overlay::Draw(cv::Mat& image,
   }
   if (capture)
     m_orbit->Render(image, depthMm, *capture, camera * m_scene.world, *orbitSeconds,
-                    m_scene.world.inv() * m_scene.hallwayBoard, people);
+                    m_scene.world.inv() * m_scene.hallwayBoard, people, display);
   else
+  {
+    if (hallway && aligned)
+      DrawDisplay(image, display, k, camera * m_scene.world, depthMm);
     for (const auto& person : people)
       POSE::DrawPose(image, person);
+  }
 }
 
 void Overlay::Mesh(cv::Mat& image,
