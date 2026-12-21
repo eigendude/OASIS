@@ -348,12 +348,9 @@ class TrainObserver(Node):
             if trace is not None:
                 trace["reason"] = str(error)
         self.record(name, t, fix, trace)
-        # Station and Hallway must also work with Falcon disconnected.
-        # Prefer the HD exposure clock whenever that video is live.
-        if (
-            name == "station"
-            and self.get_clock().now().nanoseconds - self.last > 650_000_000
-        ):
+        # Station has its own exposure clock. A live Falcon stream can
+        # lack a registered panel or arrive after this view has cleared.
+        if station and fix is not None:
             self.output(frame.header, t)
 
     def refine(

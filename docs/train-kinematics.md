@@ -76,10 +76,15 @@ sensitivity tests. Measured clock jitter can enter separately through
 optical speed. Default uncertainties condition on the source clocks.
 Neither those weights nor repeated fixes remove common survey bias.
 
-Only newly advancing sources add precision. An older view can confirm
-agreement with zero weight. The mask names agreeing cameras. The
-sidecar identifies the nonzero votes. Suppress wholly reused or
-nonadvancing fixes. LK speed refers to the displacement midpoint. Weight
+A Station match triggers immediately. In the absence of a compatible
+pair it can stand alone at its own latest exposure within J1 ±256 mm.
+The position weight is then one and the effective epoch is that exact
+exposure. Only newly advancing sources add precision. An older view can
+confirm agreement with zero weight. The mask names new contributors.
+Read the selected group and weights in the sidecar to distinguish
+a direct Station fix from a reused confirmation. The tracker accepts
+Station alone in that window or at least two new views. Suppress wholly
+reused or nonadvancing fixes. LK speed refers to the displacement midpoint. Weight
 speed separately, accounting for acceleration since that midpoint.
 Do not infer rest from zero speed when the variance is negative.
 

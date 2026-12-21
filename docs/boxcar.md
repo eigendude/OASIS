@@ -189,9 +189,18 @@ For each view, forward and backward Lucas-Kanade tracks on the body
 refine distance along the rails after compensating for camera motion.
 A miss clears that camera's observations and optical flow history.
 
-Any two agreeing cameras suffice. Require exposure skew at most 100 ms
-and exposure age at most 650 ms. The latest Station or Hallway sample
-must be within 333 ms. Weight consistent distances by inverse visual
+A fresh Station side match can start and update the shared track on
+its own. Station triggers on its own exposure even while Falcon is live.
+The observer and tracker limit a Station-only fix to J1 ±256 mm across
+the J0 seam. The visible panel, detail and ambiguity checks still apply.
+A purple NoIR image can pass on luma even when its apparent color and
+the central red-channel match are poor. A covered checkerboard by itself
+provides no position.
+
+Prefer agreeing views when available. Outside Station's view, Hallway
+and Falcon must agree. Require exposure skew at most 100 ms and exposure
+age at most 650 ms. The latest Station or Hallway sample must be within
+333 ms. Weight consistent distances by inverse visual
 variance across the loop seam. Date the result at the same weighted
 source time. Reused confirmations carry zero new weight. See
 [train kinematics](train-kinematics.md) for the recording schema,

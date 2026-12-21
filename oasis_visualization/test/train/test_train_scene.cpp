@@ -82,12 +82,44 @@ TEST(TrainFilter, PredictionPreservesOriginalExposureToTheNanosecond)
   EXPECT_EQ(out.boxcar_observation.stamp.nanosec, 23u);
 }
 
+TEST(TrainFilter, OnlyStationCanInitializeAndCorrectAlone)
+{
+  Scene scene(SurveyPath());
+  Tracker filter(scene.Length());
+  auto obs = Observation(10, .130);
+  for (const auto mask : {0, 2, 4, 8, 9})
+  {
+    obs.views = mask;
+    EXPECT_FALSE(filter.Correct(obs));
+  }
+  obs.views = 1;
+  obs.mean[0] = 4.;
+  EXPECT_FALSE(filter.Correct(obs));
+  obs.mean[0] = .130;
+  obs.observedNs += 23;
+  ASSERT_TRUE(filter.Correct(obs));
+  EXPECT_FALSE(filter.Correct(obs));
+  const auto state = filter.At(10.05);
+  ASSERT_TRUE(state);
+  auto reply = StaticScene(scene);
+  SetCar(reply, scene, *state);
+  EXPECT_TRUE(reply.boxcar_valid);
+  EXPECT_EQ(reply.track.cameras, 1);
+  EXPECT_EQ(reply.boxcar_observation.stamp.nanosec, 23u);
+  EXPECT_NEAR(reply.track.position_m, .130, 1e-6);
+  obs = Observation(10.1, .132);
+  obs.views = 1;
+  EXPECT_TRUE(filter.Correct(obs));
+  EXPECT_FALSE(filter.At(12.2));
+  obs = Observation(12.3, scene.Length() - .116);
+  obs.views = 1;
+  EXPECT_TRUE(filter.Correct(obs));
+}
+
 TEST(TrainFilter, HistoryIsCausalAndPredictionExpires)
 {
   Tracker filter(10);
   State a = Observation(10, 9.98);
-  a.views = 1;
-  EXPECT_FALSE(filter.Correct(a));
   a.views = 5;
   a.mean[1] = .4;
   a.cov(1, 1) = .01;

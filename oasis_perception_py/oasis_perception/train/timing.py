@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Fuse independent current detections at compatible exposure times."""
+"""Combine compatible detections or use a direct Station observation."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 
 from .flow import Fix
+from .station import Station
 from .track import Track
 
 
@@ -101,11 +102,25 @@ class Consensus:
             if pair is not None:
                 nearest.append(pair)
 
-        for count in range(len(nearest), 1, -1):
+        # Prefer a compatible group. The close, registered Station view
+        # resolves the side panel by itself within its short search window.
+        for count in range(len(nearest), 0, -1):
             best: Fix | None = None
             chosen: tuple[tuple[int, Fix], ...] = ()
             epoch: int = 0
             for group in combinations(nearest, count):
+                if count == 1:
+                    # Only a current Station exposure may stand alone. A
+                    # delayed HD trigger cannot resurrect an older sample.
+                    t, fix = group[0]
+                    if (
+                        fix.cameras != VIEWS["station"]
+                        or t != exposure
+                        or t != self.latest["station"]
+                        or abs(self.track.delta(fix.s, self.track.along[1]))
+                        > Station.RANGE_MM
+                    ):
+                        continue
                 reason: str = ""
                 for (ta, a), (tb, b) in combinations(group, 2):
                     if abs(ta - tb) > 100_000_000:

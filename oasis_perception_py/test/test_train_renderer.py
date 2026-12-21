@@ -114,7 +114,55 @@ def test_dim_stripe_confirmation_and_two_sided_edge_score() -> None:
     assert panel_edges(image, pixels)[0] == 0
 
 
-def test_any_two_distinct_live_cameras_must_agree() -> None:
+def test_only_station_can_correct_from_one_exposure() -> None:
+    rail: Track = track()
+    ns: int = 1_797_879_865_222_436_217
+    for name in ("station", "hallway", "falcon"):
+        gate: Consensus = Consensus(rail)
+        gate.update(name, ns, Fix(130, 2))
+        assert gate.match(ns, ns - 1) is None
+        assert gate.match(ns, ns + 333_000_001) is None
+        trace: dict = {}
+        fix: Fix | None = gate.match(ns, ns + 333_000_000, trace)
+        if name != "station":
+            assert fix is None
+            continue
+        assert fix == Fix(130, 2, cameras=1)
+        assert gate.epoch == ns
+        assert trace["position_mask"] == 1 and trace["velocity_mask"] == 0
+        assert trace["weights"][0]["source_ns"] == ns
+        assert trace["weights"][0]["position"] == 1
+        assert gate.match(ns, ns + 333_000_000) is None
+        gate.update(name, ns + 1, None)
+        assert gate.match(ns + 1, ns + 2) is None
+
+
+def test_station_does_not_need_a_distant_match() -> None:
+    gate: Consensus = Consensus(track())
+    ns: int = 2_000_000_000
+    gate.update("hallway", ns, Fix(4000, 13))
+    gate.update("station", ns, Fix(130, 2))
+    assert gate.match(ns, ns) == Fix(130, 2, cameras=1)
+    assert gate.used == {1: ns}
+    gate.update("station", ns + 1, None)
+    assert gate.match(ns + 1, ns + 1) is None
+
+
+def test_direct_station_fix_is_local_and_current() -> None:
+    rail: Track = track()
+    gate: Consensus = Consensus(rail)
+    ns: int = 2_000_000_000
+    gate.update("station", ns, Fix(4000, 2))
+    assert gate.match(ns, ns) is None
+    gate.update("station", ns + 1, Fix(130, 2))
+    gate.update("station", ns + 2, Fix(rail.length - 116, 5))
+    assert gate.match(ns + 1, ns + 2) is None
+    assert gate.match(ns + 3, ns + 3) is None
+    fix: Fix | None = gate.match(ns + 2, ns + 3)
+    assert fix and fix.cameras == 1 and fix.s == rail.length - 116
+
+
+def test_prefer_agreeing_views_across_the_seam() -> None:
     from itertools import combinations
 
     rail: Track = track()
@@ -123,7 +171,6 @@ def test_any_two_distinct_live_cameras_must_agree() -> None:
         gate: Consensus = Consensus(rail)
         gate.update(a, t, Fix(rail.length - 1, 2))
         gate.update(a, t, Fix(0.0, 2))
-        assert gate.match(t, t) is None
         gate.update(b, t, Fix(1, 2))
         pair = gate.match(t, t + 90_000_000)
         assert pair is not None and abs(rail.delta(pair.s, 0)) < 0.01
@@ -327,6 +374,67 @@ def test_falcon_rejects_missing_car_and_draws_all_layers() -> None:
         )
         assert image[270, int(x * 960)].any()
     assert cv.countNonZero(image[:10, :10, 0]) == 0
+
+
+def test_purple_station_frame_triggers_even_with_live_falcon() -> None:
+    from unittest.mock import patch
+
+    import rclpy
+    from oasis_perception.nodes import train_observer as node
+    from sensor_msgs.msg import CameraInfo
+    from sensor_msgs.msg import Image
+
+    from oasis_msgs.msg import BoxcarEstimate
+
+    share: Path = Path(__file__).parents[1]
+    with patch.object(
+        node, "get_package_share_directory", return_value=str(share)
+    ), rclpy.init(args=[]):
+        observer: node.TrainObserver = node.TrainObserver()
+        try:
+            survey: Registration = observer.rig
+            raw: np.ndarray = station_frame(survey, observer.track, 2, survey.side)
+            # The NoIR exposure put the stripe 12 px low, with blue and red
+            # both stronger than green. Preserve the wall detail in luma.
+            purple: np.ndarray = np.roll(raw, 12, axis=0)[:, :, None] * np.array(
+                [0.9, 0.35, 0.8]
+            )
+            ns: int = observer.get_clock().now().nanoseconds
+            observer.last = ns
+            info: CameraInfo = CameraInfo(
+                width=640,
+                height=480,
+                distortion_model="plumb_bob",
+                k=survey.station_k.ravel().tolist(),
+                d=survey.station_d.ravel().tolist(),
+            )
+            info.header.frame_id = "camera"
+            info.header.stamp.sec, info.header.stamp.nanosec = divmod(ns, 10**9)
+            frame: Image = Image(
+                header=info.header,
+                height=480,
+                width=640,
+                step=1920,
+                encoding="bgr8",
+                data=purple.astype(np.uint8).tobytes(),
+            )
+            with patch.object(observer.observations, "publish") as emit:
+                observer.input_frame("station", frame)
+                emit.assert_not_called()
+                observer.input_frame("station", info)
+                emit.assert_called_once()
+                message: BoxcarEstimate = emit.call_args.args[0]
+                assert (
+                    message.cameras == 1 and message.header.stamp == info.header.stamp
+                )
+                assert abs(message.position_m - 0.130) <= 0.002
+                assert np.isclose(message.covariance[0], 0.002**2)
+                assert message.covariance[3] < 0
+                observer.input_frame("station", info)
+                observer.input_frame("station", frame)
+                emit.assert_called_once()
+        finally:
+            observer.destroy_node()
 
 
 def test_ros_gate_blocks_broadcast_on_loss() -> None:

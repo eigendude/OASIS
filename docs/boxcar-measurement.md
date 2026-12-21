@@ -4,8 +4,10 @@ Set the train_observer parameter independent_bridge to true to replace
 hinted Falcon confirmation with registered end markings. Use a separate
 process name, remap both observation and optical_pose outputs to private
 topics and set evidence_path to a new file for diagnostics. Individual
-detections in the sidecar work without multi-view consensus. Production
-publication still requires agreement of two live views.
+detections in the sidecar remain available without agreement. A current
+Station match can [update the track alone](boxcar.md) within its local
+search window. Check the selected sources and weights before counting
+a second observation. Hallway and Falcon each need another view.
 
 The initial search covers J1 ±448 mm. Use a four-millimetre grid and
 allow up to three pixels of horizontal registration residual. After a
