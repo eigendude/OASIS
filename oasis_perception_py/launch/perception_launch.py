@@ -245,6 +245,30 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             extra_arguments=[{"use_intra_process_comms": True}],
         )
     )
+    # Encode directly from the renderer in the shared camera container
+    nodes.append(
+        ComposableNode(
+            namespace=hd,
+            package="oasis_visualization",
+            plugin="oasis_visualization::ImageAnnotator",
+            name="train_renderer",
+            remappings=[("image", "image_rect_full"), ("apriltags", "apriltags_full")],
+            parameters=[
+                {
+                    "scene_view": "falcon",
+                    "presentation_delay_ms": 110,
+                    "max_pose_age_ms": 180,
+                    "train_image.enable_pub_plugins": [
+                        "image_transport/raw",
+                        "image_transport/h265",
+                    ],
+                    "train_image.h265.encoder_av_options": hevc_options,
+                    "train_image.h265.cv_bridge_target_format": "bgr8",
+                }
+            ],
+            extra_arguments=[{"use_intra_process_comms": True}],
+        )
+    )
     for camera, feed in FIXED_CAMERAS.items():
         nodes.append(observer_decoder(camera, feed))
     nodes.append(world_camera("falcon"))
@@ -406,6 +430,24 @@ def generate_launch_description() -> LaunchDescription:
                 package="oasis_visualization",
                 plugin="oasis_visualization::TrainTracker",
                 name="train_tracker",
+            )
+        )
+
+        composable_nodes.append(
+            ComposableNode(
+                namespace="/oasis/station/sd",
+                package="oasis_visualization",
+                plugin="oasis_visualization::ImageAnnotator",
+                name="station_renderer",
+                remappings=[("image", "image_raw")],
+                parameters=[
+                    {
+                        "scene_view": "station",
+                        "presentation_delay_ms": 67,
+                        "train_image.enable_pub_plugins": ["image_transport/raw"],
+                    }
+                ],
+                extra_arguments=[{"use_intra_process_comms": True}],
             )
         )
 
@@ -606,6 +648,7 @@ def generate_launch_description() -> LaunchDescription:
                     remappings=[("image", "image_depth_rect_viridis")],
                     parameters=[
                         {
+                            "scene_view": "hallway",
                             "presentation_delay_ms": 67,
                             "max_pose_age_ms": 300,
                             "confirm_new_pose": True,

@@ -6,8 +6,9 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "apriltag/tag_overlay.hpp"
 #include "train/messages.hpp"
-#include "train/registration.hpp"
+#include "train/overlay.hpp"
 
 #include <array>
 
@@ -226,4 +227,551 @@ TEST(TrainFilter, SlipAndStaleCommands)
   EXPECT_GT(slipping.At(1.3)->cov(0, 0), rolling.At(1.3)->cov(0, 0));
   EXPECT_NEAR(stale.At(1.3)->mean[0], 2, 1e-8);
   EXPECT_FALSE(rolling.At(5));
+}
+
+TEST(TrainOverlay, FalconPreservesCurrentInkWhenDetectionMovesInsideFilterGate)
+{
+  Overlay renderer(Overlay::View::Falcon);
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  auto& tag = tags.detections.emplace_back();
+  tag.family = "tag36h11";
+  tag.id = 0;
+  cv::Mat raw(1080, 1920, CV_8UC3);
+  cv::randu(raw, 5, 80);
+  double time = 1.;
+  for (int shift : {0, 2, 1})
+  {
+    // An 80 px print with ten pixels of real ink on each side
+    const int left = 64 + shift;
+    for (int i = 0; i < 4; ++i)
+    {
+      tag.corners[i].x = left + (i == 0 || i == 3 ? .25 : 80.25);
+      tag.corners[i].y = i < 2 ? 144.25 : 64.25;
+    }
+    auto frame = raw.clone();
+    renderer.Draw(frame, nullptr, &tags, time += .05);
+    for (const cv::Rect band : {cv::Rect(left, 64, 80, 10), cv::Rect(left, 134, 80, 10),
+                                cv::Rect(left, 74, 10, 60), cv::Rect(left + 70, 74, 10, 60)})
+      EXPECT_EQ(cv::norm(raw(band), frame(band), cv::NORM_INF), 0.);
+    EXPECT_EQ(frame.at<cv::Vec3b>(104, left - 2), cv::Vec3b(208, 224, 64));
+    EXPECT_EQ(frame.at<cv::Vec3b>(79, left + 15), cv::Vec3b(255, 255, 255));
+    EXPECT_EQ(frame.at<cv::Vec3b>(79, left + 35), cv::Vec3b(0, 0, 0));
+  }
+}
+
+TEST(TrainOverlay, ProjectedInkToleratesOnePixelOfMotion)
+{
+  const std::array<cv::Point2d, 4> tag{
+      {{39.75, 119.75}, {119.75, 119.75}, {119.75, 39.75}, {39.75, 39.75}}};
+  cv::Mat frame(160, 160, CV_8UC3, cv::Scalar(9, 10, 11));
+  OASIS::APRILTAG::DrawCells(frame, 0, tag, true);
+  for (int x : {39, 40, 49, 50, 109, 110, 119, 120})
+    EXPECT_EQ(frame.at<cv::Vec3b>(85, x), cv::Vec3b(9, 10, 11));
+  EXPECT_EQ(frame.at<cv::Vec3b>(85, 38), cv::Vec3b(208, 224, 64));
+  EXPECT_EQ(frame.at<cv::Vec3b>(55, 55), cv::Vec3b(255, 255, 255));
+}
+
+TEST(TrainOverlay, StationaryTagRemainsAndInkIsUntouched)
+{
+  Overlay hallway(Overlay::View::Hallway);
+  cv::Mat pixels(1080, 1920, CV_8UC3, cv::Scalar(43, 42, 41));
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  auto& tag = tags.detections.emplace_back();
+  tag.family = "tag36h11";
+  tag.id = 0;
+  for (int i = 0; i < 4; ++i)
+  {
+    tag.corners[i].x = (i == 0 || i == 3) ? 64.5 : 144.5;
+    tag.corners[i].y = i < 2 ? 144.5 : 64.5;
+  }
+  Query::Response pose;
+  pose.hallway_valid = true;
+  pose.hallway =
+      Distribution(cv::Affine3d(cv::Matx33d::eye(), cv::Vec3d(0, 0, -2)), cv::Matx33d::zeros(), 0);
+  hallway.Draw(pixels, &pose, &tags, 1.);
+  EXPECT_EQ(pixels.at<cv::Vec3b>(104, 68), cv::Vec3b(43, 42, 41));
+  EXPECT_EQ(pixels.at<cv::Vec3b>(104, 62), cv::Vec3b(208, 224, 64));
+  EXPECT_EQ(pixels.at<cv::Vec3b>(79, 79), cv::Vec3b(255, 255, 255));
+  EXPECT_EQ(pixels.at<cv::Vec3b>(79, 99), cv::Vec3b(0, 0, 0));
+  cv::Mat next(1080, 1920, CV_8UC3, cv::Scalar(43, 42, 41));
+  hallway.Draw(next, &pose, nullptr, 1.5);
+  EXPECT_EQ(cv::norm(pixels, next, cv::NORM_INF), 0.);
+}
+
+TEST(TrainOverlay, HallwayRendersOnlyValidCarOverDepth)
+{
+  Scene scene(SurveyPath());
+  auto state = Observation(10, .128);
+  auto reply = StaticScene(scene);
+  Overlay hallway(Overlay::View::Hallway);
+  cv::Mat pixels(1080, 1920, CV_8UC3, cv::Scalar(71, 44, 28));
+  cv::Mat original = pixels.clone();
+  hallway.Draw(pixels, &reply, nullptr, 10.);
+  EXPECT_EQ(cv::norm(pixels, original, cv::NORM_INF), 0.);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  hallway.Draw(pixels, &reply, nullptr, 10.);
+  EXPECT_GT(cv::norm(pixels, original, cv::NORM_INF), 0.);
+  original = pixels.clone();
+  pixels.setTo(cv::Scalar(71, 44, 28));
+  SetCar(reply, scene, state);
+  hallway.Draw(pixels, &reply, nullptr, 10.);
+  const cv::Rect car(1520, 440, 95, 95);
+  EXPECT_GT(cv::norm(pixels(car), original(car), cv::NORM_INF), 50.);
+  original(car).copyTo(pixels(car));
+  EXPECT_EQ(cv::norm(pixels, original, cv::NORM_INF), 0.);
+}
+
+TEST(TrainScene, HallwayTracksARelocatedCameraWithoutWorldPrint)
+{
+  Scene scene(SurveyPath());
+  const auto initial = scene.hallway * scene.world.inv();
+  const cv::Affine3d motion(cv::Vec3d(.03, -.055, .04), cv::Vec3d(.125, -.04, .035));
+  const auto moved = motion * initial;
+  Corners detections;
+  for (int id : {1, 5, 8, 9})
+  {
+    auto& quad = detections[id].emplace();
+    for (int j = 0; j < 4; ++j)
+      quad[j] = Lens{scene.hallwayK}.Project(moved *
+                                             cv::Vec3d(scene.hallwayTags.ptr<double>(id * 4 + j)));
+  }
+  auto pose = RegisterHallway(scene, detections, initial);
+  ASSERT_TRUE(pose);
+  EXPECT_LT(cv::norm(pose->matrix - moved.matrix), 1e-5);
+  for (auto& p : *detections[9])
+    p.x += 85;
+  pose = RegisterHallway(scene, detections, initial);
+  ASSERT_TRUE(pose);
+  EXPECT_LT(cv::norm(pose->matrix - moved.matrix), 1e-5);
+  detections[9].reset();
+  detections[8].reset();
+  EXPECT_TRUE(RegisterHallway(scene, detections, initial));
+  detections[5].reset();
+  EXPECT_FALSE(RegisterHallway(scene, detections, initial));
+}
+
+TEST(TrainScene, HallwayCanConfirmButNotRelocateFromOnePrint)
+{
+  Scene scene(SurveyPath());
+  const auto optical = scene.hallway * scene.world.inv();
+  Corners seen;
+  for (int id : {1, 5, 8})
+  {
+    auto& quad = seen[id].emplace();
+    for (int j = 0; j < 4; ++j)
+      quad[j] = Lens{scene.hallwayK}.Project(optical *
+                                             cv::Vec3d(scene.hallwayTags.ptr<double>(4 * id + j)));
+  }
+  // Covering 9 still leaves enough baseline for a fresh solution
+  const auto pose = RegisterHallway(scene, seen, {});
+  ASSERT_TRUE(pose);
+  seen[5].reset();
+  seen[8].reset();
+  EXPECT_FALSE(RegisterHallway(scene, seen, {}));
+  (*seen[1])[0].x += .5;
+  EXPECT_TRUE(ConfirmsHallway(scene, seen, *pose));
+  (*seen[1])[2].y += 8;
+  EXPECT_FALSE(ConfirmsHallway(scene, seen, *pose));
+  seen[1].reset();
+  EXPECT_FALSE(ConfirmsHallway(scene, seen, *pose));
+}
+
+TEST(TrainOverlay, RailroadTieFootprintsAndJointSeparatorsFollowEveryPiece)
+{
+  Scene scene(SurveyPath());
+  Rails rails(scene);
+  // Look down at each piece at about two pixels per mm. Use the surveyed
+  // quarter points even on bends, including the last return to J0.
+  const Lens lens{{2000, 0, 200, 0, 2000, 200, 0, 0, 1}};
+  const cv::Matx33d down(1, 0, 0, 0, -1, 0, 0, 0, -1);
+  for (int i = 0; i + 1 < scene.JointCount(); ++i)
+  {
+    SCOPED_TRACE(i);
+    const double start = scene.Distance(i);
+    const double length = scene.Distance(i + 1) - start;
+    const auto eye = scene.Point(start + length / 2) + cv::Vec3d(0, 0, 1);
+    const cv::Affine3d camera(down, -down * eye);
+    cv::Mat image = cv::Mat::zeros(400, 400, CV_8UC3);
+    rails.Draw(image, camera, lens);
+    // Each running surface passes over the amber line at the joint
+    const auto tangent = scene.Tangent(i);
+    const auto across = cv::normalize(cv::Vec3d(-tangent[1], tangent[0], 0));
+    for (const double offset : {-.020, .020})
+    {
+      const auto contact = scene.Point(start) + across * offset;
+      const auto pixel = cv::Point(lens.Project(camera * contact));
+      EXPECT_GT(image.at<cv::Vec3b>(pixel)[0], 160);
+    }
+    auto sample = [&](double s)
+    {
+      // Tie tops sit two plates below the wheel contact
+      const auto top = scene.Point(s) - cv::Vec3d(0, 0, .0064);
+      return image.at<cv::Vec3b>(cv::Point(lens.Project(camera * top)));
+    };
+    for (int j = 0; j < 4; ++j)
+    {
+      SCOPED_TRACE(j);
+      const double s = start + length * j / 4;
+      const auto center = sample(s);
+      // Only the joint has an amber line through the tie
+      EXPECT_EQ(center[2] > center[0] + 60, j == 0);
+      // A 16 mm tie extends 8 mm either side, including both ends
+      // where successive pieces each contribute a single stud row.
+      for (const double side : {-1., 1.})
+      {
+        EXPECT_GT(sample(s + side * .006)[0], 40);
+        EXPECT_EQ(sample(s + side * .011), cv::Vec3b());
+      }
+    }
+  }
+}
+
+TEST(TrainOverlay, StationDrawsCellsAndRailsBelowBrightOutlinedCar)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  Overlay station(Overlay::View::Station);
+  const cv::Scalar background(24, 24, 24);
+  cv::Mat empty(480, 640, CV_8UC3, background);
+  cv::Mat rails = empty.clone();
+  station.Draw(rails, &reply, nullptr, 1.);
+  EXPECT_GT(rails.at<cv::Vec3b>(58, 203)[0], 120);
+  EXPECT_LT(rails.at<cv::Vec3b>(58, 174)[0], 30);
+  EXPECT_GT(rails.at<cv::Vec3b>(219, 239)[0], 120);
+  EXPECT_LT(rails.at<cv::Vec3b>(219, 213)[0], 30);
+  EXPECT_GT(cv::norm(rails.rowRange(350, 450), empty.rowRange(350, 450), cv::NORM_INF), 90);
+  auto car = empty.clone();
+  SetCar(reply, scene, Observation(1, .128));
+  station.Draw(car, &reply, nullptr, 1.);
+  cv::Mat mask;
+  const auto rim = cv::Scalar(208, 224, 64);
+  cv::inRange(car, rim, rim, mask);
+  EXPECT_GT(cv::countNonZero(mask.rowRange(255, 460)), 1200);
+  cv::inRange(car, cv::Scalar(0, 140, 190), cv::Scalar(65, 255, 255), mask);
+  EXPECT_GT(cv::countNonZero(mask), 10000);
+  EXPECT_GT(cv::norm(rails.rowRange(350, 450), car.rowRange(350, 450), cv::NORM_INF), 100);
+}
+
+TEST(TrainOverlay, ViridisFallbackIsConservativeAndIgnoresUnknownColors)
+{
+  cv::Mat ramp(1, 256, CV_8U), colors;
+  for (int i = 0; i < 256; ++i)
+    ramp.at<uint8_t>(0, i) = i;
+  cv::applyColorMap(255 - ramp, colors, cv::COLORMAP_VIRIDIS);
+  colors.at<cv::Vec3b>(0, 0) = {0, 0, 0};
+  colors.at<cv::Vec3b>(0, 1) = {208, 224, 64};
+  const auto depth = DepthFromViridis(colors);
+  for (int i : {0, 1, 255})
+    EXPECT_EQ(depth.at<uint16_t>(0, i), 0);
+  for (int i = 2; i < 255; ++i)
+  {
+    // At most two adjacent bins share a color, each about 18 mm wide
+    EXPECT_GE(depth.at<uint16_t>(0, i), (i + .5) * 4500. / 255.);
+    EXPECT_LE(depth.at<uint16_t>(0, i), cvCeil((i + 1.5) * 4500. / 255.));
+  }
+}
+
+TEST(TrainOverlay, HallwayDepthClipsMeasuredAndReprojectedTagsIncludingLabels)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  auto& tag = tags.detections.emplace_back();
+  tag.id = 9;
+  tag.family = "tag36h11";
+  const auto camera = Transform(reply.hallway).inv();
+  for (int j = 0; j < 4; ++j)
+  {
+    const auto point = camera * cv::Vec3d(scene.hallwayTags.ptr<double>(4 * tag.id + j));
+    const auto pixel = Lens{scene.hallwayK}.Project(point);
+    tag.corners[j].x = pixel.x + .5;
+    tag.corners[j].y = pixel.y + .5;
+  }
+  const cv::Mat original(1080, 1920, CV_8UC3, cv::Scalar(32, 74, 126));
+  const cv::Rect area(1280, 339, 65, 115);
+  const cv::Rect label(1280, 339, 65, 39);
+  for (bool registered : {false, true})
+  {
+    Overlay renderer(Overlay::View::Hallway);
+    cv::Mat depth(original.size(), CV_16U, cv::Scalar(8000));
+    auto draw = [&](bool detected)
+    {
+      auto image = original.clone();
+      renderer.Draw(image, registered ? &reply : nullptr, detected ? &tags : nullptr, 1., {},
+                    depth);
+      return image;
+    };
+    const auto clear = draw(true);
+    EXPECT_GT(cv::norm(clear(label), original(label), cv::NORM_INF), 100);
+    depth.setTo(600);
+    EXPECT_EQ(cv::norm(draw(true), original, cv::NORM_INF), 0);
+    if (registered)
+      EXPECT_EQ(cv::norm(draw(false), original, cv::NORM_INF), 0);
+    depth.colRange(1306, 1920).setTo(0);
+    auto expected = clear.clone();
+    original.colRange(0, 1306).copyTo(expected.colRange(0, 1306));
+    const auto split = draw(true);
+    EXPECT_EQ(cv::norm(split(area), expected(area), cv::NORM_INF), 0);
+    if (registered)
+      EXPECT_EQ(cv::norm(draw(false)(area), expected(area), cv::NORM_INF), 0);
+  }
+}
+
+TEST(TrainOverlay, RegisteredForegroundOccludesRailsCarAndRim)
+{
+  Scene scene(SurveyPath());
+  Overlay renderer(Overlay::View::Hallway);
+  auto sceneAt = StaticScene(scene);
+  sceneAt.hallway_valid = true;
+  sceneAt.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  const cv::Mat original(1080, 1920, CV_8UC3, cv::Scalar(25, 80, 131));
+  cv::Mat depth = cv::Mat::zeros(original.size(), CV_16U);
+  auto draw = [&]()
+  {
+    auto image = original.clone();
+    renderer.Draw(image, &sceneAt, nullptr, 10., {}, depth);
+    return image;
+  };
+  const auto unknown = draw();
+  EXPECT_GT(cv::norm(unknown, original, cv::NORM_INF), 100);
+  depth.setTo(8000);
+  EXPECT_EQ(cv::norm(draw(), unknown, cv::NORM_INF), 0);
+  depth.colRange(0, 960).setTo(400);
+  const auto split = draw();
+  EXPECT_EQ(cv::norm(split.colRange(0, 960), original.colRange(0, 960), cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(split.colRange(960, 1920), unknown.colRange(960, 1920), cv::NORM_INF), 0);
+  depth.setTo(400);
+  EXPECT_EQ(cv::norm(draw(), original, cv::NORM_INF), 0);
+  SetCar(sceneAt, scene, Observation(10, .128));
+  EXPECT_EQ(cv::norm(draw(), original, cv::NORM_INF), 0);
+
+  // A foreground edge must clip the body and its existing rim, without
+  // tracing a new turquoise line where the person crosses the car.
+  const cv::Rect car(1520, 440, 95, 95);
+  depth.setTo(0);
+  const auto full = draw();
+  depth.setTo(8000);
+  EXPECT_EQ(cv::norm(draw(), full, cv::NORM_INF), 0);
+  cv::Mat rim;
+  cv::inRange(full(car), cv::Scalar(208, 224, 64), cv::Scalar(208, 224, 64), rim);
+  const auto outline = cv::boundingRect(rim);
+  ASSERT_GT(outline.width, 12);
+  const int cut = car.x + outline.x + outline.width / 2;
+  depth.colRange(0, cut).setTo(400);
+  const auto partial = draw();
+  EXPECT_EQ(cv::norm(partial.colRange(0, cut), original.colRange(0, cut), cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(partial.colRange(cut, 1920), full.colRange(cut, 1920), cv::NORM_INF), 0);
+}
+
+TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
+{
+  Overlay station(Overlay::View::Station);
+  cv::Mat base(480, 640, CV_8UC3, cv::Scalar::all(24));
+  auto expected = base.clone();
+  station.Draw(expected, nullptr, nullptr, 1.);
+  std::vector<cv::Point2f> corners;
+  for (int y = 1; y < 7; ++y)
+    for (int x = 1; x < 9; ++x)
+      corners.emplace_back(160 + 30 * x, 44 + 28 * y);
+  auto complete = base.clone();
+  station.Draw(complete, nullptr, nullptr, 2., corners);
+  auto partial = base.clone();
+  station.Draw(partial, nullptr, nullptr, 3., {corners.begin(), corners.end() - 1});
+  EXPECT_EQ(cv::norm(partial, expected, cv::NORM_INF), 0);
+  cv::drawChessboardCorners(expected, {8, 6}, corners, true);
+  // The inset scales 640 pixels down to 500. All six connecting strokes
+  // need a solid core with a dark edge and a miniature checkerboard corner.
+  for (int y = 72; y <= 212; y += 28)
+  {
+    const auto color = complete.at<cv::Vec3b>(y, 205);
+    for (int offset = -3; offset <= 3; ++offset)
+      EXPECT_EQ(complete.at<cv::Vec3b>(y + offset, 205), color);
+    EXPECT_GT(cv::norm(color, cv::NORM_INF), 240);
+    EXPECT_LT(cv::norm(complete.at<cv::Vec3b>(y + 6, 205), cv::NORM_INF), 40);
+    for (int x = 190; x <= 400; x += 30)
+    {
+      const cv::Point center(x, y);
+      const bool even = ((x - 190) / 30 + (y - 72) / 28) % 2 == 0;
+      for (int dx : {-1, 1})
+        for (int dy : {-1, 1})
+        {
+          const bool black = (dx == dy) == even;
+          for (int distance : {1, 5})
+            EXPECT_EQ(complete.at<cv::Vec3b>(center + distance * cv::Point(dx, dy)),
+                      cv::Vec3b::all(black ? 0 : 255));
+        }
+      // The 10 px color disk leaves a 2 px ring around the 8 px checker
+      for (const auto& axis :
+           {cv::Point(1, 0), cv::Point(-1, 0), cv::Point(0, 1), cv::Point(0, -1)})
+        for (int radius : {9, 10})
+          EXPECT_EQ(complete.at<cv::Vec3b>(center + radius * axis), color);
+    }
+  }
+  // No colored return stroke through the gap between adjacent rows.
+  for (int y = 86; y < 212; y += 28)
+    EXPECT_EQ(cv::norm(complete.row(y), partial.row(y), cv::NORM_INF), 0.);
+  EXPECT_GT(cv::norm(complete, partial, cv::NORM_L1),
+            2.5 * cv::norm(expected, partial, cv::NORM_L1));
+  EXPECT_GT(cv::norm(complete, partial, cv::NORM_INF), 150);
+}
+
+TEST(TrainOverlay, CornerQuartersTurnWithTheGrid)
+{
+  // At 45 degrees the first corner's black squares lie above and below it
+  std::vector<cv::Point2f> corners;
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      corners.emplace_back(200 + 20 * (x - y), 80 + 20 * (x + y));
+  Overlay station(Overlay::View::Station);
+  cv::Mat image(480, 640, CV_8UC3, cv::Scalar(60, 90, 30));
+  station.Draw(image, nullptr, nullptr, 1., corners);
+  for (int sign : {-1, 1})
+  {
+    EXPECT_EQ(image.at<cv::Vec3b>(80 + sign * 7, 200), cv::Vec3b::all(0));
+    EXPECT_EQ(image.at<cv::Vec3b>(80, 200 + sign * 7), cv::Vec3b::all(255));
+    // Only the perimeter of the 8 px disk blends with the red stroke
+    const auto edge = image.at<cv::Vec3b>(80 + sign * 8, 200);
+    EXPECT_GT(edge[2], 0);
+    EXPECT_LT(edge[2], 255);
+    for (int radius : {9, 10})
+      EXPECT_EQ(image.at<cv::Vec3b>(80 + sign * radius, 200), cv::Vec3b(32, 36, 255));
+    EXPECT_LT(cv::norm(image.at<cv::Vec3b>(80 + sign * 12, 200), cv::NORM_INF), 40);
+  }
+}
+
+TEST(TrainOverlay, ProjectedCheckerboardRowsStaySeparate)
+{
+  Scene scene(SurveyPath());
+  const Lens station{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  std::vector<cv::Point2f> corners;
+  for (int y = 1; y <= 6; ++y)
+    for (int x = 1; x <= 8; ++x)
+      corners.emplace_back(station.Project(scene.stationFromBoard *
+                                           cv::Vec3d((x - 4.5) * .025, (3.5 - y) * .025, 0)));
+
+  // A frontal projection gives exactly 40 pixels between corner rows.
+  const Lens lens{cv::Matx33d(800, 0, 320, 0, 800, 240, 0, 0, 1)};
+  const cv::Affine3d camera(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, 0, .5));
+  for (auto style : {BoardStyle::Train, BoardStyle::Hallway})
+  {
+    cv::Mat plain(480, 640, CV_8UC3, cv::Scalar::all(50));
+    auto marked = plain.clone();
+    DrawProjectedBoard(plain, camera, lens, scene, style, {});
+    DrawProjectedBoard(marked, camera, lens, scene, style, corners);
+    for (int y = 140; y <= 340; y += 40)
+    {
+      EXPECT_GT(cv::norm(marked.at<cv::Vec3b>(y, 320), plain.at<cv::Vec3b>(y, 320), cv::NORM_INF),
+                80.);
+      for (int x = 180; x <= 460; x += 40)
+      {
+        // Match the underlying cells, even when the colored stroke hides them
+        for (int dx : {-1, 1})
+          for (int dy : {-1, 1})
+          {
+            const bool dark = plain.at<cv::Vec3b>(y + 12 * dy, x + 12 * dx)[0] < 128;
+            EXPECT_EQ(marked.at<cv::Vec3b>(y + 5 * dy, x + 5 * dx), cv::Vec3b::all(dark ? 0 : 255));
+          }
+        EXPECT_NE(marked.at<cv::Vec3b>(y, x + 9), cv::Vec3b::all(255));
+      }
+      if (y < 340)
+        EXPECT_EQ(cv::norm(marked.row(y + 20), plain.row(y + 20), cv::NORM_INF), 0.);
+    }
+  }
+}
+
+TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = reply.falcon_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  // Falcon optical pose at the December 18 side-on exposure.
+  const cv::Affine3d falcon(cv::Matx33d(.02448942, -.17592775, .98409842, -.99962635, -.01626546,
+                                        .02196805, .01214203, -.98426869, -.17626035),
+                            cv::Vec3d(-.44924206, .20237746, .09229097));
+  reply.falcon = Distribution(falcon, cv::Matx33d::zeros(), 0.);
+  const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  std::vector<cv::Point2f> corners;
+  for (int y = 1; y <= 6; ++y)
+    for (int x = 1; x <= 8; ++x)
+      corners.emplace_back(
+          lens.Project(scene.stationFromBoard * cv::Vec3d((x - 4.5) * .025, (3.5 - y) * .025, 0)));
+  for (auto view : {Overlay::View::Falcon, Overlay::View::Hallway})
+  {
+    Overlay renderer(view);
+    const cv::Rect wall =
+        view == Overlay::View::Falcon ? cv::Rect(1095, 611, 44, 162) : cv::Rect(1494, 443, 43, 68);
+    const cv::Mat base(1080, 1920, CV_8UC3, cv::Scalar::all(58));
+    auto fixed = base.clone(), marked = base.clone(), missed = base.clone();
+    renderer.Draw(fixed, &reply, nullptr, 10.);
+    renderer.Draw(marked, &reply, nullptr, 10.1, corners);
+    renderer.Draw(missed, &reply, nullptr, 10.2);
+    EXPECT_GT(cv::norm(fixed(wall), base(wall), cv::NORM_INF), 120);
+    EXPECT_GT(cv::norm(marked(wall), fixed(wall), cv::NORM_INF), 80);
+    // Each distant marker must retain both diagonals of a 2x2 checker
+    cv::Mat black, white;
+    cv::inRange(marked(wall), cv::Scalar::all(0), cv::Scalar::all(0), black);
+    cv::inRange(marked(wall), cv::Scalar::all(255), cv::Scalar::all(255), white);
+    int markers = 0;
+    for (int y = 1; y < wall.height; ++y)
+      for (int x = 1; x < wall.width; ++x)
+      {
+        const cv::Rect block(x - 1, y - 1, 2, 2);
+        if (cv::countNonZero(black(block)) == 2 && cv::countNonZero(white(block)) == 2 &&
+            black.at<uchar>(y, x) == black.at<uchar>(y - 1, x - 1))
+          ++markers;
+      }
+    EXPECT_EQ(markers, 48);
+    if (view == Overlay::View::Falcon)
+    {
+      cv::Mat red;
+      cv::inRange(marked(wall), cv::Scalar(0, 0, 248), cv::Scalar(50, 50, 255), red);
+      EXPECT_GT(cv::countNonZero(red), 100);
+    }
+    if (view == Overlay::View::Hallway)
+    {
+      // Clip the detected RGB rows, dots and board at the same edge
+      cv::Mat near(base.size(), CV_16U, cv::Scalar(500));
+      auto covered = base.clone();
+      renderer.Draw(covered, &reply, nullptr, 10.3, corners, near);
+      EXPECT_EQ(cv::norm(covered, base, cv::NORM_INF), 0);
+      near.colRange(1515, 1920).setTo(0);
+      auto partial = base.clone();
+      renderer.Draw(partial, &reply, nullptr, 10.4, corners, near);
+      EXPECT_EQ(cv::norm(partial.colRange(0, 1515), base.colRange(0, 1515), cv::NORM_INF), 0);
+      EXPECT_EQ(cv::norm(partial.colRange(1515, 1920), marked.colRange(1515, 1920), cv::NORM_INF),
+                0);
+    }
+    EXPECT_EQ(cv::norm(missed, fixed, cv::NORM_INF), 0);
+    fixed(wall).copyTo(marked(wall));
+    EXPECT_EQ(cv::norm(marked, fixed, cv::NORM_INF), 0);
+  }
+}
+
+TEST(TrainOverlay, ObliqueViewKeepsBothLampFacesInFrontOfCabinet)
+{
+  Scene scene(SurveyPath());
+  auto reply = StaticScene(scene);
+  SetCar(reply, scene, Observation(1, .128));
+  // Look along the instrument wall from the red end, with the rightmost
+  // lamp farther from the camera than the centre of the underlying brick.
+  const cv::Affine3d fromCar(cv::Matx33d(.8, -.6, 0, 0, 0, -1, .6, .8, 0),
+                             cv::Vec3d(-.0632, .072, .30));
+  reply.falcon_valid = true;
+  reply.falcon = Distribution(Transform(reply.boxcar) * fromCar.inv(), cv::Matx33d::zeros(), 0.);
+  Overlay renderer(Overlay::View::Falcon);
+  cv::Mat frame(1080, 1920, CV_8UC3, cv::Scalar::all(24));
+  renderer.Draw(frame, &reply, nullptr, 1.);
+  const auto lamp = [&](double x)
+  {
+    const cv::Point pixel = Lens{scene.falconK}.Project(fromCar * cv::Vec3d(x, -.0189, .0576));
+    return frame.at<cv::Vec3b>(pixel);
+  };
+  const auto red = lamp(.123), green = lamp(.147);
+  EXPECT_GT(red[2], 3 * red[1]);
+  EXPECT_GT(green[1], 3 * green[2]);
+  EXPECT_GT(green[1], 85);
 }
