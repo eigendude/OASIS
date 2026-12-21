@@ -1,0 +1,640 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Geometric, gate and overlay tests using the surveyed car."""
+
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+from oasis_perception.train.flow import Fix
+from oasis_perception.train.flow import Flow
+from oasis_perception.train.flow import motion
+from oasis_perception.train.panels import Panels
+from oasis_perception.train.panels import evidence
+from oasis_perception.train.panels import panel_edges
+from oasis_perception.train.registration import Registration
+from oasis_perception.train.registration import camera_pose
+from oasis_perception.train.registration import project
+from oasis_perception.train.renderer import CarRenderer
+from oasis_perception.train.renderer import draw_person
+from oasis_perception.train.renderer import draw_tags
+from oasis_perception.train.station import Station
+from oasis_perception.train.timing import Consensus
+from oasis_perception.train.track import Track
+from oasis_perception.train.track import View
+
+
+def rig() -> Registration:
+    return Registration(Path(__file__).parents[1] / "config/boxcar.npz")
+
+
+def track() -> Track:
+    return Track(Path(__file__).parents[1] / "config/track.npz")
+
+
+def test_route_closes_and_preserves_supports_and_table_steps() -> None:
+    rail: Track = track()
+    assert len(rail.along) == 79
+    np.testing.assert_allclose(rail.joints[0], rail.joints[-1])
+    np.testing.assert_allclose(rail.points(rail.along), rail.joints, atol=1e-8)
+    np.testing.assert_allclose(rail.joints[1], np.zeros(3))
+    np.testing.assert_allclose(rail.joints[:5, 2], [-6.4, 0, 0, -6.4, -9.6])
+    np.testing.assert_allclose(rail.joints[52:56, 2], -6.4)
+    np.testing.assert_allclose(rail.joints[56:68, 2], -9.6)
+    np.testing.assert_allclose(rail.joints[68:78, 2], -6.4)
+    np.testing.assert_allclose(rail.pose(0), rail.pose(rail.length))
+    np.testing.assert_allclose(rail.pose(128)[:3, 3], rail.world[:3, 3])
+    assert rail.pose(256)[2, 0] < rail.pose(128)[2, 0]
+    assert np.all(np.linalg.eigvalsh(rail.covariance) > 0)
+    np.testing.assert_allclose(rail.covariance[0], rail.covariance[-1])
+    r: np.ndarray = rail.poses(rail.along)[:, :3, :3]
+    np.testing.assert_allclose(np.linalg.det(r), 1.0, atol=1e-7)
+
+
+def test_far_bend_registration_with_the_same_rear_contact() -> None:
+    """December 19 pair, 13.3 ms apart, before any visual offset."""
+    rail: Track = track()
+    # Falcon optical from WORLD in mm at exposure 1797741207211156568
+    falcon: np.ndarray = np.array(
+        [
+            [0.071739, -0.997402, 0.006563, 230.874],
+            [-0.176151, -0.019146, -0.984177, 16.264],
+            [0.981746, 0.069447, -0.177066, 438.279],
+            [0, 0, 0, 1],
+        ]
+    )
+    k: np.ndarray = np.array([[690.066, 0, 959.645], [0, 688.534, 550.790], [0, 0, 1]])
+    # Hallway optical from its reference mount at 1797741207224449258
+    shift: np.ndarray = np.array(
+        [
+            [0.999993, -0.002293, -0.002831, 1.674],
+            [0.002286, 0.999994, -0.002647, 2.038],
+            [0.002837, 0.002641, 0.999992, -2.066],
+            [0, 0, 0, 1],
+        ]
+    )
+    # Rear axle fit at the parked bend. Check the two ends of the roof
+    # in both views and the contact height in the distant Falcon view.
+    s: float = 4009.0
+    contacts: np.ndarray = np.array([[0, 0, 0], [160, 0, 0]])
+    roof: np.ndarray = np.array([[-1, -16, 120], [159, 16, 120]])
+    pixels: np.ndarray = project(falcon @ rail.pose(s), k, np.vstack((roof, contacts)))
+    np.testing.assert_allclose(
+        pixels, [[1010, 519], [994, 519], [1010, 536], [995, 536]], atol=2
+    )
+    roof = np.array([[-1, 16, 123.2], [159, -16, 123.2]])
+    body: np.ndarray = shift @ rail.hallway @ rail.poses(np.array([s]))[0]
+    np.testing.assert_allclose(
+        project(body, rail.k, roof), [[347, 646], [232, 677]], atol=4
+    )
+
+
+def test_dim_stripe_confirmation_and_two_sided_edge_score() -> None:
+    # A dim yellow panel with an independently visible dark band
+    pixels: np.ndarray = np.zeros((1, 12, 12, 2), np.float32)
+    pixels[0, :, :, 0] = np.linspace(10, 98, 12)[:, None]
+    pixels[0, :, :, 1] = np.arange(12)
+    image: np.ndarray = np.zeros((14, 110, 3), np.uint8)
+    image[:9, 6:104] = (17, 32, 56)
+    span: np.ndarray = np.array([18.0])
+    assert not evidence(image, pixels, span, confirm=True).any()
+    image[3:6] = 18
+    assert evidence(image, pixels, span)[0] < 0.46
+    assert evidence(image, pixels, span, confirm=True)[0] > 0.46
+    assert panel_edges(image, pixels)[0] > 0
+    image[6:9, :6] = (17, 32, 56)
+    assert panel_edges(image, pixels)[0] == 0
+
+
+def test_any_two_distinct_live_cameras_must_agree() -> None:
+    from itertools import combinations
+
+    rail: Track = track()
+    t: int = 2_000_000_000
+    for a, b in combinations(("station", "hallway", "falcon"), 2):
+        gate: Consensus = Consensus(rail)
+        gate.update(a, t, Fix(rail.length - 1, 2))
+        gate.update(a, t, Fix(0.0, 2))
+        assert gate.match(t, t) is None
+        gate.update(b, t, Fix(1, 2))
+        pair = gate.match(t, t + 90_000_000)
+        assert pair is not None and abs(rail.delta(pair.s, 0)) < 0.01
+        assert gate.match(t, t - 1) is None
+        assert gate.match(t, t + 467_000_000) is None
+        assert gate.match(t + 101_000_000, t + 110_000_000) is None
+        gate.update(b, t + 10, None)
+        gate.update(b, t + 5, Fix(1, 2))
+        assert gate.match(t, t + 30) is None
+        gate.update(b, t + 15, Fix(500.0, 2))
+        assert gate.match(t, t + 30) is None
+
+
+def test_optical_flow_follows_translation_and_smooths_stationary_noise() -> None:
+    rng: np.random.Generator = np.random.default_rng(10)
+    before: np.ndarray = rng.integers(0, 255, (190, 300), np.uint8)
+    hull: np.ndarray = np.array([[100, 60], [200, 60], [200, 135], [100, 135]])
+    step = motion(before, np.roll(before, 4, axis=1), hull)
+    assert step is not None
+    np.testing.assert_allclose(step, [4.0, 0.0], atol=0.15)
+    blank: np.ndarray = np.zeros_like(before)
+    assert motion(blank, blank, hull) is None
+    rail: Track = track()
+    view: View = View(rig().station, rig().station_k, rig().station_d)
+    smooth: Flow = Flow(rail)
+    frame: np.ndarray = rng.integers(0, 255, (480, 640, 3), np.uint8)
+    smooth.update(1, frame, view, Fix(128, 1))
+    assert abs(smooth.update(70_000_000, frame, view, Fix(130, 1)).s - 128) < 0.6
+    smooth.reset()
+    assert smooth.update(90_000_000, frame, view, Fix(130, 1)).s == 130
+    assert smooth.update(490_000_000, frame, view, Fix(128, 1)).s == 128
+
+
+def test_survey_recovers_camera_and_refuses_one_tag() -> None:
+    survey: Registration = rig()
+    k: np.ndarray = np.array([[690.0, 0, 960], [0, 689.0, 550], [0, 0, 1]])
+    camera: np.ndarray = np.eye(4)
+    camera[:3, :3] = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]])
+    camera[:3, 3] = [200, 30, 500]
+    points: dict[int, np.ndarray] = {
+        i: project(camera, k, survey.tags[i]) for i in [0, 2, 3, 4, 7]
+    }
+    estimated = camera_pose(survey.tags, points, k)
+    assert estimated is not None
+    np.testing.assert_allclose(camera, estimated, atol=1e-4)
+    assert camera_pose(survey.tags, {0: points[0]}, k) is None
+    del points[0]
+    assert camera_pose(survey.tags, points, k) is None
+
+
+def test_reject_blank_and_stripe_only_station() -> None:
+    survey: Registration = rig()
+    blank: np.ndarray = np.zeros((480, 640), np.uint8)
+    assert survey.locate(blank) is None
+    assert survey.locate(blank[:240]) is None
+    # Render the station panel on a synthetic sampling lattice
+    h, w = survey.side.shape
+    x, y = np.meshgrid(np.arange(w + 4 * survey.margin), np.arange(h))
+    survey.side_uv = np.stack([x, y], axis=-1)
+    blank[:h, 90 : 90 + w] = survey.side.mean(axis=1, keepdims=True)
+    assert survey.locate(blank) is None
+    blank[:h, 90 : 90 + w] = survey.side
+    car = survey.locate(blank)
+    assert car is not None and car == 10.0
+
+
+def station_frame(
+    survey: Registration, rail: Track, travel: float, panel: np.ndarray
+) -> np.ndarray:
+    """Trace raw pixel rays to the near wall in the boxcar frame."""
+    y, x = np.mgrid[180:394, 0:640]
+    pixels: np.ndarray = np.column_stack((x.ravel(), y.ravel())).astype(float)
+    rays: np.ndarray = cv.undistortPoints(
+        pixels, survey.station_k, survey.station_d
+    ).reshape(-1, 2)
+    pose: np.ndarray = rail.poses(np.array([rail.along[1] + travel]))[0]
+    camera: np.ndarray = np.linalg.inv(survey.station @ pose)
+    direction: np.ndarray = (
+        np.column_stack((rays, np.ones(len(rays)))) @ camera[:3, :3].T
+    )
+    # Side at Y = 16 mm. Reference starts at X = 157, Z = 118 mm at 2 px/mm.
+    wall: np.ndarray = (
+        camera[:3, 3] + direction * (16 - camera[1, 3]) / direction[:, 1:2]
+    )
+    uv: np.ndarray = (np.array([157, 118]) - wall[:, [0, 2]]) * 2
+    frame: np.ndarray = np.full((480, 640), 12, np.uint8)
+    frame[180:394] = cv.remap(
+        panel,
+        uv.reshape(*x.shape, 2).astype(np.float32),
+        None,
+        cv.INTER_LINEAR,
+        borderValue=12,
+    )
+    return frame
+
+
+def test_station_clipped_side_at_either_edge() -> None:
+    survey: Registration = rig()
+    rail: Track = track()
+    station: Station = Station(rail, survey)
+    # The right edge wraps behind J0. Only about 14% of the measured
+    # side fits in the two most distant exposures.
+    for travel in (-242, -199, -128, -80, -58, 44, 64, 120, 181, 208):
+        frame: np.ndarray = station_frame(survey, rail, travel, survey.side)
+        found: Fix | None = station.locate(frame)
+        assert found is not None
+        assert 0 <= found.s < rail.length
+        assert abs(rail.delta(found.s, rail.along[1] + travel)) <= 2
+        assert found.sigma > 0.7
+    full: Fix | None = station.locate(station_frame(survey, rail, 0, survey.side))
+    assert full is not None and full.sigma == 0.7
+    assert abs(full.s - rail.along[1]) <= 1
+
+
+def test_station_height_residual_in_dim_light() -> None:
+    survey: Registration = rig()
+    rail: Track = track()
+    station: Station = Station(rail, survey)
+    rng: np.random.Generator = np.random.default_rng(23)
+    # The right-edge stop put the stripe 4 px above the survey. Near J1
+    # it was 4 px below. Earlier moving passes reached 20 px below.
+    for travel, dy in [(-208, -4), (4, 4), (196, 20), (-236, 14), (170, -9)]:
+        raw: np.ndarray = station_frame(survey, rail, travel, survey.side)
+        shifted: np.ndarray = np.roll(raw, dy, axis=0)
+        assert station.locate(shifted) is not None
+        # Attenuate the red reference to the observed dim range and add
+        # four levels RMS of noise. Green still carries the stripe.
+        image: np.ndarray = shifted[:, :, None] * np.array([0.1, 0.36, 0.42])
+        image = np.clip(image + rng.normal(0, 4, image.shape), 0, 255).astype(np.uint8)
+        found: Fix | None = station.locate(image)
+        assert found is not None
+        assert abs(rail.delta(found.s, rail.along[1] + travel)) <= 2
+        # An empty frame after a good edge cannot inherit a detection
+        assert station.locate(np.zeros_like(image)) is None
+
+
+def test_station_vertical_search_rejects_false_edges() -> None:
+    survey: Registration = rig()
+    rail: Track = track()
+    station: Station = Station(rail, survey)
+    # Two convincing but mutually exclusive ends at different heights
+    left: np.ndarray = np.roll(
+        station_frame(survey, rail, 180, survey.side), 16, axis=0
+    )
+    right: np.ndarray = np.roll(
+        station_frame(survey, rail, -208, survey.side), -4, axis=0
+    )
+    left[:, 320:] = right[:, 320:]
+    assert station.locate(left) is None
+    stripes: np.ndarray = np.broadcast_to(
+        survey.side.mean(1, keepdims=True).astype(np.uint8), survey.side.shape
+    )
+    for travel in (-208, 180):
+        raw: np.ndarray = station_frame(survey, rail, travel, stripes)
+        assert station.locate(np.roll(raw, 12, axis=0)) is None
+
+
+def test_station_rejects_stripes_slivers_and_competing_edges() -> None:
+    survey: Registration = rig()
+    rail: Track = track()
+    station: Station = Station(rail, survey)
+    stripes: np.ndarray = np.broadcast_to(
+        survey.side.mean(1, keepdims=True).astype(np.uint8), survey.side.shape
+    )
+    for travel in (-224, 180, 208):
+        assert station.locate(station_frame(survey, rail, travel, stripes)) is None
+    for travel in (-260, 228):
+        assert station.locate(station_frame(survey, rail, travel, survey.side)) is None
+    left: np.ndarray = station_frame(survey, rail, 180, survey.side)
+    right: np.ndarray = station_frame(survey, rail, -200, survey.side)
+    left[:, 320:] = right[:, 320:]
+    assert station.locate(left) is None
+    assert station.locate(np.zeros_like(left)) is None
+    assert station.locate(right[:, :600]) is None
+
+
+def test_falcon_rejects_missing_car_and_draws_all_layers() -> None:
+    survey: Registration = rig()
+    camera: np.ndarray = np.eye(4)
+    camera[:3, :3] = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]])
+    camera[:3, 3] = [0, 100, 900]
+    image: np.ndarray = np.zeros((540, 960, 3), np.uint8)
+    k: np.ndarray = np.array([[500.0, 0, 480], [0, 500.0, 270], [0, 0, 1]])
+    panels: Panels = Panels(track(), survey)
+    assert panels.confirm(image, View(camera, k), Fix(128, 0.7)) is None
+    assert panels.locate(np.zeros((1080, 1920, 3), np.uint8)) is None
+    CarRenderer().draw(image, camera, k)
+    assert np.any(image[200:340, 460:500])
+    assert not np.any(image[:100])
+    draw_tags(image, {0: np.array([[35, 90], [90, 90], [90, 35], [35, 35]])})
+    assert image[92, 35].any()
+    for x in (0.2, 0.8):
+        draw_person(
+            image,
+            [
+                np.full((33, 2), [x, 0.5]),
+                np.empty((0, 2)),
+                np.empty((0, 2)),
+                np.empty((0, 2)),
+            ],
+        )
+        assert image[270, int(x * 960)].any()
+    assert cv.countNonZero(image[:10, :10, 0]) == 0
+
+
+def test_ros_gate_blocks_broadcast_on_loss() -> None:
+    from unittest.mock import patch
+
+    import rclpy
+    from oasis_perception.nodes import train_observer as node
+    from std_msgs.msg import Header
+
+    share: Path = Path(__file__).parents[1]
+    # No executor or sensor traffic. Check the visual correction stream in isolation
+    with patch.object(
+        node, "get_package_share_directory", return_value=str(share)
+    ), rclpy.init(args=[]):
+        renderer: node.TrainObserver = node.TrainObserver()
+        try:
+            t: int = renderer.get_clock().now().nanoseconds
+            with patch.object(renderer.observations, "publish") as emit:
+                renderer.record("hallway", t, Fix(130, 32))
+                assert renderer.output(Header(), t) is None
+                emit.assert_not_called()
+                renderer.record("falcon", t, Fix(128, 6, 85.0, 25.0))
+                assert renderer.output(Header(), t) is not None
+                assert emit.call_count == 1
+                assert emit.call_args.args[0].cameras == 6
+                assert np.isclose(emit.call_args.args[0].velocity_mps, 0.085)
+                renderer.record("falcon", t + 1, None)
+                assert renderer.output(Header(), t + 1) is None
+                assert emit.call_count == 1
+                renderer.record("station", t + 2, Fix(128, 0.7))
+                assert renderer.output(Header(), t + 2) is not None
+                assert emit.call_count == 2
+                # Hallway corroborated visibility but supplied no new precision
+                assert emit.call_args.args[0].cameras == 1
+        finally:
+            renderer.destroy_node()
+
+
+def test_register_camera_before_hd_image_and_only_on_matching_stamp() -> None:
+    from unittest.mock import patch
+
+    import rclpy
+    from apriltag_msgs.msg import AprilTagDetectionArray
+    from oasis_perception.nodes import train_observer as node
+    from sensor_msgs.msg import CameraInfo
+
+    share: Path = Path(__file__).parents[1]
+    with patch.object(
+        node, "get_package_share_directory", return_value=str(share)
+    ), rclpy.init(args=[]):
+        observer: node.TrainObserver = node.TrainObserver()
+        try:
+            info: CameraInfo = CameraInfo(width=1920, height=1080)
+            info.header.frame_id = "camera_link"
+            info.header.stamp.sec = 3
+            info.header.stamp.nanosec = 42
+            tags: AprilTagDetectionArray = AprilTagDetectionArray()
+            tags.header.frame_id = "camera_link"
+            tags.header.stamp.sec = 3
+            with patch.object(
+                node, "camera_pose", return_value=np.eye(4)
+            ), patch.object(observer.cameras, "publish") as emit:
+                observer.registration_input(tags)
+                observer.registration_input(info)
+                emit.assert_not_called()
+                pair: AprilTagDetectionArray = AprilTagDetectionArray(
+                    header=info.header
+                )
+                observer.registration_input(pair)
+                observer.registration_input(info)
+                emit.assert_called_once()
+                assert emit.call_args.args[0].header.stamp == info.header.stamp
+                assert not observer.images
+                assert 3_000_000_042 in observer.registered
+        finally:
+            observer.destroy_node()
+
+
+def test_delayed_falcon_rejects_stale_partner_and_conflicting_third() -> None:
+    gate: Consensus = Consensus(track())
+    sample: Fix = Fix(128, 1)
+    t: int = 1_000_000_000
+    gate.update("station", t, sample)
+    gate.update("falcon", t, sample)
+    gate.update("hallway", t, Fix(4000, 20))
+    pair = gate.match(t, t)
+    assert pair is not None and pair.s == 128
+    assert gate.match(t, t + 510_000_000) is None
+    gate.update("station", t + 450_000_000, sample)
+    # The camera is live again and the selected exposure still usable,
+    # but this exact pair already supplied the first correction
+    assert gate.sample("station", t, t + 510_000_000) is not None
+    assert gate.match(t, t + 510_000_000) is None
+    assert gate.match(t, t + 651_000_000) is None
+    gate.update("station", t + 470_000_000, None)
+    assert gate.match(t, t + 510_000_000) is None
+
+
+def test_attitude_noise_motion_loss_and_yaw_wrap() -> None:
+    from oasis_perception.train.attitude import AttitudeFilter
+
+    smooth: AttitudeFilter = AttitudeFilter()
+    rng: np.random.Generator = np.random.default_rng(7)
+    output: list[np.ndarray] = []
+    t: int = 0
+    for noise in rng.normal(0, np.deg2rad(0.45), (180, 3)):
+        t += 70_000_000
+        output.append(smooth.update(t, 0.0, cv.Rodrigues(noise)[0]))
+    angles: np.ndarray = np.array([cv.Rodrigues(rot)[0].ravel() for rot in output[30:]])
+    assert np.rad2deg(angles.std(axis=0)).max() < 0.2
+    turn: np.ndarray = cv.Rodrigues(np.deg2rad([0.0, 0.0, 8.0]))[0]
+    for _ in range(5):
+        t += 70_000_000
+        latest: np.ndarray = smooth.update(t, 0.0, turn)
+    assert np.linalg.norm(cv.Rodrigues(latest.T @ turn)[0]) < np.deg2rad(1.1)
+    np.testing.assert_allclose(smooth.update(t + 70_000_000, 5.0, np.eye(3)), np.eye(3))
+    smooth.reset()
+    for angle in (179.85, -179.85):
+        t += 100_000_000
+        wrapped: np.ndarray = smooth.update(
+            t, 5.0, cv.Rodrigues(np.deg2rad([0.0, 0.0, angle]))[0]
+        )
+        assert wrapped[0, 0] < -0.99
+    np.testing.assert_allclose(smooth.update(t + 600_000_000, 5.0, turn), turn)
+
+
+def test_tag_uses_only_data_cells_and_preserves_printed_frame() -> None:
+    from oasis_perception.train.renderer import TURQUOISE
+
+    # WORLD, decoded bottom-left first. Check against the actual print.
+    quad: np.ndarray = np.array([[64, 144], [144, 144], [144, 64], [64, 64]], float)
+    ink: np.ndarray = np.random.default_rng(17).integers(
+        15, 52, (180, 180, 3), np.uint8
+    )
+    image: np.ndarray = ink.copy()
+    draw_tags(image, {0: quad})
+    expected: np.ndarray = np.array(
+        [
+            [1, 1, 0, 1, 0, 1],
+            [0, 1, 1, 1, 0, 1],
+            [0, 1, 1, 0, 0, 0],
+            [1, 0, 1, 0, 0, 0],
+            [0, 1, 0, 1, 1, 0],
+            [0, 0, 0, 1, 0, 0],
+        ]
+    )
+    np.testing.assert_array_equal(image[79:134:10, 79:134:10, 0], 255 * expected)
+    y, x = np.indices(image.shape[:2])
+    radius: np.ndarray = np.maximum(abs(x - 104), abs(y - 104))
+    border: np.ndarray = (radius > 30) & (radius <= 40)
+    np.testing.assert_array_equal(image[border], ink[border])
+    np.testing.assert_array_equal(image[104, 62], TURQUOISE)
+
+
+def test_hallway_scan_follows_changed_optical_pose_in_raw_pixels() -> None:
+    rail: Track = track()
+    panels: Panels = Panels(rail, rig())
+    first: np.ndarray = panels.grid[0]
+    camera: np.ndarray = rail.hallway.copy()
+    camera[0, 3] += 170.0
+    camera[:3] = cv.Rodrigues(np.array([0.025, -0.085, 0.012]))[0] @ camera[:3]
+    view: View = panels.register_hallway(camera)
+    grid: np.ndarray = panels.grid[0]
+    assert np.median(np.abs(grid[:, :, :, 0] - first[:, :, :, 0])) > 20
+    assert view.d is not None
+    image: np.ndarray = np.zeros((1080, 1920, 3), np.uint8)
+    i: int = 110
+    for start, stop, color in (
+        (0, 3, (18, 200, 245)),
+        (3, 6, (0, 0, 0)),
+        (6, 9, (18, 200, 245)),
+    ):
+        for u, v in np.rint(grid[i, :, start:stop]).reshape(-1, 2).astype(int):
+            cv.circle(image, (int(u), int(v)), 2, color, -1)
+    found: Fix | None = panels.locate(image)
+    assert found is not None and abs(found.s - panels.steps[i]) < 45
+    panels.register_hallway(camera.copy())
+    assert panels.grid[0] is grid
+
+
+def test_effective_epoch_and_independent_evidence_across_seam() -> None:
+    rail: Track = track()
+    t: int = 1_797_667_379_750_763_495
+    for v in (0, -495.46, 100, 236.79, 250, 495.46):
+        for i, j in ((0, 0), (-100, 0), (-100, -100), (100, 100), (-65, 35)):
+            gate: Consensus = Consensus(rail)
+            gate.update("station", t + i * 10**6, Fix(v * i / 1000 % rail.length, 2))
+            gate.update("hallway", t + j * 10**6, Fix(v * j / 1000 % rail.length, 13))
+            gate.update("falcon", t, None)
+            fix = gate.match(t, t + 150_000_000)
+            assert fix and abs(rail.delta(fix.s, v * (gate.epoch - t) * 1e-9)) < 1e-6
+            assert fix.speed_sigma < 0
+            assert gate.match(t + 1, t + 150_000_000) is None
+    gate = Consensus(rail)
+    gate.update("station", t, Fix(0, 2))
+    gate.update("hallway", t, Fix(0, 13))
+    assert gate.match(t, t)
+    gate.update("hallway", t + 66_650_000, Fix(33, 13))
+    fix = gate.match(t + 66_650_000, t + 66_650_000)
+    assert fix and fix.s == 33 and fix.sigma == 13 and gate.epoch == t + 66_650_000
+
+
+def test_signed_rear_grid_on_both_sides_of_closure() -> None:
+    from unittest.mock import patch
+
+    rail: Track = track()
+    detector: Panels = Panels(rail, rig())
+    camera: np.ndarray = np.eye(4)
+    camera[:3, 3] = [500, 0, 1000]
+    view: View = View(camera, np.array([[500, 0, 960], [0, 500, 540], [0, 0, 1.0]]))
+    image: np.ndarray = np.zeros((1080, 1920, 3), np.uint8)
+    for t in (-24, 24):
+
+        def score(red: np.ndarray, uv: np.ndarray) -> np.ndarray:
+            expected: np.ndarray = view.project(
+                rail.poses(np.array([t])), detector.rig.end_xyz
+            )
+            return (np.max(abs(uv - expected), axis=(1, 2)) < 0.001).astype(float)
+
+        with patch.object(detector.rig, "end_score", side_effect=score):
+            found = detector.confirm(image, view, Fix(t % rail.length, 2))
+            assert found is not None and abs(rail.delta(found[0].s, t)) < 1e-7
+
+
+def test_evidence_sidecar(tmp_path: Path) -> None:
+    import json
+
+    from oasis_perception.train.evidence import Sidecar
+    from oasis_perception.train.evidence import Trace
+
+    path: Path = tmp_path / "trace.jsonl"
+    out: Sidecar = Sidecar(path)
+    gate: Consensus = Consensus(track())
+    t: int = 1_797_667_379_750_763_495
+    gate.update("station", t, Fix(100, 2))
+    gate.update("hallway", t + 2, Fix(101, 13, 20, 2))
+    trace: Trace = {}
+    result = gate.match(t, t + 2, trace)
+    out.emit("attempt", "station", t, fusion=trace, result=result)
+    out.close()
+    row = json.loads(path.read_text())
+    assert not out.lost and not out.error and row["ns"] == t
+    assert row["fusion"]["weights"][1]["velocity"] == 1.0
+    assert row["fusion"]["weights"][1]["position"] < 0.03
+    other: Sidecar = Sidecar(path)
+    other.close()
+    assert other.error and json.loads(path.read_text()) == row
+
+
+def test_correlated_measurements_and_reuse() -> None:
+    gate: Consensus = Consensus(track(), conservative=True)
+    t: int = 1700000000000000000
+    for name in ("station", "hallway", "falcon"):
+        gate.update(name, t, Fix(40, 6, 130, 45) if name == "falcon" else Fix(40, 6))
+    trace: dict = {}
+    a = gate.match(t, t, trace)
+    assert a and a.cameras == 7 and a.sigma == 6 and a.speed_sigma == 45
+    assert trace["position_mask"] == 7 and trace["velocity_mask"] == 4
+    gate.update("hallway", t + 60000000, Fix(49, 6))
+    b = gate.match(t + 60000000, t + 60000000, trace)
+    assert b and b.cameras == 2 and b.speed_sigma < 0
+    assert gate.match(t + 60000000, t + 60000000) is None
+
+
+def test_hallway_jump_and_falcon_reacquisition() -> None:
+    from unittest.mock import patch
+
+    from oasis_perception.train.diagnostic import Bridge
+    from oasis_perception.train.diagnostic import Continuity
+
+    rail: Track = track()
+    hall: Continuity = Continuity(rail)
+    t: int = 1700000000000000000
+    assert hall.accept(t, Fix(98, 32))
+    assert not hall.accept(t + 334000000, Fix(4752, 32))
+    assert not hall.accept(t + 599000000, Fix(4746, 32))
+    assert hall.accept(t + 866000000, Fix(354, 32))
+    bridge: Bridge = Bridge(Panels(rail, rig()))
+    image: np.ndarray = np.zeros((1080, 1920, 3), np.uint8)
+    camera: np.ndarray = np.eye(4)
+    camera[:3, 3] = [0, 0, 1800]
+    view: View = View(camera, np.array([[600, 0, 960], [0, 600, 540], [0, 0, 1.0]]))
+    assert bridge.update(t, image, view, {}) is None
+
+    def score(red: np.ndarray, uv: np.ndarray) -> np.ndarray:
+        target: np.ndarray = view.project(
+            rail.poses(np.array([x])), bridge.panels.rig.end_xyz
+        )
+        return (np.max(abs(uv - target - [-2, 0]), axis=(1, 2)) < 0.001).astype(float)
+
+    with patch.object(bridge.panels.rig, "end_score", side_effect=score):
+        for x, dt in ((356, 0), (428, 170), (536, 380), (600, 1500)):
+            ns: int = t + dt * 1000000
+            assert bridge.update(ns - 1, image, None, {}) is None
+            f = bridge.update(ns, image, view, {})
+            assert f and abs(f.s - x) < 0.01 and f.speed_sigma < 0
+            assert bridge.update(ns, image, view, {}) is None
+
+
+def test_hallway_conflict_precedes_continuity() -> None:
+    from oasis_perception.train.diagnostic import Continuity
+
+    hall = Continuity(track())
+    t = 1797811822291260384
+    ref = (t - 118191796, Fix(188.18, 2))
+    assert hall.conflicts(t, Fix(3109.13, 13), ref, t + 137000000)
+    assert not hall.conflicts(t, Fix(145, 13), ref, t + 137000000)
+    assert not hall.conflicts(t, Fix(3109, 13), ref, t + 800000000)
+    assert not hall.conflicts(t, Fix(3109, 13), (t - 251000000, ref[1]), t)
+    assert not hall.conflicts(t, Fix(9890, 13), (t - 1, Fix(40, 2)), t)
+    assert hall.last == 0
