@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
+#include <rclcpp/time.hpp>
 
 using namespace OASIS::TRAIN;
 namespace
@@ -227,6 +228,158 @@ TEST(TrainFilter, SlipAndStaleCommands)
   EXPECT_GT(slipping.At(1.3)->cov(0, 0), rolling.At(1.3)->cov(0, 0));
   EXPECT_NEAR(stale.At(1.3)->mean[0], 2, 1e-8);
   EXPECT_FALSE(rolling.At(5));
+}
+
+TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
+{
+  // Full survey fix followed by only WORLD and 7 in dim light. The
+  // detector is 300 ms behind the image presented for each scene query.
+  Overlay renderer(Overlay::View::Falcon);
+  Query::Response reply;
+  reply.falcon_valid = true;
+  reply.falcon.pose.position.x = -.44434;
+  reply.falcon.pose.position.y = .20081;
+  reply.falcon.pose.position.z = .09223;
+  auto& q = reply.falcon.pose.orientation;
+  q.x = -.56332438;
+  q.y = .52078931;
+  q.z = -.43894480;
+  q.w = .46773027;
+  reply.falcon_observation.stamp.sec = 10;
+
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  const auto print = [&](int id, Quad quad)
+  {
+    auto& d = tags.detections.emplace_back();
+    d.family = "tag36h11";
+    d.id = id;
+    for (size_t i = 0; i < 4; ++i)
+    {
+      d.corners[i].x = quad[i].x;
+      d.corners[i].y = quad[i].y;
+    }
+  };
+  print(0, {{{1272, 655}, {1374, 741}, {1404, 464}, {1289, 452}}});
+  print(7, {{{1005, 487}, {1027, 487}, {1027, 456}, {1007, 457}}});
+  const cv::Mat raw(1080, 1920, CV_8UC3, cv::Scalar::all(42));
+  const auto frame = [&](unsigned ms, unsigned detected)
+  {
+    const auto stamp = [](unsigned elapsed)
+    { return rclcpp::Time(10, 0) + rclcpp::Duration::from_nanoseconds(1000000LL * elapsed); };
+    reply.header.stamp = stamp(ms);
+    tags.header.stamp = stamp(detected);
+    auto image = raw.clone();
+    renderer.Draw(image, &reply, &tags, stamp(ms).seconds());
+    return image;
+  };
+  // A partial view cannot initialize a transform
+  reply.falcon_valid = false;
+  EXPECT_EQ(cv::norm(frame(200, 0), raw, cv::NORM_INF), 0.);
+  reply.falcon_valid = true;
+  const auto full = frame(300, 0);
+  const cv::Rect board(1120, 609, 64, 180);
+  const cv::Rect world(1250, 420, 170, 350);
+  ASSERT_GT(cv::norm(full(board), raw(board), cv::NORM_INF), 80.);
+  ASSERT_GT(cv::norm(full(world), raw(world), cv::NORM_INF), 80.);
+
+  reply.falcon_valid = false;
+  // A newer partial observation can support the same projection. Its
+  // subpixel jitter must not move the painted payload or the outline.
+  tags.detections[0].corners[0].x += 1.;
+  const auto partial = frame(800, 500);
+  EXPECT_EQ(cv::norm(partial, full, cv::NORM_INF), 0.);
+  // WORLD alone can corroborate that pair until its original expiry.
+  // Seeing WORLD again must never move the expiry time forward.
+  const auto distant = tags.detections.back();
+  tags.detections.pop_back();
+  EXPECT_EQ(cv::norm(frame(900, 600), full, cv::NORM_INF), 0.);
+  const auto worldTag = tags.detections.front();
+  tags.detections = {distant};
+  EXPECT_EQ(cv::norm(frame(1000, 700), full, cv::NORM_INF), 0.);
+  tags.detections.clear();
+  EXPECT_EQ(cv::norm(frame(1100, 800), full, cv::NORM_INF), 0.);
+  tags.detections = {worldTag};
+  EXPECT_EQ(cv::norm(frame(1250, 950), full, cv::NORM_INF), 0.);
+  EXPECT_EQ(cv::norm(frame(1251, 951), raw, cv::NORM_INF), 0.);
+  tags.detections.push_back(distant);
+  EXPECT_EQ(cv::norm(frame(1260, 500), raw, cv::NORM_INF), 0.);
+  EXPECT_EQ(cv::norm(frame(1300, 1310), raw, cv::NORM_INF), 0.);
+
+  reply.falcon_valid = true;
+  frame(1400, 1100);
+  reply.falcon_valid = false;
+  tags.detections[1].corners[2].x += 20.;
+  EXPECT_EQ(cv::norm(frame(1500, 1200), raw, cv::NORM_INF), 0.);
+  tags.detections.pop_back();
+  EXPECT_EQ(cv::norm(frame(1600, 1300), raw, cv::NORM_INF), 0.);
+  tags.detections.clear();
+  EXPECT_EQ(cv::norm(frame(1700, 1400), raw, cv::NORM_INF), 0.);
+}
+
+TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)
+{
+  // Falcon exposure 1797817822010441710. The last scene fix is 800 ms
+  // old, but the renderer has four prints from 267 ms before the image.
+  Overlay renderer(Overlay::View::Falcon);
+  Query::Response reply;
+  reply.falcon.pose.position.x = -.443451;
+  reply.falcon.pose.position.y = .198948;
+  reply.falcon.pose.position.z = .092691;
+  auto& q = reply.falcon.pose.orientation;
+  q.x = -.564043;
+  q.y = .520506;
+  q.z = -.437742;
+  q.w = .468307;
+  reply.falcon_valid = true;
+  reply.header.stamp.sec = reply.falcon_observation.stamp.sec = 10;
+  const cv::Mat raw(1080, 1920, CV_8UC3, cv::Scalar::all(42));
+  cv::Mat image = raw.clone();
+  renderer.Draw(image, &reply, nullptr, 10.);
+  reply.falcon_valid = false;
+  reply.header.stamp.nanosec = 800000000;
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  tags.header.stamp.sec = 10;
+  tags.header.stamp.nanosec = 533000000;
+  const auto print = [&](int id, Quad corners)
+  {
+    auto& tag = tags.detections.emplace_back();
+    tag.family = "tag36h11";
+    tag.id = id;
+    for (size_t j = 0; j < corners.size(); ++j)
+    {
+      tag.corners[j].x = corners[j].x;
+      tag.corners[j].y = corners[j].y;
+    }
+  };
+  print(0, {{{1272, 655}, {1373.8, 741.2}, {1403.1, 463.6}, {1289.3, 452.2}}});
+  print(3, {{{778.3, 500.5}, {797.9, 501}, {798, 480.7}, {777.7, 480}}});
+  print(4, {{{335.5, 349.1}, {374.9, 357.5}, {372.2, 317.2}, {332, 306.2}}});
+  print(7, {{{1001, 487.6}, {1026.7, 487.5}, {1026.5, 456.1}, {1002.2, 457.2}}});
+  const auto render = [&]()
+  {
+    image = raw.clone();
+    renderer.Draw(image, &reply, &tags, 10.8);
+  };
+  render();
+  const cv::Rect world(1250, 420, 170, 350);
+  const cv::Rect board(1120, 609, 64, 180);
+  const cv::Rect rejected(995, 450, 45, 45);
+  EXPECT_GT(cv::norm(image(board), raw(board), cv::NORM_INF), 80.);
+  EXPECT_GT(cv::norm(image(world), raw(world), cv::NORM_INF), 80.);
+  EXPECT_EQ(cv::norm(image(rejected), raw(rejected), cv::NORM_INF), 0.);
+
+  // A second conflict cancels support immediately. A pair alone
+  // cannot overrule another print, and WORLD must always agree.
+  tags.detections[1].corners[0].x += 20.;
+  render();
+  EXPECT_EQ(cv::norm(image, raw, cv::NORM_INF), 0.);
+  tags.detections.erase(tags.detections.begin() + 1);
+  render();
+  EXPECT_EQ(cv::norm(image, raw, cv::NORM_INF), 0.);
+  tags.detections.pop_back();
+  tags.detections[0].corners[0].x += 20.;
+  render();
+  EXPECT_EQ(cv::norm(image, raw, cv::NORM_INF), 0.);
 }
 
 TEST(TrainOverlay, FalconPreservesCurrentInkWhenDetectionMovesInsideFilterGate)

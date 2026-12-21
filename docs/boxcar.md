@@ -78,6 +78,21 @@ these overlays. The Train HUD
 reads `/oasis/falcon/hd/train_image/h265`. The original AprilTag and SD
 pose views remain independently available.
 
+When a Falcon scene reply lacks a camera fix, the HUD can still verify
+the last transform using WORLD and a second surveyed print. They must
+span at least 240 px. With a pair, every measured corner must agree
+within 5 px. The HUD may exclude one inconsistent room print only if
+WORLD and at least two other prints agree within 4 px at every corner.
+The excluded print cannot supply the baseline or establish a new label.
+A conflicting WORLD corner or a second inconsistent print cancels the
+fallback immediately. Evidence expires 750 ms after its exposure.
+A single print or a miss cannot renew that deadline. Late detections
+can confirm a projection, but only detections from the displayed
+exposure supply pixel coordinates.
+The HUD still needs a fresh scene reply for the requested exposure and
+uses only that reply's boxcar estimate. This display check does not
+publish a pose or relax the observer's three-print registration.
+
 The survey in `oasis_perception_py/config/boxcar.npz` uses millimeters.
 Its tag corners are in decoded bottom-left, bottom-right, top-right,
 top-left order, measured at the black border. The December 18 survey
@@ -109,7 +124,15 @@ red channel. The side spans X from 157 to 1 mm at Y = 16 mm. The end
 spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
 with the last edge excluded. Re-register after moving Station, the
 straight or surveyed tags. Falcon solves its pose on each exposure
-using WORLD and at least two other surveyed tags. Its AprilTag overlay
+using WORLD and at least two other surveyed tags. A corner fit can use
+part of a misaligned print and push WORLD outside the five-pixel limit.
+If the initial fit lacks whole-print support and at least four tags are
+visible, the observer retries without each non-WORLD print in turn.
+Exactly one omission must explain the disagreement. Every retained corner
+must be within four pixels and the omitted print must have a corner at
+least five pixels away. The retry uses only the original exposure.
+
+The Falcon AprilTag overlay
 maps only the 6 by 6 payload into each measured 8 by 8 black square.
 The turquoise stroke is outside the original ink. The OpenCV bitmap
 needs a half-turn for the detector's decoded corner order.

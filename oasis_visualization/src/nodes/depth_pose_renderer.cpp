@@ -81,6 +81,7 @@ protected:
       if (!includeTags || (view != "hallway" && view != "falcon" && view != "station"))
         throw std::invalid_argument("Unknown scene view");
       m_hallway = view == "hallway";
+      m_falcon = view == "falcon";
       m_station = view == "station";
       using View = OASIS::TRAIN::Overlay::View;
       m_scene.emplace(m_station ? View::Station : m_hallway ? View::Hallway : View::Falcon);
@@ -184,17 +185,17 @@ private:
       }
       if (!m_station && m_includeTags)
       {
-        m_tags =
-            create_subscription<Tags>("apriltags", qos,
-                                      [this](Tags::ConstSharedPtr msg)
-                                      {
-                                        if (msg->header.frame_id.empty() || msg->detections.empty())
-                                          return;
-                                        std::lock_guard lock(m_mutex);
-                                        m_detections.push_front(std::move(msg));
-                                        if (m_detections.size() > OVERLAY_HISTORY)
-                                          m_detections.pop_back();
-                                      });
+        m_tags = create_subscription<Tags>("apriltags", qos,
+                                           [this](Tags::ConstSharedPtr msg)
+                                           {
+                                             if (msg->header.frame_id.empty() ||
+                                                 (!m_falcon && msg->detections.empty()))
+                                               return;
+                                             std::lock_guard lock(m_mutex);
+                                             m_detections.push_front(std::move(msg));
+                                             if (m_detections.size() > OVERLAY_HISTORY)
+                                               m_detections.pop_back();
+                                           });
       }
       if (!m_station)
         m_combined = create_subscription<Combined>(
@@ -285,7 +286,8 @@ private:
   template<typename Ptr>
   static Ptr Closest(const std::deque<Ptr>& history,
                      const std_msgs::msg::Header& header,
-                     std::chrono::milliseconds maxAge)
+                     std::chrono::milliseconds maxAge,
+                     std::chrono::milliseconds maxLead = MAX_COLOR_LEAD)
   {
     const auto stamp = CaptureTime(header.stamp);
     Ptr closest;
@@ -293,7 +295,7 @@ private:
     for (const auto& entry : history)
     {
       const auto age = stamp - CaptureTime(entry->header.stamp);
-      if (entry->header.frame_id != header.frame_id || age < -MAX_COLOR_LEAD || age > maxAge)
+      if (entry->header.frame_id != header.frame_id || age < -maxLead || age > maxAge)
         continue;
       if (std::chrono::abs(age) < distance)
       {
@@ -353,7 +355,10 @@ private:
           m_imagesByDeadline.pop_front();
         } while (!m_imagesByDeadline.empty() && m_imagesByDeadline.front().due <= now);
         overlay = Closest(m_overlays, image->header, m_maxAge);
-        tags = Closest(m_detections, image->header, MAX_TAG_AGE);
+        // Falcon can verify a projection with a late observation, but
+        // never use a future detection or skip over an explicit miss.
+        tags = m_falcon ? Closest(m_detections, image->header, OASIS::TRAIN::FALCON_TAG_AGE, 0ms)
+                        : Closest(m_detections, image->header, MAX_TAG_AGE);
         if (m_station)
           board = Closest(m_boards, image->header, 0ms);
         else
@@ -411,9 +416,8 @@ private:
         if (m_scene)
         {
           const auto scene = SampleScene(image->header);
-          // A moving camera must never use image coordinates from a
-          // different exposure. Kinect color and depth have separate clocks.
-          if (!m_hallway && tags && tags->header.stamp != image->header.stamp)
+          // Without the stamped scene only exact Falcon pixels can be used
+          if (m_falcon && !scene && tags && tags->header.stamp != image->header.stamp)
             tags.reset();
           std::vector<cv::Point2f> points;
           if (board && (!m_station || board->header.stamp == image->header.stamp) && board->valid &&
@@ -448,6 +452,7 @@ private:
   std::optional<OASIS::TRAIN::Overlay> m_scene;
   rclcpp::Client<Query>::SharedPtr m_query;
   bool m_hallway{false};
+  bool m_falcon{false};
   bool m_station{false};
   rclcpp::Subscription<Image>::SharedPtr m_depth;
   std::deque<Image::ConstSharedPtr> m_ranges;

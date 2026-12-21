@@ -13,6 +13,7 @@
 #include "registration.hpp"
 
 #include <array>
+#include <chrono>
 #include <optional>
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
@@ -22,6 +23,9 @@ namespace OASIS::TRAIN
 // Recover conservative optical depth in mm from an unmarked BGR8 Kinect
 // frame if the registered metric packet for this exposure did not arrive.
 cv::Mat DepthFromViridis(const cv::Mat& bgr);
+
+// Same exposure horizon as the train tracker's camera history lookup
+inline constexpr std::chrono::milliseconds FALCON_TAG_AGE{750};
 
 // Per-view appearance residuals. The boxcar dynamics live only on MegaPegasus.
 class Overlay
@@ -53,6 +57,10 @@ private:
             const cv::Affine3d& optical,
             const Lens& lens,
             const cv::Mat& depthMm = {});
+  // Last optical-from-WORLD transform supported by the survey
+  std::optional<cv::Affine3d> m_falcon;
+  // Source time of the last agreeing pair for that exact transform
+  std::optional<std::chrono::nanoseconds> m_verifiedAt;
   Scene m_scene;
   Rails m_rails;
   View m_view;

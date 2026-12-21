@@ -11,6 +11,7 @@
 #include "scene.hpp"
 
 #include <array>
+#include <cstddef>
 #include <optional>
 
 namespace OASIS::TRAIN
@@ -18,6 +19,23 @@ namespace OASIS::TRAIN
 using Quad = std::array<cv::Point2d, 4>;
 // Rectified pixel centers indexed by decoded ID, in detector corner order
 using Corners = std::array<std::optional<Quad>, 10>;
+
+// Evidence for an existing Falcon transform in one detector result
+enum class ProjectionSupport
+{
+  Conflict, // The prints contradict the projection
+  Partial, // No conflict, but insufficient baseline to refresh the pose
+  Verified // WORLD and a distant print agree with the projection
+};
+
+// Evidence for the retained transform, without changing the measured pixels
+struct FalconCheck
+{
+  ProjectionSupport support; // Whether to cancel, retain or renew the fix
+  std::optional<std::size_t> outlier{}; // Excluded room print ID, if any
+};
+
+FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const cv::Affine3d& pose);
 
 // Verify an established optical-from-WORLD pose without solving for motion
 bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::Affine3d& pose);
