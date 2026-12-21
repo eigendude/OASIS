@@ -27,9 +27,11 @@ movement, assigns a recovery or declares a physical failure.
   conditions. Similarity cannot establish position or motion.
 - `tap_volts` excludes saturated normalized values, including A0. Use the
   existing StationManager divider calibration for rail voltage. The
-  original parallel 10 µF and 10 nF filter model gives approximately
-  73.53 ms per time constant. Electrical settling cannot establish wheel
-  rest. `center_mv` and `bridge_count` model the published float and
+  [1 µF filters](station-traction.md#where-the-volts-go) give nominal
+  time constants of 7.41 and 7.43 ms. Historical 10 µF captures and
+  pre-change simulation journals use about 73.53 ms. Electrical
+  settling cannot establish wheel rest. `center_mv` and `bridge_count`
+  model the published float and
   truncation to D5. They predict a request, never an observed write.
 - `passages.PassageDetector` records first evidence and confirmation
   separately. Pass None for invalid visibility. Mark an unknown crossing
@@ -44,6 +46,11 @@ movement, assigns a recovery or declares a physical failure.
   rear moved about 133–134 px after the decision. Only 49.5 px was
   attributed to post-zero coast, interpolated within 35–69 px. Keep those
   pixel quantities separate from calibrated mm.
+
+For camera-only motion, use [train kinematics](train-kinematics.md).
+Complete that reconstruction before joining any command, feeder or
+microphone sample. Keep local stripe crossings separate from surveyed
+axle observations and operational predictions.
 
 ## Physical evidence and scope
 

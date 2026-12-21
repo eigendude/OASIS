@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Offline normalization of Station ADC and ACS37800 observations."""
+"""Station divider parameters and normalization of electrical observations."""
 
 from __future__ import annotations
 
@@ -24,6 +24,22 @@ from typing import Any
 # Duty cycle per volt calibrated from measured 7.00 V. Under load at 7.00 V,
 # in the current train configuration, the voltage sags to around 6.7 V.
 MOTOR_DUTY_CYCLE_PER_VOLT: float = 0.020527
+
+# A3 blue and A4 green rail dividers in kΩ, source then ground
+MOTOR_VOLTAGE_A_R1: float = 17.80
+MOTOR_VOLTAGE_A_R2: float = 9.84
+MOTOR_VOLTAGE_B_R1: float = 17.78
+MOTOR_VOLTAGE_B_R2: float = 9.89
+
+
+# One differential state for the measured A4 and A3 rise/fall poles.
+# Historical logs serialize their own tau. This is the unloaded tap RC,
+# independent of motor response and controller qualification deadlines.
+FORWARD_RISE: float = 0.00577
+FORWARD_FALL: float = 0.00564
+REVERSE_RISE: float = 0.00628
+REVERSE_FALL: float = 0.00615
+RAIL_TAU: float = (FORWARD_RISE + FORWARD_FALL + REVERSE_RISE + REVERSE_FALL) / 4
 
 
 def bridge_count(volts: float) -> int:
