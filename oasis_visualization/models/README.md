@@ -49,3 +49,49 @@ from the camera, including their original black pixels.
 Falcon blends 33% mesh and 67%
 rectified camera color once per covered pixel. The board, track, tags,
 car and pose strokes are drawn over the result.
+
+## Hallway orbit
+
+The Hallway HUD starts orbiting when Cinder's Kodi opens the annotated
+view. Each 16-second turn ends with three seconds of live video. The
+renderer then starts a new turn from the current view, waiting for
+a registered camera frame and all three desk poses if needed. Closing the
+HUD stops the loop, even if a recorder stays connected.
+
+To request a single turn with another reader, or to start the next turn
+early during the live pause, run this in Cinder's perception environment.
+
+```sh
+ros2 service call /oasis/hallway/hd/image_annotator/orbit std_srvs/srv/Trigger '{}'
+```
+
+The renderer requires three desk poses and a recent camera fix. It uses
+a steady clock for each turn, easing into and out of 24 degrees
+per second. The eye circles the mean of the three tabletop centers at
+constant height and radius. The camera follows the two ends in yaw and
+widens the lens during the pass. Both return to the live framing.
+
+For every camera exposure the renderer composes the live HUD and
+reprojects its surfaces into the orbiting view. Depth colors
+and objects above and below the desks follow the current Kinect readings.
+The desk, track, train, board and label pixels use the depths that drew
+them. The camera path stays fixed for the turn while the scene updates
+on every frame. The wall and its markings disappear from behind. Areas
+hidden from the Kinect have no pixels to show, so gaps can appear at
+side and rear angles.
+
+The turquoise boxcar outline stays four screen pixels wide. During a
+turn, each projected pixel retains the identity of its nearest surface.
+The renderer traces the outside of the visible car in that view, skipping
+holes between samples and clipping the stroke against nearer objects.
+It draws the pose strokes last.
+
+Each person's pose uses the landmarker's hip-relative Z values. Kinect
+returns at the shoulders and hips anchor the skeleton in the room.
+When those returns are missing the renderer tries other joints, then
+uses the optical distance to the center of the desks as an estimate.
+Face and hand depths align with the nose and wrists. The renderer
+connects projected joints in the new view so the strokes stay intact.
+
+The service changes only the annotated image. Registration, scene queries
+and the published camera pose stay in the physical camera frame.

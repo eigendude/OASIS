@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "hud_depth.hpp"
 #include "scene.hpp"
 
 #include <array>
@@ -35,7 +36,8 @@ cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm);
 cv::Mat PrintForeground(const cv::Mat& depthMm,
                         const cv::Rect& bounds,
                         const std::array<cv::Point2d, 4>& corners,
-                        const cv::Vec4d& z);
+                        const cv::Vec4d& z,
+                        cv::Mat* printMm = nullptr);
 
 // Tessellate once in metres. Reproject the whole loop at each exposure.
 class Rails
@@ -45,7 +47,8 @@ public:
   void Draw(cv::Mat& image,
             const cv::Affine3d& fromJ1,
             const Lens& lens,
-            const cv::Mat& depthMm = {}) const;
+            const cv::Mat& depthMm = {},
+            HudDepth* capture = nullptr) const;
 
 private:
   enum class Feature
@@ -86,5 +89,6 @@ void DrawProjectedBoard(cv::Mat& image,
                         const Scene& scene,
                         BoardStyle style,
                         const std::vector<cv::Point2f>& corners,
-                        const cv::Mat& depthMm = {});
+                        const cv::Mat& depthMm = {},
+                        HudDepth* capture = nullptr);
 } // namespace OASIS::TRAIN

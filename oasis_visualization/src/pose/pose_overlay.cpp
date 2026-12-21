@@ -37,14 +37,14 @@ constexpr int FACE_SIZE = 478;
 constexpr int HAND_SIZE = 21;
 const cv::Scalar DETAIL_COLOR{255, 238, 80};
 
-std::optional<cv::Point> Pixel(const cv::Mat& bgr, const cv::Point2f& point)
+std::optional<cv::Point> Pixel(const cv::Mat& bgr, const cv::Point3f& point)
 {
   if (point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1)
     return cv::Point{cvRound(point.x * (bgr.cols - 1)), cvRound(point.y * (bgr.rows - 1))};
   return {};
 }
 
-void DrawFace(cv::Mat& bgr, std::span<const cv::Point2f> face)
+void DrawFace(cv::Mat& bgr, std::span<const cv::Point3f> face)
 {
   if (face.size() != FACE_SIZE)
     return;
@@ -73,7 +73,7 @@ void DrawFace(cv::Mat& bgr, std::span<const cv::Point2f> face)
       cv::circle(bgr, *point, 2, JOINT_COLOR, cv::FILLED, cv::LINE_AA);
 }
 
-void DrawHand(cv::Mat& bgr, std::span<const cv::Point2f> hand)
+void DrawHand(cv::Mat& bgr, std::span<const cv::Point3f> hand)
 {
   if (hand.size() != HAND_SIZE)
     return;

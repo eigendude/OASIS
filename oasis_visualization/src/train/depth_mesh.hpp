@@ -20,13 +20,17 @@ namespace OASIS::TRAIN
 // frame if the registered metric packet for this exposure did not arrive.
 cv::Mat DepthFromViridis(const cv::Mat& bgr);
 
+// Wall returns reach Y = -40 mm in J1, inside the first two desk footprints
+inline constexpr float WALL_Y = -.040f;
+
 // Select Hallway samples above the mapped desktops on the rectified
 // color grid. The result is an 8-bit mask for copying original BGR pixels.
 cv::Mat TabletopMask(const cv::Mat& viridis,
                      const cv::Mat& depthMm,
                      const cv::Affine3d& fromJ1,
                      const Lens& lens,
-                     std::span<const cv::Affine3d> desks);
+                     std::span<const cv::Affine3d> desks,
+                     cv::Mat* objectMm = nullptr);
 
 // Indexed, metre-scale triangles shaded like registered Kinect depth
 class DepthMesh
@@ -43,9 +47,16 @@ public:
             const Lens& lens,
             std::span<const cv::Affine3d> poses,
             const cv::Mat& depthMm = {},
-            double opacity = 1.) const;
+            double opacity = 1.,
+            HudDepth* capture = nullptr) const;
 
 private:
+  // Add instances to a shared CV_32F buffer of nearest inverse metres
+  void Rasterize(cv::Mat& nearest,
+                 const cv::Affine3d& fromJ1,
+                 const Lens& lens,
+                 std::span<const cv::Affine3d> poses) const;
+
   std::vector<cv::Vec3d> m_vertices;
   std::vector<cv::Vec3i> m_triangles;
 };

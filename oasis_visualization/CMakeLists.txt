@@ -38,6 +38,7 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
@@ -83,6 +84,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/nodes/hallway_registration.cpp
   src/pose/pose_overlay.cpp
   src/train/depth_mesh.cpp
+  src/train/hallway_orbit.cpp
   src/train/tabletop.cpp
   src/train/overlay.cpp
   src/train/rails.cpp
@@ -94,6 +96,7 @@ target_link_libraries(depth_pose_visualizer_component PRIVATE
   train_scene
   ${apriltag_msgs_TARGETS}
   image_transport::image_transport
+  ${std_srvs_TARGETS}
   ${oasis_msgs_TARGETS}
   ${OpenCV_LIBRARIES}
   rclcpp::rclcpp
@@ -298,7 +301,8 @@ if(BUILD_TESTING)
   ament_add_gtest(test_world_camera test/localization/test_camera.cpp)
   target_link_libraries(test_world_camera train_scene)
 
-  ament_add_gtest(test_train_scene test/train/test_train_scene.cpp test/train/test_depth_mesh.cpp)
+  ament_add_gtest(test_train_scene test/train/test_train_scene.cpp test/train/test_depth_mesh.cpp
+    test/train/test_hallway_orbit.cpp)
   if(TARGET test_train_scene)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()

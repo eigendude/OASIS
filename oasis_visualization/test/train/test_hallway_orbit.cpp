@@ -1,0 +1,418 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#include "ros/landmarks.hpp"
+#include "train/overlay.hpp"
+
+#include <gtest/gtest.h>
+#include <opencv2/imgproc.hpp>
+
+using namespace OASIS::TRAIN;
+using namespace OASIS::LOCALIZATION;
+
+namespace
+{
+TEST(OrbitPlayback, RepeatsAfterLivePauseAndWaitsForRegistration)
+{
+  using namespace std::chrono_literals;
+  OrbitPlayback playback;
+  const OrbitPlayback::Time t{};
+  EXPECT_FALSE(playback.Update(t, true));
+  playback.SetHudOpen(true);
+  EXPECT_FALSE(playback.Update(t + 1s, false));
+  EXPECT_EQ(playback.Update(t + 5s, true), 0.);
+  playback.SetHudOpen(true);
+  EXPECT_EQ(playback.Update(t + 13s, false), 8.);
+  EXPECT_FALSE(playback.Update(t + 21s, true));
+  playback.SetHudOpen(true);
+  EXPECT_FALSE(playback.Update(t + 22s, true));
+
+  EXPECT_FALSE(playback.Update(t + 23999ms, true));
+  EXPECT_EQ(playback.Update(t + 24s, true), 0.);
+  EXPECT_EQ(playback.Update(t + 39s, true), 15.);
+  EXPECT_FALSE(playback.Update(t + 40s, true));
+  EXPECT_FALSE(playback.Update(t + 43s, false));
+  EXPECT_EQ(playback.Update(t + 46s, true), 0.);
+}
+
+TEST(OrbitPlayback, ClosingCancelsPlaybackAndManualTurnsRemainSingle)
+{
+  using namespace std::chrono_literals;
+  OrbitPlayback playback;
+  const OrbitPlayback::Time t{};
+  playback.SetHudOpen(true);
+  EXPECT_EQ(playback.Update(t, true), 0.);
+  playback.SetHudOpen(false);
+  EXPECT_FALSE(playback.Update(t + 1s, true));
+  playback.Start(t + 2s);
+  EXPECT_EQ(playback.Update(t + 3s, true), 1.);
+  EXPECT_FALSE(playback.Update(t + 18s, true));
+  EXPECT_FALSE(playback.Update(t + 21s, true));
+  playback.SetHudOpen(true);
+  EXPECT_EQ(playback.Update(t + 22s, true), 0.);
+}
+
+class OrbitTest : public testing::Test
+{
+protected:
+  const Scene scene{SurveyPath()};
+  const DeskPoses desks = *ReadDesks(DeskLandmarks(DESK_SURVEY));
+  const Lens lens{scene.hallwayK};
+  const cv::Affine3d wall = scene.world.inv() * scene.hallwayBoard;
+  cv::Mat source = cv::Mat::zeros(1080, 1920, CV_8UC3);
+  cv::Mat depth = cv::Mat::zeros(source.size(), CV_16U);
+  HudDepth paint{source.size()};
+};
+
+TEST_F(OrbitTest, FullTurnAboutAllThreeCentersFromTheRegisteredCamera)
+{
+  // Exercise a relocated camera and a third desk offset from the middle one
+  const auto home = scene.hallway.translate(cv::Vec3d(.045, -.021, .079));
+  auto shifted = desks;
+  shifted[2] = shifted[2].translate(cv::Vec3d(.18, .06, 0));
+  const auto center =
+      (shifted[0].translation() + shifted[1].translation() + shifted[2].translation()) / 3;
+  HallwayOrbit orbit(home, shifted, lens);
+  const auto start = home.inv();
+  auto last = start.translation() - center;
+  double total = 0;
+  for (int frame = 1; frame <= 480; ++frame)
+  {
+    const auto camera = orbit.View(frame / 30.).inv();
+    const auto offset = camera.translation() - center;
+    EXPECT_NEAR(cv::norm(offset), cv::norm(start.translation() - center), 1e-9);
+    EXPECT_NEAR(offset[2], last[2], 1e-9);
+    EXPECT_LT(cv::norm(camera.rotation().row(2) - start.rotation().row(2)), 1e-9);
+    const double step =
+        std::atan2(last.cross(offset)[2], last[0] * offset[0] + last[1] * offset[1]);
+    EXPECT_GT(step, 0);
+    EXPECT_LE(step, CV_PI / 180);
+    total += step;
+    last = offset;
+  }
+  EXPECT_NEAR(total, 2 * CV_PI, 1e-9);
+  for (const auto seconds : {0., HallwayOrbit::DURATION, HallwayOrbit::DURATION + 2})
+  {
+    EXPECT_EQ(orbit.View(seconds).matrix, home.matrix);
+    EXPECT_EQ(orbit.LensAt(seconds).k, lens.k);
+  }
+}
+
+TEST_F(OrbitTest, MeasuredWallAndPrintedPixelsDisappearOnlyFromBehind)
+{
+  const cv::Vec3b color(14, 20, 82);
+  for (const double x : {1., 2.5})
+  {
+    const auto xyz = scene.hallway * (wall * cv::Vec3d(-x, .9, 0));
+    const cv::Point uv = lens.Project(xyz);
+    ASSERT_TRUE(cv::Rect({}, source.size()).contains(uv));
+    source.at<cv::Vec3b>(uv) = color;
+    if (x == 1.)
+      depth.at<uint16_t>(uv) = cvRound(1000 * xyz[2]);
+    else
+    {
+      // A wall label is visible even where the sensor has no return
+      paint.mm.at<uint16_t>(uv) = cvRound(1000 * xyz[2]);
+      paint.surface.at<uint8_t>(uv) = HudDepth::Print;
+    }
+  }
+  HallwayOrbit orbit(scene.hallway, desks, lens);
+  auto image = source.clone();
+  orbit.Render(image, depth, paint, scene.hallway, 2., wall);
+  for (const double x : {1., 2.5})
+  {
+    const auto xyz = orbit.View(2.) * (wall * cv::Vec3d(-x, .9, 0));
+    const cv::Point uv = orbit.LensAt(2.).Project(xyz);
+    ASSERT_TRUE(cv::Rect({}, image.size()).contains(uv));
+    EXPECT_EQ(image.at<cv::Vec3b>(uv), color);
+  }
+  image = source.clone();
+  orbit.Render(image, depth, paint, scene.hallway, 8., wall);
+  EXPECT_EQ(cv::norm(image, cv::NORM_INF), 0);
+}
+
+TEST_F(OrbitTest, CarriesTheFinishedPixelsAboveAndBelowTheDesks)
+{
+  for (const double height : {-.45, .25})
+  {
+    source.setTo(0);
+    depth.setTo(0);
+    const auto xyz = scene.hallway * (desks[1].translation() + cv::Vec3d(.25, .1, height));
+    const cv::Point uv = lens.Project(xyz);
+    ASSERT_TRUE(cv::Rect({}, source.size()).contains(uv));
+    const cv::Vec3b color(7, 11, 251);
+    source.at<cv::Vec3b>(uv) = color;
+    depth.at<uint16_t>(uv) = cvRound(1000 * xyz[2]);
+    HallwayOrbit orbit(scene.hallway, desks, lens);
+    const auto point = scene.hallway.inv() *
+                       (lens.k.inv() * cv::Vec3d(uv.x, uv.y, 1) * (.001 * depth.at<uint16_t>(uv)));
+    const cv::Point target = orbit.LensAt(8.).Project(orbit.View(8.) * point);
+    ASSERT_TRUE(cv::Rect({}, source.size()).contains(target));
+    ASSERT_GT(cv::norm(target - uv), 3);
+    auto image = source.clone();
+    orbit.Render(image, depth, paint, scene.hallway, 8., wall);
+    EXPECT_EQ(image.at<cv::Vec3b>(target), color);
+    EXPECT_NE(image.at<cv::Vec3b>(uv), color);
+  }
+}
+
+TEST_F(OrbitTest, ScreenRimSkipsHolesAndCloserSurfaces)
+{
+  // Use an almost stationary view so the test can probe all four edges
+  const cv::Rect body(900, 500, 120, 80), hole(940, 530, 22, 18);
+  const cv::Vec3b yellow(15, 180, 240), turquoise(208, 224, 64), foreground(49, 27, 9);
+  source(body).setTo(yellow);
+  paint.mm(body).setTo(2500);
+  paint.surface(body).setTo(HudDepth::Boxcar);
+  source(hole).setTo(0);
+  paint.mm(hole).setTo(0);
+  paint.surface(hole).setTo(HudDepth::Scene);
+
+  // A nearby object covers the left rim. Same-colored paint beyond the
+  // right rim has no boxcar flag and must remain unoutlined.
+  const cv::Rect obstacle(880, 520, 20, 40), other(1040, 500, 35, 80);
+  source(obstacle).setTo(foreground);
+  depth(obstacle).setTo(1200);
+  source(other).setTo(yellow);
+  paint.mm(other).setTo(2500);
+  HallwayOrbit orbit(scene.hallway, desks, lens);
+  orbit.Render(source, depth, paint, scene.hallway, .001, wall);
+
+  cv::Mat rim;
+  cv::inRange(source, turquoise, turquoise, rim);
+  ASSERT_GT(cv::countNonZero(rim), 0);
+  EXPECT_EQ(cv::countNonZero(rim(hole)), 0);
+  EXPECT_EQ(cv::countNonZero(rim.colRange(1030, source.cols)), 0);
+  EXPECT_EQ(source.at<cv::Vec3b>(540, 897), foreground);
+  EXPECT_EQ(source.at<cv::Vec3b>(540, 920), yellow);
+  EXPECT_EQ(cv::countNonZero(rim.row(540)), 4);
+  EXPECT_EQ(cv::countNonZero(rim.row(510)), 8);
+  EXPECT_EQ(cv::countNonZero(rim.col(930)), 8);
+}
+
+TEST_F(OrbitTest, RimStaysWithinFourScreenPixelsOfTheRotatedCar)
+{
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.boxcar = Distribution(scene.world * scene.Pose(.7), cv::Matx33d::zeros(), 0);
+  Overlay renderer(Overlay::View::Hallway);
+  const cv::Scalar turquoise(208, 224, 64);
+  const auto brush = cv::getStructuringElement(cv::MORPH_ELLIPSE, {9, 9});
+  for (double t : {2., 4., 6., 8., 10., 12., 14.})
+  {
+    SCOPED_TRACE(t);
+    auto background = source.clone();
+    reply.boxcar_valid = false;
+    renderer.Draw(background, &reply, nullptr, t, {}, depth, desks, {}, t);
+    auto image = source.clone();
+    reply.boxcar_valid = true;
+    renderer.Draw(image, &reply, nullptr, t, {}, depth, desks, {}, t);
+
+    // Recover body pixels independently from the same view without the car
+    cv::Mat rim, difference, unchanged, nearby;
+    cv::inRange(image, turquoise, turquoise, rim);
+    ASSERT_GT(cv::countNonZero(rim), 0);
+    cv::absdiff(image, background, difference);
+    cv::inRange(difference, cv::Scalar(), cv::Scalar(), unchanged);
+    cv::dilate(~(unchanged | rim), nearby, brush);
+    EXPECT_EQ(cv::countNonZero(rim & ~nearby), 0);
+  }
+}
+
+TEST_F(OrbitTest, ReprojectsTheCurrentTrainAtTheSameOrbitAngle)
+{
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.boxcar_valid = true;
+  reply.boxcar = Distribution(scene.world * scene.Pose(.7), cv::Matx33d::zeros(), 0);
+  Overlay renderer(Overlay::View::Hallway);
+  const auto rim = [](const cv::Mat& pixels)
+  {
+    cv::Mat mask;
+    const cv::Scalar color(208, 224, 64);
+    cv::inRange(pixels, color, color, mask);
+    return cv::countNonZero(mask);
+  };
+  // No Kinect returns. Only the depths of the visible paint are available.
+  renderer.Draw(source, &reply, nullptr, 0., {}, depth, desks, {}, 0.);
+  EXPECT_GT(rim(source), 0);
+  cv::Mat image = cv::Mat::zeros(source.size(), source.type());
+  renderer.Draw(image, &reply, nullptr, 8., {}, depth, desks, {}, 8.);
+  EXPECT_GT(rim(image), 0);
+  auto earlier = image.clone();
+  image.setTo(0);
+  reply.boxcar = Distribution(scene.world * scene.Pose(1.4), cv::Matx33d::zeros(), 0);
+  renderer.Draw(image, &reply, nullptr, 8.1, {}, depth, desks, {}, 8.);
+  EXPECT_GT(rim(image), 0);
+  EXPECT_GT(cv::norm(image, earlier, cv::NORM_INF), 0);
+  image.setTo(0);
+  reply.boxcar_valid = false;
+  renderer.Draw(image, &reply, nullptr, 8.2, {}, depth, desks, {}, 8.);
+  EXPECT_EQ(rim(image), 0);
+}
+
+TEST_F(OrbitTest, PersonEnteringMidTurnMovesWithLiveDepthAndLeavesNoGhost)
+{
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  Overlay renderer(Overlay::View::Hallway);
+  auto image = source.clone();
+  renderer.Draw(image, &reply, nullptr, 0., {}, depth, desks, {}, 0.);
+  const HallwayOrbit orbit(scene.hallway, desks, lens);
+  const auto xyz = scene.hallway * (desks[1].translation() + cv::Vec3d(.1, .45, .35));
+  const cv::Point left = lens.Project(xyz);
+  const int mm = cvRound(xyz[2] * 1000);
+  const cv::Vec3b personColor(11, 70, 193), joint(0, 138, 255);
+  auto target = [&](cv::Point uv)
+  {
+    const auto point =
+        scene.hallway.inv() * (lens.k.inv() * cv::Vec3d(uv.x, uv.y, 1) * (.001 * mm));
+    return cv::Point(orbit.LensAt(8.).Project(orbit.View(8.) * point));
+  };
+  const cv::Point right = left + cv::Point(60, 0);
+  const cv::Point torso = left + cv::Point(25, 25);
+  for (const auto uv : {left, right, torso})
+  {
+    ASSERT_TRUE(cv::Rect({}, source.size()).contains(uv));
+    ASSERT_TRUE(cv::Rect({}, source.size()).contains(target(uv)));
+  }
+  ASSERT_GT(cv::norm(left - target(left)), 10);
+
+  // The second shoulder falls in a sensor hole. Its stroke should stay
+  // with the person, even when this frame has no new scene registration.
+  std::array<OASIS::POSE::Person, 1> people;
+  auto& body = people[0].body;
+  body.resize(33, {-1, -1, 0});
+  body[11] = {left.x / 1919.f, left.y / 1079.f, 0};
+  body[12] = {right.x / 1919.f, right.y / 1079.f, 0};
+  image.setTo(0);
+  depth(cv::Rect(left.x - 5, left.y - 5, 11, 11)).setTo(mm);
+  depth.at<uint16_t>(torso) = mm;
+  image.at<cv::Vec3b>(torso) = personColor;
+  renderer.Draw(image, nullptr, nullptr, 8., {}, depth, {}, {}, 8., people);
+  EXPECT_EQ(image.at<cv::Vec3b>(target(torso)), personColor);
+  EXPECT_EQ(image.at<cv::Vec3b>(target(left)), joint);
+  EXPECT_EQ(image.at<cv::Vec3b>(target(right)), joint);
+  EXPECT_NE(image.at<cv::Vec3b>(left), joint);
+
+  image.setTo(0);
+  depth.setTo(0);
+  renderer.Draw(image, &reply, nullptr, 8.1, {}, depth, desks, {}, 8.);
+  EXPECT_NE(image.at<cv::Vec3b>(target(torso)), personColor);
+  EXPECT_NE(image.at<cv::Vec3b>(target(left)), joint);
+}
+
+TEST_F(OrbitTest, RelativeJointDepthMovesAWristEvenBeyondKinectCoverage)
+{
+  HallwayOrbit orbit(scene.hallway, desks, lens);
+  std::array<OASIS::POSE::Person, 1> people;
+  auto& person = people.front();
+  person.body.resize(33, {-1, -1, 0});
+  auto& wrist = person.body[15];
+  wrist = {.52f, .43f, 0};
+  // Independent hand Z must align its root to the body wrist
+  person.leftHand.resize(21, {-1, -1, 0});
+  person.leftHand[0] = {wrist.x, wrist.y, .05f};
+  person.leftHand[1] = {wrist.x + .025f, wrist.y, .03f};
+
+  cv::Vec3d center{};
+  for (const auto& desk : desks)
+    center += desk.translation() / 3.;
+  const double anchor = (scene.hallway * center)[2];
+  auto target = [&](double x, double relativeZ)
+  {
+    const auto ray = lens.k.inv() * cv::Vec3d(x * 1919, wrist.y * 1079, 1);
+    const auto xyz = ray * (anchor * (1 + relativeZ * 1920 / lens.k(0, 0)));
+    return cv::Point(orbit.LensAt(4.).Project(orbit.View(4.) * (scene.hallway.inv() * xyz)));
+  };
+  // The hand stroke starts at the wrist and the finger ends in a joint
+  const cv::Vec3b stroke(255, 238, 80), orange(0, 138, 255);
+  const auto initial = target(wrist.x, 0);
+  ASSERT_TRUE(cv::Rect({}, source.size()).contains(initial));
+  orbit.Render(source, depth, paint, scene.hallway, 4., wall, people);
+  EXPECT_EQ(source.at<cv::Vec3b>(initial), stroke);
+
+  // A sliver of distant background near the wrist must not pull the
+  // entire body away from the estimated plane as the sensor flickers.
+  const int x = cvRound(wrist.x * 1919), y = cvRound(wrist.y * 1079);
+  depth(cv::Rect(x - 2, y - 2, 5, 5)).setTo(3500);
+  source.setTo(0);
+  orbit.Render(source, depth, paint, scene.hallway, 4., wall, people);
+  EXPECT_EQ(source.at<cv::Vec3b>(initial), stroke);
+  depth.setTo(0);
+
+  // Hold X, Y and camera fixed. Only MediaPipe depth changes.
+  wrist.z = -.08f;
+  const auto moved = target(wrist.x, wrist.z);
+  const auto finger = target(person.leftHand[1].x, wrist.z - .02);
+  for (const auto uv : {moved, finger})
+    ASSERT_TRUE(cv::Rect({}, source.size()).contains(uv));
+  ASSERT_GT(cv::norm(moved - initial), 20);
+  source.setTo(0);
+  orbit.Render(source, depth, paint, scene.hallway, 4., wall, people);
+  EXPECT_EQ(source.at<cv::Vec3b>(initial), cv::Vec3b());
+  EXPECT_EQ(source.at<cv::Vec3b>(moved), stroke);
+  EXPECT_EQ(source.at<cv::Vec3b>(finger), orange);
+}
+
+TEST_F(OrbitTest, IgnoresSensorSpikesAndEmptyPixels)
+{
+  source.setTo(cv::Scalar(8, 9, 10));
+  depth.at<uint16_t>(500, 900) = 100;
+  depth.at<uint16_t>(500, 1100) = 10000;
+  HallwayOrbit orbit(scene.hallway, desks, lens);
+  orbit.Render(source, depth, paint, scene.hallway, .1, wall);
+  EXPECT_EQ(cv::norm(source, cv::NORM_INF), 0);
+}
+
+TEST_F(OrbitTest, BackRejectsMeasuredInkAndReturnsToUnmodifiedLiveRegistration)
+{
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  const auto original = reply.hallway;
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  auto& tag = tags.detections.emplace_back();
+  tag.id = 5;
+  tag.family = "tag36h11";
+  const auto camera = scene.hallway * scene.world.inv();
+  for (int j = 0; j < 4; ++j)
+  {
+    const auto uv = lens.Project(camera * cv::Vec3d(scene.hallwayTags.ptr<double>(4 * tag.id + j)));
+    tag.corners[j].x = uv.x + .5;
+    tag.corners[j].y = uv.y + .5;
+  }
+  Overlay renderer(Overlay::View::Hallway);
+  cv::Mat live(1080, 1920, CV_8UC3, cv::Scalar::all(90));
+  auto before = live.clone();
+  renderer.Draw(before, &reply, &tags, 0., {}, depth, desks);
+  auto image = live.clone();
+  renderer.Draw(image, &reply, &tags, 1., {}, depth, desks, {}, 0.);
+  EXPECT_EQ(cv::norm(before, image, cv::NORM_INF), 0);
+  ASSERT_TRUE(renderer.Orbiting());
+  // A missing scene must not flash back to the source camera mid-turn
+  image = live.clone();
+  renderer.Draw(image, nullptr, &tags, 8., {}, {}, desks, {}, 8.);
+  EXPECT_EQ(cv::norm(image.rowRange(0, 480), cv::NORM_INF), 0);
+  EXPECT_GT(cv::norm(image, cv::NORM_INF), 100);
+  auto changed = live.clone();
+  reply.boxcar_valid = true;
+  reply.boxcar = Distribution(scene.world * scene.Pose(.7), cv::Matx33d::zeros(), 0);
+  renderer.Draw(changed, &reply, nullptr, 9., {}, depth, desks, {}, 8.);
+  EXPECT_GT(cv::norm(image, changed, cv::NORM_INF), 0);
+  reply.boxcar_valid = false;
+  auto after = live.clone();
+  renderer.Draw(after, &reply, &tags, 16., {}, depth, desks, {}, 16.);
+  EXPECT_FALSE(renderer.Orbiting());
+  EXPECT_EQ(cv::norm(before, after, cv::NORM_INF), 0);
+  EXPECT_EQ(original, reply.hallway);
+}
+} // namespace

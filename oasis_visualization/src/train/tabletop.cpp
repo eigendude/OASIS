@@ -25,10 +25,6 @@ constexpr float HALF_WIDTH = .720725f / 2;
 // Clear the measured desktop scatter while retaining the 19.2 mm rails
 constexpr float MIN_HEIGHT = .012f;
 
-// The rectified wall returns reach Y = -40 mm in the J1 survey, inside
-// the rear edges of the two desks nearest Station at grazing incidence.
-constexpr float WALL_Y = -.040f;
-
 // Group adjacent Kinect samples in 8 px cells on the HD grid. Require
 // some part of a group within 25 cm of its support, so a tall object can
 // extend above the back edge without also selecting the overhead display.
@@ -43,7 +39,7 @@ constexpr uint8_t OBJECT = 2;
 
 // Classify missing pixels from real measurements only. Search by image
 // distance and break ties in favor of the smaller optical Z in mm.
-bool NearestObject(const cv::Mat& samples, const cv::Mat& depth, int x, int y)
+uint16_t NearestObject(const cv::Mat& samples, const cv::Mat& depth, int x, int y)
 {
   static const auto offsets = []
   {
@@ -78,7 +74,7 @@ bool NearestObject(const cv::Mat& samples, const cv::Mat& depth, int x, int y)
       object = sample == OBJECT;
     }
   }
-  return object;
+  return object ? nearest : 0;
 }
 } // namespace
 
@@ -86,7 +82,8 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
                      const cv::Mat& depthMm,
                      const cv::Affine3d& fromJ1,
                      const Lens& lens,
-                     std::span<const cv::Affine3d> desks)
+                     std::span<const cv::Affine3d> desks,
+                     cv::Mat* objectMm)
 {
   if (desks.empty() || depthMm.type() != CV_16U || depthMm.size() != viridis.size())
     return {};
@@ -103,34 +100,39 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
   cv::Mat samples = cv::Mat::zeros(depthMm.size(), CV_8U);
   cv::Mat cells =
       cv::Mat::zeros((samples.rows + CELL - 1) / CELL, (samples.cols + CELL - 1) / CELL, CV_8U);
-  for (int y = 0; y < samples.rows; ++y)
+  // Give each worker whole cell rows so group flags have one writer
+  auto classify = [&](const cv::Range& rows)
   {
-    const auto* depth = depthMm.ptr<uint16_t>(y);
-    const auto* bgr = viridis.ptr<cv::Vec3b>(y);
-    auto* sample = samples.ptr<uint8_t>(y);
-    auto* cell = cells.ptr<uint8_t>(y / CELL);
-    const cv::Vec3f start = rays * cv::Vec3f(0, y, 1);
-    const cv::Vec3f step(rays(0, 0), rays(1, 0), rays(2, 0));
-    for (int x = 0; x < samples.cols; ++x)
+    for (int y = rows.start * CELL; y < std::min(rows.end * CELL, samples.rows); ++y)
     {
-      if (!depth[x] || bgr[x] == cv::Vec3b())
-        continue;
-      sample[x] = BACKGROUND;
-      const auto world = origin + (start + step * x) * depth[x];
-      if (world[1] <= WALL_Y)
-        continue;
-      for (const auto& desk : local)
+      const auto* depth = depthMm.ptr<uint16_t>(y);
+      const auto* bgr = viridis.ptr<cv::Vec3b>(y);
+      auto* sample = samples.ptr<uint8_t>(y);
+      auto* cell = cells.ptr<uint8_t>(y / CELL);
+      const cv::Vec3f start = rays * cv::Vec3f(0, y, 1);
+      const cv::Vec3f step(rays(0, 0), rays(1, 0), rays(2, 0));
+      for (int x = 0; x < samples.cols; ++x)
       {
-        const auto p = desk * world;
-        if (std::abs(p[0]) > HALF_LENGTH || std::abs(p[1]) > HALF_WIDTH || p[2] <= MIN_HEIGHT)
+        if (!depth[x] || bgr[x] == cv::Vec3b())
           continue;
-        sample[x] = OBJECT;
-        // Nonzero cells touch an object, 2 also marks a possible base
-        cell[x / CELL] |= p[2] <= SUPPORT_HEIGHT ? 2 : 1;
-        break;
+        sample[x] = BACKGROUND;
+        const auto world = origin + (start + step * x) * depth[x];
+        if (world[1] <= WALL_Y)
+          continue;
+        for (const auto& desk : local)
+        {
+          const auto p = desk * world;
+          if (std::abs(p[0]) > HALF_LENGTH || std::abs(p[1]) > HALF_WIDTH || p[2] <= MIN_HEIGHT)
+            continue;
+          sample[x] = OBJECT;
+          // Nonzero cells touch an object, 2 also marks a possible base
+          cell[x / CELL] |= p[2] <= SUPPORT_HEIGHT ? 2 : 1;
+          break;
+        }
       }
     }
-  }
+  };
+  cv::parallel_for_(cv::Range(0, cells.rows), classify);
 
   cv::Mat groups;
   const int count = cv::connectedComponents(cells, groups);
@@ -155,6 +157,10 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
   cv::Mat mask;
   const int width = 2 * RADIUS + 1;
   cv::dilate(samples, mask, cv::getStructuringElement(cv::MORPH_RECT, {width, width}));
+  // A filled color pixel travels with its supporting sample during an
+  // orbit. It never becomes a measurement for foreground clipping.
+  if (objectMm)
+    *objectMm = cv::Mat::zeros(depthMm.size(), CV_16U);
   // Rows share only the immutable source measurements
   cv::parallel_for_(cv::Range(0, mask.rows),
                     [&](const cv::Range& rows)
@@ -165,11 +171,14 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
                         const auto* sample = samples.ptr<uint8_t>(y);
                         for (int x = 0; x < mask.cols; ++x)
                         {
-                          const bool object =
-                              out[x] == OBJECT &&
-                              (sample[x] == OBJECT ||
-                               (!sample[x] && NearestObject(samples, depthMm, x, y)));
-                          out[x] = object ? 255 : 0;
+                          uint16_t z = 0;
+                          if (sample[x] == OBJECT)
+                            z = depthMm.at<uint16_t>(y, x);
+                          else if (!sample[x] && out[x] == OBJECT)
+                            z = NearestObject(samples, depthMm, x, y);
+                          if (objectMm)
+                            objectMm->at<uint16_t>(y, x) = z;
+                          out[x] = z ? 255 : 0;
                         }
                       }
                     });
