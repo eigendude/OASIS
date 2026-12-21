@@ -242,7 +242,8 @@ void HallwayOrbit::Render(cv::Mat& image,
                           double elapsed,
                           const cv::Affine3d& boardInJ1,
                           std::span<const POSE::Person> people,
-                          const Display& display)
+                          const Display& display,
+                          std::span<const TagCorners> tags)
 {
   if (elapsed <= 0 || elapsed >= DURATION)
     return;
@@ -371,6 +372,7 @@ void HallwayOrbit::Render(cv::Mat& image,
   for (const auto& row : carRows)
     body |= row;
   DrawBoxcarRim(image, m_nearest, body);
+  DrawOrbitTags(image, tags, view, lens, m_nearest);
 
   const PoseProjection pose{depthMm,
                             rays,

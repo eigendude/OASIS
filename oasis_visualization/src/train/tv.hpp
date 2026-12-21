@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <optional>
 #include <span>
@@ -21,10 +22,16 @@ namespace OASIS::TRAIN
 constexpr double TV_WIDTH = 1.107;
 constexpr double TV_HEIGHT = TV_WIDTH * 9 / 16;
 
+// The sheet taped to the swivel TV moves independently of fixed prints
+inline constexpr int TV_TAG = 7;
+
+// Four measured ink corners in J1 metres, in detector order
+std::array<cv::Vec3d, 4> TvTagCorners(const cv::Affine3d& panel);
+
 // Coordinates at the display centre. X right, Y up, Z towards the viewer.
 struct Display
 {
-  cv::Affine3d inJ1; // Metres, updated independently of the camera survey
+  std::optional<cv::Affine3d> inJ1; // Retained even when video stops
   cv::Mat bgr; // Latest decoded screen with row zero at the top
 };
 

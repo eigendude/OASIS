@@ -79,6 +79,31 @@ inline std::optional<cv::Affine3d> ReadPose(const geometry_msgs::msg::Pose& pose
   return result;
 }
 
+// The landmark publisher replaces all ten tag36h11 poses in one revision
+using TagPoses = std::array<cv::Affine3d, 10>;
+
+inline std::optional<TagPoses> ReadTags(const Map& map)
+{
+  if (map.header.frame_id != "J1")
+    return {};
+  TagPoses result;
+  std::array<bool, 10> seen{};
+  for (const auto& entry : map.entries)
+  {
+    const auto id = static_cast<size_t>(entry.id);
+    if (!entry.initialized || entry.family != "tag36h11" || id >= result.size())
+      continue;
+    const auto pose = ReadPose(entry.pose.pose);
+    if (!pose || seen[id])
+      return {};
+    result[id] = *pose;
+    seen[id] = true;
+  }
+  if (std::find(seen.begin(), seen.end(), false) != seen.end())
+    return {};
+  return result;
+}
+
 inline std::optional<DeskPoses> ReadDesks(const DeskMap& map)
 {
   DeskPoses result;

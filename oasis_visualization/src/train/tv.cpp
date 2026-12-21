@@ -252,6 +252,15 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
   return DisplayFix{pose * correction, rms, Median(distances), samples, shift};
 }
 
+std::array<cv::Vec3d, 4> TvTagCorners(const cv::Affine3d& panel)
+{
+  // Metres from screen centre, bottom left first. The Falcon grid and
+  // Hallway silhouette at two swivel angles constrain the 151 mm print.
+  // Keep the small differential curl of the four corners below the tape.
+  return {panel * cv::Vec3d(.244, -.512, -.008), panel * cv::Vec3d(.395, -.509, -.016),
+          panel * cv::Vec3d(.392, -.358, -.020), panel * cv::Vec3d(.242, -.361, -.019)};
+}
+
 void DrawDisplay(cv::Mat& image,
                  const Display& display,
                  const cv::Matx33d& k,
@@ -260,16 +269,15 @@ void DrawDisplay(cv::Mat& image,
                  std::span<uint64_t> orbit)
 {
   const auto& texture = display.bgr;
-  if (texture.empty() || texture.type() != CV_8UC3 ||
+  if (!display.inJ1 || texture.empty() || texture.type() != CV_8UC3 ||
       (!orbit.empty() && orbit.size() != image.total()) ||
       (!depthMm.empty() && (depthMm.type() != CV_16U || depthMm.size() != image.size())))
     return;
-  const auto panel = fromJ1 * display.inJ1;
+  const auto panel = fromJ1 * *display.inJ1;
   auto plane = panel.rotation();
   for (int i = 0; i < 3; ++i)
     plane(i, 2) = panel.translation()[i];
   // The inverse homography yields (local X / Z, local Y / Z, 1 / Z).
-  // Keep the same UV axes on both sides, even when the normal points away.
   const auto h = k * plane;
   cv::Matx33d inverse;
   if (!cv::invert(h, inverse))
@@ -289,7 +297,11 @@ void DrawDisplay(cv::Mat& image,
   bounds &= frame;
   if (bounds.empty())
     return;
-  const double sx = texture.cols / TV_WIDTH, sy = texture.rows / TV_HEIGHT;
+  // The panel's positive Z points towards the front viewer. Reverse only
+  // texture X for a rear viewer so text still reads left to right.
+  const bool rear = panel.inv().translation()[2] < 0;
+  const double sx = (rear ? -1. : 1.) * texture.cols / TV_WIDTH;
+  const double sy = texture.rows / TV_HEIGHT;
   const cv::Matx33d uv(sx, 0, (texture.cols - 1) / 2., 0, -sy, (texture.rows - 1) / 2., 0, 0, 1);
   const cv::Matx33d offset(1, 0, bounds.x, 0, 1, bounds.y, 0, 0, 1);
   cv::Mat patch;

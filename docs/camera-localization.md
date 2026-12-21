@@ -106,6 +106,24 @@ the new edge into a fresh Hallway frame and compare its horizontal
 position with the front of the side strip across rows. The service
 requires two consistent fits before publishing.
 
+### Paper below the swivel TV
+
+ID 7 hangs from tape on the front of the Vizio. Its ink centre is about
+319 mm right of the screen centre and 124 mm below the active area.
+Hallway transforms [four measured corners](../oasis_visualization/src/train/tv.cpp)
+from screen coordinates to J1 for both the live view and the orbit. These
+offsets approximate the curl seen in two swivel positions. A new locate
+moves the print even if the video feed stops. If the tape moves or the
+paper bends further, remeasure the corners against Falcon's screen grid
+and the edge of the paper in Hallway colour.
+
+The tag-7 entry in `/oasis/world/apriltags` is a survey reference. Hallway
+uses it for drawing only until a TV pose arrives. Falcon draws the print
+only on the exposure where it detects the ink. Both cameras exclude it
+from pose estimates and confirmation. Use fixed prints when checking
+RGB alignment and compare registered depth at several distances before
+changing Kinect calibration.
+
 ### Updating a moved landmark
 
 After measuring a new pose, set the corresponding double-array parameter

@@ -31,6 +31,9 @@ constexpr int FOREGROUND_MARGIN_MM = 90;
 // Mask of registered foreground pixels, both input depths in uint16 mm
 cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm);
 
+// Optical depth allowance for a wall print or its label, in millimetres
+double PrintMarginMm(double mm);
+
 // Foreground mask in the print's bounding box. Corners are full-frame
 // pixels in matching order with the four optical depths in metres.
 cv::Mat PrintForeground(const cv::Mat& depthMm,

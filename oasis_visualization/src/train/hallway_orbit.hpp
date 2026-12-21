@@ -9,6 +9,7 @@
 #pragma once
 
 #include "depth_mesh.hpp"
+#include "hallway_tags.hpp"
 #include "pose/pose_overlay.hpp"
 #include "tv.hpp"
 
@@ -51,7 +52,8 @@ public:
               double elapsed,
               const cv::Affine3d& boardInJ1,
               std::span<const POSE::Person> people = {},
-              const Display& display = {});
+              const Display& display = {},
+              std::span<const TagCorners> tags = {});
 
 private:
   cv::Affine3d m_home;

@@ -74,11 +74,25 @@ widens the lens during the pass. Both return to the live framing.
 For every camera exposure the renderer composes the live HUD and
 reprojects its surfaces into the orbiting view. Depth colors
 and objects above and below the desks follow the current Kinect readings.
-The desk, track, train, board and label pixels use the depths that drew
+The desk, track, train and board pixels use the depths that drew
 them. The camera path stays fixed for the turn while the scene updates
-on every frame. The wall and its markings disappear from behind. Areas
+on every frame. The wall and checkerboard disappear from behind. Areas
 hidden from the Kinect have no pixels to show, so gaps can appear at
 side and rear angles.
+
+Hallway draws all ten mapped AprilTags that project into the view, even
+before the first detection of an individual print. The installed survey
+supplies the initial corners. Updates from
+[`/oasis/world/apriltags`](../../docs/camera-localization.md#map-topics)
+and the desk map take effect together at matching J1 revision stamps.
+During a turn the renderer projects the calibrated corners directly into
+the virtual camera, including prints outside the Kinect image. It clips
+the pattern against foreground in that view and draws the payload
+left to right on both sides. Labels stay upright at a fixed pixel size
+and move above or below nearby prints to keep them separate.
+[ID 7](../../docs/camera-localization.md#paper-below-the-swivel-tv) follows
+the retained TV pose. Its numeral sits below the print when space permits
+so that the lower edge of the screen leaves the full digit visible.
 
 The turquoise boxcar outline stays four screen pixels wide. During a
 turn, each projected pixel retains the identity of its nearest surface.
@@ -108,8 +122,8 @@ the rate at 20 fps. There is no software capture fallback.
 Cinder subscribes through the H.265 image transport with VAAPI decoding.
 The CPU renderer receives BGR pixels and uses the
 [TV pose in J1](../../docs/camera-localization.md#swivel-tv) to map them
-directly into the current view. It keeps the same texture axes on both
-sides. Text reads backwards from behind and the panel narrows to a line
-when viewed edge-on. The screen participates in the destination depth
+directly into the current view. It reverses the horizontal texture axis
+on the rear face to keep text reading left to right. The panel narrows
+to a line when viewed edge-on. The screen participates in the destination depth
 test independently of the wall. It disappears after 750 ms without a
 fresh frame. A saved pose alone never supplies pixels.
