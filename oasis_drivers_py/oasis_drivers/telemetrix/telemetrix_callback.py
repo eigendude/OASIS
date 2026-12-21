@@ -85,6 +85,7 @@ class TelemetrixCallback:
         stack_size: int,
         free_ram: int,
         free_heap: int,
+        cpu_percent: Optional[int],
     ) -> None:
         pass
 

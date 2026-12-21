@@ -992,7 +992,10 @@ class TelemetrixBridge:
         except IndexError:
             return
 
-        # Dispatch callback
+        # Uno reports append CPU after free_heap. Older boards omit it.
+        cpu_percent: Optional[int] = (
+            data[3] if len(data) == 4 and 0 <= data[3] <= 100 else None
+        )
         self._callback.on_memory_data(
             total_ram,
             static_data_size,
@@ -1000,6 +1003,7 @@ class TelemetrixBridge:
             stack_size,
             free_ram,
             free_heap,
+            cpu_percent,
         )
 
     async def _on_string_data(self, data: List[int]) -> None:

@@ -10,8 +10,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <string_view>
 #include <vector>
 
+#include <avr_adc.h>
 #include <avr_ioport.h>
 #include <avr_uart.h>
 #include <sim_avr.h>
@@ -25,6 +27,7 @@ avr_t* chip;
 avr_irq_t* rx;
 uint64_t rises = 0;
 uint64_t lastRise = 0;
+uint16_t lowWater = 0x900;
 bool high = false;
 bool reverse = false;
 std::vector<uint8_t> bytes;
@@ -65,6 +68,9 @@ void Run(uint32_t us)
   while (chip->cycle < end)
   {
     const int state = avr_run(chip);
+    const uint16_t sp = chip->data[0x5d] | (chip->data[0x5e] << 8);
+    if (sp >= 0x100 && sp < lowWater)
+      lowWater = sp;
     Require(state != cpu_Crashed && state != cpu_Done, "MCU running");
   }
 }
@@ -78,6 +84,89 @@ void Send(std::initializer_list<uint8_t> frame)
     Run(125);
   }
   Run(4000);
+}
+
+// Sample full 100 ms reports after the first, possibly partial window
+int PulseLoad()
+{
+  Run(150000);
+  bytes.clear();
+  // The ATmega328P drives D3 with the Timer2 channel B compare register
+  constexpr uint16_t OCR2B = 0xb4;
+  int low = 255;
+  int peak = 0;
+  int rising = 0;
+  int falling = 0;
+  int previous = chip->data[OCR2B];
+  // Count the crossings of the 55% midpoint over a complete 1.8 s pulse
+  constexpr int midpoint = 140;
+  for (int i = 0; i < 180; ++i)
+  {
+    Run(10000);
+    const int duty = chip->data[OCR2B];
+    if (previous < midpoint && duty >= midpoint)
+      ++rising;
+    if (previous >= midpoint && duty < midpoint)
+      ++falling;
+    previous = duty;
+    if (duty < low)
+      low = duty;
+    if (duty > peak)
+      peak = duty;
+  }
+  Require(rising == 1 && falling == 1, "one idle LED cycle in 1.8 seconds");
+  Require(low <= 27 && low >= 24 && peak >= 253, "idle LED reaches both brightness limits");
+  int total = 0;
+  int reports = 0;
+  for (size_t i = 0; i + 21 <= bytes.size(); ++i)
+  {
+    if (bytes[i] != 20 || bytes[i + 1] != 21)
+      continue;
+    Require(bytes[i + 20] <= 100, "valid CPU estimate");
+    total += bytes[i + 20];
+    ++reports;
+    i += 20;
+  }
+  Require(reports >= 17, "sustained LED telemetry");
+  return (total + reports / 2) / reports;
+}
+
+void CheckEngineer()
+{
+  Send({1, 17});
+  Send({5, 55, 0, 0, 0, 100});
+  Run(150000);
+  Require(bytes.size() == 42 && bytes[20] == 255 && bytes[41] <= 100,
+          "warm up before publishing the first CPU estimate");
+  // Attach the D3 thruster and start its idle pulse
+  Send({8, 67, 2, 0, 0, 0, 1, 0, 3});
+  Send({5, 68, 2, 0, 11, 0});
+  const int before = PulseLoad();
+  // The bridge replays the reporting interval on a retained Uno
+  Send({5, 55, 0, 0, 0, 100});
+  const int after = PulseLoad();
+  std::printf("Idle pulse CPU before and after replay: %d%% and %d%%\n", before, after);
+  Require(std::abs(before - after) <= 2, "replay preserves load within two percentage points");
+  Require(before > 0 && before < 20, "idle pulse uses less than one fifth of polling capacity");
+
+  // At the endpoints analogWrite disconnects OC2B and drives PORTD directly
+  constexpr uint16_t TCCR2A = 0xb0;
+  constexpr uint16_t PORTD = 0x2b;
+  constexpr uint8_t COM2B1 = 1 << 5;
+  constexpr uint8_t D3 = 1 << 3;
+  Send({5, 68, 2, 0, 12, 0});
+  Require(!(chip->data[TCCR2A] & COM2B1) && (chip->data[PORTD] & D3), "moving LED full");
+  Send({5, 68, 2, 0, 10, 0});
+  Require(!(chip->data[TCCR2A] & COM2B1) && !(chip->data[PORTD] & D3), "disabled LED off");
+
+  // Resume reporting only after the pulse is running
+  Send({5, 55, 0, 0, 0, 0});
+  Send({5, 68, 2, 0, 11, 0});
+  bytes.clear();
+  Run(250000);
+  Require(bytes.empty(), "disabled reports stay silent");
+  Send({5, 55, 0, 0, 0, 100});
+  Require(std::abs(PulseLoad() - before) <= 2, "reporting pause retains the unloaded baseline");
 }
 
 void Quiet(const char* test)
@@ -102,7 +191,7 @@ void Start()
 
 int main(int argc, char** argv)
 {
-  Require(argc == 2, "expected conductor HEX path");
+  Require(argc == 2 || argc == 3, "expected Uno HEX path and optional profile");
   uint32_t size = 0, base = 0;
   auto* code = read_ihex_file(argv[1], &size, &base);
   Require(code && !base && size && size <= 32256, "Uno application image");
@@ -111,6 +200,9 @@ int main(int argc, char** argv)
   chip->frequency = CYCLES_MS * 1000;
   avr_loadcode(chip, code, size, base);
   free(code);
+  // Capture binary UART packets without echoing them to the test log
+  uint32_t flags = 0;
+  avr_ioctl(chip, AVR_IOCTL_UART_SET_FLAGS('0'), &flags);
   rx = avr_io_getirq(chip, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_INPUT);
   avr_irq_register_notify(avr_io_getirq(chip, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_OUTPUT), Tx,
                           nullptr);
@@ -118,6 +210,12 @@ int main(int argc, char** argv)
     avr_irq_register_notify(avr_io_getirq(chip, AVR_IOCTL_IOPORT_GETIRQ('D'), pin), Pin, nullptr);
 
   Run(100000);
+  if (argc == 3 && std::string_view(argv[2]) == "engineer")
+  {
+    CheckEngineer();
+    avr_terminate(chip);
+    return 0;
+  }
   Send({3, 1, 5, 1});
   Send({3, 1, 4, 1});
   Require(!rises && !high && !reverse, "startup pins");
@@ -153,6 +251,17 @@ int main(int argc, char** argv)
   Start();
   Send({4, 3, 5, 0, 0});
   Require(!high, "final zero");
+  for (uint8_t duty : {1, 254, 255})
+  {
+    Send({4, 3, 5, 0, 0});
+    const auto initial = rises;
+    Send({4, 3, 5, 0, duty});
+    Require(rises > initial && (duty != 255 || high), "endpoint active");
+    Run(230000);
+    Require(duty != 255 || high, "constant HIGH active before timeout");
+    Run(30000);
+    Quiet("endpoint expiry and fresh-zero interlock");
+  }
   Start();
   avr_reset(chip);
   Run(100000);

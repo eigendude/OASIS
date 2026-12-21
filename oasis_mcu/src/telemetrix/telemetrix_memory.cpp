@@ -21,17 +21,15 @@ using namespace OASIS;
 
 void TelemetrixMemory::ScanMemory()
 {
-  if (m_reportIntervalMs == 0)
-  {
-    // Memory reporting is disabled
-    return;
-  }
+#if defined(ARDUINO_AVR_UNO)
+  // Learn the unloaded polling rate before the host configures effects
+  if (m_load.BlockComplete())
+    m_load.Observe(micros());
+#endif
 
-  if (!m_reportTimer.IsExpired())
-  {
-    // Timer hasn't elapsed yet
+  // Include the same timer check in the baseline while reports are off
+  if (!m_reportTimer.IsExpired() || m_reportIntervalMs == 0)
     return;
-  }
 
   m_reportTimer.SetTimeout(m_reportIntervalMs);
 
@@ -72,40 +70,49 @@ void TelemetrixMemory::ScanMemory()
   // byte 18 = middle byte of free heap
   // byte 19 = low order byte of free heap
   //
-  const uint8_t reportMessage[20] = {
-      19,
+  // Uno byte 20 = estimated CPU percent or 255 during warmup
+#if defined(ARDUINO_AVR_UNO)
+  constexpr uint8_t length = 20;
+#else
+  constexpr uint8_t length = 19;
+#endif
+  const uint8_t reportMessage[] = {
+      length,
       MEMORY_REPORT,
 
-      static_cast<uint8_t>((totalRam >> 16) & 0xFF),
+      static_cast<uint8_t>((static_cast<uint32_t>(totalRam) >> 16) & 0xFF),
       static_cast<uint8_t>((totalRam >> 8) & 0xFF),
       static_cast<uint8_t>(totalRam & 0xFF),
 
-      static_cast<uint8_t>((staticDataSize >> 16) & 0xFF),
+      static_cast<uint8_t>((static_cast<uint32_t>(staticDataSize) >> 16) & 0xFF),
       static_cast<uint8_t>((staticDataSize >> 8) & 0xFF),
       static_cast<uint8_t>(staticDataSize & 0xFF),
 
-      static_cast<uint8_t>((heapSize >> 16) & 0xFF),
+      static_cast<uint8_t>((static_cast<uint32_t>(heapSize) >> 16) & 0xFF),
       static_cast<uint8_t>((heapSize >> 8) & 0xFF),
       static_cast<uint8_t>(heapSize & 0xFF),
 
-      static_cast<uint8_t>((stackSize >> 16) & 0xFF),
+      static_cast<uint8_t>((static_cast<uint32_t>(stackSize) >> 16) & 0xFF),
       static_cast<uint8_t>((stackSize >> 8) & 0xFF),
       static_cast<uint8_t>(stackSize & 0xFF),
 
-      static_cast<uint8_t>((freeRam >> 16) & 0xFF),
+      static_cast<uint8_t>((static_cast<uint32_t>(freeRam) >> 16) & 0xFF),
       static_cast<uint8_t>((freeRam >> 8) & 0xFF),
       static_cast<uint8_t>(freeRam & 0xFF),
 
-      static_cast<uint8_t>((freeHeap >> 16) & 0xFF),
+      static_cast<uint8_t>((static_cast<uint32_t>(freeHeap) >> 16) & 0xFF),
       static_cast<uint8_t>((freeHeap >> 8) & 0xFF),
       static_cast<uint8_t>(freeHeap & 0xFF),
+#if defined(ARDUINO_AVR_UNO)
+      m_load.Sample(),
+#endif
   };
-
-  Serial.write(reportMessage, 20);
+  static_assert(sizeof(reportMessage) == length + 1, "memory report length");
+  Serial.write(reportMessage, sizeof(reportMessage));
 }
 
 void TelemetrixMemory::ResetData()
 {
   m_reportTimer.Reset();
-  m_reportIntervalMs = 0;
+  SetReportingInterval(0);
 }

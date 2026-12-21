@@ -46,6 +46,10 @@ private:
   // Idle pulse period in milliseconds for stationary thruster glow
   static constexpr uint32_t kIdlePulsePeriodMs = 1800;
 
+  // At 250 Hz the steepest part of the 1.8 s sine advances by less
+  // than two 8-bit PWM counts per update (255 * 0.45 * 2π * 4 / 1800)
+  static constexpr uint32_t kIdleUpdateMs = 4;
+
   // Lower idle pulse brightness bound, normalized duty cycle [0.0, 1.0]
   static constexpr float kIdleMinDutyCycle = 0.10F;
 
@@ -61,6 +65,7 @@ private:
   RuntimeMode m_runtimeMode{OFF};
   uint8_t m_animationState{OFF};
   uint32_t m_idlePulseStartedMs{0};
+  uint32_t m_lastIdleUpdateMs{0};
   EffectOutputs m_outputs{1, {0.0F, 0.0F}};
 };
 } // namespace EFFECTS

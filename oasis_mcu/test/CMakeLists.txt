@@ -1,13 +1,13 @@
 # Native host build, separate from the Arduino cross toolchain
 cmake_minimum_required(VERSION 3.18)
-project(conductor_tests LANGUAGES CXX)
+project(uno_tests LANGUAGES CXX)
 
-set(FIRMWARE_BUILD "" CACHE PATH "Compiled conductor build directory")
+set(FIRMWARE_BUILD "" CACHE PATH "Compiled Uno build directory")
 load_cache("${FIRMWARE_BUILD}" READ_WITH_PREFIX firmware_ OASIS_MCU_PROFILE ARDUINO_BOARD)
-if(NOT firmware_OASIS_MCU_PROFILE STREQUAL "conductor" OR
+if(NOT firmware_OASIS_MCU_PROFILE MATCHES "^(conductor|engineer)$" OR
    NOT firmware_ARDUINO_BOARD STREQUAL "Arduino Uno [avr.uno]" OR
    NOT EXISTS "${FIRMWARE_BUILD}/telemetrix_node.hex")
-  message(FATAL_ERROR "Build telemetrix_node for the conductor profile on the Uno first")
+  message(FATAL_ERROR "Build telemetrix_node for the conductor or engineer profile on the Uno first")
 endif()
 
 find_path(SIMAVR_INCLUDE_DIR sim_avr.h PATH_SUFFIXES simavr REQUIRED)
@@ -18,4 +18,5 @@ target_include_directories(conductor_sim SYSTEM PRIVATE "${SIMAVR_INCLUDE_DIR}")
 target_link_libraries(conductor_sim PRIVATE "${SIMAVR_LIBRARY}")
 
 enable_testing()
-add_test(NAME conductor_sim COMMAND conductor_sim "${FIRMWARE_BUILD}/telemetrix_node.hex")
+add_test(NAME ${firmware_OASIS_MCU_PROFILE}_sim
+  COMMAND conductor_sim "${FIRMWARE_BUILD}/telemetrix_node.hex" "${firmware_OASIS_MCU_PROFILE}")

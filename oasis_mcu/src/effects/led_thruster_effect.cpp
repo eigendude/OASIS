@@ -65,7 +65,10 @@ bool LedThrusterEffect::Tick(uint32_t nowMs)
 
   if (m_idlePulseStartedMs == 0 || previousState != IDLE_PULSE)
     m_idlePulseStartedMs = nowMs;
+  else if (nowMs - m_lastIdleUpdateMs < kIdleUpdateMs)
+    return false;
 
+  m_lastIdleUpdateMs = nowMs;
   return UpdateIdlePulse(nowMs) || previousState != IDLE_PULSE;
 }
 

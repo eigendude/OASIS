@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+import math
 import socket
 import threading
 import time
@@ -67,6 +68,7 @@ from oasis_msgs.msg import MCUMemory as MCUMemoryMsg
 from oasis_msgs.msg import MCUString as MCUStringMsg
 from oasis_msgs.msg import PWMWriteCommand as PWMWriteCommandMsg
 from oasis_msgs.msg import ServoWriteCommand as ServoWriteCommandMsg
+from oasis_msgs.msg import SystemTelemetry
 from oasis_msgs.srv import AnalogRead as AnalogReadSvc
 from oasis_msgs.srv import ConfigureEffect as ConfigureEffectSvc
 from oasis_msgs.srv import DigitalRead as DigitalReadSvc
@@ -264,6 +266,12 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             msg_type=MCUMemoryMsg,
             topic=MCU_MEMORY_TOPIC,
             qos_profile=qos_profile,
+            event_callbacks=publisher_event_callbacks(),
+        )
+        self._telemetry_pub: rclpy.publisher.Publisher = self.create_publisher(
+            msg_type=SystemTelemetry,
+            topic="mcu_telemetry",
+            qos_profile=1,
             event_callbacks=publisher_event_callbacks(),
         )
         self._mcu_string_pub: rclpy.publisher.Publisher = self.create_publisher(
@@ -866,6 +874,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         stack_size: int,
         free_ram: int,
         free_heap: int,
+        cpu_percent: Optional[int],
     ) -> None:
         """Implement TelemetrixCallback"""
         if not self._initialized:
@@ -887,6 +896,25 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         msg.free_heap = free_heap
 
         self._mcu_memory_pub.publish(msg)
+        if 0 <= free_ram <= total_ram and total_ram > 0:
+            telemetry: SystemTelemetry = SystemTelemetry()
+            telemetry.header = msg.header
+            telemetry.cpu_utilization = (
+                float(cpu_percent) if cpu_percent is not None else math.nan
+            )
+            telemetry.cpu_temperature = math.nan
+            telemetry.cpu_thermal_limit = math.nan
+            telemetry.cpu_thermal_state = SystemTelemetry.THERMAL_UNKNOWN
+            telemetry.cpu_frequency_ghz = math.nan
+            telemetry.memory_total_bytes = total_ram
+            telemetry.memory_free_bytes = free_ram
+            telemetry.memory_used_bytes = total_ram - free_ram
+            telemetry.memory_utilization = 100.0 * (total_ram - free_ram) / total_ram
+            telemetry.battery_percent = math.nan
+            telemetry.battery_remaining_mins = math.nan
+            telemetry.system_power = math.nan
+            telemetry.input_voltage = math.nan
+            self._telemetry_pub.publish(telemetry)
 
     def on_string_data(self, data: str) -> None:
         """Implement TelemetrixCallback"""

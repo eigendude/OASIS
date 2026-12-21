@@ -106,6 +106,7 @@ def telemetrix_remaps(mcu_name: str) -> list[tuple[str, str]]:
         ("i2c_end", f"{mcu_name}/i2c_end"),
         ("i2c_imu", f"{mcu_name}/i2c_imu"),
         ("mcu_memory", f"{mcu_name}/mcu_memory"),
+        ("mcu_telemetry", f"{mcu_name}/system_telemetry"),
         ("mcu_string", f"{mcu_name}/mcu_string"),
         ("pwm_write", f"{mcu_name}/pwm_write"),
         ("pwm_write_cmd", f"{mcu_name}/pwm_write_cmd"),
