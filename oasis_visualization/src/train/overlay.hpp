@@ -45,7 +45,8 @@ public:
             std::span<const cv::Affine3d> desks = {},
             const cv::Mat& color = {},
             std::optional<double> orbitSeconds = {},
-            std::span<const POSE::Person> people = {});
+            std::span<const POSE::Person> people = {},
+            const Display& display = {});
   bool Orbiting() const { return m_orbit.has_value(); }
 
 private:

@@ -315,7 +315,15 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
     )
     renderer: Any = next(r for r in requests if r.node_name == "image_annotator")
     assert renderer.plugin_name == "oasis_visualization::ImageAnnotator"
-    assert list(renderer.remap_rules) == ["image:=image_depth_rect_viridis"]
+    assert list(renderer.remap_rules) == [
+        "image:=image_depth_rect_viridis",
+        "train_hud/h265:=/oasis/train_hud/screen/h265",
+    ]
+    hud_options: dict[str, str] = {
+        p.name: p.value.string_value for p in renderer.parameters
+    }
+    assert hud_options["train_hud.h265.decoders.hevc"] == "hevc"
+    assert "hwaccel:vaapi" in hud_options["train_hud.h265.decoder_av_options"]
     for node in (detector, renderer):
         assert any(
             p.name == "use_intra_process_comms" and p.value.bool_value

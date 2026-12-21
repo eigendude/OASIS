@@ -95,3 +95,21 @@ connects projected joints in the new view so the strokes stay intact.
 
 The service changes only the annotated image. Registration, scene queries
 and the published camera pose stay in the physical camera frame.
+
+### Train HUD on the TV
+
+On MegaPegasus set `OASIS_TRAIN_HUD_CAPTURE=1` for Wayland GL Kodi.
+With TrainHUD.xml active and a subscriber present, Kodi blits the completed
+back buffer into a shared 1280 × 720 DMA-BUF. VAAPI converts BGRA to NV12
+and encodes HEVC. Only compressed packets cross to the CPU for publishing
+on `/oasis/train_hud/screen/h265`. The capture skips busy frames and caps
+the rate at 20 fps. There is no software capture fallback.
+
+Cinder subscribes through the H.265 image transport with VAAPI decoding.
+The CPU renderer receives BGR pixels and uses the
+[TV pose in J1](../../docs/camera-localization.md#swivel-tv) to map them
+directly into the current view. It keeps the same texture axes on both
+sides. Text reads backwards from behind and the panel narrows to a line
+when viewed edge-on. The screen participates in the destination depth
+test independently of the wall. It disappears after 750 ms without a
+fresh frame. A saved pose alone never supplies pixels.

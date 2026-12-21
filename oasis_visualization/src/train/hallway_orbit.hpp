@@ -10,6 +10,7 @@
 
 #include "depth_mesh.hpp"
 #include "pose/pose_overlay.hpp"
+#include "tv.hpp"
 
 #include <array>
 #include <chrono>
@@ -49,7 +50,8 @@ public:
               const cv::Affine3d& fromJ1,
               double elapsed,
               const cv::Affine3d& boardInJ1,
-              std::span<const POSE::Person> people = {});
+              std::span<const POSE::Person> people = {},
+              const Display& display = {});
 
 private:
   cv::Affine3d m_home;

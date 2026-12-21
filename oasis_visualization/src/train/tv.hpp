@@ -1,0 +1,76 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+
+#include <chrono>
+#include <optional>
+#include <span>
+
+#include <opencv2/core.hpp>
+#include <opencv2/core/affine.hpp>
+
+namespace OASIS::TRAIN
+{
+// Active rectangle in metres for the nominal 50 inch, 16:9 panel
+constexpr double TV_WIDTH = 1.107;
+constexpr double TV_HEIGHT = TV_WIDTH * 9 / 16;
+
+// Coordinates at the display centre. X right, Y up, Z towards the viewer.
+struct Display
+{
+  cv::Affine3d inJ1; // Metres, updated independently of the camera survey
+  cv::Mat bgr; // Latest decoded screen with row zero at the top
+};
+
+struct DisplayFix
+{
+  cv::Affine3d inJ1; // Centre and axes of the fitted active rectangle
+  double rms; // Falcon grid RMS in pixels before the Hallway correction
+  double edge; // Median front rim residual after correction in metres
+  size_t samples; // Kinect side pixels on accepted scanlines
+  cv::Vec3d shift; // Centre offset in Falcon panel axes, metres (X, 0, Z)
+};
+
+// Horizontal J1 displacement (metres) of the left bezel at matching
+// heights. An obscured or poorly supported edge has no measurement.
+std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
+                                    const cv::Mat& depthMm,
+                                    const cv::Matx33d& hallwayK,
+                                    const cv::Affine3d& hallwayInJ1);
+
+// Wait for a displaced edge to settle before requesting a fresh grid
+class DisplayMotion
+{
+public:
+  // Supply increasing depth exposure times and horizontal offsets in metres
+  bool Update(std::chrono::nanoseconds stamp, std::optional<cv::Vec2d> shift);
+
+private:
+  std::optional<cv::Vec2d> m_anchor;
+  std::chrono::nanoseconds m_since{};
+  std::chrono::nanoseconds m_last{};
+};
+
+// Fit the grid in Falcon and anchor the near front edge in Hallway.
+std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
+                                        const cv::Matx33d& falconK,
+                                        const cv::Affine3d& falconInJ1,
+                                        const cv::Mat& depthMm,
+                                        const cv::Matx33d& hallwayK,
+                                        const cv::Affine3d& hallwayInJ1);
+
+// Project in the destination view. Depth is live optical mm or packed orbit
+// depth and colour, with the positive inverse metres in the upper 32 bits.
+void DrawDisplay(cv::Mat& image,
+                 const Display& display,
+                 const cv::Matx33d& k,
+                 const cv::Affine3d& fromJ1,
+                 const cv::Mat& depthMm,
+                 std::span<uint64_t> orbit = {});
+} // namespace OASIS::TRAIN

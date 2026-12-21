@@ -65,6 +65,20 @@ inline DeskMap DeskLandmarks(std::span<const double> values)
   return map;
 }
 
+inline std::optional<cv::Affine3d> ReadPose(const geometry_msgs::msg::Pose& pose)
+{
+  const auto& p = pose.position;
+  const auto& o = pose.orientation;
+  const cv::Quatd q(o.w, o.x, o.y, o.z);
+  // Accept unit quaternions to within one part per million
+  if (!(std::abs(q.norm() - 1.) < 1e-6))
+    return {};
+  cv::Affine3d result(q.toRotMat3x3(), cv::Vec3d(p.x, p.y, p.z));
+  if (!cv::checkRange(result.matrix))
+    return {};
+  return result;
+}
+
 inline std::optional<DeskPoses> ReadDesks(const DeskMap& map)
 {
   DeskPoses result;
@@ -72,16 +86,10 @@ inline std::optional<DeskPoses> ReadDesks(const DeskMap& map)
     return {};
   for (size_t i = 0; i < result.size(); ++i)
   {
-    const auto& pose = map.poses[i];
-    const auto& p = pose.position;
-    const auto& o = pose.orientation;
-    const cv::Quatd q(o.w, o.x, o.y, o.z);
-    // Accept unit quaternions to within one part per million
-    if (!(std::abs(q.norm() - 1.) < 1e-6))
+    const auto pose = ReadPose(map.poses[i]);
+    if (!pose)
       return {};
-    result[i] = cv::Affine3d(q.toRotMat3x3(), cv::Vec3d(p.x, p.y, p.z));
-    if (!cv::checkRange(result[i].matrix))
-      return {};
+    result[i] = *pose;
   }
   return result;
 }

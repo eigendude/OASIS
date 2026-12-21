@@ -28,6 +28,7 @@
 #include <vector>
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <image_transport/image_transport.hpp>
 #include <oasis_msgs/msg/checkerboard_detection.hpp>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
@@ -90,6 +91,35 @@ protected:
       m_scene.emplace(m_station ? View::Station : m_hallway ? View::Hallway : View::Falcon);
       m_query = create_client<Query>("/oasis/scene_at");
       if (m_hallway)
+      {
+        m_tv = create_subscription<geometry_msgs::msg::PoseStamped>(
+            "/oasis/world/tv", OASIS::LOCALIZATION::MapQuality(),
+            [this](const geometry_msgs::msg::PoseStamped& msg)
+            {
+              const auto& q = msg.pose.orientation;
+              const auto& p = msg.pose.position;
+              if (msg.header.frame_id != "J1" || !std::isfinite(p.x) || !std::isfinite(p.y) ||
+                  !std::isfinite(p.z) ||
+                  !(std::abs(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1.) < 1e-6))
+                return;
+              OASIS::TRAIN::Pose pose;
+              pose.pose = msg.pose;
+              std::lock_guard lock(m_mutex);
+              m_tvPose = OASIS::TRAIN::Transform(pose);
+            });
+        m_screen = image_transport::create_subscription(
+            *this, "train_hud",
+            [this](Image::ConstSharedPtr image)
+            {
+              if (image->header.frame_id != "train_hud" || image->encoding != "bgr8" ||
+                  image->width != 1280 || image->height != 720 || image->step < image->width * 3 ||
+                  image->data.size() != size_t(image->step) * image->height)
+                return;
+              std::lock_guard lock(m_mutex);
+              m_screenFrame = std::move(image);
+              m_screenTime = Clock::now();
+            },
+            "h265", rclcpp::QoS(3));
         m_turn = create_service<Trigger>(
             "~/orbit",
             [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response)
@@ -108,6 +138,7 @@ protected:
                 response->message = "Started one Hallway orbit";
               }
             });
+      }
       if (!m_station)
         m_desks = create_subscription<OASIS::LOCALIZATION::DeskMap>(
             "/oasis/world/desks", OASIS::LOCALIZATION::MapQuality(),
@@ -512,11 +543,25 @@ private:
             else
               bgr = source;
           }
+          OASIS::TRAIN::Display display;
+          Image::ConstSharedPtr screen;
           std::optional<double> orbitSeconds;
           if (m_hallway)
           {
             std::lock_guard lock(m_mutex);
             const auto now = Clock::now();
+            // Never hold a frozen HUD through a lost stream. Retain the
+            // decoded message while the renderer uses its BGR memory.
+            if (m_tvPose && m_screenFrame && now - m_screenTime < 750ms &&
+                std::abs(
+                    (rclcpp::Time(image->header.stamp) - rclcpp::Time(m_screenFrame->header.stamp))
+                        .seconds()) < .75)
+            {
+              screen = m_screenFrame;
+              display.inJ1 = *m_tvPose;
+              display.bgr = cv::Mat(screen->height, screen->width, CV_8UC3,
+                                    const_cast<uint8_t*>(screen->data.data()), screen->step);
+            }
             if (scene && scene->hallway_valid)
               m_lastFix = now;
             orbitSeconds = m_playback.Update(now, scene && scene->hallway_valid && desks);
@@ -527,7 +572,8 @@ private:
                               : std::span<const cv::Affine3d>{},
                         bgr, orbitSeconds,
                         overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
-                                             : std::span<const OASIS::POSE::Person>{});
+                                             : std::span<const OASIS::POSE::Person>{},
+                        display);
         }
         else if (tags)
         {
@@ -586,6 +632,11 @@ private:
   std::deque<Tags::ConstSharedPtr> m_detections;
   bool m_stopping{false};
   std::thread m_worker;
+  std::optional<cv::Affine3d> m_tvPose;
+  Image::ConstSharedPtr m_screenFrame;
+  Clock::time_point m_screenTime{};
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr m_tv;
+  image_transport::Subscriber m_screen;
 };
 
 class DepthPoseRenderer final : public ImageAnnotator
