@@ -11,6 +11,7 @@
 #include "ros/landmarks.hpp"
 #include "train/overlay.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -36,6 +37,7 @@
 #include <rclcpp_components/register_node_macro.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_srvs/srv/trigger.hpp>
 
 using namespace std::chrono_literals;
 
@@ -87,6 +89,25 @@ protected:
       using View = OASIS::TRAIN::Overlay::View;
       m_scene.emplace(m_station ? View::Station : m_hallway ? View::Hallway : View::Falcon);
       m_query = create_client<Query>("/oasis/scene_at");
+      if (m_hallway)
+        m_turn = create_service<Trigger>(
+            "~/orbit",
+            [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response)
+            {
+              std::lock_guard lock(m_mutex);
+              const auto now = Clock::now();
+              if (m_playback.Running())
+                response->message = "Hallway orbit already in progress";
+              // Require a live reader and a camera fix within the last second
+              else if (!m_deskPoses || !m_images || now - m_lastFix > 1s)
+                response->message = "Waiting for a registered Hallway view and three desks";
+              else
+              {
+                m_playback.Start(now);
+                response->success = true;
+                response->message = "Started one Hallway orbit";
+              }
+            });
       if (!m_station)
         m_desks = create_subscription<OASIS::LOCALIZATION::DeskMap>(
             "/oasis/world/desks", OASIS::LOCALIZATION::MapQuality(),
@@ -130,6 +151,7 @@ private:
   using Poses = oasis_msgs::msg::PoseLandmarksArray;
 
   using Clock = std::chrono::steady_clock;
+  using Trigger = std_srvs::srv::Trigger;
 
   struct BufferedImage
   {
@@ -157,6 +179,8 @@ private:
         m_depth.reset();
         m_color.reset();
         std::lock_guard lock(m_mutex);
+        m_playback = {};
+        m_lastFix = {};
         m_imagesByDeadline.clear();
         m_overlays.clear();
         m_detections.clear();
@@ -247,6 +271,18 @@ private:
           });
     }
 
+    if (m_hallway && m_images)
+    {
+      // The Hallway HUD uses Cinder's raw stream. Other readers can stay
+      // connected across HUD visits or join during a turn to record it.
+      const auto readers = get_subscriptions_info_by_topic(m_output.getTopic());
+      const bool open = std::ranges::any_of(
+          readers, [](const auto& reader)
+          { return reader.node_namespace() == "/oasis" && reader.node_name() == "kodi_cinder"; });
+      std::lock_guard lock(m_mutex);
+      m_playback.SetHudOpen(open);
+    }
+
     // A native worker publishes both topics with the same stamp. Use the body
     // topic only with the Python worker, which has no combined output.
     if (m_combined && m_combined->get_publisher_count() == 0)
@@ -277,10 +313,10 @@ private:
     overlay->header = message.header;
     auto points = [](const auto& group)
     {
-      std::vector<cv::Point2f> result;
+      std::vector<cv::Point3f> result;
       result.reserve(group.size());
       for (const auto& landmark : group)
-        result.emplace_back(landmark.x, landmark.y);
+        result.emplace_back(landmark.x, landmark.y, landmark.z);
       return result;
     };
     for (const auto& pose : message.poses)
@@ -476,10 +512,22 @@ private:
             else
               bgr = source;
           }
-          m_scene->Draw(
-              pixels, scene.get(), tags.get(), rclcpp::Time(image->header.stamp).seconds(), points,
-              ranges,
-              desks ? std::span<const cv::Affine3d>(*desks) : std::span<const cv::Affine3d>{}, bgr);
+          std::optional<double> orbitSeconds;
+          if (m_hallway)
+          {
+            std::lock_guard lock(m_mutex);
+            const auto now = Clock::now();
+            if (scene && scene->hallway_valid)
+              m_lastFix = now;
+            orbitSeconds = m_playback.Update(now, scene && scene->hallway_valid && desks);
+          }
+          m_scene->Draw(pixels, scene.get(), tags.get(),
+                        rclcpp::Time(image->header.stamp).seconds(), points, ranges,
+                        desks ? std::span<const cv::Affine3d>(*desks)
+                              : std::span<const cv::Affine3d>{},
+                        bgr, orbitSeconds,
+                        overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
+                                             : std::span<const OASIS::POSE::Person>{});
         }
         else if (tags)
         {
@@ -492,7 +540,7 @@ private:
           }
         }
         // Keep pose strokes visible on top of the modeled surfaces
-        if (m_scene && !m_station)
+        if (m_falcon)
           drawPeople();
         m_output.publish(std::move(image));
       }
@@ -505,6 +553,9 @@ private:
   }
 
   std::optional<OASIS::TRAIN::Overlay> m_scene;
+  rclcpp::Service<Trigger>::SharedPtr m_turn;
+  OASIS::TRAIN::OrbitPlayback m_playback;
+  Clock::time_point m_lastFix{};
   rclcpp::Client<Query>::SharedPtr m_query;
   rclcpp::Subscription<OASIS::LOCALIZATION::DeskMap>::SharedPtr m_desks;
   std::optional<OASIS::LOCALIZATION::DeskPoses> m_deskPoses;

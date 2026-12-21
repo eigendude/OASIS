@@ -54,7 +54,10 @@ TEST(DepthMesh, NearestTabletopAndRegisteredForeground)
     ranges.at<uint16_t>(400, 800 + i) = mm[i];
     pixels.at<cv::Vec3b>(400, 800 + i) = i == 5 ? cv::Vec3b() : KinectColor(mm[i]);
   }
-  desk.Draw(pixels, down, lens, stacked, ranges);
+  HudDepth capture(pixels.size());
+  desk.Draw(pixels, down, lens, stacked, ranges, 1., &capture);
+  EXPECT_EQ(capture.mm.at<uint16_t>(400, 800), 1000);
+  EXPECT_EQ(capture.mm.at<uint16_t>(400, 801), 0);
   for (int i = 0; i < static_cast<int>(mm.size()); ++i)
     EXPECT_EQ(pixels.at<cv::Vec3b>(400, 800 + i), KinectColor(i == 1 ? 909 : 1000));
 
@@ -189,7 +192,10 @@ TEST(Tabletop, HolesUseNearestMeasurementWithoutSpreadingAcrossBlack)
   depth.at<uint16_t>(20, 39) = 1000;
   viridis.at<cv::Vec3b>(20, 39) = KinectColor(1000);
   depth.at<uint16_t>(20, 38) = 800;
-  const auto mask = TabletopMask(viridis, depth, down, lens, poses);
+  cv::Mat objectMm;
+  const auto mask = TabletopMask(viridis, depth, down, lens, poses, &objectMm);
+  EXPECT_EQ(objectMm.at<uint16_t>(20, 32), 980);
+  EXPECT_EQ(objectMm.at<uint16_t>(20, 36), 0);
   EXPECT_EQ(mask.at<uint8_t>(20, 31), 255);
   EXPECT_EQ(mask.at<uint8_t>(20, 32), 255);
   EXPECT_EQ(mask.at<uint8_t>(20, 35), 255);

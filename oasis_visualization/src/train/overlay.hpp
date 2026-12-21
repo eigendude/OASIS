@@ -8,8 +8,9 @@
 
 #pragma once
 
-#include "depth_mesh.hpp"
+#include "hallway_orbit.hpp"
 #include "messages.hpp"
+#include "pose/pose_overlay.hpp"
 #include "rails.hpp"
 #include "registration.hpp"
 
@@ -42,7 +43,10 @@ public:
             const std::vector<cv::Point2f>& board = {},
             const cv::Mat& depthMm = {},
             std::span<const cv::Affine3d> desks = {},
-            const cv::Mat& color = {});
+            const cv::Mat& color = {},
+            std::optional<double> orbitSeconds = {},
+            std::span<const POSE::Person> people = {});
+  bool Orbiting() const { return m_orbit.has_value(); }
 
 private:
   struct Landmark
@@ -55,7 +59,8 @@ private:
   void Mesh(cv::Mat& pixels,
             const cv::Affine3d& optical,
             const Lens& lens,
-            const cv::Mat& depthMm = {});
+            const cv::Mat& depthMm = {},
+            HudDepth* capture = nullptr);
   // Last optical-from-WORLD transform supported by the survey
   std::optional<cv::Affine3d> m_falcon;
   // Source time of the last agreeing pair for that exact transform
@@ -64,6 +69,7 @@ private:
   Rails m_rails;
   View m_view;
   std::optional<DepthMesh> m_desk;
+  std::optional<HallwayOrbit> m_orbit;
   std::array<Landmark, 10> m_landmarks{};
   double m_time{};
 };

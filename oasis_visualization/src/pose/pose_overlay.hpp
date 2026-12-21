@@ -13,13 +13,14 @@
 
 namespace OASIS::POSE
 {
-// Normalized image coordinates in MediaPipe order, grouped by detected person
+// MediaPipe order. X and Y are normalized image coordinates. Z is
+// relative depth in image widths, with a separate origin for each group.
 struct Person
 {
-  std::vector<cv::Point2f> body; // 33 pose landmarks
-  std::vector<cv::Point2f> face; // 478 face landmarks when detected
-  std::vector<cv::Point2f> leftHand; // 21 anatomical left hand landmarks when detected
-  std::vector<cv::Point2f> rightHand; // 21 anatomical right hand landmarks when detected
+  std::vector<cv::Point3f> body; // 33 pose landmarks
+  std::vector<cv::Point3f> face; // 478 face landmarks when detected
+  std::vector<cv::Point3f> leftHand; // 21 anatomical left hand landmarks when detected
+  std::vector<cv::Point3f> rightHand; // 21 anatomical right hand landmarks when detected
 };
 
 // Draw the MediaPipe skeleton on a BGR8 image. Points are in landmark order,

@@ -117,16 +117,11 @@ DepthMesh::DepthMesh(const std::string& path)
     throw std::runtime_error("Cannot load mesh " + path);
 }
 
-void DepthMesh::Draw(cv::Mat& image,
-                     const cv::Affine3d& fromJ1,
-                     const Lens& lens,
-                     std::span<const cv::Affine3d> poses,
-                     const cv::Mat& depthMm,
-                     double opacity) const
+void DepthMesh::Rasterize(cv::Mat& nearest,
+                          const cv::Affine3d& fromJ1,
+                          const Lens& lens,
+                          std::span<const cv::Affine3d> poses) const
 {
-  const auto& colors = Palette();
-  const bool registered = depthMm.type() == CV_16U && depthMm.size() == image.size();
-  cv::Mat nearest = cv::Mat::zeros(image.size(), CV_32F);
   std::vector<cv::Vec3f> projected(m_vertices.size());
   for (const auto& pose : poses)
   {
@@ -151,29 +146,49 @@ void DepthMesh::Draw(cv::Mat& image,
       RasterFace(nearest, triangle, 3);
     }
   }
+}
+
+void DepthMesh::Draw(cv::Mat& image,
+                     const cv::Affine3d& fromJ1,
+                     const Lens& lens,
+                     std::span<const cv::Affine3d> poses,
+                     const cv::Mat& depthMm,
+                     double opacity,
+                     HudDepth* capture) const
+{
+  const auto& colors = Palette();
+  const bool registered = depthMm.type() == CV_16U && depthMm.size() == image.size();
+  cv::Mat nearest = cv::Mat::zeros(image.size(), CV_32F);
+  Rasterize(nearest, fromJ1, lens, poses);
 
   // Compare the original Kinect pixel once against the closest surface
   // across all instances. Black is a missing return, even with metric data.
-  for (int y = 0; y < image.rows; ++y)
+  auto shade = [&](const cv::Range& rows)
   {
-    const auto* inverse = nearest.ptr<float>(y);
-    const auto* measured = registered ? depthMm.ptr<uint16_t>(y) : nullptr;
-    auto* row = image.ptr<cv::Vec3b>(y);
-    for (int x = 0; x < image.cols; ++x)
+    for (int y = rows.start; y < rows.end; ++y)
     {
-      if (inverse[x] <= 0)
-        continue;
-      // Quantize optical Z to whole mm before the Kinect bin
-      const int mm = cvRound(1000. / inverse[x]);
-      if (measured && measured[x] && measured[x] + FOREGROUND_MARGIN_MM < mm &&
-          row[x] != cv::Vec3b())
-        continue;
-      const auto bin = cv::saturate_cast<uint8_t>(mm * (255. / MAX_DEPTH_MM));
-      if (opacity == 1.)
-        row[x] = colors[bin];
-      else
-        row[x] = cv::Vec3d(row[x]) * (1. - opacity) + cv::Vec3d(colors[bin]) * opacity;
+      const auto* inverse = nearest.ptr<float>(y);
+      const auto* measured = registered ? depthMm.ptr<uint16_t>(y) : nullptr;
+      auto* row = image.ptr<cv::Vec3b>(y);
+      for (int x = 0; x < image.cols; ++x)
+      {
+        if (inverse[x] <= 0)
+          continue;
+        // Quantize optical Z to whole mm before the Kinect bin
+        const int mm = cvRound(1000. / inverse[x]);
+        if (measured && measured[x] && measured[x] + FOREGROUND_MARGIN_MM < mm &&
+            row[x] != cv::Vec3b())
+          continue;
+        if (capture)
+          capture->mm.at<uint16_t>(y, x) = cv::saturate_cast<uint16_t>(mm);
+        const auto bin = cv::saturate_cast<uint8_t>(mm * (255. / MAX_DEPTH_MM));
+        if (opacity == 1.)
+          row[x] = colors[bin];
+        else
+          row[x] = cv::Vec3d(row[x]) * (1. - opacity) + cv::Vec3d(colors[bin]) * opacity;
+      }
     }
-  }
+  };
+  cv::parallel_for_(cv::Range(0, image.rows), shade);
 }
 } // namespace OASIS::TRAIN

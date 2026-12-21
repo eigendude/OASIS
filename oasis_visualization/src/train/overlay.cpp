@@ -9,6 +9,7 @@
 #include "overlay.hpp"
 
 #include "apriltag/tag_overlay.hpp"
+#include "boxcar_rim.hpp"
 #include "raster.hpp"
 
 #include <algorithm>
@@ -58,9 +59,11 @@ void Overlay::Draw(cv::Mat& image,
                    const apriltag_msgs::msg::AprilTagDetectionArray* tags,
                    double time,
                    const std::vector<cv::Point2f>& board,
-                   const cv::Mat& depthMm,
+                   const cv::Mat& sourceDepth,
                    std::span<const cv::Affine3d> desks,
-                   const cv::Mat& color)
+                   const cv::Mat& color,
+                   std::optional<double> orbitSeconds,
+                   std::span<const POSE::Person> people)
 {
   if (m_view == View::Station)
   {
@@ -84,7 +87,11 @@ void Overlay::Draw(cv::Mat& image,
     m_verifiedAt.reset();
   }
   m_time = time;
-  const cv::Matx33d& k = hallway ? m_scene.hallwayK : m_scene.falconK;
+  const bool turn =
+      hallway && orbitSeconds && *orbitSeconds >= 0 && *orbitSeconds < HallwayOrbit::DURATION;
+  if (!turn || *orbitSeconds == 0.)
+    m_orbit.reset();
+  const auto& k = hallway ? m_scene.hallwayK : m_scene.falconK;
   Corners measured;
   if (tags)
   {
@@ -141,23 +148,53 @@ void Overlay::Draw(cv::Mat& image,
   }
   const auto& corners = hallway ? m_scene.hallwayTags : m_scene.tags;
 
+  // Only the camera path persists. Compose the normal live HUD with
+  // this exposure's returns, scene, labels and pose strokes every time.
+  if (turn && !m_orbit && aligned && desks.size() == 3)
+    m_orbit.emplace(camera * m_scene.world, desks.first<3>(), Lens{k});
+  cv::Mat depthMm = sourceDepth;
+  std::optional<HudDepth> paint;
+  if (m_orbit)
+  {
+    // If an exposure misses its registration, keep the path and use
+    // the launch transform for the new image. Never reuse old pixels.
+    if (!aligned)
+    {
+      camera = m_orbit->Home() * m_scene.world.inv();
+      aligned = true;
+    }
+    if (desks.size() != 3)
+      desks = m_orbit->Desks();
+    if (depthMm.type() != CV_16U || depthMm.size() != image.size())
+      depthMm = DepthFromViridis(image);
+    if (*orbitSeconds > 0)
+      paint.emplace(image.size());
+  }
+  auto* capture = paint ? &*paint : nullptr;
+
   if (aligned)
   {
     // Falcon keeps 67% of the live color. Composite once, below the rails.
     if (m_desk && !desks.empty())
     {
       const auto fromJ1 = camera * m_scene.world;
-      cv::Mat objects;
+      cv::Mat objects, objectMm;
       if (hallway && color.type() == CV_8UC3 && color.size() == image.size())
-        objects = TabletopMask(image, depthMm, fromJ1, Lens{k}, desks);
-      m_desk->Draw(image, fromJ1, Lens{k}, desks, hallway ? depthMm : cv::Mat{},
-                   hallway ? 1. : .33);
+        objects =
+            TabletopMask(image, depthMm, fromJ1, Lens{k}, desks, capture ? &objectMm : nullptr);
+      m_desk->Draw(image, fromJ1, Lens{k}, desks, hallway ? depthMm : cv::Mat{}, hallway ? 1. : .33,
+                   capture);
       if (!objects.empty())
+      {
         color.copyTo(image, objects);
+        if (capture)
+          objectMm.copyTo(capture->mm, objects);
+      }
     }
     DrawProjectedBoard(image, camera * (hallway ? m_scene.hallwayBoard : m_scene.board), Lens{k},
-                       m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board, depthMm);
-    m_rails.Draw(image, camera * m_scene.world, Lens{k}, depthMm);
+                       m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board, depthMm,
+                       capture);
+    m_rails.Draw(image, camera * m_scene.world, Lens{k}, depthMm, capture);
   }
 
   for (size_t i = 0; i < measured.size(); ++i)
@@ -211,7 +248,7 @@ void Overlay::Draw(cv::Mat& image,
         draw[j] = projected[j] + landmark.bias[j];
     }
     const int id = static_cast<int>(i);
-    cv::Mat background, hidden;
+    cv::Mat background, hidden, printMm;
     cv::Rect bounds;
     if (hallway && depthMm.type() == CV_16U && depthMm.size() == image.size())
     {
@@ -219,12 +256,15 @@ void Overlay::Draw(cv::Mat& image,
       if (bounds.empty())
         continue;
       hidden =
-          PrintForeground(depthMm, bounds, draw, projectable ? zMeters : MeasuredDepth(draw, k));
+          PrintForeground(depthMm, bounds, draw, projectable ? zMeters : MeasuredDepth(draw, k),
+                          capture ? &printMm : nullptr);
       background = image(bounds).clone();
     }
     APRILTAG::DrawCells(image, id, draw, !hallway && !measured[i]);
     if (!hidden.empty())
       background.copyTo(image(bounds), hidden);
+    if (capture && !printMm.empty())
+      capture->Record(bounds, background, image(bounds), printMm, true);
   }
   if (aligned && reply && reply->boxcar_valid)
   {
@@ -238,14 +278,22 @@ void Overlay::Draw(cv::Mat& image,
       adjusted(0, 2) += gain * reply->track.offset_u_px;
       adjusted(1, 2) += gain * reply->track.offset_v_px;
     }
-    Mesh(image, camera * Transform(reply->boxcar), Lens{adjusted}, hallway ? depthMm : cv::Mat{});
+    Mesh(image, camera * Transform(reply->boxcar), Lens{adjusted}, hallway ? depthMm : cv::Mat{},
+         capture);
   }
+  if (capture)
+    m_orbit->Render(image, depthMm, *capture, camera * m_scene.world, *orbitSeconds,
+                    m_scene.world.inv() * m_scene.hallwayBoard, people);
+  else
+    for (const auto& person : people)
+      POSE::DrawPose(image, person);
 }
 
 void Overlay::Mesh(cv::Mat& image,
                    const cv::Affine3d& optical,
                    const Lens& lens,
-                   const cv::Mat& depthMm)
+                   const cv::Mat& depthMm,
+                   HudDepth* capture)
 {
   const auto origin = optical.translation();
   if (origin[2] < .15)
@@ -262,14 +310,7 @@ void Overlay::Mesh(cv::Mat& image,
     xyz.push_back(p);
     uv.emplace_back(lens.Project(p));
   }
-  // Pad the tile so the entire four-pixel rim fits at 1080p
-  constexpr int radius = 4;
-  auto bounds = cv::boundingRect(uv);
-  bounds.x -= radius;
-  bounds.y -= radius;
-  bounds.width += 2 * radius;
-  bounds.height += 2 * radius;
-  bounds &= cv::Rect(0, 0, image.cols, image.rows);
+  const auto bounds = RimBounds(cv::boundingRect(uv), image.size());
   if (bounds.empty())
     return;
   cv::Mat roi = image(bounds);
@@ -314,31 +355,41 @@ void Overlay::Mesh(cv::Mat& image,
   else
     cv::resize(depth, coverage, roi.size(), 0, 0, cv::INTER_AREA);
 
-  // Form the rim before clipping so foreground objects do not get outlined
-  static const cv::Mat brush =
-      cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * radius + 1, 2 * radius + 1});
   cv::Mat rim;
   if (registered)
   {
-    // Extend the nearest surface into the four-pixel rim only. Keep the
-    // mesh's own depth for the body, including the gaps between wheels.
-    cv::Mat expanded;
-    cv::dilate(coverage, expanded, brush);
-    rim = (expanded > 0) & (coverage == 0);
-    expanded.copyTo(coverage, rim);
+    if (!capture)
+    {
+      // Form the live rim before clipping to avoid outlining foreground.
+      // Extend the nearest depth into it without changing the body.
+      cv::Mat expanded;
+      cv::dilate(coverage, expanded, RimBrush());
+      rim = (expanded > 0) & (coverage == 0);
+      expanded.copyTo(coverage, rim);
+    }
     cv::Mat modelMm;
     cv::divide(1000., coverage, modelMm, CV_16U);
     const cv::Mat hidden = ForegroundMask(modelMm, depthMm(bounds));
     roi.copyTo(layer, hidden);
-    rim.setTo(0, hidden);
+    if (capture)
+    {
+      const cv::Mat visible = (coverage > 0) & ~hidden;
+      modelMm.copyTo(capture->mm(bounds), visible);
+      // Only the body has a place in the 3D scene. Outline the pixels
+      // that win the orbit depth test in the destination image.
+      capture->surface(bounds).setTo(HudDepth::Boxcar, visible);
+    }
+    else
+      rim.setTo(0, hidden);
   }
   else
   {
     const cv::Mat silhouette = coverage > 0;
-    cv::dilate(silhouette, rim, brush);
+    cv::dilate(silhouette, rim, RimBrush());
     cv::subtract(rim, silhouette, rim);
   }
   cv::addWeighted(layer, .92, roi, .08, 0, roi);
-  roi.setTo(cv::Scalar(208, 224, 64), rim);
+  if (!rim.empty())
+    roi.setTo(RIM_COLOR, rim);
 }
 } // namespace OASIS::TRAIN

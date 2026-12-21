@@ -78,7 +78,8 @@ cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm)
 cv::Mat PrintForeground(const cv::Mat& depthMm,
                         const cv::Rect& bounds,
                         const std::array<cv::Point2d, 4>& corners,
-                        const cv::Vec4d& z)
+                        const cv::Vec4d& z,
+                        cv::Mat* printMm)
 {
   // In a rectified view inverse optical depth varies linearly across
   // the plane. Fit all four corners, including the measured pixel bias.
@@ -93,25 +94,42 @@ cv::Mat PrintForeground(const cv::Mat& depthMm,
   }
   const auto plane = rays.solve(inverse, cv::DECOMP_SVD);
   cv::Mat mask = cv::Mat::zeros(bounds.size(), CV_8U);
+  std::vector<int> residuals;
+  if (printMm)
+    *printMm = cv::Mat::zeros(bounds.size(), CV_16U);
   for (int y = 0; y < bounds.height; ++y)
   {
     const auto* depth = depthMm.ptr<uint16_t>(bounds.y + y) + bounds.x;
     auto* hidden = mask.ptr<uint8_t>(y);
     for (int x = 0; x < bounds.width; ++x)
     {
-      if (!depth[x])
+      if (!depth[x] && !printMm)
         continue;
       const double inv = plane[0] * x + plane[1] * y + plane[2];
       if (!(inv > 0))
         continue;
       const double mm = 1000. / inv;
+      if (printMm)
+        printMm->at<uint16_t>(y, x) = cv::saturate_cast<uint16_t>(mm);
+      if (!depth[x])
+        continue;
       // Live returns on the distant wall lead the survey by up to 150 mm
       // at ID 8 and 230 mm near the board. Widen the 90 mm allowance
       // between 3.2 and 4 m, retaining it for the nearer prints.
       const double margin = std::clamp(90. + .2 * (mm - 3200.), 90., 250.);
       if (depth[x] + margin < mm)
         hidden[x] = 255;
+      else if (printMm && depth[x] <= mm + margin)
+        residuals.push_back(depth[x] - cvRound(mm));
     }
+  }
+  // Anchor the captured ink to the local wall. A single median shift
+  // keeps each label flat across sensor gaps and leaves clipping intact.
+  if (!residuals.empty())
+  {
+    const auto mid = residuals.begin() + residuals.size() / 2;
+    std::nth_element(residuals.begin(), mid, residuals.end());
+    cv::add(*printMm, cv::Scalar(*mid), *printMm, *printMm > 0);
   }
   return mask;
 }
@@ -119,7 +137,8 @@ cv::Mat PrintForeground(const cv::Mat& depthMm,
 void Rails::Draw(cv::Mat& image,
                  const cv::Affine3d& fromJ1,
                  const Lens& lens,
-                 const cv::Mat& depthMm) const
+                 const cv::Mat& depthMm,
+                 HudDepth* capture) const
 {
   // Five studs between rail centers, eight across a tie (metres)
   constexpr double halfGauge = .020, halfTieLength = .032;
@@ -166,6 +185,7 @@ void Rails::Draw(cv::Mat& image,
   cv::Mat z;
   if (!depthMm.empty() && depthMm.type() == CV_16U && depthMm.size() == image.size())
     z = cv::Mat::zeros(image.size(), CV_16U);
+  int firstRow = image.rows, lastRow = -1;
   auto raster = [&](cv::Point a, cv::Point b, double za, double zb, int width)
   {
     if (z.empty())
@@ -178,6 +198,8 @@ void Rails::Draw(cv::Mat& image,
               x1 = std::min(z.cols - 1, std::max(a.x, b.x) + radius);
     const int y0 = std::max(0, std::min(a.y, b.y) - radius),
               y1 = std::min(z.rows - 1, std::max(a.y, b.y) + radius);
+    firstRow = std::min(firstRow, y0);
+    lastRow = std::max(lastRow, y1);
     for (int y = y0; y <= y1; ++y)
     {
       auto* row = z.ptr<uint16_t>(y);
@@ -268,9 +290,26 @@ void Rails::Draw(cv::Mat& image,
       cv::line(layer, span.right, span.nextRight, color, size, cv::LINE_AA);
     }
   }
-  if (!z.empty())
-    image.copyTo(layer, ForegroundMask(z, depthMm));
-  cv::addWeighted(layer, .76, image, .24, 0, image);
+  if (z.empty())
+  {
+    cv::addWeighted(layer, .76, image, .24, 0, image);
+    return;
+  }
+
+  // Depth strokes include the antialiased edges. Clip and blend only
+  // the affected rows, retaining the original screen coordinates.
+  auto composite = [&](const cv::Range& rows)
+  {
+    const cv::Rect bounds(0, rows.start, image.cols, rows.size());
+    auto original = image(bounds);
+    auto painted = layer(bounds);
+    original.copyTo(painted, ForegroundMask(z(bounds), depthMm(bounds)));
+    if (capture)
+      capture->Record(bounds, original, painted, z(bounds));
+    cv::addWeighted(painted, .76, original, .24, 0, original);
+  };
+  if (firstRow <= lastRow)
+    cv::parallel_for_(cv::Range(firstRow, lastRow + 1), composite);
 }
 
 namespace
@@ -451,7 +490,8 @@ void DrawProjectedBoard(cv::Mat& image,
                         const Scene& scene,
                         BoardStyle style,
                         const std::vector<cv::Point2f>& corners,
-                        const cv::Mat& depthMm)
+                        const cv::Mat& depthMm,
+                        HudDepth* capture)
 {
   // Only the printed face is visible. Reject points behind the near plane
   // before perspective division, including a Falcon facing away from the wall.
@@ -477,12 +517,12 @@ void DrawProjectedBoard(cv::Mat& image,
   if (bounds.empty())
     return;
 
-  cv::Mat hidden, background;
+  cv::Mat hidden, background, printMm;
   if (style == BoardStyle::Hallway && depthMm.type() == CV_16U && depthMm.size() == image.size())
   {
     std::array<cv::Point2d, 4> pixels;
     std::copy(quad.begin(), quad.end(), pixels.begin());
-    hidden = PrintForeground(depthMm, bounds, pixels, z);
+    hidden = PrintForeground(depthMm, bounds, pixels, z, capture ? &printMm : nullptr);
     background = image(bounds).clone();
   }
 
@@ -556,5 +596,7 @@ void DrawProjectedBoard(cv::Mat& image,
   }
   if (!hidden.empty())
     background.copyTo(roi, hidden);
+  if (capture && !printMm.empty())
+    capture->Record(bounds, background, roi, printMm, true);
 }
 } // namespace OASIS::TRAIN
