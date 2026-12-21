@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "depth_mesh.hpp"
 #include "messages.hpp"
 #include "rails.hpp"
 #include "registration.hpp"
@@ -20,10 +21,6 @@
 
 namespace OASIS::TRAIN
 {
-// Recover conservative optical depth in mm from an unmarked BGR8 Kinect
-// frame if the registered metric packet for this exposure did not arrive.
-cv::Mat DepthFromViridis(const cv::Mat& bgr);
-
 // Same exposure horizon as the train tracker's camera history lookup
 inline constexpr std::chrono::milliseconds FALCON_TAG_AGE{750};
 
@@ -37,13 +34,15 @@ public:
     Hallway,
     Station
   };
-  explicit Overlay(View view) : m_scene(SurveyPath()), m_rails(m_scene), m_view(view) {}
+  explicit Overlay(View view);
   void Draw(cv::Mat& pixels,
             const Query::Response* scene,
             const apriltag_msgs::msg::AprilTagDetectionArray* detections,
             double time,
             const std::vector<cv::Point2f>& board = {},
-            const cv::Mat& depthMm = {});
+            const cv::Mat& depthMm = {},
+            std::span<const cv::Affine3d> desks = {},
+            const cv::Mat& color = {});
 
 private:
   struct Landmark
@@ -64,6 +63,7 @@ private:
   Scene m_scene;
   Rails m_rails;
   View m_view;
+  std::optional<DepthMesh> m_desk;
   std::array<Landmark, 10> m_landmarks{};
   double m_time{};
 };

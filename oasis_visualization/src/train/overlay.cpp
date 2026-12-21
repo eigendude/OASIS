@@ -9,10 +9,10 @@
 #include "overlay.hpp"
 
 #include "apriltag/tag_overlay.hpp"
+#include "raster.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <utility>
 #include <vector>
 
 #include <opencv2/imgproc.hpp>
@@ -45,96 +45,12 @@ cv::Vec4d MeasuredDepth(const Quad& corners, const cv::Matx33d& k)
     z[j] = scale * (h(2, 0) * square[j].x + h(2, 1) * square[j].y + h(2, 2));
   return z;
 }
-
-// Scan a convex face at twice the display resolution. Interpolating reciprocal
-// depth across the projected edges keeps a shallow fixture in front of its
-// wall even when the centre of the wall is closer than the fixture.
-void RasterFace(cv::Mat& layer, cv::Mat& depth, const cv::Vec3f* points, int count, cv::Vec3b color)
-{
-  float low = points[0][1], high = low;
-  for (int i = 1; i < count; ++i)
-  {
-    low = std::min(low, points[i][1]);
-    high = std::max(high, points[i][1]);
-  }
-  const int bottom = std::min(layer.rows, cvCeil(high));
-  for (int y = std::max(0, cvCeil(low)); y < bottom; ++y)
-  {
-    cv::Vec3f left{}, right{};
-    bool first = true;
-    for (int i = 0, j = count - 1; i < count; j = i++)
-    {
-      const auto& a = points[j];
-      const auto& b = points[i];
-      // Half-open intervals count a shared vertex exactly once
-      if ((a[1] > y) == (b[1] > y))
-        continue;
-      const auto hit = a + (b - a) * ((y - a[1]) / (b[1] - a[1]));
-      if (first || hit[0] < left[0])
-        left = hit;
-      if (first || hit[0] > right[0])
-        right = hit;
-      first = false;
-    }
-    const int x0 = std::max(0, cvCeil(left[0]));
-    const int x1 = std::min(layer.cols, cvCeil(right[0]));
-    if (x0 >= x1)
-      continue;
-    const float slope = (right[2] - left[2]) / (right[0] - left[0]);
-    auto* row = layer.ptr<cv::Vec3b>(y);
-    auto* nearest = depth.ptr<float>(y);
-    for (int x = x0; x < x1; ++x)
-    {
-      const float inverse = left[2] + slope * (x - left[0]);
-      if (inverse > nearest[x])
-      {
-        nearest[x] = inverse;
-        row[x] = color;
-      }
-    }
-  }
-}
 } // namespace
 
-cv::Mat DepthFromViridis(const cv::Mat& bgr)
+Overlay::Overlay(View view) : m_scene(SurveyPath()), m_rails(m_scene), m_view(view)
 {
-  // Kinect maps 0..4500 mm to reversed Viridis bins, with bin zero black.
-  // Index by green to limit the exact BGR comparison to at most four bins.
-  static const auto byGreen = []
-  {
-    std::array<std::vector<std::pair<cv::Vec3b, uint16_t>>, 256> table;
-    cv::Mat ramp(1, 256, CV_8U), colors;
-    for (int i = 0; i < 256; ++i)
-      ramp.at<uint8_t>(0, i) = i;
-    cv::applyColorMap(ramp, colors, cv::COLORMAP_VIRIDIS);
-    // Exclude missing and saturated depths. For repeated colors use the
-    // far edge of the farthest matching bin to avoid false occlusion.
-    for (int i = 254; i > 0; --i)
-    {
-      const auto color = colors.at<cv::Vec3b>(0, 255 - i);
-      table[color[1]].emplace_back(color, cvCeil((i + .5) * 4500. / 255.));
-    }
-    return table;
-  }();
-
-  cv::Mat depth = cv::Mat::zeros(bgr.size(), CV_16U);
-  for (int y = 0; y < bgr.rows; ++y)
-  {
-    const auto* row = bgr.ptr<cv::Vec3b>(y);
-    auto* mm = depth.ptr<uint16_t>(y);
-    for (int x = 0; x < bgr.cols; ++x)
-    {
-      for (const auto& [color, z] : byGreen[row[x][1]])
-      {
-        if (row[x] == color)
-        {
-          mm[x] = z;
-          break;
-        }
-      }
-    }
-  }
-  return depth;
+  if (view != View::Station)
+    m_desk.emplace(DeskPath());
 }
 
 void Overlay::Draw(cv::Mat& image,
@@ -142,7 +58,9 @@ void Overlay::Draw(cv::Mat& image,
                    const apriltag_msgs::msg::AprilTagDetectionArray* tags,
                    double time,
                    const std::vector<cv::Point2f>& board,
-                   const cv::Mat& depthMm)
+                   const cv::Mat& depthMm,
+                   std::span<const cv::Affine3d> desks,
+                   const cv::Mat& color)
 {
   if (m_view == View::Station)
   {
@@ -225,6 +143,18 @@ void Overlay::Draw(cv::Mat& image,
 
   if (aligned)
   {
+    // Falcon keeps 67% of the live color. Composite once, below the rails.
+    if (m_desk && !desks.empty())
+    {
+      const auto fromJ1 = camera * m_scene.world;
+      cv::Mat objects;
+      if (hallway && color.type() == CV_8UC3 && color.size() == image.size())
+        objects = TabletopMask(image, depthMm, fromJ1, Lens{k}, desks);
+      m_desk->Draw(image, fromJ1, Lens{k}, desks, hallway ? depthMm : cv::Mat{},
+                   hallway ? 1. : .33);
+      if (!objects.empty())
+        color.copyTo(image, objects);
+    }
     DrawProjectedBoard(image, camera * (hallway ? m_scene.hallwayBoard : m_scene.board), Lens{k},
                        m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board, depthMm);
     m_rails.Draw(image, camera * m_scene.world, Lens{k}, depthMm);
@@ -365,7 +295,7 @@ void Overlay::Mesh(cv::Mat& image,
     {
       const double shade = std::clamp(.91 + .8 * n.dot(light), .68, 1.22);
       const cv::Vec3b color = cv::Vec3d(f[1], f[2], f[3]) * shade;
-      RasterFace(samples, depth, projected.data() + start, f[0], color);
+      RasterFace(depth, projected.data() + start, f[0], &samples, color);
     }
     start += f[0];
   }

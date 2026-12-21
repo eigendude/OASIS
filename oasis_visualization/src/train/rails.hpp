@@ -23,6 +23,10 @@ struct Lens
   cv::Point2d Project(const cv::Vec3d& optical) const;
 };
 
+// At table grazing angles the visible rail itself measures up to
+// 90 mm closer than the survey
+constexpr int FOREGROUND_MARGIN_MM = 90;
+
 // Mask of registered foreground pixels, both input depths in uint16 mm
 cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm);
 

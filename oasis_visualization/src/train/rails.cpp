@@ -67,11 +67,10 @@ Rails::Rails(const Scene& scene)
 
 cv::Mat ForegroundMask(const cv::Mat& modelMm, const cv::Mat& depthMm)
 {
-  // At table grazing angles the visible rail itself measures up to
-  // 90 mm closer than the survey. Preserve unknown (zero) depth.
+  // Preserve unknown (zero) depth
   cv::Mat closer;
   cv::subtract(modelMm, depthMm, closer);
-  cv::compare(closer, 90, closer, cv::CMP_GT);
+  cv::compare(closer, FOREGROUND_MARGIN_MM, closer, cv::CMP_GT);
   cv::bitwise_and(closer, depthMm != 0, closer);
   return closer;
 }
