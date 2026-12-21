@@ -16,8 +16,10 @@ import json
 import math
 from typing import Any
 
+import numpy as np
 import pytest
 
+from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Branches
 from oasis_control.measurement.support import Joint
 from oasis_control.measurement.support import Reading
@@ -70,3 +72,35 @@ def test_contrast() -> None:
     assert agreement(0.076468, 0.056, 0.01) == "INCONSISTENT"
     assert agreement(0.001, 0.01, math.nan) == "INCONCLUSIVE"
     assert agreement(2.681639130 - 2.623868, 0.064, 0.024482) == "INCONCLUSIVE"
+
+
+def test_optical_support() -> None:
+    o: Optical = Optical()
+    row: dict[str, Any] = {}
+    for i in range(5):
+        ns: int = 1_000_000_000 + i * 66_666_667
+        x: float = 0.1 - 0.01 * i + (0.0001 if i == 3 else 0)
+        row = o.observe(ns, x, ns + 120_000_000)
+    assert row["quality"] == "conditional"
+    cov: np.ndarray = np.array(row["cov"]).reshape(3, 3)
+    assert np.min(np.linalg.eigvalsh(cov)) > 0 and cov[0, 1] > 0
+    assert abs(row["state"][1] + 0.15) < 0.005
+    assert o.observe(ns, x, ns)["quality"] == "timing"
+    assert o.observe(ns + 1, None, ns + 2)["quality"] == "missing"
+    assert o.observe(ns + 2, x, ns + 300_000_000)["quality"] == "timing"
+
+
+def test_observed_secants() -> None:
+    from oasis_control.measurement.optical import trajectory
+    from oasis_control.train.observations import Sample
+    from oasis_control.train.observations import View
+
+    frames: list[Sample[View]] = [
+        Sample(t, t + 0.03, t + 0.04, View(x, False))
+        for t, x in ((1.0, 30.0), (1.1, 20.0), (1.2, 10.0))
+    ]
+    points: list[dict[str, Any]] = trajectory(frames[::-1])
+    assert points[-1]["velocity"] == pytest.approx(100.0)
+    assert points[-1]["acceleration"] == pytest.approx(0.0, abs=1e-9)
+    frames.append(Sample(1.1, 1.3, 1.4, View(0.0, False)))
+    assert "velocity" not in trajectory(frames)[-1]
