@@ -49,3 +49,47 @@ class Scatter:
             center: float = sum(data) / n
             result.append(sqrt(sum((x - center) ** 2 for x in data) / (n - 1)))
         return tuple(result)
+
+
+def motor_label(sd_v: float | None) -> str:
+    """Compact second HUD value. A zero describes repeated ADC codes only."""
+    if sd_v is None or not isfinite(sd_v) or sd_v < 0:
+        return ""
+    if sd_v == 0:
+        return "±0 mV"
+    if sd_v < 0.001:
+        return "±<1 mV"
+    return f"±{sd_v * 1000:.0f} mV"
+
+
+class MotorDisplay:
+    """Rate limit the HUD only. Never carry a sample into a new SD."""
+
+    def __init__(self) -> None:
+        self.last: float = -1
+        self.sent: float = -1
+        self.visible: bool = False
+        self.support: int = 0
+
+    def update(self, stamp: float, sd_v: float | None) -> str | None:
+        """Return a fresh label, empty for unavailable or None to skip."""
+        if not isfinite(stamp) or stamp <= self.last:
+            return None
+        self.last = stamp
+        label: str = motor_label(sd_v)
+        self.support = self.support + 1 if label else 0
+        # Require three consecutive supported reports after a reset.
+        # At 25 Hz this avoids flashing the one-sample hole at a step.
+        ready: bool = self.support >= 3
+        # About three visible changes per second. Publish a blank on
+        # prolonged loss and keep the consumer's one-second lease fresh.
+        if not ready:
+            if self.sent >= 0 and (
+                not self.visible or stamp - self.sent < 0.40 + 0.04 * self.support
+            ):
+                return None
+        elif self.visible and stamp - self.sent < 0.32:
+            return None
+        self.sent = stamp
+        self.visible = ready
+        return label if ready else ""

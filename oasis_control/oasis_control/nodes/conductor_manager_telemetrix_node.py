@@ -272,6 +272,8 @@ class ConductorManagerNode(rclpy.node.Node):
         if not self._station_input.initialize():
             return False
 
+        self._station_manager.enable_snapshots()
+
         # Wake the input host
         if self._wol_manager_input is not None:
             self._wol_manager_input.send_wol()
@@ -315,6 +317,8 @@ class ConductorManagerNode(rclpy.node.Node):
 
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()
+        self._station_manager.poll_measurements()
+        self._station_manager.measurements([])
         if not self._station_input.magnitude:
             self._station_manager.refresh_idle(self._station_input.reverse)
 
