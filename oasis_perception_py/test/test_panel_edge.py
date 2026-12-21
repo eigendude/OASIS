@@ -90,6 +90,15 @@ def test_flying_launch_rejects_a_handle_with_stripe_on_both_sides() -> None:
     assert locate(frame, 540, verify_end=True) in (549, 550)
 
 
+def test_full_search_skips_a_handle_on_the_left_panel() -> None:
+    frame: np.ndarray = np.full((480, 640, 3), 5, np.uint8)
+    frame[275:390, 140:488, 1:] = 40
+    frame[330:350, 140:488] = 0
+    frame[292:318, 160:191, 1:] = 130
+    assert locate(frame, 320, radius=320, verify_end=True) in (487, 488)
+    assert locate(frame, 190, verify_end=True) is None
+
+
 def test_wall_wire_beyond_a_true_panel_end() -> None:
     frame = np.zeros((480, 640, 3), np.uint8)
     frame[285:400, :359] = 40

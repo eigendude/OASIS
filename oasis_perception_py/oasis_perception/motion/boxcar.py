@@ -169,8 +169,8 @@ class SideView:
     def registered(self, current: "SideView") -> "SideView":
         """Sample today's raw frames in the original side-panel coordinates."""
         # Map each reference pixel to millimeters on the visible face, then
-        # into the new rectified camera. Projecting at the print itself would
-        # miss the 201 mm difference in depth. Compose the two remaps once.
+        # into the new rectified camera. Compose both remaps at the panel
+        # depth so camera translation preserves parallax relative to the wall.
         if current.face_mm != self.face_mm:
             raise ValueError("Panel depth changed between views")
         transform: np.ndarray = np.linalg.solve(current.inverse, self.inverse)
