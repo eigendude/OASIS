@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import ctypes as ct
 import json
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -22,6 +23,7 @@ from typing import Any
 
 from oasis_drivers.audio import usb_mic
 from oasis_drivers.audio.alsa import blocks
+from oasis_drivers.audio.drain import Drain
 from oasis_drivers.audio.live_flac import RATE
 from oasis_drivers.audio.live_flac import WIDTH
 
@@ -53,38 +55,58 @@ def record(
     try:
         with (folder / "audio.pcm").open("xb") as raw, (folder / "audio.jsonl").open(
             "x"
-        ) as index, usb_mic.capture(lib, card) as pcm:
-            meta["hw_params"] = (card / "pcm0c/sub0/hw_params").read_text()
-            start = time.monotonic()
-            for stamp, span, data in blocks(lib, pcm, 1):
-                now: float = time.monotonic()
-                if now >= check_at:
-                    if usb_mic.gain(lib, device) != level:
-                        raise ValueError("Microphone gain changed")
-                    check_at = now + 1
-                if data:
-                    frames: int = len(data) // WIDTH
-                    raw.write(data)
-                    index.write(
-                        json.dumps(
-                            {
-                                "stamp_ns": stamp,
-                                "query_ns": span,
-                                "first": meta["frames"],
-                                "frames": frames,
-                            }
-                        )
-                        + "\n"
+        ) as index:
+
+            def persist(item: tuple[int, int, int, bytes]) -> None:
+                stamp, span, first, data = item
+                raw.write(data)
+                index.write(
+                    json.dumps(
+                        {
+                            "stamp_ns": stamp,
+                            "query_ns": span,
+                            "first": first,
+                            "frames": len(data) // WIDTH,
+                        }
                     )
-                    meta["frames"] += frames
-                    if monitor and not monitor(stamp, data):
+                    + "\n"
+                )
+
+            # 512 native 20 ms blocks absorb ten seconds of storage delay.
+            # Stop ALSA first, then drain both files before declaring closure
+            last: float = time.monotonic()
+            longest: float = 0
+            with Drain(persist, 512) as queue, usb_mic.capture(lib, card) as pcm:
+                meta["hw_params"] = (card / "pcm0c/sub0/hw_params").read_text()
+                start = time.monotonic()
+                for stamp, span, data in blocks(lib, pcm, 1):
+                    now: float = time.monotonic()
+                    if now >= check_at:
+                        if usb_mic.gain(lib, device) != level:
+                            raise ValueError("Microphone gain changed")
+                        check_at = now + 1
+                    if data:
+                        frames: int = len(data) // WIDTH
+                        longest = max(longest, now - last)
+                        last = now
+                        queue.offer((stamp, span, meta["frames"], data))
+                        meta["frames"] += frames
+                        if monitor and not monitor(stamp, data):
+                            break
+                    if now >= start + seconds:
                         break
-                if now >= start + seconds:
-                    break
-            if not meta["frames"]:
-                raise ValueError("No native audio")
+                if not meta["frames"]:
+                    raise ValueError("No native audio")
+            for stream in (raw, index):
+                stream.flush()
+                os.fsync(stream.fileno())
+            meta.update(
+                blocks=queue.written, peak_blocks=queue.peak, max_service_s=longest
+            )
+        meta["closed_ns"] = time.time_ns()
     except BaseException as error:
         meta["error"] = repr(error)
+        meta["overrun"] = isinstance(error, BrokenPipeError)
         raise
     finally:
         meta["elapsed_s"] = time.monotonic() - start
