@@ -54,7 +54,9 @@ public:
   void WriteRegister(std::uint8_t address, std::uint32_t value) override
   {
     writes.emplace_back(address, value);
-    if (!ignore_writes)
+    if (address == 0x2F && value == 0x4F70656E)
+      registers[0x30] = 1U;
+    if (!ignore_writes && (!protected_shadow || registers.at(0x30) == 1U))
       registers[address] = value;
   }
 
@@ -63,6 +65,7 @@ public:
   std::vector<std::uint8_t> reads;
   std::vector<std::pair<std::uint8_t, std::uint32_t>> writes;
   bool ignore_writes{false};
+  bool protected_shadow{false};
 };
 
 Acs37800Config Config()
@@ -182,6 +185,9 @@ TEST(Acs37800Device, ReadsSequentialRegistersAndReturnsPhysicalSample)
 
   Acs37800Device device(std::move(transport), Config(), NoSleep);
   EXPECT_EQ(device.GetInfo().crs_sns, 4U);
+  EXPECT_EQ(device.GetInfo().rms_before, 0U);
+  EXPECT_EQ(device.GetInfo().rms_readback,
+            (1U << 24U) | (device.GetInfo().rms_sample_count << 14U));
   const auto sample = device.ReadSample();
 
   EXPECT_GT(sample.voltage, 0.0);
@@ -261,12 +267,31 @@ TEST(Acs37800Device, ExhaustsBoundedCoherenceRetriesWithoutReturningStaleData)
   EXPECT_EQ(device.GetDiagnostics().coherence_retry_exhaustions, 1U);
 }
 
+TEST(Acs37800Device, ChangesProtectedVolatileCountAndClearsAccessCode)
+{
+  auto transport = std::make_unique<FakeRegisterDevice>();
+  auto* observer = transport.get();
+  observer->registers = {{0x1B, CurrentConfig(4)}, {0x1F, 0x01FFC1FF}, {0x30, 0}};
+  observer->protected_shadow = true;
+  auto config = Config();
+  config.rms_sample_count = 491;
+  Acs37800Device device(std::move(transport), config, NoSleep);
+  EXPECT_EQ(device.GetInfo().rms_sample_count, 491U);
+  EXPECT_EQ(observer->registers.at(0x30), 1U);
+  const std::uint32_t desired = 0x010001FF | (491U << 14U);
+  const std::vector<std::pair<std::uint8_t, std::uint32_t>> expected{
+      {0x1F, desired}, {0x2F, 0x4F70656E}, {0x1F, desired}, {0x2F, 0}};
+  EXPECT_EQ(observer->writes, expected);
+  EXPECT_EQ(observer->reads.back(), 0x1F);
+}
+
 TEST(Acs37800Device, RejectsFixedRmsConfigurationReadbackMismatch)
 {
   auto transport = std::make_unique<FakeRegisterDevice>();
   transport->registers[OASIS::PowerMeter::ACS37800_SHADOW_CURRENT_CONFIG_REGISTER] =
       CurrentConfig(4);
   transport->registers[OASIS::PowerMeter::ACS37800_SHADOW_RMS_CONFIG_REGISTER] = 0;
+  transport->registers[0x30] = 0;
   transport->ignore_writes = true;
   EXPECT_THROW(Acs37800Device(std::move(transport), Config(), NoSleep), std::runtime_error);
 }
@@ -302,4 +327,19 @@ TEST(Acs37800Device, RejectsNegativeRmsCurrentSample)
   transport->registers[OASIS::PowerMeter::ACS37800_FAULT_STATUS_REGISTER] = 0;
   Acs37800Device device(std::move(transport), Config(), NoSleep);
   EXPECT_THROW(device.ReadSample(), std::runtime_error);
+}
+
+TEST(Acs37800Device, MatchesThirtyAmpRegisterScales)
+{
+  auto config = Config();
+  EXPECT_NEAR(DecodeActivePower(0xFFFF0001U, config), 0.079596282215, 1e-12);
+  EXPECT_NEAR(DecodeActivePower(0x0000FFFFU, config), -0.079596282215, 1e-12);
+  EXPECT_NEAR(DecodeActivePower(0x7FFF, config), 2608.13137933, 1e-8);
+  EXPECT_NEAR(DecodeActivePower(0x8000, config), -2608.21097561, 1e-8);
+  EXPECT_NEAR(DecodeRmsVoltage(0xFFFF0001U, config), 0.001111732111, 1e-12);
+  EXPECT_NEAR(DecodeRmsCurrent(0x0001FFFFU, config), 0.001089477539, 1e-12);
+  EXPECT_NEAR(DecodeRmsCurrent(178U << 16U, config) / 3, 0.064642333984, 1e-12);
+  EXPECT_NEAR(DecodeRmsCurrent(179U << 16U, config) / 3, 0.065005493164, 1e-12);
+  config.current_sense_range_amps = 15;
+  EXPECT_NEAR(DecodeActivePower(2, config), 0.079596282215, 1e-12);
 }

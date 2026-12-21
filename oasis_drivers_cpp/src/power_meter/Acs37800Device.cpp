@@ -19,8 +19,6 @@ using OASIS::PowerMeter::Acs37800Device;
 
 namespace
 {
-// ACS37800-DS Rev. 4, Electrical Characteristics: instantaneous ADC full-scale
-// code at the positive and negative physical input limits
 // ACS37800-DS Rev. 4, Electrical Characteristics: differential voltage input
 // range is -250 mV through +250 mV
 constexpr double VOLTAGE_INPUT_FULL_SCALE_VOLTS = 0.250;
@@ -29,6 +27,8 @@ constexpr double VOLTAGE_INPUT_FULL_SCALE_VOLTS = 0.250;
 // 0.84 corresponds to the physical ADC limit, hence the datasheet's 1.19
 // conversion factor (1 / 0.84, rounded as documented)
 constexpr double RMS_PHYSICAL_SCALE = 1.19;
+// Table 20, PACTIVE is signed Q15 with MaxPow at 0.704, not unity
+constexpr double ACTIVE_POWER_SCALE = 1.42;
 constexpr double Q16_SCALE = 65536.0;
 constexpr double Q15_SCALE = 32768.0;
 constexpr double METROLOGY_SAMPLE_RATE_HZ = 32000.0;
@@ -109,6 +109,8 @@ double OASIS::PowerMeter::DecodeRmsVoltage(std::uint32_t raw, const Acs37800Conf
 double OASIS::PowerMeter::DecodeRmsCurrent(std::uint32_t raw, const Acs37800Config& config)
 {
   ValidateAcs37800Config(config);
+  // The signed 16-bit IRMS field cannot represent 0.84 with 16 fractional
+  // bits. Q15 agrees with the 30 A nominal sensitivity of 916.7 LSB/A
   const std::int32_t field = SignExtend((raw >> 16U) & 0xFFFFU, 16);
   return static_cast<double>(field) / Q15_SCALE * config.current_sense_range_amps *
          RMS_PHYSICAL_SCALE;
@@ -119,7 +121,7 @@ double OASIS::PowerMeter::DecodeActivePower(std::uint32_t raw, const Acs37800Con
   ValidateAcs37800Config(config);
   const std::int32_t field = SignExtend(raw & 0xFFFFU, 16);
   return static_cast<double>(field) / Q15_SCALE * VOLTAGE_INPUT_FULL_SCALE_VOLTS *
-         config.current_sense_range_amps * VoltageMultiplier(config);
+         config.current_sense_range_amps * ACTIVE_POWER_SCALE * VoltageMultiplier(config);
 }
 
 bool OASIS::PowerMeter::DecodeOvercurrent(std::uint32_t raw)
@@ -158,15 +160,43 @@ Acs37800Device::Acs37800Device(std::unique_ptr<II2cRegisterDevice> transport,
   }
 
   std::uint32_t rms_config = m_transport->ReadRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER);
+  m_info.rms_before = rms_config;
   rms_config &= ~(RMS_N_MASK << RMS_N_SHIFT);
   rms_config |= (m_config.rms_sample_count << RMS_N_SHIFT) | BYPASS_N_EN_MASK;
   m_transport->WriteRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER, rms_config);
-  const std::uint32_t readback = m_transport->ReadRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER);
+  std::uint32_t readback = m_transport->ReadRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER);
+  // A matching factory setting can hide a write-protected shadow register.
+  // Retry only an ignored change. SparkFun Example3 documents that the
+  // customer mode bit stays set until a power cycle, even after clearing
+  // the access code. Never write an EEPROM address.
+  if (readback == m_info.rms_before && readback != rms_config)
+  {
+    constexpr std::uint8_t accessCode = 0x2F;
+    constexpr std::uint8_t customerMode = 0x30;
+    if ((m_transport->ReadRegister(customerMode) & 1U) == 0U)
+    {
+      try
+      {
+        m_transport->WriteRegister(accessCode, 0x4F70656EU);
+        if ((m_transport->ReadRegister(customerMode) & 1U) == 0U)
+          throw std::runtime_error("ACS37800 customer access unavailable");
+        m_transport->WriteRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER, rms_config);
+      }
+      catch (...)
+      {
+        m_transport->WriteRegister(accessCode, 0U);
+        throw;
+      }
+      m_transport->WriteRegister(accessCode, 0U);
+      readback = m_transport->ReadRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER);
+    }
+  }
+  m_info.rms_readback = readback;
   m_info.bypass_n_en = (readback & BYPASS_N_EN_MASK) != 0U;
   m_info.rms_sample_count = (readback >> RMS_N_SHIFT) & RMS_N_MASK;
   m_info.rms_window_milliseconds =
       static_cast<double>(m_info.rms_sample_count) / METROLOGY_SAMPLE_RATE_HZ * 1000.0;
-  if (!m_info.bypass_n_en || m_info.rms_sample_count != m_config.rms_sample_count)
+  if (readback != rms_config)
     throw std::runtime_error("ACS37800 fixed RMS configuration readback mismatch");
 
   // ACS37800-DS Rev. 4 requires 2*n samples before the first fixed-n result is
