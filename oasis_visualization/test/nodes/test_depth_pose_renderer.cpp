@@ -232,19 +232,25 @@ TEST_F(ImageAnnotatorTest, ProjectsTheTagCodeWithTheDetectorsCornerOrder)
   m_images->publish(std::move(frame));
   ASSERT_TRUE(SpinUntil([this] { return m_rendered != nullptr; }));
 
-  // Sample the white margin, black border and asymmetric cells of 36h11 ID 5
+  // The measured 80 px square spans eight cells including the ink frame
   const auto cell = [this](int x, int y, int value)
   {
-    const auto offset = (16 + y * 8) * m_rendered->step + (16 + x * 8) * 3;
+    const auto offset = (17 + y * 10) * m_rendered->step + (17 + x * 10) * 3;
     for (int channel = 0; channel < 3; ++channel)
       EXPECT_EQ(m_rendered->data.at(offset + channel), value);
   };
-  cell(0, 4, 255);
-  cell(1, 4, 0);
-  cell(2, 2, 255);
-  cell(7, 2, 0);
-  cell(2, 6, 0);
-  cell(7, 5, 255);
+  for (int i = 0; i < 8; ++i)
+  {
+    cell(i, 0, 23);
+    cell(i, 7, 23);
+    cell(0, i, 23);
+    cell(7, i, 23);
+  }
+  // Asymmetric payload of 36h11 ID 5, with the first corner at bottom left
+  cell(1, 1, 255);
+  cell(6, 1, 0);
+  cell(1, 5, 0);
+  cell(6, 4, 255);
   EXPECT_EQ(m_rendered->data.front(), 23);
 }
 

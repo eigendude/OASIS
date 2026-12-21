@@ -8,11 +8,13 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "pose/pose_overlay.hpp"
+#include "train/overlay.hpp"
 
 #include <array>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -25,6 +27,7 @@
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
 #include <image_transport/image_transport.hpp>
+#include <oasis_msgs/msg/checkerboard_detection.hpp>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
 #include <opencv2/imgproc.hpp>
@@ -72,8 +75,21 @@ protected:
     m_delay = std::chrono::milliseconds{declare_parameter<int>("presentation_delay_ms", 85)};
     if (m_delay < 0ms || m_delay > 250ms)
       throw std::invalid_argument("presentation_delay_ms must be between 0 and 250");
-    m_output = image_transport::create_publisher(*this, includeTags ? "annotated" : "pose_image",
-                                                 rclcpp::QoS(1));
+    const std::string view = declare_parameter<std::string>("scene_view", "");
+    if (!view.empty())
+    {
+      if (!includeTags || (view != "hallway" && view != "falcon" && view != "station"))
+        throw std::invalid_argument("Unknown scene view");
+      m_hallway = view == "hallway";
+      m_station = view == "station";
+      using View = OASIS::TRAIN::Overlay::View;
+      m_scene.emplace(m_station ? View::Station : m_hallway ? View::Hallway : View::Falcon);
+      m_query = create_client<Query>("/oasis/scene_at");
+    }
+    const std::string output = (view == "falcon" || m_station) ? "train_image"
+                               : includeTags                   ? "annotated"
+                                                               : "pose_image";
+    m_output = image_transport::create_publisher(*this, output, rclcpp::QoS(1));
     m_demand = create_wall_timer(DEMAND_INTERVAL, [this] { UpdateSubscriptions(); });
     m_worker = std::thread([this] { RenderFrames(); });
   }
@@ -90,6 +106,8 @@ public:
   }
 
 private:
+  using Query = OASIS::TRAIN::Query;
+  using Board = oasis_msgs::msg::CheckerboardDetection;
   using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
   using Image = sensor_msgs::msg::Image;
   using Combined = oasis_msgs::msg::CombinedPoseArray;
@@ -119,17 +137,52 @@ private:
         m_poses.reset();
         m_combined.reset();
         m_tags.reset();
+        m_board.reset();
+        m_depth.reset();
         std::lock_guard lock(m_mutex);
         m_imagesByDeadline.clear();
         m_overlays.clear();
         m_detections.clear();
+        m_boards.clear();
+        m_ranges.clear();
         m_pending.reset();
       }
     }
     else if (!m_images)
     {
       const auto qos = rclcpp::QoS(1).best_effort();
-      if (m_includeTags)
+      if (m_hallway)
+      {
+        // The registered 16UC1 stream shares Viridis exposures and pixels
+        m_depth = create_subscription<Image>(
+            "image_depth_rect", rclcpp::QoS(4).best_effort(),
+            [this](Image::ConstSharedPtr depth)
+            {
+              if (depth->encoding != "16UC1" || depth->is_bigendian || depth->width != 1920 ||
+                  depth->height != 1080 || depth->step < 3840 || depth->step % 2 ||
+                  depth->data.size() != static_cast<size_t>(depth->step) * depth->height)
+                return;
+              std::lock_guard lock(m_mutex);
+              m_ranges.push_front(std::move(depth));
+              if (m_ranges.size() > MAX_BUFFERED_IMAGES)
+                m_ranges.pop_back();
+            });
+      }
+      if (m_scene)
+      {
+        m_board = create_subscription<Board>("/oasis/station/checkerboard_detection",
+                                             rclcpp::SensorDataQoS(),
+                                             [this](Board::ConstSharedPtr msg)
+                                             {
+                                               // Save misses too. A failed observation cancels the previous
+                                               // colored pattern even on cameras with independent frame clocks.
+                                               std::lock_guard lock(m_mutex);
+                                               m_boards.push_front(std::move(msg));
+                                               if (m_boards.size() > OVERLAY_HISTORY)
+                                                 m_boards.pop_back();
+                                             });
+      }
+      if (!m_station && m_includeTags)
       {
         m_tags =
             create_subscription<Tags>("apriltags", qos,
@@ -143,8 +196,9 @@ private:
                                           m_detections.pop_back();
                                       });
       }
-      m_combined = create_subscription<Combined>(
-          "combined_pose", qos, [this](Combined::ConstSharedPtr msg) { SavePose(*msg); });
+      if (!m_station)
+        m_combined = create_subscription<Combined>(
+            "combined_pose", qos, [this](Combined::ConstSharedPtr msg) { SavePose(*msg); });
       m_images = create_subscription<Image>(
           "image", qos,
           [this](Image::UniquePtr image)
@@ -250,6 +304,26 @@ private:
     return closest;
   }
 
+  Query::Response::SharedPtr SampleScene(const std_msgs::msg::Header& header)
+  {
+    if (!m_query->service_is_ready())
+      return {};
+    auto request = std::make_shared<Query::Request>();
+    request->exposure = header;
+    auto future = m_query->async_send_request(request);
+    // Only the worker waits. Neither executor callbacks nor the camera
+    // queue are locked. Remove pending RPCs on loss of MegaPegasus.
+    if (future.wait_for(40ms) != std::future_status::ready)
+    {
+      m_query->remove_pending_request(future);
+      return {};
+    }
+    auto response = future.get();
+    if (response->header.stamp != header.stamp)
+      return {};
+    return response;
+  }
+
   void RenderFrames()
   {
     while (true)
@@ -257,6 +331,8 @@ private:
       Image::UniquePtr image;
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
+      Board::ConstSharedPtr board;
+      Image::ConstSharedPtr depth;
       {
         std::unique_lock lock(m_mutex);
         m_ready.wait(lock, [this] { return m_stopping || !m_imagesByDeadline.empty(); });
@@ -278,6 +354,27 @@ private:
         } while (!m_imagesByDeadline.empty() && m_imagesByDeadline.front().due <= now);
         overlay = Closest(m_overlays, image->header, m_maxAge);
         tags = Closest(m_detections, image->header, MAX_TAG_AGE);
+        if (m_station)
+          board = Closest(m_boards, image->header, 0ms);
+        else
+        {
+          // Hallway depth can arrive well before the corresponding Station
+          // video has even decoded. Hold the fixed print across transport
+          // gaps, but always let a newer miss clear the marks immediately.
+          const auto maxBoardAge = m_hallway ? 2s : 150ms;
+          auto best = std::chrono::nanoseconds::max();
+          for (const auto& sample : m_boards)
+          {
+            const auto age = CaptureTime(image->header.stamp) - CaptureTime(sample->header.stamp);
+            if (age >= 0ms && age <= maxBoardAge && age < best)
+            {
+              board = sample;
+              best = age;
+            }
+          }
+        }
+        if (m_hallway)
+          depth = Closest(m_ranges, image->header, 0ms);
       }
 
       try
@@ -299,12 +396,36 @@ private:
           cv::cvtColor(pixels, pixels, cv::COLOR_RGB2BGR);
           image->encoding = sensor_msgs::image_encodings::BGR8;
         }
+        // Recover depth, if needed, before the skeleton modifies Viridis
+        cv::Mat ranges;
+        if (depth && depth->header.stamp == image->header.stamp)
+          ranges = cv::Mat(depth->height, depth->width, CV_16U,
+                           const_cast<unsigned char*>(depth->data.data()), depth->step);
+        else if (m_hallway)
+          ranges = OASIS::TRAIN::DepthFromViridis(pixels);
         if (overlay && !overlay->people.empty())
         {
           for (const auto& person : overlay->people)
             OASIS::POSE::DrawPose(pixels, person);
         }
-        if (tags)
+        if (m_scene)
+        {
+          const auto scene = SampleScene(image->header);
+          // A moving camera must never use image coordinates from a
+          // different exposure. Kinect color and depth have separate clocks.
+          if (!m_hallway && tags && tags->header.stamp != image->header.stamp)
+            tags.reset();
+          std::vector<cv::Point2f> points;
+          if (board && (!m_station || board->header.stamp == image->header.stamp) && board->valid &&
+              board->found && board->image_width == 640 && board->image_height == 480 &&
+              board->pattern_width == 8 && board->pattern_height == 6 &&
+              board->corners_xy.size() == 96)
+            for (size_t i = 0; i < board->corners_xy.size(); i += 2)
+              points.emplace_back(board->corners_xy[i], board->corners_xy[i + 1]);
+          m_scene->Draw(pixels, scene.get(), tags.get(),
+                        rclcpp::Time(image->header.stamp).seconds(), points, ranges);
+        }
+        else if (tags)
         {
           for (const auto& tag : tags->detections)
           {
@@ -324,6 +445,14 @@ private:
     }
   }
 
+  std::optional<OASIS::TRAIN::Overlay> m_scene;
+  rclcpp::Client<Query>::SharedPtr m_query;
+  bool m_hallway{false};
+  bool m_station{false};
+  rclcpp::Subscription<Image>::SharedPtr m_depth;
+  std::deque<Image::ConstSharedPtr> m_ranges;
+  rclcpp::Subscription<Board>::SharedPtr m_board;
+  std::deque<Board::ConstSharedPtr> m_boards;
   const bool m_includeTags;
   bool m_confirm{false};
   std::optional<std_msgs::msg::Header> m_pending;

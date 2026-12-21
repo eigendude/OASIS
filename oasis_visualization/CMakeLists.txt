@@ -81,6 +81,8 @@ add_library(depth_pose_visualizer_component SHARED
   src/nodes/depth_pose_renderer.cpp
   src/nodes/hallway_registration.cpp
   src/pose/pose_overlay.cpp
+  src/train/overlay.cpp
+  src/train/rails.cpp
 )
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)

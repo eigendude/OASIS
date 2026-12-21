@@ -66,6 +66,54 @@ Repeated pictures are labeled HELD. Live metadata is matched by exact
 exposure and frame ID. Only archives without a detector file support
 explicit retrospective `--offline-detection`. It uses OpenCV defaults.
 
+## Visual Cortex boxcar overlay
+
+Precision runs the native `train_renderer` component on the full HD
+Falcon rectification. The black margins belong to the calibrated
+projection. The observer registers Falcon as soon as its
+CameraInfo and `apriltags_full` match by source stamp. Boxcar detection
+additionally requires `image_rect_full` from the same exposure. The
+renderer keeps MediaPipe body, face and hands in 2D. It uses the optical frame and a limited age for
+these overlays. The Train HUD
+reads `/oasis/falcon/hd/train_image/h265`. The original AprilTag and SD
+pose views remain independently available.
+
+The survey in `oasis_perception_py/config/boxcar.npz` uses millimeters.
+Its tag corners are in decoded bottom-left, bottom-right, top-right,
+top-left order, measured at the black border. The December 18 survey
+fit one shared 151.26 mm edge against a 25 mm checker pitch. WORLD is
+the center of ID 0. World +X points left along its print, +Y out from
+its face, +Z up the print. This is a survey convention. Gravity was
+not measured. The track transform includes the rigid correction fitted
+with the rear wheel at J1 in both cameras. The model's origin is the
+midpoint between the rear axle's two rail contacts. Its local +X points
+toward J2, +Y toward Station, and +Z above the rails.
+
+Cinder encodes Hallway color at 1920 by 1080 on
+`/oasis/hallway/hd/image_color/h265` using hardware HEVC. Station sends
+its original 640 by 480 hardware stream on `/oasis/station/image_raw/h264`
+to MegaPegasus. Its `station_h264_passthrough` node forwards the serialized
+packets unchanged on `/oasis/station/sd/image_raw/h264`. MegaPegasus and
+Precision decode this same bitstream. The local checkerboard and HUD keep
+their BGR8 input. Both decoders use the original exposure stamps and the
+observer pairs them with `/oasis/station/image_raw/h264/camera_info`.
+Precision uses NVDEC to produce local BGR8 images at
+`/oasis/vision/hallway/hd/image_color` and `/oasis/vision/station/sd/image_raw`.
+The observer matches each image to the original camera_info by exposure
+and optical frame. Local Kodi views stay raw. The JPEG archive and replay
+commands above still use their original inputs.
+
+The fixed Station extrinsic and side and end templates apply to this
+mount and straight through J1. Each crop uses two pixels per mm in the
+red channel. The side spans X from 157 to 1 mm at Y = 16 mm. The end
+spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
+with the last edge excluded. Re-register after moving Station, the
+straight or surveyed tags. Falcon solves its pose on each exposure
+using WORLD and at least two other surveyed tags. Its AprilTag overlay
+maps only the 6 by 6 payload into each measured 8 by 8 black square.
+The turquoise stroke is outside the original ink. The OpenCV bitmap
+needs a half-turn for the detector's decoded corner order.
+
 ### Exterior model
 
 [The mesh generator](../oasis_perception_py/oasis_perception/train/model.py)
@@ -262,3 +310,95 @@ frame expires. A fixed camera only needs `boxcar_valid` to draw the car.
 For a forecast, set `exposure.stamp` to the desired future ROS time.
 The reply stamp denotes that query time, while `boxcar_observation.stamp`
 preserves the exact accepted measurement time.
+
+Subscribe once to `/oasis/track/survey` with reliable, transient-local QoS
+and depth 1 to receive `oasis_msgs/msg/TrackSurvey`, even after startup.
+The static survey is separate from the per-frame reply. Joint index 0
+through 78 gives distance in metres from J0, the WORLD contact midpoint,
+its row-major XYZ covariance in square metres and a plan tangent rotated
+into WORLD. J78 is the closing copy of J0. To interpolate, transform the
+centers and rotate the tangents into J1, use cubic Hermite on X and Y
+and linearly interpolate Z. Adjacent joints have shared survey errors.
+
+The server retains eight seconds of corrections and timestamped drive
+inputs. Each request predicts from the latest correction at or before
+the query. Queries cannot advance the live filter. A boxcar prediction
+expires after two seconds without a correction or earlier if position
+sigma exceeds 180 mm. Inspect observation age even on a valid result.
+Use this estimate for visualization only.
+
+Precision, Cinder and MegaPegasus query the scene from native image
+workers with a 40 ms deadline. The shared renderer draws the rails and
+railroad ties first. The brighter car uses an opaque turquoise rim formed by
+a four-pixel dilation of its silhouette. Rail centers are 40 mm apart in
+the survey. A missing tag is reprojected with the camera pose for that
+exposure.
+
+The [9V straight](https://library.ldraw.org/parts/33516) and
+[R40 curve](https://library.ldraw.org/parts/33517) each have a single
+stud row at either end and three 16 × 64 mm ties at the quarter
+points. On a straight these centers are 32, 64 and 96 mm from the joint.
+On a curve they follow the local tangent at each quarter of the arc.
+The adjacent end rows form a full railroad tie at each joint. An amber
+line marks each seam, once at J0 where J78 closes. It spans 2 or 3 pixels
+beneath the continuous conductive rails.
+Tie tops sit two plates (6.4 mm) below the rail tops.
+
+Cinder compares each rendered surface with registered 16-bit depth in
+millimetres from the same optical frame and exposure as Viridis. A return
+more than 90 mm closer than the projected optical Z hides that pixel on
+the rails, ties, boxcar and rim. Each car pixel uses the nearest of
+its four mesh samples. The rim inherits depth from the silhouette.
+
+For each print, the renderer interpolates inverse optical depth from the
+four surveyed corners. This clips both detected and reprojected tag cells,
+outlines and labels, plus the checkerboard, colored rows and corner dots.
+Before camera registration, a detected tag's 151.26 mm square provides a
+depth estimate for clipping only. To accommodate the measured difference
+between the wall and survey near ID 8 and the checkerboard, the margin
+for prints grows linearly from 90 mm at 3.2 m to 250 mm at 4 m and
+stays within those limits.
+
+If the metric packet is missing, the renderer reads the upper depth bound
+of each exact Viridis color in that same frame before drawing people.
+Black, saturated and unrecognized colors provide no depth. Unknown pixels
+leave the overlay visible. Hallway panel scoring
+also uses a bright wall sample above J1 to compensate for colored lighting
+when that patch is sufficiently neutral.
+
+Station uses its own lens distortion and surveyed side-view transform.
+The inset defaults to `/oasis/station/sd/train_image`. Select the Station
+inset to toggle Kodi's `OasisStationMono` and view the original
+`/oasis/station/sd/checkerboard_image`. Station runs no tag or human pose
+inference. The 9 by 7 print has 25 mm squares and a fixed direct calibration
+to Station. Falcon projects its surveyed WORLD pose. Hallway applies the
+same registration as the wall tags. Both use the optical pose at exposure.
+
+All three views draw the print behind the track and car. Only Station
+detects the checkerboard. A full 8 by 6 observation draws six independent
+colored rows on the matching Station exposure. Each point is a rendered
+black and white corner aligned with the adjacent squares. At full size,
+the 8 px radius checker blends into a 2 px ring of row color with a 10 px
+outer radius. The smallest projections use a 2 by 2 checker so that each
+square still has one pixel.
+The other views take the latest Station result at or before their exposure,
+intersect its rays with the print plane and reproject the marks. Falcon
+accepts results up to 150 ms old. Hallway holds a result for up to two
+seconds across transport gaps because its depth frames often arrive before
+Station video decodes. A newer miss clears the colors immediately in both
+views. The grid remains visible when the marks expire.
+Rendering never feeds the park detector.
+
+MegaPegasus publishes WORLD PoseStamped on `/oasis/boxcar/pose`, TF
+from world to J1 and boxcar/base_link, and a J1-relative pose with
+covariance on `/oasis/boxcar/j1/pose`. `/oasis/boxcar/track` carries
+the predicted distance, speed and covariance. The HUD adapters
+`/oasis/boxcar/ahrs/imu` and `/oasis/boxcar/ahrs/forward_twist`
+use Kodi's base_link body label. RPY is relative to J1. It reflects
+the modeled axle chord and grade. There is no physical boxcar IMU.
+
+To regenerate the versioned scene, run
+`python3 -m oasis_perception.train.export_scene` with the perception
+config directory, December 18 survey root and destination
+`oasis_visualization/config/train.yml.gz`. The exporter converts
+millimeters to meters and preserves calibration frame conventions.
