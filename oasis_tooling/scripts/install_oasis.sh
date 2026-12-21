@@ -24,6 +24,13 @@ SCRIPT_DIR="$(cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd -P)"
 # Import Kodi paths and config
 source "${SCRIPT_DIR}/env_kodi.sh"
 
+# Use the same local lock as the Station release switch
+if [[ $(hostname -s) == station ]]; then
+  mkdir -p "$HOME/.local/state/oasis"
+  exec 9>"$HOME/.local/state/oasis/station.lock"
+  flock -n 9
+fi
+
 # Directory where systemd services are installed
 SYSTEMD_SERVICE_DIRECTORY="/etc/systemd/system/"
 FALCON_CPU_CAP_SERVICE="oasis_falcon_cpu_cap.service"
@@ -237,6 +244,13 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
       # Get service filename
       SERVICE_FILE="$(basename -- "${SYSTEMD_SERVICE}")"
+      # Managed Station units and the retained tty move together through
+      # a local release switch. Leave them intact on fleet installs
+      if [[ $(hostname -s) == station && -f /etc/systemd/system/oasis_drivers@bridge.service.d/90-motor01-bridge.conf ]]; then
+        case "$SERVICE_FILE" in
+          oasis_control.service|oasis_drivers.service|oasis_drivers@.service) continue;;
+        esac
+      fi
 
       # Get timer filename
       TIMER_FILE="$(basename -- "${SYSTEMD_TIMER}")"
@@ -285,6 +299,13 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
       # Get service filename
       SERVICE_FILE="$(basename -- "${SYSTEMD_SERVICE}")"
+      # Managed Station units and the retained tty move together through
+      # a local release switch. Leave them intact on fleet installs
+      if [[ $(hostname -s) == station && -f /etc/systemd/system/oasis_drivers@bridge.service.d/90-motor01-bridge.conf ]]; then
+        case "$SERVICE_FILE" in
+          oasis_control.service|oasis_drivers.service|oasis_drivers@.service) continue;;
+        esac
+      fi
 
       # Get timer filename
       TIMER_FILE="$(basename -- "${SYSTEMD_TIMER}")"
@@ -305,7 +326,8 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
         if [[ "${SERVICE_FILE}" == "oasis_drivers@.service" ]]; then
           if [[ "${HOSTNAME}" == station ]]; then
             sudo systemctl enable oasis_drivers@camera.service
-            sudo systemctl enable oasis_drivers@bridge.service
+            # The Station bridge receives a retained tty at runtime.
+            # A cold boot has no descriptor and must never auto-open it.
           fi
         elif [[ "${SERVICE_FILE}" == *@.service ]]; then
           echo "Skipping template unit ${SERVICE_FILE}"

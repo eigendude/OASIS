@@ -293,7 +293,9 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             topic=PWM_WRITE_COMMAND_TOPIC,
             callback=self._on_pwm_write_cmd,
             qos_profile=cmd_qos,
-            event_callbacks=subscription_event_callbacks(),
+            event_callbacks=subscription_event_callbacks(
+                matched=self._motor_match if self._reset_pwm_pin >= 0 else None
+            ),
         )
         self._servo_write_sub = self.create_subscription(
             msg_type=ServoWriteCommandMsg,
@@ -444,6 +446,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             return
 
         self._reconnecting = True
+        self._bridge.revoke_motor()
         self._command_gate.defer_commands()
         self._motor_window = MotorWindow()
         self.get_logger().info("Beginning persisted Telemetrix config replay")
@@ -572,6 +575,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
     def stop(self) -> None:
         """Stop the bridge and cleanup ROS resources"""
+        self._bridge.revoke_motor()
         self._stopping.set()
         # Finish admitted writes before queuing the final zero.
         self._command_gate.defer_commands()
@@ -608,6 +612,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
     def destroy_node(self) -> None:
         """Destroy the node after preventing further command submissions."""
+        self._bridge.revoke_motor()
         self._stopping.set()
         self._command_gate.fail_deferred(
             RuntimeError("Telemetrix bridge destroyed before command execution")
@@ -623,6 +628,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             return
         digital_value: bool = msg.digital_value
 
+        if self._reset_pwm_pin == 5 and digital_pin == 4:
+            self._bridge.revoke_motor()
         self._config_cache.record_digital_write(digital_pin, digital_value)
 
         if not self._initialized:
@@ -633,6 +640,14 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         )
 
         self._bridge.digital_write(digital_pin, digital_value)
+
+    def _motor_match(self, event: object) -> None:
+        """An unmatched writer cannot leave queued duty or a live lease."""
+        if getattr(event, "current_count_change", 0) < 0:
+            self._bridge.revoke_motor()
+            self._motor_window.restored(time.time_ns())
+            if self._initialized and self._command_gate.ready:
+                self._bridge.pwm_write_async(self._reset_pwm_pin, 0.0)
 
     def _on_pwm_write_cmd(
         self, msg: PWMWriteCommandMsg, info: rclpy.subscription.MessageInfo
@@ -656,16 +671,20 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
                 self._motor_window.restored(time.time_ns())
                 duty_cycle = 0.0
             else:
+                monotonic: int = time.monotonic_ns()
                 deadline_ns = self._motor_window.admit(
                     duty_cycle,
                     writer_id(info.get("publisher_gid")),
                     info.get("source_timestamp", 0),
                     time.time_ns(),
-                    time.monotonic_ns(),
+                    monotonic,
                 )
             if duty_cycle != 0.0 and deadline_ns is None:
+                self._bridge.revoke_motor()
                 return
 
+        if digital_pin == self._reset_pwm_pin and not duty_cycle:
+            self._bridge.revoke_motor()
         self._config_cache.record_pwm_write(digital_pin, duty_cycle)
 
         if not self._initialized:
@@ -995,6 +1014,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             f"Setting digital pin {digital_pin} value to {'HIGH' if digital_value else 'LOW'}"
         )
 
+        if self._reset_pwm_pin == 5 and digital_pin == 4:
+            self._bridge.revoke_motor()
         self._config_cache.record_digital_write(digital_pin, digital_value)
 
         # Perform service
@@ -1124,6 +1145,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             f"Setting PWM on pin {digital_pin} to duty cycle {duty_cycle}"
         )
 
+        if digital_pin == self._reset_pwm_pin and not duty_cycle:
+            self._bridge.revoke_motor()
         self._config_cache.record_pwm_write(digital_pin, duty_cycle)
 
         # Perform service

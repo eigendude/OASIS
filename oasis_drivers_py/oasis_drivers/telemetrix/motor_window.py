@@ -8,7 +8,13 @@
 #
 ################################################################################
 
-"""Admission for Station motor PWM inside the serialized bridge command gate."""
+"""Admission and cancellation for the serialized Station motor writer."""
+
+import threading
+import time
+from contextvars import ContextVar
+from typing import NamedTuple
+
 
 # Same-host maximum DDS age including time waiting for the serial loop
 MAX_AGE_NS: int = 100_000_000
@@ -85,3 +91,33 @@ class MotorWindow:
             self._stamp = stamp
             self._last = now
         return now + MAX_AGE_NS - age if duty else None
+
+
+class MotorFence:
+    """Serialize withdrawal with the first nonblocking write of a motor frame."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.generation: int = 0
+
+    def revoke(self) -> None:
+        with self.lock:
+            self.generation += 1
+
+
+class MotorPermit(NamedTuple):
+    """A single connection's stop generation and monotonic expiration in ns."""
+
+    fence: MotorFence
+    generation: int
+    deadline_ns: int
+
+    def current(self) -> bool:
+        return (
+            self.generation == self.fence.generation
+            and time.monotonic_ns() < self.deadline_ns
+        )
+
+
+# Carry the permit through the third-party async encoder to the tty boundary
+motor_permit: ContextVar[MotorPermit | None] = ContextVar("motor_permit", default=None)

@@ -29,6 +29,9 @@ from telemetrix_aio import private_constants
 from telemetrix_aio import telemetrix_aio
 
 from oasis_drivers.mcu.mcu_readings import AnalogReadingSample
+from oasis_drivers.telemetrix.motor_window import MotorFence
+from oasis_drivers.telemetrix.motor_window import MotorPermit
+from oasis_drivers.telemetrix.motor_window import motor_permit
 from oasis_drivers.telemetrix.telemetrix_callback import TelemetrixCallback
 from oasis_drivers.telemetrix.telemetrix_constants import TelemetrixConstants
 from oasis_drivers.telemetrix.telemetrix_types import AnalogMode
@@ -90,7 +93,10 @@ class TelemetrixBridge:
 
     def _create_board(self) -> telemetrix_aio.TelemetrixAIO:
         impl: type = telemetrix_aio.TelemetrixAIO
-        if os.environ.get("OASIS_STATION_DRIVER") == "bridge":
+        if (
+            os.environ.get("OASIS_STATION_DRIVER") == "bridge"
+            or os.getenv("OASIS_FALCON_UNO") == "bridge"
+        ):
             from oasis_drivers.serial.inherited import RetainedBoard
 
             impl = RetainedBoard
@@ -203,6 +209,7 @@ class TelemetrixBridge:
 
     def deinitialize(self) -> None:
         """Stop communicating and deinitialize the bridge"""
+        self.revoke_motor()
         if self._loop.is_closed():
             return
 
@@ -611,6 +618,14 @@ class TelemetrixBridge:
         )
         future.result()
 
+    _motor_fence: MotorFence | None = None
+    _motor_pin: int | None = None
+
+    def revoke_motor(self) -> None:
+        """Invalidate uncommitted live writes without cancelling any zero."""
+        if self._motor_fence is not None:
+            self._motor_fence.revoke()
+
     def pwm_write_async(
         self, digital_pin: int, duty_cycle: float, *, deadline_ns: Optional[int] = None
     ) -> Future:
@@ -625,12 +640,25 @@ class TelemetrixBridge:
         # Scale value to integer expected by Telemetrix
         value_int: int = int(duty_cycle * self.PWM_MAX)
 
-        # Keep the original connection if a new board replaces it before dispatch.
-        write = self._board.analog_write
+        board = self._board
+        permit: MotorPermit | None = None
+        if deadline_ns is not None:
+            if self._motor_fence is None:
+                self._motor_fence = MotorFence()
+            self._motor_pin = digital_pin
+            fence: MotorFence = self._motor_fence
+            permit = MotorPermit(fence, fence.generation, deadline_ns)
+        elif digital_pin == self._motor_pin and value_int == 0:
+            self.revoke_motor()
 
         async def send() -> None:
-            if deadline_ns is None or time.monotonic_ns() < deadline_ns:
-                await write(digital_pin, value_int)
+            if board is not self._board or (permit and not permit.current()):
+                return
+            token = motor_permit.set(permit)
+            try:
+                await board.analog_write(digital_pin, value_int)
+            finally:
+                motor_permit.reset(token)
 
         return asyncio.run_coroutine_threadsafe(send(), self._loop)
 

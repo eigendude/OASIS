@@ -59,7 +59,10 @@ def test_serial_stream_does_not_close_or_replay() -> None:
     asyncio.run(check())
 
 
-def test_retained_board_drains_old_scans_without_restarting_them() -> None:
+@pytest.mark.parametrize("traction", [False, True])
+def test_retained_board_drains_old_scans_without_restarting_them(
+    traction: bool,
+) -> None:
     async def check() -> None:
         a, b = socket.socketpair()
         with a, b:
@@ -80,11 +83,11 @@ def test_retained_board_drains_old_scans_without_restarting_them() -> None:
                 await loop.sock_sendall(b, bytes([2, 6, 1]))
                 await expect(bytes([1, 66]))
                 await loop.sock_sendall(b, bytes([5, 25, 0, 1, 2, 3]))
-                await expect(bytes([4, 3, 5, 0, 0, 1, 5]))
+                await expect(bytes([4, 3, 5, 0, 0, 1, 5] if traction else [1, 5]))
                 await loop.sock_sendall(b, bytes([4, 5, 5, 0, 0]))
 
             result, _ = await asyncio.gather(
-                Transport(a.fileno()).handshake(1), board()
+                Transport(a.fileno()).handshake(1, traction=traction), board()
             )
             assert result == 0x010203
 

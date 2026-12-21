@@ -1,0 +1,24 @@
+[Unit]
+Description=OASIS Falcon retained Uno
+After=local-fs.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=ubuntu
+NotifyAccess=exec
+NonBlocking=true
+FileDescriptorStoreMax=1
+FileDescriptorStorePreserve=yes
+Environment=OASIS_FALCON_UNO=bridge
+Environment=OASIS_UNO=/dev/serial/by-id/usb-Arduino__www.arduino.cc__0043_0353638323635150C1B2-if00
+Environment=ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+Environment=PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1
+ExecCondition=+/usr/bin/python3 -I /usr/local/libexec/oasis/boot.py
+ExecStart=/usr/local/libexec/oasis/falcon-uno
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

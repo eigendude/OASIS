@@ -12,10 +12,15 @@
 
 import asyncio
 import os
+import select
 import termios
+import time
 from typing import Sequence
 
 from telemetrix_aio import telemetrix_aio
+
+from oasis_drivers.telemetrix.motor_window import MotorPermit
+from oasis_drivers.telemetrix.motor_window import motor_permit
 
 
 def inherited_tty(port: str) -> int:
@@ -30,7 +35,7 @@ def inherited_tty(port: str) -> int:
         or os.get_blocking(fd)
         or termios.tcgetattr(fd)[4:6] != [termios.B115200] * 2
     ):
-        raise RuntimeError("Missing retained Station Uno. Refusing serial open")
+        raise RuntimeError("Missing retained Uno. Refusing serial open")
     os.set_inheritable(fd, False)
     return fd
 
@@ -43,10 +48,36 @@ class Transport:
         self.buffer: bytearray = bytearray()
 
     async def write(self, data: Sequence[int]) -> int:
-        # Never buffer or retry a motor command beyond its admission
-        if os.write(self.fd, bytes(data)) != len(data):
-            raise OSError("partial serial frame")
-        return len(data)
+        frame: bytes = bytes(data)
+        permit: MotorPermit | None = motor_permit.get()
+        written: int = 0
+        limit: float = time.monotonic() + 0.05
+        while written < len(frame):
+            try:
+                if written or permit is None:
+                    size: int = os.write(self.fd, frame[written:])
+                else:
+                    # No queue or await between the last check and submission.
+                    # After the first byte, finish even a withdrawn frame.
+                    with permit.fence.lock:
+                        if not permit.current():
+                            return 0
+                        size = os.write(self.fd, frame)
+                if not size:
+                    raise OSError("short serial frame")
+                written += size
+            except (BlockingIOError, InterruptedError):
+                remaining: float = limit - time.monotonic()
+                if remaining > 0 and select.select([], [self.fd], [], remaining)[1]:
+                    continue
+                if written:
+                    self.fd = -1
+                raise
+            except OSError:
+                if written:
+                    self.fd = -1
+                raise
+        return written
 
     async def read(self, size: int = 1) -> int | list[int]:
         loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
@@ -86,7 +117,7 @@ class Transport:
         self.fd = -1
         self.buffer.clear()
 
-    async def handshake(self, board_id: int) -> int:
+    async def handshake(self, board_id: int, *, traction: bool = True) -> int:
         # Wait past the independent watchdog and frame expiry. Complete
         # any partial length-prefixed packet with zeros. At a boundary
         # each zero byte is a no-op. Pace below the AVR receive capacity
@@ -103,10 +134,11 @@ class Transport:
         reply: int | list[int] = await asyncio.wait_for(self.read(6), 1)
         if not isinstance(reply, list) or reply[:2] != [5, 25]:
             raise RuntimeError("missing Uno uptime")
-        await self.write([4, 3, 5, 0, 0])
+        if traction:
+            await self.write([4, 3, 5, 0, 0])
         await self.write([1, 5])
         if await asyncio.wait_for(self.read(5), 1) != [4, 5, 5, 0, 0]:
-            raise RuntimeError("unexpected Station firmware")
+            raise RuntimeError("unexpected Uno firmware")
         return int.from_bytes(reply[2:], "big")
 
 
@@ -115,7 +147,10 @@ class RetainedBoard(telemetrix_aio.TelemetrixAIO):
 
     async def start_aio(self) -> None:
         wire: Transport = Transport(inherited_tty(self.com_port))
-        uptime: int = await wire.handshake(self.arduino_instance_id)
+        uptime: int = await wire.handshake(
+            self.arduino_instance_id,
+            traction=os.getenv("OASIS_STATION_DRIVER") == "bridge",
+        )
         print(f"Retained Uno uptime {uptime} ms", flush=True)
         # RESET_DATA rewinds previous_millis to boot on a running Uno.
         # Clear pin subscriptions, query features, then resume reports.
