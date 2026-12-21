@@ -80,3 +80,13 @@ remain diagnostic. Read the position and velocity weights and original
 exposure stamps in the fusion trace. A reused view can corroborate
 association with zero new weight. Preserve disagreement with Hallway.
 Do not interpret a zero off-diagonal placeholder as measured independence.
+
+## Passive crossings
+
+Use `measurement.crossing.crossing` on successive direct fixes in source
+seconds and signed rear offsets in mm relative to one plane. Preserve the
+two exposures. The reported radius combines the 2 mm registration band
+and the empirical curvature allowance at the measured secant speed.
+It is not a standard deviation. A partial exit feature can corroborate
+travel but cannot substitute for a direct fix. Timing requirements and
+lap eligibility belong to the consumer.
