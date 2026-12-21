@@ -12,7 +12,10 @@
 # Manager for a LEGO train station's input
 #
 
+import math
+import os
 import time
+from pathlib import Path
 from typing import Dict
 from typing import Optional
 
@@ -32,7 +35,6 @@ from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
-from oasis_msgs.msg import PeripheralInfo as PeripheralInfoMsg
 from oasis_msgs.msg import PeripheralInput as PeripheralInputMsg
 from oasis_msgs.msg import PeripheralScan as PeripheralScanMsg
 from oasis_msgs.srv import CaptureInput as CaptureInputSvc
@@ -88,6 +90,8 @@ class StationInput:
         node: rclpy.node.Node,
         station_manager: StationManager,
         park_mode: TrainParkMode,
+        *,
+        stop_file: Optional[Path] = None,
     ) -> None:
         """
         Initialize resources.
@@ -109,7 +113,13 @@ class StationInput:
         self._report_stamps: dict[str, int] = {}
         self._b_held: set[str] = set()
         self._neutral_deadlines: dict[str, float] = {}
-        self._estop: bool = False
+        self._neutral_since: dict[str, tuple[float, int]] = {}
+        self._devices: dict[str, tuple[str, int, int]] = {}
+        self._stop_pads: set[str] = set()
+        self._scan_ns: int = 0
+        self._scan_deadline: float = 0
+        self._stop_file: Optional[Path] = stop_file
+        self._estop: bool = stop_file is not None and os.path.lexists(stop_file)
         self._awaiting_neutral: bool = False
         self._estop_release_stamp_ns: int = 0
         self._last_scene_stamp_ns: int = 0
@@ -187,6 +197,55 @@ class StationInput:
     @property
     def estop(self) -> bool:
         return self._estop
+
+    @property
+    def manual_owner(self) -> str:
+        return self._controller_owner
+
+    @property
+    def supervisor(self) -> str:
+        """Identify one fresh neutral pad with a mapped B on the live input path."""
+        now: float = time.monotonic()
+        if (
+            self._estop
+            or self._awaiting_neutral
+            or self._controller_owner
+            or now >= self._scan_deadline
+            or self._peripheral_input_sub.get_publisher_count() != 1
+            or self._peripherals_sub.get_publisher_count() != 1
+        ):
+            return ""
+        ready: list[str] = [
+            address for address in self._stop_pads if self._stable(address, now)
+        ]
+        return ready[0] if len(ready) == 1 else ""
+
+    def _stable(self, address: str, now: float) -> bool:
+        # Require a full command lease in both clocks. A burst of delayed
+        # reports cannot release the owner, nor can the passage of time alone
+        start: tuple[float, int] | None = self._neutral_since.get(address)
+        return (
+            start is not None
+            and now < self._neutral_deadlines.get(address, 0)
+            and now - start[0] >= COMMAND_TIMEOUT_SEC
+            and (self._report_stamps[address] - start[1]) * 1e-9 >= COMMAND_TIMEOUT_SEC
+        )
+
+    def require_neutral(self) -> None:
+        """Check writer availability without acquiring it or issuing a command."""
+        if (
+            not self._ready
+            or self._controller_owner
+            or self._estop
+            or self._awaiting_neutral
+            or self._kid_mode
+            or self._person_cruise.active
+            or self._park_mode.active
+            or self._hold_speed
+            or self._magnitude
+            or self._reverse
+        ):
+            raise RuntimeError("Station writer is unavailable")
 
     def update_checkerboard_status(
         self,
@@ -285,9 +344,22 @@ class StationInput:
                 self._estop = not self._estop
                 self._awaiting_neutral = True
                 self._neutral_deadlines.clear()
+                self._neutral_since.clear()
                 if self._estop and self._ready:
                     self._magnitude = 0.0
                     self._station_manager.set_motor_pwm(0.0, self._reverse)
+                # Send zero first. Only a fresh physical toggle can
+                # remove a persisted stop, never a restart or dispatch
+                if self._stop_file is not None:
+                    if self._estop:
+                        self._stop_file.touch(mode=0o600)
+                    else:
+                        self._stop_file.unlink(missing_ok=True)
+                    parent: int = os.open(self._stop_file.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(parent)
+                    finally:
+                        os.close(parent)
                 if not self._estop:
                     self._estop_release_stamp_ns = stamp_ns
                 self._node.get_logger().info(
@@ -309,12 +381,24 @@ class StationInput:
             or stamp_ns <= previous_stamp
         ):
             return False
+        b_down: bool = any(b.name == "b" and b.pressed for b in msg.digital_buttons)
+        if address in self._devices and (
+            msg.name != self._devices[address][0]
+            or msg.controller_profile != CONTROLLER_PROFILE
+        ):
+            self._stop_pads.discard(address)
+            self._neutral_since.pop(address, None)
+            self._neutral_deadlines.pop(address, None)
+            # An unrecognized replacement can stop but cannot toggle off
+            # the latch, arm, or extend the previous manual lease
+            if b_down:
+                self._update_estop(address, True, False, stamp_ns)
+            return False
         self._report_stamps[address] = stamp_ns
         deadline: float = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
         if address == self._controller_owner:
             self._controller_deadline = deadline
 
-        b_down: bool = any(b.name == "b" and b.pressed for b in msg.digital_buttons)
         self._update_estop(address, b_down, previous_stamp > 0, stamp_ns)
         if (
             not self._ready
@@ -323,36 +407,70 @@ class StationInput:
             or stamp_ns <= self._estop_release_stamp_ns
         ):
             return False
+        neutral: bool = (
+            not any(b.pressed for b in msg.digital_buttons)
+            and all(
+                math.isfinite(b.magnitude) and abs(b.magnitude) <= MOTOR_EPSILON
+                for b in msg.analog_buttons
+            )
+            and all(
+                math.isfinite(stick.y) and abs(stick.y) <= MOTOR_EPSILON
+                for stick in msg.analog_sticks
+            )
+        )
+        armed: bool = now < self._neutral_deadlines.get(address, 0)
+        if not armed or not neutral:
+            self._neutral_since.pop(address, None)
+        if neutral:
+            self._neutral_since.setdefault(address, (now, stamp_ns))
+            self._neutral_deadlines[address] = deadline
+        else:
+            self._neutral_deadlines.pop(address, None)
+        self._stop_pads.discard(address)
+        if address in self._devices:
+            if (
+                neutral
+                and any(b.name == "b" for b in msg.digital_buttons)
+                and {"lefttrigger", "righttrigger"}
+                <= {b.name for b in msg.analog_buttons}
+            ):
+                self._stop_pads.add(address)
         if self._controller_owner and address != self._controller_owner:
             return False
-
-        if not self._controller_owner or self._awaiting_neutral:
-            neutral: bool = (
-                not any(b.pressed for b in msg.digital_buttons)
-                and not any(
-                    abs(b.magnitude) > MOTOR_EPSILON for b in msg.analog_buttons
-                )
-                and not any(abs(stick.y) > MOTOR_EPSILON for stick in msg.analog_sticks)
-            )
-            if not self._controller_owner:
-                # An idle supervisor's reports must not claim the driving seat
-                if neutral:
-                    self._neutral_deadlines[address] = deadline
-                    return False
-                if now >= self._neutral_deadlines.pop(address, 0.0):
-                    return False
-                self._controller_owner = address
-                self._controller_deadline = deadline
-                self._neutral_deadlines.clear()
-            elif not neutral:
+        if self._awaiting_neutral:
+            if not neutral:
                 return False
-            if self._awaiting_neutral:
-                self._awaiting_neutral = False
-                self._last_y_button = False
-                self._last_start_button = False
-                self._last_select_button = False
-                if self._park_mode.active:
-                    self._park_mode.activate(self._now_sec())
+            self._awaiting_neutral = False
+            self._last_y_button = False
+            self._last_start_button = False
+            self._last_select_button = False
+            if self._park_mode.active:
+                self._park_mode.activate(self._now_sec())
+        if not self._controller_owner:
+            if neutral or not armed:
+                return False
+            self._controller_owner = address
+            self._controller_deadline = deadline
+            self._neutral_deadlines.clear()
+            self._neutral_since.clear()
+            self._node.get_logger().info(f"Manual train control claimed by {address}")
+        elif (
+            neutral
+            and self._stable(address, now)
+            and not (
+                self._magnitude
+                or self._reverse
+                or self._hold_speed
+                or self._kid_mode
+                or self._person_cruise.active
+                or self._park_mode.active
+            )
+        ):
+            # Leave the neutral interlock armed for immediate takeover
+            self._controller_owner = ""
+            self._controller_deadline = 0
+            self._node.get_logger().info(f"Manual train control released by {address}")
+            return False
         return True
 
     def _on_peripheral_input(self, peripheral_input_msg: PeripheralInputMsg) -> None:
@@ -635,41 +753,42 @@ class StationInput:
         self._hold_speed = False
 
     def _on_peripheral_scan(self, peripheral_scan_msg: PeripheralScanMsg) -> None:
-        peripheral: PeripheralInfoMsg
-
-        # Check for newly connected joysticks
-        for peripheral in peripheral_scan_msg.peripherals:
-            # Translate parameters
-            peripheral_address: str = peripheral.address
-
-            # Look for joystick types
-            if peripheral.type != PeripheralConstantsMsg.TYPE_JOYSTICK:
-                continue
-
-            # Update peripheral state
-            self._joysticks[peripheral_address] = CONTROLLER_PROFILE
-
-            # Open the joystick to capture input
-            self._open_joystick(peripheral_address, CONTROLLER_PROFILE)
-
-        # Check for disconnected joysticks
-        joysticks_copy = self._joysticks.copy()
-        for address, profile in joysticks_copy.items():
-            found: bool = any(
-                peripheral.address == address
-                for peripheral in peripheral_scan_msg.peripherals
-            )
-            if not found:
-                self._node.get_logger().debug(
-                    f"Closing joystick {address} of type {profile}"
-                )
+        stamp = peripheral_scan_msg.header.stamp
+        ns: int = stamp.sec * 10**9 + stamp.nanosec
+        age: float = (time.time_ns() - ns) * 1e-9
+        # Kodi scans once per second. Allow one missed scan, and never
+        # let a reordered removal erase a newer controller connection
+        if ns <= self._scan_ns or not -COMMAND_TIMEOUT_SEC < age < 2:
+            return
+        self._scan_ns = ns
+        now: float = time.monotonic()
+        self._scan_deadline = now + 2 - max(age, 0)
+        current: dict[str, tuple[str, int, int]] = {
+            p.address: (p.name, p.vendor_id, p.product_id)
+            for p in peripheral_scan_msg.peripherals
+            if p.type == PeripheralConstantsMsg.TYPE_JOYSTICK
+        }
+        for address in list(self._joysticks):
+            if address not in current or current[address] != self._devices.get(address):
                 del self._joysticks[address]
                 self._b_held.discard(address)
+                self._stop_pads.discard(address)
                 self._report_stamps.pop(address, None)
+                self._neutral_since.pop(address, None)
                 self._neutral_deadlines.pop(address, None)
                 if address == self._controller_owner:
-                    self._controller_deadline = 0.0
-                    self._expire_commands(time.monotonic())
+                    self._controller_deadline = 0
+                    self._expire_commands(now)
+                self._node.get_logger().info(
+                    f"Train controller removed or replaced at {address}"
+                )
+        self._devices = current
+        for address in current:
+            self._joysticks[address] = CONTROLLER_PROFILE
+            # Retry capture when reports disappear, even if Kodi retained
+            # the address. Keep the working capture intact during a run
+            if ns - self._report_stamps.get(address, 0) > COMMAND_TIMEOUT_SEC * 1e9:
+                self._open_joystick(address, CONTROLLER_PROFILE)
 
     def _open_joystick(self, peripheral_address: str, controller_profile: str) -> None:
         # Create message

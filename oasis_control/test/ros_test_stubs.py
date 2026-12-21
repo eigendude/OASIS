@@ -179,12 +179,19 @@ class _PeripheralConstants:
 
 
 class _PeripheralInfo:
+    vendor_id: int = 0
+    product_id: int = 0
+    name: str = ""
+
     def __init__(self) -> None:
         self.address: str = ""
         self.type: int = 0
 
 
 class _PeripheralInput:
+    name: str = ""
+    controller_profile: str = ""
+
     def __init__(self) -> None:
         import time
 
@@ -198,6 +205,7 @@ class _PeripheralInput:
 
 class _PeripheralScan:
     def __init__(self) -> None:
+        self.header = _Header()
         self.peripherals: list[_PeripheralInfo] = []
 
 
@@ -544,6 +552,9 @@ class _Publisher:
 
 
 class _Subscription:
+    def get_publisher_count(self) -> int:
+        return 1
+
     def __init__(
         self,
         *_: Any,

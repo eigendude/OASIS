@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -46,13 +47,13 @@ class _StationManager:
         self.direction = reverse
         self.events.append(("direction", reverse))
 
-    def set_motor_pwm(self, pwm: float, reverse: bool) -> None:
+    def set_motor_pwm(self, pwm: float, reverse: bool, *, renew: bool = False) -> None:
         self.pwm = pwm
         self.events.append(("pwm", pwm))
 
 
 def _make_station_input(
-    *, initialize: bool = True
+    *, initialize: bool = True, stop: Path | None = None
 ) -> tuple[StationInput, TrainParkMode, _StationManager]:
     node: rclpy.node.Node = rclpy.node.Node("kid_mode_test")
     park_mode: TrainParkMode = TrainParkMode(
@@ -64,6 +65,7 @@ def _make_station_input(
         node,
         cast(StationManager, station_manager),
         park_mode,
+        stop_file=stop,
     )
     station_input._joysticks[JOYSTICK_ADDRESS] = "game.controller.default"
     if initialize:
@@ -416,3 +418,123 @@ def test_overlapping_stops_preserve_latch_and_hold_speed() -> None:
     assert station.estop and station.hold_speed and motor.pwm == 0.0
     station._on_peripheral_input(_input_message([_button("b")]))
     assert station.estop
+
+
+def test_replacement_preserves_stop_through_replacement(tmp_path: Path) -> None:
+    marker: Path = tmp_path / "estop"
+    first, _, _ = _make_station_input(stop=marker)
+    first._on_peripheral_input(_input_message([_button("b")]))
+    assert marker.exists()
+    replacement, _, writer = _make_station_input(stop=marker)
+    replacement._on_peripheral_input(
+        _input_message([_button("a")], [_trigger("righttrigger", 0.1)])
+    )
+    assert replacement.estop and writer.pwm == 0
+    replacement._on_peripheral_input(_input_message())
+    replacement._on_peripheral_input(_input_message([_button("b")]))
+    assert not marker.exists() and not replacement.estop and writer.pwm == 0
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_manual_neutral_handoff(
+    monkeypatch: pytest.MonkeyPatch, warm: bool, tmp_path: Path
+) -> None:
+    now: float = 10
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "time_ns", lambda: round(now * 1e9))
+    marker: Path = tmp_path / "estop"
+    station, _, driver = _make_station_input(stop=marker)
+    if warm:
+        station, _, driver = _make_station_input(stop=marker)
+    station.require_neutral()
+    for _ in range(3):
+        now += 0.02
+        station._on_peripheral_input(_input_message())
+        now += 0.02
+        station._on_peripheral_input(
+            _input_message([_button("a")], [_trigger("righttrigger", 0.45)])
+        )
+        assert driver.pwm > 0
+        now += 0.02
+        station._on_peripheral_input(_input_message())
+        assert not driver.pwm
+        with pytest.raises(RuntimeError):
+            station.require_neutral()
+        for _ in range(320):
+            now += 0.016
+            station._on_peripheral_input(_input_message())
+        station.require_neutral()
+
+
+def test_ownerless_stop_rearm(tmp_path: Path) -> None:
+    station, _, driver = _make_station_input(stop=tmp_path / "estop")
+    for down in (True, False, True):
+        station._on_peripheral_input(_input_message([_button("b", down)]))
+        with pytest.raises(RuntimeError):
+            station.require_neutral()
+    station._on_peripheral_input(_input_message([_button("b", False)]))
+    station.require_neutral()
+    assert not driver.pwm
+
+
+def test_fresh_stop_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    from oasis_msgs.msg import PeripheralInfo
+    from oasis_msgs.msg import PeripheralScan
+
+    now: float = 20
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "time_ns", lambda: round(now * 1e9))
+    station, _, motor = _make_station_input()
+    source: PeripheralInfo = PeripheralInfo()
+    source.address = JOYSTICK_ADDRESS
+    source.type = 1
+    source.name = "pad"
+
+    def discover(attached: bool) -> None:
+        msg: PeripheralScan = PeripheralScan()
+        msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(time.time_ns(), 10**9)
+        msg.peripherals = [source] if attached else []
+        station._on_peripheral_scan(msg)
+
+    def report() -> PeripheralInputMsg:
+        msg: PeripheralInputMsg = _input_message(
+            [_button("b", False)],
+            [_trigger("lefttrigger", 0), _trigger("righttrigger", 0)],
+        )
+        msg.name = source.name
+        msg.controller_profile = "game.controller.default"
+        return msg
+
+    discover(True)
+    for _ in range(7):
+        now += 0.05
+        station._on_peripheral_input(report())
+    assert station.supervisor == source.address
+    monkeypatch.setattr(station._peripheral_input_sub, "get_publisher_count", lambda: 2)
+    assert not station.supervisor
+    monkeypatch.setattr(station._peripheral_input_sub, "get_publisher_count", lambda: 1)
+    stale: PeripheralInputMsg = report()
+    now += 0.3
+    station._on_peripheral_input(stale)
+    assert not station.supervisor
+    for _ in range(7):
+        now += 0.05
+        station._on_peripheral_input(report())
+    assert station.supervisor
+    source.name = "replacement"
+    discover(True)
+    assert not station.supervisor
+    now += 0.01
+    station._on_peripheral_input(
+        _input_message([_button("a")], [_trigger("righttrigger", 1.0)])
+    )
+    assert not motor.pwm
+    for _ in range(7):
+        now += 0.05
+        station._on_peripheral_input(report())
+    assert station.supervisor
+    discover(False)
+    assert not station.supervisor
+    now += 0.1
+    discover(True)
+    assert not station.supervisor
