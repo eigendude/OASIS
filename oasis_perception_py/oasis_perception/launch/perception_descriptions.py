@@ -213,6 +213,8 @@ class PerceptionDescriptions:
                             # Tuning parameters
                             #
                             "detector.threads": 4,  # TODO: Detect this?
+                            "detector.local_search": system_id == "falcon"
+                            and detections == "apriltags_full",
                             "detector.decimate": 1.0,  # Process at full resolution
                             "detector.blur": 0.0,  # No blur before quad detection
                             "detector.refine": True,  # Refine edges (slightly slower, more accurate corners)
