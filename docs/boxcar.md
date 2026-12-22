@@ -498,3 +498,15 @@ To regenerate the versioned scene, run
 config directory, December 18 survey root and destination
 `oasis_visualization/config/train.yml.gz`. The exporter converts
 millimeters to meters and preserves calibration frame conventions.
+
+### Falcon panel support and transport latency
+
+Precision uses the native H.264 parser with one decode thread and CUDA
+surfaces. The direct relay retains every compressed packet and source
+stamp. Only the full rectified Falcon registration detector enables
+`detector.local_search`. A prior supplies search regions for up to nine
+intervening images. Re-decode every ID and corner on the current image,
+restore full coordinates and reacquire globally on a miss, inconsistent
+motion, changed dimensions or a clock gap. Pose still requires metadata
+from the identical exposure. Check both tag grids and relay-to-pose
+delay after codec, GPU or camera changes.

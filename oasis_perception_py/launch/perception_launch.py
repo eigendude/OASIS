@@ -110,10 +110,16 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         max_height=1080,
         transport_parameters=(
             {
-                f"falcon.image_raw.{stream}.decoders.h264": "h264_cuvid",
+                # Native H.264 parser + CUDA surfaces. Avoid the CUVID
+                # parser's display queue on the low-delay Falcon stream.
+                f"falcon.image_raw.{stream}.decoders.h264": "h264",
                 f"falcon.image_raw.{stream}.decoders.hevc": "hevc_cuvid",
                 f"falcon.image_raw.{stream}.output_encoding": "bgr8",
-                f"falcon.image_raw.{stream}.decoder_av_options": "flags:+low_delay",
+                f"falcon.image_raw.{stream}.decoder_av_options": (
+                    "hwaccel:cuda,threads:1,flags:+low_delay"
+                    if stream == "h264"
+                    else "flags:+low_delay"
+                ),
             }
             if video
             else None

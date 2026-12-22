@@ -58,7 +58,16 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
     ) == (stream == "h264")
     if stream != "compressed":
         codec: str = "hevc" if stream == "h265" else "h264"
-        assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
+        if stream == "h264":
+            assert params["falcon.image_raw.h264.decoders.h264"] == "h264"
+            assert params["falcon.image_raw.h264.decoder_av_options"] == (
+                "hwaccel:cuda,threads:1,flags:+low_delay"
+            )
+        else:
+            assert (
+                params[f"falcon.image_raw.{stream}.decoders.{codec}"]
+                == f"{codec}_cuvid"
+            )
 
     assert len(requests) == 20
     tracker: Any = requests[-1]
@@ -109,9 +118,17 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
     assert sum(r.plugin_name == "image_proc::RectifyNode" for r in requests) == 2
     detectors = {r.node_name: r for r in requests if r.plugin_name == "AprilTagNode"}
     standard = detectors["apriltag_detector_falcon"]
+    assert not any(
+        p.name == "detector.local_search" and p.value.bool_value
+        for p in standard.parameters
+    )
     assert "image_rect:=falcon/hd/image_rect" in standard.remap_rules
     assert "detections:=falcon/hd/apriltags" in standard.remap_rules
     full = detectors["apriltag_detector_falcon_apriltags_full"]
+    assert any(
+        p.name == "detector.local_search" and p.value.bool_value
+        for p in full.parameters
+    )
     assert "image_rect:=falcon/hd/image_rect_full" in full.remap_rules
     assert (
         "falcon/hd/camera_info:=falcon/hd/image_rect_full/camera_info"
