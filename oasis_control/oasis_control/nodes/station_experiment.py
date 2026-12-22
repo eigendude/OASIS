@@ -50,6 +50,7 @@ class Experiment:
         # Invalidate outstanding previews after a stop, another session
         # or a control service restart during recorder discovery
         self.generation: int = time.monotonic_ns()
+        self.interlock: int = getattr(station, "interlock_generation", 0)
         self.session: int = 0
         self.until: float = 0
         self.stopped: int = 0
@@ -180,7 +181,10 @@ class Experiment:
             return
         powered: bool = self.active is not None or self.station.leased
         self.active = None
-        self.station.release()
+        if protect and powered:
+            self.station.protect()
+        else:
+            self.station.release()
         self.stopped = time.time_ns()
         self.until = time.monotonic() + 1
         self.result.update(
@@ -190,8 +194,6 @@ class Experiment:
             stop_ns=self.stopped,
             protected=protect and powered,
         )
-        if protect and powered:
-            self.station.protect()
 
     def close(self) -> None:
         self.end("process shutdown", True)
@@ -245,6 +247,10 @@ class Experiment:
                     self.latest.update(self.pairs[ns])
                 if len(self.pairs) > 8:
                     del self.pairs[min(self.pairs)]
+        interlock: int = getattr(self.station, "interlock_generation", 0)
+        if self.interlock != interlock:
+            self.interlock = interlock
+            self.generation += 1
         reply: Row = {"generation": self.generation}
         action: str = msg.get("action", "")
         if action == "stop":
