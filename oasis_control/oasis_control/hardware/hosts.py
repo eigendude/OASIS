@@ -14,6 +14,8 @@ from oasis_control.hardware.config import EstopPanelConfig
 from oasis_control.hardware.config import HostHardwareConfig
 from oasis_control.hardware.config import MCUManagerConfig
 from oasis_control.hardware.config import MCUManagerImplementation
+from oasis_drivers.network.hosts import FALCON_ID
+from oasis_drivers.network.hosts import STATION_ID
 
 
 # Camera scene source used by the station conductor manager
@@ -47,17 +49,17 @@ def get_host_hardware_config(
                 debounce_ms=40,
             ),
         )
-    if host_id == "falcon":
+    if host_id == FALCON_ID:
         return HostHardwareConfig(
             enable_ahrs_speedometer=True,
             enable_cockpit_visualizer=True,
             mcu_manager=MCUManagerConfig(
                 node_name="engineer",
                 implementation=MCUManagerImplementation.ENGINEER,
-                conductor_host="station",
+                conductor_host=STATION_ID,
             ),
         )
-    if host_id == "station":
+    if host_id == STATION_ID:
         return HostHardwareConfig(
             enable_wol_server=True,
             mcu_manager=MCUManagerConfig(

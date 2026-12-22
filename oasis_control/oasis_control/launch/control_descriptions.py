@@ -15,7 +15,8 @@ from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 from oasis_control.hardware.config import EstopPanelConfig
-from oasis_drivers.launch.falcon_discovery import falcon_discovery
+from oasis_drivers.ros.discovery import DiscoveryRole
+from oasis_drivers.ros.discovery import discovery_env
 
 
 ################################################################################
@@ -50,7 +51,7 @@ class ControlDescriptions:
             package=CONTROL_PACKAGE_NAME,
             executable="ahrs_speedometer",
             name=f"ahrs_speedometer_{host_id}",
-            additional_env=falcon_discovery(host_id, "megapegasus.local", "door.local"),
+            additional_env=discovery_env(host_id, DiscoveryRole.SPEEDOMETER),
             output="screen",
             arguments=["--ros-args", "--log-level", "ahrs_speedometer:=debug"],
             remappings=[
@@ -216,7 +217,7 @@ class ControlDescriptions:
             package=CONTROL_PACKAGE_NAME,
             executable=f"{mcu_node}_manager",
             name=f"{mcu_node}_manager_{host_id}",
-            additional_env=falcon_discovery(host_id, "station.local"),
+            additional_env=discovery_env(host_id, DiscoveryRole.ENGINEER),
             output="screen",
             remappings=remappings,
         )
@@ -317,7 +318,7 @@ class ControlDescriptions:
             package=VISUALIZATION_PACKAGE_NAME,
             executable="cockpit_visualizer",
             name=f"cockpit_visualizer_{host_id}",
-            additional_env=falcon_discovery(host_id),
+            additional_env=discovery_env(host_id, DiscoveryRole.COCKPIT),
             output="screen",
             parameters=[
                 {

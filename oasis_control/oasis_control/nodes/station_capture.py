@@ -40,11 +40,11 @@ def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
 
 def observe(pipe: socket.socket, calibration: Path) -> None:
     """Decode only complete self-contained pictures outside the writer."""
-    from oasis_drivers.ros.station import local_camera_discovery
+    from oasis_drivers.ros.discovery import use_local_discovery
 
     if os.nice(0) < 0:
         os.nice(-os.nice(0))
-    local_camera_discovery()
+    use_local_discovery()
     import rclpy
     from rclpy.experimental.events_executor import EventsExecutor
     from rclpy.qos import QoSProfile

@@ -327,7 +327,7 @@ def test_avfoundation_selection_on_linux_explains_platform_requirement(
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_station_loader_restores_child_discovery(
+def test_local_loader_restores_child_discovery(
     monkeypatch: pytest.MonkeyPatch, fail: bool
 ) -> None:
     from oasis_drivers.launch.station_loader import local_loader

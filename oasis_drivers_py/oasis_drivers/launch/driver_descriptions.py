@@ -11,6 +11,7 @@
 import os
 from pathlib import Path
 from typing import Any
+from typing import Literal
 from typing import Optional
 
 from ament_index_python import get_package_share_directory
@@ -23,8 +24,9 @@ from launch_ros.descriptions import ComposableNode
 from oasis_drivers.hardware.config import AvFoundationConfig
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.kinect import kinect_opencl_device
-from oasis_drivers.launch.falcon_discovery import falcon_discovery
 from oasis_drivers.launch.fastdds import kinect_environment
+from oasis_drivers.ros.discovery import DiscoveryRole
+from oasis_drivers.ros.discovery import discovery_env
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -145,16 +147,12 @@ class DriverDescriptions:
         composable_nodes: list[ComposableNode],
         log_level: Optional[str] = None,
         launch_prefix: Optional[str] = None,
-        container_name: Optional[str] = None,
+        container_role: Literal[
+            DiscoveryRole.DRIVER, DiscoveryRole.CAMERA
+        ] = DiscoveryRole.DRIVER,
     ) -> None:
         if not composable_nodes:
             return
-
-        resolved_container_name: str = (
-            container_name
-            if container_name is not None
-            else f"driver_container_{host_id}"
-        )
 
         effective_log_levels: list[str] = []
         if log_level is not None:
@@ -178,16 +176,11 @@ class DriverDescriptions:
             "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
         }
 
-        if resolved_container_name == "camera_container_falcon":
-            environment.update(falcon_discovery(host_id, "precision.local"))
-        elif resolved_container_name == "driver_container_falcon":
-            environment.update(
-                falcon_discovery(host_id, "megapegasus.local", "door.local")
-            )
+        environment.update(discovery_env(host_id, container_role))
 
         driver_container: ComposableNodeContainer = ComposableNodeContainer(
             namespace=ROS_NAMESPACE,
-            name=resolved_container_name,
+            name=f"{container_role.value}_container_{host_id}",
             package="rclcpp_components",
             executable="component_container",
             # Let systemd replace the whole Station unit if this child dies
@@ -215,7 +208,7 @@ class DriverDescriptions:
                 respawn=host_id == "station",
                 respawn_delay=3.0,
                 name=f"agent_monitor_{host_id}",
-                additional_env=falcon_discovery(host_id, "door.local"),
+                additional_env=discovery_env(host_id, DiscoveryRole.AGENT_MONITOR),
                 output="screen",
                 remappings=[
                     ("agents/activity", f"{host_id}/agents/activity"),
@@ -531,7 +524,7 @@ class DriverDescriptions:
             package=CPP_PACKAGE_NAME,
             executable="mmc5983ma_magnetometer_driver",
             name=f"mmc5983ma_magnetometer_driver_{host_id}",
-            additional_env=falcon_discovery(host_id),
+            additional_env=discovery_env(host_id, DiscoveryRole.MAGNETOMETER),
             output="screen",
             parameters=[
                 {"system_id": host_id},

@@ -38,6 +38,8 @@ from oasis_control.mcu.mcu_memory_manager import McuMemoryManager
 from oasis_control.nodes.station_service import StationService
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
 from oasis_drivers.hardware.hosts import STATION_MOTOR_PWM_PIN
+from oasis_drivers.network.hosts import MEGAPEGASUS
+from oasis_drivers.network.hosts import PRECISION
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
@@ -75,10 +77,10 @@ HELIPAD_LED_PAIR_B_PIN: int = 11  # D11 (blue wire)
 
 
 # The hostname or IP of the computer that provides input
-INPUT_HOSTNAME: str = "megapegasus.local"
+INPUT_HOSTNAME: str = MEGAPEGASUS
 
 # The hostname or IP of the computer that provides perception and rendering
-VISION_HOSTNAME: str = "precision.local"
+VISION_HOSTNAME: str = PRECISION
 
 # Amount of time to wait for WoL services, in seconds
 WOL_TIMEOUT_SECS: float = 5.0

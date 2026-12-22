@@ -10,7 +10,6 @@
 
 """ROS execution for Station's dedicated service processes."""
 
-import os
 import signal
 from collections.abc import Callable
 from types import FrameType
@@ -40,9 +39,3 @@ def spin_station(node: Node) -> None:
                 executor.spin_once(timeout_sec=0.05)
     finally:
         signal.signal(signal.SIGINT, previous)
-
-
-def local_camera_discovery() -> None:
-    """Limit discovery in the two dedicated readers of Station's own camera."""
-    os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
-    os.environ.pop("ROS_STATIC_PEERS", None)

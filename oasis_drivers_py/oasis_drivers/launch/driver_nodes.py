@@ -22,6 +22,7 @@ from oasis_drivers.hardware.config import MCUConfig
 from oasis_drivers.hardware.config import MCUImplementation
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions as Drivers
 from oasis_drivers.launch.mcu_descriptions import MCUDescriptions as MCU
+from oasis_drivers.ros.discovery import DiscoveryRole
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -49,7 +50,7 @@ class DriverNodes:
             config.HOST_ID,
             camera_composable_nodes,
             log_level="info",
-            container_name=f"camera_container_{config.HOST_ID}",
+            container_role=DiscoveryRole.CAMERA,
         )
 
     @staticmethod

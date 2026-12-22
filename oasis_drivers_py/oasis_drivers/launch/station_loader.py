@@ -8,11 +8,15 @@
 #
 ################################################################################
 
-"""Keep Station's component loading clients on the local ROS graph."""
+"""Keep component loading clients on the local ROS graph."""
 
 import os
 
 from launch.launch_context import LaunchContext
+
+from oasis_drivers.ros.discovery import DISCOVERY_RANGE
+from oasis_drivers.ros.discovery import STATIC_PEERS
+from oasis_drivers.ros.discovery import use_local_discovery
 
 
 def local_loader(context: LaunchContext) -> None:
@@ -22,15 +26,15 @@ def local_loader(context: LaunchContext) -> None:
     # The launch service caches its adapter. Only its component service
     # clients need local discovery. Restore the environment before any
     # child inherits it, including a later system monitor respawn
-    previous: str | None = os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE")
-    peers: str | None = os.environ.pop("ROS_STATIC_PEERS", None)
+    previous: dict[str, str | None] = {
+        key: os.environ.get(key) for key in (DISCOVERY_RANGE, STATIC_PEERS)
+    }
     try:
-        os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+        use_local_discovery()
         get_ros_node(context)
     finally:
-        if previous is None:
-            os.environ.pop("ROS_AUTOMATIC_DISCOVERY_RANGE", None)
-        else:
-            os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = previous
-        if peers is not None:
-            os.environ["ROS_STATIC_PEERS"] = peers
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
