@@ -31,6 +31,23 @@ OpticalEvent Image(int ms, double s, uint8_t source = 4)
 template<class T>
 concept AcceptsDrive = requires(T t, Drive d) { t.Input(d); };
 static_assert(!AcceptsDrive<OpticalHistory>);
+TEST(Optical, PartialStripeCannotEstablishIdentity)
+{
+  OpticalHistory history(length);
+  for (int i = 0; i < 12; ++i)
+  {
+    auto e = Image(i * 50, 2. + .012 * i);
+    e.peaks[0] = {e.peaks[0].s, .013, .78, .060, 7. / 12.};
+    ASSERT_TRUE(history.Insert(e));
+    EXPECT_FALSE(history.At(e.ns));
+  }
+  auto clear = Image(650, 2.4);
+  clear.peaks[0].support = 8. / 12.;
+  ASSERT_TRUE(history.Insert(clear));
+  ASSERT_TRUE(history.At(clear.ns));
+  EXPECT_DOUBLE_EQ(history.At(clear.ns)->mean[0], 2.4);
+}
+
 TEST(Optical, Delayed)
 {
   std::vector<OpticalEvent> tape;
