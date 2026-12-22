@@ -35,7 +35,11 @@ def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
     try:
         pipe.send(json.dumps(row, allow_nan=False).encode(), socket.MSG_DONTWAIT)
         return True
-    except OSError:
+    except OSError as exc:
+        # Latest-only admission ends before detection. Losing even a
+        # negative result here could allow the next fix to hide a loss.
+        if row.get("kind") == "shared":
+            raise BufferError("Station camera result queue unavailable") from exc
         return False
 
 
