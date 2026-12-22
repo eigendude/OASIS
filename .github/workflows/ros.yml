@@ -95,6 +95,7 @@ jobs:
               'oasis_tooling/config/i2cdevlib/**',
               'oasis_tooling/config/image_pipeline/**',
               'oasis_tooling/config/image_transport_plugins/**',
+              'oasis_tooling/config/libcamera/**',
               'oasis_tooling/config/libcec/**',
               'oasis_tooling/config/libfreenect2/**',
               'oasis_tooling/config/ORB_SLAM_OASIS/**',
