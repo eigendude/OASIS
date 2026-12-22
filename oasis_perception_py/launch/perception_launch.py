@@ -459,12 +459,16 @@ def generate_launch_description() -> LaunchDescription:
         )
         """
 
+        registration: str = os.environ.get("OASIS_BOXCAR_REGISTRATION", "")
+        if registration and not Path(registration).is_file():
+            raise FileNotFoundError(registration)
         composable_nodes.append(
             ComposableNode(
                 namespace="/oasis/boxcar",
                 package="oasis_visualization",
                 plugin="oasis_visualization::TrainTracker",
                 name="train_tracker",
+                parameters=[registration] if registration else [],
             )
         )
 

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <stdexcept>
 
 namespace OASIS::TRAIN
 {
@@ -40,20 +41,41 @@ State Predict(State state, int64_t ns)
   return state;
 }
 
-void CorrectAxis(State& s, int axis, double error, double variance)
+double Correct(State& s, const cv::Vec2d& h, double error, double variance)
 {
-  const cv::Vec2d gain = cv::Vec2d(s.cov(0, axis), s.cov(1, axis)) / (s.cov(axis, axis) + variance);
+  const cv::Vec2d gain = s.cov * h / (h.dot(s.cov * h) + variance);
   s.mean += gain * error;
-  auto a = cv::Matx22d::eye();
-  a(0, axis) -= gain[0];
-  a(1, axis) -= gain[1];
+  const auto a = cv::Matx22d::eye() - gain * h.t();
   s.cov = a * s.cov * a.t() + (gain * gain.t()) * variance;
+  return gain[0];
 }
 } // namespace
+
+OpticalHistory::OpticalHistory(double length, std::span<const double> hallway) : m_length(length)
+{
+  if (hallway.empty())
+    return;
+  // Domain, central fit and at least one alternative. A positive
+  // measurement derivative prevents a reversed track coordinate.
+  if (hallway.size() < 9 || hallway.size() % 3 ||
+      !std::ranges::all_of(hallway, [](double x) { return std::isfinite(x); }) ||
+      hallway[0] >= hallway[1] || hallway[2] <= 0 ||
+      std::max(std::abs(hallway[0]), std::abs(hallway[1])) + hallway[2] >= length / 2)
+    throw std::invalid_argument("Invalid local registration interval");
+  m_domain = cv::Vec3d(hallway.data());
+  for (size_t i = 3; i < hallway.size(); i += 3)
+  {
+    if (std::abs(hallway[i + 1]) >= 1 || std::abs(hallway[i]) >= hallway[2] ||
+        std::abs(hallway[i + 2]) >= LAG * 1e-9)
+      throw std::invalid_argument("Invalid panel registration coefficients");
+    m_fits.emplace_back(hallway.data() + i);
+  }
+}
 
 OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) const
 {
   r.reason = "miss";
+  r.adjustment = r.sensitivity = 0;
   r.selected = -1;
   r.flowStart = 0;
   r.residual = r.variance = 0;
@@ -159,14 +181,48 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
       r.reason = "ambiguous";
     return r;
   }
-  const Peak& p = e.peaks[choice];
+  Peak p = e.peaks[choice];
+  cv::Vec2d h(1., 0.);
+  // Select a real peak first. Model its local registration error as
+  // b0 + b1 * measured chainage + b2 * velocity. This is an observation
+  // equation evaluated anew on rewind. Never retime the image or use a
+  // previous trajectory to manufacture a new absolute observation.
+  auto registerPeak = [&](double speed)
+  {
+    p = e.peaks[choice];
+    h[1] = r.adjustment = r.sensitivity = 0;
+    if (e.source != 2 || m_fits.empty())
+      return;
+    const double local = Delta(p.s, 0., m_length);
+    const auto [lo, hi, fade] = std::array{m_domain[0], m_domain[1], m_domain[2]};
+    const double distance = std::max({0., lo - local, local - hi});
+    const double w = std::max(0., 1. - distance / fade);
+    // Outside the calibrated straight, account for the taper derivative
+    // in the image measurement scale. Never claim increased precision.
+    const double dw = distance > 0 && w > 0 ? (local < lo ? 1. : -1.) / fade : 0.;
+    const auto& fit = m_fits.front();
+    const cv::Vec3d terms(1., local, speed);
+    const double bias = fit.dot(terms);
+    if (w > 0 && std::abs(bias) < fade)
+    {
+      r.adjustment = w * bias;
+      for (const auto& f : m_fits)
+        r.sensitivity = std::max(r.sensitivity, w * std::abs((f - fit).dot(terms)));
+      p.s -= r.adjustment;
+      const double stretch = std::max(1., std::abs(1. - w * fit[1] - dw * bias));
+      p.scale *= stretch;
+      p.shared += r.sensitivity;
+      h[1] = w * fit[2];
+    }
+  };
+  registerPeak(live ? x.mean[1] : 0.);
   const double d = live ? Delta(p.s, x.mean[0], m_length) : 0;
   // Keep the shared term out of the repeated per-view likelihood.
   // Between views use relative registration spread for the association.
   const double v =
       Square(p.scale) + (live && !(x.views & e.source) ? Square(p.shared) + Square(r.shared) : 0);
   r.residual = d;
-  r.variance = x.cov(0, 0) + v;
+  r.variance = h.dot(x.cov * h) + v;
   const bool outside = live && (Square(d) > 16 * r.variance || std::abs(d) > .32);
 
   if (outside && e.source == 8)
@@ -176,12 +232,12 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     // Require two distinct times on the same new branch within 250 ms.
     // Do not let repeated false peaks displace a continuously seen car.
     if (!r.pending || r.pending->ns >= e.ns || e.ns - r.pending->ns > 250000000 ||
-        std::abs(Delta(p.s, r.pending->peaks[0].s, m_length)) > .10 ||
+        std::abs(Delta(e.peaks[choice].s, r.pending->peaks[0].s, m_length)) > .10 ||
         e.ns - r.state->observedNs < 250000000)
     {
       r.reason = "outlier";
       r.pending = e;
-      r.pending->peaks[0] = p;
+      r.pending->peaks[0] = e.peaks[choice];
       return r;
     }
   }
@@ -189,22 +245,25 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   {
     r.winding = !r.state;
     r.last = {};
+    // A possible hand move invalidates the old velocity
+    if (outside)
+      registerPeak(0.);
     x.mean = {p.s, 0};
     // No optical speed yet. One chord of motion in a 250 ms gap.
-    x.cov = cv::Matx22d(Square(p.scale), 0, 0, Square(.64));
+    // The first measured coordinate constrains s + h[1] * v. Transform
+    // the independent coordinate and speed priors back into [s, v].
+    const cv::Matx22d inverse(1., -h[1], 0., 1.);
+    x.cov = inverse * cv::Matx22d(Square(p.scale), 0, 0, Square(.64)) * inverse.t();
     r.shared = p.shared;
   }
   else
   {
     // Huber downweight beyond two conditional innovation scales
     const double noise = v * std::max(1., std::abs(d) / (2 * std::sqrt(r.variance)));
-    const double weight = x.cov(0, 0) / (x.cov(0, 0) + noise);
-    CorrectAxis(x, 0, d, noise);
-    // Track the retained influence of shared calibration with no
-    // averaging credit for reuse of the same camera.
-    // A convex combination of scales assumes perfect positive
-    // correlation. Repeated equal terms cannot reduce this floor.
-    r.shared = std::lerp(r.shared, p.shared, weight);
+    const double weight = Correct(x, h, d, noise);
+    // A delayed observation can have a signed gain outside [0,1].
+    // Keep worst-aligned shared effects even in extrapolation.
+    r.shared = std::abs(1. - weight) * r.shared + std::abs(weight) * p.shared;
     // Flow and localization share pixels. Fuse an alternative velocity
     // with covariance intersection, preserving the joint cross term.
     if (choice == 0 && e.from > 0 && e.from == previous && e.from < e.ns &&
@@ -215,7 +274,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
       // Give the displacement one quarter of information, reflecting the
       // two frame endpoints and two re-used position estimates
       x.cov *= 1. / .75;
-      CorrectAxis(x, 1, e.speed - x.mean[1], 4 * Square(e.speedScale));
+      Correct(x, {0., 1.}, e.speed - x.mean[1], 4 * Square(e.speedScale));
       r.flowStart = e.from;
     }
   }

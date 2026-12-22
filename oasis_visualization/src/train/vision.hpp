@@ -38,12 +38,6 @@ class Vision
 public:
   Vision(const Scene& scene, const cv::Mat& reference);
   // Mono or NV12 at color resolution, registered optical Z in mm for depth
-  void ResetFlow()
-  {
-    m_old.release();
-    m_hull.clear();
-    m_ns = 0;
-  }
   void Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image);
   Corridor Occupancy(double s, const Lens& lens, const cv::Mat& depth) const;
 
@@ -52,12 +46,11 @@ private:
   Outline Hull(double s, const Lens& lens) const;
   Peak Rear(double s, const Lens& lens, const cv::Mat& image) const;
   Peak Panel(double s, const Lens& lens, const cv::Mat& image) const;
-  Peak Station(double s, const Lens& lens, const cv::Mat& image) const;
-  void Flow(OpticalEvent& e, const Lens& lens, const cv::Mat& gray);
+  Peak Station(double s, const cv::Mat& image) const;
+  using PanelGrid = std::array<std::array<cv::Point, 52>, 26>;
   const Scene& m_scene;
-  cv::Mat m_reference, m_old;
-  Outline m_hull;
-  double m_s{};
-  int64_t m_ns{};
+  cv::Mat m_reference;
+  Lens m_fixed;
+  std::map<double, PanelGrid> m_station;
 };
 } // namespace OASIS::TRAIN

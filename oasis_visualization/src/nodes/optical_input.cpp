@@ -220,7 +220,6 @@ void OpticalInput::Run()
     {
       m_reset = false;
       m_decoder.Reset();
-      m_vision.ResetFlow();
     }
     if (!m_queue.empty())
     {

@@ -12,6 +12,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace OASIS::TRAIN
@@ -53,7 +54,10 @@ struct OpticalEvent
 class OpticalHistory
 {
 public:
-  explicit OpticalHistory(double length) : m_length(length) {}
+  // Optional local panel calibration. Pass the signed limits and fade
+  // distance (m), then [intercept m, slope m/m, speed coefficient s]
+  // for the central fit and each independent block deletion.
+  explicit OpticalHistory(double length, std::span<const double> hallway = {});
   bool Insert(const OpticalEvent& event);
   std::optional<State> At(int64_t ns) const;
   size_t Size() const { return m_log.size(); }
@@ -63,6 +67,8 @@ public:
     std::optional<OpticalEvent> pending; // Possible relocation
     double residual{}, variance{}; // Pre-update innovation in m and m²
     double shared{}; // Registration envelope in metres
+    double adjustment{}; // Modelled panel displacement in metres
+    double sensitivity{}; // Largest block deletion effect in metres
     int64_t colorNs{}; // Last camera identification
     std::optional<double> priorRange; // Continuous occupied volume
     int64_t depthNs{}; // Last available range image
@@ -85,6 +91,8 @@ private:
   using Key = std::pair<int64_t, uint8_t>;
   Result Step(Result prior, const OpticalEvent& e) const;
   double m_length;
+  cv::Vec3d m_domain{};
+  std::vector<cv::Vec3d> m_fits;
   std::map<Key, Entry> m_log;
   Result m_base;
   Key m_cut{};

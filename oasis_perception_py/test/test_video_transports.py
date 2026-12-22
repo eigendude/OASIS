@@ -342,3 +342,42 @@ def test_station_relay_forwards_serialized_packets() -> None:
         station_h264.FFMPEGPacket, "image_raw/h264", publisher.publish, 5, raw=True
     )
     node.destroy_node.assert_called_once_with()
+
+
+def test_optical_registration_preserves_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch_path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(launch_path))["generate_launch_description"]
+    profile: Path = tmp_path / "panel.yaml"
+    profile.write_text(
+        "/oasis/boxcar/train_tracker:\n  ros__parameters:\n"
+        "    hallway_registration: [-0.14, 0.26, 0.16, -0.015, -0.05,"
+        " -0.09, -0.01, -0.06, -0.08]\n"
+    )
+    monkeypatch.setenv("OASIS_BOXCAR_REGISTRATION", str(profile))
+    monkeypatch.setenv("OASIS_BOXCAR_OPTICAL", "1")
+    configure: Mock = Mock()
+    with (
+        patch.dict(
+            launch.__globals__,
+            HOST_ID="oceanplatform",
+            ZONE_ID="train",
+            configure_fastdds=configure,
+        ),
+        patch.object(PerceptionDescriptions, "add_perception_components") as container,
+    ):
+        launch()
+        configure.assert_called_once_with()
+        nodes: list[ComposableNode] = container.call_args.args[2]
+        requests: list[Any] = [
+            get_composable_node_load_request(node, LaunchContext()) for node in nodes
+        ]
+        tracker: Any
+        (tracker,) = [r for r in requests if r.node_name == "train_tracker"]
+        assert tracker.parameters[0].name == "hallway_registration"
+        assert list(tracker.parameters[0].value.double_array_value)[5] == -0.09
+        assert "station/image_raw/h264:=vision/station/h264" in requests[0].remap_rules
+        profile.unlink()
+        with pytest.raises(FileNotFoundError):
+            launch()

@@ -264,11 +264,36 @@ top two separated color modes in 2 mm steps. Use projected yellow panels,
 the dark stripe, exterior contrast, a bounded vertical image shift and
 the Falcon rear template on the bridge. The global scan is independent
 of predictions, so a delayed correction can change the association
-without changing which pixels were searched. Local forward and backward
-pyramidal LK uses the eroded silhouette, texture, median inliers, the
-exposure interval and camera motion. Clear correspondences on a miss,
-decoder reset or long gap. Give flow one quarter of the information
-weight by covariance intersection because it shares pixels with position.
+without changing which pixels were searched. Cache the close camera's
+projected sample grid only for an unchanged camera matrix, distortion
+and transform. Recompute image scores for every frame. A near-field
+Falcon fallback checks for a green cast with at least nine of twelve
+stripe columns and dark ends. Reject a partial scan early only when the
+remaining columns cannot meet any of the support tests.
+
+Current cameras supply position evidence. Replays can still supply older
+tangent LK velocity observations. Use them only when the previous accepted
+exposure still matches after rewind. The velocity update retains the
+position cross term and receives one quarter of the information weight
+because the estimates share pixels.
+
+An optional ROS parameter file selected by `OASIS_BOXCAR_REGISTRATION`
+on the tracker host can specify `hallway_registration`. Leave it unset
+for uncalibrated installations. The vector starts with the lower and
+upper signed chainages relative to J0 and a taper distance, in metres.
+Follow with a central fit and one or more sensitivity fits, each a triple
+of intercept (m), slope and velocity coefficient (s). The raw Hallway
+coordinate z measures s + w(b0 + b1 z + b2 v), using the local coordinate
+for the slope and wrapping differences around the loop. Weight w falls
+linearly from one at the endpoints to zero a taper distance beyond.
+Reject corrections as large as the taper. Use the joint observation
+matrix [1, w b2] including at initialization, where the speed prior
+induces position-speed covariance. Retain derivative amplification and
+the maximum change across sensitivity fits as a shared allowance.
+Raw coordinates, source stamps, search, identity tests and freshness
+limits stay unchanged. Fit each installation separately. A speed term
+estimated from camera overlap cannot establish the exposure time offset.
+Recheck any fit after changes to geometry, camera clocks or transport.
 
 Unproject registered optical Z into each chord-aligned body volume.
 Measure contiguous support across eight slices, missing rays and foreground
@@ -306,7 +331,8 @@ exposure ns, source, receipt, decode, completion and emission ns, candidate
 count, two sets of position, local scale, score, shared scale and support,
 then flow start ns, velocity, scale, inliers, selected index (−1 for none),
 innovation, innovation variance, depth ns, occupancy, used flow start ns,
-winding confidence, feature or rejection, metadata-ready ns and backlog.
+winding confidence, feature or rejection, metadata-ready ns, backlog, subtracted registration term (m) and shared
+sensitivity allowance (m). Earlier rows end at backlog.
 Lengths are metres, speed is m/s and time stamps use ROS time. A missing
 stamp is zero. Evidence at insertion records the decision made then.
 Later arrivals may revise historical associations.

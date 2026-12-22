@@ -17,6 +17,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
@@ -47,7 +48,9 @@ public:
     : Node("train_tracker", options),
       m_scene(SurveyPath()),
       m_map(StaticScene(m_scene)),
-      m_filter(m_scene.Length())
+      m_registration(
+          declare_parameter<std::vector<double>>("hallway_registration", std::vector<double>{})),
+      m_filter(m_scene.Length(), m_registration)
   {
     const auto qos = rclcpp::SensorDataQoS();
     const auto file = std::filesystem::path(SurveyPath()).parent_path() / "side.pgm";
@@ -190,7 +193,7 @@ private:
     const auto current = now().nanoseconds();
     if (current < m_epoch)
     {
-      m_filter = OpticalHistory(m_scene.Length());
+      m_filter = OpticalHistory(m_scene.Length(), m_registration);
       m_cameras.clear();
       m_hallwayHistory.clear();
       for (auto& input : m_inputs)
@@ -230,7 +233,8 @@ private:
           out << ' ' << e.from << ' ' << e.speed << ' ' << e.speedScale << ' ' << e.support << ' '
               << result->selected << ' ' << result->residual << ' ' << result->variance << ' '
               << result->depthNs << ' ' << result->occupancy << ' ' << result->flowStart << ' '
-              << result->winding << ' ' << result->reason << ' ' << e.ready << ' ' << e.backlog;
+              << result->winding << ' ' << result->reason << ' ' << e.ready << ' ' << e.backlog
+              << ' ' << result->adjustment << ' ' << result->sensitivity;
           std_msgs::msg::String row;
           row.data = out.str();
           m_diagnostics->publish(row);
@@ -300,6 +304,7 @@ private:
   }
   Scene m_scene;
   Query::Response m_map;
+  const std::vector<double> m_registration;
   OpticalHistory m_filter;
   std::array<std::unique_ptr<OpticalInput>, 4> m_inputs;
   int64_t m_published{}, m_epoch{};

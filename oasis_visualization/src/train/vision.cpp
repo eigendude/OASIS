@@ -13,7 +13,7 @@
 #include <numeric>
 
 #include <opencv2/imgproc.hpp>
-#include <opencv2/video/tracking.hpp>
+
 
 namespace OASIS::TRAIN
 {
@@ -25,12 +25,6 @@ constexpr double mm = .001;
 double Unit(double a)
 {
   return std::clamp(a, 0., 1.);
-}
-double Median(std::vector<double> a)
-{
-  auto it = a.begin() + a.size() / 2;
-  std::nth_element(a.begin(), it, a.end());
-  return *it;
 }
 P Center(const std::vector<cv::Point2f>& points)
 {
@@ -105,15 +99,11 @@ Vision::Outline Vision::Hull(double s, const Lens& lens) const
   return a;
 }
 
-Peak Vision::Station(double s, const Lens& lens, const cv::Mat& image) const
+Peak Vision::Station(double s, const cv::Mat& image) const
 {
   // Same 3 mm panel samples and +/-20 px stripe search as the registered
   // NoIR detector. Score detail separately after removing each row mean.
-  const auto pose = m_scene.Pose(s);
-  std::array<std::array<cv::Point, 52>, 26> uv;
-  for (int y = 0; y < 26; y++)
-    for (int x = 0; x < 52; x++)
-      uv[y][x] = lens.Pixel(pose * V((157 - 3 * x) * mm, .016, (118 - 3 * y) * mm));
+  const auto& uv = m_station.at(s);
   auto sample = [&](int dy, int step)
   {
     Moments panel, detail;
@@ -199,6 +189,12 @@ Peak Vision::Panel(double s, const Lens& lens, const cv::Mat& nv12) const
   {
     double upper = 0, lower = 0, stripe = 0, outside = 0, ends = 0;
     int supported = 0;
+    // On a resolved near wall each probe spans at least eight pixels.
+    // Under green illumination, demand strong contrast across most of
+    // the wall and dark surroundings on both sides of the panel.
+    const bool near = lens.fisheye && width >= 12 * 8;
+    int bands = 0;
+    double exterior = 0, interior = 0;
     // Twelve interior columns plus two exterior checks on each end.
     // In limited-range NV12, 128-U is blue deficiency, Y is luma.
     for (int i = -1; i <= 12; ++i)
@@ -214,6 +210,7 @@ Peak Vision::Panel(double s, const Lens& lens, const cv::Mat& nv12) const
         hi = upL + (upR - upL) * f;
       }
       double color[9], light[9];
+      int green = 0;
       int j = 0;
       for (int z : {56, 68, 74, 79, 83, 87, 93, 108, 144})
       {
@@ -229,6 +226,10 @@ Peak Vision::Panel(double s, const Lens& lens, const cv::Mat& nv12) const
         const double g = y0 - (lens.fisheye ? .344 : .213) * u - (lens.fisheye ? .714 : .533) * v;
         const double blue = y0 + (lens.fisheye ? 1.772 : 2.112) * u;
         const double gain = width < 25 ? std::clamp(48 / std::max(g, 1.), 1., 1.5) : 1.;
+        // Empirical channel separation on the illuminated wall. Ignore
+        // clipped red and shadows below the stripe contrast range.
+        if (near && g > 36 && g > 1.6 * blue && g > 1.3 * r && r > 3)
+          ++green;
         light[j] = g;
         color[j] =
             Unit((gain * (std::min(r, g) - blue) - 6) / 27) * Unit((gain * (r - .43 * g) + 9) / 18);
@@ -238,17 +239,33 @@ Peak Vision::Panel(double s, const Lens& lens, const cv::Mat& nv12) const
       if (i < 0 || i == 12)
       {
         ends += top;
+        exterior += light[7];
         continue;
       }
       double bottom = (color[0] + color[1] + color[2]) / 3;
       double edge = std::min(light[2], light[6]) - std::min({light[3], light[4], light[5]});
+      // Require three green samples and triple the ordinary edge step,
+      // with both lower samples clear of the dark stripe.
+      if (near && green >= 3 && edge > 12 && light[7] > 35 && light[0] > 25 && light[1] > 25)
+        ++bands;
+      interior += light[7];
       upper += top;
       lower += bottom;
       stripe += edge;
       outside += color[8];
       if (edge > 4 && top > .35 && bottom > .15)
         supported++;
+      // Exact upper bound with the unvisited columns. Never prune a
+      // possible measurement based on a prior track estimate.
+      const int remaining = 11 - i;
+      if (supported + remaining < 4 && (!near || bands + remaining < 9))
+        return {};
     }
+    // Require three quarters of the projected columns. Two exterior
+    // samples must average below 84% of the twelve interior samples.
+    // Keep this fallback below the strongest calibrated end templates.
+    if (bands >= 9 && exterior < .14 * interior && (upper < 4 || lower < 2))
+      return {s, .013, .66 + .016 * bands - .01 * std::abs(dy), 0., bands / 12.};
     if (upper < 4 || lower < 2 || stripe < 54 || supported < 4)
       return {};
     double score = (.6 * upper + .4 * lower - .34 * outside) / 12 + .24 * Unit(stripe / (12 * 38)) -
@@ -318,12 +335,32 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image)
   cv::Mat gray;
   if (station)
     cv::GaussianBlur(image, gray, {5, 5}, 1.2);
-  else if (!depth)
-    gray = image.rowRange(0, image.rows * 2 / 3);
+
+  // The close camera is fixed. Cache only the integer sample grid
+  // for the exact same calibration, never a score or a frame.
+  if (station && (m_station.empty() || lens.optical.matrix != m_fixed.optical.matrix ||
+                  lens.k != m_fixed.k || lens.d != m_fixed.d))
+  {
+    std::map<double, PanelGrid> grid;
+    for (double s = -.128; s < .384; s += .002)
+    {
+      const auto pose = m_scene.Pose(s);
+      auto& uv = grid[s];
+      for (int y = 0; y < 26; y++)
+        for (int x = 0; x < 52; x++)
+          uv[y][x] = lens.Pixel(pose * V((157 - 3 * x) * mm, .016, (118 - 3 * y) * mm));
+    }
+    m_fixed = lens;
+    m_station.swap(grid);
+  }
   std::vector<Peak> candidates;
-  auto strip = std::make_shared<Strip>();
+  std::shared_ptr<Strip> strip;
   if (depth)
+  {
+    strip = std::make_shared<Strip>();
+    strip->reserve(static_cast<size_t>(std::ceil(m_scene.Length() / .012)));
     e.corridor = strip;
+  }
   auto evaluate = [&](double s)
   {
     Peak p;
@@ -337,7 +374,7 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image)
     }
     else
     {
-      p = station ? Station(s, lens, gray) : Panel(s, lens, image);
+      p = station ? Station(s, gray) : Panel(s, lens, image);
       if (e.source == 4 && std::abs(Delta(s, 0, m_scene.Length())) <= .384)
       {
         auto rear = Rear(s, lens, image);
@@ -399,75 +436,5 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image)
         candidates, [&](auto q)
         { return std::abs(Delta(p.s, q.s, m_scene.Length())) < (station ? .016 : .180); });
   }
-  if (!depth)
-    Flow(e, lens, gray);
-}
-void Vision::Flow(OpticalEvent& e, const Lens& lens, const cv::Mat& gray)
-{
-  if (e.ns <= m_ns)
-    return;
-  if (!e.count || (e.count == 2 && e.peaks[0].score - e.peaks[1].score < .09))
-  {
-    m_ns = 0;
-    m_old.release();
-    return;
-  }
-  const double s = e.peaks[0].s, dt = (e.ns - m_ns) * 1e-9;
-  const auto next = Hull(s, lens);
-  if (m_ns && dt < .25 && std::abs(Delta(s, m_s, m_scene.Length())) < .11)
-  {
-    auto box = cv::boundingRect(m_hull) | cv::boundingRect(next);
-    box = (box + cv::Size(96, 96) - cv::Point(48, 48)) & cv::Rect(0, 0, gray.cols, gray.rows);
-    if (box.area() > 225 && box.area() < 400000)
-    {
-      cv::Mat mask = cv::Mat::zeros(box.size(), CV_8U);
-      std::vector<cv::Point> points, hull;
-      for (cv::Point p : m_hull)
-        points.push_back(p - box.tl());
-      cv::convexHull(points, hull);
-      cv::fillConvexPoly(mask, hull, 255);
-      cv::erode(mask, mask, cv::Mat(), {-1, -1}, 2);
-      Outline a, b, c;
-      cv::goodFeaturesToTrack(m_old(box), a, 55, .015, 3, mask);
-      if (a.size() >= 4)
-      {
-        std::vector<uchar> ok, back;
-        std::vector<float> err, discard;
-        cv::calcOpticalFlowPyrLK(m_old(box), gray(box), a, b, ok, err, {15, 15}, 3);
-        cv::calcOpticalFlowPyrLK(gray(box), m_old(box), b, c, back, discard, {15, 15}, 3);
-        P shift = Center(Hull(m_s, lens)) - Center(m_hull);
-        P j = (Center(Hull(m_s + .004, lens)) - Center(Hull(m_s - .004, lens))) * (1 / .008);
-        const double scale = cv::norm(j);
-        std::vector<double> d;
-        if (scale > 10)
-          for (size_t i = 0; i < a.size(); i++)
-          {
-            const P step = P(b[i] - a[i]) - shift;
-            if (ok[i] && back[i] && err[i] < 24 && cv::norm(a[i] - c[i]) < 1 &&
-                std::abs(step.cross(j)) < 2 * scale)
-              d.push_back(step.dot(j) / scale);
-          }
-        if (d.size() >= 4)
-        {
-          double med = Median(d);
-          const int good =
-              std::count_if(d.begin(), d.end(), [&](double x) { return std::abs(x - med) < 1.5; });
-          const double ds = med / scale;
-          if (good >= 4 && good >= d.size() * .55 &&
-              std::abs(ds - Delta(s, m_s, m_scene.Length())) < 3 * e.peaks[0].scale)
-          {
-            e.from = m_ns;
-            e.support = good;
-            e.speed = ds / dt;
-            e.speedScale = std::hypot(1.5 / (scale * dt), .65 * dt / 2);
-          }
-        }
-      }
-    }
-  }
-  m_ns = e.ns;
-  m_s = s;
-  m_old = gray;
-  m_hull = next;
 }
 } // namespace OASIS::TRAIN

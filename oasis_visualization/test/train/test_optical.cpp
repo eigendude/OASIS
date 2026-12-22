@@ -242,3 +242,43 @@ TEST(Optical, RangeContinuation)
   EXPECT_EQ(h.At(current)->observedNs, color.ns);
   EXPECT_EQ(h.Find(current, 8)->selected, -1);
 }
+
+TEST(Optical, PanelCalibrationUsesExposureOrder)
+{
+  const std::array<double, 9> fit{-.14, .26, .16, -.015, -.05, -.09, -.01, -.06, -.08};
+  OpticalHistory ordered(length, fit), delayed(length, fit);
+  auto a = Image(0, .04, 2), b = Image(65, .07, 2), c = Image(130, .10, 2);
+  for (auto e : {a, b, c})
+    ASSERT_TRUE(ordered.Insert(e));
+  for (auto e : {c, a, b})
+    ASSERT_TRUE(delayed.Insert(e));
+  ASSERT_TRUE(ordered.At(c.ns));
+  ASSERT_TRUE(delayed.At(c.ns));
+  EXPECT_EQ(ordered.At(c.ns)->mean, delayed.At(c.ns)->mean);
+  EXPECT_EQ(ordered.At(c.ns)->cov, delayed.At(c.ns)->cov);
+  EXPECT_LT(delayed.Find(c.ns, 2)->adjustment, -.015);
+  EXPECT_GT(delayed.Find(c.ns, 2)->sensitivity, 0.);
+  EXPECT_GT(cv::determinant(delayed.At(c.ns)->cov), 0.);
+  EXPECT_EQ(delayed.At(c.ns)->observedNs, c.ns);
+  ASSERT_TRUE(delayed.At(a.ns));
+  const auto first = *delayed.At(a.ns);
+  EXPECT_NEAR(first.cov(0, 1), .09 * first.cov(1, 1), 1e-12);
+  EXPECT_NEAR(first.mean[0], .04 + .015 + .05 * .04, 1e-12);
+  EXPECT_FALSE(delayed.Insert(c));
+  auto other = Image(1500, 5., 2);
+  ASSERT_TRUE(delayed.Insert(other));
+  ASSERT_TRUE(delayed.Insert(Image(1570, 4.98, 2)));
+  EXPECT_EQ(delayed.Find(start + 1570000000, 2)->adjustment, 0.);
+  EXPECT_LT(delayed.At(start + 1570000000)->mean[1], 0.);
+}
+
+TEST(Optical, RejectInvalidCalibration)
+{
+  std::array<double, 9> invalid{};
+  EXPECT_THROW(OpticalHistory(length, invalid), std::invalid_argument);
+  invalid = {-.14, .26, .16, -.015, -.05, -.09, -.01, -.06, NAN};
+  EXPECT_THROW(OpticalHistory(length, invalid), std::invalid_argument);
+  invalid[8] = 0.;
+  invalid[4] = 1.;
+  EXPECT_THROW(OpticalHistory(length, invalid), std::invalid_argument);
+}
