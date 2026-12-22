@@ -1,0 +1,272 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Inspect, observe, cancel or attend one finite, forward electrical plan."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from threading import Event
+from threading import Thread
+from typing import Any
+
+from oasis_control.train.experiment import LEASE
+from oasis_drivers.cli.record_microphone import record
+
+
+Row = dict[str, Any]
+
+
+def send(root: Path, request: Row) -> Row:
+    with tempfile.TemporaryDirectory(dir=root) as tmp, socket.socket(
+        socket.AF_UNIX, socket.SOCK_DGRAM
+    ) as s:
+        s.bind(tmp + "/r")
+        s.settimeout(1)
+        request["sent"] = time.monotonic()
+        s.sendto(
+            json.dumps(request, allow_nan=False).encode(), str(root / "control.sock")
+        )
+        result: Row = json.loads(s.recv(65536))
+        if result.get("error"):
+            raise RuntimeError(result["error"])
+        return result
+
+
+def ready(msg: Row, state: Row, stamp: float, now: float, earliest: float) -> bool:
+    """Keep discovery passive and reject interrupted supervision before entry."""
+    if msg["action"] == "run" and (
+        state["generation"] != msg["generation"]
+        or not state["supervisor"]
+        or state["supervisor"] != msg["supervisor"]
+        or not state["endpoint"]
+        or state["pending"]
+        or state["manual_owner"]
+        or state["autonomous"]
+        or state["estop"]
+        or state["fault"]
+        or state["duty"]
+        or state["programmed"] != 0
+    ):
+        raise RuntimeError("Station unavailable during recorder discovery")
+    return now >= earliest and 0 <= now - stamp < 0.18
+
+
+def heartbeat(channel: socket.socket, previous: int) -> int:
+    """Drain native monotonic ns. Receiving delayed data never refreshes it."""
+    while True:
+        try:
+            data: bytes = channel.recv(9)
+        except BlockingIOError:
+            return previous
+        if len(data) != 8:
+            raise RuntimeError("Malformed recorder heartbeat")
+        stamp: int = struct.unpack("=q", data)[0]
+        if not previous < stamp <= time.monotonic_ns():
+            raise RuntimeError("Invalid recorder clock")
+        previous = stamp
+
+
+def capture(root: Path, reader: Path, msg: Row) -> None:
+    sid: int = time.time_ns()
+    msg.update(session=sid)
+    path: Path = root / str(sid)
+    path.mkdir(mode=0o700)
+    print(path, flush=True)
+    raw: Path = path / "raw"
+    stop: Event = Event()
+    audio: int = 0
+    failures: list[str] = []
+
+    def block(stamp: int, data: bytes) -> bool:
+        nonlocal audio
+        audio = time.monotonic_ns()
+        return not stop.is_set()
+
+    def mic() -> None:
+        try:
+            record(path, 130, block)
+        except Exception as exc:
+            failures.append(str(exc))
+
+    worker: Thread = Thread(target=mic, daemon=True)
+
+    native: int = 0
+
+    def beat() -> float:
+        nonlocal native
+        if proc.poll() is not None or failures:
+            raise RuntimeError(f"Recording failed {failures}")
+        native = heartbeat(rx, native)
+        return min(native, audio) / 1e9
+
+    started: bool = False
+    done: bool = False
+    rx, tx = socket.socketpair(type=socket.SOCK_DGRAM)
+    with rx, tx, (path / "events.jsonl").open("x", buffering=1) as log, (
+        path / "reader.log"
+    ).open("x") as output:
+        rx.setblocking(False)
+
+        def event(payload: Row) -> None:
+            print(
+                json.dumps(
+                    {"wall_ns": time.time_ns(), "clock": time.monotonic(), **payload}
+                ),
+                file=log,
+            )
+
+        event({"request": msg})
+        proc: subprocess.Popen[bytes] = subprocess.Popen(
+            [str(reader), str(raw), "135", str(tx.fileno())],
+            pass_fds=(tx.fileno(),),
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        tx.close()
+        worker.start()
+        try:
+            start: float = time.monotonic()
+            earliest: float = start + msg["pre_roll_s"]
+            end: float = start + 30
+            while True:
+                state: Row = {}
+                if msg["action"] == "run":
+                    state = send(root, {"action": "status"})
+                    event({"discovery": state})
+                stamp: float = beat()
+                now: float = time.monotonic()
+                if now >= end:
+                    raise TimeoutError("Native recorder discovery")
+                if ready(msg, state, stamp, now, earliest):
+                    break
+                if not state:
+                    time.sleep(0.05)
+            msg["reader"] = stamp
+            started = True
+            state = send(root, msg)
+            end = time.monotonic() + 100
+            while True:
+                event({"state": state, "native_ns": native, "audio_ns": audio})
+                if state.get("session") != sid:
+                    raise RuntimeError("Wrong session")
+                if not state["pending"]:
+                    done = True
+                    print(json.dumps(state), flush=True)
+                    break
+                if time.monotonic() >= end:
+                    raise TimeoutError("Experiment timeout")
+                if state["phase"] == "withdrawal" and state.get("protected"):
+                    print(state["reason"], flush=True)
+                stamp = beat()
+                now = time.monotonic()
+                if not 0 <= now - stamp < LEASE:
+                    raise RuntimeError(
+                        f"Stale recorder {stamp} at {now}, native {native} ns, audio {audio} ns"
+                    )
+                state = send(root, {"action": "renew", "session": sid, "reader": stamp})
+        finally:
+            try:
+                if started and not done:
+                    event(
+                        {
+                            "stop": send(root, {"action": "stop", "failed": True}),
+                            "native_ns": native,
+                            "audio_ns": audio,
+                        }
+                    )
+                    time.sleep(1.2)
+                    event({"after": send(root, {"action": "status"})})
+            finally:
+                stop.set()
+                if raw.exists():
+                    (raw / "end").touch()
+                worker.join(6)
+                try:
+                    code: int = proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    code = proc.wait(timeout=5)
+                event(
+                    {
+                        "reader_exit": code,
+                        "audio_error": failures,
+                        "closed": not worker.is_alive(),
+                    }
+                )
+                if code or worker.is_alive() or failures:
+                    raise RuntimeError("Incomplete recording")
+    if not state.get("zero_ns") or state.get("reason") not in ("completed", "observed"):
+        raise RuntimeError("Incomplete sequence or unverified withdrawal")
+
+
+def main() -> None:
+    parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "action", choices=("status", "preview", "observe", "run", "stop")
+    )
+    parser.add_argument("--plan", help="SHA-256 of the reviewed local JSON sequence")
+    parser.add_argument(
+        "--pre-roll",
+        type=float,
+        default=0.0,
+        help="Minimum passive recorder startup in seconds within discovery",
+    )
+    parser.add_argument("--seconds", type=int, default=20)
+    parser.add_argument(
+        "--clear",
+        help="Exact topology from preview, with inspection complete, live attendance and B ready",
+    )
+    args: argparse.Namespace = parser.parse_args()
+    root: Path = Path(os.environ["OASIS_STATION_DIR"])
+    msg: Row = {"action": args.action}
+    if args.action in ("preview", "run"):
+        if not args.plan:
+            parser.error("Specify a staged plan digest")
+        msg["digest"] = args.plan
+        if args.action == "run":
+            state: Row = send(root, {**msg, "action": "preview"})
+            print(json.dumps(state, indent=2), flush=True)
+            if state["plan"]["issues"] or args.clear != state["plan"]["topology"]:
+                parser.error(
+                    "Resolve preview restrictions and obtain fresh attended clearance"
+                )
+            msg.update(
+                plan=state["plan"],
+                clear=args.clear,
+                generation=state["generation"],
+                supervisor=state["supervisor"],
+            )
+    if args.action == "observe":
+        if not 1 <= args.seconds <= 90:
+            parser.error("Observation range 1–90 s")
+        msg.update(seconds=args.seconds)
+    if args.action in ("run", "observe"):
+        if not 0 <= args.pre_roll < 30:
+            parser.error("Pre-roll must fit within the 30 s discovery window")
+        msg["pre_roll_s"] = args.pre_roll
+        print(f"Passive recorder lead-in: {args.pre_roll} s", flush=True)
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, signal.default_int_handler)
+        capture(root, Path(os.environ["OASIS_STATION_READER"]), msg)
+    else:
+        print(json.dumps(send(root, msg), indent=2))
+
+
+if __name__ == "__main__":
+    main()

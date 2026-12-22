@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import observe
+from oasis_control.nodes.station_experiment import Experiment
 
 
 if TYPE_CHECKING:
@@ -48,6 +49,7 @@ class StationService:
         path.unlink(missing_ok=True)
         self.commands.bind(str(path))
         self.commands.setblocking(False)
+        self.experiment: Experiment = Experiment(root, station, manager)
         self.optical: Optical = Optical()
         self.view: Row = {}
         self.camera: socket.socket
@@ -123,8 +125,17 @@ class StationService:
         }
 
     def tick(self) -> None:
+        try:
+            self.update()
+        except BaseException:
+            self.experiment.end("callback exception", True)
+            self.station.release()
+            raise
+
+    def update(self) -> None:
+        start: float = time.monotonic()
         self.manager.poll_measurements()
-        self.manager.measurements(self.views())
+        batch: Row = self.manager.measurements(self.views())
         if (
             not self.observer.is_alive()
             and time.monotonic() > self.restart
@@ -133,20 +144,60 @@ class StationService:
             self.observer.join()
             self.observer = self.start_camera()
             self.restart = time.monotonic() + 10
+        requests: list[tuple[Row, str]] = []
+        for _ in range(16):
+            try:
+                data, address = self.commands.recvfrom(16384)
+            except BlockingIOError:
+                break
+            try:
+                body: Row = json.loads(data)
+                if isinstance(body, dict):
+                    requests.append((body, address))
+            except ValueError:
+                continue
+        commands: list[Row] = [m for m, _ in requests if m.get("action") != "status"]
+        # A stop or ambiguous queue suppresses all other requests at this tick
+        msg: Row = (
+            commands[0]
+            if len(commands) == 1
+            else {"action": "stop"} if commands else {}
+        )
+        error: str = ""
+        reply: Row = {}
+        e: Experiment = self.experiment
         try:
-            data, address = self.commands.recvfrom(16384)
-        except BlockingIOError:
-            return
-        try:
-            if json.loads(data).get("action") != "status":
-                raise ValueError("Unknown command")
-            self.commands.sendto(
-                json.dumps(self.status(), allow_nan=False).encode(), address
+            reply = e.tick(
+                msg,
+                self.status() if requests or e.trace else {},
+                batch,
+                self.receipts,
+                start,
             )
-        except (OSError, ValueError, AttributeError, TypeError):
-            return
+        except (
+            TypeError,
+            KeyError,
+            ValueError,
+            RuntimeError,
+            OverflowError,
+            OSError,
+        ) as exc:
+            error = str(exc)
+            e.end(error, True)
+        if requests:
+            reply.update(self.status())
+            reply.update(e.result)
+            reply.update(pending=bool(e.trace), error=error)
+            for _, peer in requests:
+                try:
+                    self.commands.sendto(
+                        json.dumps(reply, allow_nan=False).encode(), peer
+                    )
+                except (OSError, ValueError, TypeError):
+                    pass
 
     def close(self) -> None:
+        self.experiment.close()
         self.station.release()
         try:
             self.camera.send(b"")
