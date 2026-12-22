@@ -1,0 +1,328 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Inspect Station or attend one installed, immutable forward operation."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import select
+import shutil
+import signal
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from oasis_control.cli.station_electrical import capture
+from oasis_control.cli.station_electrical import send
+from oasis_control.measurement.support import Row
+from oasis_control.train.experiment import LEASE
+from oasis_control.train.experiment import ZERO
+from oasis_control.train.operation import Operation
+from oasis_control.train.operation import Point
+from oasis_control.train.operation import check_files
+from oasis_control.train.operation import rest
+
+
+class Attendance:
+    """Consume the foreground SSH stream on the decision thread. No reconnect."""
+
+    def __init__(self, fd: int) -> None:
+        self.fd: int = fd
+        self.buffer: bytes = b""
+        self.stamp: int = 0
+        self.received: float = 0
+        self.start: float = time.monotonic()
+
+    def check(self) -> None:
+        # Match the attended console's 200 ms gap and 50 ms skew allowance.
+        # Check the last pulse even when the producer stalls with stdin open.
+        now: float = time.monotonic()
+        if self.received and not 0 <= now - self.received < 0.2:
+            raise RuntimeError("Attendance gap")
+        for _ in range(8):
+            if not select.select([self.fd], [], [], 0)[0]:
+                break
+            part: bytes = os.read(self.fd, 1024)
+            if not part:
+                raise RuntimeError("Attendance ended")
+            self.buffer += part
+            if len(self.buffer) > 2048:
+                raise RuntimeError("Invalid pulse stream")
+            while b"\n" in self.buffer:
+                line, self.buffer = self.buffer.split(b"\n", 1)
+                value: int = int(line)
+                if (
+                    value <= self.stamp
+                    or not -50_000_000 < time.time_ns() - value < 200_000_000
+                ):
+                    raise RuntimeError("Stale attendance")
+                self.stamp = value
+                self.received = now
+        if (
+            not self.stamp
+            or now - self.received >= 0.2
+            or not -50_000_000 < time.time_ns() - self.stamp < 200_000_000
+        ):
+            raise RuntimeError("Missing attendance")
+
+
+def select_route(action: str, count: int, pwm: int | None) -> str:
+    if action == "laps":
+        return f"laps-{count}" if pwm is None else f"laps-{count}-{pwm}"
+    if action == "observe" and count != 1:
+        return f"observe-{count}"
+    return "lap" if pwm is None else f"lap-{pwm}"
+
+
+def prepare(root: Path, key: str) -> Row:
+    index: Path = Path(os.environ["OASIS_TRAIN_ROUTES"])
+    if index.is_symlink() or index.stat().st_mode & 0o222:
+        raise ValueError("Expected read-only route manifest")
+    if (root / "operation.pending").exists():
+        raise RuntimeError("Review previous operation and archive before another start")
+    digest: str = json.loads(index.read_bytes()).get(key, "")
+    if not digest:
+        raise ValueError(f"No reviewed route for {key}")
+    s: Row = send(root, {"action": "preview", "digest": digest})
+    plan: Row = s["plan"]
+    r: Row = plan["request"]
+    if (
+        s.get("operation_version") != 1
+        or plan["digest"] != digest
+        or r["operation"] != key
+        or plan["issues"]
+        or not s["observer"]
+        or not 0 <= s["camera_age"] < LEASE
+        or s["view"].get("rear_m") is None
+    ):
+        raise RuntimeError(f"Unavailable owner, route or origin {plan['issues']}")
+    check_files(root, r)
+    Operation(r)
+    return s
+
+
+def verify(root: Path, policy: Row, session: int | None = None) -> float:
+    """Require independent fresh parked evidence. Never search under power."""
+    samples: list[Point] = []
+    end: float = time.monotonic() + 2
+    while time.monotonic() < end:
+        s: Row = send(root, {"action": "status"})
+        if (
+            any(
+                s[k]
+                for k in (
+                    "pending",
+                    "autonomous",
+                    "manual_owner",
+                    "estop",
+                    "fault",
+                    "duty",
+                    "programmed",
+                    "cruise",
+                    "park",
+                )
+            )
+            or s["programmed"] != 0
+            or not s["endpoint"]
+            or abs(s["volts"]) > ZERO
+            or not s["observer"]
+            or not 0 <= s["camera_age"] < LEASE
+            or not 0 <= s["adc_age"] < LEASE
+            or not 0 <= s["feed_age"] < LEASE
+            or s["feed"]["alarm"]
+            or (
+                session is not None
+                and (
+                    s["session"] != session
+                    or s["reason"] != "completed"
+                    or not s["zero_ns"]
+                )
+            )
+        ):
+            raise RuntimeError("Cannot verify idle withdrawal")
+        v: Row = s["view"]
+        if v.get("rear_m") is None:
+            raise RuntimeError("No direct rear at rest")
+        if not samples or v["ns"] > samples[-1][0]:
+            samples.append((v["ns"], 1000 * v["rear_m"]))
+        elif v["ns"] < samples[-1][0]:
+            raise RuntimeError("Reordered rear")
+        position: float | None = rest(samples, policy)
+        if (
+            position is not None
+            and policy["park_mm"][0] <= position <= policy["park_mm"][1]
+        ):
+            return position
+    raise RuntimeError("No verified park. Use manual Start under supervision")
+
+
+def check_archive(folder: Path) -> None:
+    # Require closure and sequence integrity independently of physical rest
+    log: str = (folder / "reader.log").read_text()
+    streams: list[list[str]] = [
+        line.split() for line in log.splitlines() if " gaps " in line
+    ]
+    if (
+        not streams
+        or any(int(r[1]) <= 0 or int(r[3]) or int(r[5]) for r in streams)
+        or " dropped 0 failed 0" not in log
+    ):
+        raise RuntimeError("Incomplete native recording")
+    audio: Path = folder / "microphone"
+    meta: Row = json.loads((audio / "audio.json").read_bytes())
+    frames: int = 0
+    blocks: int = 0
+    last: int = 0
+    with (audio / "audio.jsonl").open() as src:
+        for line in src:
+            row: Row = json.loads(line)
+            if row["first"] != frames or row["stamp_ns"] <= last or row["frames"] <= 0:
+                raise RuntimeError("Interrupted microphone")
+            last = row["stamp_ns"]
+            frames += row["frames"]
+            blocks += 1
+    if (
+        not frames
+        or meta["blocks"] != blocks
+        or meta["frames"] != frames
+        or meta["closed_ns"] < last
+        or (audio / "audio.pcm").stat().st_size != 2 * frames
+    ):
+        raise RuntimeError("Incomplete microphone archive")
+
+
+def execute(root: Path, s: Row, rich: bool) -> None:
+    from oasis_drivers.launch.fastdds import configure
+
+    os.environ["OASIS_SKIP_NETWORK_READY_CHECK"] = "1"
+    configure()
+    plan: Row = s["plan"]
+    request: Row = plan["request"]
+    drive: Operation = Operation(request)
+    reader: Path = Path(os.environ["OASIS_STATION_READER"])
+    if not os.access(reader, os.X_OK):
+        raise RuntimeError("Missing native reader")
+    # Retain the existing RAM capture floor on both storage paths
+    ram: Path = Path("/dev/shm")
+    if min(shutil.disk_usage(folder).free for folder in (root, ram)) < 2 * 1024**3:
+        raise RuntimeError("Insufficient recording space")
+    memory: str = Path("/proc/meminfo").read_text().split("MemAvailable:")[1]
+    if int(memory.split()[0]) < 2 * 1024**2:
+        raise RuntimeError("Insufficient available memory")
+    msg: Row = {
+        "action": "run",
+        "digest": plan["digest"],
+        "plan": plan,
+        "generation": s["generation"],
+        "supervisor": s["supervisor"],
+        "clear": plan["topology"],
+        "pre_roll_s": 10 if rich else 0,
+    }
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.default_int_handler)
+    os.environ["OASIS_CAPTURE_DIR"] = tempfile.mkdtemp(prefix="train.", dir=ram)
+    pulse: Attendance = Attendance(sys.stdin.fileno())
+    print("READY", flush=True)
+    if not select.select([pulse.fd], [], [], 1)[0]:
+        raise RuntimeError("No attending console")
+    pulse.check()
+
+    def attend() -> None:
+        pulse.check()
+        if not drive.start and time.monotonic() - pulse.start > (15 if rich else 3):
+            raise TimeoutError("Authorization expired before entry")
+
+    # Book once even on failure. Never infer cooling or resume a request.
+    pending: Path = root / "operation.pending"
+    reservation: Row = {
+        "wall_ns": time.time_ns(),
+        "reserved_s": plan["seconds"] + 1,
+        "digest": plan["digest"],
+        "capture": os.environ["OASIS_CAPTURE_DIR"],
+    }
+    with pending.open("x") as out:
+        print(json.dumps(reservation), file=out)
+        out.flush()
+        os.fsync(out.fileno())
+    parent: int = os.open(root, os.O_RDONLY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+    attend()
+    capture(root, reader, msg, drive.step, attend)
+    if not drive.terminal or drive.index != len(drive.legs):
+        raise RuntimeError("No automatic return")
+    folder: Path = Path(os.environ["OASIS_CAPTURE_DIR"]) / str(msg["session"])
+    owner: Path = root / str(msg["session"])
+    check_archive(folder)
+    for filename in (
+        "events.jsonl",
+        "reader.log",
+        "microphone/audio.json",
+        "microphone/audio.jsonl",
+    ):
+        shutil.copyfile(folder / filename, owner / Path(filename).name)
+    result: Row = {
+        "session": msg["session"],
+        "timed_laps": drive.laps,
+        "parked_mm": verify(root, request["policy"], msg["session"]),
+    }
+    (owner / "park.json").write_text(json.dumps(result))
+    pending.rename(owner / "reservation.json")
+    print(json.dumps(result), flush=True)
+
+
+def main() -> None:
+    parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="action", required=True)
+    for action in ("status", "prepare", "lap", "laps", "park", "stop", "observe"):
+        sub = subs.add_parser(action, allow_abbrev=False)
+        if action in ("laps", "observe"):
+            sub.add_argument("count", type=int)
+        if action in ("lap", "laps"):
+            sub.add_argument("--pwm", type=int)
+        if action in ("lap", "laps", "observe"):
+            sub.add_argument("--attended", action="store_true", required=True)
+            sub.add_argument("--research", action="store_true")
+    a: argparse.Namespace = parser.parse_args()
+    root: Path = Path(os.environ["OASIS_STATION_DIR"])
+    if a.action in ("status", "stop"):
+        print(json.dumps(send(root, {"action": a.action})))
+        return
+    if a.action == "park":
+        state: Row = send(root, {"action": "status"})
+        if state["autonomous"]:
+            if state.get("operation_version") != 1 or not state.get("operation"):
+                raise RuntimeError("No routine return available")
+            response: Row = send(root, {"action": "park", "session": state["session"]})
+            if (
+                not response.get("return_requested")
+                or response["session"] != state["session"]
+            ):
+                raise RuntimeError("Return not acknowledged")
+            print(json.dumps({"return_requested": state["session"]}))
+            return
+    key: str = select_route(a.action, getattr(a, "count", 1), getattr(a, "pwm", None))
+    s: Row = prepare(root, key)
+    if a.action == "prepare":
+        print(json.dumps(s))
+    elif a.action == "park":
+        print(json.dumps({"parked_mm": verify(root, s["plan"]["request"]["policy"])}))
+    else:
+        execute(root, s, a.research)
+
+
+if __name__ == "__main__":
+    main()

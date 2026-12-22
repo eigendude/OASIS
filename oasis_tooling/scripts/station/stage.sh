@@ -40,7 +40,7 @@ source ./underlay.bash
 colcon --log-base log build --base-paths "$src" "$src/../oasis_drivers_py" "$src/../oasis_perception_py" \
     --packages-select oasis_control oasis_drivers_py oasis_perception_py \
     --merge-install --build-base build --install-base "$dest/install"
-mkdir -m 700 -p "$root"
+
 mkdir cal
 cp "$cal"/{full.jpg,tilted.jpg,intrinsics.json,registration.json} cal/
 cp -R "$av" av
@@ -142,9 +142,13 @@ PY
 printf '%s\n' "$revision" > REVISION
 cp "$scripts/status.py" .
 prior=$(dirname "$av")
-if [[ -x $prior/record_native && -d $prior/../oasis_tooling/scripts/station/recorder ]] &&
-    diff -qr "$scripts/recorder" "$prior/../oasis_tooling/scripts/station/recorder" &&
-    (cd "$prior/.."; sha256sum -c --quiet SOURCE.sha256) &&
+prior_src="$prior/.."
+if [[ -d $prior_src/src/oasis_tooling/scripts/station/recorder ]]; then
+  prior_src="$prior_src/src"
+fi
+if [[ -x $prior/record_native && -d $prior_src/oasis_tooling/scripts/station/recorder ]] &&
+    diff -qr "$scripts/recorder" "$prior_src/oasis_tooling/scripts/station/recorder" &&
+    (cd "$prior_src"; sha256sum -c --quiet SOURCE.sha256) &&
     (cd "$prior"; sha256sum -c --quiet SHA256SUMS); then
   cp "$prior/record_native" .
 else
@@ -161,8 +165,23 @@ source "$dest/overlay.bash"
 export OASIS_STATION_DIR="$root" OASIS_STATION_READER="$dest/record_native"
 exec python3 -m oasis_drivers.launch.fastdds /usr/bin/python3 -B -P -m oasis_control.cli.station_electrical "\$@"
 EOF
-chmod 755 electrical
+# Passive calls use the installed socket protocol without sourcing ROS.
+# Only a recorder launch needs the full ROS overlay and discovery policy.
+cat > train <<EOF
+#!/bin/bash
+set -eu
+export OASIS_STATION_DIR="$root" OASIS_STATION_READER="$dest/record_native"
+export OASIS_TRAIN_ROUTES="$dest/routes/routes.json"
+case "\$1" in
+  status) exec /usr/bin/python3 -IB "$dest/status.py" "$root" ;;
+  lap|laps|observe) set +u; source "$dest/overlay.bash" ;;
+  *) export PYTHONPATH="$dest/install/lib/python$(python3 -c 'import sys; print("%d.%d"%sys.version_info[:2])')/site-packages" ;;
+esac
+exec /usr/bin/python3 -sBP -m oasis_control.cli.train "\$@"
+EOF
+chmod 755 train electrical
+./train --help
 ./electrical --help
 find install cal av -type f ! -path '*/__pycache__/*' -print0 |
   LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
-sha256sum 90-*.conf *.bash status.py record_native electrical REVISION run-bridge >> SHA256SUMS
+sha256sum 90-*.conf *.bash status.py record_native electrical train REVISION run-bridge >> SHA256SUMS

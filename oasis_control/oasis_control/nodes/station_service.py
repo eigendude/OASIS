@@ -96,6 +96,7 @@ class StationService:
         r = m.join.latest if m.join else None
         feed = m.feeder_sample
         return {
+            "operation_version": 1,
             "phase": "idle",
             "manual_owner": s.manual_owner,
             "autonomous": s.leased,
@@ -156,7 +157,20 @@ class StationService:
                     requests.append((body, address))
             except ValueError:
                 continue
-        commands: list[Row] = [m for m, _ in requests if m.get("action") != "status"]
+        # A return request can only shorten the current routine operation.
+        # Never replace its fresh decision or change an unrelated session.
+        e: Experiment = self.experiment
+        for request, _ in requests:
+            if (
+                request.get("action") == "park"
+                and e.active
+                and e.result.get("operation")
+                and request.get("session") == e.session
+            ):
+                e.result["return_requested"] = True
+        commands: list[Row] = [
+            m for m, _ in requests if m.get("action") not in ("status", "park")
+        ]
         # A stop or ambiguous queue suppresses all other requests at this tick
         msg: Row = (
             commands[0]
@@ -165,7 +179,6 @@ class StationService:
         )
         error: str = ""
         reply: Row = {}
-        e: Experiment = self.experiment
         try:
             reply = e.tick(
                 msg,

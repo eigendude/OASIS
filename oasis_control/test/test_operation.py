@@ -1,0 +1,156 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Operator lifecycle, evidence ordering and local attendance without ROS."""
+
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from oasis_control.cli.train import Attendance
+from oasis_control.cli.train import prepare
+from oasis_control.cli.train import select_route
+from oasis_control.measurement.support import Row
+from oasis_control.train.operation import NS
+from oasis_control.train.operation import Operation
+from oasis_control.train.operation import rest
+
+
+POLICY: Row = {
+    "frames": 8,
+    "gap_s": 0.2,
+    "rest_frames": 3,
+    "rest_s": 0.2,
+    "spread_mm": 1,
+    "power_s": 1,
+    "current_pairs": 3,
+    "sum_a": 0.4,
+    "support_s": 0.8,
+    "sum_w": -0.2,
+    "ignore_s": 1,
+    "settle_s": 0.2,
+    "stall_s": 0.5,
+    "advance_mm": 2,
+    "depart_mm": 6,
+    "entry_mm": 60,
+}
+MOCK: Row = {
+    "route": [0, 45, 48, 45, 0],
+    "seconds": 50,
+    "policy": POLICY,
+    "legs": [
+        {"kind": k, "budget_s": 1 if k == "depart" else 10}
+        for k in ("origin", "depart", "hold", "park")
+    ],
+}
+
+
+def test_selection() -> None:
+    assert select_route("lap", 1, None) == "lap"
+    assert select_route("lap", 1, 55) == "lap-55"
+    assert select_route("laps", 1, None) == "laps-1"
+    assert select_route("laps", 5, 77) == "laps-5-77"
+    assert select_route("observe", 3, None) == "observe-3"
+
+
+@pytest.mark.parametrize("failure", ["close", "stall", "old", "duplicate"])
+def test_console(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    read, write = os.pipe()
+    try:
+        pulse: Attendance = Attendance(read)
+        stamp: int = time.time_ns()
+        os.write(write, f"{stamp}\n".encode())
+        pulse.check()
+        if failure == "close":
+            os.close(write)
+        elif failure == "stall":
+            monkeypatch.setattr(time, "monotonic", lambda: pulse.received + 0.25)
+        elif failure == "old":
+            monkeypatch.setattr(time, "time_ns", lambda: stamp + 300_000_000)
+        else:
+            os.write(write, f"{stamp}\n".encode())
+        with pytest.raises(RuntimeError):
+            pulse.check()
+    finally:
+        os.close(read)
+        if failure != "close":
+            os.close(write)
+
+
+def test_unreviewed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    index: Path = tmp_path / "routes"
+    index.write_text("{}")
+    index.chmod(0o400)
+    monkeypatch.setenv("OASIS_TRAIN_ROUTES", str(index))
+    with pytest.raises(ValueError):
+        prepare(tmp_path, "lap")
+    (tmp_path / "operation.pending").touch()
+    with pytest.raises(RuntimeError):
+        prepare(tmp_path, "lap")
+
+
+def test_stationary() -> None:
+    assert rest([(0, 2), (NS // 10, 2), (NS // 5, 2)], POLICY) == 2
+    assert rest([(0, 2), (0, 2), (NS // 5, 2)], POLICY) is None
+    assert rest([(0, 2), (NS // 10, 2), (NS, 2)], POLICY) is None
+
+
+@pytest.mark.parametrize("case", ["late", "duplicate", "meter", "lost", "ok"])
+def test_order(case: str) -> None:
+    d: Operation = Operation(MOCK)
+    d.start = NS
+    d.advance(NS)
+    d.origin = 80
+    d.points.extend([(NS + 600_000_000, 80), (NS + 700_000_000, 76)])
+    now: int = 2 * NS if case == "late" else NS + 850_000_000
+    row: Row = {"kind": "station", "ns": NS + 800000000, "rear_m": 0.065}
+    s: Row = {
+        "index": 1,
+        "pwm": 45,
+        "programmed": 45,
+        "confirmed_ns": NS + 10,
+        "phase": "run",
+        "observer": True,
+        "view": {"ns": now},
+        "estop": False,
+        "fault": "",
+        "inputs": [row],
+    }
+    if case == "meter":
+        for t in (1, 2):
+            d.electrical(NS + t, [0, 0, 0.3, 0.3, 0, 0])
+        s["inputs"].append({"kind": "raw", "ns": now, "values": [0, 0, 0.3, 0.3, 0, 0]})
+    if case == "duplicate":
+        s["inputs"].append(row)
+    if case == "lost":
+        d.advance(NS + 100)
+        d.advance(NS + 200)
+        d.parking = True
+        row.pop("rear_m")
+        s.update(index=3, confirmed_ns=NS + 300)
+    reply: Row = d.step(s, now)
+    if case == "ok":
+        assert reply["index"] == 2 and d.power_start == NS
+    else:
+        assert "withdraw" in reply
+        with pytest.raises(ValueError):
+            d.step(s, now)
+
+
+def test_sustained_history() -> None:
+    d: Operation = Operation(MOCK)
+    d.advance(NS)
+    d.electrical(NS + 10, [0, 0, 0.3, 0.3, 0, 0])
+    d.electrical(NS + 20, [0, 0, 0.3, 0.3, 0, 0])
+    d.advance(NS + 30)
+    with pytest.raises(ValueError, match="current"):
+        d.electrical(NS + 40, [0, 0, 0.3, 0.3, 0, 0])
