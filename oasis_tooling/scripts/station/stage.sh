@@ -141,6 +141,7 @@ Camera(Path("cal"))
 PY
 printf '%s\n' "$revision" > REVISION
 cp "$scripts/status.py" .
+cc -std=c11 -Wall -Wextra -Werror -O2 "$scripts/status.c" -o status_native
 prior=$(dirname "$av")
 prior_src="$prior/.."
 if [[ -d $prior_src/src/oasis_tooling/scripts/station/recorder ]]; then
@@ -173,7 +174,7 @@ set -eu
 export OASIS_STATION_DIR="$root" OASIS_STATION_READER="$dest/record_native"
 export OASIS_TRAIN_ROUTES="$dest/routes/routes.json"
 case "\${1:-}" in
-  status) exec /usr/bin/python3 -IBS "$dest/status.py" "$root" ;;
+  status) exec "$dest/status_native" "$root" ;;
   lap|laps|observe) set +u; source "$dest/overlay.bash" ;;
   *) export PYTHONPATH="$dest/install/lib/python$(python3 -c 'import sys; print("%d.%d"%sys.version_info[:2])')/site-packages" ;;
 esac
@@ -184,4 +185,4 @@ chmod 755 train electrical
 ./electrical --help
 find install cal av -type f ! -path '*/__pycache__/*' -print0 |
   LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
-sha256sum 90-*.conf *.bash status.py record_native electrical train REVISION run-bridge >> SHA256SUMS
+sha256sum 90-*.conf *.bash status.py status_native record_native electrical train REVISION run-bridge >> SHA256SUMS
