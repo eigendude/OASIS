@@ -21,6 +21,7 @@ from statistics import median
 from oasis_control.measurement.crossing import Crossing
 from oasis_control.measurement.crossing import crossing
 from oasis_control.measurement.support import Row
+from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.vision import live
 from oasis_control.train.vision import supported
 
@@ -41,6 +42,11 @@ def check_files(root: Path, request: Row) -> None:
         raise RuntimeError("Review changed installation or calibration")
 
 
+def window(policy: Row) -> deque[Point]:
+    """Use the same bounded exposure history at origin and final rest."""
+    return deque(maxlen=policy["frames"])
+
+
 def rest(points: list[Point], policy: Row) -> float | None:
     """Return direct rear position in mm only with continuous support."""
     if len(points) < policy["rest_frames"]:
@@ -59,10 +65,39 @@ def rest(points: list[Point], policy: Row) -> float | None:
     return median(x)
 
 
+class NoMotion(ValueError):
+    """Observed rest throughout a confirmed departure. Never a diagnosis."""
+
+    code: str = "departure_no_motion"
+    reason: str = "No motion established at departure"
+
+
+def stationary_departure(
+    rows: list[Row], policy: Row, origin: float, start: int, now: int
+) -> bool:
+    """Require the entire attempt, including queued exposures, to support rest."""
+    points: list[Point] = []
+    for row in rows:
+        if row["kind"] != "station" or row["ns"] < start:
+            continue
+        if row.get("rear_m") is None:
+            return False
+        points.append((row["ns"], row["rear_m"] * 1000))
+    return (
+        rest(points, policy) is not None
+        and points[0][0] - start <= policy["gap_s"] * NS
+        and points[-1][0] - points[0][0] > policy["stall_s"] * NS
+        and supported(points[-1][0], now, policy)
+        and all(abs(x - origin) <= policy["spread_mm"] for _, x in points)
+    )
+
+
 class Operation:
     """Consume one serialized owner reply at a time. Never schedule a write."""
 
     def __init__(self, request: Row) -> None:
+        self.stopped: str = ""
+        self.drive: Row = request.get("drive", {})
         self.route: list[int] = request["route"]
         self.continuous: bool = request.get("continuous", False)
         if self.continuous:
@@ -78,7 +113,7 @@ class Operation:
             or self.legs[1]["kind"] != "depart"
             or self.legs[-1]["kind"] != "park"
             or any(
-                l["kind"] not in ("hold", "cross", "flying", "observe")
+                l["kind"] not in ("hold", "cross", "flying", "cruise", "observe")
                 for l in self.legs[2:-1]
             )
         ):
@@ -86,13 +121,15 @@ class Operation:
         self.index: int = 0
         self.start: int = 0
         self.enter: int = 0
+        self.run_ns: int = 0
         self.progress: int = 0
         self.last_frame: int = 0
         self.last_time: int = 0
         self.power_start: int = 0
         self.origin: float = 0
-        self.points: deque[Point] = deque(maxlen=self.policy["frames"])
+        self.points: deque[Point] = window(self.policy)
         self.power: deque[tuple[int, float, float]] = deque()
+        self.departure: list[Row] = []
         self.motion: Point | None = None
         self.parking: bool = False
         self.before: Point | None = None
@@ -121,7 +158,10 @@ class Operation:
             self.update(state, now)
         except ValueError as error:
             self.terminal = True
-            return {"index": self.index, "withdraw": str(error)}
+            failure: Row = {"index": self.index, "withdraw": str(error)}
+            if isinstance(error, NoMotion):
+                failure["failure_kind"] = NoMotion.code
+            return failure
         return {"index": self.command_index(), **self.event}
 
     def command_index(self) -> int:
@@ -131,6 +171,8 @@ class Operation:
     def electrical(self, stamp: int, values: list[float]) -> None:
         # Use both channels of each raw pair once, across all transitions
         p: Row = self.policy
+        if len(values) < 6 or not all(map(isfinite, values[2:6])):
+            raise ValueError("Invalid raw meter pair")
         if self.power and stamp <= self.power[-1][0]:
             raise ValueError("Meter order")
         self.power.append((stamp, values[2] + values[3], values[4] + values[5]))
@@ -184,7 +226,11 @@ class Operation:
             frames.append(row)
         if not usable:
             self.break_support(now)
+            if self.legs[self.index]["kind"] == "depart":
+                self.departure.clear()
             return []
+        if self.legs[self.index]["kind"] == "depart":
+            self.departure.extend(r for r in frames if r["ns"] >= self.enter)
         return frames
 
     def update(self, s: Row, now: int) -> None:
@@ -192,8 +238,20 @@ class Operation:
         leg: Row = self.legs[i]
         kind: str = leg["kind"]
         p: Row = self.policy
+        if (
+            self.drive
+            and kind == "cruise"
+            and self.drive["seconds"]
+            and (now - self.enter >= self.drive["seconds"] * NS)
+        ):
+            s = dict(s, return_requested=True)
         if not self.start:
             self.start = self.enter = self.progress = now
+            if "client_run_ns" in s:
+                sent: int = s["client_run_ns"]
+                if type(sent) is not int or not 0 < sent <= now:
+                    raise ValueError("Invalid request time")
+                self.run_ns = sent
         if (
             s["phase"] != "run"
             or s["index"] != self.command_index()
@@ -212,11 +270,16 @@ class Operation:
             raise ValueError("Return requested before departure")
         self.last_time = now
         confirmed: int = s["confirmed_ns"]
+        # The owner can acquire and confirm zero before the first reply
+        # arrives. Only the initial, unpowered leg permits that ordering.
+        # Never advance on this early scan alone or shorten the hold
+        lower: int = self.power_start if self.continuous and i == 2 else self.enter
+        if i == 0 and self.run_ns and self.route[i] == 0:
+            lower = self.run_ns + 1
         if confirmed and (
-            s["programmed"] != self.route[i]
-            or not (self.power_start if self.continuous and i == 2 else self.enter)
-            <= confirmed
-            <= now
+            type(confirmed) is not int
+            or s["programmed"] != self.route[i]
+            or not lower <= confirmed <= now
         ):
             raise ValueError("Timer conflict")
         # Electrical evidence always reaches its own protection checks
@@ -228,6 +291,32 @@ class Operation:
         # An unavailable view can never authorize a start
         if not i and not live(s, now):
             return
+        if not i and not supported(s["view"]["ns"], now, p):
+            zero: int = s.get("zero_ns", 0)
+            channel: Row = s.get("stop_channel") or {}
+            if not (
+                i == 0
+                and self.route[i] == 0
+                and s.get("resident")
+                and s.get("supervision") == "dualsense"
+                and channel.get("session") == s.get("session")
+                and s.get("session")
+                and s.get("autonomous")
+                and s.get("endpoint")
+                and s.get("manual_owner") == ""
+                and s.get("duty") == s.get("volts") == 0
+                and s.get("tap_v") == [0, 0]
+                and confirmed
+                and type(zero) is int
+                and self.enter < zero <= now
+                and confirmed <= zero
+                and now - zero < LEASE_NS
+            ):
+                raise ValueError("Lost owner")
+            self.points.clear()
+            self.event["origin_expired_ns"] = now - s["view"]["ns"]
+            return
+
         for r in frames:
             t: int = r["ns"]
             if i and t < self.enter:
@@ -260,6 +349,14 @@ class Operation:
             if self.motion is None or x < self.motion[1] - p["advance_mm"]:
                 self.motion = (t, x)
             elif t - self.motion[0] > p["stall_s"] * NS:
+                if (
+                    kind == "depart"
+                    and confirmed
+                    and stationary_departure(
+                        self.departure, p, self.origin, self.enter, now
+                    )
+                ):
+                    raise NoMotion(NoMotion.reason)
                 raise ValueError("Visible stall or reversal")
             if (
                 kind == "depart"
@@ -277,21 +374,24 @@ class Operation:
                 self.enter + p["ignore_s"] * NS, confirmed + p["settle_s"] * NS
             ):
                 continue
-            if kind in ("cross", "flying", "observe") and self.passage(t, x, now, leg):
-                if s.get("return_requested"):
+            if kind in ("cross", "flying", "cruise", "observe") and self.passage(
+                t, x, now, leg
+            ):
+                if s.get("return_requested") and not self.returning():
                     self.index = len(self.legs) - 2
                 self.advance(now)
                 return
 
         if (
             s.get("return_requested")
-            and kind in ("hold", "cross", "flying", "observe")
+            and kind in ("hold", "cross", "flying", "cruise", "observe")
             and confirmed
         ):
             # Return from a resolved passage or while still accelerating.
             # During a passage avoid changing speed in the braking window.
             if kind == "hold" or self.event.get("crossing"):
-                self.index = len(self.legs) - 2
+                if not self.returning():
+                    self.index = len(self.legs) - 2
                 self.advance(now)
                 return
 
@@ -311,6 +411,7 @@ class Operation:
                 and p["origin_mm"][0] <= origin <= p["origin_mm"][1]
                 and confirmed
                 and s["zero_ns"]
+                and (not self.run_ns or self.enter < s["zero_ns"] <= now)
                 and now - self.enter >= leg["hold_s"] * NS
                 and supported(self.points[-1][0], now, p)
             ):
@@ -333,6 +434,10 @@ class Operation:
             and self.points[-3][1] - x > p["advance_mm"]
             and y - x > max(2 * p["spread_mm"], radius)
         )
+
+    def returning(self) -> bool:
+        """At cruise and on its descending stages, follow the normal return."""
+        return bool(self.drive and self.index >= self.route.index(self.drive["pwm"]))
 
     def passage(self, t: int, x: float, now: int, leg: Row) -> bool:
         p: Row = self.policy
@@ -381,6 +486,8 @@ class Operation:
             }
         self.anchor = hit
         self.progress = earliest
+        if leg["kind"] == "cruise" and "count" not in leg:
+            return False
         return self.laps >= leg["count"]
 
     def brake(self, now: int, t: int, x: float) -> bool:

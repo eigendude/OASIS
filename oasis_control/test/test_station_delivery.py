@@ -10,13 +10,17 @@
 """Owner intake, evidence freshness and crossing history with isolated output."""
 
 import socket
+import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import send
 from oasis_control.nodes.station_service import StationService
+from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.operation import NS
 from oasis_control.train.operation import Operation
 from oasis_control.train.vision import STALL_NS
@@ -28,35 +32,6 @@ from .test_operation import POLICY
 
 
 NOW: int = 20 * NS
-PROFILE: Row = {
-    "policy": {
-        "advance_mm": 4,
-        "current_pairs": 15,
-        "depart_mm": 10,
-        "dispatch_s": 0.04,
-        "entry_mm": 80,
-        "fit": 5,
-        "frames": 8,
-        "gap_s": 0.2,
-        "half_frame_s": 0.03333333333333333,
-        "ignore_s": 5,
-        "late_s": 0.05,
-        "min_lap_s": 10,
-        "origin_mm": [15, 100],
-        "park_mm": [15, 65],
-        "plane_mm": 40,
-        "power_s": 1,
-        "rest_frames": 6,
-        "rest_s": 0.3333333333333333,
-        "settle_s": 1,
-        "spread_mm": 2,
-        "stall_s": 0.5,
-        "sum_a": 0.35,
-        "sum_w": -0.15,
-        "support_s": 0.9,
-        "travel_mm": [7, 37],
-    },
-}
 
 
 def frame(t: int, x: float | None = None) -> Row:
@@ -94,6 +69,8 @@ def step(d: Operation, rows: list[Row], now: int = NOW, **overrides: Any) -> Row
         "estop": False,
         "inputs": rows,
         "observer": True,
+        "resident": "test",
+        "supervision": "dualsense",
         "confirmed_ns": d.enter + 1,
         "view": next(
             (r for r in reversed(rows) if r["kind"] == "station"), frame(d.last_frame)
@@ -111,6 +88,46 @@ def anchored() -> Operation:
         "index": 2
     }
     return d
+
+
+def test_late_datagram(monkeypatch: pytest.MonkeyPatch) -> None:
+    srv: Any = object.__new__(StationService)
+    srv.stream = Progress()
+    srv.info = Progress()
+    optical: Optical = Optical()
+    srv.view = {}
+    srv.observer = SimpleNamespace(is_alive=lambda: True)
+    srv.manager = SimpleNamespace(measurements=lambda r: {"rows": r, "overflow": False})
+    rx, tx = socket.socketpair(type=socket.SOCK_DGRAM)
+    with rx, tx:
+        srv.camera = rx
+        rx.setblocking(False)
+        for i, age in enumerate([253211407, 186592741]):
+            stamp: int = NOW - age
+            monkeypatch.setattr(time, "time_ns", lambda: NOW - 4000000)
+            assert send(
+                tx,
+                {
+                    "kind": "shared",
+                    "source": stamp,
+                    "receipt": stamp + 100000000,
+                    "done": stamp + 140000000,
+                    "sequence": i,
+                    "value": [None, True, None],
+                    "fit": optical.observe(stamp, None, NOW),
+                },
+            )
+            if not i:
+                monkeypatch.setattr(time, "time_ns", lambda: NOW - 8000000)
+                batch: Row = {"rows": srv.views(), "overflow": False}
+                state: Row = {"view": srv.view}
+        srv.collect(state, batch)
+        assert [v["late"] for v in srv.receipts] == [False, True]
+        assert [v["sequence"] for v in batch["rows"]] == [0, 1]
+        assert state["view"] == batch["rows"][-1]
+        assert state["camera_timing"]["source"] == NOW - 186592741
+        assert step(drive_at(2), batch["rows"]) == {"index": 2}
+        assert srv.views() == []
 
 
 @pytest.mark.parametrize("age", [249999999, 250000000, 253211407, 253805286, 340000000])
@@ -319,7 +336,7 @@ def test_damaged_camera_datagram() -> None:
         assert service.views()[0]["kind"] == "camera_fault"
         assert not service.stream.caught_up
         assert send(tx, {"kind": "info", "source": NOW, "value": [False]})
-        assert service.views()[0]["pipeline_valid"] is False
+        assert service.views(late=True)[0]["pipeline_valid"] is False
         assert not service.info.caught_up
 
 

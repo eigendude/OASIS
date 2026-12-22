@@ -1,0 +1,500 @@
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+"""Console loss, local execution and fail-closed historical records."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from threading import Thread
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+
+from oasis_control.cli import resident
+from oasis_control.cli import train
+from oasis_control.measurement.support import Row
+
+
+def test_resident_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pass the management launcher's exact argv into the Station parser."""
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OASIS_STATION_DIR", str(tmp_path))
+    args: list[str] = ["train", "laps", "5", "--pwm", "89", "--attended"]
+    monkeypatch.setattr(sys, "argv", args)
+    monitor: Mock = Mock()
+    submit: Mock = Mock()
+    prepare: Mock = Mock(return_value={})
+    execute: Mock = Mock(return_value={})
+    monkeypatch.setattr(attend, "monitor", monitor)
+    monkeypatch.setattr(attend.subprocess, "Popen", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(resident, "submit", submit)
+    monkeypatch.setattr(train, "prepare", prepare)
+    monkeypatch.setattr(train, "execute", execute)
+    attend.main()
+    monitor.assert_called_once()
+    command, identifier, path = monitor.call_args.args
+    assert identifier and json.loads(path.read_bytes())["key"] == identifier
+    remote: list[str] = shlex.split(command[-1])
+    assert remote[-len(args) - 2 :] == [
+        ".local/bin/train",
+        *args[1:],
+        "--resident",
+        identifier,
+    ]
+    monkeypatch.setattr(sys, "argv", remote[-len(args) - 2 :])
+    train.main()
+    submit.assert_called_once_with(tmp_path, "laps-5-89", identifier)
+    prepare.assert_not_called()
+    execute.assert_not_called()
+
+    # Bare Station invocation and mixed modes must never fall back to driving
+    for flags in (
+        [],
+        ["--foreground"],
+        ["--foreground", "--research"],
+        ["--resident", ""],
+        ["--resident", identifier, "--resident", "another"],
+        ["--resident", identifier, "--foreground"],
+        ["--resident", identifier, "--research"],
+    ):
+        monkeypatch.setattr(sys, "argv", [*args, *flags])
+        with pytest.raises(SystemExit) as failure:
+            train.main()
+        assert failure.value.code == 2
+    prepare.assert_not_called()
+    execute.assert_not_called()
+    submit.assert_called_once()
+    path.unlink()
+    for flags in (
+        ["--foreground"],
+        ["--foreground", "--research"],
+        ["--resident", identifier, "--research"],
+        ["--resident"],
+        ["--resident", identifier, "--resident=another"],
+    ):
+        monkeypatch.setattr(sys, "argv", [*args, *flags])
+        with pytest.raises(SystemExit):
+            attend.main()
+    monitor.assert_called_once()
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "args,key,rich",
+    [
+        (["lap", "--research"], "lap", True),
+        (["laps", "5", "--research"], "laps-5", True),
+        (["observe", "3"], "observe-3", False),
+        (["observe", "3", "--research"], "observe-3", True),
+    ],
+)
+def test_console_recording(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    key: str,
+    rich: bool,
+) -> None:
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("OASIS_STATION_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["train", *args, "--attended"])
+    launch: Mock = Mock(side_effect=InterruptedError)
+    monkeypatch.setattr(attend.subprocess, "Popen", launch)
+    monkeypatch.setattr(attend, "identify", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(resident, "submit", Mock(side_effect=AssertionError))
+    prepare: Mock = Mock(return_value={})
+    execute: Mock = Mock(return_value={})
+    monkeypatch.setattr(train, "prepare", prepare)
+    monkeypatch.setattr(train, "execute", execute)
+    with pytest.raises(InterruptedError):
+        attend.main()
+    remote: list[str] = shlex.split(launch.call_args.args[0][-1])
+    monkeypatch.setattr(sys, "argv", remote[remote.index(".local/bin/train") :])
+    train.main()
+    prepare.assert_called_once_with(tmp_path, key)
+    execute.assert_called_once_with(tmp_path, {}, rich)
+
+
+@pytest.mark.parametrize("fault", ["none", "owner", "decision", "light"])
+def test_local_renewals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    folder: Path = tmp_path / "17"
+    folder.mkdir()
+    commands: list[Row] = []
+
+    def owner(root: Path, request: Row, wait: Any = None) -> Row:
+        assert wait is None and "attendance" not in request
+        commands.append(request)
+        if fault == "owner" and request["action"] == "renew":
+            raise TimeoutError("client expired")
+        return {
+            "session": 17,
+            "pending": len(commands) < 4,
+            "phase": "run" if len(commands) < 3 else "withdrawal",
+            "reason": "completed",
+            "zero_ns": 100,
+        }
+
+    monkeypatch.setattr(train, "send", owner)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    drive: Any = Mock(legs=[{"kind": "depart"}], index=0)
+    drive.step.return_value = {"index": 1}
+    if fault == "decision":
+        drive.step.side_effect = RuntimeError("client failed")
+    light: Any = Mock()
+    if fault == "light":
+        light.side_effect = [None, RuntimeError("lost light")]
+    msg: Row = {
+        "action": "run",
+        "session": 17,
+        "plan": {"seconds": 10},
+        "resident": "request",
+    }
+    if fault == "none":
+        train.operate(tmp_path, msg, drive, None, light)
+        assert [r["action"] for r in commands] == ["run", "renew", "renew", "status"]
+        assert commands[1]["leg"] == "depart"
+    else:
+        with pytest.raises((RuntimeError, TimeoutError)):
+            train.operate(tmp_path, msg, drive, None, light)
+        assert commands[-2] == {"action": "stop", "failed": True, "session": 17}
+        assert (folder / "failure.json").is_file()
+
+
+def test_idempotence_and_recovery(tmp_path: Path) -> None:
+    from oasis_control.cli.resident import Ticket
+    from oasis_control.cli.resident import recover
+
+    t: Ticket = Ticket(tmp_path, "run-1", "lap")
+    assert t.create()
+    original: Row = t.read()
+    duplicate: Ticket = Ticket(tmp_path, "run-1", "lap")
+    assert not duplicate.create() and duplicate.read() == original
+    with pytest.raises(ValueError):
+        Ticket(tmp_path, "run-1", "laps-5-89").create()
+    with pytest.raises(ValueError):
+        Ticket(tmp_path, "../bad", "lap")
+    pending: Path = tmp_path / "operation.pending"
+    pending.write_text('{"session":17,"reserved_s":258}')
+    recover(tmp_path)
+    assert pending.read_text() == '{"session":17,"reserved_s":258}'
+    assert t.read()["outcome"] == t.read()["operation_outcome"] == "interrupted"
+    assert t.read()["aux"]["result"] == "unverified"
+    assert not duplicate.create()
+
+
+@pytest.mark.parametrize("case", ["silent", "closed", "stale", "wrong", "accepted"])
+def test_commit(tmp_path: Path, case: str) -> None:
+    from oasis_control.cli.resident import confirm
+
+    a, b = socket.socketpair()
+
+    def console() -> None:
+        with b:
+            challenge: Row = json.loads(b.recv(2048))
+            if case == "closed":
+                return
+            if case == "silent":
+                time.sleep(0.3)
+                return
+            if case == "wrong":
+                challenge["challenge"] = "other"
+            b.sendall(
+                json.dumps(
+                    {
+                        **challenge,
+                        "stamp_ns": time.time_ns()
+                        - (300_000_000 if case == "stale" else 0),
+                    }
+                ).encode()
+                + b"\n"
+            )
+            b.recv(1024)
+
+    th: Thread = Thread(target=console)
+    th.start()
+    with a:
+        if case == "accepted":
+            confirm(a, {"session": 17})
+        else:
+            with pytest.raises((OSError, RuntimeError, ValueError)):
+                confirm(a, {"session": 17})
+    th.join()
+
+
+def test_process_owner_gate() -> None:
+    from oasis_control.nodes.station_service import authorized
+
+    assert not authorized(
+        {"action": "run", "resident": "id", "foreground": True}, False, 53, 53
+    )
+    assert authorized({"action": "status"}, True, 53, 0)
+    assert authorized({"action": "stop"}, True, 53, 0)
+    for request in ({"action": "run", "resident": "key"}, {"action": "renew"}):
+        assert authorized(request, True, 53, 53)
+        assert not authorized(request, True, 53, 1)
+        assert not authorized(request, True, 0, 0)
+    assert not authorized({"action": "run", "recording": "operational"}, False, 53, 1)
+    assert authorized(
+        {"action": "run", "recording": "operational", "foreground": True}, False, 53, 1
+    )
+    assert authorized({"action": "renew"}, False, 53, 1)
+
+
+def test_console_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from oasis_control.cli.attend import identify
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    args: list[str] = ["laps", "5", "--pwm", "89", "--attended"]
+    first, path = identify(args)
+    assert path and path.is_file()
+    assert identify(args) == (first, path)
+    with pytest.raises(RuntimeError):
+        identify(["lap", "--attended"])
+    path.unlink()
+    assert identify(args)[0] != first
+
+
+def test_station_query(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        resident,
+        "send",
+        lambda *args: {"session": 15, "phase": "run", "laps": [1], "leg": "flying"},
+    )
+    ticket: resident.Ticket = resident.Ticket(tmp_path, "again", "lap")
+    assert ticket.create()
+    record: Row = ticket.read()
+    record.update(outcome="accepted")
+    resident.durable(ticket.path, record)
+    assert "live" not in resident.query(tmp_path, "again")
+    record.update(session=15)
+    resident.durable(ticket.path, record)
+    assert resident.query(tmp_path, "again")["live"]["laps"] == [1]
+    record.update(outcome="failed")
+    ticket.finish(record)
+    assert resident.query(tmp_path, None)["outcome"] == "failed"
+
+
+@pytest.fixture
+def admitted(monkeypatch: pytest.MonkeyPatch) -> Row:
+    """Idle owner and matching preview before the console commits."""
+    state: Row = {
+        "generation": 5,
+        "manual_owner": "",
+        "estop": False,
+        "autonomous": False,
+        "pending": False,
+        "plan": {"digest": "a" * 64},
+        "stop_path": {"input_gid": "source"},
+    }
+    monkeypatch.setattr(train, "lookup", lambda *a: state["plan"]["digest"])
+    monkeypatch.setattr(train, "prepare", lambda *a, **kw: state)
+    monkeypatch.setattr(resident, "send", lambda *a: state)
+    return state
+
+
+def request(identifier: str, operation: str = "lap") -> Row:
+    return {
+        "resident": identifier,
+        "operation": operation,
+        "attended": True,
+        "sent": time.monotonic(),
+    }
+
+
+def test_lost_result_cannot_book_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admitted: Row
+) -> None:
+    ticket: resident.Ticket = resident.Ticket(tmp_path, "unique", "lap")
+    calls: list[Row] = []
+
+    def booked(root: Path, s: Row, rich: bool, **kwargs: Any) -> Row:
+        kwargs["commit"]({"reserved_s": 66})
+        calls.append(s)
+        admitted.update(session=ticket.read()["session"], reason="completed", laps=[])
+        return {"timed_laps": 0, "parked_mm": 40}
+
+    monkeypatch.setattr(train, "execute", booked)
+    monkeypatch.setattr(train, "withdrawn", lambda *a: None)
+    monkeypatch.setattr(resident, "lighting", lambda record: nullcontext(lambda: None))
+    a, b = socket.socketpair()
+    command: Row = request("unique")
+    worker: Thread = Thread(target=resident.run_request, args=(tmp_path, a, command))
+    worker.start()
+    with b:
+        challenge: Row = resident.read_line(b, 2)
+        resident.write_line(b, {**challenge, "stamp_ns": time.time_ns()})
+        worker.join(3)
+        # Drop the reply unread. The console never saw acceptance.
+    assert not worker.is_alive()
+    c, d = socket.socketpair()
+    with c, d:
+        resident.run_request(tmp_path, c, command)
+        assert resident.read_line(d, 1) == ticket.read()
+    assert len(calls) == 1 and ticket.read()["outcome"] == "completed"
+
+
+def test_prior_reservation_blocks_before_light(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest: Path = tmp_path / "routes.json"
+    manifest.write_text("{}")
+    manifest.chmod(0o400)
+    monkeypatch.setenv("OASIS_TRAIN_ROUTES", str(manifest))
+    prior: Path = tmp_path / "operation.pending"
+    prior.write_bytes(b'{"session":1798033466093967672,"reserved_s":258}')
+    light: Mock = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(resident, "lighting", light)
+    a, b = socket.socketpair()
+    with a, b:
+        resident.run_request(tmp_path, a, request("test"))
+        result: Row = resident.read_line(b, 1)
+    assert result["outcome"] == "refused" and "previous operation" in result["failure"]
+    assert (
+        not light.called
+        and json.loads(prior.read_bytes())["session"] == 1798033466093967672
+    )
+
+
+def aux_pipe(
+    monkeypatch: pytest.MonkeyPatch, outcome: str, duration: str = "600"
+) -> None:
+    """Exercise the local helper protocol over pipes without ROS or SSH."""
+    popen = subprocess.Popen
+
+    def helper(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        assert command[-4:] == ["hold", "--station", "--seconds", duration]
+        assert command[-5].endswith("/.local/bin/oasis-train-aux")
+        assert "ssh" not in command
+        start: str = "already on" if outcome == "owned" else "turned on"
+        end: str = {
+            "owned": "unknown",
+            "unverified": "unknown",
+            "changed": "Aux preserved on since 2026-12-23T15:27:00+00:00",
+        }.get(outcome, "Aux restored off")
+        code: str = (
+            f"print('Aux ready ({start}). Enter to release',flush=True);input();"
+        )
+        code += (
+            "import sys;sys.exit('Train lighting failed: SetPlug unavailable')"
+            if outcome == "unavailable"
+            else f"print({end!r})"
+        )
+        return popen([sys.executable, "-c", code], **kwargs)
+
+    monkeypatch.setattr(resident.subprocess, "Popen", helper)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+
+def test_lit_drive(monkeypatch: pytest.MonkeyPatch) -> None:
+    aux_pipe(monkeypatch, "owned", "3600")
+    evidence: Row = {"drive": {"pwm": 118}, "max_s": 3420}
+    with resident.lighting(evidence) as check:
+        check()
+    assert evidence["aux"]["result"] == "already_on"
+    assert "aux_off" not in evidence
+
+
+def test_drive_lighting(monkeypatch: pytest.MonkeyPatch) -> None:
+    aux_pipe(monkeypatch, "released", "3600")
+    evidence: Row = {"max_s": 3420}
+    with resident.lighting(evidence) as check:
+        check()
+    assert evidence["aux_off"]
+
+
+@pytest.mark.parametrize(
+    "outcome", ["released", "fault", "unverified", "owned", "changed"]
+)
+def test_aux_contract(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    aux_pipe(monkeypatch, outcome)
+    evidence: Row = {}
+    if outcome in ("changed", "released"):
+        with resident.lighting(evidence) as check:
+            check()
+        if outcome == "changed":
+            assert evidence["aux"]["result"] == "state_changed"
+            assert "aux_off" not in evidence
+        else:
+            assert evidence["aux"]["result"] == "restored_off" and evidence["aux_off"]
+    elif outcome == "fault":
+        with pytest.raises(ValueError):
+            with resident.lighting(evidence):
+                raise ValueError("early failure")
+    else:
+        with pytest.raises(RuntimeError):
+            with resident.lighting(evidence):
+                assert outcome != "owned"
+
+
+def test_primary_failure_survives_lost_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admitted: Row
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> None:
+        kwargs["commit"]({"reserved_s": 258})
+        raise RuntimeError("Owner journal stalled")
+
+    monkeypatch.setattr(train, "execute", fail)
+    monkeypatch.setattr(resident, "confirm", lambda *a: None)
+    monkeypatch.setattr(resident, "lighting", lambda record: nullcontext(lambda: None))
+    monkeypatch.setattr(
+        resident, "send", Mock(side_effect=[admitted, TimeoutError("no reply")])
+    )
+    a, b = socket.socketpair()
+    with a, b:
+        resident.run_request(tmp_path, a, request("journal", "laps-5-89"))
+    result: Row = resident.query(tmp_path, "journal")
+    assert result["outcome"] == "failed" and not result.get("withdrawn")
+    assert result["failure"] == "RuntimeError('Owner journal stalled')"
+    assert "no reply" in result["notes"][0]
+
+
+@pytest.mark.parametrize("route", ["park", "trip", "cancel", "reject"])
+@pytest.mark.parametrize("restored", [True, False])
+def test_independent_light_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    admitted: Row,
+    route: str,
+    restored: bool,
+) -> None:
+    """A real child pipe closes even while the owner's error propagates."""
+
+    aux_pipe(monkeypatch, "released" if restored else "unavailable")
+
+    def execute(*args: Any, **kwargs: Any) -> Row:
+        kwargs["commit"]({"reserved_s": 66})
+        admitted.update(session=kwargs["resident"]["session"], reason=route)
+        if route != "park":
+            raise ValueError(route)
+        return {"parked_mm": 40}
+
+    monkeypatch.setattr(train, "execute", execute)
+    if route == "reject":
+        monkeypatch.setattr(train, "prepare", Mock(side_effect=ValueError("reject")))
+    monkeypatch.setattr(train, "withdrawn", lambda *a: None)
+    monkeypatch.setattr(resident, "confirm", lambda *a: None)
+    a, b = socket.socketpair()
+    with a, b:
+        resident.run_request(tmp_path, a, request("aux"))
+    result: Row = resident.query(tmp_path, "aux")
+    assert result["aux"]["result"] == ("restored_off" if restored else "unverified")
+    if not restored:
+        assert "SetPlug unavailable" in result["aux"]["detail"]
+    if route == "park":
+        assert result["parked_mm"] == 40 and result["operation_outcome"] == "completed"
+    else:
+        assert result["failure"] == repr(ValueError(route))
+    assert bool(result.get("withdrawn")) == (route != "reject")

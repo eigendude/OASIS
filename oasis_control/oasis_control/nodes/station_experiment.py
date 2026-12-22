@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
-from typing import TextIO
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import cruise
 from oasis_control.train.experiment import CLOCK_SHIFT
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -30,8 +32,15 @@ from oasis_control.train.experiment import Evidence
 from oasis_control.train.experiment import Sequence
 from oasis_control.train.experiment import check_branch
 from oasis_control.train.experiment import preview
+from oasis_control.train.failures import Cleanup
+from oasis_control.train.journal import Journal
+from oasis_control.train.operation import NS
+from oasis_control.train.operation import NoMotion
+from oasis_control.train.operation import Operation
+from oasis_control.train.operation import check_files
+from oasis_control.train.operation import stationary_departure
 from oasis_control.train.timing import counters
-from oasis_drivers.audio.drain import Drain
+from oasis_control.train.vision import live
 
 
 if TYPE_CHECKING:
@@ -58,8 +67,14 @@ class Experiment:
         self.reader: float = 0
         self.missed: int = 0
         self.result: Row = {}
-        self.trace: Drain[Row] | None = None
-        self.stream: TextIO | None = None
+        self.trace: Journal | None = None
+        self.ordinary: bool = False
+        self.resident: bool = False
+        self.attendance: float = 0
+        self.inputs: list[Row] = []
+        self.depart: Row = {}
+        self.departure_rows: list[Row] = []
+        self.handoff: bool = False
         self.seq: int = 0
         self.offset: float = 0
         self.checks: list[tuple[int, tuple[float, float, float, bool]]] = []
@@ -72,14 +87,24 @@ class Experiment:
         digest: str = msg["digest"]
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise ValueError("Invalid plan digest")
-        path: Path = self.root / "plans" / (digest + ".json")
-        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o222:
-            raise ValueError("Need a staged read-only plan")
-        data: bytes = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError("Changed plan")
+        if "drive" in msg:
+            request: Row = cruise.itinerary(self.root, msg["drive"])
+            if cruise.digest(request) != digest:
+                raise ValueError("Cruise digest mismatch")
+            if msg["action"] == "run":
+                if not msg.get("resident") or msg.get("recording") != "operational":
+                    raise ValueError("Cruise requires resident supervision")
+                cruise.guard(self.root, msg["resident"])
+        else:
+            path: Path = self.root / "plans" / (digest + ".json")
+            data: bytes = cruise.readonly(path)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError("Changed plan")
+            request = json.loads(data)
+            if "drive" in request:
+                raise ValueError("Use resident drive admission")
         plan: Row = preview(
-            json.loads(data),
+            request,
             json.loads((self.root / "equipment.json").read_text()),
         )
         plan["digest"] = digest
@@ -142,9 +167,46 @@ class Experiment:
             raise ValueError("Invalid observation")
         if plan and ("route" in plan["request"]) != (msg.get("mode") == "event"):
             raise ValueError("Wrong execution mode")
-        self.reader = msg["reader"]
-        if not 0 <= now - self.reader < LEASE:
-            raise ValueError("Missing recorder")
+        self.ordinary = msg.get("recording") == "operational"
+        self.resident = "resident" in msg
+        if self.resident and not self.ordinary:
+            raise ValueError("Resident mode requires ordinary recording")
+        self.inputs.clear()
+        self.depart = {}
+        self.departure_rows.clear()
+        self.attendance = 0
+        self.reader = 0
+        if self.ordinary:
+            if (
+                not plan
+                or not plan["request"].get("operation")
+                or "reader" in msg
+                or msg.get("pre_roll_s") != 0
+            ):
+                raise ValueError("Operational journal requires a reviewed operation")
+            pending: Row = json.loads((self.root / "operation.pending").read_bytes())
+            if (
+                pending["session"] != sid
+                or pending["digest"] != plan["digest"]
+                or pending["reserved_s"] != plan["seconds"] + 1
+                or pending["recording"] != "operational"
+            ):
+                raise ValueError("Reservation mismatch")
+            if self.resident:
+                if (
+                    not msg["resident"]
+                    or pending.get("resident") != msg["resident"]
+                    or pending.get("supervision") != "dualsense"
+                ):
+                    raise ValueError("Resident reservation mismatch")
+            else:
+                if "resident" in pending:
+                    raise ValueError("Wrong supervision mode")
+                self.supervision(msg, state, time.monotonic())
+        else:
+            self.reader = msg["reader"]
+            if not 0 <= now - self.reader < LEASE:
+                raise ValueError("Missing recorder")
         if (path / "owner.jsonl").exists():
             raise ValueError("Session already used")
         self.generation += 1
@@ -153,8 +215,7 @@ class Experiment:
         self.seq = self.stopped = self.withdrawn = 0
         self.offset = time.time() - now
         self.until = now + msg.get("seconds", 0)
-        self.stream = (path / "owner.jsonl").open("x")
-        self.trace = Drain(self.persist, 256).__enter__()
+        self.trace = Journal((path / "owner.jsonl").open("x"))
         self.trace.offer(
             {
                 "request": msg,
@@ -166,39 +227,160 @@ class Experiment:
         )
         if plan:
             if plan["request"].get("operation"):
-                from oasis_control.train.operation import check_files
-
                 check_files(self.root, plan["request"])
             self.evidence = Evidence(plan["request"]["stops"])
             self.missed = state["missed_batches"]
             if not 0 <= time.monotonic() - msg["sent"] < DISPATCH:
                 raise ValueError("Expired while opening journal")
+            if self.resident:
+                self.station.bind_stop(sid)
+                self.supervision(msg, state, time.monotonic())
+                if not time.monotonic() - msg["sent"] < DISPATCH:
+                    raise ValueError("Expired during stop channel check")
             self.station.acquire()
             self.active = Sequence(plan, now)
             self.active.renew(msg["sent"], time.monotonic())
             self.result.update(phase="run", pwm=0, index=0, confirmed_ns=0)
+            if self.resident:
+                self.result.update(
+                    resident=msg["resident"],
+                    supervision="dualsense",
+                    route_deadline=now + plan["seconds"],
+                    laps=[],
+                    leg="origin",
+                )
+            if "drive" in plan["request"]:
+                self.result.update(
+                    drive=plan["request"]["drive"],
+                    drive_start=now,
+                    lap_count=0,
+                    speed_m_s=None,
+                )
             if plan["request"].get("operation"):
                 self.result.update(
                     operation=plan["request"]["operation"], return_requested=False
                 )
 
-    def persist(self, row: Row) -> None:
-        assert self.stream
-        self.stream.write(
-            json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n"
+    def supervision(self, msg: Row, state: Row, now: float) -> None:
+        # Console receipt is sampled only on a real SSH pulse. An owner
+        # tick or a client renewal alone cannot extend this deadline
+        if self.resident:
+            channel = self.station.channel
+            if (
+                not channel
+                or channel.session != msg.get("session", self.session)
+                or "attendance" in msg
+                or not channel.receipt <= now < channel.deadline
+            ):
+                raise ValueError("DualSense supervision expired")
+            # The deadline includes source age already spent in transport
+            self.attendance = channel.receipt
+        elif msg:
+            pulse: float = msg["attendance"]
+            if type(pulse) is not float or not self.attendance <= pulse <= msg["sent"]:
+                raise ValueError("Invalid attendance receipt")
+            self.attendance = pulse
+        if not 0 <= now - self.attendance < 0.2:
+            raise ValueError("Attendance expired")
+        if state.get("electrical_ready") is not True:
+            raise ValueError("Missing or ambiguous direct source")
+
+    def check_departure(self, msg: Row, state: Row) -> None:
+        """Corroborate the typed client failure against the owner's own batches."""
+        assert self.active
+        plan: Row = self.active.plan["request"]
+        start: int = self.depart.get("decision_ns", 0)
+        now: int = time.time_ns()
+        if (
+            plan["legs"][1]["kind"] != "depart"
+            or state["estop"]
+            or state["manual_owner"]
+            or state["ff"] != [0, 0]
+            or not self.evidence.confirmed
+            or state["programmed"] != self.evidence.target
+            or not 0 < start <= self.evidence.changed < now
+            or now - start >= plan["legs"][1]["budget_s"] * NS
+            or not self.evidence.confirmed <= msg["decision_ns"] <= now
+            or now - msg["decision_ns"] >= LEASE_NS
+            or not self.still_at_origin(now)
+        ):
+            raise ValueError("Unverified departure failure")
+        # Include raw pairs received since the client's last decision
+        screen: Operation = Operation(plan)
+        for row in self.departure_rows:
+            if row["kind"] == "raw" and row["ns"] > start:
+                screen.electrical(row["ns"], row["values"])
+
+    def still_at_origin(self, now: int) -> bool:
+        return stationary_departure(
+            self.departure_rows,
+            self.depart["policy"],
+            self.depart["origin_mm"],
+            self.depart["decision_ns"],
+            now,
         )
 
+    def check_handoff(
+        self, msg: Row, state: Row, rows: list[Row], volts: list[float], now: float
+    ) -> None:
+        self.station.check_handoff()
+        pulse: bool = (
+            msg.get("action") == "status" and msg.get("session") == self.session
+        )
+        self.supervision(msg if pulse else {}, state, now)
+        self.departure_rows.extend(r for r in rows if r["kind"] == "station")
+        if (
+            state["estop"]
+            or state["manual_owner"]
+            or state["autonomous"]
+            or state["duty"]
+            or not state["endpoint"]
+            or state["ff"] != [0, 0]
+            or not live(state, time.time_ns())
+            or not self.still_at_origin(time.time_ns())
+            or abs(time.time() - now - self.offset) > CLOCK_SHIFT
+            or any(not -ZERO <= v <= self.evidence.stops["rail_v"] for v in volts)
+            or any(
+                len(row.get("tap_v", ())) != 2 for row in rows if row["kind"] == "uno"
+            )
+        ):
+            raise ValueError("Unsafe departure withdrawal")
+
+    def fail_handoff(self, reason: str) -> None:
+        self.handoff = False
+        self.result.update(protected=True, withdrawal_error=reason)
+        if not self.station.estop:
+            self.station.protect()
+
     def end(self, reason: str, protect: bool = False) -> None:
+        if self.handoff and protect:
+            self.fail_handoff(reason)
         if not self.trace or self.stopped:
             return
         powered: bool = self.active is not None or self.station.leased
         self.active = None
         self.timing["withdraw_start"] = counters()
-        if protect and powered:
-            self.station.protect()
-            self.timing["stop"] = getattr(self.station, "stop_timing", {})
-        else:
-            self.station.release()
+        original: BaseException | None = sys.exception()
+        try:
+            if protect and powered:
+                self.station.protect()
+                self.timing["stop"] = getattr(self.station, "stop_timing", {})
+            else:
+                self.station.release()
+        except BaseException as exc:
+            self.result.setdefault("failure", reason)
+            self.result["withdrawal_error"] = repr(exc)
+            if self.handoff:
+                cleanup: Cleanup = Cleanup()
+                with cleanup.attempt("protect failed withdrawal"):
+                    self.fail_handoff(repr(exc))
+                cleanup.finish()
+            if original is None or original is exc:
+                raise
+            original.add_note(f"Withdrawal: {exc!r}")
+            for note in getattr(exc, "__notes__", []):
+                original.add_note(note)
+            raise original from exc
         self.timing["withdraw_end"] = counters()
         self.stopped = self.timing.get("stop", {}).get(
             "withdraw_wall_ns", time.time_ns()
@@ -209,21 +391,31 @@ class Experiment:
             reason=reason,
             pwm=0,
             stop_ns=self.stopped,
-            protected=protect and powered,
+            protected=(powered and (protect or self.station.estop))
+            or self.result.get("protected", False),
         )
 
     def close(self) -> None:
-        self.end("process shutdown", True)
-        if self.trace and self.stream:
-            try:
-                self.trace.__exit__(None, None, None)
-            finally:
-                self.stream.close()
-                self.trace = None
-                self.stream = None
+        cleanup: Cleanup = Cleanup()
+        with cleanup.attempt("owner shutdown"):
+            self.end("process shutdown", True)
+        if self.trace:
+            trace: Journal = self.trace
+            self.trace = None
+            with cleanup.attempt("owner journal"):
+                trace.close()
+            if cleanup.errors:
+                self.result.update(journal_error=repr(cleanup.errors[-1][1]))
+        cleanup.finish()
 
     def tick(
-        self, msg: Row, state: Row, batch: Row, views: list[Row], start: float
+        self,
+        msg: Row,
+        state: Row,
+        batch: Row,
+        views: list[Row],
+        start: float,
+        collect: Callable[[Row, Row], None] | None = None,
     ) -> Row:
         self.timing = {"after_poll": counters()} if self.trace else {}
         m: StationManager = self.manager
@@ -236,6 +428,7 @@ class Experiment:
             "views": views,
             "checks": list(m.branch_checks),
             "reader": self.reader,
+            "attendance": msg.get("attendance"),
             "client_reader": msg.get("reader"),
             "raw_volts": list(m.raw_volts),
             "client_sent": msg.get("sent"),
@@ -274,7 +467,8 @@ class Experiment:
         if action == "stop":
             self.generation += 1
             if msg.get("failed"):
-                self.end("capture client failure", True)
+                if msg.get("session", self.session) == self.session:
+                    self.end("capture client failure", True)
             else:
                 self.end("operator cancellation")
         elif action == "preview":
@@ -301,22 +495,54 @@ class Experiment:
         if not self.trace:
             return reply
         now: float = time.monotonic()
+        if self.resident and self.station.input_events:
+            receipt["controller_events"] = self.station.input_events
+            self.station.input_events = []
         if self.active and not self.station.leased:
-            self.end(
-                "B emergency stop" if self.station.estop else "controller cancellation"
-            )
+            if action == "renew" and msg.get("session") == self.session:
+                receipt["event"] = msg
+            if self.resident and self.station.channel_fault:
+                self.end("DualSense stop channel lost", True)
+            elif self.resident and not self.station.estop:
+                if any(
+                    e["cause"] == "manual_takeover" and e["session"] == self.session
+                    for e in receipt.get("controller_events", ())
+                ):
+                    self.end("manual takeover")
+                else:
+                    self.end("Unexpected resident lease loss", True)
+            else:
+                self.end(
+                    "B emergency stop"
+                    if self.station.estop
+                    else "controller cancellation"
+                )
         if self.active:
             try:
                 renewal: bool = action == "renew" and msg.get("session") == self.session
                 events: bool = "route" in self.active.plan["request"]
+                no_motion: bool = False
                 if events:
                     if renewal:
                         receipt["event"] = msg
-                        if msg.get("withdraw"):
-                            raise ValueError(str(msg["withdraw"]))
+                        if "withdraw" in msg or "failure_kind" in msg:
+                            if (
+                                not self.ordinary
+                                or self.active.index != 1
+                                or msg.get("index") != 1
+                                or msg.get("failure_kind") != NoMotion.code
+                                or not msg.get("withdraw")
+                            ):
+                                raise ValueError(
+                                    str(msg.get("withdraw") or "Invalid withdrawal")
+                                )
+                            no_motion = True
                 if renewal:
+                    if "refresh_ns" in msg:
+                        raise ValueError("Obsolete circulation request")
                     self.active.renew(msg["sent"], now)
-                    self.reader = msg["reader"]
+                    if not self.ordinary:
+                        self.reader = msg["reader"]
                 if full or batch["overflow"]:
                     raise ValueError("Feedback queue full")
                 if state["fault"] or state["missed_batches"] != self.missed:
@@ -325,7 +551,17 @@ class Experiment:
                     raise ValueError("Lost exclusive Station authority")
                 if abs(time.time() - now - self.offset) > CLOCK_SHIFT:
                     raise ValueError("Clock discontinuity")
-                if not 0 <= now - self.reader < LEASE:
+                self.trace.check()
+                if self.ordinary:
+                    self.supervision(msg if renewal else {}, state, now)
+                    if self.resident and renewal:
+                        self.result["leg"] = msg["leg"]
+                        if "lap" in msg:
+                            if self.result.get("drive"):
+                                cruise.record_lap(self.result, msg["lap"])
+                            else:
+                                self.result["laps"] = [*self.result["laps"], msg["lap"]]
+                elif not 0 <= now - self.reader < LEASE:
                     raise ValueError(f"Recorder age {now - self.reader} s")
                 if now - start >= DISPATCH:
                     raise ValueError(f"Decision age {now - start} s")
@@ -334,28 +570,60 @@ class Experiment:
                 if any(not -ZERO <= v <= self.evidence.stops["rail_v"] for v in volts):
                     raise ValueError("Unpaired rail limit")
                 self.evidence.check(rows, time.time_ns())
+                # A continuous route may keep index 1 after departure
+                if self.depart and renewal and "motion" in msg:
+                    self.depart = {}
+                    self.departure_rows.clear()
+                if self.depart:
+                    self.departure_rows.extend(
+                        r for r in rows if r["kind"] in ("station", "raw")
+                    )
+                    if len(self.departure_rows) > 256:
+                        raise ValueError("Departure input queue full")
                 if action == "run":
                     # Earlier samples can veto, but cannot authorize drive
                     self.evidence.request(0, time.time_ns())
                 if not self.evidence.last.get("pair") or not self.evidence.last.get(
                     "uno"
                 ):
-                    if now - self.active.start >= LEASE:
+                    if no_motion or now - self.active.start >= LEASE:
                         raise ValueError("Missing initial feedback")
                 else:
                     self.evidence.fresh(time.time_ns())
                     prior: int = self.active.index
-                    if events:
+                    if self.result.get("drive") and cruise.expiring(self.result, now):
+                        self.station.check_lease(now + DISPATCH)
+                        self.end("cruise expired")
+                        self.evidence.request(0, self.stopped)
+                        command = None
+                    elif events:
                         command = self.active.event(
                             now, self.evidence, msg if renewal else {}
                         )
                     else:
                         command = self.active.proposal(now, self.evidence)
+                    drive: Row = self.result.get("drive", {})
+                    if drive and command is not None and self.active:
+                        count: int = self.active.plan["commands"][self.active.index][
+                            "pwm"
+                        ]
+                        if (
+                            count == drive["pwm"]
+                            and prior != self.active.index
+                            and drive["continuous_s"] is not None
+                        ):
+                            self.result["cruise_deadline"] = now + drive["continuous_s"]
+                        if count != drive["pwm"]:
+                            self.result.pop("cruise_deadline", None)
                     if command is None:
-                        self.end("completed")
-                        self.evidence.request(0, self.stopped)
+                        if not self.stopped:
+                            self.end("completed")
+                            self.evidence.request(0, self.stopped)
                     else:
                         value, deadline = command
+                        if "cruise_deadline" in self.result:
+                            deadline = min(deadline, self.result["cruise_deadline"])
+                        assert self.active is not None
                         p: int = self.active.plan["commands"][self.active.index]["pwm"]
                         if (
                             p
@@ -367,7 +635,11 @@ class Experiment:
                         deadline = min(
                             deadline,
                             start + DISPATCH,
-                            self.reader + LEASE,
+                            (
+                                self.attendance + 0.2
+                                if self.ordinary
+                                else self.reader + LEASE
+                            ),
                             now
                             + LEASE
                             - (
@@ -376,7 +648,19 @@ class Experiment:
                             )
                             / 1e9,
                         )
-                        if value is None:
+                        if self.resident:
+                            if not self.station.channel:
+                                raise ValueError("Lost DualSense channel")
+                            deadline = min(deadline, self.station.channel.deadline)
+                        if no_motion:
+                            self.check_departure(msg, state)
+                            self.station.check_lease(deadline)
+                            self.station.hold_for_zero()
+                            self.handoff = True
+                            self.result.update(failure_kind=NoMotion.code)
+                            self.end(NoMotion.reason)
+                            self.evidence.request(0, self.stopped)
+                        elif value is None:
                             self.station.check_lease(deadline)
                             receipt.update(check_only=True, deadline=deadline)
                         else:
@@ -387,17 +671,30 @@ class Experiment:
                             sent: int = time.time_ns()
                             if prior != self.active.index:
                                 self.evidence.request(p, sent)
+                                if self.ordinary and self.active.index == 1:
+                                    self.depart = {
+                                        **msg,
+                                        "policy": self.active.plan["request"]["policy"],
+                                    }
+                                    self.departure_rows.extend(self.inputs)
+                                    self.departure_rows.extend(
+                                        r
+                                        for r in rows
+                                        if r["kind"] in ("station", "raw")
+                                    )
                             self.result.update(
                                 pwm=p,
                                 index=self.active.index,
                                 sent_ns=sent,
                                 confirmed_ns=self.evidence.confirmed,
                             )
-            except (RuntimeError, ValueError) as error:
+            except (RuntimeError, ValueError, TimeoutError) as error:
                 self.end(str(error), True)
-        elif self.stopped and self.result["reason"] == "completed":
+        elif self.stopped and (self.handoff or self.result["reason"] == "completed"):
             # Continue checking feedback during the final zero recording
             try:
+                if self.handoff:
+                    self.check_handoff(msg, state, rows, volts, now)
                 if (
                     full
                     or batch["overflow"]
@@ -409,12 +706,23 @@ class Experiment:
                     check_branch(index, reading, self.evidence.stops)
                 self.evidence.check(rows, time.time_ns())
                 self.evidence.fresh(time.time_ns())
-            except ValueError as error:
-                self.result.update(reason=str(error), protected=True)
-                self.station.protect()
+            except (ValueError, RuntimeError) as error:
+                if self.handoff:
+                    self.fail_handoff(str(error))
+                else:
+                    self.result.update(reason=str(error), protected=True)
+                    self.station.protect()
         elif not self.stopped and now >= self.until:
             self.end("observed")
         if self.stopped:
+            if (
+                self.resident
+                and self.station.estop
+                and not self.result.get("protected")
+            ):
+                self.result.update(
+                    protected=True, withdrawal_error="Stop latched during withdrawal"
+                )
             for row in rows:
                 if row["kind"] == "uno" and row["ns"] > self.stopped + 50000000:
                     self.withdrawn = (
@@ -434,10 +742,24 @@ class Experiment:
                     and not state["fault"]
                     and state["endpoint"]
                     and (
-                        self.result["reason"] != "completed"
+                        (
+                            self.result["reason"] != "completed"
+                            and self.result.get("failure_kind") != NoMotion.code
+                        )
                         or self.evidence.zero_ns == self.withdrawn
                     )
                 )
+                if self.handoff:
+                    taps: list[float] = state["tap_v"]
+                    valid = bool(
+                        valid
+                        and taps
+                        and len(taps) == 2
+                        and all(0 <= tap <= ZERO for tap in taps)
+                        and abs(state["volts"]) <= ZERO
+                    )
+                    if not valid:
+                        self.fail_handoff("Withdrawal zero unverified")
                 self.result.update(
                     phase="idle", zero_ns=self.withdrawn if valid else None
                 )
@@ -445,10 +767,40 @@ class Experiment:
             self.result.update(
                 confirmed_ns=self.evidence.confirmed, zero_ns=self.evidence.zero_ns
             )
+            # A detector result may arrive while polling, checking the
+            # feedback or writing. Take it before sealing this reply. Never
+            # overwrite earlier negative evidence or feed a row twice
+            if collect and self.resident and action in ("run", "renew"):
+                receipt["checked_camera"] = state["camera_timing"]
+                receipt["checked_age_s"] = state["camera_age"]
+                offset: int = len(batch["rows"])
+                collect(state, batch)
+                extra: list[Row] = batch["rows"][offset:]
+                if rows is not batch["rows"]:
+                    rows.extend(extra)
+                if self.depart:
+                    self.departure_rows.extend(extra)
+                    if len(self.departure_rows) > 256:
+                        self.end("Departure input queue full", True)
+                self.timing["reply_intake_ns"] = time.time_ns()
+                if batch["overflow"]:
+                    self.end("Feedback queue full", True)
             # Return only the new decision inputs. Full sensor rows stay on disk
-            reply["inputs"] = [
+            self.inputs.extend(
                 r for r in rows if r["kind"] in ("station", "raw", "camera_fault")
-            ]
+            )
+            if len(self.inputs) > 256:
+                self.end("Decision input queue full", True)
+            elif action == "run" or (
+                action == "renew" and msg.get("session") == self.session
+            ):
+                reply["inputs"], self.inputs = self.inputs, []
+        if self.ordinary:
+            # Keep the raw ordered rows, branch checks, clocks, decisions
+            # and support once. The full status repeats each joined scan
+            receipt["state"] = {
+                k: v for k, v in state.items() if k not in ("timer", "view", "feed")
+            }
         self.timing["decision_end"] = counters()
         receipt.update(
             timing=self.timing,
@@ -459,10 +811,18 @@ class Experiment:
         self.seq += 1
         try:
             self.trace.offer(receipt)
-        except BaseException:
-            self.end("journal failure", True)
-            self.close()
+        except BaseException as exc:
+            self.result.update(journal_error=repr(exc))
+            cleanup: Cleanup = Cleanup()
+            with cleanup.attempt("protect"):
+                self.end("journal failure", True)
+            with cleanup.attempt("journal close"):
+                self.close()
+            cleanup.finish()
             raise
         if self.stopped and now >= self.until:
+            if self.handoff:
+                self.station.finish_handoff()
+                self.handoff = False
             self.close()
         return reply

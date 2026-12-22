@@ -87,8 +87,9 @@ Restart=always
 RestartSec=3s
 Environment=OASIS_ENV=$dest/overlay.bash
 Environment=OASIS_STATION_DIR=$root
+Environment=OASIS_TRAIN_ROUTES=$dest/routes/routes.json
 # Give the conductor its own scheduling share alongside login sessions
-# and system services. The camera reader still runs at normal priority.
+# and system services. Keep the reader below the writer, bridge and meters.
 Slice=oasiscontrol.slice
 Nice=-10
 CPUWeight=200
@@ -168,6 +169,12 @@ exec python3 -m oasis_drivers.launch.fastdds /usr/bin/python3 -B -P -m oasis_con
 EOF
 # Passive calls use the installed socket protocol without sourcing ROS.
 # Only a recorder launch needs the full ROS overlay and discovery policy.
+# Resolve installed search paths once. Do not cache discovery configuration,
+# credentials, dynamic permissions or a snapshot of the staging shell.
+for key in PYTHONNOUSERSITE OPENBLAS_NUM_THREADS PYTHONPATH LD_LIBRARY_PATH \
+           AMENT_PREFIX_PATH ROS_VERSION ROS_PYTHON_VERSION ROS_DISTRO; do
+    printf 'export %s=%q\n' "$key" "${!key}"
+done > recorder.bash
 cat > train <<EOF
 #!/bin/bash
 set -eu
@@ -175,10 +182,17 @@ export OASIS_STATION_DIR="$root" OASIS_STATION_READER="$dest/record_native"
 export OASIS_TRAIN_ROUTES="$dest/routes/routes.json"
 case "\${1:-}" in
   status) exec "$dest/status_native" "$root" ;;
-  lap|laps|observe) set +u; source "$dest/overlay.bash" ;;
+  lap|laps|observe)
+    for option in "\$@"; do
+      if [[ \$option == --research ]]; then
+        source "$dest/recorder.bash"
+        exec /usr/bin/python3 -sBP -m oasis_control.cli.train "\$@"
+      fi
+    done
+    ;;&
   *) export PYTHONPATH="$dest/install/lib/python$(python3 -c 'import sys; print("%d.%d"%sys.version_info[:2])')/site-packages" ;;
 esac
-exec /usr/bin/python3 -sBP -m oasis_control.cli.train "\$@"
+exec /usr/bin/python3 -sBPS -m oasis_control.cli.train "\$@"
 EOF
 chmod 755 train electrical
 ./train --help

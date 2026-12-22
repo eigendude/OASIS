@@ -234,7 +234,7 @@ import sys
 current, first = (json.load(open(path)) for path in sys.argv[1:])
 view = current["view"]
 if not (
-    current["observer"]
+    current["observer"] and current["sources_ready"]
     and view.get("pipeline_valid", True)
     and view.get("ns", 0) > first["view"].get("ns", 0)
     and current.get("camera_progress_ns", 1) > first.get("camera_progress_ns", 0)

@@ -1,0 +1,66 @@
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+"""Ordinary Yellow Motor 01 startup, protection and parking settings."""
+
+from oasis_control.measurement.support import Row
+
+
+# Installed dual feeder and camera pins from the reviewed D configuration.
+# Only origin, departure and final braking parameters are shared. The
+# resident constructs its own ramp and return, independent of study files.
+# All distances in mm, times in s, currents in A and powers in W. Voltage
+# screens in V, bandgap in ADC codes and reference drift as a fraction.
+PROFILE: Row = {
+    "equipment": "station-uno-758303334383514071D1",
+    "equipment_sha256": "70f0d08e8508343a4cafa02b1bf37caa3ef9c53a14b82e9a3112e785a24c75f8",
+    "topology": "Motor 01 yellow reference dual feeder",
+    "calibration": {
+        "full.jpg": "f0b7770886aed2c07f80af21eed6af9849be9951e1beacd5517b5318569e47bb",
+        "intrinsics.json": "f97a50fe6ba8542396bd75381f5258f7412d4cfefe09b058026f2fb5c44b4044",
+        "registration.json": "e88c7f90e54ea10848d38d7ca64c30d5b9ac9baef217b1aed632b56301b77292",
+        "tilted.jpg": "b9ddc1ec93ef6f73bb95e89334bb113ea2659ebd136a04efeea789fa867c510d",
+    },
+    "stops": {
+        "bandgap": [186, 272],
+        "branch_a": 0.35,
+        "branch_v": 12.0,
+        "idle_after_s": 0.4,
+        "idle_rms_v": 0.7745966692414834,
+        "rail_v": 5.7,
+        "reference_fraction": 0.08,
+        "supply_v": [10.8, 13.2],
+    },
+    "policy": {
+        "advance_mm": 4,
+        "current_pairs": 15,
+        "depart_mm": 10,
+        "dispatch_s": 0.04,
+        "entry_mm": 80,
+        "fit": 5,
+        "frames": 8,
+        "gap_s": 0.2,
+        "half_frame_s": 0.03333333333333333,
+        "ignore_s": 5,
+        "late_s": 0.05,
+        "min_lap_s": 10,
+        "origin_mm": [15, 100],
+        "park_mm": [15, 65],
+        "plane_mm": 40,
+        "power_s": 1,
+        "rest_frames": 6,
+        "rest_s": 0.3333333333333333,
+        "settle_s": 1,
+        "spread_mm": 2,
+        "stall_s": 0.5,
+        "sum_a": 0.35,
+        "sum_w": -0.15,
+        "support_s": 0.9,
+        "travel_mm": [7, 37],
+    },
+    "approach": True,
+    "legs": [
+        {"budget_s": 4, "hold_s": 1, "kind": "origin"},
+        {"budget_s": 1, "kind": "depart"},
+        {"budget_s": 55, "kind": "park"},
+    ],
+}

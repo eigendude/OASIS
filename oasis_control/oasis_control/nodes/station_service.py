@@ -9,12 +9,14 @@
 ################################################################################
 
 """Station-local observation and status on the existing input callback group."""
+
 from __future__ import annotations
 
 import fcntl
 import json
 import os
 import socket
+import struct
 import time
 from dataclasses import asdict
 from multiprocessing import get_context
@@ -22,10 +24,13 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from oasis_control.cli.resident import serve
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train.failures import Cleanup
 from oasis_control.train.vision import Progress
+from oasis_control.train.vision import advancing
 
 
 if TYPE_CHECKING:
@@ -33,13 +38,36 @@ if TYPE_CHECKING:
     from oasis_control.lego_models.station_manager import StationManager
 
 
-def select_command(requests: list[Row], busy: bool) -> Row:
+def authorized(msg: Row, resident: bool, worker: int, pid: int) -> bool:
+    """Only the managed child may submit a resident start or decision."""
+    if msg.get("action") == "run":
+        if "resident" in msg:
+            return "foreground" not in msg and worker > 0 and pid == worker
+        if msg.get("recording") == "operational":
+            return msg.get("foreground") is True
+    if resident and msg.get("action") == "renew":
+        return worker > 0 and pid == worker
+    return True
+
+
+def select_command(requests: list[Row], busy: bool, session: int = 0) -> Row:
     """Keep inspection off the writer queue, including during renewal."""
     commands: list[Row] = [
         m for m in requests if m.get("action") not in ("status", "park", "preview")
     ]
+    if len(commands) == 1:
+        return commands[0]
     if commands:
-        return commands[0] if len(commands) == 1 else {"action": "stop"}
+        # An attendance failure can race its own outstanding renewal. A
+        # collision always stops, retaining protection for the active client.
+        for command in commands:
+            if (
+                command.get("action") == "stop"
+                and command.get("failed")
+                and command.get("session", session) == session
+            ):
+                return command
+        return {"action": "stop"}
     if not busy:
         for request in requests:
             if request.get("action") == "preview":
@@ -61,12 +89,18 @@ class StationService:
         self.commands: socket.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         path: Path = root / "control.sock"
         path.unlink(missing_ok=True)
+        self.worker: BaseProcess | None = None
+        if os.environ.get("OASIS_TRAIN_ROUTES"):
+            self.commands.setsockopt(
+                socket.SOL_SOCKET, getattr(socket, "SO_PASSCRED"), 1
+            )
         self.commands.bind(str(path))
         self.commands.setblocking(False)
         self.experiment: Experiment = Experiment(root, station, manager)
         self.stream: Progress = Progress()
         self.info: Progress = Progress()
         self.view: Row = {}
+        self.camera_timing: Row = {}
         self.camera: socket.socket
         self.images: socket.socket
         self.camera, self.images = socket.socketpair(type=socket.SOCK_DGRAM)
@@ -75,6 +109,18 @@ class StationService:
         self.observer: BaseProcess = self.start_camera()
         self.restart: float = time.monotonic() + 10
         self.receipts: list[Row] = []
+        self.state_time: float = 0
+        self.mirror: bytes | None = None
+        self.remaining: int = 0
+        if os.environ.get("OASIS_TRAIN_ROUTES"):
+            if os.path.lexists(root / "resident-current.json") and os.path.lexists(
+                root / "operation.pending"
+            ):
+                station.protect()
+            self.worker = get_context("spawn").Process(
+                target=serve, args=(root,), daemon=True
+            )
+            self.worker.start()
 
     def start_camera(self) -> BaseProcess:
         child: BaseProcess = get_context("spawn").Process(
@@ -83,14 +129,24 @@ class StationService:
         child.start()
         return child
 
-    def views(self) -> list[Row]:
+    def published(self, topic: str) -> None:
+        if self.manager._node.count_publishers(topic) == 1:
+            self.state_time = time.monotonic()
+
+    def electrical_ready(self) -> bool:
+        # Match the native reader's 215 ms source liveness budget
+        now: float = time.monotonic()
+        return 0 <= now - self.state_time < 0.215 and self.manager.sources_ready(now)
+
+    def views(self, *, late: bool = False) -> list[Row]:
         rows: list[Row] = []
-        self.receipts = []
+        if not late:
+            self.receipts = []
         for _ in range(16):
             try:
                 packet: bytes = self.camera.recv(4096)
                 received: int = time.time_ns()
-                row: Row | None = self.decode(packet, received)
+                row: Row | None = self.decode(packet, received, late)
             except BlockingIOError:
                 break
             except (
@@ -115,7 +171,7 @@ class StationService:
                 rows.append(row)
         return rows
 
-    def decode(self, packet: bytes, received: int) -> Row | None:
+    def decode(self, packet: bytes, received: int, late: bool) -> Row | None:
         msg: Row = json.loads(packet)
         if type(msg["source"]) is not int:
             raise ValueError("Invalid exposure clock")
@@ -129,7 +185,21 @@ class StationService:
                 }
         if msg["kind"] != "shared":
             return None
+        msg.update(owner_rx_ns=received, late=late)
         now: int = time.time_ns()
+        timing: Row = {
+            key: msg.get(key)
+            for key in (
+                "source",
+                "publish",
+                "receipt",
+                "entry",
+                "done",
+                "sequence",
+                "callback",
+            )
+        }
+        timing["owner"] = now
         ns: int = msg["source"]
         mm, clear, _ = msg["value"]
         # A decoded clear track, an occupied image without a localizable
@@ -147,21 +217,48 @@ class StationService:
         )
         self.view = fit if valid else {"kind": "station", "ns": ns}
         self.view["age_s"] = (now - ns) / 1e9
+        # Join the observer callback and publisher counters with the
+        # recorder by exposure. Sequence gaps alone cannot distinguish
+        # network loss from samples superseded before decoding.
         self.view.update(
+            sequence=msg.get("sequence"),
+            callback=msg.get("callback"),
             clear=clear if valid else None,
             pipeline_valid=valid,
         )
+        self.camera_timing = timing
         self.receipts.append(msg)
         return self.view
+
+    def collect(self, state: Row, batch: Row) -> None:
+        """Append a bounded second intake to both the journal and decision."""
+        extra: list[Row] = self.views(late=True)
+        if extra:
+            additional: Row = self.manager.measurements(extra)
+            batch["rows"].extend(additional["rows"])
+            batch["overflow"] |= additional["overflow"]
+            state.update(view=self.view, camera_timing=self.camera_timing)
+        if self.view:
+            state["camera_age"] = (time.time_ns() - self.view["ns"]) / 1e9
+        state["observer"] = self.observer.is_alive()
+        state["camera_progress_ns"] = self.stream.caught_up
+        state["camera_info_progress_ns"] = self.info.caught_up
 
     def status(self) -> Row:
         m: StationManager = self.manager
         s: StationInput = self.station
         now: float = time.time()
         r = m.join.latest if m.join else None
+        support: Row = (m.join.support if m.join else None) or {}
         feed = m.feeder_sample
+        electrical: bool = self.electrical_ready()
         return {
             "operation_version": 1,
+            "resident_available": bool(self.worker and self.worker.is_alive()),
+            "stop_channel": s.channel.status() if s.channel else None,
+            "electrical_ready": electrical,
+            "sources_ready": electrical
+            and advancing(self.info.caught_up, time.time_ns()),
             "phase": "idle",
             "manual_owner": s.manual_owner,
             "autonomous": s.leased,
@@ -176,6 +273,14 @@ class StationService:
             "volts": r.volts if r else None,
             "supply_v": r.supply_v if r else None,
             "timer": r.snapshot if r else None,
+            "tap_v": (
+                support.get("tap_v")
+                if r
+                and support.get("snapshot") == r.snapshot
+                and support.get("firmware_reported")
+                else None
+            ),
+            "camera_timing": self.camera_timing,
             "adc_age": now - m.traction_sample[0] if m.traction_sample else None,
             "missed_batches": m.join.missed if m.join else None,
             "feed_age": now - feed[0] if feed else None,
@@ -196,8 +301,12 @@ class StationService:
         try:
             self.update()
         except BaseException:
-            self.experiment.end("callback exception", True)
-            self.station.release()
+            cleanup: Cleanup = Cleanup()
+            with cleanup.attempt("protect"):
+                self.experiment.end("callback exception", True)
+            with cleanup.attempt("release"):
+                self.station.release()
+            cleanup.finish()
             raise
 
     def update(self) -> None:
@@ -213,24 +322,51 @@ class StationService:
             self.stream = Progress()
             self.info = Progress()
             self.view = {}
+            self.camera_timing = {}
             self.observer = self.start_camera()
             self.restart = time.monotonic() + 10
+        e: Experiment = self.experiment
+        worker: int = (
+            (self.worker.pid or 0) if self.worker and self.worker.is_alive() else 0
+        )
+        if e.resident and e.trace and not worker:
+            e.end("Resident worker exited", True)
         requests: list[tuple[Row, str]] = []
         for _ in range(16):
             try:
-                data, address = self.commands.recvfrom(16384)
+                pid: int = 0
+                if self.worker:
+                    data, control, _, address = self.commands.recvmsg(
+                        16384, socket.CMSG_SPACE(12)
+                    )
+                    for level, kind, credentials in control:
+                        if level == socket.SOL_SOCKET and kind == getattr(
+                            socket, "SCM_CREDENTIALS"
+                        ):
+                            pid = struct.unpack("3i", credentials)[0]
+                else:
+                    data, address = self.commands.recvfrom(16384)
             except BlockingIOError:
                 break
             try:
                 body: Row = json.loads(data)
-                if isinstance(body, dict):
+                if isinstance(body, dict) and authorized(
+                    body, bool(e.resident and e.trace), worker, pid
+                ):
                     requests.append((body, address))
             except ValueError:
                 continue
         # A return request can only shorten the current routine operation.
         # Never replace its fresh decision or change an unrelated session.
-        e: Experiment = self.experiment
         for request, _ in requests:
+            if request.get("action") == "park" and request.get("current_drive"):
+                if not e.trace:
+                    # Cancel any uncommitted preview, including Aux setup
+                    e.generation += 1
+                elif e.active and e.result.get("drive"):
+                    e.result["return_requested"] = True
+                    if e.active.index == 0:
+                        e.end("operator cancellation")
             if (
                 request.get("action") == "park"
                 and e.active
@@ -238,42 +374,138 @@ class StationService:
                 and request.get("session") == e.session
             ):
                 e.result["return_requested"] = True
-        msg: Row = select_command([m for m, _ in requests], bool(e.trace))
+        # A passive, bounded local diagnostic copy. Only Linux autobound
+        # return addresses qualify. It can neither request nor renew a lease
+        for query, address in requests:
+            if (
+                query == {"action": "status", "sample_batches": True}
+                and isinstance(address, bytes)
+                and address.startswith(b"\0")
+                and len(address) == 6
+            ):
+                self.mirror = address
+                self.remaining = 600
+        msg: Row = select_command([m for m, _ in requests], bool(e.trace), e.session)
+        # A matching foreground status carries attendance during the
+        # interlocked tail. It can never renew a drive
+        if e.handoff and not msg:
+            for request, _ in requests:
+                if (
+                    request.get("action") == "status"
+                    and request.get("session") == e.session
+                ):
+                    msg = request
+                    break
         error: str = ""
         reply: Row = {}
         try:
+            state: Row = self.status() if requests or e.trace or self.mirror else {}
+            if self.mirror:
+                if (
+                    msg
+                    or e.trace
+                    or state["manual_owner"]
+                    or state["autonomous"]
+                    or state["duty"]
+                    or state["estop"]
+                    or not self.remaining
+                ):
+                    self.mirror = None
+                else:
+                    self.sample(state, batch, start)
             reply = e.tick(
                 msg,
-                self.status() if requests or e.trace else {},
+                state,
                 batch,
                 self.receipts,
                 start,
+                self.collect,
             )
         except (
             TypeError,
             KeyError,
             ValueError,
             RuntimeError,
+            BufferError,
             OverflowError,
             OSError,
         ) as exc:
-            error = str(exc)
-            e.end(error, True)
+            error = str(exc) or repr(exc)
+            cleanup: Cleanup = Cleanup()
+            with cleanup.attempt("protect"):
+                e.end(error, True)
+            cleanup.finish()
+            if cleanup.errors:
+                raise
+            error = " | ".join([error, *getattr(exc, "__notes__", [])])
         if requests:
+            if msg.get("action") == "preview" and msg.get("resident_preview"):
+                try:
+                    reply["stop_path"] = self.station.stop_path(0).status()
+                except RuntimeError as exc:
+                    error = str(exc)
             reply.update(self.status())
             reply.update(e.result)
+            if e.resident and "drive_start" in e.result:
+                finish: float = (
+                    e.stopped / 1e9 - e.offset if e.stopped else time.monotonic()
+                )
+                reply.update(elapsed_s=max(0.0, finish - e.result["drive_start"]))
+            if e.resident and "route_deadline" in e.result:
+                reply.update(
+                    remaining_s=(
+                        max(0.0, e.result["route_deadline"] - time.monotonic())
+                        if e.active
+                        else 0.0
+                    ),
+                    evidence=str(self.root / str(e.session)),
+                )
             reply.update(pending=bool(e.trace), error=error)
+            if e.resident and "inputs" in reply:
+                reply["delivery"] = {"encode_ns": time.time_ns()}
+            try:
+                data_out: bytes = json.dumps(reply, allow_nan=False).encode()
+            except (TypeError, ValueError):
+                data_out = b'{"error":"Invalid owner evidence"}'
             for _, peer in requests:
                 try:
-                    self.commands.sendto(
-                        json.dumps(reply, allow_nan=False).encode(), peer
-                    )
+                    self.commands.sendto(data_out, peer)
                 except (OSError, ValueError, TypeError):
                     pass
 
+    def sample(self, state: Row, batch: Row, start: float) -> None:
+        """Copy an idle tick before its queues are consumed. Never wait."""
+        assert self.mirror
+        manager: StationManager = self.manager
+        packet: Row = {
+            "remaining": self.remaining,
+            "start": start,
+            "state": state,
+            "batch": batch,
+            "views": self.receipts,
+            "generation": self.experiment.generation,
+            "interlock": self.station.interlock_generation,
+            "meters": list(manager.meters),
+            "branch_checks": list(manager.branch_checks),
+            "raw_volts": list(manager.raw_volts),
+            "scan_count": len(manager.scans),
+            "pair_count": len(manager.pairs),
+        }
+        try:
+            self.commands.sendto(
+                json.dumps(packet, allow_nan=False, separators=(",", ":")).encode(),
+                self.mirror,
+            )
+            self.remaining -= 1
+        except (OSError, TypeError, ValueError):
+            self.mirror = None
+
     def close(self) -> None:
-        self.experiment.close()
-        self.station.release()
+        cleanup: Cleanup = Cleanup()
+        with cleanup.attempt("owner closure"):
+            self.experiment.close()
+        with cleanup.attempt("local release"):
+            self.station.release()
         try:
             self.camera.send(b"")
         except OSError:
@@ -281,7 +513,11 @@ class StationService:
         self.observer.join(2)
         if self.observer.is_alive():
             self.observer.terminate()
+        if self.worker:
+            self.worker.terminate()
+            self.worker.join(2)
         self.camera.close()
         self.images.close()
         self.commands.close()
         os.close(self.lock)
+        cleanup.finish()

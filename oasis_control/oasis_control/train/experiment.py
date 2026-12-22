@@ -182,16 +182,21 @@ def preview(request: Row, equipment: Row) -> Row:
 
 # Long acquisitions reserve another 45 s for discovery and shutdown
 MAX_SECONDS: int = 420
+# The ordinary worker holds the existing vision light for at most one hour.
+# Keep its original margin for acquisition, setup and withdrawal.
+AUX_MARGIN: int = 180
+MAX_DRIVE_SECONDS: int = 3600 - AUX_MARGIN
 
 
 def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
     """A bounded forward route. Only the final approach and stop may skip ahead."""
     route: list[int] = request["route"]
     seconds: int = request["seconds"]
+    maximum: int = MAX_DRIVE_SECONDS if request.get("drive") else MAX_SECONDS
     if (
         "steps" in request
         or type(seconds) is not int
-        or not 1 <= seconds <= MAX_SECONDS
+        or not 1 <= seconds <= maximum
         or not isinstance(route, list)
         or not 3 <= len(route) <= 60
         or any(type(p) is not int or not 0 < p < 255 for p in route[1:-1])
