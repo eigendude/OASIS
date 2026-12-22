@@ -122,7 +122,11 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     // A projected stripe alone is ambiguous when a shift of half the
     // wheelbase fits within the camera mounting allowance. Require a
     // resolved wide panel and sufficient detail for a solitary bearing.
-    if (e.source == 4 && ((p.shared > .080 && p.scale > .02) || p.support < .5))
+    // Seeing only one half of a side can also fit an offset part of
+    // the same moving body. Require two thirds of the twelve projected
+    // columns so both halves contribute, even on repeated detections.
+    constexpr double panelSupport = 8. / 12.;
+    if (e.source == 4 && ((p.shared > .080 && p.scale > .02) || p.support < panelSupport))
       continue;
     // Gating uses conditional motion uncertainty. A common frame error
     // cannot make the same car jump a whole body length between frames.

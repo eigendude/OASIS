@@ -501,6 +501,17 @@ millimeters to meters and preserves calibration frame conventions.
 
 ### Falcon panel support and transport latency
 
+The Falcon association check in `OpticalHistory::Step` requires eight
+of twelve projected columns. At least two columns must contribute from
+each half even if one half matches perfectly. A roughly half-visible
+panel can otherwise follow the motion of a different part of the car.
+The Session 2E sensitivity study compared six through ten columns on
+two development laps, three stationary windows and a Station holdout.
+Nine and ten discarded useful oblique views. Keep all scored candidates
+and their support for reanalysis. This check can reject real partial
+views. It neither calibrates the measurement error nor makes the columns
+independent. The separate green-cast detector retains its nine-column test.
+
 Precision uses the native H.264 parser with one decode thread and CUDA
 surfaces. The direct relay retains every compressed packet and source
 stamp. Only the full rectified Falcon registration detector enables
