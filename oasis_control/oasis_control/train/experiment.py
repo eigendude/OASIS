@@ -1,0 +1,393 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Finite forward commands and electrical evidence for the Station writer."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from dataclasses import field
+from math import isfinite
+
+from oasis_control.input.motor_voltage import MAX_MOTOR_VOLTAGE
+from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.measurement.electrical import MOTOR_VOLTAGE_ZERO_EPSILON as ZERO
+from oasis_control.measurement.electrical import bridge_count
+from oasis_control.measurement.electrical import center_mv
+from oasis_control.measurement.support import Row
+from oasis_control.train.programmed import programmed
+
+
+# Same-host bridge admission and independent Uno timeout, in seconds
+DISPATCH: float = 0.1
+LEASE: float = 0.25
+LEASE_NS: int = round(LEASE * 1e9)
+# At 25 and 30 Hz these allow jitter but exclude a full missed period
+GAP_NS: dict[str, int] = {"uno": 65000000, "raw": 55000000, "filtered": 55000000}
+# Maximum relative shift of wall and steady clocks, one writer tick
+CLOCK_SHIFT: float = 0.05
+
+# The bridge input range is independent of the connected load. Require
+# enough ADC headroom to observe either tap driven continuously high.
+BRIDGE_V: tuple[float, float] = (5.5, 30.0)
+# Plausibility only. ATmega328P 1.0–1.2 V bandgap, 4.5–5.5 V reference.
+REFERENCE: tuple[float, float] = (1023 / 5.5, 1023 * 1.2 / 4.5)
+
+# Independent of the installed study. See station-electrical.md
+LIMITS: Row = {
+    "absolute_v": MAX_MOTOR_VOLTAGE,
+    "bridge_v": list(BRIDGE_V),
+    "reference_codes": list(REFERENCE),
+    "origin": "Station writer and MCU watchdog, Pololu 18v15, ATmega328P and installed divider scales. See station-electrical.md",
+    "tap_headroom": "Supply below both full-scale tap indications",
+    "protocol": "Forward only. Zero endpoints, 3 to 60 visits within 90 s of recorder coverage. Each dwell must exceed the lease",
+    "zero_v": ZERO,
+    "dispatch_s": DISPATCH,
+    "lease_s": LEASE,
+    "gap_ns": GAP_NS,
+    "clock_shift_s": CLOCK_SHIFT,
+    "supervision": "Same live neutral pad with B, sole writer, renewed local request, recorder and MCU watchdog",
+    "evidence": "22 timer words, 10 samples per tap, exact raw and filtered feeder pairs, signed A4 minus A3",
+}
+
+
+def duty(pwm: int) -> float:
+    """Return the center of the requested Float32 bin through the live path."""
+    v: float = center_mv(pwm) / 1000
+    if v > MAX_MOTOR_VOLTAGE or bridge_count(v) != pwm:
+        raise ValueError(f"Unsupported PWM {pwm}")
+    return v * MOTOR_DUTY_CYCLE_PER_VOLT
+
+
+def preview(request: Row, equipment: Row) -> Row:
+    """Validate a staged sequence. Additional stops can only restrict it."""
+    steps: list[list[int]] = request["steps"]
+    stops: Row = request["stops"]
+    # Reject missing, misspelled and nonphysical constraints before leasing.
+    required: set[str] = {
+        "rail_v",
+        "branch_a",
+        "branch_v",
+        "idle_rms_v",
+        "idle_after_s",
+        "supply_v",
+        "bandgap",
+        "reference_fraction",
+    }
+    if (
+        set(stops) != required
+        or not isinstance(request["topology"], str)
+        or any(
+            type(v) not in (float, int)
+            for k, v in stops.items()
+            if k not in ("supply_v", "bandgap")
+            and not (k == "idle_rms_v" and v is None)
+        )
+        or not request["basis"]
+        or not request["topology"]
+        or not 0 <= stops["idle_after_s"] < float("inf")
+        or not 0 < stops["reference_fraction"] < 1
+        or not 0 < stops["rail_v"] <= MAX_MOTOR_VOLTAGE
+        or not all(0 < stops[k] < float("inf") for k in ("branch_a", "branch_v"))
+        or (
+            stops["idle_rms_v"] is not None
+            and not 0 < stops["idle_rms_v"] <= stops["branch_v"]
+        )
+        or not all(
+            isinstance(stops[k], list)
+            and len(stops[k]) == 2
+            and all(type(v) in (int, float) for v in stops[k])
+            and 0 < stops[k][0] < stops[k][1] < float("inf")
+            for k in ("supply_v", "bandgap")
+        )
+    ):
+        raise ValueError("Invalid plan restrictions or provenance")
+    reasons: list[str] = []
+    if not isinstance(steps, list) or not 3 <= len(steps) <= 60:
+        raise ValueError("Expected 3 to 60 explicit [count, milliseconds] pairs")
+    commands: list[Row] = []
+    for step in steps:
+        if (
+            not isinstance(step, list)
+            or len(step) != 2
+            or any(type(n) is not int for n in step)
+        ):
+            raise ValueError("Counts and milliseconds must be integers")
+        p, ms = step
+        if (
+            not 0 <= p < 255
+            or not LEASE * 1000 < ms <= 90000
+            or (not p and ms <= stops["idle_after_s"] * 1000)
+        ):
+            reasons.append(f"Unsupported PWM or dwell {step}")
+            continue
+        try:
+            value: float = duty(p)
+        except ValueError as exc:
+            reasons.append(str(exc))
+            continue
+        commands.append({"pwm": p, "ms": ms, "duty": value, "target_mv": center_mv(p)})
+    if (
+        steps[0][0]
+        or steps[-1][0]
+        or any(a[0] == b[0] for a, b in zip(steps, steps[1:]))
+    ):
+        reasons.append("Begin and end at zero with distinct consecutive visits")
+    duration: float = sum(t for _, t in steps) / 1000
+    if duration > 90:
+        reasons.append("Plan exceeds recorder coverage")
+    cap: float = max((a["target_mv"] for a in commands), default=0) / 1000
+    if not cap:
+        reasons.append("Use observation for passive recording")
+    if not request["equipment"] or equipment.get("equipment") != request["equipment"]:
+        reasons.append("Wrong equipment")
+    for key in (
+        "cutoff",
+        "containment",
+        "takeover",
+        "max_volts",
+        "max_amps",
+        "seconds",
+        "exposure",
+        "max_a2_s",
+        "cooling",
+        "valid_until",
+        "loss_seconds",
+    ):
+        if equipment.get(key) is not None:
+            reasons.append(
+                f"Review installed restriction {key}={equipment[key]} before use"
+            )
+    return {
+        "request": request,
+        "topology": request["topology"],
+        "commands": commands,
+        "seconds": duration,
+        "positive_s": sum(ms for p, ms in steps if p) / 1000,
+        "rail_ceiling_v": stops["rail_v"],
+        "limits": LIMITS,
+        "equipment": equipment,
+        "issues": reasons,
+    }
+
+
+def check_branch(
+    index: int, reading: tuple[float, float, float, bool], stops: Row
+) -> None:
+    volts, amps, watts, ok = reading
+    channel: str = f"Feeder {index % 4} {'raw' if index >= 4 else 'filtered'}"
+    if not ok or not all(map(isfinite, reading[:3])) or min(volts, amps) < 0:
+        raise ValueError(f"{channel} alarm or invalid measurement {reading}")
+    if amps >= stops["branch_a"] or volts > stops["branch_v"]:
+        raise ValueError(
+            f"{channel} study stop {amps} A RMS, {volts} V RMS. Require < {stops['branch_a']} A and <= {stops['branch_v']} V"
+        )
+
+
+@dataclass
+class Evidence:
+    """Inspect every receipt. Only complete source times can renew authority."""
+
+    stops: Row
+    last: dict[str, int] = field(default_factory=dict)
+    unmatched: dict[int, str] = field(default_factory=dict)
+    rms: dict[str, tuple[float, float]] = field(default_factory=dict)
+    observed: int | None = None
+    initial_bandgap: int = 0
+    zero_ns: int = 0
+    confirmed: int = 0
+    prior: int = 0
+    target: int = 0
+    changed: int = 0
+
+    def request(self, pwm: int, ns: int) -> None:
+        self.prior, self.target = self.target, pwm
+        self.changed = ns
+        self.confirmed = self.zero_ns = 0
+
+    def check(self, rows: list[Row], now: int) -> None:
+        for r in rows:
+            k: str = r["kind"]
+            if k not in ("uno", "raw", "filtered"):
+                continue
+            t: int = r["ns"]
+            prev: int = self.last.get(k, 0)
+            if r["quality"] not in ("ok", "startup") or not 0 < t <= now or t <= prev:
+                raise ValueError(f"{k} invalid, duplicate or reordered {t}")
+            # A missing acquisition cannot be replaced by a more recent one
+            if prev and t - prev > GAP_NS[k]:
+                raise ValueError(f"{k} gap {t - prev} ns")
+            self.last[k] = t
+            if k == "uno":
+                self.rail(r)
+                continue
+            v: list[float] = r["values"]
+            for i in range(2):
+                check_branch(
+                    i + (4 if k == "raw" else 0),
+                    (v[i], v[i + 2], v[i + 4], True),
+                    self.stops,
+                )
+            self.rms[k] = (v[0], v[1])
+            if t in self.unmatched:
+                if self.unmatched.pop(t) == k:
+                    raise ValueError("Repeated meter branch")
+                self.last["pair"] = t
+            else:
+                self.unmatched[t] = k
+            if (
+                self.stops["idle_rms_v"] is not None
+                and not self.target
+                and (
+                    not self.prior
+                    or t - self.changed > self.stops["idle_after_s"] * 1e9
+                )
+                and max(v[:2]) > self.stops["idle_rms_v"]
+            ):
+                raise ValueError(f"{k} idle RMS conflicts with zero {v[:2]}")
+        if any(now - t >= LEASE_NS for t in self.unmatched):
+            raise ValueError("Missing matching meter report")
+
+    def fresh(self, now: int) -> None:
+        for key in ("uno", "pair"):
+            if not 0 <= now - self.last.get(key, -LEASE_NS) < LEASE_NS:
+                raise ValueError(f"Missing or expired {key}")
+        if self.changed and now - self.changed >= LEASE_NS and not self.confirmed:
+            raise ValueError("No Timer0 acknowledgment")
+
+    def rail(self, r: Row) -> None:
+        raw: tuple[int, ...] = r["snapshot"]
+        ns: int = r["ns"]
+        if (
+            len(raw) != 22
+            or raw[7] != 10
+            or raw[19] != 2
+            or ns != raw[0] * 10**9 + raw[1] * 1000
+            or not r.get("firmware_reported")
+            or max(raw[13], raw[17]) >= 1023
+            or r["omission_v"] is None
+            or not 0 <= r["omission_v"] < float("inf")
+            or not all(0 <= tap < float("inf") for tap in r["tap_v"])
+        ):
+            raise ValueError(f"Invalid ADC support {ns}")
+        supply: float | None = r["supply_v"]
+        typical: float | None = r.get("supply_typical_v")
+        if supply is None or typical is None or not 0 < typical < float("inf"):
+            raise ValueError(f"Missing A0 measurement support {ns}")
+        blue, green, scale = r["lsb_v"]
+        if (
+            not all(0 < v < float("inf") for v in (blue, green, scale))
+            or typical != raw[19] * scale
+            or not BRIDGE_V[0] <= supply <= BRIDGE_V[1]
+            or supply >= 1023 * min(blue, green, scale)
+            or not REFERENCE[0] <= raw[8] <= REFERENCE[1]
+        ):
+            raise ValueError(f"Supply, tap headroom or reference invalid at {ns}")
+        low, high = self.stops["supply_v"]
+        if not low <= supply <= high:
+            raise ValueError(
+                f"Study supply {supply} V at {ns}, typical ADC {typical} V"
+            )
+        low, high = self.stops["bandgap"]
+        self.initial_bandgap = self.initial_bandgap or raw[8]
+        if (
+            not low <= raw[8] <= high
+            or abs(raw[8] - self.initial_bandgap)
+            > self.initial_bandgap * self.stops["reference_fraction"]
+        ):
+            raise ValueError(
+                f"Bandgap scale {raw[8]} from {self.initial_bandgap} at {ns}"
+            )
+        if not -ZERO <= r["v"] <= min(MAX_MOTOR_VOLTAGE, self.stops["rail_v"]):
+            raise ValueError(f"Rail limit {r['v']} V at {ns}")
+        p: int = programmed(raw[9], raw[10])
+        if raw[9] & 0x1000 or p != r["pwm"]:
+            raise ValueError("Direction or timer disagreement")
+        self.observed = p
+        if p != self.target:
+            if p == self.prior and not self.confirmed and ns - self.changed < LEASE_NS:
+                return
+            raise ValueError(f"Unexpected Timer0 {p}, requested {self.target}")
+        if ns - (raw[5] // 2 + 588) * 1000 <= self.changed:
+            return
+        if not self.confirmed:
+            self.confirmed = ns
+        if p and ns - self.changed >= LEASE_NS:
+            # Unipolar mean and peak are bounded by the observed supply
+            if not ZERO < r["v"] <= r["supply_v"] or r["tap_v"][0] > ZERO:
+                raise ValueError("Signed output or inactive tap")
+        if p == 0 and abs(r["v"]) <= ZERO and max(r["tap_v"]) <= ZERO:
+            self.zero_ns = ns
+        elif ns - self.changed >= LEASE_NS and (not p or r["v"] <= ZERO):
+            raise ValueError("Missing signed response or withdrawal")
+        else:
+            self.zero_ns = 0
+
+
+@dataclass
+class Sequence:
+    """An explicit one-shot list. All times are local monotonic seconds."""
+
+    plan: Row
+    start: float
+    index: int = 0
+    previous: float = 0.0
+    issued: float = 0.0
+
+    def renew(self, sent: float, now: float) -> None:
+        if (
+            not self.issued < sent <= now
+            or now - sent >= DISPATCH
+            or (self.issued and sent - self.issued >= LEASE)
+        ):
+            raise ValueError("Stale client renewal")
+        self.issued = sent
+
+    def proposal(
+        self, now: float, evidence: Evidence
+    ) -> tuple[float | None, float] | None:
+        """Return a write or check-only tick with its deadline, or finish."""
+        if self.previous and not 0 <= now - self.previous < LEASE:
+            raise ValueError("Writer gap")
+        deadline: float = min(
+            self.issued + LEASE,
+            self.start + self.plan["seconds"] + DISPATCH,
+            now + DISPATCH,
+        )
+        if self.previous:
+            deadline = min(deadline, self.previous + LEASE)
+        if now >= deadline:
+            raise ValueError("Expired operation")
+        commands: list[Row] = self.plan["commands"]
+        step: Row = commands[self.index]
+        # Anchor the whole plan at one epoch. Boundaries never drift with ticks
+        due: float = (
+            self.start + sum(x["ms"] for x in commands[: self.index + 1]) / 1000
+        )
+        if now >= due:
+            if not evidence.confirmed or (not step["pwm"] and not evidence.zero_ns):
+                raise ValueError("No response to preceding setting")
+            if now - due >= DISPATCH:
+                raise ValueError("Missed visit boundary")
+            self.index += 1
+            if self.index == len(commands):
+                return None
+            step = commands[self.index]
+            deadline = min(deadline, due + DISPATCH)
+            due += step["ms"] / 1000
+        elif (
+            self.previous
+            # Reserve one dispatch interval on each side of the hold
+            and due - now <= LEASE - 2 * DISPATCH
+            and self.previous + LEASE > due + DISPATCH
+        ):
+            # A redundant renewal could cross the boundary. Check authority
+            # without writing when the last write covers the transition window
+            return None, deadline
+        return step["duty"], min(deadline, due)

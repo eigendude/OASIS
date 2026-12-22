@@ -1,0 +1,414 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""One local experiment at a time on Station's serialized input timer."""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+from typing import TextIO
+
+from oasis_control.measurement.support import Row
+from oasis_control.train.experiment import CLOCK_SHIFT
+from oasis_control.train.experiment import DISPATCH
+from oasis_control.train.experiment import LEASE
+from oasis_control.train.experiment import LEASE_NS
+from oasis_control.train.experiment import ZERO
+from oasis_control.train.experiment import Evidence
+from oasis_control.train.experiment import Sequence
+from oasis_control.train.experiment import check_branch
+from oasis_control.train.experiment import preview
+from oasis_drivers.audio.drain import Drain
+
+
+if TYPE_CHECKING:
+    from oasis_control.input.station_input import StationInput
+    from oasis_control.lego_models.station_manager import StationManager
+
+
+class Experiment:
+    def __init__(
+        self, root: Path, station: StationInput, manager: StationManager
+    ) -> None:
+        self.root: Path = root
+        self.station: StationInput = station
+        self.manager: StationManager = manager
+        self.active: Sequence | None = None
+        self.evidence: Evidence
+        # Invalidate outstanding previews after a stop, another session
+        # or a control service restart during recorder discovery
+        self.generation: int = time.monotonic_ns()
+        self.session: int = 0
+        self.until: float = 0
+        self.stopped: int = 0
+        self.reader: float = 0
+        self.missed: int = 0
+        self.result: Row = {}
+        self.trace: Drain[Row] | None = None
+        self.stream: TextIO | None = None
+        self.seq: int = 0
+        self.offset: float = 0
+        self.checks: list[tuple[int, tuple[float, float, float, bool]]] = []
+        self.latest: dict[str, Row] = {}
+        self.pairs: dict[int, dict[str, Row]] = {}
+        self.withdrawn: int = 0
+
+    def describe(self, msg: Row, state: Row) -> Row:
+        digest: str = msg["digest"]
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("Invalid plan digest")
+        path: Path = self.root / "plans" / (digest + ".json")
+        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o222:
+            raise ValueError("Need a staged read-only plan")
+        data: bytes = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("Changed plan")
+        plan: Row = preview(
+            json.loads(data),
+            json.loads((self.root / "equipment.json").read_text()),
+        )
+        plan["digest"] = digest
+        issues: list[str] = plan["issues"]
+        if (
+            self.trace
+            or state["manual_owner"]
+            or state["duty"]
+            or not state["supervisor"]
+            or state["estop"]
+            or not state["endpoint"]
+            or state["fault"]
+            or state["programmed"] != 0
+        ):
+            issues.append(
+                "Need idle supervised neutral, clear B and sole healthy writer"
+            )
+        try:
+            self.station.require_neutral()
+            e: Evidence = Evidence(plan["request"]["stops"])
+            now: int = time.time_ns()
+            for index, reading in self.checks:
+                check_branch(index, reading, e.stops)
+            e.check(list(self.latest.values()), now)
+            e.fresh(now)
+            if not e.zero_ns:
+                raise ValueError("Missing measured zero")
+        except (ValueError, RuntimeError) as error:
+            issues.append(str(error))
+        return plan
+
+    def begin(self, msg: Row, state: Row) -> None:
+        now: float = time.monotonic()
+        sid: int = msg["session"]
+        if (
+            self.trace
+            or type(sid) is not int
+            or not 0 < sid < 10**19
+            or not 0 <= now - msg["sent"] < DISPATCH
+        ):
+            raise ValueError("Busy or stale request")
+        path: Path = self.root / str(sid)
+        if not path.is_dir() or path.is_symlink():
+            raise ValueError("Missing private session")
+        plan: Row = {}
+        if msg["action"] == "run":
+            if (
+                msg.get("generation") != self.generation
+                or msg.get("supervisor") != state["supervisor"]
+            ):
+                raise ValueError("Preview cancelled or supervisor changed")
+            plan = self.describe(msg, state)
+            if (
+                plan["issues"]
+                or msg["clear"] != plan["topology"]
+                or plan != msg["plan"]
+            ):
+                raise ValueError(f"Plan or clearance rejected {plan['issues']}")
+        elif msg["action"] != "observe" or not 1 <= msg["seconds"] <= 90:
+            raise ValueError("Invalid observation")
+        self.reader = msg["reader"]
+        if not 0 <= now - self.reader < LEASE:
+            raise ValueError("Missing recorder")
+        if (path / "owner.jsonl").exists():
+            raise ValueError("Session already used")
+        self.generation += 1
+        self.session = sid
+        self.result = {"phase": "observe", "session": sid}
+        self.seq = self.stopped = self.withdrawn = 0
+        self.offset = time.time() - now
+        self.until = now + msg.get("seconds", 0)
+        self.stream = (path / "owner.jsonl").open("x")
+        self.trace = Drain(self.persist, 256).__enter__()
+        self.trace.offer(
+            {
+                "request": msg,
+                "plan": plan,
+                "wall_ns": time.time_ns(),
+                "clock": now,
+                "state": state,
+            }
+        )
+        if plan:
+            self.evidence = Evidence(plan["request"]["stops"])
+            self.missed = state["missed_batches"]
+            self.station.acquire()
+            self.active = Sequence(plan, now)
+            self.active.renew(msg["sent"], time.monotonic())
+            self.result.update(phase="run", pwm=0)
+
+    def persist(self, row: Row) -> None:
+        assert self.stream
+        self.stream.write(
+            json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n"
+        )
+
+    def end(self, reason: str, protect: bool = False) -> None:
+        if not self.trace or self.stopped:
+            return
+        powered: bool = self.active is not None or self.station.leased
+        self.active = None
+        self.station.release()
+        self.stopped = time.time_ns()
+        self.until = time.monotonic() + 1
+        self.result.update(
+            phase="withdrawal",
+            reason=reason,
+            pwm=0,
+            stop_ns=self.stopped,
+            protected=protect and powered,
+        )
+        if protect and powered:
+            self.station.protect()
+
+    def close(self) -> None:
+        self.end("process shutdown", True)
+        if self.trace and self.stream:
+            try:
+                self.trace.__exit__(None, None, None)
+            finally:
+                self.stream.close()
+                self.trace = None
+                self.stream = None
+
+    def tick(
+        self, msg: Row, state: Row, batch: Row, views: list[Row], start: float
+    ) -> Row:
+        m: StationManager = self.manager
+        rows: list[Row] = batch["rows"]
+        receipt: Row = {
+            "clock": start,
+            "wall_ns": time.time_ns(),
+            "measurements": batch,
+            "meters": list(m.meters),
+            "views": views,
+            "checks": list(m.branch_checks),
+            "reader": self.reader,
+            "client_reader": msg.get("reader"),
+            "raw_volts": list(m.raw_volts),
+            "client_sent": msg.get("sent"),
+            "clock_after_read": time.monotonic(),
+            "journal_peak": self.trace.peak if self.trace else None,
+            "state": state,
+        }
+        full: bool = any(
+            len(q) == q.maxlen
+            for q in (m.scans, m.meters, m.pairs, m.branch_checks, m.raw_volts)
+        )
+        volts: list[float] = list(m.raw_volts)
+        m.scans.clear()
+        m.meters.clear()
+        m.pairs.clear()
+        m.branch_checks.clear()
+        m.raw_volts.clear()
+        self.checks = receipt["checks"]
+        for row in rows:
+            key: str = row["kind"]
+            if key == "uno":
+                self.latest[key] = row
+            elif key in ("raw", "filtered"):
+                ns: int = row["ns"]
+                self.pairs.setdefault(ns, {})[key] = row
+                if len(self.pairs[ns]) == 2:
+                    self.latest.update(self.pairs[ns])
+                if len(self.pairs) > 8:
+                    del self.pairs[min(self.pairs)]
+        reply: Row = {"generation": self.generation}
+        action: str = msg.get("action", "")
+        if action == "stop":
+            self.generation += 1
+            if msg.get("failed"):
+                self.end("capture client failure", True)
+            else:
+                self.end("operator cancellation")
+        elif action == "preview":
+            reply["plan"] = self.describe(msg, state)
+        elif action in ("run", "observe"):
+            self.begin(msg, state)
+            # Inspect the acquisition queue too. A meter pair can straddle
+            # the boundary, so include any already received opposite half.
+            if self.active:
+                stamps: set[int] = {
+                    r["ns"] for r in rows if r["kind"] in ("raw", "filtered")
+                }
+                prefix: list[Row] = [
+                    other
+                    for stamp, halves in self.pairs.items()
+                    if stamp in stamps
+                    for other in halves.values()
+                    if other not in rows
+                ]
+                rows = prefix + rows
+                receipt["prior_halves"] = prefix
+        elif action not in ("", "status", "renew"):
+            raise ValueError("Unknown action")
+        if not self.trace:
+            return reply
+        now: float = time.monotonic()
+        if self.active and not self.station.leased:
+            self.end(
+                "B emergency stop" if self.station.estop else "controller cancellation"
+            )
+        if self.active:
+            try:
+                if action == "renew" and msg.get("session") == self.session:
+                    self.active.renew(msg["sent"], now)
+                    self.reader = msg["reader"]
+                if full or batch["overflow"]:
+                    raise ValueError("Feedback queue full")
+                if state["fault"] or state["missed_batches"] != self.missed:
+                    raise ValueError(state["fault"] or "Unmatched ADC or timer")
+                if not state["endpoint"] or not self.station.leased:
+                    raise ValueError("Lost exclusive Station authority")
+                if abs(time.time() - now - self.offset) > CLOCK_SHIFT:
+                    raise ValueError("Clock discontinuity")
+                if not 0 <= now - self.reader < LEASE:
+                    raise ValueError(f"Recorder age {now - self.reader} s")
+                if now - start >= DISPATCH:
+                    raise ValueError(f"Decision age {now - start} s")
+                for index, reading in self.checks:
+                    check_branch(index, reading, self.evidence.stops)
+                if any(not -ZERO <= v <= self.evidence.stops["rail_v"] for v in volts):
+                    raise ValueError("Unpaired rail limit")
+                self.evidence.check(rows, time.time_ns())
+                if action == "run":
+                    # Earlier samples can veto, but cannot authorize drive
+                    self.evidence.request(0, time.time_ns())
+                if not self.evidence.last.get("pair") or not self.evidence.last.get(
+                    "uno"
+                ):
+                    if now - self.active.start >= LEASE:
+                        raise ValueError("Missing initial feedback")
+                else:
+                    self.evidence.fresh(time.time_ns())
+                    prior: int = self.active.index
+                    command = self.active.proposal(now, self.evidence)
+                    if command is None:
+                        self.end("completed")
+                        self.evidence.request(0, self.stopped)
+                    else:
+                        value, deadline = command
+                        p: int = self.active.plan["commands"][self.active.index]["pwm"]
+                        if (
+                            p
+                            and prior != self.active.index
+                            and not self.evidence.target
+                            and self.evidence.zero_ns <= self.evidence.changed
+                        ):
+                            raise ValueError("Need post-acquisition zero")
+                        deadline = min(
+                            deadline,
+                            start + DISPATCH,
+                            self.reader + LEASE,
+                            now
+                            + LEASE
+                            - (
+                                time.time_ns()
+                                - min(self.evidence.last[k] for k in ("uno", "pair"))
+                            )
+                            / 1e9,
+                        )
+                        if value is None:
+                            self.station.check_lease(deadline)
+                            receipt.update(check_only=True, deadline=deadline)
+                        else:
+                            receipt.update(issue_ns=time.time_ns(), deadline=deadline)
+                            self.active.previous = self.station.dispatch(
+                                value, deadline
+                            )
+                            sent: int = time.time_ns()
+                            if prior != self.active.index:
+                                self.evidence.request(p, sent)
+                            self.result.update(
+                                pwm=p,
+                                index=self.active.index,
+                                sent_ns=sent,
+                                confirmed_ns=self.evidence.confirmed,
+                            )
+            except (RuntimeError, ValueError) as error:
+                self.end(str(error), True)
+        elif self.stopped and self.result["reason"] == "completed":
+            # Continue checking feedback during the final zero recording
+            try:
+                if (
+                    full
+                    or batch["overflow"]
+                    or state["fault"]
+                    or state["missed_batches"] != self.missed
+                ):
+                    raise ValueError("Lost feedback during withdrawal")
+                for index, reading in self.checks:
+                    check_branch(index, reading, self.evidence.stops)
+                self.evidence.check(rows, time.time_ns())
+                self.evidence.fresh(time.time_ns())
+            except ValueError as error:
+                self.result.update(reason=str(error), protected=True)
+                self.station.protect()
+        elif not self.stopped and now >= self.until:
+            self.end("observed")
+        if self.stopped:
+            for row in rows:
+                if row["kind"] == "uno" and row["ns"] > self.stopped + 50000000:
+                    self.withdrawn = (
+                        row["ns"]
+                        if row["pwm"] == 0
+                        and max(row["tap_v"]) <= ZERO
+                        and row.get("firmware_reported")
+                        else 0
+                    )
+            if now >= self.until:
+                valid: bool = bool(
+                    self.withdrawn
+                    and 0 <= time.time_ns() - self.withdrawn < LEASE_NS
+                    and state["programmed"] == 0
+                    and not state["duty"]
+                    and not state["autonomous"]
+                    and not state["fault"]
+                    and state["endpoint"]
+                    and (
+                        self.result["reason"] != "completed"
+                        or self.evidence.zero_ns == self.withdrawn
+                    )
+                )
+                self.result.update(
+                    phase="idle", zero_ns=self.withdrawn if valid else None
+                )
+        receipt.update(seq=self.seq, result=self.result.copy(), done=time.monotonic())
+        self.seq += 1
+        try:
+            self.trace.offer(receipt)
+        except BaseException:
+            self.end("journal failure", True)
+            self.close()
+            raise
+        if self.stopped and now >= self.until:
+            self.close()
+        return reply

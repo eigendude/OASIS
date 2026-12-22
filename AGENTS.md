@@ -89,3 +89,27 @@
   copies. Consumers decide adequacy for each operation. Inconclusive
   evidence cannot grant authority or override a trip. See
   [Station measurement contracts](docs/station-measurements.md).
+
+## Hardware experiments and research
+
+- Keep reusable capabilities in OASIS. These include drivers, installation
+  descriptions, calibration, measurement and synchronization, ROS interfaces,
+  recording and playback, ordinary operation and displays, bounded execution,
+  ownership, cancellation, supervision, stops, watchdogs, protection, service
+  health, deployment, rollback and contract tests. Compute uncertainty at the
+  first layer with sufficient evidence and carry it through every interface.
+- Keep each investigation in its research workspace. For Train, use
+  `~/Datasets/Train` for hypotheses, trajectories, operating points, restrictions,
+  acceptance criteria, acquisition orchestration, experimental controllers,
+  candidate estimators and fits, equipment snapshots, recordings, journals,
+  analyses, reproduction tools, visualizations and conclusions. Archive the
+  exact research inputs and source with the evidence.
+- Give each restriction an owner, scope, purpose, units and provenance.
+  Historical observations and empirical ranges alone establish no equipment
+  limit. Keep study sequences, populations and acceptance goals out of
+  production. Promote reusable algorithms only after validation and review.
+  Justify each research-derived constant retained in permanent code.
+- OASIS must work without the research workspace. Installing instrumentation
+  must preserve ordinary control while the experimental writer is idle.
+  Research inputs cannot grant hardware authority or relax independently
+  enforced equipment protection.
