@@ -9,6 +9,7 @@
 ################################################################################
 
 """Local, passive Station optical observer and bounded trace sink."""
+
 from __future__ import annotations
 
 import json
@@ -42,8 +43,10 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     """Decode only complete self-contained pictures outside the writer."""
     from oasis_drivers.ros.discovery import use_local_discovery
 
-    if os.nice(0) < 0:
-        os.nice(-os.nice(0))
+    # Stay below the writer, bridge and meter, ahead of background builds.
+    priority: int = os.nice(0)
+    if priority < -4:
+        os.nice(-4 - priority)
     use_local_discovery()
     import rclpy
     from rclpy.experimental.events_executor import EventsExecutor
@@ -54,7 +57,10 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     node: Any = rclpy.create_node(
         "station_optical", enable_rosout=False, start_parameter_services=False
     )
-    qos: Any = QoSProfile(depth=8, reliability=ReliabilityPolicy.BEST_EFFORT)
+    # Only this intra-only control view can discard obsolete frames.
+    # Preserve the source stamp and sequence for gap and freshness checks.
+    # The independent native recorder still needs every exposure.
+    qos: Any = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
     callbacks: int = 0
 
     def emit(
