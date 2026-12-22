@@ -396,6 +396,12 @@ def test_supervisor_can_stop_kid_driver_and_driver_must_neutralize() -> None:
     station._on_peripheral_input(stop)
     assert station.estop
     station._on_peripheral_input(_input_message([_button("b")]))
+    station._on_peripheral_input(supervisor(False))
+    # The driver had a deflected stick after the trip. Neither that
+    # report nor a neutral from another pad can authorize a clear.
+    assert station.estop
+    station._on_peripheral_input(_input_message([_button("b", False)]))
+    station._on_peripheral_input(_input_message([_button("b")]))
     assert not station.estop
     station._on_peripheral_input(supervisor(False))
     station._on_peripheral_input(_input_message(sticks=[_stick("leftstick", 1.0)]))
