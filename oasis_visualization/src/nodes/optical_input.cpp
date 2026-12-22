@@ -1,0 +1,291 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#include "optical_input.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+namespace oasis_visualization
+{
+using namespace OASIS::TRAIN;
+using namespace std::chrono_literals;
+
+OpticalInput::OpticalInput(rclcpp::Node& node,
+                           const Scene& scene,
+                           uint8_t source,
+                           const cv::Mat& reference)
+  : m_node(node), m_scene(scene), m_source(source), m_vision(scene, reference)
+{
+  const char* info = source == 1   ? "station/image_raw/h264/camera_info"
+                     : source == 2 ? "hallway/hd/camera_info"
+                     : source == 4 ? "falcon/hd/camera_info"
+                                   : "hallway/qhd/depth_camera_info";
+  m_cal = node.create_subscription<Info>("/oasis/" + std::string(info), rclcpp::QoS(20),
+                                         [this](Info::ConstSharedPtr m)
+                                         {
+                                           std::lock_guard lock(m_mutex);
+                                           m_info.emplace(
+                                               rclcpp::Time(m->header.stamp).nanoseconds(), m);
+                                           if (m_info.size() > 96)
+                                             m_info.erase(m_info.begin());
+                                           m_wake.notify_one();
+                                         });
+  if (source == 1)
+    m_video = node.create_subscription<Image>(
+        "/oasis/station/sd/image_raw", rclcpp::QoS(4),
+        [this](Image::ConstSharedPtr m)
+        {
+          if (m->width != 640 || m->height != 480 || m->encoding != "bgr8" || m->step < 1920 ||
+              m->data.size() != 480ULL * m->step)
+            return;
+          Push(m->header,
+               [m]()
+               {
+                 cv::Mat out;
+                 cv::cvtColor(
+                     cv::Mat(480, 640, CV_8UC3, const_cast<uchar*>(m->data.data()), m->step), out,
+                     cv::COLOR_BGR2GRAY);
+                 return out;
+               });
+        });
+  else if (source == 8)
+    m_video = node.create_subscription<Depth>(
+        "/oasis/hallway/qhd/image_depth_rect/compressedDepth", rclcpp::QoS(4),
+        [this](Depth::ConstSharedPtr m)
+        {
+          // compressedDepth prepends a 12 byte configuration block to 16UC1 PNG
+          if (!m->format.starts_with("16UC1; compressedDepth png") || m->data.size() < 36 ||
+              m->data.size() > 2000000)
+            return;
+          Push(m->header,
+               [m]()
+               {
+                 cv::Mat z = cv::imdecode(cv::Mat(1, m->data.size() - 12, CV_8U,
+                                                  const_cast<uchar*>(m->data.data() + 12)),
+                                          cv::IMREAD_UNCHANGED);
+                 return z.type() == CV_16UC1 && z.size() == cv::Size(960, 540) ? z : cv::Mat{};
+               });
+        });
+  else
+    m_video = node.create_subscription<Packet>(
+        source == 2 ? "/oasis/hallway/hd/image_color/h265" : "/oasis/vision/falcon/h264",
+        rclcpp::QoS(8),
+        [this](Packet::ConstSharedPtr m)
+        {
+          if (!m->encoding.starts_with(m_source == 2 ? "hevc" : "h264") || m->width != 1920 ||
+              m->height != 1080)
+            return;
+          Push(m->header,
+               [this, m]()
+               {
+                 auto frame = m_decoder.Read(m->data, m->flags & 1, m_source == 2,
+                                             rclcpp::Time(m->header.stamp).nanoseconds());
+                 if (!frame.empty())
+                   RCLCPP_INFO_ONCE(m_node.get_logger(), "Optical VAAPI NV12 range %d",
+                                    m_decoder.Range());
+                 return frame;
+               });
+        });
+  m_thread = std::thread(&OpticalInput::Run, this);
+}
+OpticalInput::~OpticalInput()
+{
+  {
+    std::lock_guard lock(m_mutex);
+    m_stop = true;
+  }
+  m_wake.notify_one();
+  m_thread.join();
+}
+void OpticalInput::Clear()
+{
+  std::lock_guard lock(m_mutex);
+  ++m_generation;
+  m_info.clear();
+  m_pose.clear();
+  m_complete.clear();
+  m_pending.clear();
+  m_queue.clear();
+  m_reset = true;
+  m_last = 0;
+}
+void OpticalInput::Pose(Camera::ConstSharedPtr m)
+{
+  std::lock_guard lock(m_mutex);
+  m_pose.emplace(rclcpp::Time(m->header.stamp).nanoseconds(), m);
+  if (m_pose.size() > 96)
+    m_pose.erase(m_pose.begin());
+  m_wake.notify_one();
+}
+std::deque<OpticalEvent> OpticalInput::Drain()
+{
+  std::deque<Event> events;
+  std::lock_guard lock(m_mutex);
+  events.swap(m_complete);
+  return events;
+}
+void OpticalInput::Push(const std_msgs::msg::Header& header, std::function<cv::Mat()> read)
+{
+  const int64_t ns = rclcpp::Time(header.stamp).nanoseconds(), now = m_node.now().nanoseconds();
+  if (ns <= 0 || ns > now + 50000000 || now - ns > 3000000000LL)
+    return;
+  std::lock_guard lock(m_mutex);
+  // Never feed an old or duplicate access unit to a live decoder
+  if ((m_source == 2 || m_source == 4) && ns <= m_last)
+    return;
+  m_last = ns;
+  if (m_queue.size() >= 8)
+  {
+    m_queue.clear();
+    m_reset = true;
+    RCLCPP_WARN(m_node.get_logger(), "Optical queue overflow %d", m_source);
+  }
+  Job job;
+  job.event.ns = ns;
+  job.event.receipt = now;
+  job.event.source = m_source;
+  job.frame = header.frame_id;
+  job.read = std::move(read);
+  job.generation = m_generation;
+  m_queue.push_back(std::move(job));
+  m_wake.notify_one();
+}
+bool OpticalInput::Ready(Job& job, Lens& lens)
+{
+  const auto ns = job.event.ns;
+  auto cal = m_info.find(ns);
+  if (cal == m_info.end())
+    return false;
+  const auto& info = *cal->second;
+  const char* frame = m_source == 1   ? "camera"
+                      : m_source == 4 ? "camera_link"
+                                      : "kinect2_rgb_optical_frame";
+  if (job.frame != frame || info.header.frame_id != frame ||
+      info.width != unsigned(job.pixels.cols) ||
+      info.height != (m_source == 1   ? 480U
+                      : m_source == 8 ? 540U
+                                      : 1080U) ||
+      (m_source == 4 ? (info.distortion_model != "equidistant" || info.d.size() != 4)
+                     : (info.distortion_model != "plumb_bob" || info.d.size() != 5)))
+    return false;
+  lens.k = cv::Matx33d(info.k.data());
+  lens.fisheye = m_source == 4;
+  std::copy(info.d.begin(), info.d.end(), lens.d.val);
+  if (!cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) < 100 ||
+      lens.k(1, 1) < 100)
+    return false;
+  if (m_source == 1)
+  {
+    if (cv::norm(lens.k - m_scene.stationK) > .1 ||
+        cv::norm(cv::Mat(lens.d).reshape(1, 1), m_scene.stationD) > .0001)
+      return false;
+    lens.optical = m_scene.station.inv() * m_scene.world;
+    lens.covariance = cv::Matx<double, 6, 6>(StaticScene(m_scene).station.covariance.data());
+    return true;
+  }
+  auto it = m_pose.upper_bound(ns);
+  if (it == m_pose.begin())
+    return false;
+  --it;
+  // Independent Kinect waits. Depth may hold the last confirmed fixed
+  // mount for one color interval plus one lost frame.
+  if (ns - it->first > (m_source == 8 ? 135000000 : 0))
+    return false;
+  const auto& pose = it->second->pose;
+  lens.optical = Transform(pose).inv() * m_scene.world;
+  lens.covariance = cv::Matx<double, 6, 6>(pose.covariance.data());
+  if (!cv::checkRange(lens.optical.matrix) || !cv::checkRange(lens.covariance))
+    return false;
+  for (int i = 0; i < 6; i++)
+    if (lens.covariance(i, i) <= 0)
+      return false;
+  return true;
+}
+void OpticalInput::Run()
+{
+  bool announced = false;
+  std::unique_lock lock(m_mutex);
+  while (!m_stop)
+  {
+    if (m_reset)
+    {
+      m_reset = false;
+      m_decoder.Reset();
+    }
+    if (!m_queue.empty())
+    {
+      Job job = std::move(m_queue.front());
+      m_queue.pop_front();
+      lock.unlock();
+      try
+      {
+        job.pixels = job.read();
+      }
+      catch (const std::exception& ex)
+      {
+        RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
+                             "Optical decode %d: %s", m_source, ex.what());
+      }
+      job.event.decoded = m_node.now().nanoseconds();
+      job.read = {};
+      lock.lock();
+      if (!job.pixels.empty() && job.generation == m_generation)
+        m_pending.emplace(job.event.ns, std::move(job));
+    }
+    const auto now = m_node.now().nanoseconds();
+    // At 15 Hz up to 45 pending HD frames, each 3.11 MB. Never let one
+    // missing registration block later frames or the other workers.
+    while (!m_pending.empty() &&
+           (m_pending.size() > 48 || now - m_pending.begin()->first > 3000000000LL))
+      m_pending.erase(m_pending.begin());
+    Lens lens;
+    auto it = std::find_if(m_pending.begin(), m_pending.end(),
+                           [&](auto& item) { return Ready(item.second, lens); });
+    if (it == m_pending.end())
+    {
+      if (m_queue.empty())
+        m_wake.wait_for(lock, 20ms);
+      continue;
+    }
+    Job job = std::move(it->second);
+    m_pending.erase(it);
+    job.event.ready = m_node.now().nanoseconds();
+    job.event.backlog = m_queue.size() + m_pending.size();
+    lock.unlock();
+    try
+    {
+      if (!announced)
+      {
+        RCLCPP_INFO(m_node.get_logger(), "Optical source=%d frame=%s width=%d VAAPI=%d range=%d",
+                    m_source, job.frame.c_str(), job.pixels.cols, m_source == 2 || m_source == 4,
+                    m_decoder.Range());
+        announced = true;
+      }
+      m_vision.Measure(job.event, lens, job.pixels);
+    }
+    catch (const std::exception& ex)
+    {
+      job.event.count = 0;
+      RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Optical measure %d: %s",
+                           m_source, ex.what());
+    }
+    job.event.done = m_node.now().nanoseconds();
+    lock.lock();
+    if (job.generation == m_generation)
+    {
+      if (m_complete.size() >= 64)
+        m_complete.pop_front();
+      m_complete.push_back(std::move(job.event));
+    }
+  }
+}
+} // namespace oasis_visualization

@@ -16,6 +16,9 @@
   <depend>apriltag</depend>
   <depend>apriltag_msgs</depend>
   <depend>image_transport</depend>
+  <depend>ffmpeg_image_transport_msgs</depend>
+  <depend>ffmpeg-dev</depend>
+  <build_depend>pkg-config</build_depend>
   <exec_depend>ffmpeg_image_transport</exec_depend>
   <depend>oasis_msgs</depend>
   <depend>libopencv-dev</depend>

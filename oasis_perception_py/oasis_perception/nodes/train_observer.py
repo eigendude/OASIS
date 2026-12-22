@@ -99,6 +99,27 @@ class TrainObserver(Node):
             self.create_subscription(
                 DiagnosticArray, "/diagnostics", self.settings, qos_profile_sensor_data
             )
+        self.tags: dict[int, AprilTagDetectionArray] = {}
+        self.info: dict[int, CameraInfo] = {}
+        self.registered: dict[int, View] = {}
+        self.last_camera: int = 0
+        self.create_subscription(
+            CameraInfo,
+            "image_rect_full/camera_info",
+            self.receive("falcon", self.registration_input),
+            qos_profile_sensor_data,
+        )
+        self.create_subscription(
+            AprilTagDetectionArray,
+            "apriltags_full",
+            self.receive("falcon", self.registration_input),
+            qos_profile_sensor_data,
+        )
+        self.cameras = self.create_publisher(
+            PoseWithCovarianceStamped, "/oasis/falcon/optical_pose", 5
+        )
+        if self.declare_parameter("registration_only", False).value:
+            return
         independent: bool = self.declare_parameter("independent_bridge", False).value
         self.gate: Consensus = Consensus(self.track, conservative=independent)
         self.continuity: Continuity = Continuity(self.track)
@@ -109,10 +130,6 @@ class TrainObserver(Node):
             name: Flow(self.track) for name in ("station", "hallway", "falcon")
         }
         self.images: deque[Image] = deque(maxlen=8)
-        self.tags: dict[int, AprilTagDetectionArray] = {}
-        self.info: dict[int, CameraInfo] = {}
-        self.registered: dict[int, View] = {}
-        self.last_camera: int = 0
         self.last: int = 0
         self.hallway: dict[int, PoseWithCovarianceStamped] = {}
         self.create_subscription(
@@ -141,18 +158,6 @@ class TrainObserver(Node):
                 QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE),
             )
         self.create_subscription(
-            CameraInfo,
-            "image_rect_full/camera_info",
-            self.receive("falcon", self.registration_input),
-            qos_profile_sensor_data,
-        )
-        self.create_subscription(
-            AprilTagDetectionArray,
-            "apriltags_full",
-            self.receive("falcon", self.registration_input),
-            qos_profile_sensor_data,
-        )
-        self.create_subscription(
             Image,
             "image_rect_full",
             self.receive("falcon", self.enqueue),
@@ -160,9 +165,6 @@ class TrainObserver(Node):
         )
         self.observations = self.create_publisher(
             BoxcarEstimate, "/oasis/boxcar/observation", 5
-        )
-        self.cameras = self.create_publisher(
-            PoseWithCovarianceStamped, "/oasis/falcon/optical_pose", 5
         )
         self.create_timer(0.01, self.present)
 
