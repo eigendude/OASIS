@@ -1,0 +1,16 @@
+--- a/rmw_fastrtps_shared_cpp/src/participant.cpp
++++ b/rmw_fastrtps_shared_cpp/src/participant.cpp
+@@ -211,6 +211,13 @@
+         eprosima::fastdds::rtps::Locator_t default_unicast_locator;
+         domainParticipantQos.wire_protocol()
+         .builtin.metatrafficUnicastLocatorList.push_back(default_unicast_locator);
++        // Keep an explicit transport set intact. Appending a default UDPv4
++        // transport would bypass XML interface and netmask restrictions.
++        if (!domainParticipantQos.transport().use_builtin_transports &&
++          !domainParticipantQos.transport().user_transports.empty())
++        {
++          break;
++        }
+         // Disable built-in transports, since we are configuring our own.
+         domainParticipantQos.transport().use_builtin_transports = false;
+         // Add a shared memory transport

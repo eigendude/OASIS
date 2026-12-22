@@ -224,6 +224,10 @@ PY
 # Use the fetched branch tip even when the local branch is behind
 git -C "${IMAGE_COMMON_SOURCE_DIRECTORY}" checkout --detach "origin/${IMAGE_COMMON_BRANCH}"
 
+# LOCALHOST must not append an unrestricted UDP transport to an explicit set
+git -C "${ROS2_SOURCE_DIRECTORY}/ros2/rmw_fastrtps" apply \
+  "${CONFIG_DIRECTORY}/rmw_fastrtps/0001-Respect-explicit-transports-for-localhost.patch"
+
 # Allow camera publishers to supply their native JPEG alongside lazy raw pixels
 git -C "${IMAGE_COMMON_SOURCE_DIRECTORY}" apply \
   "${CONFIG_DIRECTORY}/image_common/0001-PR-480-Allow-camera-supplied-JPEG-frames.patch"
