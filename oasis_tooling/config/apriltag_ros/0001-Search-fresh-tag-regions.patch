@@ -1,0 +1,183 @@
+--- a/src/AprilTagNode.cpp
++++ b/src/AprilTagNode.cpp
+@@ -15,6 +15,7 @@
+ #include <tf2_ros/transform_broadcaster.hpp>
+ 
+ // apriltag
++#include "LocalSearch.hpp"
+ #include "tag_functions.hpp"
+ #include <apriltag.h>
+ 
+@@ -95,6 +96,8 @@
+ 
+     // parameter
+     std::mutex mutex;
++    LocalSearch search;
++    bool local_search = false;
+     double tag_edge_size;
+     std::atomic<int> max_hamming;
+     std::atomic<bool> profile;
+@@ -166,6 +169,8 @@
+         }
+     }
+ 
++    local_search = declare_parameter("detector.local_search", false, descr("Use previous tag regions", true));
++
+     // detector parameters in "detector" namespace
+     declare_parameter("detector.threads", td->nthreads, descr("number of threads"));
+     declare_parameter("detector.decimate", td->quad_decimate, descr("decimate resolution for quad detection"));
+@@ -225,12 +230,14 @@
+     // convert to 8bit monochrome image
+     const cv::Mat img_uint8 = cv_bridge::toCvShare(msg_img, "mono8")->image;
+ 
+-    image_u8_t im{img_uint8.cols, img_uint8.rows, img_uint8.cols, img_uint8.data};
++    image_u8_t im{img_uint8.cols, img_uint8.rows, static_cast<int>(img_uint8.step), img_uint8.data};
+ 
+     // detect tags
+-    mutex.lock();
+-    zarray_t* detections = apriltag_detector_detect(td, &im);
+-    mutex.unlock();
++    zarray_t* detections;
++    {
++        std::lock_guard<std::mutex> guard(mutex);
++        detections = local_search ? search.detect(td, im, rclcpp::Time(msg_img->header.stamp).nanoseconds(), max_hamming.load()) : apriltag_detector_detect(td, &im);
++    }
+ 
+     if(profile)
+         timeprofile_display(td->tp);
+--- /dev/null
++++ b/src/LocalSearch.hpp
+@@ -0,0 +1,133 @@
++/*
++ *  Copyright (C) 2026 Garrett Brown
++ *  This file is part of OASIS - https://github.com/eigendude/OASIS
++ *
++ *  SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <map>
++#include <vector>
++
++#include <apriltag.h>
++
++// Keep only search windows. Every returned detection is decoded in this image.
++class LocalSearch {
++    struct Window
++    {
++        int x, y, width, height;
++        double cx, cy, margin;
++    };
++    std::map<int, Window> windows;
++    int remaining = 0;
++    int width = 0, height = 0;
++    int64_t previous = 0;
++    std::vector<unsigned char> pixels;
++
++    static void translate(apriltag_detection_t& d, const Window& w)
++    {
++        d.c[0] += w.x;
++        d.c[1] += w.y;
++        for(auto& p : d.p) {
++            p[0] += w.x;
++            p[1] += w.y;
++        }
++        // Left multiply the projective transform by the image translation
++        for(int j = 0; j < 3; ++j) {
++            MATD_EL(d.H, 0, j) += w.x * MATD_EL(d.H, 2, j);
++            MATD_EL(d.H, 1, j) += w.y * MATD_EL(d.H, 2, j);
++        }
++    }
++
++    apriltag_detection_t* find(
++        apriltag_detector_t* td, const image_u8_t& image, int id, const Window& w, int maxHamming)
++    {
++        // The detector may filter its input. Never alter an overlapping window
++        pixels.resize(w.width * w.height);
++        for(int row = 0; row < w.height; ++row)
++            std::copy_n(image.buf + (w.y + row) * image.stride + w.x, w.width,
++                        pixels.data() + row * w.width);
++        image_u8_t roi{w.width, w.height, w.width, pixels.data()};
++        zarray_t* found = apriltag_detector_detect(td, &roi);
++        apriltag_detection_t* match = nullptr;
++        int count = 0;
++        for(int i = 0; i < zarray_size(found); ++i) {
++            apriltag_detection_t* d;
++            zarray_get(found, i, &d);
++            if(d->id != id)
++                continue;
++            ++count;
++            translate(*d, w);
++            // Leave half the search margin for corners, edge refinement and motion
++            if(d->hamming <= maxHamming && std::hypot(d->c[0] - w.cx, d->c[1] - w.cy) < w.margin / 2)
++                match = d;
++        }
++        if(count != 1)
++            match = nullptr;
++        for(int i = 0; i < zarray_size(found); ++i) {
++            apriltag_detection_t* d;
++            zarray_get(found, i, &d);
++            if(d != match)
++                apriltag_detection_destroy(d);
++        }
++        zarray_destroy(found);
++        return match;
++    }
++
++public:
++    zarray_t* detect(apriltag_detector_t* td, image_u8_t& image, int64_t ns, int maxHamming)
++    {
++        // Require increasing exposures within the camera freshness interval
++        bool local = remaining > 0 && ns > previous && ns - previous < 250000000 &&
++                     image.width == width && image.height == height;
++        previous = ns;
++        width = image.width;
++        height = image.height;
++        zarray_t* hits = nullptr;
++        if(local) {
++            --remaining;
++            hits = zarray_create(sizeof(apriltag_detection_t*));
++            for(const auto& it : windows) {
++                auto* d = find(td, image, it.first, it.second, maxHamming);
++                if(!d) {
++                    apriltag_detections_destroy(hits);
++                    hits = nullptr;
++                    break;
++                }
++                zarray_add(hits, &d);
++            }
++        }
++        // Full acquisition at least every tenth frame, immediately on any miss
++        if(!hits) {
++            hits = apriltag_detector_detect(td, &image);
++            remaining = 9;
++        }
++        windows.clear();
++        for(int i = 0; i < zarray_size(hits); ++i) {
++            apriltag_detection_t* d;
++            zarray_get(hits, i, &d);
++            if(d->hamming > maxHamming || windows.count(d->id)) {
++                remaining = 0;
++                break;
++            }
++            double radius = 0;
++            for(const auto& p : d->p)
++                radius = std::max(radius, std::max(std::abs(p[0] - d->c[0]), std::abs(p[1] - d->c[1])));
++            // Expand by a half tag at minimum. Use the validated 48 px margin
++            // for smaller prints on the full-resolution rectified grid
++            double margin = std::max(48., radius);
++            int x = std::max(0, int(d->c[0] - radius - margin));
++            int y = std::max(0, int(d->c[1] - radius - margin));
++            int right = std::min(width, int(std::ceil(d->c[0] + radius + margin)));
++            int bottom = std::min(height, int(std::ceil(d->c[1] + radius + margin)));
++            windows[d->id] = {x, y, right - x, bottom - y, d->c[0], d->c[1], margin};
++        }
++        // One tag can be outside the three-landmark registration set.
++        if(windows.size() < 4 || windows.size() > 10)
++            remaining = 0;
++        return hits;
++    }
++};
