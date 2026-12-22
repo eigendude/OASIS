@@ -20,9 +20,11 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
 from threading import Thread
@@ -31,7 +33,6 @@ from typing import Any
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import MAX_SECONDS
-from oasis_drivers.cli.record_microphone import record
 
 
 Row = dict[str, Any]
@@ -54,15 +55,19 @@ def capture_directory(root: Path) -> Path:
 
 
 def send(root: Path, request: Row) -> Row:
-    with tempfile.TemporaryDirectory(dir=capture_directory(root)) as tmp, socket.socket(
-        socket.AF_UNIX, socket.SOCK_DGRAM
-    ) as s:
-        s.bind(tmp + "/r")
+    with ExitStack() as stack, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        if sys.platform == "linux":
+            # Linux autobind gives every exchange an independent reply address
+            s.bind("")
+        else:
+            tmp: str = stack.enter_context(
+                tempfile.TemporaryDirectory(dir=capture_directory(root))
+            )
+            s.bind(tmp + "/r")
         s.settimeout(1)
+        s.connect(str(root / "control.sock"))
         request["sent"] = time.monotonic()
-        s.sendto(
-            json.dumps(request, allow_nan=False).encode(), str(root / "control.sock")
-        )
+        s.send(json.dumps(request, allow_nan=False).encode())
         result: Row = json.loads(s.recv(65536))
         if result.get("error"):
             raise RuntimeError(result["error"])
@@ -110,6 +115,8 @@ def capture(
     decide: Callable[[Row, int], Row] | None = None,
     attend: Callable[[], None] | None = None,
 ) -> None:
+    from oasis_drivers.cli.record_microphone import record
+
     duration: int = math.ceil(
         msg["plan"]["seconds"] if msg["action"] == "run" else msg["seconds"]
     )
