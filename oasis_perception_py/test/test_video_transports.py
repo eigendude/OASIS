@@ -58,7 +58,16 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
     ) == (stream == "h264")
     if stream != "compressed":
         codec: str = "hevc" if stream == "h265" else "h264"
-        assert params[f"falcon.image_raw.{stream}.decoders.{codec}"] == f"{codec}_cuvid"
+        if stream == "h264":
+            assert params["falcon.image_raw.h264.decoders.h264"] == "h264"
+            assert params["falcon.image_raw.h264.decoder_av_options"] == (
+                "hwaccel:cuda,threads:1,flags:+low_delay"
+            )
+        else:
+            assert (
+                params[f"falcon.image_raw.{stream}.decoders.{codec}"]
+                == f"{codec}_cuvid"
+            )
 
     assert len(requests) == 20
     tracker: Any = requests[-1]
