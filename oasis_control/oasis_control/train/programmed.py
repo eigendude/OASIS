@@ -159,6 +159,13 @@ class RailJoin:
                 (c.blue, c.green, c.supply),
                 uncertainty.influence_v(raw[7]),
             )
+            self.support.update(
+                snapshot=raw,
+                firmware_reported=uncertainty.firmware_reported,
+                supply_typical_v=uncertainty.supply_typical_v,
+                rail_typical_v=uncertainty.rail_typical_v,
+                tap_v=(raw[11] * c.blue / raw[7], raw[15] * c.green / raw[7]),
+            )
             # The joint row uses the same paired epochs and gap policy.
             # Preserve independent rail support on missing supply
             sd = self.scatter.update(stamp / 1e9, setting, (differential,))

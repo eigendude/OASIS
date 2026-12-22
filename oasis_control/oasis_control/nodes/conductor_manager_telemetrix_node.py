@@ -12,6 +12,8 @@
 # Manager for a model LEGO train station
 #
 
+import os
+from pathlib import Path
 from typing import Optional
 
 import rclpy.node
@@ -33,6 +35,7 @@ from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.managers.sampling_manager import SamplingManager
 from oasis_control.managers.wol_manager import WolManager
 from oasis_control.mcu.mcu_memory_manager import McuMemoryManager
+from oasis_control.nodes.station_service import StationService
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
 from oasis_drivers.hardware.hosts import STATION_MOTOR_PWM_PIN
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
@@ -162,10 +165,18 @@ class ConductorManagerNode(rclpy.node.Node):
             HELIPAD_LED_PAIR_A_PIN,
             HELIPAD_LED_PAIR_B_PIN,
         )
+        # A configured store preserves B across replacement. It never grants
+        # traction ownership or changes controller mappings
+        directory: str | None = os.getenv("OASIS_STATION_DIR") or os.getenv(
+            "OASIS_MOTOR01_DIR"
+        )
+        self._station_root: Path | None = Path(directory) if directory else None
+        self._service: StationService | None = None
         self._station_input: StationInput = StationInput(
             self,
             self._station_manager,
             self._park_mode,
+            stop_file=self._station_root / "estop" if self._station_root else None,
         )
         self._wol_manager_input: Optional[WolManager] = WolManager(self, INPUT_HOSTNAME)
         self._wol_manager_vision: Optional[WolManager] = WolManager(
@@ -273,6 +284,10 @@ class ConductorManagerNode(rclpy.node.Node):
             return False
 
         self._station_manager.enable_snapshots()
+        if self._station_root is not None:
+            self._service = StationService(
+                self._station_input, self._station_manager, self._station_root
+            )
 
         # Wake the input host
         if self._wol_manager_input is not None:
@@ -315,10 +330,18 @@ class ConductorManagerNode(rclpy.node.Node):
         estop.data = self._station_input.estop
         self._estop_pub.publish(estop)
 
+    def close_station(self) -> None:
+        if self._service:
+            self._service.close()
+            self._service = None
+
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()
-        self._station_manager.poll_measurements()
-        self._station_manager.measurements([])
+        if self._service:
+            self._service.tick()
+        else:
+            self._station_manager.poll_measurements()
+            self._station_manager.measurements([])
         if not self._station_input.magnitude:
             self._station_manager.refresh_idle(self._station_input.reverse)
 

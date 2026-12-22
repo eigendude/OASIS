@@ -510,6 +510,33 @@ def test_fresh_stop_source(monkeypatch: pytest.MonkeyPatch) -> None:
         now += 0.05
         station._on_peripheral_input(report())
     assert station.supervisor == source.address
+    monkeypatch.setattr(motor, "single_writer", True, raising=False)
+    station.acquire()
+    station.dispatch(0.04, now + 0.05)
+    assert motor.pwm == 0.04
+    with pytest.raises(RuntimeError):
+        station.dispatch(0.04, now)
+    assert not motor.pwm and not station.leased
+    for _ in range(8):
+        now += 0.05
+        station._on_peripheral_input(report())
+    station.acquire()
+    station.dispatch(0.04, now + 0.05)
+    now += 0.01
+    stop: PeripheralInputMsg = report()
+    stop.digital_buttons = [_button("b", True)]
+    station._on_peripheral_input(stop)
+    assert station.estop and not station.leased and not motor.pwm
+    for down in (False, True, False):
+        now += 0.01
+        msg: PeripheralInputMsg = report()
+        msg.digital_buttons = [_button("b", down)]
+        station._on_peripheral_input(msg)
+    discover(True)
+    for _ in range(8):
+        now += 0.05
+        station._on_peripheral_input(report())
+    assert station.supervisor == source.address
     monkeypatch.setattr(station._peripheral_input_sub, "get_publisher_count", lambda: 2)
     assert not station.supervisor
     monkeypatch.setattr(station._peripheral_input_sub, "get_publisher_count", lambda: 1)
