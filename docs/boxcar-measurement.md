@@ -1,5 +1,8 @@
 # Passive bridge measurement
 
+This procedure describes the archived Precision detector. The current
+[optical tracker](boxcar.md#optical-boxcar-measurements) runs on MegaPegasus.
+
 Set the train_observer parameter independent_bridge to true to replace
 hinted Falcon confirmation with registered end markings. Use a separate
 process name, remap both observation and optical_pose outputs to private

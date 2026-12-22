@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+import os
 import runpy
 from collections.abc import Callable
 from pathlib import Path
@@ -25,7 +26,9 @@ from oasis_perception.utils.perception_paths import PerceptionPaths
 
 
 @pytest.mark.parametrize("stream", ["compressed", "h264", "h265"])
-def test_falcon_video_transport(stream: str) -> None:
+def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Legacy rollout, with the previous MegaPegasus install.
+    monkeypatch.setenv("OASIS_BOXCAR_OPTICAL", "0")
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Callable[[LaunchContext], list[LaunchDescription]] = runpy.run_path(
         str(path)
@@ -173,6 +176,40 @@ def test_falcon_video_transport(stream: str) -> None:
     assert "output/point_cloud:=hd/slam_point_cloud" in relay.remap_rules
 
 
+@pytest.mark.parametrize("mode", ["1", "shadow"])
+def test_precision_packet_relays(mode: str) -> None:
+    path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(path))["launch_vision"]
+    context = LaunchContext()
+    context.launch_configurations["falcon_stream"] = "h264"
+    with (
+        patch.dict(os.environ, OASIS_BOXCAR_OPTICAL=mode),
+        patch.object(PerceptionDescriptions, "add_perception_components") as container,
+        patch.object(
+            PerceptionPaths, "find_orb_slam_oasis_vocabulary", return_value="vocabulary"
+        ),
+        patch.object(
+            PerceptionPaths, "find_orb_slam_oasis_settings", return_value="settings"
+        ),
+        patch.dict(
+            launch.__globals__,
+            optical_relay=Mock(wraps=launch.__globals__["optical_relay"]),
+        ),
+    ):
+        relays = launch.__globals__["optical_relay"]
+        launch(context)
+    assert [a.args for a in relays.call_args_list] == [
+        ("station", "station/sd/image_raw/h264"),
+        ("falcon", "falcon/image_raw/h264"),
+    ]
+    nodes: list[ComposableNode] = container.call_args.args[2]
+    requests = [get_composable_node_load_request(node, context) for node in nodes]
+    assert "falcon/image_raw/h264:=vision/falcon/h264" in requests[0].remap_rules
+    assert sum(r.node_name.startswith("train_decode_") for r in requests) == (
+        2 if mode == "shadow" else 0
+    )
+
+
 def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
@@ -202,7 +239,7 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     )
     assert tracker.plugin_name == "oasis_visualization::TrainTracker"
     assert params["image_transport"] == "h264"
-    assert "station/image_raw/h264:=station/sd/image_raw/h264" in scaler.remap_rules
+    assert "station/image_raw/h264:=vision/station/h264" in scaler.remap_rules
     plugins: list[str] = next(
         list(p.value.string_array_value)
         for p in scaler.parameters

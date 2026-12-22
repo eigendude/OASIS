@@ -71,8 +71,8 @@ explicit retrospective `--offline-detection`. It uses OpenCV defaults.
 Precision runs the native `train_renderer` component on the full HD
 Falcon rectification. The black margins belong to the calibrated
 projection. The observer registers Falcon as soon as its
-CameraInfo and `apriltags_full` match by source stamp. Boxcar detection
-additionally requires `image_rect_full` from the same exposure. The
+CameraInfo and `apriltags_full` match by source stamp. MegaPegasus matches the pose to the original
+Falcon image by exposure, using native equidistant intrinsics. The
 renderer keeps MediaPipe body, face and hands in 2D. It uses the optical frame and a limited age for
 these overlays. The Train HUD
 reads `/oasis/falcon/hd/train_image/h265`. The original AprilTag and SD
@@ -108,15 +108,20 @@ Cinder encodes Hallway color at 1920 by 1080 on
 `/oasis/hallway/hd/image_color/h265` using hardware HEVC. Station sends
 its original 640 by 480 hardware stream on `/oasis/station/image_raw/h264`
 to MegaPegasus. Its `station_h264_passthrough` node forwards the serialized
-packets unchanged on `/oasis/station/sd/image_raw/h264`. MegaPegasus and
-Precision decode this same bitstream. The local checkerboard and HUD keep
-their BGR8 input. Both decoders use the original exposure stamps and the
-observer pairs them with `/oasis/station/image_raw/h264/camera_info`.
-Precision uses NVDEC to produce local BGR8 images at
-`/oasis/vision/hallway/hd/image_color` and `/oasis/vision/station/sd/image_raw`.
-The observer matches each image to the original camera_info by exposure
-and optical frame. Local Kodi views stay raw. The JPEG archive and replay
-commands above still use their original inputs.
+packets unchanged on `/oasis/station/sd/image_raw/h264`. Precision returns those same
+packets on `/oasis/vision/station/h264` for one shared MegaPegasus VAAPI
+decoder. The checkerboard, HUD and tracker consume its local BGR8 images.
+Station calibration stays on `/oasis/station/image_raw/h264/camera_info`.
+
+Precision relays `/oasis/falcon/image_raw/h264` unchanged to
+`/oasis/vision/falcon/h264`. Its local NVDEC scaler and the MegaPegasus
+tracker share that feed. Falcon uses software H.264. The returned HD
+overlay uses NVENC HEVC. Kinect color and Falcon each use a low-delay
+VAAPI decoder with one NV12 download and a packed host copy on MegaPegasus.
+The metric Kinect input is lossless 960 by 540 16UC1 PNG on
+`/oasis/hallway/qhd/image_depth_rect/compressedDepth` with matching
+`/oasis/hallway/qhd/depth_camera_info`. Zero is missing. Never infer
+metric measurements from the Viridis overlay.
 
 The fixed Station extrinsic and side and end templates apply to this
 mount and straight through J1. Each crop uses two pixels per mm in the
@@ -225,80 +230,86 @@ no confirmation. The scene server expires the pose after 750 ms.
 exporter uses the PnP depths to tie the measured rays to the rail fit.
 These local projection corrections leave the WORLD survey unchanged.
 
-Precision matches `/oasis/hallway/optical_pose`, raw color and calibration
-by exact exposure before using a Hallway observation. When the camera moves
-it reprojects the 3D panel samples along the whole 9.91 m loop into the
-distorted color grid. The Viridis renderer uses the rectified pinhole grid.
-A missing camera fix cannot initiate a new Hallway detection.
+### Optical boxcar measurements
 
-Hallway searches the full loop for the upper and lower yellow walls
-and the dark stripe. For panels at least 67 px wide that meet the
-minimum stripe and color score, a drop in yellow at both ends helps
-locate the car under a yellow cast. The best match must still beat
-other peaks more than 180 mm away. Station first matches the complete
-side near J1 in the red channel. If that fails or reaches the central crop limit, it
-projects the side onto the raw image at 2 mm intervals along the surveyed
-track, including the curve before J0.
+MegaPegasus runs `oasis_visualization::TrainTracker` in the perception
+container. Precision keeps camera registration independent and publishes
+`/oasis/falcon/optical_pose`. Cinder supplies `/oasis/hallway/optical_pose`.
+The tracker joins native HD camera info and pose at each exposure. Depth
+may take a preceding fixed Hallway registration up to 135 ms old. Check
+source frames, clocks, original distortion and covariance before fitting.
+The observer's registration-only mode avoids the old consensus and two
+additional camera decodes. Keep the full observer for private comparisons
+with the old release only. See [passive measurement](boxcar-measurement.md).
 
-The wider search uses lightly smoothed luma to retain detail in dim or
-colored light. At each track position it samples five points across each
-visible row to align the side panel vertically within ±20 image pixels at
-2 px intervals. For example, the stripe was 4 px high at the right
-edge and 4 px low near J1. This correction affects sampling only.
-The survey, camera pose and track stay fixed.
+The default launch uses these packet relays. For a staged comparison,
+set `OASIS_BOXCAR_OPTICAL=shadow` on Precision with the **previous**
+MegaPegasus install and remap every trial output, TF and service. Use
+`1` on both hosts for production. Roll back both perception installs and
+their launch environments together at verified rest. Check publisher
+counts and scene validity before and after the change.
 
-Station then scores the visible panel at full search density. It needs
-at least one eighth of the panel. A separate check removes the stripes
-to verify the grab rails and doors. Ambiguous peaks are rejected. The
-estimated standard deviation is 0.7 mm for the central match and 2 mm
-divided by the square root of the visible fraction for the wider search.
+Each stream has its own worker, up to eight queued inputs and 48 decoded
+frames waiting for metadata. A compressed queue overflow resets the
+decoder to wait for a keyframe. Metadata caches retain up to 96 stamps.
+Station matches a smoothed side template and door detail every 2 mm in
+J1 ±256 mm. The calibration assets are the side and end arrays in
+`oasis_perception_py/config/boxcar.npz` sampled every sixth and fourth
+pixel respectively and stored as 8-bit PGM. The rear wall sits 1 mm
+behind the axle. The scalar position always names the rear axle contact
+midpoint. The vehicle pose joins it to a front contact 160 mm away in 3D.
 
-A candidate restricts Falcon's search to the projected body. Falcon
-requires a visible stripe and panels or the calibrated end markings.
-For a projected side narrower than 25 px, the confirmation step can
-boost color by up to 1.5 times in dim light. The stripe contrast check
-always uses the original intensities.
-A bounded residual shift of up to 20 pixels per axis corrects the mesh
-overlay for survey error. It does not alter WORLD, the tags or people.
-For each view, forward and backward Lucas-Kanade tracks on the body
-refine distance along the rails after compensating for camera motion.
-A miss clears that camera's observations and optical flow history.
+At each exposure, independently scan the loop every 12 mm and refine the
+top two separated color modes in 2 mm steps. Use projected yellow panels,
+the dark stripe, exterior contrast, a bounded vertical image shift and
+the Falcon rear template on the bridge. The global scan is independent
+of predictions, so a delayed correction can change the association
+without changing which pixels were searched. Local forward and backward
+pyramidal LK uses the eroded silhouette, texture, median inliers, the
+exposure interval and camera motion. Clear correspondences on a miss,
+decoder reset or long gap. Give flow one quarter of the information
+weight by covariance intersection because it shares pixels with position.
 
-A fresh Station side match can start and update the shared track on
-its own. Station triggers on its own exposure even while Falcon is live.
-The observer and tracker limit a Station-only fix to J1 ±256 mm across
-the J0 seam. The visible panel, detail and ambiguity checks still apply.
-A purple NoIR image can pass on luma even when its apparent color and
-the central red-channel match are poor. A covered checkerboard by itself
-provides no position.
-
-Prefer agreeing views when available. Outside Station's view, Hallway
-and Falcon must agree. Require exposure skew at most 100 ms and exposure
-age at most 650 ms. The latest Station or Hallway sample must be within
-333 ms. Weight consistent distances by inverse visual
-variance across the loop seam. Date the result at the same weighted
-source time. Reused confirmations carry zero new weight. See
-[train kinematics](train-kinematics.md) for the recording schema,
-timing uncertainty and retrospective reconstruction. Precision publishes
-`/oasis/boxcar/observation` with a view mask and an optional optical
-velocity. Bits 1, 2 and 4 mean Station, Hallway and Falcon respectively.
-Only the accepted views contribute to velocity. A negative velocity
-variance means flow was unavailable. `/oasis/falcon/optical_pose`
-carries camera registration independently of car detection.
+Unproject registered optical Z into each chord-aligned body volume.
+Measure contiguous support across eight slices, missing rays and foreground
+occlusion. Recent occupancy can disambiguate Hallway color or veto a well
+sampled empty volume. A single dense range peak can continue a previously
+identified car after 100 ms without color if consecutive volumes agree
+with the motion. Limit this to three seconds since color and 750 ms since
+any fix. A volume cannot initialize the car or move it to a different
+branch. A range image used for position is removed from color scoring.
 
 ### Time-indexed scene
 
-MegaPegasus runs `oasis_visualization::TrainTracker` in its perception
-container. Its Kalman state is unwrapped distance along the loop and
-signed speed in SI units. Measurements use the nearest equivalent
-distance across the seam. The filter rejects isolated jumps and can
-reacquire after two matching observations when the car is moved by hand.
-Process uncertainty increases for unknown drive and possible slip.
-Station's `conductor_state` supplies signed PWM duty, motor voltage and
-supply voltage. The two `power/power_meter_*` topics supply measured
-current and watts. The control prior is a provisional acceleration model.
-A powered wheel can spin without moving the car. A stopped motor does
-not rule out manual movement. No control commands are sent.
+Use an unwrapped position and signed velocity with a variable-interval
+linear Kalman filter and full joint covariance. The process model is
+constant velocity with white acceleration noise. There is no command,
+motor or feeder input. Reject ambiguous modes, gate innovations, downweight
+large residuals and require repeated evidence for relocation. Drop winding
+confidence on reacquisition. A single strong view suffices. Report camera
+projection allowances separately in evidence. Their retained influence
+uses a weighted sum of scales under perfect correlation. The marginal
+position includes this allowance. Search, dynamics and mounting scales are
+conditional models. Residual clock, alignment and geometry systematics
+preclude treating the bands as calibrated absolute accuracy.
+
+Direct `/oasis/boxcar/observation` uses exposure time. Source bits are 1
+for Station, 2 for Hallway color, 4 for Falcon and 8 for registered Hallway
+depth. A negative velocity variance means no measured flow. The filtered
+`/oasis/boxcar/track` is predicted to publication time. The status string
+on `/oasis/boxcar/optical/status` gives query ns, recent (within 100 ms),
+predicted or lost, last observation ns and contributor bits. Lost suppresses
+the dynamic outputs. Inspect age even when a track is valid.
+
+The optional whitespace-delimited `/oasis/boxcar/optical/evidence` records
+exposure ns, source, receipt, decode, completion and emission ns, candidate
+count, two sets of position, local scale, score, shared scale and support,
+then flow start ns, velocity, scale, inliers, selected index (−1 for none),
+innovation, innovation variance, depth ns, occupancy, used flow start ns,
+winding confidence, feature or rejection, metadata-ready ns and backlog.
+Lengths are metres, speed is m/s and time stamps use ROS time. A missing
+stamp is zero. Evidence at insertion records the decision made then.
+Later arrivals may revise historical associations.
 
 A client of `/oasis/scene_at` sends an `oasis_msgs/srv/SceneAt`
 request with `exposure.stamp` set to the image's source time on the
@@ -347,12 +358,15 @@ into WORLD. J78 is the closing copy of J0. To interpolate, transform the
 centers and rotate the tangents into J1, use cubic Hermite on X and Y
 and linearly interpolate Z. Adjacent joints have shared survey errors.
 
-The server retains eight seconds of corrections and timestamped drive
-inputs. Each request predicts from the latest correction at or before
-the query. Queries cannot advance the live filter. A boxcar prediction
-expires after two seconds without a correction or earlier if position
-sigma exceeds 180 mm. Inspect observation age even on a valid result.
-Use this estimate for visualization only.
+The server orders at most 384 events by exposure and then source bit
+within a three-second lag. Ignore duplicates and expired events. Restore
+the previous checkpoint on insertion and replay associations and flow
+eligibility through the present. A backwards clock jump clears the
+history and decoder queues. Live TF stamps must continue to increase.
+Queries are causal in exposure time and include corrections received by
+the service call. A query cannot advance the live filter. Stop predicting
+after 750 ms, at a combined position scale above 360 mm or, for Station
+alone, after 250 ms or leaving J1 ±256 mm. Use this only for visualization.
 
 Precision, Cinder and MegaPegasus query the scene from native image
 workers with a 40 ms deadline. Hallway projects three

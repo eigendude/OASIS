@@ -6,24 +6,26 @@
  *  See the file LICENSE.txt for more information.
  */
 
-#include "train/messages.hpp"
+#include "optical_input.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <filesystem>
 #include <memory>
+#include <sstream>
 #include <string>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
-#include <oasis_msgs/msg/conductor_state.hpp>
-#include <oasis_msgs/msg/power_meter.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 
 namespace oasis_visualization
@@ -39,8 +41,6 @@ class TrainTracker final : public rclcpp::Node
   using Twist = geometry_msgs::msg::TwistWithCovarianceStamped;
   using Imu = sensor_msgs::msg::Imu;
   using TF = tf2_msgs::msg::TFMessage;
-  using Meter = oasis_msgs::msg::PowerMeter;
-  using Control = oasis_msgs::msg::ConductorState;
 
 public:
   explicit TrainTracker(const rclcpp::NodeOptions& options)
@@ -50,67 +50,25 @@ public:
       m_filter(m_scene.Length())
   {
     const auto qos = rclcpp::SensorDataQoS();
-    m_fixes = create_subscription<Estimate>(
-        "/oasis/boxcar/observation", qos,
-        [this](const Estimate& f)
-        {
-          if (f.header.frame_id != "track" || !Fresh(f.header) || !std::isfinite(f.offset_u_px) ||
-              !std::isfinite(f.offset_v_px) || std::abs(f.offset_u_px) > 20 ||
-              std::abs(f.offset_v_px) > 20)
-            return;
-          State sample;
-          const auto exposure = rclcpp::Time(f.header.stamp);
-          sample.time = exposure.seconds();
-          sample.observedNs = exposure.nanoseconds();
-          sample.mean = {f.position_m, f.velocity_mps};
-          sample.cov = cv::Matx22d(f.covariance.data());
-          sample.views = f.cameras;
-          sample.offset = {f.offset_u_px, f.offset_v_px};
-          m_filter.Correct(sample);
-        });
+    const auto file = std::filesystem::path(SurveyPath()).parent_path() / "side.pgm";
+    const auto side = cv::imread(file.string(), cv::IMREAD_GRAYSCALE);
+    const auto rear = cv::imread((file.parent_path() / "end.pgm").string(), cv::IMREAD_GRAYSCALE);
+    if (rear.size() != cv::Size(15, 39))
+      throw std::runtime_error("Missing Falcon end markings");
+    if (side.size() != cv::Size(52, 26))
+      throw std::runtime_error("Missing Station side panel");
+    for (size_t i = 0; i < 4; i++)
+      m_inputs[i] = std::make_unique<OpticalInput>(*this, m_scene, 1 << i, i == 2 ? rear : side);
+    m_diagnostics = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/evidence", 30);
+    m_status = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/status", 5);
+    m_observations = create_publisher<Estimate>("/oasis/boxcar/observation", 10);
+    m_collect = create_wall_timer(5ms, [this] { Collect(); });
     m_camera = create_subscription<Camera>("/oasis/falcon/optical_pose", qos,
                                            [this](Camera::ConstSharedPtr c)
                                            { ObserveCamera(m_cameras, c); });
     m_hallway = create_subscription<Camera>("/oasis/hallway/optical_pose", qos,
                                             [this](Camera::ConstSharedPtr c)
                                             { ObserveCamera(m_hallwayHistory, c); });
-    for (size_t i = 0; i < 2; ++i)
-    {
-      m_power[i] = create_subscription<Meter>(
-          "/oasis/station/power/power_meter_" + std::to_string(i), qos,
-          [this, i](Meter::ConstSharedPtr meter) { m_meters[i] = meter; });
-    }
-    m_controls = create_subscription<Control>(
-        "/oasis/station/conductor_state", qos,
-        [this](const Control& c)
-        {
-          if (!Fresh(c.header))
-            return;
-          Drive d;
-          d.time = rclcpp::Time(c.header.stamp).seconds();
-          d.duty = c.duty_cycle;
-          d.supply = c.supply_voltage;
-          d.volts = c.motor_voltage;
-          d.meters = true;
-          for (const auto& meter : m_meters)
-          {
-            if (!meter || meter->status != Meter::STATUS_OK || meter->overcurrent ||
-                std::abs(d.time - rclcpp::Time(meter->header.stamp).seconds()) > .25 ||
-                !std::isfinite(meter->current) || !std::isfinite(meter->power))
-            {
-              d.meters = false;
-              break;
-            }
-            d.amps += std::abs(meter->current);
-            d.watts += std::abs(meter->power);
-          }
-          if (!d.meters)
-          {
-            d.amps = c.motor_current;
-            d.watts = d.amps * d.volts;
-          }
-          m_filter.Input(d);
-        });
     m_service = create_service<Query>(
         "/oasis/scene_at",
         [this](const std::shared_ptr<Query::Request> request,
@@ -119,7 +77,7 @@ public:
           *reply = m_map;
           reply->header.stamp = request->exposure.stamp;
           const double t = rclcpp::Time(reply->header.stamp).seconds();
-          if (auto estimate = m_filter.At(t))
+          if (auto estimate = m_filter.At(rclcpp::Time(reply->header.stamp).nanoseconds()))
             SetCar(*reply, m_scene, *estimate);
           reply->falcon_valid = CameraAt(m_cameras, t, reply->falcon, reply->falcon_observation);
           reply->hallway_valid =
@@ -155,17 +113,32 @@ private:
   bool Fresh(const std_msgs::msg::Header& header)
   {
     const double age = now().seconds() - rclcpp::Time(header.stamp).seconds();
-    return age >= -.05 && age <= .75;
+    return age >= -.05 && age <= 3.;
   }
 
   void ObserveCamera(History& history, const Camera::ConstSharedPtr& c)
   {
     if (c->header.frame_id != "world" || !Fresh(c->header))
       return;
-    const auto stamp = rclcpp::Time(c->header.stamp);
-    if (!history.empty() && stamp <= rclcpp::Time(history.back()->header.stamp))
+    const auto& q = c->pose.pose.orientation;
+    const double n = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+    if (!std::isfinite(n) || std::abs(n - 1) > .001 || !cv::checkRange(Transform(c->pose).matrix) ||
+        !cv::checkRange(cv::Matx<double, 6, 6>(c->pose.covariance.data())))
       return;
-    history.push_back(c);
+    const auto stamp = rclcpp::Time(c->header.stamp);
+    auto it =
+        std::lower_bound(history.begin(), history.end(), stamp, [](const auto& a, const auto& t)
+                         { return rclcpp::Time(a->header.stamp) < t; });
+    if (it != history.end() && rclcpp::Time((*it)->header.stamp) == stamp)
+      return;
+    history.insert(it, c);
+    if (&history == &m_cameras)
+      m_inputs[2]->Pose(c);
+    else
+    {
+      m_inputs[1]->Pose(c);
+      m_inputs[3]->Pose(c);
+    }
     // Retain eight seconds at the maximum supported 30 Hz camera rate
     while (history.size() > 256 ||
            stamp.seconds() - rclcpp::Time(history.front()->header.stamp).seconds() > 8)
@@ -212,10 +185,73 @@ private:
     return true;
   }
 
+  void Collect()
+  {
+    const auto current = now().nanoseconds();
+    if (current < m_epoch)
+    {
+      m_filter = OpticalHistory(m_scene.Length());
+      m_cameras.clear();
+      m_hallwayHistory.clear();
+      for (auto& input : m_inputs)
+        input->Clear();
+    }
+    m_epoch = current;
+    for (auto& input : m_inputs)
+      for (const auto& e : input->Drain())
+      {
+        if (current - e.ns > 3000000000LL || !m_filter.Insert(e))
+          continue;
+        const auto* result = m_filter.Find(e.ns, e.source);
+        if (!result)
+          continue;
+        if (result->selected >= 0 && result->selected < e.count)
+        {
+          const auto& p = e.peaks[result->selected];
+          Estimate obs;
+          obs.header.frame_id = "track";
+          obs.header.stamp = rclcpp::Time(e.ns);
+          obs.position_m = std::fmod(p.s + m_scene.Length(), m_scene.Length());
+          obs.velocity_mps = result->flowStart ? e.speed : 0;
+          obs.cameras = e.source;
+          obs.covariance = {p.scale * p.scale + p.shared * p.shared, 0, 0,
+                            result->flowStart ? e.speedScale * e.speedScale : -1.};
+          m_observations->publish(obs);
+        }
+        if (m_diagnostics->get_subscription_count())
+        {
+          std::ostringstream out;
+          out.precision(15);
+          out << e.ns << ' ' << int(e.source) << ' ' << e.receipt << ' ' << e.decoded << ' '
+              << e.done << ' ' << now().nanoseconds() << ' ' << e.count;
+          for (auto& p : e.peaks)
+            out << ' ' << p.s << ' ' << p.scale << ' ' << p.score << ' ' << p.shared << ' '
+                << p.support;
+          out << ' ' << e.from << ' ' << e.speed << ' ' << e.speedScale << ' ' << e.support << ' '
+              << result->selected << ' ' << result->residual << ' ' << result->variance << ' '
+              << result->depthNs << ' ' << result->occupancy << ' ' << result->flowStart << ' '
+              << result->winding << ' ' << result->reason << ' ' << e.ready << ' ' << e.backlog;
+          std_msgs::msg::String row;
+          row.data = out.str();
+          m_diagnostics->publish(row);
+        }
+      }
+  }
   void Publish()
   {
     const auto stamp = now();
-    const auto state = m_filter.At(stamp.seconds());
+    const auto ns = stamp.nanoseconds();
+    if (ns <= m_published)
+      return;
+    m_published = ns;
+    const auto state = m_filter.At(ns);
+    std_msgs::msg::String status;
+    std::ostringstream out;
+    out << ns << ' '
+        << (state ? (ns - state->observedNs <= 100000000 ? "recent" : "predicted") : "lost") << ' '
+        << (state ? state->observedNs : 0) << ' ' << (state ? int(state->views) : 0);
+    status.data = out.str();
+    m_status->publish(status);
     if (!state)
       return;
     Query::Response output;
@@ -264,12 +300,13 @@ private:
   }
   Scene m_scene;
   Query::Response m_map;
-  Tracker m_filter;
+  OpticalHistory m_filter;
+  std::array<std::unique_ptr<OpticalInput>, 4> m_inputs;
+  int64_t m_published{}, m_epoch{};
+  rclcpp::TimerBase::SharedPtr m_collect;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_diagnostics, m_status;
+  rclcpp::Publisher<Estimate>::SharedPtr m_observations;
   History m_cameras, m_hallwayHistory;
-  std::array<Meter::ConstSharedPtr, 2> m_meters;
-  std::array<rclcpp::Subscription<Meter>::SharedPtr, 2> m_power;
-  rclcpp::Subscription<Control>::SharedPtr m_controls;
-  rclcpp::Subscription<Estimate>::SharedPtr m_fixes;
   rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway;
   rclcpp::Service<Query>::SharedPtr m_service;
   rclcpp::Publisher<PoseStamped>::SharedPtr m_world;
