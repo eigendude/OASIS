@@ -41,6 +41,11 @@ def check_files(root: Path, request: Row) -> None:
         raise RuntimeError("Review changed installation or calibration")
 
 
+def window(policy: Row) -> deque[Point]:
+    """Use the same bounded exposure history at origin and final rest."""
+    return deque(maxlen=policy["frames"])
+
+
 def rest(points: list[Point], policy: Row) -> float | None:
     """Return direct rear position in mm only with continuous support."""
     if len(points) < policy["rest_frames"]:
@@ -57,6 +62,33 @@ def rest(points: list[Point], policy: Row) -> float | None:
     ):
         return None
     return median(x)
+
+
+class NoMotion(ValueError):
+    """Observed rest throughout a confirmed departure. Never a diagnosis."""
+
+    code: str = "departure_no_motion"
+    reason: str = "No motion established at departure"
+
+
+def stationary_departure(
+    rows: list[Row], policy: Row, origin: float, start: int, now: int
+) -> bool:
+    """Require the entire attempt, including queued exposures, to support rest."""
+    points: list[Point] = []
+    for row in rows:
+        if row["kind"] != "station" or row["ns"] < start:
+            continue
+        if row.get("rear_m") is None:
+            return False
+        points.append((row["ns"], row["rear_m"] * 1000))
+    return (
+        rest(points, policy) is not None
+        and points[0][0] - start <= policy["gap_s"] * NS
+        and points[-1][0] - points[0][0] > policy["stall_s"] * NS
+        and supported(points[-1][0], now, policy)
+        and all(abs(x - origin) <= policy["spread_mm"] for _, x in points)
+    )
 
 
 class Operation:
@@ -86,13 +118,15 @@ class Operation:
         self.index: int = 0
         self.start: int = 0
         self.enter: int = 0
+        self.run_ns: int = 0
         self.progress: int = 0
         self.last_frame: int = 0
         self.last_time: int = 0
         self.power_start: int = 0
         self.origin: float = 0
-        self.points: deque[Point] = deque(maxlen=self.policy["frames"])
+        self.points: deque[Point] = window(self.policy)
         self.power: deque[tuple[int, float, float]] = deque()
+        self.departure: list[Row] = []
         self.motion: Point | None = None
         self.parking: bool = False
         self.before: Point | None = None
@@ -121,7 +155,10 @@ class Operation:
             self.update(state, now)
         except ValueError as error:
             self.terminal = True
-            return {"index": self.index, "withdraw": str(error)}
+            failure: Row = {"index": self.index, "withdraw": str(error)}
+            if isinstance(error, NoMotion):
+                failure["failure_kind"] = NoMotion.code
+            return failure
         return {"index": self.command_index(), **self.event}
 
     def command_index(self) -> int:
@@ -131,6 +168,8 @@ class Operation:
     def electrical(self, stamp: int, values: list[float]) -> None:
         # Use both channels of each raw pair once, across all transitions
         p: Row = self.policy
+        if len(values) < 6 or not all(map(isfinite, values[2:6])):
+            raise ValueError("Invalid raw meter pair")
         if self.power and stamp <= self.power[-1][0]:
             raise ValueError("Meter order")
         self.power.append((stamp, values[2] + values[3], values[4] + values[5]))
@@ -184,7 +223,11 @@ class Operation:
             frames.append(row)
         if not usable:
             self.break_support(now)
+            if self.legs[self.index]["kind"] == "depart":
+                self.departure.clear()
             return []
+        if self.legs[self.index]["kind"] == "depart":
+            self.departure.extend(r for r in frames if r["ns"] >= self.enter)
         return frames
 
     def update(self, s: Row, now: int) -> None:
@@ -194,6 +237,11 @@ class Operation:
         p: Row = self.policy
         if not self.start:
             self.start = self.enter = self.progress = now
+            if "client_run_ns" in s:
+                sent: int = s["client_run_ns"]
+                if type(sent) is not int or not 0 < sent <= now:
+                    raise ValueError("Invalid request time")
+                self.run_ns = sent
         if (
             s["phase"] != "run"
             or s["index"] != self.command_index()
@@ -212,11 +260,16 @@ class Operation:
             raise ValueError("Return requested before departure")
         self.last_time = now
         confirmed: int = s["confirmed_ns"]
+        # The owner can acquire and confirm zero before the first reply
+        # arrives. Only the initial, unpowered leg permits that ordering.
+        # Never advance on this early scan alone or shorten the hold
+        lower: int = self.power_start if self.continuous and i == 2 else self.enter
+        if i == 0 and self.run_ns and self.route[i] == 0:
+            lower = self.run_ns + 1
         if confirmed and (
-            s["programmed"] != self.route[i]
-            or not (self.power_start if self.continuous and i == 2 else self.enter)
-            <= confirmed
-            <= now
+            type(confirmed) is not int
+            or s["programmed"] != self.route[i]
+            or not lower <= confirmed <= now
         ):
             raise ValueError("Timer conflict")
         # Electrical evidence always reaches its own protection checks
@@ -260,6 +313,14 @@ class Operation:
             if self.motion is None or x < self.motion[1] - p["advance_mm"]:
                 self.motion = (t, x)
             elif t - self.motion[0] > p["stall_s"] * NS:
+                if (
+                    kind == "depart"
+                    and confirmed
+                    and stationary_departure(
+                        self.departure, p, self.origin, self.enter, now
+                    )
+                ):
+                    raise NoMotion(NoMotion.reason)
                 raise ValueError("Visible stall or reversal")
             if (
                 kind == "depart"
@@ -311,6 +372,7 @@ class Operation:
                 and p["origin_mm"][0] <= origin <= p["origin_mm"][1]
                 and confirmed
                 and s["zero_ns"]
+                and (not self.run_ns or self.enter < s["zero_ns"] <= now)
                 and now - self.enter >= leg["hold_s"] * NS
                 and supported(self.points[-1][0], now, p)
             ):
