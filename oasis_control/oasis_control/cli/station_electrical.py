@@ -104,7 +104,11 @@ def heartbeat(channel: socket.socket, previous: int) -> int:
 
 
 def capture(
-    root: Path, reader: Path, msg: Row, decide: Callable[[Row, int], Row] | None = None
+    root: Path,
+    reader: Path,
+    msg: Row,
+    decide: Callable[[Row, int], Row] | None = None,
+    attend: Callable[[], None] | None = None,
 ) -> None:
     duration: int = math.ceil(
         msg["plan"]["seconds"] if msg["action"] == "run" else msg["seconds"]
@@ -181,6 +185,8 @@ def capture(
             earliest: float = start + msg["pre_roll_s"]
             end: float = start + 30
             while True:
+                if attend:
+                    attend()
                 state: Row = {}
                 if msg["action"] == "run":
                     state = send(root, {"action": "status"})
@@ -193,6 +199,8 @@ def capture(
                     break
                 if not state:
                     time.sleep(0.05)
+            if attend:
+                attend()
             msg["reader"] = stamp
             started = True
             state = send(root, msg)
@@ -222,6 +230,8 @@ def capture(
                     event({"decision": extra, "decision_ns": wall})
                     if time.monotonic() - now >= DISPATCH:
                         raise TimeoutError("Late decision")
+                if attend:
+                    attend()
                 state = send(
                     root, {**extra, "action": "renew", "session": sid, "reader": stamp}
                 )

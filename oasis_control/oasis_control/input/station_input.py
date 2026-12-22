@@ -127,6 +127,7 @@ class StationInput:
         self._connected_ns: dict[str, int] = {}
         self._last_input_ns: int = 0
         self.interlock_generation: int = 0
+        self.stop_timing: dict[str, int] = {}
         self._last_scene_stamp_ns: int = 0
         self._scene_deadline = 0.0
         self._scene_needs_clear = True
@@ -295,6 +296,8 @@ class StationInput:
             path.touch(mode=0o600)
         else:
             path.unlink(missing_ok=True)
+        if stopped:
+            self.stop_timing["touched_ns"] = time.monotonic_ns()
         parent: int = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(parent)
@@ -312,7 +315,12 @@ class StationInput:
             elif self._ready:
                 self._station_manager.set_motor_pwm(0.0, self._reverse)
         finally:
+            self.stop_timing = {
+                "zero_attempted_ns": time.monotonic_ns(),
+                "withdraw_wall_ns": time.time_ns(),
+            }
             self._persist(True)
+            self.stop_timing["persisted_ns"] = time.monotonic_ns()
 
     def check_lease(self, deadline: float) -> None:
         """Check the current writer and source even on ticks without a write."""
