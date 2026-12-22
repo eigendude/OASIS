@@ -33,6 +33,20 @@ if TYPE_CHECKING:
     from oasis_control.lego_models.station_manager import StationManager
 
 
+def select_command(requests: list[Row], busy: bool) -> Row:
+    """Keep inspection off the writer queue, including during renewal."""
+    commands: list[Row] = [
+        m for m in requests if m.get("action") not in ("status", "park", "preview")
+    ]
+    if commands:
+        return commands[0] if len(commands) == 1 else {"action": "stop"}
+    if not busy:
+        for request in requests:
+            if request.get("action") == "preview":
+                return request
+    return {}
+
+
 class StationService:
     def __init__(
         self, station: StationInput, manager: StationManager, root: Path
@@ -168,15 +182,7 @@ class StationService:
                 and request.get("session") == e.session
             ):
                 e.result["return_requested"] = True
-        commands: list[Row] = [
-            m for m, _ in requests if m.get("action") not in ("status", "park")
-        ]
-        # A stop or ambiguous queue suppresses all other requests at this tick
-        msg: Row = (
-            commands[0]
-            if len(commands) == 1
-            else {"action": "stop"} if commands else {}
-        )
+        msg: Row = select_command([m for m, _ in requests], bool(e.trace))
         error: str = ""
         reply: Row = {}
         try:

@@ -154,3 +154,17 @@ def test_sustained_history() -> None:
     d.advance(NS + 30)
     with pytest.raises(ValueError, match="current"):
         d.electrical(NS + 40, [0, 0, 0.3, 0.3, 0, 0])
+
+
+def test_preview_does_not_cancel_or_renew() -> None:
+    from oasis_control.nodes.station_service import select_command
+
+    renew: Row = {"action": "renew"}
+    preview: Row = {"action": "preview"}
+    stop: Row = {"action": "stop"}
+    assert select_command([preview], False) == preview
+    assert select_command([preview], True) == {}
+    assert select_command([preview, renew], True) == renew
+    assert select_command([preview, renew, stop], True) == stop
+    assert select_command([renew, renew], True) == stop
+    assert select_command([preview, {"action": "park"}, renew], True) == renew

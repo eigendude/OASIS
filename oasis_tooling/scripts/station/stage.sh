@@ -172,8 +172,8 @@ cat > train <<EOF
 set -eu
 export OASIS_STATION_DIR="$root" OASIS_STATION_READER="$dest/record_native"
 export OASIS_TRAIN_ROUTES="$dest/routes/routes.json"
-case "\$1" in
-  status) exec /usr/bin/python3 -IB "$dest/status.py" "$root" ;;
+case "\${1:-}" in
+  status) exec /usr/bin/python3 -IBS "$dest/status.py" "$root" ;;
   lap|laps|observe) set +u; source "$dest/overlay.bash" ;;
   *) export PYTHONPATH="$dest/install/lib/python$(python3 -c 'import sys; print("%d.%d"%sys.version_info[:2])')/site-packages" ;;
 esac

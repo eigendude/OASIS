@@ -95,6 +95,8 @@ def prepare(root: Path, key: str) -> Row:
     if not digest:
         raise ValueError(f"No reviewed route for {key}")
     s: Row = send(root, {"action": "preview", "digest": digest})
+    if "plan" not in s:
+        raise RuntimeError("Owner busy or preview superseded")
     plan: Row = s["plan"]
     r: Row = plan["request"]
     if (
@@ -174,7 +176,20 @@ def check_archive(folder: Path) -> None:
         line.split() for line in log.splitlines() if " gaps " in line
     ]
     if (
-        not streams
+        {r[0] for r in streams}
+        != {
+            "analog",
+            "camera",
+            "direct0",
+            "direct1",
+            "info",
+            "joint",
+            "power0",
+            "power1",
+            "rail",
+            "state",
+            "uncertainty",
+        }
         or any(int(r[1]) <= 0 or int(r[3]) or int(r[5]) for r in streams)
         or " dropped 0 failed 0" not in log
     ):
@@ -276,7 +291,9 @@ def execute(root: Path, s: Row, rich: bool) -> None:
         shutil.copyfile(folder / filename, owner / Path(filename).name)
     result: Row = {
         "session": msg["session"],
-        "timed_laps": drive.laps,
+        "timed_laps": (
+            drive.laps if any(l["kind"] == "flying" for l in drive.legs) else 0
+        ),
         "parked_mm": verify(root, request["policy"], msg["session"]),
     }
     (owner / "park.json").write_text(json.dumps(result))
@@ -299,7 +316,12 @@ def main() -> None:
     a: argparse.Namespace = parser.parse_args()
     root: Path = Path(os.environ["OASIS_STATION_DIR"])
     if a.action in ("status", "stop"):
-        print(json.dumps(send(root, {"action": a.action})))
+        reply: Row = send(root, {"action": a.action})
+        print(json.dumps(reply))
+        if a.action == "stop" and (
+            reply.get("autonomous") or reply.get("manual_owner") or reply.get("duty")
+        ):
+            raise RuntimeError("Withdrawal not verified. Use the operator stop")
         return
     if a.action == "park":
         state: Row = send(root, {"action": "status"})

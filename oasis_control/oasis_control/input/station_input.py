@@ -476,6 +476,10 @@ class StationInput:
             self._interlock(self._last_input_ns)
             if self._lease:
                 self.release()
+            elif self._ready:
+                self._cancel_park_mode()
+                self._stop_train()
+                self._controller_owner = ""
         self._last_input_ns = wall
         age: float = (wall - stamp_ns) * 1e-9
         previous_stamp: int = self._report_stamps.get(address, 0)
@@ -505,22 +509,13 @@ class StationInput:
             and age >= 0
             and (address not in self._devices or now < self._scan_deadline)
         )
-        if b_down:
-            self._press_stop(
-                address, stamp_ns, eligible and now < self._clear_after.get(address, 0)
-            )
-            return False
         mapped: bool = address not in self._devices or (
             any(b.name == "b" for b in msg.digital_buttons)
             and {"lefttrigger", "righttrigger"} <= {b.name for b in msg.analog_buttons}
         )
-        if mapped:
-            self._b_held.discard(address)
-        self._clear_after.pop(address, None)
-        if not self._ready or not past_barrier:
-            return False
+        # A mixed takeover and B can engage, never authorize a clear
         neutral: bool = (
-            not any(b.pressed for b in msg.digital_buttons)
+            not any(b.pressed and b.name != "b" for b in msg.digital_buttons)
             and all(
                 math.isfinite(b.magnitude) and abs(b.magnitude) <= MOTOR_EPSILON
                 for b in msg.analog_buttons
@@ -530,6 +525,21 @@ class StationInput:
                 for stick in msg.analog_sticks
             )
         )
+        if b_down:
+            self._press_stop(
+                address,
+                stamp_ns,
+                eligible
+                and neutral
+                and mapped
+                and now < self._clear_after.get(address, 0),
+            )
+            return False
+        if mapped:
+            self._b_held.discard(address)
+        self._clear_after.pop(address, None)
+        if not self._ready or not past_barrier:
+            return False
         if self._estop:
             if eligible and neutral and not self._b_held and mapped:
                 self._clear_after[address] = deadline
@@ -904,7 +914,7 @@ class StationInput:
                     f"Train controller removed or replaced at {address}"
                 )
         for added in current.keys() - self._devices.keys():
-            self._connected_ns[added] = ns
+            self._connected_ns[added] = max(ns, time.time_ns())
             self._clear_after.clear()
             self.interlock_generation += 1
         self._devices = current

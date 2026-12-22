@@ -173,3 +173,20 @@ def test_protect_twice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     station.protect()
     report(12, 13, True)
     assert station.estop
+
+
+def test_mixed_takeover_never_clears(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    station, report = setup_pad(monkeypatch, tmp_path / "stop")
+    station.protect()
+    report(10, 11, False)
+    monkeypatch.setattr(time, "time_ns", lambda: TRIP + 30_000_000)
+    msg: PeripheralInput = _input_message(
+        [_button("b"), _button("a")],
+        [_trigger("lefttrigger", 0), _trigger("righttrigger", 1)],
+    )
+    msg.name = "pad"
+    msg.controller_profile = "game.controller.default"
+    station._on_peripheral_input(msg)
+    assert station.estop and not station.manual_owner and (tmp_path / "stop").exists()
