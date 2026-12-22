@@ -241,6 +241,7 @@ vcs import --force "${OASIS_DEPENDS_SOURCE_DIRECTORY}" < "${PACKAGE_DIRECTORY}/c
 for dependency in \
   depends/ORB_SLAM_OASIS \
   depends/libfreenect2 \
+  ros-perception/apriltag_ros \
   ros-perception/camera_ros \
   ros-perception/ffmpeg_encoder_decoder \
   ros-perception/image_pipeline \
@@ -293,6 +294,9 @@ apply_dependency_patches ros-perception/ffmpeg_encoder_decoder
 # Forward camera JPEGs through the configured compressed transport publisher
 apply_dependency_patches ros-perception/image_transport_plugins compressed_image_transport
 
+# Optional same-exposure local tag search on rectified images
+apply_dependency_patches ros-perception/apriltag_ros
+
 # Register libcec with ament
 apply_dependency_patches depends/libcec
 
@@ -300,7 +304,6 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   apply_dependency_patches ros-perception/ffmpeg_encoder_decoder ffmpeg_encoder_decoder/macos
   for repository in \
     depends/pangolin \
-    ros-perception/apriltag_ros \
     ros-perception/image_pipeline \
     ros-perception/image_transport_plugins
   do

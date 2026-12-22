@@ -36,7 +36,7 @@ repositories:
   ros-perception/apriltag_ros:
     type: git
     url: https://github.com/eigendude/apriltag_ros.git
-    version: main
+    version: master
   ros-perception/bgslibrary:
     type: git
     url: https://github.com/andrewssobral/bgslibrary.git
