@@ -9,6 +9,7 @@
 ################################################################################
 
 """One local experiment at a time on Station's serialized input timer."""
+
 from __future__ import annotations
 
 import hashlib
@@ -23,6 +24,7 @@ from oasis_control.train.experiment import CLOCK_SHIFT
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import LEASE_NS
+from oasis_control.train.experiment import MAX_SECONDS
 from oasis_control.train.experiment import ZERO
 from oasis_control.train.experiment import Evidence
 from oasis_control.train.experiment import Sequence
@@ -133,8 +135,10 @@ class Experiment:
                 or plan != msg["plan"]
             ):
                 raise ValueError(f"Plan or clearance rejected {plan['issues']}")
-        elif msg["action"] != "observe" or not 1 <= msg["seconds"] <= 90:
+        elif msg["action"] != "observe" or not 1 <= msg["seconds"] <= MAX_SECONDS:
             raise ValueError("Invalid observation")
+        if plan and ("route" in plan["request"]) != (msg.get("mode") == "event"):
+            raise ValueError("Wrong execution mode")
         self.reader = msg["reader"]
         if not 0 <= now - self.reader < LEASE:
             raise ValueError("Missing recorder")
@@ -163,7 +167,7 @@ class Experiment:
             self.station.acquire()
             self.active = Sequence(plan, now)
             self.active.renew(msg["sent"], time.monotonic())
-            self.result.update(phase="run", pwm=0)
+            self.result.update(phase="run", pwm=0, index=0, confirmed_ns=0)
 
     def persist(self, row: Row) -> None:
         assert self.stream
@@ -279,7 +283,17 @@ class Experiment:
             )
         if self.active:
             try:
-                if action == "renew" and msg.get("session") == self.session:
+                renewal: bool = action == "renew" and msg.get("session") == self.session
+                events: bool = "route" in self.active.plan["request"]
+                if events:
+                    age: float = state["camera_age"]
+                    if not state["observer"] or age is None or not 0 <= age < LEASE:
+                        raise ValueError("Missing live camera")
+                    if renewal:
+                        receipt["event"] = msg
+                        if msg.get("withdraw"):
+                            raise ValueError(str(msg["withdraw"]))
+                if renewal:
                     self.active.renew(msg["sent"], now)
                     self.reader = msg["reader"]
                 if full or batch["overflow"]:
@@ -310,7 +324,12 @@ class Experiment:
                 else:
                     self.evidence.fresh(time.time_ns())
                     prior: int = self.active.index
-                    command = self.active.proposal(now, self.evidence)
+                    if events:
+                        command = self.active.event(
+                            now, self.evidence, msg if renewal else {}
+                        )
+                    else:
+                        command = self.active.proposal(now, self.evidence)
                     if command is None:
                         self.end("completed")
                         self.evidence.request(0, self.stopped)
@@ -401,6 +420,12 @@ class Experiment:
                 self.result.update(
                     phase="idle", zero_ns=self.withdrawn if valid else None
                 )
+        if self.active and "route" in self.active.plan["request"]:
+            self.result.update(
+                confirmed_ns=self.evidence.confirmed, zero_ns=self.evidence.zero_ns
+            )
+            # Return only the new decision inputs. Full sensor rows stay on disk
+            reply["inputs"] = [r for r in rows if r["kind"] in ("station", "raw")]
         receipt.update(seq=self.seq, result=self.result.copy(), done=time.monotonic())
         self.seq += 1
         try:

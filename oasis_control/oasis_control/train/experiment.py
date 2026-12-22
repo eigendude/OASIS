@@ -9,6 +9,7 @@
 ################################################################################
 
 """Finite forward commands and electrical evidence for the Station writer."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -67,7 +68,7 @@ def duty(pwm: int) -> float:
 
 def preview(request: Row, equipment: Row) -> Row:
     """Validate a staged sequence. Additional stops can only restrict it."""
-    steps: list[list[int]] = request["steps"]
+    steps: list[list[int]] = request.get("steps", [])
     stops: Row = request["stops"]
     # Reject missing, misspelled and nonphysical constraints before leasing.
     required: set[str] = {
@@ -109,6 +110,27 @@ def preview(request: Row, equipment: Row) -> Row:
     ):
         raise ValueError("Invalid plan restrictions or provenance")
     reasons: list[str] = []
+    if not request["equipment"] or equipment.get("equipment") != request["equipment"]:
+        reasons.append("Wrong equipment")
+    for key in (
+        "cutoff",
+        "containment",
+        "takeover",
+        "max_volts",
+        "max_amps",
+        "seconds",
+        "exposure",
+        "max_a2_s",
+        "cooling",
+        "valid_until",
+        "loss_seconds",
+    ):
+        if equipment.get(key) is not None:
+            reasons.append(
+                f"Review installed restriction {key}={equipment[key]} before use"
+            )
+    if "route" in request:
+        return event_plan(request, equipment, reasons)
     if not isinstance(steps, list) or not 3 <= len(steps) <= 60:
         raise ValueError("Expected 3 to 60 explicit [count, milliseconds] pairs")
     commands: list[Row] = []
@@ -145,25 +167,6 @@ def preview(request: Row, equipment: Row) -> Row:
     cap: float = max((a["target_mv"] for a in commands), default=0) / 1000
     if not cap:
         reasons.append("Use observation for passive recording")
-    if not request["equipment"] or equipment.get("equipment") != request["equipment"]:
-        reasons.append("Wrong equipment")
-    for key in (
-        "cutoff",
-        "containment",
-        "takeover",
-        "max_volts",
-        "max_amps",
-        "seconds",
-        "exposure",
-        "max_a2_s",
-        "cooling",
-        "valid_until",
-        "loss_seconds",
-    ):
-        if equipment.get(key) is not None:
-            reasons.append(
-                f"Review installed restriction {key}={equipment[key]} before use"
-            )
     return {
         "request": request,
         "topology": request["topology"],
@@ -174,6 +177,47 @@ def preview(request: Row, equipment: Row) -> Row:
         "limits": LIMITS,
         "equipment": equipment,
         "issues": reasons,
+    }
+
+
+# Long acquisitions reserve another 45 s for discovery and shutdown
+MAX_SECONDS: int = 420
+
+
+def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
+    """A bounded forward route. Only the final approach and stop may skip ahead."""
+    route: list[int] = request["route"]
+    seconds: int = request["seconds"]
+    if (
+        "steps" in request
+        or type(seconds) is not int
+        or not 1 <= seconds <= MAX_SECONDS
+        or not isinstance(route, list)
+        or not 3 <= len(route) <= 60
+        or any(type(p) is not int or not 0 < p < 255 for p in route[1:-1])
+        or type(route[0]) is not int
+        or type(route[-1]) is not int
+        or route[0]
+        or route[-1]
+        or any(a == b for a, b in zip(route, route[1:]))
+        or request["stops"]["idle_rms_v"] is None
+    ):
+        raise ValueError("Invalid event route or duration")
+    return {
+        "request": request,
+        "equipment": equipment,
+        "issues": issues,
+        "topology": request["topology"],
+        "seconds": seconds,
+        "positive_s": seconds,
+        "commands": [
+            {"pwm": p, "duty": duty(p), "target_mv": center_mv(p)} for p in route
+        ],
+        "limits": {
+            **LIMITS,
+            "protocol": "Event route, one start, ordered transitions or early return, terminal zero",
+        },
+        "rail_ceiling_v": request["stops"]["rail_v"],
     }
 
 
@@ -348,6 +392,36 @@ class Sequence:
         ):
             raise ValueError("Stale client renewal")
         self.issued = sent
+
+    def event(
+        self, now: float, evidence: Evidence, msg: Row
+    ) -> tuple[float | None, float] | None:
+        """One fresh decision per write. Silent ticks only check the lease."""
+        deadline: float = min(
+            self.start + self.plan["seconds"], self.issued + LEASE, now + DISPATCH
+        )
+        if self.previous:
+            deadline = min(deadline, self.previous + LEASE)
+        if now >= deadline:
+            raise ValueError("Event deadline expired")
+        if not msg:
+            return None, deadline
+        index: int = msg["index"]
+        steps: list[Row] = self.plan["commands"]
+        if type(index) is not int or not self.index <= index < len(steps):
+            raise ValueError("Invalid event index")
+        if index == len(steps) - 1:
+            return None
+        if index != self.index:
+            if (
+                index != self.index + 1
+                and not (self.index and index == len(steps) - 2)
+                or not evidence.confirmed
+                or (not self.index and not evidence.zero_ns)
+            ):
+                raise ValueError("Unconfirmed or out of order event")
+            self.index = index
+        return steps[index]["duty"], min(deadline, self.issued + DISPATCH)
 
     def proposal(
         self, now: float, evidence: Evidence

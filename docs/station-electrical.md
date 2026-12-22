@@ -153,3 +153,31 @@ The native FIFO holds up to 512 packets and 32 MiB. Capture failure is
 independent of the physical outcome. Preserve a late microphone close as
 incomplete even when all samples can subsequently be recovered. Never drive
 to replace a lost recording.
+
+## Supervised event routes
+
+A loaded operation uses a separate event contract. Use a reviewed
+Station-local client with the same preview digest, discovery, attendance,
+generation and topology checks. The JSON replaces steps with route
+(an ordered array of integer forward counts with zero only at each end)
+and seconds (whole operation including preparation, up to 420). The
+client passes a decision callback to capture. Generic run cannot drive
+a route. No external software is imported into the service.
+
+At each renewal the client returns an index or a protective withdraw
+reason. The owner accepts a hold, one advance, an early transition from
+positive drive to the penultimate setting, or terminal zero. It checks
+fresh camera support, all ordinary writer and electrical checks and
+confirmed timer response before advancing. Camera freshness does not
+establish motion. The client must check visible rest, progress and
+loaded conditions. Each reply includes the new raw feeder and optical
+rows. Owner and client journals preserve the decision and clocks.
+Only the owner dispatches. A missing renewal never issues another drive
+command. Late decisions, lost clients or protective stops end the lease.
+An ordinary terminal zero releases it immediately and retains the one
+second withdrawal trace. Verify physical rest independently.
+
+Observation also supports 420 s. Reserve 30 s for discovery, 10 s for
+shutdown and another 5 s for the native reader. Check disk headroom,
+native closure and microphone coverage before relying on an archive.
+Timed sweeps retain the original 90 s limit and unloaded scope.

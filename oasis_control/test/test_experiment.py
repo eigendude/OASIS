@@ -9,6 +9,7 @@
 ################################################################################
 
 """Exercise the station owner with an isolated clock and mock D4/D5."""
+
 from __future__ import annotations
 
 import hashlib
@@ -161,6 +162,10 @@ def test_support() -> None:
 @pytest.mark.parametrize(
     "case",
     [
+        "event",
+        "event_trip",
+        "event_camera",
+        "event_skip",
         "complete",
         "boundary",
         "discovery_stop",
@@ -197,7 +202,12 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
     m.enable_snapshots()
     e: Experiment = Experiment(tmp_path, station, m)
     (tmp_path / "equipment.json").write_text(json.dumps(EQUIPMENT))
-    data: bytes = json.dumps(REQUEST).encode()
+    event: bool = case.startswith("event")
+    staged: Row = dict(REQUEST)
+    if event:
+        del staged["steps"]
+        staged.update(route=[0, 61, 64, 61, 0], seconds=420)
+    data: bytes = json.dumps(staged).encode()
     digest: str = hashlib.sha256(data).hexdigest()
     path: Path = tmp_path / "plans" / (digest + ".json")
     path.parent.mkdir()
@@ -205,6 +215,8 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
     path.chmod(0o400)
     (tmp_path / "101").mkdir()
     state: Row = {
+        "camera_age": 0.14,
+        "observer": True,
         "supervisor": "pad",
         "manual_owner": "",
         "estop": False,
@@ -249,6 +261,7 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
             **request,
             "action": "observe" if case == "observe" else "run",
             "plan": plan,
+            "mode": "event" if event else "sequence",
             "supervisor": "pad",
             "generation": ready["generation"],
             "session": 101,
@@ -272,8 +285,18 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
             "sent": now / 1e9,
             "reader": now / 1e9,
         }
+        if event:
+            msg["index"] = (
+                0 if i < 4 else 1 if i < 12 else 2 if i < 20 else 3 if i < 35 else 4
+            )
+            if p and case == "event_trip":
+                msg["withdraw"] = "stop now"
+            if p and case == "event_camera":
+                state["camera_age"] = 0.25
+            if p and case == "event_skip":
+                msg["index"] = 0
         if p:
-            assert p == 61
+            assert p == 61 or event and p == 64
             seen = True
             if case == "cancel":
                 msg = {"action": "stop"}
@@ -332,7 +355,7 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
                 assert station.estop and not station.leased and not m.motor_duty_cycle
     assert seen == (case not in ("observe", "first"))
     assert not e.trace and not m.motor_duty_cycle and not station.leased
-    if case in ("complete", "boundary", "observe", "cancel", "split"):
+    if case in ("event", "complete", "boundary", "observe", "cancel", "split"):
         assert not station.estop and e.result["zero_ns"]
     else:
         assert station.estop and (tmp_path / "estop").exists()
@@ -436,3 +459,14 @@ def test_native_heartbeat() -> None:
         write.send(b"broken")
         with pytest.raises(RuntimeError):
             heartbeat(read, 200)
+
+
+def test_event_bounds() -> None:
+    request: Row = dict(REQUEST)
+    del request["steps"]
+    for route in ([0, 0, 1, 0], [0, 1, 0, 1, 0], [0, True, 0], [0, 3, 1], [0, 255, 0]):
+        with pytest.raises(ValueError):
+            preview(dict(request, route=route, seconds=420), EQUIPMENT)
+    for seconds in (0, 421, True):
+        with pytest.raises(ValueError):
+            preview(dict(request, route=[0, 1, 0], seconds=seconds), EQUIPMENT)

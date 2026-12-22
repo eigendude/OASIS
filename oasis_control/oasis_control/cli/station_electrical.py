@@ -9,10 +9,12 @@
 ################################################################################
 
 """Inspect, observe, cancel or attend one finite, forward electrical plan."""
+
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import socket
@@ -20,12 +22,15 @@ import struct
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 from threading import Thread
 from typing import Any
 
+from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
+from oasis_control.train.experiment import MAX_SECONDS
 from oasis_drivers.cli.record_microphone import record
 
 
@@ -82,7 +87,18 @@ def heartbeat(channel: socket.socket, previous: int) -> int:
         previous = stamp
 
 
-def capture(root: Path, reader: Path, msg: Row) -> None:
+def capture(
+    root: Path, reader: Path, msg: Row, decide: Callable[[Row, int], Row] | None = None
+) -> None:
+    duration: int = math.ceil(
+        msg["plan"]["seconds"] if msg["action"] == "run" else msg["seconds"]
+    )
+    if not 1 <= duration <= MAX_SECONDS:
+        raise ValueError("Invalid capture duration")
+    if msg["action"] == "run" and "route" in msg["plan"]["request"]:
+        if decide is None:
+            raise ValueError("Event route requires a local decision client")
+        msg["mode"] = "event"
     sid: int = time.time_ns()
     msg.update(session=sid)
     path: Path = root / str(sid)
@@ -100,7 +116,7 @@ def capture(root: Path, reader: Path, msg: Row) -> None:
 
     def mic() -> None:
         try:
-            record(path, 130, block)
+            record(path, duration + 40, block)
         except Exception as exc:
             failures.append(str(exc))
 
@@ -133,7 +149,7 @@ def capture(root: Path, reader: Path, msg: Row) -> None:
 
         event({"request": msg})
         proc: subprocess.Popen[bytes] = subprocess.Popen(
-            [str(reader), str(raw), "135", str(tx.fileno())],
+            [str(reader), str(raw), str(duration + 45), str(tx.fileno())],
             pass_fds=(tx.fileno(),),
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -160,7 +176,7 @@ def capture(root: Path, reader: Path, msg: Row) -> None:
             msg["reader"] = stamp
             started = True
             state = send(root, msg)
-            end = time.monotonic() + 100
+            end = time.monotonic() + duration + 10
             while True:
                 event({"state": state, "native_ns": native, "audio_ns": audio})
                 if state.get("session") != sid:
@@ -179,7 +195,16 @@ def capture(root: Path, reader: Path, msg: Row) -> None:
                     raise RuntimeError(
                         f"Stale recorder {stamp} at {now}, native {native} ns, audio {audio} ns"
                     )
-                state = send(root, {"action": "renew", "session": sid, "reader": stamp})
+                extra: Row = {}
+                if decide and state["phase"] == "run":
+                    wall: int = time.time_ns()
+                    extra = decide(state, wall)
+                    event({"decision": extra, "decision_ns": wall})
+                    if time.monotonic() - now >= DISPATCH:
+                        raise TimeoutError("Late decision")
+                state = send(
+                    root, {**extra, "action": "renew", "session": sid, "reader": stamp}
+                )
         finally:
             try:
                 if started and not done:
@@ -253,8 +278,8 @@ def main() -> None:
                 supervisor=state["supervisor"],
             )
     if args.action == "observe":
-        if not 1 <= args.seconds <= 90:
-            parser.error("Observation range 1–90 s")
+        if not 1 <= args.seconds <= MAX_SECONDS:
+            parser.error(f"Observation range 1–{MAX_SECONDS} s")
         msg.update(seconds=args.seconds)
     if args.action in ("run", "observe"):
         if not 0 <= args.pre_roll < 30:

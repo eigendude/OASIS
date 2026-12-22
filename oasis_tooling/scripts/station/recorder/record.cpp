@@ -115,7 +115,7 @@ int main(int argc, char** argv)
   const fs::path dir = argv[1];
   const int heartbeat = std::stoi(argv[3]);
   const auto total = seconds(std::stoi(argv[2]));
-  if (total < 1s || total > 180s || !fs::create_directory(dir))
+  if (total < 1s || total > 465s || !fs::create_directory(dir))
     return 2;
   rclcpp::init(argc, argv);
   auto node = std::make_shared<rclcpp::Node>("station_study_reader",
