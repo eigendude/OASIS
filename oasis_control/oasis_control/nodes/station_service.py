@@ -98,7 +98,15 @@ class StationService:
             now: int = time.time_ns()
             self.camera_timing = {
                 key: msg.get(key)
-                for key in ("source", "publish", "receipt", "entry", "done", "sequence")
+                for key in (
+                    "source",
+                    "publish",
+                    "receipt",
+                    "entry",
+                    "done",
+                    "sequence",
+                    "callback",
+                )
             }
             self.camera_timing["owner"] = now
             ns: int = msg["source"]
@@ -107,6 +115,10 @@ class StationService:
             self.view = self.optical.observe(
                 ns, mm / 1000 if valid and mm is not None else None, now
             )
+            # Join the observer callback and publisher counters with the
+            # recorder by exposure. Sequence gaps alone cannot distinguish
+            # network loss from samples superseded before decoding.
+            self.view.update(sequence=msg.get("sequence"), callback=msg.get("callback"))
             rows.append(self.view)
         return rows
 
@@ -173,6 +185,9 @@ class StationService:
             and not self.station.leased
         ):
             self.observer.join()
+            self.optical = Optical()
+            self.view = {}
+            self.camera_timing = {}
             self.observer = self.start_camera()
             self.restart = time.monotonic() + 10
         requests: list[tuple[Row, str]] = []

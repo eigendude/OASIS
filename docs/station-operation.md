@@ -7,15 +7,13 @@ permission to move. Installation is a separate maintenance operation.
 
 ## Operator on the Mac
 
-Use the wrapper from the matching checkout. It marks both hosts, connects
-to `oasis-station` once and runs `~/.local/bin/train` there. With this
-checkout as the current directory, define the function once in this shell.
+Use the installed Mac wrapper and matching Station release. It marks
+both hosts and connects to `oasis-station` once. The two passive checks
+are available without a source checkout.
 
 ```bash
-station_train="$PWD/oasis_tooling/scripts/station/train"
-train() { "$station_train" "$@"; }
-train status
-train prepare
+~/.local/bin/train status
+~/.local/bin/train prepare
 ```
 
 Status is one read. Inspect present endpoint, ownership, pending work,
@@ -150,3 +148,13 @@ The latest camera timing record retains source, publication, DDS receipt
 (or callback entry when unavailable), callback entry, processing completion
 and owner receipt in wall ns. Match the source to the direct view. Compare
 these intervals separately from the monotonic recorder heartbeat.
+
+The close observer can supersede waiting intra frames before decoding.
+The reader keeps its own complete archive queue. Compare publication
+sequences, exposure times and callback indices with the native camera
+tape. A sequence gap alone cannot identify which queue lost a packet.
+A skipped frame supplies no evidence. Preserve every detected loss and
+stale observation through the ordered decision batch. A failed transfer
+of a completed detection invalidates the observer, including during
+parking. Bound correspondence by elapsed exposure time. The local
+recorder discovers only Station's sources and requires all eleven.

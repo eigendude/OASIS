@@ -258,9 +258,13 @@ def check_archive(folder: Path) -> None:
 
 def execute(root: Path, s: Row, rich: bool) -> None:
     from oasis_drivers.launch.fastdds import configure
+    from oasis_drivers.ros.discovery import use_local_discovery
 
     os.environ["OASIS_SKIP_NETWORK_READY_CHECK"] = "1"
     configure()
+    # Every mandatory native recording topic originates on Station.
+    # Avoid discovering remote video and HUD graphs during admission.
+    use_local_discovery()
     plan: Row = s["plan"]
     request: Row = plan["request"]
     drive: Operation = Operation(request)
