@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import select
 import shutil
@@ -21,17 +22,20 @@ import signal
 import sys
 import tempfile
 import time
+from collections import deque
 from pathlib import Path
 
 from oasis_control.cli.station_electrical import capture
 from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
 from oasis_control.train.experiment import LEASE
+from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.experiment import ZERO
 from oasis_control.train.operation import Operation
 from oasis_control.train.operation import Point
 from oasis_control.train.operation import check_files
 from oasis_control.train.operation import rest
+from oasis_control.train.operation import window
 
 
 class Attendance:
@@ -89,7 +93,7 @@ def prepare(root: Path, key: str) -> Row:
     index: Path = Path(os.environ["OASIS_TRAIN_ROUTES"])
     if index.is_symlink() or index.stat().st_mode & 0o222:
         raise ValueError("Expected read-only route manifest")
-    if (root / "operation.pending").exists():
+    if os.path.lexists(root / "operation.pending"):
         raise RuntimeError("Review previous operation and archive before another start")
     digest: str = json.loads(index.read_bytes()).get(key, "")
     if not digest:
@@ -109,61 +113,93 @@ def prepare(root: Path, key: str) -> Row:
         or s["view"].get("rear_m") is None
     ):
         raise RuntimeError(f"Unavailable owner, route or origin {plan['issues']}")
+    number(s["view"]["rear_m"])
     check_files(root, r)
     Operation(r)
     return s
 
 
+def number(value: object) -> float:
+    """Reject booleans, nulls and nonfinite or coerced readings."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError("Invalid measurement")
+    return float(value)
+
+
+def idle(s: Row, session: int | None, now: int) -> None:
+    taps: list[float] = s["tap_v"]
+    if (
+        s["phase"] != "idle"
+        or any(
+            s[k] is not False
+            for k in ("pending", "autonomous", "estop", "cruise", "park")
+        )
+        or s["manual_owner"] != ""
+        or s["fault"] != ""
+        or s["ff"] != [0, 0]
+        or number(s["duty"]) != 0
+        or number(s["programmed"]) != 0
+        or s["endpoint"] is not True
+        or abs(number(s["volts"])) > ZERO
+        or not isinstance(taps, list)
+        or len(taps) != 2
+        or any(not 0 <= number(v) <= ZERO for v in taps)
+        or any(not 0 <= number(s[k]) < LEASE for k in ("adc_age", "feed_age"))
+        or s["feed"]["alarm"] is not False
+        or (
+            session is not None
+            and (
+                type(s["session"]) is not int
+                or s["session"] != session
+                or s["reason"] != "completed"
+                or type(s["zero_ns"]) is not int
+                or type(s["stop_ns"]) is not int
+                or not 0 < s["stop_ns"] < s["zero_ns"] <= now
+            )
+        )
+    ):
+        raise RuntimeError("Cannot verify idle withdrawal")
+
+
 def verify(root: Path, policy: Row, session: int | None = None) -> float:
     """Require independent fresh parked evidence. Never search under power."""
-    samples: list[Point] = []
+    samples: deque[Point] = window(policy)
     end: float = time.monotonic() + 2
     while time.monotonic() < end:
         s: Row = send(root, {"action": "status"})
-        if (
-            any(
-                s[k]
-                for k in (
-                    "pending",
-                    "autonomous",
-                    "manual_owner",
-                    "estop",
-                    "fault",
-                    "duty",
-                    "programmed",
-                    "cruise",
-                    "park",
-                )
-            )
-            or s["programmed"] != 0
-            or not s["endpoint"]
-            or abs(s["volts"]) > ZERO
-            or not s["observer"]
-            or not 0 <= s["camera_age"] < LEASE
-            or not 0 <= s["adc_age"] < LEASE
-            or not 0 <= s["feed_age"] < LEASE
-            or s["feed"]["alarm"]
-            or (
-                session is not None
-                and (
-                    s["session"] != session
-                    or s["reason"] != "completed"
-                    or not s["zero_ns"]
-                )
-            )
-        ):
-            raise RuntimeError("Cannot verify idle withdrawal")
-        v: Row = s["view"]
-        if v.get("rear_m") is None:
-            raise RuntimeError("No direct rear at rest")
-        if not samples or v["ns"] > samples[-1][0]:
-            samples.append((v["ns"], 1000 * v["rear_m"]))
-        elif v["ns"] < samples[-1][0]:
-            raise RuntimeError("Reordered rear")
-        position: float | None = rest(samples, policy)
+        now: int = time.time_ns()
+        try:
+            idle(s, session, now)
+            v: Row = s["view"]
+            stamp: int = v["ns"]
+            if (
+                s["observer"] is not True
+                or not 0 <= number(s["camera_age"]) < LEASE
+                or type(stamp) is not int
+                or not 0 < stamp <= now
+                or now - stamp >= LEASE_NS
+                or (session is not None and stamp <= s["stop_ns"])
+            ):
+                raise RuntimeError("No fresh direct rear at rest")
+            point: Point = (stamp, 1000 * number(v["rear_m"]))
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
+            raise RuntimeError("Invalid rest evidence") from exc
+        if samples and stamp <= samples[-1][0]:
+            if point != samples[-1]:
+                raise RuntimeError("Reordered or conflicting rear")
+            continue
+        if samples and stamp - samples[-1][0] > policy["gap_s"] * 1e9:
+            samples.clear()
+        samples.append(point)
+        position: float | None = rest(list(samples), policy)
         if (
             position is not None
             and policy["park_mm"][0] <= position <= policy["park_mm"][1]
+            and time.monotonic() < end
         ):
             return position
     raise RuntimeError("No verified park. Use manual Start under supervision")
@@ -209,6 +245,9 @@ def check_archive(folder: Path) -> None:
             blocks += 1
     if (
         not frames
+        or meta.get("error")
+        or meta.get("overrun")
+        or (meta["rate"], meta["channels"], meta["format"]) != (48000, 1, "S16_LE")
         or meta["blocks"] != blocks
         or meta["frames"] != frames
         or meta["closed_ns"] < last
@@ -297,7 +336,26 @@ def execute(root: Path, s: Row, rich: bool) -> None:
         "parked_mm": verify(root, request["policy"], msg["session"]),
     }
     (owner / "park.json").write_text(json.dumps(result))
-    pending.rename(owner / "reservation.json")
+    # Keep the reservation visible until its terminal evidence is durable
+    for name in (
+        "owner.jsonl",
+        "events.jsonl",
+        "reader.log",
+        "audio.json",
+        "audio.jsonl",
+        "park.json",
+    ):
+        with (owner / name).open("rb") as stream:
+            os.fsync(stream.fileno())
+    os.link(pending, owner / "reservation.json")
+    for directory in (owner, root):
+        descriptor: int = os.open(directory, os.O_RDONLY)
+        try:
+            if directory == root:
+                pending.unlink()
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
     print(json.dumps(result), flush=True)
 
 
@@ -319,7 +377,13 @@ def main() -> None:
         reply: Row = send(root, {"action": a.action})
         print(json.dumps(reply))
         if a.action == "stop" and (
-            reply.get("autonomous") or reply.get("manual_owner") or reply.get("duty")
+            reply.get("autonomous")
+            or reply.get("manual_owner")
+            or reply.get("duty")
+            or reply.get("programmed") != 0
+            or reply.get("pending")
+            or not reply.get("endpoint")
+            or abs(number(reply["volts"])) > ZERO
         ):
             raise RuntimeError("Withdrawal not verified. Use the operator stop")
         return

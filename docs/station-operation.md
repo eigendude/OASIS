@@ -133,3 +133,20 @@ marker touch and directory sync. A long wall interval with little CPU is
 compatible with either blocking or descheduling. Inspect block counts and
 switches alongside independent sensor, recorder and DDS times. Counters
 alone cannot identify a syscall or attribute kernel writeback.
+
+### Final verification
+
+A terminal operation requires an idle reply for the original session with a
+completed result and a positive zero timestamp after withdrawal. Inspect both
+firmware-backed tap means (A3, A4 in V) from the exact timer batch. A small
+difference alone cannot establish zero. The final two-second check uses the
+same bounded direct-rear window as the origin. Repeated identical exposures
+provide no new support. A long gap starts a new window, while a missing,
+stale, contradictory or reordered reading fails verification. The deadline
+includes receipt of the qualifying status. Keep the pending reservation
+through failed closure or verification and review any interrupted transfer.
+
+The latest camera timing record retains source, publication, DDS receipt
+(or callback entry when unavailable), callback entry, processing completion
+and owner receipt in wall ns. Match the source to the direct view. Compare
+these intervals separately from the monotonic recorder heartbeat.

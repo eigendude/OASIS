@@ -40,6 +40,11 @@ def check_files(root: Path, request: Row) -> None:
         raise RuntimeError("Review changed installation or calibration")
 
 
+def window(policy: Row) -> deque[Point]:
+    """Use the same bounded exposure history at origin and final rest."""
+    return deque(maxlen=policy["frames"])
+
+
 def rest(points: list[Point], policy: Row) -> float | None:
     """Return direct rear position in mm only with continuous support."""
     if len(points) < policy["rest_frames"]:
@@ -90,7 +95,7 @@ class Operation:
         self.last_time: int = 0
         self.power_start: int = 0
         self.origin: float = 0
-        self.points: deque[Point] = deque(maxlen=self.policy["frames"])
+        self.points: deque[Point] = window(self.policy)
         self.power: deque[tuple[int, float, float]] = deque()
         self.motion: Point | None = None
         self.candidate: int = 0
@@ -130,6 +135,8 @@ class Operation:
     def electrical(self, stamp: int, values: list[float]) -> None:
         # Use both channels of each raw pair once, across all transitions
         p: Row = self.policy
+        if len(values) < 6 or not all(map(isfinite, values[2:6])):
+            raise ValueError("Invalid raw meter pair")
         if self.power and stamp <= self.power[-1][0]:
             raise ValueError("Meter order")
         self.power.append((stamp, values[2] + values[3], values[4] + values[5]))

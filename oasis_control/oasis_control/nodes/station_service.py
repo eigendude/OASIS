@@ -9,6 +9,7 @@
 ################################################################################
 
 """Station-local observation and status on the existing input callback group."""
+
 from __future__ import annotations
 
 import fcntl
@@ -66,6 +67,7 @@ class StationService:
         self.experiment: Experiment = Experiment(root, station, manager)
         self.optical: Optical = Optical()
         self.view: Row = {}
+        self.camera_timing: Row = {}
         self.camera: socket.socket
         self.images: socket.socket
         self.camera, self.images = socket.socketpair(type=socket.SOCK_DGRAM)
@@ -94,6 +96,11 @@ class StationService:
                 continue
             self.receipts.append(msg)
             now: int = time.time_ns()
+            self.camera_timing = {
+                key: msg.get(key)
+                for key in ("source", "publish", "receipt", "entry", "done", "sequence")
+            }
+            self.camera_timing["owner"] = now
             ns: int = msg["source"]
             mm, clear, _ = msg["value"]
             valid: bool = clear is False and ns <= msg["receipt"] <= msg["done"] <= now
@@ -108,6 +115,7 @@ class StationService:
         s: StationInput = self.station
         now: float = time.time()
         r = m.join.latest if m.join else None
+        support: Row = (m.join.support if m.join else None) or {}
         feed = m.feeder_sample
         return {
             "operation_version": 1,
@@ -125,6 +133,14 @@ class StationService:
             "volts": r.volts if r else None,
             "supply_v": r.supply_v if r else None,
             "timer": r.snapshot if r else None,
+            "tap_v": (
+                support.get("tap_v")
+                if r
+                and support.get("snapshot") == r.snapshot
+                and support.get("firmware_reported")
+                else None
+            ),
+            "camera_timing": self.camera_timing,
             "adc_age": now - m.traction_sample[0] if m.traction_sample else None,
             "missed_batches": m.join.missed if m.join else None,
             "feed_age": now - feed[0] if feed else None,
