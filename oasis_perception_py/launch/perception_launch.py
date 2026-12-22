@@ -680,9 +680,11 @@ def generate_launch_description() -> LaunchDescription:
 
         # Each resolution owns its graph and publishes in the source frame.
         # Keep the Python worker selectable for installations without the adapter.
-        backend: str = os.environ.get("OASIS_POSE_BACKEND", "cpp")
-        if backend not in ("cpp", "python"):
-            raise ValueError("OASIS_POSE_BACKEND must be cpp or python")
+        backend: str = os.environ.get(
+            "OASIS_POSE_BACKEND", "off" if HOST_ID == "nas" else "cpp"
+        )
+        if backend not in ("cpp", "python", "off"):
+            raise ValueError("OASIS_POSE_BACKEND must be cpp, python, or off")
         if backend == "python":
             PerceptionDescriptions.add_pose_landmarker(
                 ld,
@@ -712,7 +714,7 @@ def generate_launch_description() -> LaunchDescription:
                     remappings=[("image", "pose_input/image_color_rect")],
                 )
             )
-        else:
+        elif backend == "cpp":
             for resolution, source in (
                 ("sd", "image_color_rect"),
                 ("hd", "pose_input/image_color_rect"),
