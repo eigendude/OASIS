@@ -1,0 +1,371 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""One forward operation. The installed request owns the itinerary and policy."""
+
+from __future__ import annotations
+
+import hashlib
+from collections import deque
+from math import isfinite
+from pathlib import Path
+from statistics import median
+
+from oasis_control.measurement.crossing import Crossing
+from oasis_control.measurement.crossing import crossing
+from oasis_control.measurement.support import Row
+from oasis_control.train.experiment import LEASE_NS
+
+
+# Integer wall and exposure timestamps are in nanoseconds
+NS: int = 10**9
+Point = tuple[int, float]
+
+
+def check_files(root: Path, request: Row) -> None:
+    def digest(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    if digest(root / "equipment.json") != request["equipment_sha256"] or any(
+        digest(root / "cal" / name) != expected
+        for name, expected in request["calibration"].items()
+    ):
+        raise RuntimeError("Review changed installation or calibration")
+
+
+def rest(points: list[Point], policy: Row) -> float | None:
+    """Return direct rear position in mm only with continuous support."""
+    if len(points) < policy["rest_frames"]:
+        return None
+    x: list[float] = [v for _, v in points]
+    if (
+        not all(map(isfinite, x))
+        or max(x) - min(x) > policy["spread_mm"]
+        or points[-1][0] - points[0][0] < policy["rest_s"] * NS
+        or any(
+            not 0 < b[0] - a[0] <= policy["gap_s"] * NS
+            for a, b in zip(points, points[1:])
+        )
+    ):
+        return None
+    return median(x)
+
+
+class Operation:
+    """Consume one serialized owner reply at a time. Never schedule a write."""
+
+    def __init__(self, request: Row) -> None:
+        self.route: list[int] = request["route"]
+        self.continuous: bool = request.get("continuous", False)
+        if self.continuous:
+            if len(self.route) != 3:
+                raise ValueError("Invalid continuous route")
+            self.route = [0, self.route[1], self.route[1], 0]
+        self.policy: Row = request["policy"]
+        self.legs: list[Row] = request["legs"]
+        self.limit: int = (request["seconds"] - 1) * NS
+        if (
+            len(self.legs) != len(self.route) - 1
+            or self.legs[0]["kind"] != "origin"
+            or self.legs[1]["kind"] != "depart"
+            or self.legs[-1]["kind"] != "park"
+            or any(
+                l["kind"] not in ("hold", "cross", "flying", "observe")
+                for l in self.legs[2:-1]
+            )
+        ):
+            raise ValueError("Invalid forward itinerary")
+        self.index: int = 0
+        self.start: int = 0
+        self.enter: int = 0
+        self.progress: int = 0
+        self.last_frame: int = 0
+        self.last_time: int = 0
+        self.power_start: int = 0
+        self.origin: float = 0
+        self.points: deque[Point] = deque(maxlen=self.policy["frames"])
+        self.power: deque[tuple[int, float, float]] = deque()
+        self.motion: Point | None = None
+        self.candidate: int = 0
+        self.parking: bool = False
+        self.before: Point | None = None
+        self.anchor: Row | None = None
+        self.laps: int = 0
+        self.terminal: bool = False
+        self.event: Row = {}
+
+    def advance(self, now: int) -> None:
+        self.index += 1
+        self.enter = self.progress = now
+        if self.index == 1:
+            self.power_start = now
+        self.points.clear()
+        self.motion = self.before = None
+        self.anchor = None
+        self.terminal = self.index == len(self.legs)
+        self.event["requested"] = self.route[self.index]
+
+    def step(self, state: Row, now: int) -> Row:
+        if self.terminal:
+            raise ValueError("Terminal request")
+        self.event = {}
+        try:
+            self.update(state, now)
+        except ValueError as error:
+            self.terminal = True
+            return {"index": self.index, "withdraw": str(error)}
+        return {"index": self.command_index(), **self.event}
+
+    def command_index(self) -> int:
+        # Departure and return can share a single confirmed electrical visit
+        return self.index - int(self.continuous and self.index >= 2)
+
+    def electrical(self, stamp: int, values: list[float]) -> None:
+        # Use both channels of each raw pair once, across all transitions
+        p: Row = self.policy
+        if self.power and stamp <= self.power[-1][0]:
+            raise ValueError("Meter order")
+        self.power.append((stamp, values[2] + values[3], values[4] + values[5]))
+        while self.power[0][0] < stamp - p["power_s"] * NS:
+            self.power.popleft()
+        n: int = p["current_pairs"]
+        if (
+            len(self.power) >= n
+            and sum(v[1] for v in list(self.power)[-n:]) / n >= p["sum_a"]
+        ):
+            raise ValueError("Sustained current")
+        if (
+            stamp - self.power[0][0] >= p["support_s"] * NS
+            and sum(v[2] for v in self.power) / len(self.power) < p["sum_w"]
+        ):
+            raise ValueError("Sustained signed power")
+
+    def update(self, s: Row, now: int) -> None:
+        i: int = self.index
+        leg: Row = self.legs[i]
+        kind: str = leg["kind"]
+        p: Row = self.policy
+        if not self.start:
+            self.start = self.enter = self.progress = now
+        if (
+            s["phase"] != "run"
+            or s["index"] != self.command_index()
+            or s["pwm"] != self.route[i]
+            or s["estop"]
+            or s["fault"]
+            or not s["observer"]
+            or not 0 <= now - s["view"]["ns"] < LEASE_NS
+        ):
+            raise ValueError("Lost owner or camera")
+        if (
+            now <= self.last_time
+            or now - self.start >= self.limit
+            or now - self.progress >= leg["budget_s"] * NS
+        ):
+            raise ValueError("Progress or exposure deadline")
+        if s.get("return_requested") and kind == "origin":
+            raise ValueError("Return requested before departure")
+        self.last_time = now
+        confirmed: int = s["confirmed_ns"]
+        if confirmed and (
+            s["programmed"] != self.route[i]
+            or not (self.power_start if self.continuous and i == 2 else self.enter)
+            <= confirmed
+            <= now
+        ):
+            raise ValueError("Timer conflict")
+        # No optical transition can hide a later queued trip or a bad clock
+        for r in s["inputs"]:
+            t: int = r["ns"]
+            if r["kind"] == "raw" and i and t > self.power_start:
+                self.electrical(t, r["values"])
+            if r["kind"] == "station":
+                if not self.last_frame < t <= now:
+                    raise ValueError("Exposure order")
+                self.last_frame = t
+
+        for index, r in enumerate(s["inputs"]):
+            if r["kind"] != "station":
+                continue
+            t = r["ns"]
+            if i and t < self.enter:
+                continue
+            if self.candidate and t - self.candidate > p["stall_s"] * NS:
+                raise ValueError("Unresolved approach")
+            missing: bool = "rear_m" not in r or now - t >= LEASE_NS
+            if missing or (self.points and t - self.points[-1][0] > p["gap_s"] * NS):
+                if self.parking:
+                    raise ValueError("Approach lost")
+                self.points.clear()
+                self.motion = self.before = None
+                if missing:
+                    continue
+            x: float = r["rear_m"] * 1000
+            if not isfinite(x):
+                raise ValueError("Nonfinite rear")
+            if (
+                kind == "park"
+                and not self.parking
+                and t >= self.enter + p["ignore_s"] * NS
+            ):
+                if x < p["entry_mm"]:
+                    if self.candidate:
+                        raise ValueError("No upstream approach")
+                    self.candidate = t
+                    continue
+                self.points.clear()
+                self.motion = None
+                self.candidate = 0
+                self.parking = True
+            self.points.append((t, x))
+            if not i:
+                continue
+            if self.motion is None or x < self.motion[1] - p["advance_mm"]:
+                self.motion = (t, x)
+            elif t - self.motion[0] > p["stall_s"] * NS:
+                raise ValueError("Visible stall or reversal")
+            if (
+                kind == "depart"
+                and confirmed
+                and t >= confirmed
+                and self.origin - x > p["depart_mm"]
+                and len(self.points) >= 3
+                and self.points[-3][1] - x > p["advance_mm"]
+            ):
+                self.event["motion"] = [t, x]
+                self.advance(now)
+                return
+            if not confirmed or t < max(
+                self.enter + p["ignore_s"] * NS, confirmed + p["settle_s"] * NS
+            ):
+                continue
+            if self.parking:
+                if self.brake(now, t, x):
+                    if any(
+                        v["kind"] == "station" and v.get("rear_m") is None
+                        for v in s["inputs"][index + 1 :]
+                    ):
+                        raise ValueError("Approach lost")
+                    self.advance(now)
+                    return
+            elif kind in ("cross", "flying", "observe") and self.passage(
+                t, x, now, leg
+            ):
+                if s.get("return_requested"):
+                    self.index = len(self.legs) - 2
+                self.advance(now)
+                return
+
+        if (
+            s.get("return_requested")
+            and kind in ("hold", "cross", "flying", "observe")
+            and confirmed
+        ):
+            # Return from a resolved passage or while still accelerating.
+            # During a passage avoid changing speed in the braking window.
+            if kind == "hold" or self.event.get("crossing"):
+                self.index = len(self.legs) - 2
+                self.advance(now)
+                return
+
+        if self.parking and now - self.points[-1][0] >= LEASE_NS:
+            raise ValueError("Approach expired")
+        if kind == "origin":
+            origin: float | None = rest(list(self.points), p)
+            if (
+                origin is not None
+                and p["origin_mm"][0] <= origin <= p["origin_mm"][1]
+                and confirmed
+                and s["zero_ns"]
+                and now - self.enter >= leg["hold_s"] * NS
+                and now - self.points[-1][0] < LEASE_NS
+            ):
+                self.origin = origin
+                self.event["origin_mm"] = origin
+                self.advance(now)
+        elif kind == "hold" and confirmed and now - confirmed >= leg["hold_s"] * NS:
+            self.advance(now)
+
+    def passage(self, t: int, x: float, now: int, leg: Row) -> bool:
+        p: Row = self.policy
+        plane: float = p["plane_mm"]
+        if x > plane + p["spread_mm"]:
+            self.before = (t, x)
+        if not self.before or x >= plane - p["spread_mm"]:
+            return False
+        if now - self.progress < p["min_lap_s"] * NS:
+            raise ValueError("Ambiguous early passage")
+        a, y = self.before
+        self.before = None
+        c: Crossing | None = crossing((0, y - plane), ((t - a) / NS, x - plane))
+        if c is None or t - a > p["gap_s"] * NS:
+            raise ValueError("Unresolved crossing")
+        center: int = a + round(c.stamp * NS)
+        radius: int = round(c.radius * NS + 0.5)
+        hit: Row = {
+            "ns": center,
+            "bounds_ns": [a - radius, t + radius],
+            "samples": [[a, y], [t, x]],
+        }
+        self.event["crossing"] = hit
+        if leg["kind"] == "cross":
+            return True
+        if leg["kind"] == "observe" and not leg["count"]:
+            return True
+        if self.anchor is not None:
+            if center - self.anchor["ns"] <= p["min_lap_s"] * NS:
+                raise ValueError("Ambiguous crossing")
+            self.laps += 1
+            self.event["lap"] = {
+                "number": self.laps,
+                "duration_ns": center - self.anchor["ns"],
+                "upper_ns": hit["bounds_ns"][1] - self.anchor["bounds_ns"][0],
+            }
+        self.anchor = hit
+        self.progress = now
+        return self.laps >= leg["count"]
+
+    def brake(self, now: int, t: int, x: float) -> bool:
+        p: Row = self.policy
+        points: list[Point] = list(self.points)[-p["fit"] :]
+        if len(points) < 2:
+            return False
+        seconds: list[float] = [(k - t) / NS for k, _ in points]
+        mean: float = sum(seconds) / len(seconds)
+        # Signed linear fit weights in inverse seconds for decreasing rear
+        weights: list[float] = [
+            (mean - z) / sum((q - mean) ** 2 for q in seconds) for z in seconds
+        ]
+        speed: float = sum(w * y for w, (_, y) in zip(weights, points))
+        if speed <= 0:
+            raise ValueError("Non-forward approach")
+        age: float = (now - t) / NS
+        horizon: float = age + p["dispatch_s"]
+        # Joint sensitivity of endpoint minus fitted speed times horizon
+        radius: float = p["spread_mm"] * sum(
+            abs((j == len(points) - 1) - w * horizon) for j, w in enumerate(weights)
+        )
+        travel: list[float] = p["travel_mm"]
+        projected: float = x - speed * horizon - sum(travel) / 2
+        self.event["prediction"] = {
+            "ns": t,
+            "speed_mm_s": speed,
+            "rear_mm": x,
+            "projected_mm": projected,
+            "age_s": age,
+            "sensitivity_mm": radius,
+            "travel_mm": travel,
+            "observations": len(points),
+        }
+        if x - speed * (age + p["late_s"]) - max(travel) < p["park_mm"][0]:
+            raise ValueError("Late approach")
+        if len(points) < 3 and projected > p["plane_mm"]:
+            return False
+        return bool(projected <= p["plane_mm"] + speed * p["half_frame_s"])

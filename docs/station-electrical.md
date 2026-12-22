@@ -1,8 +1,9 @@
 # Station electrical acquisition
 
 Read the [wiring and isolation procedure](station-traction.md), [measurement
-contract](station-measurements.md) and [PWM path](motor-pwm.md) first. This
-release has no autonomous train driver. Positive output here requires a clear,
+contract](station-measurements.md) and [PWM path](motor-pwm.md) first. For installed
+rolling stock see [supervised operation](station-operation.md). Positive
+output in this electrical procedure requires a clear,
 contained installation, all rolling stock removed, a present supervisor
 with a live neutral DualSense and B ready, independent source control and
 specific clearance for one finite plan. A preview cannot supply clearance.
