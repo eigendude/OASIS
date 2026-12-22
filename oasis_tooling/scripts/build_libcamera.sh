@@ -50,7 +50,8 @@ OASIS_SOURCE_OUTPUTS=(
 )
 
 prepare_git_source "${LIBCAMERA_SOURCE_DIR}" "${LIBCAMERA_URL}" \
-  "refs/tags/${LIBCAMERA_TAG}"
+  "refs/tags/${LIBCAMERA_TAG}" \
+  "${CONFIG_DIRECTORY}/libcamera/0001-Serialize-RPi-request-completion.patch"
 
 # git describe skips the lightweight Raspberry Pi tag. Write the version
 # file that Meson uses for release tarballs.
