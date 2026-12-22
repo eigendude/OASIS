@@ -286,6 +286,9 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         "/oasis/hallway/hd/pose_landmarker_hallway_hd",
     }
     preview: Any = next(r for r in requests if r.node_name == "hallway_viridis_preview")
+    assert any(
+        p.name == "enable_video" and p.value.bool_value for p in preview.parameters
+    )
     assert list(
         next(
             p.value.string_array_value for p in preview.parameters if p.name == "topics"
