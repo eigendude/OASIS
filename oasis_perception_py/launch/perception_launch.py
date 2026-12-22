@@ -527,6 +527,7 @@ def generate_launch_description() -> LaunchDescription:
                                 "sd/image_depth_rect_viridis",
                             ],
                             "max_height": 128,
+                            "enable_video": True,
                         }
                     ],
                 )
