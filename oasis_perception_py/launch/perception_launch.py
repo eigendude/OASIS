@@ -75,8 +75,28 @@ def world_camera(camera: str) -> ComposableNode:
     )
 
 
+def optical_relay(camera: str, source: str) -> Node:
+    """Keep a single reader on each upstream H.264 link."""
+    return Node(
+        namespace="/oasis/vision",
+        package="oasis_perception_py",
+        executable="station_h264",
+        name=f"{camera}_packet_relay",
+        remappings=[
+            ("image_raw/h264", f"/oasis/{source}"),
+            ("sd/image_raw/h264", f"{camera}/h264"),
+        ],
+        output="screen",
+        respawn=True,
+        respawn_delay=2.0,
+    )
+
+
 def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     stream: str = LaunchConfiguration("falcon_stream").perform(context)
+    mode: str = os.environ.get("OASIS_BOXCAR_OPTICAL", "1")
+    relay: bool = mode in ("1", "shadow")
+    optical: bool = mode == "1"
     video: bool = stream in ("h264", "h265")
     nodes: list[ComposableNode] = []
     PerceptionDescriptions.add_image_downscaler(
@@ -102,6 +122,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         # plugins use the camera's shared calibration topic
         transport_remappings=(
             [("falcon/camera_info", "falcon/image_raw/h264/camera_info")]
+            + ([("falcon/image_raw/h264", "vision/falcon/h264")] if relay else [])
             if stream == "h264"
             else None
         ),
@@ -270,8 +291,14 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             extra_arguments=[{"use_intra_process_comms": True}],
         )
     )
-    for camera, feed in FIXED_CAMERAS.items():
-        nodes.append(observer_decoder(camera, feed))
+    if relay:
+        if stream != "h264":
+            raise ValueError("Optical packet relays require the original H.264 feeds")
+        ld.add_action(optical_relay("station", "station/sd/image_raw/h264"))
+        ld.add_action(optical_relay("falcon", "falcon/image_raw/h264"))
+    if not optical:
+        for camera, feed in FIXED_CAMERAS.items():
+            nodes.append(observer_decoder(camera, feed))
     nodes.append(world_camera("falcon"))
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
     ld.add_action(
@@ -279,6 +306,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             namespace=hd,
             package="oasis_perception_py",
             executable="train_observer",
+            parameters=[{"registration_only": optical}],
             output="screen",
         )
     )
@@ -351,7 +379,12 @@ def generate_launch_description() -> LaunchDescription:
         )
 
     if HOST_ID == "oceanplatform":
-        # One network reader on MegaPegasus. Both decoders use its SD relay.
+        # Precision returns the original packet to the shared HUD decoder
+        station_stream: str = (
+            "vision/station/h264"
+            if os.environ.get("OASIS_BOXCAR_OPTICAL", "1") == "1"
+            else "station/sd/image_raw/h264"
+        )
         ld.add_action(
             Node(
                 namespace="/oasis/station",
@@ -379,7 +412,7 @@ def generate_launch_description() -> LaunchDescription:
                 "station.image_raw.h264.decoder_av_options": "hwaccel:vaapi,flags:+low_delay",
             },
             transport_remappings=[
-                ("station/image_raw/h264", "station/sd/image_raw/h264"),
+                ("station/image_raw/h264", station_stream),
                 ("station/camera_info", "station/image_raw/h264/camera_info"),
             ],
         )

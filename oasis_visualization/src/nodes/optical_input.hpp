@@ -1,0 +1,78 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+#include "train/decoder.hpp"
+#include "train/messages.hpp"
+#include "train/vision.hpp"
+
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+#include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
+#include <sensor_msgs/msg/image.hpp>
+
+namespace oasis_visualization
+{
+// Each feed has its own decoder, metadata rendezvous and vision worker.
+// Callbacks only retain bounded references. All times are ROS ns.
+class OpticalInput
+{
+  using Camera = geometry_msgs::msg::PoseWithCovarianceStamped;
+  using Info = sensor_msgs::msg::CameraInfo;
+  using Packet = ffmpeg_image_transport_msgs::msg::FFMPEGPacket;
+  using Image = sensor_msgs::msg::Image;
+  using Depth = sensor_msgs::msg::CompressedImage;
+  using Event = OASIS::TRAIN::OpticalEvent;
+  struct Job
+  {
+    Event event;
+    std::string frame;
+    std::function<cv::Mat()> read;
+    cv::Mat pixels;
+    uint64_t generation{};
+  };
+
+public:
+  OpticalInput(rclcpp::Node& node,
+               const OASIS::TRAIN::Scene& scene,
+               uint8_t source,
+               const cv::Mat& reference);
+  ~OpticalInput();
+  void Pose(Camera::ConstSharedPtr message);
+  std::deque<Event> Drain();
+  void Clear();
+
+private:
+  void Push(const std_msgs::msg::Header& header, std::function<cv::Mat()> read);
+  void Run();
+  bool Ready(Job& job, OASIS::TRAIN::Lens& lens);
+  rclcpp::Node& m_node;
+  const OASIS::TRAIN::Scene& m_scene;
+  const uint8_t m_source;
+  OASIS::TRAIN::Vision m_vision;
+  OASIS::TRAIN::Decoder m_decoder;
+  std::mutex m_mutex;
+  std::condition_variable m_wake;
+  bool m_stop{}, m_reset{};
+  uint64_t m_generation{};
+  int64_t m_last{};
+  std::deque<Job> m_queue;
+  std::map<int64_t, Job> m_pending;
+  std::map<int64_t, Info::ConstSharedPtr> m_info;
+  std::map<int64_t, Camera::ConstSharedPtr> m_pose;
+  std::deque<Event> m_complete;
+  rclcpp::SubscriptionBase::SharedPtr m_video, m_cal;
+  std::thread m_thread;
+};
+} // namespace oasis_visualization
