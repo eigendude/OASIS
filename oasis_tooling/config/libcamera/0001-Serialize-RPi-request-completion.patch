@@ -1,0 +1,20 @@
+--- a/src/libcamera/pipeline/rpi/common/pipeline_base.cpp
++++ b/src/libcamera/pipeline/rpi/common/pipeline_base.cpp
+@@ -1515,8 +1515,16 @@
+ 	LOG(RPI, Debug) << "Completing request sequence: "
+ 			<< request->sequence();
+ 
++	/*
++	 * completeRequest() can immediately drain waiting requests via
++	 * queueRequestDevice() and handleState(). Retire this frame and
++	 * defer pipeline progress until the outer completion returns.
++	 */
++	state_ = State::Busy;
++	requestQueue_.pop();
+ 	pipe()->completeRequest(request);
+-	requestQueue_.pop();
++	if (state_ != State::Busy)
++		return;
+ 
+ 	LOG(RPI, Debug) << "Going into Idle state";
+ 	state_ = State::Idle;
