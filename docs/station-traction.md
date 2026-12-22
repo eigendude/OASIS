@@ -8,24 +8,30 @@ does not authorize motion.
 The owner confirmed one switching adapter, one bridge and two injections.
 The same 12 V supply also powers Station, the Uno and the rest of the
 LEGO model. The diagram shows the traction branch only.
-The branches below are electrical paths. Their exact junction and the
-locations of the voltage taps still need tracing.
+The owner confirmed the three stacked LEGO electrical bricks and the
+location of the voltage taps on 21 December 2026.
 
 ```text
 12 V DC, 5 A, 60 W nameplate
   └─ DC barrel plug → terminal adapter → Pololu V+ / GND
-                                     OUT A / OUT B (one switched pair)
-                                        ├─ LEGO → clips → meter 0 → clips → Station  ┐
-                                        └─ LEGO → clips → meter 1 → clips → far end  ┘
-                                             same two continuous running rails
+       OUT A / OUT B (one switched pair)
+         └─ Bottom brick → conditioned A3 and A4 taps → HUD Motor V
+              └─ Middle brick → clips → meter 0 → clips → Station  ┐
+                   └─ Top brick → clips → meter 1 → clips → far end ┘
+                               same two continuous running rails
 ```
 
-The owner clarified the ordering on 20 December local time. The LEGO
-connectors are quick breakaways. The ACS37800 boards sit between two
-runs of clips before the feeder connections. The photographs do not show
-which side of each board the voltage divider senses. Treat these readings
-as feeder RMS indications, with wiring drop and PWM waveform sensitivity.
-They cannot independently establish the mean at the motor.
+The H-bridge pair lands on the bottom brick. Both 1 µF measurement
+paths start there. Station publishes the signed differential through
+`traction_voltage`. Motor V excludes downstream voltage drops across
+stack contacts, clips, meters and rails. The upper bricks take the
+same switched pair through the stack. The meter branches are parallel.
+The LEGO connectors are quick breakaways. The ACS37800 boards sit
+between two runs of clips before the feeder connections. The photographs
+do not show which side of each board the voltage divider senses. Treat
+these readings as feeder RMS indications, with wiring drop and PWM
+waveform sensitivity. They cannot independently establish the mean at
+the motor.
 
 ### Supply and return paths
 

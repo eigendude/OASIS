@@ -1,0 +1,271 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Local, passive Station optical observer and bounded trace sink."""
+from __future__ import annotations
+
+import json
+import os
+import select
+import socket
+import time
+from multiprocessing import parent_process
+from multiprocessing.process import BaseProcess
+from pathlib import Path
+from threading import Event
+from threading import Thread
+from typing import Any
+
+from oasis_control.train.observations import View
+
+
+LEASE: float = 0.25
+BASE: str = "/oasis/station/"
+
+
+def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
+    try:
+        pipe.send(json.dumps(row, allow_nan=False).encode(), socket.MSG_DONTWAIT)
+        return True
+    except OSError:
+        return False
+
+
+def observe(pipe: socket.socket, calibration: Path) -> None:
+    """Decode only complete self-contained pictures outside the writer."""
+    from oasis_drivers.ros.station import local_camera_discovery
+
+    if os.nice(0) < 0:
+        os.nice(-os.nice(0))
+    local_camera_discovery()
+    import rclpy
+    from rclpy.experimental.events_executor import EventsExecutor
+    from rclpy.qos import QoSProfile
+    from rclpy.qos import ReliabilityPolicy
+
+    rclpy.init(args=[])
+    node: Any = rclpy.create_node(
+        "station_optical", enable_rosout=False, start_parameter_services=False
+    )
+    qos: Any = QoSProfile(depth=8, reliability=ReliabilityPolicy.BEST_EFFORT)
+    callbacks: int = 0
+
+    def emit(
+        kind: str, stamp: int, info: dict[str, Any], entry: int, value: list[Any]
+    ) -> None:
+        send(
+            pipe,
+            {
+                "kind": kind,
+                "sequence": info.get("publication_sequence_number"),
+                "callback": callbacks,
+                "source": stamp,
+                "publish": info["source_timestamp"],
+                "receipt": info["received_timestamp"] or entry,
+                "entry": entry,
+                "done": time.time_ns(),
+                "value": value,
+            },
+        )
+
+    import cv2
+    import numpy as np
+    from sensor_msgs.msg import CameraInfo
+
+    from oasis_control.train.camera import Camera
+
+    cv2.setNumThreads(1)
+    detector: Camera = Camera(calibration)
+    info: dict[str, Any] = detector.info
+    last: int = 0
+    matched: bool = False
+
+    def camera(msg: Any, meta: dict[str, Any]) -> None:
+        nonlocal matched
+        matched = msg.distortion_model == info["model"] and all(
+            np.allclose(getattr(msg, k), info[k]) for k in ("k", "p", "d", "r")
+        )
+
+        if matched:
+            stamp: Any = msg.header.stamp
+            emit(
+                "info",
+                stamp.sec * 10**9 + stamp.nanosec,
+                meta,
+                time.time_ns(),
+                [matched],
+            )
+
+    from importlib import import_module
+
+    import av  # type: ignore[import-not-found]
+
+    packet_type: Any = import_module("ffmpeg_image_transport_msgs.msg").FFMPEGPacket
+
+    decoder: Any = av.CodecContext.create("h264", "r")
+    decoder.thread_count = 1
+
+    def packet(msg: Any, meta: dict[str, Any]) -> None:
+        nonlocal last, callbacks
+        entry: int = time.time_ns()
+        callbacks += 1
+        stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        if stamp == last or not matched:
+            return
+        last = stamp
+        result: View = View(None, None)
+        # This source is intra-only. Never assign a delayed, damaged
+        # or reference-dependent picture the current packet's stamp
+        if (
+            msg.flags & 1
+            and msg.encoding.split(";")[0] == "h264"
+            and (msg.width, msg.height) == (640, 480)
+        ):
+            encoded: Any = av.Packet(msg.data)
+            encoded.pts = stamp
+            try:
+                images: list[Any] = decoder.decode(encoded)
+            except av.error.FFmpegError:
+                images = []
+                decoder.flush_buffers()
+            if len(images) == 1:
+                image: Any = images[0]
+                if (
+                    image.pts == stamp
+                    and image.key_frame
+                    and not image.is_corrupt
+                    and (image.width, image.height) == (640, 480)
+                ):
+                    result = detector.observe(
+                        image.to_ndarray(format="rgb24"),
+                        native_rgb=True,
+                        source_ns=stamp,
+                    )
+        emit(
+            "shared",
+            stamp,
+            meta,
+            entry,
+            [result.rear, result.clear, result.exit_px],
+        )
+
+    topic: str = BASE + "image_raw/h264"
+    node.create_subscription(CameraInfo, topic + "/camera_info", camera, qos)
+    node.create_subscription(packet_type, topic, packet, qos)
+    parent: BaseProcess | None = parent_process()
+    try:
+        with EventsExecutor() as executor:
+            executor.add_node(node)
+            while parent and parent.is_alive():
+                try:
+                    if not pipe.recv(1, socket.MSG_DONTWAIT):
+                        break
+                except BlockingIOError:
+                    pass
+                executor.spin_once(timeout_sec=0.2)
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+def microphone(pipe: socket.socket, session: Path, seconds: int, stop: Event) -> None:
+    """Native archive and optional live levels outside the writer process."""
+    import numpy as np
+
+    from oasis_drivers.cli.record_microphone import record as capture
+
+    def monitor(stamp: int, data: bytes) -> bool:
+        samples: np.ndarray = np.frombuffer(data, dtype="<i2").astype(float)
+        rms: float = float(np.sqrt(np.mean(samples**2))) / 32768
+        send(pipe, {"stamp": stamp, "level": rms, "done": time.monotonic()})
+        return not stop.is_set()
+
+    try:
+        capture(session, seconds, monitor)
+    except Exception as exc:
+        send(pipe, {"error": str(exc)})
+
+
+def record(pipe: socket.socket, path: Path, end: float, stress: bool) -> None:
+    """Bounded IPC is lossy. Missing sequence numbers invalidate replay."""
+    from oasis_drivers.audio.drain import Drain
+
+    parent: BaseProcess | None = parent_process()
+    # A socket-wide timeout polls for writability even on MSG_DONTWAIT.
+    # Wait for input only, so an unread level cannot stall native capture
+    pipe.setblocking(False)
+    stop: Event = Event()
+    mic: Thread | None = None
+    with path.open("xb") as stream:
+        sync: float = 0
+        received: int = 0
+
+        def persist(data: bytes) -> None:
+            nonlocal sync
+            stream.write(data + b"\n")
+            if stress:
+                stream.flush()
+                if time.monotonic() >= sync or data.startswith(
+                    (b'{"audio_end":', b'{"drain":')
+                ):
+                    os.fsync(stream.fileno())
+                    sync = time.monotonic() + LEASE
+
+        # At 20 Hz allow 25 s of slow commits, up to 32 MiB in flight
+        with Drain(persist, 512) as queue:
+            while time.monotonic() < end + 1:
+                if not select.select([pipe], [], [], 0.3)[0]:
+                    if parent and not parent.is_alive():
+                        break
+                    continue
+                row: bytes = pipe.recv(65537)
+                if len(row) > 65536:
+                    raise BufferError("Oversized trace datagram")
+                if not row:
+                    break
+                if row.startswith(b'{"audio_start":'):
+                    msg: dict[str, Any] = json.loads(row)
+                    if mic and mic.is_alive():
+                        send(pipe, {"error": "microphone busy"})
+                    else:
+                        stop = Event()
+                        mic = Thread(
+                            target=microphone,
+                            args=(
+                                pipe,
+                                path.parent / str(int(msg["audio_start"])),
+                                int(msg["seconds"]),
+                                stop,
+                            ),
+                            daemon=True,
+                        )
+                        mic.start()
+                elif row.startswith(b'{"audio_end":'):
+                    stop.set()
+                queue.offer(row)
+                if stress and row.startswith(b'{"audio_end":'):
+                    # Include the session boundary in the same durable FIFO
+                    queue.offer(
+                        json.dumps(
+                            {
+                                "drain": json.loads(row)["audio_end"],
+                                "received": received,
+                                "peak": queue.peak,
+                                "written_before": queue.written,
+                            }
+                        ).encode()
+                    )
+                received += 1
+        stream.flush()
+        os.fsync(stream.fileno())
+    stop.set()
+    if mic:
+        mic.join()

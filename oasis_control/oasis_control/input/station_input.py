@@ -106,6 +106,7 @@ class StationInput:
 
         # MCU configuration spins ROS callbacks before the watchdog is running
         self._ready: bool = False
+        self._lease: str = ""
 
         # Initialize input state
         self._controller_deadline = 0.0
@@ -235,6 +236,7 @@ class StationInput:
         """Check writer availability without acquiring it or issuing a command."""
         if (
             not self._ready
+            or self._lease
             or self._controller_owner
             or self._estop
             or self._awaiting_neutral
@@ -246,6 +248,70 @@ class StationInput:
             or self._reverse
         ):
             raise RuntimeError("Station writer is unavailable")
+
+    @property
+    def parking(self) -> bool:
+        return self._park_mode.active
+
+    @property
+    def leased(self) -> bool:
+        return bool(self._lease)
+
+    def acquire(self) -> None:
+        """Claim this callback group only from fresh, supervised neutral."""
+        self.require_neutral()
+        pad: str = self.supervisor
+        if not pad or not self._station_manager.single_writer:
+            raise RuntimeError("Missing neutral pad or sole writer")
+        self._station_manager.set_motor_direction(False)
+        self._station_manager.set_motor_pwm(0.0, False, renew=True)
+        self._lease = pad
+
+    def release(self) -> None:
+        """Withdraw even if a previous publish failed after reaching DDS."""
+        if self._lease:
+            self._lease = ""
+            # A queued pre-release report cannot rearm or start a latched mode
+            self._estop_release_stamp_ns = time.time_ns()
+            self._awaiting_neutral = True
+            self._neutral_since.clear()
+            self._neutral_deadlines.clear()
+            self._station_manager.set_motor_pwm(0.0, False, renew=True)
+
+    def protect(self) -> None:
+        """Persist an experimental trip. Only an operator can rearm with B."""
+        self.release()
+        self._estop = True
+        self._awaiting_neutral = True
+        if self._stop_file:
+            self._stop_file.touch(mode=0o600)
+            parent: int = os.open(self._stop_file.parent, os.O_RDONLY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+
+    def check_lease(self, deadline: float) -> None:
+        """Check the current writer and source even on ticks without a write."""
+        if not self._lease or self._lease != self.supervisor:
+            raise RuntimeError("Lost Station supervisor")
+        if not self._station_manager.single_writer:
+            raise RuntimeError("Lost sole Station writer")
+        now: float = time.monotonic()
+        if not now < deadline:
+            raise RuntimeError(f"Expired Station deadline {deadline} at {now}")
+
+    def dispatch(self, duty: float, deadline: float) -> float:
+        """One fresh supervised write. No timer may replay a cached value."""
+        try:
+            if not 0 <= duty <= MAX_MOTOR_VOLTAGE * MOTOR_DUTY_CYCLE_PER_VOLT:
+                raise RuntimeError("Invalid Station duty")
+            self.check_lease(deadline)
+            self._station_manager.set_motor_pwm(duty, False, renew=True)
+            return time.monotonic()
+        except BaseException:
+            self.release()
+            raise
 
     def update_checkerboard_status(
         self,
@@ -308,6 +374,8 @@ class StationInput:
             or frame_ns <= self._last_scene_stamp_ns
         ):
             return
+        if self._lease:
+            return
         self._last_scene_stamp_ns = frame_ns
         self._scene_deadline = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
         if self._estop or self._awaiting_neutral:
@@ -346,6 +414,7 @@ class StationInput:
                 self._neutral_deadlines.clear()
                 self._neutral_since.clear()
                 if self._estop and self._ready:
+                    self.release()
                     self._magnitude = 0.0
                     self._station_manager.set_motor_pwm(0.0, self._reverse)
                 # Send zero first. Only a fresh physical toggle can
@@ -435,6 +504,10 @@ class StationInput:
                 <= {b.name for b in msg.analog_buttons}
             ):
                 self._stop_pads.add(address)
+        if self._lease:
+            if not neutral:
+                self.release()
+            return False
         if self._controller_owner and address != self._controller_owner:
             return False
         if self._awaiting_neutral:
@@ -770,6 +843,8 @@ class StationInput:
         }
         for address in list(self._joysticks):
             if address not in current or current[address] != self._devices.get(address):
+                if self._lease == address:
+                    self.release()
                 del self._joysticks[address]
                 self._b_held.discard(address)
                 self._stop_pads.discard(address)

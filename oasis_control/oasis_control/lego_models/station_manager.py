@@ -34,6 +34,7 @@ from oasis_control.measurement.electrical import MOTOR_VOLTAGE_A_R1
 from oasis_control.measurement.electrical import MOTOR_VOLTAGE_A_R2
 from oasis_control.measurement.electrical import MOTOR_VOLTAGE_B_R1
 from oasis_control.measurement.electrical import MOTOR_VOLTAGE_B_R2
+from oasis_control.measurement.electrical import MOTOR_VOLTAGE_ZERO_EPSILON
 from oasis_control.measurement.scatter import MotorDisplay
 from oasis_control.measurement.scatter import Scatter
 from oasis_control.measurement.support import Branches
@@ -107,10 +108,6 @@ STDDEV_BETA: float = 0.2
 # Reject motor voltage updates when the A/B sample pair is too stale to
 # represent the same H-bridge state
 MAX_MOTOR_VOLTAGE_SKEW_SECS: float = 0.15
-
-# Values inside this band are telemetry zero. This prevents signed floating
-# point zero, e.g. -0.0 V, and suppresses ADC noise around zero.
-MOTOR_VOLTAGE_ZERO_EPSILON: float = 0.05
 
 
 ################################################################################
@@ -235,6 +232,9 @@ class StationManager:
         self._traction_sample: Optional[tuple[float, float]] = None
         self.raw_power: RawPower = RawPower()
         self._paired_feed: Optional[tuple[float, Feed]] = None
+        self.branch_checks: deque[tuple[int, tuple[float, float, float, bool]]] = deque(
+            maxlen=64
+        )
         self._alarm: bool = False
         self._power_meter_0_current: Optional[float] = None
         self._power_meter_1_current: Optional[float] = None
@@ -803,6 +803,9 @@ class StationManager:
                 msg.header.frame_id == f"power_meter_{index}"
                 and msg.status == PowerMeterMsg.STATUS_OK
                 and not msg.overcurrent,
+            )
+            self.branch_checks.append(
+                (channel, (reading.volts, reading.amps, reading.watts, reading.valid))
             )
             result: Row | None = self._branches[int(channel >= 4)].add(
                 ns, index, reading, pwm

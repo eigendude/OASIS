@@ -25,6 +25,9 @@ from typing import Any
 # in the current train configuration, the voltage sags to around 6.7 V.
 MOTOR_DUTY_CYCLE_PER_VOLT: float = 0.020527
 
+# Existing Station telemetry zero band, in indicated differential volts
+MOTOR_VOLTAGE_ZERO_EPSILON: float = 0.05
+
 # A3 blue and A4 green rail dividers in kΩ, source then ground
 MOTOR_VOLTAGE_A_R1: float = 17.80
 MOTOR_VOLTAGE_A_R2: float = 9.84

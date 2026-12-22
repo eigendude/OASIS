@@ -630,8 +630,13 @@ class _Logger:
 
 
 class _ClockNow:
+    def __init__(self) -> None:
+        import time
+
+        self.nanoseconds: int = time.time_ns()
+
     def to_msg(self) -> _Time:
-        return _Time()
+        return _Time(*divmod(self.nanoseconds, 10**9))
 
 
 class _Clock:

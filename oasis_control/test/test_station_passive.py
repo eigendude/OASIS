@@ -33,6 +33,8 @@ def test_passive_conductor(monkeypatch: pytest.MonkeyPatch) -> None:
     manager, node = _make_initialized_station_manager()
     conductor: Any = MagicMock()
     conductor._station_manager = manager
+    conductor._station_root = None
+    conductor._service = None
     conductor._wol_manager_input = conductor._wol_manager_vision = None
     conductor._run = None
     conductor._station_input.magnitude = 0
