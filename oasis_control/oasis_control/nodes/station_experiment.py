@@ -30,6 +30,7 @@ from oasis_control.train.experiment import Evidence
 from oasis_control.train.experiment import Sequence
 from oasis_control.train.experiment import check_branch
 from oasis_control.train.experiment import preview
+from oasis_control.train.timing import counters
 from oasis_drivers.audio.drain import Drain
 
 
@@ -50,6 +51,7 @@ class Experiment:
         # Invalidate outstanding previews after a stop, another session
         # or a control service restart during recorder discovery
         self.generation: int = time.monotonic_ns()
+        self.interlock: int = getattr(station, "interlock_generation", 0)
         self.session: int = 0
         self.until: float = 0
         self.stopped: int = 0
@@ -64,6 +66,7 @@ class Experiment:
         self.latest: dict[str, Row] = {}
         self.pairs: dict[int, dict[str, Row]] = {}
         self.withdrawn: int = 0
+        self.timing: Row = {}
 
     def describe(self, msg: Row, state: Row) -> Row:
         digest: str = msg["digest"]
@@ -162,12 +165,22 @@ class Experiment:
             }
         )
         if plan:
+            if plan["request"].get("operation"):
+                from oasis_control.train.operation import check_files
+
+                check_files(self.root, plan["request"])
             self.evidence = Evidence(plan["request"]["stops"])
             self.missed = state["missed_batches"]
+            if not 0 <= time.monotonic() - msg["sent"] < DISPATCH:
+                raise ValueError("Expired while opening journal")
             self.station.acquire()
             self.active = Sequence(plan, now)
             self.active.renew(msg["sent"], time.monotonic())
             self.result.update(phase="run", pwm=0, index=0, confirmed_ns=0)
+            if plan["request"].get("operation"):
+                self.result.update(
+                    operation=plan["request"]["operation"], return_requested=False
+                )
 
     def persist(self, row: Row) -> None:
         assert self.stream
@@ -180,8 +193,16 @@ class Experiment:
             return
         powered: bool = self.active is not None or self.station.leased
         self.active = None
-        self.station.release()
-        self.stopped = time.time_ns()
+        self.timing["withdraw_start"] = counters()
+        if protect and powered:
+            self.station.protect()
+            self.timing["stop"] = getattr(self.station, "stop_timing", {})
+        else:
+            self.station.release()
+        self.timing["withdraw_end"] = counters()
+        self.stopped = self.timing.get("stop", {}).get(
+            "withdraw_wall_ns", time.time_ns()
+        )
         self.until = time.monotonic() + 1
         self.result.update(
             phase="withdrawal",
@@ -190,8 +211,6 @@ class Experiment:
             stop_ns=self.stopped,
             protected=protect and powered,
         )
-        if protect and powered:
-            self.station.protect()
 
     def close(self) -> None:
         self.end("process shutdown", True)
@@ -206,6 +225,7 @@ class Experiment:
     def tick(
         self, msg: Row, state: Row, batch: Row, views: list[Row], start: float
     ) -> Row:
+        self.timing = {"after_poll": counters()} if self.trace else {}
         m: StationManager = self.manager
         rows: list[Row] = batch["rows"]
         receipt: Row = {
@@ -245,6 +265,10 @@ class Experiment:
                     self.latest.update(self.pairs[ns])
                 if len(self.pairs) > 8:
                     del self.pairs[min(self.pairs)]
+        interlock: int = getattr(self.station, "interlock_generation", 0)
+        if self.interlock != interlock:
+            self.interlock = interlock
+            self.generation += 1
         reply: Row = {"generation": self.generation}
         action: str = msg.get("action", "")
         if action == "stop":
@@ -426,7 +450,13 @@ class Experiment:
             )
             # Return only the new decision inputs. Full sensor rows stay on disk
             reply["inputs"] = [r for r in rows if r["kind"] in ("station", "raw")]
-        receipt.update(seq=self.seq, result=self.result.copy(), done=time.monotonic())
+        self.timing["decision_end"] = counters()
+        receipt.update(
+            timing=self.timing,
+            seq=self.seq,
+            result=self.result.copy(),
+            done=time.monotonic(),
+        )
         self.seq += 1
         try:
             self.trace.offer(receipt)

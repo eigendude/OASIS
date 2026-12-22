@@ -122,7 +122,12 @@ class StationInput:
         self._stop_file: Optional[Path] = stop_file
         self._estop: bool = stop_file is not None and os.path.lexists(stop_file)
         self._awaiting_neutral: bool = False
-        self._estop_release_stamp_ns: int = 0
+        self._estop_release_stamp_ns: int = time.time_ns() if self._estop else 0
+        self._clear_after: dict[str, float] = {}
+        self._connected_ns: dict[str, int] = {}
+        self._last_input_ns: int = 0
+        self.interlock_generation: int = 0
+        self.stop_timing: dict[str, int] = {}
         self._last_scene_stamp_ns: int = 0
         self._scene_deadline = 0.0
         self._scene_needs_clear = True
@@ -272,24 +277,50 @@ class StationInput:
         if self._lease:
             self._lease = ""
             # A queued pre-release report cannot rearm or start a latched mode
-            self._estop_release_stamp_ns = time.time_ns()
-            self._awaiting_neutral = True
-            self._neutral_since.clear()
-            self._neutral_deadlines.clear()
+            self._interlock(time.time_ns())
             self._station_manager.set_motor_pwm(0.0, False, renew=True)
 
-    def protect(self) -> None:
-        """Persist an experimental trip. Only an operator can rearm with B."""
-        self.release()
-        self._estop = True
+    def _interlock(self, stamp_ns: int) -> None:
+        self.interlock_generation += 1
+        self._estop_release_stamp_ns = max(self._estop_release_stamp_ns, stamp_ns)
         self._awaiting_neutral = True
-        if self._stop_file:
-            self._stop_file.touch(mode=0o600)
-            parent: int = os.open(self._stop_file.parent, os.O_RDONLY)
-            try:
-                os.fsync(parent)
-            finally:
-                os.close(parent)
+        self._neutral_since.clear()
+        self._neutral_deadlines.clear()
+        self._clear_after.clear()
+
+    def _persist(self, stopped: bool) -> None:
+        path: Path | None = self._stop_file
+        if path is None:
+            return
+        if stopped:
+            path.touch(mode=0o600)
+        else:
+            path.unlink(missing_ok=True)
+        if stopped:
+            self.stop_timing["touched_ns"] = time.monotonic_ns()
+        parent: int = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+
+    def protect(self) -> None:
+        """Latch before attempting withdrawal, even without a surviving lease."""
+        self._estop = True
+        self._interlock(time.time_ns())
+        self._magnitude = 0.0
+        try:
+            if self._lease:
+                self.release()
+            elif self._ready:
+                self._station_manager.set_motor_pwm(0.0, self._reverse)
+        finally:
+            self.stop_timing = {
+                "zero_attempted_ns": time.monotonic_ns(),
+                "withdraw_wall_ns": time.time_ns(),
+            }
+            self._persist(True)
+            self.stop_timing["persisted_ns"] = time.monotonic_ns()
 
     def check_lease(self, deadline: float) -> None:
         """Check the current writer and source even on ticks without a write."""
@@ -400,84 +431,91 @@ class StationInput:
         elif self._person_cruise.active:
             self._apply_hold_speed()
 
-    def _update_estop(
-        self, address: str, b_down: bool, previously_seen: bool, stamp_ns: int
-    ) -> None:
-        # Overlapping presses constitute one stop. A newly connected pad can
-        # always stop, but must report B released before it can clear a stop
-        if b_down:
-            if address not in self._b_held and (
-                not self._estop or (not self._b_held and previously_seen)
-            ):
-                self._estop = not self._estop
-                self._awaiting_neutral = True
-                self._neutral_deadlines.clear()
-                self._neutral_since.clear()
-                if self._estop and self._ready:
-                    self.release()
-                    self._magnitude = 0.0
-                    self._station_manager.set_motor_pwm(0.0, self._reverse)
-                # Send zero first. Only a fresh physical toggle can
-                # remove a persisted stop, never a restart or dispatch
-                if self._stop_file is not None:
-                    if self._estop:
-                        self._stop_file.touch(mode=0o600)
-                    else:
-                        self._stop_file.unlink(missing_ok=True)
-                    parent: int = os.open(self._stop_file.parent, os.O_RDONLY)
-                    try:
-                        os.fsync(parent)
-                    finally:
-                        os.close(parent)
-                if not self._estop:
-                    self._estop_release_stamp_ns = stamp_ns
-                self._node.get_logger().info(
-                    f"Train E-stop {'engaged' if self._estop else 'cleared'} by {address}"
-                )
-            self._b_held.add(address)
+    def _press_stop(self, address: str, stamp_ns: int, clear: bool) -> None:
+        # Engagement has no trip-time or neutral prerequisite. Overlapping
+        # presses consume every pending release, including on other pads.
+        if address in self._b_held:
+            return
+        held: bool = bool(self._b_held)
+        self._b_held.add(address)
+        self._clear_after.clear()
+        if not self._estop:
+            self.protect()
+            action: str = "engaged"
+        elif clear and not held:
+            # Invalidate even queued post-press motion before removing the
+            # marker. Child mode is a restriction, not a motion request.
+            self._interlock(max(time.time_ns(), stamp_ns))
+            self._stop_train()
+            self._cancel_park_mode()
+            self._x_button = False
+            self._controller_owner = ""
+            self._controller_deadline = 0.0
+            self._scene_needs_clear = True
+            try:
+                self._persist(False)
+            except BaseException:
+                self._persist(True)
+                raise
+            self._estop = False
+            action = "cleared"
         else:
-            self._b_held.discard(address)
+            return
+        self._node.get_logger().info(
+            f"Train E-stop {action} by {address} source_ns={stamp_ns} "
+            f"barrier_ns={self._estop_release_stamp_ns} receipt_ns={self._last_input_ns}"
+        )
 
     def _accept_driver_report(self, msg: PeripheralInputMsg) -> bool:
         address: str = msg.address
         now: float = time.monotonic()
         self._expire_commands(now)
         stamp_ns: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        age: float = (time.time_ns() - stamp_ns) * 1e-9
+        wall: int = time.time_ns()
+        if wall < self._last_input_ns:
+            self._interlock(self._last_input_ns)
+            if self._lease:
+                self.release()
+            elif self._ready:
+                self._cancel_park_mode()
+                self._stop_train()
+                self._controller_owner = ""
+        self._last_input_ns = wall
+        age: float = (wall - stamp_ns) * 1e-9
         previous_stamp: int = self._report_stamps.get(address, 0)
-        if (
-            not -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
-            or stamp_ns <= previous_stamp
-        ):
-            return False
         b_down: bool = any(b.name == "b" and b.pressed for b in msg.digital_buttons)
-        if address in self._devices and (
-            msg.name != self._devices[address][0]
-            or msg.controller_profile != CONTROLLER_PROFILE
-        ):
+        matches: bool = address not in self._devices or (
+            msg.name == self._devices[address][0]
+            and msg.controller_profile == CONTROLLER_PROFILE
+        )
+        if not matches:
             self._stop_pads.discard(address)
             self._neutral_since.pop(address, None)
             self._neutral_deadlines.pop(address, None)
-            # An unrecognized replacement can stop but cannot toggle off
-            # the latch, arm, or extend the previous manual lease
-            if b_down:
-                self._update_estop(address, True, False, stamp_ns)
+        fresh: bool = -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
+        if not matches or not fresh or stamp_ns <= previous_stamp:
+            self._clear_after.pop(address, None)
+            if b_down and fresh:
+                self._press_stop(address, stamp_ns, False)
             return False
         self._report_stamps[address] = stamp_ns
         deadline: float = now + COMMAND_TIMEOUT_SEC - max(age, 0.0)
-        if address == self._controller_owner:
-            self._controller_deadline = deadline
-
-        self._update_estop(address, b_down, previous_stamp > 0, stamp_ns)
-        if (
-            not self._ready
-            or self._estop
-            or b_down
-            or stamp_ns <= self._estop_release_stamp_ns
-        ):
-            return False
+        past_barrier: bool = stamp_ns > max(
+            self._estop_release_stamp_ns, self._connected_ns.get(address, 0)
+        )
+        eligible: bool = (
+            self._ready
+            and past_barrier
+            and age >= 0
+            and (address not in self._devices or now < self._scan_deadline)
+        )
+        mapped: bool = address not in self._devices or (
+            any(b.name == "b" for b in msg.digital_buttons)
+            and {"lefttrigger", "righttrigger"} <= {b.name for b in msg.analog_buttons}
+        )
+        # A mixed takeover and B can engage, never authorize a clear
         neutral: bool = (
-            not any(b.pressed for b in msg.digital_buttons)
+            not any(b.pressed and b.name != "b" for b in msg.digital_buttons)
             and all(
                 math.isfinite(b.magnitude) and abs(b.magnitude) <= MOTOR_EPSILON
                 for b in msg.analog_buttons
@@ -487,6 +525,27 @@ class StationInput:
                 for stick in msg.analog_sticks
             )
         )
+        if b_down:
+            self._press_stop(
+                address,
+                stamp_ns,
+                eligible
+                and neutral
+                and mapped
+                and now < self._clear_after.get(address, 0),
+            )
+            return False
+        if mapped:
+            self._b_held.discard(address)
+        self._clear_after.pop(address, None)
+        if not self._ready or not past_barrier:
+            return False
+        if self._estop:
+            if eligible and neutral and not self._b_held and mapped:
+                self._clear_after[address] = deadline
+            return False
+        if address == self._controller_owner:
+            self._controller_deadline = deadline
         armed: bool = now < self._neutral_deadlines.get(address, 0)
         if not armed or not neutral:
             self._neutral_since.pop(address, None)
@@ -496,14 +555,8 @@ class StationInput:
         else:
             self._neutral_deadlines.pop(address, None)
         self._stop_pads.discard(address)
-        if address in self._devices:
-            if (
-                neutral
-                and any(b.name == "b" for b in msg.digital_buttons)
-                and {"lefttrigger", "righttrigger"}
-                <= {b.name for b in msg.analog_buttons}
-            ):
-                self._stop_pads.add(address)
+        if address in self._devices and neutral and mapped:
+            self._stop_pads.add(address)
         if self._lease:
             if not neutral:
                 self.release()
@@ -517,11 +570,11 @@ class StationInput:
             self._last_y_button = False
             self._last_start_button = False
             self._last_select_button = False
-            if self._park_mode.active:
-                self._park_mode.activate(self._now_sec())
+
         if not self._controller_owner:
             if neutral or not armed:
                 return False
+            self.interlock_generation += 1
             self._controller_owner = address
             self._controller_deadline = deadline
             self._neutral_deadlines.clear()
@@ -845,6 +898,9 @@ class StationInput:
             if address not in current or current[address] != self._devices.get(address):
                 if self._lease == address:
                     self.release()
+                self.interlock_generation += 1
+                self._clear_after.clear()
+                self._connected_ns.pop(address, None)
                 del self._joysticks[address]
                 self._b_held.discard(address)
                 self._stop_pads.discard(address)
@@ -857,6 +913,10 @@ class StationInput:
                 self._node.get_logger().info(
                     f"Train controller removed or replaced at {address}"
                 )
+        for added in current.keys() - self._devices.keys():
+            self._connected_ns[added] = max(ns, time.time_ns())
+            self._clear_after.clear()
+            self.interlock_generation += 1
         self._devices = current
         for address in current:
             self._joysticks[address] = CONTROLLER_PROFILE
