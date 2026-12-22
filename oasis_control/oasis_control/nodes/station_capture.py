@@ -9,6 +9,7 @@
 ################################################################################
 
 """Local, passive Station optical observer and bounded trace sink."""
+
 from __future__ import annotations
 
 import json
@@ -34,7 +35,11 @@ def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
     try:
         pipe.send(json.dumps(row, allow_nan=False).encode(), socket.MSG_DONTWAIT)
         return True
-    except OSError:
+    except OSError as exc:
+        # Latest-only admission ends before detection. Losing even a
+        # negative result here could allow the next fix to hide a loss.
+        if row.get("kind") == "shared":
+            raise BufferError("Station camera result queue unavailable") from exc
         return False
 
 
@@ -42,8 +47,10 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     """Decode only complete self-contained pictures outside the writer."""
     from oasis_drivers.ros.discovery import use_local_discovery
 
-    if os.nice(0) < 0:
-        os.nice(-os.nice(0))
+    # Stay below the writer, bridge and meter, ahead of background builds.
+    priority: int = os.nice(0)
+    if priority < -4:
+        os.nice(-4 - priority)
     use_local_discovery()
     import rclpy
     from rclpy.experimental.events_executor import EventsExecutor
@@ -54,12 +61,17 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     node: Any = rclpy.create_node(
         "station_optical", enable_rosout=False, start_parameter_services=False
     )
-    qos: Any = QoSProfile(depth=8, reliability=ReliabilityPolicy.BEST_EFFORT)
+    # Only this intra-only control view can discard obsolete frames.
+    # Preserve the source stamp and sequence for gap and freshness checks.
+    # The independent native recorder still needs every exposure.
+    qos: Any = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
     callbacks: int = 0
+    last_sent: tuple[int, int] | None = None
 
     def emit(
         kind: str, stamp: int, info: dict[str, Any], entry: int, value: list[Any]
     ) -> None:
+        nonlocal last_sent
         # Fit in the observer process. A slow numerical library must never
         # run on the serialized DualSense and command executor
         fit: dict[str, Any] | None = None
@@ -81,8 +93,14 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                 "done": time.time_ns(),
                 "value": value,
                 "fit": fit,
+                "previous_sent": last_sent,
             },
         )
+
+        # The following datagram can bound completion of this send.
+        # Never treat processing completion as evidence of socket delivery
+        if kind == "shared":
+            last_sent = (stamp, time.time_ns())
 
     import cv2
     import numpy as np
@@ -98,19 +116,33 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     last: int = 0
     matched: bool = False
 
-    def camera(msg: Any, meta: dict[str, Any]) -> None:
-        nonlocal matched
-        matched = msg.distortion_model == info["model"] and all(
-            np.allclose(getattr(msg, k), info[k]) for k in ("k", "p", "d", "r")
-        )
+    previous: tuple[Any, ...] | None = None
 
+    def camera(msg: Any, meta: dict[str, Any]) -> None:
+        nonlocal matched, previous
+        # Recheck every message byte-for-byte. Only repeat the floating
+        # point calibration comparison if any coefficient changes
+        fields: tuple[str, ...] = ("k", "p", "d", "r")
+        current: tuple[Any, ...] = (
+            msg.distortion_model,
+            *(tuple(getattr(msg, k)) for k in fields),
+        )
+        if current != previous:
+            matched = msg.distortion_model == info["model"] and all(
+                np.allclose(getattr(msg, k), info[k]) for k in fields
+            )
+            previous = current
+
+        unique: bool = (
+            image_sub.get_publisher_count() == 1 and info_sub.get_publisher_count() == 1
+        )
         stamp: Any = msg.header.stamp
         emit(
             "info",
             stamp.sec * 10**9 + stamp.nanosec,
             meta,
             time.time_ns(),
-            [matched],
+            [matched and unique],
         )
 
     from importlib import import_module
@@ -127,7 +159,8 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         entry: int = time.time_ns()
         callbacks += 1
         stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        if stamp == last or not matched:
+        if not matched or stamp <= last:
+            emit("shared", stamp, meta, entry, [None, None, None])
             return
         last = stamp
         result: View = View(None, None)
@@ -167,8 +200,10 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         )
 
     topic: str = BASE + "image_raw/h264"
-    node.create_subscription(CameraInfo, topic + "/camera_info", camera, qos)
-    node.create_subscription(packet_type, topic, packet, qos)
+    info_sub: Any = node.create_subscription(
+        CameraInfo, topic + "/camera_info", camera, qos
+    )
+    image_sub: Any = node.create_subscription(packet_type, topic, packet, qos)
     parent: BaseProcess | None = parent_process()
     try:
         with EventsExecutor() as executor:

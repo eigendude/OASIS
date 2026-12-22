@@ -593,12 +593,20 @@ class StationManager:
             return None
         return msg.current
 
+    def _sole_publisher(self, topic: str) -> bool:
+        """Check a local publisher's fully resolved ROS name on the live graph."""
+        # Publisher.topic_name has already been expanded, remapped and validated.
+        # Use the same graph query as Node.count_publishers on every check.
+        if not topic.startswith("/"):
+            return False
+        with self._node.handle:
+            return self._node.handle.get_count_publishers(topic) == 1
+
     @property
     def single_writer(self) -> bool:
         """The local D4/D5 publishers must be alone and connected."""
         return all(
-            pub.get_subscription_count() == 1
-            and self._node.count_publishers(pub.topic_name) == 1
+            pub.get_subscription_count() == 1 and self._sole_publisher(pub.topic_name)
             for pub in (self._motor_dir_cmd_pub, self._motor_pwm_cmd_pub)
         )
 
@@ -657,6 +665,8 @@ class StationManager:
             qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
             event_callbacks=publisher_event_callbacks(),
         )
+        self.last_uncertainty: float = 0
+        self.last_joint: float = 0
         self._uncertainty_pub = self._node.create_publisher(
             msg_type=RailUncertaintyMsg,
             topic="rail_uncertainty",
@@ -691,6 +701,7 @@ class StationManager:
             msg: String = String()
             msg.data = json.dumps(batch, allow_nan=False, separators=(",", ":"))
             self._support_pub.publish(msg)
+            self.last_joint = time.monotonic()
         return batch
 
     def _timer(
@@ -750,6 +761,26 @@ class StationManager:
                 for name, value in asdict(rail.uncertainty).items():
                     setattr(msg, name, math.nan if value is None else value)
                 self._uncertainty_pub.publish(msg)
+                self.last_uncertainty = time.monotonic()
+
+    def sources_ready(self, now: float) -> bool:
+        """Check the six original electrical subscriptions and local relays."""
+        return all(
+            sub.get_publisher_count() == 1
+            for sub in (
+                self._analog_readings_sub,
+                self._snapshot_sub,
+                self._power_meter_0_sub,
+                self._power_meter_1_sub,
+                *self._raw_subs,
+            )
+        ) and all(
+            0 <= now - last < 0.215 and self._sole_publisher(pub.topic_name)
+            for pub, last in (
+                (self._uncertainty_pub, self.last_uncertainty),
+                (self._support_pub, self.last_joint),
+            )
+        )
 
     def poll_measurements(self) -> None:
         """Drain each existing reader once within its bounded history."""

@@ -32,7 +32,11 @@ from oasis_control.input.park_mode import TrainParkMode
 from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
+from oasis_control.measurement.support import Row
+from oasis_control.train.supervision import FRESH_NS
+from oasis_control.train.supervision import Channel
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
+from oasis_drivers.telemetrix.motor_window import writer_id
 from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import PeripheralConstants as PeripheralConstantsMsg
 from oasis_msgs.msg import PeripheralInput as PeripheralInputMsg
@@ -106,7 +110,16 @@ class StationInput:
 
         # MCU configuration spins ROS callbacks before the watchdog is running
         self._ready: bool = False
+        self.channel: Channel | None = None
+        self.channel_fault: bool = False
+        self.input_events: list[Row] = []
+        self._pad_scan: tuple[str, bytes, tuple[str, ...]] | None = None
+        self._scan_source: bytes = b""
+        self._last_pad: tuple[int, float, float] = (0, 0, 0)
+        self._pad_source: tuple[str, bytes] = ("", b"")
         self._lease: str = ""
+        self._handoff_pad: str = ""
+        self._handoff_deadline: float = 0
 
         # Initialize input state
         self._controller_deadline = 0.0
@@ -156,7 +169,7 @@ class StationInput:
         ] = self._node.create_subscription(
             msg_type=PeripheralInputMsg,
             topic=SUBSCRIBE_PERIPHERAL_INPUT,
-            callback=self._on_peripheral_input,
+            callback=self._read_input,
             qos_profile=qos_profile,
             event_callbacks=subscription_event_callbacks(),
         )
@@ -164,7 +177,7 @@ class StationInput:
             self._node.create_subscription(
                 msg_type=PeripheralScanMsg,
                 topic=SUBSCRIBE_PERIPHERALS,
-                callback=self._on_peripheral_scan,
+                callback=self._read_scan,
                 qos_profile=qos_profile,
                 event_callbacks=subscription_event_callbacks(),
             )
@@ -262,9 +275,216 @@ class StationInput:
     def leased(self) -> bool:
         return bool(self._lease)
 
+    def bind_stop(self, session: int) -> None:
+        """Pin the current stop path at admission. No button edge is required."""
+        self.channel = self.stop_path(session)
+        self.channel_fault = False
+        self.input_events = []
+
+    def stop_path(self, session: int) -> Channel:
+        """Check the current mapped B path without claiming or refreshing it."""
+        self.require_neutral()
+        address: str = self.supervisor
+        stamp, receipt, deadline = self._last_pad
+        if (
+            self.channel
+            or not address
+            or not self._pad_scan
+            or self._pad_scan[0] != address
+            or self._pad_source[0] != address
+            or self._report_stamps.get(address) != stamp
+        ):
+            raise RuntimeError("Need one captured DualSense")
+        _, scan, connections = self._pad_scan
+        source: bytes = self._pad_source[1]
+        current: Channel = Channel(
+            session, address, source, scan, connections, stamp, receipt, deadline
+        )
+        if (
+            not source
+            or not scan
+            or source[:12] != scan[:12]
+            or not connections
+            or connections != self._connections()
+            or not current.alive(time.monotonic(), time.time_ns())
+        ):
+            raise RuntimeError("Unverified DualSense stop channel")
+        return current
+
+    def _channel_live(self) -> bool:
+        now: float = time.monotonic()
+        return bool(
+            self.channel
+            and self.channel.alive(now, time.time_ns())
+            and now < self._scan_deadline
+            and self._peripheral_input_sub.get_publisher_count() == 1
+            and self._peripherals_sub.get_publisher_count() == 1
+        )
+
+    def _record_input(self, channel: Channel, cause: str, **values: object) -> None:
+        # Only edges and faults enter the next journal batch. Preserve the
+        # last event and flag overflow even under a burst of callbacks.
+        item: Row = dict(channel.status(), cause=cause, **values)
+        if len(self.input_events) >= 16:
+            item["dropped"] = self.input_events.pop().get("dropped", 0) + 1
+        self.input_events.append(item)
+
+    def _lost_channel(self, cause: str = "channel_expired", **values: object) -> None:
+        if self.channel:
+            prior: Channel = self.channel
+            self.channel_fault = True
+            self.channel = None
+            if self._lease or self._handoff_pad:
+                self.protect()
+            else:
+                self._interlock(time.time_ns())
+            self._record_input(prior, cause, observed_ns=time.time_ns(), **values)
+
+    def _connections(self) -> tuple[str, ...]:
+        # Kodi creates a separate motion publisher for each connection,
+        # including replacement at the same address. Subscribe to no IMU.
+        for topic, gid in (
+            ("input", self._pad_source[1]),
+            ("peripherals", self._scan_source),
+        ):
+            nodes = self._node.get_publishers_info_by_topic(
+                "/oasis/megapegasus/" + topic
+            )
+            if (
+                len(nodes) != 1
+                or nodes[0].node_name != "kodi_megapegasus"
+                or nodes[0].node_namespace != "/oasis"
+                or bytes(nodes[0].endpoint_gid) != gid
+            ):
+                return ()
+        return tuple(
+            sorted(
+                bytes(p.endpoint_gid).hex()
+                for p in self._node.get_publishers_info_by_topic(
+                    "/oasis/megapegasus/input/imu"
+                )
+                if p.node_name == "kodi_megapegasus" and p.node_namespace == "/oasis"
+            )
+        )
+
+    def _read_scan(
+        self, msg: PeripheralScanMsg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        gid: bytes = writer_id(info.get("publisher_gid"))
+        matches: list[str] = [
+            p.address
+            for p in msg.peripherals
+            if p.type == PeripheralConstantsMsg.TYPE_JOYSTICK
+            and (p.vendor_id, p.product_id) == (1356, 3302)
+        ]
+        self._pad_scan = None
+        self._scan_source = gid
+        if (
+            len(matches) == 1
+            and sum(p.address == matches[0] for p in msg.peripherals) == 1
+            and msg.header.frame_id == "megapegasus"
+            and gid
+            and stamp > self._scan_ns
+            and 0 <= time.time_ns() - stamp < 2_000_000_000
+        ):
+            if any(
+                p.address == matches[0]
+                and p.name == "DualSense Wireless Controller"
+                and p.capturing_input == 1
+                and p.controller_profile == "game.controller.ps4.dualshock4"
+                for p in msg.peripherals
+            ):
+                self._pad_scan = (matches[0], gid, self._connections())
+        g: Channel | None = self.channel
+        if g and (
+            self._pad_scan != (g.address, g.scan, g.connections)
+            or not self._channel_live()
+        ):
+            self._lost_channel(
+                (
+                    "scan_changed"
+                    if self._pad_scan != (g.address, g.scan, g.connections)
+                    else "scan_expired"
+                ),
+                scan_ns=stamp,
+                observed_gid=gid.hex(),
+                addresses=matches,
+                observed_connections=self._pad_scan[2] if self._pad_scan else (),
+            )
+        self._on_peripheral_scan(msg)
+
+    def _read_input(
+        self, msg: PeripheralInputMsg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        now: float = time.monotonic()
+        wall: int = time.time_ns()
+        stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        if any(b.name == "b" and b.pressed for b in msg.digital_buttons):
+            if self.channel:
+                prior: Channel = self.channel
+                self._press_stop(msg.address, stamp, False)
+                self._record_input(
+                    prior,
+                    "emergency_stop",
+                    report_ns=stamp,
+                    receipt_ns=wall,
+                    report_address=msg.address,
+                )
+                return
+        elif self.channel or (self._pad_scan and msg.address == self._pad_scan[0]):
+            gid: bytes = writer_id(info.get("publisher_gid"))
+            mapped: bool = (
+                msg.name == "DualSense Wireless Controller"
+                and msg.controller_profile == CONTROLLER_PROFILE
+                and msg.header.frame_id == "megapegasus"
+                and bool(gid)
+                and stamp > self._report_stamps.get(msg.address, 0)
+                and sum(b.name == "b" for b in msg.digital_buttons) == 1
+                and sorted(b.name for b in msg.analog_buttons)
+                == ["lefttrigger", "righttrigger"]
+                and sorted(b.name for b in msg.analog_sticks)
+                == ["leftstick", "rightstick"]
+                and all(math.isfinite(b.magnitude) for b in msg.analog_buttons)
+                and all(
+                    math.isfinite(s.y) and math.isfinite(s.x) for s in msg.analog_sticks
+                )
+                and 0 <= wall - stamp < FRESH_NS
+            )
+            g: Channel | None = self.channel
+            if g:
+                loss: str = ""
+                if not mapped:
+                    loss = "invalid_report"
+                elif msg.address != g.address or gid != g.source:
+                    loss = "identity_changed"
+                elif not self._channel_live() or not g.advance(now, wall, stamp):
+                    loss = "channel_expired"
+                if loss:
+                    self._lost_channel(
+                        loss,
+                        report_ns=stamp,
+                        receipt_ns=wall,
+                        report_address=msg.address,
+                        observed_gid=gid.hex(),
+                        report_age_ns=wall - stamp,
+                        frame=msg.header.frame_id,
+                        profile=msg.controller_profile,
+                        controller=msg.name,
+                        b_count=sum(b.name == "b" for b in msg.digital_buttons),
+                        triggers=[b.name for b in msg.analog_buttons],
+                        sticks=[s.name for s in msg.analog_sticks],
+                    )
+                    return
+            self._pad_source = (msg.address, gid if mapped else b"")
+            self._last_pad = (stamp, now, now + (FRESH_NS - (wall - stamp)) / 1e9)
+        self._on_peripheral_input(msg)
+
     def acquire(self) -> None:
         """Claim this callback group only from fresh, supervised neutral."""
         self.require_neutral()
+        if self.channel and not self._channel_live():
+            raise RuntimeError("Stop input lost")
         pad: str = self.supervisor
         if not pad or not self._station_manager.single_writer:
             raise RuntimeError("Missing neutral pad or sole writer")
@@ -274,13 +494,43 @@ class StationInput:
 
     def release(self) -> None:
         """Withdraw even if a previous publish failed after reaching DDS."""
+        if not self._handoff_pad:
+            self.channel = None
         if self._lease:
             self._lease = ""
             # A queued pre-release report cannot rearm or start a latched mode
             self._interlock(time.time_ns())
             self._station_manager.set_motor_pwm(0.0, False, renew=True)
 
+    def hold_for_zero(self) -> None:
+        """Keep all motion interlocked across release and zero verification."""
+        self._handoff_pad = self._lease
+        self._handoff_deadline = (
+            self.channel.deadline
+            if self.channel
+            else self._neutral_deadlines[self._lease]
+        )
+
+    def check_handoff(self) -> None:
+        """Require live stop input even while neutral cannot arm motion."""
+        if (
+            self._estop
+            or self._handoff_pad not in self._devices
+            or time.monotonic() >= min(self._scan_deadline, self._handoff_deadline)
+            or self._peripheral_input_sub.get_publisher_count() != 1
+            or self._peripherals_sub.get_publisher_count() != 1
+        ):
+            raise RuntimeError("Lost stop input during withdrawal")
+
+    def finish_handoff(self) -> None:
+        """Discard even neutral reports produced during the zero recording."""
+        self.check_handoff()
+        self._handoff_pad = ""
+        self._interlock(time.time_ns())
+
     def _interlock(self, stamp_ns: int) -> None:
+        if not self._handoff_pad:
+            self.channel = None
         self.interlock_generation += 1
         self._estop_release_stamp_ns = max(self._estop_release_stamp_ns, stamp_ns)
         self._awaiting_neutral = True
@@ -307,24 +557,47 @@ class StationInput:
     def protect(self) -> None:
         """Latch before attempting withdrawal, even without a surviving lease."""
         self._estop = True
+        self._handoff_pad = ""
         self._interlock(time.time_ns())
         self._magnitude = 0.0
+        failure: BaseException | None = None
         try:
             if self._lease:
                 self.release()
             elif self._ready:
                 self._station_manager.set_motor_pwm(0.0, self._reverse)
+        except BaseException as error:
+            failure = error
+            raise
         finally:
             self.stop_timing = {
                 "zero_attempted_ns": time.monotonic_ns(),
                 "withdraw_wall_ns": time.time_ns(),
             }
-            self._persist(True)
+            try:
+                self._persist(True)
+            except BaseException as exc:
+                if failure is None:
+                    raise
+                failure.add_note(f"Stop persistence: {exc!r}")
+                raise failure from exc
             self.stop_timing["persisted_ns"] = time.monotonic_ns()
 
     def check_lease(self, deadline: float) -> None:
         """Check the current writer and source even on ticks without a write."""
-        if not self._lease or self._lease != self.supervisor:
+        if self.channel:
+            if not self._channel_live():
+                raise RuntimeError("Stop input expired")
+            # Neutral is an admission and handoff condition. The live
+            # resident lease is bound to the verified emergency channel.
+            if (
+                self._lease != self.channel.address
+                or self._controller_owner
+                or self._estop
+                or self._awaiting_neutral
+            ):
+                raise RuntimeError("Lost resident ownership")
+        elif not self._lease or self._lease != self.supervisor:
             raise RuntimeError("Lost Station supervisor")
         if not self._station_manager.single_writer:
             raise RuntimeError("Lost sole Station writer")
@@ -370,6 +643,8 @@ class StationInput:
 
     def check_command_timeout(self) -> None:
         # Only a fresh command from the controlling source may renew motor PWM.
+        if self.channel and not self._channel_live():
+            self._lost_channel()
         self._expire_commands(time.monotonic())
 
     def update_autonomous_train_control(self) -> None:
@@ -473,6 +748,14 @@ class StationInput:
         stamp_ns: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
         wall: int = time.time_ns()
         if wall < self._last_input_ns:
+            if self.channel:
+                self._lost_channel(
+                    "wall_regression",
+                    previous_ns=self._last_input_ns,
+                    receipt_ns=wall,
+                    report_ns=stamp_ns,
+                )
+                return False
             self._interlock(self._last_input_ns)
             if self._lease:
                 self.release()
@@ -495,7 +778,8 @@ class StationInput:
         fresh: bool = -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
         if not matches or not fresh or stamp_ns <= previous_stamp:
             self._clear_after.pop(address, None)
-            if b_down and fresh:
+            # Delayed B can only engage, never clear or grant control
+            if b_down:
                 self._press_stop(address, stamp_ns, False)
             return False
         self._report_stamps[address] = stamp_ns
@@ -544,6 +828,19 @@ class StationInput:
             if eligible and neutral and not self._b_held and mapped:
                 self._clear_after[address] = deadline
             return False
+        if self._handoff_pad:
+            # B was handled above. Neither held controls nor a neutral sample
+            # can authorize a command until the owner has verified withdrawal
+            if (
+                address == self._handoff_pad
+                and mapped
+                and eligible
+                and now < self._handoff_deadline
+            ):
+                self._handoff_deadline = deadline
+            return False
+        if self._awaiting_neutral and not (eligible and mapped):
+            return False
         if address == self._controller_owner:
             self._controller_deadline = deadline
         armed: bool = now < self._neutral_deadlines.get(address, 0)
@@ -558,7 +855,36 @@ class StationInput:
         if address in self._devices and neutral and mapped:
             self._stop_pads.add(address)
         if self._lease:
-            if not neutral:
+            if self.channel:
+                channel: Channel = self.channel
+                takeover: bool = False
+                if not neutral and any(
+                    b.pressed and b.name in ("a", "x") for b in msg.digital_buttons
+                ):
+                    # Use the existing manual traction combination. An isolated
+                    # trigger, stick or mode key never commands the resident.
+                    triggers: dict[str, float] = {
+                        b.name: b.magnitude for b in msg.analog_buttons
+                    }
+                    takeover = (
+                        abs(triggers["righttrigger"] - triggers["lefttrigger"])
+                        >= MOTOR_EPSILON
+                    )
+                    if takeover:
+                        self.release()
+                if takeover or armed != neutral:
+                    cause: str = (
+                        "resident_neutral" if neutral else "resident_non_neutral"
+                    )
+                    self._record_input(
+                        channel,
+                        "manual_takeover" if takeover else cause,
+                        receipt_ns=wall,
+                        buttons=[b.name for b in msg.digital_buttons if b.pressed],
+                        triggers={b.name: b.magnitude for b in msg.analog_buttons},
+                        sticks={s.name: (s.x, s.y) for s in msg.analog_sticks},
+                    )
+            elif not neutral:
                 self.release()
             return False
         if self._controller_owner and address != self._controller_owner:
@@ -896,6 +1222,8 @@ class StationInput:
         }
         for address in list(self._joysticks):
             if address not in current or current[address] != self._devices.get(address):
+                if self._handoff_pad == address:
+                    self.protect()
                 if self._lease == address:
                     self.release()
                 self.interlock_generation += 1
