@@ -30,6 +30,7 @@ from oasis_drivers.hardware.config import CameraImplementation
 from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.hosts import get_host_hardware_config
 from oasis_drivers.launch.driver_nodes import DriverNodes
+from oasis_drivers.launch.fastdds import configure as configure_fastdds
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -285,6 +286,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
 
 
 def generate_launch_description() -> LaunchDescription:
+    configure_fastdds()
     ld = LaunchDescription()
 
     # Vision pipeline

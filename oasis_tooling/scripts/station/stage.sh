@@ -53,7 +53,7 @@ cat > run-bridge <<EOF
 #!/bin/bash
 set -e
 source "$dest/bridge.bash"
-exec "$dest/install/lib/oasis_drivers_py/telemetrix_bridge"
+exec python3 -m oasis_drivers.launch.fastdds "$dest/install/lib/oasis_drivers_py/telemetrix_bridge"
 EOF
 chmod 755 run-bridge
 cat > 90-motor01-bridge.conf <<EOF
@@ -159,7 +159,7 @@ cat > electrical <<EOF
 set -e
 source "$dest/overlay.bash"
 export OASIS_STATION_DIR="$root" OASIS_STATION_READER="$dest/record_native"
-exec /usr/bin/python3 -B -P -m oasis_control.cli.station_electrical "\$@"
+exec python3 -m oasis_drivers.launch.fastdds /usr/bin/python3 -B -P -m oasis_control.cli.station_electrical "\$@"
 EOF
 chmod 755 electrical
 ./electrical --help

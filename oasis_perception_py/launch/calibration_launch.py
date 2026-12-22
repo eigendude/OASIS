@@ -11,6 +11,7 @@
 from launch.launch_description import LaunchDescription
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
 
+from oasis_drivers.launch.fastdds import configure as configure_fastdds
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -33,6 +34,7 @@ CAMERA_MODEL: str = "fisheye"
 
 
 def generate_launch_description() -> LaunchDescription:
+    configure_fastdds()
     ld: LaunchDescription = LaunchDescription()
 
     PerceptionDescriptions.add_calibration(

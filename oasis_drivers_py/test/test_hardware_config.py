@@ -34,6 +34,12 @@ from oasis_home.utils.smarthome_config import SmarthomeConfig
 from oasis_home.utils.smarthome_config import normalize_hostname
 
 
+@pytest.fixture(autouse=True)
+def _offline_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Describe hardware without waiting for a live network or installed XML."""
+    monkeypatch.setenv("FASTDDS_DEFAULT_PROFILES_FILE", "/test/offline.xml")
+
+
 def test_falcon_hardware_preserves_camera_and_ahrs_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

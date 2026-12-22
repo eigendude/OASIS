@@ -16,11 +16,13 @@ from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.hosts import get_host_hardware_config
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions as Drivers
 from oasis_drivers.launch.driver_nodes import DriverNodes
+from oasis_drivers.launch.fastdds import configure as configure_fastdds
 from oasis_drivers.launch.station_loader import local_loader
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
 def generate_launch_description() -> LaunchDescription:
+    configure_fastdds()
     config: SmarthomeConfig = SmarthomeConfig()
     hardware: HostHardwareConfig = get_host_hardware_config(
         config.HOST_ID,

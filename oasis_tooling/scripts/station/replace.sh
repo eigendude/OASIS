@@ -22,7 +22,6 @@ telemetry=oasis_drivers.service
 uno=/dev/serial/by-id/usb-Arduino__www.arduino.cc__0043_758303334383514071D1-if00
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTDDS_DEFAULT_PROFILES_FILE=/etc/oasis/fastdds-registration-only.xml
 export LD_LIBRARY_PATH=$HOME/Documents/oasis/ros-ws/cv/install/lib
 cd /
 ws=$HOME/Documents/oasis/ros-ws
@@ -93,6 +92,12 @@ for prefix in "$next" "$prior"; do
   (source "$prefix/bridge.bash"
    [[ $AMENT_PREFIX_PATH == "$prefix/install:$ws/oasis-lyrical/install:$ws/oasis-depends-lyrical/install:$ws/ros2-desktop-lyrical/install" ]])
 done
+# Check the new network policy before any stop. Keep the health probe on
+# this profile even when rolling back to a release without the helper.
+if [[ -z ${FASTRTPS_DEFAULT_PROFILES_FILE:-} ]]; then
+  FASTDDS_DEFAULT_PROFILES_FILE=$(source "$next/bridge.bash"; python3 -m oasis_drivers.launch.fastdds)
+  export FASTDDS_DEFAULT_PROFILES_FILE
+fi
 # Serialize with install and uninstall. Reject old environment overrides
 for unit in "${units[@]}"; do
   for path in $(systemctl show --value -p DropInPaths "$unit"); do

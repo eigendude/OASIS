@@ -24,6 +24,8 @@ from rclpy.subscription import Subscription
 from sensor_msgs.msg import CompressedImage
 from sensor_msgs.msg import Image
 
+from oasis_drivers.launch.fastdds import configure as configure_fastdds
+
 
 def measure(
     node: Node, process: psutil.Process, zone: str, seconds: float, mode: str
@@ -98,6 +100,7 @@ def main() -> None:
     args: argparse.Namespace = parser.parse_args()
     if args.seconds <= 0:
         parser.error("--seconds must be positive")
+    configure_fastdds()
     rclpy.init(args=[])
     node: Node = Node("measure_camera_stream")
     process: psutil.Process = psutil.Process(args.pid)

@@ -26,8 +26,6 @@ set +u
 source "${OASIS_INSTALL_DIRECTORY}/setup.bash"
 set -u
 
-export FASTDDS_DEFAULT_PROFILES_FILE="${FASTDDS_DEFAULT_PROFILES_FILE:-${OASIS_INSTALL_DIRECTORY}/share/oasis_drivers_py/fastdds.xml}"
-
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   # Keep Fast DDS sends from blocking while Kodi removes camera subscriptions
   export FASTDDS_BUILTIN_TRANSPORTS="${FASTDDS_BUILTIN_TRANSPORTS:-DEFAULT?non_blocking=true}"
@@ -46,4 +44,4 @@ if [[ ! -x "${kodi_executable}" ]]; then
   exit 1
 fi
 
-exec "${kodi_executable}" "$@"
+exec python3 -m oasis_drivers.launch.fastdds "${kodi_executable}" "$@"

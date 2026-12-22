@@ -24,6 +24,7 @@ from oasis_drivers.hardware.config import AvFoundationConfig
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.kinect import kinect_opencl_device
 from oasis_drivers.launch.falcon_discovery import falcon_discovery
+from oasis_drivers.launch.fastdds import kinect_environment
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
@@ -431,12 +432,7 @@ class DriverDescriptions:
         """Use the large-frame profile unless the operator selected a custom one"""
 
         share: Path = Path(get_package_share_directory(PYTHON_PACKAGE_NAME))
-        profile: str | None = os.environ.get(
-            "FASTDDS_DEFAULT_PROFILES_FILE"
-        ) or os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE")
-        if profile and Path(profile) != share / "fastdds.xml":
-            return {}
-        return {"FASTDDS_DEFAULT_PROFILES_FILE": str(share / "fastdds-kinect.xml")}
+        return kinect_environment(share)
 
     @staticmethod
     def add_kinect_v2(

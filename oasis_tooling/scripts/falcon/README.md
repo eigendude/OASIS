@@ -14,7 +14,8 @@ Install the verified driver Python package under
 `falcon-uno` and [boot helper](../station/boot.py) under
 `/usr/local/libexec/oasis`, and the unit under `/etc/systemd/system`.
 These files are root-owned. Enable the service for multi-user startup.
-Retain the current Fast DDS settings on both units.
+Use the [managed Fast DDS profiles](../../../docs/fastdds.md) on both units.
+Install the matching profile templates and patched Lyrical RMW first.
 
 The Falcon startup helper checks its hostname, cgroup, USB identity and
 exclusive access. On the first cold open the stock ACM driver asserts DTR,

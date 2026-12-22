@@ -18,11 +18,13 @@ from launch.launch_description import LaunchDescription
 from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.hosts import get_host_hardware_config
 from oasis_drivers.launch.driver_nodes import DriverNodes
+from oasis_drivers.launch.fastdds import configure as configure_fastdds
 from oasis_drivers.launch.station_loader import local_loader
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
 def generate_launch_description() -> LaunchDescription:
+    configure_fastdds()
     config: SmarthomeConfig = SmarthomeConfig()
     if config.HOST_ID != "station":
         raise RuntimeError("Station hardware requires the station host")

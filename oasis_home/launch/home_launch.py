@@ -11,6 +11,7 @@
 from launch.launch_description import LaunchDescription
 
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions as Drivers
+from oasis_drivers.launch.fastdds import configure as configure_fastdds
 from oasis_home.launch.home_descriptions import HomeAssistantDescriptions as HA
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
@@ -43,6 +44,7 @@ print(f"Launching on {HOSTNAME} in zone {ZONE_ID}")
 
 
 def generate_launch_description() -> LaunchDescription:
+    configure_fastdds()
     ld: LaunchDescription = LaunchDescription()
 
     HA.add_home_assistant(ld)

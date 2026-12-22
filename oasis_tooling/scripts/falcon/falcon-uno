@@ -4,4 +4,4 @@ ws=$HOME/Documents/oasis/ros-ws
 export LD_LIBRARY_PATH="$ws/cv/install/lib"
 source "$ws/oasis-lyrical/install/setup.bash"
 export PYTHONPATH="/usr/local/lib/oasis/falcon-uno:$PYTHONPATH"
-exec "$ws/oasis-lyrical/install/lib/oasis_drivers_py/telemetrix_bridge"
+exec python3 -m oasis_drivers.launch.fastdds "$ws/oasis-lyrical/install/lib/oasis_drivers_py/telemetrix_bridge"

@@ -33,11 +33,10 @@ colcon build --merge-install --packages-select oasis_home oasis_drivers_cpp \
   --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 source install/setup.bash
 
-export FASTDDS_DEFAULT_PROFILES_FILE="$(ros2 pkg prefix --share oasis_drivers_py)/fastdds.xml"
-ros2 run oasis_drivers_cpp avfoundation_camera --list-devices
-ros2 run oasis_drivers_cpp avfoundation_camera --list-modes
+python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --list-devices
+python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --list-modes
 # An optional UID after --list-modes restricts the listing to that device.
-ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/macbook
+python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/macbook
 ```
 
 Stop the standalone process with Ctrl+C before starting the normal launch.
@@ -109,7 +108,7 @@ The compressed plugin also exposes its own codec settings.
 | `use_sim_time` | false | Enabling simulated time is rejected at startup and during operation. |
 
 ```bash
-ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/macbook \
+python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/macbook \
   -p width:=1920 -p height:=1080 -p fps:=30 -p calibration_name:=macbook_1080
 # Pass numeric-looking string overrides as YAML strings on the ROS CLI.
 # Example: -p "matrix_override:='709'"
