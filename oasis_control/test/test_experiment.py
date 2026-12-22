@@ -470,3 +470,17 @@ def test_event_bounds() -> None:
     for seconds in (0, 421, True):
         with pytest.raises(ValueError):
             preview(dict(request, route=[0, 1, 0], seconds=seconds), EQUIPMENT)
+
+
+def test_separate_capture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from oasis_control.cli.station_electrical import capture_directory
+
+    monkeypatch.delenv("OASIS_CAPTURE_DIR", raising=False)
+    assert capture_directory(tmp_path) == tmp_path
+    folder: Path = tmp_path / "capture"
+    folder.mkdir(mode=0o700)
+    monkeypatch.setenv("OASIS_CAPTURE_DIR", str(folder))
+    assert capture_directory(tmp_path) == folder
+    folder.chmod(0o755)
+    with pytest.raises(PermissionError):
+        capture_directory(tmp_path)

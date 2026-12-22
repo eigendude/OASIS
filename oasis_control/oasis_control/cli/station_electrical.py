@@ -37,8 +37,24 @@ from oasis_drivers.cli.record_microphone import record
 Row = dict[str, Any]
 
 
+def capture_directory(root: Path) -> Path:
+    """Keep bulk client recording and reply sockets on optional local storage."""
+    directory: Path = Path(os.environ.get("OASIS_CAPTURE_DIR", str(root)))
+    if directory != root:
+        info: os.stat_result = directory.stat()
+        if (
+            not directory.is_absolute()
+            or directory.is_symlink()
+            or not directory.is_dir()
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+        ):
+            raise PermissionError("Expected a private capture directory")
+    return directory
+
+
 def send(root: Path, request: Row) -> Row:
-    with tempfile.TemporaryDirectory(dir=root) as tmp, socket.socket(
+    with tempfile.TemporaryDirectory(dir=capture_directory(root)) as tmp, socket.socket(
         socket.AF_UNIX, socket.SOCK_DGRAM
     ) as s:
         s.bind(tmp + "/r")
@@ -101,8 +117,12 @@ def capture(
         msg["mode"] = "event"
     sid: int = time.time_ns()
     msg.update(session=sid)
-    path: Path = root / str(sid)
-    path.mkdir(mode=0o700)
+    path: Path = capture_directory(root) / str(sid)
+    owner: Path = root / str(sid)
+    owner.mkdir(mode=0o700)
+    if path != owner:
+        path.mkdir(mode=0o700)
+        print(f"Owner journal: {owner}", flush=True)
     print(path, flush=True)
     raw: Path = path / "raw"
     stop: Event = Event()

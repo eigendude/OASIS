@@ -181,3 +181,13 @@ Observation also supports 420 s. Reserve 30 s for discovery, 10 s for
 shutdown and another 5 s for the native reader. Check disk headroom,
 native closure and microphone coverage before relying on an archive.
 Timed sweeps retain the original 90 s limit and unloaded scope.
+
+For a slow system disk, the client can use OASIS_CAPTURE_DIR pointing
+to an absolute, private local directory. Size it before admission.
+The client creates its numbered session there and prints both paths.
+Only the owner journal remains under OASIS_STATION_DIR. Client reply
+sockets use the capture directory too. Compare source times across
+the two journals. After closure copy the complete client directory
+alongside the owner journal and verify hashes before releasing storage.
+A RAM filesystem can lose evidence if power fails. Preserve the B
+latch on durable storage and never delay a stop for recording.
