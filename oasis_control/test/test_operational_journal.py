@@ -141,3 +141,51 @@ def test_operational_wire_contract(
     )
     assert requests[1]["index"] == 1
     drive.step.assert_called_once()
+
+
+def test_protect_and_persistence_fail() -> None:
+    from oasis_control.input.station_input import StationInput
+
+    station: Any = Mock(_lease="pad")
+    station.release.side_effect = OSError("publish zero")
+    station._persist.side_effect = OSError("latch disk")
+    with pytest.raises(OSError, match="publish zero") as error:
+        StationInput.protect(station)
+    station._persist.assert_called_once_with(True)
+    assert "latch disk" in str(error.value.__notes__)
+
+
+def test_primary_owner_failure() -> None:
+    owner: Any = Mock(trace=True, stopped=0, timing={}, result={})
+    owner.station.protect.side_effect = OSError("withdraw")
+    with pytest.raises(ValueError, match="feedback") as error:
+        try:
+            raise ValueError("feedback")
+        except ValueError as exc:
+            Experiment.end(owner, str(exc), True)
+    assert "withdraw" in str(error.value.__notes__)
+    assert owner.result["failure"] == "feedback"
+    assert "withdraw" in owner.result["withdrawal_error"]
+
+
+def test_missing_origin_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    index = tmp_path / "routes.json"
+    index.write_text('{"lap":"id"}')
+    index.chmod(0o400)
+    monkeypatch.setenv("OASIS_TRAIN_ROUTES", str(index))
+    monkeypatch.setattr(
+        train,
+        "send",
+        Mock(
+            return_value={
+                "plan": {"digest": "id", "request": {"operation": "lap"}, "issues": []},
+                "operation_version": 1,
+                "observer": True,
+                "sources_ready": True,
+                "camera_age": 0.125,
+                "view": {},
+            }
+        ),
+    )
+    with pytest.raises(RuntimeError, match="camera_age=0.125, rear_m=None"):
+        train.prepare(tmp_path, "lap")

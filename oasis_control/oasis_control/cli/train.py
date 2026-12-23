@@ -115,7 +115,13 @@ def prepare(root: Path, key: str) -> Row:
         or not 0 <= s["camera_age"] < LEASE
         or s["view"].get("rear_m") is None
     ):
-        raise RuntimeError(f"Unavailable owner, route or origin {plan['issues']}")
+        raise RuntimeError(
+            f"Unavailable owner, route or origin {plan['issues']}, "
+            f"version={s.get('operation_version')}, "
+            f"digest_match={plan['digest'] == digest}, key={r['operation']}, "
+            f"sources={s.get('sources_ready')}, observer={s['observer']}, "
+            f"camera_age={s['camera_age']}, rear_m={s['view'].get('rear_m')}"
+        )
     number(s["view"]["rear_m"])
     check_files(root, r)
     Operation(r)

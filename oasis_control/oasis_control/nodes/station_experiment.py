@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -224,11 +225,22 @@ class Experiment:
         powered: bool = self.active is not None or self.station.leased
         self.active = None
         self.timing["withdraw_start"] = counters()
-        if protect and powered:
-            self.station.protect()
-            self.timing["stop"] = getattr(self.station, "stop_timing", {})
-        else:
-            self.station.release()
+        original: BaseException | None = sys.exception()
+        try:
+            if protect and powered:
+                self.station.protect()
+                self.timing["stop"] = getattr(self.station, "stop_timing", {})
+            else:
+                self.station.release()
+        except BaseException as exc:
+            self.result.setdefault("failure", reason)
+            self.result["withdrawal_error"] = repr(exc)
+            if original is None or original is exc:
+                raise
+            original.add_note(f"Withdrawal: {exc!r}")
+            for note in getattr(exc, "__notes__", []):
+                original.add_note(note)
+            raise original from exc
         self.timing["withdraw_end"] = counters()
         self.stopped = self.timing.get("stop", {}).get(
             "withdraw_wall_ns", time.time_ns()

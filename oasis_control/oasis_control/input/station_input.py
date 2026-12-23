@@ -309,17 +309,27 @@ class StationInput:
         self._estop = True
         self._interlock(time.time_ns())
         self._magnitude = 0.0
+        failure: BaseException | None = None
         try:
             if self._lease:
                 self.release()
             elif self._ready:
                 self._station_manager.set_motor_pwm(0.0, self._reverse)
+        except BaseException as error:
+            failure = error
+            raise
         finally:
             self.stop_timing = {
                 "zero_attempted_ns": time.monotonic_ns(),
                 "withdraw_wall_ns": time.time_ns(),
             }
-            self._persist(True)
+            try:
+                self._persist(True)
+            except BaseException as exc:
+                if failure is None:
+                    raise
+                failure.add_note(f"Stop persistence: {exc!r}")
+                raise failure from exc
             self.stop_timing["persisted_ns"] = time.monotonic_ns()
 
     def check_lease(self, deadline: float) -> None:
