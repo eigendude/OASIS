@@ -162,7 +162,9 @@ Station-local client with the same preview digest, discovery, attendance,
 generation and topology checks. The JSON replaces steps with route
 (an ordered array of integer forward counts with zero only at each end)
 and seconds (whole operation including preparation, up to 420). The
-client passes a decision callback to capture. Generic run cannot drive
+research client passes a decision callback to capture. The [ordinary
+client](station-operation.md#which-mode-to-use) sends the same decisions
+with explicit console receipts and an ordered owner journal. Generic run cannot drive
 a route. No external software is imported into the service.
 
 At each renewal the client returns an index or a protective withdraw
@@ -172,7 +174,8 @@ fresh camera support, all ordinary writer and electrical checks and
 confirmed timer response before advancing. Camera freshness does not
 establish motion. The client must check visible rest, progress and
 loaded conditions. Each reply includes the new raw feeder and optical
-rows. Owner and client journals preserve the decision and clocks.
+rows. The owner journal preserves the decision and clocks. Research
+also archives the client replies and independent streams.
 Only the owner dispatches. A missing renewal never issues another drive
 command. Late decisions, lost clients or protective stops end the lease.
 An ordinary terminal zero releases it immediately and retains the one

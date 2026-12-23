@@ -44,7 +44,8 @@ queue, detach, loop, retry or resend a start after interruption.
 
 The manifest limits counts, PWM and combinations. Omission selects the
 installed default. Unsupported keys fail. `--research` on a moving request
-adds recorder pre-roll. A timed run counts intervals between consecutive
+requires the full recorder, microphone and ten-second pre-roll. A timed
+run counts intervals between consecutive
 qualified rear crossings after acceleration. Its anchor and final return
 are additional travel. A park acknowledgement reports a request, never
 completion. Check the original foreground result for actual completed
@@ -87,20 +88,79 @@ change. On failure use the matching prior control release and restore
 its CLI mapping or leave the new command unavailable. An older owner
 without operation version 1 cannot accept this interface.
 
-Each attempt reserves the full plan plus one second in `operation.pending`
-before capture. A successful run moves it to `<session>/reservation.json`
-beside the owner journal, ordered client events, recorder counts,
-microphone index and `park.json`. The reservation locates bulk files in
-private volatile storage. Inspect and verify these promptly. Preserve
+Once attendance is established the client reserves the full plan plus
+one second in `operation.pending` before acquisition. A successful run
+moves it to `<session>/reservation.json`
+beside the ordered numerical `owner.jsonl` and `park.json`. Research also
+keeps client events, recorder counts and the microphone index. Its
+reservation locates bulk files in private volatile storage. Inspect and
+verify these promptly. Preserve
 numerical evidence and review retention before reclaiming RAM. Check the
 prior exposure record, including earlier generations. No cooling or
 unused time is credited. A pending file after interruption blocks another
 start. Reconcile the booking, recorder, owner, equipment and withdrawal
 before maintenance archives it. An incomplete capture stays incomplete.
 
+Stage a matching standalone console on the Mac with
+`oasis_tooling/scripts/station/install-client.sh NEW_ABSOLUTE_DIRECTORY`.
+Verify the two-file manifest there and compare the console to the source
+of the release. Keep the old link target. Atomically switch the local
+`~/.local/bin/train` symlink to the new directory's `train` file and
+check both passive commands. The launcher marks the local shell and
+Station. Preserve the two marker installations on rollback.
+
+## Which mode to use
+
+For a routine supervised request use the installed command directly once
+the installation and current clearance are established. No checkout,
+dataset, new route, rebuild, pre-warming command or extra recording is
+needed. A stale command link after another rollout can point at a different
+owner. Check the effective service overlay and the installed release
+when recovering. Preview checks version, exact digest, local calibration,
+direct source health and origin. It cannot replace human inspection.
+
+**Ordinary.** The foreground console starts one SSH session and one
+Station decision client. No microphone, archive reader, extra participant
+or new ROS subscription starts. The owner requires the matching pending
+booking and an actual console receipt less than 200 ms old. A renewal
+cannot extend that timestamp. Each dispatch is also limited by command
+age, the previous write, the decision clock, electrical freshness and
+the active exposure. The 250 ms independent Uno watchdog is unchanged.
+The owner checks the six original electrical readers, both camera
+publishers, current calibration match and recent local state, uncertainty
+and joint publication against the recorder's 215 ms progress interval.
+Direct camera and electrical source clocks remain independent. The local
+publication check cannot attest to delivery at another subscriber.
+
+New raw pairs and direct observations survive ticks without a decision
+request. A full queue or expired evidence fails closed. The journal
+retains ordered numerical batches, support and covariance, meter metadata,
+local views, supervisor, faults, decisions, timing and withdrawal. Check
+its sequence through the idle result. The worker has 256 slots. A write
+error, saturated queue or 250 ms without progress while behind fails the
+operation. Closing uses bounded sentinel insertion and join. Durability
+is checked after withdrawal. An interrupted console may leave only the
+pending booking and the owner record. Review `failure.json`,
+`closure.json` and any exception notes separately from the actual stop
+and subsequent fresh zero. A closure error never authorizes a retry.
+
+**Research.** Only explicit research adds all eleven native subscriptions,
+the microphone and their independent progress checks. Require the
+original archive checks, even if the mechanism parks successfully. Retain
+failed discovery evidence, even with no native packet. For passive
+commissioning use the [electrical interface](station-electrical.md).
+The train observation command involves physical travel.
+
+**Passive diagnostics.** An idle local Linux autobound status peer can
+request `sample_batches` for up to 600 ticks. One nonblocking copy carries
+the original clocks, callback batch and queue metadata. A send error
+ends that copy. A command, owner, stop or demand ends it too. There is no
+diagnostic command authority. Verify every counter and never substitute
+archived file visibility for owner receipt time.
+
 ## Control and evidence inventory
 
-The conductor is the sole writer. The console reads the current immutable
+The conductor is the sole writer. The console requests the current immutable
 request, verifies the equipment and calibration and sends ordered decisions
 through the existing socket. Only a current renewal can command a write.
 The owner repeats validation before acquisition and requires a subsequent
