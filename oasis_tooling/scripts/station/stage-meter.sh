@@ -7,7 +7,7 @@ set -eo pipefail
 release=$(realpath -e "$1")
 build=$(realpath -e "$2")
 cd "$release"
-test -x motor01
+test -x train
 sha256sum --quiet -c SHA256SUMS
 index=install/share/ament_index/resource_index/rclcpp_components
 test ! -e "$index/oasis_drivers_cpp"
@@ -30,5 +30,5 @@ source ./meter.bash
 ldd install/lib/libacs37800_power_meter_component.so | grep -F "=> $release/install/lib/libpower_meter_core.so "
 find install cal av -type f ! -path '*/__pycache__/*' -print0 |
   LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
-sha256sum 90-*.conf *.bash motor01 run-bridge >> SHA256SUMS
+sha256sum 90-*.conf *.bash status.py status_native record_native electrical train REVISION run-bridge >> SHA256SUMS
 sha256sum --quiet -c SHA256SUMS

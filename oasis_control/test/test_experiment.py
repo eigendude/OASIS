@@ -169,6 +169,11 @@ def test_support() -> None:
         "complete",
         "boundary",
         "discovery_stop",
+        "resident_takeover",
+        "resident_stale_event",
+        "resident_unknown",
+        "resident_channel",
+        "resident_B",
         "boundary_loss",
         "boundary_fault",
         "first",
@@ -300,6 +305,21 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
         if p:
             assert p == 61 or event and p == 64
             seen = True
+            if case.startswith("resident_"):
+                # Test the callback-to-journal boundary after the last write.
+                e.resident = True
+                station.release()
+                if case == "resident_channel":
+                    station.channel_fault = True
+                if case == "resident_B":
+                    station.protect()
+                if case != "resident_unknown":
+                    station.input_events = [
+                        {
+                            "session": 100 if case == "resident_stale_event" else 101,
+                            "cause": "manual_takeover",
+                        }
+                    ]
             if case == "cancel":
                 msg = {"action": "stop"}
             if case == "fault":
@@ -357,6 +377,28 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
                 assert station.estop and not station.leased and not m.motor_duty_cycle
     assert seen == (case not in ("observe", "first"))
     assert not e.trace and not m.motor_duty_cycle and not station.leased
+    if case.startswith("resident_"):
+        receipts = [
+            json.loads(line)
+            for line in (tmp_path / "101/owner.jsonl").read_text().splitlines()
+        ]
+        causes = [
+            r["controller_events"] for r in receipts if r.get("controller_events")
+        ]
+        assert len(causes) == (0 if case == "resident_unknown" else 1)
+        assert (
+            e.result["reason"]
+            == {
+                "resident_takeover": "manual takeover",
+                "resident_stale_event": "Unexpected resident lease loss",
+                "resident_unknown": "Unexpected resident lease loss",
+                "resident_channel": "DualSense stop channel lost",
+                "resident_B": "B emergency stop",
+            }[case]
+        )
+        assert station.estop == e.result["protected"] == (case != "resident_takeover")
+        assert e.result["zero_ns"]
+        return
     if case in (
         "event",
         "event_camera",

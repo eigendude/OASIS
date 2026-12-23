@@ -76,7 +76,11 @@ def send(
         s.send(packet)
         if wait is not None:
             wait(s)
-        result: Row = json.loads(s.recv(65536))
+        data: bytes = s.recv(65536)
+        received_ns: int = time.time_ns()
+        result: Row = json.loads(data)
+        if "delivery" in result:
+            result["delivery"].update(receive_ns=received_ns, decoded_ns=time.time_ns())
         if result.get("error"):
             raise RuntimeError(result["error"])
         if run_ns:

@@ -21,6 +21,7 @@ from statistics import median
 from oasis_control.measurement.crossing import Crossing
 from oasis_control.measurement.crossing import crossing
 from oasis_control.measurement.support import Row
+from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.vision import live
 from oasis_control.train.vision import supported
 
@@ -281,6 +282,32 @@ class Operation:
         # An unavailable view can never authorize a start
         if not i and not live(s, now):
             return
+        if not i and not supported(s["view"]["ns"], now, p):
+            zero: int = s.get("zero_ns", 0)
+            channel: Row = s.get("stop_channel") or {}
+            if not (
+                i == 0
+                and self.route[i] == 0
+                and s.get("resident")
+                and s.get("supervision") == "dualsense"
+                and channel.get("session") == s.get("session")
+                and s.get("session")
+                and s.get("autonomous")
+                and s.get("endpoint")
+                and s.get("manual_owner") == ""
+                and s.get("duty") == s.get("volts") == 0
+                and s.get("tap_v") == [0, 0]
+                and confirmed
+                and type(zero) is int
+                and self.enter < zero <= now
+                and confirmed <= zero
+                and now - zero < LEASE_NS
+            ):
+                raise ValueError("Lost owner")
+            self.points.clear()
+            self.event["origin_expired_ns"] = now - s["view"]["ns"]
+            return
+
         for r in frames:
             t: int = r["ns"]
             if i and t < self.enter:
