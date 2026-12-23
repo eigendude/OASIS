@@ -14,44 +14,53 @@
 #include <bit>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace OASIS::TRAIN
 {
 namespace
 {
 // Three seconds covers a 1.545 s host stall plus delayed tag registration.
-// 384 entries allow four 30 Hz streams and 24 simultaneous arrivals.
+// 474 entries allow five 30 Hz streams and 24 simultaneous arrivals.
 constexpr int64_t LAG = 3000000000LL;
-constexpr size_t CAP = 384;
+constexpr size_t CAP = 474;
 double Square(double x)
 {
   return x * x;
 }
-State Predict(State state, int64_t ns)
+double Correct(State& s,
+               const cv::Vec2d& h,
+               double error,
+               double variance,
+               double priorShared = 0.,
+               double measuredShared = 0.)
 {
-  const double dt = (ns - state.observedNs) * 1e-9;
-  const cv::Matx22d f(1, dt, 0, 1);
-  // White acceleration spectral density (m²/s³), the existing unknown
-  // motion scale of 0.65 m/s² over independent 50 ms intervals
-  constexpr double q = .65 * .65 * .05;
-  const cv::Matx22d noise(dt * dt * dt / 3, dt * dt / 2, dt * dt / 2, dt);
-  state.mean = f * state.mean;
-  state.cov = f * state.cov * f.t() + noise * q;
-  state.time = ns * 1e-9;
-  return state;
-}
-
-double Correct(State& s, const cv::Vec2d& h, double error, double variance)
-{
-  const cv::Vec2d gain = s.cov * h / (h.dot(s.cov * h) + variance);
+  const auto ph = s.cov * h;
+  // Across views, weight both coordinates with their registration
+  // variances. Using only the incoming allowance favors the first camera.
+  // Keep these terms out of the repeatable position noise. The caller
+  // retains their worst-aligned envelope through the actual position gain.
+  const double relative = Square(priorShared) + Square(measuredShared);
+  const cv::Vec2d gain =
+      (ph + cv::Vec2d(Square(priorShared), 0.)) / (h.dot(ph) + variance + relative);
   s.mean += gain * error;
   const auto a = cv::Matx22d::eye() - gain * h.t();
   s.cov = a * s.cov * a.t() + (gain * gain.t()) * variance;
+  // Velocity still carries uncertainty from inter-camera offsets.
+  s.cov(1, 1) += Square(gain[1]) * relative;
   return gain[0];
 }
 } // namespace
 
-OpticalHistory::OpticalHistory(double length, std::span<const double> hallway) : m_length(length)
+OpticalHistory::OpticalHistory(double length,
+                               std::span<const double> hallway,
+                               std::shared_ptr<const OpticalMotion> motion,
+                               bool independentDepth,
+                               bool partialPanels)
+  : m_length(length),
+    m_independentDepth(independentDepth),
+    m_partialPanels(partialPanels),
+    m_motion(std::move(motion))
 {
   if (hallway.empty())
     return;
@@ -75,6 +84,8 @@ OpticalHistory::OpticalHistory(double length, std::span<const double> hallway) :
 OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) const
 {
   r.reason = "miss";
+  r.measurementVariance = 0;
+  r.robustWeight = 1.;
   r.adjustment = r.sensitivity = 0;
   r.selected = -1;
   r.flowStart = 0;
@@ -91,48 +102,94 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     r.priorRange.reset();
     r.corridor = e.corridor;
     r.depthNs = e.ns;
-    // A volume cannot establish identity. Continue a visually identified
-    // car only with a unique, dense, connected range peak. Check continuity
-    // at consecutive depth times and never initiate relocation from range.
-    if (!e.corridor || e.count != 1 || e.peaks[0].support < 48 || e.peaks[0].score < .45)
-      return r;
-    r.priorRange = e.peaks[0].s;
-    if (!r.state || !prior || elapsed > 100000000 || e.ns - r.colorNs < 100000000 ||
-        e.ns - r.colorNs > 3000000000LL || e.ns - r.state->observedNs > 750000000 ||
-        std::abs(Delta(*r.priorRange, *prior, m_length) - elapsed * 1e-9 * r.state->mean[1]) > .072)
-      return r;
+    if (m_independentDepth)
+    {
+      // A new, box-sized shell is evidence even when its background
+      // was a hole. Require three distinct exposures for acquisition.
+      r.reason = "insufficient-change";
+      if (!e.count || e.peaks[0].support < 8 || e.peaks[0].score < .065)
+      {
+        r.rangeCount = 0;
+        return r;
+      }
+      const auto& p = e.peaks[0];
+      bool coherent = prior && elapsed > 0 && elapsed <= 120000000 &&
+                      std::abs(Delta(p.s, *prior, m_length)) < .055 + 1.3 * elapsed * 1e-9;
+      r.priorRange = p.s;
+      r.rangeCount = coherent ? std::min(3, r.rangeCount + 1) : 1;
+      bool recent = r.state && e.ns - r.state->observedNs < 250000000;
+      if (!recent && (r.rangeCount < 3 || p.score < .105))
+      {
+        r.reason = "tentative-range";
+        return r;
+      }
+      if (!recent && e.count == 2 && p.score - e.peaks[1].score < .09)
+      {
+        r.rangeCount = 0;
+        r.reason = "ambiguous";
+        return r;
+      }
+    }
+    else
+    {
+      // A volume cannot establish identity. Continue a visually identified
+      // car only with a unique, dense, connected range peak. Check continuity
+      // at consecutive depth times and never initiate relocation from range.
+      if (!e.corridor || e.count != 1 || e.peaks[0].support < 48 || e.peaks[0].score < .45)
+        return r;
+      r.priorRange = e.peaks[0].s;
+      if (!r.state || !prior || elapsed > 100000000 || e.ns - r.colorNs < 100000000 ||
+          e.ns - r.colorNs > 3000000000LL || e.ns - r.state->observedNs > 750000000 ||
+          std::abs(Delta(*r.priorRange, *prior, m_length) - elapsed * 1e-9 * r.state->mean[1]) >
+              .072)
+        return r;
+    }
   }
   if (!e.count)
     return r;
 
-  // Stop using a winding after one second blind. At the close Station
-  // camera even a single coast must end inside the surveyed window.
+  // Stop using a winding after one second blind.
   const bool live = r.state && e.ns - r.state->observedNs <= 1000000000;
-  State x = live ? Predict(*r.state, e.ns) : State{};
+  const bool panel = e.source == 2 || e.source == 4 || e.source == 16;
+  State x =
+      live ? Motion().Step(*r.state, r.state->observedNs, e.ns).Advance(*r.state, e.ns) : State{};
   r.reason = "geometry";
   double best = -1e30, second = best;
   int choice = 0;
+  constexpr double panelSupport = 8. / 12.;
   for (int i = 0; i < e.count; ++i)
   {
     const auto& p = e.peaks[i];
     const double d = live ? Delta(p.s, x.mean[0], m_length) : 0;
     const double v = x.cov(0, 0) + Square(p.scale) + Square(p.shared) + Square(r.shared);
+    if (m_independentDepth && e.source == 8 && (p.support < 8 || p.score < .065))
+      continue;
     if (e.source == 8 && std::abs(d) > .12)
       continue;
-    // A projected stripe alone is ambiguous when a shift of half the
-    // wheelbase fits within the camera mounting allowance. Require a
-    // resolved wide panel and sufficient detail for a solitary bearing.
-    // Seeing only one half of a side can also fit an offset part of
-    // the same moving body. Require two thirds of the twelve projected
-    // columns so both halves contribute, even on repeated detections.
-    constexpr double panelSupport = 8. / 12.;
-    if (e.source == 4 && ((p.shared > .080 && p.scale > .02) || p.support < panelSupport))
-      continue;
-    // Gating uses conditional motion uncertainty. A common frame error
-    // cannot make the same car jump a whole body length between frames.
-    if (live && e.source != 1 && e.ns - r.state->observedNs < 250000000 &&
-        std::abs(d) > .040 + 3 * std::sqrt(x.cov(0, 0) + Square(p.scale)))
-      continue;
+    // The same projected panel test applies to every color camera.
+    // A half-visible side can track the wrong end of the moving body.
+    if (panel && p.support < panelSupport)
+    {
+      // Partial panels can briefly extend a full observation. Fragments
+      // cannot renew their own anchor or establish a new branch.
+      if (!m_partialPanels || !live || !r.anchorNs || e.ns - r.anchorNs > 500000000 ||
+          e.ns - r.state->observedNs > 300000000 || p.support < 5. / 12. || p.score < .64 ||
+          std::abs(d) > .064)
+        continue;
+    }
+    // A common mounting error cannot make a car jump a body length.
+    // Test conditional motion before ranking rivals, including close views.
+    if (live && e.ns - r.state->observedNs < 250000000)
+    {
+      const double conditional = x.cov(0, 0) + Square(p.scale);
+      if (e.source != 8 && std::abs(d) > .080 && Square(d) > 6.25 * conditional)
+      {
+        r.reason = "panel-jump";
+        continue;
+      }
+      if (std::abs(d) > .040 + 3 * std::sqrt(conditional))
+        continue;
+    }
     // Use only preceding range exposures within a color interval.
     // Veto clear foreground and well sampled empty corridors. Missing
     // depth has no vote. No second update from correlated RGB-D.
@@ -161,7 +218,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     }
     // Weak stripes also occur on static scenery. Require supported
     // depth or a nearby live track to use them, even after long gaps.
-    if ((e.source == 2 || e.source == 4) && p.score < .72 && support < .30 &&
+    if (panel && p.score < .72 && support < .30 &&
         (!live || std::abs(d) > .12 || e.ns - r.state->observedNs > 250000000))
     {
       r.reason = "weak";
@@ -220,16 +277,20 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     }
   };
   registerPeak(live ? x.mean[1] : 0.);
+  const bool fragment = m_partialPanels && panel && p.support < panelSupport;
+  // Allow a uniform unknown offset over the unresolved part of the body.
+  if (fragment)
+    p.scale = std::hypot(p.scale, .160 * (1. - p.support) / std::sqrt(12.));
   const double d = live ? Delta(p.s, x.mean[0], m_length) : 0;
   // Keep the shared term out of the repeated per-view likelihood.
   // Between views use relative registration spread for the association.
-  const double v =
-      Square(p.scale) + (live && !(x.views & e.source) ? Square(p.shared) + Square(r.shared) : 0);
+  const bool crossView = live && !(x.views & e.source);
+  const double v = Square(p.scale) + (crossView ? Square(p.shared) + Square(r.shared) : 0.);
   r.residual = d;
   r.variance = h.dot(x.cov * h) + v;
   const bool outside = live && (Square(d) > 16 * r.variance || std::abs(d) > .32);
 
-  if (outside && e.source == 8)
+  if (outside && (e.source == 8 || fragment))
     return r;
   if (outside)
   {
@@ -247,6 +308,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   }
   if (!live || outside)
   {
+    r.segmentNs = e.ns;
     r.winding = !r.state;
     r.last = {};
     // A possible hand move invalidates the old velocity
@@ -263,8 +325,11 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   else
   {
     // Huber downweight beyond two conditional innovation scales
-    const double noise = v * std::max(1., std::abs(d) / (2 * std::sqrt(r.variance)));
-    const double weight = Correct(x, h, d, noise);
+    const double inflation = std::max(1., std::abs(d) / (2 * std::sqrt(r.variance)));
+    r.robustWeight = 1. / inflation;
+    const double noise = Square(p.scale) + v * (inflation - 1.);
+    const double weight =
+        Correct(x, h, d, noise, crossView ? r.shared : 0., crossView ? p.shared : 0.);
     // A delayed observation can have a signed gain outside [0,1].
     // Keep worst-aligned shared effects even in extrapolation.
     r.shared = std::abs(1. - weight) * r.shared + std::abs(weight) * p.shared;
@@ -292,16 +357,22 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   }
   r.last[index] = e.ns;
   x.views = 0;
-  for (int i = 0; i < 4; i++)
+  for (size_t i = 0; i < r.last.size(); i++)
     if (r.last[i] && e.ns - r.last[i] <= 100000000)
       x.views |= 1 << i;
   x.time = e.ns * 1e-9;
   x.observedNs = e.ns;
   r.state = x;
   r.pending.reset();
-  r.reason = e.source == 8   ? "volume"
+  r.reason = e.source == 8   ? (m_independentDepth ? "changed-shell" : "volume")
              : e.source == 1 ? "side"
                              : (e.source == 4 && p.scale == .006 ? "end" : "stripe");
+  if (!fragment)
+    r.anchorNs = e.ns;
+  else
+    r.reason = "partial-panel";
+  const auto& measured = e.peaks[choice];
+  r.measurementVariance = Square(fragment ? p.scale : measured.scale) + Square(measured.shared);
   r.selected = choice;
   return r;
 }
@@ -309,8 +380,9 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
 bool OpticalHistory::Insert(const OpticalEvent& e)
 {
   const Key key{e.ns, e.source};
-  if (e.ns <= 0 || key <= m_cut || e.count < 0 || e.count > 2 || !std::has_single_bit(e.source) ||
-      e.source > 8 || (!m_log.empty() && m_log.rbegin()->first.first - e.ns > LAG))
+  if ((e.provisional && e.source != 4) || e.ns <= 0 || key <= m_cut || e.count < 0 || e.count > 2 ||
+      !std::has_single_bit(e.source) || e.source > 16 ||
+      (!m_log.empty() && m_log.rbegin()->first.first - e.ns > LAG))
     return false;
   for (int i = 0; i < e.count; i++)
   {
@@ -322,7 +394,13 @@ bool OpticalHistory::Insert(const OpticalEvent& e)
   }
   auto [it, added] = m_log.emplace(key, Entry{e, {}});
   if (!added)
-    return false;
+  {
+    // Substitute a later exact registration at the same exposure.
+    // Rewind all subsequent decisions, never add a second correction.
+    if (e.provisional || !it->second.event.provisional)
+      return false;
+    it->second.event = e;
+  }
   Result previous = it == m_log.begin() ? m_base : std::prev(it)->second.result;
   for (; it != m_log.end(); ++it)
   {
@@ -358,13 +436,10 @@ std::optional<State> OpticalHistory::At(int64_t ns, const char** decision) const
     return reject("uninitialized");
   if (ns - r.state->observedNs > 750000000)
     return reject("expired");
-  State x = Predict(*r.state, ns);
+  State x = Motion().Step(*r.state, r.state->observedNs, ns).Advance(*r.state, ns);
   x.cov(0, 0) += Square(r.shared);
   if (x.cov(0, 0) > Square(.36))
     return reject("uncertain");
-  if (x.views == 1 &&
-      (ns - x.observedNs > 250000000 || std::abs(Delta(x.mean[0], .128, m_length)) > .256))
-    return reject("station-window");
   if (decision)
     *decision = "publish";
   return x;

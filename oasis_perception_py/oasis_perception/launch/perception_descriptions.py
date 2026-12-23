@@ -121,63 +121,6 @@ class PerceptionDescriptions:
         ld.add_action(TimerAction(period=0.5, actions=[load]))
 
     @staticmethod
-    def add_webcam_pose(composable_nodes: list[ComposableNode], zone_id: str) -> None:
-        namespace: str = "/oasis/macbook/demo/macbook"
-        # Both components consume the original BGR image with its capture stamp
-        image: str = f"/oasis/{zone_id}/image_raw"
-        composable_nodes.extend(
-            [
-                ComposableNode(
-                    namespace=namespace,
-                    package="oasis_perception_cpp",
-                    plugin="oasis_perception::PoseLandmarkerComponent",
-                    name="demo_pose_macbook",
-                    parameters=[
-                        {
-                            "lazy_input": True,
-                            "use_lite_model": False,
-                            "use_gpu": True,
-                        }
-                    ],
-                    remappings=[("image", image)],
-                    extra_arguments=[{"use_intra_process_comms": True}],
-                ),
-                ComposableNode(
-                    namespace=namespace,
-                    package="oasis_visualization",
-                    plugin="oasis_visualization::DepthPoseRenderer",
-                    name="webcam_pose_renderer",
-                    parameters=[
-                        {
-                            "presentation_delay_ms": 100,
-                            "max_pose_age_ms": 300,
-                            "pose_image.enable_pub_plugins": [
-                                "image_transport/raw",
-                                "image_transport/compressed",
-                                "image_transport/h264",
-                                "image_transport/h265",
-                            ],
-                            "pose_image.h264.encoder": "h264_videotoolbox",
-                            "pose_image.h264.encoder_av_options": "allow_sw:0,realtime:1",
-                            "pose_image.h264.cv_bridge_target_format": "bgr8",
-                            # Independent frames reduce Pi H.264 buffering and keep
-                            # a lost reference from stalling HEVC playback.
-                            "pose_image.h264.gop_size": 1,
-                            "pose_image.h265.gop_size": 1,
-                            "pose_image.h265.cv_bridge_target_format": "bgr8",
-                        }
-                    ],
-                    remappings=[("image", image)],
-                    extra_arguments=[{"use_intra_process_comms": True}],
-                ),
-            ]
-        )
-
-    #
-    # AprilTag detector
-    #
-
-    @staticmethod
     def add_apriltag_detector(
         composable_nodes: list[ComposableNode],
         system_ids: List[str],

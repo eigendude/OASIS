@@ -21,14 +21,11 @@ enabled, set `cpu_refinement` to run the three detail graphs on the CPU.
 The [Full model](https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task)
 has SHA-256 `5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1`.
 
-On the MacBook the Heavy model, face and hands run on Metal. The
-[AVFoundation webcam](../../../docs/macbook-camera.md), landmarker and
-renderer share `/oasis/perception_container_macbook`. The latter two
-receive 1920×1080 BGR frames on `/oasis/desk/image_raw` through ROS
-intra-process delivery. Kodi consumes the RGB overlay
-on `/oasis/macbook/demo/macbook/pose_image` using raw image transport.
-A custom Fast DDS SHM transport needs room for multiple 6,220,800-byte
-frames. The native MacBook profile uses a 32 MiB segment.
+Precision runs the Heavy model, face and hands on its GPU for the
+[MacBook webcam](../../../docs/macbook-camera.md). The landmarker and
+renderer share the decoded 1920×1080 BGR frames on
+`/oasis/desk/hd/image_raw` through ROS intra-process delivery.
+Kodi consumes `/oasis/desk/hd/pose_image/h265`.
 
 The adapter and Python wheel are built together by
 `oasis_tooling/scripts/build_mediapipe.sh`. Rebuild the message package

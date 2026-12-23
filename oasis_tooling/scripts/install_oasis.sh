@@ -213,6 +213,15 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
 
     ln -sfn "${MOUNT_INFO_TARGET}" "${MOUNT_INFO_LINK}"
   fi
+elif [[ "$(sysctl -n hw.model)" == "Mac14,9" ]]; then
+  # Seed the built-in FaceTime camera once. Keep later local calibrations.
+  CAMERA_INFO_SOURCE="${OASIS_DATA_DIRECTORY}/oasis_drivers_py/camera_info/macbook.yaml"
+  CAMERA_INFO_DIRECTORY="${ROS_HOME:-$HOME/.ros}/camera_info"
+  CAMERA_INFO_FILE="${CAMERA_INFO_DIRECTORY}/macbook.yaml"
+  if [[ -f "$CAMERA_INFO_SOURCE" && ! -e "$CAMERA_INFO_FILE" && ! -L "$CAMERA_INFO_FILE" ]]; then
+    mkdir -p "$CAMERA_INFO_DIRECTORY"
+    cp -n "$CAMERA_INFO_SOURCE" "$CAMERA_INFO_FILE"
+  fi
 fi
 
 #

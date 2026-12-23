@@ -8,10 +8,12 @@
 
 #include "optical_input.hpp"
 
+#include "ros/landmarks.hpp"
 #include "train/optical_trace.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -24,10 +26,23 @@ using namespace std::chrono_literals;
 OpticalInput::OpticalInput(rclcpp::Node& node,
                            const Scene& scene,
                            uint8_t source,
-                           const cv::Mat& reference)
-  : m_node(node), m_scene(scene), m_source(source), m_vision(scene, reference)
+                           const cv::Mat& reference,
+                           std::unique_ptr<MetricSurvey> survey,
+                           bool fastFalcon,
+                           bool promoted,
+                           bool compare)
+  : m_node(node),
+    m_scene(scene),
+    m_source(source),
+    m_vision(scene, reference),
+    m_survey(std::move(survey)),
+    m_promoted(promoted),
+    m_compare(compare)
 {
-  const char* info = source == 1   ? "station/image_raw/h264/camera_info"
+  if (fastFalcon && source == 4)
+    m_epoch.emplace(scene);
+  const char* info = source == 16  ? "desk/hd/camera_info"
+                     : source == 1 ? "station/image_raw/h264/camera_info"
                      : source == 2 ? "hallway/hd/camera_info"
                      : source == 4 ? "falcon/hd/camera_info"
                                    : "hallway/qhd/depth_camera_info";
@@ -79,17 +94,19 @@ OpticalInput::OpticalInput(rclcpp::Node& node,
         });
   else
     m_video = node.create_subscription<Packet>(
-        source == 2 ? "/oasis/hallway/hd/image_color/h265" : "/oasis/falcon/hd/image_raw/h264",
+        source == 16  ? "/oasis/desk/hd/image_raw/h265"
+        : source == 2 ? "/oasis/hallway/hd/image_color/h265"
+                      : "/oasis/falcon/hd/image_raw/h264",
         rclcpp::QoS(8),
         [this](Packet::ConstSharedPtr m)
         {
-          if (!m->encoding.starts_with(m_source == 2 ? "hevc" : "h264") || m->width != 1920 ||
+          if (!m->encoding.starts_with(m_source == 4 ? "h264" : "hevc") || m->width != 1920 ||
               m->height != 1080)
             return;
           Push(m->header,
                [this, m]()
                {
-                 auto frame = m_decoder.Read(m->data, m->flags & 1, m_source == 2,
+                 auto frame = m_decoder.Read(m->data, m->flags & 1, m_source != 4,
                                              rclcpp::Time(m->header.stamp).nanoseconds());
                  if (!frame.empty())
                    RCLCPP_INFO_ONCE(m_node.get_logger(), "Optical VAAPI NV12 range %d",
@@ -152,9 +169,18 @@ void OpticalInput::Pose(Camera::ConstSharedPtr m)
     m_pose.erase(m_pose.begin());
   m_wake.notify_one();
 }
-std::deque<OpticalEvent> OpticalInput::Drain()
+void OpticalInput::Complete(Measurement measurement)
 {
-  std::deque<Event> events;
+  if (m_complete.size() >= 64)
+  {
+    Reject(m_complete.front().primary, "result-overflow");
+    m_complete.pop_front();
+  }
+  m_complete.push_back(std::move(measurement));
+}
+std::deque<OpticalInput::Measurement> OpticalInput::Drain()
+{
+  std::deque<Measurement> events;
   std::lock_guard lock(m_mutex);
   events.swap(m_complete);
   return events;
@@ -170,7 +196,7 @@ void OpticalInput::Push(const std_msgs::msg::Header& header, std::function<cv::M
   if (ns <= 0 || ns > now + 50000000 || now - ns > 3000000000LL)
     return Reject(job.event, "clock");
   // Never feed an old or duplicate access unit to a live decoder
-  if ((m_source == 2 || m_source == 4) && ns <= m_last)
+  if ((m_source == 2 || m_source == 4 || m_source == 16) && ns <= m_last)
     return Reject(job.event, "order");
   m_last = ns;
   if (m_queue.size() >= 8)
@@ -195,7 +221,8 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
     return false;
   job.waiting = "invalid-calibration";
   const auto& info = *cal->second;
-  const char* frame = m_source == 1   ? "camera"
+  const char* frame = m_source == 16  ? "desk_camera_optical_frame"
+                      : m_source == 1 ? "camera"
                       : m_source == 4 ? "camera_link"
                                       : "kinect2_rgb_optical_frame";
   if (job.frame != frame || info.header.frame_id != frame ||
@@ -233,8 +260,17 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
   job.waiting = "invalid-pose";
   job.poseNs = it->first;
   const auto& pose = it->second->pose;
-  lens.optical = Transform(pose).inv() * m_scene.world;
+  // Desk is localized directly in J1. Other camera poses are in WORLD.
+  lens.optical = Transform(pose).inv();
   lens.covariance = cv::Matx<double, 6, 6>(pose.covariance.data());
+  if (m_source == 16)
+  {
+    // The panel Jacobian uses WORLD axes about the camera centre
+    const auto axes = OASIS::LOCALIZATION::Axes(m_scene.world.rotation());
+    lens.covariance = axes * lens.covariance * axes.t();
+  }
+  else
+    lens.optical = lens.optical * m_scene.world;
   if (!cv::checkRange(lens.optical.matrix) || !cv::checkRange(lens.covariance))
     return false;
   for (int i = 0; i < 6; i++)
@@ -252,6 +288,8 @@ void OpticalInput::Run()
     {
       m_reset = false;
       m_decoder.Reset();
+      if (m_epoch)
+        m_epoch.emplace(m_scene);
     }
     if (!m_queue.empty())
     {
@@ -292,6 +330,72 @@ void OpticalInput::Run()
     Lens lens;
     auto it = std::find_if(m_pending.begin(), m_pending.end(),
                            [&](auto& item) { return Ready(item.second, lens); });
+    // An uncalibrated Desk still supplies pixels and landmarks to the HUD.
+    // Retire unsupported exposures as soon as their own metadata arrives.
+    if (m_source == 16)
+      for (auto item = m_pending.begin(); item != it;)
+      {
+        if (std::string_view(item->second.waiting) == "invalid-calibration")
+        {
+          Reject(item->second.event, item->second.waiting);
+          item = m_pending.erase(item);
+        }
+        else
+          ++item;
+      }
+    if (it == m_pending.end() && m_epoch)
+    {
+      // A decoded Falcon frame can be scored before tag completion.
+      // Retain the decoded job for exact replacement, including
+      // an exact miss. Never stall the compressed packet queue.
+      auto preview = std::find_if(m_pending.begin(), m_pending.end(),
+                                  [&](const auto& item)
+                                  {
+                                    return !item.second.attempted &&
+                                           item.first > m_epoch->Stamp() &&
+                                           m_info.contains(item.first) &&
+                                           std::string_view(item.second.waiting) == "pose-missing";
+                                  });
+      if (preview != m_pending.end())
+      {
+        auto& pending = preview->second;
+        pending.attempted = true;
+        Lens calibration;
+        if (Ready(pending, calibration) || std::string_view(pending.waiting) != "pose-missing")
+          continue;
+        auto job = pending;
+        auto& e = job.event;
+        e.provisional = true;
+        e.backlog = m_queue.size() + m_pending.size() - 1;
+        lock.unlock();
+        try
+        {
+          double shift;
+          auto held = m_epoch->Project(e.ns, calibration, job.pixels.rowRange(0, 1080), shift);
+          if (held)
+          {
+            e.ready = m_node.now().nanoseconds();
+            m_vision.Measure(e, *held, job.pixels);
+            e.done = m_node.now().nanoseconds();
+            lock.lock();
+            if (job.generation == m_generation)
+            {
+              if (m_trace)
+                Note(TraceLens(m_scene, e, m_epoch->Stamp(), *held));
+              Complete({std::move(e), {}});
+            }
+          }
+        }
+        catch (const std::exception& ex)
+        {
+          RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Falcon preview: %s",
+                               ex.what());
+        }
+        if (!lock.owns_lock())
+          lock.lock();
+        continue;
+      }
+    }
     if (it == m_pending.end())
     {
       if (m_queue.empty())
@@ -305,16 +409,22 @@ void OpticalInput::Run()
     const bool tracing = m_trace;
     lock.unlock();
     bool failed = false;
+    const bool metric = m_source == 8 && (m_promoted || m_compare);
+    const bool compatible = metric && m_survey && m_survey->Compatible(lens);
+    const bool volume = !m_promoted || m_compare;
     try
     {
       if (!announced)
       {
         RCLCPP_INFO(m_node.get_logger(), "Optical source=%d frame=%s width=%d VAAPI=%d range=%d",
-                    m_source, job.frame.c_str(), job.pixels.cols, m_source == 2 || m_source == 4,
-                    m_decoder.Range());
+                    m_source, job.frame.c_str(), job.pixels.cols,
+                    m_source == 2 || m_source == 4 || m_source == 16, m_decoder.Range());
         announced = true;
       }
-      m_vision.Measure(job.event, lens, job.pixels);
+      // Both detectors need the same RGB veto strip. Skip the volume
+      // hypotheses entirely when only changed surfaces are requested.
+      if (!metric || compatible || volume)
+        m_vision.Measure(job.event, lens, job.pixels, volume);
     }
     catch (const std::exception& ex)
     {
@@ -324,20 +434,65 @@ void OpticalInput::Run()
                            m_source, ex.what());
     }
     job.event.done = m_node.now().nanoseconds();
-    auto row = tracing ? TraceLens(m_scene, job.event, job.poseNs, lens) : std::string{};
-    lock.lock();
-    if (job.generation == m_generation)
+    Measurement result{std::move(job.event), {}};
+    if (metric)
     {
-      if (tracing)
-        Note(std::move(row));
-      if (failed)
-        Reject(job.event, "measurement-error");
-      if (m_complete.size() >= 64)
+      auto changed = result.primary;
+      changed.count = 0;
+      changed.peaks = {};
+      if (compatible && !failed)
       {
-        Reject(m_complete.front(), "result-overflow");
-        m_complete.pop_front();
+        try
+        {
+          const auto pair = m_survey->Measure(job.pixels).hybrid;
+          for (const auto& peak : {pair.first.peak, pair.rival.peak})
+            if (peak.score > 0)
+              changed.peaks[changed.count++] = peak;
+          RCLCPP_INFO_ONCE(m_node.get_logger(), "Registered changed-depth sweep active");
+        }
+        catch (const std::exception& ex)
+        {
+          changed.corridor.reset();
+          RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Changed depth: %s",
+                               ex.what());
+        }
       }
-      m_complete.push_back(std::move(job.event));
+      else
+      {
+        changed.corridor.reset();
+        RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
+                             "No compatible background, suppressing changed depth");
+      }
+      changed.done = m_node.now().nanoseconds();
+      if (m_promoted)
+        std::swap(changed, result.primary);
+      if (m_compare)
+        result.alternate = std::move(changed);
+    }
+    auto row = tracing ? TraceLens(m_scene, result.primary, job.poseNs, lens) : std::string{};
+    lock.lock();
+    if (job.generation != m_generation)
+      continue;
+    if (tracing)
+      Note(std::move(row));
+    if (failed)
+      Reject(result.primary, "measurement-error");
+    const auto ns = result.primary.ns;
+    Complete(std::move(result));
+    if (m_epoch && !failed)
+    {
+      lock.unlock();
+      try
+      {
+        m_epoch->Observe(ns, lens, job.pixels.rowRange(0, 1080));
+      }
+      catch (const std::exception& ex)
+      {
+        m_epoch.emplace(m_scene);
+        RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Falcon anchor: %s",
+                             ex.what());
+      }
+      lock.lock();
     }
   }
 }

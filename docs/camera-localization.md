@@ -141,9 +141,9 @@ MegaPegasus. Omit any unchanged landmarks. That file is optional.
 
 ## Camera topics
 
-The prefix is `/oasis/hallway` on Cinder, `/oasis/falcon` on Precision or
-`/oasis/station` on MegaPegasus. Each process hosts a `world_camera`
-component. The exposure clock drives all fits.
+The prefix is `/oasis/hallway` on Cinder, `/oasis/falcon` on Precision,
+and `/oasis/station` and `/oasis/desk` on MegaPegasus. Each view has a
+`world_camera` component. The exposure clock drives all fits.
 
 | Suffix | Message | Meaning |
 | --- | --- | --- |
@@ -161,6 +161,13 @@ difference from the room survey. The fixed-mount search checks the colour
 phase and requires at least 12 corners spanning five columns and three rows.
 A moved mount outside the local search needs recalibration. The existing
 full-board visibility signal and train control rules are unchanged.
+
+Desk joins native `hd/apriltags` and `hd/camera_info` in
+`desk_camera_optical_frame` by exact stamp. It undistorts the corners with
+the 1080p five-coefficient plumb-bob calibration and fits the mapped prints
+on every frame. The Uplift desk has four presets plus continuous travel.
+There is no stored pose for a preset. Tilt is visual only. The pose
+covariance excludes unresolved webcam lens and presentation-time errors.
 
 A missing pose produces no sample. Twist needs three accepted exposures over
 at least 100 ms and fits up to 400 ms of history. A gap above 250 ms resets

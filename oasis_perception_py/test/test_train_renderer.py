@@ -114,22 +114,19 @@ def test_dim_stripe_confirmation_and_two_sided_edge_score() -> None:
     assert panel_edges(image, pixels)[0] == 0
 
 
-def test_only_station_can_correct_from_one_exposure() -> None:
+def test_any_camera_can_correct_from_one_exposure() -> None:
     rail: Track = track()
     ns: int = 1_797_879_865_222_436_217
-    for name in ("station", "hallway", "falcon"):
+    for name, mask in (("station", 1), ("hallway", 2), ("falcon", 4), ("desk", 16)):
         gate: Consensus = Consensus(rail)
         gate.update(name, ns, Fix(130, 2))
         assert gate.match(ns, ns - 1) is None
         assert gate.match(ns, ns + 333_000_001) is None
         trace: dict = {}
         fix: Fix | None = gate.match(ns, ns + 333_000_000, trace)
-        if name != "station":
-            assert fix is None
-            continue
-        assert fix == Fix(130, 2, cameras=1)
+        assert fix == Fix(130, 2, cameras=mask)
         assert gate.epoch == ns
-        assert trace["position_mask"] == 1 and trace["velocity_mask"] == 0
+        assert trace["position_mask"] == mask and trace["velocity_mask"] == 0
         assert trace["weights"][0]["source_ns"] == ns
         assert trace["weights"][0]["position"] == 1
         assert gate.match(ns, ns + 333_000_000) is None
@@ -167,7 +164,7 @@ def test_prefer_agreeing_views_across_the_seam() -> None:
 
     rail: Track = track()
     t: int = 2_000_000_000
-    for a, b in combinations(("station", "hallway", "falcon"), 2):
+    for a, b in combinations(("station", "hallway", "falcon", "desk"), 2):
         gate: Consensus = Consensus(rail)
         gate.update(a, t, Fix(rail.length - 1, 2))
         gate.update(a, t, Fix(0.0, 2))
@@ -309,8 +306,8 @@ def station_frame(
     frame: np.ndarray = np.full((480, 640), 12, np.uint8)
     frame[180:394] = cv.remap(
         panel,
-        uv.reshape(*x.shape, 2).astype(np.float32),
-        None,
+        uv[:, 0].reshape(x.shape).astype(np.float32),
+        uv[:, 1].reshape(x.shape).astype(np.float32),
         cv.INTER_LINEAR,
         borderValue=12,
     )
@@ -504,21 +501,21 @@ def test_ros_gate_blocks_broadcast_on_loss() -> None:
             t: int = renderer.get_clock().now().nanoseconds
             with patch.object(renderer.observations, "publish") as emit:
                 renderer.record("hallway", t, Fix(130, 32))
-                assert renderer.output(Header(), t) is None
-                emit.assert_not_called()
-                renderer.record("falcon", t, Fix(128, 6, 85.0, 25.0))
-                assert renderer.output(Header(), t) is not None
-                assert emit.call_count == 1
-                assert emit.call_args.args[0].cameras == 6
-                assert np.isclose(emit.call_args.args[0].velocity_mps, 0.085)
-                renderer.record("falcon", t + 1, None)
-                assert renderer.output(Header(), t + 1) is None
-                assert emit.call_count == 1
-                renderer.record("station", t + 2, Fix(128, 0.7))
-                assert renderer.output(Header(), t + 2) is not None
+                assert renderer.output(Header(), t, source="hallway") is not None
+                assert emit.call_args.args[0].cameras == 2
+                renderer.record("falcon", t + 1, Fix(128, 6, 85.0, 25.0))
+                assert renderer.output(Header(), t + 1, source="falcon") is not None
                 assert emit.call_count == 2
+                assert emit.call_args.args[0].cameras == 4
+                assert np.isclose(emit.call_args.args[0].velocity_mps, 0.085)
+                renderer.record("falcon", t + 2, None)
+                assert renderer.output(Header(), t + 2, source="falcon") is None
+                assert emit.call_count == 2
+                renderer.record("desk", t + 3, Fix(128, 32))
+                assert renderer.output(Header(), t + 3, source="desk") is not None
+                assert emit.call_count == 3
                 # Hallway corroborated visibility but supplied no new precision
-                assert emit.call_args.args[0].cameras == 1
+                assert emit.call_args.args[0].cameras == 16
         finally:
             renderer.destroy_node()
 
@@ -784,15 +781,11 @@ def test_hallway_jump_and_falcon_reacquisition() -> None:
             assert bridge.update(ns, image, view, {}) is None
 
 
-def test_hallway_conflict_precedes_continuity() -> None:
-    from oasis_perception.train.diagnostic import Continuity
-
-    hall = Continuity(track())
-    t = 1797811822291260384
-    ref = (t - 118191796, Fix(188.18, 2))
-    assert hall.conflicts(t, Fix(3109.13, 13), ref, t + 137000000)
-    assert not hall.conflicts(t, Fix(145, 13), ref, t + 137000000)
-    assert not hall.conflicts(t, Fix(3109, 13), ref, t + 800000000)
-    assert not hall.conflicts(t, Fix(3109, 13), (t - 251000000, ref[1]), t)
-    assert not hall.conflicts(t, Fix(9890, 13), (t - 1, Fix(40, 2)), t)
-    assert hall.last == 0
+def test_conflicting_singles_are_ranked_by_precision() -> None:
+    t: int = 1797811822291260384
+    for first in ("station", "desk"):
+        gate = Consensus(track())
+        for name in (first, "desk" if first == "station" else "station"):
+            gate.update(name, t, Fix(150, 12) if name == "station" else Fix(3109, 6))
+        assert gate.match(t, t) == Fix(3109, 6, cameras=16)
+        assert gate.match(t, t) is None

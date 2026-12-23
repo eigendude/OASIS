@@ -38,21 +38,6 @@ class Continuity:
     s: float = 0
     sigma: float = 0
 
-    def conflicts(
-        self, ns: int, fix: Fix, reference: tuple[int, Fix], now: int
-    ) -> bool:
-        """Veto gross Hallway aliases before continuity and flow are seeded.
-
-        Allow travel in either direction and the full 2 x 90 mm camera
-        disagreement allowance. A reference never creates a detection.
-        """
-        t, other = reference
-        dt: float = abs(ns - t) * 1e-9
-        if dt > 0.25 or not 0 <= now - t <= 650_000_000:
-            return False
-        radius: float = SEARCH_SPEED * dt + max(180, 4 * (fix.sigma + other.sigma))
-        return abs(self.track.delta(fix.s, other.s)) > radius
-
     def accept(self, ns: int, fix: Fix) -> bool:
         dt: float = (ns - self.last) * 1e-9
         if dt <= 0 or not np.isfinite([fix.s, fix.sigma]).all() or fix.sigma <= 0:

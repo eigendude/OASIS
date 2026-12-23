@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Combine compatible detections or use a direct Station observation."""
+"""Combine compatible detections or use one fresh camera observation."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from .station import Station
 from .track import Track
 
 
-VIEWS: dict[str, int] = {"station": 1, "hallway": 2, "falcon": 4}
+VIEWS: dict[str, int] = {"station": 1, "hallway": 2, "falcon": 4, "desk": 16}
 
 
 class Consensus:
@@ -60,7 +60,15 @@ class Consensus:
         samples: deque[tuple[int, Fix]] = self.history.setdefault(
             name, deque(maxlen=12)
         )
-        if fix is None or not np.isfinite([fix.s, fix.sigma]).all() or fix.sigma <= 0:
+        if (
+            fix is None
+            or not np.isfinite([fix.s, fix.sigma]).all()
+            or fix.sigma <= 0
+            or (
+                name == "station"
+                and abs(self.track.delta(fix.s, self.track.along[1])) > Station.RANGE_MM
+            )
+        ):
             samples.clear()
         else:
             samples.append((t, replace(fix, cameras=VIEWS[name])))
@@ -102,23 +110,20 @@ class Consensus:
             if pair is not None:
                 nearest.append(pair)
 
-        # Prefer a compatible group. The close, registered Station view
-        # resolves the side panel by itself within its short search window.
+        # Prefer compatible observations. A single camera can supply only
+        # its latest exposure, never an old sample from a delayed trigger.
+        current = {VIEWS[name] for name, t in self.latest.items() if t == exposure}
         for count in range(len(nearest), 0, -1):
             best: Fix | None = None
             chosen: tuple[tuple[int, Fix], ...] = ()
             epoch: int = 0
             for group in combinations(nearest, count):
                 if count == 1:
-                    # Only a current Station exposure may stand alone. A
-                    # delayed HD trigger cannot resurrect an older sample.
                     t, fix = group[0]
                     if (
-                        fix.cameras != VIEWS["station"]
-                        or t != exposure
-                        or t != self.latest["station"]
-                        or abs(self.track.delta(fix.s, self.track.along[1]))
-                        > Station.RANGE_MM
+                        t != exposure
+                        or fix.cameras not in current
+                        or now - t > 333_000_000
                     ):
                         continue
                 reason: str = ""

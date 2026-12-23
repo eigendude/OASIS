@@ -2,16 +2,39 @@
 
 On macOS 14 or newer, the MacBook drivers launch starts
 `avfoundation_camera --container` as `/oasis/perception_container_macbook`.
-It loads the AVFoundation webcam component. The perception launch loads
-the C++ Metal pose landmarker and pose renderer into the same process.
-The host keeps the camera session and macOS event loop on the main
-thread. Inference and rendering each have their own ROS executor.
+The host keeps the capture session and macOS event loop on the main
+thread. The webcam publishes 1920×1080 BGR images at 15 fps. The camera
+and microphone use the Desk zone. The device retains its calibration name
+and host ID `macbook`. Hostname normalization maps `Office-MacBook-Pro.local`
+to the MacBook.
 
-The webcam publishes 1920×1080 BGR images at 15 fps. Both local consumers
-use ROS intra-process delivery. Kodi receives the rendered RGB image over
-raw image transport. Camera topics and the microphone use the Desk zone. The
-physical device keeps its calibration name and host ID `macbook`. The existing hostname normalization also maps
-`Office-MacBook-Pro.local` to the MacBook.
+Precision relays `/oasis/desk/image_raw/h265` to
+`/oasis/desk/hd/image_raw/h265` and decodes the stream once for local
+vision. Its AprilTag detector, GPU MediaPipe Heavy landmarker and pose
+renderer share `/oasis/desk/hd/image_raw` in the vision container. The pose
+pipeline runs on demand. Kodi reads `/oasis/desk/hd/pose_image/h265`.
+MegaPegasus pairs `hd/apriltags` with matching `hd/camera_info` to estimate
+[optical motion](camera-localization.md) and joins the J1 pose to the
+original HD packets for train localization. Check for nonzero focal lengths
+if tags arrive without `/oasis/desk/forward_speed`. This topic measures
+camera motion along optical Z in m/s. Train velocity is the
+`velocity_mps` field of `/oasis/boxcar/track`.
+
+## Desk image quality
+
+Use 1920×1080 for the widest native landscape image and the matching
+calibration. The taller 1760×1328 and square 1552×1552 modes change the
+framing. The Desk launch keeps 15 fps for sustained full-size delivery.
+It requests JPEG quality 100 on demand and uses VideoToolbox HEVC with
+one keyframe per frame so each packet decodes independently.
+
+The managed FFmpeg encoder uses a nominal 100 fps clock. The Desk target
+of 150,000,000 bit/s on that clock budgets about 1.5 Mbit per picture,
+or 22.5 Mbit/s at 15 fps. Actual sizes vary with the scene. Recheck the
+target if the encoder clock changes. After changing the launch settings,
+reload the camera component. The HEVC plugin reads its settings when it
+advertises the topic. Check packet sizes and decoded frames against BGR
+at identical timestamps, then verify cadence after the Precision relay.
 
 ## Uplift standing desk
 
@@ -22,7 +45,38 @@ a surveyed pose. Register every image against its own visible landmarks.
 The three fixed rail tables on `/oasis/world/desks` are separate furniture.
 
 The built-in microphone publishes on demand at `/oasis/desk/microphone`.
-Host telemetry, room context and demo outputs stay under `/oasis/macbook`.
+Host telemetry, room context and the Hallway demo stay under `/oasis/macbook`.
+
+## MacBook Pro M2 Pro calibration
+
+The [ROS CameraInfo](../oasis_drivers_py/config/camera_info/macbook.yaml)
+describes the built-in FaceTime HD camera on this Mac14,9 at 1920×1080.
+On that model, `install_oasis.sh` seeds `~/.ros/camera_info/macbook.yaml`
+(or the equivalent under `ROS_HOME`) if absent. The writable local file
+takes precedence. A new calibration through `/oasis/desk/set_camera_info`
+updates it. Other devices and capture modes need separate calibration.
+
+The December 23 field fit used median corners of fixed prints 0, 8 and 9
+from Precision and print 2 from the native image. It jointly solved one
+focal length and camera pose against the surveyed corners. The TV print
+was excluded. Square pixels, a centered principal point and zero distortion
+are assumptions. The fitted focal length was 1367.71 px. Corner RMS was
+1.07 px. The worst residual across 153 later frames at the same viewpoint
+was 2.65 px or less on prints 0, 8 and 9. Leaving one print out of the
+pose fit gave errors up to 5.07 px on the omitted print.
+
+This is a provisional single-view calibration. The prints span a narrow
+vertical band. These checks do not establish off-axis distortion or metric
+accuracy at other desk heights. Lens systematics are outside the reported
+pose covariance. Use a multi-view checkerboard covering the frame to refine
+the model. Never store the fitted camera pose as a desk preset.
+
+The ORB settings in `oasis_perception_cpp/config/macbook_{hd,hd720,sd}.yaml`
+follow the 1920×1080, 1280×720 and 640×360 Desk streams at 15 Hz. Regenerate
+with `oasis_perception_py/scripts/ros_camera_to_orb_yaml.py` using
+`--fps 15 --rgb 0` and the corresponding output name. First scale the
+dimensions, focal lengths and principal point by 1, 2/3 or 1/3, matching
+`ImageDownscaler`. Train localization reads live CameraInfo directly.
 
 ## Build and run
 
@@ -54,7 +108,9 @@ Stop the standalone process with Ctrl+C before starting the normal launch.
 Start the native runtime once. It starts both the driver and perception
 launchers. To check composition from a second sourced terminal, run
 `ros2 component list /oasis/perception_container_macbook`. The list should
-include `avfoundation_camera`, `demo_pose_macbook` and `webcam_pose_renderer`.
+show the AVFoundation camera. On Precision, check
+`ros2 component list /oasis/perception_container_vision` for
+`apriltag_detector_desk`, `pose_landmarker_desk` and `pose_renderer_desk`.
 
 For camera-only diagnostics, `ros2 launch oasis_drivers_py drivers_launch.py`
 starts the same container with just the webcam. CPU and memory measurements
@@ -98,7 +154,8 @@ ros2 launch oasis_perception_py calibration_launch.py
 
 ## Startup settings
 
-Host defaults live in `oasis_drivers.hardware.hosts` and `AvFoundationConfig`.
+The table lists standalone defaults. The Desk launch overrides them in
+`oasis_drivers.hardware.hosts` and `DriverDescriptions.add_avfoundation_camera`.
 Driver settings accept ROS startup overrides. The table identifies settings
 that can be changed while the driver runs.
 The compressed plugin also exposes its own codec settings.
@@ -139,6 +196,7 @@ negotiated FourCC. Both branches use zero rotation and disabled mirroring.
 | `image_nv12_metadata` | `oasis_msgs/Nv12Metadata` with the identical acquisition header. Pair messages by stamp and frame ID. |
 | `image_raw` | `sensor_msgs/Image`, encoding `bgr8`, W×H, step 3W. |
 | `image_raw/compressed` | Standard `sensor_msgs/CompressedImage` from the BGR transport branch. |
+| `image_raw/h265` | Desk launch only. HEVC packets with the source image header. |
 | `camera_info` | One `sensor_msgs/CameraInfo` per capture when subscribed. Missing, invalid or wrong-size intrinsics yield zero K with visible W×H. |
 | `set_camera_info` | `sensor_msgs/srv/SetCameraInfo` served by the calibration manager in the camera namespace. |
 
@@ -182,7 +240,6 @@ replacements, invalid format/PTS, outputs, conversions and last publication age
 every five seconds.
 The BGR count measures frames submitted to image_transport, including when
 JPEG is its sole subscriber.
-An empty calibration-file warning on first launch is expected.
 
 Shutdown removes observers, detaches and drains sample callbacks, clears the
 mailbox and joins the publication worker before destroying publishers. A pending

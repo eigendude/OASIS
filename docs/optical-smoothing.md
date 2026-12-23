@@ -1,0 +1,232 @@
+# Revisiting an optical estimate
+
+## Production selection
+
+The [boxcar tracker](boxcar.md#optical-boxcar-measurements) reads startup
+parameters under `/oasis/boxcar/train_tracker` in the file selected by
+`OASIS_BOXCAR_REGISTRATION`. Keep the installed `hallway_registration`
+vector. For the changed-surface estimator add these keys under
+`ros__parameters`, using the service account's local reference path.
+
+```yaml
+optical_estimator: "2i2"
+optical_background: /path/to/registered.yml.gz
+optical_lag_ms: 250
+compare_legacy: false
+```
+
+This selects changed surfaces and newly valid returns, early guarded
+Falcon registration and partial panels together. One history supplies
+the causal track, scene, derived poses, twist, IMU, TF and diagnostics.
+The depth sweep retains the occupancy strip for RGB vetoes. The original
+volume hypotheses are skipped unless requested. Direct observations and
+unversioned evidence require final registrations. In the v2 event outcome
+field, apply `provisional` and `replace` with the same source and exposure
+as one revisable measurement, including a replacement with no peaks.
+
+For rollback select `legacy` (the package default), remove the background
+and comparator options and set lag to zero. Restart the one tracker
+container. Do not start a second tracker or enable Precision's full
+observer. The packet relays and registration-only observer stay enabled.
+
+## Shadow and delayed topics
+
+On 2i2, `compare_legacy` optionally runs the original filter on the same
+decoded images. On legacy, `shadow_background` optionally enables changed
+depth in a diagnostic history with independent `shadow_falcon` and
+`shadow_partial_panels` switches. Both arrangements publish only the
+comparison on `/oasis/boxcar/optical/shadow` and its evidence topic.
+
+A positive `optical_lag_ms` of 100, 250, 500 or 1000 enables
+`/oasis/boxcar/optical/lagged` from the selected production history.
+It defaults to 250 on 2i2 and zero on legacy. For a historical overlay,
+send the exact emitted `estimate_ns` to `/oasis/scene_at_lagged` using
+`SceneAt`. Only valid snapshots issued within the retained three seconds
+can supply the boxcar. The observation header retains the preceding
+exposure. The scene adds the segment's shared envelope squared once to
+position variance. Use the original lagged message for the last contributing
+exposure and deadline. Camera interpolation follows the ordinary service.
+A clock rewind clears both histories, input joins and snapshots.
+`/oasis/scene_at` and live TF remain causal.
+
+Both topics use whitespace separated `std_msgs/String` fields in order.
+
+    oasis.optical.estimate/1 filter estimate_ns deadline_ns emission_ns valid reason
+    [segment_ns preceding_ns through_ns sources s v Pss Psv Pvs Pvv shared envelope]
+
+The optional fields continue on the same line only when valid is 1.
+The filter is baseline, 2i2 or shadow. All clocks use ROS ns. Emission is
+sampled immediately before serialization. The state uses unwrapped
+metres and m/s. P is conditional. Shared and envelope are separate
+registration scales in metres. A delayed query can interpolate across
+a causal loss. Check preceding exposure age and the last contributing
+exposure independently. Never treat the interpolated time as a sighting.
+
+Subscribe to `/oasis/boxcar/optical/shadow_evidence` for insertion decisions.
+Each line starts with `oasis.optical.shadow/1`, sequence, emission ns and
+Huber weight, then the v2 event fields. Only inserted measurements with a
+selected peak have a meaningful weight. Join baseline lens diagnostics
+by exposure and source. Capture the background hash and split archives
+at clock resets, changed calibration, handling or lost trace messages.
+
+### Partial Falcon panels
+
+Set `shadow_partial_panels` with a valid `shadow_background` to test
+partial color panel support in the second history. It can run with exact
+registrations alone or with `shadow_falcon`. The primary history, query
+service, controller and HUD remain on the production path.
+
+An accepted full observation anchors at most 500 ms of partial support.
+A fragment needs five of twelve columns, score at least 0.64, a preceding
+observation within 300 ms and a residual within 64 mm. Add the unresolved
+fraction of the 160 mm chassis span as a uniform offset uncertainty.
+All cameras screen jumps within 250 ms of a fix that exceed both 80 mm
+and 2.5 conditional standard deviations before ranking alternatives.
+The evidence reasons include `partial-panel` and `panel-jump`. Historical
+pose replacement replays these gates, including the full-support anchor.
+A later exact miss can invalidate following fragments. Inspect the
+delivery tape when comparing the issued and revised estimates.
+
+The gate assumes continuity along the railway. It cannot establish
+identity through a complete occlusion or diagnose a departure. Compare
+against held-out cameras before interpreting any coverage improvement.
+
+### Early Falcon observations
+
+With a shadow background, set `shadow_falcon` to true to test an early
+registration on source 4. Legacy waits for exact exposure and
+calibration matches. The guarded estimator can first use the
+same decoded pixels and a previously confirmed camera pose. It needs
+three consistent solutions, unchanged intrinsics and sufficient static
+features outside the swept vehicle envelope. A failed displacement check
+or an anchor older than 20 seconds invalidates the hold. Age inflates the
+shared registration covariance. Verify feature coverage after moves.
+
+The guarded trace uses `provisional` for an early event and `replace` for
+a subsequent exact event at the same exposure. Replace the entire entry
+even when the later detector reports no peaks. Recompute subsequent
+associations and posterior moments within retained history. Never count
+both events. The replacement cannot revise a decision already emitted.
+A preview is opportunistic. The worker prioritizes ready exact jobs.
+For timing trials record packet and calibration arrival, exact pose
+arrival and both event completion times on the receiving host.
+
+### Registered background
+
+Supply an OpenCV FileStorage document with string `format` equal to
+`oasis.optical.background/1`, a 1 by 66 double matrix `lens` containing
+row-major K, five distortion coefficients, optical-from-J1 homogeneous
+transform and 6 by 6 covariance. Include a 960 by 540 uint8 `mask` and
+a sequence `depth` of 5 to 128 registered uint16 optical Z images in mm.
+Nonzero mask pixels exclude parked equipment. Use a fixed, reviewed
+pre-run epoch. A car present throughout the reference cannot initialize
+from foreground change alone. Never refresh from an active trajectory.
+Replace the file and restart the tracker for changed scenery or a
+moved camera. Missing or malformed files disable changed depth with an
+error. Each incompatible registration suppresses the depth proposals
+and veto strip until compatibility returns. RGB and exact camera
+registration continue independently. Verify scene contents separately.
+A matching transform cannot detect rearranged scenery.
+
+The optional portable FixedMount check and native-grid comparisons
+remain offline experiments. FixedMount needs exact calibration from
+the same placement, time epoch, intrinsics and image dimensions. Discard
+the anchor when any of these changes. The ROS worker uses the guarded
+Falcon epoch described above.
+
+## Fixed deadlines
+
+Insert original events in availability order through the output deadline.
+For exposure time t and lag L call `OpticalSmoother::At(history, t, t + L)`
+with integer nanoseconds. Only the caller knows which events had arrived
+by the deadline. Replaying a completed buffer at earlier deadlines would
+leak late arrivals. Query before processing the next arrival. A new call
+uses the current replayed associations. A previously returned value owns
+its results. Use a separate history per clock and calibration epoch and
+clear it on known physical interruptions or loss of on-track identity.
+
+The return value contains the conditional mean and covariance, including
+the position and velocity cross term. At zero lag add `shared * shared` to
+the position variance once to recover the public filter covariance. At
+positive lag `through` gives the last contributing exposure. The requested
+deadline can be later. An expired preceding checkpoint yields no value.
+A bracket can give an inferred historical estimate even when the original
+prediction had expired. Check the direct observation stamp independently.
+A later correction never refreshes the earlier measurement.
+
+## Offline sequence
+
+Sort one continuous epoch by exposure and source, rejecting conflicting
+duplicates. Insert into the same filter. Immediately copy each accepted
+result with `OpticalSmoother::Knot` before the history rolls. Rejected
+events still belong in the decision log. Run `Smooth` once over this owned
+sequence. There is no archive length limit imposed by the filter. Insert
+any intermediate query as a prediction of the preceding posterior at
+its exact time, keeping its original observation time. Apply the ordinary
+expiry criteria to unbracketed predictions.
+
+The smoother breaks at filter initialization and relocation. Split the
+archive independently at external evidence of handling, invalid calibration,
+a discontinuity or unresolved identity. Use a new forward history at these
+boundaries too. Neither a missing frame nor a low velocity proves rest.
+
+For each pair, solve the symmetric positive definite predicted covariance
+system for the transpose of the backward gain. The conditional covariance
+update uses a sum of positive semidefinite terms. In one continuous
+segment, multiply the intervening gains, in time order, by the later
+smoothed covariance to obtain the model cross covariance. Retain it when
+differencing velocities. Conditional results assume fixed associations,
+robust weights and local linearizations. Covariance intersection on flow
+is an approximation. The maximum forward registration allowance is a
+diagnostic, not a propagated absolute confidence interval. Keep correlated
+survey, timing and calibration errors separate. Never wrap before smoothing
+or extend a winding through relocation.
+
+## Model and transition statistics for Session 2J
+
+The [motion interface](../oasis_visualization/src/train/motion.hpp) uses a
+two-element column in the order distance (m), signed velocity (m/s).
+WhiteAcceleration is the permanent optical reference. The default
+history has no input stream. To use an alternative, inject an immutable
+model into the third constructor argument. Always pass that same
+history's Motion() to Smooth when making a full archive.
+
+Step(x, from, to) receives an unwrapped posterior and two exact source
+times in ns. Its affine prediction has mean F x + offset, covariance
+F P Fᵀ + Q, and current-to-next prior cross block P Fᵀ. The default
+offset is zero and the white acceleration density is 0.65² × 0.05 m²/s³.
+The model ID and configuration string specify that baseline. For new
+models include parameters and the identity of immutable timestamped
+inputs in the configuration. Resolve inputs from the historical interval
+on every call, including rewind. Refuse unavailable inputs. Never read
+current device state or retain a forward-only input cursor. The translation
+example in [the tests](../oasis_visualization/test/train/test_optical.cpp)
+shows a synthetic change at one timestamp.
+
+A nonlinear step can give the local derivative and residual offset at
+the supplied state. A statistical linearization needs an equivalent
+F and positive semidefinite residual Q consistent with the predicted
+cross block and marginal. An augmented state also requires adapting the
+fixed-size measurement update and tests. Prediction-only checkpoints
+must use the same integration partition as the forward model unless its
+transitions compose exactly. Keep dynamics-only prediction separate
+from histories conditioned on optical measurements.
+
+At a frozen delivery deadline, Corrections starts at a specified
+accepted exposure and source and returns the retained same-identity
+suffix up to the requested time. Check Find for rejection or unavailable
+history. Requery after any new insertion. No backward state lives in the
+live history. The optional nextCross belongs to the earlier knot and is
+absent at a segment end. With gain J at k, it stores
+
+    Cov(x[k+1], x[k] | Y_T) = P[k+1 | T] J[k]ᵀ
+
+Rows index the later state. Both marginal estimates use the same Y_T.
+Do not join independently emitted fixed-lag states at different deadlines.
+Keep the deadline separately from the last contributing exposure.
+For a valid pair add the outer product of the two means in the same
+order to obtain the adjacent raw second moment. For each marginal add
+the mean outer product to its own covariance. These conditional moments
+exclude shared registration uncertainty. They depend on association,
+robust gating, flow approximation and calibration. Keep those choices
+with the archive and re-evaluate their suitability before identification.

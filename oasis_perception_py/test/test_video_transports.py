@@ -71,7 +71,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
                 == f"{codec}_cuvid"
             )
 
-    assert len(requests) == 28
+    assert len(requests) == 30
     tracker: Any = requests[-1]
     assert tracker.plugin_name == "oasis_visualization::WorldCamera"
     assert tracker.node_namespace == "/oasis/falcon"
@@ -252,6 +252,33 @@ def test_precision_packet_relays(mode: str) -> None:
         p.name == "pose_estimation_method" and not p.value.string_value
         for p in tags.parameters
     )
+    detector: Any = next(r for r in requests if r.node_name == "pose_landmarker_desk")
+    renderer: Any = next(r for r in requests if r.node_name == "pose_renderer_desk")
+    assert detector.plugin_name == "oasis_perception::PoseLandmarkerComponent"
+    assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
+    for request in (detector, renderer):
+        assert request.node_namespace == "/oasis/desk/hd"
+        assert request.remap_rules == ["image:=image_raw"]
+        assert any(
+            p.name == "use_intra_process_comms" and p.value.bool_value
+            for p in request.extra_arguments
+        )
+    params: dict[str, bool] = {p.name: p.value.bool_value for p in detector.parameters}
+    assert params["lazy_input"] and params["use_gpu"]
+    assert any(
+        p.name == "pose_model" and p.value.string_value == "heavy"
+        for p in detector.parameters
+    )
+    timing: dict[str, int] = {
+        p.name: p.value.integer_value for p in renderer.parameters
+    }
+    assert timing["presentation_delay_ms"] == 100
+    assert timing["max_pose_age_ms"] == 300
+    assert any(
+        p.name == "pose_image.enable_pub_plugins"
+        and "image_transport/h265" in p.value.string_array_value
+        for p in renderer.parameters
+    )
     scaler: Any = requests[0]
     assert "falcon/image_raw/h264:=falcon/hd/image_raw/h264" in scaler.remap_rules
     assert "falcon/camera_info:=falcon/image_raw/h264/camera_info" in scaler.remap_rules
@@ -332,7 +359,7 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
         assert f"{topic}:=station/{topic}" in detector.remap_rules
 
 
-def test_macbook_webcam_shares_raw_input_and_container() -> None:
+def test_macbook_leaves_desk_processing_to_precision() -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
     with (
@@ -343,28 +370,7 @@ def test_macbook_webcam_shares_raw_input_and_container() -> None:
     container.assert_called_once()
     assert container.call_args.args[1] == "macbook"
     nodes: list[ComposableNode] = container.call_args.args[2]
-    detector, renderer = [
-        get_composable_node_load_request(node, LaunchContext()) for node in nodes
-    ]
-    assert detector.plugin_name == "oasis_perception::PoseLandmarkerComponent"
-    assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
-    for request in (detector, renderer):
-        assert request.node_namespace == "/oasis/macbook/demo/macbook"
-        assert request.remap_rules == ["image:=/oasis/desk/image_raw"]
-        assert any(
-            p.name == "use_intra_process_comms" and p.value.bool_value
-            for p in request.extra_arguments
-        )
-    params: dict[str, bool] = {p.name: p.value.bool_value for p in detector.parameters}
-    assert params["lazy_input"] and params["use_gpu"] and not params["use_lite_model"]
-    timing = {p.name: p.value.integer_value for p in renderer.parameters}
-    assert timing["presentation_delay_ms"] == 100
-    assert timing["max_pose_age_ms"] == 300
-    assert any(
-        p.name == "pose_image.enable_pub_plugins"
-        and "image_transport/raw" in p.value.string_array_value
-        for p in renderer.parameters
-    )
+    assert not nodes
 
 
 def test_macbook_hallway_pose_relay() -> None:

@@ -8,6 +8,7 @@
 
 #include "optical_input.hpp"
 #include "train/optical_trace.hpp"
+#include "train/smoother.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,10 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
@@ -49,9 +54,11 @@ public:
     : Node("train_tracker", options),
       m_scene(SurveyPath()),
       m_map(StaticScene(m_scene)),
-      m_registration(
-          declare_parameter<std::vector<double>>("hallway_registration", std::vector<double>{})),
-      m_filter(m_scene.Length(), m_registration)
+      m_registration(declare_parameter<std::vector<double>>(
+          "hallway_registration", std::vector<double>{}, Startup())),
+      m_mode(declare_parameter<std::string>("optical_estimator", "legacy", Startup())),
+      m_promoted(m_mode == "2i2"),
+      m_filter(m_scene.Length(), m_registration, nullptr, m_promoted, m_promoted)
   {
     const auto qos = rclcpp::SensorDataQoS();
     const auto file = std::filesystem::path(SurveyPath()).parent_path() / "side.pgm";
@@ -61,8 +68,54 @@ public:
       throw std::runtime_error("Missing Falcon end markings");
     if (side.size() != cv::Size(52, 26))
       throw std::runtime_error("Missing Station side panel");
-    for (size_t i = 0; i < 4; i++)
-      m_inputs[i] = std::make_unique<OpticalInput>(*this, m_scene, 1 << i, i == 2 ? rear : side);
+    if (!m_promoted && m_mode != "legacy")
+      throw std::invalid_argument("Expected optical_estimator legacy or 2i2");
+    const auto fileName = declare_parameter<std::string>("optical_background", "", Startup());
+    const auto legacy = declare_parameter<bool>("compare_legacy", false, Startup());
+    const auto shadow = declare_parameter<std::string>("shadow_background", "", Startup());
+    const auto fast = declare_parameter<bool>("shadow_falcon", false, Startup());
+    m_partialPanels = declare_parameter<bool>("shadow_partial_panels", false, Startup());
+    if (m_promoted ? (!shadow.empty() || fast || m_partialPanels)
+                   : (legacy || !fileName.empty() || ((fast || m_partialPanels) && shadow.empty())))
+      throw std::invalid_argument("Conflicting optical estimator and comparison options");
+    const auto lag = declare_parameter<int>("optical_lag_ms", m_promoted ? 250 : 0, Startup());
+    if (lag != 0 && lag != 100 && lag != 250 && lag != 500 && lag != 1000)
+      throw std::invalid_argument("Unsupported optical lag");
+    m_lag = lag * 1000000LL;
+    std::unique_ptr<MetricSurvey> background;
+    if (m_promoted || !shadow.empty())
+    {
+      try
+      {
+        background = MetricSurvey::Load(m_scene, m_promoted ? fileName : shadow);
+      }
+      catch (const std::exception& ex)
+      {
+        RCLCPP_ERROR(get_logger(), "Changed depth unavailable, RGB only: %s", ex.what());
+      }
+#if defined(__GLIBC__)
+      // The FileStorage parser leaves hundreds of MiB of free pages in
+      // the container heap. Return them once before starting the workers.
+      malloc_trim(0);
+#endif
+    }
+    if (legacy || !shadow.empty())
+    {
+      ResetComparator();
+      m_shadowTrace = create_publisher<std_msgs::msg::String>(
+          "/oasis/boxcar/optical/shadow_evidence", rclcpp::QoS(64).best_effort());
+      m_compare = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/shadow", 5);
+    }
+    RCLCPP_INFO(get_logger(),
+                "Optical estimator=%s background=%d guarded=%d partial=%d lag=%d ms compare=%d",
+                m_mode.c_str(), bool(background), m_promoted || fast, m_promoted || m_partialPanels,
+                static_cast<int>(lag), bool(m_shadow));
+    if (m_lag)
+      m_delayed = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/lagged", 5);
+    for (size_t i = 0; i < m_inputs.size(); i++)
+      m_inputs[i] = std::make_unique<OpticalInput>(*this, m_scene, 1 << i, i == 2 ? rear : side,
+                                                   i == 3 ? std::move(background) : nullptr,
+                                                   m_promoted || fast, m_promoted, bool(m_shadow));
     m_diagnostics = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/evidence", 30);
     m_trace = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/v2",
                                                       rclcpp::QoS(64).best_effort());
@@ -75,20 +128,16 @@ public:
     m_hallway = create_subscription<Camera>("/oasis/hallway/optical_pose", qos,
                                             [this](Camera::ConstSharedPtr c)
                                             { ObserveCamera(m_hallwayHistory, c); });
-    m_service = create_service<Query>(
-        "/oasis/scene_at",
-        [this](const std::shared_ptr<Query::Request> request,
-               std::shared_ptr<Query::Response> reply)
-        {
-          *reply = m_map;
-          reply->header.stamp = request->exposure.stamp;
-          const double t = rclcpp::Time(reply->header.stamp).seconds();
-          if (auto estimate = m_filter.At(rclcpp::Time(reply->header.stamp).nanoseconds()))
-            SetCar(*reply, m_scene, *estimate);
-          reply->falcon_valid = CameraAt(m_cameras, t, reply->falcon, reply->falcon_observation);
-          reply->hallway_valid =
-              CameraAt(m_hallwayHistory, t, reply->hallway, reply->hallway_observation);
-        });
+    m_desk = create_subscription<Camera>("/oasis/desk/pose", qos,
+                                         [this](Camera::ConstSharedPtr c)
+                                         {
+                                           CheckClock(now().nanoseconds());
+                                           if (c->header.frame_id == "J1" && ValidCamera(*c))
+                                             m_inputs[4]->Pose(c);
+                                         });
+    m_service = SceneService("/oasis/scene_at", false);
+    if (m_lag)
+      m_historical = SceneService("/oasis/scene_at_lagged", true);
     m_world = create_publisher<PoseStamped>("/oasis/boxcar/pose", 3);
     m_local = create_publisher<Camera>("/oasis/boxcar/j1/pose", 3);
     m_imu = create_publisher<Imu>("/oasis/boxcar/ahrs/imu", 3);
@@ -116,20 +165,62 @@ public:
   }
 
 private:
+  static rcl_interfaces::msg::ParameterDescriptor Startup()
+  {
+    rcl_interfaces::msg::ParameterDescriptor descriptor;
+    descriptor.read_only = true;
+    return descriptor;
+  }
+
+  void ResetComparator()
+  {
+    m_shadow.emplace(m_scene.Length(), m_registration, nullptr, !m_promoted, m_partialPanels);
+  }
+
+  rclcpp::Service<Query>::SharedPtr SceneService(const char* name, bool historical)
+  {
+    return create_service<Query>(
+        name,
+        [this, historical](const std::shared_ptr<Query::Request> request,
+                           std::shared_ptr<Query::Response> reply)
+        {
+          CheckClock(now().nanoseconds());
+          *reply = m_map;
+          reply->header.stamp = request->exposure.stamp;
+          const rclcpp::Time stamp(reply->header.stamp);
+          if (historical)
+          {
+            const auto it = m_snapshots.find(stamp.nanoseconds());
+            if (it != m_snapshots.end())
+              SetCar(*reply, m_scene, it->second);
+          }
+          else if (auto estimate = m_filter.At(stamp.nanoseconds()))
+            SetCar(*reply, m_scene, *estimate);
+          reply->falcon_valid =
+              CameraAt(m_cameras, stamp.seconds(), reply->falcon, reply->falcon_observation);
+          reply->hallway_valid = CameraAt(m_hallwayHistory, stamp.seconds(), reply->hallway,
+                                          reply->hallway_observation);
+        });
+  }
+
   bool Fresh(const std_msgs::msg::Header& header)
   {
     const double age = now().seconds() - rclcpp::Time(header.stamp).seconds();
     return age >= -.05 && age <= 3.;
   }
 
+  bool ValidCamera(const Camera& c)
+  {
+    const auto& q = c.pose.pose.orientation;
+    const double n = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+    return Fresh(c.header) && std::isfinite(n) && std::abs(n - 1) <= .001 &&
+           cv::checkRange(Transform(c.pose).matrix) &&
+           ValidCovariance(cv::Matx<double, 6, 6>(c.pose.covariance.data()));
+  }
   void ObserveCamera(History& history, const Camera::ConstSharedPtr& c)
   {
-    if (c->header.frame_id != "world" || !Fresh(c->header))
-      return;
-    const auto& q = c->pose.pose.orientation;
-    const double n = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
-    if (!std::isfinite(n) || std::abs(n - 1) > .001 || !cv::checkRange(Transform(c->pose).matrix) ||
-        !cv::checkRange(cv::Matx<double, 6, 6>(c->pose.covariance.data())))
+    CheckClock(now().nanoseconds());
+    if (c->header.frame_id != "world" || !ValidCamera(*c))
       return;
     const auto stamp = rclcpp::Time(c->header.stamp);
     auto it =
@@ -198,12 +289,35 @@ private:
         std::to_string(++m_sequence) + " " + std::to_string(now().nanoseconds()) + " " + text;
     m_trace->publish(row);
   }
-  void Collect()
+  void Compare(const OpticalEvent& e, int64_t current)
   {
-    const auto current = now().nanoseconds();
+    const auto rewind = std::max<int64_t>(0, m_shadow->Latest() - e.ns);
+    const bool revise = m_shadow->Find(e.ns, e.source) != nullptr;
+    const auto admitted = current - e.ns <= 3000000000LL && m_shadow->Insert(e);
+    if (!m_shadowTrace->get_subscription_count())
+      return;
+    const auto* result = admitted ? m_shadow->Find(e.ns, e.source) : nullptr;
+    std::ostringstream out;
+    out << std::setprecision(17) << "oasis.optical.shadow/1 " << ++m_shadowSequence << ' '
+        << now().nanoseconds() << ' ' << (result ? result->robustWeight : 0.) << ' '
+        << TraceEvent(e,
+                      admitted ? (e.provisional ? "provisional"
+                                  : revise      ? "replace"
+                                                : "insert")
+                               : "excluded",
+                      rewind, result);
+    std_msgs::msg::String msg;
+    msg.data = out.str();
+    m_shadowTrace->publish(msg);
+  }
+  void CheckClock(int64_t current)
+  {
     if (current < m_epoch)
     {
-      m_filter = OpticalHistory(m_scene.Length(), m_registration);
+      m_filter = OpticalHistory(m_scene.Length(), m_registration, nullptr, m_promoted, m_promoted);
+      m_snapshots.clear();
+      if (m_shadow)
+        ResetComparator();
       m_published = 0;
       if (m_trace->get_subscription_count())
         Trace("clock-reset");
@@ -213,28 +327,44 @@ private:
         input->Clear();
     }
     m_epoch = current;
+  }
+
+  void Collect()
+  {
+    const auto current = now().nanoseconds();
+    CheckClock(current);
     const bool tracing = m_trace->get_subscription_count() > 0;
     for (auto& input : m_inputs)
       for (const auto& row : input->Diagnostics(tracing))
         if (tracing)
           Trace(row);
     for (auto& input : m_inputs)
-      for (const auto& e : input->Drain())
+      for (const auto& measurement : input->Drain())
       {
+        const auto& e = measurement.primary;
+        if (m_shadow && (!e.provisional || !m_promoted))
+          Compare(measurement.alternate ? *measurement.alternate : e, current);
+        if (e.provisional && !m_promoted)
+          continue;
         const auto rewind = std::max<int64_t>(0, m_filter.Latest() - e.ns);
         const bool stale = current - e.ns > 3000000000LL;
+        const bool revision = m_filter.Find(e.ns, e.source) != nullptr;
         const bool inserted = !stale && m_filter.Insert(e);
         const auto* result = inserted ? m_filter.Find(e.ns, e.source) : nullptr;
         if (tracing)
           Trace(TraceEvent(e,
                            stale                           ? "late"
+                           : inserted && e.provisional     ? "provisional"
+                           : inserted && revision          ? "replace"
                            : inserted                      ? "insert"
                            : m_filter.Find(e.ns, e.source) ? "duplicate"
                                                            : "invalid-or-cut",
                            rewind, result));
         if (!result)
           continue;
-        if (result->selected >= 0 && result->selected < e.count)
+        // A direct observation cannot be retracted. Only exact registrations
+        // can publish here, even when a preview updated the causal history.
+        if (!e.provisional && result->selected >= 0 && result->selected < e.count)
         {
           const auto& p = e.peaks[result->selected];
           Estimate obs;
@@ -243,11 +373,13 @@ private:
           obs.position_m = std::fmod(p.s + m_scene.Length(), m_scene.Length());
           obs.velocity_mps = result->flowStart ? e.speed : 0;
           obs.cameras = e.source;
-          obs.covariance = {p.scale * p.scale + p.shared * p.shared, 0, 0,
+          obs.covariance = {result->measurementVariance, 0, 0,
                             result->flowStart ? e.speedScale * e.speedScale : -1.};
           m_observations->publish(obs);
         }
-        if (m_diagnostics->get_subscription_count())
+        // The original evidence format has no replacement flag. Reserve it
+        // for final registrations and carry both revisions on v2.
+        if (!e.provisional && m_diagnostics->get_subscription_count())
         {
           std::ostringstream out;
           out.precision(15);
@@ -267,10 +399,55 @@ private:
         }
       }
   }
+  // Timer callbacks and Collect use the same mutually exclusive group.
+  // Each record is a snapshot. No delayed result feeds control or TF.
+  void Product(const rclcpp::Publisher<std_msgs::msg::String>::SharedPtr& publisher,
+               int64_t deadline,
+               int64_t lag)
+  {
+    const char* reason{};
+    const bool comparator = publisher == m_compare;
+    auto k =
+        OpticalSmoother::At(comparator ? *m_shadow : m_filter, deadline - lag, deadline, &reason);
+    if (!comparator)
+    {
+      // Retain only issued snapshots for the three-second replay window.
+      // A later exact replacement must never rewrite a historical deadline.
+      const auto ns = deadline - lag;
+      m_snapshots.erase(m_snapshots.begin(), m_snapshots.lower_bound(ns - 3000000000LL));
+      if (k)
+      {
+        auto state = k->smoothed;
+        state.views = k->sources;
+        state.cov(0, 0) += k->envelope * k->envelope;
+        m_snapshots.emplace(ns, state);
+      }
+    }
+    std::ostringstream out;
+    out << std::setprecision(17) << "oasis.optical.estimate/1 "
+        << (comparator   ? "shadow"
+            : m_promoted ? "2i2"
+                         : "baseline")
+        << ' ' << deadline - lag << ' ' << deadline << ' ' << now().nanoseconds() << ' ' << bool(k)
+        << ' ' << reason;
+    if (k)
+    {
+      const auto& x = k->smoothed;
+      out << ' ' << k->segment << ' ' << x.observedNs << ' ' << k->through << ' ' << int(k->sources)
+          << ' ' << x.mean[0] << ' ' << x.mean[1];
+      for (double v : x.cov.val)
+        out << ' ' << v;
+      out << ' ' << k->shared << ' ' << k->envelope;
+    }
+    std_msgs::msg::String msg;
+    msg.data = out.str();
+    publisher->publish(msg);
+  }
   void Publish()
   {
     const auto stamp = now();
     const auto ns = stamp.nanoseconds();
+    CheckClock(ns);
     if (ns <= m_published)
       return;
     m_published = ns;
@@ -290,6 +467,10 @@ private:
         << (state ? state->observedNs : 0) << ' ' << (state ? int(state->views) : 0);
     status.data = out.str();
     m_status->publish(status);
+    if (m_compare)
+      Product(m_compare, ns, 0);
+    if (m_delayed)
+      Product(m_delayed, ns, m_lag);
     if (!state)
       return;
     Query::Response output;
@@ -339,8 +520,16 @@ private:
   Scene m_scene;
   Query::Response m_map;
   const std::vector<double> m_registration;
+  const std::string m_mode;
+  const bool m_promoted;
   OpticalHistory m_filter;
-  std::array<std::unique_ptr<OpticalInput>, 4> m_inputs;
+  std::map<int64_t, State> m_snapshots;
+  std::optional<OpticalHistory> m_shadow;
+  bool m_partialPanels{};
+  int64_t m_lag{};
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_compare, m_delayed, m_shadowTrace;
+  uint64_t m_shadowSequence{};
+  std::array<std::unique_ptr<OpticalInput>, 5> m_inputs;
   int64_t m_published{}, m_epoch{};
   uint64_t m_sequence{};
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_trace;
@@ -348,8 +537,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_diagnostics, m_status;
   rclcpp::Publisher<Estimate>::SharedPtr m_observations;
   History m_cameras, m_hallwayHistory;
-  rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway;
-  rclcpp::Service<Query>::SharedPtr m_service;
+  rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway, m_desk;
+  rclcpp::Service<Query>::SharedPtr m_service, m_historical;
   rclcpp::Publisher<PoseStamped>::SharedPtr m_world;
   rclcpp::Publisher<Camera>::SharedPtr m_local;
   rclcpp::Publisher<Imu>::SharedPtr m_imu;

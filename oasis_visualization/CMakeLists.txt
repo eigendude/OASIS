@@ -36,6 +36,7 @@ find_package(apriltag REQUIRED)
 find_package(apriltag_msgs REQUIRED)
 find_package(image_transport REQUIRED)
 find_package(oasis_msgs REQUIRED)
+find_package(message_filters REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
@@ -45,7 +46,7 @@ find_package(std_srvs REQUIRED)
 find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
-add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/optical.cpp src/train/registration.cpp
+add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/metric.cpp src/train/mount.cpp src/train/falcon.cpp src/train/optical.cpp src/train/smoother.cpp src/train/registration.cpp
   src/localization/camera.cpp src/localization/tilt.cpp)
 set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(train_scene PUBLIC cxx_std_20)
@@ -78,7 +79,7 @@ add_library(world_camera_component SHARED
   src/nodes/world_camera.cpp
 )
 target_link_libraries(world_camera_component PRIVATE
-  train_scene rclcpp_components::component ${apriltag_msgs_TARGETS}
+  train_scene rclcpp_components::component ${apriltag_msgs_TARGETS} message_filters::message_filters
   ${sensor_msgs_TARGETS} ${std_msgs_TARGETS}
 )
 rclcpp_components_register_nodes(world_camera_component
@@ -317,9 +318,16 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_train_scene test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
     test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
-    test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_tv.cpp)
+    test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_metric.cpp test/train/test_tv.cpp)
   if(TARGET test_train_scene)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
+  endif()
+
+  ament_add_gtest(test_train_tracker test/nodes/test_train_tracker.cpp
+    ENV "ROS_AUTOMATIC_DISCOVERY_RANGE=OFF" "ROS_STATIC_PEERS=" "ROS_DOMAIN_ID=108")
+  if(TARGET test_train_tracker)
+    target_link_libraries(test_train_tracker train_scene
+      rclcpp_components::component_manager ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${tf2_msgs_TARGETS})
   endif()
 
   ament_add_gtest(test_depth_pose_renderer test/nodes/test_depth_pose_renderer.cpp)
