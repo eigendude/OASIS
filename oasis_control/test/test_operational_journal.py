@@ -97,3 +97,47 @@ def test_owner_and_withdrawal_fail(
     assert calls == ["run", "stop", "status"]
     assert len(error.value.__notes__) == 2
     assert len(json.loads((tmp_path / "17/failure.json").read_text())["cleanup"]) == 2
+
+
+def test_operational_wire_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[Row] = []
+
+    def owner(root: Path, msg: Row) -> Row:
+        assert root == tmp_path
+        requests.append(msg)
+        if len(requests) == 1:
+            return {"session": 32, "pending": True, "phase": "run"}
+        if len(requests) == 2:
+            return {"session": 32, "pending": True, "phase": "withdrawal"}
+        return {
+            "session": 32,
+            "pending": False,
+            "phase": "idle",
+            "reason": "completed",
+            "zero_ns": 123,
+        }
+
+    monkeypatch.setattr(train, "send", owner)
+    pulse: Any = Mock(start=time.monotonic(), received=time.monotonic())
+    drive: Any = Mock(start=0)
+    drive.step.return_value = {"index": 1}
+    train.operate(
+        tmp_path,
+        {
+            "action": "run",
+            "session": 32,
+            "plan": {"seconds": 1},
+            "recording": "operational",
+        },
+        drive,
+        pulse,
+    )
+    assert [m["action"] for m in requests] == ["run", "renew", "status"]
+    assert requests[0]["mode"] == "event"
+    assert all(
+        "reader" not in m and m["attendance"] == pulse.received for m in requests
+    )
+    assert requests[1]["index"] == 1
+    drive.step.assert_called_once()

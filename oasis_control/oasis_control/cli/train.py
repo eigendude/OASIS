@@ -265,7 +265,7 @@ def operate(root: Path, msg: Row, drive: Operation, pulse: Attendance) -> None:
     complete: bool = False
     attempted: bool = False
     received: Row = {}
-    request: Row = msg
+    request: Row = {**msg, "mode": "event"}
     end: float = time.monotonic() + msg["plan"]["seconds"] + 10
     try:
         while True:
