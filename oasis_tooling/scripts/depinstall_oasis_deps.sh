@@ -241,6 +241,7 @@ vcs import --force "${OASIS_DEPENDS_SOURCE_DIRECTORY}" < "${PACKAGE_DIRECTORY}/c
 for dependency in \
   depends/ORB_SLAM_OASIS \
   depends/libfreenect2 \
+  ros-perception/apriltag_ros \
   ros-perception/camera_ros \
   ros-perception/ffmpeg_encoder_decoder \
   ros-perception/image_pipeline \
@@ -300,7 +301,6 @@ apply_dependency_patches ros-perception/apriltag_ros
 apply_dependency_patches depends/libcec
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
-  apply_dependency_patches ros-perception/apriltag_ros apriltag_ros/macos
   apply_dependency_patches ros-perception/ffmpeg_encoder_decoder ffmpeg_encoder_decoder/macos
   for repository in \
     depends/pangolin \

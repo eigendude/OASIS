@@ -1,3 +1,5 @@
+diff --git a/src/AprilTagNode.cpp b/src/AprilTagNode.cpp
+index 05bcb3d..14e1703 100644
 --- a/src/AprilTagNode.cpp
 +++ b/src/AprilTagNode.cpp
 @@ -15,6 +15,7 @@
@@ -8,7 +10,7 @@
  #include "tag_functions.hpp"
  #include <apriltag.h>
  
-@@ -95,6 +96,8 @@
+@@ -86,6 +87,8 @@ private:
  
      // parameter
      std::mutex mutex;
@@ -17,7 +19,7 @@
      double tag_edge_size;
      std::atomic<int> max_hamming;
      std::atomic<bool> profile;
-@@ -166,6 +169,8 @@
+@@ -170,6 +173,8 @@ AprilTagNode::AprilTagNode(const rclcpp::NodeOptions& options)
          }
      }
  
@@ -26,7 +28,7 @@
      // detector parameters in "detector" namespace
      declare_parameter("detector.threads", td->nthreads, descr("number of threads"));
      declare_parameter("detector.decimate", td->quad_decimate, descr("decimate resolution for quad detection"));
-@@ -225,12 +230,14 @@
+@@ -253,10 +258,10 @@ void AprilTagNode::onCamera(const sensor_msgs::msg::Image::ConstSharedPtr& msg_i
      // convert to 8bit monochrome image
      const cv::Mat img_uint8 = cv_bridge::toCvShare(msg_img, "mono8")->image;
  
@@ -34,17 +36,14 @@
 +    image_u8_t im{img_uint8.cols, img_uint8.rows, static_cast<int>(img_uint8.step), img_uint8.data};
  
      // detect tags
--    mutex.lock();
 -    zarray_t* detections = apriltag_detector_detect(td, &im);
--    mutex.unlock();
-+    zarray_t* detections;
-+    {
-+        std::lock_guard<std::mutex> guard(mutex);
-+        detections = local_search ? search.detect(td, im, rclcpp::Time(msg_img->header.stamp).nanoseconds(), max_hamming.load()) : apriltag_detector_detect(td, &im);
-+    }
++    zarray_t* detections = local_search ? search.detect(td, im, rclcpp::Time(msg_img->header.stamp).nanoseconds(), max_hamming.load()) : apriltag_detector_detect(td, &im);
  
      if(profile)
          timeprofile_display(td->tp);
+diff --git a/src/LocalSearch.hpp b/src/LocalSearch.hpp
+new file mode 100644
+index 0000000..e9c32d3
 --- /dev/null
 +++ b/src/LocalSearch.hpp
 @@ -0,0 +1,133 @@
