@@ -1,0 +1,332 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 23ed424..b9176ae 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -37,6 +37,7 @@ endif()
+ find_package(rclcpp REQUIRED)
+ find_package(rclcpp_components REQUIRED)
+ find_package(sensor_msgs REQUIRED)
++find_package(std_msgs REQUIRED)
+ find_package(geometry_msgs REQUIRED)
+ find_package(tf2 REQUIRED)
+ find_package(apriltag_msgs REQUIRED)
+@@ -122,6 +123,7 @@ target_link_libraries(AprilTagNode
+     tags
+     pose_estimation
+     ${apriltag_msgs_TARGETS}
++    ${std_msgs_TARGETS}
+     ${sensor_msgs_TARGETS}
+     cv_bridge::cv_bridge
+     image_transport::image_transport
+@@ -152,6 +154,10 @@ install(DIRECTORY launch
+ )
+ 
+ if(BUILD_TESTING)
++  add_executable(test_search test/test_search.cpp)
++  target_include_directories(test_search PRIVATE src)
++  target_link_libraries(test_search PRIVATE apriltag::apriltag)
++  add_test(NAME local_search COMMAND test_search)
+   set(ament_cmake_clang_format_CONFIG_FILE "${CMAKE_SOURCE_DIR}/.clang-format")
+   find_package(ament_lint_auto REQUIRED)
+   # the following line skips the linter which checks for copyrights
+diff --git a/package.xml b/package.xml
+index be957cc..9589b28 100644
+--- a/package.xml
++++ b/package.xml
+@@ -13,6 +13,7 @@
+ 
+   <depend>rclcpp</depend>
+   <depend>rclcpp_components</depend>
++  <depend>std_msgs</depend>
+   <depend>sensor_msgs</depend>
+   <depend>geometry_msgs</depend>
+   <depend>tf2</depend>
+diff --git a/src/AprilTagNode.cpp b/src/AprilTagNode.cpp
+index 14e1703..26398e4 100644
+--- a/src/AprilTagNode.cpp
++++ b/src/AprilTagNode.cpp
+@@ -12,6 +12,7 @@
+ #include <rclcpp_components/register_node_macro.hpp>
+ #include <sensor_msgs/msg/camera_info.hpp>
+ #include <sensor_msgs/msg/image.hpp>
++#include <std_msgs/msg/string.hpp>
+ #include <tf2_ros/transform_broadcaster.hpp>
+ 
+ // apriltag
+@@ -88,6 +89,8 @@ private:
+     // parameter
+     std::mutex mutex;
+     LocalSearch search;
++    sensor_msgs::msg::CameraInfo::ConstSharedPtr previous_info;
++    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr search_status;
+     bool local_search = false;
+     double tag_edge_size;
+     std::atomic<int> max_hamming;
+@@ -175,6 +178,10 @@ AprilTagNode::AprilTagNode(const rclcpp::NodeOptions& options)
+ 
+     local_search = declare_parameter("detector.local_search", false, descr("Use previous tag regions", true));
+ 
++    // Bundles and explicit subsets need a complete search of the grid
++    local_search = local_search && bundle_names.empty() && ids.empty();
++    if(local_search) search_status = create_publisher<std_msgs::msg::String>("~/search_v2", rclcpp::SensorDataQoS());
++
+     // detector parameters in "detector" namespace
+     declare_parameter("detector.threads", td->nthreads, descr("number of threads"));
+     declare_parameter("detector.decimate", td->quad_decimate, descr("decimate resolution for quad detection"));
+@@ -260,9 +267,26 @@ void AprilTagNode::onCamera(const sensor_msgs::msg::Image::ConstSharedPtr& msg_i
+ 
+     image_u8_t im{img_uint8.cols, img_uint8.rows, static_cast<int>(img_uint8.step), img_uint8.data};
+ 
++    if(local_search) {
++        if(previous_info && (previous_info->header.frame_id != msg_ci->header.frame_id ||
++                             previous_info->k != msg_ci->k || previous_info->p != msg_ci->p || previous_info->r != msg_ci->r ||
++                             previous_info->d != msg_ci->d || previous_info->distortion_model != msg_ci->distortion_model ||
++                             previous_info->roi != msg_ci->roi || previous_info->binning_x != msg_ci->binning_x ||
++                             previous_info->binning_y != msg_ci->binning_y)) search = LocalSearch{};
++        previous_info = msg_ci;
++    }
++
+     // detect tags
+     zarray_t* detections = local_search ? search.detect(td, im, rclcpp::Time(msg_img->header.stamp).nanoseconds(), max_hamming.load()) : apriltag_detector_detect(td, &im);
+ 
++    if(search_status && search_status->get_subscription_count()) {
++        std_msgs::msg::String row;
++        row.data = std::to_string(rclcpp::Time(msg_img->header.stamp).nanoseconds()) + " " +
++                   search.reason() + " " + std::to_string(search.regions()) + " " +
++                   std::to_string(zarray_size(detections));
++        search_status->publish(row);
++    }
++
+     if(profile)
+         timeprofile_display(td->tp);
+ 
+@@ -341,7 +365,8 @@ AprilTagNode::onParameter(const std::vector<rclcpp::Parameter>& parameters)
+ {
+     rcl_interfaces::msg::SetParametersResult result;
+ 
+-    mutex.lock();
++    const std::lock_guard<std::mutex> lock(mutex);
++    search = LocalSearch{};
+ 
+     for(const rclcpp::Parameter& parameter : parameters) {
+         RCLCPP_DEBUG_STREAM(get_logger(), "setting: " << parameter);
+@@ -356,8 +381,6 @@ AprilTagNode::onParameter(const std::vector<rclcpp::Parameter>& parameters)
+         IF("profile", profile)
+     }
+ 
+-    mutex.unlock();
+-
+     result.successful = true;
+ 
+     return result;
+diff --git a/src/LocalSearch.hpp b/src/LocalSearch.hpp
+index e9c32d3..fd702b2 100644
+--- a/src/LocalSearch.hpp
++++ b/src/LocalSearch.hpp
+@@ -9,6 +9,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdint>
+ #include <map>
+ #include <vector>
+ 
+@@ -20,9 +21,13 @@ class LocalSearch {
+     {
+         int x, y, width, height;
+         double cx, cy, margin;
++        int64_t seen;// Last decoded exposure in ns
+     };
+     std::map<int, Window> windows;
+     int remaining = 0;
++    const char* path = "initial";
++    bool conflict = false;
++    int64_t global = 0;
+     int width = 0, height = 0;
+     int64_t previous = 0;
+     std::vector<unsigned char> pixels;
+@@ -65,6 +70,7 @@ class LocalSearch {
+             if(d->hamming <= maxHamming && std::hypot(d->c[0] - w.cx, d->c[1] - w.cy) < w.margin / 2)
+                 match = d;
+         }
++        if(count > 1 || (count && !match)) conflict = true;
+         if(count != 1)
+             match = nullptr;
+         for(int i = 0; i < zarray_size(found); ++i) {
+@@ -78,40 +84,68 @@ class LocalSearch {
+     }
+ 
+ public:
++    // Reason for the latest search and number of live spatial priors
++    const char* reason() const { return path; }
++    size_t regions() const { return windows.size(); }
++
+     zarray_t* detect(apriltag_detector_t* td, image_u8_t& image, int64_t ns, int maxHamming)
+     {
+-        // Require increasing exposures within the camera freshness interval
+-        bool local = remaining > 0 && ns > previous && ns - previous < 250000000 &&
+-                     image.width == width && image.height == height;
++        // A quarter second break invalidates continuity. A periodic scan
++        // discovers new IDs even when every remembered region succeeds.
++        const bool reset = !previous || previous >= ns || ns - previous >= 250000000 ||
++                           image.width != width || image.height != height;
++        if(reset) windows.clear();
++        path = reset ? "reset" : windows.empty() ? "empty"
++                                                 : "periodic";
+         previous = ns;
+         width = image.width;
+         height = image.height;
+         zarray_t* hits = nullptr;
+-        if(local) {
++        // Bound the blind interval for an unanticipated landmark to a
++        // third of a second at low cadence and nine intervening frames.
++        if(!windows.empty() && remaining > 0 && ns - global < 333333334) {
+             --remaining;
++            conflict = false;
+             hits = zarray_create(sizeof(apriltag_detection_t*));
+             for(const auto& it : windows) {
+                 auto* d = find(td, image, it.first, it.second, maxHamming);
+-                if(!d) {
+-                    apriltag_detections_destroy(hits);
+-                    hits = nullptr;
+-                    break;
+-                }
+-                zarray_add(hits, &d);
++                if(d) zarray_add(hits, &d);
++            }
++            const int found = zarray_size(hits);
++            // A solitary missing landmark can be occluded. Losing the
++            // majority, a displaced center or duplicate demands a full scan.
++            if(conflict || !found || 2 * found < int(windows.size())) {
++                path = conflict ? "conflict" : "loss";
++                apriltag_detections_destroy(hits);
++                hits = nullptr;
++                windows.clear();
++            }
++            else {
++                path = found == int(windows.size()) ? "local" : "partial";
+             }
+         }
+-        // Full acquisition at least every tenth frame, immediately on any miss
+         if(!hits) {
+             hits = apriltag_detector_detect(td, &image);
+-            remaining = 9;
++            global = ns;
++            // Search the entire grid every third frame in sparse scenes
++            // so cold starts cannot keep out a returning registration set.
++            remaining = zarray_size(hits) < 4 ? 2 : 9;
++        }
++        // Keep missing windows for up to one second. No old corner or
++        // homography enters the result, including on a periodic full scan.
++        for(auto it = windows.begin(); it != windows.end();) {
++            if(ns - it->second.seen > 1000000000)
++                it = windows.erase(it);
++            else
++                ++it;
+         }
+-        windows.clear();
++        std::map<int, Window> fresh;
+         for(int i = 0; i < zarray_size(hits); ++i) {
+             apriltag_detection_t* d;
+             zarray_get(hits, i, &d);
+-            if(d->hamming > maxHamming || windows.count(d->id)) {
+-                remaining = 0;
+-                break;
++            if(d->hamming > maxHamming || fresh.count(d->id)) {
++                windows.clear();
++                return hits;
+             }
+             double radius = 0;
+             for(const auto& p : d->p)
+@@ -123,11 +157,11 @@ public:
+             int y = std::max(0, int(d->c[1] - radius - margin));
+             int right = std::min(width, int(std::ceil(d->c[0] + radius + margin)));
+             int bottom = std::min(height, int(std::ceil(d->c[1] + radius + margin)));
+-            windows[d->id] = {x, y, right - x, bottom - y, d->c[0], d->c[1], margin};
++            fresh[d->id] = {x, y, right - x, bottom - y, d->c[0], d->c[1], margin, ns};
+         }
+-        // One tag can be outside the three-landmark registration set.
+-        if(windows.size() < 4 || windows.size() > 10)
+-            remaining = 0;
++        for(const auto& it : fresh) windows[it.first] = it.second;
++        // Keep work bounded for arbitrary multi-tag configurations
++        if(windows.size() > 10 || !zarray_size(hits)) windows.clear();
+         return hits;
+     }
+ };
+diff --git a/test/test_search.cpp b/test/test_search.cpp
+new file mode 100644
+index 0000000..525b63f
+--- /dev/null
++++ b/test/test_search.cpp
+@@ -0,0 +1,70 @@
++// Copyright (C) 2026 Garrett Brown
++// SPDX-License-Identifier: Apache-2.0
++#include "LocalSearch.hpp"
++#include <cstdlib>
++#include <set>
++#include <stdexcept>
++#include <tag36h11.h>
++
++int main()
++{
++    auto* family = tag36h11_create();
++    auto* detector = apriltag_detector_create();
++    apriltag_detector_add_family(detector, family);
++    detector->quad_decimate = 1;
++    LocalSearch search;
++    std::vector<uint8_t> pixels(832 * 640);
++    image_u8_t im{800, 640, 832, pixels.data()};
++    int64_t t = 0;
++    auto check = [&](std::vector<int> ids, int dx, int64_t step, int expected, const char* reason) {
++        std::fill(pixels.begin(), pixels.end(), 255);
++        int slot = 0;
++        for(int id : ids) {
++            auto* tag = apriltag_to_image(family, id);
++            // Ten pixels per module with well separated white borders
++            for(int y = 0; y < tag->height * 10; y++)
++                for(int x = 0; x < tag->width * 10; x++) {
++                    int u = slot % 2 * 380 + 65 + x + dx, v = slot / 2 * 300 + 65 + y;
++                    if(u >= 0 && u < im.width) pixels[v * im.stride + u] = tag->buf[y / 10 * tag->stride + x / 10];
++                }
++            image_u8_destroy(tag);
++            ++slot;
++        }
++        const auto copy = pixels;
++        auto* result = search.detect(detector, im, t += step, 0);
++        if(zarray_size(result) != expected || copy != pixels || (reason && std::string(search.reason()) != reason))
++            throw std::runtime_error(std::to_string(t) + " " + search.reason() + " count=" + std::to_string(zarray_size(result)));
++        std::multiset<int> actual;
++        for(int i = 0; i < zarray_size(result); ++i) {
++            apriltag_detection_t* d;
++            zarray_get(result, i, &d);
++            actual.insert(d->id);
++            for(int j = 0; j < 2; j++) {
++                if(std::abs(MATD_EL(d->H, j, 2) / MATD_EL(d->H, 2, 2) - d->c[j]) > .01)
++                    throw std::runtime_error("translated homography");
++            }
++        }
++        if(expected == int(ids.size()) && actual != std::multiset<int>(ids.begin(), ids.end()))
++            throw std::runtime_error("id mismatch");
++        apriltag_detections_destroy(result);
++    };
++    const std::vector<int> all{0, 1, 2, 3};
++    const int dt = 66666667;
++    check(all, 0, dt, 4, "reset");
++    check({0, 1, 2}, 0, dt, 3, "partial");
++    check(all, 1, dt, 4, "local");
++    check({0, 1}, 0, dt, 2, "partial");
++    check({}, 0, dt, 0, "loss");
++    check(all, 0, dt, 4, "empty");
++    check(all, 160, dt, 4, "loss");
++    check(all, 160, 0, 4, "reset");
++    check(all, 160, -dt, 4, "reset");
++    check({0, 1, 2, 2}, 0, 5 * dt, 4, "reset");
++    check(all, -120, dt, 2, "empty");
++    image_u8_t smaller{799, 640, 832, pixels.data()};
++    auto* changed = search.detect(detector, smaller, t + dt, 0);
++    if(std::string(search.reason()) != "reset") throw std::runtime_error("shape");
++    apriltag_detections_destroy(changed);
++    apriltag_detector_destroy(detector);
++    tag36h11_destroy(family);
++}
