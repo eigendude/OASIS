@@ -68,10 +68,15 @@ def send(root: Path, request: Row) -> Row:
         s.settimeout(1)
         s.connect(str(root / "control.sock"))
         request["sent"] = time.monotonic()
-        s.send(json.dumps(request, allow_nan=False).encode())
+        # Local bound only. Never rely on a remote echo of the client clock
+        packet: bytes = json.dumps(request, allow_nan=False).encode()
+        run_ns: int = time.time_ns() if request.get("action") == "run" else 0
+        s.send(packet)
         result: Row = json.loads(s.recv(65536))
         if result.get("error"):
             raise RuntimeError(result["error"])
+        if run_ns:
+            result["client_run_ns"] = run_ns
         return result
 
 

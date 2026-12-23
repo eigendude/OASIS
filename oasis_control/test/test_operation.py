@@ -168,3 +168,56 @@ def test_preview_does_not_cancel_or_renew() -> None:
     assert select_command([preview, renew, stop], True) == stop
     assert select_command([renew, renew], True) == stop
     assert select_command([preview, {"action": "park"}, renew], True) == renew
+
+
+@pytest.mark.parametrize(
+    "offset,accepted", [(-1, False), (0, False), (7, True), (24, False)]
+)
+def test_origin_confirmation_in_transit(offset: int, accepted: bool) -> None:
+    drive: Operation = Operation(MOCK)
+    first: Row = {
+        "index": 0,
+        "pwm": 0,
+        "programmed": 0,
+        "phase": "run",
+        "observer": True,
+        "view": {"ns": NS},
+        "estop": False,
+        "fault": "",
+        "inputs": [],
+        "confirmed_ns": 0,
+        "zero_ns": 0,
+        "client_run_ns": NS,
+    }
+    assert drive.step(first, NS + 12) == {"index": 0}
+    second: Row = {**first, "confirmed_ns": NS + offset, "zero_ns": NS + offset}
+    second.pop("client_run_ns")
+    result = drive.step(second, NS + 21)
+    assert ("withdraw" not in result) == accepted
+    assert drive.enter == NS + 12
+    assert drive.progress == NS + 12
+
+
+def test_origin_early_confirmation_cannot_authorize() -> None:
+    drive: Operation = Operation(MOCK)
+    drive.legs = [{**drive.legs[0], "hold_s": 0}, *drive.legs[1:]]
+    drive.policy = {**drive.policy, "origin_mm": [15, 100]}
+    drive.points.extend([(NS, 80), (NS + NS // 10, 80), (NS + NS // 5, 80)])
+    s: Row = {
+        "index": 0,
+        "pwm": 0,
+        "programmed": 0,
+        "phase": "run",
+        "observer": True,
+        "view": {"ns": NS + NS // 5},
+        "estop": False,
+        "fault": "",
+        "inputs": [],
+        "confirmed_ns": NS + 1,
+        "zero_ns": NS + 1,
+        "client_run_ns": NS,
+    }
+    now = NS + NS // 5
+    assert drive.step(s, now) == {"index": 0}
+    assert drive.index == 0
+    assert drive.step({**s, "zero_ns": now + 1}, now + 2)["index"] == 1

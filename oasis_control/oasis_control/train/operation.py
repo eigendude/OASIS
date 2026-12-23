@@ -90,6 +90,7 @@ class Operation:
         self.index: int = 0
         self.start: int = 0
         self.enter: int = 0
+        self.run_ns: int = 0
         self.progress: int = 0
         self.last_frame: int = 0
         self.last_time: int = 0
@@ -161,6 +162,11 @@ class Operation:
         p: Row = self.policy
         if not self.start:
             self.start = self.enter = self.progress = now
+            if "client_run_ns" in s:
+                sent: int = s["client_run_ns"]
+                if type(sent) is not int or not 0 < sent <= now:
+                    raise ValueError("Invalid request time")
+                self.run_ns = sent
         if (
             s["phase"] != "run"
             or s["index"] != self.command_index()
@@ -181,11 +187,16 @@ class Operation:
             raise ValueError("Return requested before departure")
         self.last_time = now
         confirmed: int = s["confirmed_ns"]
+        # The owner can acquire and confirm zero before the first reply
+        # arrives. Only the initial, unpowered leg permits that ordering.
+        # Never advance on this early scan alone or shorten the hold
+        lower: int = self.power_start if self.continuous and i == 2 else self.enter
+        if i == 0 and self.run_ns and self.route[i] == 0:
+            lower = self.run_ns + 1
         if confirmed and (
-            s["programmed"] != self.route[i]
-            or not (self.power_start if self.continuous and i == 2 else self.enter)
-            <= confirmed
-            <= now
+            type(confirmed) is not int
+            or s["programmed"] != self.route[i]
+            or not lower <= confirmed <= now
         ):
             raise ValueError("Timer conflict")
         # No optical transition can hide a later queued trip or a bad clock
@@ -291,6 +302,7 @@ class Operation:
                 and p["origin_mm"][0] <= origin <= p["origin_mm"][1]
                 and confirmed
                 and s["zero_ns"]
+                and (not self.run_ns or self.enter < s["zero_ns"] <= now)
                 and now - self.enter >= leg["hold_s"] * NS
                 and now - self.points[-1][0] < LEASE_NS
             ):
