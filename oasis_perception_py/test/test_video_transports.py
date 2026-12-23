@@ -52,6 +52,8 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
     scaler = requests[0]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
     assert params["image_transport"] == stream
+    assert "falcon.hd.image_raw.enable_pub_plugins" not in params
+    assert "falcon/image_raw/h264:=falcon/hd/image_raw/h264" not in scaler.remap_rules
     assert all("ffmpeg" not in rule for rule in scaler.remap_rules)
     assert (
         "falcon/camera_info:=falcon/image_raw/h264/camera_info" in scaler.remap_rules
@@ -208,20 +210,45 @@ def test_precision_packet_relays(mode: str) -> None:
         patch.object(
             PerceptionPaths, "find_orb_slam_oasis_settings", return_value="settings"
         ),
-        patch.dict(
-            launch.__globals__,
-            optical_relay=Mock(wraps=launch.__globals__["optical_relay"]),
-        ),
+        patch.dict(launch.__globals__, Node=Mock(wraps=launch.__globals__["Node"])),
     ):
-        relays = launch.__globals__["optical_relay"]
+        actions: Mock = launch.__globals__["Node"]
         launch(context)
-    assert [a.args for a in relays.call_args_list] == [
-        ("station", "station/sd/image_raw/h264"),
-        ("falcon", "falcon/image_raw/h264"),
-    ]
+    relays: dict[str, dict[str, str]] = {
+        call.kwargs["name"]: dict(call.kwargs["remappings"])
+        for call in actions.call_args_list
+        if call.kwargs["executable"] == "station_h264"
+    }
+    assert relays == {
+        "station_packet_relay": {
+            "image_raw/h264": "/oasis/station/sd/image_raw/h264",
+            "sd/image_raw/h264": "/oasis/vision/station/h264",
+        },
+        "falcon_packet_relay": {
+            "image_raw/h264": "/oasis/falcon/image_raw/h264",
+            "sd/image_raw/h264": "/oasis/falcon/hd/image_raw/h264",
+        },
+    }
     nodes: list[ComposableNode] = container.call_args.args[2]
-    requests = [get_composable_node_load_request(node, context) for node in nodes]
-    assert "falcon/image_raw/h264:=vision/falcon/h264" in requests[0].remap_rules
+    requests: list[Any] = [
+        get_composable_node_load_request(node, context) for node in nodes
+    ]
+    scaler: Any = requests[0]
+    assert "falcon/image_raw/h264:=falcon/hd/image_raw/h264" in scaler.remap_rules
+    assert "falcon/camera_info:=falcon/image_raw/h264/camera_info" in scaler.remap_rules
+    plugins: set[str] = set(
+        next(
+            p.value.string_array_value
+            for p in scaler.parameters
+            if p.name == "falcon.hd.image_raw.enable_pub_plugins"
+        )
+    )
+    assert "image_transport/h264" not in plugins
+    assert {
+        "image_transport/raw",
+        "image_transport/compressed",
+        "image_transport/h265",
+    } <= plugins
     assert sum(r.node_name.startswith("train_decode_") for r in requests) == (
         2 if mode == "shadow" else 0
     )

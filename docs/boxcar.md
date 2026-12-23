@@ -114,10 +114,14 @@ decoder. The checkerboard, HUD and tracker consume its local BGR8 images.
 Station calibration stays on `/oasis/station/image_raw/h264/camera_info`.
 
 Precision relays `/oasis/falcon/image_raw/h264` unchanged to
-`/oasis/vision/falcon/h264`. Its local NVDEC scaler and the MegaPegasus
-tracker share that feed. Falcon uses software H.264. The returned HD
-overlay uses NVENC HEVC. Kinect color and Falcon each use a low-delay
-VAAPI decoder with one NV12 download and a packed host copy on MegaPegasus.
+`/oasis/falcon/hd/image_raw/h264`. Its local NVDEC scaler and the MegaPegasus
+tracker share that feed. In relay mode the scaler disables its H.264 publisher
+so it cannot feed its own decoder. The scaler takes calibration from
+`/oasis/falcon/image_raw/h264/camera_info` and publishes the matching
+`/oasis/falcon/hd/camera_info` for the tracker. Falcon uses software H.264.
+The returned HD overlay uses NVENC HEVC. Kinect color and Falcon each use a
+low-delay VAAPI decoder with one NV12 download and a packed host copy on
+MegaPegasus.
 The metric Kinect input is lossless 960 by 540 16UC1 PNG on
 `/oasis/hallway/qhd/image_depth_rect/compressedDepth` with matching
 `/oasis/hallway/qhd/depth_camera_info`. Zero is missing. Never infer

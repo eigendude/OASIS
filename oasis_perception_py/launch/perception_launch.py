@@ -75,7 +75,7 @@ def world_camera(camera: str) -> ComposableNode:
     )
 
 
-def optical_relay(camera: str, source: str) -> Node:
+def optical_relay(camera: str, source: str, destination: str) -> Node:
     """Keep a single reader on each upstream H.264 link."""
     return Node(
         namespace="/oasis/vision",
@@ -84,7 +84,7 @@ def optical_relay(camera: str, source: str) -> Node:
         name=f"{camera}_packet_relay",
         remappings=[
             ("image_raw/h264", f"/oasis/{source}"),
-            ("sd/image_raw/h264", f"{camera}/h264"),
+            ("sd/image_raw/h264", f"/oasis/{destination}"),
         ],
         output="screen",
         respawn=True,
@@ -97,6 +97,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     mode: str = os.environ.get("OASIS_BOXCAR_OPTICAL", "1")
     relay: bool = mode in ("1", "shadow")
     optical: bool = mode == "1"
+    hd_packets: str = "falcon/hd/image_raw/h264"
     video: bool = stream in ("h264", "h265")
     nodes: list[ComposableNode] = []
     PerceptionDescriptions.add_image_downscaler(
@@ -108,6 +109,12 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         image_transport=stream,
         max_width=1920,
         max_height=1080,
+        # Only the packet relay may publish the H.264 stream we decode here
+        output_transports=(
+            ("raw", "compressed", "compressedDepth", "h265", "theora", "zstd")
+            if relay
+            else ()
+        ),
         transport_parameters=(
             {
                 # Native H.264 parser + CUDA surfaces. Avoid the CUVID
@@ -128,7 +135,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         # plugins use the camera's shared calibration topic
         transport_remappings=(
             [("falcon/camera_info", "falcon/image_raw/h264/camera_info")]
-            + ([("falcon/image_raw/h264", "vision/falcon/h264")] if relay else [])
+            + ([("falcon/image_raw/h264", hd_packets)] if relay else [])
             if stream == "h264"
             else None
         ),
@@ -300,8 +307,10 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     if relay:
         if stream != "h264":
             raise ValueError("Optical packet relays require the original H.264 feeds")
-        ld.add_action(optical_relay("station", "station/sd/image_raw/h264"))
-        ld.add_action(optical_relay("falcon", "falcon/image_raw/h264"))
+        ld.add_action(
+            optical_relay("station", "station/sd/image_raw/h264", "vision/station/h264")
+        )
+        ld.add_action(optical_relay("falcon", "falcon/image_raw/h264", hd_packets))
     if not optical:
         for camera, feed in FIXED_CAMERAS.items():
             nodes.append(observer_decoder(camera, feed))

@@ -79,7 +79,7 @@ OpticalInput::OpticalInput(rclcpp::Node& node,
         });
   else
     m_video = node.create_subscription<Packet>(
-        source == 2 ? "/oasis/hallway/hd/image_color/h265" : "/oasis/vision/falcon/h264",
+        source == 2 ? "/oasis/hallway/hd/image_color/h265" : "/oasis/falcon/hd/image_raw/h264",
         rclcpp::QoS(8),
         [this](Packet::ConstSharedPtr m)
         {
