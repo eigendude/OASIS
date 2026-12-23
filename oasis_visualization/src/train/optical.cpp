@@ -342,20 +342,31 @@ const OpticalHistory::Result* OpticalHistory::Find(int64_t ns, uint8_t source) c
   auto it = m_log.find({ns, source});
   return it == m_log.end() ? nullptr : &it->second.result;
 }
-std::optional<State> OpticalHistory::At(int64_t ns) const
+std::optional<State> OpticalHistory::At(int64_t ns, const char** decision) const
 {
+  auto reject = [&](const char* reason) -> std::optional<State>
+  {
+    if (decision)
+      *decision = reason;
+    return {};
+  };
   auto next = m_log.upper_bound({ns, 255});
   if (next == m_log.begin())
-    return {};
+    return reject("no-history");
   const auto& r = std::prev(next)->second.result;
-  if (!r.state || ns - r.state->observedNs > 750000000)
-    return {};
+  if (!r.state)
+    return reject("uninitialized");
+  if (ns - r.state->observedNs > 750000000)
+    return reject("expired");
   State x = Predict(*r.state, ns);
   x.cov(0, 0) += Square(r.shared);
-  if (x.cov(0, 0) > Square(.36) ||
-      (x.views == 1 &&
-       (ns - x.observedNs > 250000000 || std::abs(Delta(x.mean[0], .128, m_length)) > .256)))
-    return {};
+  if (x.cov(0, 0) > Square(.36))
+    return reject("uncertain");
+  if (x.views == 1 &&
+      (ns - x.observedNs > 250000000 || std::abs(Delta(x.mean[0], .128, m_length)) > .256))
+    return reject("station-window");
+  if (decision)
+    *decision = "publish";
   return x;
 }
 } // namespace OASIS::TRAIN

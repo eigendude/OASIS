@@ -59,7 +59,9 @@ public:
   // for the central fit and each independent block deletion.
   explicit OpticalHistory(double length, std::span<const double> hallway = {});
   bool Insert(const OpticalEvent& event);
-  std::optional<State> At(int64_t ns) const;
+  std::optional<State> At(int64_t ns, const char** decision = nullptr) const;
+  // Latest retained exposure, zero before initialization
+  int64_t Latest() const { return m_log.empty() ? 0 : m_log.rbegin()->first.first; }
   size_t Size() const { return m_log.size(); }
   struct Result
   {

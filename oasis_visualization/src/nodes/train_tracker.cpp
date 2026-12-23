@@ -7,6 +7,7 @@
  */
 
 #include "optical_input.hpp"
+#include "train/optical_trace.hpp"
 
 #include <algorithm>
 #include <array>
@@ -63,6 +64,8 @@ public:
     for (size_t i = 0; i < 4; i++)
       m_inputs[i] = std::make_unique<OpticalInput>(*this, m_scene, 1 << i, i == 2 ? rear : side);
     m_diagnostics = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/evidence", 30);
+    m_trace = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/v2",
+                                                      rclcpp::QoS(64).best_effort());
     m_status = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/status", 5);
     m_observations = create_publisher<Estimate>("/oasis/boxcar/observation", 10);
     m_collect = create_wall_timer(5ms, [this] { Collect(); });
@@ -188,24 +191,47 @@ private:
     return true;
   }
 
+  void Trace(const std::string& text)
+  {
+    std_msgs::msg::String row;
+    row.data =
+        std::to_string(++m_sequence) + " " + std::to_string(now().nanoseconds()) + " " + text;
+    m_trace->publish(row);
+  }
   void Collect()
   {
     const auto current = now().nanoseconds();
     if (current < m_epoch)
     {
       m_filter = OpticalHistory(m_scene.Length(), m_registration);
+      m_published = 0;
+      if (m_trace->get_subscription_count())
+        Trace("clock-reset");
       m_cameras.clear();
       m_hallwayHistory.clear();
       for (auto& input : m_inputs)
         input->Clear();
     }
     m_epoch = current;
+    const bool tracing = m_trace->get_subscription_count() > 0;
+    for (auto& input : m_inputs)
+      for (const auto& row : input->Diagnostics(tracing))
+        if (tracing)
+          Trace(row);
     for (auto& input : m_inputs)
       for (const auto& e : input->Drain())
       {
-        if (current - e.ns > 3000000000LL || !m_filter.Insert(e))
-          continue;
-        const auto* result = m_filter.Find(e.ns, e.source);
+        const auto rewind = std::max<int64_t>(0, m_filter.Latest() - e.ns);
+        const bool stale = current - e.ns > 3000000000LL;
+        const bool inserted = !stale && m_filter.Insert(e);
+        const auto* result = inserted ? m_filter.Find(e.ns, e.source) : nullptr;
+        if (tracing)
+          Trace(TraceEvent(e,
+                           stale                           ? "late"
+                           : inserted                      ? "insert"
+                           : m_filter.Find(e.ns, e.source) ? "duplicate"
+                                                           : "invalid-or-cut",
+                           rewind, result));
         if (!result)
           continue;
         if (result->selected >= 0 && result->selected < e.count)
@@ -248,7 +274,15 @@ private:
     if (ns <= m_published)
       return;
     m_published = ns;
-    const auto state = m_filter.At(ns);
+    const char* decision{};
+    const auto state = m_filter.At(ns, &decision);
+    if (m_trace->get_subscription_count())
+    {
+      std::ostringstream row;
+      row << std::setprecision(17) << "query " << ns << ' ' << decision;
+      TraceState(row, state);
+      Trace(row.str());
+    }
     std_msgs::msg::String status;
     std::ostringstream out;
     out << ns << ' '
@@ -308,6 +342,8 @@ private:
   OpticalHistory m_filter;
   std::array<std::unique_ptr<OpticalInput>, 4> m_inputs;
   int64_t m_published{}, m_epoch{};
+  uint64_t m_sequence{};
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_trace;
   rclcpp::TimerBase::SharedPtr m_collect;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_diagnostics, m_status;
   rclcpp::Publisher<Estimate>::SharedPtr m_observations;

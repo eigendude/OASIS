@@ -521,3 +521,52 @@ restore full coordinates and reacquire globally on a miss, inconsistent
 motion, changed dimensions or a clock gap. Pose still requires metadata
 from the identical exposure. Check both tag grids and relay-to-pose
 delay after codec, GPU or camera changes.
+
+### Explaining missing observations
+
+Use a local best-effort subscriber on MegaPegasus for
+`/oasis/boxcar/optical/v2`. The String topic is opt-in. Each row starts with
+a process-local increasing sequence, emission ROS ns and kind. Keep one
+process lifetime, ROS clock epoch and configuration per replay. Preserve
+the survey, panel templates and registration vector. Check sequence gaps
+before replay. A late join without the initializing history cannot certify
+an exact reconstruction. The publisher retains 64 rows, and each input
+holds at most 64 pending diagnostic rows. Sampling incurs an additional
+projection per surveyed joint and serialization of the depth corridor.
+
+- `lens` carries exposure ns, source bit, matched pose ns (zero for the
+  fixed Station), projected center mask from J0, equidistant flag, K[9],
+  D[5], optical-from-J1[16] in metres and WORLD pose covariance[36] in
+  metres and radians, row major. The mask projects the nominal center at
+  each joint into the image. Occlusion and identity still require pixels.
+  The independent search spans the entire circuit at 12 mm spacing
+  (Station from −128 to below +384 mm every 2 mm).
+- `drop` carries exposure ns, source bit, receipt ns, decode ns and reason.
+  An expired join identifies the last missing or invalid prerequisite.
+  Check upstream publishers for malformed messages discarded before
+  queuing and transports for losses before receipt.
+- `event` carries exposure ns, source bit, receipt, decode, join and worker
+  completion ns, backlog, candidate count, two groups of chainage, local
+  scale, score, shared scale and support, then flow start ns, speed, speed
+  scale, inliers, insertion outcome and rewind distance in ns.
+  On successful insertion the next fields give reason, selected index,
+  innovation, variance, occupancy, depth ns, registration correction,
+  sensitivity, shared allowance, winding flag, pending relocation ns
+  and the most recent posterior. The final `strip` marker introduces a
+  count of depth cells and runs of length, match, blocked and coverage.
+  Expand the runs and insert accepted events including misses in sequence
+  order. Let OpticalHistory replay the suffix. SI units apply throughout.
+- `query` gives ROS ns, publication decision and the returned state.
+  A state is zero if absent, otherwise last contributing exposure ns,
+  view mask, position, signed speed and row-major 2×2 covariance. Compute
+  age at query time. Publication intent does not prove DDS receipt.
+  On `clock-reset` clear the filter and all camera histories.
+
+On Precision subscribe to the full-resolution tag node's private
+`~/search_v2` for exposure ns, path, retained region count and raw
+detections. A remembered region carries no geometry into the output.
+Partial searches may miss a new ID until the periodic full scan.
+Explicit tag lists and bundles always scan the full image. The observer
+requires tag zero and two other fixed prints on one exposure. The movable
+TV print cannot supply a fixed landmark. A weak scene can have normal
+packet, decode and search rates without a single camera registration.
