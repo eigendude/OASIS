@@ -1,0 +1,99 @@
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+"""Owner progress, bounded queues and independent withdrawal evidence."""
+
+from __future__ import annotations
+
+import io
+import json
+import time
+from pathlib import Path
+from threading import Event
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+
+from oasis_control.cli import train
+from oasis_control.measurement.support import Row
+from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train.journal import Journal
+
+
+def test_backpressure() -> None:
+    entered: Event = Event()
+    unblock: Event = Event()
+
+    class Slow(io.StringIO):
+        def write(self, text: str, /) -> int:
+            entered.set()
+            unblock.wait(2)
+            return super().write(text)
+
+    journal: Journal = Journal(Slow(), 1)
+    try:
+        journal.offer({"seq": 1})
+        assert entered.wait(1)
+        journal.offer({"seq": 2})
+        with pytest.raises(BufferError):
+            journal.offer({"seq": 3})
+        journal.progress -= 1
+        with pytest.raises(TimeoutError):
+            journal.check()
+    finally:
+        unblock.set()
+        journal.close()
+    assert journal.written == 2
+
+
+def test_write_error() -> None:
+    stream: Any = Mock()
+    stream.write.side_effect = OSError("full")
+    journal: Journal = Journal(stream)
+    journal.offer({"seq": 0})
+    with pytest.raises(RuntimeError, match="full"):
+        journal.close()
+
+
+def test_execution_progress_is_distinct_from_attendance() -> None:
+    owner: Experiment = object.__new__(Experiment)
+    owner.attendance = 0
+    state: Row = {"sources_ready": True}
+    owner.supervision({"attendance": 5.0, "sent": 5.01}, state, 5.05)
+    owner.supervision({}, state, 5.19)
+    with pytest.raises(ValueError, match="expired"):
+        owner.supervision({"attendance": 5.0, "sent": 5.21}, state, 5.21)
+    with pytest.raises(ValueError, match="ambiguous"):
+        owner.supervision(
+            {"attendance": 5.2, "sent": 5.21}, {"sources_ready": False}, 5.22
+        )
+    with pytest.raises(ValueError, match="receipt"):
+        owner.supervision({"attendance": 6.0, "sent": 5.21}, state, 5.22)
+
+
+def test_owner_and_withdrawal_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "17").mkdir()
+    calls: list[str] = []
+
+    def fail(root: Path, request: Row) -> Row:
+        assert root == tmp_path
+        action: str = request["action"]
+        calls.append(action)
+        raise TimeoutError(action)
+
+    monkeypatch.setattr(train, "send", fail)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    pulse: Any = Mock(start=time.monotonic(), received=time.monotonic())
+    drive: Any = Mock(start=0)
+    with pytest.raises(TimeoutError, match="run") as error:
+        train.operate(
+            tmp_path,
+            {"session": 17, "action": "run", "plan": {"seconds": 1}},
+            drive,
+            pulse,
+        )
+    assert calls == ["run", "stop", "status"]
+    assert len(error.value.__notes__) == 2
+    assert len(json.loads((tmp_path / "17/failure.json").read_text())["cleanup"]) == 2

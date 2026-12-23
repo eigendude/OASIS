@@ -501,6 +501,7 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
     estop_publisher: _Publisher = _Publisher()
     node_any._estop_pub = estop_publisher
     node_any._station_input = SimpleNamespace(kid_mode=kid_mode, estop=not kid_mode)
+    node_any._service = None
     node_any._conductor_state_pub = conductor_publisher
     node_any._station_manager = SimpleNamespace(
         supply_voltage=12.3,

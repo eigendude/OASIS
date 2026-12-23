@@ -127,7 +127,7 @@ def capture(
         if decide is None:
             raise ValueError("Event route requires a local decision client")
         msg["mode"] = "event"
-    sid: int = time.time_ns()
+    sid: int = msg.get("session", time.time_ns())
     msg.update(session=sid)
     path: Path = capture_directory(root) / str(sid)
     owner: Path = root / str(sid)

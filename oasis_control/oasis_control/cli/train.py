@@ -28,9 +28,11 @@ from pathlib import Path
 from oasis_control.cli.station_electrical import capture
 from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
+from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.experiment import ZERO
+from oasis_control.train.failures import Cleanup
 from oasis_control.train.operation import Operation
 from oasis_control.train.operation import Point
 from oasis_control.train.operation import check_files
@@ -108,6 +110,7 @@ def prepare(root: Path, key: str) -> Row:
         or plan["digest"] != digest
         or r["operation"] != key
         or plan["issues"]
+        or s.get("sources_ready") is not True
         or not s["observer"]
         or not 0 <= s["camera_age"] < LEASE
         or s["view"].get("rear_m") is None
@@ -256,24 +259,107 @@ def check_archive(folder: Path) -> None:
         raise RuntimeError("Incomplete microphone archive")
 
 
-def execute(root: Path, s: Row, rich: bool) -> None:
-    from oasis_drivers.launch.fastdds import configure
-    from oasis_drivers.ros.discovery import use_local_discovery
+def operate(root: Path, msg: Row, drive: Operation, pulse: Attendance) -> None:
+    """Exchange one decision per reply. No recorder or background renewal."""
+    sid: int = msg["session"]
+    complete: bool = False
+    attempted: bool = False
+    received: Row = {}
+    request: Row = msg
+    end: float = time.monotonic() + msg["plan"]["seconds"] + 10
+    try:
+        while True:
+            pulse.check()
+            if not drive.start and time.monotonic() - pulse.start > 3:
+                raise TimeoutError("Authorization expired before entry")
+            request["attendance"] = pulse.received
+            attempted = True
+            received = send(root, request)
+            if received.get("session") != sid:
+                raise RuntimeError("Wrong session")
+            if not received["pending"]:
+                complete = True
+                if (
+                    received.get("reason") != "completed"
+                    or not received.get("zero_ns")
+                    or received.get("journal_error")
+                ):
+                    raise RuntimeError(f"Operation or withdrawal failed: {received}")
+                return
+            if time.monotonic() >= end:
+                raise TimeoutError("Operation timeout")
+            if received["phase"] == "withdrawal":
+                request = {"action": "status"}
+                continue
+            if received["phase"] != "run":
+                raise RuntimeError("Unexpected owner phase")
+            start: float = time.monotonic()
+            wall: int = time.time_ns()
+            decision: Row = drive.step(received, wall)
+            if time.monotonic() - start >= DISPATCH:
+                raise TimeoutError("Late decision")
+            request = {
+                **decision,
+                "action": "renew",
+                "session": sid,
+                "decision_ns": wall,
+            }
+    finally:
+        cleanup: Cleanup = Cleanup()
+        evidence: Row = {"last": received, "session": sid}
+        if attempted and not complete:
+            with cleanup.attempt("withdrawal"):
+                evidence["stop"] = send(
+                    root, {"action": "stop", "failed": True, "session": sid}
+                )
+            with cleanup.attempt("withdrawal evidence"):
+                time.sleep(1.2)
+                after: Row = send(root, {"action": "status"})
+                evidence["after"] = after
+                if (
+                    after.get("session") != sid
+                    or after.get("pending")
+                    or not after.get("zero_ns")
+                ):
+                    raise RuntimeError("Withdrawal unverified")
+                idle(after, None, time.time_ns())
+        if cleanup.original is not None:
+            with cleanup.attempt("failure evidence"):
+                evidence.update(
+                    failure=repr(cleanup.original),
+                    cleanup=[[k, repr(v)] for k, v in cleanup.errors],
+                )
+                (root / str(sid) / "failure.json").write_text(
+                    json.dumps(evidence, allow_nan=False)
+                )
+        cleanup.finish()
 
-    os.environ["OASIS_SKIP_NETWORK_READY_CHECK"] = "1"
-    configure()
-    # Every mandatory native recording topic originates on Station.
-    # Avoid discovering remote video and HUD graphs during admission.
-    use_local_discovery()
+
+def execute(root: Path, s: Row, rich: bool) -> None:
     plan: Row = s["plan"]
     request: Row = plan["request"]
     drive: Operation = Operation(request)
-    reader: Path = Path(os.environ["OASIS_STATION_READER"])
-    if not os.access(reader, os.X_OK):
-        raise RuntimeError("Missing native reader")
+    if rich:
+        from oasis_drivers.launch.fastdds import configure
+        from oasis_drivers.ros.discovery import use_local_discovery
+
+        os.environ["OASIS_SKIP_NETWORK_READY_CHECK"] = "1"
+        configure()
+        # Every mandatory native recording topic originates on Station.
+        # Avoid discovering remote video and HUD graphs during admission.
+        use_local_discovery()
+        reader: Path = Path(os.environ["OASIS_STATION_READER"])
+        if not os.access(reader, os.X_OK):
+            raise RuntimeError("Missing native reader")
     # Retain the existing RAM capture floor on both storage paths
     ram: Path = Path("/dev/shm")
-    if min(shutil.disk_usage(folder).free for folder in (root, ram)) < 2 * 1024**3:
+    if (
+        min(
+            shutil.disk_usage(folder).free
+            for folder in ((root, ram) if rich else (root,))
+        )
+        < 2 * 1024**3
+    ):
         raise RuntimeError("Insufficient recording space")
     memory: str = Path("/proc/meminfo").read_text().split("MemAvailable:")[1]
     if int(memory.split()[0]) < 2 * 1024**2:
@@ -289,7 +375,8 @@ def execute(root: Path, s: Row, rich: bool) -> None:
     }
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, signal.default_int_handler)
-    os.environ["OASIS_CAPTURE_DIR"] = tempfile.mkdtemp(prefix="train.", dir=ram)
+    if rich:
+        os.environ["OASIS_CAPTURE_DIR"] = tempfile.mkdtemp(prefix="train.", dir=ram)
     pulse: Attendance = Attendance(sys.stdin.fileno())
     print("READY", flush=True)
     if not select.select([pulse.fd], [], [], 1)[0]:
@@ -307,8 +394,11 @@ def execute(root: Path, s: Row, rich: bool) -> None:
         "wall_ns": time.time_ns(),
         "reserved_s": plan["seconds"] + 1,
         "digest": plan["digest"],
-        "capture": os.environ["OASIS_CAPTURE_DIR"],
+        "capture": os.environ["OASIS_CAPTURE_DIR"] if rich else str(root),
+        "recording": "research" if rich else "operational",
+        "session": time.time_ns(),
     }
+    msg.update(session=reservation["session"], recording=reservation["recording"])
     with pending.open("x") as out:
         print(json.dumps(reservation), file=out)
         out.flush()
@@ -319,36 +409,58 @@ def execute(root: Path, s: Row, rich: bool) -> None:
     finally:
         os.close(parent)
     attend()
-    capture(root, reader, msg, drive.step, attend)
-    if not drive.terminal or drive.index != len(drive.legs):
-        raise RuntimeError("No automatic return")
-    folder: Path = Path(os.environ["OASIS_CAPTURE_DIR"]) / str(msg["session"])
     owner: Path = root / str(msg["session"])
-    check_archive(folder)
-    for filename in (
-        "events.jsonl",
-        "reader.log",
-        "microphone/audio.json",
-        "microphone/audio.jsonl",
-    ):
-        shutil.copyfile(folder / filename, owner / Path(filename).name)
-    result: Row = {
-        "session": msg["session"],
-        "timed_laps": (
-            drive.laps if any(l["kind"] == "flying" for l in drive.legs) else 0
-        ),
-        "parked_mm": verify(root, request["policy"], msg["session"]),
-    }
-    (owner / "park.json").write_text(json.dumps(result))
+    files: list[str] = ["owner.jsonl", "park.json"]
+    try:
+        if rich:
+            capture(root, reader, msg, drive.step, attend)
+        else:
+            owner.mkdir(mode=0o700)
+            operate(root, msg, drive, pulse)
+        if not drive.terminal or drive.index != len(drive.legs):
+            raise RuntimeError("No automatic return")
+    finally:
+        closure: Cleanup = Cleanup()
+        if drive.terminal and drive.index == len(drive.legs):
+            with closure.attempt("terminal verification"):
+                result: Row = {
+                    "session": msg["session"],
+                    "timed_laps": (
+                        drive.laps
+                        if any(l["kind"] == "flying" for l in drive.legs)
+                        else 0
+                    ),
+                    "parked_mm": verify(root, request["policy"], msg["session"]),
+                }
+                (owner / "park.json").write_text(json.dumps(result))
+        if rich:
+            folder: Path = Path(os.environ["OASIS_CAPTURE_DIR"]) / str(msg["session"])
+            with closure.attempt("archive integrity"):
+                check_archive(folder)
+            for filename in (
+                "events.jsonl",
+                "reader.log",
+                "microphone/audio.json",
+                "microphone/audio.jsonl",
+            ):
+                with closure.attempt(filename):
+                    files.append(Path(filename).name)
+                    shutil.copyfile(folder / filename, owner / Path(filename).name)
+        if closure.errors or closure.original is not None:
+            with closure.attempt("closure log"):
+                (owner / "closure.json").write_text(
+                    json.dumps(
+                        {
+                            "failure": repr(closure.original),
+                            "errors": [
+                                [label, repr(exc)] for label, exc in closure.errors
+                            ],
+                        }
+                    )
+                )
+        closure.finish()
     # Keep the reservation visible until its terminal evidence is durable
-    for name in (
-        "owner.jsonl",
-        "events.jsonl",
-        "reader.log",
-        "audio.json",
-        "audio.jsonl",
-        "park.json",
-    ):
+    for name in files:
         with (owner / name).open("rb") as stream:
             os.fsync(stream.fileno())
     os.link(pending, owner / "reservation.json")

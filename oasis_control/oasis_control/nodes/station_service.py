@@ -77,6 +77,10 @@ class StationService:
         self.observer: BaseProcess = self.start_camera()
         self.restart: float = time.monotonic() + 10
         self.receipts: list[Row] = []
+        self.info_time: float = 0
+        self.state_time: float = 0
+        self.mirror: bytes | None = None
+        self.remaining: int = 0
 
     def start_camera(self) -> BaseProcess:
         child: BaseProcess = get_context("spawn").Process(
@@ -84,6 +88,17 @@ class StationService:
         )
         child.start()
         return child
+
+    def published(self, topic: str) -> None:
+        if self.manager._node.count_publishers(topic) == 1:
+            self.state_time = time.monotonic()
+
+    def sources_ready(self) -> bool:
+        # Match the native reader's 215 ms source liveness budget
+        now: float = time.monotonic()
+        return all(
+            0 <= now - t < 0.215 for t in (self.info_time, self.state_time)
+        ) and self.manager.sources_ready(now)
 
     def views(self) -> list[Row]:
         rows: list[Row] = []
@@ -93,6 +108,10 @@ class StationService:
                 msg: Row = json.loads(self.camera.recv(4096))
             except BlockingIOError:
                 break
+            if msg["kind"] == "info" and msg["value"] == [True]:
+                self.info_time = (
+                    time.monotonic() - (time.time_ns() - msg["entry"]) / 1e9
+                )
             if msg["kind"] != "shared":
                 continue
             self.receipts.append(msg)
@@ -132,6 +151,7 @@ class StationService:
         feed = m.feeder_sample
         return {
             "operation_version": 1,
+            "sources_ready": self.sources_ready(),
             "phase": "idle",
             "manual_owner": s.manual_owner,
             "autonomous": s.leased,
@@ -193,6 +213,7 @@ class StationService:
             self.optical = Optical()
             self.view = {}
             self.camera_timing = {}
+            self.info_time = 0
             self.observer = self.start_camera()
             self.restart = time.monotonic() + 10
         requests: list[tuple[Row, str]] = []
@@ -218,13 +239,38 @@ class StationService:
                 and request.get("session") == e.session
             ):
                 e.result["return_requested"] = True
+        # A passive, bounded local diagnostic copy. Only Linux autobound
+        # return addresses qualify. It can neither request nor renew a lease
+        for query, address in requests:
+            if (
+                query == {"action": "status", "sample_batches": True}
+                and isinstance(address, bytes)
+                and address.startswith(b"\0")
+                and len(address) == 6
+            ):
+                self.mirror = address
+                self.remaining = 600
         msg: Row = select_command([m for m, _ in requests], bool(e.trace))
         error: str = ""
         reply: Row = {}
         try:
+            state: Row = self.status() if requests or e.trace or self.mirror else {}
+            if self.mirror:
+                if (
+                    msg
+                    or e.trace
+                    or state["manual_owner"]
+                    or state["autonomous"]
+                    or state["duty"]
+                    or state["estop"]
+                    or not self.remaining
+                ):
+                    self.mirror = None
+                else:
+                    self.sample(state, batch, start)
             reply = e.tick(
                 msg,
-                self.status() if requests or e.trace else {},
+                state,
                 batch,
                 self.receipts,
                 start,
@@ -234,6 +280,7 @@ class StationService:
             KeyError,
             ValueError,
             RuntimeError,
+            BufferError,
             OverflowError,
             OSError,
         ) as exc:
@@ -249,17 +296,49 @@ class StationService:
             reply.update(self.status())
             reply.update(e.result)
             reply.update(pending=bool(e.trace), error=error)
+            try:
+                data_out: bytes = json.dumps(reply, allow_nan=False).encode()
+            except (TypeError, ValueError):
+                data_out = b'{"error":"Invalid owner evidence"}'
             for _, peer in requests:
                 try:
-                    self.commands.sendto(
-                        json.dumps(reply, allow_nan=False).encode(), peer
-                    )
+                    self.commands.sendto(data_out, peer)
                 except (OSError, ValueError, TypeError):
                     pass
 
+    def sample(self, state: Row, batch: Row, start: float) -> None:
+        """Copy an idle tick before its queues are consumed. Never wait."""
+        assert self.mirror
+        manager: StationManager = self.manager
+        packet: Row = {
+            "remaining": self.remaining,
+            "start": start,
+            "state": state,
+            "batch": batch,
+            "views": self.receipts,
+            "generation": self.experiment.generation,
+            "interlock": self.station.interlock_generation,
+            "meters": list(manager.meters),
+            "branch_checks": list(manager.branch_checks),
+            "raw_volts": list(manager.raw_volts),
+            "scan_count": len(manager.scans),
+            "pair_count": len(manager.pairs),
+        }
+        try:
+            self.commands.sendto(
+                json.dumps(packet, allow_nan=False, separators=(",", ":")).encode(),
+                self.mirror,
+            )
+            self.remaining -= 1
+        except (OSError, TypeError, ValueError):
+            self.mirror = None
+
     def close(self) -> None:
-        self.experiment.close()
-        self.station.release()
+        cleanup: Cleanup = Cleanup()
+        with cleanup.attempt("owner closure"):
+            self.experiment.close()
+        with cleanup.attempt("local release"):
+            self.station.release()
         try:
             self.camera.send(b"")
         except OSError:
@@ -271,3 +350,4 @@ class StationService:
         self.images.close()
         self.commands.close()
         os.close(self.lock)
+        cleanup.finish()

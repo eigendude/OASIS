@@ -97,13 +97,28 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     last: int = 0
     matched: bool = False
 
-    def camera(msg: Any, meta: dict[str, Any]) -> None:
-        nonlocal matched
-        matched = msg.distortion_model == info["model"] and all(
-            np.allclose(getattr(msg, k), info[k]) for k in ("k", "p", "d", "r")
-        )
+    previous: tuple[Any, ...] | None = None
 
-        if matched:
+    def camera(msg: Any, meta: dict[str, Any]) -> None:
+        nonlocal matched, previous
+        # Recheck every message byte-for-byte. Only repeat the floating
+        # point calibration comparison if any coefficient changes
+        fields: tuple[str, ...] = ("k", "p", "d", "r")
+        current: tuple[Any, ...] = (
+            msg.distortion_model,
+            *(tuple(getattr(msg, k)) for k in fields),
+        )
+        if current != previous:
+            matched = msg.distortion_model == info["model"] and all(
+                np.allclose(getattr(msg, k), info[k]) for k in fields
+            )
+            previous = current
+
+        if (
+            matched
+            and image_sub.get_publisher_count() == 1
+            and info_sub.get_publisher_count() == 1
+        ):
             stamp: Any = msg.header.stamp
             emit(
                 "info",
@@ -127,7 +142,8 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         entry: int = time.time_ns()
         callbacks += 1
         stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        if stamp == last or not matched:
+        if not matched or stamp <= last:
+            emit("shared", stamp, meta, entry, [None, None, None])
             return
         last = stamp
         result: View = View(None, None)
@@ -167,8 +183,10 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         )
 
     topic: str = BASE + "image_raw/h264"
-    node.create_subscription(CameraInfo, topic + "/camera_info", camera, qos)
-    node.create_subscription(packet_type, topic, packet, qos)
+    info_sub: Any = node.create_subscription(
+        CameraInfo, topic + "/camera_info", camera, qos
+    )
+    image_sub: Any = node.create_subscription(packet_type, topic, packet, qos)
     parent: BaseProcess | None = parent_process()
     try:
         with EventsExecutor() as executor:

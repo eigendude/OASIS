@@ -17,7 +17,6 @@ import json
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
-from typing import TextIO
 
 from oasis_control.measurement.support import Row
 from oasis_control.train.experiment import CLOCK_SHIFT
@@ -31,8 +30,8 @@ from oasis_control.train.experiment import Sequence
 from oasis_control.train.experiment import check_branch
 from oasis_control.train.experiment import preview
 from oasis_control.train.failures import Cleanup
+from oasis_control.train.journal import Journal
 from oasis_control.train.timing import counters
-from oasis_drivers.audio.drain import Drain
 
 
 if TYPE_CHECKING:
@@ -59,8 +58,10 @@ class Experiment:
         self.reader: float = 0
         self.missed: int = 0
         self.result: Row = {}
-        self.trace: Drain[Row] | None = None
-        self.stream: TextIO | None = None
+        self.trace: Journal | None = None
+        self.ordinary: bool = False
+        self.attendance: float = 0
+        self.inputs: list[Row] = []
         self.seq: int = 0
         self.offset: float = 0
         self.checks: list[tuple[int, tuple[float, float, float, bool]]] = []
@@ -143,9 +144,31 @@ class Experiment:
             raise ValueError("Invalid observation")
         if plan and ("route" in plan["request"]) != (msg.get("mode") == "event"):
             raise ValueError("Wrong execution mode")
-        self.reader = msg["reader"]
-        if not 0 <= now - self.reader < LEASE:
-            raise ValueError("Missing recorder")
+        self.ordinary = msg.get("recording") == "operational"
+        self.inputs.clear()
+        self.attendance = 0
+        self.reader = 0
+        if self.ordinary:
+            if (
+                not plan
+                or not plan["request"].get("operation")
+                or "reader" in msg
+                or msg.get("pre_roll_s") != 0
+            ):
+                raise ValueError("Operational journal requires a reviewed operation")
+            pending: Row = json.loads((self.root / "operation.pending").read_bytes())
+            if (
+                pending["session"] != sid
+                or pending["digest"] != plan["digest"]
+                or pending["reserved_s"] != plan["seconds"] + 1
+                or pending["recording"] != "operational"
+            ):
+                raise ValueError("Reservation mismatch")
+            self.supervision(msg, state, now)
+        else:
+            self.reader = msg["reader"]
+            if not 0 <= now - self.reader < LEASE:
+                raise ValueError("Missing recorder")
         if (path / "owner.jsonl").exists():
             raise ValueError("Session already used")
         self.generation += 1
@@ -154,8 +177,7 @@ class Experiment:
         self.seq = self.stopped = self.withdrawn = 0
         self.offset = time.time() - now
         self.until = now + msg.get("seconds", 0)
-        self.stream = (path / "owner.jsonl").open("x")
-        self.trace = Drain(self.persist, 256).__enter__()
+        self.trace = Journal((path / "owner.jsonl").open("x"))
         self.trace.offer(
             {
                 "request": msg,
@@ -183,11 +205,18 @@ class Experiment:
                     operation=plan["request"]["operation"], return_requested=False
                 )
 
-    def persist(self, row: Row) -> None:
-        assert self.stream
-        self.stream.write(
-            json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n"
-        )
+    def supervision(self, msg: Row, state: Row, now: float) -> None:
+        # Console receipt is sampled only on a real SSH pulse. An owner
+        # tick or a client renewal alone cannot extend this deadline
+        if msg:
+            pulse: float = msg["attendance"]
+            if type(pulse) is not float or not self.attendance <= pulse <= msg["sent"]:
+                raise ValueError("Invalid attendance receipt")
+            self.attendance = pulse
+        if not 0 <= now - self.attendance < 0.2:
+            raise ValueError("Attendance expired")
+        if state.get("sources_ready") is not True:
+            raise ValueError("Missing or ambiguous direct source")
 
     def end(self, reason: str, protect: bool = False) -> None:
         if not self.trace or self.stopped:
@@ -214,14 +243,17 @@ class Experiment:
         )
 
     def close(self) -> None:
-        self.end("process shutdown", True)
-        if self.trace and self.stream:
-            try:
-                self.trace.__exit__(None, None, None)
-            finally:
-                self.stream.close()
-                self.trace = None
-                self.stream = None
+        cleanup: Cleanup = Cleanup()
+        with cleanup.attempt("owner shutdown"):
+            self.end("process shutdown", True)
+        if self.trace:
+            trace: Journal = self.trace
+            self.trace = None
+            with cleanup.attempt("owner journal"):
+                trace.close()
+            if cleanup.errors:
+                self.result.update(journal_error=repr(cleanup.errors[-1][1]))
+        cleanup.finish()
 
     def tick(
         self, msg: Row, state: Row, batch: Row, views: list[Row], start: float
@@ -237,6 +269,7 @@ class Experiment:
             "views": views,
             "checks": list(m.branch_checks),
             "reader": self.reader,
+            "attendance": msg.get("attendance"),
             "client_reader": msg.get("reader"),
             "raw_volts": list(m.raw_volts),
             "client_sent": msg.get("sent"),
@@ -321,7 +354,8 @@ class Experiment:
                             raise ValueError(str(msg["withdraw"]))
                 if renewal:
                     self.active.renew(msg["sent"], now)
-                    self.reader = msg["reader"]
+                    if not self.ordinary:
+                        self.reader = msg["reader"]
                 if full or batch["overflow"]:
                     raise ValueError("Feedback queue full")
                 if state["fault"] or state["missed_batches"] != self.missed:
@@ -330,7 +364,10 @@ class Experiment:
                     raise ValueError("Lost exclusive Station authority")
                 if abs(time.time() - now - self.offset) > CLOCK_SHIFT:
                     raise ValueError("Clock discontinuity")
-                if not 0 <= now - self.reader < LEASE:
+                self.trace.check()
+                if self.ordinary:
+                    self.supervision(msg if renewal else {}, state, now)
+                elif not 0 <= now - self.reader < LEASE:
                     raise ValueError(f"Recorder age {now - self.reader} s")
                 if now - start >= DISPATCH:
                     raise ValueError(f"Decision age {now - start} s")
@@ -372,7 +409,11 @@ class Experiment:
                         deadline = min(
                             deadline,
                             start + DISPATCH,
-                            self.reader + LEASE,
+                            (
+                                self.attendance + 0.2
+                                if self.ordinary
+                                else self.reader + LEASE
+                            ),
                             now
                             + LEASE
                             - (
@@ -398,7 +439,7 @@ class Experiment:
                                 sent_ns=sent,
                                 confirmed_ns=self.evidence.confirmed,
                             )
-            except (RuntimeError, ValueError) as error:
+            except (RuntimeError, ValueError, TimeoutError) as error:
                 self.end(str(error), True)
         elif self.stopped and self.result["reason"] == "completed":
             # Continue checking feedback during the final zero recording
@@ -451,7 +492,19 @@ class Experiment:
                 confirmed_ns=self.evidence.confirmed, zero_ns=self.evidence.zero_ns
             )
             # Return only the new decision inputs. Full sensor rows stay on disk
-            reply["inputs"] = [r for r in rows if r["kind"] in ("station", "raw")]
+            self.inputs.extend(r for r in rows if r["kind"] in ("station", "raw"))
+            if len(self.inputs) > 256:
+                self.end("Decision input queue full", True)
+            elif action == "run" or (
+                action == "renew" and msg.get("session") == self.session
+            ):
+                reply["inputs"], self.inputs = self.inputs, []
+        if self.ordinary:
+            # Keep the raw ordered rows, branch checks, clocks, decisions
+            # and support once. The full status repeats each joined scan
+            receipt["state"] = {
+                k: v for k, v in state.items() if k not in ("timer", "view", "feed")
+            }
         self.timing["decision_end"] = counters()
         receipt.update(
             timing=self.timing,
@@ -462,7 +515,8 @@ class Experiment:
         self.seq += 1
         try:
             self.trace.offer(receipt)
-        except BaseException:
+        except BaseException as exc:
+            self.result.update(journal_error=repr(exc))
             cleanup: Cleanup = Cleanup()
             with cleanup.attempt("protect"):
                 self.end("journal failure", True)
