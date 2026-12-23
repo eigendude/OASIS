@@ -181,10 +181,17 @@ export OASIS_STATION_DIR="$root" OASIS_STATION_READER="$dest/record_native"
 export OASIS_TRAIN_ROUTES="$dest/routes/routes.json"
 case "\${1:-}" in
   status) exec "$dest/status_native" "$root" ;;
-  lap|laps|observe) source "$dest/recorder.bash" ;;
+  lap|laps|observe)
+    for option in "\$@"; do
+      if [[ \$option == --research ]]; then
+        source "$dest/recorder.bash"
+        exec /usr/bin/python3 -sBP -m oasis_control.cli.train "\$@"
+      fi
+    done
+    ;;&
   *) export PYTHONPATH="$dest/install/lib/python$(python3 -c 'import sys; print("%d.%d"%sys.version_info[:2])')/site-packages" ;;
 esac
-exec /usr/bin/python3 -sBP -m oasis_control.cli.train "\$@"
+exec /usr/bin/python3 -sBPS -m oasis_control.cli.train "\$@"
 EOF
 chmod 755 train electrical
 ./train --help
