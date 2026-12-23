@@ -6,8 +6,10 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "train/messages.hpp"
 #include "train/optical.hpp"
 #include "train/optical_trace.hpp"
+#include "train/smoother.hpp"
 #include "train/vision.hpp"
 
 #include <algorithm>
@@ -32,6 +34,192 @@ OpticalEvent Image(int ms, double s, uint8_t source = 4)
 template<class T>
 concept AcceptsDrive = requires(T t, Drive d) { t.Input(d); };
 static_assert(!AcceptsDrive<OpticalHistory>);
+TEST(Optical, SurveySweepUsesCurrentLensAndDepth)
+{
+  Scene scene(SurveyPath());
+  Vision vision(scene, {});
+  Lens lens;
+  lens.k = scene.hallwayK;
+  lens.optical = scene.hallway;
+  cv::Mat depth(1080, 1920, CV_16UC1, cv::Scalar(1000));
+  // Compare the cached sweep to independent single positions. Both invalid
+  // depth and a moved camera must change the sampled corridor.
+  auto check = [&](bool visible)
+  {
+    OpticalEvent event;
+    event.source = 8;
+    vision.Measure(event, lens, depth);
+    ASSERT_TRUE(event.corridor);
+    size_t i = 0;
+    bool any = false;
+    for (double s = 0; s < scene.Length(); s += .012)
+    {
+      const auto reference = vision.Occupancy(s, lens, depth);
+      const auto& slice = event.corridor->at(i++);
+      EXPECT_EQ(reference.coverage, slice.coverage);
+      EXPECT_EQ(reference.occlusion, slice.blocked);
+      EXPECT_EQ(reference.score, slice.match);
+      any |= slice.coverage > 0;
+    }
+    EXPECT_EQ(i, event.corridor->size());
+    EXPECT_EQ(any, visible);
+  };
+  check(true);
+  depth.setTo(0);
+  check(false);
+  depth.setTo(1000);
+  lens.optical.translation({0, 0, -10});
+  check(false);
+  lens.optical = scene.hallway;
+  check(true);
+}
+
+TEST(Optical, AdjacentMomentsAndClockOrder)
+{
+  OpticalHistory h(length);
+  const auto a = Image(0, 2.);
+  const auto b = Image(83, 2.02, 2);
+  const auto c = Image(83, 2.022, 4);
+  const auto d = Image(214, 2.048, 2);
+  for (const auto& e : {a, d})
+    ASSERT_TRUE(h.Insert(e));
+  const auto old = OpticalSmoother::Corrections(h, start, 4, d.ns);
+  ASSERT_EQ(old.size(), 2);
+  ASSERT_TRUE(old[0].nextCross);
+  ASSERT_TRUE(h.Insert(c));
+  ASSERT_TRUE(h.Insert(b));
+  auto v = OpticalSmoother::Corrections(h, start, 4, d.ns);
+  ASSERT_EQ(v.size(), 4);
+  EXPECT_EQ(v[1].source, 2);
+  EXPECT_EQ(v[2].source, 4);
+  EXPECT_FALSE(v[3].nextCross);
+  ASSERT_TRUE(v[1].nextCross);
+  EXPECT_LT(cv::norm(*v[1].nextCross - v[2].smoothed.cov), 1e-12);
+  EXPECT_NE(v[0].nextCross, old[0].nextCross);
+  EXPECT_EQ(v[0].through, d.ns);
+  auto at = OpticalSmoother::At(h, start, d.ns);
+  ASSERT_TRUE(at);
+  EXPECT_EQ(v[0].nextCross, at->nextCross);
+  EXPECT_EQ(v[0].smoothed.cov, at->smoothed.cov);
+  // Analytical joint Gaussian for a position observation after propagation
+  auto pair = OpticalSmoother::Corrections(h, b.ns, 4, d.ns);
+  ASSERT_EQ(pair.size(), 2);
+  const auto& x = pair[0].filtered;
+  const auto step = h.Motion().Step(x, c.ns, d.ns);
+  const auto predicted = step.Advance(x, d.ns);
+  const auto cross = step.f * x.cov;
+  const auto& r = *h.Find(d.ns, 2);
+  const cv::Vec2d column{predicted.cov(0, 0), predicted.cov(1, 0)};
+  const cv::Vec2d row{cross(0, 0), cross(0, 1)};
+  const auto expected = cross - column * row.t() * (1. / r.variance);
+  ASSERT_TRUE(pair[0].nextCross);
+  EXPECT_LT(cv::norm(*pair[0].nextCross - expected), 1e-12);
+  EXPECT_GT(cv::norm(expected - expected.t()), 1e-8);
+  pair[1].segment++;
+  OpticalSmoother::Smooth(pair);
+  EXPECT_FALSE(pair[0].nextCross);
+  std::reverse(pair.begin(), pair.end());
+  EXPECT_THROW(OpticalSmoother::Smooth(pair), std::invalid_argument);
+  EXPECT_THROW(h.Motion().Step(x, d.ns, start), std::invalid_argument);
+}
+
+TEST(Optical, SyntheticTimeDependentPredictionReplays)
+{
+  // A known synthetic translation, independent of any hardware input.
+  struct Translation final : OpticalMotion
+  {
+    std::string_view Id() const override { return "translation-test-v1"; }
+    std::string_view Configuration() const override { return "shift_m=0.01;time_ms=50"; }
+    OpticalTransition Step(const State& x, int64_t a, int64_t b) const override
+    {
+      auto tr = OpticalBaseline.Step(x, a, b);
+      constexpr auto when = start + 50000000;
+      if (a < when && b >= when)
+        tr.offset[0] = .01;
+      return tr;
+    }
+  };
+  const auto model = std::make_shared<const Translation>();
+  OpticalHistory h(length, {}, model), ordered(length, {}, model), normal(length);
+  EXPECT_EQ(normal.Motion().Id(), "optical-cv-v1");
+  EXPECT_NE(normal.Motion().Configuration(), model->Configuration());
+  const auto a = Image(0, 1.);
+  const auto b = Image(32, 1.);
+  const auto c = Image(90, 1.01);
+  ASSERT_TRUE(h.Insert(a));
+  ASSERT_TRUE(normal.Insert(a));
+  EXPECT_NEAR(h.At(c.ns)->mean[0] - normal.At(c.ns)->mean[0], .01, 1e-12);
+  ASSERT_TRUE(h.Insert(c));
+  ASSERT_TRUE(h.Insert(b));
+  for (const auto& e : {a, b, c})
+    ASSERT_TRUE(ordered.Insert(e));
+  auto v = OpticalSmoother::Corrections(h, a.ns, 4, c.ns);
+  auto w = OpticalSmoother::Corrections(ordered, a.ns, 4, c.ns);
+  ASSERT_EQ(v.size(), 3);
+  ASSERT_EQ(v.size(), w.size());
+  for (size_t i = 0; i < v.size(); ++i)
+  {
+    EXPECT_EQ(v[i].smoothed.mean, w[i].smoothed.mean);
+    EXPECT_EQ(v[i].nextCross, w[i].nextCross);
+    EXPECT_NEAR(v[i].smoothed.mean[1], 0., 1e-12);
+  }
+  EXPECT_NEAR(OpticalSmoother::At(h, start + 60000000, c.ns)->smoothed.mean[0], 1.01, 1e-12);
+}
+
+TEST(Optical, SmoothingRewindsAndLeavesDecisionsUntouched)
+{
+  OpticalHistory ordered(length), delayed(length);
+  const auto first = Image(0, length - .02);
+  const auto late = Image(85, .014);
+  const auto last = Image(143, .0372, 2);
+  const auto simultaneous = Image(85, .016, 2);
+  for (auto e : {first, simultaneous, late, last})
+    ASSERT_TRUE(ordered.Insert(e));
+  for (auto e : {first, last})
+    ASSERT_TRUE(delayed.Insert(e));
+  const auto ns = start + 50000000;
+  const auto emitted = delayed.At(ns).value();
+  const auto before = OpticalSmoother::At(delayed, ns, last.ns).value();
+  ASSERT_TRUE(delayed.Insert(late));
+  ASSERT_TRUE(delayed.Insert(simultaneous));
+  EXPECT_FALSE(delayed.Insert(late));
+  const auto a = OpticalSmoother::At(ordered, ns, last.ns).value();
+  const auto b = OpticalSmoother::At(delayed, ns, last.ns).value();
+  EXPECT_EQ(a.smoothed.mean, b.smoothed.mean);
+  EXPECT_EQ(a.smoothed.cov, b.smoothed.cov);
+  EXPECT_NE(before.smoothed.mean, b.smoothed.mean);
+  EXPECT_NEAR(a.smoothed.mean[0], length, .01);
+  EXPECT_GT(a.smoothed.mean[1], 0);
+  EXPECT_EQ(a.through, last.ns);
+  EXPECT_EQ(a.smoothed.observedNs, first.ns);
+  EXPECT_EQ(a.smoothed.cov(0, 1), a.smoothed.cov(1, 0));
+  EXPECT_GT(cv::determinant(a.smoothed.cov), 0);
+  auto zero = OpticalSmoother::At(delayed, ns, ns).value();
+  EXPECT_EQ(emitted.mean, zero.smoothed.mean);
+  EXPECT_DOUBLE_EQ(emitted.cov(0, 0), zero.smoothed.cov(0, 0) + zero.shared * zero.shared);
+  EXPECT_EQ(emitted.mean, delayed.At(ns)->mean);
+  EXPECT_EQ(emitted.cov, delayed.At(ns)->cov);
+  EXPECT_FALSE(OpticalSmoother::At(delayed, ns, ns - 1));
+}
+
+TEST(Optical, SmoothingStopsAtRelocationAndExpiry)
+{
+  OpticalHistory h(length);
+  ASSERT_TRUE(h.Insert(Image(0, 1)));
+  ASSERT_TRUE(h.Insert(Image(1250, 4)));
+  auto a = OpticalSmoother::At(h, start, h.Latest()).value();
+  EXPECT_EQ(start, a.through);
+  EXPECT_DOUBLE_EQ(a.smoothed.mean[0], 1);
+  EXPECT_FALSE(OpticalSmoother::At(h, start + 900000000, h.Latest()));
+  for (int i = 1; i <= 390; ++i)
+    ASSERT_TRUE(h.Insert(Image(1250 + i, 4)));
+  const char* why = nullptr;
+  EXPECT_FALSE(OpticalSmoother::At(h, start, h.Latest(), &why));
+  EXPECT_STREQ("history-expired", why);
+  EXPECT_EQ(384u, h.Size());
+  EXPECT_THROW(OpticalTransition(-.1), std::invalid_argument);
+}
+
 TEST(Optical, DiagnosticReasonsPreserveSuppressionAndHistory)
 {
   OpticalHistory h(length);

@@ -246,12 +246,14 @@ The observer's registration-only mode avoids the old consensus and two
 additional camera decodes. Keep the full observer for private comparisons
 with the old release only. See [passive measurement](boxcar-measurement.md).
 
-The default launch uses these packet relays. For a staged comparison,
-set `OASIS_BOXCAR_OPTICAL=shadow` on Precision with the **previous**
-MegaPegasus install and remap every trial output, TF and service. Use
-`1` on both hosts for production. Roll back both perception installs and
-their launch environments together at verified rest. Check publisher
-counts and scene validity before and after the change.
+Keep `OASIS_BOXCAR_OPTICAL=1` on Precision and MegaPegasus. This selects
+the packet relays and keeps a single boxcar publisher. Choose the filter
+independently on MegaPegasus with the [startup parameters](optical-smoothing.md#production-selection).
+Only the serving history feeds the HUDs. The 2i2 estimator also scores
+guarded Falcon previews. An exact match replaces the preview at the same
+exposure even when the image has no accepted peak. Only final registrations
+can publish a direct observation. Check publisher counts and scene validity
+before and after a change.
 
 Each stream has its own worker, up to eight queued inputs and 48 decoded
 frames waiting for metadata. A compressed queue overflow resets the
@@ -302,7 +304,10 @@ Recheck any fit after changes to geometry, camera clocks or transport.
 Unproject registered optical Z into each chord-aligned body volume.
 Measure contiguous support across eight slices, missing rays and foreground
 occlusion. Recent occupancy can disambiguate Hallway color or veto a well
-sampled empty volume. A single dense range peak can continue a previously
+sampled empty volume. With 2i2, score changed surfaces and newly valid
+returns against the registered background. Coherent shell support over
+three exposures can initialize the car. In legacy mode a dense range peak
+can continue a previously
 identified car after 100 ms without color if consecutive volumes agree
 with the motion. Limit this to three seconds since color and 750 ms since
 any fix. A volume cannot initialize the car or move it to a different
