@@ -53,6 +53,7 @@ NUT_CONF="/etc/nut/nut.conf"
 UPS_CONF="/etc/nut/ups.conf"
 UPSD_CONF="/etc/nut/upsd.conf"
 UPSD_USERS="/etc/nut/upsd.users"
+UPSMON_CONF="/etc/nut/upsmon.conf"
 
 #
 # Install NUT
@@ -60,6 +61,18 @@ UPSD_USERS="/etc/nut/upsd.users"
 
 sudo apt update
 sudo apt install -y --no-install-recommends nut
+
+# nut.target wants nut-monitor even when disabled. Mask it before starting
+# NUT unless the operator configured upsmon for shutdown.
+UPSMON_CONFIGURED="$(
+  sudo awk 'toupper($1) == "MONITOR" { print "yes"; exit }' "${UPSMON_CONF}"
+)"
+if [[ -z "${UPSMON_CONFIGURED}" ]]; then
+  sudo systemctl mask --now nut-monitor.service
+  if systemctl is-failed --quiet nut-monitor.service; then
+    sudo systemctl reset-failed nut-monitor.service
+  fi
+fi
 
 sudo touch \
   "${NUT_CONF}" \
@@ -129,6 +142,3 @@ DEFAULT_HOSTNAME_SERVICE="nut-driver@${SYSTEM_HOSTNAME}.service"
 if [[ "${UPS_NAME}" != "${SYSTEM_HOSTNAME}" ]]; then
   sudo systemctl disable --now "${DEFAULT_HOSTNAME_SERVICE}" 2>/dev/null || true
 fi
-
-# Disable the monitor unless you're using upsmon for shutdown
-sudo systemctl disable --now nut-monitor.service || true
