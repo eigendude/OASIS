@@ -8,7 +8,9 @@
 
 #pragma once
 #include "train/decoder.hpp"
+#include "train/falcon.hpp"
 #include "train/messages.hpp"
+#include "train/metric.hpp"
 #include "train/vision.hpp"
 
 #include <condition_variable>
@@ -41,18 +43,30 @@ class OpticalInput
     std::function<cv::Mat()> read;
     cv::Mat pixels;
     uint64_t generation{};
+    bool attempted{};
     int64_t poseNs{};
     const char* waiting{"calibration-missing"};
   };
 
 public:
+  // A single ordered completion stream per camera keeps a preview
+  // ahead of its exact replacement across concurrent drains
+  struct Measurement
+  {
+    Event primary; // Production event, with the original exposure
+    std::optional<Event> alternate; // Only for a second depth detector
+  };
   OpticalInput(rclcpp::Node& node,
                const OASIS::TRAIN::Scene& scene,
                uint8_t source,
-               const cv::Mat& reference);
+               const cv::Mat& reference,
+               std::unique_ptr<OASIS::TRAIN::MetricSurvey> survey = {},
+               bool fastFalcon = false,
+               bool promoted = false,
+               bool compare = false);
   ~OpticalInput();
   void Pose(Camera::ConstSharedPtr message);
-  std::deque<Event> Drain();
+  std::deque<Measurement> Drain();
   void Clear();
   // Disabled between drains without subscribers
   std::deque<std::string> Diagnostics(bool enabled);
@@ -79,7 +93,11 @@ private:
   std::map<int64_t, Job> m_pending;
   std::map<int64_t, Info::ConstSharedPtr> m_info;
   std::map<int64_t, Camera::ConstSharedPtr> m_pose;
-  std::deque<Event> m_complete;
+  std::unique_ptr<OASIS::TRAIN::MetricSurvey> m_survey;
+  std::optional<OASIS::TRAIN::FalconEpoch> m_epoch;
+  void Complete(Measurement measurement);
+  const bool m_promoted, m_compare;
+  std::deque<Measurement> m_complete;
   rclcpp::SubscriptionBase::SharedPtr m_video, m_cal;
   std::thread m_thread;
 };
