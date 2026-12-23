@@ -7,6 +7,7 @@
  */
 
 #include "train/optical.hpp"
+#include "train/optical_trace.hpp"
 #include "train/vision.hpp"
 
 #include <algorithm>
@@ -31,6 +32,41 @@ OpticalEvent Image(int ms, double s, uint8_t source = 4)
 template<class T>
 concept AcceptsDrive = requires(T t, Drive d) { t.Input(d); };
 static_assert(!AcceptsDrive<OpticalHistory>);
+TEST(Optical, DiagnosticReasonsPreserveSuppressionAndHistory)
+{
+  OpticalHistory h(length);
+  const char* reason{};
+  EXPECT_FALSE(h.At(start, &reason));
+  EXPECT_STREQ(reason, "no-history");
+  auto e = Image(0, .125, 1);
+  e.count = 0;
+  ASSERT_TRUE(h.Insert(e));
+  EXPECT_FALSE(h.At(start, &reason));
+  EXPECT_STREQ(reason, "uninitialized");
+  e = Image(50, .125, 1);
+  ASSERT_TRUE(h.Insert(e));
+  EXPECT_TRUE(h.At(e.ns, &reason));
+  EXPECT_STREQ(reason, "publish");
+  EXPECT_FALSE(h.At(e.ns + 260000000, &reason));
+  EXPECT_STREQ(reason, "station-window");
+  EXPECT_FALSE(h.At(e.ns + 751000000, &reason));
+  EXPECT_STREQ(reason, "expired");
+  EXPECT_EQ(h.Latest(), e.ns);
+  EXPECT_FALSE(h.Insert(e));
+  EXPECT_TRUE(h.Insert(Image(25, .14, 1)));
+  EXPECT_EQ(h.Latest(), e.ns);
+}
+TEST(Optical, RangeTracePreservesRunsAndMiss)
+{
+  auto e = Image(0, 1., 8);
+  e.count = 0;
+  e.corridor = std::make_shared<Strip>(Strip{{0, 0, 0}, {0, 0, 0}, {.5, .25, 1}});
+  OpticalHistory h(length);
+  ASSERT_TRUE(h.Insert(e));
+  auto row = TraceEvent(e, "insert", 0, h.Find(e.ns, 8));
+  EXPECT_NE(row.find("insert 0 range -1"), std::string::npos);
+  EXPECT_TRUE(row.ends_with(" strip 3 2 0 0 0 1 0.5 0.25 1"));
+}
 TEST(Optical, PartialStripeCannotEstablishIdentity)
 {
   OpticalHistory history(length);

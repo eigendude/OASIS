@@ -8,6 +8,8 @@
 
 #include "optical_input.hpp"
 
+#include "train/optical_trace.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -106,6 +108,29 @@ OpticalInput::~OpticalInput()
   m_wake.notify_one();
   m_thread.join();
 }
+std::deque<std::string> OpticalInput::Diagnostics(bool enabled)
+{
+  std::deque<std::string> rows;
+  std::lock_guard lock(m_mutex);
+  m_trace = enabled;
+  rows.swap(m_notes);
+  return rows;
+}
+void OpticalInput::Note(std::string text)
+{
+  if (m_notes.size() >= 64)
+    m_notes.pop_front();
+  m_notes.push_back(std::move(text));
+}
+void OpticalInput::Reject(const OpticalEvent& e, const char* reason)
+{
+  if (!m_trace)
+    return;
+  std::ostringstream out;
+  out << "drop " << e.ns << ' ' << int(m_source) << ' ' << e.receipt << ' ' << e.decoded << ' '
+      << reason;
+  Note(out.str());
+}
 void OpticalInput::Clear()
 {
   std::lock_guard lock(m_mutex);
@@ -113,6 +138,7 @@ void OpticalInput::Clear()
   m_info.clear();
   m_pose.clear();
   m_complete.clear();
+  m_notes.clear();
   m_pending.clear();
   m_queue.clear();
   m_reset = true;
@@ -136,23 +162,25 @@ std::deque<OpticalEvent> OpticalInput::Drain()
 void OpticalInput::Push(const std_msgs::msg::Header& header, std::function<cv::Mat()> read)
 {
   const int64_t ns = rclcpp::Time(header.stamp).nanoseconds(), now = m_node.now().nanoseconds();
-  if (ns <= 0 || ns > now + 50000000 || now - ns > 3000000000LL)
-    return;
   std::lock_guard lock(m_mutex);
-  // Never feed an old or duplicate access unit to a live decoder
-  if ((m_source == 2 || m_source == 4) && ns <= m_last)
-    return;
-  m_last = ns;
-  if (m_queue.size() >= 8)
-  {
-    m_queue.clear();
-    m_reset = true;
-    RCLCPP_WARN(m_node.get_logger(), "Optical queue overflow %d", m_source);
-  }
   Job job;
   job.event.ns = ns;
   job.event.receipt = now;
   job.event.source = m_source;
+  if (ns <= 0 || ns > now + 50000000 || now - ns > 3000000000LL)
+    return Reject(job.event, "clock");
+  // Never feed an old or duplicate access unit to a live decoder
+  if ((m_source == 2 || m_source == 4) && ns <= m_last)
+    return Reject(job.event, "order");
+  m_last = ns;
+  if (m_queue.size() >= 8)
+  {
+    for (const auto& item : m_queue)
+      Reject(item.event, "overflow");
+    m_queue.clear();
+    m_reset = true;
+    RCLCPP_WARN(m_node.get_logger(), "Optical queue overflow %d", m_source);
+  }
   job.frame = header.frame_id;
   job.read = std::move(read);
   job.generation = m_generation;
@@ -165,6 +193,7 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
   auto cal = m_info.find(ns);
   if (cal == m_info.end())
     return false;
+  job.waiting = "invalid-calibration";
   const auto& info = *cal->second;
   const char* frame = m_source == 1   ? "camera"
                       : m_source == 4 ? "camera_link"
@@ -192,6 +221,7 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
     lens.covariance = cv::Matx<double, 6, 6>(StaticScene(m_scene).station.covariance.data());
     return true;
   }
+  job.waiting = "pose-missing";
   auto it = m_pose.upper_bound(ns);
   if (it == m_pose.begin())
     return false;
@@ -200,6 +230,8 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
   // mount for one color interval plus one lost frame.
   if (ns - it->first > (m_source == 8 ? 135000000 : 0))
     return false;
+  job.waiting = "invalid-pose";
+  job.poseNs = it->first;
   const auto& pose = it->second->pose;
   lens.optical = Transform(pose).inv() * m_scene.world;
   lens.covariance = cv::Matx<double, 6, 6>(pose.covariance.data());
@@ -238,7 +270,13 @@ void OpticalInput::Run()
       job.event.decoded = m_node.now().nanoseconds();
       job.read = {};
       lock.lock();
-      if (!job.pixels.empty() && job.generation == m_generation)
+      if (job.generation != m_generation)
+        continue;
+      if (job.pixels.empty())
+        Reject(job.event, "decode");
+      else if (m_pending.contains(job.event.ns))
+        Reject(job.event, "duplicate");
+      else
         m_pending.emplace(job.event.ns, std::move(job));
     }
     const auto now = m_node.now().nanoseconds();
@@ -246,7 +284,11 @@ void OpticalInput::Run()
     // missing registration block later frames or the other workers.
     while (!m_pending.empty() &&
            (m_pending.size() > 48 || now - m_pending.begin()->first > 3000000000LL))
+    {
+      const auto& pending = m_pending.begin()->second;
+      Reject(pending.event, pending.waiting);
       m_pending.erase(m_pending.begin());
+    }
     Lens lens;
     auto it = std::find_if(m_pending.begin(), m_pending.end(),
                            [&](auto& item) { return Ready(item.second, lens); });
@@ -260,7 +302,9 @@ void OpticalInput::Run()
     m_pending.erase(it);
     job.event.ready = m_node.now().nanoseconds();
     job.event.backlog = m_queue.size() + m_pending.size();
+    const bool tracing = m_trace;
     lock.unlock();
+    bool failed = false;
     try
     {
       if (!announced)
@@ -274,16 +318,25 @@ void OpticalInput::Run()
     }
     catch (const std::exception& ex)
     {
+      failed = true;
       job.event.count = 0;
       RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Optical measure %d: %s",
                            m_source, ex.what());
     }
     job.event.done = m_node.now().nanoseconds();
+    auto row = tracing ? TraceLens(m_scene, job.event, job.poseNs, lens) : std::string{};
     lock.lock();
     if (job.generation == m_generation)
     {
+      if (tracing)
+        Note(std::move(row));
+      if (failed)
+        Reject(job.event, "measurement-error");
       if (m_complete.size() >= 64)
+      {
+        Reject(m_complete.front(), "result-overflow");
         m_complete.pop_front();
+      }
       m_complete.push_back(std::move(job.event));
     }
   }

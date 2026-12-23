@@ -41,6 +41,8 @@ class OpticalInput
     std::function<cv::Mat()> read;
     cv::Mat pixels;
     uint64_t generation{};
+    int64_t poseNs{};
+    const char* waiting{"calibration-missing"};
   };
 
 public:
@@ -52,10 +54,16 @@ public:
   void Pose(Camera::ConstSharedPtr message);
   std::deque<Event> Drain();
   void Clear();
+  // Disabled between drains without subscribers
+  std::deque<std::string> Diagnostics(bool enabled);
 
 private:
   void Push(const std_msgs::msg::Header& header, std::function<cv::Mat()> read);
   void Run();
+  void Note(std::string text);
+  void Reject(const Event& event, const char* reason);
+  bool m_trace{};
+  std::deque<std::string> m_notes;
   bool Ready(Job& job, OASIS::TRAIN::Lens& lens);
   rclcpp::Node& m_node;
   const OASIS::TRAIN::Scene& m_scene;
