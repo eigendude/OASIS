@@ -66,9 +66,30 @@ def main() -> None:
                     sys.stdout.buffer.flush()
             sys.exit(proc.wait(timeout=2))
         finally:
-            proc.stdin.close()
-            if proc.poll() is None:
-                proc.terminate()
+            original: BaseException | None = sys.exception()
+            errors: list[BaseException] = []
+            try:
+                proc.stdin.close()
+            except BaseException as exc:
+                errors.append(exc)
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                        raise
+            except BaseException as exc:
+                errors.append(exc)
+            if errors:
+                if original is None or (
+                    isinstance(original, SystemExit) and not original.code
+                ):
+                    raise BaseExceptionGroup("Console cleanup", errors)
+                for error in errors:
+                    original.add_note(f"Console cleanup: {error!r}")
 
 
 if __name__ == "__main__":

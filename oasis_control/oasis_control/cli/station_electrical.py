@@ -33,6 +33,7 @@ from typing import Any
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import MAX_SECONDS
+from oasis_control.train.failures import Cleanup
 
 
 Row = dict[str, Any]
@@ -148,8 +149,8 @@ def capture(
     def mic() -> None:
         try:
             record(path, duration + 40, block)
-        except Exception as exc:
-            failures.append(str(exc))
+        except BaseException as exc:
+            failures.append(repr(exc))
 
     worker: Thread = Thread(target=mic, daemon=True)
 
@@ -185,9 +186,9 @@ def capture(
             stdout=output,
             stderr=subprocess.STDOUT,
         )
-        tx.close()
-        worker.start()
         try:
+            tx.close()
+            worker.start()
             start: float = time.monotonic()
             earliest: float = start + msg["pre_roll_s"]
             end: float = start + 30
@@ -242,39 +243,71 @@ def capture(
                 state = send(
                     root, {**extra, "action": "renew", "session": sid, "reader": stamp}
                 )
+            if not state.get("zero_ns") or state.get("reason") not in (
+                "completed",
+                "observed",
+            ):
+                raise RuntimeError(
+                    f"Incomplete sequence or unverified withdrawal: {state.get('reason')}"
+                )
         finally:
-            try:
-                if started and not done:
-                    event(
-                        {
-                            "stop": send(root, {"action": "stop", "failed": True}),
-                            "native_ns": native,
-                            "audio_ns": audio,
-                        }
+            cleanup: Cleanup = Cleanup()
+            if started and not done:
+                with cleanup.attempt("withdrawal"):
+                    result: Row = send(
+                        root, {"action": "stop", "failed": True, "session": sid}
                     )
+                    event({"stop": result, "native_ns": native, "audio_ns": audio})
+                with cleanup.attempt("withdrawal evidence"):
                     time.sleep(1.2)
-                    event({"after": send(root, {"action": "status"})})
-            finally:
-                stop.set()
+                    after: Row = send(root, {"action": "status"})
+                    event({"after": after})
+                    if (
+                        after.get("session") != sid
+                        or after.get("pending")
+                        or not after.get("zero_ns")
+                    ):
+                        raise RuntimeError("Withdrawal unverified")
+            stop.set()
+            with cleanup.attempt("native end"):
                 if raw.exists():
                     (raw / "end").touch()
-                worker.join(6)
-                try:
-                    code: int = proc.wait(timeout=8)
-                except subprocess.TimeoutExpired:
+            with cleanup.attempt("microphone drain"):
+                if worker.ident is not None:
+                    worker.join(6)
+            with cleanup.attempt("reader drain"):
+                proc.wait(timeout=8)
+            if proc.returncode is None:
+                with cleanup.attempt("reader termination"):
                     proc.terminate()
-                    code = proc.wait(timeout=5)
+                    proc.wait(timeout=5)
+            if proc.returncode is None:
+                with cleanup.attempt("reader kill"):
+                    proc.kill()
+                    proc.wait(timeout=1)
+            with cleanup.attempt("recording integrity"):
+                if proc.returncode != 0 or worker.is_alive() or failures:
+                    raise RuntimeError(
+                        f"Incomplete recording: reader exit {proc.returncode}, "
+                        f"audio {failures}, closed {not worker.is_alive()}"
+                    )
+            with cleanup.attempt("closure log"):
                 event(
                     {
-                        "reader_exit": code,
+                        "failure": (
+                            repr(cleanup.original)
+                            if cleanup.original is not None
+                            else None
+                        ),
+                        "cleanup": [
+                            [label, repr(exc)] for label, exc in cleanup.errors
+                        ],
+                        "reader_exit": proc.returncode,
                         "audio_error": failures,
                         "closed": not worker.is_alive(),
                     }
                 )
-                if code or worker.is_alive() or failures:
-                    raise RuntimeError("Incomplete recording")
-    if not state.get("zero_ns") or state.get("reason") not in ("completed", "observed"):
-        raise RuntimeError("Incomplete sequence or unverified withdrawal")
+            cleanup.finish()
 
 
 def main() -> None:

@@ -27,6 +27,7 @@ from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train.failures import Cleanup
 
 
 if TYPE_CHECKING:
@@ -171,8 +172,12 @@ class StationService:
         try:
             self.update()
         except BaseException:
-            self.experiment.end("callback exception", True)
-            self.station.release()
+            cleanup: Cleanup = Cleanup()
+            with cleanup.attempt("protect"):
+                self.experiment.end("callback exception", True)
+            with cleanup.attempt("release"):
+                self.station.release()
+            cleanup.finish()
             raise
 
     def update(self) -> None:
@@ -232,8 +237,14 @@ class StationService:
             OverflowError,
             OSError,
         ) as exc:
-            error = str(exc)
-            e.end(error, True)
+            error = str(exc) or repr(exc)
+            cleanup: Cleanup = Cleanup()
+            with cleanup.attempt("protect"):
+                e.end(error, True)
+            cleanup.finish()
+            if cleanup.errors:
+                raise
+            error = " | ".join([error, *getattr(exc, "__notes__", [])])
         if requests:
             reply.update(self.status())
             reply.update(e.result)

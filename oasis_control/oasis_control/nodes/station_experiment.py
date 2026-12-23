@@ -30,6 +30,7 @@ from oasis_control.train.experiment import Evidence
 from oasis_control.train.experiment import Sequence
 from oasis_control.train.experiment import check_branch
 from oasis_control.train.experiment import preview
+from oasis_control.train.failures import Cleanup
 from oasis_control.train.timing import counters
 from oasis_drivers.audio.drain import Drain
 
@@ -274,7 +275,8 @@ class Experiment:
         if action == "stop":
             self.generation += 1
             if msg.get("failed"):
-                self.end("capture client failure", True)
+                if msg.get("session", self.session) == self.session:
+                    self.end("capture client failure", True)
             else:
                 self.end("operator cancellation")
         elif action == "preview":
@@ -461,8 +463,12 @@ class Experiment:
         try:
             self.trace.offer(receipt)
         except BaseException:
-            self.end("journal failure", True)
-            self.close()
+            cleanup: Cleanup = Cleanup()
+            with cleanup.attempt("protect"):
+                self.end("journal failure", True)
+            with cleanup.attempt("journal close"):
+                self.close()
+            cleanup.finish()
             raise
         if self.stopped and now >= self.until:
             self.close()
