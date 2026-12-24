@@ -95,7 +95,7 @@ def measure(
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pid", type=int, help="PID of avfoundation_camera")
-    parser.add_argument("--namespace", default="/oasis/macbook")
+    parser.add_argument("--namespace", default="/oasis/desk")
     parser.add_argument("--seconds", type=float, default=15)
     args: argparse.Namespace = parser.parse_args()
     if args.seconds <= 0:
