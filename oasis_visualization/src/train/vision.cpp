@@ -9,6 +9,7 @@
 #include "vision.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numeric>
 
@@ -195,6 +196,8 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
   {
     double upper = 0, lower = 0, stripe = 0, outside = 0, ends = 0;
     int supported = 0;
+    std::array<double, 12> yellowPanel{};
+    double yellowEnds = 0;
     // On a resolved near wall each probe spans at least eight pixels.
     // Under green illumination, demand strong contrast across most of
     // the wall and dark surroundings on both sides of the panel.
@@ -215,7 +218,7 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
         lo = left + (right - left) * f;
         hi = upL + (upR - upL) * f;
       }
-      double color[9], light[9];
+      double color[9], light[9], yellow[9];
       int green = 0;
       int j = 0;
       for (int z : {56, 68, 74, 79, 83, 87, 93, 108, 144})
@@ -237,14 +240,15 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
         if (near && g > 36 && g > 1.6 * blue && g > 1.3 * r && r > 3)
           ++green;
         light[j] = g;
-        color[j] =
-            Unit((gain * (std::min(r, g) - blue) - 6) / 27) * Unit((gain * (r - .43 * g) + 9) / 18);
+        yellow[j] = std::min(r, g) - blue;
+        color[j] = Unit((gain * yellow[j] - 6) / 27) * Unit((gain * (r - .43 * g) + 9) / 18);
         ++j;
       }
       double top = .5 * (color[6] + color[7]);
       if (i < 0 || i == 12)
       {
         ends += top;
+        yellowEnds = std::max(yellowEnds, .5 * (yellow[6] + yellow[7]));
         exterior += light[7];
         continue;
       }
@@ -260,7 +264,16 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
       stripe += edge;
       outside += color[8];
       if (edge > 4 && top > .35 && bottom > .15)
+      {
         supported++;
+        if (edge > 12)
+        {
+          const double wall =
+              std::min(.5 * (yellow[6] + yellow[7]), (yellow[0] + yellow[1] + yellow[2]) / 3);
+          if (wall - yellow[8] >= 27)
+            yellowPanel[i] = wall;
+        }
+      }
       // Exact upper bound with the unvisited columns. Never prune a
       // possible measurement based on a prior track estimate.
       const int remaining = 11 - i;
@@ -276,6 +289,17 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
       return {};
     double score = (.6 * upper + .4 * lower - .34 * outside) / 12 + .24 * Unit(stripe / (12 * 38)) -
                    .18 * ends;
+    // Warm room light can saturate the normalized color score on the
+    // background. On a resolved wall, require a full color ramp (27 levels)
+    // above both ends and the roof, plus a strong band in 9 of 12 columns.
+    if (ends > 1.25 && width >= 36)
+    {
+      const auto columns = std::count_if(yellowPanel.begin(), yellowPanel.end(),
+                                         [&](double y) { return y - yellowEnds >= 27; });
+      if (columns >= 9)
+        return {s, width > 65 ? .013 : .032, .66 + .016 * columns - .01 * std::abs(dy), 0.,
+                columns / 12.};
+    }
     // A stripe with yellow extending past both ends is not a bounded body
     if (score < (lens.fisheye ? .59 : .62) || ends > 1.25)
       return {};
@@ -467,7 +491,7 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bo
         // Steep views of the far straight have large shared survey
         // leverage even on a wide, fully resolved stripe. Preserve it.
         if (p.shared < .36 &&
-            (p.shared < .18 || (e.source == 2 && p.score > .84 && p.support >= .58)))
+            (p.shared < .18 || (!station && !depth && p.score > .84 && p.support >= 8. / 12.)))
           e.peaks[e.count++] = p;
       }
     }

@@ -36,6 +36,7 @@ find_package(apriltag REQUIRED)
 find_package(apriltag_msgs REQUIRED)
 find_package(image_transport REQUIRED)
 find_package(oasis_msgs REQUIRED)
+find_package(message_filters REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
@@ -78,7 +79,7 @@ add_library(world_camera_component SHARED
   src/nodes/world_camera.cpp
 )
 target_link_libraries(world_camera_component PRIVATE
-  train_scene rclcpp_components::component ${apriltag_msgs_TARGETS}
+  train_scene rclcpp_components::component ${apriltag_msgs_TARGETS} message_filters::message_filters
   ${sensor_msgs_TARGETS} ${std_msgs_TARGETS}
 )
 rclcpp_components_register_nodes(world_camera_component
