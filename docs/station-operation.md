@@ -100,6 +100,16 @@ cancellation of the unsubmitted ID. Never remove an unresolved claim.
 The Mac supplies no renewals. Stop, park and status remain independent.
 Use DualSense B for emergencies. Chat delivery has no latency guarantee.
 
+### Existing ambient light
+
+Add `--ambient` to both `train.sh preview-drive` and `train.sh drive`
+to leave room lighting untouched. The operation key carries the suffix
+`-ambient` and the drive digest binds the choice through owner admission.
+The resident starts no light helper and records `aux.result=not_requested`.
+This says nothing about actual illumination. Verify room state separately.
+Default drives and ordinary laps retain their existing Aux policies.
+The session bound, approach, passage checks and withdrawal are unchanged.
+
 ### Motor 01 cruise installation
 
 The signed A4 minus A3 calibration in `train/cruise.py` is the rounded

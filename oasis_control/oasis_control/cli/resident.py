@@ -146,6 +146,11 @@ def confirm(peer: socket.socket, proposal: Row) -> None:
 @contextmanager
 def lighting(record: Row) -> Iterator[Callable[[], None]]:
     """The Station helper releases its own interval on EOF or timeout."""
+    if record.get("drive", {}).get("ambient") is True:
+        # No helper, hold or restoration. Room state is independently observed
+        record["aux"] = {"result": "not_requested"}
+        yield lambda: None
+        return
     # Keep the existing setup/cleanup margin within the helper's one-hour bound.
     hold: int = record.get("max_s", 420) + AUX_MARGIN
     command: list[str] = [

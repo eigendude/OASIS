@@ -122,6 +122,14 @@ def reconcile(root: Path, ticket: Row, state: Row) -> None:
         "accepted_ns",
         "supervision",
     )
+    aux: Row = ticket["aux"]
+    if route["drive"].get("ambient"):
+        resolved: bool = aux == {"result": "not_requested"}
+    else:
+        resolved = (
+            aux["result"] in ("already_on", "restored_off", "state_changed")
+            and aux["exit_code"] == 0
+        )
     if (
         ticket["outcome"] != "failed"
         or ticket["operation_outcome"] != "failed"
@@ -129,9 +137,7 @@ def reconcile(root: Path, ticket: Row, state: Row) -> None:
         or ticket["notes"]
         or ticket["evidence"] != str(owner)
         or ticket["supervision"] != "dualsense"
-        or ticket["aux"]["result"]
-        not in ("already_on", "restored_off", "state_changed")
-        or ticket["aux"]["exit_code"] != 0
+        or not resolved
         or any(booking[k] != ticket[k] for k in keys)
         or booking["capture"] != str(root)
         or booking["recording"] != "operational"

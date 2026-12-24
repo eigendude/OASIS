@@ -636,6 +636,11 @@ def main() -> None:
         speed = sub.add_mutually_exclusive_group()
         speed.add_argument("--pwm", type=int)
         speed.add_argument("--voltage", type=float)
+        sub.add_argument(
+            "--ambient",
+            action="store_true",
+            help="Use existing light without requesting Aux",
+        )
         goal = sub.add_mutually_exclusive_group()
         goal.add_argument("--seconds", type=int)
         goal.add_argument("--laps", type=int)
@@ -660,7 +665,9 @@ def main() -> None:
     if a.action in ("drive", "preview-drive"):
         from oasis_control.cli.resident import submit
 
-        key_drive: str = cruise.select(root, a.pwm, a.voltage, a.seconds, a.laps)
+        key_drive: str = cruise.select(
+            root, a.pwm, a.voltage, a.seconds, a.laps, ambient=a.ambient
+        )
         route: Row = cruise.itinerary(root, key_drive)
         if a.action == "preview-drive":
             preview_result: Row = {

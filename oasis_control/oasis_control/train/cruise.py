@@ -20,6 +20,14 @@ from oasis_control.train.experiment import MAX_DRIVE_SECONDS
 from oasis_control.train.operation import check_files
 
 
+def readonly(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o222:
+        raise ValueError(f"Missing or writable installation file {path.name}")
+    return path.read_bytes()
+
+
+AMBIENT_SUFFIX: str = "-ambient"
+
 # Signed A4 minus A3, median of loaded flying interval means in volts.
 # Motor 01 yellow dual feeder. See station-operation.md for limits.
 VOLTS: dict[int, float] = {102: 4.749, 106: 4.945, 110: 5.140, 114: 5.335, 118: 5.530}
@@ -27,12 +35,6 @@ VOLTS: dict[int, float] = {102: 4.749, 106: 4.945, 110: 5.140, 114: 5.335, 118: 
 CEILING: dict[int, float] = {102: 4.9, 106: 5.1, 110: 5.3, 114: 5.5, 118: 5.7}
 # Provenance and compatibility with optional restrictions from older installs
 TEMPLATE: str = "fd6b46b340d6a4c94634b52799b2a0ff69445cc232ea46650ca17660d62227f4"
-
-
-def readonly(path: Path) -> bytes:
-    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o222:
-        raise ValueError(f"Missing or writable installation file {path.name}")
-    return path.read_bytes()
 
 
 # On-host balance at 2H.7 closure plus the permanent debits then on file.
@@ -134,6 +136,8 @@ def select(
     voltage: float | None,
     seconds: int | None,
     laps: int | None,
+    *,
+    ambient: bool = False,
 ) -> str:
     choices: list[int] = limits(root)["pwm"]
     if voltage is not None:
@@ -157,22 +161,24 @@ def select(
         for x in (seconds, laps)
     ):
         raise ValueError("Invalid cruise duration or lap count")
-    return f"drive-{pwm}-{seconds or 0}-{laps or 0}"
+    suffix: str = AMBIENT_SUFFIX if ambient else ""
+    return f"drive-{pwm}-{seconds or 0}-{laps or 0}{suffix}"
 
 
 def itinerary(root: Path, key: str) -> Row:
     """Station and worker independently reconstruct the same cruise controls."""
     match: re.Match[str] | None = re.fullmatch(
-        r"drive-(\d{3})-(\d{1,4})-(\d{1,3})", key
+        r"drive-(\d{3})-(\d{1,4})-(\d{1,3})", key.removesuffix(AMBIENT_SUFFIX)
     )
     if not match:
         raise ValueError("Invalid drive key")
     pwm, seconds, laps = map(int, match.groups())
+    suffix: str = AMBIENT_SUFFIX if key.endswith(AMBIENT_SUFFIX) else ""
     q: Row = limits(root)
     if (
         pwm not in q["pwm"]
         or (seconds and laps)
-        or f"drive-{pwm}-{seconds}-{laps}" != key
+        or f"drive-{pwm}-{seconds}-{laps}{suffix}" != key
     ):
         raise ValueError("Noncanonical drive key")
     request: Row = deepcopy(PROFILE)
@@ -229,6 +235,9 @@ def itinerary(root: Path, key: str) -> Row:
             "endurance": q["endurance"],
         },
     )
+    # Keep existing operation keys and digests valid for interrupted bookings
+    if suffix:
+        request["drive"]["ambient"] = True
     request["stops"]["rail_v"] = CEILING[pwm]
     return request
 

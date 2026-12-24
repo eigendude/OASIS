@@ -68,6 +68,30 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+def test_ambient(installation: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key: str = cruise.select(installation, None, 5.5, 150, None, ambient=True)
+    assert key == "drive-118-150-0-ambient"
+    normal: Row = cruise.itinerary(installation, "drive-118-150-0")
+    route: Row = cruise.itinerary(installation, key)
+    assert cruise.digest(route) != cruise.digest(normal)
+    assert route == dict(
+        normal, operation=key, drive=dict(normal["drive"], ambient=True)
+    )
+    assert not preview(route, EQUIPMENT)["issues"]
+    forbidden: Mock = Mock(side_effect=AssertionError("Unexpected Aux command"))
+    monkeypatch.setattr(resident.subprocess, "Popen", forbidden)
+    record: Row = {"drive": route["drive"]}
+    with pytest.raises(RuntimeError, match="withdraw"):
+        with resident.lighting(record) as check:
+            check()
+            raise RuntimeError("withdraw")
+    forbidden.assert_not_called()
+    assert record["aux"] == {"result": "not_requested"} and "aux_off" not in record
+    for invalid in (key + "-ambient", key + "-other", "drive-118-0150-0-ambient"):
+        with pytest.raises(ValueError):
+            cruise.itinerary(installation, invalid)
+
+
 def test_calibration(installation: Path) -> None:
     key: str = cruise.select(installation, None, 5.5, None, None)
     assert key == "drive-118-0-0"
@@ -435,14 +459,26 @@ def test_owner(installation: Path, cause: str) -> None:
         )
 
 
-def test_console(installation: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("ambient", [False, True])
+def test_console(
+    installation: Path, monkeypatch: pytest.MonkeyPatch, ambient: bool
+) -> None:
     monkeypatch.setenv("HOME", str(installation.parent))
     monkeypatch.setenv("OASIS_STATION_DIR", str(installation))
     monkeypatch.setattr(attend, "__file__", str(installation / "attend.py"))
     (installation / "train-tools").mkdir()
     (installation / "train-tools/fleet.py").touch()
     monkeypatch.setattr(
-        sys, "argv", ["train", "drive", "--voltage", "5.5", "--attended"]
+        sys,
+        "argv",
+        [
+            "train",
+            "drive",
+            "--voltage",
+            "5.5",
+            "--attended",
+            *(["--ambient"] if ambient else []),
+        ],
     )
     monitor: Mock = Mock()
     submit: Mock = Mock()
@@ -489,7 +525,9 @@ def test_console(installation: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert path.is_file() and remote[remote.index("--train-owner") + 1] == identifier
     monkeypatch.setattr(sys, "argv", remote[remote.index(".local/bin/train") :])
     train.main()
-    submit.assert_called_once_with(installation, "drive-118-0-0", identifier)
+    submit.assert_called_once_with(
+        installation, "drive-118-0-0" + ("-ambient" if ambient else ""), identifier
+    )
     with pytest.raises(SystemExit):
         attend.main()
 
@@ -768,6 +806,8 @@ def test_resident_renewal_limit(installation: Path, index: int) -> None:
     "case",
     [
         "current",
+        "ambient",
+        "ambient mismatch",
         "B",
         "overflow",
         "wrong firmware",
@@ -796,7 +836,7 @@ def test_protected_booking(
     """Exercise acceptance, the real failure files, closure and duplicate requests."""
     root: Path = installation
     (root / "cruise.json").unlink()
-    key: str = "drive-118-0-0"
+    key: str = "drive-118-0-0" + ("-ambient" if case.startswith("ambient") else "")
     claim: Path = root.parent / "train-fleet/train.json"
     claim.parent.mkdir()
     claim.write_text(json.dumps({"host": "station", "request": "test"}))
@@ -943,7 +983,8 @@ def test_protected_booking(
     monkeypatch.setattr(train, "prepare", lambda *a, **kw: initial)
     monkeypatch.setattr(train, "send", run)
     monkeypatch.setattr(resident, "send", status)
-    monkeypatch.setattr(resident, "lighting", hold)
+    if case != "ambient":
+        monkeypatch.setattr(resident, "lighting", hold)
     monkeypatch.setattr(resident, "confirm", lambda *a: None)
     request: Row = {
         "resident": "test",
@@ -961,7 +1002,7 @@ def test_protected_booking(
     assert result["closed_ns"] and (not ticket.current.exists())
     assert (root / "estop").exists()
     saved: Path = root / str(result["session"]) / "reservation.interrupted.json"
-    if case in ("current", "B"):
+    if case in ("current", "B", "ambient"):
         assert result["booking"] == "archived", result.get("booking_error")
         assert saved.read_bytes() == starts[0] and (not pending.exists())
         assert cruise.balance(root) == cruise.BOOKING_LIMIT - 3421
