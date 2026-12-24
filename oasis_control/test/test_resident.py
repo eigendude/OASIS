@@ -498,3 +498,86 @@ def test_independent_light_result(
     else:
         assert result["failure"] == repr(ValueError(route))
     assert bool(result.get("withdrawn")) == (route != "reject")
+
+
+@pytest.mark.parametrize(
+    "codes,expected,retained",
+    [
+        ([0], 1, False),
+        ([75, 0], 1, False),
+        ([75, 75, 0], 1, False),
+        ([75, 75, 75], 75, True),
+        ([1], 1, True),
+        ([75, 255], 255, True),
+    ],
+)
+def test_drive_close(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    codes: list[int],
+    expected: int,
+    retained: bool,
+) -> None:
+    """A busy release after a trip can only repeat closure of this ID."""
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    identifier, path = attend.identify(["drive", "--voltage", "5.5", "--attended"])
+    record: Row = {
+        "resident": identifier,
+        "closed_ns": 50,
+        "outcome": "failed",
+        "withdrawn": True,
+        "booking": "archived",
+        "owner": {
+            "protected": True,
+            "estop": True,
+            "reason": "Progress or exposure deadline",
+            "lap_count": 6,
+        },
+    }
+    command: list[str] = [
+        sys.executable,
+        "-IBS",
+        "-c",
+        f"print({json.dumps(record)!r}); raise SystemExit(1)",
+    ]
+    result: Mock = Mock(
+        side_effect=[
+            subprocess.CalledProcessError(code, "close") if code else None
+            for code in codes
+        ]
+    )
+    monkeypatch.setattr(attend, "coordinate", result)
+    monkeypatch.setattr(attend.time, "sleep", Mock())
+    with pytest.raises(SystemExit) as exit_status:
+        attend.monitor(command, identifier, path)
+    assert exit_status.value.code == expected
+    assert [c.args for c in result.call_args_list] == [("close", identifier)] * len(
+        codes
+    )
+    assert path.exists() == retained
+    output = capsys.readouterr()
+    assert json.loads(output.out) == record
+    assert "Progress or exposure deadline" in output.err
+    assert "6 laps" in output.err and "E-stop" in output.err
+    assert ("train.sh attach" in output.err) == retained
+
+
+def test_close_changed_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    identifier, path = attend.identify(["drive", "--pwm", "118", "--attended"])
+
+    def conflict(action: str, key: str) -> None:
+        path.write_text(json.dumps({"key": "other", "args": ["drive"]}))
+        raise subprocess.CalledProcessError(75, "close")
+
+    coordinator: Mock = Mock(side_effect=conflict)
+    monkeypatch.setattr(attend, "coordinate", coordinator)
+    monkeypatch.setattr(attend.time, "sleep", Mock())
+    attend.finish_request(path, identifier)
+    coordinator.assert_called_once_with("close", identifier)
+    assert json.loads(path.read_bytes())["key"] == "other"

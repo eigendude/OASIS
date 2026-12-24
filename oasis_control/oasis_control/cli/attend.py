@@ -87,6 +87,40 @@ def coordinate(action: str, identifier: str) -> None:
     )
 
 
+def finish_request(path: Path, identifier: str) -> None:
+    """Resolve only a matching closed ticket. Never resubmit a drive."""
+    # Two short delays allow transient maintenance lock contention to pass.
+    # Station rechecks the ticket and idle zero on each closure request.
+    for delay in (0, 1, 2):
+        if delay:
+            time.sleep(delay)
+        try:
+            pending = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            return
+        if pending["key"] != identifier:
+            return
+        if pending["args"][0] == "drive":
+            try:
+                coordinate("close", identifier)
+            except subprocess.CalledProcessError as conflict:
+                if conflict.returncode == 75 and delay < 2:
+                    print(
+                        "Fleet busy. Retrying release only.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    continue
+                print(
+                    f"Fleet release unconfirmed for {identifier}. Use train.sh attach.",
+                    file=sys.stderr,
+                )
+                raise SystemExit(conflict.returncode) from None
+        if path.exists() and json.loads(path.read_bytes())["key"] == identifier:
+            path.unlink()
+        return
+
+
 def monitor(
     command: list[str],
     identifier: str,
@@ -121,18 +155,28 @@ def monitor(
                 proc.stdin.flush()
             if "closed_ns" in record:
                 terminal = True
+                owner = record.get("owner", {})
+                if owner.get("protected"):
+                    count = owner.get("lap_count")
+                    laps = (
+                        f" after {count} lap{'s' if count != 1 else ''}"
+                        if type(count) is int
+                        else ""
+                    )
+                    reason = owner.get("reason") or "unspecified"
+                    latch = (
+                        " E-stop latched at withdrawal." if owner.get("estop") else ""
+                    )
+                    print(
+                        f"Protective stop{laps}. {reason}.{latch}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
         code: int = proc.wait()
-        if (
-            terminal
-            and path
-            and path.exists()
-            and json.loads(path.read_bytes())["key"] == identifier
-        ):
-            if json.loads(path.read_bytes())["args"][0] == "drive":
-                coordinate("close", identifier)
-            path.unlink()
+        if terminal and path:
+            finish_request(path, identifier)
         if not terminal:
-            raise RuntimeError(f"Outcome unconfirmed. Use train attach {identifier}")
+            raise RuntimeError(f"Outcome unconfirmed. Use train.sh attach {identifier}")
         raise SystemExit(code)
 
 

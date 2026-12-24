@@ -89,7 +89,12 @@ terminal closure. Install with
 The optional second directory supplies the matching fleet coordinator
 and marker reference. With no coordinator only the older operations and
 passive preview are available. A lost monitor leaves the reservation,
-claim and original ID intact. Use `train.sh attach` for that ID. A partial
+claim and original ID intact. Use `train.sh attach` for that ID.
+After a terminal result the Mac reports the protective stop separately
+from fleet release. On a busy lock (exit 75), it retries closure of the
+same ID twice, after one and two seconds. Each attempt verifies Station
+closure again. It never launches motion. If release remains unconfirmed,
+the console retains the ID for `train.sh attach`. A partial
 claim before submission requires coordinator inspection and verified
 cancellation of the unsubmitted ID. Never remove an unresolved claim.
 The Mac supplies no renewals. Stop, park and status remain independent.
