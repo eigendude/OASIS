@@ -20,6 +20,9 @@ from pathlib import Path
 
 from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
+from oasis_control.train import booking
+from oasis_control.train import cruise
+from oasis_control.train.experiment import AUX_MARGIN
 from oasis_control.train.failures import Cleanup
 
 
@@ -143,7 +146,8 @@ def confirm(peer: socket.socket, proposal: Row) -> None:
 @contextmanager
 def lighting(record: Row) -> Iterator[Callable[[], None]]:
     """The Station helper releases its own interval on EOF or timeout."""
-    # Maximum route 420 s plus setup, rest verification and cleanup
+    # Keep the existing setup/cleanup margin within the helper's one-hour bound.
+    hold: int = record.get("max_s", 420) + AUX_MARGIN
     command: list[str] = [
         sys.executable,
         "-sBP",
@@ -151,7 +155,7 @@ def lighting(record: Row) -> Iterator[Callable[[], None]]:
         "hold",
         "--station",
         "--seconds",
-        "600",
+        str(hold),
     ]
     status: Row = {"result": "unverified"}
     record["aux"] = status
@@ -171,10 +175,16 @@ def lighting(record: Row) -> Iterator[Callable[[], None]]:
     try:
         limit: float = time.monotonic() + 90
         buffer: bytes = b""
-        while b"Aux ready (turned on). Enter to release\n" not in buffer:
-            if b"Aux ready (already on)" in buffer:
+        while (
+            b"Aux ready (turned on). Enter to release" not in buffer.split(b"\n")[:-1]
+        ):
+            if b"Aux ready (already on). Enter to release" in buffer.split(b"\n")[:-1]:
                 status["result"] = "already_on"
-                raise RuntimeError("Aux already owned")
+                if not record.get("drive"):
+                    raise RuntimeError("Aux already owned")
+                # The helper holds its exclusive lock but owns no transition.
+                # Require normal origin, camera and liveness checks throughout.
+                break
             check()
             wait: float = limit - time.monotonic()
             if (
@@ -207,7 +217,11 @@ def lighting(record: Row) -> Iterator[Callable[[], None]]:
                 exit_code=proc.returncode,
                 detail=(buffer + out)[-512:].decode(errors="replace"),
             )
-            if proc.returncode == 0 and b"Aux restored off" in lines:
+            if status["result"] == "already_on":
+                if proc.returncode != 0 or b"Aux restored off" in lines:
+                    status["result"] = "unverified"
+                    raise RuntimeError("Unexpected exit from passive Aux hold")
+            elif proc.returncode == 0 and b"Aux restored off" in lines:
                 status["result"] = "restored_off"
                 record["aux_off"] = True
             elif proc.returncode == 0 and any(
@@ -240,8 +254,12 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
         ):
             raise RuntimeError("Stale or unauthorized request")
         key: str = ticket.key
-        if not re.fullmatch(r"laps?(-[0-9]+){0,2}", key):
-            raise ValueError("Resident mode accepts ordinary laps only")
+        if key.startswith("drive-"):
+            cruise.guard(root, ticket.identifier)
+            route: Row = cruise.itinerary(root, key)
+            record.update(drive=route["drive"], max_s=route["seconds"])
+        elif not re.fullmatch(r"laps?(-[0-9]+){0,2}", key):
+            raise ValueError("Unsupported resident operation")
         digest: str = lookup(root, key)
         initial: Row = send(root, {"action": "status"})
         if (
@@ -260,6 +278,10 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                 raise RuntimeError("Admission superseded")
 
             record["stop_path"] = state["stop_path"]
+            if "drive" in record:
+                record.update(
+                    generation=state["generation"], max_s=state["plan"]["seconds"]
+                )
 
             def commit(reservation: Row) -> None:
                 confirm(
@@ -311,6 +333,7 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                                 "estop",
                                 "journal_error",
                                 "laps",
+                                "lap_count",
                                 "failure_kind",
                             )
                         }
@@ -327,6 +350,17 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
             failure=repr(error),
             notes=getattr(error, "__notes__", []),
         )
+        if record.get("drive") and record["operation_outcome"] == "failed":
+            # Never reconcile on a preview, a duplicate ID or worker recovery
+            try:
+                if not record.get("withdrawn") or not record["owner"]["protected"]:
+                    raise ValueError("No verified protective withdrawal")
+                terminal: Row = send(root, {"action": "status"})
+                withdrawn(terminal, record["session"], time.time_ns())
+                booking.reconcile(root, record, terminal)
+                record["booking"] = "archived"
+            except Exception as problem:
+                record.update(booking="unresolved", booking_error=repr(problem))
     finally:
         ticket.finish(record)
     if peer.fileno() >= 0:
@@ -381,7 +415,13 @@ def query(root: Path, identifier: str | None) -> Row:
                     "pwm",
                     "programmed",
                     "laps",
+                    "lap_count",
+                    "elapsed_s",
+                    "volts",
+                    "speed_m_s",
+                    "fault",
                     "remaining_s",
+                    "cruise_deadline",
                     "stop_channel",
                     "protected",
                     "estop",
@@ -400,7 +440,7 @@ def query(root: Path, identifier: str | None) -> Row:
 
 def follow(root: Path, identifier: str | None) -> None:
     """Passive monitoring, independent of the service and hardware lease."""
-    end: float = time.monotonic() + 640
+    end: float = time.monotonic() + cruise.MAX_DRIVE_SECONDS + 220
     previous: object = None
     while time.monotonic() < end:
         result: Row = query(root, identifier)

@@ -30,6 +30,8 @@ from pathlib import Path
 from oasis_control.cli.station_electrical import capture
 from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
+from oasis_control.train import booking
+from oasis_control.train import cruise
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import ZERO
@@ -115,11 +117,15 @@ def select_route(action: str, count: int, pwm: int | None) -> str:
 
 
 def lookup(root: Path, key: str) -> str:
+    if os.path.lexists(root / "operation.pending"):
+        raise RuntimeError("Review previous operation and archive before another start")
+    if key.startswith("drive-"):
+        request: Row = cruise.itinerary(root, key)
+        cruise.exposure(root, request)
+        return cruise.digest(request)
     index: Path = Path(os.environ["OASIS_TRAIN_ROUTES"])
     if index.is_symlink() or index.stat().st_mode & 0o222:
         raise ValueError("Expected read-only route manifest")
-    if os.path.lexists(root / "operation.pending"):
-        raise RuntimeError("Review previous operation and archive before another start")
     digest: str = json.loads(index.read_bytes()).get(key, "")
     if not digest:
         raise ValueError(f"No reviewed route for {key}")
@@ -129,6 +135,8 @@ def lookup(root: Path, key: str) -> str:
 def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
     digest: str = lookup(root, key)
     preview: Row = {"action": "preview", "digest": digest}
+    if key.startswith("drive-"):
+        preview["drive"] = key
     if resident:
         preview["resident_preview"] = True
     s: Row = send(root, preview)
@@ -146,7 +154,7 @@ def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
         or s.get("sources_ready") is not True
         or not live(s, time.time_ns())
         or not supported(s["view"]["ns"], time.time_ns(), r["policy"])
-        or s["view"].get("rear_m") is None
+        or (not r.get("drive") and s["view"].get("rear_m") is None)
     ):
         raise RuntimeError(
             f"Unavailable owner, route or origin {plan['issues']}, "
@@ -155,10 +163,24 @@ def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
             f"sources={s.get('sources_ready')}, observer={s['observer']}, "
             f"camera_age={s['camera_age']}, rear_m={s['view'].get('rear_m')}"
         )
-    number(s["view"]["rear_m"])
+    if r.get("drive"):
+        departure_view(s["view"], r["policy"])
+    else:
+        number(s["view"]["rear_m"])
     check_files(root, r)
     Operation(r)
     return s
+
+
+def departure_view(view: Row, policy: Row) -> str:
+    """Describe the current observation. Reassess at the resident zero hold."""
+    clear: object = view.get("clear")
+    if type(clear) is not bool or (clear and view.get("rear_m") is not None):
+        raise ValueError("Invalid departure observation")
+    if view.get("rear_m") is None:
+        return "clear" if clear else "occupied"
+    position: float = number(view["rear_m"]) * 1000
+    return "exit" if position < policy["origin_mm"][0] else "visible"
 
 
 def number(value: object) -> float:
@@ -341,6 +363,18 @@ def operate(
             if not received["pending"]:
                 complete = True
                 if (
+                    "drive" in msg
+                    and received.get("reason")
+                    in ("operator cancellation", "cruise expired")
+                    and not received.get("journal_error")
+                    and not received.get("protected")
+                    and not received.get("withdrawal_error")
+                    and not received.get("estop")
+                ):
+                    withdrawn(received, sid, time.time_ns())
+                    drive.stopped = received["reason"]
+                    return
+                if (
                     received.get("reason") != "completed"
                     or not received.get("zero_ns")
                     or received.get("journal_error")
@@ -460,6 +494,12 @@ def execute(
         "clear": plan["topology"],
         "pre_roll_s": 10 if rich else 0,
     }
+    if "drive" in request:
+        if resident is None:
+            raise ValueError("Resident operation required")
+        cruise.exposure(root, request)
+        cruise.guard(root, resident["resident"])
+        msg["drive"] = request["operation"]
     pulse: Attendance | None = None
     if resident is None:
         msg["foreground"] = True
@@ -527,17 +567,29 @@ def execute(
             ):
                 raise TimeoutError("Expired local launch")
             operate(root, msg, drive, pulse, local)
-        if not drive.terminal or drive.index != len(drive.legs):
+        if drive.stopped:
+            result: Row = {
+                "session": msg["session"],
+                "stopped": drive.stopped,
+                "timed_laps": drive.laps,
+                "parked_mm": None,
+            }
+            files.remove("park.json")
+            files.append("closure.json")
+            (owner / "closure.json").write_text(
+                json.dumps(dict(result, failure=None, errors=[]))
+            )
+        elif not drive.terminal or drive.index != len(drive.legs):
             raise RuntimeError("No automatic return")
     finally:
         closure: Cleanup = Cleanup()
-        if drive.terminal and drive.index == len(drive.legs):
+        if not drive.stopped and drive.terminal and drive.index == len(drive.legs):
             with closure.attempt("terminal verification"):
-                result: Row = {
+                result = {
                     "session": msg["session"],
                     "timed_laps": (
                         drive.laps
-                        if any(l["kind"] == "flying" for l in drive.legs)
+                        if any(l["kind"] in ("flying", "cruise") for l in drive.legs)
                         else 0
                     ),
                     "parked_mm": verify(root, request["policy"], msg["session"]),
@@ -569,19 +621,7 @@ def execute(
                     )
                 )
         closure.finish()
-    # Keep the reservation visible until its terminal evidence is durable
-    for name in files:
-        with (owner / name).open("rb") as stream:
-            os.fsync(stream.fileno())
-    os.link(pending, owner / "reservation.json")
-    for directory in (owner, root):
-        descriptor: int = os.open(directory, os.O_RDONLY)
-        try:
-            if directory == root:
-                pending.unlink()
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+    booking.archive(owner, files)
     return result
 
 
@@ -591,6 +631,17 @@ def main() -> None:
     subs.add_parser("last", allow_abbrev=False)
     monitor = subs.add_parser("attach", allow_abbrev=False)
     monitor.add_argument("identifier", nargs="?")
+    for action in ("drive", "preview-drive"):
+        sub = subs.add_parser(action, allow_abbrev=False)
+        speed = sub.add_mutually_exclusive_group()
+        speed.add_argument("--pwm", type=int)
+        speed.add_argument("--voltage", type=float)
+        goal = sub.add_mutually_exclusive_group()
+        goal.add_argument("--seconds", type=int)
+        goal.add_argument("--laps", type=int)
+        if action == "drive":
+            sub.add_argument("--attended", action="store_true", required=True)
+            sub.add_argument("--resident", action="append", required=True)
     for action in ("status", "prepare", "lap", "laps", "park", "stop", "observe"):
         sub = subs.add_parser(action, allow_abbrev=False)
         if action in ("laps", "observe"):
@@ -606,6 +657,66 @@ def main() -> None:
             sub.add_argument("--attended", action="store_true", required=True)
     a: argparse.Namespace = parser.parse_args()
     root: Path = Path(os.environ["OASIS_STATION_DIR"])
+    if a.action in ("drive", "preview-drive"):
+        from oasis_control.cli.resident import submit
+
+        key_drive: str = cruise.select(root, a.pwm, a.voltage, a.seconds, a.laps)
+        route: Row = cruise.itinerary(root, key_drive)
+        if a.action == "preview-drive":
+            preview_result: Row = {
+                **route["drive"],
+                "route": route["route"],
+                "operation": key_drive,
+                "ready": False,
+            }
+            try:
+                checked: Row = send(
+                    root,
+                    {
+                        "action": "preview",
+                        "drive": key_drive,
+                        "digest": cruise.digest(route),
+                        "resident_preview": True,
+                    },
+                )
+                idle(checked, None, time.time_ns())
+                checked_plan: Row = checked["plan"]
+                if (
+                    checked_plan["request"] != route
+                    or checked_plan["digest"] != cruise.digest(route)
+                    or not checked["resident_available"]
+                    or not checked.get("stop_path")
+                    or not checked["sources_ready"]
+                    or not live(checked, time.time_ns())
+                    or not supported(
+                        checked["view"]["ns"], time.time_ns(), route["policy"]
+                    )
+                ):
+                    raise RuntimeError("Cruise preview unavailable")
+                Operation(route)
+                preview_result.update(
+                    stop_path=checked["stop_path"],
+                    generation=checked["generation"],
+                    digest=checked_plan["digest"],
+                    issues=checked_plan["issues"],
+                    rear_m=checked["view"].get("rear_m"),
+                )
+                preview_result["remaining_exposure_s"] = cruise.balance(root)
+                cruise.exposure(root, route)
+                if checked_plan["issues"]:
+                    raise ValueError("Review Station admission issues")
+                preview_result["departure_view"] = departure_view(
+                    checked["view"], route["policy"]
+                )
+                preview_result.update(ready=True, max_s=route["seconds"])
+            except (RuntimeError, ValueError, OSError, KeyError) as error:
+                preview_result["blocked"] = str(error)
+            print(json.dumps(preview_result))
+            return
+        if len(a.resident) != 1 or not a.resident[0]:
+            parser.error("Expected one resident request ID")
+        submit(root, key_drive, a.resident[0])
+        return
     if a.action == "last":
         print((root / "resident-last.json").read_text())
         return
@@ -625,7 +736,14 @@ def main() -> None:
         print(json.dumps(reply))
         return
     if a.action == "park":
-        state: Row = send(root, {"action": "status"})
+        state: Row = send(root, {"action": "park", "current_drive": True})
+        if (
+            state.get("drive")
+            and state.get("pending")
+            and state.get("return_requested")
+        ):
+            print(json.dumps({"return_requested": state["session"]}))
+            return
         if state["autonomous"]:
             if state.get("operation_version") != 1 or not state.get("operation"):
                 raise RuntimeError("No routine return available")

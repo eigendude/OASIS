@@ -20,6 +20,7 @@ from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import send
 from oasis_control.nodes.station_service import StationService
+from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.operation import NS
 from oasis_control.train.operation import Operation
 from oasis_control.train.vision import STALL_NS
@@ -31,35 +32,6 @@ from .test_operation import POLICY
 
 
 NOW: int = 20 * NS
-PROFILE: Row = {
-    "policy": {
-        "advance_mm": 4,
-        "current_pairs": 15,
-        "depart_mm": 10,
-        "dispatch_s": 0.04,
-        "entry_mm": 80,
-        "fit": 5,
-        "frames": 8,
-        "gap_s": 0.2,
-        "half_frame_s": 0.03333333333333333,
-        "ignore_s": 5,
-        "late_s": 0.05,
-        "min_lap_s": 10,
-        "origin_mm": [15, 100],
-        "park_mm": [15, 65],
-        "plane_mm": 40,
-        "power_s": 1,
-        "rest_frames": 6,
-        "rest_s": 0.3333333333333333,
-        "settle_s": 1,
-        "spread_mm": 2,
-        "stall_s": 0.5,
-        "sum_a": 0.35,
-        "sum_w": -0.15,
-        "support_s": 0.9,
-        "travel_mm": [7, 37],
-    },
-}
 
 
 def frame(t: int, x: float | None = None) -> Row:

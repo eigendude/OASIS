@@ -5,6 +5,145 @@ the active control release and its installed route index before using it.
 An unpacked overlay, a successful preview or an old recording grants no
 permission to move. Installation is a separate maintenance operation.
 
+## Ordinary resident driving
+
+Use `train.sh` from the Mac Bash prompt. The launcher in
+`~/Documents/workflow` calls the installed `~/.local/bin/train` client.
+`train.sh preview-drive --voltage 5.5` is
+passive and returns the selected count, expected rail indication, route,
+live admission data and any blocker. Only `ready: true` describes an
+eligible preview. Every launch checks again. A preview cannot book exposure or command the motor.
+
+| Request | Mac command |
+| --- | --- |
+| Drive at 5.5 V | `train.sh drive --voltage 5.5 --attended` |
+| Drive at PWM 118 until stopped or expired | `train.sh drive --pwm 118 --attended` |
+| Drive for five minutes | `train.sh drive --seconds 300 --attended` |
+| Drive ten laps at 118 | `train.sh drive --pwm 118 --laps 10 --attended` |
+| Return and park | `train.sh park` |
+| Withdraw immediately on delivery | `train.sh stop` |
+| Read the current owner | `train.sh status` |
+
+Omitting the speed selects the lowest enabled count. Use one speed
+selector and at most one goal. Seconds run from entry to the fixed count.
+At that time request return at the next supported passage. Laps count
+complete intervals between bracketed crossings at that count. Acceleration,
+anchor and parking add travel. The drive uses the original 63 departure,
+intermediate holds and required crossings, one fixed cruise setting and
+a controlled return. At 118 the return uses one supported crossing
+each at 114 and 89 before the final 63 approach. Lower settings use
+the early return to 63. A park during the origin hold cancels departure.
+With no goal, no lap counter or acquisition timer ends circulation.
+Each crossing refreshes the progress check only. The resident decision,
+short command lease, DualSense channel and firmware watchdog still have
+their own deadlines.
+
+An attended `drive` can start anywhere on the circuit. Preview reports
+`departure_view` as visible, exit, occupied without a rear fix, or clear.
+The worker checks again at verified zero. It needs a live, consistent
+view over the normal rest window. A visible rear must be stationary.
+A clear or partly occupied image without a rear measurement establishes
+neither position nor rest. The operator supervises the whole circuit.
+
+With a rear at or above +15 mm, use the normal one-second departure
+check even beyond +100 mm. With no fix or too little exit room, keep
+PWM 63 until at least three direct fixes after timer confirmation
+resolve more than 10 mm of forward travel. The installed PWM 63 approach
+budget bounds this phase to 55 s from dispatch. The local one-second
+check applies to an occupied image. A partial exit can clear the camera
+once, with sustained direct support. The first occupied exposure after
+clearance starts the final one-second check. A lost stream cannot grant
+clearance, prove motion or extend a deadline. No approach to Station
+during startup earns a lap. A pending park skips acceleration once
+motion is verified and uses the normal parking approach.
+
+Station cannot detect a stall outside its view from camera data.
+Use B immediately if the train fails to move. Electrical measurements
+alone cannot prove movement. Missing motion at the deadline withdraws
+traction. Never retry automatically. The visible-origin rule for lap
+and study operations and the final parking window are unchanged.
+
+The monotonic session clock starts at owner acquisition. Station's Aux
+helper bounds one lighting hold to 3,600 s. Keeping the existing 180 s
+setup and cleanup margin leaves at most 3,420 s for a resident drive,
+including acceleration and return. Equipment constraints can shorten
+that window. A separate selected-count deadline applies only when an
+installation restricts that dwell. Whichever expires first withdraws
+even if a goal or park remains unfinished. The owner reserves one second
+plus dispatch for session withdrawal and one lease plus dispatch for
+dwell withdrawal. No automatic restart follows any withdrawal.
+
+Check electrical zero and released ownership separately from parked
+rest. The status field `cruise` remains the controller's Y mode. For
+resident driving inspect `drive`, `phase`, `lap_count`, `elapsed_s`,
+`volts`, `speed_m_s`, `remaining_s`, `fault` and `reason`. Speed is
+the last complete cruise lap mean over the nominal 9.909238597 m
+circuit. It remains absent until two crossings support an interval.
+Only the latest interval travels in drive status. The owner journal
+keeps all crossings, bounds and raw observations. Closed results can
+remain visible.
+
+The Mac client coordinates maintenance exclusion before launch and after
+terminal closure. Install with
+`install-client.sh NEW_ABSOLUTE_DIRECTORY /absolute/path/to/agents/scripts`.
+The optional second directory supplies the matching fleet coordinator
+and marker reference. With no coordinator only the older operations and
+passive preview are available. A lost monitor leaves the reservation,
+claim and original ID intact. Use `train.sh attach` for that ID. A partial
+claim before submission requires coordinator inspection and verified
+cancellation of the unsubmitted ID. Never remove an unresolved claim.
+The Mac supplies no renewals. Stop, park and status remain independent.
+Use DualSense B for emergencies. Chat delivery has no latency guarantee.
+
+### Motor 01 cruise installation
+
+The signed A4 minus A3 calibration in `train/cruise.py` is the rounded
+median of loaded interval means from the Motor 01 ledger, column
+`H27_rail_V`, SHA-256
+`c0a07d2f3a51f3e66ed9001815f7205f158df0369066d08b28514e71fcf816e2`.
+The 102–118 subset stops at the highest setting from a block with
+verified automatic parking. Each differential stop retains its reviewed
+upper screen. This is fixed PWM. Supply, moving pickup voltage and
+feeder RMS differ from that indication. Neither the measurements nor
+the 420 s recording ceiling rate the motor for continuous use.
+
+Ordinary driving uses `train/drive_profile.py` for the reviewed Motor 01
+equipment and calibration hashes, electrical and optical protections,
+departure and parking settings. The resident and owner reconstruct the
+same controls and verify the digest. Neither reads a research itinerary
+or route manifest for driving. The owner requires the matching resident
+worker and maintenance claim. The fixed-count command goes through the
+normal lease, timer confirmation, feedback and withdrawal checks.
+A disagreement can stop the train. No loop adjusts PWM to chase voltage.
+
+An attended drive has no research certification prerequisite.
+`endurance: unknown` means the load has no established thermal rating
+on file. It grants no extra time and makes no claim about motor or
+pickup temperature. A ready preview describes live admission only.
+Station monitors the driver flags and both feeders. It cannot measure
+winding or contact temperature. Keep operator supervision throughout.
+Withdraw on a known physical fault. Do not use lap times or the Aux
+deadline as evidence of endurance.
+
+Any installed restrictions remain binding. In addition to the equipment
+inventory, Station honors an optional read-only `cruise.json` bound
+to the historical configuration digest `template`. An installed
+`traction_duty` record identifies the configuration, motor and contact
+evidence, permitted `pwm` counts, and `motor_s` and `contacts_s` bounds.
+Only a documented continuous rating can use the literal `continuous`.
+Earlier installation records can also restrict session duration,
+dwell, PWM and cumulative budget. Missing optional records require
+no placeholder. Invalid or conflicting restrictions block driving.
+
+The Motor 01 on-host accounting ceiling is 43,534 s, derived from
+8,980 s in permanent reservations plus 34,554 s remaining after 2H.7.
+The earlier 7,353.65 s is already debited from that balance.
+Preserve the entire series including interrupted bookings. The worker
+subtracts each distinct session once and books the full maximum plus
+one second before requesting ownership. A duplicate or pending debit
+blocks admission. Never replenish this allowance from idle time.
+Camera markers alone cannot identify a motor or verify repairs.
+
 ## Operator on the Mac
 
 Use the installed Mac wrapper and matching Station release. It marks
@@ -12,8 +151,8 @@ both hosts and connects to `oasis-station` once. The two passive checks
 are available without a source checkout.
 
 ```bash
-~/.local/bin/train status
-~/.local/bin/train prepare
+train.sh status
+train.sh prepare
 ```
 
 Status is one read. Inspect present endpoint, ownership, pending work,
@@ -36,7 +175,7 @@ For each start reconcile eligible prior bookings, check the active
 release, exact route, equipment, calibration, exposure, electrical zero,
 exclusive idle ownership, clear latch, fresh neutral pad and mapped B
 channel. Announce the operation. Use the resident worker for ordinary
-laps. It manages Aux and verifies the visible origin and live admission
+laps. It manages Aux and verifies the applicable starting view and live admission
 before departure. Verify automatic parking, electrical withdrawal, rest,
 ownership release, recording, booking and Aux restoration. Report results
 and preserve evidence before advancing. Run one operation at a time.
@@ -51,13 +190,13 @@ automatically retry or resume. A missing verbal report is no barrier.
 
 | Requested command | Meaning with the reviewed Motor 01 installation |
 | --- | --- |
-| `train lap --attended` | One departure from rest, short transition, first forward return and automatic park. Use this for “do 1 lap”. |
-| `train lap --pwm 59 --attended` | One physical circuit at the installed fixed count. |
-| `train laps 5 --attended` | Anchor then five timed flying intervals at the installed default, followed by a return and park. |
-| `train laps 5 --pwm 89 --attended` | Same timing definition with a reviewed acceleration sequence and an extra approach circuit. |
-| `train observe 3 --attended` | Three physical circuits including transition and park. This is a moving observation. Use the separate electrical observer for stationary acquisition. |
-| `train park` | Ask the active routine to return at the next permitted transition or passage. From idle only verify a stationary park. |
-| `train stop` | Cancel the pending or active local sequence. Check the resulting owner, timer and both taps. Manual control has its own release and B. |
+| `train.sh lap --attended` | One departure from rest, short transition, first forward return and automatic park. Use this for “do 1 lap”. |
+| `train.sh lap --pwm 59 --attended` | One physical circuit at the installed fixed count. |
+| `train.sh laps 5 --attended` | Anchor then five timed flying intervals at the installed default, followed by a return and park. |
+| `train.sh laps 5 --pwm 89 --attended` | Same timing definition with a reviewed acceleration sequence and an extra approach circuit. |
+| `train.sh observe 3 --attended` | Three physical circuits including transition and park. This is a moving observation. Use the separate electrical observer for stationary acquisition. |
+| `train.sh park` | Ask the active routine to return at the next permitted transition or passage. From idle only verify a stationary park. |
+| `train.sh stop` | Cancel the pending or active local sequence. Check the resulting owner, timer and both taps. Manual control has its own release and B. |
 
 The manifest limits counts, PWM and combinations. Omission selects the
 installed default. Unsupported keys fail. `--research` on a moving request
@@ -117,8 +256,8 @@ path clears a stop. Deploy the Station decision client and owner together.
 
 ## Station-resident lap commands
 
-On a matched release, `train lap --attended` and
-`train laps 5 --pwm 89 --attended` are explicit requests for one bounded
+On a matched release, `train.sh lap --attended` and
+`train.sh laps 5 --pwm 89 --attended` are explicit requests for one bounded
 operation. The operator watches and uses B if needed. No operator gesture,
 button hold, presence signal or continuing console connection is required.
 Inactive controls are normal. The inherited flag records the request.
@@ -126,12 +265,12 @@ It does not measure whether someone is watching.
 
 | Management action | Effect |
 | --- | --- |
-| `train status` | Read the live owner. Inspect session, resident ID, leg, index, requested and programmed PWM, laps, remaining seconds, stop channel, fault, latch and evidence directory. |
-| `train attach` | Monitor the local outstanding request, otherwise the current or latest Station request. |
-| `train attach ID` | Inspect the same request from another console. A closed record needs no running owner. |
-| `train last` | Read the last terminal resident record, including refusals and failures. |
-| `train park` | Request the next reviewed return while active. The result reports acceptance only. |
-| `train stop` | Cancel at the serialized owner. Require a delivered reply and verified withdrawal. Lost contact leaves the outcome unknown. |
+| `train.sh status` | Read the live owner. Inspect session, resident ID, leg, index, requested and programmed PWM, laps, remaining seconds, stop channel, fault, latch and evidence directory. |
+| `train.sh attach` | Monitor the local outstanding request, otherwise the current or latest Station request. |
+| `train.sh attach ID` | Inspect the same request from another console. A closed record needs no running owner. |
+| `train.sh last` | Read the last terminal resident record, including refusals and failures. |
+| `train.sh park` | Request the next reviewed return while active. The result reports acceptance only. |
+| `train.sh stop` | Cancel at the serialized owner. Require a delivered reply and verified withdrawal. Lost contact leaves the outcome unknown. |
 
 The Mac launcher and Station both reject the retired `--foreground`
 option. Station requires exactly one resident ID or `--research` for
@@ -159,9 +298,15 @@ A refusal or failure consumes its ID. There is no queue of future routes.
 After acceptance the child closes the submission channel, commits exposure
 and runs the existing Operation loop. The owner verifies the child PID
 using Linux Unix-socket credentials for resident starts and renewals.
-The same serialized writer evaluates every decision, both 100 ms deadlines,
-the 250 ms local lease, electrical and camera progress, route limits and
-journal health. The independent Uno watchdog remains 250 ms. A stopped
+The serialized writer checks each owner iteration within 100 ms.
+A resident `drive` renewal for the same powered index before the parking
+approach has a 200 ms send-to-write deadline. This includes holding 63
+during acquisition. A command exactly at the deadline is stale. A new
+index, the initial zero hold, parking, lap and research commands retain
+the 100 ms dispatch deadline. Neither window changes the polling rate.
+The writer still checks the 250 ms local lease, controller, electrical
+and camera progress, route limits and journal health on every iteration.
+The independent Uno watchdog remains 250 ms. A stopped
 worker, an expired renewal or lost feedback withdraws traction. No callback
 or local clock generates a controller report. No automatic mode switch
 occurs. One request can fail after acceptance before any drive occurs.
@@ -193,7 +338,9 @@ departure, crossing and parking decisions. A pending park request stays
 pending. A stall, reversal, early return or unsafe braking margin on
 valid observations still withdraws.
 
-No outage pauses or extends a leg. The next progress deadline runs from the earliest
+No outage pauses or extends a leg. In particular the cruise passage
+budget at 118 is 26 s. A sustained outage can prevent progress and
+cause this deadline to expire. The next progress deadline runs from the earliest
 supported crossing time. Include both outer bracket uncertainties when
 testing minimum separation. Reject a delayed bracket if another passage
 could already have occurred. No missing lap can be inferred.
@@ -293,10 +440,18 @@ The Station helper reads the four retained patio plug values from
 `homeassistant.local` with Python Paho and uses the existing ROS SetPlug
 service. It needs no SSH connection. Test a complete on/off interval
 separately under authorization. No RGB command is involved. The helper
-owns one previously off interval, exits on pipe EOF and has a 600 s
-ceiling. A host crash or unavailable Home Assistant can prevent cleanup.
-A missing helper, unconfirmed off-to-on transition, overlapping owner or
-early helper exit prevents successful operation. Preserve manual light changes and inspect failed restoration.
+holds the exclusive Station lock until release, EOF or timeout. A
+resident lap holds for up to 600 s. A drive reserves its session plus
+180 s, up to 3,600 s. A missing helper, overlapping hold, unconfirmed
+switch or early helper exit prevents successful operation.
+
+If Aux is already on at setup, ordinary drive uses the existing light.
+The helper acquires its lock and makes no switch in either direction.
+Check for separate holds on Home Assistant as part of fleet admission.
+Keep the same camera checks for departure, motion and parking. Expect
+`already_on` at closure. Other lap operations still require a new owned
+interval. A light switched on by the helper is restored only if the
+same interval remains current. Preserve manual changes.
 
 The Station helper keeps its ROS client alive during a hold. For off it
 allows up to three six-second discovery waits before the sole dispatch.
@@ -315,7 +470,7 @@ when the operation completed. Never replay a route to recover the light.
 Test the actual B path with traction isolated before commissioning. Verify
 all route, equipment and calibration hashes and both clients. Keep the
 previous prefix and links. Use the control-only replacement below during
-verified idle. Inspect `train status`, the stop file and the unchanged
+verified idle. Inspect `train.sh status`, the stop file and the unchanged
 reservation after activation. On rollback restore both matching links and
 the prior control drop-in and recheck the same facts. Never replace a
 service to clear an interlock. A crash cannot resume a route. On restart
@@ -357,9 +512,23 @@ reservation locates bulk files in private volatile storage. Inspect and
 verify these promptly. Preserve
 numerical evidence and review retention before reclaiming RAM. Check the
 prior exposure record, including earlier generations. No cooling or
-unused time is credited. A pending file after interruption blocks another
-start. Reconcile the booking, recorder, owner, equipment and withdrawal
-before maintenance archives it. An incomplete capture stays incomplete.
+unused time is credited.
+
+When an accepted resident drive ends in a verified protective stop,
+Station archives the full booking as `reservation.interrupted.json`
+during closure, before publishing the terminal ticket. It checks the
+claim, route and session against the reservation, the drained journal
+counts and final firmware zero, the failure and cleanup records, Aux
+and fresh idle ownership. The failed ticket reports `booking=archived`.
+This neither clears a latch nor retries the drive. A new command still
+requires full live admission.
+
+Unverified stops report `booking=unresolved` with a separate
+`booking_error`. A pending file blocks another start. Review any
+remaining booking, recorder, owner, equipment and withdrawal before
+maintenance archives it. Pre-launch failures, crashes, manual takeover,
+lap and research interruptions are outside automatic reconciliation.
+An incomplete capture stays incomplete.
 
 Stage a matching standalone console on the Mac with
 `oasis_tooling/scripts/station/install-client.sh NEW_ABSOLUTE_DIRECTORY`.
@@ -461,13 +630,13 @@ cannot renew a lease. Ambiguous competing commands cancel.
 | Installation configuration, Station maintainer | Uno 758303334383514071D1, mux 1 and 6, ACS37800 address 0x60, native 48 kHz mono S16_LE. Private owner directory and Unix datagram socket, one writer, one current neutral pad and one publisher per input stream. Deployment scripts own overlay and unit policy. The plan pins equipment bytes and four calibration files. |
 | Measured calibration, measurement modules | Indicated target scale 0.020527 duty/V from 7 V calibration, nearest supported center of a 1023-scale command bin. A3 divider 17.80/9.84 and A4 17.78/9.89 kΩ. Rise/fall poles 5.77/5.64 and 6.28/6.15 ms characterize taps. They cannot predict stall. See [electrical](station-electrical.md). |
 | Hardware and protocol, bridge and Evidence | Timer0 8-bit compare, digital endpoints 0/255. Forward plans allow 1–254 inside zero endpoints with 3–60 visits. Exact ADC and timer join, 22 words, 10 retained samples per tap, A0 factor 2, 1023 clipping and 80 ms settings support. Bandgap plausibility 1023/5.5 to 1023×1.2/4.5 codes. Aperture check includes half separation and 588 µs. Both indicated taps within 50 mV for zero. |
-| Hardware and protocol, local authority | 100 ms each for command dispatch and owner iteration. Resident stop channel age below 200 ms. The 250 ms lease and independent MCU watchdog remain separate from camera progress, manual input, sensing and writer checks. Separate clock shift limit 50 ms. Nominal 25/30 Hz electrical sources with maximum adjacent gaps 65/55 ms. These are individual gates, never a bound on stopping distance. |
+| Hardware and protocol, local authority | 100 ms owner iteration and dispatch, with 200 ms for unchanged resident drive renewals before parking. Resident stop channel age below 200 ms. The 250 ms lease and independent MCU watchdog remain separate from camera progress, manual input, sensing and writer checks. Separate clock shift limit 50 ms. Nominal 25/30 Hz electrical sources with maximum adjacent gaps 65/55 ms. These are individual gates, never a bound on stopping distance. |
 | Statistical uncertainty, source and relays | [Measurement contract](station-measurements.md) defines units, paired scatter, clocks, quality, source support and covariance. Electrical history uses 25 scans and 30 reports, panel fits use five exposures. Unknown covariance remains unresolved. Retain joint pairs and source times through the journal. No ratio, population center or confidence score vetoes dispatch. |
 | Empirical observation, crossing module | 2 mm registration allowance and 80 mm/s² interpolation curvature over at most 1 s. Enlarge the outer crossing brackets at both ends. Exposure reuse and registration bias remain shared. These allowances are conditional, separate from sample SD. |
 | Operational policy, ordinary modes | Motor targets 7.30 V nominal, 8.45 V maximum with X. Normalized triggers and Child sticks ±1, command zero tolerance 0.001. Stable neutral ≥250 ms in both clocks. Kodi scan 1 Hz with a 2 s lifetime. Person Cruise threshold right third, loss delay 0.1 s and unique Kinect frames with DDS freshness. Start reverse profile uses 3.905 and 3.976 V for 0.2 s each, 0.2 s hold then 2.5 s to 6.59 V. See [PWM contract](motor-pwm.md) and `input/park_mode.py`. |
 | Operational policy, foreground console only | SSH connect 5 s, READY 6 s, initial pulse 1 s, 50 ms console cadence, accepted pulse age strictly −50 to +200 ms and gap below 200 ms. Bound reads to eight 1024-byte chunks and 2048 buffered bytes. Abort entry after 3 s or 15 s with 10 s research pre-roll. Two seconds for console exit and separate final rest check. No reconnect. |
 | Operational policy, service | One-second local socket timeouts. Up to 16 command packets per update and 16 camera packets per drain (initial and resident reply), 4096/16384 bytes, 65536-byte reply. Eight recent pairing keys and 256 queued owner records. Camera restart delay 10 s while unleased. Check withdrawal after 50 ms and retain a 1 s tail. Journal failures and overflow terminate. |
-| Operational policy, recording | Floor 2 GiB each on disk, RAM filesystem and available memory. Discovery ≤30 s and heartbeat age <180 ms to enter. Event plan ≤420 s, client reserves final second, terminal wait +10 s, audio/native budgets +40/+45 s. Native queue 32 MiB or 512 packets, audio 512 blocks. Failed client checks after 1.2 s, audio join 6 s, native wait 8 s then termination wait 5 s. Finite step studies retain their separate 90 s limit. |
+| Operational policy, recording | Floor 2 GiB each on disk, RAM filesystem and available memory. Discovery ≤30 s and heartbeat age <180 ms to enter. Research event plan ≤420 s, client reserves final second, terminal wait +10 s, audio/native budgets +40/+45 s. Native queue 32 MiB or 512 packets, audio 512 blocks. Failed client checks after 1.2 s, audio join 6 s, native wait 8 s then termination wait 5 s. Finite step studies retain their separate 90 s limit. |
 | Experiment-specific policy, installation reviewer | Exact finite itineraries, operating points, passage budgets, electrical screens, approach and rest support come from the digest. See the reviewed plan and its METHODS.md. No optical study selection, ladder scoring, contact diagnosis or historical voltage prediction is required by Station. |
 
 During a trace, compare successive `timing` samples on the owner thread.

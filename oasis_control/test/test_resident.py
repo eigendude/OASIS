@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Garrett Brown
 # SPDX-License-Identifier: Apache-2.0
 """Console loss, local execution and fail-closed historical records."""
+
 from __future__ import annotations
 
 import json
@@ -367,12 +368,14 @@ def test_prior_reservation_blocks_before_light(
     )
 
 
-def aux_pipe(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+def aux_pipe(
+    monkeypatch: pytest.MonkeyPatch, outcome: str, duration: str = "600"
+) -> None:
     """Exercise the local helper protocol over pipes without ROS or SSH."""
     popen = subprocess.Popen
 
     def helper(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
-        assert command[-4:] == ["hold", "--station", "--seconds", "600"]
+        assert command[-4:] == ["hold", "--station", "--seconds", duration]
         assert command[-5].endswith("/.local/bin/oasis-train-aux")
         assert "ssh" not in command
         start: str = "already on" if outcome == "owned" else "turned on"
@@ -393,6 +396,23 @@ def aux_pipe(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
 
     monkeypatch.setattr(resident.subprocess, "Popen", helper)
     monkeypatch.setattr(time, "sleep", lambda _: None)
+
+
+def test_lit_drive(monkeypatch: pytest.MonkeyPatch) -> None:
+    aux_pipe(monkeypatch, "owned", "3600")
+    evidence: Row = {"drive": {"pwm": 118}, "max_s": 3420}
+    with resident.lighting(evidence) as check:
+        check()
+    assert evidence["aux"]["result"] == "already_on"
+    assert "aux_off" not in evidence
+
+
+def test_drive_lighting(monkeypatch: pytest.MonkeyPatch) -> None:
+    aux_pipe(monkeypatch, "released", "3600")
+    evidence: Row = {"max_s": 3420}
+    with resident.lighting(evidence) as check:
+        check()
+    assert evidence["aux_off"]
 
 
 @pytest.mark.parametrize(
