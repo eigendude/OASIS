@@ -64,9 +64,14 @@ sudo apt install -y --no-install-recommends nut
 
 # nut.target wants nut-monitor even when disabled. Mask it before starting
 # NUT unless the operator configured upsmon for shutdown.
-UPSMON_CONFIGURED="$(
-  sudo awk 'toupper($1) == "MONITOR" { print "yes"; exit }' "${UPSMON_CONF}"
-)"
+# An installed nut-client can lack upsmon.conf. Let awk report broken links
+# and other read errors before changing the monitor service.
+UPSMON_CONFIGURED=""
+if sudo test -e "${UPSMON_CONF}" || sudo test -L "${UPSMON_CONF}"; then
+  UPSMON_CONFIGURED="$(
+    sudo awk 'toupper($1) == "MONITOR" { print "yes"; exit }' "${UPSMON_CONF}"
+  )"
+fi
 if [[ -z "${UPSMON_CONFIGURED}" ]]; then
   sudo systemctl mask --now nut-monitor.service
   if systemctl is-failed --quiet nut-monitor.service; then
