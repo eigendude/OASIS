@@ -152,6 +152,13 @@ early during a live pause, run this in Cinder's perception environment.
 ros2 service call /oasis/hallway/hd/image_annotator/orbit std_srvs/srv/Trigger '{}'
 ```
 
+If the scene reply misses the 40 ms deadline, Cinder can still draw the
+desks and rails during the live pause. It uses the latest local
+`/oasis/hallway/optical_pose` at or before the depth exposure, up to
+135 ms old. This covers one missed 15 Hz registration. A reply that
+explicitly marks the camera invalid takes precedence. Only a valid
+boxcar estimate for the requested exposure can draw the car.
+
 The renderer requires three desk poses and a recent camera fix. Timed
 turns use a steady clock and ease into and out of 24 degrees per second.
 The eye circles the mean of the three tabletop centers at constant height
