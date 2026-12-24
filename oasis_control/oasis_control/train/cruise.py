@@ -180,11 +180,10 @@ def itinerary(root: Path, key: str) -> Row:
     ramp: list[int] = [0, 63, 68, 75, 81, 84, 87, 90, 94, 98, 102, 106, 110, 114, 118]
     i: int = ramp.index(pwm)
     legs: list[Row] = request["legs"][:2]
-    for n in ramp[2:i]:
-        if n in (87, 102, 114):
-            legs.append({"kind": "cross", "budget_s": 26 if n == 114 else 27})
-        else:
-            legs.append({"kind": "hold", "hold_s": 1.5, "budget_s": 3})
+    # Allow six nominal 50 ms owner cycles after each timer confirmation.
+    # Keep the original count increments without waiting for intermediate laps.
+    for _ in ramp[2:i]:
+        legs.append({"kind": "hold", "hold_s": 0.3, "budget_s": 3})
     flight: Row = {"kind": "cruise", "budget_s": 27 if pwm == 102 else 26}
     if laps:
         flight["count"] = laps

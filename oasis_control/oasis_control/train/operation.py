@@ -127,6 +127,8 @@ class Operation:
         self.last_frame: int = 0
         self.last_time: int = 0
         self.power_start: int = 0
+        # Decision time of verified movement, independent of the cruise clock
+        self.departed_ns: int = 0
         self.origin: float = 0
         self.unlocated: deque[int] = deque(maxlen=self.policy["frames"])
         self.clear: bool | None = None
@@ -152,7 +154,13 @@ class Operation:
             self.power_start = now
         self.unlocated.clear()
         self.points.clear()
-        self.motion = self.before = None
+        self.before = None
+        # Short steps must not repeatedly reset the visible stall timer
+        kind: str = self.legs[self.index]["kind"] if self.index < len(self.legs) else ""
+        if not self.drive or kind not in ("hold", "cruise"):
+            self.motion = None
+        if self.drive and kind == "cruise" and self.departed_ns:
+            self.progress = self.departed_ns
         self.anchor = None
         self.terminal = self.index == len(self.legs)
         self.event["requested"] = self.route[self.index]
@@ -426,6 +434,7 @@ class Operation:
                 and self.departure_supported(now, t, x)
             ):
                 self.event["motion"] = [t, x]
+                self.departed_ns = now
                 self.acquiring = False
                 if self.drive and s.get("return_requested"):
                     self.index = len(self.legs) - 2
@@ -535,7 +544,13 @@ class Operation:
         # Delivery time cannot create elapsed travel or buy a later
         # progress deadline. Allow for the full bracket on both laps
         earliest: int = a - radius
-        previous: int = self.anchor["bounds_ns"][1] if self.anchor else self.enter
+        # A first circuit includes the ramp. The first cruise crossing
+        # establishes an anchor only. Never include ramp time in a lap.
+        previous: int = self.enter
+        if self.drive and leg["kind"] == "cruise" and self.departed_ns:
+            previous = self.departed_ns
+        if self.anchor:
+            previous = self.anchor["bounds_ns"][1]
         minimum: float = p["min_lap_s"] * NS
         if earliest - previous < minimum:
             raise ValueError("Ambiguous early passage")

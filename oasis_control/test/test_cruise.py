@@ -614,8 +614,8 @@ def test_stop_evidence(
             train.operate(installation, command, d, None, lambda: None)
 
 
-def start_drive(root: Path, x: float | None, clear: bool) -> Operation:
-    d: Operation = Operation(cruise.itinerary(root, "drive-118-0-0"))
+def start_drive(root: Path, x: float | None, clear: bool, pwm: int = 118) -> Operation:
+    d: Operation = Operation(cruise.itinerary(root, f"drive-{pwm}-0-0"))
     for i in range(11):
         t: int = NS + i * NS // 10
         event: Row = step(
@@ -626,6 +626,74 @@ def start_drive(root: Path, x: float | None, clear: bool) -> Operation:
     assert event["requested"] == 63
     assert ("origin_mm" in event) == (x is not None)
     return d
+
+
+def ramp_start(root: Path, pwm: int) -> Operation:
+    d: Operation = start_drive(root, 110, False, pwm)
+    for j in range(3):
+        t: int = d.enter + (j + 1) * NS // 10
+        result: Row = step(d, [frame(t, 110 - 16 * j)], t)
+    assert result["requested"] == 68 and d.departed_ns == t
+    return d
+
+
+@pytest.mark.parametrize("pwm", list(cruise.VOLTS))
+def test_quick_ramp(installation: Path, pwm: int) -> None:
+    d: Operation = ramp_start(installation, pwm)
+    while d.route[d.index] != pwm:
+        assert d.legs[d.index]["kind"] == "hold"
+        index: int = d.index
+        confirmed: int = d.enter + NS // 10
+        now: int = confirmed + 3 * NS // 10
+        assert step(d, [frame(confirmed)], confirmed, confirmed_ns=0) == {
+            "index": index
+        }
+        assert step(d, [frame(now - 1)], now - 1, confirmed_ns=confirmed) == {
+            "index": index
+        }
+        event: Row = step(d, [frame(now)], now, confirmed_ns=confirmed)
+        assert event == {"index": index + 1, "requested": d.route[index + 1]}
+    assert d.enter - d.departed_ns <= 48 * NS // 10
+    assert d.progress == d.departed_ns and d.laps == 0 and not d.anchor
+    # At 118 the first passage is less than ten seconds from cruise entry
+    for i in range(2):
+        end: int = d.departed_ns + (13 + 14 * i) * NS
+        for tick in range(d.last_frame + NS // 10, end - NS // 10, NS // 10):
+            assert "withdraw" not in step(d, [frame(tick)], tick)
+        rows: list[Row] = [frame(end - NS // 10, 70), frame(end, 24)]
+        event = step(d, rows, end)
+        assert "crossing" in event and d.laps == i
+    assert event["lap"]["duration_ns"] == 14 * NS
+
+
+@pytest.mark.parametrize("case", ["stall", "park", "timer", "estop", "late", "early"])
+def test_ramp_interlocks(installation: Path, case: str) -> None:
+    d: Operation = ramp_start(installation, 118)
+    if case == "stall":
+        for i in range(1, 7):
+            t: int = d.departed_ns + i * NS // 10
+            event: Row = step(d, [frame(t, 78)], t)
+        assert d.index > 2 and event["withdraw"] == "Visible stall or reversal"
+    elif case == "park":
+        event = step(d, [], d.enter + NS // 10, return_requested=True)
+        assert event["requested"] == 63 and d.legs[d.index]["kind"] == "park"
+    elif case == "timer":
+        assert (
+            step(d, [], d.enter + NS // 10, programmed=63)["withdraw"]
+            == "Timer conflict"
+        )
+    elif case == "estop":
+        assert step(d, [], d.enter + NS // 10, estop=True)["withdraw"] == "Lost owner"
+    else:
+        while d.route[d.index] != 118:
+            assert "requested" in step(d, [], d.enter + 31 * NS // 100)
+        if case == "late":
+            event = step(d, [], d.departed_ns + 26 * NS)
+            assert "deadline" in event["withdraw"]
+        else:
+            t = d.departed_ns + 96 * NS // 10
+            event = step(d, [frame(t - NS // 10, 70), frame(t, 24)], t)
+            assert event["withdraw"] == "Ambiguous early passage"
 
 
 @pytest.mark.parametrize(

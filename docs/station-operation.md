@@ -16,6 +16,7 @@ eligible preview. Every launch checks again. A preview cannot request ownership 
 
 | Request | Mac command |
 | --- | --- |
+| Choose the nearest enabled PWM to a voltage in 4.749–5.530 V | `td 5.23` |
 | Drive at 5.5 V | `train.sh drive --voltage 5.5 --attended` |
 | Drive at PWM 118 until stopped or expired | `train.sh drive --pwm 118 --attended` |
 | Drive for five minutes | `train.sh drive --seconds 300 --attended` |
@@ -28,9 +29,14 @@ Omitting the speed selects the lowest enabled count. Use one speed
 selector and at most one goal. Seconds run from entry to the fixed count.
 At that time request return at the next supported passage. Laps count
 complete intervals between bracketed crossings at that count. Acceleration,
-anchor and parking add travel. The drive uses the original 63 departure,
-intermediate holds and required crossings, one fixed cruise setting and
-a controlled return. At 118 the return uses one supported crossing
+anchor and parking add travel. After verified movement at PWM 63 the
+worker steps through the original counts with a 300 ms hold after each
+firmware confirmation. No intermediate lap is required. At 106 the
+holds total 2.7 s and at 118 they total 3.6 s, plus confirmation and
+dispatch time. The stall check spans steps. The first progress deadline
+and minimum circuit interval run from verified movement. Only a crossing
+at settled cruise can anchor the first timed lap.
+At 118 the return uses one supported crossing
 each at 114 and 89 before the final 63 approach. Lower settings use
 the early return to 63. A park during the origin hold cancels departure.
 With no goal, no lap counter or acquisition timer ends circulation.
