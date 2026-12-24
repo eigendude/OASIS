@@ -217,7 +217,10 @@ class Experiment:
         self.overflow = False
         self.offset = time.time() - now
         self.until = now + msg.get("seconds", 0)
-        self.trace = Journal((path / "owner.jsonl").open("x"))
+        self.trace = Journal(
+            (path / "owner.jsonl").open("x"),
+            drive=self.resident and self.ordinary and "drive" in msg,
+        )
         self.trace.offer(
             {
                 "request": msg,

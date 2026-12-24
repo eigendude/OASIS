@@ -15,6 +15,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -169,6 +170,42 @@ protected:
   std::filesystem::path m_config;
 };
 } // namespace
+
+TEST(ScanPublisherTest, AcquiresNextScanWhilePublishingAndDrainsInOrder)
+{
+  std::promise<void> started;
+  std::promise<void> resume;
+  std::vector<int> stamps;
+  {
+    OASIS::PowerMeter::ScanPublisher writer;
+    writer.Submit(
+        [&]()
+        {
+          started.set_value();
+          EXPECT_EQ(resume.get_future().wait_for(std::chrono::seconds(2)),
+                    std::future_status::ready);
+          stamps.push_back(1);
+        });
+    started.get_future().wait();
+    writer.Submit([&]() { stamps.push_back(2); });
+    resume.set_value();
+    writer.Submit([&]() { stamps.push_back(3); });
+  }
+  EXPECT_EQ(stamps, (std::vector<int>{1, 2, 3}));
+}
+
+TEST(ScanPublisherTest, PublicationFailureCannotLookLikeSuccessfulDelivery)
+{
+  OASIS::PowerMeter::ScanPublisher writer;
+  writer.Submit([]() { throw std::runtime_error("publish failed"); });
+  // One scan may already be queued when the failure becomes visible
+  EXPECT_THROW(
+      {
+        writer.Submit([]() {});
+        writer.Submit([]() {});
+      },
+      std::runtime_error);
+}
 
 TEST_F(PowerMeterNodeTest, DiscoversByChannelAndPublishesInSharedTimerOrder)
 {

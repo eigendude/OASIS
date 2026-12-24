@@ -12,6 +12,7 @@
 #include "power_meter/I2cDeviceProbe.hpp"
 #include "power_meter/I2cMuxResolver.hpp"
 #include "power_meter/SampleMovingAverage.hpp"
+#include "power_meter/ScanPublisher.hpp"
 
 #include <filesystem>
 #include <functional>
@@ -75,6 +76,8 @@ private:
   std::unique_ptr<OASIS::PowerMeter::II2cDeviceProbe> m_probe;
   DeviceFactory m_deviceFactory;
   std::vector<PowerMeterInstance> m_powerMeters;
+  // Destroy the timer first and drain the writer before its publishers
+  OASIS::PowerMeter::ScanPublisher m_writer;
   rclcpp::TimerBase::SharedPtr m_measurementTimer;
 };
 } // namespace OASIS::ROS

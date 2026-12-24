@@ -17,6 +17,7 @@ import pytest
 from oasis_control.cli import train
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train.experiment import Evidence
 from oasis_control.train.journal import Journal
 
 
@@ -40,6 +41,40 @@ def test_backpressure() -> None:
         journal.progress -= 1
         with pytest.raises(TimeoutError):
             journal.check()
+    finally:
+        unblock.set()
+        journal.close()
+    assert journal.written == 2
+
+
+def test_slow_drive_log_does_not_define_meter_freshness() -> None:
+    entered: Event = Event()
+    unblock: Event = Event()
+
+    class Slow(io.StringIO):
+        def write(self, text: str, /) -> int:
+            entered.set()
+            unblock.wait(2)
+            return super().write(text)
+
+    journal: Journal = Journal(Slow(), 1, drive=True)
+    try:
+        journal.offer({"seq": 0})
+        assert entered.wait(1)
+        journal.progress -= 1
+        journal.check()
+        journal.offer({"seq": 1})
+        with pytest.raises(BufferError, match="Owner journal full"):
+            journal.offer({"seq": 2})
+        # Same gap as session 1798148358349947483, before either output file
+        # or console delivery can influence the timing test
+        evidence: Evidence = Evidence({})
+        for kind in ("filtered", "raw"):
+            evidence.last[kind] = 1798148382800164584
+            stamp: int = 1798148382856956472
+            row: Row = {"kind": kind, "quality": "startup", "ns": stamp}
+            with pytest.raises(ValueError, match=f"{kind} gap 56791888 ns"):
+                evidence.check([row], stamp)
     finally:
         unblock.set()
         journal.close()

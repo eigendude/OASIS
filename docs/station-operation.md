@@ -323,6 +323,11 @@ index, the initial zero hold, parking, lap and research commands retain
 the 100 ms dispatch deadline. Neither window changes the polling rate.
 The writer still checks the 250 ms local lease, controller, electrical
 and camera progress, route limits and journal health on every iteration.
+An ordinary drive starts no research reader. Its operational journal
+writes asynchronously. Transient file latency does not expire a live
+meter reading. A failed writer or full queue remains a distinct journal
+fault. Closure requires a complete record. Feeder gaps use the original
+scan stamps even when delivery or logging is delayed.
 The independent Uno watchdog remains 250 ms. A stopped
 worker, an expired renewal or lost feedback withdraws traction. No callback
 or local clock generates a controller report. No automatic mode switch

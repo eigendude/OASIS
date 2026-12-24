@@ -19,7 +19,10 @@ from oasis_control.train.failures import Cleanup
 class Journal:
     """Hand off immutable owner batches. Only the worker writes or closes."""
 
-    def __init__(self, stream: TextIO, capacity: int = 256) -> None:
+    def __init__(
+        self, stream: TextIO, capacity: int = 256, *, drive: bool = False
+    ) -> None:
+        self.drive: bool = drive
         if capacity < 1:
             raise ValueError("Invalid journal capacity")
         self.stream: TextIO = stream
@@ -60,8 +63,11 @@ class Journal:
     def check(self) -> None:
         if self.error is not None:
             raise RuntimeError(f"Owner journal: {self.error!r}") from self.error
+        # Drive feedback uses the source clocks, independently of file I/O.
+        # A slow writer can consume the bounded queue, never delay a renewal.
         if (
-            self.offered > self.written
+            not self.drive
+            and self.offered > self.written
             and time.monotonic_ns() / 1e9 - self.progress >= LEASE
         ):
             raise TimeoutError("Owner journal stalled")
