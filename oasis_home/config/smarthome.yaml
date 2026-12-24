@@ -10,6 +10,7 @@ host_id_map:
 # Remap HOST_ID to zone names
 zone_id_map:
   nas: hallway
+  macbook: desk
 
 # Zones with smart displays that can be controlled
 smart_display_zones:
@@ -22,7 +23,7 @@ smart_display_zones:
 camera_zones:
   - hallway
   - falcon
-  - macbook
+  - desk
   - station
 
 # Map host or zone IDs to camera drivers

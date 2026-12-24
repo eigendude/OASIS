@@ -9,9 +9,20 @@ thread. Inference and rendering each have their own ROS executor.
 
 The webcam publishes 1920×1080 BGR images at 15 fps. Both local consumers
 use ROS intra-process delivery. Kodi receives the rendered RGB image over
-raw image transport. Camera topics and calibration use the resolved zone,
-currently `/oasis/macbook`. The existing hostname normalization also maps
+raw image transport. Camera topics and the microphone use the Desk zone. The
+physical device keeps its calibration name and host ID `macbook`. The existing hostname normalization also maps
 `Office-MacBook-Pro.local` to the MacBook.
+
+## Uplift standing desk
+
+The laptop sits on an Uplift desk with four memory presets and manual
+up/down travel. Desk height, lid angle and laptop position can all change.
+The camera frame is `desk_camera_optical_frame`. A preset does not identify
+a surveyed pose. Register every image against its own visible landmarks.
+The three fixed rail tables on `/oasis/world/desks` are separate furniture.
+
+The built-in microphone publishes on demand at `/oasis/desk/microphone`.
+Host telemetry, room context and demo outputs stay under `/oasis/macbook`.
 
 ## Build and run
 
@@ -36,7 +47,7 @@ source install/setup.bash
 python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --list-devices
 python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --list-modes
 # An optional UID after --list-modes restricts the listing to that device.
-python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/macbook
+python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/desk
 ```
 
 Stop the standalone process with Ctrl+C before starting the normal launch.
@@ -75,13 +86,13 @@ shared-memory segment so the sender can keep more than one 720p BGR frame
 in flight.
 
 ```bash
-ros2 topic info -v /oasis/macbook/image_raw
-ros2 topic echo /oasis/macbook/image_nv12_metadata --once
-ros2 topic echo /oasis/macbook/image_nv12 --once --field step
-ros2 topic echo /oasis/macbook/image_raw --once --field encoding
-ros2 topic echo /oasis/macbook/image_raw/compressed --once --field format
-ros2 topic echo /oasis/macbook/camera_info --once
-ros2 service type /oasis/macbook/set_camera_info
+ros2 topic info -v /oasis/desk/image_raw
+ros2 topic echo /oasis/desk/image_nv12_metadata --once
+ros2 topic echo /oasis/desk/image_nv12 --once --field step
+ros2 topic echo /oasis/desk/image_raw --once --field encoding
+ros2 topic echo /oasis/desk/image_raw/compressed --once --field format
+ros2 topic echo /oasis/desk/camera_info --once
+ros2 service type /oasis/desk/set_camera_info
 ros2 launch oasis_perception_py calibration_launch.py
 ```
 
@@ -108,7 +119,7 @@ The compressed plugin also exposes its own codec settings.
 | `use_sim_time` | false | Enabling simulated time is rejected at startup and during operation. |
 
 ```bash
-python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/macbook \
+python3 -m oasis_drivers.launch.fastdds ros2 run oasis_drivers_cpp avfoundation_camera --ros-args -r __ns:=/oasis/desk \
   -p width:=1920 -p height:=1080 -p fps:=30 -p calibration_name:=macbook_1080
 # Pass numeric-looking string overrides as YAML strings on the ROS CLI.
 # Example: -p "matrix_override:='709'"
@@ -263,7 +274,7 @@ colcon test-result --verbose
 python3 -m pytest src/oasis_perception_py/test/test_calibration_launch.py
 # While a driver is running, supply its PID and optional namespace.
 python3 src/oasis_tooling/scripts/measure_avfoundation_camera.py \
-  "$(pgrep -x avfoundation_camera)" --namespace /oasis/macbook --seconds 15
+  "$(pgrep -x avfoundation_camera)" --namespace /oasis/desk --seconds 15
 
 # From the checkout root, using the repository's Python test environment
 env -u PYTHONPATH .tox/py315/bin/pytest --rootdir=oasis_drivers_py oasis_drivers_py/test

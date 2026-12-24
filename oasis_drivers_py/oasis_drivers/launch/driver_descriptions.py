@@ -239,7 +239,7 @@ class DriverDescriptions:
     #
 
     @staticmethod
-    def add_microphone(ld: LaunchDescription, host_id: str, card: str) -> None:
+    def add_microphone(ld: LaunchDescription, zone_id: str, card: str) -> None:
         ld.add_action(
             Node(
                 namespace=ROS_NAMESPACE,
@@ -247,10 +247,10 @@ class DriverDescriptions:
                 executable="microphone",
                 respawn=True,
                 respawn_delay=3.0,
-                name=f"microphone_{host_id}",
+                name=f"microphone_{zone_id}",
                 output="screen",
-                parameters=[{"card": card, "frame_id": f"{host_id}_microphone"}],
-                remappings=[("microphone", f"{host_id}/microphone")],
+                parameters=[{"card": card, "frame_id": f"{zone_id}_microphone"}],
+                remappings=[("microphone", f"{zone_id}/microphone")],
             )
         )
 

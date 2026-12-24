@@ -121,10 +121,10 @@ class PerceptionDescriptions:
         ld.add_action(TimerAction(period=0.5, actions=[load]))
 
     @staticmethod
-    def add_webcam_pose(composable_nodes: list[ComposableNode]) -> None:
+    def add_webcam_pose(composable_nodes: list[ComposableNode], zone_id: str) -> None:
         namespace: str = "/oasis/macbook/demo/macbook"
         # Both components consume the original BGR image with its capture stamp
-        image: str = "/oasis/macbook/image_raw"
+        image: str = f"/oasis/{zone_id}/image_raw"
         composable_nodes.extend(
             [
                 ComposableNode(

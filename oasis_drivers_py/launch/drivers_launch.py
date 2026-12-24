@@ -51,7 +51,7 @@ def generate_launch_description() -> LaunchDescription:
         Drivers.add_room_observer(ld, config.HOST_ID)
 
     if hardware.microphone_card is not None:
-        Drivers.add_microphone(ld, config.HOST_ID, hardware.microphone_card)
+        Drivers.add_microphone(ld, config.ZONE_ID, hardware.microphone_card)
 
     if hardware.ahrs is not None:
         DriverNodes.add_ahrs(

@@ -71,7 +71,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
                 == f"{codec}_cuvid"
             )
 
-    assert len(requests) == 20
+    assert len(requests) == 28
     tracker: Any = requests[-1]
     assert tracker.plugin_name == "oasis_visualization::WorldCamera"
     assert tracker.node_namespace == "/oasis/falcon"
@@ -116,8 +116,8 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
         r.node_namespace
         for r in requests
         if r.plugin_name == "oasis_perception::ImageRectifier"
-    } == {"/oasis/falcon/hd", "/oasis/falcon/sd"}
-    assert sum(r.plugin_name == "image_proc::RectifyNode" for r in requests) == 2
+    } == {"/oasis/falcon/hd", "/oasis/falcon/sd", "/oasis/desk/hd", "/oasis/desk/sd"}
+    assert sum(r.plugin_name == "image_proc::RectifyNode" for r in requests) == 4
     detectors = {r.node_name: r for r in requests if r.plugin_name == "AprilTagNode"}
     standard = detectors["apriltag_detector_falcon"]
     assert not any(
@@ -220,6 +220,10 @@ def test_precision_packet_relays(mode: str) -> None:
         if call.kwargs["executable"] == "station_h264"
     }
     assert relays == {
+        "desk_packet_relay": {
+            "image_raw/h264": "/oasis/desk/image_raw/h265",
+            "sd/image_raw/h264": "/oasis/desk/hd/image_raw/h265",
+        },
         "station_packet_relay": {
             "image_raw/h264": "/oasis/station/sd/image_raw/h264",
             "sd/image_raw/h264": "/oasis/vision/station/h264",
@@ -233,6 +237,21 @@ def test_precision_packet_relays(mode: str) -> None:
     requests: list[Any] = [
         get_composable_node_load_request(node, context) for node in nodes
     ]
+    desk: Any = next(r for r in requests if r.node_name == "image_downscaler_desk_hd")
+    settings: dict[str, Any] = {p.name: p.value for p in desk.parameters}
+    assert settings["image_transport"].string_value == "h265"
+    assert settings["desk.image_raw.h265.decoders.hevc"].string_value == "hevc_cuvid"
+    assert "desk/image_raw/h265:=desk/hd/image_raw/h265" in desk.remap_rules
+    assert list(
+        settings["desk.hd.image_raw.enable_pub_plugins"].string_array_value
+    ) == ["image_transport/raw", "image_transport/compressed"]
+    tags: Any = next(r for r in requests if r.node_name == "apriltag_detector_desk")
+    assert "image_rect:=desk/hd/image_raw" in tags.remap_rules
+    assert "detections:=desk/hd/apriltags" in tags.remap_rules
+    assert any(
+        p.name == "pose_estimation_method" and not p.value.string_value
+        for p in tags.parameters
+    )
     scaler: Any = requests[0]
     assert "falcon/image_raw/h264:=falcon/hd/image_raw/h264" in scaler.remap_rules
     assert "falcon/camera_info:=falcon/image_raw/h264/camera_info" in scaler.remap_rules
@@ -266,10 +285,12 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     scaler: Any
     rectifier: Any
     detector: Any
-    scaler, rectifier, detector, tracker, station, landmarks, camera = [
+    scaler, rectifier, detector, tracker, station, landmarks, camera, desk = [
         get_composable_node_load_request(node, LaunchContext()) for node in nodes
     ]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
+    assert desk.node_namespace == "/oasis/desk"
+    assert desk.parameters[0].value.string_value == "desk"
     assert landmarks.plugin_name == "oasis_visualization::LandmarkMap"
     assert camera.node_namespace == "/oasis/station"
     assert camera.plugin_name == "oasis_visualization::WorldCamera"
@@ -315,7 +336,7 @@ def test_macbook_webcam_shares_raw_input_and_container() -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
     with (
-        patch.dict(launch.__globals__, HOST_ID="macbook", ZONE_ID="macbook"),
+        patch.dict(launch.__globals__, HOST_ID="macbook", ZONE_ID="desk"),
         patch.object(PerceptionDescriptions, "add_perception_components") as container,
     ):
         launch()
@@ -329,7 +350,7 @@ def test_macbook_webcam_shares_raw_input_and_container() -> None:
     assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
     for request in (detector, renderer):
         assert request.node_namespace == "/oasis/macbook/demo/macbook"
-        assert request.remap_rules == ["image:=/oasis/macbook/image_raw"]
+        assert request.remap_rules == ["image:=/oasis/desk/image_raw"]
         assert any(
             p.name == "use_intra_process_comms" and p.value.bool_value
             for p in request.extra_arguments
@@ -351,9 +372,7 @@ def test_macbook_hallway_pose_relay() -> None:
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
     namespace: str = "/oasis/macbook/demo/hallway"
     node = Mock(wraps=launch.__globals__["Node"])
-    with patch.dict(
-        launch.__globals__, HOST_ID="macbook", ZONE_ID="macbook", Node=node
-    ):
+    with patch.dict(launch.__globals__, HOST_ID="macbook", ZONE_ID="desk", Node=node):
         launch()
     actions = {
         call.kwargs["executable"]: call.kwargs

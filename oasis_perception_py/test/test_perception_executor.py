@@ -42,7 +42,7 @@ def test_webcam_pose_joins_the_camera_container() -> None:
         patch(f"{prefix}.ComposableNode", wraps=ComposableNode) as component,
         patch(f"{prefix}.LoadComposableNodes", wraps=LoadComposableNodes) as load,
     ):
-        PerceptionDescriptions.add_webcam_pose(nodes)
+        PerceptionDescriptions.add_webcam_pose(nodes, "desk")
         PerceptionDescriptions.add_perception_components(ld, "macbook", nodes)
 
     load.assert_called_once_with(
@@ -56,7 +56,7 @@ def test_webcam_pose_joins_the_camera_container() -> None:
         "webcam_pose_renderer",
     ]
     for call in component.call_args_list:
-        assert call.kwargs["remappings"] == [("image", "/oasis/macbook/image_raw")]
+        assert call.kwargs["remappings"] == [("image", "/oasis/desk/image_raw")]
         assert call.kwargs["extra_arguments"] == [{"use_intra_process_comms": True}]
 
     renderer: dict[str, Any] = component.call_args_list[1].kwargs["parameters"][0]

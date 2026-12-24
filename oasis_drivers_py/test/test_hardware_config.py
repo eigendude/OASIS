@@ -259,7 +259,8 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
     )
     monkeypatch.setattr("sys.platform", "darwin")
     config: SmarthomeConfig = SmarthomeConfig()
-    assert config.HOST_ID == config.ZONE_ID == "macbook"
+    assert config.HOST_ID == "macbook"
+    assert config.ZONE_ID == "desk"
     assert config.get_camera_driver(config.HOST_ID) == "avfoundation"
     assert config.ZONE_ID in config.CAMERA_ZONES
     launch_path: Path = Path(__file__).parents[1] / "launch" / "drivers_launch.py"
@@ -288,7 +289,7 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
         assert len(launches) == 1 and launches[0]["respawn"]
         if executable == "microphone":
             assert launches[0]["parameters"][0]["card"] == "CoreAudio:MacBook"
-            assert launches[0]["remappings"] == [("microphone", "macbook/microphone")]
+            assert launches[0]["remappings"] == [("microphone", "desk/microphone")]
         else:
             assert launches[0]["arguments"][0] == "macbook"
     container.assert_called_once()
@@ -300,13 +301,13 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
     assert host["composable_node_descriptions"] == [component.return_value]
     component.assert_called_once()
     camera: Mapping[str, Any] = component.call_args.kwargs
-    assert camera["namespace"] == "/oasis/macbook"
+    assert camera["namespace"] == "/oasis/desk"
     assert camera["plugin"] == "OASIS::ROS::AvFoundationCameraComponent"
     assert camera["extra_arguments"] == [{"use_intra_process_comms": True}]
     params: dict[str, Any] = camera["parameters"][0]
     assert (params["width"], params["height"], params["fps"]) == (1920, 1080, 15)
     assert params["device_uid"] == ""
-    assert params["frame_id"] == "camera_link"
+    assert params["frame_id"] == "desk_camera_optical_frame"
     assert params["image_raw.compressed.jpeg_quality"] == 80
     assert params["image_raw.enable_pub_plugins"] == [
         "image_transport/raw",

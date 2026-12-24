@@ -76,7 +76,7 @@ def world_camera(camera: str) -> ComposableNode:
 
 
 def optical_relay(camera: str, source: str, destination: str) -> Node:
-    """Keep a single reader on each upstream H.264 link."""
+    """Keep a single reader on each upstream packet stream."""
     return Node(
         namespace="/oasis/vision",
         package="oasis_perception_py",
@@ -90,6 +90,57 @@ def optical_relay(camera: str, source: str, destination: str) -> Node:
         respawn=True,
         respawn_delay=2.0,
     )
+
+
+def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
+    """Decode the native HD packets once and share the original HEVC stream."""
+    packets: str = "desk/hd/image_raw/h265"
+    ld.add_action(optical_relay("desk", "desk/image_raw/h265", packets))
+    PerceptionDescriptions.add_image_downscaler(
+        nodes,
+        ["desk"],
+        input_topic="image_raw",
+        input_resolution="",
+        output_resolution="hd",
+        image_transport="h265",
+        max_width=1920,
+        max_height=1080,
+        output_transports=("raw", "compressed"),
+        transport_parameters={
+            "desk.image_raw.h265.decoders.hevc": "hevc_cuvid",
+            "desk.image_raw.h265.output_encoding": "bgr8",
+            "desk.image_raw.h265.decoder_av_options": "flags:+low_delay",
+        },
+        transport_remappings=[("desk/image_raw/h265", packets)],
+        intra_process=True,
+    )
+    # Native corners remain observable before calibration. WorldCamera
+    # removes distortion with the matching CameraInfo before fitting J1.
+    PerceptionDescriptions.add_apriltag_detector(
+        nodes,
+        ["desk"],
+        input_topic="image_raw",
+        input_resolution="hd",
+        image_transport="raw",
+        estimate_pose=False,
+        intra_process=True,
+    )
+    for resolution, width, height in (("hd720", 1280, 720), ("sd", 640, 360)):
+        PerceptionDescriptions.add_image_downscaler(
+            nodes,
+            ["desk"],
+            input_topic="image_raw",
+            input_resolution="hd",
+            output_resolution=resolution,
+            image_transport="raw",
+            max_width=width,
+            max_height=height,
+            intra_process=True,
+        )
+    for resolution in ("hd", "sd"):
+        PerceptionDescriptions.add_image_rectifier(
+            nodes, ["desk"], input_resolution=resolution, image_transport="raw"
+        )
 
 
 def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
@@ -304,6 +355,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             extra_arguments=[{"use_intra_process_comms": True}],
         )
     )
+    add_desk_camera(ld, nodes)
     if relay:
         if stream != "h264":
             raise ValueError("Optical packet relays require the original H.264 feeds")
@@ -350,7 +402,7 @@ def generate_launch_description() -> LaunchDescription:
     composable_nodes: list[ComposableNode] = []
 
     if HOST_ID == "macbook":
-        PerceptionDescriptions.add_webcam_pose(composable_nodes)
+        PerceptionDescriptions.add_webcam_pose(composable_nodes, ZONE_ID)
 
         # Keep the separate Hallway relay for remote video consumers
         ld.add_action(
@@ -516,6 +568,7 @@ def generate_launch_description() -> LaunchDescription:
             )
         )
         composable_nodes.append(world_camera("station"))
+        composable_nodes.append(world_camera("desk"))
 
     # Hallway pipeline
     kinect: CameraConfig | None = None
