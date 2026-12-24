@@ -840,9 +840,17 @@ class Experiment:
         self.overflow |= bool(full or batch["overflow"])
         self.seq += 1
         try:
-            self.trace.offer(receipt)
+            if not self.result.get("journal_error"):
+                self.trace.offer(receipt)
         except BaseException as exc:
             self.result.update(journal_error=repr(exc))
+            if self.result.get("drive") and isinstance(
+                exc, (BufferError, RuntimeError)
+            ):
+                # A failed file cannot certify closure. Withdraw now but keep
+                # polling the Uno through the normal independent zero check.
+                self.end("journal failure", True)
+                return reply
             cleanup: Cleanup = Cleanup()
             with cleanup.attempt("protect"):
                 self.end("journal failure", True)

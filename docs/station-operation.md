@@ -103,7 +103,10 @@ closure again. It never launches motion. If release remains unconfirmed,
 the console retains the ID for `train.sh attach`. A partial
 claim before submission requires coordinator inspection and verified
 cancellation of the unsubmitted ID. Never remove an unresolved claim.
-The Mac supplies no renewals. Stop, park and status remain independent.
+If a passive status request times out, the monitor reports live state
+unknown and continues following the same ticket. It never reuses old
+readings or dispatches a command. The Mac supplies no renewals.
+Stop, park and status remain independent.
 Use DualSense B for emergencies. Chat delivery has no latency guarantee.
 
 ### Existing ambient light
@@ -330,10 +333,15 @@ the 100 ms dispatch deadline. Neither window changes the polling rate.
 The writer still checks the 250 ms local lease, controller, electrical
 and camera progress, route limits and journal health on every iteration.
 An ordinary drive starts no research reader. Its operational journal
-writes asynchronously. Transient file latency does not expire a live
-meter reading. A failed writer or full queue remains a distinct journal
-fault. Closure requires a complete record. Feeder gaps use the original
-scan stamps even when delivery or logging is delayed.
+encodes receipts and writes them to disk on separate workers. Up to
+8 MiB or 2,048 encoded rows can wait for storage in addition to the
+256 incoming receipts. This absorbs transient stalls without dropping
+observations or changing feedback timestamps. A failed writer or full
+queue remains a distinct journal fault. The owner withdraws and keeps
+checking the Uno for zero even if the journal can no longer accept
+evidence. An incomplete file still requires review. Closure requires
+a complete record. Feeder gaps use the original scan stamps even when
+delivery or logging is delayed.
 The independent Uno watchdog remains 250 ms. A stopped
 worker, an expired renewal or lost feedback withdraws traction. No callback
 or local clock generates a controller report. No automatic mode switch
