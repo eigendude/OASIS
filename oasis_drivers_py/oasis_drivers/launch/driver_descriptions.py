@@ -111,6 +111,8 @@ class DriverDescriptions:
             "image_raw.h265.cv_bridge_target_format": "bgr8",
             "image_raw.h265.gop_size": 1,
         }
+        if config.hevc_bit_rate is not None:
+            parameters["image_raw.h265.bit_rate"] = config.hevc_bit_rate
         if camera.camera_frame_id is not None:
             parameters["frame_id"] = camera.camera_frame_id
         if camera.jpeg_quality is not None:

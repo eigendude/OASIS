@@ -1,0 +1,32 @@
+# MacBook Pro M2 Pro (Mac14,9), built-in FaceTime HD, unmirrored 1080p
+# Single-view field fit to fixed prints, 2026-12-23. Square pixels,
+# centered principal point and zero distortion are model assumptions.
+# Scope and repeatability checks are in docs/macbook-camera.md.
+image_width: 1920
+image_height: 1080
+camera_name: macbook
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [1367.71, 0, 959.5, 0, 1367.71, 539.5, 0, 0, 1]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0, 0, 0, 0, 0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [1367.71, 0, 959.5, 0, 0, 1367.71, 539.5, 0, 0, 0, 1, 0]
+binning_x: 0
+binning_y: 0
+roi:
+  x_offset: 0
+  y_offset: 0
+  height: 0
+  width: 0
+  do_rectify: false

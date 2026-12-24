@@ -92,6 +92,51 @@ def optical_relay(camera: str, source: str, destination: str) -> Node:
     )
 
 
+def add_gpu_pose(
+    nodes: list[ComposableNode],
+    camera: str,
+    resolution: str,
+    model: str,
+    hevc_options: str,
+) -> None:
+    """Share Precision's decoded frames with MediaPipe and its overlay."""
+    namespace: str = f"/oasis/{camera}/{resolution}"
+    nodes.extend(
+        [
+            ComposableNode(
+                namespace=namespace,
+                package="oasis_perception_cpp",
+                plugin="oasis_perception::PoseLandmarkerComponent",
+                name=f"pose_landmarker_{camera}",
+                parameters=[{"pose_model": model, "use_gpu": True, "lazy_input": True}],
+                remappings=[("image", "image_raw")],
+                extra_arguments=[{"use_intra_process_comms": True}],
+            ),
+            ComposableNode(
+                namespace=namespace,
+                package="oasis_visualization",
+                plugin="oasis_visualization::DepthPoseRenderer",
+                name=f"pose_renderer_{camera}",
+                parameters=[
+                    {
+                        "presentation_delay_ms": 100,
+                        "max_pose_age_ms": 300,
+                        "pose_image.enable_pub_plugins": [
+                            "image_transport/raw",
+                            "image_transport/compressed",
+                            "image_transport/h265",
+                        ],
+                        "pose_image.h265.encoder_av_options": hevc_options,
+                        "pose_image.h265.cv_bridge_target_format": "bgr8",
+                    }
+                ],
+                remappings=[("image", "image_raw")],
+                extra_arguments=[{"use_intra_process_comms": True}],
+            ),
+        ]
+    )
+
+
 def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
     """Decode the native HD packets once and share the original HEVC stream."""
     packets: str = "desk/hd/image_raw/h265"
@@ -209,43 +254,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
 
     # Disable NVENC's output queue and keep thin overlay lines legible.
     hevc_options: str = "tune:ull,zerolatency:1,delay:0,rc:constqp,qp:23"
-    falcon_sd: str = "/oasis/falcon/sd"
-    nodes.extend(
-        [
-            ComposableNode(
-                namespace=falcon_sd,
-                package="oasis_perception_cpp",
-                plugin="oasis_perception::PoseLandmarkerComponent",
-                name="pose_landmarker_falcon",
-                parameters=[
-                    {"pose_model": "full", "use_gpu": True, "lazy_input": True}
-                ],
-                remappings=[("image", "image_raw")],
-                extra_arguments=[{"use_intra_process_comms": True}],
-            ),
-            ComposableNode(
-                namespace=falcon_sd,
-                package="oasis_visualization",
-                plugin="oasis_visualization::DepthPoseRenderer",
-                name="pose_renderer_falcon",
-                parameters=[
-                    {
-                        "presentation_delay_ms": 100,
-                        "max_pose_age_ms": 300,
-                        "pose_image.enable_pub_plugins": [
-                            "image_transport/raw",
-                            "image_transport/compressed",
-                            "image_transport/h265",
-                        ],
-                        "pose_image.h265.encoder_av_options": hevc_options,
-                        "pose_image.h265.cv_bridge_target_format": "bgr8",
-                    }
-                ],
-                remappings=[("image", "image_raw")],
-                extra_arguments=[{"use_intra_process_comms": True}],
-            ),
-        ]
-    )
+    add_gpu_pose(nodes, "falcon", "sd", "full", hevc_options)
 
     for resolution in ("hd", "sd"):
         PerceptionDescriptions.add_image_rectifier(
@@ -356,6 +365,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         )
     )
     add_desk_camera(ld, nodes)
+    add_gpu_pose(nodes, "desk", "hd", "heavy", hevc_options)
     if relay:
         if stream != "h264":
             raise ValueError("Optical packet relays require the original H.264 feeds")
@@ -402,8 +412,6 @@ def generate_launch_description() -> LaunchDescription:
     composable_nodes: list[ComposableNode] = []
 
     if HOST_ID == "macbook":
-        PerceptionDescriptions.add_webcam_pose(composable_nodes, ZONE_ID)
-
         # Keep the separate Hallway relay for remote video consumers
         ld.add_action(
             Node(

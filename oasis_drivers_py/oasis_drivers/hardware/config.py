@@ -73,6 +73,9 @@ class AvFoundationConfig:
     # Requested integral frames per second within the selected mode's range
     fps: int = 15
 
+    # Target bits/s on the FFmpeg encoder clock, or None for its default
+    hevc_bit_rate: int | None = None
+
     # Empty uses macbook for implicit built-in selection or a UID-specific name
     calibration_name: str = ""
 
