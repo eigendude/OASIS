@@ -87,7 +87,9 @@ def test_optical_support() -> None:
     assert abs(row["state"][1] + 0.15) < 0.005
     assert o.observe(ns, x, ns)["quality"] == "timing"
     assert o.observe(ns + 1, None, ns + 2)["quality"] == "missing"
-    assert o.observe(ns + 2, x, ns + 300_000_000)["quality"] == "timing"
+    delayed: dict[str, Any] = o.observe(ns + 2, x, ns + 300_000_000)
+    assert delayed["quality"] == "startup" and delayed["ns"] == ns + 2
+    assert delayed["age_s"] == 0.299999998 and delayed["rear_m"] == x
 
 
 def test_observed_secants() -> None:

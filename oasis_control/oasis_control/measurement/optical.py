@@ -36,17 +36,13 @@ class Optical:
             "kind": "station",
             "age_s": (now_ns - ns) / 1e9,
         }
-        if (
-            not 0 < ns <= now_ns
-            or now_ns - ns > 250_000_000
-            or (self.frames and ns <= self.frames[-1][0])
-        ):
+        if not 0 < ns <= now_ns or (self.frames and ns <= self.frames[-1][0]):
             self.frames.clear()
             return dict(result, quality="timing")
         if rear_m is None or not isfinite(rear_m):
             self.frames.clear()
             return dict(result, quality="missing")
-        if self.frames and ns - self.frames[-1][0] > 200_000_000:
+        if self.frames and ns - self.frames[-1][0] > FRAME_GAP * 1e9:
             self.frames.clear()
         self.frames.append((ns, rear_m))
         result.update(rear_m=rear_m, n=len(self.frames), since_ns=self.frames[0][0])

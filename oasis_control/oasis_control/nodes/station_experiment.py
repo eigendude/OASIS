@@ -310,9 +310,6 @@ class Experiment:
                 renewal: bool = action == "renew" and msg.get("session") == self.session
                 events: bool = "route" in self.active.plan["request"]
                 if events:
-                    age: float = state["camera_age"]
-                    if not state["observer"] or age is None or not 0 <= age < LEASE:
-                        raise ValueError("Missing live camera")
                     if renewal:
                         receipt["event"] = msg
                         if msg.get("withdraw"):
@@ -449,7 +446,9 @@ class Experiment:
                 confirmed_ns=self.evidence.confirmed, zero_ns=self.evidence.zero_ns
             )
             # Return only the new decision inputs. Full sensor rows stay on disk
-            reply["inputs"] = [r for r in rows if r["kind"] in ("station", "raw")]
+            reply["inputs"] = [
+                r for r in rows if r["kind"] in ("station", "raw", "camera_fault")
+            ]
         self.timing["decision_end"] = counters()
         receipt.update(
             timing=self.timing,

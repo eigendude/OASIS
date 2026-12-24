@@ -22,10 +22,10 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train.vision import Progress
 
 
 if TYPE_CHECKING:
@@ -64,7 +64,8 @@ class StationService:
         self.commands.bind(str(path))
         self.commands.setblocking(False)
         self.experiment: Experiment = Experiment(root, station, manager)
-        self.optical: Optical = Optical()
+        self.stream: Progress = Progress()
+        self.info: Progress = Progress()
         self.view: Row = {}
         self.camera: socket.socket
         self.images: socket.socket
@@ -87,21 +88,71 @@ class StationService:
         self.receipts = []
         for _ in range(16):
             try:
-                msg: Row = json.loads(self.camera.recv(4096))
+                packet: bytes = self.camera.recv(4096)
+                received: int = time.time_ns()
+                row: Row | None = self.decode(packet, received)
             except BlockingIOError:
                 break
-            if msg["kind"] != "shared":
-                continue
-            self.receipts.append(msg)
-            now: int = time.time_ns()
-            ns: int = msg["source"]
-            mm, clear, _ = msg["value"]
-            valid: bool = clear is False and ns <= msg["receipt"] <= msg["done"] <= now
-            self.view = self.optical.observe(
-                ns, mm / 1000 if valid and mm is not None else None, now
-            )
-            rows.append(self.view)
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                OverflowError,
+                RecursionError,
+            ):
+                # Isolate a damaged detector datagram from the writer
+                self.stream.caught_up = 0
+                rows.append(
+                    {
+                        "kind": "camera_fault",
+                        "pipeline_valid": False,
+                        "ns": time.time_ns(),
+                    }
+                )
+                break
+            if row is not None:
+                rows.append(row)
         return rows
+
+    def decode(self, packet: bytes, received: int) -> Row | None:
+        msg: Row = json.loads(packet)
+        if type(msg["source"]) is not int:
+            raise ValueError("Invalid exposure clock")
+        if msg["kind"] == "info":
+            if msg["value"] != [True] or not self.info.observe(msg["source"], received):
+                self.info.caught_up = 0
+                return {
+                    "kind": "camera_fault",
+                    "ns": msg["source"],
+                    "pipeline_valid": False,
+                }
+        if msg["kind"] != "shared":
+            return None
+        now: int = time.time_ns()
+        ns: int = msg["source"]
+        mm, clear, _ = msg["value"]
+        # A decoded clear track, an occupied image without a localizable
+        # rear and an unusable packet have different control meaning
+        fit: Row = msg.pop("fit")
+        valid: bool = (
+            type(clear) is bool
+            and not (clear and mm is not None)
+            and 0 < ns <= msg["receipt"] <= msg["done"] <= received
+            and fit["ns"] == ns
+            and fit["kind"] == "station"
+            and fit.get("rear_m") == (mm / 1000 if mm is not None else None)
+            and fit["quality"] != "timing"
+            and self.stream.observe(ns, received)
+        )
+        self.view = fit if valid else {"kind": "station", "ns": ns}
+        self.view["age_s"] = (now - ns) / 1e9
+        self.view.update(
+            clear=clear if valid else None,
+            pipeline_valid=valid,
+        )
+        self.receipts.append(msg)
+        return self.view
 
     def status(self) -> Row:
         m: StationManager = self.manager
@@ -136,6 +187,8 @@ class StationService:
             ),
             "view": self.view,
             "observer": self.observer.is_alive(),
+            "camera_progress_ns": self.stream.caught_up,
+            "camera_info_progress_ns": self.info.caught_up,
             "pending": False,
         }
 
@@ -157,6 +210,9 @@ class StationService:
             and not self.station.leased
         ):
             self.observer.join()
+            self.stream = Progress()
+            self.info = Progress()
+            self.view = {}
             self.observer = self.start_camera()
             self.restart = time.monotonic() + 10
         requests: list[tuple[Row, str]] = []

@@ -151,6 +151,7 @@ int main(int argc, char** argv)
   auto next = steady_clock::now();
   auto end = next + total;
   bool ready = false;
+  bool camera_outage = false;
   size_t drops = 0;
   std::cout << "start_ns " << ns<system_clock>() << std::endl;
   while (rclcpp::ok() && steady_clock::now() < end && !fs::exists(dir / "end") && !drops &&
@@ -198,7 +199,15 @@ int main(int argc, char** argv)
     {
       bool good = true;
       for (const auto& [key, r] : readers)
-        good = good && r.packets && now - r.last < 215ms && r.sub->get_publisher_count() == 1;
+      {
+        const bool live = r.packets && now - r.last < 215ms && r.sub->get_publisher_count() == 1;
+        // Keep recording outages after discovery. Report incomplete camera
+        // coverage at closure without interrupting the electrical heartbeat
+        if (ready && (key == "camera" || key == "info"))
+          camera_outage |= !live;
+        else
+          good &= live;
+      }
       if (good && !drops && !buffer.failed)
       {
         // Never wait for filesystem metadata on the heartbeat path.
@@ -217,6 +226,7 @@ int main(int argc, char** argv)
   }
   std::cout << "stop_ns " << ns<system_clock>() << std::endl;
   buffer.close();
+  std::cout << "camera_outage " << camera_outage << std::endl;
   for (auto& [k, r] : readers)
   {
     r.stream.close();
@@ -227,5 +237,5 @@ int main(int argc, char** argv)
             << " failed " << buffer.failed << std::endl;
   if (rclcpp::ok())
     rclcpp::shutdown();
-  return ready && !drops && !buffer.failed && fs::exists(dir / "end") ? 0 : 1;
+  return ready && !camera_outage && !drops && !buffer.failed && fs::exists(dir / "end") ? 0 : 1;
 }

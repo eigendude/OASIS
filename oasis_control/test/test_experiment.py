@@ -229,6 +229,10 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
     }
 
     def tick(msg: Row, p: int = 0) -> Row:
+        state["view"] = {"ns": now - 140000000, "pipeline_valid": True}
+        state["camera_progress_ns"] = (
+            now if not (p and case == "event_camera") else now - 500000000
+        )
         b: Row = {"rows": batch(now, p), "overflow": False}
         if msg.get("action") == "run" and case == "first":
             older: Row = batch(now - 40000000)[0]
@@ -291,8 +295,6 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
             )
             if p and case == "event_trip":
                 msg["withdraw"] = "stop now"
-            if p and case == "event_camera":
-                state["camera_age"] = 0.25
             if p and case == "event_skip":
                 msg["index"] = 0
         if p:
@@ -355,7 +357,15 @@ def test_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -
                 assert station.estop and not station.leased and not m.motor_duty_cycle
     assert seen == (case not in ("observe", "first"))
     assert not e.trace and not m.motor_duty_cycle and not station.leased
-    if case in ("event", "complete", "boundary", "observe", "cancel", "split"):
+    if case in (
+        "event",
+        "event_camera",
+        "complete",
+        "boundary",
+        "observe",
+        "cancel",
+        "split",
+    ):
         assert not station.estop and e.result["zero_ns"]
     else:
         assert station.estop and (tmp_path / "estop").exists()

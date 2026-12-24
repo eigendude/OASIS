@@ -32,6 +32,8 @@ from oasis_control.train.operation import Operation
 from oasis_control.train.operation import Point
 from oasis_control.train.operation import check_files
 from oasis_control.train.operation import rest
+from oasis_control.train.vision import live
+from oasis_control.train.vision import supported
 
 
 class Attendance:
@@ -104,8 +106,8 @@ def prepare(root: Path, key: str) -> Row:
         or plan["digest"] != digest
         or r["operation"] != key
         or plan["issues"]
-        or not s["observer"]
-        or not 0 <= s["camera_age"] < LEASE
+        or not live(s, time.time_ns())
+        or not supported(s["view"]["ns"], time.time_ns(), r["policy"])
         or s["view"].get("rear_m") is None
     ):
         raise RuntimeError(f"Unavailable owner, route or origin {plan['issues']}")
@@ -138,8 +140,8 @@ def verify(root: Path, policy: Row, session: int | None = None) -> float:
             or s["programmed"] != 0
             or not s["endpoint"]
             or abs(s["volts"]) > ZERO
-            or not s["observer"]
-            or not 0 <= s["camera_age"] < LEASE
+            or not live(s, time.time_ns())
+            or not supported(s["view"]["ns"], time.time_ns(), policy)
             or not 0 <= s["adc_age"] < LEASE
             or not 0 <= s["feed_age"] < LEASE
             or s["feed"]["alarm"]

@@ -60,6 +60,14 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     def emit(
         kind: str, stamp: int, info: dict[str, Any], entry: int, value: list[Any]
     ) -> None:
+        # Fit in the observer process. A slow numerical library must never
+        # run on the serialized DualSense and command executor
+        fit: dict[str, Any] | None = None
+        if kind == "shared":
+            rear: float | None = value[0]
+            fit = optical.observe(
+                stamp, rear / 1000 if rear is not None else None, time.time_ns()
+            )
         send(
             pipe,
             {
@@ -72,6 +80,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                 "entry": entry,
                 "done": time.time_ns(),
                 "value": value,
+                "fit": fit,
             },
         )
 
@@ -79,10 +88,12 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     import numpy as np
     from sensor_msgs.msg import CameraInfo
 
+    from oasis_control.measurement.optical import Optical
     from oasis_control.train.camera import Camera
 
     cv2.setNumThreads(1)
     detector: Camera = Camera(calibration)
+    optical: Optical = Optical()
     info: dict[str, Any] = detector.info
     last: int = 0
     matched: bool = False
@@ -93,15 +104,14 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
             np.allclose(getattr(msg, k), info[k]) for k in ("k", "p", "d", "r")
         )
 
-        if matched:
-            stamp: Any = msg.header.stamp
-            emit(
-                "info",
-                stamp.sec * 10**9 + stamp.nanosec,
-                meta,
-                time.time_ns(),
-                [matched],
-            )
+        stamp: Any = msg.header.stamp
+        emit(
+            "info",
+            stamp.sec * 10**9 + stamp.nanosec,
+            meta,
+            time.time_ns(),
+            [matched],
+        )
 
     from importlib import import_module
 

@@ -41,6 +41,8 @@ def check(mode: str) -> None:
     meter: dict[int, set[str]] = {}
     stop: bool | None = None
     start: int = time.time_ns()
+    camera: str = "station/image_raw/h264"
+    checkpoint: int = 0
 
     def watch(name: str, kind: type) -> None:
         def receive(msg: Any, info: Any) -> None:
@@ -99,7 +101,9 @@ def check(mode: str) -> None:
                     counts[name] = 0
                     return
                 raise RuntimeError(f"unsafe reading on {name}")
-            if name not in last or stamp - last[name] >= 250_000_000:
+            if kind is not FFMPEGPacket and (
+                name not in last or stamp - last[name] >= 250_000_000
+            ):
                 since[name] = stamp
             last[name] = stamp
             counts[name] += 1
@@ -122,7 +126,7 @@ def check(mode: str) -> None:
         )
         watch("megapegasus/input", PeripheralInput)
     if mode in ("all", "camera"):
-        topics["station/image_raw/h264"] = FFMPEGPacket
+        topics[camera] = FFMPEGPacket
     if mode in ("all", "telemetry"):
         for n in range(2):
             topics[f"station/power/power_meter_{n}"] = PowerMeter
@@ -135,7 +139,10 @@ def check(mode: str) -> None:
         while time.monotonic() < until:
             rclpy.spin_once(node, timeout_sec=0.1)
             now: int = time.time_ns()
-            if any(counts[k] < 8 or not 0 <= now - last[k] < 250000000 for k in topics):
+            if any(
+                counts[k] < 8 or (k != camera and not 0 <= now - last[k] < 250000000)
+                for k in topics
+            ):
                 continue
             if (
                 mode in ("all", "telemetry")
@@ -147,6 +154,12 @@ def check(mode: str) -> None:
                 and now - since["conductor/analog_readings"] < 3_000_000_000
             ):
                 continue
+            if camera in topics:
+                # Require a new exposure after the other checks passed.
+                # Old queued images cannot complete the maintenance probe
+                checkpoint = checkpoint or now
+                if not checkpoint < last[camera] <= now:
+                    continue
             if mode in ("all", "bridge"):
                 for k in ("pwm", "digital"):
                     path: str = "/oasis/conductor/" + k + "_write_cmd"

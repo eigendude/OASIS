@@ -55,7 +55,7 @@ Start on the pad retains the independent **reverse checkerboard** mode.
 
 Use B immediately for unexpected motion, loss of drive, obstruction or
 danger. Use independent source control if needed. Ctrl-C, closed SSH,
-takeover, a missed renewal, fault or lost sensing ends authority. A client
+takeover, a missed renewal, fault or lost electrical sensing ends authority. A client
 can lose contact before it can report the outcome. Check Station. Never
 treat a transport result or a timer count alone as evidence of rest.
 
@@ -65,6 +65,56 @@ then a new B edge alone on the same mapped controller. Release to fresh
 neutral again before a new command. Holding B, delayed input stamped at
 or before the trip, device replacement and restarting the service cannot
 supply that sequence. Never delete the marker to rearm.
+
+## Camera evidence
+
+The observer decodes and fits off the input executor. The owner reads
+nonblocking datagrams. B engages and attempts zero from the input
+callback independently of the observer, client and console. A dead
+observer, invalid decode, conflicting source clocks, invalid calibration
+or invalid camera metadata invalidate optical evidence. None directly
+withdraws traction. Camera info and images each need
+advancing source stamps. Each keeps a separate wall timestamp for the
+last advancing packet delivered within the 15 Hz correspondence window
+(three frame periods). A delivery outside that window cannot update the
+timestamp. The stream is marked unavailable after one visible stall interval
+(0.5 s) without such progress, including while draining old packets.
+The owner and client check the same image progress timestamp. Polls
+cannot advance it. Exposure age remains available for diagnostics.
+
+Every valid rear fix and its conditional fit refer to the exposure.
+A clear view or occupied image without a direct rear provides no fix.
+Gaps discard partial crossings, motion history and brake fits. If a
+passage might have been missed, reacquire an anchor before timing
+another lap. During any outage the owner keeps enforcing electrical
+source health, ownership, the controller and all deadlines. The client
+continues time-based holds and waits for supported measurements for
+departure, crossing and parking decisions. A pending park request stays
+pending. A stall, reversal, early return or unsafe braking margin on
+valid observations still withdraws.
+
+No outage pauses or extends a leg. The next progress deadline runs from the earliest
+supported crossing time. Include both outer bracket uncertainties when
+testing minimum separation. Reject a delayed bracket if another passage
+could already have occurred. No missing lap can be inferred.
+
+Admission and rest require direct evidence within the installed rest
+interval. Departure uses measured displacement
+and recent advance. The whole visible secant must resolve forward motion
+and exceed the position sensitivity of its speed over the delivery delay.
+No extrapolated travel earns departure. The departure
+budget continues to run through an outage.
+
+Parking needs upstream entry and an uninterrupted approach. A missing
+fix discards the approach. Wait for a new upstream entry within the
+original park budget. With two or more fixes require resolved forward
+speed. For each new measurement subtract travel over elapsed time and
+late dispatch,
+maximum coast and the joint endpoint and fitted-speed sensitivity from
+the last rear coordinate. Withdraw if the remaining distance to the near
+parking limit is negative. Only the last supported fix in an ordered
+batch can trigger the normal cut. These empirical margins leave model
+and registration errors unresolved. Verify actual rest separately.
 
 ## Installation and recovery
 
@@ -116,7 +166,7 @@ cannot renew a lease. Ambiguous competing commands cancel.
 | Installation configuration, Station maintainer | Uno 758303334383514071D1, mux 1 and 6, ACS37800 address 0x60, native 48 kHz mono S16_LE. Private owner directory and Unix datagram socket, one writer, one current neutral pad and one publisher per input stream. Deployment scripts own overlay and unit policy. The plan pins equipment bytes and four calibration files. |
 | Measured calibration, measurement modules | Indicated target scale 0.020527 duty/V from 7 V calibration, nearest supported center of a 1023-scale command bin. A3 divider 17.80/9.84 and A4 17.78/9.89 kΩ. Rise/fall poles 5.77/5.64 and 6.28/6.15 ms characterize taps. They cannot predict stall. See [electrical](station-electrical.md). |
 | Hardware and protocol, bridge and Evidence | Timer0 8-bit compare, digital endpoints 0/255. Forward plans allow 1–254 inside zero endpoints with 3–60 visits. Exact ADC and timer join, 22 words, 10 retained samples per tap, A0 factor 2, 1023 clipping and 80 ms settings support. Bandgap plausibility 1023/5.5 to 1023×1.2/4.5 codes. Aperture check includes half separation and 588 µs. Both indicated taps within 50 mV for zero. |
-| Hardware and protocol, local authority | 100 ms command age and 250 ms renewal, input, sensing, camera, writer and independent MCU watchdog limits. Separate clock shift limit 50 ms. Nominal 25/30 Hz electrical sources with maximum adjacent gaps 65/55 ms. These are individual gates, never a bound on stopping distance. |
+| Hardware and protocol, local authority | 100 ms command age and 250 ms renewal, input, electrical sensing, writer and independent MCU watchdog limits. Separate clock shift limit 50 ms. Nominal 25/30 Hz electrical sources with maximum adjacent gaps 65/55 ms. These are individual gates, never a bound on stopping distance. |
 | Statistical uncertainty, source and relays | [Measurement contract](station-measurements.md) defines units, paired scatter, clocks, quality, source support and covariance. Electrical history uses 25 scans and 30 reports, panel fits use five exposures. Unknown covariance remains unresolved. Retain joint pairs and source times through the journal. No ratio, population center or confidence score vetoes dispatch. |
 | Empirical observation, crossing module | 2 mm registration allowance and 80 mm/s² interpolation curvature over at most 1 s. Enlarge the outer crossing brackets at both ends. Exposure reuse and registration bias remain shared. These allowances are conditional, separate from sample SD. |
 | Operational policy, ordinary modes | Motor targets 7.30 V nominal, 8.45 V maximum with X. Normalized triggers and Child sticks ±1, command zero tolerance 0.001. Stable neutral ≥250 ms in both clocks. Kodi scan 1 Hz with a 2 s lifetime. Person Cruise threshold right third, loss delay 0.1 s and unique Kinect frames with DDS freshness. Start reverse profile uses 3.905 and 3.976 V for 0.2 s each, 0.2 s hold then 2.5 s to 6.59 V. See [PWM contract](motor-pwm.md) and `input/park_mode.py`. |

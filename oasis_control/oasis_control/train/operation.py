@@ -21,7 +21,8 @@ from statistics import median
 from oasis_control.measurement.crossing import Crossing
 from oasis_control.measurement.crossing import crossing
 from oasis_control.measurement.support import Row
-from oasis_control.train.experiment import LEASE_NS
+from oasis_control.train.vision import live
+from oasis_control.train.vision import supported
 
 
 # Integer wall and exposure timestamps are in nanoseconds
@@ -93,10 +94,10 @@ class Operation:
         self.points: deque[Point] = deque(maxlen=self.policy["frames"])
         self.power: deque[tuple[int, float, float]] = deque()
         self.motion: Point | None = None
-        self.candidate: int = 0
         self.parking: bool = False
         self.before: Point | None = None
         self.anchor: Row | None = None
+        self.last_passage: int = 0
         self.laps: int = 0
         self.terminal: bool = False
         self.event: Row = {}
@@ -147,6 +148,45 @@ class Operation:
         ):
             raise ValueError("Sustained signed power")
 
+    def break_support(self, now: int, *, outage: bool = True) -> None:
+        """Discard correspondence without buying time or inferring a lap."""
+        if self.before or (
+            outage
+            and self.anchor
+            and now - self.last_passage >= self.policy["min_lap_s"] * NS
+        ):
+            self.anchor = None
+        self.points.clear()
+        self.motion = self.before = None
+        self.parking = False
+
+    def observations(self, s: Row, now: int) -> list[Row]:
+        """Quarantine an invalid batch, including any partial bracket."""
+        frames: list[Row] = []
+        usable: bool = live(s, now)
+        for row in s["inputs"]:
+            if row["kind"] == "camera_fault":
+                usable = False
+            if row["kind"] != "station":
+                continue
+            t: int = row.get("ns", 0)
+            if type(t) is not int or not self.last_frame < t <= now:
+                usable = False
+                continue
+            if self.last_frame and t - self.last_frame > self.policy["gap_s"] * NS:
+                self.break_support(t)
+            self.last_frame = t
+            x: float | None = row.get("rear_m")
+            if row.get("pipeline_valid") is False or (
+                x is not None and (type(x) not in (float, int) or not isfinite(x))
+            ):
+                usable = False
+            frames.append(row)
+        if not usable:
+            self.break_support(now)
+            return []
+        return frames
+
     def update(self, s: Row, now: int) -> None:
         i: int = self.index
         leg: Row = self.legs[i]
@@ -160,10 +200,8 @@ class Operation:
             or s["pwm"] != self.route[i]
             or s["estop"]
             or s["fault"]
-            or not s["observer"]
-            or not 0 <= now - s["view"]["ns"] < LEASE_NS
         ):
-            raise ValueError("Lost owner or camera")
+            raise ValueError("Lost owner")
         if (
             now <= self.last_time
             or now - self.start >= self.limit
@@ -181,48 +219,40 @@ class Operation:
             <= now
         ):
             raise ValueError("Timer conflict")
-        # No optical transition can hide a later queued trip or a bad clock
-        for r in s["inputs"]:
-            t: int = r["ns"]
-            if r["kind"] == "raw" and i and t > self.power_start:
-                self.electrical(t, r["values"])
-            if r["kind"] == "station":
-                if not self.last_frame < t <= now:
-                    raise ValueError("Exposure order")
-                self.last_frame = t
+        # Electrical evidence always reaches its own protection checks
+        for row in s["inputs"]:
+            if row["kind"] == "raw" and i and row["ns"] > self.power_start:
+                self.electrical(row["ns"], row["values"])
 
-        for index, r in enumerate(s["inputs"]):
-            if r["kind"] != "station":
-                continue
-            t = r["ns"]
+        frames: list[Row] = self.observations(s, now)
+        # An unavailable view can never authorize a start
+        if not i and not live(s, now):
+            return
+        for r in frames:
+            t: int = r["ns"]
             if i and t < self.enter:
                 continue
-            if self.candidate and t - self.candidate > p["stall_s"] * NS:
-                raise ValueError("Unresolved approach")
-            missing: bool = "rear_m" not in r or now - t >= LEASE_NS
-            if missing or (self.points and t - self.points[-1][0] > p["gap_s"] * NS):
-                if self.parking:
-                    raise ValueError("Approach lost")
-                self.points.clear()
-                self.motion = self.before = None
-                if missing:
-                    continue
+            if self.points and t - self.points[-1][0] > p["gap_s"] * NS:
+                self.break_support(t)
+            if r.get("rear_m") is None:
+                self.break_support(t, outage=False)
+                continue
             x: float = r["rear_m"] * 1000
-            if not isfinite(x):
-                raise ValueError("Nonfinite rear")
+            if (
+                self.last_passage
+                and x > p["plane_mm"] + p["spread_mm"]
+                and t - self.last_passage < p["min_lap_s"] * NS
+            ):
+                raise ValueError("Unexpected early return")
             if (
                 kind == "park"
                 and not self.parking
                 and t >= self.enter + p["ignore_s"] * NS
             ):
                 if x < p["entry_mm"]:
-                    if self.candidate:
-                        raise ValueError("No upstream approach")
-                    self.candidate = t
                     continue
                 self.points.clear()
                 self.motion = None
-                self.candidate = 0
                 self.parking = True
             self.points.append((t, x))
             if not i:
@@ -237,7 +267,8 @@ class Operation:
                 and t >= confirmed
                 and self.origin - x > p["depart_mm"]
                 and len(self.points) >= 3
-                and self.points[-3][1] - x > p["advance_mm"]
+                and t == self.last_frame
+                and self.departure_supported(now, t, x)
             ):
                 self.event["motion"] = [t, x]
                 self.advance(now)
@@ -246,18 +277,7 @@ class Operation:
                 self.enter + p["ignore_s"] * NS, confirmed + p["settle_s"] * NS
             ):
                 continue
-            if self.parking:
-                if self.brake(now, t, x):
-                    if any(
-                        v["kind"] == "station" and v.get("rear_m") is None
-                        for v in s["inputs"][index + 1 :]
-                    ):
-                        raise ValueError("Approach lost")
-                    self.advance(now)
-                    return
-            elif kind in ("cross", "flying", "observe") and self.passage(
-                t, x, now, leg
-            ):
+            if kind in ("cross", "flying", "observe") and self.passage(t, x, now, leg):
                 if s.get("return_requested"):
                     self.index = len(self.legs) - 2
                 self.advance(now)
@@ -275,8 +295,15 @@ class Operation:
                 self.advance(now)
                 return
 
-        if self.parking and now - self.points[-1][0] >= LEASE_NS:
-            raise ValueError("Approach expired")
+        # Only a new supported approach can trigger a cut. Silence
+        # must never turn a previously safe fit into a late-frame trip
+        if self.parking and frames:
+            t, x = self.points[-1]
+            if not confirmed or t < confirmed + p["settle_s"] * NS:
+                raise ValueError("Unconfirmed approach")
+            if self.brake(now, t, x):
+                self.advance(now)
+            return
         if kind == "origin":
             origin: float | None = rest(list(self.points), p)
             if (
@@ -285,13 +312,27 @@ class Operation:
                 and confirmed
                 and s["zero_ns"]
                 and now - self.enter >= leg["hold_s"] * NS
-                and now - self.points[-1][0] < LEASE_NS
+                and supported(self.points[-1][0], now, p)
             ):
                 self.origin = origin
                 self.event["origin_mm"] = origin
                 self.advance(now)
         elif kind == "hold" and confirmed and now - confirmed >= leg["hold_s"] * NS:
             self.advance(now)
+
+    def departure_supported(self, now: int, t: int, x: float) -> bool:
+        # Require measured advance without counting predicted travel.
+        # Perturb both secant endpoints by the registration allowance
+        # and carry that speed sensitivity through the decision delay
+        a, y = self.points[0]
+        p: Row = self.policy
+        delay: float = (now - t) / NS
+        radius: float = 2 * p["spread_mm"] * (now - t) / (t - a)
+        return bool(
+            delay < p["stall_s"]
+            and self.points[-3][1] - x > p["advance_mm"]
+            and y - x > max(2 * p["spread_mm"], radius)
+        )
 
     def passage(self, t: int, x: float, now: int, leg: Row) -> bool:
         p: Row = self.policy
@@ -300,13 +341,12 @@ class Operation:
             self.before = (t, x)
         if not self.before or x >= plane - p["spread_mm"]:
             return False
-        if now - self.progress < p["min_lap_s"] * NS:
-            raise ValueError("Ambiguous early passage")
         a, y = self.before
         self.before = None
         c: Crossing | None = crossing((0, y - plane), ((t - a) / NS, x - plane))
         if c is None or t - a > p["gap_s"] * NS:
-            raise ValueError("Unresolved crossing")
+            self.anchor = None
+            return False
         center: int = a + round(c.stamp * NS)
         radius: int = round(c.radius * NS + 0.5)
         hit: Row = {
@@ -314,6 +354,17 @@ class Operation:
             "bounds_ns": [a - radius, t + radius],
             "samples": [[a, y], [t, x]],
         }
+        # Delivery time cannot create elapsed travel or buy a later
+        # progress deadline. Allow for the full bracket on both laps
+        earliest: int = a - radius
+        previous: int = self.anchor["bounds_ns"][1] if self.anchor else self.enter
+        minimum: float = p["min_lap_s"] * NS
+        if earliest - previous < minimum:
+            raise ValueError("Ambiguous early passage")
+        if now - earliest >= minimum:
+            self.anchor = None
+            return False
+        self.last_passage = earliest
         self.event["crossing"] = hit
         if leg["kind"] == "cross":
             return True
@@ -329,7 +380,7 @@ class Operation:
                 "upper_ns": hit["bounds_ns"][1] - self.anchor["bounds_ns"][0],
             }
         self.anchor = hit
-        self.progress = now
+        self.progress = earliest
         return self.laps >= leg["count"]
 
     def brake(self, now: int, t: int, x: float) -> bool:
@@ -344,17 +395,20 @@ class Operation:
             (mean - z) / sum((q - mean) ** 2 for q in seconds) for z in seconds
         ]
         speed: float = sum(w * y for w, (_, y) in zip(weights, points))
-        if speed <= 0:
+        if speed <= p["spread_mm"] * sum(map(abs, weights)):
             raise ValueError("Non-forward approach")
         age: float = (now - t) / NS
         horizon: float = age + p["dispatch_s"]
+        late: float = age + max(p["dispatch_s"], p["late_s"])
         # Joint sensitivity of endpoint minus fitted speed times horizon
         radius: float = p["spread_mm"] * sum(
-            abs((j == len(points) - 1) - w * horizon) for j, w in enumerate(weights)
+            abs((j == len(points) - 1) - w * late) for j, w in enumerate(weights)
         )
         travel: list[float] = p["travel_mm"]
         projected: float = x - speed * horizon - sum(travel) / 2
+        remaining: float = x - speed * late - max(travel) - radius - p["park_mm"][0]
         self.event["prediction"] = {
+            "remaining_mm": remaining,
             "ns": t,
             "speed_mm_s": speed,
             "rear_mm": x,
@@ -364,7 +418,7 @@ class Operation:
             "travel_mm": travel,
             "observations": len(points),
         }
-        if x - speed * (age + p["late_s"]) - max(travel) < p["park_mm"][0]:
+        if not isfinite(remaining) or remaining < 0:
             raise ValueError("Late approach")
         if len(points) < 3 and projected > p["plane_mm"]:
             return False

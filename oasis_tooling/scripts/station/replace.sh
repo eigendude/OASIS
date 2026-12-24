@@ -225,13 +225,27 @@ apply() {
         test -s "$backup/starting"
         health "$release" all
         verify "$unit" "$release" oasis_control/conductor_manager_telemetrix
+        ready=false
         for i in {1..20}; do
           python3 -I "$scripts/status.py" "$run" >"$backup/status" || { sleep 1; continue; }
-          if grep -Eq '"camera_age": [0-5]\.' "$backup/status"; then break; fi
+          if python3 -I - "$backup/status" "$backup/starting" <<'PYTHON'
+import json
+import sys
+current, first = (json.load(open(path)) for path in sys.argv[1:])
+view = current["view"]
+if not (
+    current["observer"]
+    and view.get("pipeline_valid", True)
+    and view.get("ns", 0) > first["view"].get("ns", 0)
+    and current.get("camera_progress_ns", 1) > first.get("camera_progress_ns", 0)
+):
+    sys.exit(1)
+PYTHON
+          then ready=true; break; fi
           sleep 1
         done
         cat "$backup/status"
-        grep -Eq '"camera_age": [0-5]\.' "$backup/status"
+        [[ $ready == true ]]
         grep -F '"phase": "idle"' "$backup/status"
         grep -F '"endpoint": true' "$backup/status"
         grep -F '"fault": ""' "$backup/status"

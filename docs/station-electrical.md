@@ -168,9 +168,9 @@ a route. No external software is imported into the service.
 At each renewal the client returns an index or a protective withdraw
 reason. The owner accepts a hold, one advance, an early transition from
 positive drive to the penultimate setting, or terminal zero. It checks
-fresh camera support, all ordinary writer and electrical checks and
-confirmed timer response before advancing. Camera freshness does not
-establish motion. The client must check visible rest, progress and
+writer authority, electrical support and confirmed timer response before
+advancing. Camera outages invalidate optical decisions while the active
+leg and its deadlines continue. The client must check visible rest, progress and
 loaded conditions. Each reply includes the new raw feeder and optical
 rows. Owner and client journals preserve the decision and clocks.
 Only the owner dispatches. A missing renewal never issues another drive

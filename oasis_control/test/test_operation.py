@@ -120,7 +120,8 @@ def test_order(case: str) -> None:
         "confirmed_ns": NS + 10,
         "phase": "run",
         "observer": True,
-        "view": {"ns": now},
+        "camera_progress_ns": now,
+        "view": {"ns": now, "pipeline_valid": True},
         "estop": False,
         "fault": "",
         "inputs": [row],
@@ -138,7 +139,9 @@ def test_order(case: str) -> None:
         row.pop("rear_m")
         s.update(index=3, confirmed_ns=NS + 300)
     reply: Row = d.step(s, now)
-    if case == "ok":
+    if case in ("duplicate", "lost"):
+        assert reply == {"index": d.index} and not d.points
+    elif case == "ok":
         assert reply["index"] == 2 and d.power_start == NS
     else:
         assert "withdraw" in reply
