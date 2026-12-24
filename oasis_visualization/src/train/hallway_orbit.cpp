@@ -213,16 +213,27 @@ cv::Affine3d HallwayOrbit::View(double elapsed, const std::optional<OrbitFocus>&
     turnAngle += error * (.5 - .5 * std::cos(angle));
   }
   const cv::Affine3d turn(cv::Vec3d(0, 0, turnAngle));
-  const auto eye = m_center + turn * (home.translation() - m_center);
+  auto offset = turn * (home.translation() - m_center);
+  if (focus)
+  {
+    // Pull in by up to 12% on each straight at constant height. Squared
+    // sine gives zero radial speed at the apexes and the closest framing.
+    const double straight = std::sin(2 * CV_PI * elapsed / DURATION);
+    const double radius = 1. - .12 * focus->weight * straight * straight;
+    offset[0] *= radius;
+    offset[1] *= radius;
+  }
+  const auto eye = m_center + offset;
 
   // Bisect the horizontal bearings to the two outer tops. The real camera
   // is aimed off center, so holding that offset clips the nearer desk when
   // the ends exchange places. Keep the original pitch, roll and yaw trim.
   auto bearing = [&](const cv::Vec3d& position)
   {
-    // Aim inside each end by a quarter of a half-top (metres) to smooth
-    // steering at the two close passes.
-    constexpr double inset = .75 * 1.38430 / 2;
+    // Timed views aim three quarters of a half-top out from each center.
+    // Use the inner quarter for tracking so passing the far end does
+    // not whip the gaze around as the train pulls ahead. Width in metres.
+    const double inset = (focus ? .25 : .75) * 1.38430 / 2;
     const auto axis = cv::normalize(m_desks.back().translation() - m_desks.front().translation());
     const auto a = m_desks.front().translation() - axis * inset - position;
     const auto b = m_desks.back().translation() + axis * inset - position;

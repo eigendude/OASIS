@@ -31,8 +31,8 @@ struct OrbitFocus
   double weight; // Unit framing gain, eased to zero at the live view
 };
 
-// A live lap alternates with a tracking lap. Without forward motion the
-// familiar timed orbit repeats. Manual turns stay on the steady clock.
+// Pick up the car every other lap and drift home on the return straight.
+// Idle and manual turns stay on the steady clock.
 class OrbitPlayback
 {
 public:

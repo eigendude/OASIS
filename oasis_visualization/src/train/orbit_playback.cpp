@@ -26,10 +26,31 @@ constexpr double BODY_HEIGHT = .073;
 constexpr int FAR_APEX = 34;
 constexpr int NEAR_APEX = 74;
 
+// Start letting the train lead three quarters of a lap after pickup
+constexpr double RELEASE = .75;
+
 double Ease(double x)
 {
   x = std::clamp(x, 0., 1.);
   return x * x * (3. - 2. * x);
+}
+
+// Map the extended shot back to one revolution. Blend rates over an
+// eighth of a lap centered on release so the eye never has to catch up.
+double TurnProgress(double laps, double finish)
+{
+  constexpr double width = 1. / 8.;
+  constexpr double start = RELEASE - width / 2;
+  const double rate = (1. - RELEASE) / (finish - RELEASE);
+  if (laps <= start)
+    return laps;
+  if (laps >= start + width)
+    return 1. - rate * (finish - laps);
+
+  // Integral of Ease from 0 to u. Its area at 1 is half the blend width
+  // in lap units, joining the two linear sections at matching speeds.
+  const double u = (laps - start) / width;
+  return laps - (1. - rate) * width * u * u * u * (1. - .5 * u);
 }
 
 template<class Rep, class Period>
@@ -248,24 +269,28 @@ std::optional<double> OrbitPlayback::Update(Time now,
     if (!registered)
       return {};
   }
-  if (distance >= scene.Length())
+  const double near = scene.Distance(NEAR_APEX);
+  const double mid = (near - scene.Distance(FAR_APEX)) / scene.Length();
+  const double laps = distance / scene.Length();
+  // Land on the return straight about five pieces before the Station apex
+  const double finish = 1. + mid - 1. / 16.;
+  if (laps >= finish)
   {
     m_focus.reset();
     m_shot.reset();
-    // Finish at the far turn and hold the Kinect for one complete lap
+    // Keep every other J34 as the pickup, independent of the longer finish
     p.next += 2. * scene.Length();
     return {};
   }
 
   // Map the Station apex exactly to the midpoint, without a rate change
   // there. The two routes between apexes differ slightly in length.
-  const double near = scene.Distance(NEAR_APEX);
-  const double mid = (near - scene.Distance(FAR_APEX)) / scene.Length();
-  const double x = distance / scene.Length();
+  const double x = TurnProgress(laps, finish);
   const double phase = x + (.5 - mid) * x * (1. - x) / (mid * (1. - mid));
   m_shot = phase * DURATION;
-  // Match the original 1.5 s lens envelopes in orbit coordinates
-  const double lock = Ease(std::min(*m_shot, DURATION - *m_shot) / 1.5);
+  // Acquire with the 1.5 s lens ramp. Release the gaze over the last
+  // straight and far curve, ending an eighth of a lap past J34.
+  const double lock = Ease(*m_shot / 1.5) * (1. - Ease((laps - RELEASE) / (1.125 - RELEASE)));
   const cv::Vec3d center(MIDPOINT, 0., BODY_HEIGHT);
   m_focus = OrbitFocus{scene.Pose(p.rear) * center, scene.Pose(near - MIDPOINT) * center, lock};
   return m_shot;

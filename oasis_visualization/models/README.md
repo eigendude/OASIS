@@ -128,10 +128,16 @@ ros2 param set /oasis/hallway/hd/image_annotator follow_boxcar yes
 The setting lasts until the renderer restarts. Disabling tracking clears
 any active lock. With tracking enabled, an idle turn eases home on
 departure. The HUD waits for Station (J1), holds the wall straight and
-picks up the car at the far apex (J34). It makes one turn in one lap,
-closest at the Station apex (J74), and releases to the real view at J34.
-It then holds a whole lap and repeats. Opening mid-lap waits for Station.
-Closing the HUD cancels playback even if a recorder stays connected.
+picks up the car at the far apex (J34) every other lap. Opening mid-lap
+waits for Station. Closing the HUD cancels playback even if a recorder
+stays connected.
+
+On the two long straights the virtual camera moves up to 12% inside
+its usual radius. It keeps the close pass at the Station apex (J74).
+Over the last quarter turn the train pulls ahead as the camera eases
+off the car and back to the Kinect v2 view. The camera is still moving
+when the train rounds J34 again. It settles into the real framing about
+five track pieces before J74 and holds until the next pickup.
 
 The same exposure-matched `/oasis/scene_at` answer used to paint the
 car supplies its rear distance, speed and observation stamp. The HUD
@@ -161,9 +167,9 @@ boxcar estimate for the requested exposure can draw the car.
 
 The renderer requires three desk poses and a recent camera fix. Timed
 turns use a steady clock and ease into and out of 24 degrees per second.
-The eye circles the mean of the three tabletop centers at constant height
-and radius. The lens widens during the pass and eases back to the real
-framing at both ends.
+The eye circles the mean of the three tabletop centers at constant
+height. Timed turns also keep a constant radius. The lens widens during
+the pass and eases back to the real framing at both ends.
 
 For every camera exposure the renderer composes the live HUD and
 reprojects its surfaces into the orbiting view. Depth colors
