@@ -11,11 +11,6 @@
   <url type="bugtracker">https://github.com/eigendude/OASIS/issues</url>
   <url type="repository">https://github.com/eigendude/OASIS.git</url>
 
-  <!-- We don't want Colcon to block building this package for runtime dependencies -->
-  <!--<exec_depend>oasis_drivers_py</exec_depend>-->
-  <!--<exec_depend>oasis_home</exec_depend>-->
-  <!--<exec_depend>oasis_perception_cpp</exec_depend>-->
-
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>apriltag_msgs</exec_depend>
   <exec_depend>apriltag_ros</exec_depend>
@@ -29,7 +24,11 @@
   <exec_depend>image_transport</exec_depend>
   <exec_depend>image_transport_py</exec_depend>
   <exec_depend>message_filters</exec_depend>
-  <exec_depend>oasis_msgs</exec_depend>
+  <!-- We don't want Colcon to block building this package for runtime dependencies -->
+  <!--<exec_depend>oasis_drivers_py</exec_depend>-->
+  <!--<exec_depend>oasis_home</exec_depend>-->
+  <!--<exec_depend>oasis_msgs</exec_depend>-->
+  <!--<exec_depend>oasis_perception_cpp</exec_depend>-->
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>rosidl_runtime_py</exec_depend>
