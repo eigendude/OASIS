@@ -111,24 +111,52 @@ so the far sides appear even when the Kinect cannot see them.
 
 ## Hallway orbit
 
-The Hallway HUD starts orbiting when Cinder's Kodi opens the annotated
-view. Each 16-second turn ends with three seconds of live video. The
-renderer then starts a new turn from the current view, waiting for
-a registered camera frame and all three desk poses if needed. Closing the
-HUD stops the loop, even if a recorder stays connected.
+With Cinder's annotated HUD open, the camera makes a 16-second turn
+and pauses at the live Kinect for three seconds. By default,
+`follow_boxcar` is `yes`, so the boxcar sets the pace during forward
+travel. Set it to `no` to keep the timed rotation even while the train
+moves. Both modes still draw the boxcar when its pose is valid.
 
-To request a single turn with another reader, or to start the next turn
-early during the live pause, run this in Cinder's perception environment.
+Switch modes live in Cinder's perception environment. The first command
+selects general rotation and the second restores tracking.
+
+```sh
+ros2 param set /oasis/hallway/hd/image_annotator follow_boxcar no
+ros2 param set /oasis/hallway/hd/image_annotator follow_boxcar yes
+```
+
+The setting lasts until the renderer restarts. Disabling tracking clears
+any active lock. With tracking enabled, an idle turn eases home on
+departure. The HUD waits for Station (J1), holds the wall straight and
+picks up the car at the far apex (J34). It makes one turn in one lap,
+closest at the Station apex (J74), and releases to the real view at J34.
+It then holds a whole lap and repeats. Opening mid-lap waits for Station.
+Closing the HUD cancels playback even if a recorder stays connected.
+
+The same exposure-matched `/oasis/scene_at` answer used to paint the
+car supplies its rear distance, speed and observation stamp. The HUD
+confirms forward travel over half an axle chord (80 mm) across distinct
+observations, so even a slow pass can set the pace. It unwraps distance at
+J0 and aims at the middle of the axle chord above the rails. A crossing
+between registered frames can start the turn even if a frame was skipped.
+A short dropout advances only the camera target along the track.
+Corrections change its speed smoothly. A stop, clock reset or more than
+one second without compatible evidence releases the lock. The camera
+finishes forward and resumes its idle cycle. This path cannot publish
+poses, paint a missing train or affect traction.
+
+To request a single timed turn with another reader, or to start a turn
+early during a live pause, run this in Cinder's perception environment.
 
 ```sh
 ros2 service call /oasis/hallway/hd/image_annotator/orbit std_srvs/srv/Trigger '{}'
 ```
 
-The renderer requires three desk poses and a recent camera fix. It uses
-a steady clock for each turn, easing into and out of 24 degrees
-per second. The eye circles the mean of the three tabletop centers at
-constant height and radius. The camera follows the two ends in yaw and
-widens the lens during the pass. Both return to the live framing.
+The renderer requires three desk poses and a recent camera fix. Timed
+turns use a steady clock and ease into and out of 24 degrees per second.
+The eye circles the mean of the three tabletop centers at constant height
+and radius. The lens widens during the pass and eases back to the real
+framing at both ends.
 
 For every camera exposure the renderer composes the live HUD and
 reprojects its surfaces into the orbiting view. Depth colors

@@ -12,11 +12,11 @@
 #include "depth_mesh.hpp"
 #include "hallway_tags.hpp"
 #include "kinect.hpp"
+#include "orbit_playback.hpp"
 #include "pose/pose_overlay.hpp"
 #include "tv.hpp"
 
 #include <array>
-#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -29,14 +29,14 @@ class HallwayOrbit
 {
 public:
   // Seconds per turn, including acceleration and braking
-  static constexpr double DURATION = 16.;
+  static constexpr double DURATION = OrbitPlayback::DURATION;
 
   HallwayOrbit(const cv::Affine3d& fromJ1,
                std::span<const cv::Affine3d, 3> desks,
                const Lens& lens);
 
   // Optical from J1 at elapsed seconds. Both endpoints are exactly home.
-  cv::Affine3d View(double elapsed) const;
+  cv::Affine3d View(double elapsed, const std::optional<OrbitFocus>& focus = {}) const;
 
   // Widen the field to frame the outer desks, easing back to the real lens
   Lens LensAt(double elapsed) const;
@@ -57,7 +57,8 @@ public:
               const Display& display = {},
               std::span<const TagCorners> tags = {},
               const Bridges* bridges = nullptr,
-              const Kinect* kinect = nullptr);
+              const Kinect* kinect = nullptr,
+              const std::optional<OrbitFocus>& focus = {});
 
 private:
   cv::Affine3d m_home;
@@ -66,24 +67,5 @@ private:
   cv::Vec3d m_center{};
   // Inverse depth, boxcar flag and BGR for each destination pixel
   std::vector<uint64_t> m_nearest;
-};
-
-// Repeat while the HUD is open. A manual turn uses the same clock.
-class OrbitPlayback
-{
-public:
-  using Time = std::chrono::steady_clock::time_point;
-
-  void SetHudOpen(bool open);
-  bool Running() const { return m_start.has_value(); }
-  void Start(Time now);
-
-  // Elapsed seconds for this frame, or no value for live camera pixels
-  std::optional<double> Update(Time now, bool registered);
-
-private:
-  bool m_open{};
-  Time m_resume{Time::min()};
-  std::optional<Time> m_start;
 };
 } // namespace OASIS::TRAIN

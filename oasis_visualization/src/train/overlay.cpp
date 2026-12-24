@@ -51,7 +51,7 @@ cv::Vec4d MeasuredDepth(const Quad& corners, const cv::Matx33d& k)
 Overlay::Overlay(View view)
   : m_scene(SurveyPath()), m_rails(m_scene), m_bridges(m_scene), m_view(view)
 {
-  if (view != View::Station)
+  if (view == View::Falcon || view == View::Hallway)
     m_desk.emplace(DeskPath());
   if (view == View::Hallway)
   {
@@ -76,6 +76,16 @@ void Overlay::SetHallwayTags(std::span<const cv::Affine3d, 10> poses)
   m_landmarks = {};
 }
 
+void Overlay::DrawDesk(cv::Mat& image,
+                       const cv::Affine3d& fromJ1,
+                       const Lens& lens,
+                       const Query::Response* reply)
+{
+  m_rails.Draw(image, fromJ1, lens);
+  if (reply && reply->boxcar_valid)
+    Mesh(image, fromJ1 * Transform(reply->boxcar_j1), lens);
+}
+
 void Overlay::Draw(cv::Mat& image,
                    const Query::Response* reply,
                    const apriltag_msgs::msg::AprilTagDetectionArray* tags,
@@ -87,7 +97,8 @@ void Overlay::Draw(cv::Mat& image,
                    std::optional<double> orbitSeconds,
                    std::span<const POSE::Person> people,
                    const Display& display,
-                   std::optional<double> downward)
+                   std::optional<double> downward,
+                   const std::optional<OrbitFocus>& focus)
 {
   if (m_view == View::Station)
   {
@@ -341,7 +352,7 @@ void Overlay::Draw(cv::Mat& image,
     const Kinect kinect(fromJ1, downward);
     m_orbit->Render(image, depthMm, *capture, fromJ1, *orbitSeconds,
                     m_scene.world.inv() * m_scene.hallwayBoard, people, display, prints, &m_bridges,
-                    &kinect);
+                    &kinect, focus);
   }
   else
   {
