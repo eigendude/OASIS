@@ -121,7 +121,7 @@ def lookup(root: Path, key: str) -> str:
         raise RuntimeError("Review previous operation and archive before another start")
     if key.startswith("drive-"):
         request: Row = cruise.itinerary(root, key)
-        cruise.exposure(root, request)
+        cruise.check_drive(root, request)
         return cruise.digest(request)
     index: Path = Path(os.environ["OASIS_TRAIN_ROUTES"])
     if index.is_symlink() or index.stat().st_mode & 0o222:
@@ -497,7 +497,7 @@ def execute(
     if "drive" in request:
         if resident is None:
             raise ValueError("Resident operation required")
-        cruise.exposure(root, request)
+        cruise.check_drive(root, request)
         cruise.guard(root, resident["resident"])
         msg["drive"] = request["operation"]
     pulse: Attendance | None = None
@@ -708,8 +708,7 @@ def main() -> None:
                     issues=checked_plan["issues"],
                     rear_m=checked["view"].get("rear_m"),
                 )
-                preview_result["remaining_exposure_s"] = cruise.balance(root)
-                cruise.exposure(root, route)
+                cruise.check_drive(root, route)
                 if checked_plan["issues"]:
                     raise ValueError("Review Station admission issues")
                 preview_result["departure_view"] = departure_view(

@@ -35,11 +35,6 @@ VOLTS: dict[int, float] = {102: 4.749, 106: 4.945, 110: 5.140, 114: 5.335, 118: 
 CEILING: dict[int, float] = {102: 4.9, 106: 5.1, 110: 5.3, 114: 5.5, 118: 5.7}
 # Provenance and compatibility with optional restrictions from older installs
 TEMPLATE: str = "fd6b46b340d6a4c94634b52799b2a0ff69445cc232ea46650ca17660d62227f4"
-
-
-# On-host balance at 2H.7 closure plus the permanent debits then on file.
-# Earlier debits are already accounted for. This is never a duty rating.
-BOOKING_LIMIT: int = 8980 + 34554
 CIRCUIT_M: float = 9.909238597
 
 
@@ -55,6 +50,8 @@ def limits(root: Path) -> Row:
     q: Row = json.loads(readonly(path)) if installed else {}
     if installed and (not isinstance(q, dict) or q.get("template") != TEMPLATE):
         raise ValueError("Changed cruise installation")
+    # The retired campaign allowance has no role in the drive or its digest
+    q.pop("budget_s", None)
     if "traction_duty" in q:
         # A load data addendum may supply missing ratings for the pinned
         # hardware without changing any shared experimental equipment files.
@@ -64,7 +61,6 @@ def limits(root: Path) -> Row:
         q = {}
     policy: Row = {
         "pwm": sorted(VOLTS),
-        "budget_s": BOOKING_LIMIT,
         "max_s": MAX_DRIVE_SECONDS,
         "continuous_s": None,
         "endurance": "unknown",
@@ -110,8 +106,6 @@ def limits(root: Path) -> Row:
         or not 1 < q["max_s"] <= MAX_DRIVE_SECONDS
         or type(q.get("continuous_s")) is not int
         or not 1 <= q["continuous_s"] <= q["max_s"]
-        or type(q.get("budget_s")) is not int
-        or q["budget_s"] <= 0
         or not isinstance(q.get("pwm"), list)
         or not q["pwm"]
         or any(type(n) is not int or n not in VOLTS for n in q["pwm"])
@@ -125,7 +119,6 @@ def limits(root: Path) -> Row:
         legacy=digest(q),
         max_s=min(policy["max_s"], q["max_s"]),
         continuous_s=q["continuous_s"],
-        budget_s=min(BOOKING_LIMIT, q["budget_s"]),
     )
     return policy
 
@@ -248,38 +241,12 @@ def digest(request: Row) -> str:
     ).hexdigest()
 
 
-def balance(root: Path) -> int:
-    """Count permanent reservations once, retaining full interrupted debits."""
-    q: Row = limits(root)
+def check_drive(root: Path, request: Row) -> None:
+    """Check only the current operation and the installation it was built for."""
     if os.path.lexists(root / "operation.pending"):
         raise ValueError("Previous operation pending")
-    seen: set[int] = set()
-    remaining: int = q["budget_s"]
-    for path in root.glob("*/reservation*.json"):
-        booking: Row = json.loads(path.read_bytes())
-        sid: int = booking["session"]
-        debit: int = booking["reserved_s"]
-        if (
-            type(sid) is not int
-            or str(sid) != path.parent.name
-            or sid in seen
-            or type(debit) is not int
-            or debit <= 0
-        ):
-            raise ValueError("Ambiguous exposure history")
-        seen.add(sid)
-        remaining -= debit
-    return remaining
-
-
-def exposure(root: Path, request: Row) -> int:
-    remaining: int = balance(root)
-    q: Row = limits(root)
-    if request["drive"]["limits"] != digest(q):
+    if request["drive"]["limits"] != digest(limits(root)):
         raise ValueError("Changed operating limits")
-    if remaining < request["seconds"] + 1:
-        raise ValueError("Insufficient unreserved exposure")
-    return remaining
 
 
 def guard(root: Path, identifier: str) -> None:

@@ -122,18 +122,47 @@ def test_calibration(installation: Path) -> None:
         with pytest.raises(ValueError):
             cruise.select(installation, None, voltage, None, None)
     req: Row = cruise.itinerary(installation, key)
-    assert cruise.exposure(installation, req) == 700
-    (installation / "17").mkdir()
-    (installation / "17/reservation.interrupted.json").write_text(
-        '{"session":17,"reserved_s":355}'
-    )
-    with pytest.raises(ValueError, match="Insufficient"):
-        cruise.exposure(installation, req)
+    cruise.check_drive(installation, req)
     (installation / "cruise.json").unlink()
     with pytest.raises(ValueError, match="Changed"):
-        cruise.exposure(installation, req)
-    req = cruise.itinerary(installation, key)
-    assert cruise.exposure(installation, req) == cruise.BOOKING_LIMIT - 355
+        cruise.check_drive(installation, req)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_archived_drives_never_exhaust_cruise(installation: Path, legacy: bool) -> None:
+    if not legacy:
+        (installation / "cruise.json").unlink()
+    # Reproduce the last 344 s of the former allowance, then exceed it
+    for sid in range(12):
+        folder: Path = installation / str(sid)
+        folder.mkdir()
+        filename: str = (
+            "reservation.interrupted.json" if sid % 2 else "reservation.json"
+        )
+        (folder / filename).write_text(
+            json.dumps({"session": sid, "reserved_s": 8980 if sid == 0 else 3421})
+        )
+        if sid < 10:
+            continue
+        for pwm in cruise.VOLTS:
+            for suffix in ("0-0", "20-0", "0-2", "0-0-ambient"):
+                key: str = f"drive-{pwm}-{suffix}"
+                route: Row = cruise.itinerary(installation, key)
+                assert train.lookup(installation, key) == cruise.digest(route)
+    assert "budget_s" not in cruise.limits(installation)
+
+
+def test_retired_budget_cannot_change_admission(installation: Path) -> None:
+    path: Path = installation / "cruise.json"
+    old: Row = json.loads(path.read_text())
+    expected: Row = cruise.limits(installation)
+    old.pop("budget_s")
+    for config in (old, dict(old, budget_s=0)):
+        path.unlink()
+        path.write_text(json.dumps(config))
+        path.chmod(0o400)
+        assert cruise.limits(installation) == expected
+        assert cruise.itinerary(installation, "drive-118-0-0")["seconds"] == 540
 
 
 def test_continuous(installation: Path) -> None:
@@ -141,7 +170,7 @@ def test_continuous(installation: Path) -> None:
     req: Row = cruise.itinerary(installation, "drive-118-0-0")
     assert req["seconds"] == 3420 and req["drive"]["continuous_s"] is None
     assert not preview(req, EQUIPMENT)["issues"]
-    assert cruise.exposure(installation, req) == cruise.BOOKING_LIMIT
+    cruise.check_drive(installation, req)
     with pytest.raises(ValueError):
         preview({k: v for k, v in req.items() if k != "drive"}, EQUIPMENT)
     d: Operation = Operation(req)
@@ -716,6 +745,10 @@ def test_drive_admission(
     expected: str,
 ) -> None:
     monkeypatch.setenv("OASIS_STATION_DIR", str(installation))
+    (installation / "17").mkdir()
+    (installation / "17/reservation.interrupted.json").write_text(
+        '{"session":17,"reserved_s":3421}'
+    )
     key: str = "drive-118-0-0"
     request: Row = cruise.itinerary(installation, key)
     stamp: int = time.time_ns()
@@ -735,6 +768,7 @@ def test_drive_admission(
     monkeypatch.setattr(sys, "argv", ["train", "preview-drive", "--voltage", "5.5"])
     train.main()
     out: Row = json.loads(capsys.readouterr().out)
+    assert "remaining_exposure_s" not in out
     assert out["ready"] is bool(expected)
     if expected:
         assert out["departure_view"] == expected and out["pwm"] == 118
@@ -1005,7 +1039,6 @@ def test_protected_booking(
     if case in ("current", "B", "ambient"):
         assert result["booking"] == "archived", result.get("booking_error")
         assert saved.read_bytes() == starts[0] and (not pending.exists())
-        assert cruise.balance(root) == cruise.BOOKING_LIMIT - 3421
         assert train.lookup(root, key) == plan["digest"]
         with pytest.raises(RuntimeError):
             train.idle(terminal, None, time.time_ns())
@@ -1013,4 +1046,4 @@ def test_protected_booking(
         assert result["booking"] == "unresolved"
         assert pending.exists() and (not saved.exists())
         with pytest.raises(ValueError, match="pending"):
-            cruise.balance(root)
+            cruise.check_drive(root, route)

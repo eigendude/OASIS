@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Garrett Brown
 # SPDX-License-Identifier: Apache-2.0
-"""Close one local operation without refunding exposure or granting motion."""
+"""Archive one local operation without granting motion."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from oasis_control.train.programmed import programmed
 
 
 def archive(owner: Path, files: list[str], *, interrupted: bool = False) -> None:
-    """Keep the pending link until the full debit and evidence are durable."""
+    """Keep the pending link until the session record and evidence are durable."""
     root: Path = owner.parent
     pending: Path = root / "operation.pending"
     name: str = "reservation.interrupted.json" if interrupted else "reservation.json"

@@ -12,7 +12,7 @@ Use `train.sh` from the Mac Bash prompt. The launcher in
 `train.sh preview-drive --voltage 5.5` is
 passive and returns the selected count, expected rail indication, route,
 live admission data and any blocker. Only `ready: true` describes an
-eligible preview. Every launch checks again. A preview cannot book exposure or command the motor.
+eligible preview. Every launch checks again. A preview cannot request ownership or command the motor.
 
 | Request | Mac command |
 | --- | --- |
@@ -147,16 +147,18 @@ to the historical configuration digest `template`. An installed
 evidence, permitted `pwm` counts, and `motor_s` and `contacts_s` bounds.
 Only a documented continuous rating can use the literal `continuous`.
 Earlier installation records can also restrict session duration,
-dwell, PWM and cumulative budget. Missing optional records require
-no placeholder. Invalid or conflicting restrictions block driving.
+dwell and PWM. Station ignores the retired cumulative `budget_s` field.
+Missing optional records require no placeholder. Invalid or conflicting
+equipment restrictions block driving.
 
-The Motor 01 on-host accounting ceiling is 43,534 s, derived from
-8,980 s in permanent reservations plus 34,554 s remaining after 2H.7.
-The earlier 7,353.65 s is already debited from that balance.
-Preserve the entire series including interrupted bookings. The worker
-subtracts each distinct session once and books the full maximum plus
-one second before requesting ownership. A duplicate or pending debit
-blocks admission. Never replenish this allowance from idle time.
+Driving has no lifetime exposure budget. Preview and admission check
+current settings and ownership without reading archived reservations.
+The session maximum plus one second in `reserved_s` identifies the
+authorized window for that operation. It measures neither elapsed
+traction nor remaining lifetime. An unresolved `operation.pending`
+still blocks a new start. Keep earlier records intact. Update Station and
+the Mac client together while idle because the limits digest has changed.
+
 Camera markers alone cannot identify a motor or verify repairs.
 
 ## Operator on the Mac
@@ -187,7 +189,7 @@ presence. This applies equally after manual driving, repositioning,
 takeover, a failed start or an interruption.
 
 For each start reconcile eligible prior bookings, check the active
-release, exact route, equipment, calibration, exposure, electrical zero,
+release, exact route, equipment, calibration, electrical zero,
 exclusive idle ownership, clear latch, fresh neutral pad and mapped B
 channel. Announce the operation. Use the resident worker for ordinary
 laps. It manages Aux and verifies the applicable starting view and live admission
@@ -310,7 +312,7 @@ takes no operator input. A final packet in flight can commit even when its
 acknowledgment is lost. Only the durable Station record settles that case.
 A refusal or failure consumes its ID. There is no queue of future routes.
 
-After acceptance the child closes the submission channel, commits exposure
+After acceptance the child closes the submission channel, records the session
 and runs the existing Operation loop. The owner verifies the child PID
 using Linux Unix-socket credentials for resident starts and renewals.
 The serialized writer checks each owner iteration within 100 ms.
@@ -525,9 +527,8 @@ beside the ordered numerical `owner.jsonl` and `park.json`. Research also
 keeps client events, recorder counts and the microphone index. Its
 reservation locates bulk files in private volatile storage. Inspect and
 verify these promptly. Preserve
-numerical evidence and review retention before reclaiming RAM. Check the
-prior exposure record, including earlier generations. No cooling or
-unused time is credited.
+numerical evidence and review retention before reclaiming RAM. Keep older
+records available for offline studies. They do not affect later drives.
 
 When an accepted resident drive ends in a verified protective stop,
 Station archives the full booking as `reservation.interrupted.json`
