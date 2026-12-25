@@ -152,6 +152,7 @@ def monitor(
             elif record.get("live"):
                 live: dict[str, Any] = record["live"]
                 intervals: list[dict[str, Any]] = live.get("laps") or []
+                live_count: int = live.get("lap_count", 0)
                 latest: str = (
                     f", last lap {intervals[-1]['duration_ns'] / 1e9:.3f} s"
                     if intervals
@@ -170,7 +171,7 @@ def monitor(
                     else ""
                 )
                 print(
-                    f"{live.get('leg') or live['phase']} · PWM {live.get('programmed')} · {voltage} V · {live.get('lap_count', 0)} laps{latest}{movement}",
+                    f"{live.get('leg') or live['phase']} · PWM {live.get('programmed')} · {voltage} V · {live_count} lap{'s' if live_count != 1 else ''}{latest}{movement}",
                     flush=True,
                 )
             elif record.get("monitor"):
@@ -211,6 +212,12 @@ def monitor(
                     )
                     if record.get("notes"):
                         print("Cleanup", record["notes"], file=sys.stderr)
+                elif preview and not owner.get("protected"):
+                    reason: str = record.get("stopped") or owner.get("reason") or ""
+                    if reason:
+                        print(
+                            f"Station stopped · {reason}", file=sys.stderr, flush=True
+                        )
                 never: bool = (
                     record.get("launch") == "not_sent"
                     or record.get("outcome") == "refused"
@@ -285,7 +292,10 @@ def doctor() -> None:
     path: Path = Path.home() / ".local/state/oasis/train-console/outstanding.json"
     blocked: bool = os.path.lexists(path)
     if blocked:
-        print("Outstanding request", path.read_text())
+        try:
+            print("Outstanding request", path.read_text())
+        except (OSError, UnicodeError) as error:
+            print("Outstanding request unreadable", error)
     helper: Path = Path(__file__).resolve().parent / "train-tools/fleet.py"
     probe: subprocess.CompletedProcess[bytes] = subprocess.run(
         [sys.executable, "-IBS", str(helper), "--drive", "doctor", "0" * 32]

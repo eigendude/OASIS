@@ -590,6 +590,39 @@ def test_drive_close(
     assert ("train.sh attach" in output.err) == retained
 
 
+def test_drive_stop_reason(capsys: pytest.CaptureFixture[str]) -> None:
+    """A normal stop also needs a visible cause in the concise console."""
+    from oasis_control.cli import attend
+
+    key: str = "b" * 32
+    live: Row = {"resident": key, "live": {"leg": "cruise", "lap_count": 1}}
+    ticket: Row = {
+        "resident": key,
+        "closed_ns": 100,
+        "outcome": "completed",
+        "stopped": "operator cancellation",
+        "withdrawn": True,
+        "owner": {"protected": False, "owner_accepted": True, "positive_pwm": True},
+    }
+    with pytest.raises(SystemExit) as status:
+        attend.monitor(
+            [
+                sys.executable,
+                "-IBS",
+                "-c",
+                f"print({json.dumps(live)!r}); print({json.dumps(ticket)!r})",
+            ],
+            key,
+            None,
+            {"ready": True},
+        )
+    assert status.value.code == 0
+    output = capsys.readouterr()
+    assert "1 lap" in output.out and "1 laps" not in output.out
+    assert output.err.index("operator cancellation") < output.err.index("zero verified")
+    assert "Protective stop" not in output.err and "failed" not in output.err
+
+
 def test_monitor_missing_withdrawal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
