@@ -160,6 +160,8 @@ def monitor(
                     not record.get("withdrawn")
                     or bool(record.get("owner", {}).get("journal_error"))
                 )
+                if record.get("launch") == "not_sent":
+                    print(f"Drive not sent. {record['failure']}", file=sys.stderr)
                 if unverified:
                     print(
                         f"Drive failed. {record.get('booking_error', 'Withdrawal unverified')}. "

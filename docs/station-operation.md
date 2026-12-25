@@ -321,8 +321,17 @@ takes no operator input. A final packet in flight can commit even when its
 acknowledgment is lost. Only the durable Station record settles that case.
 A refusal or failure consumes its ID. There is no queue of future routes.
 
-After acceptance the child closes the submission channel, records the session
-and runs the existing Operation loop. The owner verifies the child PID
+After acceptance the child closes the submission channel and records the
+session. For ordinary driving, the durable ticket and reservation precede
+a fresh local preview. Unpowered setup must finish within one second of
+acceptance. Station checks the same reservation, claim, generation, plan,
+supervisor and DualSense sources, live zero and departure view. Dispatch
+must begin within 100 ms of starting that check and before the stop path
+expires. An expired or superseded request cannot retry. If no run was
+sent, the coordinator verifies idle zero and archives the exact pending
+record as `unlaunched-REQUEST_ID.json` without creating an owner directory.
+
+The child runs the existing Operation loop. The owner verifies the child PID
 using Linux Unix-socket credentials for resident starts and renewals.
 The serialized writer checks each owner iteration within 100 ms.
 A resident `drive` renewal for the same powered index before the parking

@@ -322,7 +322,7 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                 )
                 record.update(result)
             finally:
-                if record.get("accepted_ns"):
+                if record.get("accepted_ns") and record.get("launch") != "not_sent":
                     cleanup: Cleanup = Cleanup()
                     with cleanup.attempt("terminal owner verification"):
                         after: Row = send(root, {"action": "status"})
@@ -355,7 +355,11 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
             failure=repr(error),
             notes=getattr(error, "__notes__", []),
         )
-        if record.get("drive") and record["operation_outcome"] == "failed":
+        if record.get("launch") == "not_sent":
+            # The coordinator checks the closed ticket, pending file and
+            # live zero before archiving. There is no owner to withdraw.
+            record.update(booking="not_started")
+        elif record.get("drive") and record["operation_outcome"] == "failed":
             # Never reconcile on a preview, a duplicate ID or worker recovery
             try:
                 if not record.get("withdrawn") or not record["owner"]["protected"]:

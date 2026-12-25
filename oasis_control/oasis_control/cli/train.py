@@ -133,7 +133,10 @@ def lookup(root: Path, key: str) -> str:
 
 
 def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
-    digest: str = lookup(root, key)
+    return _preview(root, key, lookup(root, key), resident)
+
+
+def _preview(root: Path, key: str, digest: str, resident: bool) -> Row:
     preview: Row = {"action": "preview", "digest": digest}
     if key.startswith("drive-"):
         preview["drive"] = key
@@ -442,6 +445,39 @@ def operate(
         cleanup.finish()
 
 
+def check_reserved_drive(root: Path, original: Row, reservation: Row) -> float:
+    """Recheck the exact accepted request after durable storage, before run."""
+    # Bound unpowered setup by the one-second resident request window.
+    # Never spend a motor command's dispatch budget on either fsync.
+    accepted: float = reservation["accepted"]
+    if not 0 <= time.monotonic() - accepted < 1:
+        raise TimeoutError("Reservation commit expired")
+    pending: Path = root / "operation.pending"
+    if pending.is_symlink() or json.loads(pending.read_bytes()) != reservation:
+        raise ValueError("Changed drive reservation")
+    cruise.guard(root, reservation["resident"])
+    start: float = time.monotonic()
+    key: str = original["plan"]["request"]["operation"]
+    current: Row = _preview(root, key, reservation["digest"], True)
+    idle(current, None, time.time_ns())
+    path: Row = current["stop_path"]
+    previous: Row = original["stop_path"]
+    if (
+        any(current[k] != original[k] for k in ("generation", "supervisor", "plan"))
+        or any(
+            path[k] != previous[k]
+            for k in ("address", "input_gid", "scan_gid", "connections")
+        )
+        or path["source_ns"] < previous["source_ns"]
+        or path["session"] != 0
+    ):
+        raise RuntimeError("Drive admission superseded during reservation")
+    deadline: float = min(accepted + 1, start + DISPATCH, number(path["deadline"]))
+    if not start <= time.monotonic() < deadline:
+        raise TimeoutError("Expired drive admission")
+    return deadline
+
+
 def execute(
     root: Path,
     s: Row,
@@ -550,22 +586,39 @@ def execute(
         os.fsync(parent)
     finally:
         os.close(parent)
+    owner: Path = root / str(msg["session"])
     if pulse:
         attend()
+    elif resident is not None and "drive" in msg:
+        # Only this pre-dispatch block may attest that no run was sent.
+        # Never classify a lost reply or an owner failure as unlaunched.
+        try:
+            deadline: float = check_reserved_drive(root, s, reservation)
+            assert local is not None
+            local()
+            owner.mkdir(mode=0o700)
+            if time.monotonic() >= deadline:
+                # Exclusively created above and never handed to the owner
+                owner.rmdir()
+                raise TimeoutError("Expired local launch")
+        except Exception:
+            if not os.path.lexists(owner):
+                resident["launch"] = "not_sent"
+            raise
     elif time.monotonic() - reservation["accepted"] >= DISPATCH:
         raise TimeoutError("Reservation commit expired")
-    owner: Path = root / str(msg["session"])
     files: list[str] = ["owner.jsonl", "park.json"]
     try:
         if rich:
             capture(root, reader, msg, drive.step, attend)
         else:
-            owner.mkdir(mode=0o700)
-            if (
-                resident
-                and not 0 <= time.monotonic() - reservation["accepted"] < DISPATCH
-            ):
-                raise TimeoutError("Expired local launch")
+            if "drive" not in msg:
+                owner.mkdir(mode=0o700)
+                if (
+                    resident
+                    and not 0 <= time.monotonic() - reservation["accepted"] < DISPATCH
+                ):
+                    raise TimeoutError("Expired local launch")
             operate(root, msg, drive, pulse, local)
         if drive.stopped:
             result: Row = {

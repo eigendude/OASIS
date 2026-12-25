@@ -935,6 +935,15 @@ def test_resident_renewal_limit(installation: Path, index: int) -> None:
     "case",
     [
         "current",
+        "slow storage",
+        "expired storage",
+        "late admission",
+        "changed generation",
+        "changed controller",
+        "expired controller",
+        "nonzero before launch",
+        "stop before launch",
+        "changed booking",
         "ambient",
         "ambient mismatch",
         "B",
@@ -977,8 +986,15 @@ def test_protected_booking(
         "estop": False,
         "autonomous": False,
         "pending": False,
-        "supervisor": True,
-        "stop_path": {},
+        "supervisor": "pad",
+        "stop_path": {
+            "session": 0,
+            "input_gid": "input",
+            "scan_gid": "scan",
+            "address": "pad",
+            "connections": ["a", "b"],
+            "source_ns": time.time_ns(),
+        },
         "plan": plan,
     }
     terminal: Row = {}
@@ -1004,8 +1020,79 @@ def test_protected_booking(
             (folder / "failure.json").unlink(missing_ok=True)
         return terminal
 
-    def run(path: Path, msg: Row, wait: Any) -> Row:
-        assert msg["action"] == "run"
+    preview_calls: list[Row] = []
+    rejected: bool = case in (
+        "expired storage",
+        "late admission",
+        "changed generation",
+        "changed controller",
+        "expired controller",
+        "nonzero before launch",
+        "stop before launch",
+        "changed booking",
+    )
+    sync: Any = train.os.fsync
+    delayed: bool = False
+
+    def flush(fd: int) -> None:
+        nonlocal delayed
+        sync(fd)
+        if pending.exists() and not delayed:
+            delayed = True
+            if case in ("slow storage", "expired storage"):
+                # The reported pending file lagged acceptance by at least 153 ms
+                time.sleep(0.16 if case == "slow storage" else 1.01)
+            if case == "changed booking":
+                pending.write_text("{}")
+
+    monkeypatch.setattr(train.os, "fsync", flush)
+
+    def run(path: Path, msg: Row, wait: Any = None) -> Row:
+        if msg["action"] == "preview":
+            assert pending.is_file() and delayed and not starts
+            assert msg == {
+                "action": "preview",
+                "drive": key,
+                "digest": plan["digest"],
+                "resident_preview": True,
+            }
+            preview_calls.append(msg)
+            if case == "late admission":
+                time.sleep(0.11)
+            tick: int = time.time_ns()
+            stop: Row = dict(
+                initial["stop_path"], deadline=time.monotonic() + 0.18, source_ns=tick
+            )
+            if case == "changed controller":
+                stop["input_gid"] = "other"
+            if case == "expired controller":
+                stop["deadline"] = time.monotonic()
+            return dict(
+                initial,
+                stop_path=stop,
+                generation=5 if case == "changed generation" else 4,
+                resident_available=True,
+                operation_version=1,
+                sources_ready=True,
+                observer=True,
+                camera_progress_ns=tick,
+                view=frame(tick, 50),
+                phase="idle",
+                park=False,
+                cruise=False,
+                estop=case == "stop before launch",
+                fault="",
+                ff=[0, 0],
+                endpoint=True,
+                duty=0,
+                programmed=0,
+                volts=0,
+                feed={"alarm": False},
+                tap_v=[0, 1 if case == "nonzero before launch" else 0],
+                adc_age=0.01,
+                feed_age=0.01,
+            )
+        assert msg["action"] == "run" and len(preview_calls) == 1
         starts.append(pending.read_bytes())
         sid: int = msg["session"]
         folder: Path = path / str(sid)
@@ -1127,11 +1214,20 @@ def test_protected_booking(
             resident.run_request(root, a, request)
             b.recv(65536)
     result: Row = ticket.read()
+    if rejected:
+        assert not starts and result["outcome"] == "failed"
+        assert len(preview_calls) == (
+            0 if case in ("expired storage", "changed booking") else 1
+        )
+        assert result["launch"] == "not_sent" and result["booking"] == "not_started"
+        assert "owner" not in result and "withdrawn" not in result
+        assert not (root / str(result["session"])).exists() and pending.exists()
+        return
     assert result["outcome"] == "failed" and len(starts) == 1, result.get("failure")
     assert result["closed_ns"] and (not ticket.current.exists())
     assert (root / "estop").exists()
     saved: Path = root / str(result["session"]) / "reservation.interrupted.json"
-    if case in ("current", "B", "ambient"):
+    if case in ("current", "B", "ambient", "slow storage"):
         assert result["booking"] == "archived", result.get("booking_error")
         assert saved.read_bytes() == starts[0] and (not pending.exists())
         assert train.lookup(root, key) == plan["digest"]
