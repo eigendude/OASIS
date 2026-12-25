@@ -60,7 +60,7 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def retire(path: Path, identifier: str) -> None:
+def retire(path: Path, identifier: str) -> bool:
     """Concurrent attaches can retire only the inode they verified."""
     try:
         with path.open() as file:
@@ -71,8 +71,10 @@ def retire(path: Path, identifier: str) -> None:
             ):
                 path.unlink()
                 sync_directory(path)
+                return True
     except FileNotFoundError:
         pass
+    return False
 
 
 def coordinate(action: str, identifier: str) -> None:
@@ -96,7 +98,7 @@ def coordinate(action: str, identifier: str) -> None:
     )
 
 
-def finish_request(path: Path, identifier: str) -> None:
+def finish_request(path: Path, identifier: str) -> bool:
     """Resolve only a matching closed ticket. Never resubmit a drive."""
     # Two short delays allow transient maintenance lock contention to pass.
     # Station rechecks the ticket and idle zero on each closure request.
@@ -106,9 +108,9 @@ def finish_request(path: Path, identifier: str) -> None:
         try:
             pending = json.loads(path.read_bytes())
         except FileNotFoundError:
-            return
+            return False
         if pending["key"] != identifier:
-            return
+            return False
         if pending["args"][0] == "drive":
             try:
                 coordinate("close", identifier)
@@ -125,8 +127,8 @@ def finish_request(path: Path, identifier: str) -> None:
                     file=sys.stderr,
                 )
                 raise SystemExit(conflict.returncode) from None
-        retire(path, identifier)
-        return
+        return retire(path, identifier)
+    return False
 
 
 def monitor(
@@ -362,7 +364,88 @@ def doctor() -> None:
     raise SystemExit(int(blocked))
 
 
+def station_read(*args: str) -> dict[str, Any]:
+    remote = shlex.join(
+        [
+            ".local/bin/oasis-agent-run",
+            "--status",
+            "--emoji",
+            "🚉",
+            "--label",
+            "Station",
+            ".local/bin/train",
+            *args,
+        ]
+    )
+    result = json.loads(
+        subprocess.check_output(
+            [
+                "ssh",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "oasis-station",
+                remote,
+            ],
+            timeout=15,
+        )
+    )
+    if not isinstance(result, dict):
+        raise ValueError("Expected Station record")
+    return result
+
+
+def reconcile_drive(path: Path, requested_ns: int) -> None:
+    """Only a new explicit drive may follow an already completed stop or park."""
+    try:
+        saved = json.loads(path.read_bytes())
+        key = saved["key"]
+        if saved["args"][0] != "drive" or not isinstance(key, str) or not key:
+            raise ValueError("Prior request is not a drive")
+        last = station_read("last")
+        owner = last["owner"]
+        stopped = last.get("stopped") == owner["reason"] == "operator cancellation"
+        parked = (
+            owner["reason"] == "completed"
+            and not last.get("stopped")
+            and type(last.get("parked_mm")) in (int, float)
+        )
+        if not (
+            last["resident"] == key
+            and last["operation"].startswith("drive-")
+            and last["stage"] == "closed"
+            and last["outcome"] == last["operation_outcome"] == "completed"
+            and 0 < last["closed_ns"] < requested_ns
+            and last["booking"] == "archived"
+            and last["withdrawn"] is True
+            and owner["protected"] is False
+            and owner["estop"] is False
+            and not owner.get("journal_error")
+            and not last.get("failure")
+            and (stopped or parked)
+        ):
+            raise ValueError("No matching normal stop or park")
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        IndexError,
+        KeyError,
+        AttributeError,
+        subprocess.SubprocessError,
+    ):
+        raise SystemExit("Outstanding request. Use train.sh attach") from None
+    # The summary alone cannot release anything. The coordinator checks the
+    # ticket, booking, terminal scan, live idle zero and all participant claims.
+    if not finish_request(path, key):
+        raise SystemExit("Request changed during closure. Check train.sh doctor.")
+    print(f"Verified previous stop and released {key}.", file=sys.stderr, flush=True)
+
+
 def main() -> None:
+    requested_ns = time.time_ns()
     args: list[str] = sys.argv[1:]
     if args == ["doctor"]:
         doctor()
@@ -399,34 +482,11 @@ def main() -> None:
         pending: Path = (
             Path.home() / ".local/state/oasis/train-console/outstanding.json"
         )
-        if pending.exists():
-            raise SystemExit("Outstanding request. Use train.sh attach")
-        remote_preview: str = shlex.join(
-            [
-                ".local/bin/oasis-agent-run",
-                "--emoji",
-                "🚉",
-                "--label",
-                "Station",
-                ".local/bin/train",
-                "preview-drive",
-                *[x for x in args[1:] if x != "--attended"],
-            ]
-        )
+        if os.path.lexists(pending):
+            reconcile_drive(pending, requested_ns)
         try:
-            preview = json.loads(
-                subprocess.check_output(
-                    [
-                        "ssh",
-                        "-T",
-                        "-o",
-                        "BatchMode=yes",
-                        "-o",
-                        "ConnectTimeout=5",
-                        "oasis-station",
-                        remote_preview,
-                    ]
-                )
+            preview = station_read(
+                "preview-drive", *[x for x in args[1:] if x != "--attended"]
             )
         except (OSError, ValueError, subprocess.SubprocessError) as preview_error:
             raise SystemExit(

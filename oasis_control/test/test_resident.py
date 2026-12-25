@@ -669,3 +669,101 @@ def test_close_changed_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     attend.finish_request(path, identifier)
     coordinator.assert_called_once_with("close", identifier)
     assert json.loads(path.read_bytes())["key"] == "other"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "stop",
+        "park",
+        "live",
+        "different",
+        "protected",
+        "estop",
+        "ambiguous",
+        "unverified",
+        "expired",
+        "lost",
+        "raced",
+        "failed_release",
+        "blocked",
+    ],
+)
+def test_new_drive_after_monitor_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(attend, "__file__", str(tmp_path / "attend.py"))
+    (tmp_path / "train-tools").mkdir()
+    (tmp_path / "train-tools/fleet.py").touch()
+    old, path = attend.identify(["drive", "--voltage", "5", "--attended"])
+    args = ["drive", "--voltage", "5.5", "--attended"]
+    monkeypatch.setattr(sys, "argv", ["train.sh", *args])
+    reason = {"park": "completed", "expired": "cruise expired"}.get(
+        case, "operator cancellation"
+    )
+    ticket: Row = {
+        "resident": "other" if case == "different" else old,
+        "operation": "drive-106-0-0",
+        "outcome": "completed",
+        "operation_outcome": "completed",
+        "stage": "accepted" if case == "live" else "closed",
+        "closed_ns": 2**63 if case == "raced" else time.time_ns() - 1,
+        "stopped": None if case == "park" else reason,
+        "parked_mm": 0.0 if case == "park" else None,
+        "booking": "unresolved" if case == "ambiguous" else "archived",
+        "withdrawn": case != "unverified",
+        "owner": {
+            "reason": reason,
+            "protected": case == "protected",
+            "estop": case == "estop",
+        },
+    }
+    reads = Mock(
+        side_effect=[
+            (
+                subprocess.TimeoutExpired("ssh", 15)
+                if case == "lost"
+                else json.dumps(ticket)
+            ),
+            json.dumps({"ready": case != "blocked"}),
+        ]
+    )
+    monkeypatch.setattr(attend.subprocess, "check_output", reads)
+    guard = Mock()
+    if case == "failed_release":
+        guard.side_effect = subprocess.CalledProcessError(1, "close")
+    monkeypatch.setattr(attend, "coordinate", guard)
+    launch = Mock()
+    monkeypatch.setattr(attend, "monitor", launch)
+    if case in ("stop", "park"):
+        attend.main()
+        launch.assert_called_once()
+        _, fresh, saved, _ = launch.call_args.args
+        assert fresh != old and saved == path
+        assert json.loads(path.read_bytes()) == {"key": fresh, "args": args}
+        assert [c.args for c in guard.call_args_list] == [
+            ("close", old),
+            ("claim", fresh),
+            ("check", fresh),
+        ]
+    else:
+        with pytest.raises(SystemExit):
+            attend.main()
+        launch.assert_not_called()
+        if case in ("blocked", "failed_release"):
+            guard.assert_called_once_with("close", old)
+        else:
+            guard.assert_not_called()
+        if case == "blocked":
+            assert not path.exists()
+        else:
+            assert json.loads(path.read_bytes())["key"] == old
+    queries = [shlex.split(c.args[0][-1]) for c in reads.call_args_list]
+    assert queries[0][-1] == "last"
+    if case in ("stop", "park", "blocked"):
+        assert queries[1][-3:] == ["preview-drive", "--voltage", "5.5"]
+    else:
+        assert len(queries) == 1
