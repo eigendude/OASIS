@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from queue import Full
 from queue import Queue
 from threading import Thread
@@ -27,12 +29,12 @@ class Journal:
     """Hand off immutable owner batches. Only the worker writes or closes."""
 
     def __init__(
-        self, stream: TextIO, capacity: int = 256, *, drive: bool = False
+        self, stream: TextIO | Path, capacity: int = 256, *, drive: bool = False
     ) -> None:
         self.drive: bool = drive
         if capacity < 1:
             raise ValueError("Invalid journal capacity")
-        self.stream: TextIO = stream
+        self.stream: TextIO | Path = stream
         self.closing: bool = False
         self.pending: Queue[Row | None] = Queue(capacity)
         self.peak: int = 0
@@ -81,6 +83,10 @@ class Journal:
 
     def consume(self) -> None:
         try:
+            # A drive's diagnostic file is opened only by the writer
+            stream: TextIO = (
+                self.stream.open("x") if isinstance(self.stream, Path) else self.stream
+            )
             try:
                 source: Iterator[str] = (
                     self.lines()
@@ -88,7 +94,13 @@ class Journal:
                     else iter(self.encoded.get, None)
                 )
                 for line in source:
-                    if self.stream.write(line) != len(line):
+                    if isinstance(self.stream, Path) and self.written % 20 == 0:
+                        # Check once per nominal second on the writer. Leave
+                        # one full backlog of space for essential records.
+                        disk: os.statvfs_result = os.fstatvfs(stream.fileno())
+                        if disk.f_bavail * disk.f_frsize < DRIVE_BYTES:
+                            raise OSError("Diagnostic disk reserve reached")
+                    if stream.write(line) != len(line):
                         raise OSError("Incomplete owner record")
                     self.bytes_written += len(line)
                     self.written += 1
@@ -96,7 +108,7 @@ class Journal:
             finally:
                 cleanup: Cleanup = Cleanup()
                 with cleanup.attempt("owner file close"):
-                    self.stream.close()
+                    stream.close()
                 cleanup.finish()
         except BaseException as exc:
             self.error = exc

@@ -26,14 +26,24 @@ from oasis_control.train.experiment import AUX_MARGIN
 from oasis_control.train.failures import Cleanup
 
 
-def durable(path: Path, value: Row) -> None:
+def durable(path: Path, value: Row, *, exclusive: bool = False) -> None:
     """Replace a small record without exposing partially written JSON."""
     temp: Path = path.with_suffix(".new")
     with temp.open("w") as stream:
         json.dump(value, stream, allow_nan=False)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(temp, path)
+    if exclusive:
+        try:
+            os.link(temp, path)
+        finally:
+            temp.unlink()
+    else:
+        os.replace(temp, path)
+    sync_parent(path)
+
+
+def sync_parent(path: Path) -> None:
     fd: int = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -54,10 +64,7 @@ class Ticket:
         self.current: Path = root / "resident-current.json"
 
     def create(self) -> bool:
-        try:
-            with self.path.open("x"):
-                pass
-        except FileExistsError:
+        if os.path.lexists(self.path):
             if self.read()["operation"] != self.key:
                 raise ValueError("Request ID already bound to a different route")
             return False
@@ -70,18 +77,26 @@ class Ticket:
             "outcome": "preparing",
             "evidence": str(self.root / str(session)),
         }
-        durable(self.path, record)
-        durable(self.current, record)
+        if self.key.startswith("drive-"):
+            record.update(stage="prepared", aux={"result": "not_started"})
+        # The single resident publishes its recovery pointer first. Either
+        # side of the second commit can be recovered without an empty ticket.
+        durable(self.current, record, exclusive=True)
+        durable(self.path, record, exclusive=True)
         return True
 
     def read(self) -> Row:
         return json.loads(self.path.read_bytes())
 
     def finish(self, record: Row) -> None:
+        if "stage" in record:
+            record["last_stage"] = record["stage"]
+            record["stage"] = "closed"
         record["closed_ns"] = time.time_ns()
         durable(self.path, record)
         durable(self.root / "resident-last.json", record)
         self.current.unlink(missing_ok=True)
+        sync_parent(self.current)
 
 
 def recover(root: Path) -> None:
@@ -90,18 +105,25 @@ def recover(root: Path) -> None:
     if current.exists():
         record: Row = json.loads(current.read_bytes())
         ticket: Ticket = Ticket(root, record["resident"], record["operation"])
-        prior: Row = ticket.read()
+        prior: Row = ticket.read() if ticket.path.exists() else record
+        if any(prior[k] != record[k] for k in ("operation", "session", "resident")):
+            raise RuntimeError("Conflicting Station ticket")
         if "closed_ns" not in prior:
             prior.update(
                 outcome="interrupted",
                 operation_outcome="interrupted",
-                aux={"result": "unverified"},
+                aux=prior.get("aux", {"result": "unverified"}),
                 failure="Station worker restarted",
             )
+            if prior.get("stage") in ("prepared", "accepted"):
+                prior.update(
+                    launch="not_sent", booking="not_started", dispatch_attempted=False
+                )
             ticket.finish(prior)
         else:
             durable(root / "resident-last.json", prior)
             current.unlink()
+            sync_parent(current)
 
 
 def write_line(peer: socket.socket, value: Row) -> None:
@@ -274,6 +296,13 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
             or initial["manual_owner"]
         ):
             raise RuntimeError("Station unavailable")
+        if "drive" in record:
+            record["aux"] = {
+                "result": (
+                    "not_requested" if record["drive"].get("ambient") else "unverified"
+                )
+            }
+            durable(ticket.path, record)
         with lighting(record) as check:
             state: Row = prepare(root, key, resident=True)
             if (
@@ -307,6 +336,10 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                     accepted_ns=reservation["accepted_ns"],
                     reserved_s=reservation["reserved_s"],
                 )
+                if "drive" in record:
+                    record.update(
+                        stage="accepted", launch="not_sent", dispatch_attempted=False
+                    )
                 durable(ticket.path, record)
                 # Acceptance is final even if the reply is lost
                 try:
@@ -340,10 +373,36 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                                 "laps",
                                 "lap_count",
                                 "failure_kind",
+                                "positive_pwm",
+                                "observed_pwm",
+                                "owner_accepted",
+                                "motion",
+                                "diagnostic_loss",
+                                "diagnostic_error",
                             )
                         }
                         withdrawn(after, record["session"], time.time_ns())
                         record["withdrawn"] = True
+                        if record.get("drive") and "owner_accepted" in after:
+                            booking.terminal(root, record, after)
+                            record["stage"] = "withdrawn"
+                            if (
+                                record.get("operation_outcome") == "accepted"
+                                and "failure" not in record
+                                and (record.get("stopped") or "parked_mm" in record)
+                            ):
+                                booking.archive(
+                                    root / str(record["session"]),
+                                    [
+                                        "terminal.json",
+                                        (
+                                            "closure.json"
+                                            if record.get("stopped")
+                                            else "park.json"
+                                        ),
+                                    ],
+                                )
+                                record["booking"] = "archived"
                     cleanup.finish()
             record["operation_outcome"] = "completed"
         record.update(outcome="completed")
@@ -423,10 +482,27 @@ def query(root: Path, identifier: str | None) -> Row:
                 record["monitor"] = "Status timed out. Live state unknown."
             return record
         if state.get("session") == record["session"]:
+            if "owner_accepted" in state:
+                record["stage"] = (
+                    "withdrawn"
+                    if state.get("zero_ns") and not state.get("pending")
+                    else (
+                        "powered"
+                        if state.get("positive_pwm")
+                        else (
+                            "owner_accepted"
+                            if state.get("owner_accepted")
+                            else "dispatch_attempted"
+                        )
+                    )
+                )
+                record["dispatch_attempted"] = True
+                record["launch"] = "attempted"
             record["live"] = {
                 k: state.get(k)
                 for k in (
                     "phase",
+                    "confirmed_ns",
                     "leg",
                     "index",
                     "pwm",
@@ -447,6 +523,12 @@ def query(root: Path, identifier: str | None) -> Row:
                     "reason",
                     "zero_ns",
                     "return_requested",
+                    "positive_pwm",
+                    "observed_pwm",
+                    "motion",
+                    "owner_accepted",
+                    "diagnostic_loss",
+                    "diagnostic_error",
                 )
             }
         if not state.get("resident_available", True):
@@ -469,6 +551,7 @@ def follow(root: Path, identifier: str | None) -> None:
             live.get("phase"),
             live.get("leg"),
             live.get("index"),
+            live.get("observed_pwm"),
             live.get("laps"),
             live.get("estop"),
             result.get("monitor"),
@@ -516,7 +599,11 @@ def submit(root: Path, key: str, identifier: str) -> None:
                 if not packet.endswith(b"\n") or select.select([0], [], [], 0)[0]:
                     raise ConnectionError("Lost launch connection")
                 peer.sendall(packet)
-                proposal = read_line(peer, 3)
+                # Lost acceptance is resolved exclusively by following this ID
+                try:
+                    proposal = read_line(peer, 3)
+                except (ConnectionError, TimeoutError):
+                    proposal = ticket.read()
             if proposal.get("error"):
                 raise RuntimeError(proposal["error"])
     follow(root, identifier)

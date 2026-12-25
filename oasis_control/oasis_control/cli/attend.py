@@ -21,9 +21,11 @@ import select
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from collections import deque
 from pathlib import Path
+from typing import Any
 
 
 def identify(args: list[str]) -> tuple[str, Path]:
@@ -32,10 +34,12 @@ def identify(args: list[str]) -> tuple[str, Path]:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     key: str = secrets.token_hex(16)
     try:
-        with path.open("x") as f:
+        with tempfile.NamedTemporaryFile("w", dir=path.parent) as f:
             json.dump({"key": key, "args": args}, f)
             f.flush()
             os.fsync(f.fileno())
+            os.link(f.name, path)
+            sync_directory(path)
     except FileExistsError:
         previous = json.loads(path.read_bytes())
         if previous["args"] != args:
@@ -48,23 +52,27 @@ def identify(args: list[str]) -> tuple[str, Path]:
     return key, path
 
 
-def check_controller() -> None:
-    """Refuse local contention before reserving an ID or contacting the fleet."""
-    state: Path = Path.home() / ".local/state/oasis/train-fleet/falcon"
-    state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # A snapshot only. The subsequent fleet claim still takes the real lock.
-    with (state / "maintenance.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(
-                "MacBook maintenance in progress. Drive not started.", file=sys.stderr
-            )
-            raise SystemExit(75) from None
-        if os.path.lexists(state / "train.json"):
-            raise SystemExit(
-                "MacBook already has a train claim. Check train.sh status."
-            )
+def sync_directory(path: Path) -> None:
+    fd: int = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def retire(path: Path, identifier: str) -> None:
+    """Concurrent attaches can retire only the inode they verified."""
+    try:
+        with path.open() as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            if (
+                os.path.samestat(path.stat(), os.fstat(file.fileno()))
+                and json.load(file)["key"] == identifier
+            ):
+                path.unlink()
+                sync_directory(path)
+    except FileNotFoundError:
+        pass
 
 
 def coordinate(action: str, identifier: str) -> None:
@@ -73,12 +81,13 @@ def coordinate(action: str, identifier: str) -> None:
         [
             str(Path.home() / ".local/bin/oasis-agent-run"),
             "--emoji",
-            "falcon",
+            "🚉",
             "--label",
             "Train-coordination",
             sys.executable,
             "-IBS",
             str(helper),
+            "--drive",
             action,
             identifier,
         ],
@@ -116,8 +125,7 @@ def finish_request(path: Path, identifier: str) -> None:
                     file=sys.stderr,
                 )
                 raise SystemExit(conflict.returncode) from None
-        if path.exists() and json.loads(path.read_bytes())["key"] == identifier:
-            path.unlink()
+        retire(path, identifier)
         return
 
 
@@ -137,9 +145,36 @@ def monitor(
         terminal: bool = False
         unverified: bool = False
         for line in proc.stdout:
-            sys.stdout.buffer.write(line)
-            sys.stdout.buffer.flush()
             record = json.loads(line)
+            if not preview:
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+            elif record.get("live"):
+                live: dict[str, Any] = record["live"]
+                intervals: list[dict[str, Any]] = live.get("laps") or []
+                latest: str = (
+                    f", last lap {intervals[-1]['duration_ns'] / 1e9:.3f} s"
+                    if intervals
+                    else ""
+                )
+                voltage: str = (
+                    f"{live['volts']:.3f}"
+                    if isinstance(live.get("volts"), (int, float))
+                    else "unknown"
+                )
+                movement: str = (
+                    " · movement confirmed"
+                    if live.get("motion")
+                    and live.get("leg") == "cruise"
+                    and not intervals
+                    else ""
+                )
+                print(
+                    f"{live.get('leg') or live['phase']} · PWM {live.get('programmed')} · {voltage} V · {live.get('lap_count', 0)} laps{latest}{movement}",
+                    flush=True,
+                )
+            elif record.get("monitor"):
+                print(record["monitor"], file=sys.stderr, flush=True)
             if record.get("resident") != identifier:
                 raise RuntimeError("Station request identity changed")
             if "challenge" in record:
@@ -160,8 +195,47 @@ def monitor(
                     not record.get("withdrawn")
                     or bool(record.get("owner", {}).get("journal_error"))
                 )
-                if record.get("launch") == "not_sent":
-                    print(f"Drive not sent. {record['failure']}", file=sys.stderr)
+                owner: dict[str, Any] = record.get("owner", {})
+                if record.get("failure"):
+                    primary: str = owner.get("reason") or record["failure"]
+                    if primary in (
+                        "completed",
+                        "operator cancellation",
+                        "capture client failure",
+                    ):
+                        primary = record["failure"]
+                    print(
+                        f"Station {record.get('last_stage', 'request')} failed. {primary}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    if record.get("notes"):
+                        print("Cleanup", record["notes"], file=sys.stderr)
+                never: bool = (
+                    record.get("launch") == "not_sent"
+                    or record.get("outcome") == "refused"
+                )
+                print(
+                    "Dispatch",
+                    record.get("dispatch_attempted", False if never else "unknown"),
+                    "· owner accepted",
+                    owner.get("owner_accepted", False if never else "unknown"),
+                    "· positive PWM",
+                    owner.get("positive_pwm", False if never else "unknown"),
+                    "· zero verified",
+                    record.get("withdrawn", "pending fleet check"),
+                    "· Aux",
+                    record.get("aux", {}).get("result", "unknown"),
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if owner.get("diagnostic_loss") or owner.get("diagnostic_error"):
+                    print(
+                        "Diagnostics unconfirmed",
+                        owner.get("diagnostic_loss"),
+                        owner.get("diagnostic_error"),
+                        file=sys.stderr,
+                    )
                 if unverified:
                     print(
                         f"Drive failed. {record.get('booking_error', 'Withdrawal unverified')}. "
@@ -189,13 +263,116 @@ def monitor(
         code: int = proc.wait()
         if terminal and path and not unverified:
             finish_request(path, identifier)
+            if not path.exists() and record.get("operation", "").startswith("drive-"):
+                print(
+                    "Zero verified. No outstanding request or fleet claim.",
+                    (
+                        "E-stop latched. Next drive blocked."
+                        if owner.get("estop")
+                        else "Next drive subject to fresh admission."
+                    ),
+                    file=sys.stderr,
+                )
         if not terminal:
-            raise RuntimeError(f"Outcome unconfirmed. Use train.sh attach {identifier}")
+            raise RuntimeError(
+                f"SSH monitor ended. Dispatch, owner, power and zero unconfirmed. Keep {identifier}. Use train.sh attach or train.sh cancel-unsubmitted for a missing ticket."
+            )
         raise SystemExit(code)
+
+
+def doctor() -> None:
+    """Read each independent blocker even when a peer or Station is down."""
+    path: Path = Path.home() / ".local/state/oasis/train-console/outstanding.json"
+    blocked: bool = os.path.lexists(path)
+    if blocked:
+        print("Outstanding request", path.read_text())
+    helper: Path = Path(__file__).resolve().parent / "train-tools/fleet.py"
+    probe: subprocess.CompletedProcess[bytes] = subprocess.run(
+        [sys.executable, "-IBS", str(helper), "--drive", "doctor", "0" * 32]
+    )
+    blocked |= bool(probe.returncode)
+    for action in ("status", "preview-drive --voltage 5"):
+        try:
+            output: bytes = subprocess.check_output(
+                [
+                    "ssh",
+                    "-T",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=5",
+                    "oasis-station",
+                    ".local/bin/oasis-agent-run --status --emoji 🚉 --label Station .local/bin/train "
+                    + action,
+                ],
+                timeout=15,
+            )
+            reading: dict[str, Any] = json.loads(output)
+            if action == "status":
+                print(
+                    "Station",
+                    json.dumps(
+                        {
+                            k: reading.get(k)
+                            for k in (
+                                "phase",
+                                "pending",
+                                "manual_owner",
+                                "autonomous",
+                                "endpoint",
+                                "programmed",
+                                "tap_v",
+                                "volts",
+                                "ff",
+                                "fault",
+                                "estop",
+                                "electrical_ready",
+                                "feed_age",
+                                "adc_age",
+                                "supervisor",
+                                "observer",
+                                "camera_age",
+                                "resident_available",
+                                "diagnostics",
+                            )
+                        }
+                    ),
+                )
+            else:
+                blocked |= reading.get("ready") is not True
+                print(
+                    "5 V admission",
+                    reading.get("blocked") or reading.get("operation"),
+                    reading.get("issues", []),
+                )
+        except (subprocess.SubprocessError, OSError, ValueError) as error:
+            print("Station", action, error)
+            blocked = True
+    print("Blocked or unverified" if blocked else "Ready for fresh admission")
+    raise SystemExit(int(blocked))
 
 
 def main() -> None:
     args: list[str] = sys.argv[1:]
+    if args == ["doctor"]:
+        doctor()
+    if args == ["cancel-unsubmitted"]:
+        outstanding: Path = (
+            Path.home() / ".local/state/oasis/train-console/outstanding.json"
+        )
+        if not outstanding.exists():
+            return
+        saved: dict[str, Any] = json.loads(outstanding.read_bytes())
+        if saved["args"][0] != "drive":
+            raise SystemExit("Outstanding request is not a drive")
+        try:
+            coordinate("cancel", saved["key"])
+        except subprocess.CalledProcessError:
+            raise SystemExit(
+                "Cancellation unverified. Keep this ID and use train.sh attach."
+            ) from None
+        retire(outstanding, saved["key"])
+        return
     identifier: str = ""
     path: Path | None = None
     if any(arg.partition("=")[0] == "--foreground" for arg in args):
@@ -214,7 +391,6 @@ def main() -> None:
         )
         if pending.exists():
             raise SystemExit("Outstanding request. Use train.sh attach")
-        check_controller()
         remote_preview: str = shlex.join(
             [
                 ".local/bin/oasis-agent-run",
@@ -227,23 +403,34 @@ def main() -> None:
                 *[x for x in args[1:] if x != "--attended"],
             ]
         )
-        preview = json.loads(
-            subprocess.check_output(
-                [
-                    "ssh",
-                    "-T",
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "ConnectTimeout=5",
-                    "oasis-station",
-                    remote_preview,
-                ]
+        try:
+            preview = json.loads(
+                subprocess.check_output(
+                    [
+                        "ssh",
+                        "-T",
+                        "-o",
+                        "BatchMode=yes",
+                        "-o",
+                        "ConnectTimeout=5",
+                        "oasis-station",
+                        remote_preview,
+                    ]
+                )
             )
-        )
-        print(json.dumps(preview), file=sys.stderr, flush=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as preview_error:
+            raise SystemExit(
+                f"Station preview failed. {preview_error}. No new dispatch or claim. Live state unknown. Run train.sh doctor."
+            ) from None
         if preview.get("ready") is not True:
-            raise SystemExit(str(preview.get("blocked") or "Cruise unavailable"))
+            raise SystemExit(
+                f"Station admission failed. {preview.get('blocked') or 'Cruise unavailable'}. No dispatch, owner, power or new claim. Run train.sh doctor."
+            )
+        print(
+            f"Attended drive at PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected).",
+            file=sys.stderr,
+            flush=True,
+        )
     if args and args[0] in ("lap", "laps", "drive") and "--attended" in args:
         # The standalone Mac installation has no Station package imports
         parser: argparse.ArgumentParser = argparse.ArgumentParser(
@@ -272,8 +459,7 @@ def main() -> None:
                         raise SystemExit(
                             f"Drive not sent. Unresolved fleet claim {identifier}."
                         ) from None
-                    if json.loads(path.read_bytes())["key"] == identifier:
-                        path.unlink()
+                    retire(path, identifier)
                     print("Drive not sent. Fleet claims released.", file=sys.stderr)
                     raise SystemExit(conflict.returncode) from None
             args = [*args, "--resident", identifier]

@@ -85,12 +85,15 @@ resident driving inspect `drive`, `phase`, `lap_count`, `elapsed_s`,
 `volts`, `speed_m_s`, `remaining_s`, `fault` and `reason`. Speed is
 the last complete cruise lap mean over the nominal 9.909238597 m
 circuit. It remains absent until two crossings support an interval.
-Only the latest interval travels in drive status. The owner journal
-keeps all crossings, bounds and raw observations. Closed results can
-remain visible.
+Only the latest interval travels in drive status. The optional owner
+journal can contain gaps. Inspect diagnostic_loss and diagnostic_error.
+Closed results can remain visible. Use `train.sh doctor` for a passive
+check of ordinary 5 V admission, Aux, outstanding records and participating
+maintenance locks. This check grants no authority.
 
-The Mac client coordinates maintenance exclusion before launch and after
-terminal closure. Install with
+The Mac client coordinates maintenance exclusion on Station, MegaPegasus
+and Home Assistant from claim through verified closure. Other cameras,
+HUDs and archive hosts are outside ordinary driving. Install with
 `install-client.sh NEW_ABSOLUTE_DIRECTORY /absolute/path/to/agents/scripts`.
 The optional second directory supplies the matching fleet coordinator
 and marker reference. With no coordinator only the older operations and
@@ -101,8 +104,10 @@ from fleet release. On a busy lock (exit 75), it retries closure of the
 same ID twice, after one and two seconds. Each attempt verifies Station
 closure again. It never launches motion. If release remains unconfirmed,
 the console retains the ID for `train.sh attach`. A partial
-claim before submission requires coordinator inspection and verified
-cancellation of the unsubmitted ID. Never remove an unresolved claim.
+claim before submission can be reconciled with
+`train.sh cancel-unsubmitted`. The coordinator checks the exact ID,
+verifies no ticket or active session, and releases matching claims only.
+A ticket requires `train.sh attach` instead. Never remove an unresolved claim.
 If a passive status request times out, the monitor reports live state
 unknown and continues following the same ticket. It never reuses old
 readings or dispatches a command. The Mac supplies no renewals.
@@ -325,9 +330,13 @@ After acceptance the child closes the submission channel and records the
 session. For ordinary driving, the durable ticket and reservation precede
 a fresh local preview. Unpowered setup must finish within one second of
 acceptance. Station checks the same reservation, claim, generation, plan,
-supervisor and DualSense sources, live zero and departure view. Dispatch
-must begin within 100 ms of starting that check and before the stop path
-expires. An expired or superseded request cannot retry. If no run was
+supervisor and DualSense sources, live zero and departure view. Directory
+creation and the durable dispatch intent precede this check. Preview and
+run occupy separate owner ticks, each limited to 100 ms. Both must fit
+inside the setup window and the checked stop path lifetime. After a
+crash, a dispatch intent without a terminal ticket is unresolved. Only
+the live worker can distinguish a failed final check from an attempted
+send. An attempted send gives no proof of owner acceptance or motion. An expired or superseded request cannot retry. If no run was
 sent, the coordinator verifies idle zero and archives the exact pending
 record as `unlaunched-REQUEST_ID.json` without creating an owner directory.
 
@@ -339,18 +348,22 @@ approach has a 200 ms send-to-write deadline. This includes holding 63
 during acquisition. A command exactly at the deadline is stale. A new
 index, the initial zero hold, parking, lap and research commands retain
 the 100 ms dispatch deadline. Neither window changes the polling rate.
-The writer still checks the 250 ms local lease, controller, electrical
-and camera progress, route limits and journal health on every iteration.
-An ordinary drive starts no research reader. Its operational journal
-encodes receipts and writes them to disk on separate workers. Up to
-8 MiB or 2,048 encoded rows can wait for storage in addition to the
-256 incoming receipts. This absorbs transient stalls without dropping
-observations or changing feedback timestamps. A failed writer or full
-queue remains a distinct journal fault. The owner withdraws and keeps
-checking the Uno for zero even if the journal can no longer accept
-evidence. An incomplete file still requires review. Closure requires
-a complete record. Feeder gaps use the original scan stamps even when
-delivery or logging is delayed.
+The writer checks the 250 ms lease, controller, direct electrical
+feedback and route limits independently of derived publications.
+Uncertainty and joint reports use an ordered queue of 32 messages.
+Inspect diagnostics.dropped and diagnostics.failed for publication loss.
+Research retains its relay checks and native storage admission.
+
+Ordinary drive starts no research reader. Its optional journal buffers
+256 incoming receipts and up to 8 MiB or 2,048 encoded rows. The file
+writer stops logging when less than one backlog of disk remains. The
+owner counts unconfirmed writes including the header. This total may
+include an in-flight write at shutdown. No diagnostic can renew a command
+or substitute for the terminal scan. The resident checks the matching
+owner result, the post-stop firmware snapshot, decoded PWM and taps
+against live idle zero and the booking. It persists this proof in
+`terminal.json` independently of `owner.jsonl`. An uncertain delivery,
+unverified withdrawal or failed durable closure requires review.
 The independent Uno watchdog remains 250 ms. A stopped
 worker, an expired renewal or lost feedback withdraws traction. No callback
 or local clock generates a controller report. No automatic mode switch
@@ -561,8 +574,8 @@ records available for offline studies. They do not affect later drives.
 When an accepted resident drive ends in a verified protective stop,
 Station archives the full booking as `reservation.interrupted.json`
 during closure, before publishing the terminal ticket. It checks the
-claim, route and session against the reservation, the drained journal
-counts and final firmware zero, the failure and cleanup records, Aux
+claim, route and session against the reservation, the independent
+terminal firmware zero, the failure and cleanup records, Aux
 and fresh idle ownership. The failed ticket reports `booking=archived`.
 This neither clears a latch nor retries the drive. A new command still
 requires full live admission.
@@ -679,8 +692,8 @@ cannot renew a lease. Ambiguous competing commands cancel.
 | Empirical observation, crossing module | 2 mm registration allowance and 80 mm/s² interpolation curvature over at most 1 s. Enlarge the outer crossing brackets at both ends. Exposure reuse and registration bias remain shared. These allowances are conditional, separate from sample SD. |
 | Operational policy, ordinary modes | Motor targets 7.30 V nominal, 8.45 V maximum with X. Normalized triggers and Child sticks ±1, command zero tolerance 0.001. Stable neutral ≥250 ms in both clocks. Kodi scan 1 Hz with a 2 s lifetime. Person Cruise threshold right third, loss delay 0.1 s and unique Kinect frames with DDS freshness. Start reverse profile uses 3.905 and 3.976 V for 0.2 s each, 0.2 s hold then 2.5 s to 6.59 V. See [PWM contract](motor-pwm.md) and `input/park_mode.py`. |
 | Operational policy, foreground console only | SSH connect 5 s, READY 6 s, initial pulse 1 s, 50 ms console cadence, accepted pulse age strictly −50 to +200 ms and gap below 200 ms. Bound reads to eight 1024-byte chunks and 2048 buffered bytes. Abort entry after 3 s or 15 s with 10 s research pre-roll. Two seconds for console exit and separate final rest check. No reconnect. |
-| Operational policy, service | One-second local socket timeouts. Up to 16 command packets per update and 16 camera packets per drain (initial and resident reply), 4096/16384 bytes, 65536-byte reply. Eight recent pairing keys and 256 queued owner records. Camera restart delay 10 s while unleased. Check withdrawal after 50 ms and retain a 1 s tail. Journal failures and overflow terminate. |
-| Operational policy, recording | Floor 2 GiB each on disk, RAM filesystem and available memory. Discovery ≤30 s and heartbeat age <180 ms to enter. Research event plan ≤420 s, client reserves final second, terminal wait +10 s, audio/native budgets +40/+45 s. Native queue 32 MiB or 512 packets, audio 512 blocks. Failed client checks after 1.2 s, audio join 6 s, native wait 8 s then termination wait 5 s. Finite step studies retain their separate 90 s limit. |
+| Operational policy, service | One-second local socket timeouts. Up to 16 command packets per update and 16 camera packets per drain (initial and resident reply), 4096/16384 bytes, 65536-byte reply. Eight recent pairing keys and 256 queued owner records. Camera restart delay 10 s while unleased. Check withdrawal after 50 ms and retain a 1 s tail. Feedback overflow terminates. Drive journal loss is diagnostic. |
+| Operational policy, research recording | Floor 2 GiB each on disk, RAM filesystem and available memory. Discovery ≤30 s and heartbeat age <180 ms to enter. Research event plan ≤420 s, client reserves final second, terminal wait +10 s, audio/native budgets +40/+45 s. Native queue 32 MiB or 512 packets, audio 512 blocks. Failed client checks after 1.2 s, audio join 6 s, native wait 8 s then termination wait 5 s. Finite step studies retain their separate 90 s limit. |
 | Experiment-specific policy, installation reviewer | Exact finite itineraries, operating points, passage budgets, electrical screens, approach and rest support come from the digest. See the reviewed plan and its METHODS.md. No optical study selection, ladder scoring, contact diagnosis or historical voltage prediction is required by Station. |
 
 During a trace, compare successive `timing` samples on the owner thread.

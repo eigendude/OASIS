@@ -275,7 +275,7 @@ class Evidence:
                 raise ValueError(f"{k} invalid, duplicate or reordered {t}")
             # A missing acquisition cannot be replaced by a more recent one
             if prev and t - prev > GAP_NS[k]:
-                raise ValueError(f"{k} gap {t - prev} ns")
+                raise ValueError(f"{k} gap {t - prev} ns exceeds {GAP_NS[k]} ns")
             self.last[k] = t
             if k == "uno":
                 self.rail(r)
@@ -310,7 +310,9 @@ class Evidence:
     def fresh(self, now: int) -> None:
         for key in ("uno", "pair"):
             if not 0 <= now - self.last.get(key, -LEASE_NS) < LEASE_NS:
-                raise ValueError(f"Missing or expired {key}")
+                raise ValueError(
+                    f"Missing or expired {key}, age {now - self.last.get(key, 0)} ns, limit {LEASE_NS} ns"
+                )
         if self.changed and now - self.changed >= LEASE_NS and not self.confirmed:
             raise ValueError("No Timer0 acknowledgment")
 

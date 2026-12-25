@@ -357,7 +357,7 @@ def operate(
                 if not drive.start and time.monotonic() - pulse.start > 3:
                     raise TimeoutError("Authorization expired before entry")
                 request["attendance"] = pulse.received
-            elif local is not None:
+            elif local is not None and (attempted or "launch_deadline" not in request):
                 local()
             attempted = True
             received = send(root, request, pulse.wait if pulse else None)
@@ -382,7 +382,8 @@ def operate(
                     or not received.get("zero_ns")
                     or received.get("journal_error")
                 ):
-                    raise RuntimeError(f"Operation or withdrawal failed: {received}")
+                    reason: str = received.get("reason") or "Withdrawal unverified"
+                    raise RuntimeError(f"Operation or withdrawal failed: {reason}")
                 return
             if time.monotonic() >= end:
                 raise TimeoutError("Operation timeout")
@@ -475,7 +476,9 @@ def check_reserved_drive(root: Path, original: Row, reservation: Row) -> float:
     deadline: float = min(accepted + 1, start + DISPATCH, number(path["deadline"]))
     if not start <= time.monotonic() < deadline:
         raise TimeoutError("Expired drive admission")
-    return deadline
+    # A preview and run are serviced on separate 50 ms ticks. Bound the
+    # run independently, without extending authority or the original B path.
+    return min(accepted + 1, time.monotonic() + DISPATCH, number(path["deadline"]))
 
 
 def execute(
@@ -508,19 +511,15 @@ def execute(
         reader: Path = Path(os.environ["OASIS_STATION_READER"])
         if not os.access(reader, os.X_OK):
             raise RuntimeError("Missing native reader")
-    # Retain the existing RAM capture floor on both storage paths
+    # Only a native recording spools data into shared memory. A drive
+    # must still commit its actual control records before authorization.
     ram: Path = Path("/dev/shm")
-    if (
-        min(
-            shutil.disk_usage(folder).free
-            for folder in ((root, ram) if rich else (root,))
-        )
-        < 2 * 1024**3
-    ):
-        raise RuntimeError("Insufficient recording space")
-    memory: str = Path("/proc/meminfo").read_text().split("MemAvailable:")[1]
-    if int(memory.split()[0]) < 2 * 1024**2:
-        raise RuntimeError("Insufficient available memory")
+    if rich:
+        if min(shutil.disk_usage(folder).free for folder in (root, ram)) < 2 * 1024**3:
+            raise RuntimeError("Insufficient recording space")
+        memory: str = Path("/proc/meminfo").read_text().split("MemAvailable:")[1]
+        if int(memory.split()[0]) < 2 * 1024**2:
+            raise RuntimeError("Insufficient available memory")
     msg: Row = {
         "action": "run",
         "digest": plan["digest"],
@@ -577,34 +576,38 @@ def execute(
         commit(reservation)
         msg["resident"] = resident["resident"]
     msg.update(session=reservation["session"], recording=reservation["recording"])
-    with pending.open("x") as out:
-        print(json.dumps(reservation), file=out)
-        out.flush()
-        os.fsync(out.fileno())
-    parent: int = os.open(root, os.O_RDONLY)
-    try:
-        os.fsync(parent)
-    finally:
-        os.close(parent)
+    from oasis_control.cli.resident import durable
+
     owner: Path = root / str(msg["session"])
+    durable(pending, reservation, exclusive=True)
     if pulse:
         attend()
     elif resident is not None and "drive" in msg:
-        # Only this pre-dispatch block may attest that no run was sent.
-        # Never classify a lost reply or an owner failure as unlaunched.
+        # A crash after committing intent is ambiguous. Never infer that a
+        # missing reply or missing diagnostic file proves no delivery.
+        owner.mkdir(mode=0o700)
         try:
+            durable(
+                root / f"request-{resident['resident']}.json",
+                dict(
+                    resident,
+                    stage="dispatch_pending",
+                    launch="unknown",
+                    dispatch_attempted=None,
+                ),
+            )
             deadline: float = check_reserved_drive(root, s, reservation)
             assert local is not None
             local()
-            owner.mkdir(mode=0o700)
             if time.monotonic() >= deadline:
-                # Exclusively created above and never handed to the owner
-                owner.rmdir()
                 raise TimeoutError("Expired local launch")
+            msg["launch_deadline"] = deadline
         except Exception:
-            if not os.path.lexists(owner):
-                resident["launch"] = "not_sent"
+            owner.rmdir()
             raise
+        resident.update(
+            stage="dispatch_attempted", launch="attempted", dispatch_attempted=True
+        )
     elif time.monotonic() - reservation["accepted"] >= DISPATCH:
         raise TimeoutError("Reservation commit expired")
     files: list[str] = ["owner.jsonl", "park.json"]
@@ -674,7 +677,8 @@ def execute(
                     )
                 )
         closure.finish()
-    booking.archive(owner, files)
+    if "drive" not in msg:
+        booking.archive(owner, files)
     return result
 
 
@@ -763,7 +767,9 @@ def main() -> None:
                 )
                 cruise.check_drive(root, route)
                 if checked_plan["issues"]:
-                    raise ValueError("Review Station admission issues")
+                    raise ValueError(
+                        f"Station admission issues {checked_plan['issues']}"
+                    )
                 preview_result["departure_view"] = departure_view(
                     checked["view"], route["policy"]
                 )

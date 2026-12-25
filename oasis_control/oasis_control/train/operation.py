@@ -318,7 +318,9 @@ class Operation:
             or now - self.progress >= budget * NS
             or (self.acquiring and self.local_deadline and now >= self.local_deadline)
         ):
-            raise ValueError("Progress or exposure deadline")
+            raise ValueError(
+                f"Progress or exposure deadline, leg {kind}, progress {(now - self.progress) / NS:.4f}/{budget} s, session {(now - self.start) / NS:.4f}/{self.limit / NS} s, local deadline {self.local_deadline} ns"
+            )
         if s.get("return_requested") and kind == "origin":
             raise ValueError("Return requested before departure")
         self.last_time = now

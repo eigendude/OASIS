@@ -85,7 +85,11 @@ class StationService:
         self.lock: int = os.open(root, os.O_RDONLY)
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.station: StationInput = station
+        from oasis_control.train.diagnostics import Diagnostics
+
         self.manager: StationManager = manager
+        self.diagnostics: Diagnostics = Diagnostics()
+        manager.diagnostics = self.diagnostics
         self.commands: socket.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         path: Path = root / "control.sock"
         path.unlink(missing_ok=True)
@@ -136,7 +140,7 @@ class StationService:
     def electrical_ready(self) -> bool:
         # Match the native reader's 215 ms source liveness budget
         now: float = time.monotonic()
-        return 0 <= now - self.state_time < 0.215 and self.manager.sources_ready(now)
+        return 0 <= now - self.state_time < 0.215 and self.manager.direct_ready()
 
     def views(self, *, late: bool = False) -> list[Row]:
         rows: list[Row] = []
@@ -254,9 +258,19 @@ class StationService:
         electrical: bool = self.electrical_ready()
         return {
             "operation_version": 1,
+            "diagnostics": {
+                "dropped": self.diagnostics.dropped,
+                "failed": self.diagnostics.failed,
+                "error": self.diagnostics.error,
+            },
             "resident_available": bool(self.worker and self.worker.is_alive()),
             "stop_channel": s.channel.status() if s.channel else None,
             "electrical_ready": electrical,
+            "recording_ready": (
+                electrical and m.sources_ready(time.monotonic())
+                if self.experiment.trace and not self.experiment.ordinary
+                else None
+            ),
             "sources_ready": electrical
             and advancing(self.info.caught_up, time.time_ns()),
             "phase": "idle",
@@ -516,6 +530,7 @@ class StationService:
         if self.worker:
             self.worker.terminate()
             self.worker.join(2)
+        self.diagnostics.close()
         self.camera.close()
         self.images.close()
         self.commands.close()

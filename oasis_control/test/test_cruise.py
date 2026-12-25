@@ -288,7 +288,10 @@ def test_passages(installation: Path, mode: str) -> None:
         if "withdraw" in event:
             assert mode in ("camera", "power") and d.terminal
             if mode == "camera":
-                assert event["withdraw"] == "Progress or exposure deadline" and i > 390
+                assert (
+                    event["withdraw"].startswith("Progress or exposure deadline")
+                    and i > 390
+                )
                 assert d.laps == 0
             else:
                 assert "current" in event["withdraw"]
@@ -458,11 +461,12 @@ def test_owner(installation: Path, cause: str) -> None:
             collect if cause == "late_decode" else None,
         )
         if cause == "journal":
-            pad.protect.assert_called_once()
-            assert owner.trace and not owner.active and owner.result["pwm"] == 0
-            assert (
-                owner.result["phase"] == "withdrawal" and owner.result["journal_error"]
-            )
+            pad.protect.assert_not_called()
+            assert owner.trace and owner.active and owner.result["pwm"] == count
+            assert owner.result["diagnostic_loss"] == 1
+            assert "journal full" in owner.result["diagnostic_error"]
+            owner.end("B emergency stop", True)
+            owner.trace.written = 0
             pad.estop = True
             pad.leased = False
             state.update(programmed=0, duty=0, autonomous=False)
@@ -478,7 +482,10 @@ def test_owner(installation: Path, cause: str) -> None:
             )
             assert not owner.trace and owner.result["phase"] == "idle"
             assert owner.result["zero_ns"] == stamp and owner.result["protected"]
-            assert owner.result["journal_error"] and "journal_rows" not in owner.result
+            assert (
+                owner.result["diagnostic_loss"] > 0
+                and "journal_rows" not in owner.result
+            )
             return
         if cause == "late_decode":
             assert response["inputs"][-1]["kind"] == "camera_fault"
@@ -555,12 +562,15 @@ def test_console(
     pending: Path = (
         installation.parent / ".local/state/oasis/train-console/outstanding.json"
     )
+    local.mkdir(parents=True)
     with (local / "maintenance.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
-        with pytest.raises(SystemExit) as busy:
-            attend.main()
-        assert busy.value.code == 75 and not pending.exists()
-        guard.assert_not_called()
+        # Falcon maintenance alone does not participate in a Station drive
+        attend.main()
+        assert pending.exists() and monitor.called
+        pending.unlink()
+        monitor.reset_mock()
+        guard.reset_mock()
     failure: subprocess.CalledProcessError = subprocess.CalledProcessError(75, "fleet")
     for errors in ([failure, None], [None, failure, None], [failure, failure]):
         guard.side_effect = errors
@@ -936,6 +946,11 @@ def test_resident_renewal_limit(installation: Path, index: int) -> None:
     [
         "current",
         "slow storage",
+        "slow directory",
+        "low disk",
+        "compact",
+        "clean stop",
+        "no reply",
         "expired storage",
         "late admission",
         "changed generation",
@@ -1046,6 +1061,14 @@ def test_protected_booking(
                 pending.write_text("{}")
 
     monkeypatch.setattr(train.os, "fsync", flush)
+    mkdir: Any = Path.mkdir
+
+    def delayed_mkdir(folder: Path, *args: Any, **kwargs: Any) -> None:
+        if case == "slow directory" and folder.name.isdigit():
+            time.sleep(0.16)
+        mkdir(folder, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", delayed_mkdir)
 
     def run(path: Path, msg: Row, wait: Any = None) -> Row:
         if msg["action"] == "preview":
@@ -1156,6 +1179,23 @@ def test_protected_booking(
             adc_age=0.01,
             feed_age=0.01,
         )
+        if case in ("compact", "clean stop"):
+            terminal.update(
+                owner_accepted=True,
+                positive_pwm=True,
+                diagnostic_loss=2,
+                zero_scan=scan,
+                digest=plan["digest"],
+            )
+            journal.unlink()
+            if case == "clean stop":
+                terminal.update(
+                    protected=False, estop=False, reason="operator cancellation"
+                )
+                (path / "estop").unlink()
+        if case == "no reply":
+            terminal.clear()
+            raise TimeoutError("Lost owner acknowledgment")
         if case == "wrong session":
             terminal["session"] += 1
         if case == "nonzero tap":
@@ -1194,7 +1234,9 @@ def test_protected_booking(
         ),
     )
     monkeypatch.setattr(
-        train.shutil, "disk_usage", lambda path: SimpleNamespace(free=4 * 1024**3)
+        train.shutil,
+        "disk_usage",
+        lambda path: SimpleNamespace(free=4096 if case == "low disk" else 4 * 1024**3),
     )
     monkeypatch.setattr(train, "prepare", lambda *a, **kw: initial)
     monkeypatch.setattr(train, "send", run)
@@ -1223,11 +1265,34 @@ def test_protected_booking(
         assert "owner" not in result and "withdrawn" not in result
         assert not (root / str(result["session"])).exists() and pending.exists()
         return
+    if case == "clean stop":
+        assert (
+            result["outcome"] == "completed"
+            and result["withdrawn"]
+            and len(starts) == 1
+        )
+        assert result["booking"] == "archived" and result["last_stage"] == "withdrawn"
+        assert not pending.exists() and train.lookup(root, key) == plan["digest"]
+        train.idle(terminal, None, time.time_ns())
+        return
     assert result["outcome"] == "failed" and len(starts) == 1, result.get("failure")
     assert result["closed_ns"] and (not ticket.current.exists())
     assert (root / "estop").exists()
     saved: Path = root / str(result["session"]) / "reservation.interrupted.json"
-    if case in ("current", "B", "ambient", "slow storage"):
+    if case in (
+        "current",
+        "B",
+        "ambient",
+        "slow storage",
+        "slow directory",
+        "low disk",
+        "compact",
+    ):
+        if case == "compact":
+            assert (saved.parent / "terminal.json").exists() and not (
+                saved.parent / "owner.jsonl"
+            ).exists()
+            assert result["last_stage"] == "withdrawn"
         assert result["booking"] == "archived", result.get("booking_error")
         assert saved.read_bytes() == starts[0] and (not pending.exists())
         assert train.lookup(root, key) == plan["digest"]
@@ -1238,3 +1303,80 @@ def test_protected_booking(
         assert pending.exists() and (not saved.exists())
         with pytest.raises(ValueError, match="pending"):
             cruise.check_drive(root, route)
+
+
+def test_td5_long_drive(installation: Path) -> None:
+    """Run a simulated 50-minute cruise with repeated off-camera outages."""
+    (installation / "cruise.json").unlink()
+    key: str = cruise.select(installation, None, 5, None, None)
+    assert key == "drive-106-0-0"
+    d: Operation = ramp_start(installation, 106)
+    while d.route[d.index] != 106:
+        stamp: int = d.enter + NS // 2
+        assert "withdraw" not in step(d, [frame(stamp)], stamp)
+    assert d.drive["expected_rail_v"] == 4.945
+    start: int = d.enter
+    for i in range(1, 30001):
+        now: int = start + i * NS // 10
+        at: int = i % 150
+        rows: list[Row] = (
+            []
+            if 15 <= at < 22
+            else [frame(now, 65 if at == 149 else 26 if at == 0 else None)]
+        )
+        event: Row = step(d, rows, now, observer=bool(rows))
+        assert "withdraw" not in event
+    assert d.laps == 199 and d.route[d.index] == 106
+
+
+@pytest.mark.parametrize(
+    "stage", ["pointer", "prepared", "accepted", "dispatch_pending", "closed"]
+)
+def test_drive_restart(tmp_path: Path, stage: str) -> None:
+    t: resident.Ticket = resident.Ticket(tmp_path, "abc", "drive-106-0-0")
+    assert t.create()
+    record: Row = t.read()
+    if stage == "pointer":
+        t.path.unlink()
+    elif stage == "closed":
+        record.update(closed_ns=time.time_ns(), outcome="failed")
+        resident.durable(t.path, record)
+    else:
+        record.update(stage=stage)
+        resident.durable(t.path, record)
+    resident.recover(tmp_path)
+    closed: Row = t.read()
+    assert not t.current.exists() and not t.create()
+    if stage == "closed":
+        assert closed == record
+    else:
+        assert closed["outcome"] == "interrupted"
+        assert (closed.get("launch") == "not_sent") == (stage != "dispatch_pending")
+    resident.recover(tmp_path)
+    assert t.read() == closed
+
+
+def test_delayed_publication() -> None:
+    from threading import Event
+
+    from oasis_control.train.diagnostics import Diagnostics
+
+    stalled: Event = Event()
+    release: Event = Event()
+    d: Diagnostics = Diagnostics()
+
+    def delay() -> None:
+        stalled.set()
+        release.wait(2)
+        raise OSError("publisher stopped")
+
+    try:
+        d.submit(delay)
+        assert stalled.wait(1)
+        for _ in range(100):
+            d.submit(lambda: None)
+        assert d.dropped == 68
+    finally:
+        release.set()
+        d.close()
+    assert d.failed == 1
