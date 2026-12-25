@@ -1037,7 +1037,6 @@ def test_protected_booking(
 
     preview_calls: list[Row] = []
     rejected: bool = case in (
-        "expired storage",
         "late admission",
         "changed generation",
         "changed controller",
@@ -1243,7 +1242,14 @@ def test_protected_booking(
     monkeypatch.setattr(resident, "send", status)
     if case != "ambient":
         monkeypatch.setattr(resident, "lighting", hold)
-    monkeypatch.setattr(resident, "confirm", lambda *a: None)
+
+    def fresh(peer: socket.socket, proposal: Row) -> None:
+        assert (
+            delayed and pending.exists() and (root / str(proposal["session"])).is_dir()
+        )
+        assert proposal["prepared_ns"] and "accepted_ns" not in proposal
+
+    monkeypatch.setattr(resident, "confirm", fresh)
     request: Row = {
         "resident": "test",
         "operation": key,
@@ -1258,9 +1264,7 @@ def test_protected_booking(
     result: Row = ticket.read()
     if rejected:
         assert not starts and result["outcome"] == "failed"
-        assert len(preview_calls) == (
-            0 if case in ("expired storage", "changed booking") else 1
-        )
+        assert len(preview_calls) == (0 if case == "changed booking" else 1)
         assert result["launch"] == "not_sent" and result["booking"] == "not_started"
         assert "owner" not in result and "withdrawn" not in result
         assert not (root / str(result["session"])).exists() and pending.exists()
@@ -1284,6 +1288,7 @@ def test_protected_booking(
         "B",
         "ambient",
         "slow storage",
+        "expired storage",
         "slow directory",
         "low disk",
         "compact",

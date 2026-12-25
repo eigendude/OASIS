@@ -446,11 +446,11 @@ def operate(
         cleanup.finish()
 
 
-def check_reserved_drive(root: Path, original: Row, reservation: Row) -> float:
+def check_reserved_drive(
+    root: Path, original: Row, reservation: Row, accepted: float
+) -> float:
     """Recheck the exact accepted request after durable storage, before run."""
-    # Bound unpowered setup by the one-second resident request window.
-    # Never spend a motor command's dispatch budget on either fsync.
-    accepted: float = reservation["accepted"]
+    # No durable writes or directory creation after the fresh challenge
     if not 0 <= time.monotonic() - accepted < 1:
         raise TimeoutError("Reservation commit expired")
     pending: Path = root / "operation.pending"
@@ -573,7 +573,17 @@ def execute(
             resident=resident["resident"],
             supervision="dualsense",
         )
-        commit(reservation)
+        if "drive" in msg:
+            reservation["prepared_ns"] = time.time_ns()
+            resident.update(
+                prepared_ns=reservation["prepared_ns"],
+                digest=reservation["digest"],
+                reserved_s=reservation["reserved_s"],
+                launch="not_sent",
+                dispatch_attempted=False,
+            )
+        else:
+            commit(reservation)
         msg["resident"] = resident["resident"]
     msg.update(session=reservation["session"], recording=reservation["recording"])
     from oasis_control.cli.resident import durable
@@ -596,8 +606,12 @@ def execute(
                     dispatch_attempted=None,
                 ),
             )
-            deadline: float = check_reserved_drive(root, s, reservation)
-            assert local is not None
+            assert commit is not None and local is not None
+            local()
+            commit(reservation)
+            deadline: float = check_reserved_drive(
+                root, s, reservation, resident["accepted"]
+            )
             local()
             if time.monotonic() >= deadline:
                 raise TimeoutError("Expired local launch")

@@ -326,10 +326,13 @@ takes no operator input. A final packet in flight can commit even when its
 acknowledgment is lost. Only the durable Station record settles that case.
 A refusal or failure consumes its ID. There is no queue of future routes.
 
-After acceptance the child closes the submission channel and records the
-session. For ordinary driving, the durable ticket and reservation precede
-a fresh local preview. Unpowered setup must finish within one second of
-acceptance. Station checks the same reservation, claim, generation, plan,
+The worker checks the one-second incoming request age on receipt.
+For driving, it durably records the reservation with prepared_ns, creates
+the session directory and saves dispatch intent before challenging the
+Mac. Stale setup loses the 100 s submission window. The accepted_ns in
+the terminal ticket records the actual reply. There are no synchronous
+writes between that reply and dispatch. Local authorization must finish
+within one second of acceptance. Station checks the same reservation, claim, generation, plan,
 supervisor and DualSense sources, live zero and departure view. Directory
 creation and the durable dispatch intent precede this check. Preview and
 run occupy separate owner ticks, each limited to 100 ms. Both must fit

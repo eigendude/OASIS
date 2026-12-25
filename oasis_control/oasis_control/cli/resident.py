@@ -268,6 +268,9 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
     from oasis_control.cli.train import prepare
     from oasis_control.cli.train import withdrawn
 
+    # Age at intake, before creating any durable files. Dispatch still
+    # requires a fresh challenge after all drive preparation.
+    received: float = time.monotonic()
     ticket: Ticket = Ticket(root, request["resident"], request["operation"])
     if not ticket.create():
         write_line(peer, ticket.read())
@@ -277,7 +280,7 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
     try:
         if (
             request.get("attended") is not True
-            or not 0 <= time.monotonic() - request["sent"] < 1
+            or not 0 <= received - request["sent"] < 1
         ):
             raise RuntimeError("Stale or unauthorized request")
         key: str = ticket.key
@@ -318,6 +321,11 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                 )
 
             def commit(reservation: Row) -> None:
+                if (
+                    "drive" in record
+                    and not 0 <= time.monotonic() - request["sent"] < 100
+                ):
+                    raise TimeoutError("Drive preparation exceeded 100 s")
                 confirm(
                     peer,
                     {
@@ -326,21 +334,25 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                         "reserved_s": reservation["reserved_s"],
                     },
                 )
-                reservation.update(
-                    accepted=time.monotonic(), accepted_ns=time.time_ns()
-                )
+                accepted: float = time.monotonic()
+                accepted_ns: int = time.time_ns()
                 record.update(
                     outcome="accepted",
                     operation_outcome="accepted",
                     digest=digest,
-                    accepted_ns=reservation["accepted_ns"],
+                    accepted_ns=accepted_ns,
                     reserved_s=reservation["reserved_s"],
                 )
                 if "drive" in record:
                     record.update(
-                        stage="accepted", launch="not_sent", dispatch_attempted=False
+                        stage="accepted",
+                        launch="not_sent",
+                        dispatch_attempted=False,
+                        accepted=accepted,
                     )
-                durable(ticket.path, record)
+                else:
+                    reservation.update(accepted=accepted, accepted_ns=accepted_ns)
+                    durable(ticket.path, record)
                 # Acceptance is final even if the reply is lost
                 try:
                     peer.setblocking(False)

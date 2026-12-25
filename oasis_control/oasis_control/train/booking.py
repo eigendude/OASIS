@@ -115,7 +115,7 @@ def terminal(root: Path, ticket: Row, state: Row) -> None:
             "resident",
             "digest",
             "reserved_s",
-            "accepted_ns",
+            "prepared_ns",
             "supervision",
         )
     ):
@@ -185,7 +185,7 @@ def reconcile(root: Path, ticket: Row, state: Row) -> None:
         "session",
         "digest",
         "reserved_s",
-        "accepted_ns",
+        "prepared_ns" if "prepared_ns" in ticket else "accepted_ns",
         "supervision",
     )
     aux: Row = ticket["aux"]
