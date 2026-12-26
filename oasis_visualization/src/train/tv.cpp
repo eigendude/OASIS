@@ -14,6 +14,8 @@
 #include <bit>
 #include <cmath>
 #include <iomanip>
+#include <map>
+#include <numbers>
 #include <stdexcept>
 
 #include <opencv2/calib3d.hpp>
@@ -62,15 +64,55 @@ double Median(std::vector<double> values)
   return *mid;
 }
 
+// At a steep swivel the grid occupies only a few pixels per column.
+// Background corners can crowd it out of the full-frame detector.
+// Search one screen width either side of the last centre first, allowing
+// half a width for motion and half for the panel. Always allow discovery
+// outside the window and fit in the original camera coordinates.
+bool FindGrid(const cv::Mat& gray,
+              const cv::Matx33d& k,
+              const cv::Affine3d& camera,
+              const std::optional<cv::Affine3d>& previous,
+              std::vector<cv::Point2f>& corners)
+{
+  const auto detect = [&](const cv::Mat& image)
+  {
+    return cv::findChessboardCornersSB(image, {9, 5}, corners,
+                                       cv::CALIB_CB_ACCURACY | cv::CALIB_CB_EXHAUSTIVE);
+  };
+  if (previous)
+  {
+    const auto p = k * (camera.inv() * previous->translation());
+    if (p[2] > TV_WIDTH / 2)
+    {
+      const double scale = TV_WIDTH / p[2];
+      const cv::Point2d center(p[0] / p[2], p[1] / p[2]);
+      const cv::Point2d margin(k(0, 0) * scale, k(1, 1) * scale);
+      const cv::Rect frame({}, gray.size());
+      const auto region = cv::Rect(center - margin, center + margin) & frame;
+      // OpenCV needs a nontrivial image pyramid for the sector detector
+      if (region != frame && region.width >= 64 && region.height >= 64 && detect(gray(region)))
+      {
+        for (auto& corner : corners)
+          corner += cv::Point2f(region.tl());
+        return true;
+      }
+    }
+  }
+  return detect(gray);
+}
+
 // The near side runs from the screen backwards into the case. Scan
 // from Hallway's right so the separate rear casing cannot win by area.
-std::optional<Rim> FrontEdge(const uint16_t* row,
-                             int cols,
-                             const cv::Vec3d& origin,
-                             const cv::Matx33d& rays,
-                             int y,
-                             double radius)
+void FindRims(const uint16_t* row,
+              int cols,
+              const cv::Vec3d& origin,
+              const cv::Matx33d& rays,
+              int y,
+              double radius,
+              std::vector<Rim>& rims)
 {
+  rims.clear();
   // Separate the case from the mount at a 20 mm depth jump
   constexpr int jump = 20;
   const auto point = [&](int x) { return origin + (rays * cv::Vec3d(x, y, 1)) * (row[x] * .001); };
@@ -85,14 +127,90 @@ std::optional<Rim> FrontEdge(const uint16_t* row,
     int start = end;
     while (start > 0 && row[start - 1] && std::abs(row[start] - row[start - 1]) < jump)
       --start;
-    // Require at least four contiguous samples. The side extends
-    // 6–70 mm behind the front with at most 25 mm lateral scatter.
+    // Require at least four contiguous samples running at least 6 mm
+    // behind the lip. Bound the horizontal length by the 70 mm case
+    // thickness, independent of the last measured swivel angle.
     const auto extent = front - point(start);
-    if (end - start >= 3 && extent[2] >= .006 && extent[2] <= .070 && std::abs(extent[0]) <= .025)
-      return Rim{front, end - start + 1};
+    if (end - start >= 3 && extent[2] >= .006 && std::hypot(extent[0], extent[2]) <= .070)
+      rims.push_back({front, end - start + 1});
+    end = start;
   }
-  return {};
 }
+
+// Compare strips across scanlines before picking one per row. Reflections
+// beyond the bezel can be farther right but scattered in range and column.
+class RimVotes
+{
+public:
+  void Add(int row, const cv::Vec3d& point)
+  {
+    if (m_candidates.empty() || m_candidates.back().row != row)
+      ++m_rows;
+    m_candidates.push_back({row, point});
+    Visit(point,
+          [&](Cell& cell)
+          {
+            if (cell.last != row)
+            {
+              cell.last = row;
+              m_peak = std::max(m_peak, ++cell.rows);
+            }
+          });
+  }
+
+  size_t Rows() const { return m_rows; }
+
+  std::vector<cv::Vec3d> Supported()
+  {
+    std::vector<cv::Vec3d> result;
+    int last = -1;
+    for (const auto& [row, point] : m_candidates)
+    {
+      if (row == last)
+        continue;
+      size_t support = 0;
+      Visit(point, [&](const Cell& cell) { support = std::max(support, cell.rows); });
+      // Keep the rightmost strip with at least two thirds of the peak
+      // row support. The final metric test still counts all candidate
+      // rows in its denominator, including rows excluded here.
+      if (support * 3 >= m_peak * 2)
+      {
+        result.push_back(point);
+        last = row;
+      }
+    }
+    return result;
+  }
+
+private:
+  struct Candidate
+  {
+    int row;
+    cv::Vec3d point;
+  };
+  struct Cell
+  {
+    int last{-1};
+    size_t rows{};
+  };
+
+  // Overlap three bins per axis. With the 20 mm inlier radius as
+  // pitch, even a core centred on a bin boundary shares a vote.
+  template<typename Visitor>
+  void Visit(const cv::Vec3d& point, Visitor visit)
+  {
+    const int x = cvFloor(point[0] / .020);
+    const int y = cvFloor(point[1] / .020);
+    for (int i = x - 1; i <= x + 1; ++i)
+      for (int j = y - 1; j <= y + 1; ++j)
+        visit(m_cells[{i, j}]);
+  }
+
+  std::map<std::pair<int, int>, Cell> m_cells;
+  std::vector<Candidate> m_candidates;
+  size_t m_rows{};
+  size_t m_peak{};
+};
 } // namespace
 
 std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
@@ -107,43 +225,58 @@ std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
   const auto origin = toPanel.translation() + cv::Vec3d(TV_WIDTH / 2, 0, 0);
   const auto rotation = panel.rotation();
   const cv::Vec3d up = rotation * cv::Vec3d(0, 1, 0);
-  std::vector<cv::Vec3d> points;
-  std::vector<double> xs, ys;
+  RimVotes votes;
+  std::vector<Rim> rims;
   for (int y = 0; y < depthMm.rows; ++y)
   {
-    // Search up to a half-width from the last rim, including swivels
-    // beyond the much smaller Falcon-to-Kinect registration allowance
-    const auto rim =
-        FrontEdge(depthMm.ptr<uint16_t>(y), depthMm.cols, origin, rays, y, TV_WIDTH / 2);
-    if (!rim)
-      continue;
-
-    // Subtract the old leaning edge at this return's T0 height
-    const auto p = rotation * rim->front;
-    const auto delta = p - up * (p[2] / up[2]);
-    points.emplace_back(delta[0], delta[1], p[2]);
-    xs.push_back(delta[0]);
-    ys.push_back(delta[1]);
+    // Search the chord of a quarter turn about the screen centre
+    FindRims(depthMm.ptr<uint16_t>(y), depthMm.cols, origin, rays, y,
+             TV_WIDTH / std::numbers::sqrt2, rims);
+    for (const auto& rim : rims)
+    {
+      // Subtract the old leaning edge at this return's T0 height
+      const auto p = rotation * rim.front;
+      const auto delta = p - up * (p[2] / up[2]);
+      votes.Add(y, {delta[0], delta[1], p[2]});
+    }
   }
-
-  // Demand a continuous population, so holes and short occluders
-  // cannot request a grid. One endpoint contributes per scanline.
+  const auto points = votes.Supported();
   if (points.size() < 96)
     return {};
-  const cv::Vec2d shift(Median(xs), Median(ys));
-  double low = TV_HEIGHT, high = -TV_HEIGHT;
-  size_t inliers = 0;
+  std::vector<double> xs, ys;
   for (const auto& p : points)
   {
-    // Allow 20 mm of depth scatter and change of lean along the mount
-    if (std::hypot(p[0] - shift[0], p[1] - shift[1]) > .020)
+    xs.push_back(p[0]);
+    ys.push_back(p[1]);
+  }
+  const cv::Vec2d shift(Median(xs), Median(ys));
+  double low = TV_HEIGHT, high = -TV_HEIGHT;
+  // Near the wall the Kinect range can drift down the same narrow
+  // silhouette. Require tight 3D support even when extra rows agree
+  // only across the sightline. Never use those rows to extend the span.
+  const auto eye = hallwayInT0.translation();
+  const auto edge = panel * cv::Vec3d(-TV_WIDTH / 2, 0, 0);
+  const auto ray = cv::normalize(shift + cv::Vec2d(edge[0] - eye[0], edge[1] - eye[1]));
+  size_t inliers = 0, consistent = 0;
+  for (const auto& p : points)
+  {
+    const cv::Vec2d error(p[0] - shift[0], p[1] - shift[1]);
+    // Preserve the 20 mm core. Outside it allow up to 50 mm of range
+    // error only within 10 mm of the same projected edge.
+    if (cv::norm(error) > .020)
+    {
+      if (std::abs(error.dot(ray)) <= .050 &&
+          std::abs(error[0] * ray[1] - error[1] * ray[0]) <= .010)
+        ++consistent;
       continue;
+    }
+    ++consistent;
     ++inliers;
     low = std::min(low, p[2]);
     high = std::max(high, p[2]);
   }
   // At least two thirds of the rows spanning a quarter of the panel
-  if (inliers < 96 || inliers * 3 < points.size() * 2 || high - low < TV_HEIGHT / 4)
+  if (inliers < 96 || consistent * 3 < votes.Rows() * 2 || high - low < TV_HEIGHT / 4)
     return {};
   return shift;
 }
@@ -180,7 +313,8 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
                                         const cv::Affine3d& falconInT0,
                                         const cv::Mat& depthMm,
                                         const cv::Matx33d& hallwayK,
-                                        const cv::Affine3d& hallwayInT0)
+                                        const cv::Affine3d& hallwayInT0,
+                                        const std::optional<cv::Affine3d>& previousPanel)
 {
   if (falcon.empty() || falcon.type() != CV_8UC3 || depthMm.type() != CV_16U)
     return {};
@@ -193,8 +327,7 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
   std::vector<cv::Point2f> corners;
   cv::Mat gray;
   cv::cvtColor(falcon, gray, cv::COLOR_BGR2GRAY);
-  if (!cv::findChessboardCornersSB(gray, {9, 5}, corners,
-                                   cv::CALIB_CB_ACCURACY | cv::CALIB_CB_EXHAUSTIVE))
+  if (!FindGrid(gray, falconK, falconInT0, previousPanel, corners))
     return {};
   // The panel swivels but stays upright. Resolve the grid's half turn.
   if (corners.front().x > corners[8].x)
@@ -213,7 +346,12 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
   for (size_t i = 0; i < corners.size(); ++i)
   {
     const auto residual = projected[i] - cv::Point2d(corners[i]);
-    sum += residual.dot(residual);
+    // A locally displaced strip of the display can pass the mean
+    // error check. Reject a corner off by more than two pixels.
+    const double squared = residual.dot(residual);
+    if (squared > 4.)
+      return {};
+    sum += squared;
   }
   // The real screen spans about 140 pixels. Reject even a one-pixel RMS.
   const double rms = std::sqrt(sum / corners.size());
@@ -224,16 +362,17 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
   const auto toEdge = pose.inv() * hallwayInT0;
   const auto rays = toEdge.rotation() * hallwayK.inv();
   const auto origin = toEdge.translation() + cv::Vec3d(TV_WIDTH / 2, 0, 0);
-  std::vector<Rim> rows;
+  std::vector<Rim> rows, rims;
   std::vector<double> xs, zs;
   for (int y = 0; y < depthMm.rows; ++y)
   {
     // Allow up to 85 mm of discrepancy between camera surveys
-    if (auto rim = FrontEdge(depthMm.ptr<uint16_t>(y), depthMm.cols, origin, rays, y, .085))
+    FindRims(depthMm.ptr<uint16_t>(y), depthMm.cols, origin, rays, y, .085, rims);
+    if (!rims.empty())
     {
-      rows.push_back(*rim);
-      xs.push_back(rim->front[0]);
-      zs.push_back(rim->front[2]);
+      rows.push_back(rims.front());
+      xs.push_back(rims.front().front[0]);
+      zs.push_back(rims.front().front[2]);
     }
   }
   // Use one vote per row regardless of the visible thickness. Remove
@@ -246,15 +385,20 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
   double low = TV_HEIGHT, high = -TV_HEIGHT;
   size_t samples = 0;
   std::vector<cv::Point2f> yz;
-  xs.clear();
+  // Intersect each measured sightline with the side plane at the
+  // median lateral offset. This keeps range drift along the camera
+  // ray from looking like lean when Hallway sees the screen face.
+  // Require the camera to be outside the 85 mm correction cylinder.
+  if (origin[0] >= -.085)
+    return {};
   zs.clear();
   for (const auto& [p, width] : rows)
   {
     samples += width;
     low = std::min(low, p[1]);
     high = std::max(high, p[1]);
-    yz.emplace_back(p[1], p[2]);
-    xs.push_back(p[0]);
+    const auto side = origin + (p - origin) * ((x - origin[0]) / (p[0] - origin[0]));
+    yz.emplace_back(side[1], side[2]);
   }
   // Require at least 32 scanlines spanning a quarter of the panel
   if (rows.size() < 32 || samples < 200 || high - low < TV_HEIGHT / 4)
@@ -268,9 +412,9 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
   if (std::abs(line[0]) < std::cos(CV_PI / 60))
     return {};
   const double slope = line[1] / line[0];
-  for (const auto& row : rows)
-    zs.push_back(row.front[2] - slope * row.front[1]);
-  const cv::Vec3d shift(Median(xs), 0, Median(zs));
+  for (const auto& point : yz)
+    zs.push_back(point.y - slope * point.x);
+  const cv::Vec3d shift(x, 0, Median(zs));
   const cv::Affine3d correction(cv::Vec3d(std::atan(slope), 0, 0), shift);
   std::vector<double> distances;
   const auto inverse = correction.inv();
