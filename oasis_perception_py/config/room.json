@@ -7,7 +7,7 @@
     "far_desk":{"category":"repositionable","xyz_m":[3.7121,0.485,0],"rvec_rad":[0,0,-0.0054]}
   },
   "surfaces":{
-    "W1":{"parent":"W0","xyz_m":[-4.42,0,0],"rvec_rad":[0,1.5707963267948966,0],"status":"confirmed"},
+    "W1":{"parent":"W0","measurement":{"from":"original J30","axis":"+X","distance_m":0.580,"sigma_m":null},"xyz_m":[-4.42,0,0],"rvec_rad":[0,1.5707963267948966,0],"status":"confirmed"},
     "floor":{"parent":"T0","xyz_m":[0,0,-0.735],"status":"nominal"},
     "station_top":{"parent":"station_desk"},
     "middle_top":{"parent":"middle_desk"},

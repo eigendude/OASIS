@@ -170,3 +170,27 @@ If an object moves, disable its reference until remeasured. The
 `Room.candidates` method filters by distance and normal for inspection.
 Only an explicit confirmed assignment can constrain a surveyed print.
 See [the calibration comparison](coordinate-migration.md#checkerboard).
+
+### Architectural calibration
+
+Use `calibration.mount.Mount.surveyed` on an explicitly assigned survey
+entry. It resolves the static support through the same room graph as the
+landmark exporter. Its residual is the signed centre distance in metres
+(positive into the room) and the difference between unit normals in T0.
+Rotation about the print normal and both in-plane translations stay free.
+Apply this factor once per sheet. Share one surface displacement across
+all its observations. Carry the full parent covariance from Placement.
+A flat mount alone does not calibrate a lens.
+
+The W1 measurement in room.json records provenance. The original J30
+reference stays fixed. The surface transform is authoritative even after
+moving track. A null measurement sigma means unknown precision. Sweep
+a proposed increase in wall X as a negative inward offset, in metres.
+Keep that sensitivity separate from local survey covariance.
+
+In a resolved layout, optical minus physical and hallway minus physical
+are corner corrections in metres. Apply each once on its own grid.
+Station uses station_from_board. Never feed a reprojected quad back as
+an independent observation. Regenerate the native scene and any selected
+landmark override together. Verify both print metadata and all three
+corner arrays before reusing a previous optical background.
