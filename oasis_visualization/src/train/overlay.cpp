@@ -172,7 +172,7 @@ Overlay::Overlay(View view)
     m_rails(m_scene),
     m_bridges(m_scene),
     m_view(view),
-    m_rgbGuide({1920, 1080}, m_scene.hallwayK),
+    m_rgbGuide(std::make_shared<CameraGuide>(cv::Size(1920, 1080), m_scene.hallwayK)),
     m_hallwayTags(m_scene.prints.size()),
     m_landmarks(m_scene.prints.size())
 {
@@ -219,12 +219,23 @@ Overlay::Overlay(View view)
   }
 }
 
+void Overlay::SetHallwayDistortion(const PlumbBob& distortion)
+{
+  // A projection already in flight keeps its calibration.
+  if (m_rgbGuide->Matches(distortion))
+    return;
+  auto next = std::make_shared<CameraGuide>(*m_rgbGuide);
+  if (next->SetDistortion(distortion))
+    m_rgbGuide = std::move(next);
+}
+
 void Overlay::SetFalconLens(const std::optional<FisheyeLens>& lens)
 {
   if (lens == m_falconLens)
     return;
   m_falconLens = lens;
-  m_falconGuide = lens ? CameraGuide::Wide({1920, 1080}, *lens) : std::nullopt;
+  auto guide = lens ? CameraGuide::Wide({1920, 1080}, *lens) : std::nullopt;
+  m_falconGuide = guide ? std::make_shared<CameraGuide>(std::move(*guide)) : nullptr;
 }
 
 void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens)
@@ -233,7 +244,8 @@ void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Le
   if (!optical || (m_deskLens.k == lens.k && m_deskLens.d == lens.d))
     return;
   m_deskLens = lens;
-  m_deskGuide = CameraGuide::Raw({1920, 1080}, lens);
+  auto guide = CameraGuide::Raw({1920, 1080}, lens);
+  m_deskGuide = guide ? std::make_shared<CameraGuide>(std::move(*guide)) : nullptr;
 }
 
 CameraLayer Overlay::Cameras(const Query::Response* reply, double time) const
@@ -243,8 +255,7 @@ CameraLayer Overlay::Cameras(const Query::Response* reply, double time) const
   {
     if (const auto fit = DeskPlacement::Solve(*m_deskOptical, m_laptop->anchor))
     {
-      auto& lid = layer.cameras.emplace_back(&m_laptop->panel, *m_deskOptical,
-                                             m_deskGuide ? &*m_deskGuide : nullptr,
+      auto& lid = layer.cameras.emplace_back(&m_laptop->panel, *m_deskOptical, m_deskGuide.get(),
                                              cv::Vec3d(178, 255, 78));
       lid.inT0 = fit->panel;
       lid.part = &m_laptop->base;
@@ -284,8 +295,7 @@ CameraLayer Overlay::Cameras(const Query::Response* reply, double time) const
     if (const auto pose = LOCALIZATION::ReadPose(reply->falcon.pose))
     {
       auto& ship = layer.cameras.emplace_back(m_ship ? &*m_ship : nullptr, *pose,
-                                              m_falconGuide ? &*m_falconGuide : nullptr,
-                                              cv::Vec3d(48, 179, 255));
+                                              m_falconGuide.get(), cv::Vec3d(48, 179, 255));
       if (m_falconCamera)
       {
         // Both bodies register independently to this exposure's lens.
@@ -298,7 +308,7 @@ CameraLayer Overlay::Cameras(const Query::Response* reply, double time) const
   if (m_view != View::Hallway && reply->hallway_valid &&
       fresh(reply->hallway_observation, std::chrono::milliseconds(135)))
     if (const auto pose = LOCALIZATION::ReadPose(reply->hallway.pose))
-      layer.kinect.emplace(pose->inv(), m_rgbGuide);
+      layer.kinect.emplace(pose->inv(), *m_rgbGuide);
   return layer;
 }
 
@@ -365,8 +375,11 @@ void Overlay::Draw(cv::Mat& image,
                    std::span<const POSE::Person> people,
                    const Display& display,
                    std::optional<double> downward,
-                   const std::optional<OrbitFocus>& focus)
+                   const std::optional<OrbitFocus>& focus,
+                   Finish* deferred)
 {
+  if (deferred)
+    *deferred = {};
   m_projection.reset();
   const bool hallway = m_view == View::Hallway;
   if (image.cols != 1920 || image.rows != 1080)
@@ -441,7 +454,7 @@ void Overlay::Draw(cv::Mat& image,
   // Only the camera path persists. Compose this exposure's live surfaces
   // first, then project the mapped prints into the destination view.
   if (turn && !m_orbit && aligned && desks.size() == 3)
-    m_orbit.emplace(camera, desks.first<3>(), Lens{k});
+    m_orbit = std::make_shared<HallwayOrbit>(camera, desks.first<3>(), Lens{k});
   cv::Mat depthMm = sourceDepth;
   std::optional<HudDepth> paint;
   if (m_orbit)
@@ -642,24 +655,35 @@ void Overlay::Draw(cv::Mat& image,
          capture, orbit);
   }
   if (orbit)
+    cameras.kinect.emplace(camera, *m_rgbGuide, downward);
+
+  // The producer owns the exposure history. Only the destination pass
+  // writes the path's scratch buffer, even as a new turn starts.
+  auto finish = [this, image, depthMm, camera, k, orbit, path = m_orbit, orbitSeconds, people,
+                 display, prints = std::move(prints), focus, cameras = std::move(cameras),
+                 paint = std::move(paint),
+                 guides = std::array{m_rgbGuide, m_falconGuide, m_deskGuide}, hallway,
+                 aligned]() mutable -> std::optional<HudView>
   {
-    cameras.kinect.emplace(camera, m_rgbGuide, downward);
-    m_projection =
-        m_orbit->Render(image, depthMm, *capture, camera, *orbitSeconds, m_scene.hallwayBoard,
-                        people, display, prints, &m_bridges, focus, &cameras);
-  }
-  else
-  {
+    (void)guides; // CameraView and Kinect borrow their physical guides
+    auto* ink = paint ? &*paint : nullptr;
+    if (orbit)
+      return path->Render(image, depthMm, *ink, camera, *orbitSeconds, m_scene.hallwayBoard, people,
+                          display, prints, &m_bridges, focus, &cameras);
     if (hallway && aligned)
-    {
-      m_projection = HudView{camera, Lens{k}};
-      DrawDisplay(image, display, k, camera, depthMm, {}, capture ? &capture->mm : nullptr);
-    }
+      DrawDisplay(image, display, k, camera, depthMm, {}, ink ? &ink->mm : nullptr);
     if (!cameras.Empty())
-      cameras.DrawLive(image, depthMm, *capture, camera, Lens{k});
+      cameras.DrawLive(image, depthMm, *ink, camera, Lens{k});
     for (const auto& person : people)
       POSE::DrawPose(image, person);
-  }
+    if (hallway && aligned)
+      return HudView{camera, Lens{k}};
+    return {};
+  };
+  if (deferred)
+    *deferred = std::move(finish);
+  else
+    m_projection = finish();
 }
 
 void Overlay::Mesh(cv::Mat& image,

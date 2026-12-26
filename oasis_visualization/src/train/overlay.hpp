@@ -17,6 +17,8 @@
 
 #include <array>
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <optional>
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
@@ -63,7 +65,7 @@ public:
   };
   explicit Overlay(View view);
   // Physical lens updates are independent of the viewing camera
-  void SetHallwayDistortion(const PlumbBob& distortion) { m_rgbGuide.SetDistortion(distortion); }
+  void SetHallwayDistortion(const PlumbBob& distortion);
   void SetFalconLens(const std::optional<FisheyeLens>& lens);
   // Replace or clear the current exposure's independent Desk observation
   void SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens);
@@ -82,6 +84,10 @@ public:
                  const cv::Affine3d& fromT0,
                  const Lens& lens,
                  const Query::Response* scene);
+  // A Hallway producer can hand the destination pass to one ordered
+  // consumer. Keep this overlay and borrowed pixel / person storage alive
+  // through completion. The result describes that exposure's virtual eye.
+  using Finish = std::function<std::optional<HudView>()>;
   void Draw(cv::Mat& pixels,
             const Query::Response* scene,
             const apriltag_msgs::msg::AprilTagDetectionArray* detections,
@@ -94,10 +100,11 @@ public:
             std::span<const POSE::Person> people = {},
             const Display& display = {},
             std::optional<double> downward = {},
-            const std::optional<OrbitFocus>& focus = {});
+            const std::optional<OrbitFocus>& focus = {},
+            Finish* deferred = nullptr);
   const Scene& Survey() const { return m_scene; }
   const std::optional<HudView>& Projection() const { return m_projection; }
-  bool Orbiting() const { return m_orbit.has_value(); }
+  bool Orbiting() const { return bool(m_orbit); }
 
 private:
   struct Landmark
@@ -126,14 +133,14 @@ private:
   std::optional<FalconModel> m_ship;
   std::optional<CameraModule> m_module, m_falconCamera;
   std::optional<DeskModel> m_laptop;
-  CameraGuide m_rgbGuide;
-  std::optional<CameraGuide> m_stationGuide, m_deskGuide, m_falconGuide;
+  std::shared_ptr<const CameraGuide> m_rgbGuide, m_falconGuide, m_deskGuide;
+  std::optional<CameraGuide> m_stationGuide;
   std::optional<FisheyeLens> m_falconLens;
   Lens m_deskLens{};
   std::optional<cv::Affine3d> m_deskOptical;
   RawCameraLayer m_raw;
   std::string m_assetWarnings;
-  std::optional<HallwayOrbit> m_orbit;
+  std::shared_ptr<HallwayOrbit> m_orbit;
   HallwayTags m_hallwayTags{};
   std::vector<Landmark> m_landmarks{};
   double m_time{};
