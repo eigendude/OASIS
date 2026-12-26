@@ -207,3 +207,19 @@ def test_park_and_owner(root: Path) -> None:
     with pytest.raises(ValueError):
         seq.event(1.11, evidence, {"index": len(plan["commands"]) - 2})
     assert seq.event(1.11, evidence, e) is not None and seq.index == e["index"]
+
+
+def test_rejected_parking_fit_is_retained(root: Path) -> None:
+    d = launch(root)
+    t = d.departed_ns
+    tick(d, t + 16 * NS, 65, return_requested=True)
+    tick(d, t + 16 * NS + 60000000, 29, return_requested=True)
+    t += 35 * NS
+    first: Row = frame(t, 94)
+    last: Row = frame(t + 67000000, 78)
+    e = tick(d, t + 241000000, inputs=[first, last], view=last)
+    assert e["withdraw"] == "Late approach"
+    assert e["prediction"]["ns"] == last["ns"]
+    assert e["prediction"]["remaining_mm"] < 0
+    assert "requested" not in e
+    assert e["decision_mono_ns"] == t + 1241000000
