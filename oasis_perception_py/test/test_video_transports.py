@@ -390,15 +390,15 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
     assert camera.node_namespace == "/oasis/station"
     assert camera.plugin_name == "oasis_visualization::WorldCamera"
     assert camera.parameters[0].value.string_value == "station"
-    assert not any(
-        arg.name == "use_intra_process_comms" and arg.value.bool_value
-        for arg in scaler.extra_arguments
-    )
-    for component in (station, camera):
-        assert any(
+    for component in (scaler, station):
+        assert not any(
             arg.name == "use_intra_process_comms" and arg.value.bool_value
             for arg in component.extra_arguments
         )
+    assert any(
+        arg.name == "use_intra_process_comms" and arg.value.bool_value
+        for arg in camera.extra_arguments
+    )
     assert station.node_name == "station_renderer"
     assert station.node_namespace == "/oasis/station/sd"
     assert list(station.remap_rules) == ["image:=image_rect_full"]
