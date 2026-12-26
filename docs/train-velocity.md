@@ -77,3 +77,34 @@ freezes trim. Check valid before reading pwm. Pass None on lost support.
 Restore a saved tuple only with the same clock, model and configuration.
 The adapter proposes a count only. An independent owner must determine
 whether it can be applied. Record proposals and actual inputs separately.
+
+## Timing contract extension 2
+
+A tracker query already propagated to a later epoch must specify
+`Fix(..., state_ns=query_ns)`. Pass captured exposure and actual joined
+receipt separately. Use `observer.propagate(plant, fix, now, application,
+history, hold, max_age_s=budget, acceleration_sd=scale)`. For exposure
+0, state 100, receipt 160, decision 170 and expected application 200 ms,
+the function advances 70 ms of confirmed input and 30 ms of assumed hold.
+It reports observation ages 170 and 200 ms, with 100 ms of propagation.
+The full observation age determines freshness. A common time origin shift
+cancels. Vary cross-host offsets once per host in a sensitivity replay.
+
+Use `epochs.timeline` with the confirmed level before the supplied
+changes and ordered nonoverlapping brackets. Keep both scan bounds and
+the confirmation receipt. No requested count or future scan establishes
+past history. A known change has equal endpoints. Repeat with fractions
+zero and one to assess edge sensitivity. Those scenarios do not bound
+all possible nonlinear responses. Reject missing support separately.
+No dispatch latency applies to these historical edges.
+
+Charge predicted transport only to the next request. Use calibrated PWM
+equivalents for unknown future volts. Use a measured rail mean directly
+over its supported interval. Keep the acquisition window and filtering
+separate from actuator lag. Only a model specifying an external
+first-order electrical response can use `epochs.rail_mean` with explicit
+mode enabled. Unidentified response supplies no extra time constant.
+The existing longitudinal law already integrates inertia and damping.
+Do not add a second motor lag. Profile replacement requires a new
+episode and an external check of epoch, geometry and equipment identity.
+See the executable [timing vectors](../oasis_control/test/test_velocity.py).
