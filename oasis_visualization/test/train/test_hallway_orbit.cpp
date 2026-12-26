@@ -164,6 +164,37 @@ TEST_F(OrbitTest, KinectGuideEasesInWhileTheEmitterIsStillOffScreen)
   EXPECT_GT(peak, 2.);
 }
 
+TEST_F(OrbitTest, SensorGroupsAndTailMatchIndividualSplats)
+{
+  // A Scene pixel with the same measured depth forces scalar processing
+  // of its group. Leave blank rows between strips to avoid gap filling.
+  const cv::Rect crop(0, 0, source.cols - 3, source.rows);
+  HudDepth marked(source.size());
+  const uint16_t mm[] = {2200, 299, 300, 301, 4499, 4500, 4501, 0};
+  for (int y = 360; y < 720; y += 9)
+  {
+    for (int x = 0; x < crop.width; ++x)
+    {
+      depth.at<uint16_t>(y, x) = mm[x % 8];
+      if (x % 8 == 0)
+        marked.mm.at<uint16_t>(y, x) = mm[0];
+      auto& bgr = source.at<cv::Vec3b>(y, x);
+      if (x % 8 == 0 || x % 17)
+        bgr[(x + y) % 3] = 255;
+    }
+  }
+  HallwayOrbit orbit(scene.hallway, desks, lens);
+  for (double turn : {.001, 2.})
+  {
+    cv::Mat a = source.clone(), b = source.clone();
+    auto sensors = a(crop), individual = b(crop);
+    orbit.Render(sensors, depth(crop), paint, scene.hallway, turn, wall);
+    orbit.Render(individual, depth(crop), marked, scene.hallway, turn, wall);
+    EXPECT_GT(cv::norm(individual, cv::NORM_INF), 0);
+    EXPECT_EQ(cv::norm(sensors, individual, cv::NORM_INF), 0);
+  }
+}
+
 TEST_F(OrbitTest, MeasuredWallAndPrintedPixelsDisappearOnlyFromBehind)
 {
   const cv::Vec3b color(14, 20, 82);

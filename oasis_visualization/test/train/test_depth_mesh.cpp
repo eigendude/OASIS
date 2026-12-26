@@ -304,3 +304,39 @@ TEST(Tabletop, RebuildsFootprintAndSupportForEveryDepthExposure)
   EXPECT_TRUE(draw().empty());
   EXPECT_TRUE(object.empty());
 }
+
+TEST(Tabletop, LevelDeskClassifiesEveryChannelAtPaddedCellEdges)
+{
+  // A downward camera at 1 m sees all of this patch inside the same top
+  const Lens lens{{1000., 0., 12., 0., 1000., 5., 0., 0., 1.}};
+  const cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, .38, 1));
+  const std::array desks{cv::Affine3d(cv::Vec3d(0, 0, .15), cv::Vec3d(0, .38, 0))};
+  const cv::Rect patch(3, 1, 27, 11);
+  cv::Mat depths(13, 37, CV_16U, cv::Scalar(1000));
+  cv::Mat colors(13, 37, CV_8UC3, cv::Scalar::all(1));
+  auto mm = depths(patch);
+  auto bgr = colors(patch);
+  for (int x = 0; x < patch.width; ++x)
+  {
+    for (int c = 0; c < 3; ++c)
+    {
+      const int y = 2 * c;
+      mm.at<uint16_t>(y, x) = 980;
+      bgr.at<cv::Vec3b>(y, x) = {};
+      bgr.at<cv::Vec3b>(y, x)[c] = 255;
+    }
+    // A missing return and a black pixel each adjoin background
+    mm.at<uint16_t>(7, x) = 0;
+    mm.at<uint16_t>(9, x) = 820;
+    bgr.at<cv::Vec3b>(9, x) = {};
+  }
+  cv::Mat object;
+  const auto mask = TabletopMask(bgr, mm, down, lens, desks, &object);
+  for (int y = 0; y < patch.height; ++y)
+    for (int x = 0; x < patch.width; ++x)
+    {
+      const bool visible = y == 0 || y == 2 || y == 4;
+      EXPECT_EQ(mask.at<uint8_t>(y, x), visible ? 255 : 0);
+      EXPECT_EQ(object.at<uint16_t>(y, x), visible ? 980 : 0);
+    }
+}
