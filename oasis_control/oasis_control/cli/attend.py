@@ -135,6 +135,7 @@ def monitor(
         assert proc.stdin and proc.stdout
         committed: bool = False
         terminal: bool = False
+        unverified: bool = False
         for line in proc.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
@@ -155,6 +156,17 @@ def monitor(
                 proc.stdin.flush()
             if "closed_ns" in record:
                 terminal = True
+                unverified = record.get("booking") == "unresolved" and (
+                    not record.get("withdrawn")
+                    or bool(record.get("owner", {}).get("journal_error"))
+                )
+                if unverified:
+                    print(
+                        f"Drive failed. {record.get('booking_error', 'Withdrawal unverified')}. "
+                        "Check train.sh status. Fleet claim retained for review.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                 owner = record.get("owner", {})
                 if owner.get("protected"):
                     count = owner.get("lap_count")
@@ -173,7 +185,7 @@ def monitor(
                         flush=True,
                     )
         code: int = proc.wait()
-        if terminal and path:
+        if terminal and path and not unverified:
             finish_request(path, identifier)
         if not terminal:
             raise RuntimeError(f"Outcome unconfirmed. Use train.sh attach {identifier}")

@@ -312,6 +312,7 @@ def test_passages(installation: Path, mode: str) -> None:
         "camera",
         "electrical",
         "total",
+        "journal",
         "jitter",
         "info",
         "source",
@@ -383,6 +384,7 @@ def test_owner(installation: Path, cause: str) -> None:
         "endpoint": True,
     }
     continues: bool = acquiring or cause in (
+        "journal",
         "renew_63",
         "jitter",
         "camera",
@@ -445,6 +447,8 @@ def test_owner(installation: Path, cause: str) -> None:
             snapshot.update(observer=False, camera_progress_ns=0)
 
         state["camera_timing"] = {}
+        if cause == "journal":
+            owner.trace.offer.side_effect = BufferError("Owner journal full")
         response: Row = owner.tick(
             command,
             state,
@@ -453,6 +457,29 @@ def test_owner(installation: Path, cause: str) -> None:
             now - 0.101 if cause == "late_tick" else now,
             collect if cause == "late_decode" else None,
         )
+        if cause == "journal":
+            pad.protect.assert_called_once()
+            assert owner.trace and not owner.active and owner.result["pwm"] == 0
+            assert (
+                owner.result["phase"] == "withdrawal" and owner.result["journal_error"]
+            )
+            pad.estop = True
+            pad.leased = False
+            state.update(programmed=0, duty=0, autonomous=False)
+            owner.until = time.monotonic() - 1
+            owner.stopped = time.time_ns() - NS
+            stamp = time.time_ns() // 1000 * 1000
+            owner.tick(
+                {},
+                state,
+                {"rows": batch(stamp, 0), "overflow": False},
+                [],
+                time.monotonic(),
+            )
+            assert not owner.trace and owner.result["phase"] == "idle"
+            assert owner.result["zero_ns"] == stamp and owner.result["protected"]
+            assert owner.result["journal_error"] and "journal_rows" not in owner.result
+            return
         if cause == "late_decode":
             assert response["inputs"][-1]["kind"] == "camera_fault"
     if continues:
@@ -1115,3 +1142,29 @@ def test_protected_booking(
         assert pending.exists() and (not saved.exists())
         with pytest.raises(ValueError, match="pending"):
             cruise.check_drive(root, route)
+
+
+def test_delayed_publication() -> None:
+    from threading import Event
+
+    from oasis_control.train.diagnostics import Diagnostics
+
+    stalled: Event = Event()
+    release: Event = Event()
+    d: Diagnostics = Diagnostics()
+
+    def delay() -> None:
+        stalled.set()
+        release.wait(2)
+        raise OSError("publisher stopped")
+
+    try:
+        d.submit(delay)
+        assert stalled.wait(1)
+        for _ in range(100):
+            d.submit(lambda: None)
+        assert d.dropped == 68
+    finally:
+        release.set()
+        d.close()
+    assert d.failed == 1

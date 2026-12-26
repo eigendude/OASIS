@@ -42,6 +42,7 @@ from oasis_control.measurement.support import Reading
 from oasis_control.measurement.support import Row
 from oasis_control.measurement.uno import Conversion
 from oasis_control.ros.configuration import apply_setting
+from oasis_control.train.diagnostics import Diagnostics
 from oasis_control.train.observations import Feed
 from oasis_control.train.observations import Rail
 from oasis_control.train.programmed import Batch
@@ -665,6 +666,7 @@ class StationManager:
             qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
             event_callbacks=publisher_event_callbacks(),
         )
+        self.diagnostics: Diagnostics | None = None
         self.last_uncertainty: float = 0
         self.last_joint: float = 0
         self._uncertainty_pub = self._node.create_publisher(
@@ -698,11 +700,22 @@ class StationManager:
         }
         self.support.clear()
         if self.join and batch["rows"]:
-            msg: String = String()
-            msg.data = json.dumps(batch, allow_nan=False, separators=(",", ":"))
-            self._support_pub.publish(msg)
-            self.last_joint = time.monotonic()
+            # Late intake may extend the decision's row list after handoff
+            copy: Row = dict(batch, rows=list(batch["rows"]))
+            self._diagnostic(lambda: self._publish_batch(copy))
         return batch
+
+    def _diagnostic(self, publish: Callable[[], None]) -> None:
+        if self.diagnostics is None:
+            publish()
+        else:
+            self.diagnostics.submit(publish)
+
+    def _publish_batch(self, batch: Row) -> None:
+        msg: String = String()
+        msg.data = json.dumps(batch, allow_nan=False, separators=(",", ":"))
+        self._support_pub.publish(msg)
+        self.last_joint = time.monotonic()
 
     def _timer(
         self, msg: UInt32MultiArray, info: rclpy.subscription.MessageInfo
@@ -751,20 +764,24 @@ class StationManager:
                 if text is not None:
                     label: String = String()
                     label.data = text
-                    self._sigma_pub.publish(label)
+                    self._diagnostic(lambda: self._sigma_pub.publish(label))
             if rail.uncertainty is not None:
-                msg: RailUncertaintyMsg = RailUncertaintyMsg()
-                msg.header.stamp.sec = rail.snapshot[0]
-                msg.header.stamp.nanosec = rail.snapshot[1] * 1000
-                msg.rail_v = rail.volts
-                msg.supply_v = math.nan if rail.supply_v is None else rail.supply_v
-                for name, value in asdict(rail.uncertainty).items():
-                    setattr(msg, name, math.nan if value is None else value)
-                self._uncertainty_pub.publish(msg)
-                self.last_uncertainty = time.monotonic()
+                self._diagnostic(lambda: self._publish_uncertainty(rail))
 
-    def sources_ready(self, now: float) -> bool:
-        """Check the six original electrical subscriptions and local relays."""
+    def _publish_uncertainty(self, rail: Rail) -> None:
+        if rail.uncertainty is not None:
+            msg: RailUncertaintyMsg = RailUncertaintyMsg()
+            msg.header.stamp.sec = rail.snapshot[0]
+            msg.header.stamp.nanosec = rail.snapshot[1] * 1000
+            msg.rail_v = rail.volts
+            msg.supply_v = math.nan if rail.supply_v is None else rail.supply_v
+            for name, value in asdict(rail.uncertainty).items():
+                setattr(msg, name, math.nan if value is None else value)
+            self._uncertainty_pub.publish(msg)
+            self.last_uncertainty = time.monotonic()
+
+    def direct_ready(self) -> bool:
+        """Only the six original electrical subscriptions can grant authority."""
         return all(
             sub.get_publisher_count() == 1
             for sub in (
@@ -774,7 +791,11 @@ class StationManager:
                 self._power_meter_1_sub,
                 *self._raw_subs,
             )
-        ) and all(
+        )
+
+    def sources_ready(self, now: float) -> bool:
+        """Recording also needs both derived publications."""
+        return self.direct_ready() and all(
             0 <= now - last < 0.215 and self._sole_publisher(pub.topic_name)
             for pub, last in (
                 (self._uncertainty_pub, self.last_uncertainty),

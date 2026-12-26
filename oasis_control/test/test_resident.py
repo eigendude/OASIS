@@ -267,6 +267,31 @@ def test_console_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     assert identify(args)[0] != first
 
 
+def test_display_timeout_preserves_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ticket: resident.Ticket = resident.Ticket(tmp_path, "again", "drive-102-0-0")
+    assert ticket.create()
+    record: Row = ticket.read()
+    record.update(outcome="accepted")
+    resident.durable(ticket.path, record)
+    status: Mock = Mock(side_effect=TimeoutError())
+    monkeypatch.setattr(resident, "send", status)
+
+    def finish(delay: float) -> None:
+        assert delay == 0.5
+        record.update(outcome="failed")
+        ticket.finish(record)
+
+    monkeypatch.setattr(resident.time, "sleep", finish)
+    with pytest.raises(SystemExit):
+        resident.follow(tmp_path, "again")
+    status.assert_called_once_with(tmp_path, {"action": "status"})
+    first, final = map(json.loads, capsys.readouterr().out.splitlines())
+    assert "unknown" in first["monitor"] and "live" not in first
+    assert final == record and first["resident"] == record["resident"]
+
+
 def test_station_query(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         resident,
@@ -563,6 +588,36 @@ def test_drive_close(
     assert "Progress or exposure deadline" in output.err
     assert "6 laps" in output.err and "E-stop" in output.err
     assert ("train.sh attach" in output.err) == retained
+
+
+def test_monitor_missing_withdrawal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    key, path = attend.identify(["drive", "--voltage", "4.8", "--attended"])
+    ticket: Row = {
+        "resident": key,
+        "closed_ns": 10,
+        "outcome": "failed",
+        "booking": "unresolved",
+    }
+    release: Mock = Mock()
+    monkeypatch.setattr(attend, "finish_request", release)
+    with pytest.raises(SystemExit):
+        attend.monitor(
+            [
+                sys.executable,
+                "-IBS",
+                "-c",
+                f"print({json.dumps(ticket)!r});raise SystemExit(1)",
+            ],
+            key,
+            path,
+        )
+    assert path.exists() and "retained" in capsys.readouterr().err
+    release.assert_not_called()
 
 
 def test_close_changed_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
