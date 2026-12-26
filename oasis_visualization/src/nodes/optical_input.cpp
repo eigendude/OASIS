@@ -244,9 +244,6 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
     if (cv::norm(lens.k - m_scene.stationK) > .1 ||
         cv::norm(cv::Mat(lens.d).reshape(1, 1), m_scene.stationD) > .0001)
       return false;
-    lens.optical = m_scene.station.inv() * m_scene.world;
-    lens.covariance = cv::Matx<double, 6, 6>(StaticScene(m_scene).station.covariance.data());
-    return true;
   }
   job.waiting = "pose-missing";
   auto it = m_pose.upper_bound(ns);
@@ -260,10 +257,10 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
   job.waiting = "invalid-pose";
   job.poseNs = it->first;
   const auto& pose = it->second->pose;
-  // Desk is localized directly in J1. Other camera poses are in WORLD.
+  // Station and Desk are localized in J1. Other poses are in WORLD.
   lens.optical = Transform(pose).inv();
   lens.covariance = cv::Matx<double, 6, 6>(pose.covariance.data());
-  if (m_source == 16)
+  if (m_source == 1 || m_source == 16)
   {
     // The panel Jacobian uses WORLD axes about the camera centre
     const auto axes = OASIS::LOCALIZATION::Axes(m_scene.world.rotation());

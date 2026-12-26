@@ -374,8 +374,8 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bo
   if (station)
     cv::GaussianBlur(image, gray, {5, 5}, 1.2);
 
-  // The close camera is fixed. Cache only the integer sample grid
-  // for the exact same calibration, never a score or a frame.
+  // Reuse only the integer sample grid, and only for the same pose
+  // and lens. A new Station registration moves every panel sample.
   if (station && (m_station.empty() || lens.optical.matrix != m_fixed.optical.matrix ||
                   lens.k != m_fixed.k || lens.d != m_fixed.d))
   {

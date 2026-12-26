@@ -39,9 +39,9 @@ public:
 
   cv::Affine3d world; // WORLD from J1
   cv::Affine3d hallway; // Rectified Hallway optical frame from J1
-  cv::Affine3d board, station; // Fixed checkerboard and Station in WORLD
+  cv::Affine3d board, station; // Surveyed print and nominal camera in WORLD
   cv::Affine3d hallwayBoard; // Board in WORLD tied to the Hallway tag registration
-  cv::Affine3d stationFromBoard; // Direct calibration of the fixed wall print
+  cv::Affine3d stationFromBoard; // Initial optical seed for a partial print
   cv::Matx33d hallwayK, falconK, stationK;
   cv::Mat stationD;
   cv::Mat tags, tagCov; // Four XYZ corners per ID and joint center covariance
