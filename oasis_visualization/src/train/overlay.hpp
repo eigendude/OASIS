@@ -132,6 +132,7 @@ private:
   std::optional<DepthMesh> m_desk;
   std::optional<FalconModel> m_ship;
   std::optional<CameraModule> m_module, m_falconCamera;
+  std::optional<TvCabinet> m_tvCabinet;
   std::optional<DeskModel> m_laptop;
   std::shared_ptr<const CameraGuide> m_rgbGuide, m_falconGuide, m_deskGuide;
   std::optional<CameraGuide> m_stationGuide;

@@ -433,3 +433,15 @@ on the rear face to keep text reading left to right. The panel narrows
 to a line when viewed edge-on. The screen participates in the destination depth
 test independently of the wall. It disappears after 750 ms without a
 fresh frame. A saved pose alone never supplies pixels.
+
+The Hallway renderer loads `Vizio-M501d-A2R.glb` from package share once.
+The `VizioScreen` primitive defines the aperture and contributes no pixels.
+The loader fits its 1.0944 × 0.6156 m opening to the surveyed display
+dimensions (1.107 × 0.6226875 m) and keeps the 44.45 mm case depth.
+The active surface is at local Z = 0 with the housing behind it.
+
+Each frame uses the same accepted `/oasis/world/tv` transform and projected
+screen mask for the picture and case, including during orbit. Foreground
+depth hides both. The housing remains visible if video expires. Without a
+pose neither layer is drawn. If the asset fails to load, the HUD warns and
+continues with the screen alone.

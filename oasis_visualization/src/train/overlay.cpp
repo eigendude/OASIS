@@ -206,6 +206,7 @@ Overlay::Overlay(View view)
   }
   if (view == View::Hallway)
   {
+    load(m_tvCabinet, TvCabinetPath());
     for (size_t i = 0; i < m_hallwayTags.size(); ++i)
     {
       m_hallwayTags[i].info = m_scene.prints[i];
@@ -669,9 +670,14 @@ void Overlay::Draw(cv::Mat& image,
     auto* ink = paint ? &*paint : nullptr;
     if (orbit)
       return path->Render(image, depthMm, *ink, camera, *orbitSeconds, m_scene.hallwayBoard, people,
-                          display, prints, &m_bridges, focus, &cameras);
+                          display, prints, &m_bridges, focus, &cameras,
+                          m_tvCabinet ? &*m_tvCabinet : nullptr);
     if (hallway && aligned)
+    {
       DrawDisplay(image, display, k, camera, depthMm, {}, ink ? &ink->mm : nullptr);
+      if (m_tvCabinet)
+        m_tvCabinet->Draw(image, display, k, camera, depthMm, {}, ink ? &ink->mm : nullptr);
+    }
     if (!cameras.Empty())
       cameras.DrawLive(image, depthMm, *ink, camera, Lens{k});
     for (const auto& person : people)

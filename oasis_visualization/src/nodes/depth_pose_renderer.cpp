@@ -1114,10 +1114,10 @@ private:
             display.inT0 = m_tvPose;
             // Never hold a frozen HUD through a lost stream. Retain the
             // decoded message while the renderer uses its BGR memory.
-            if (m_tvPose && m_screenFrame && now - m_screenTime < 750ms &&
-                std::abs(
-                    (rclcpp::Time(image->header.stamp) - rclcpp::Time(m_screenFrame->header.stamp))
-                        .seconds()) < .75)
+            if (m_tvPose && m_screenFrame &&
+                OASIS::TRAIN::Display::Fresh(now - m_screenTime,
+                                             CaptureTime(image->header.stamp) -
+                                                 CaptureTime(m_screenFrame->header.stamp)))
             {
               screen = m_screenFrame;
               display.bgr = cv::Mat(screen->height, screen->width, CV_8UC3,

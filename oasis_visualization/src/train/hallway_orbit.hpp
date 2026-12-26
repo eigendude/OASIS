@@ -15,6 +15,7 @@
 #include "orbit_playback.hpp"
 #include "pose/pose_overlay.hpp"
 #include "tv.hpp"
+#include "tv_cabinet.hpp"
 
 #include <array>
 #include <cstdint>
@@ -65,7 +66,8 @@ public:
                  std::span<const TagCorners> tags = {},
                  const Bridges* bridges = nullptr,
                  const std::optional<OrbitFocus>& focus = {},
-                 const CameraLayer* cameras = nullptr);
+                 const CameraLayer* cameras = nullptr,
+                 const TvCabinet* cabinet = nullptr);
 
 private:
   cv::Affine3d m_home;

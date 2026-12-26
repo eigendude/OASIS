@@ -8,6 +8,7 @@
 
 #include "tv.hpp"
 
+#include "raster.hpp"
 #include "scene.hpp"
 
 #include <algorithm>
@@ -435,6 +436,24 @@ std::array<cv::Vec3d, 4> TvTagCorners(const cv::Affine3d& panel)
           panel * cv::Vec3d(.392, -.358, -.020), panel * cv::Vec3d(.242, -.361, -.019)};
 }
 
+ScreenProjection::ScreenProjection(const cv::Matx33d& k, const cv::Affine3d& panel)
+{
+  plane = panel.rotation();
+  for (int i = 0; i < 3; ++i)
+    plane(i, 2) = panel.translation()[i];
+  plane = k * plane;
+  invertible = cv::invert(plane, inverse) != 0;
+  // Local Z of the viewer is the negative depth of the centre along
+  // the front normal. Avoid a second matrix inversion for this sign.
+  rear = panel.translation().dot(panel.rotation() * cv::Vec3d(0, 0, 1)) > 0;
+}
+
+bool ScreenProjection::Contains(const cv::Vec3d& p)
+{
+  return p[2] > 0 && p[2] <= 1. / NEAR_PLANE && std::abs(p[0]) <= p[2] * TV_WIDTH / 2 &&
+         std::abs(p[1]) <= p[2] * TV_HEIGHT / 2;
+}
+
 void DrawDisplay(cv::Mat& image,
                  const Display& display,
                  const cv::Matx33d& k,
@@ -446,25 +465,21 @@ void DrawDisplay(cv::Mat& image,
   const auto& texture = display.bgr;
   if (!display.inT0 || texture.empty() || texture.type() != CV_8UC3 ||
       (!orbit.empty() && orbit.size() != image.total()) ||
+      (paintedMm && (paintedMm->type() != CV_16U || paintedMm->size() != image.size())) ||
       (!depthMm.empty() && (depthMm.type() != CV_16U || depthMm.size() != image.size())))
     return;
   const auto panel = fromT0 * *display.inT0;
-  auto plane = panel.rotation();
-  for (int i = 0; i < 3; ++i)
-    plane(i, 2) = panel.translation()[i];
-  // The inverse homography yields (local X / Z, local Y / Z, 1 / Z).
-  const auto h = k * plane;
-  cv::Matx33d inverse;
-  if (!cv::invert(h, inverse))
+  const ScreenProjection projection(k, panel);
+  if (!projection.invertible)
     return;
   cv::Rect bounds;
   const cv::Rect frame({}, image.size());
   for (double x : {-TV_WIDTH / 2, TV_WIDTH / 2})
     for (double y : {-TV_HEIGHT / 2, TV_HEIGHT / 2})
     {
-      const auto p = h * cv::Vec3d(x, y, 1);
+      const auto p = projection.plane * cv::Vec3d(x, y, 1);
       // Fall back to per-ray clipping if a corner crosses the near plane
-      if (p[2] < .05)
+      if (p[2] < NEAR_PLANE)
         bounds = frame;
       else
         bounds |= cv::Rect(cvFloor(p[0] / p[2]), cvFloor(p[1] / p[2]), 2, 2);
@@ -474,13 +489,12 @@ void DrawDisplay(cv::Mat& image,
     return;
   // The panel's positive Z points towards the front viewer. Reverse only
   // texture X for a rear viewer so text still reads left to right.
-  const bool rear = panel.inv().translation()[2] < 0;
-  const double sx = (rear ? -1. : 1.) * texture.cols / TV_WIDTH;
+  const double sx = (projection.rear ? -1. : 1.) * texture.cols / TV_WIDTH;
   const double sy = texture.rows / TV_HEIGHT;
   const cv::Matx33d uv(sx, 0, (texture.cols - 1) / 2., 0, -sy, (texture.rows - 1) / 2., 0, 0, 1);
   const cv::Matx33d offset(1, 0, bounds.x, 0, 1, bounds.y, 0, 0, 1);
   cv::Mat patch;
-  cv::warpPerspective(texture, patch, uv * inverse * offset, bounds.size(),
+  cv::warpPerspective(texture, patch, uv * projection.inverse * offset, bounds.size(),
                       cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REPLICATE);
   for (int y = bounds.y; y < bounds.br().y; ++y)
   {
@@ -488,10 +502,8 @@ void DrawDisplay(cv::Mat& image,
     const auto* src = patch.ptr<cv::Vec3b>(y - bounds.y);
     for (int x = bounds.x; x < bounds.br().x; ++x)
     {
-      const auto p = inverse * cv::Vec3d(x, y, 1);
-      // The renderer clips at 5 cm, or 20 inverse metres
-      if (p[2] <= 0 || p[2] > 20 || std::abs(p[0]) > p[2] * TV_WIDTH / 2 ||
-          std::abs(p[1]) > p[2] * TV_HEIGHT / 2)
+      const auto p = projection.inverse * cv::Vec3d(x, y, 1);
+      if (!ScreenProjection::Contains(p))
         continue;
       const auto color = src[x - bounds.x];
       // Allow nearby returns from the case itself to lie ahead of the
@@ -509,7 +521,8 @@ void DrawDisplay(cv::Mat& image,
       else
       {
         const int mm = depthMm.empty() ? 0 : depthMm.at<uint16_t>(y, x);
-        if (!mm || mm * .001 + margin >= 1. / p[2])
+        const auto painted = paintedMm ? paintedMm->at<uint16_t>(y, x) : 0;
+        if ((!mm || mm * .001 + margin >= 1. / p[2]) && (!painted || painted * .001 >= 1. / p[2]))
         {
           dst[x] = color;
           if (paintedMm)

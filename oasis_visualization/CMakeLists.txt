@@ -60,7 +60,7 @@ target_link_libraries(train_scene PUBLIC
 )
 install(FILES config/motor01.json config/registered.yml.gz config/end.pgm config/side.pgm config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
 install(FILES models/Desk-Mac14-9.glb models/Station-CM2.glb models/Falcon-CM3-Wide.glb
-  models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
+  models/Vizio-M501d-A2R.glb models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
 install(FILES models/falcon/falcon.yml.gz models/falcon/Credits.txt
   models/falcon/CAreadme.txt models/falcon/CAlicense.txt models/falcon/CAlicense4.txt
   DESTINATION share/${PROJECT_NAME}/models/falcon)
@@ -116,6 +116,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/camera_layer.cpp
   src/train/desk_camera.cpp
   src/train/hallway_orbit.cpp
+  src/train/tv_cabinet.cpp
   src/train/orbit_playback.cpp
   src/train/kinect.cpp
   src/train/hallway_tags.cpp
@@ -349,7 +350,7 @@ if(BUILD_TESTING)
     test/train/test_orbit_playback.cpp
     test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_relaxation.cpp
     test/train/test_route_motion.cpp
-    test/train/test_metric.cpp test/train/test_tv.cpp)
+    test/train/test_metric.cpp test/train/test_tv.cpp test/train/test_tv_cabinet.cpp)
   if(TARGET test_train_scene)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()
