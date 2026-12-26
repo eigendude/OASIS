@@ -6,6 +6,8 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "localization/exposure.hpp"
+#include "localization/region.hpp"
 #include "localization/tilt.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
@@ -58,6 +60,7 @@ public:
   explicit WorldCamera(const rclcpp::NodeOptions& options) : Node("world_camera", options)
   {
     const auto camera = declare_parameter<std::string>("camera", "");
+    m_id = camera;
     m_hallway = camera == "hallway";
     m_desk = camera == "desk";
     if (!m_hallway && !m_desk && camera != "falcon" && camera != "station")
@@ -69,10 +72,10 @@ public:
     m_forward = create_publisher<Speed>(prefix + "forward_speed", 5);
     m_originSub = create_subscription<Stamped>(
         "/oasis/world/j1", MapQuality(), [this](Stamped::ConstSharedPtr msg) { m_origin = msg; });
+    m_registration = create_publisher<std_msgs::msg::String>(prefix + "registration", 5);
     if (camera == "station")
     {
       m_imageRecovery = declare_parameter<bool>("station_image_recovery", true);
-      m_registration = create_publisher<std_msgs::msg::String>(prefix + "registration", 5);
       m_mountPose = create_publisher<Stamped>(prefix + "mount_pose", 5);
       m_boardSub =
           create_subscription<Stamped>("/oasis/world/checkerboard", MapQuality(),
@@ -86,6 +89,8 @@ public:
     }
     else
     {
+      m_regions =
+          create_publisher<std_msgs::msg::String>(prefix + "tag_regions", rclcpp::SensorDataQoS());
       m_prediction = create_publisher<Stamped>(prefix + "predicted_pose", 5);
       m_tilt = create_publisher<Depression>(prefix + "tilt", 5);
       if (m_hallway)
@@ -178,6 +183,7 @@ private:
       m_stationSeed = m_scene.stationFromBoard;
       m_nextGridSearch = 0;
       m_revision = map.stamp;
+      m_generation = t;
     }
     return true;
   }
@@ -197,6 +203,98 @@ private:
     return landmark;
   }
 
+  void PublishStatus(const std::optional<Estimate>& fix,
+                     const std::vector<std::string>& keys,
+                     bool prediction,
+                     bool ambiguous)
+  {
+    if (!m_registration->get_subscription_count() && !m_regions->get_subscription_count())
+      return;
+    ExposureEstimate snapshot;
+    snapshot.id = m_id;
+    snapshot.exposure = m_last;
+    snapshot.support = m_cameraMount.LastFix();
+    snapshot.revision = rclcpp::Time(m_revision).nanoseconds();
+    snapshot.generation = m_generation;
+    snapshot.innovation = m_cameraMount.InnovationPixels();
+    snapshot.seen = keys.size();
+    snapshot.movable = m_desk;
+    snapshot.predicted = prediction;
+    snapshot.reset = m_generation == m_last;
+    if (ambiguous)
+      snapshot.state = "ambiguous";
+    if (fix)
+    {
+      const auto state = m_cameraMount.State();
+      snapshot.moving = state == Registration::Moving;
+      snapshot.reset |= state == Registration::Observed || snapshot.moving;
+      constexpr const char* names[] = {"unavailable", "observed", "filtered", "confirmed",
+                                       "moving"};
+      snapshot.state = prediction ? "predicted" : names[int(state)];
+      snapshot.camera = *fix;
+      snapshot.camera->covariance += Alignment(fix->pose);
+      if (!prediction)
+        for (size_t i : m_cameraMount.Accepted())
+          snapshot.landmarks.push_back(keys.at(i));
+    }
+    snapshot.published = now().nanoseconds();
+    if (m_registration->get_subscription_count())
+    {
+      std_msgs::msg::String msg;
+      msg.data = snapshot.Encode();
+      m_registration->publish(msg);
+    }
+    if (m_regions->get_subscription_count())
+    {
+      try
+      {
+        Regions(snapshot, fix);
+      }
+      catch (const cv::Exception& e)
+      {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Search projection skipped: %s",
+                             e.what());
+        Regions(snapshot, {});
+      }
+    }
+  }
+
+  void Regions(const ExposureEstimate& snapshot, const std::optional<Estimate>& camera)
+  {
+    std::ostringstream boxes;
+    size_t count = 0;
+    // Search all surveyed references, including missing ones. The camera
+    // and the map have the common J1 transform removed on both sides.
+    if (camera && !snapshot.moving && snapshot.support == m_last)
+      for (const auto& entry : m_map->entries)
+      {
+        const auto slot = m_scene.Find(entry.family, entry.id);
+        if (!slot || !m_scene.prints[*slot].reference || !entry.reference || !entry.initialized)
+          continue;
+        Print p{Independent(entry.pose), {}, {}};
+        const auto transform = p.landmark.pose * Transform(m_nominal.tags[*slot].pose).inv();
+        const auto& corners = m_hallway ? m_scene.hallwayTags : m_scene.opticalTags;
+        for (int j = 0; j < 4; ++j)
+          p.xyz.emplace_back(transform * cv::Vec3d(corners.ptr<double>(4 * *slot + j)));
+        auto region = ProjectRegion(*camera, p, m_k, m_distortion, m_desk);
+        if (!region)
+          continue;
+        const auto r = region->bounds & cv::Rect(0, 0, 1920, 1080);
+        if (r.empty())
+          continue;
+        boxes << ' ' << entry.family << ' ' << entry.id << ' ' << r.x << ' ' << r.y << ' '
+              << r.br().x - 1 << ' ' << r.br().y - 1 << ' ' << region->sigma << ' '
+              << region->growth;
+        ++count;
+      }
+    std::ostringstream row;
+    row << m_last << ' ' << snapshot.support << ' ' << m_generation << " 1920 1080 " << count
+        << boxes.str();
+    std_msgs::msg::String msg;
+    msg.data = row.str();
+    m_regions->publish(msg);
+  }
+
   void Detect(const Detections& detections, const Info* info = nullptr)
   {
     if (!m_map ||
@@ -208,6 +306,7 @@ private:
     try
     {
       std::vector<Print> prints;
+      std::vector<std::string> keys;
       std::set<int> seen;
       for (const auto& d : detections.detections)
       {
@@ -217,6 +316,7 @@ private:
         if (!seen.insert(int(*slot)).second)
         {
           // One identity at two locations cannot identify a lone tag
+          PublishStatus({}, {}, false, true);
           return;
         }
         const auto it = std::find_if(m_map->entries.begin(), m_map->entries.end(),
@@ -245,11 +345,24 @@ private:
           p.xyz.emplace_back(fromSurvey * cv::Vec3d(corners.ptr<double>(4 * *slot + i)));
         }
         if (p.uv.size() == 4)
+        {
+          keys.push_back(it->family + "/" + std::to_string(it->id));
           prints.push_back(std::move(p));
+        }
       }
       // Keep the native pixel grid for Desk. Remove distortion only
       // at observed corners and keep the corresponding focal lengths.
       const auto k = info ? cv::Matx33d(info->k.data()) : m_scene.hallwayK;
+      // K alone cannot identify a native lens calibration
+      if (k != m_k || (info && info->d != m_distortion))
+      {
+        m_cameraMount = {};
+        m_velocity = {};
+        m_generation = m_last;
+        m_k = k;
+        if (info)
+          m_distortion = info->d;
+      }
       if (m_desk)
         for (auto& print : prints)
           cv::undistortPoints(print.uv, print.uv, k, info->d, cv::noArray(), k);
@@ -263,11 +376,13 @@ private:
       if (cv::norm(m_scene.w1Plane) > 0)
         walls.push_back(m_scene.w1Plane);
       auto camera = m_cameraMount.Observe(prints, k, limit, gravity, m_last, m_desk, walls);
+      const auto prediction =
+          prints.empty() ? m_cameraMount.Predict(m_last, m_desk, gravity) : std::nullopt;
       if (!camera)
       {
-        if (prints.empty())
-          if (auto prediction = m_cameraMount.Predict(m_last, m_desk, gravity))
-            m_prediction->publish(Registered(detections.header, *prediction));
+        PublishStatus(prediction, keys, prediction.has_value(), m_cameraMount.Report().ambiguous);
+        if (prediction)
+          m_prediction->publish(Registered(detections.header, *prediction));
         return;
       }
 
@@ -298,9 +413,11 @@ private:
         m_tilt->publish(msg);
       }
       Publish(detections.header, *camera);
+      PublishStatus(camera, keys, false, false);
     }
     catch (const cv::Exception& e)
     {
+      PublishStatus({}, {}, false, false);
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Tag solve skipped: %s", e.what());
     }
   }
@@ -433,6 +550,11 @@ private:
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
   bool m_imageRecovery = false;
   StationMount m_mount;
+  std::string m_id;
+  int64_t m_generation = 0;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_regions;
+  cv::Matx33d m_k{};
+  std::vector<double> m_distortion;
   CameraMount m_cameraMount;
   int64_t m_nextGridSearch = 0;
   cv::Affine3d m_stationSeed{m_scene.stationFromBoard};

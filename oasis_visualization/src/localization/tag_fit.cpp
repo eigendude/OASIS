@@ -6,7 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
-#include "tilt.hpp"
+#include "tag_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,30 +16,13 @@
 
 namespace OASIS::LOCALIZATION
 {
-namespace
+namespace detail
 {
-using Group = std::vector<Print>;
-using Fix = std::optional<Estimate>;
-
-cv::Matx33d Cross(cv::Vec3d p)
-{
-  return {0, -p[2], p[1], p[2], 0, -p[0], -p[1], p[0], 0};
-}
-
 Vector Difference(const Estimate& a, const Estimate& b)
 {
   auto x = a.pose.translation() - b.pose.translation();
   auto w = cv::Affine3d(a.pose.rotation() * b.pose.rotation().t()).rvec();
   return {x[0], x[1], x[2], w[0], w[1], w[2]};
-}
-
-double Distance(const Estimate& a, const Estimate& b)
-{
-  Cov variance = a.covariance + b.covariance;
-  for (size_t i = 0; i < std::min(a.shared.size(), b.shared.size()); ++i)
-    variance -= a.shared[i] * b.shared[i].t() + b.shared[i] * a.shared[i].t();
-  auto d = Difference(a, b);
-  return d.dot(variance.inv(cv::DECOMP_SVD) * d);
 }
 
 double Peak(const Print& p, const cv::Matx33d& k, const Estimate& e)
@@ -54,6 +37,29 @@ double Peak(const Print& p, const cv::Matx33d& k, const Estimate& e)
     peak = std::max(peak, cv::norm(cv::Point2d(q[0] / q[2], q[1] / q[2]) - p.uv[i]));
   }
   return peak;
+}
+
+} // namespace detail
+
+namespace
+{
+using detail::Difference;
+using detail::Peak;
+using Group = std::vector<Print>;
+using Fix = std::optional<Estimate>;
+
+cv::Matx33d Cross(cv::Vec3d p)
+{
+  return {0, -p[2], p[1], p[2], 0, -p[0], -p[1], p[0], 0};
+}
+
+double Distance(const Estimate& a, const Estimate& b)
+{
+  Cov variance = a.covariance + b.covariance;
+  for (size_t i = 0; i < std::min(a.shared.size(), b.shared.size()); ++i)
+    variance -= a.shared[i] * b.shared[i].t() + b.shared[i] * a.shared[i].t();
+  auto d = Difference(a, b);
+  return d.dot(variance.inv(cv::DECOMP_SVD) * d);
 }
 
 bool Front(const Print& p, const Estimate& e)
@@ -244,6 +250,15 @@ Fix Joint(const Group& prints,
   return Refine(prints, k, lens, {r, t}, tolerance, trial);
 }
 } // namespace
+
+Fix detail::FitMeans(const Group& prints, const cv::Matx33d& k, double tolerance)
+{
+  // One planar sheet needs the same branch checks as the cold solve
+  if (prints.size() == 1)
+    return Tags(prints, k, tolerance);
+  TagTrial trial("means");
+  return Joint(prints, k, cv::Matx44d::eye() * .5, tolerance, trial);
+}
 
 std::optional<Estimate> RegisterTags(const Group& prints,
                                      const cv::Matx33d& k,
@@ -523,52 +538,4 @@ std::optional<Estimate> DeskTags(const Group& prints, const cv::Matx33d& k, doub
   return Tags(prints, k, tolerance);
 }
 
-std::optional<Estimate> CameraMount::Predict(int64_t stamp,
-                                             bool movable,
-                                             std::optional<Tilt> gravity) const
-{
-  if (!m_reference || stamp <= m_stamp)
-    return {};
-  const double dt = (stamp - m_stamp) * 1e-9;
-  // Reachability allowances for a displaced mount, not measured speeds.
-  // Expire movable predictions after two frames and fixed ones at 250 ms.
-  if (dt > (movable ? .135 : .25))
-    return {};
-  auto prediction = *m_reference;
-  double travel = dt * (movable ? .5 : .1), angle = dt * (movable ? 1. : .2);
-  for (int i = 0; i < 3; ++i)
-  {
-    prediction.covariance(i, i) += travel * travel;
-    prediction.covariance(i + 3, i + 3) += angle * angle;
-  }
-  if (gravity)
-    if (auto a = CameraTilt(prediction))
-      if (std::pow(gravity->radians - a->radians, 2) > 9 * (gravity->variance + a->variance))
-        return {};
-  return prediction;
-}
-
-std::optional<Estimate> CameraMount::Observe(const Group& prints,
-                                             const cv::Matx33d& k,
-                                             double tolerance,
-                                             std::optional<Tilt> gravity,
-                                             int64_t stamp,
-                                             bool movable,
-                                             const std::vector<cv::Vec4d>& boundaries)
-{
-  if (k != m_k)
-  {
-    m_reference.reset();
-    m_k = k;
-  }
-  auto prior = stamp ? Predict(stamp, movable, gravity) : m_reference;
-  auto fix = RegisterTags(prints, k, tolerance, m_report, gravity, prior ? &*prior : nullptr,
-                          cv::Matx44d::eye() * .5, boundaries);
-  if (fix && (prints.size() > 1 || !prior || Peak(prints.front(), k, *prior) > tolerance))
-  {
-    m_reference = fix;
-    m_stamp = stamp;
-  }
-  return fix;
-}
 } // namespace OASIS::LOCALIZATION
