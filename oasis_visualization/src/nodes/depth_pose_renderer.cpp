@@ -367,17 +367,18 @@ private:
       }
       if (!m_station && m_includeTags)
       {
-        m_tags = create_subscription<Tags>("apriltags", m_deskView ? rclcpp::QoS(10) : qos,
-                                           [this](Tags::ConstSharedPtr msg)
-                                           {
-                                             if (msg->header.frame_id.empty() ||
-                                                 (!m_falcon && msg->detections.empty()))
-                                               return;
-                                             std::lock_guard lock(m_mutex);
-                                             m_detections.push_front(std::move(msg));
-                                             if (m_detections.size() > OVERLAY_HISTORY)
-                                               m_detections.pop_back();
-                                           });
+        m_tags =
+            create_subscription<Tags>("apriltags", m_deskView ? rclcpp::QoS(10) : qos,
+                                      [this](Tags::ConstSharedPtr msg)
+                                      {
+                                        if (msg->header.frame_id.empty() ||
+                                            (!m_falcon && !m_deskView && msg->detections.empty()))
+                                          return;
+                                        std::lock_guard lock(m_mutex);
+                                        m_detections.push_front(std::move(msg));
+                                        if (m_detections.size() > OVERLAY_HISTORY)
+                                          m_detections.pop_back();
+                                      });
       }
       if (!m_station)
         m_combined = create_subscription<Combined>(
@@ -571,7 +572,7 @@ private:
         lens.k(1, 1) < 100 || lens.k(2, 2) != 1)
       return;
     const auto projection = m_deskProjection.At(
-        m_scene->Survey(), CaptureTime(header.stamp).count(), lens, tags.get(), optical);
+        m_scene->Survey(), CaptureTime(header.stamp).count(), lens, tags.get(), optical, pixels);
     if (!projection)
       return;
     bool timedOut = false;

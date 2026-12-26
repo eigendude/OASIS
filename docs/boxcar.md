@@ -485,8 +485,11 @@ must pass. Require a 240 px span, every corner within 3 px and print
 centres within 0.75 px of their original locations. Prefer a fresh
 projection with stronger support. A missing pose can only be covered
 within 135 ms of an independent solution. A held projection cannot
-renew itself. Calibration changes, missing tags, time reversal or
-loss of support invalidate it. This changes neither the published
+renew itself. If the detector packet is absent, verify the original
+print patches directly on the unpainted image. Three widely separated
+high-contrast matches and a strict majority must peak at zero shift
+with normalized correlation at least 0.95. Explicit empty detections,
+calibration changes, time reversal or loss of support invalidate it. This changes neither the published
 Desk measurements nor the boxcar estimate.
 
 Hallway projects three

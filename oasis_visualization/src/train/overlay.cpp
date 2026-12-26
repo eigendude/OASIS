@@ -53,52 +53,64 @@ std::optional<cv::Affine3d> DeskProjection::At(
     int64_t ns,
     const Lens& lens,
     const apriltag_msgs::msg::AprilTagDetectionArray* tags,
-    const std::optional<cv::Affine3d>& optical)
+    const std::optional<cv::Affine3d>& optical,
+    const cv::Mat& image)
 {
-  // Two Desk periods since the last independent pose. Missing tags,
-  // clock resets and changes of calibration cannot extend the hold.
-  if (!tags || ns <= m_last || ns - m_fix > 135000000 || lens.k != m_lens.k || lens.d != m_lens.d)
+  // At most two Desk periods since the last independent pose.
+  if (ns <= m_last || ns - m_fix > 135000000 || lens.k != m_lens.k || lens.d != m_lens.d)
     m_reference.reset();
   m_last = ns;
-  if (!tags)
+  // A dropped detector packet is distinct from a negative detection.
+  // Only the former may use exact-location matches to the original
+  // print pixels, before any overlay. Never chain matches or refresh m_fix.
+  const bool bgr = image.type() == CV_8UC3 && image.size() == cv::Size(1920, 1080);
+  if (!tags && (!m_reference || !bgr))
+  {
+    m_reference.reset();
     return optical;
+  }
 
   Corners pixels(scene.prints.size());
   size_t count = 0;
-  for (const auto& tag : tags->detections)
-  {
-    const auto slot = scene.Find(tag.family, tag.id);
-    if (!slot || !scene.prints[*slot].reference || !scene.prints[*slot].valid || tag.hamming < 0 ||
-        tag.hamming > 2)
-      continue;
-    if (pixels[*slot])
+  if (!tags)
+    count = m_count;
+  else
+    for (const auto& tag : tags->detections)
     {
-      m_reference.reset();
-      return optical;
+      const auto slot = scene.Find(tag.family, tag.id);
+      if (!slot || !scene.prints[*slot].reference || !scene.prints[*slot].valid ||
+          tag.hamming < 0 || tag.hamming > 2)
+        continue;
+      if (pixels[*slot])
+      {
+        m_reference.reset();
+        return optical;
+      }
+      auto& q = pixels[*slot].emplace();
+      for (size_t j = 0; j < 4; ++j)
+        q[j] = {tag.corners[j].x - .5, tag.corners[j].y - .5};
+      ++count;
     }
-    auto& q = pixels[*slot].emplace();
-    for (size_t j = 0; j < 4; ++j)
-      q[j] = {tag.corners[j].x - .5, tag.corners[j].y - .5};
-    ++count;
-  }
 
   // Compare both solutions with the same keyed T0 corners. A change
   // of inlier subset can move the fitted camera 80 mm at a fixed desk.
   // Compare centres to the original exposure to catch gradual travel.
+  std::vector<cv::Mat> samples(pixels.size());
   auto support = [&](const cv::Affine3d& camera, bool checkMotion)
   {
     std::vector<cv::Point2d> centers;
     double span = 0.;
     for (size_t i = 0; i < pixels.size(); ++i)
     {
-      if (!pixels[i] || (checkMotion && !m_pixels[i]))
+      if ((tags && !pixels[i]) || (checkMotion && !m_pixels[i]))
         continue;
+      const auto& corners = tags ? *pixels[i] : *m_pixels[i];
       cv::Point2d center{}, delta{};
       bool good = true;
       for (size_t j = 0; j < 4; ++j)
       {
         const auto p = camera * cv::Vec3d(scene.opticalTags.ptr<double>(4 * i + j));
-        const auto& uv = (*pixels[i])[j];
+        const auto& uv = corners[j];
         if (!(p[2] > 0 && uv.x >= 0 && uv.y >= 0 && uv.x < 1920 && uv.y < 1080 &&
               cv::norm(lens.Project(p) - uv) <= 3.))
         {
@@ -111,6 +123,30 @@ std::optional<cv::Affine3d> DeskProjection::At(
       }
       if (!good || cv::norm(delta) > .75)
         continue;
+      const cv::Rect patch(cvRound(center.x) - 18, cvRound(center.y) - 18, 36, 36);
+      const cv::Rect search(patch.x - 2, patch.y - 2, 40, 40);
+      if (!tags)
+      {
+        if (m_prints[i].empty())
+          continue;
+        cv::Mat gray, score;
+        cv::cvtColor(image(search), gray, cv::COLOR_BGR2GRAY);
+        cv::matchTemplate(gray, m_prints[i], score, cv::TM_CCOEFF_NORMED);
+        cv::Point best;
+        double peak;
+        cv::minMaxLoc(score, nullptr, &peak, nullptr, &best);
+        if (!(peak >= .95 && best == cv::Point(2, 2)))
+          continue;
+      }
+      else if (!checkMotion && bgr && (search & cv::Rect(0, 0, 1920, 1080)) == search)
+      {
+        cv::Mat gray;
+        cv::cvtColor(image(patch), gray, cv::COLOR_BGR2GRAY);
+        cv::Scalar mean, sd;
+        cv::meanStdDev(gray, mean, sd);
+        if (sd[0] >= 20)
+          samples[i] = gray;
+      }
       for (const auto& other : centers)
         span = std::max(span, cv::norm(center - other));
       centers.push_back(center);
@@ -119,7 +155,7 @@ std::optional<cv::Affine3d> DeskProjection::At(
                                                                              : size_t{};
   };
   const auto held = m_reference ? support(*m_reference, true) : 0;
-  const auto fresh = optical ? support(*optical, false) : 0;
+  const auto fresh = optical && tags ? support(*optical, false) : 0;
   if (optical)
     m_fix = ns;
   if (held && held >= fresh)
@@ -129,6 +165,8 @@ std::optional<cv::Affine3d> DeskProjection::At(
   {
     m_reference = optical;
     m_pixels = std::move(pixels);
+    m_prints = std::move(samples);
+    m_count = count;
     m_lens = lens;
   }
   return optical;
