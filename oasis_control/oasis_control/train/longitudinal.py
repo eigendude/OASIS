@@ -28,6 +28,7 @@ class Motor:
     pickup: float = 1.0
 
     def __post_init__(self) -> None:
+        """Validate motor gain, damping and pickup fraction."""
         if not (
             0 < self.gain_n_v < math.inf
             and 0 <= self.damping_ns_m < math.inf
@@ -53,6 +54,7 @@ class Vehicle:
     curve: float
 
     def __post_init__(self) -> None:
+        """Require positive mass and nonnegative resistance and inertia."""
         if not (
             0 < self.mass < math.inf
             and all(
@@ -79,6 +81,7 @@ class Input:
     pickup: float = 1.0
 
     def __post_init__(self) -> None:
+        """Check the unsigned timer count, pickup fraction and rail voltage."""
         if not (
             type(self.pwm) is int
             and 0 <= self.pwm <= 255
@@ -99,6 +102,7 @@ class State:
     v: float
 
     def __post_init__(self) -> None:
+        """Require finite chainage and nonnegative forward speed."""
         if not (math.isfinite(self.s) and 0 <= self.v < math.inf):
             raise ValueError("invalid forward state")
 
@@ -121,6 +125,7 @@ class Plant:
     gravity: float = 9.80665
 
     def __post_init__(self) -> None:
+        """Check the motor set, supply scale, time step and gravity."""
         if not self.motors or not all(
             0 < x < math.inf
             for x in (self.full_v, self.gain_scale, self.step_s, self.gravity)
