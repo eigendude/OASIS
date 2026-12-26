@@ -1,0 +1,158 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+"""Numerical, retraction and support tests for the forward control library."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from oasis_control.train.longitudinal import Input
+from oasis_control.train.longitudinal import Plant
+from oasis_control.train.longitudinal import State
+from oasis_control.train.rail_load import Road
+from oasis_control.train.rail_load import Section
+from oasis_control.train.velocity.adapter import Adapter
+from oasis_control.train.velocity.adapter import Decision
+from oasis_control.train.velocity.control import MODES
+from oasis_control.train.velocity.control import Controller
+from oasis_control.train.velocity.control import Policy
+from oasis_control.train.velocity.model import KEYS
+from oasis_control.train.velocity.model import Profile
+from oasis_control.train.velocity.observer import Fix
+from oasis_control.train.velocity.observer import Forecast
+from oasis_control.train.velocity.observer import Interval
+from oasis_control.train.velocity.observer import Observer
+from oasis_control.train.velocity.observer import Unsupported
+
+
+ROAD: Road = Road(1, (Section(0, 0, 0), Section(0.02, 2, 0)))
+ROW: dict[str, Any] = {
+    "schema": "oasis.offline.longitudinal/1",
+    "motor": "test",
+    "consist": "lab",
+    "revision": "1",
+    "powered_only": True,
+    "effective_mass_normalization_kg": 1,
+    "full_v": 12,
+    "parameters": dict(zip(KEYS, (0.25, 1.3, 0.3, 0, 0.03, 0, 0.85))),
+    "covariance_order": [KEYS[0], KEYS[1]],
+    "conditional_covariance": [[0.01, 0.01], [0.01, 0.04]],
+}
+MODEL: Profile = Profile.parse(ROW)
+PLANT: Plant = MODEL.plant(ROAD, 0.01)
+P: Policy = Policy(
+    tuple(range(63, 103)), 0.4, (0.3, 0.5, 0.6), (63, 86, 100), 86, 90, 85, 1e-6, 1
+)
+F: Fix = Fix("2", 0, 1, 0, 0, State(0.1, 0.5), (0.0001, 0.00002, 0.001), 0.02)
+U: Input = Input(86)
+
+
+def test_profile() -> None:
+    assert MODEL.acceleration_sd(4, 0.5, 0, 0) ** 2 == pytest.approx(0.16 + 0.01 - 0.04)
+    changed: dict[str, float] = dict(
+        ROW["parameters"], linear_s_inv=0.3, powered_s_inv=1
+    )
+    split: Profile = Profile.parse(dict(ROW, parameters=changed, powered_only=False))
+    assert split.plant(ROAD, 0.01).acceleration(State(0, 0.4), U) == pytest.approx(
+        PLANT.acceleration(State(0, 0.4), U)
+    )
+    variants: list[dict[str, Any]] = [
+        {"parameters": changed},
+        {"conditional_covariance": [[1, 2], [2, 1]]},
+        {"schema": "other"},
+        {"covariance_order": ["x", "x"]},
+    ]
+    for invalid in variants:
+        with pytest.raises(ValueError):
+            Profile.parse(dict(ROW, **invalid))
+
+
+def test_rewind() -> None:
+    o: Observer = Observer(4, 0.25, 0.2)
+    early: Fix = replace(F, provisional=True)
+    assert o.update(early)
+    assert not o.update(early)
+    assert o.update(replace(F, sequence=1))
+    later: Fix = replace(F, exposure=20, received=21)
+    assert o.update(later)
+    assert o.update(replace(later, state=None, sequence=1))
+    assert not o.update(later)
+    now: int = 100_000_000
+    history: tuple[Interval, ...] = (Interval(0, now, U),)
+    f: Forecast = o.predict(PLANT, now, now + 1, history, U)
+    assert f.fix.exposure == 0 and not f.fix.provisional and f.fix.shared_m == 0.02
+    assert f.covariance[1] > F.covariance[1]
+    for bad in [
+        (),
+        (Interval(0, now, None),),
+        (Interval(1, now, U),),
+        history + history,
+    ]:
+        with pytest.raises(Unsupported):
+            o.predict(PLANT, now, now, bad, U)
+    with pytest.raises(Unsupported):
+        o.predict(PLANT, now * 3, now * 3, (), U)
+    assert o.update(replace(later, generation=1))
+    assert not o.update(F)
+    o.reset()
+    with pytest.raises(Unsupported):
+        o.predict(PLANT, now, now, history, U)
+
+
+def test_conditional_integration() -> None:
+    c: Controller = Controller("pi", PLANT, P)
+    for i in range(50):
+        f: Forecast = Forecast(F, State(0.1, 0.1), 0, F.covariance, (i + 1) * 400000000)
+        assert c.update(f, 86, lambda t, s: 0.5).pwm == 102
+    assert c.integral == 0
+    with pytest.raises(Unsupported):
+        c.update(f, 86, lambda t, s: 0.5)
+    assert P.nearest(70.5) == 70
+    assert P.lookup(0.4) == pytest.approx(74.5)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_winding_and_reset(mode: str) -> None:
+    c: Controller = Controller(mode, PLANT, P, MODEL.acceleration_sd)
+    sequences: list[list[int]] = []
+    for _ in range(2):
+        c.reset()
+        x: State = State(-0.05, 0.4)
+        pwm: int = 86
+        counts: list[int] = []
+        for i in range(24):
+            f: Forecast = Forecast(F, x, 0, F.covariance, (i + 1) * 400000000)
+            pwm = c.update(f, pwm, lambda t, s: 0.5).pwm
+            assert pwm in P.actions
+            counts.append(pwm)
+            x = PLANT.advance(x, Input(pwm), P.dwell)
+        assert x.s > 2 * ROAD.length_m
+        sequences.append(counts)
+    assert sequences[0] == sequences[1]
+
+
+def test_decision_replay() -> None:
+    a: Adapter = Adapter(Controller("pi", PLANT, P), 0.25, 0.1, 3)
+    f: Forecast = Forecast(F, State(0.1, 0.2), 0.1, F.covariance, 120000000)
+    d: Decision = a.update(f, 86, 0.5)
+    assert d.valid and d.saturated and d.pwm == 89 and d.replay[0] == 0
+    assert not a.update(None, 89, 0.5).valid
+    assert not a.update(replace(f, age_s=0.3), 89, 0.5).valid
+    assert not a.update(replace(f, covariance=(0.0, 0.0, 1.0)), 89, 0.5).valid
+    assert a.snapshot() == d.replay
+    second: Forecast = replace(f, application=520000000, state=State(0.3, 0.49))
+    expected: Decision = a.update(second, 89, 0.5)
+    a.reset()
+    a.restore(d.replay)
+    assert expected == a.update(second, 89, 0.5)
