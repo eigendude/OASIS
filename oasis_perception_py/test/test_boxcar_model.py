@@ -21,6 +21,7 @@ from oasis_perception.train.model import Face
 from oasis_perception.train.model import boxcar
 from oasis_perception.train.registration import project
 from oasis_perception.train.renderer import CarRenderer
+from oasis_perception.train.track import Track
 
 
 def test_native_scene_matches_mesh_and_station_depth_in_metres() -> None:
@@ -35,13 +36,16 @@ def test_native_scene_matches_mesh_and_station_depth_in_metres() -> None:
     data: cv.FileStorage = cv.FileStorage(str(scene), cv.FILE_STORAGE_READ)
     try:
         # Use the direct Station fit for the perpendicular distance from
-        # the print to J1. The room-wide tag bundle has its own residual.
-        board_from_j1: np.ndarray = np.linalg.solve(
+        # the print to the wheel contact at J1. The room-wide tag bundle has its own residual.
+        track: Track = Track(Path(__file__).resolve().parents[1] / "config/track.npz")
+        contact: np.ndarray = np.eye(4)
+        contact[:3, 3] = track.contacts(track.along[1:2])[0] * 0.001
+        board_from_contact: np.ndarray = np.linalg.solve(
             data.getNode("station_from_board").mat(),
-            np.linalg.solve(data.getNode("station").mat(), data.getNode("world").mat()),
+            np.linalg.solve(data.getNode("station").mat(), contact),
         )
         # The side-view depth is rounded to the nearest tenth of a mm
-        assert abs(1000 * board_from_j1[2, 3] - TRACK_MM) <= 0.05
+        assert abs(1000 * board_from_contact[2, 3] - TRACK_MM) <= 0.05
         mesh: list[Face] = boxcar()
         np.testing.assert_array_equal(
             data.getNode("faces").mat(), [[len(p), *c] for p, c in mesh]

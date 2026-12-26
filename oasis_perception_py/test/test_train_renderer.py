@@ -44,15 +44,17 @@ def test_route_closes_and_preserves_supports_and_table_steps() -> None:
     rail: Track = track()
     assert len(rail.along) == 79
     np.testing.assert_allclose(rail.joints[0], rail.joints[-1])
-    np.testing.assert_allclose(rail.points(rail.along), rail.joints, atol=1e-8)
-    np.testing.assert_allclose(rail.joints[1], np.zeros(3))
-    np.testing.assert_allclose(rail.joints[:5, 2], [-6.4, 0, 0, -6.4, -9.6])
-    np.testing.assert_allclose(rail.joints[52:56, 2], -6.4)
-    np.testing.assert_allclose(rail.joints[56:68, 2], -9.6)
-    np.testing.assert_allclose(rail.joints[68:78, 2], -6.4)
+    np.testing.assert_allclose(
+        rail.contacts(rail.along), rail.joints + [0, 0, 9.6], atol=1e-8
+    )
+    np.testing.assert_allclose(rail.joints[1], [128, 180, 9.6])
+    np.testing.assert_allclose(rail.joints[:5, 2], [3.2, 9.6, 9.6, 3.2, 0.0])
+    np.testing.assert_allclose(rail.joints[52:56, 2], 3.2)
+    np.testing.assert_allclose(rail.joints[56:68, 2], 0.0)
+    np.testing.assert_allclose(rail.joints[68:78, 2], 3.2)
     np.testing.assert_allclose(rail.pose(0), rail.pose(rail.length))
-    np.testing.assert_allclose(rail.pose(128)[:3, 3], [0, 0, 9.6])
-    np.testing.assert_array_equal(rail.world[:3, :3], np.eye(3))
+    np.testing.assert_allclose(rail.pose(128)[:3, 3], [128, 180, 19.2])
+    np.testing.assert_array_equal(rail.tabletop(0), np.eye(4))
     assert rail.pose(256)[2, 0] < rail.pose(128)[2, 0]
     assert np.all(np.linalg.eigvalsh(rail.covariance) > 0)
     np.testing.assert_allclose(rail.covariance[0], rail.covariance[-1])
@@ -211,26 +213,26 @@ def test_survey_recovers_camera_and_refuses_one_tag() -> None:
     k: np.ndarray = np.array([[690.0, 0, 960], [0, 689.0, 550], [0, 0, 1]])
     camera: np.ndarray = np.eye(4)
     camera[:3, :3] = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]])
-    camera[:3, 3] = [200, 30, 1500]
+    camera[:3, 3] = [380, 39.6, 1372]
     points: dict[int, np.ndarray] = {
-        i: project(camera, k, survey.tags[i]) for i in [0, 2, 3, 4, 7]
+        i: project(camera, k, survey.optical_tags[i]) for i in [0, 2, 3, 4, 7]
     }
-    estimated = camera_pose(survey.tags, points, k)
+    estimated = survey.fit({("tag36h11", i): q for i, q in points.items()}, k)
     assert estimated is not None
     np.testing.assert_allclose(camera, estimated, atol=1e-4)
-    assert camera_pose(survey.tags, {0: points[0]}, k) is None
+    assert survey.fit({("tag36h11", 0): points[0]}, k) is None
     points[0] += 35
     trace: dict = {}
-    estimated = camera_pose(survey.tags, points, k, trace)
+    estimated = survey.fit({("tag36h11", i): q for i, q in points.items()}, k, trace)
     assert estimated is not None
     np.testing.assert_allclose(estimated, camera, atol=1e-4)
     np.testing.assert_array_equal(trace["inliers"], [False, True, True, True])
     del points[0]
-    estimated = camera_pose(survey.tags, points, k)
+    estimated = survey.fit({("tag36h11", i): q for i, q in points.items()}, k)
     assert estimated is not None
     np.testing.assert_allclose(estimated, camera, atol=1e-4)
     del points[2]
-    assert camera_pose(survey.tags, points, k) is None
+    assert survey.fit({("tag36h11", i): q for i, q in points.items()}, k) is None
 
 
 def test_distant_print_does_not_shift_joint_at_station() -> None:
@@ -274,11 +276,15 @@ def test_distant_print_does_not_shift_joint_at_station() -> None:
         ),
     }
     trace: dict = {}
-    full: np.ndarray | None = camera_pose(survey.tags, points, k, trace)
+    full: np.ndarray | None = survey.fit(
+        {("tag36h11", i): q for i, q in points.items()}, k, trace
+    )
     assert full is not None
     assert trace["inliers"].all()
     del points[2]
-    partial: np.ndarray | None = camera_pose(survey.tags, points, k)
+    partial: np.ndarray | None = survey.fit(
+        {("tag36h11", i): q for i, q in points.items()}, k
+    )
     assert partial is not None
     joint: np.ndarray = track().pose(128)[:3, 3].reshape(1, 3)
     np.testing.assert_allclose(
@@ -309,14 +315,16 @@ def test_falcon_registration_recovers_one_inconsistent_print() -> None:
         ),
     }
     trace: dict = {}
-    camera: np.ndarray | None = camera_pose(survey.tags, points, k, trace)
+    camera: np.ndarray | None = survey.fit(
+        {("tag36h11", i): q for i, q in points.items()}, k, trace
+    )
     assert camera is not None
     assert trace["ids"] == [0, 3, 4]
-    assert camera_pose(survey.tags, {i: points[i] for i in (0, 3, 7)}, k) is None
+    assert survey.fit({("tag36h11", i): points[i] for i in (0, 3, 7)}, k) is None
 
     # As a fixed print this would admit both {0,3,4} and {3,4,6}.
     # Neither solution gets priority, even when one contains tag 0.
-    fixed: np.ndarray = survey.tags.copy()
+    fixed: np.ndarray = survey.optical_tags.copy()
     fixed[6] = fixed[7]
     points[6] = points.pop(7)
     assert camera_pose(fixed, points, k) is None
@@ -614,7 +622,7 @@ def test_register_camera_before_hd_image_and_only_on_matching_stamp() -> None:
             tags.header.frame_id = "camera_link"
             tags.header.stamp.sec = 3
             with patch.object(
-                node, "camera_pose", return_value=np.eye(4)
+                observer.rig, "fit", return_value=np.eye(4)
             ), patch.object(observer.cameras, "publish") as emit:
                 observer.registration_input(tags)
                 observer.registration_input(info)

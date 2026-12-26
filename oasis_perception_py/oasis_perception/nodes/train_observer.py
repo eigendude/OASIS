@@ -27,6 +27,7 @@ from ament_index_python.packages import get_package_share_directory
 from apriltag_msgs.msg import AprilTagDetectionArray
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseWithCovarianceStamped
+from oasis_perception.train.coordinates import BASE_FRAME
 from oasis_perception.train.diagnostic import Bridge
 from oasis_perception.train.diagnostic import Continuity
 from oasis_perception.train.evidence import Sidecar
@@ -34,13 +35,12 @@ from oasis_perception.train.evidence import Trace
 from oasis_perception.train.flow import BODY
 from oasis_perception.train.flow import Fix
 from oasis_perception.train.flow import Flow
+from oasis_perception.train.landmarks import Key
 from oasis_perception.train.panels import Panels
 from oasis_perception.train.registration import Registration
-from oasis_perception.train.registration import camera_pose
 from oasis_perception.train.station import Station
 from oasis_perception.train.timing import VIEWS
 from oasis_perception.train.timing import Consensus
-from oasis_perception.train.track import BASE_FRAME
 from oasis_perception.train.track import Track
 from oasis_perception.train.track import View
 from oasis_perception.train.video import FIXED_CAMERAS
@@ -89,12 +89,13 @@ class TrainObserver(Node):
                 "calibration",
                 "all",
                 time_ns(),
-                schema=2,
+                schema=3,
                 frame=BASE_FRAME,
                 hashes={
                     f: sha256((share / "config" / f).read_bytes()).hexdigest()
                     for f in ("track.npz", "boxcar.npz")
-                },
+                }
+                | {"landmarks": sha256(self.rig.map_path.read_bytes()).hexdigest()},
                 station=self.rig.station,
                 clock="ROS",
                 clock_sigma_ns=None,
@@ -291,7 +292,7 @@ class TrainObserver(Node):
             if not np.isfinite(world).all():
                 self.record(name, t, None)
                 return
-            view = self.panels.register_hallway(np.linalg.inv(world) @ self.track.world)
+            view = self.panels.register_hallway(np.linalg.inv(world))
         shape: tuple[int, int] = (480, 640) if station else (1080, 1920)
         frame_id: str = "camera" if station else "kinect2_rgb_optical_frame"
         fix: Fix | None = None
@@ -399,17 +400,15 @@ class TrainObserver(Node):
         ):
             return
         # AprilTag measures from pixel edges. OpenCV uses pixel centers.
-        quads: dict[int, np.ndarray] = {
-            d.id: np.array([(c.x, c.y) for c in d.corners]) - 0.5
+        quads: dict[Key, np.ndarray] = {
+            (d.family, d.id): np.array([(c.x, c.y) for c in d.corners]) - 0.5
             for d in tags.detections
-            if d.family in ("tag36h11", "36h11")
-            and d.hamming <= 2
-            and 0 <= d.id < len(self.rig.tags)
+            if d.family and 0 <= d.hamming <= 2 and d.id >= 0
         }
         try:
             k: np.ndarray = np.asarray(info.k).reshape(3, 3)
             trace: Trace | None = {} if self.log else None
-            camera: np.ndarray | None = camera_pose(self.rig.tags, quads, k, trace)
+            camera: np.ndarray | None = self.rig.fit(quads, k, trace)
             if self.log:
                 self.log.emit(
                     "registration", "falcon", t, optical=camera, quality=trace
@@ -418,7 +417,7 @@ class TrainObserver(Node):
                 return
             self.camera_observation(info.header, camera)
             self.last_camera = t
-            self.registered[t] = View(camera @ self.track.world, k)
+            self.registered[t] = View(camera, k)
             if len(self.registered) > 12:
                 if self.log:
                     self.log.emit(

@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 from typing import Any
 from typing import NamedTuple
@@ -19,11 +21,18 @@ from typing import NamedTuple
 import cv2 as cv
 import numpy as np
 
+from .coordinates import BASE_FRAME
+from .coordinates import DATUM
+from .coordinates import T0_FROM_LEVEL
+from .coordinates import calibration
+from .coordinates import rigid
+from .landmarks import Key
+from .landmarks import Layout
+from .landmarks import key
+from .landmarks import original
+from .landmarks import resolve
 from .track import Track
 
-
-# The sheet below the swivel TV moves independently of the room
-_TV_TAG: int = 7
 
 # Pixel gates for the rectified HD grid. RANSAC fits individual corners,
 # then the whole-print check allows one extra pixel of survey residual.
@@ -100,7 +109,7 @@ def camera_pose(
     trace: dict[str, Any] | None = None,
 ) -> np.ndarray | None:
     """Fit optical-from-world from distinct complete tag quads in one exposure."""
-    ids: list[int] = [i for i in quads if 0 <= i < len(tags) and i != _TV_TAG]
+    ids: list[int] = [i for i in quads if 0 <= i < len(tags)]
     if len(ids) < 3:
         return None
     xyz: np.ndarray = tags[ids].reshape(-1, 3)
@@ -181,14 +190,43 @@ class Registration:
     """Surveyed tag corners and two fixed appearance references at J1."""
 
     def __init__(self, path: Path, track: Track) -> None:
-        with np.load(path) as survey:
-            self.tags: np.ndarray = transform(track.from_survey, survey["world_tags"])
-            self.side: np.ndarray = survey["side"]
-            self.end: np.ndarray = survey["end"]
-            self.station_k: np.ndarray = survey["station_k"]
-            self.station_d: np.ndarray = survey["station_d"]
-            e: np.ndarray = survey["station"]
-        self.station: np.ndarray = e
+        survey: dict[str, np.ndarray] = calibration(path, "boxcar", track.from_survey)
+        custom: str = os.environ.get("OASIS_LANDMARKS", "")
+        layout: Layout
+        self.map_path: Path = Path(custom) if custom else path.with_name("room.json")
+        if custom:
+            fs: cv.FileStorage = cv.FileStorage(custom, cv.FILE_STORAGE_READ)
+            try:
+                if (
+                    fs.getNode("format").string() != "oasis.landmarks/1"
+                    or fs.getNode("frame").string() != BASE_FRAME
+                    or fs.getNode("datum").string() != DATUM
+                ):
+                    raise ValueError("Incompatible landmark map")
+                layout = Layout.read(fs)
+            finally:
+                fs.release()
+        else:
+            path_config: Path = path.with_name("room.json")
+            if not path_config.exists():
+                path_config = Path(__file__).resolve().parents[2] / "config/room.json"
+            self.map_path = path_config
+            layout = resolve(json.loads(path_config.read_text()), original(survey))
+        self.records: list[dict[str, Any]] = layout.records
+        self.slots: dict[Key, int] = {
+            key(t["family"], t["id"]): i
+            for i, t in enumerate(layout.records)
+            if t["valid"] and t["reference"]
+        }
+        self.optical_tags: np.ndarray = layout.optical * 1000
+        self.tags: np.ndarray = layout.physical * 1000
+        self.side: np.ndarray = survey["side"]
+        self.end: np.ndarray = survey["end"]
+        self.station_k: np.ndarray = survey["station_k"]
+        self.station_d: np.ndarray = survey["station_d"]
+        self.station: np.ndarray = rigid(survey["station"])
+        # The central side template is measured on the original level J1 grid.
+        e: np.ndarray = self.station @ T0_FROM_LEVEL
         # Side coordinates in mm, in the same pixel order as the reference
         self.side_xyz: np.ndarray = _grid(True, 0).reshape(*self.side.shape, 3)
         # High-resolution search where the full side fits near J1
@@ -258,3 +296,23 @@ class Registration:
                 for crop in crops
             ]
         )
+
+    def fit(
+        self,
+        quads: dict[Key, np.ndarray],
+        k: np.ndarray,
+        trace: dict[str, Any] | None = None,
+    ) -> np.ndarray | None:
+        """Resolve detector identities before indexing compact calibration arrays."""
+        corners: dict[int, np.ndarray] = {}
+        for identity, quad in quads.items():
+            slot: int | None = self.slots.get(key(*identity))
+            if slot is not None:
+                if slot in corners:
+                    return None
+                corners[slot] = quad
+        result: np.ndarray | None = camera_pose(self.optical_tags, corners, k, trace)
+        if trace is not None and "ids" in trace:
+            trace["families"] = [self.records[i]["family"] for i in trace["ids"]]
+            trace["ids"] = [self.records[i]["id"] for i in trace["ids"]]
+        return result

@@ -72,7 +72,10 @@ def _cells(tag: int) -> np.ndarray:
     return cv.cvtColor(marker[6:0:-1, 6:0:-1], cv.COLOR_GRAY2BGR)
 
 
-def draw_tags(image: np.ndarray, detections: dict[int, np.ndarray]) -> None:
+def draw_tags(
+    image: np.ndarray,
+    detections: dict[int, np.ndarray] | dict[tuple[str, int], np.ndarray],
+) -> None:
     """Leave the entire one-cell printed frame visible, including its edges."""
     # Coordinates in the 6x6 bitmap, where pixel centers are integers.
     # Corners of the *outer* ink edge, starting at the decoded bottom left.
@@ -80,7 +83,8 @@ def draw_tags(image: np.ndarray, detections: dict[int, np.ndarray]) -> None:
         [[-1.5, 6.5], [6.5, 6.5], [6.5, -1.5], [-1.5, -1.5]], dtype=np.float32
     )
     h, w = image.shape[:2]
-    for tag, quad in detections.items():
+    for identity, quad in detections.items():
+        family, tag = ("tag36h11", identity) if isinstance(identity, int) else identity
         if not np.isfinite(quad).all() or not cv.isContourConvex(
             quad.astype(np.float32)
         ):
@@ -96,16 +100,21 @@ def draw_tags(image: np.ndarray, detections: dict[int, np.ndarray]) -> None:
         cv.polylines(stroke, [corners], True, 255, 5, cv.LINE_AA, 4)
         cv.fillConvexPoly(stroke, corners, 0, cv.LINE_8, 4)
         tile[stroke > 127] = TURQUOISE
-        transform_grid: np.ndarray = cv.getPerspectiveTransform(source, local)
-        cv.warpPerspective(
-            _cells(tag),
-            transform_grid,
-            (int(r - x), int(b - y)),
-            dst=tile,
-            flags=cv.INTER_NEAREST,
-            borderMode=cv.BORDER_TRANSPARENT,
-        )
-        label: str = str(tag)
+        if family in ("36h11", "tag36h11") and 0 <= tag < len(
+            cv.aruco.getPredefinedDictionary(cv.aruco.DICT_APRILTAG_36h11).bytesList
+        ):
+            transform_grid: np.ndarray = cv.getPerspectiveTransform(source, local)
+            cv.warpPerspective(
+                _cells(tag),
+                transform_grid,
+                (int(r - x), int(b - y)),
+                dst=tile,
+                flags=cv.INTER_NEAREST,
+                borderMode=cv.BORDER_TRANSPARENT,
+            )
+            label: str = str(tag)
+        else:
+            label = f"{family} {tag}"
         (width, height), base = cv.getTextSize(label, cv.FONT_HERSHEY_SIMPLEX, 0.65, 5)
         top: int = int(y) - base - 2
         pos: int = top if top >= height else int(b) + height + 3

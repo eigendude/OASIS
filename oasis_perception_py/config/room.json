@@ -1,0 +1,29 @@
+{
+  "format":"oasis.room/1", "frame":"T0",
+  "objects":{
+    "TV":{"category":"movable","parent":"T0","unknown":true},
+    "station_desk":{"category":"repositionable","xyz_m":[0.1271,0.378,0],"rvec_rad":[0,0,0.0104]},
+    "middle_desk":{"category":"repositionable","xyz_m":[1.9195,0.374,0],"rvec_rad":[0,0,0.0025]},
+    "far_desk":{"category":"repositionable","xyz_m":[3.7121,0.485,0],"rvec_rad":[0,0,-0.0054]}
+  },
+  "surfaces":{
+    "floor":{"parent":"T0","xyz_m":[0,0,-0.735],"status":"nominal"},
+    "station_top":{"parent":"station_desk"},
+    "middle_top":{"parent":"middle_desk"},
+    "far_top":{"parent":"far_desk"},
+    "tv_face":{"parent":"TV"}
+  },
+  "checkerboard":{"surface":"W0","survey":true,"status":"confirmed","width_m":0.225,"height_m":0.175},
+  "landmarks":[
+    {"family":"tag36h11","id":0,"survey":true,"surface":"W0","status":"confirmed"},
+    {"family":"tag36h11","id":1,"survey":true,"hypothesis":"lamp","status":"provisional"},
+    {"family":"tag36h11","id":2,"survey":true,"hypothesis":"under left TV","status":"provisional"},
+    {"family":"tag36h11","id":3,"survey":true,"hypothesis":"desktop tower","status":"provisional"},
+    {"family":"tag36h11","id":4,"survey":true,"hypothesis":"near cupboard","status":"provisional"},
+    {"family":"tag36h11","id":5,"survey":true,"surface":"W0","status":"confirmed"},
+    {"family":"tag36h11","id":6,"survey":true,"hypothesis":"far cupboard","status":"provisional"},
+    {"family":"tag36h11","id":7,"surface":"tv_face","u_m":0.318,"v_m":-0.435,"standoff_m":-0.016,"size_m":0.15126,"attachment":"tv_sheet","original_corners":true,"status":"confirmed"},
+    {"family":"tag36h11","id":8,"survey":true,"surface":"W0","status":"confirmed"},
+    {"family":"tag36h11","id":9,"survey":true,"surface":"W0","status":"confirmed"}
+  ]
+}

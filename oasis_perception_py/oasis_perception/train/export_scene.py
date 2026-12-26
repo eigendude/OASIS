@@ -14,26 +14,36 @@ from __future__ import annotations
 
 import argparse
 import json
+from hashlib import sha256
 from pathlib import Path
 
 import cv2 as cv
 import numpy as np
+from oasis_perception.spatial import Spec
 
+from .coordinates import BASE_FRAME
+from .coordinates import DATUM
+from .coordinates import TRACK_18
+from .coordinates import calibration
+from .coordinates import rotate_covariance
+from .landmarks import Layout
+from .landmarks import desks
+from .landmarks import original
+from .landmarks import resolve
+from .landmarks import station_board
 from .model import Face
 from .model import boxcar
-from .registration import transform
-from .track import BASE_FRAME
 from .track import Track
 
 
 def hallway_landmarks(
-    config: Path, track: Track, tags: np.ndarray
+    config: Path, track: Track, tags: np.ndarray, indices: dict[int, int]
 ) -> tuple[np.ndarray, np.ndarray]:
     """Tie rectified AprilTag rays to the extrinsic fitted to the rails, in mm."""
     reference: dict[str, list] = json.loads(
         (config / "hallway_corners.json").read_text()
     )
-    ids: list[int] = [int(key) for key in reference]
+    ids: list[int] = [indices[int(key)] for key in reference]
     pixels: np.ndarray = np.asarray(list(reference.values())).reshape(-1, 2)
     k: np.ndarray = track.k
     ok, r, t = cv.solvePnP(tags[ids].reshape(-1, 3), pixels, k, None)
@@ -45,8 +55,8 @@ def hallway_landmarks(
     rays: np.ndarray = np.c_[pixels, np.ones(len(pixels))] @ np.linalg.inv(k).T
     xyz[ids] = rays.reshape(-1, 4, 3) * xyz[ids, :, 2:]
     # The rail bundle adjusted the Hallway transform independently. Keep
-    # that registration and express the camera-specific landmarks in J1_base.
-    world: np.ndarray = track.world @ np.linalg.inv(track.hallway)
+    # that registration and express the camera-specific landmarks in T0.
+    world: np.ndarray = np.linalg.inv(track.hallway)
     optical: np.ndarray = np.eye(4)
     optical[:3, :3] = cv.Rodrigues(r)[0]
     optical[:3, 3] = t.ravel()
@@ -60,7 +70,7 @@ def export(config: Path, surveys: Path, target: Path) -> None:
     registration: Path = surveys / "boxcar-20261218/registration.json"
     covariance: Path = surveys / "track-survey-20261218/covariance.npz"
     tag_data: dict = json.loads(tags.read_text())["gaussian"]
-    assert tag_data["id_order"][:10] == [str(i) for i in range(10)]
+    config_data: Spec = json.loads((config / "room.json").read_text())
     reg: dict = json.loads(registration.read_text())
     # Station observes the print directly. Its side-view rail fit and the
     # room tag bundle have independent registration errors.
@@ -71,25 +81,44 @@ def export(config: Path, surveys: Path, target: Path) -> None:
     board[:3, 3] *= 0.001
     track: Track = Track(config / "track.npz")
     fixed: np.ndarray = track.from_survey @ np.array(reg["board_to_world"])
-    # The board survey gives all ten print errors, including correlations.
-    # The landmark publisher adds the common rail alignment exactly once.
-    jac: np.ndarray = np.kron(np.eye(10), fixed[:3, :3])
-    centers: np.ndarray = (
-        jac @ np.array(tag_data["board_covariance_mm2"])[:30, :30] @ jac.T
-    )
     faces: list[Face] = boxcar()
     fs: cv.FileStorage = cv.FileStorage(str(target), cv.FILE_STORAGE_WRITE)
     if not fs.isOpened():
         raise OSError(target)
     try:
-        with np.load(config / "boxcar.npz") as rig, np.load(covariance) as cov:
+        rig: dict[str, np.ndarray] = calibration(
+            config / "boxcar.npz", "boxcar", track.from_survey
+        )
+        source_track: Path = covariance.with_name("track.npz")
+        if sha256(source_track.read_bytes()).hexdigest() != TRACK_18:
+            raise ValueError("Expected December 18 covariance registration")
+        with np.load(source_track) as archive, np.load(covariance) as cov:
+            # Cross-joint blocks belong to the pre-refinement registration.
+            # Undo its axes and check all 79 marginals against the refined fit.
+            joint_cov: np.ndarray = rotate_covariance(
+                cov["world"], archive["world"][:3, :3].T
+            )
+            blocks: np.ndarray = np.stack(
+                [joint_cov[i : i + 3, i : i + 3] for i in range(0, 237, 3)]
+            )
+            if not np.allclose(blocks, track.covariance, atol=1e-8, rtol=1e-10):
+                raise ValueError("Inconsistent joint covariance")
+            fs.write("format", "oasis.train/2")
+            fs.write("joint_origin", "underside")
+            fs.write("contact_residual", track.contact_residual * 0.001)
+            fs.write("contact_covariance", joint_cov * 1e-6)
             fs.write("frame", BASE_FRAME)
-            fs.write("survey_axes", track.from_survey[:3, :3])
+            fs.write("datum", DATUM)
             fs.write(
                 "rails",
-                np.c_[track.along * 0.001, track.joints * 0.001, track.slope],
+                np.c_[
+                    track.along * 0.001,
+                    track.joints * 0.001,
+                    track.plan_derivative,
+                    track.bank,
+                    track.turn,
+                ],
             )
-            fs.write("world_cov", track.covariance.reshape(-1, 9) * 1e-6)
             fs.write(
                 "local_cov",
                 np.stack(
@@ -97,29 +126,53 @@ def export(config: Path, surveys: Path, target: Path) -> None:
                 ).reshape(-1, 9)
                 * 1e-6,
             )
-            for name, pose in (("world", track.world), ("hallway", track.hallway)):
+            for name, pose in (
+                ("from_print", track.from_survey),
+                ("hallway", track.hallway),
+            ):
                 metric: np.ndarray = pose.copy()
                 metric[:3, 3] *= 0.001
                 fs.write(name, metric)
             fs.write("station_k", rig["station_k"])
             fs.write("station_d", rig["station_d"].reshape(1, 5))
             # Preserve Station's measured side-view geometry after the rail fit
-            station: np.ndarray = track.world @ np.linalg.inv(rig["station"])
+            station: np.ndarray = np.linalg.inv(rig["station"])
             station[:3, 3] *= 0.001
             fs.write("station", station)
             fs.write("station_from_board", board)
             fs.write("hallway_k", track.k)
-            landmarks, alignment = hallway_landmarks(config, track, rig["world_tags"])
-            fs.write("hallway_tags", landmarks * 0.001)
-            hallway_board: np.ndarray = alignment @ np.array(reg["board_to_world"])
+            observed: Layout = original(rig)
+            indices: dict[int, int] = {
+                e["id"]: i for i, e in enumerate(observed.records)
+            }
+            rows: list[int] = [
+                3 * tag_data["id_order"].index(str(t)) + j
+                for t in indices
+                for j in range(3)
+            ]
+            observed.covariance = (
+                rotate_covariance(
+                    np.array(tag_data["board_covariance_mm2"])[np.ix_(rows, rows)],
+                    fixed[:3, :3],
+                )
+                * 1e-6
+            )
+            landmarks, alignment = hallway_landmarks(
+                config, track, rig["optical_tags"], indices
+            )
+            observed.hallway = landmarks.reshape(-1, 4, 3) * 0.001
+            resolve(config_data, observed).write(fs)
+            hallway_board: np.ndarray = alignment @ fixed
             hallway_board[:3, 3] *= 0.001
             fs.write("hallway_board", hallway_board)
             fs.write("falcon_k", np.array(reg["rectified_falcon_intrinsics"]))
-            corners: np.ndarray = transform(track.from_survey, rig["world_tags"])
-            fs.write("tags", corners.reshape(-1, 3) * 0.001)
-            fs.write("tag_cov", centers * 1e-6)
         fixed[:3, 3] *= 0.001
-        fs.write("board", fixed)
+        fs.write("optical_board", fixed)
+        mount_pose = station_board(config_data, fixed)
+        fs.write("board", mount_pose.matrix)
+        fs.write("board_cov", mount_pose.covariance)
+        fs.write("survey_board", int(config_data["checkerboard"].get("survey", False)))
+        fs.write("desks", desks(config_data))
         fs.write("vertices", np.vstack([pts for pts, _ in faces]) * 0.001)
         fs.write(
             "faces", np.array([[len(pts), *color] for pts, color in faces], np.int32)
