@@ -118,14 +118,14 @@ DepthMesh::DepthMesh(const std::string& path)
 }
 
 void DepthMesh::Rasterize(cv::Mat& nearest,
-                          const cv::Affine3d& fromJ1,
+                          const cv::Affine3d& fromT0,
                           const Lens& lens,
                           std::span<const cv::Affine3d> poses) const
 {
   std::vector<cv::Vec3f> projected(m_vertices.size());
   for (const auto& pose : poses)
   {
-    const auto camera = fromJ1 * pose;
+    const auto camera = fromT0 * pose;
     for (size_t i = 0; i < m_vertices.size(); ++i)
     {
       const auto p = camera * m_vertices[i];
@@ -149,7 +149,7 @@ void DepthMesh::Rasterize(cv::Mat& nearest,
 }
 
 cv::Mat DepthMesh::Draw(cv::Mat& image,
-                        const cv::Affine3d& fromJ1,
+                        const cv::Affine3d& fromT0,
                         const Lens& lens,
                         std::span<const cv::Affine3d> poses,
                         const cv::Mat& depthMm,
@@ -159,7 +159,7 @@ cv::Mat DepthMesh::Draw(cv::Mat& image,
   const auto& colors = Palette();
   const bool registered = depthMm.type() == CV_16U && depthMm.size() == image.size();
   cv::Mat nearest = cv::Mat::zeros(image.size(), CV_32F);
-  Rasterize(nearest, fromJ1, lens, poses);
+  Rasterize(nearest, fromT0, lens, poses);
 
   // Compare the original Kinect pixel once against the closest surface
   // across all instances. Black is a missing return, even with metric data.

@@ -15,7 +15,7 @@
 
 namespace OASIS::TRAIN
 {
-// Version two uses ROS ns throughout. Decimal doubles round-trip exactly.
+// Version three uses T0 and ROS ns throughout. Decimal doubles round-trip exactly.
 inline void TraceState(std::ostream& out, const std::optional<State>& state)
 {
   if (!state)
@@ -58,6 +58,7 @@ inline std::string TraceLens(const Scene& scene,
     out << ' ' << v;
   for (double v : lens.covariance.val)
     out << ' ' << v;
+  out << " T0";
   return out.str();
 }
 

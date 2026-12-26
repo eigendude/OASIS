@@ -139,7 +139,7 @@ indications alongside the last observed firmware count.
 
 The installed Mac console starts a separate, optional ROS listener during
 resident monitoring. It reads the existing boxcar track, optical status
-and retained reliable survey from the tracker in `J1_base`. It never subscribes to images, issues commands
+and retained reliable survey from the tracker in `T0`. It never subscribes to images, issues commands
 or participates in admission, renewal, protection or release. The staged
 listener uses the checkout's OASIS environment. To select another installed
 ROS overlay, set `OASIS_TRAIN_ROS_SETUP` to its absolute setup.bash path

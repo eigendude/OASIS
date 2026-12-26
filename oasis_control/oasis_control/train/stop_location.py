@@ -80,8 +80,7 @@ class StopHistory:
             self.joints = joints
 
     def receive_survey(self, frame: str, distances: tuple[float, ...]) -> None:
-        # RailSurvey and TrackSurvey use the J1 base frame since 03a39290b
-        if frame == "J1_base":
+        if frame == "T0":
             self.survey(distances)
 
     def current(self, start: int, now: int) -> dict[str, Any]:

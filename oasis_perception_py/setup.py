@@ -70,6 +70,7 @@ setuptools.setup(
                 "config/falcon_battery_gauge.npz",
                 "config/boxcar.npz",
                 "config/track.npz",
+                "config/room.json",
             ],
         ),
         # Systemd services

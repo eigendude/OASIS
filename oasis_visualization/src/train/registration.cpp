@@ -63,7 +63,7 @@ FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const c
   double worst = 0.;
   for (size_t id = 0; id < observations.size(); ++id)
   {
-    if (id == TV_TAG || !observations[id])
+    if (!scene.prints.at(id).reference || !observations[id])
       continue;
     const auto& quad = *observations[id];
     if (!InFrame(quad))
@@ -71,7 +71,7 @@ FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const c
     double peak = 0.;
     for (size_t j = 0; j < quad.size(); ++j)
     {
-      const cv::Point3d world(cv::Vec3d(scene.tags.ptr<double>(4 * id + j)));
+      const cv::Point3d world(cv::Vec3d(scene.opticalTags.ptr<double>(4 * id + j)));
       const double error = Error(pose, scene.falconK, world, quad[j]);
       if (!std::isfinite(error))
         return {ProjectionSupport::Conflict};
@@ -87,9 +87,9 @@ FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const c
     }
     ++agreeing;
     worst = std::max(worst, peak);
-    // Require the same one-eighth-frame baseline as the J1 camera fit
+    // Require the same one-eighth-frame baseline as the T0 camera fit
     for (size_t j = 0; j < id; ++j)
-      if (j != TV_TAG && j != outlier && observations[j])
+      if (scene.prints[j].reference && j != outlier && observations[j])
         baseline |= cv::norm(quad.front() - observations[j]->front()) >= 240.;
   }
   // As in the observer's retry, only three or more complete prints
@@ -105,7 +105,7 @@ bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::
   int conflicts = 0;
   for (size_t id = 0; id < observations.size(); ++id)
   {
-    if (id == TV_TAG || !observations[id] || !InFrame(*observations[id]))
+    if (!scene.prints.at(id).reference || !observations[id] || !InFrame(*observations[id]))
       continue;
     bool agrees = true;
     for (size_t j = 0; j < 4; ++j)
@@ -131,7 +131,7 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
   std::vector<cv::Point2d> uv;
   for (size_t id = 0; id < observations.size(); ++id)
   {
-    if (id == TV_TAG || !observations[id])
+    if (!scene.prints.at(id).reference || !observations[id])
       continue;
     const auto& quad = *observations[id];
     if (!InFrame(quad))

@@ -140,7 +140,7 @@ public:
     // Allow the slower hallway pose to arrive before sampling depth
     const auto depth = m_ranges.Nearest(now - duration_cast<nanoseconds>(125ms).count(), 100ms);
     const auto falcon = m_falcon.Nearest(now, history);
-    if (!ValidDepth(depth) || !falcon || falcon->header.frame_id != "J1" ||
+    if (!ValidDepth(depth) || !falcon || falcon->header.frame_id != BASE_FRAME ||
         Clock::now() - m_idle > 1s)
     {
       m_motion = {};
@@ -149,7 +149,7 @@ public:
     const auto stamp = Stamp(*depth);
     const auto eye = m_hallway.Nearest(stamp, 75ms);
     std::optional<cv::Vec2d> shift;
-    if (eye && eye->header.frame_id == "J1")
+    if (eye && eye->header.frame_id == BASE_FRAME)
       shift = BezelShift(panel, Millimetres(*depth), scene.hallwayK, Transform(eye->pose));
     return m_motion.Update(nanoseconds(stamp), shift) ? shift : std::nullopt;
   }
@@ -210,7 +210,7 @@ std::optional<DisplayFix> Measure(const Scene& scene,
       nextPulse = Clock::now() + 200ms;
     }
     const auto pose = falcon.LatestMatch(frames, tried);
-    if (!pose || pose->header.frame_id != "J1")
+    if (!pose || pose->header.frame_id != BASE_FRAME)
       continue;
     const auto t = Stamp(*pose);
     // Do not consume stale queued observations after a detector stall
@@ -225,7 +225,7 @@ std::optional<DisplayFix> Measure(const Scene& scene,
     if (!color || color->header.frame_id != "camera_link" || !ValidDepth(depth))
       continue;
     auto eye = hallway.Nearest(Stamp(*depth), 75ms);
-    if (!eye || eye->header.frame_id != "J1")
+    if (!eye || eye->header.frame_id != BASE_FRAME)
       continue;
     tried = t;
     if (color->data.empty())
@@ -243,11 +243,11 @@ std::optional<DisplayFix> Measure(const Scene& scene,
     // Require independent fits within 4 cm and three degrees before saving
     if (previous)
     {
-      const auto change = previous->inJ1.inv() * fix->inJ1;
+      const auto change = previous->inT0.inv() * fix->inT0;
       if (cv::norm(change.translation()) < .04 && cv::norm(change.rvec()) < CV_PI / 60)
       {
         location.header = pose->header;
-        location.pose = Distribution(fix->inJ1, cv::Matx33d::zeros(), 0.).pose;
+        location.pose = Distribution(fix->inT0, cv::Matx33d::zeros(), 0.).pose;
         return fix;
       }
     }
@@ -268,19 +268,23 @@ public:
     if (!m_file.is_absolute())
       throw std::invalid_argument("Supply an absolute TV state_file");
     m_map = create_publisher<Location>("/oasis/world/tv", OASIS::LOCALIZATION::MapQuality());
-    std::ifstream saved(m_file);
-    Location location;
-    auto& p = location.pose.position;
-    auto& q = location.pose.orientation;
-    int64_t stamp;
-    if (saved >> stamp >> p.x >> p.y >> p.z >> q.x >> q.y >> q.z >> q.w && stamp > 0 &&
-        std::abs(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1.) < 1e-6)
+    const std::filesystem::path legacy = declare_parameter<std::string>("legacy_j1_file", "");
+    if (!legacy.empty() && (!legacy.is_absolute() || legacy == m_file))
+      throw std::invalid_argument("Expected a separate, absolute legacy J1 TV path");
+    const bool migrate = !std::filesystem::exists(m_file) && !legacy.empty();
+    const auto& source = migrate ? legacy : m_file;
+    if (std::filesystem::exists(source))
     {
-      location.header.stamp = rclcpp::Time(stamp);
-      location.header.frame_id = "J1";
-      m_panel = OASIS::LOCALIZATION::ReadPose(location.pose);
-      if (m_panel)
-        m_map->publish(location);
+      std::ifstream saved(source);
+      const auto value = ReadDisplay(saved, migrate);
+      Location location;
+      location.header.stamp = rclcpp::Time(value.stamp);
+      location.header.frame_id = BASE_FRAME;
+      m_panel = value.panel;
+      location.pose = Distribution(value.panel, cv::Matx33d::zeros(), 0.).pose;
+      if (migrate)
+        RCLCPP_INFO(get_logger(), "Restored legacy J1 TV pose in T0, preserving original file");
+      m_map->publish(location);
     }
     m_grid = create_publisher<Grid>("/oasis/oceanplatform/tv_calibration", 1);
     m_locate =
@@ -303,7 +307,7 @@ private:
     if (!shift)
       return;
 
-    RCLCPP_INFO(get_logger(), "Settled TV edge shift in J1 (%.1f, %.1f) mm, requesting grid",
+    RCLCPP_INFO(get_logger(), "Settled TV edge shift in T0 (%.1f, %.1f) mm, requesting grid",
                 (*shift)[0] * 1000, (*shift)[1] * 1000);
     Trigger::Response result;
     Locate(result, true);
@@ -333,20 +337,17 @@ private:
 
   void Save(const Location& update, const DisplayFix& fix, Trigger::Response& reply)
   {
-    const auto& xyz = update.pose.position;
-    const auto& rot = update.pose.orientation;
     const auto tmp = m_file.string() + ".new";
     std::ofstream out(tmp);
     out.exceptions(std::ios::badbit | std::ios::failbit);
-    out << std::setprecision(17) << Stamp(update) << ' ' << xyz.x << ' ' << xyz.y << ' ' << xyz.z
-        << ' ' << rot.x << ' ' << rot.y << ' ' << rot.z << ' ' << rot.w << '\n';
+    WriteDisplay(out, {Stamp(update), fix.inT0});
     out.close();
     std::filesystem::rename(tmp, m_file);
-    m_panel = fix.inJ1;
+    m_panel = fix.inT0;
     m_map->publish(update);
     std::ostringstream result;
-    result << "J1 centre " << fix.inJ1.translation() << " m, right axis "
-           << fix.inJ1.rotation().col(0).t() << ", " << fix.rms
+    result << "T0 centre " << fix.inT0.translation() << " m, right axis "
+           << fix.inT0.rotation().col(0).t() << ", " << fix.rms
            << " px Falcon RMS before correction, " << fix.samples << " side returns, shift "
            << fix.shift * 1000 << " mm in panel axes, front edge median residual "
            << fix.edge * 1000 << " mm";

@@ -76,6 +76,7 @@ install(TARGETS train_tracker_component LIBRARY DESTINATION lib)
 
 add_library(world_camera_component SHARED
   src/nodes/landmark_map.cpp
+  src/nodes/tag_join.cpp
   src/nodes/world_camera.cpp
 )
 target_link_libraries(world_camera_component PRIVATE
@@ -84,6 +85,7 @@ target_link_libraries(world_camera_component PRIVATE
 )
 rclcpp_components_register_nodes(world_camera_component
   "oasis_visualization::LandmarkMap"
+  "oasis_visualization::TagJoin"
   "oasis_visualization::WorldCamera"
 )
 install(TARGETS world_camera_component LIBRARY DESTINATION lib)

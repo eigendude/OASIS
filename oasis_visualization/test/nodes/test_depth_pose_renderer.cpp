@@ -222,7 +222,7 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   auto poses = m_camera->create_publisher<Stamped>("optical_pose", 5);
   Stamped camera;
   camera.header.frame_id = OASIS::TRAIN::BASE_FRAME;
-  camera.pose = Distribution(survey.world * survey.hallway.inv(), cv::Matx33d::eye() * .003, .025);
+  camera.pose = Distribution(survey.hallway.inv(), cv::Matx33d::eye() * .003, .025);
   bool valid = true, car = false, late = false;
   auto service = m_camera->create_service<Query>(
       "scene_at",
@@ -235,7 +235,7 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
         reply->hallway_valid = valid;
         reply->hallway = camera.pose;
         reply->boxcar_valid = car;
-        reply->boxcar = Distribution(survey.world * survey.Pose(.7), cv::Matx33d::zeros(), 0);
+        reply->boxcar = Distribution(survey.Pose(.7), cv::Matx33d::zeros(), 0);
       });
   Connect();
   ASSERT_TRUE(SpinUntil([&] { return desks->get_subscription_count() == 1; }));
@@ -369,12 +369,12 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
                extra->get_subscription_count() && rawPoses->get_publisher_count();
       }));
 
-  const auto board = survey.world.inv() * survey.station * survey.stationFromBoard;
+  const auto board = survey.station * survey.stationFromBoard;
   Stamped map;
-  map.header.frame_id = "J1";
-  map.pose = Message({cv::Affine3d::Identity(), Cov::zeros()});
+  map.header.frame_id = "T0";
+  map.pose = Message({survey.Joint(1), Cov::zeros()});
   origins->publish(map);
-  map.pose = Message({board, Cov::eye() * .0001});
+  map.pose = Message({survey.board, Cov::eye() * .0001});
   boards->publish(map);
   m_executor.spin_all(1s);
 
@@ -471,9 +471,9 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
         if (wrongStamp)
           ++reply->header.stamp.nanosec;
         reply->boxcar_valid = valid;
-        reply->boxcar_j1.pose.position.x = 1.6;
-        reply->boxcar_j1.pose.position.y = .2;
-        reply->boxcar_j1.pose.orientation.w = 1;
+        reply->boxcar.pose.position.x = 1.6;
+        reply->boxcar.pose.position.y = .2;
+        reply->boxcar.pose.orientation.w = 1;
       });
   m_output = m_camera->create_subscription<Image>(
       "train_image", 1, [this](Image::ConstSharedPtr image) { m_rendered = std::move(image); });
@@ -518,7 +518,7 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
     info->publish(k);
     Camera camera;
     camera.header = header;
-    camera.header.frame_id = "J1";
+    camera.header.frame_id = "T0";
     camera.header.stamp.nanosec += offset;
     camera.pose.pose.position.x = 1.6;
     camera.pose.pose.position.y = .2;
@@ -551,7 +551,7 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
   EXPECT_EQ(changed(), 0);
 
   Camera snapshot;
-  snapshot.header.frame_id = "J1";
+  snapshot.header.frame_id = "T0";
   snapshot.pose = OASIS::TRAIN::Distribution(cv::Affine3d(cv::Vec3d{}, cv::Vec3d(1.6, .2, 0)),
                                              cv::Matx33d::eye() * .0004, .006);
   auto send = [&](unsigned ms)

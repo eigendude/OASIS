@@ -83,8 +83,8 @@ struct PoseProjection
   const cv::Mat& depth; // Kinect optical millimetres on the rectified grid
   const cv::Matx33f& rays; // Source pixel to destination ray
   cv::Vec3f offset; // Destination projection of the source origin
-  const cv::Matx33f& world; // Source pixel to J1 ray
-  float eyeY; // Source optical center in J1 metres
+  const cv::Matx33f& world; // Source pixel to T0 ray
+  float eyeY; // Source optical center in T0 metres
   float zScale; // Image width divided by the source focal length
   float fallback; // Optical metres to the desk center when depth is missing
 
@@ -180,10 +180,10 @@ struct PoseProjection
 };
 } // namespace
 
-HallwayOrbit::HallwayOrbit(const cv::Affine3d& fromJ1,
+HallwayOrbit::HallwayOrbit(const cv::Affine3d& fromT0,
                            std::span<const cv::Affine3d, 3> desks,
                            const Lens& lens)
-  : m_home(fromJ1), m_lens(lens)
+  : m_home(fromT0), m_lens(lens)
 {
   std::copy(desks.begin(), desks.end(), m_desks.begin());
   for (const auto& desk : m_desks)
@@ -273,9 +273,9 @@ Lens HallwayOrbit::LensAt(double elapsed) const
 void HallwayOrbit::Render(cv::Mat& image,
                           const cv::Mat& depthMm,
                           const HudDepth& paint,
-                          const cv::Affine3d& fromJ1,
+                          const cv::Affine3d& fromT0,
                           double elapsed,
-                          const cv::Affine3d& boardInJ1,
+                          const cv::Affine3d& boardInT0,
                           std::span<const POSE::Person> people,
                           const Display& display,
                           std::span<const TagCorners> tags,
@@ -287,17 +287,17 @@ void HallwayOrbit::Render(cv::Mat& image,
     return;
   const auto view = View(elapsed, focus);
   const auto lens = LensAt(elapsed);
-  const auto j1 = fromJ1.inv();
-  const bool showWall = (view * boardInJ1).inv().translation()[2] > 0;
+  const auto toWorld = fromT0.inv();
+  const bool showWall = (view * boardInT0).inv().translation()[2] > 0;
 
   // Map a source pixel ray directly to homogeneous destination pixels.
   // The third component remains optical Z in metres.
-  const auto toView = view * j1;
+  const auto toView = view * toWorld;
   const cv::Matx33f rays = lens.k * toView.rotation() * m_lens.k.inv();
   const cv::Vec3f offset = lens.k * toView.translation();
   const cv::Vec3f step(rays(0, 0), rays(1, 0), rays(2, 0));
-  const cv::Matx33f world = j1.rotation() * m_lens.k.inv();
-  const float eyeY = j1.translation()[1];
+  const cv::Matx33f world = toWorld.rotation() * m_lens.k.inv();
+  const float eyeY = toWorld.translation()[1];
   const float scale = lens.k(0, 0) / m_lens.k(0, 0);
   m_nearest.assign(image.total(), 0);
 
@@ -423,7 +423,7 @@ void HallwayOrbit::Render(cv::Mat& image,
                             world,
                             eyeY,
                             static_cast<float>(image.cols / m_lens.k(0, 0)),
-                            static_cast<float>((fromJ1 * m_center)[2])};
+                            static_cast<float>((fromT0 * m_center)[2])};
   for (const auto& person : people)
     pose.Draw(image, person);
 }

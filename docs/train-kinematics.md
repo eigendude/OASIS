@@ -46,7 +46,13 @@ cannot establish complete membership. Match by camera, channel and ns,
 not file adjacency. All internal optical distances are mm, velocities
 mm/s, timestamps integer ns, offsets pixels. ROS payloads retain SI units.
 
-| Schema 1 event | Fields and interpretation |
+Schema 3 declares T0. Schema 2 used J1_base and schema 1 used the
+original print survey for global poses. The fixed Station lens in those
+two historical editions used the level J1 contact grid. Match the
+calibration hashes and [convert at ingestion](coordinate-migration.md)
+before comparing spatial fields. Retain the raw source beside the replay.
+
+| Observer event | Fields and interpretation |
 |---|---|
 | calibration | SHA-256 of both configuration archives and fixed Station transform. Unknown mapping error stays null. |
 | receipt, settings | Frame ID, channel, header ns, DDS publication and receipt, host dispatch, encoding and size or original metadata. Settings require delivery of matching driver diagnostics. |

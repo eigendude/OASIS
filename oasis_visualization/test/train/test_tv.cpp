@@ -9,6 +9,7 @@
 #include "train/tv.hpp"
 
 #include <bit>
+#include <sstream>
 
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
@@ -16,6 +17,23 @@
 using namespace OASIS::TRAIN;
 namespace
 {
+TEST(Display, LegacyStateNeedsAnExplicitSourceAndConvertsOnce)
+{
+  const std::string record = "1797657163053068069 2.64892 .32907 .87481 0 0 .6 .8";
+  std::istringstream old(record), ambiguous(record), extra(record + " 12");
+  EXPECT_THROW(ReadDisplay(ambiguous, false), std::invalid_argument);
+  EXPECT_THROW(ReadDisplay(extra, true), std::invalid_argument);
+  const auto value = ReadDisplay(old, true);
+  EXPECT_LT(cv::norm(value.panel.translation() - cv::Vec3d(2.77692, .50907, .89401)), 1e-12);
+  std::stringstream saved;
+  WriteDisplay(saved, value);
+  const auto restored = ReadDisplay(saved, false);
+  EXPECT_EQ(restored.stamp, 1797657163053068069LL);
+  EXPECT_LT(cv::norm(restored.panel.matrix - value.panel.matrix), 1e-12);
+  std::istringstream wrong("oasis.tv/2 J1_base " + record);
+  EXPECT_THROW(ReadDisplay(wrong, false), std::invalid_argument);
+}
+
 TEST(Display, BothSidesReadLeftToRightWithForeground)
 {
   cv::Mat frame(240, 320, CV_8UC3, cv::Scalar::all(0));
@@ -87,7 +105,7 @@ TEST(Display, NeedsBothGridAndVerticalDepthSupport)
   const auto fix = LocateDisplay(falcon, k, eye, depth, lens, side);
   ASSERT_TRUE(fix);
   EXPECT_LT(fix->rms, .5);
-  const auto corrected = panel.inv() * fix->inJ1;
+  const auto corrected = panel.inv() * fix->inT0;
   EXPECT_NEAR(corrected.translation()[0], -.020, .002);
   EXPECT_NEAR(corrected.translation()[2], .0392, .002);
   EXPECT_NEAR(corrected.rotation()(2, 1), .020, .003);

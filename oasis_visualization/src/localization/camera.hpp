@@ -30,10 +30,10 @@ inline Cov Axes(const cv::Matx33d& rotation)
   return out;
 }
 
-// Centre and fixed-axis orientation in J1. Covariance follows ROS ordering.
+// Centre and fixed-axis orientation in T0. Covariance follows ROS ordering.
 struct Estimate
 {
-  cv::Affine3d pose; // J1 from object, metres
+  cv::Affine3d pose; // T0 from object, metres
   Cov covariance{}; // Total XYZ, rotation XYZ, metres and radians
   // Columns of a shared square root, included in covariance. Matching
   // columns across estimates refer to the same survey perturbation.
@@ -49,8 +49,8 @@ struct Print
   // Independent landmark error plus optional shared survey modes. Each
   // mode is already transported to the print centre. All prints use the
   // same column order. A print with no shared contribution may omit it.
-  Estimate landmark; // J1 centre and covariance excluding shared origin error
-  std::vector<cv::Point3d> xyz; // Surveyed corners in J1, metres
+  Estimate landmark; // T0 centre and covariance excluding shared origin error
+  std::vector<cv::Point3d> xyz; // Surveyed corners in T0, metres
   std::vector<cv::Point2d> uv; // Corresponding pixel centres, OpenCV convention
 };
 
@@ -68,7 +68,7 @@ std::optional<Estimate> DeskTags(const std::vector<Print>& prints,
 // One accepted Station exposure
 struct StationFit
 {
-  Estimate camera; // Optical pose in J1 from this exposure alone
+  Estimate camera; // Optical pose in T0 from this exposure alone
   Print support; // Actual inlier pixels paired with mapped corners
   bool full; // True for a complete detection with absolute grid indexing
 };
@@ -86,7 +86,7 @@ private:
 };
 
 // Full 8 by 6 detection, row-major in either OpenCV orientation. The
-// surveyed board supplies J1 coordinates, never a camera position prior.
+// surveyed board supplies T0 coordinates, never a camera position prior.
 std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
                                       const cv::Matx33d& k,
                                       const cv::Mat& distortion,
@@ -114,7 +114,7 @@ std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
                                            const cv::Mat& distortion,
                                            const Estimate& board);
 
-// Least-squares slope over recent exposures, expressed in J1
+// Least-squares slope over recent exposures, expressed in T0
 struct Motion
 {
   Vector rate{}; // Linear m/s then angular rad/s, XYZ

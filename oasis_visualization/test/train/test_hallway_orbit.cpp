@@ -66,11 +66,32 @@ protected:
   const Scene scene{SurveyPath()};
   const DeskPoses desks = *ReadDesks(DeskLandmarks(DESK_SURVEY));
   const Lens lens{scene.hallwayK};
-  const cv::Affine3d wall = scene.world.inv() * scene.hallwayBoard;
+  const cv::Affine3d wall = scene.hallwayBoard;
   cv::Mat source = cv::Mat::zeros(1080, 1920, CV_8UC3);
   cv::Mat depth = cv::Mat::zeros(source.size(), CV_16U);
   HudDepth paint{source.size()};
 };
+
+TEST_F(OrbitTest, WorldTranslationPreservesTheOrbitAndTrainFraming)
+{
+  const auto shift = FromLegacyJ1();
+  auto oldDesks = desks;
+  for (auto& desk : oldDesks)
+    desk = shift.inv() * desk;
+  const HallwayOrbit old(scene.hallway * shift, oldDesks, lens);
+  const HallwayOrbit current(scene.hallway, desks, lens);
+  for (int i = 0; i <= 480; ++i)
+  {
+    const double t = i / 30.;
+    const auto target = scene.Pose(scene.Length() * i / 480.) * cv::Vec3d(.079, 0, .08);
+    const auto near = scene.Pose(.128) * cv::Vec3d(.079, 0, .08);
+    const OrbitFocus focus{target, near, .85};
+    const OrbitFocus prior{shift.inv() * target, shift.inv() * near, .85};
+    EXPECT_LT(cv::norm((current.View(t) * shift).matrix - old.View(t).matrix), 1e-12);
+    EXPECT_LT(cv::norm((current.View(t, focus) * shift).matrix - old.View(t, prior).matrix), 1e-12);
+    EXPECT_EQ(current.LensAt(t).k, old.LensAt(t).k);
+  }
+}
 
 TEST_F(OrbitTest, FullTurnAboutAllThreeCentersFromTheRegisteredCamera)
 {
@@ -237,8 +258,8 @@ TEST_F(OrbitTest, RimStaysWithinFourScreenPixelsOfTheRotatedCar)
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
-  reply.boxcar = Distribution(scene.world * scene.Pose(.7), cv::Matx33d::zeros(), 0);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.boxcar = Distribution(scene.Pose(.7), cv::Matx33d::zeros(), 0);
   Overlay renderer(Overlay::View::Hallway);
   const cv::Scalar turquoise(208, 224, 64);
   const auto brush = cv::getStructuringElement(cv::MORPH_ELLIPSE, {9, 9});
@@ -270,9 +291,9 @@ TEST_F(OrbitTest, ReprojectsTheCurrentTrainAtTheSameOrbitAngle)
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0);
   reply.boxcar_valid = true;
-  reply.boxcar = Distribution(scene.world * scene.Pose(.7), cv::Matx33d::zeros(), 0);
+  reply.boxcar = Distribution(scene.Pose(.7), cv::Matx33d::zeros(), 0);
   Overlay renderer(Overlay::View::Hallway);
   const auto rim = [&](const cv::Mat& pixels, double time)
   {
@@ -296,7 +317,7 @@ TEST_F(OrbitTest, ReprojectsTheCurrentTrainAtTheSameOrbitAngle)
   EXPECT_GT(rim(image, 8.), 0);
   auto earlier = image.clone();
   image.setTo(0);
-  reply.boxcar = Distribution(scene.world * scene.Pose(1.4), cv::Matx33d::zeros(), 0);
+  reply.boxcar = Distribution(scene.Pose(1.4), cv::Matx33d::zeros(), 0);
   renderer.Draw(image, &reply, nullptr, 8.1, {}, depth, desks, {}, 8.);
   EXPECT_GT(rim(image, 8.), 0);
   EXPECT_GT(cv::norm(image, earlier, cv::NORM_INF), 0);
@@ -310,7 +331,7 @@ TEST_F(OrbitTest, PersonEnteringMidTurnMovesWithLiveDepthAndLeavesNoGhost)
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0);
   Overlay renderer(Overlay::View::Hallway);
   auto image = source.clone();
   renderer.Draw(image, &reply, nullptr, 0., {}, depth, desks, {}, 0.);
@@ -425,14 +446,14 @@ TEST_F(OrbitTest, ShowsEveryMappedTagWithoutDetectionsAndKeepsZeroReadableFromBe
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0);
   Overlay renderer(Overlay::View::Hallway);
   HallwayOrbit orbit(scene.hallway, desks, lens);
   for (double t : {0., 10.})
   {
     auto image = source.clone();
     renderer.Draw(image, &reply, nullptr, t, {}, depth, desks, {}, t);
-    const auto camera = orbit.View(t) * scene.world.inv();
+    const auto camera = orbit.View(t);
     for (int id = 0; id < 10; ++id)
     {
       // Only six lie inside the Kinect frame. All ten enter the virtual view.
@@ -466,12 +487,12 @@ TEST_F(OrbitTest, HangingPrintFollowsTheTvWithoutVideoAndLeavesNoSurveyGhost)
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0);
   Overlay renderer(Overlay::View::Hallway);
   const cv::Rect old(1042, 370, 15, 50), paper(1067, 370, 20, 50);
   // Panel measured after the swivel. The paper is visible from the back.
   const cv::Affine3d panel(cv::Vec3d(0.88255204, -1.69119329, -1.65844916),
-                           cv::Vec3d(2.64892, .32907, .87481));
+                           cv::Vec3d(2.77692, .50907, .89401));
   const auto draw = [&](const Display& display, double t)
   {
     cv::Mat image = source.clone();
@@ -516,18 +537,10 @@ TEST_F(OrbitTest, ReplacingAMappedPrintMovesItsCalibratedCornersWithoutADetectio
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0);
   Map map;
-  map.header.frame_id = "J1";
-  for (int id = 9; id >= 0; --id)
-  {
-    auto& entry = map.entries.emplace_back();
-    entry.family = "tag36h11";
-    entry.initialized = true;
-    entry.id = id;
-    entry.pose =
-        Distribution(scene.world.inv() * Transform(reply.tags[id]), cv::Matx33d::zeros(), 0);
-  }
+  map.header.frame_id = "T0";
+  map.entries.assign(reply.tags.rbegin(), reply.tags.rend());
   Overlay renderer(Overlay::View::Hallway);
   auto draw = [&]()
   {
@@ -563,8 +576,9 @@ TEST_F(OrbitTest, ReplacingAMappedPrintMovesItsCalibratedCornersWithoutADetectio
 TEST(OrbitTags, RearPayloadAndLabelMatchFrontAndRespectForeground)
 {
   const Lens k{cv::Matx33d(500, 0, 160, 0, 500, 120, 0, 0, 1)};
-  std::array<TagCorners, 1> tags{
-      {{{{-.16, .16, 2}, {.16, .16, 2}, {.16, -.16, 2}, {-.16, -.16, 2}}}}};
+  std::array<TagCorners, 1> tags;
+  tags[0].points = {{{-.16, .16, 2}, {.16, .16, 2}, {.16, -.16, 2}, {-.16, -.16, 2}}};
+  tags[0].info = {"tag36h11", 0, "", .32, true, true, false};
   std::vector<uint64_t> depth(320 * 240);
   const auto draw = [&]()
   {
@@ -574,7 +588,7 @@ TEST(OrbitTags, RearPayloadAndLabelMatchFrontAndRespectForeground)
   };
   const auto front = draw();
   EXPECT_GT(cv::norm(front, cv::NORM_INF), 200);
-  for (auto& point : tags[0])
+  for (auto& point : tags[0].points)
     point[0] *= -1;
   EXPECT_EQ(cv::norm(front, draw(), cv::NORM_INF), 0);
 
@@ -582,7 +596,7 @@ TEST(OrbitTags, RearPayloadAndLabelMatchFrontAndRespectForeground)
   std::fill(depth.begin(), depth.end(), uint64_t{std::bit_cast<uint32_t>(1.f)} << 32);
   EXPECT_EQ(cv::norm(draw(), cv::NORM_INF), 31);
   std::fill(depth.begin(), depth.end(), 0);
-  for (auto& point : tags[0])
+  for (auto& point : tags[0].points)
     point[0] += .74;
   // The right edge clips the print. The full inscription must still fit.
   const auto edge = draw();
@@ -598,9 +612,11 @@ TEST(OrbitTags, SeparatesCrowdedLabelsWithoutCoveringEitherPrint)
   const Lens k{cv::Matx33d(500, 0, 160, 0, 500, 120, 0, 0, 1)};
   // Two 40 pixel prints with 70 pixels between centres
   std::array<TagCorners, 2> tags;
-  tags[0] = {{{-.24, .08, 2}, {-.08, .08, 2}, {-.08, -.08, 2}, {-.24, -.08, 2}}};
+  tags[0].info = {"tag36h11", 0, "", .16, true, true, false};
+  tags[0].points = {{{-.24, .08, 2}, {-.08, .08, 2}, {-.08, -.08, 2}, {-.24, -.08, 2}}};
   tags[1] = tags[0];
-  for (auto& point : tags[1])
+  tags[1].info.id = 1;
+  for (auto& point : tags[1].points)
     point[0] += .28;
   cv::Mat image = cv::Mat::zeros(240, 320, CV_8UC3);
   std::vector<uint64_t> depth(image.total());
@@ -621,13 +637,13 @@ TEST_F(OrbitTest, BackRetainsTagsAndReturnsToUnmodifiedLiveRegistration)
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0);
   const auto original = reply.hallway;
   apriltag_msgs::msg::AprilTagDetectionArray tags;
   auto& tag = tags.detections.emplace_back();
   tag.id = 5;
   tag.family = "tag36h11";
-  const auto camera = scene.hallway * scene.world.inv();
+  const auto camera = scene.hallway;
   for (int j = 0; j < 4; ++j)
   {
     const auto uv = lens.Project(camera * cv::Vec3d(scene.hallwayTags.ptr<double>(4 * tag.id + j)));
@@ -650,7 +666,7 @@ TEST_F(OrbitTest, BackRetainsTagsAndReturnsToUnmodifiedLiveRegistration)
   EXPECT_GT(cv::norm(image, cv::NORM_INF), 100);
   auto changed = live.clone();
   reply.boxcar_valid = true;
-  reply.boxcar = Distribution(scene.world * scene.Pose(.7), cv::Matx33d::zeros(), 0);
+  reply.boxcar = Distribution(scene.Pose(.7), cv::Matx33d::zeros(), 0);
   renderer.Draw(changed, &reply, nullptr, 9., {}, depth, desks, {}, 8.);
   EXPECT_GT(cv::norm(image, changed, cv::NORM_INF), 0);
   reply.boxcar_valid = false;

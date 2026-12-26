@@ -107,7 +107,7 @@ TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
     auto& p = prints.emplace_back();
     for (int i = 0; i < 4; ++i)
     {
-      p.xyz.emplace_back(scene.world.inv() * cv::Vec3d(scene.tags.ptr<double>(4 * id + i)));
+      p.xyz.emplace_back(cv::Vec3d(scene.opticalTags.ptr<double>(4 * id + i)));
       p.uv.emplace_back(corners[i] - cv::Point2d(.5, .5));
     }
   };
@@ -154,7 +154,7 @@ TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
 TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
-  const auto board = s.world.inv() * s.station * s.stationFromBoard;
+  const auto board = s.station * s.stationFromBoard;
   const auto moved =
       cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * s.stationFromBoard;
   std::vector<cv::Point3f> local;
@@ -189,7 +189,7 @@ TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)
 TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
-  const auto board = s.world.inv() * s.station * s.stationFromBoard;
+  const auto board = s.station * s.stationFromBoard;
   const Estimate reference{board, Cov::eye() * .0001};
   cv::Mat image(480, 640, CV_8U, cv::Scalar(90));
   EXPECT_FALSE(Station(image, s.stationK, s.stationD, reference, s.stationFromBoard));
@@ -215,7 +215,7 @@ TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
 TEST(WorldCamera, StationAcquiresShiftedUpperGridOnlyWithTopMargin)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
-  const Estimate board{s.world.inv() * s.station * s.stationFromBoard, Cov::zeros()};
+  const Estimate board{s.station * s.stationFromBoard, Cov::zeros()};
   const cv::Affine3d moved(cv::Vec3d(-2.662, .099, .149), cv::Vec3d(.0284, -.0453, .3704));
   cv::Mat gray(480, 640, CV_8U, cv::Scalar(72));
   auto solve = [&] { return StationUpperGrid(gray, s.stationK, s.stationD, board); };
@@ -272,7 +272,7 @@ TEST(WorldCamera, EmptyRejectionCanOnlyRequestIndependentPixels)
 TEST(WorldCamera, HiddenOuterSquareStillSupportsPartialRegistration)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
-  const Estimate board{s.world.inv() * s.station * s.stationFromBoard, Cov::zeros()};
+  const Estimate board{s.station * s.stationFromBoard, Cov::zeros()};
   const cv::Affine3d moved(cv::Vec3d(-2.662, .099, .149), cv::Vec3d(.0284, -.0453, .3704));
   cv::Mat gray(480, 640, CV_8U, cv::Scalar(90));
   auto solve = [&] { return StationInnerGrid(gray, s.stationK, s.stationD, board); };
@@ -437,14 +437,13 @@ TEST(CameraTilt, RejectsAnIncompatibleMountAndProtectsTheMeasuredCorners)
 TEST(CameraTilt, RectifiedRotationHomographyRecoversTiltAcrossDifferentWalls)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
-  const auto j1 = s.world.inv();
   std::vector<Print> prints;
   for (int id : {1, 5, 8, 9})
   {
     auto& print = prints.emplace_back();
     for (int j = 0; j < 4; ++j)
     {
-      const auto point = j1 * cv::Vec3d(s.hallwayTags.ptr<double>(4 * id + j));
+      const auto point = cv::Vec3d(s.hallwayTags.ptr<double>(4 * id + j));
       print.xyz.emplace_back(point);
       const auto uv = s.hallwayK * (s.hallway * point);
       print.uv.emplace_back(uv[0] / uv[2], uv[1] / uv[2]);

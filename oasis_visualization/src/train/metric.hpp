@@ -47,7 +47,7 @@ struct DepthPair
 struct DepthScan
 {
   DepthPair cluster, mesh, changed, visible, hybrid, assisted;
-  std::vector<cv::Vec3d> objects; // Independent component centers in J1 metres
+  std::vector<cv::Vec3d> objects; // Independent component centers in T0 metres
 };
 
 // Build once per camera epoch from pre-test images. Never adapts to a stop.
@@ -79,7 +79,7 @@ private:
   struct Model
   {
     double s; // Rear chainage in m
-    cv::Vec3d center; // J1, m
+    cv::Vec3d center; // T0, m
     double shared; // Propagated common registration scale, m
     std::vector<Ray> rays;
   };

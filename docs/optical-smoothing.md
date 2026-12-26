@@ -113,9 +113,13 @@ arrival and both event completion times on the receiving host.
 
 ### Registered background
 
+The [v3 trace](boxcar.md) adds the T0 frame to lens records. Event
+fields are unchanged. The reader for unframed background version 1
+converts the historical level-J1 lens and print-axis covariance on load.
+
 Supply an OpenCV FileStorage document with string `format` equal to
-`oasis.optical.background/1`, a 1 by 66 double matrix `lens` containing
-row-major K, five distortion coefficients, optical-from-J1 homogeneous
+`oasis.optical.background/2`, string `frame` equal to `T0`, a 1 by 66 double matrix `lens` containing
+row-major K, five distortion coefficients, optical-from-T0 homogeneous
 transform and 6 by 6 covariance. Include a 960 by 540 uint8 `mask` and
 a sequence `depth` of 5 to 128 registered uint16 optical Z images in mm.
 Nonzero mask pixels exclude parked equipment. Use a fixed, reviewed

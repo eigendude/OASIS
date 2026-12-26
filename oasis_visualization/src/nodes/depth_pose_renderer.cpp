@@ -108,7 +108,7 @@ protected:
             [this](const Camera& map)
             {
               std::lock_guard lock(m_mutex);
-              m_boardInJ1 = map.header.frame_id == "J1"
+              m_boardInT0 = map.header.frame_id == OASIS::TRAIN::BASE_FRAME
                                 ? OASIS::LOCALIZATION::ReadPose(map.pose.pose)
                                 : std::nullopt;
               // Never project a buffered fix against a replacement landmark
@@ -124,7 +124,7 @@ protected:
               auto poses = OASIS::LOCALIZATION::ReadTags(msg);
               if (!poses)
               {
-                RCLCPP_WARN(get_logger(), "Ignoring invalid J1 AprilTag map");
+                RCLCPP_WARN(get_logger(), "Ignoring invalid T0 AprilTag map");
                 return;
               }
               std::lock_guard lock(m_mutex);
@@ -136,7 +136,7 @@ protected:
             [this](const geometry_msgs::msg::PoseStamped& msg)
             {
               const auto pose = OASIS::LOCALIZATION::ReadPose(msg.pose);
-              if (msg.header.frame_id != "J1" || !pose)
+              if (msg.header.frame_id != OASIS::TRAIN::BASE_FRAME || !pose)
                 return;
               std::lock_guard lock(m_mutex);
               m_tvPose = *pose;
@@ -181,7 +181,7 @@ protected:
               auto poses = OASIS::LOCALIZATION::ReadDesks(msg);
               if (!poses)
               {
-                RCLCPP_WARN(get_logger(), "Ignoring invalid J1 desk map");
+                RCLCPP_WARN(get_logger(), "Ignoring invalid T0 desk map");
                 return;
               }
               std::lock_guard lock(m_mutex);
@@ -320,17 +320,17 @@ private:
         const auto topic = m_hallway   ? "/oasis/hallway/optical_pose"
                            : m_station ? "/oasis/station/mount_pose"
                                        : "/oasis/desk/pose";
-        m_camera = create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),
-                                               [this](Camera::ConstSharedPtr pose)
-                                               {
-                                                 if (pose->header.frame_id !=
-                                                     (m_hallway ? OASIS::TRAIN::BASE_FRAME : "J1"))
-                                                   return;
-                                                 std::lock_guard lock(m_mutex);
-                                                 m_cameras.push_front(std::move(pose));
-                                                 if (m_cameras.size() > OVERLAY_HISTORY)
-                                                   m_cameras.pop_back();
-                                               });
+        m_camera =
+            create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),
+                                        [this](Camera::ConstSharedPtr pose)
+                                        {
+                                          if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME)
+                                            return;
+                                          std::lock_guard lock(m_mutex);
+                                          m_cameras.push_front(std::move(pose));
+                                          if (m_cameras.size() > OVERLAY_HISTORY)
+                                            m_cameras.pop_back();
+                                        });
       }
       if (m_deskView)
       {
@@ -568,19 +568,20 @@ private:
     // mismatched reply must never resurrect the car.
     if (timedOut)
     {
-      auto j1 = header;
-      j1.frame_id = "J1";
+      auto world = header;
+      world.frame_id = OASIS::TRAIN::BASE_FRAME;
       Camera::ConstSharedPtr car;
       {
         std::lock_guard lock(m_mutex);
-        car = Closest(m_deskCars, j1, 0ms, 0ms);
+        car = Closest(m_deskCars, world, 0ms, 0ms);
       }
       if (car && OASIS::LOCALIZATION::ReadPose(car->pose.pose) &&
           OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(car->pose.covariance.data())))
       {
         scene = std::make_shared<Query::Response>();
         scene->boxcar_valid = true;
-        scene->boxcar_j1 = car->pose;
+        scene->header = world;
+        scene->boxcar = car->pose;
       }
     }
     m_scene->DrawTrack(pixels, camera->inv(), lens, scene.get());
@@ -596,7 +597,7 @@ private:
       Camera::ConstSharedPtr camera;
       Info::ConstSharedPtr info;
       Board::ConstSharedPtr board;
-      std::optional<cv::Affine3d> boardInJ1;
+      std::optional<cv::Affine3d> boardInT0;
       Image::ConstSharedPtr depth, color;
       std::optional<double> downward;
       std::optional<OASIS::LOCALIZATION::DeskPoses> desks;
@@ -639,9 +640,9 @@ private:
             tags = Closest(m_detections, image->header, 0ms, 0ms);
             info = Closest(m_calibrations, image->header, 0ms, 0ms);
           }
-          auto j1 = image->header;
-          j1.frame_id = "J1";
-          camera = Closest(m_cameras, j1, 0ms, 0ms);
+          auto world = image->header;
+          world.frame_id = OASIS::TRAIN::BASE_FRAME;
+          camera = Closest(m_cameras, world, 0ms, 0ms);
         }
         else
           tags = m_falcon ? Closest(m_detections, image->header, OASIS::TRAIN::FALCON_TAG_AGE, 0ms)
@@ -649,7 +650,7 @@ private:
         if (m_station)
         {
           board = Closest(m_boards, image->header, 0ms, 0ms);
-          boardInJ1 = m_boardInJ1;
+          boardInT0 = m_boardInT0;
         }
         else
         {
@@ -717,13 +718,14 @@ private:
           DrawDesk(pixels, image->header, camera, info);
         else if (m_station)
         {
-          if (image->header.frame_id == "camera" && boardInJ1 && camera &&
+          if (image->header.frame_id == "camera" && boardInT0 && camera &&
               OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
           {
             if (const auto pose = OASIS::LOCALIZATION::ReadPose(camera->pose.pose))
-              m_scene->DrawStation(
-                  pixels, pose->inv(), *boardInJ1, SampleScene(image->header).get(),
-                  board ? OASIS::LOCALIZATION::StationPixels(*board) : std::vector<cv::Point2f>{});
+              m_scene->DrawStation(pixels, pose->inv(), m_scene->Survey().StationBoard(*boardInT0),
+                                   SampleScene(image->header).get(),
+                                   board ? OASIS::LOCALIZATION::StationPixels(*board)
+                                         : std::vector<cv::Point2f>{});
           }
         }
         else if (m_scene)
@@ -759,7 +761,7 @@ private:
             std::lock_guard lock(m_mutex);
             const auto now = Clock::now();
             // The paper below the bezel stays attached without a video frame
-            display.inJ1 = m_tvPose;
+            display.inT0 = m_tvPose;
             // Never hold a frozen HUD through a lost stream. Retain the
             // decoded message while the renderer uses its BGR memory.
             if (m_tvPose && m_screenFrame && now - m_screenTime < 750ms &&
@@ -845,7 +847,7 @@ private:
   rclcpp::Subscription<Tilt>::SharedPtr m_tilt;
   std::deque<Tilt::ConstSharedPtr> m_tilts;
   rclcpp::Subscription<Camera>::SharedPtr m_gridMap;
-  std::optional<cv::Affine3d> m_boardInJ1;
+  std::optional<cv::Affine3d> m_boardInT0;
   rclcpp::Subscription<Board>::SharedPtr m_board;
   std::deque<Board::ConstSharedPtr> m_boards;
   const bool m_includeTags;

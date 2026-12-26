@@ -9,7 +9,7 @@
 ################################################################################
 
 # Rectified exposure time and optical frame. Angles measure depression of
-# optical +Z below the J1 horizontal, positive downward, in [-pi/2, pi/2].
+# optical +Z below the T0 horizontal, positive downward, in [-pi/2, pi/2].
 std_msgs/Header header
 float64 downward_rad
 float64 variance_rad2

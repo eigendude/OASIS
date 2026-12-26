@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -36,14 +37,14 @@ inline rclcpp::QoS MapQuality()
   return rclcpp::QoS(1).reliable().transient_local();
 }
 
-// J1 tabletop centers in metres and Rodrigues vectors in radians, from
-// Station towards the far turn. The top is two brick heights below J1.
+// T0 tabletop centers in metres and Rodrigues vectors in radians, from
+// Station towards the far turn. The top is one brick below the J1 underside.
 // Fit X and yaw to the four girder ends on each run. Retain the camera
 // survey's transverse centers except at the far turn, where the back
 // guard needs 48 mm of desktop behind the rail centerline.
-inline constexpr std::array<double, 18> DESK_SURVEY{-.0009, .198, -.0192, 0., 0., .0104,
-                                                    1.7915, .194, -.0192, 0., 0., .0025,
-                                                    3.5841, .305, -.0192, 0., 0., -.0054};
+inline constexpr std::array<double, 18> DESK_SURVEY{.1271,  .378, 0., 0., 0., .0104,
+                                                    1.9195, .374, 0., 0., 0., .0025,
+                                                    3.7121, .485, 0., 0., 0., -.0054};
 
 inline bool ValidDesks(std::span<const double> values)
 {
@@ -56,7 +57,7 @@ inline DeskMap DeskLandmarks(std::span<const double> values)
   if (!ValidDesks(values))
     throw std::invalid_argument("Expected three finite desk poses");
   DeskMap map;
-  map.header.frame_id = "J1";
+  map.header.frame_id = TRAIN::BASE_FRAME;
   while (!values.empty())
   {
     const cv::Affine3d pose(cv::Vec3d(values.data() + 3), cv::Vec3d(values.data()));
@@ -80,35 +81,47 @@ inline std::optional<cv::Affine3d> ReadPose(const geometry_msgs::msg::Pose& pose
   return result;
 }
 
-// The landmark publisher replaces all ten tag36h11 poses in one revision
-using TagPoses = std::array<cv::Affine3d, 10>;
+using TagPoses = std::map<std::pair<std::string, int>, cv::Affine3d>;
 
 inline std::optional<TagPoses> ReadTags(const Map& map)
 {
-  if (map.header.frame_id != "J1")
+  if (map.header.frame_id != TRAIN::BASE_FRAME)
     return {};
   TagPoses result;
-  std::array<bool, 10> seen{};
   for (const auto& entry : map.entries)
   {
-    const auto id = static_cast<size_t>(entry.id);
-    if (!entry.initialized || entry.family != "tag36h11" || id >= result.size())
+    if (!entry.initialized && !entry.reference && entry.size_m > 0)
       continue;
     const auto pose = ReadPose(entry.pose.pose);
-    if (!pose || seen[id])
+    if (!entry.initialized || !pose || entry.id < 0 || entry.family.empty() ||
+        !result.emplace(std::make_pair(TRAIN::Family(entry.family), entry.id), *pose).second)
       return {};
-    result[id] = *pose;
-    seen[id] = true;
   }
-  if (std::find(seen.begin(), seen.end(), false) != seen.end())
-    return {};
   return result;
+}
+
+// One factorization per map revision. The symmetric square root gives
+// the same mode order in every camera, even for repeated eigenvalues.
+inline cv::Mat SurveyFactors(const Map& map)
+{
+  const size_t n = 6 * map.entries.size();
+  if (!n || map.pose_covariance.size() != n * n || !ReadTags(map))
+    return {};
+  const auto covariance = cv::Mat(map.pose_covariance).reshape(1, int(n));
+  if (!cv::checkRange(covariance) || cv::norm(covariance, covariance.t(), cv::NORM_INF) > 1e-10)
+    return {};
+  cv::Mat values, axes;
+  if (!cv::eigen(covariance, values, axes) ||
+      values.at<double>(int(n) - 1) < -1e-10 * cv::norm(covariance))
+    return {};
+  cv::sqrt(cv::max(values, 0.), values);
+  return axes.t() * cv::Mat::diag(values) * axes;
 }
 
 inline std::optional<DeskPoses> ReadDesks(const DeskMap& map)
 {
   DeskPoses result;
-  if (map.header.frame_id != "J1" || map.poses.size() != result.size())
+  if (map.header.frame_id != TRAIN::BASE_FRAME || map.poses.size() != result.size())
     return {};
   for (size_t i = 0; i < result.size(); ++i)
   {

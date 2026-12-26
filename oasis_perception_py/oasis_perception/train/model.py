@@ -16,6 +16,7 @@ from math import cos
 from math import pi
 from math import sin
 
+from .coordinates import PLATE_MM
 from .mesh import Color as Color
 from .mesh import Face as Face
 from .mesh import Mesh
@@ -35,7 +36,7 @@ WHITE: Color = (211, 228, 232)
 
 # The 20 x 4 stud body begins 1 mm behind the surveyed rear contact.
 PITCH: float = 8.0
-PLATE: float = 3.2
+PLATE: float = PLATE_MM
 REAR: float = -1.0
 CENTER: float = REAR + 10 * PITCH
 FRONT: float = REAR + 20 * PITCH

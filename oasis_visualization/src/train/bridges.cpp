@@ -53,20 +53,22 @@ Bridges::Bridges(const Scene& scene)
   for (size_t i = 0; i < joints.size(); ++i)
   {
     const auto [first, last] = joints[i];
-    const auto a = scene.Point(scene.Distance(first));
-    const auto b = scene.Point(scene.Distance(last));
+    const auto a = scene.Joint(first).translation();
+    const auto b = scene.Joint(last).translation();
     const cv::Vec3d along = cv::normalize(b - a);
-    const cv::Vec3d across = cv::normalize(cv::Vec3d(0, 0, 1).cross(along));
+    const auto normal =
+        (scene.Joint(first).rotation() + scene.Joint(last).rotation()) * cv::Vec3d(0, 0, 1);
+    const cv::Vec3d across = cv::normalize(normal.cross(along));
     const auto up = along.cross(across);
     const cv::Matx33d axes(along[0], along[1], along[2], across[0], across[1], across[2], up[0],
                            up[1], up[2]);
-    // Rail tops to tie tops is two plates, plus one plate to the girder
-    m_poses[i] = cv::Affine3d(axes.t(), (a + b) * .5 - up * .0096);
+    // The girder bears directly on the mounting surface.
+    m_poses[i] = cv::Affine3d(axes.t(), (a + b) * .5);
   }
 }
 
 cv::Mat Bridges::Draw(cv::Mat& image,
-                      const cv::Affine3d& fromJ1,
+                      const cv::Affine3d& fromT0,
                       const Lens& lens,
                       const cv::Mat& depthMm,
                       const cv::Mat& deskInverse,
@@ -79,7 +81,7 @@ cv::Mat Bridges::Draw(cv::Mat& image,
   std::array<cv::Rect, 4> tiles;
   for (size_t i = 0; i < m_poses.size(); ++i)
   {
-    tiles[i] = Bounds(fromJ1 * m_poses[i], lens, image.size());
+    tiles[i] = Bounds(fromT0 * m_poses[i], lens, image.size());
     bounds |= tiles[i];
   }
   if (bounds.empty())
@@ -92,7 +94,7 @@ cv::Mat Bridges::Draw(cv::Mat& image,
   {
     if (tiles[i].empty())
       continue;
-    const auto camera = fromJ1 * m_poses[i];
+    const auto camera = fromT0 * m_poses[i];
     const auto& faces =
         GirderModel(i % 2, .008 * lens.k(0, 0) / std::max(.05, camera.translation()[2]));
     // Homogeneous rectified pixels relative to the tile bounding box

@@ -9,7 +9,6 @@
 #include "hallway_tags.hpp"
 
 #include "apriltag/tag_overlay.hpp"
-#include "tv.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -21,7 +20,9 @@ namespace
 {
 struct Print
 {
-  int id; // Index in the retained tag36h11 map
+  int id;
+  bool television;
+  std::string family;
   Quad corners; // Projected pixel centres in detector order
   cv::Vec4d z; // Corresponding optical depths in metres
   cv::Rect bounds; // Clipped pattern and stroke, excluding the label
@@ -29,10 +30,8 @@ struct Print
 
 } // namespace
 
-cv::Rect HallwayLabelBounds(cv::Size frame,
-                            int id,
-                            cv::Rect pattern,
-                            std::span<const cv::Rect> occupied)
+cv::Rect HallwayLabelBounds(
+    cv::Size frame, int id, cv::Rect pattern, std::span<const cv::Rect> occupied, bool television)
 {
   const auto label = APRILTAG::LabelBounds(frame, id, pattern);
   if (label.empty())
@@ -44,7 +43,7 @@ cv::Rect HallwayLabelBounds(cv::Size frame,
   for (int step = 0; step <= frame.height; step += label.height + 2)
   {
     std::array<int, 2> rows{top - step, bottom + step};
-    if (id == TV_TAG)
+    if (television)
       std::swap(rows[0], rows[1]);
     for (int y : rows)
     {
@@ -70,7 +69,11 @@ void DrawOrbitTags(cv::Mat& image,
   for (size_t i = 0; i < tags.size(); ++i)
   {
     Print p{};
-    p.id = static_cast<int>(i);
+    if (!tags[i].info.valid)
+      continue;
+    p.id = tags[i].info.id;
+    p.television = tags[i].info.television;
+    p.family = tags[i].info.family;
     for (int j = 0; j < 4; ++j)
     {
       const auto xyz = view * tags[i][j];
@@ -111,6 +114,12 @@ void DrawOrbitTags(cv::Mat& image,
     for (auto& point : local)
       point -= cv::Point2d(p.bounds.tl());
     const auto hidden = PrintForeground(depth, cv::Rect({}, depth.size()), local, p.z);
+    if (p.family != "tag36h11")
+    {
+      if (!cv::countNonZero(hidden))
+        APRILTAG::DrawTag(image, p.family, p.id, p.corners);
+      continue;
+    }
     if (APRILTAG::DrawPattern(image, p.id, p.corners, p.bounds, false, hidden))
     {
       occupied.push_back(p.bounds);
@@ -119,7 +128,7 @@ void DrawOrbitTags(cv::Mat& image,
   }
   for (const auto* p : visible)
   {
-    const auto label = HallwayLabelBounds(image.size(), p->id, p->bounds, occupied);
+    const auto label = HallwayLabelBounds(image.size(), p->id, p->bounds, occupied, p->television);
     APRILTAG::DrawLabel(image, p->id, label);
     occupied.push_back(label);
   }
