@@ -24,6 +24,9 @@ import sys
 import tempfile
 import time
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +145,17 @@ def drive_status(live: dict[str, Any]) -> str:
         f"{volts:.3f} V" if volts is not None else "unknown V",
         f"{count} lap{'s' if count != 1 else ''}",
     ]
+    feed: dict[str, Any] = live.get("feed") or {}
+    if live.get("observed_pwm") is not None:
+        parts.append(f"timer PWM {live['observed_pwm']}")
+    if all(
+        isinstance(feed.get(k), (int, float))
+        for k in ("station", "far", "station_w", "far_w")
+    ):
+        parts.append(
+            f"filtered Station/Far {1000 * feed['station']:.1f}/{1000 * feed['far']:.1f} mA · "
+            f"{feed['station_w']:+.3f}/{feed['far_w']:+.3f} W"
+        )
     if live.get("elapsed_s") is not None:
         parts.append(f"{live['elapsed_s']:.1f} s elapsed")
     if intervals:
@@ -162,6 +176,113 @@ def drive_status(live: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
+def optical_program() -> Path:
+    return Path(__file__).resolve().parent / "optical"
+
+
+def show_location(
+    record: dict[str, Any], observer: subprocess.Popen[bytes] | None = None
+) -> None:
+    """Print only evidence bound to this closed request. Never query live on last."""
+    owner: dict[str, Any] = record.get("owner") or {}
+    if not (
+        owner.get("protected")
+        or record.get("failure")
+        or record.get("outcome") == "failed"
+    ):
+        return
+    start: int = record.get("session", 0)
+    stop: int = owner.get("stop_ns", 0)
+    end: int = record.get("closed_ns", 0)
+    if (
+        not all(type(t) is int for t in (start, stop, end))
+        or not 0 < start <= stop <= end
+    ):
+        print("Optical location unavailable · missing withdrawal time", file=sys.stderr)
+        return
+    path: Path = (
+        Path.home() / ".local/state/oasis/train-console/locations" / f"{start}.json"
+    )
+    identity: dict[str, Any] = {
+        "resident": record["resident"],
+        "session": start,
+        "stop_ns": stop,
+        "closed_ns": end,
+    }
+    report: dict[str, Any]
+    if path.is_file():
+        report = json.loads(path.read_bytes())
+        if report["request"] != identity:
+            raise ValueError("Optical record mismatch")
+    elif observer is not None:
+        payload: bytes = json.dumps([start, stop, end]).encode() + b"\n"
+        data, _ = observer.communicate(payload, timeout=1.5)
+        if observer.returncode or not data:
+            raise ValueError("No optical response")
+        report = json.loads(data)
+        report["request"] = identity
+        if report.get("samples"):
+            try:
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile("w", dir=path.parent) as f:
+                    json.dump(report, f, allow_nan=False)
+                    f.flush()
+                    os.link(f.name, path)
+            except OSError:
+                print("Could not archive optical report", file=sys.stderr)
+    else:
+        print("Optical location unavailable · no matching recording", file=sys.stderr)
+        return
+    for line in report["lines"]:
+        print(line, file=sys.stderr)
+    if report.get("samples"):
+        print(
+            "Optical timing uses host clocks · resting position unverified",
+            file=sys.stderr,
+        )
+
+
+@contextmanager
+def optical_monitor() -> Iterator[dict[str, Any]]:
+    """Keep optical work off the launch challenge and release paths."""
+    ticket: dict[str, Any] = {}
+    observer: subprocess.Popen[bytes] | None = None
+    try:
+        with suppress(OSError):
+            if optical_program().is_file():
+                observer = subprocess.Popen(
+                    [str(optical_program())],
+                    start_new_session=True,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                )
+        yield ticket
+    finally:
+        try:
+            if ticket:
+                show_location(ticket, observer)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            subprocess.SubprocessError,
+        ):
+            print(
+                "Optical location unavailable · run train.sh optical-check",
+                file=sys.stderr,
+            )
+        finally:
+            if observer is not None:
+                with suppress(OSError, subprocess.SubprocessError):
+                    try:
+                        observer.communicate(timeout=0.3)
+                    except subprocess.TimeoutExpired:
+                        observer.kill()
+                        observer.communicate(timeout=0.5)
+
+
 def monitor(
     command: list[str],
     identifier: str,
@@ -170,7 +291,7 @@ def monitor(
 ) -> None:
     print(f"Station request {identifier}", file=sys.stderr, flush=True)
     start: float = time.monotonic()
-    with subprocess.Popen(
+    with optical_monitor() as optical, subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as proc:
         assert proc.stdin and proc.stdout
@@ -201,6 +322,7 @@ def monitor(
                 proc.stdin.write(json.dumps(record).encode() + b"\n")
                 proc.stdin.flush()
             if "closed_ns" in record:
+                optical.update(record)
                 terminal = True
                 unverified = record.get("booking") == "unresolved" and (
                     not record.get("withdrawn")
@@ -455,6 +577,14 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
 def main() -> None:
     requested_ns = time.time_ns()
     args: list[str] = sys.argv[1:]
+    if args == ["optical-check"]:
+        try:
+            check: subprocess.CompletedProcess[bytes] = subprocess.run(
+                [str(optical_program()), "--check"], timeout=15
+            )
+        except (OSError, subprocess.SubprocessError) as check_error:
+            raise SystemExit(f"Tracker check unavailable. {check_error}") from None
+        raise SystemExit(check.returncode)
     if args == ["doctor"]:
         doctor()
     if args == ["cancel-unsubmitted"]:
@@ -569,6 +699,21 @@ def main() -> None:
         "oasis-station",
         remote,
     ]
+    if args == ["last"]:
+        last: subprocess.CompletedProcess[bytes] = subprocess.run(
+            command, stdout=subprocess.PIPE
+        )
+        sys.stdout.buffer.write(last.stdout)
+        sys.stdout.buffer.flush()
+        if not last.returncode:
+            try:
+                show_location(json.loads(last.stdout))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                print(
+                    "Optical location unavailable · invalid saved record",
+                    file=sys.stderr,
+                )
+        raise SystemExit(last.returncode)
     if identifier:
         if preview:
             monitor(command, identifier, path, preview)
