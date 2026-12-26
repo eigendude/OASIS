@@ -85,12 +85,12 @@ class PerceptionDescriptions:
         environment: dict[str, str] = {
             "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
         }
-        if container_id == "oceanplatform":
-            # The isolated executors already overlap camera work. Share a small
-            # sleeping pthread pool across SB search and registered depth.
+        if container_id == "oceanplatform" or (has_kinect and container_id == "nas"):
+            # Sleeping workers leave headroom for the independent executors.
+            # Hallway needs a wider pool for the full HD depth projection.
             # OpenCV reads these at process startup, before components load.
             defaults: dict[str, str] = {
-                "OPENCV_FOR_THREADS_NUM": "3",
+                "OPENCV_FOR_THREADS_NUM": "8" if container_id == "nas" else "3",
                 "OPENCV_THREAD_POOL_ACTIVE_WAIT_WORKER": "0",
                 "OPENCV_THREAD_POOL_ACTIVE_WAIT_MAIN": "0",
             }
