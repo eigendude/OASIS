@@ -210,14 +210,19 @@ def test_no_cut_time(capsys: pytest.CaptureFixture[str]) -> None:
     assert "missing withdrawal time" in capsys.readouterr().err
 
 
-def test_j1_link_and_trailing_status() -> None:
+def test_t0_link_and_trailing_status() -> None:
     history: StopHistory = StopHistory()
-    history.receive_survey("world", RAILS)
+    for frame in ("world", "WORLD", "J1", "J1_base", ""):
+        history.receive_survey(frame, RAILS)
+        assert not history.joints
+    history.receive_survey("T0", RAILS[:-1])
     assert not history.joints
-    history.receive_survey("J1_base", RAILS)
+    history.receive_survey("T0", RAILS)
     assert history.joints == RAILS
     add(history, -45, 65, RAILS[34])
     history.status(f"{CUT} recent {CUT - 50 * MS} 10")
+    assert len(history.joints) == 79
+    assert history.current(START, CUT)["position_m"] == RAILS[34]
     assert history.current(START, CUT)["ns"] == CUT - 45 * MS
     assert "near_withdrawal" not in history.report(START, CUT, END)
     assert not history.current(START, CUT + 60 * MS)
