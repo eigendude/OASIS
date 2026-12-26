@@ -429,6 +429,29 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     if not optical:
         for camera, feed in FIXED_CAMERAS.items():
             nodes.append(observer_decoder(camera, feed))
+    # Keep the grid on small previews of Precision's local images
+    nodes.append(
+        ComposableNode(
+            namespace="/oasis",
+            package="oasis_perception_cpp",
+            plugin="oasis_perception::ImagePreviewPublisher",
+            name="vision_preview",
+            parameters=[
+                {
+                    "topics": [
+                        "desk/hd/train_image",
+                        "desk/hd/pose_image",
+                        "desk/sd/image_raw",
+                        "falcon/hd/train_image",
+                        "falcon/sd/image_raw",
+                        "falcon/sd/pose_image",
+                    ],
+                    "enable_video": True,
+                    "max_height": 128,
+                }
+            ],
+        )
+    )
     nodes.append(world_camera("falcon"))
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
     if not optical:

@@ -75,7 +75,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
                 == f"{codec}_cuvid"
             )
 
-    assert len(requests) == 29
+    assert len(requests) == 30
     tracker: Any = requests[-1]
     assert tracker.plugin_name == "oasis_visualization::WorldCamera"
     assert tracker.node_namespace == "/oasis/falcon"
@@ -230,6 +230,20 @@ def test_precision_packet_relays(mode: str) -> None:
     nodes: list[ComposableNode] = container.call_args.args[2]
     requests: list[Any] = [
         get_composable_node_load_request(node, context) for node in nodes
+    ]
+    preview: Any = next(r for r in requests if r.node_name == "vision_preview")
+    assert preview.plugin_name == "oasis_perception::ImagePreviewPublisher"
+    assert preview.node_namespace == "/oasis"
+    options: dict[str, Any] = {p.name: p.value for p in preview.parameters}
+    assert options["enable_video"].bool_value
+    assert options["max_height"].integer_value == 128
+    assert list(options["topics"].string_array_value) == [
+        "desk/hd/train_image",
+        "desk/hd/pose_image",
+        "desk/sd/image_raw",
+        "falcon/hd/train_image",
+        "falcon/sd/image_raw",
+        "falcon/sd/pose_image",
     ]
     desk: Any = next(r for r in requests if r.node_name == "image_downscaler_desk_hd")
     settings: dict[str, Any] = {p.name: p.value for p in desk.parameters}
