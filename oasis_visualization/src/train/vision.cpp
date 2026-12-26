@@ -66,6 +66,25 @@ struct Moments
            std::sqrt(std::max(1., xx - x * x * w) * std::max(1., yy - y * y * w));
   }
 };
+// Match both the stripe across the side and the detail within rows
+constexpr double panelMinimum = .70;
+constexpr double detailMinimum = .50;
+
+// Each column spans the full side height at 3 mm pitch. The upper
+// quartile estimates the lit surface above the black stripe and grille,
+// without setting the gain from a specular highlight. Clip brighter
+// samples equally in the image and reference. Never amplify a zero.
+using Column = std::array<double, 26>;
+Column Reflectance(Column samples)
+{
+  auto sorted = samples;
+  auto quartile = sorted.begin() + 3 * sorted.size() / 4;
+  std::nth_element(sorted.begin(), quartile, sorted.end());
+  const double gain = 1. / std::max(1., *quartile);
+  for (double& value : samples)
+    value = Unit(value * gain);
+  return samples;
+}
 } // namespace
 P Lens::Pixel(V p) const
 {
@@ -106,7 +125,7 @@ Vision::Sample Vision::At(double s) const
   return {s, pose, pose.inv()};
 }
 
-Peak Vision::Station(double s, const cv::Mat& image) const
+Peak Vision::Station(double s, const cv::Mat& image, Alignments& shaded) const
 {
   // Same 3 mm panel samples and +/-20 px stripe search as the registered
   // NoIR detector. Score detail separately after removing each row mean.
@@ -140,9 +159,64 @@ Peak Vision::Station(double s, const cv::Mat& image) const
     }
   }
   auto [panel, detail, area] = sample(offset, 1);
-  if (area < .125 || panel < .70 || detail < .50)
-    return {};
-  return {s, .002 / std::sqrt(area), .5 * (panel + detail), .002, area};
+  if (area >= .125 && panel >= panelMinimum && detail >= detailMinimum)
+    return {s, .002 / std::sqrt(area), .5 * (panel + detail), .002, area};
+
+  // A cropped column has no reliable light reference. Require at least
+  // the detail threshold on the raw whole side before compensating.
+  if (area == 1 && panel >= detailMinimum)
+    shaded.emplace_back(s, offset);
+  return {};
+}
+
+void Vision::RecoverStation(const cv::Mat& image,
+                            const Alignments& shaded,
+                            std::vector<Peak>& candidates) const
+{
+  std::array<Column, 52> reference;
+  for (int x = 0; x < 52; ++x)
+  {
+    Column column;
+    for (int y = 0; y < 26; ++y)
+      column[y] = m_reference.at<uchar>(y, x);
+    reference[x] = Reflectance(column);
+  }
+  for (const auto& [s, offset] : shaded)
+  {
+    const auto& uv = m_station.at(s);
+    double best = 0;
+    // Refine within half the two-pixel search step, keeping the same
+    // projection and stripe search bounds. Both tests use one alignment.
+    for (int d = std::max(-20, offset - 1); d <= std::min(20, offset + 1); ++d)
+    {
+      std::array<Moments, 26> rows{};
+      for (int x = 0; x < 52; ++x)
+      {
+        Column column;
+        for (int y = 0; y < 26; ++y)
+        {
+          const auto p = uv[y][x];
+          column[y] = image.at<uchar>(p.y + d, p.x);
+        }
+        const auto values = Reflectance(column);
+        for (int y = 0; y < 26; ++y)
+          rows[y].Add(values[y], reference[x][y]);
+      }
+      Moments panel, detail;
+      for (const auto& row : rows)
+      {
+        panel.Merge(row, false);
+        detail.Merge(row, true);
+      }
+      const double whole = panel.Score(), fine = detail.Score(true);
+      if (whole >= panelMinimum && fine >= detailMinimum)
+        best = std::max(best, .5 * (whole + fine));
+    }
+    // Keep one extra 2 mm search step as a shared allowance for the
+    // shift seen when the illumination changes on a parked side.
+    if (best > 0)
+      candidates.push_back({s, .002, best, .004, 1.});
+  }
 }
 
 Peak Vision::Rear(const Sample& sample, const V& eye, const Lens& lens, const cv::Mat& nv12) const
@@ -432,12 +506,16 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bo
   // previous predictions. Refine the strongest two disjoint route modes.
   if (station)
   {
+    Alignments shaded;
     for (const auto& entry : m_station)
     {
-      auto p = Station(entry.first, gray);
+      auto p = Station(entry.first, gray, shaded);
       if (p.score > 0)
         candidates.push_back(p);
     }
+    // Preserve all ordinary peaks and their ordering, including partials
+    if (candidates.empty() && !shaded.empty())
+      RecoverStation(gray, shaded, candidates);
   }
   else
   {

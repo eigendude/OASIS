@@ -14,9 +14,11 @@
 
 #include <algorithm>
 #include <concepts>
+#include <filesystem>
 #include <random>
 
 #include <gtest/gtest.h>
+#include <opencv2/imgcodecs.hpp>
 using namespace OASIS::TRAIN;
 namespace
 {
@@ -137,6 +139,64 @@ TEST(Optical, EveryCameraRejectsOneFrameJumps)
     EXPECT_EQ(h.Find(jump.ns, source)->selected, -1);
     EXPECT_EQ(h.At(jump.ns)->observedNs, start + 400000000);
   }
+}
+
+TEST(Optical, StationUnderUnevenLightNeedsTheWholeSideAndDoorDetail)
+{
+  Scene scene(SurveyPath());
+  const auto path = std::filesystem::path(SurveyPath()).parent_path() / "side.pgm";
+  const auto side = cv::imread(path.string(), cv::IMREAD_GRAYSCALE);
+  ASSERT_EQ(side.size(), cv::Size(52, 26));
+  Vision vision(scene, side);
+
+  // Look squarely at the side from 1 m away at 2 px/mm. Center the
+  // sensor on body X = 79 mm and Z = 80 mm at the 16 mm side plane.
+  const double s = .136;
+  Lens lens;
+  lens.k = {2000., 0., 320., 0., 2000., 240., 0., 0., 1.};
+  lens.optical =
+      cv::Affine3d(cv::Matx33d(-1, 0, 0, 0, 0, -1, 0, -1, 0), cv::Vec3d(.079, .080, 1.016)) *
+      scene.Pose(s).inv();
+  auto measure = [&](const cv::Mat& frame)
+  {
+    OpticalEvent e;
+    e.ns = start;
+    e.source = 1;
+    vision.Measure(e, lens, frame);
+    return e;
+  };
+  auto render = [&](double right, bool detail)
+  {
+    cv::Mat frame(480, 640, CV_8U, cv::Scalar(3));
+    for (int y = 0; y < side.rows; ++y)
+      for (int x = 0; x < side.cols; ++x)
+      {
+        // Start at 40% brightness and fade linearly across the side
+        const double gain = .4 * (1. - (1. - right) * x / (side.cols - 1));
+        const double value = detail ? side.at<uchar>(y, x) : cv::mean(side.row(y))[0];
+        // The first 3 mm cell is centered at pixel (164, 164)
+        frame(cv::Rect(161 + 6 * x, 161 + 6 * y, 6, 6)).setTo(gain * value);
+      }
+    return frame;
+  };
+
+  const auto uniform = measure(render(1., true));
+  ASSERT_GT(uniform.count, 0);
+  EXPECT_NEAR(uniform.peaks[0].s, s, 1e-9);
+  EXPECT_DOUBLE_EQ(uniform.peaks[0].shared, .002);
+  auto shaded = render(.2, true);
+  const auto recovered = measure(shaded);
+  ASSERT_EQ(recovered.count, 1);
+  EXPECT_NEAR(recovered.peaks[0].s, s, 1e-9);
+  EXPECT_DOUBLE_EQ(recovered.peaks[0].support, 1.);
+  EXPECT_DOUBLE_EQ(recovered.peaks[0].shared, .004);
+
+  // A stripe alone, an occluded side or a blank exposure cannot recover
+  EXPECT_EQ(measure(render(.2, false)).count, 0);
+  shaded(cv::Rect(161, 161, 135, 156)).setTo(3);
+  EXPECT_EQ(measure(shaded).count, 0);
+  shaded.setTo(0);
+  EXPECT_EQ(measure(shaded).count, 0);
 }
 
 TEST(Optical, WarmBackgroundNeedsBothPanelEndsRoofAndStripe)

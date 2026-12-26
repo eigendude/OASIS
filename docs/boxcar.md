@@ -279,7 +279,20 @@ Each stream has its own worker, up to eight queued inputs and 48 decoded
 frames waiting for metadata. A compressed queue overflow resets the
 decoder to wait for a keyframe. Metadata caches retain up to 96 stamps.
 Station matches a smoothed side template and door detail every 2 mm in
-J1 ±256 mm. The calibration assets are the side and end arrays in
+J1 ±256 mm. If the entire sweep misses, only fully projected sides
+with raw whole-panel correlation at least 0.50 qualify for a second look.
+For each vertical column, divide by its upper quartile (at least one code
+value) and clip highlights at one. Do this separately on the image and
+reference. This reduces the effect of uneven illumination and reflections
+without assuming a room color. Refine the stripe alignment by up to one
+pixel within the original search. Require the same 0.70 whole-panel and
+0.50 row-centered detail correlations at one offset. Keep an additional
+2 mm shared allowance on recovered positions for the one-step displacement
+observed under changing light at rest. This is an empirical allowance,
+not a bound on position error. Each exposure needs its own registration
+and image evidence.
+
+The calibration assets are the side and end arrays in
 `oasis_perception_py/config/boxcar.npz` sampled every sixth and fourth
 pixel respectively and stored as 8-bit PGM. The rear wall sits 1 mm
 behind the axle. The scalar position always names the rear axle contact
