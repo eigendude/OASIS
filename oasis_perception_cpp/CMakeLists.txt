@@ -464,6 +464,7 @@ if(ORB_SLAM_OASIS_FOUND)
     src/nodes/MapVizNode.cpp
   )
   set(MAP_VIZ_LIBRARIES
+    ${oasis_msgs_TARGETS}
     apriltag::apriltag
     apriltag_msgs::apriltag_msgs__rosidl_typesupport_cpp
     cv_bridge::cv_bridge
@@ -984,6 +985,11 @@ if(BUILD_TESTING)
     if(TARGET test_AprilTagOverlay)
       target_link_libraries(test_AprilTagOverlay apriltag_viz_component)
     endif()
+  endif()
+
+  ament_add_gtest(test_ConePlan test/image/test_ConePlan.cpp)
+  if(TARGET test_ConePlan)
+    target_link_libraries(test_ConePlan ${OpenCV_LIBS})
   endif()
 
   ament_add_gtest(test_ImageDownscaler
