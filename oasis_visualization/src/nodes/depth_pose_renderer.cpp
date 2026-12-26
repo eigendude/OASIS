@@ -1021,15 +1021,11 @@ private:
         };
         if (m_scene)
         {
-          using View = OASIS::TRAIN::Overlay::View;
-          auto updateGuide = [this](View camera, const Info::ConstSharedPtr& calibration)
-          {
-            if (calibration)
-              if (const auto d = OASIS::TRAIN::ReadGuideDistortion(*calibration))
-                m_scene->SetGuideDistortion(camera, *d);
-          };
-          updateGuide(View::Hallway, rgbInfo);
-          updateGuide(View::Falcon, falconInfo);
+          if (rgbInfo)
+            if (const auto d = OASIS::TRAIN::ReadHallwayDistortion(*rgbInfo))
+              m_scene->SetHallwayDistortion(*d);
+          if (falconInfo)
+            m_scene->SetFalconLens(OASIS::TRAIN::ReadFalconLens(*falconInfo));
           const auto lens = lidInfo ? OASIS::TRAIN::ReadDeskLens(*lidInfo) : std::nullopt;
           m_scene->SetDeskCamera(lidPose ? std::optional(lidPose->optical) : std::nullopt,
                                  lens.value_or(OASIS::TRAIN::Lens{}));

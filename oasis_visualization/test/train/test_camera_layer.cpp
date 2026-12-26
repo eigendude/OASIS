@@ -122,7 +122,7 @@ TEST(DeskCamera, RolledGuideIndependentOfEyeAndBothBodiesRespectDepth)
   const cv::Affine3d optical = eye * cv::Affine3d(V(0, 3., .2), V(0, 0, 1.3));
   renderer.SetDeskCamera(optical, {});
   auto noLens = renderer.Cameras(nullptr, 1.);
-  ASSERT_TRUE(noLens.cameras.front().base);
+  ASSERT_TRUE(noLens.cameras.front().part);
   EXPECT_FALSE(noLens.cameras.front().guide);
   renderer.SetDeskCamera(optical, Lens{DESK_K});
   auto layer = renderer.Cameras(nullptr, 1.);
@@ -160,7 +160,7 @@ TEST(DeskCamera, RolledGuideIndependentOfEyeAndBothBodiesRespectDepth)
 
 TEST(StationModule, InstalledMeshUsesGlassAndOpticalMarker)
 {
-  const StationModel module(StationPath());
+  const CameraModule module(StationPath(), "StationOptical");
   EXPECT_EQ(module.Triangles(), 2480u);
   EXPECT_NEAR(module.Extent()[0], .025, 1e-7);
   // The socket extends 13 micrometres past the 23.862 mm PCB
@@ -175,7 +175,7 @@ TEST(StationModule, InstalledMeshUsesGlassAndOpticalMarker)
   const CameraView view(&module, pose, nullptr, VIOLET);
   EXPECT_LT(cv::norm(view.inT0 * module.Anchor() - view.optical.translation()), 1e-12);
   EXPECT_LT(cv::norm(view.inT0.rotation() * V(0, 1, 0) - pose.rotation() * V(0, -1, 0)), 1e-12);
-  EXPECT_THROW(StationModel(StationPath() + ".missing"), std::runtime_error);
+  EXPECT_THROW(CameraModule(StationPath() + ".missing", "StationOptical"), std::runtime_error);
 }
 
 TEST(StationModule, CalibratedRawRimMatchesEveryPixelCentre)
@@ -217,7 +217,7 @@ TEST(StationModule, ForegroundClippingAndRawDestination)
   const Scene scene(SurveyPath());
   const Lens lens{scene.stationK, PlumbBob(scene.stationD.ptr<double>())};
   const auto guide = CameraGuide::Raw(SD, lens);
-  const StationModel module(StationPath());
+  const CameraModule module(StationPath(), "StationOptical");
   ASSERT_TRUE(guide);
   CameraLayer layer;
   layer.cameras.emplace_back(&module, cv::Affine3d(V(0, CV_PI, 0), V(0, 0, 1.2)), &*guide, VIOLET);
@@ -262,6 +262,7 @@ TEST(CameraLayer, EveryHudExcludesItsOwnCameraAndClearsLostPoses)
     reply.falcon = Distribution(cv::Affine3d(V(.1, .3, -.1), V(1, 2, 3)), cv::Matx33d::eye(), .01);
     const cv::Affine3d lid(V(.2, .1, 0), V(1.5, .5, .7));
     renderer.SetDeskCamera(lid, Lens{scene.hallwayK});
+    renderer.SetFalconLens(FisheyeLens{scene.hallwayK, {}, cv::Matx33d::eye()});
     const auto cameras = renderer.Cameras(&reply, 7.);
     EXPECT_EQ(cameras.cameras.size() + cameras.kinect.has_value(), 3u);
     EXPECT_EQ(cameras.kinect.has_value(), view != View::Hallway);
@@ -269,7 +270,7 @@ TEST(CameraLayer, EveryHudExcludesItsOwnCameraAndClearsLostPoses)
     {
       ASSERT_TRUE(c.hull);
       ASSERT_TRUE(c.guide);
-      if (c.base)
+      if (c.optical.translation() == lid.translation())
         EXPECT_LT(cv::norm(c.inT0 * DeskModel(MacBookPath()).anchor - c.optical.translation()),
                   1e-7);
       else

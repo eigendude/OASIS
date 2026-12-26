@@ -14,20 +14,29 @@
 
 namespace OASIS::TRAIN
 {
-// Native HD colour only. The survey supplies the rectified rays, so the
-// raw focal lengths must never replace the ones in the rendering lens.
-inline std::optional<GuideDistortion> ReadGuideDistortion(const sensor_msgs::msg::CameraInfo& info)
+// The HD relay preserves the raw sensor grid and its rectification
+inline bool NativeHD(const sensor_msgs::msg::CameraInfo& info)
 {
-  if (info.width != 1920 || info.height != 1080 || info.binning_x > 1 || info.binning_y > 1 ||
-      info.roi.x_offset || info.roi.y_offset || (info.roi.width && info.roi.width != info.width) ||
-      (info.roi.height && info.roi.height != info.height) ||
-      !cv::checkRange(cv::Matx33d(info.k.data())) || info.k[0] <= 0 || info.k[4] <= 0)
-    return {};
-  if (info.header.frame_id == "camera_link" && info.distortion_model == "equidistant" &&
-      info.d.size() == 4 && cv::checkRange(info.d))
-    return Equidistant(info.d.data());
-  if (info.header.frame_id == "kinect2_rgb_optical_frame" && info.distortion_model == "plumb_bob" &&
-      info.d.size() == 5 && cv::checkRange(info.d))
+  return info.width == 1920 && info.height == 1080 && info.binning_x <= 1 && info.binning_y <= 1 &&
+         !info.roi.x_offset && !info.roi.y_offset &&
+         (!info.roi.width || info.roi.width == info.width) &&
+         (!info.roi.height || info.roi.height == info.height) &&
+         cv::checkRange(cv::Matx33d(info.k.data())) && info.k[0] > 0 && info.k[4] > 0;
+}
+
+inline std::optional<FisheyeLens> ReadFalconLens(const sensor_msgs::msg::CameraInfo& info)
+{
+  if (NativeHD(info) && info.header.frame_id == "camera_link" &&
+      info.distortion_model == "equidistant" && info.d.size() == 4 && cv::checkRange(info.d))
+    return FisheyeLens{cv::Matx33d(info.k.data()), cv::Vec4d(info.d.data()),
+                       cv::Matx33d(info.r.data())};
+  return {};
+}
+
+inline std::optional<PlumbBob> ReadHallwayDistortion(const sensor_msgs::msg::CameraInfo& info)
+{
+  if (NativeHD(info) && info.header.frame_id == "kinect2_rgb_optical_frame" &&
+      info.distortion_model == "plumb_bob" && info.d.size() == 5 && cv::checkRange(info.d))
     return PlumbBob(info.d.data());
   return {};
 }

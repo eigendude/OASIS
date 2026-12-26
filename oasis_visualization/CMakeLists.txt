@@ -59,7 +59,8 @@ target_link_libraries(train_scene PUBLIC
   rclcpp::rclcpp
 )
 install(FILES config/motor01.json config/registered.yml.gz config/end.pgm config/side.pgm config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
-install(FILES models/Desk-Mac14-9.glb models/Station-CM2.glb models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
+install(FILES models/Desk-Mac14-9.glb models/Station-CM2.glb models/Falcon-CM3-Wide.glb
+  models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
 install(FILES models/falcon/falcon.yml.gz models/falcon/Credits.txt
   models/falcon/CAreadme.txt models/falcon/CAlicense.txt models/falcon/CAlicense4.txt
   DESTINATION share/${PROJECT_NAME}/models/falcon)

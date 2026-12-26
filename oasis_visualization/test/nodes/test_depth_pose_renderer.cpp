@@ -220,20 +220,27 @@ TEST(GuideCalibration, AcceptsOnlyNativeColourModelsOnTheExpectedGrid)
   info.k = {832., 0., 959., 0., 831., 548., 0., 0., 1.};
   info.distortion_model = "equidistant";
   info.d = {.028, 1.209, -1.273, .347};
-  ASSERT_TRUE(ReadGuideDistortion(info));
-  EXPECT_EQ(std::get<Equidistant>(*ReadGuideDistortion(info)), Equidistant(info.d.data()));
+  info.r = {1., 0., 0., 0., 1., 0., 0., 0., 1.};
+  const auto native = ReadFalconLens(info);
+  ASSERT_TRUE(native);
+  EXPECT_EQ(native->k, cv::Matx33d(info.k.data()));
+  EXPECT_EQ(native->r, cv::Matx33d::eye());
+  EXPECT_EQ(native->d, cv::Vec4d(info.d.data()));
+  info.roi.x_offset = 1;
+  EXPECT_FALSE(ReadFalconLens(info));
+  info.roi.x_offset = 0;
   info.header.frame_id = "kinect2_rgb_optical_frame";
-  EXPECT_FALSE(ReadGuideDistortion(info));
+  EXPECT_FALSE(ReadFalconLens(info));
   info.distortion_model = "plumb_bob";
-  EXPECT_FALSE(ReadGuideDistortion(info));
+  EXPECT_FALSE(ReadHallwayDistortion(info));
   info.d = {.00991, .00406, -.00055, .00097, -.01218};
-  ASSERT_TRUE(ReadGuideDistortion(info));
-  EXPECT_EQ(std::get<PlumbBob>(*ReadGuideDistortion(info)), PlumbBob(info.d.data()));
+  ASSERT_TRUE(ReadHallwayDistortion(info));
+  EXPECT_EQ(*ReadHallwayDistortion(info), PlumbBob(info.d.data()));
   info.width = 960;
-  EXPECT_FALSE(ReadGuideDistortion(info));
+  EXPECT_FALSE(ReadHallwayDistortion(info));
   info.width = 1920;
   info.d[0] = NAN;
-  EXPECT_FALSE(ReadGuideDistortion(info));
+  EXPECT_FALSE(ReadHallwayDistortion(info));
 }
 
 class HallwayRendererTest : public ImageAnnotatorTest

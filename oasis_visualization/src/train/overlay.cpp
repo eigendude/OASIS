@@ -173,17 +173,16 @@ Overlay::Overlay(View view)
     m_bridges(m_scene),
     m_view(view),
     m_rgbGuide({1920, 1080}, m_scene.hallwayK),
-    m_falconGuide({1920, 1080}, m_scene.falconK),
     m_hallwayTags(m_scene.prints.size()),
     m_landmarks(m_scene.prints.size())
 {
   if (view == View::Falcon || view == View::Hallway)
     m_desk.emplace(DeskPath());
-  auto load = [&](auto& model, const std::string& path)
+  auto load = [&](auto& model, const std::string& path, const auto&... args)
   {
     try
     {
-      model.emplace(path);
+      model.emplace(path, args...);
     }
     catch (const std::exception& error)
     {
@@ -193,10 +192,13 @@ Overlay::Overlay(View view)
   if (view != View::Desk)
     load(m_laptop, MacBookPath());
   if (view != View::Falcon)
+  {
     load(m_ship, FalconPath());
+    load(m_falconCamera, FalconCameraPath(), "FalconCameraOptical");
+  }
   if (view != View::Station)
   {
-    load(m_module, StationPath());
+    load(m_module, StationPath(), "StationOptical");
     m_stationGuide = CameraGuide::Raw(
         {640, 480}, Lens{m_scene.stationK, PlumbBob(m_scene.stationD.ptr<double>())});
     if (!m_stationGuide)
@@ -217,12 +219,12 @@ Overlay::Overlay(View view)
   }
 }
 
-void Overlay::SetGuideDistortion(View camera, const GuideDistortion& distortion)
+void Overlay::SetFalconLens(const std::optional<FisheyeLens>& lens)
 {
-  if (camera == View::Hallway && std::holds_alternative<PlumbBob>(distortion))
-    m_rgbGuide.SetDistortion(distortion);
-  if (camera == View::Falcon && std::holds_alternative<Equidistant>(distortion))
-    m_falconGuide.SetDistortion(distortion);
+  if (lens == m_falconLens)
+    return;
+  m_falconLens = lens;
+  m_falconGuide = lens ? CameraGuide::Wide({1920, 1080}, *lens) : std::nullopt;
 }
 
 void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens)
@@ -245,8 +247,8 @@ CameraLayer Overlay::Cameras(const Query::Response* reply, double time) const
                                              m_deskGuide ? &*m_deskGuide : nullptr,
                                              cv::Vec3d(178, 255, 78));
       lid.inT0 = fit->panel;
-      lid.base = &m_laptop->base;
-      lid.baseInT0 = fit->base;
+      lid.part = &m_laptop->base;
+      lid.partInT0 = fit->base;
     }
   }
   if (reply &&
@@ -280,8 +282,18 @@ CameraLayer Overlay::Cameras(const Query::Response* reply, double time) const
   if (m_view != View::Falcon && reply->falcon_valid &&
       fresh(reply->falcon_observation, FALCON_TAG_AGE))
     if (const auto pose = LOCALIZATION::ReadPose(reply->falcon.pose))
-      layer.cameras.emplace_back(m_ship ? &*m_ship : nullptr, *pose, &m_falconGuide,
-                                 cv::Vec3d(48, 179, 255));
+    {
+      auto& ship = layer.cameras.emplace_back(m_ship ? &*m_ship : nullptr, *pose,
+                                              m_falconGuide ? &*m_falconGuide : nullptr,
+                                              cv::Vec3d(48, 179, 255));
+      if (m_falconCamera)
+      {
+        // Both bodies register independently to this exposure's lens.
+        // Only the hull transform contains the turntable offset.
+        ship.part = &*m_falconCamera;
+        ship.partInT0 = *pose * m_falconCamera->ToOptical();
+      }
+    }
   // Use the same fixed mount support interval as the live Hallway fallback
   if (m_view != View::Hallway && reply->hallway_valid &&
       fresh(reply->hallway_observation, std::chrono::milliseconds(135)))

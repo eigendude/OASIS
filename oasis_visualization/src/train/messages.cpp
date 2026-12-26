@@ -55,6 +55,13 @@ std::string StationPath()
       .string();
 }
 
+std::string FalconCameraPath()
+{
+  return (ament_index_cpp::get_package_share_path("oasis_visualization") /
+          "models/Falcon-CM3-Wide.glb")
+      .string();
+}
+
 std::string FalconPath()
 {
   return (ament_index_cpp::get_package_share_path("oasis_visualization") /
