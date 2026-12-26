@@ -407,6 +407,7 @@ class PerceptionDescriptions:
                 plugin="oasis_perception::CheckerboardDetectorComponent",
                 name=f"checkerboard_detector_{system_id}",
                 parameters=[parameters],
+                extra_arguments=[{"use_intra_process_comms": system_id == "station"}],
                 remappings=[
                     # Topics
                     (

@@ -123,11 +123,15 @@ reports `invalid-calibration`. Station still owns its local control camera.
 Cinder encodes Hallway color at 1920 by 1080 on
 `/oasis/hallway/hd/image_color/h265` using hardware HEVC. Station sends
 its original 640 by 480 hardware stream on `/oasis/station/image_raw/h264`
-to MegaPegasus. Its `station_h264_passthrough` node forwards the serialized
-packets unchanged on `/oasis/station/sd/image_raw/h264`. Precision returns those same
-packets on `/oasis/vision/station/h264` for one shared MegaPegasus VAAPI
-decoder. The checkerboard, HUD and tracker consume its local BGR8 images.
+to a single MegaPegasus VAAPI decoder. The checkerboard detector, camera
+pose solver and HUD share its local BGR8 images in the component container.
+The tracker reads the same images on `/oasis/station/sd/image_raw`.
 Station calibration stays on `/oasis/station/image_raw/h264/camera_info`.
+The Pi retains its independent watchdog and conductor. Legacy and shadow
+observers decode the original stream directly on Precision when enabled.
+
+Use the [camera distribution guide](camera-distribution.md) for live
+packet topics, recorder migration and transport checks.
 
 Precision relays `/oasis/falcon/image_raw/h264` unchanged to
 `/oasis/falcon/hd/image_raw/h264`. Its local NVDEC scaler and the MegaPegasus

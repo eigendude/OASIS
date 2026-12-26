@@ -24,7 +24,11 @@ from oasis_perception.launch.perception_descriptions import PerceptionDescriptio
 from oasis_perception.launch.tag_detectors import detectors
 from oasis_perception.launch.train_video import hallway_encoder
 from oasis_perception.launch.train_video import observer_decoder
+from oasis_perception.train.video import DESK
+from oasis_perception.train.video import FALCON
 from oasis_perception.train.video import FIXED_CAMERAS
+from oasis_perception.train.video import STATION
+from oasis_perception.train.video import EncodedCamera
 
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.config import CameraImplementation
@@ -76,16 +80,16 @@ def world_camera(camera: str) -> ComposableNode:
     )
 
 
-def optical_relay(camera: str, source: str, destination: str) -> Node:
-    """Keep a single reader on each upstream packet stream."""
+def optical_relay(camera: str, source: EncodedCamera, destination: str) -> Node:
+    """Share one wireless uplink between local and wired consumers."""
     return Node(
         namespace="/oasis/vision",
         package="oasis_perception_py",
-        executable="station_h264",
+        executable="packet_relay",
         name=f"{camera}_packet_relay",
         remappings=[
-            ("image_raw/h264", f"/oasis/{source}"),
-            ("sd/image_raw/h264", f"/oasis/{destination}"),
+            ("input", f"/oasis/{source.packets}"),
+            ("output", f"/oasis/{destination}"),
         ],
         output="screen",
         respawn=True,
@@ -230,7 +234,7 @@ def add_registration_detector(
 def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
     """Decode the native HD packets once and share the original HEVC stream."""
     packets: str = "desk/hd/image_raw/h265"
-    ld.add_action(optical_relay("desk", "desk/image_raw/h265", packets))
+    ld.add_action(optical_relay("desk", DESK, packets))
     PerceptionDescriptions.add_image_downscaler(
         nodes,
         ["desk"],
@@ -249,7 +253,7 @@ def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
                 "hwaccel:cuda,threads:1,flags:+low_delay"
             ),
         },
-        transport_remappings=[("desk/image_raw/h265", packets)],
+        transport_remappings=[(DESK.packets, packets)],
         intra_process=True,
     )
     add_registration_detector(ld, nodes, "desk")
@@ -313,8 +317,8 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         # The direct H.264 path has its own camera info. The image transport
         # plugins use the camera's shared calibration topic
         transport_remappings=(
-            [("falcon/camera_info", "falcon/image_raw/h264/camera_info")]
-            + ([("falcon/image_raw/h264", hd_packets)] if relay else [])
+            [("falcon/camera_info", FALCON.calibration)]
+            + ([(FALCON.packets, hd_packets)] if relay else [])
             if stream == "h264"
             else None
         ),
@@ -420,11 +424,8 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     add_train_renderer(nodes, "desk", hevc_options)
     if relay:
         if stream != "h264":
-            raise ValueError("Optical packet relays require the original H.264 feeds")
-        ld.add_action(
-            optical_relay("station", "station/sd/image_raw/h264", "vision/station/h264")
-        )
-        ld.add_action(optical_relay("falcon", "falcon/image_raw/h264", hd_packets))
+            raise ValueError("Falcon optical tracking requires the original H.264 feed")
+        ld.add_action(optical_relay("falcon", FALCON, hd_packets))
     if not optical:
         for camera, feed in FIXED_CAMERAS.items():
             nodes.append(observer_decoder(camera, feed))
@@ -515,42 +516,24 @@ def generate_launch_description() -> LaunchDescription:
                 respawn_delay=2.0,
             )
         )
-        # Precision returns the original packet to the shared HUD decoder
-        station_stream: str = (
-            "vision/station/h264"
-            if os.environ.get("OASIS_BOXCAR_OPTICAL", "1") == "1"
-            else "station/sd/image_raw/h264"
-        )
-        ld.add_action(
-            Node(
-                namespace="/oasis/station",
-                package="oasis_perception_py",
-                executable="station_h264",
-                output="screen",
-                respawn=True,
-                respawn_delay=2.0,
-            )
-        )
+        # Decode the original Pi packets once for all local Station readers
         PerceptionDescriptions.add_image_downscaler(
             composable_nodes,
             ["station"],
             input_topic="image_raw",
             input_resolution="",
             output_resolution="sd",
-            image_transport="h264",
+            image_transport=STATION.transport,
             max_width=640,
             max_height=480,
-            # Keep the SD H.264 topic exclusive to the packet relay
             output_transports=("raw", "compressed"),
             transport_parameters={
                 "station.image_raw.h264.decoders.h264": "h264",
                 "station.image_raw.h264.output_encoding": "bgr8",
                 "station.image_raw.h264.decoder_av_options": "hwaccel:vaapi,flags:+low_delay",
             },
-            transport_remappings=[
-                ("station/image_raw/h264", station_stream),
-                ("station/camera_info", "station/image_raw/h264/camera_info"),
-            ],
+            transport_remappings=[("station/camera_info", STATION.calibration)],
+            intra_process=True,
         )
 
         PerceptionDescriptions.add_image_rectifier(
