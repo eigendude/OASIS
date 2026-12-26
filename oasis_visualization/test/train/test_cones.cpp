@@ -118,6 +118,10 @@ TEST(ConeGeometry, RequireContinuousBandsUpClose)
              band ? cv::Scalar(214, 214, 222) : cv::Scalar(28, 70, 199));
   }
   ASSERT_EQ(Detect(image, camera, desks).size(), 1u);
+  auto studs = image.clone();
+  for (int i = 17; i <= 20; ++i)
+    cv::line(studs, {316, 280 - i}, {324, 280 - i}, {38, 38, 38});
+  EXPECT_TRUE(Detect(studs, camera, desks).empty());
   for (int i : {12, 13, 15, 16, 21, 22, 24, 25})
     cv::line(image, {316, 280 - i}, {324, 280 - i}, {38, 38, 38});
   EXPECT_TRUE(Detect(image, camera, desks).empty());
