@@ -1,0 +1,34 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+
+#include "train/camera_guide.hpp"
+
+#include <sensor_msgs/msg/camera_info.hpp>
+
+namespace OASIS::TRAIN
+{
+// Native HD colour only. The survey supplies the rectified rays, so the
+// raw focal lengths must never replace the ones in the rendering lens.
+inline std::optional<GuideDistortion> ReadGuideDistortion(const sensor_msgs::msg::CameraInfo& info)
+{
+  if (info.width != 1920 || info.height != 1080 || info.binning_x > 1 || info.binning_y > 1 ||
+      info.roi.x_offset || info.roi.y_offset || (info.roi.width && info.roi.width != info.width) ||
+      (info.roi.height && info.roi.height != info.height) ||
+      !cv::checkRange(cv::Matx33d(info.k.data())) || info.k[0] <= 0 || info.k[4] <= 0)
+    return {};
+  if (info.header.frame_id == "camera_link" && info.distortion_model == "equidistant" &&
+      info.d.size() == 4 && cv::checkRange(info.d))
+    return Equidistant(info.d.data());
+  if (info.header.frame_id == "kinect2_rgb_optical_frame" && info.distortion_model == "plumb_bob" &&
+      info.d.size() == 5 && cv::checkRange(info.d))
+    return PlumbBob(info.d.data());
+  return {};
+}
+} // namespace OASIS::TRAIN

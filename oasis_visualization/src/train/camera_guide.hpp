@@ -1,0 +1,61 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+
+#include "rails.hpp"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <variant>
+
+namespace OASIS::TRAIN
+{
+// Native normalized lens models, independent of the rectified HUD grid
+using PlumbBob = cv::Vec<double, 5>;
+using Equidistant = cv::Vec4d;
+using GuideDistortion = std::variant<PlumbBob, Equidistant>;
+
+// Cached coverage in physical camera coordinates (metres right, down,
+// forward). Supply destination optical from physical optical at draw time.
+class CameraGuide
+{
+public:
+  // Sample each half of the HD grid in approximately 60 pixel steps.
+  // Include the principal point even for an off-centre calibration.
+  static constexpr int COLS = 33;
+  static constexpr int ROWS = 19;
+  static constexpr double RANGE = .50;
+
+  CameraGuide(cv::Size grid, const cv::Matx33d& rectified);
+
+  // Rebuild only for a changed calibration. Reject unusable projections.
+  bool SetDistortion(const GuideDistortion& distortion);
+  const cv::Vec3d& Point(int col, int row) const { return m_points[row * COLS + col]; }
+  double NearestZ(const cv::Affine3d& camera) const;
+  cv::Rect Bounds(cv::Size size, const cv::Affine3d& camera, const Lens& lens) const;
+
+  // Tint visible pixels without changing inverse depth or surface flags
+  void Draw(cv::Size size,
+            const cv::Affine3d& camera,
+            const Lens& lens,
+            std::span<uint64_t> pixels,
+            const cv::Vec3d& bgr,
+            double opacity = 1.) const;
+
+private:
+  cv::Size m_grid;
+  cv::Matx33d m_rectified;
+  std::optional<GuideDistortion> m_distortion;
+  std::array<cv::Vec3d, ROWS * COLS> m_points;
+  // Cone enclosing the curved cap, with its base at maximum optical Z
+  std::array<cv::Vec3d, 5> m_bounds;
+};
+} // namespace OASIS::TRAIN

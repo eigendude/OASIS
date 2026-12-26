@@ -62,6 +62,8 @@ public:
     Desk
   };
   explicit Overlay(View view);
+  // Native colour calibration for the two Hallway guides only
+  void SetGuideDistortion(View camera, const GuideDistortion& distortion);
   // Replace the surveyed Hallway print poses with one retained T0 revision
   void SetHallwayTags(const LOCALIZATION::TagPoses& poses);
   // Station uses the same exposure for the print and all T0 geometry
@@ -103,7 +105,8 @@ private:
             const cv::Affine3d& optical,
             const Lens& lens,
             const cv::Mat& depthMm = {},
-            HudDepth* capture = nullptr);
+            HudDepth* capture = nullptr,
+            bool orbit = false);
   // Last optical-from-T0 transform supported by the survey
   std::optional<cv::Affine3d> m_falcon;
   // Source time of the last agreeing pair for that exact transform
@@ -113,6 +116,8 @@ private:
   Bridges m_bridges;
   View m_view;
   std::optional<DepthMesh> m_desk;
+  std::optional<FalconModel> m_ship;
+  std::optional<CameraGuide> m_rgbGuide, m_falconGuide;
   std::optional<HallwayOrbit> m_orbit;
   HallwayTags m_hallwayTags{};
   std::vector<Landmark> m_landmarks{};

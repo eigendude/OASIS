@@ -8,6 +8,7 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "pose/pose_overlay.hpp"
+#include "ros/guide_calibration.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
 #include "train/overlay.hpp"
@@ -289,6 +290,8 @@ private:
         m_tags.reset();
         m_camera.reset();
         m_info.reset();
+        m_rgbInfo.reset();
+        m_falconInfo.reset();
         m_deskCar.reset();
         m_board.reset();
         m_depth.reset();
@@ -302,6 +305,8 @@ private:
         m_detections.clear();
         m_cameras.clear();
         m_calibrations.clear();
+        m_rgbCalibrations.clear();
+        m_falconCalibrations.clear();
         m_deskCars.clear();
         m_poseResults.clear();
         m_boards.clear();
@@ -316,6 +321,19 @@ private:
       const auto qos = rclcpp::QoS(1).best_effort();
       if (m_hallway)
       {
+        auto subscribe = [this, &qos](const char* topic, auto& history)
+        {
+          return create_subscription<Info>(topic, qos,
+                                           [this, &history](Info::ConstSharedPtr info)
+                                           {
+                                             std::lock_guard lock(m_mutex);
+                                             history.push_front(std::move(info));
+                                             if (history.size() > OVERLAY_HISTORY)
+                                               history.pop_back();
+                                           });
+        };
+        m_rgbInfo = subscribe("/oasis/hallway/hd/camera_info", m_rgbCalibrations);
+        m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations);
         m_tilt = create_subscription<Tilt>("/oasis/hallway/tilt", rclcpp::QoS(4).best_effort(),
                                            [this](Tilt::ConstSharedPtr tilt)
                                            {
@@ -693,7 +711,7 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Camera::ConstSharedPtr camera;
-      Info::ConstSharedPtr info;
+      Info::ConstSharedPtr info, rgbInfo, falconInfo;
       Board::ConstSharedPtr board;
       std::optional<cv::Affine3d> boardInT0;
       Image::ConstSharedPtr depth, color;
@@ -781,6 +799,13 @@ private:
         }
         if (m_hallway)
         {
+          // Apply calibration revisions only after their source stamp.
+          // Static lens geometry persists between camera packets.
+          auto exposure = image->header;
+          exposure.frame_id = "kinect2_rgb_optical_frame";
+          rgbInfo = Closest(m_rgbCalibrations, exposure, MAX_HALLWAY_POSE_AGE, 0ms);
+          exposure.frame_id = "camera_link";
+          falconInfo = Closest(m_falconCalibrations, exposure, OASIS::TRAIN::FALCON_TAG_AGE, 0ms);
           depth = Closest(m_ranges, image->header, 0ms);
           color = Closest(m_colors, image->header, MAX_COLOR_LEAD);
           // Keep at most three 15 Hz frames of pose support, never future
@@ -841,6 +866,15 @@ private:
         }
         else if (m_scene)
         {
+          using View = OASIS::TRAIN::Overlay::View;
+          auto updateGuide = [this](View camera, const Info::ConstSharedPtr& calibration)
+          {
+            if (calibration)
+              if (const auto d = OASIS::TRAIN::ReadGuideDistortion(*calibration))
+                m_scene->SetGuideDistortion(camera, *d);
+          };
+          updateGuide(View::Hallway, rgbInfo);
+          updateGuide(View::Falcon, falconInfo);
           if (mappedTags)
             m_scene->SetHallwayTags(*mappedTags);
           auto scene = SampleScene(image->header);
@@ -966,7 +1000,8 @@ private:
   bool m_deskView{false};
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
-  rclcpp::Subscription<Info>::SharedPtr m_info;
+  rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo;
+  std::deque<Info::ConstSharedPtr> m_rgbCalibrations, m_falconCalibrations;
   rclcpp::Subscription<Camera>::SharedPtr m_deskCar;
   std::deque<Camera::ConstSharedPtr> m_cameras, m_deskCars;
   std::deque<Info::ConstSharedPtr> m_calibrations;

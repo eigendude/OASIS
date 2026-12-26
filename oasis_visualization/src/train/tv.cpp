@@ -296,7 +296,8 @@ void DrawDisplay(cv::Mat& image,
                  const cv::Matx33d& k,
                  const cv::Affine3d& fromT0,
                  const cv::Mat& depthMm,
-                 std::span<uint64_t> orbit)
+                 std::span<uint64_t> orbit,
+                 cv::Mat* paintedMm)
 {
   const auto& texture = display.bgr;
   if (!display.inT0 || texture.empty() || texture.type() != CV_8UC3 ||
@@ -365,7 +366,11 @@ void DrawDisplay(cv::Mat& image,
       {
         const int mm = depthMm.empty() ? 0 : depthMm.at<uint16_t>(y, x);
         if (!mm || mm * .001 + margin >= 1. / p[2])
+        {
           dst[x] = color;
+          if (paintedMm)
+            paintedMm->at<uint16_t>(y, x) = cv::saturate_cast<uint16_t>(1000. / p[2]);
+        }
       }
     }
   }
