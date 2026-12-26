@@ -87,7 +87,8 @@ private:
   double m_length;
   Lens m_lens;
   std::vector<Model> m_models;
-  std::vector<BackgroundRay> m_background;
+  // Exclusive foreground Z limit in mm per registered pixel, 0 if disabled
+  std::vector<uint16_t> m_limit;
   cv::Mat m_directions;
 };
 } // namespace OASIS::TRAIN

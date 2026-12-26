@@ -108,6 +108,39 @@ TEST(Metric, OffRailComponentsDoNotCreateRailMeasurements)
   EXPECT_THROW(survey.Measure(cv::Mat{}), std::invalid_argument);
   EXPECT_THROW(survey.Measure(z, cv::Mat(540, 960, CV_16U)), std::invalid_argument);
 }
+TEST(Metric, FrozenChangeThresholdsRespectMasksAndImageStride)
+{
+  Scene scene(SurveyPath());
+  Lens lens;
+  lens.k = cv::Matx33d(365, 0, 255, 0, 365, 211, 0, 0, 1);
+  lens.optical.translation({0, 0, 2});
+  const cv::Size size(512, 424);
+  cv::Mat reference(size, CV_16U, cv::Scalar(1400));
+  cv::Mat mask = cv::Mat::zeros(size, CV_8U);
+  const cv::Rect stable(200, 210, 42, 21), sparse(300, 210, 14, 7);
+  const cv::Rect masked(120, 210, 42, 21);
+  mask(masked).setTo(1);
+  reference(sparse).setTo(0);
+  MetricSurvey survey(scene, lens, std::vector<cv::Mat>(5, reference), mask);
+
+  cv::Mat padded(424, 520, CV_16U, cv::Scalar(1400));
+  cv::Mat depth = padded.colRange(3, 515);
+  depth(masked).setTo(1300);
+  // An exact 36 mm difference is still background
+  depth(stable).setTo(1364);
+  depth(sparse).setTo(4501);
+  EXPECT_TRUE(survey.Measure(depth).objects.empty());
+  depth(stable).setTo(1363);
+  depth(sparse).setTo(4500);
+  auto objects = survey.Measure(depth).objects;
+  ASSERT_EQ(objects.size(), 2u);
+  EXPECT_NEAR(std::min(objects[0][2], objects[1][2]), -.637, 1e-6);
+  EXPECT_NEAR(std::max(objects[0][2], objects[1][2]), 2.5, 1e-6);
+  depth(stable).setTo(299);
+  depth(sparse).setTo(0);
+  EXPECT_TRUE(survey.Measure(depth).objects.empty());
+}
+
 TEST(Metric, ParkedPartialShellOcclusionAndRecovery)
 {
   Scene scene(SurveyPath());
