@@ -323,6 +323,8 @@ class ConductorManagerNode(rclpy.node.Node):
         msg.ram_utilization = self._mcu_memory_manager.ram_utilization
 
         self._conductor_state_pub.publish(msg)
+        if self._service:
+            self._service.published(self._conductor_state_pub.topic_name)
 
         kid_mode: BoolMsg = BoolMsg()
         kid_mode.data = self._station_input.kid_mode

@@ -501,6 +501,7 @@ def test_periodic_state_preserves_fields_without_republishing_scalar_topics(
     estop_publisher: _Publisher = _Publisher()
     node_any._estop_pub = estop_publisher
     node_any._station_input = SimpleNamespace(kid_mode=kid_mode, estop=not kid_mode)
+    node_any._service = None
     node_any._conductor_state_pub = conductor_publisher
     node_any._station_manager = SimpleNamespace(
         supply_voltage=12.3,
@@ -759,3 +760,24 @@ def test_conflicting_filtered_half(branch: int, order: tuple[float, float]) -> N
     evidence: dict[str, Any] = manager.measurements([])
     assert evidence["rows"][-1]["quality"] == "conflict"
     assert _publisher(node, "train_measurements").messages
+
+
+def test_resolved_publisher_count_is_live() -> None:
+    """Count the remapped endpoint anew even within one decision."""
+    from unittest.mock import MagicMock
+
+    topic: str = "/test/remapped"
+    counts: dict[str, int] = {topic: 1}
+    manager: StationManager = _make_station_manager()
+    graph: MagicMock = MagicMock()
+    graph.get_count_publishers.side_effect = counts.__getitem__
+    node: Any = SimpleNamespace(handle=graph)
+    manager._node = node
+    assert manager._sole_publisher(topic)
+    counts[topic] = 2
+    assert not manager._sole_publisher(topic)
+    counts[topic] = 0
+    assert not manager._sole_publisher(topic)
+    counts[topic] = 1
+    assert manager._sole_publisher(topic)
+    assert not manager._sole_publisher("relative")
