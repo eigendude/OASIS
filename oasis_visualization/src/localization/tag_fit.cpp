@@ -266,6 +266,10 @@ std::optional<Estimate> RegisterTags(const Group& prints,
     for (int i = 0; i < 4; ++i)
       if (!((p.uv[(i + 1) % 4] - p.uv[i]).cross(p.uv[(i + 2) % 4] - p.uv[(i + 1) % 4]) < 0))
         return {};
+    // Defer individual IPPE solves on redundant exposures. Joint
+    // information and leave-one-out errors usually settle them.
+    if (prints.size() > 2)
+      continue;
     auto& branches = report.modes.emplace_back();
     // Project the survey onto its local plane for IPPE initialization only.
     // All scoring and refinement use the measured, unflattened corner array.
@@ -387,7 +391,11 @@ std::optional<Estimate> RegisterTags(const Group& prints,
   // A high-leverage displaced sheet can pull every residual under
   // the gate. Check whether its removal explains that error on the
   // remaining prints with no other credible exclusion.
-  if (strong.size() == 1)
+  // Poorly spread remaining prints may predict a good high-leverage
+  // observation badly. An omission alone cannot invalidate a joint
+  // solution whose every corner is inside the robust loss transition.
+  if (strong.size() == 1 && (!all || std::any_of(prints.begin(), prints.end(), [&](const Print& p)
+                                                 { return Peak(p, k, *all) > 1.5; })))
     return finish(strong.front());
   if (all)
     return finish(all);
@@ -428,6 +436,14 @@ std::optional<Estimate> RegisterTags(const Group& prints,
       {
         // Do not bridge an even split if an excluded quad cannot
         // itself be explained by a displaced intact sheet.
+        for (auto& p : prints)
+        {
+          TagReport one;
+          RegisterTags({p}, k, tolerance, one, gravity, nullptr, lens, boundaries);
+          if (one.modes.empty())
+            return {};
+          report.modes.push_back(std::move(one.modes.front()));
+        }
         if (std::any_of(report.modes.begin(), report.modes.end(),
                         [](auto& modes) { return modes.empty(); }))
           return {};

@@ -10,6 +10,7 @@
 #include "localization/tilt.hpp"
 #include "ros/station_grid.hpp"
 #include "train/messages.hpp"
+#include "train/registration.hpp"
 
 #include <algorithm>
 
@@ -589,4 +590,26 @@ TEST(CameraTilt, RectifiedRotationHomographyRecoversTiltAcrossDifferentWalls)
   EXPECT_NEAR(reading->angle.radians, .16, .001);
   ASSERT_TRUE(FuseTilt(*pose, reading->angle, prints, s.hallwayK, 3.));
   EXPECT_LT(CameraTilt(*pose)->variance, angle->variance);
+}
+
+TEST(WorldCamera, PreserveHighLeveragePrintWhenEveryCornerAgrees)
+{
+  // Cinder exposure 1798294388295254335. The far pair alone mispredicts
+  // the nearer print by more than 6 px. All three agree to subpixel error.
+  using namespace OASIS::TRAIN;
+  Scene scene(SurveyPath());
+  Corners observations(scene.prints.size());
+  observations[5] = Quad{
+      {{762.6746, 498.7854}, {828.8651, 495.1035}, {829.1348, 420.8905}, {762.4889, 421.6234}}};
+  observations[8] = Quad{
+      {{1437.8634, 432.3909}, {1460.7206, 428.9386}, {1463.7941, 386.202}, {1441.488, 388.2113}}};
+  observations[9] = Quad{
+      {{1287.4229, 433.0403}, {1316.2664, 439.196}, {1324.968, 389.5149}, {1296.0072, 381.6801}}};
+  CameraMount mount;
+  auto fit = RegisterHallway(scene, observations, {}, nullptr, &mount, 1798294388295254335);
+  ASSERT_TRUE(fit);
+  ASSERT_EQ(mount.Report().peak.size(), 3u);
+  for (double x : mount.Report().peak)
+    EXPECT_LT(x, 1.);
+  EXPECT_NEAR(fit->inv().translation()[1], 1.895, .005);
 }
