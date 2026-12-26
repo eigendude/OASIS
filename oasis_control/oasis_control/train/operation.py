@@ -157,6 +157,19 @@ class Operation:
             )
         ):
             raise ValueError("Invalid forward itinerary")
+        self.breakaway: bool = self.drive.get("breakaway", False)
+        self.first_confirmed: int = 0
+        self.confirmed_steady: int = 0
+        if self.breakaway and (
+            not self.entry
+            or self.entry["travel_mm"]
+            or self.drive["finish"] != "coast"
+            or self.visits != [0, 1, 1, 1, 2]
+            or self.route != [0, 63, 63, 63, 0]
+            or self.legs[2]
+            != {"kind": "program", "ms": 400, "plane": 0, "budget_s": 55}
+        ):
+            raise ValueError("Invalid breakaway itinerary")
         self.index: int = 0
         self.start: int = 0
         self.enter: int = 0
@@ -570,7 +583,10 @@ class Operation:
             if not live(s, now):
                 raise ValueError("Lost Station observer during T0 operation")
             self.event["travel"] = self.travel.update(
-                s, now, confirmed or now if i == 1 else self.power_start, i == 1
+                s,
+                now,
+                (confirmed or now) if i == 1 else self.power_start,
+                i == 1 and not self.departed_ns,
             )
         for r in frames:
             t: int = r["ns"]
@@ -677,18 +693,23 @@ class Operation:
 
         if self.travel and kind == "depart":
             measured: list[Row] = self.event["travel"].get("measured", [])
-            if confirmed and measured:
+            if confirmed and measured and not self.departed_ns:
                 self.event["motion"] = [
                     measured[0]["last"][0],
                     measured[0]["advance_m"] * 1000,
                 ]
                 self.departed_ns = now
+                if self.breakaway:
+                    self.breakaway_step(now, confirmed)
+                    return
                 if self.regulator:
                     # Three same-camera samples qualify motion. Retain a
                     # separate fused progress clock throughout regulation.
                     self.speed_progress = departure.Progress(self.travel.rear, now)
                     self.travel = None
                 self.advance(now)
+            elif self.breakaway:
+                self.breakaway_step(now, confirmed)
             return
         if self.travel and kind == "origin":
             if (
@@ -777,6 +798,27 @@ class Operation:
                 self.advance(now)
         elif kind == "hold" and confirmed and now - confirmed >= leg["hold_s"] * NS:
             self.advance(now)
+
+    def breakaway_step(self, now: int, confirmed: int) -> None:
+        """Stay on the original departure deadline until both tests pass."""
+        if self.first_confirmed and confirmed != self.first_confirmed:
+            raise ValueError("Changed breakaway confirmation")
+        if not confirmed:
+            return
+        if not self.first_confirmed:
+            self.first_confirmed = confirmed
+            self.confirmed_steady = self.steady
+        # Do not convert firmware wall time to a monotonic epoch. Waiting
+        # from the first observed confirmation also covers a wall clock step
+        elapsed: int = min(now - confirmed, self.steady - self.confirmed_steady)
+        self.event["breakaway"] = {
+            "confirmed_ns": confirmed,
+            "first_seen_mono_ns": self.confirmed_steady,
+            "motion_ns": self.departed_ns,
+            "elapsed_ns": elapsed,
+        }
+        if self.departed_ns and elapsed >= self.legs[2]["ms"] * 1_000_000:
+            self.coast(now)
 
     def program_step(self, s: Row, now: int, leg: Row, confirmed: int) -> None:
         hit: Row = self.event.get("crossing", {})

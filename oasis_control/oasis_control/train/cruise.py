@@ -391,6 +391,17 @@ def expiring(state: Row, now: float) -> bool:
 def program_key(root: Path, spec: Row) -> str:
     profile: Row = dict(spec)
     prefix: str = positioning.encode(profile.pop("entry")) if "entry" in profile else ""
+    if "breakaway" in profile:
+        if (
+            profile.pop("breakaway") is not True
+            or not prefix
+            or spec["entry"]["travel_mm"]
+            or profile.get("end") != "coast"
+            or profile.get("steps") != [{"op": "hold", "pwm": 63, "ms": 400}]
+        ):
+            raise ValueError("Expected standing T0 breakaway with one 63/400 hold")
+        # Keep this distinct from the post-departure dwell in every old key
+        prefix += "k"
     payload: str = trajectory.encode(profile)
     peak: int = max(p for p, _, _ in trajectory.decode(payload)[2])
     limit: int = next((n for n in limits(root)["pwm"] if n >= peak), 0)
@@ -405,7 +416,10 @@ def program(root: Path, key: str) -> Row:
     if payload.startswith("g"):
         entry = positioning.decode(payload[:25])
         payload = payload[25:]
-    seed, finish, points = trajectory.decode(payload)
+    breakaway: bool = payload.startswith("k")
+    seed, finish, points = trajectory.decode(payload.removeprefix("k"))
+    if breakaway and (not entry or entry["travel_mm"] or points != [(63, 400, 0)]):
+        raise ValueError("Invalid breakaway program")
     if entry and (finish != "coast" or any(plane for _, _, plane in points)):
         raise ValueError("T0 programs require timed excitation and terminal coast")
     peak: int = max(p for p, _, _ in points)
@@ -483,5 +497,10 @@ def program(root: Path, key: str) -> Row:
         route=commands,
         seconds=reserve,
     )
+    if breakaway:
+        request["drive"]["breakaway"] = True
+        request["basis"] = (
+            "400 ms confirmed at PWM 63 and measured departure, then coast"
+        )
     request["drive"].update(program=True, seed=seed, finish=finish, peak=peak)
     return request
