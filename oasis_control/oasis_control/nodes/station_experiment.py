@@ -145,6 +145,7 @@ class Experiment:
             or type(sid) is not int
             or not 0 < sid < 10**19
             or not 0 <= now - msg["sent"] < DISPATCH
+            or ("drive" in msg and now >= msg.get("launch_deadline", now + DISPATCH))
         ):
             raise ValueError("Busy or stale request")
         path: Path = self.root / str(sid)
@@ -217,11 +218,19 @@ class Experiment:
         self.overflow = False
         self.offset = time.time() - now
         self.until = now + msg.get("seconds", 0)
-        self.trace = Journal(
-            (path / "owner.jsonl").open("x"),
-            drive=self.resident and self.ordinary and "drive" in msg,
-        )
-        self.trace.offer(
+        optional: bool = self.resident and self.ordinary and "drive" in msg
+        journal: Path = path / "owner.jsonl"
+        self.trace = Journal(journal if optional else journal.open("x"), drive=optional)
+        if optional:
+            self.result.update(
+                resident=msg["resident"],
+                operation=msg["drive"],
+                digest=msg["digest"],
+                owner_accepted=False,
+                positive_pwm=False,
+                diagnostic_loss=0,
+            )
+        self.offer(
             {
                 "request": msg,
                 "plan": plan,
@@ -240,7 +249,10 @@ class Experiment:
             if self.resident:
                 self.station.bind_stop(sid)
                 self.supervision(msg, state, time.monotonic())
-                if not time.monotonic() - msg["sent"] < DISPATCH:
+                entry: float = time.monotonic()
+                if not entry < min(
+                    msg["sent"] + DISPATCH, msg.get("launch_deadline", entry + DISPATCH)
+                ):
                     raise ValueError("Expired during stop channel check")
             self.station.acquire()
             self.active = Sequence(plan, now)
@@ -257,6 +269,7 @@ class Experiment:
             if "drive" in plan["request"]:
                 self.result.update(
                     drive=plan["request"]["drive"],
+                    owner_accepted=True,
                     drive_start=now,
                     lap_count=0,
                     speed_m_s=None,
@@ -401,6 +414,17 @@ class Experiment:
             or self.result.get("protected", False),
         )
 
+    def offer(self, receipt: Row) -> None:
+        """A failed optional writer loses diagnostics, never the control state."""
+        assert self.trace
+        try:
+            self.trace.offer(receipt)
+        except (BufferError, RuntimeError, OSError) as error:
+            if not self.result.get("drive") and "diagnostic_loss" not in self.result:
+                raise
+            self.result.setdefault("diagnostic_error", repr(error))
+            self.result["diagnostic_loss"] = self.result.get("diagnostic_loss", 0) + 1
+
     def close(self) -> None:
         cleanup: Cleanup = Cleanup()
         with cleanup.attempt("owner shutdown"):
@@ -408,6 +432,15 @@ class Experiment:
         if self.trace:
             trace: Journal = self.trace
             self.trace = None
+            if "diagnostic_loss" in self.result:
+                try:
+                    trace.close()
+                except (BufferError, RuntimeError, OSError) as error:
+                    self.result.setdefault("diagnostic_error", repr(error))
+                # Include all unconfirmed writes, including the header
+                self.result["diagnostic_loss"] = self.seq + 1 - trace.written
+                cleanup.finish()
+                return
             with cleanup.attempt("owner journal"):
                 trace.close()
             if cleanup.errors:
@@ -573,7 +606,8 @@ class Experiment:
                     raise ValueError("Lost exclusive Station authority")
                 if abs(time.time() - now - self.offset) > CLOCK_SHIFT:
                     raise ValueError("Clock discontinuity")
-                self.trace.check()
+                if not self.result.get("drive"):
+                    self.trace.check()
                 if self.ordinary:
                     self.supervision(msg if renewal else {}, state, now)
                     if self.resident and renewal:
@@ -745,6 +779,17 @@ class Experiment:
                     self.station.protect()
         elif not self.stopped and now >= self.until:
             self.end("observed")
+        if "diagnostic_loss" in self.result:
+            for sample in rows:
+                if (
+                    sample["kind"] == "uno"
+                    and sample.get("firmware_reported")
+                    and sample["pwm"] > 0
+                ):
+                    self.result["positive_pwm"] = True
+                    self.result["observed_pwm"] = sample["pwm"]
+            if self.active and renewal and "motion" in msg:
+                self.result["motion"] = msg["motion"]
         if self.stopped:
             if (
                 self.resident
@@ -756,6 +801,8 @@ class Experiment:
                 )
             for row in rows:
                 if row["kind"] == "uno" and row["ns"] > self.stopped + 50000000:
+                    if "diagnostic_loss" in self.result:
+                        self.result["zero_scan"] = row
                     self.withdrawn = (
                         row["ns"]
                         if row["pwm"] == 0
@@ -843,16 +890,9 @@ class Experiment:
         self.seq += 1
         try:
             if not self.result.get("journal_error"):
-                self.trace.offer(receipt)
+                self.offer(receipt)
         except BaseException as exc:
             self.result.update(journal_error=repr(exc))
-            if self.result.get("drive") and isinstance(
-                exc, (BufferError, RuntimeError)
-            ):
-                # A failed file cannot certify closure. Withdraw now but keep
-                # polling the Uno through the normal independent zero check.
-                self.end("journal failure", True)
-                return reply
             cleanup: Cleanup = Cleanup()
             with cleanup.attempt("protect"):
                 self.end("journal failure", True)
