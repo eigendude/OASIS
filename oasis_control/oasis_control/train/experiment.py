@@ -472,9 +472,23 @@ class Sequence:
         issue_limit: float = self.issued + self.renewal_window(msg)
         if (
             self.plan["request"].get("drive", {}).get("speed_m_s")
-            and index == self.index == 2
-        ):
+            or self.plan["request"].get("drive", {}).get("positioning")
+        ) and index == self.index == 2:
             return self.change(msg, evidence), min(deadline, issue_limit)
+        if (
+            index != self.index
+            and self.index == 2
+            and self.plan["request"].get("drive", {}).get("positioning")
+        ):
+            gate: Row = msg.get("gate", {})
+            if (
+                gate.get("action") != "excite"
+                or not evidence.confirmed
+                or msg["decision_ns"] - evidence.confirmed < regulation.DWELL_NS
+                or index != 3
+                or steps[index]["pwm"] == self.count()
+            ):
+                raise ValueError("Unverified positioning transition")
         if index != self.index:
             # A program can request parking from any confirmed point.
             # Above 114 only the reviewed descending route is eligible.

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
@@ -12,6 +13,7 @@ from rclpy.qos import ReliabilityPolicy
 from rclpy.subscription import MessageInfo
 from std_msgs.msg import String
 
+from oasis_control.train.departure import Direct
 from oasis_control.train.fused import Fusion
 from oasis_msgs.msg import BoxcarEstimate
 
@@ -45,7 +47,35 @@ def subscribe(node: Node, join: Fusion) -> None:
             info["received_timestamp"],
         )
 
+    # Opt in only during a bounded T0 preview and its resident operation
+    evidence: str = "/oasis/boxcar/optical/evidence"
+    reader: Any = None
+
+    def exact(msg: String, info: MessageInfo) -> None:
+        join.direct.receive(
+            msg.data,
+            time.time_ns(),
+            info.get("publication_sequence_number") or 0,
+            bytes(info.get("publisher_gid") or []),
+        )
+
     def graph() -> None:
+        nonlocal reader
+        if join.direct.until > time.time_ns():
+            if reader is None:
+                reader = node.create_subscription(
+                    String,
+                    evidence,
+                    exact,
+                    QoSProfile(depth=64, reliability=ReliabilityPolicy.BEST_EFFORT),
+                )
+            join.direct.single = node.count_publishers(evidence) == 1
+            if node.count_publishers(evidence) > 1:
+                join.direct.fault = "Multiple exact publishers"
+        elif reader is not None:
+            node.destroy_subscription(reader)
+            reader = None
+            join.direct = Direct()
         if node.count_publishers(track) > 1 or node.count_publishers(status) > 1:
             join.conflict = True
 

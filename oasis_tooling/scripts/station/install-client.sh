@@ -8,7 +8,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../../../oasis_control/oasis_control/cli/attend.py"
 mkdir -m 700 "$1"
 cp "$src" "$1/attend.py"
-files=(train attend.py)
+cp "$(dirname "$src")/campaign.py" "$1/campaign.py"
+files=(train attend.py campaign.py)
 # Keep ROS and DDS entirely outside the standalone control client
 base=$(cd "$(dirname "$src")/.." && pwd)
 for file in __init__.py train/__init__.py nodes/__init__.py \

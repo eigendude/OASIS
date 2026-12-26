@@ -1,0 +1,334 @@
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+"""Exact registered rear observations. A posterior can veto but never prove travel."""
+
+from __future__ import annotations
+
+from bisect import bisect_right
+from dataclasses import asdict
+from dataclasses import dataclass
+from math import isfinite
+from math import remainder
+from math import sqrt
+from statistics import median
+
+from oasis_control.measurement.support import Row
+from oasis_control.train.regulation import CIRCUIT
+from oasis_control.train.regulation import FRESH
+from oasis_control.train.regulation import supported
+from oasis_control.train.track import JOINTS
+
+
+NS: int = 10**9
+# Terminal two-view screen from the optical-only rest assessment, SI units
+WINDOW: int = 1_500_000_000
+AGREEMENT: float = 0.045
+# Never accept a registration allowance larger than half the axle chord
+MAX_SHARED: float = 0.080
+
+
+@dataclass(frozen=True)
+class Fix:
+    """One color exposure, exactly registered and associated by the exact log."""
+
+    ns: int
+    camera: int
+    rear_m: float
+    local_m: float
+    shared_m: float
+    emission_ns: int
+    received_ns: int
+    sequence: int
+    correction_m: float
+
+
+def parse(message: str, receipt: int, sequence: int) -> Fix | None:
+    """Only the final-only evidence stream has this wire format."""
+    w: list[str] = message.split()
+    if len(w) != 33:
+        raise ValueError("Unknown optical schema")
+    t, view, emitted, count, selected = (int(w[i]) for i in (0, 1, 5, 6, 21))
+    if not (0 < t <= emitted <= receipt and 0 <= count <= 2 and -1 <= selected < count):
+        raise ValueError("Invalid optical epoch or association")
+    if selected < 0 or view == 8:
+        return None
+    i: int = 7 + 5 * selected
+    x, local, score, shared, support, bias, extra = (
+        float(w[j]) for j in (*range(i, i + 5), 31, 32)
+    )
+    if not (
+        view in (1, 2, 4, 16)
+        and all(map(isfinite, (x, local, score, shared, support, bias, extra)))
+        and (-0.128 if view == 1 else 0) <= x <= CIRCUIT
+        and local > 0
+        and shared >= 0
+        and extra >= 0
+    ):
+        raise ValueError("Invalid direct fix")
+    # End fragments have unresolved body offset. Keep the raw stream for replay
+    if (
+        w[28] not in ("side", "stripe", "end")
+        or w[27] != "1"
+        or local > 0.032
+        or shared + extra > MAX_SHARED
+        or support <= 0
+    ):
+        return None
+    return Fix(
+        t,
+        view,
+        (x - bias) % CIRCUIT,
+        local,
+        shared + extra,
+        emitted,
+        receipt,
+        sequence,
+        bias,
+    )
+
+
+class Direct:
+    """Bounded history. One producer lifetime per monitoring interval."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[int, int], Fix] = {}
+        self.fault: str = ""
+        self.until: int = 0
+        self.publisher: bytes = b""
+        self.single: bool = False
+
+    def receive(self, message: str, receipt: int, sequence: int, gid: bytes) -> None:
+        try:
+            if not gid or (self.publisher and self.publisher != gid):
+                raise ValueError("Changed optical publisher")
+            self.publisher = gid
+            fix: Fix | None = parse(message, receipt, sequence)
+            if not fix or receipt - fix.ns > WINDOW:
+                return
+            key: tuple[int, int] = (fix.camera, fix.ns)
+            if key in self.rows:
+                previous: Fix = self.rows[key]
+                if (fix.rear_m, fix.local_m, fix.shared_m, fix.emission_ns) != (
+                    previous.rear_m,
+                    previous.local_m,
+                    previous.shared_m,
+                    previous.emission_ns,
+                ):
+                    raise ValueError("Conflicting exposure")
+                return
+            if len(self.rows) >= 128:
+                self.rows = {
+                    k: v for k, v in self.rows.items() if v.ns >= receipt - WINDOW
+                }
+                if len(self.rows) >= 128:
+                    raise ValueError("Optical history overflow")
+            self.rows[key] = fix
+        except (ValueError, OverflowError) as error:
+            self.fault = str(error)
+
+    def snapshot(self, now: int) -> Row:
+        """Carry provenance and local and shared scales without averaging."""
+        if self.fault or not self.single or now >= self.until:
+            return {"fault": self.fault or "Need one live exact optical publisher"}
+        views: list[Row] = []
+        for bit in (1, 2, 4, 16):
+            group: list[Fix] = sorted(
+                (
+                    v
+                    for v in self.rows.values()
+                    if v.camera == bit and 0 <= now - v.ns <= WINDOW
+                ),
+                key=lambda v: v.ns,
+            )
+            if not group or now - group[-1].ns > FRESH:
+                continue
+            last: Fix = group[-1]
+            values: list[float] = [
+                last.rear_m + remainder(v.rear_m - last.rear_m, CIRCUIT) for v in group
+            ]
+            row: Row = asdict(last)
+            row["samples"] = [
+                [v.ns, v.rear_m, v.local_m, v.shared_m, v.sequence]
+                for v in group
+                if now - v.ns <= 750_000_000
+            ]
+            if len(group) >= 6 and last.ns - group[0].ns >= 850_000_000:
+                times: list[float] = [(v.ns - last.ns) / NS for v in group]
+                mean: float = sum(times) / len(times)
+                slope: float = sum(
+                    (t - mean) * (x - last.rear_m) for t, x in zip(times, values)
+                ) / sum((t - mean) ** 2 for t in times)
+                spread: float = max(values) - min(values)
+                gap: int = max(b.ns - a.ns for a, b in zip(group, group[1:]))
+                row.update(
+                    first_ns=group[0].ns,
+                    n=len(group),
+                    gap_ns=gap,
+                    span_m=spread,
+                    rate_m_s=slope,
+                    median_m=median(values) % CIRCUIT,
+                    allowance_m=max(v.shared_m + v.local_m for v in group),
+                    still=gap <= 200_000_000 and abs(slope) < 0.012 and spread <= 0.025,
+                )
+            views.append(row)
+        return {"views": views, "publisher": self.publisher.hex()}
+
+
+def current(state: Row, now: int) -> list[Row]:
+    direct: Row = state.get("direct", {})
+    if direct.get("fault"):
+        raise ValueError(direct["fault"])
+    if not supported(state.get("fused", {}), now):
+        raise ValueError("No fresh matched fused estimate")
+    views: list[Row] = [
+        v for v in direct.get("views", []) if 0 <= now - v["ns"] <= FRESH
+    ]
+    if not views or not direct.get("publisher"):
+        raise ValueError("No fresh exact color exposure")
+    return views
+
+
+def origin(state: Row, now: int, expected_mm: int | None = None, since: int = 0) -> Row:
+    views: list[Row] = current(state, now)
+    rest: list[Row] = [v for v in views if v.get("still") and v["first_ns"] >= since]
+    if len({v["camera"] for v in rest}) < 2:
+        raise ValueError("Need continuous rest in two independent color views")
+    first: float = rest[0]["median_m"]
+    positions: list[float] = [
+        first + remainder(v["median_m"] - first, CIRCUIT) for v in rest
+    ]
+    x: float = median(positions) % CIRCUIT
+    f: Row = state["fused"]
+    if (
+        max(positions) - min(positions) > AGREEMENT
+        or any(
+            abs(remainder(v["rear_m"] - x, CIRCUIT)) > AGREEMENT
+            or ("still" in v and not v["still"])
+            for v in views
+        )
+        or abs(remainder(f["position_m"] - x, CIRCUIT)) > AGREEMENT
+        or abs(f["velocity_mps"]) > 0.06
+        or f["covariance"][0] > AGREEMENT**2
+        or (
+            expected_mm is not None
+            and abs(remainder(expected_mm / 1000 - x, CIRCUIT)) > AGREEMENT
+        )
+    ):
+        raise ValueError("Conflicting optical rest or changed origin")
+    return {
+        "rear_m": x,
+        "joint": bisect_right(JOINTS, x * 1000) - 1,
+        "allowance_m": max(
+            (
+                abs(remainder(v["median_m"] - x, CIRCUIT)) + v["allowance_m"]
+                for v in rest
+            )
+        ),
+        "covariance": f["covariance"],
+        "velocity_mps": f["velocity_mps"],
+        "publisher": state["direct"]["publisher"],
+        "cameras": [{k: a for k, a in v.items() if k != "samples"} for v in rest],
+    }
+
+
+class Travel:
+    """Progress from same-camera secants. Handoffs never create displacement."""
+
+    def __init__(self, policy: Row) -> None:
+        self.policy: Row = policy
+        self.start: Row = {}
+        self.rear: float = 0
+        self.progress: int = 0
+        self.epoch: int = 0
+        self.speed: float = 0
+        self.anchors: dict[int, tuple[int, float, float]] = {}
+
+    def begin(self, proof: Row, now: int) -> None:
+        self.start = proof
+        self.rear = proof["rear_m"]
+        self.progress = self.epoch = now
+
+    def update(self, state: Row, now: int, after: int, departing: bool) -> Row:
+        views: list[Row] = current(state, now)
+        if state["direct"]["publisher"] != self.start["publisher"]:
+            raise ValueError("Changed exact optical source")
+        p: Row = self.policy
+        f: Row = state["fused"]
+        dt: float = (f["ns"] - self.epoch) / NS
+        s: float = self.rear + remainder(f["position_m"] - self.rear, CIRCUIT)
+        if (
+            dt < -0.1
+            or abs(s - self.rear) > 0.16 + 2 * max(0.0, dt)
+            or s < self.start["rear_m"] - AGREEMENT
+            or f["velocity_mps"] < -0.06
+            or f["covariance"][0] > MAX_SHARED**2
+        ):
+            raise ValueError("Discontinuous or reverse progress")
+        report: Row = {
+            "rear_m": s,
+            "joint": bisect_right(JOINTS, f["position_m"] * 1000) - 1,
+            "velocity_mps": f["velocity_mps"],
+            "covariance": f["covariance"],
+            "ns": f["ns"],
+            "cameras": [v["camera"] for v in views],
+            "shared_m": max((v["shared_m"] for v in views)),
+        }
+        if dt > 0:
+            report["acceleration_m_s2"] = (f["velocity_mps"] - self.speed) / dt
+            self.epoch, self.rear, self.speed = f["ns"], s, f["velocity_mps"]
+        matches: list[Row] = []
+        for v in views:
+            elapsed: float = (f["ns"] - v["ns"]) / NS
+            residual: float = remainder(
+                v["rear_m"] + elapsed * f["velocity_mps"] - s, CIRCUIT
+            )
+            if abs(residual) > AGREEMENT + v["shared_m"] + v["local_m"] + abs(
+                elapsed
+            ) * sqrt(f["covariance"][3]):
+                raise ValueError("Conflicting direct motion")
+            rows: list[list[float]] = [r for r in v["samples"] if r[0] >= after]
+            if len(rows) < 3:
+                continue
+            # Never replenish the stall clock by repeatedly observing
+            # the same endpoint of an old displacement
+            anchor: tuple[int, float, float] | None = self.anchors.get(v["camera"])
+            a, b = rows[0], rows[-1]
+            if anchor and (
+                b[0] <= anchor[0]
+                or remainder(b[1] - anchor[1], CIRCUIT)
+                <= max(p["advance_mm"] / 1000, b[2] + anchor[2])
+            ):
+                continue
+            delta: float = remainder(b[1] - a[1], CIRCUIT)
+            age: float = (now - b[0]) / (b[0] - a[0])
+            radius: float = a[2] + b[2] + abs(b[3] - a[3])
+            if any(y[0] - x[0] > p["gap_s"] * NS for x, y in zip(rows, rows[1:])):
+                continue
+            if delta < -max(radius, AGREEMENT):
+                raise ValueError("Observed reversal")
+            if (
+                delta > max(p["depart_mm"] / 1000, radius, radius * age)
+                and remainder(b[1] - rows[-3][1], CIRCUIT) > p["advance_mm"] / 1000
+                and (
+                    not departing
+                    or remainder(b[1] - self.start["rear_m"], CIRCUIT)
+                    > p["depart_mm"] / 1000
+                )
+            ):
+                self.anchors[v["camera"]] = (int(b[0]), b[1], b[2])
+                matches.append(
+                    {
+                        "camera": v["camera"],
+                        "first": a,
+                        "last": b,
+                        "advance_m": delta,
+                        "radius_m": radius,
+                    }
+                )
+        if matches:
+            self.progress = max(self.progress, max(int(m["last"][0]) for m in matches))
+            report["measured"] = matches
+        report["last_progress_ns"] = self.progress
+        if now - self.progress >= p["stall_s"] * NS and not departing:
+            raise ValueError("Lost direct progress or stalled")
+        return report

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from oasis_control.measurement.support import Row
 from oasis_control.train import cruise
+from oasis_control.train import departure
 from oasis_control.train import regulation
 from oasis_control.train.experiment import CLOCK_SHIFT
 from oasis_control.train.experiment import DISPATCH
@@ -126,6 +127,9 @@ class Experiment:
             )
         try:
             speed: float = request.get("drive", {}).get("speed_m_s", 0.0)
+            entry: Row = request.get("drive", {}).get("entry", {})
+            if entry:
+                departure.origin(state, time.time_ns(), entry["origin_mm"])
             if speed:
                 if speed * 1000 not in regulation.COMMISSIONED and not (
                     request["drive"].get("trial") is True
@@ -624,6 +628,10 @@ class Experiment:
                     self.supervision(msg if renewal else {}, state, now)
                     if self.resident and renewal:
                         self.result["leg"] = msg["leg"]
+                        if "travel" in msg:
+                            self.result["travel"] = msg["travel"]
+                        if "gate" in msg:
+                            self.result["gate"] = msg["gate"]
                         if "regulation" in msg:
                             self.result["regulation"] = msg["regulation"]
                         elif msg["leg"] != "cruise":

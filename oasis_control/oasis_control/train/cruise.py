@@ -13,6 +13,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import positioning
 from oasis_control.train import production
 from oasis_control.train import regulation
 from oasis_control.train import trajectory
@@ -387,17 +388,25 @@ def expiring(state: Row, now: float) -> bool:
 
 
 def program_key(root: Path, spec: Row) -> str:
-    payload: str = trajectory.encode(spec)
+    profile: Row = dict(spec)
+    prefix: str = positioning.encode(profile.pop("entry")) if "entry" in profile else ""
+    payload: str = trajectory.encode(profile)
     peak: int = max(p for p, _, _ in trajectory.decode(payload)[2])
     limit: int = next((n for n in limits(root)["pwm"] if n >= peak), 0)
     if not limit:
         raise ValueError("No enabled ceiling for program")
-    return f"drive-{limit}-0-0-p1-{payload}"
+    return f"drive-{limit}-0-0-p1-{prefix}{payload}"
 
 
 def program(root: Path, key: str) -> Row:
     base, payload = key.split("-p1-", 1)
+    entry: Row = {}
+    if payload.startswith("g"):
+        entry = positioning.decode(payload[:25])
+        payload = payload[25:]
     seed, finish, points = trajectory.decode(payload)
+    if entry and (finish != "coast" or any(plane for _, _, plane in points)):
+        raise ValueError("T0 programs require timed excitation and terminal coast")
     peak: int = max(p for p, _, _ in points)
     q: Row = limits(root)
     ceiling: int = next((n for n in q["pwm"] if n >= peak), 0)
@@ -415,7 +424,25 @@ def program(root: Path, key: str) -> Row:
     first: int = points[0][0]
     route: list[int] = [0, 63]
     legs: list[Row] = request["legs"][:2]
-    for count in request["route"][2 : request["route"].index(ceiling) + 1]:
+    if entry:
+        request["drive"].update(
+            entry=entry,
+            assembly_revision=production.configuration()["assembly_revision"],
+            geometry_sha256=regulation.GEOMETRY,
+        )
+    if entry.get("travel_mm"):
+        if "load" in q or "legacy" in q or first == 68:
+            raise ValueError("Incompatible regulated positioning route")
+        request["drive"].update(
+            positioning=True, controller=regulation.CONTROLLER, trial=True
+        )
+        route.append(68)
+        legs.append({"kind": "position", "budget_s": 27})
+    for count in (
+        []
+        if entry.get("travel_mm")
+        else request["route"][2 : request["route"].index(ceiling) + 1]
+    ):
         if count >= first:
             break
         route.append(count)

@@ -528,6 +528,8 @@ def query(root: Path, identifier: str | None) -> Row:
                     "feed_age",
                     "speed_m_s",
                     "regulation",
+                    "travel",
+                    "gate",
                     "fault",
                     "remaining_s",
                     "cruise_deadline",
