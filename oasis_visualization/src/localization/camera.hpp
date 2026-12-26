@@ -93,6 +93,13 @@ std::optional<StationFit> Station(const cv::Mat& gray,
                                   const Estimate& board,
                                   const cv::Affine3d& opticalFromBoard);
 
+// Acquire a shifted Station mount when the boxcar hides the lower rows.
+// The complete width and white top margin establish absolute indices.
+std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
+                                           const cv::Matx33d& k,
+                                           const cv::Mat& distortion,
+                                           const Estimate& board);
+
 // Least-squares slope over recent exposures, expressed in J1
 struct Motion
 {

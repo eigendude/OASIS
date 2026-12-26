@@ -186,6 +186,40 @@ TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
   EXPECT_LT(cv::norm(found->camera.pose.translation() - (board * moved.inv()).translation()), .02);
 }
 
+TEST(WorldCamera, StationAcquiresShiftedUpperGridOnlyWithTopMargin)
+{
+  const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
+  const Estimate board{s.world.inv() * s.station * s.stationFromBoard, Cov::zeros()};
+  const cv::Affine3d moved(cv::Vec3d(-2.662, .099, .149), cv::Vec3d(.0284, -.0453, .3704));
+  cv::Mat gray(480, 640, CV_8U, cv::Scalar(72));
+  auto solve = [&] { return StationUpperGrid(gray, s.stationK, s.stationD, board); };
+  EXPECT_FALSE(solve());
+  // Five visible rows of squares with the bottom two behind the car
+  for (int y = 0; y < 5; ++y)
+    for (int x = 0; x < 9; ++x)
+    {
+      if ((x + y) % 2)
+        continue;
+      std::vector<cv::Point3d> xyz;
+      for (const auto& corner : std::vector<cv::Point>{{0, 0}, {1, 0}, {1, 1}, {0, 1}})
+        xyz.emplace_back(.025 * (x + corner.x - 4.5), .025 * (3.5 - y - corner.y), 0);
+      std::vector<cv::Point2d> projected;
+      cv::projectPoints(xyz, moved.rvec(), moved.translation(), s.stationK, s.stationD, projected);
+      std::vector<cv::Point> cell(projected.begin(), projected.end());
+      cv::fillConvexPoly(gray, cell, cv::Scalar(8));
+    }
+  EXPECT_FALSE(Station(gray, s.stationK, s.stationD, board, s.stationFromBoard));
+  auto fit = solve();
+  ASSERT_TRUE(fit);
+  EXPECT_FALSE(fit->full);
+  EXPECT_GE(fit->support.uv.size(), 12u);
+  EXPECT_LT(cv::norm(fit->camera.pose.translation() - (board.pose * moved.inv()).translation()),
+            .02);
+  // Another black cell above row one invalidates the absolute row index
+  cv::rectangle(gray, {230, 27, 15, 14}, cv::Scalar(8), cv::FILLED);
+  EXPECT_FALSE(solve());
+}
+
 TEST(WorldCamera, StationMountTestsVisibleCornersAgainstTheFixedReference)
 {
   const cv::Matx33d k(600, 0, 320, 0, 600, 240, 0, 0, 1);

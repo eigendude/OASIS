@@ -158,6 +158,7 @@ private:
       m_velocity = {};
       m_mount = {};
       m_stationSeed = m_scene.stationFromBoard;
+      m_nextGridSearch = 0;
       m_revision = map.stamp;
     }
     return true;
@@ -283,6 +284,13 @@ private:
         cv::Mat gray;
         cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
         fit = Station(gray, m_scene.stationK, m_scene.stationD, board, m_stationSeed);
+        // Bound the wider partial-board search to one attempt per
+        // second of camera time while the local search has no support.
+        if (!fit && m_last >= m_nextGridSearch)
+        {
+          m_nextGridSearch = m_last + 1000000000;
+          fit = StationUpperGrid(gray, m_scene.stationK, m_scene.stationD, board);
+        }
       }
       if (!fit)
         return;
@@ -358,6 +366,7 @@ private:
   rclcpp::Subscription<Map>::SharedPtr m_mapSub;
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
   StationMount m_mount;
+  int64_t m_nextGridSearch = 0;
   cv::Affine3d m_stationSeed{m_scene.stationFromBoard};
   message_filters::Subscriber<Image> m_frames;
   message_filters::Subscriber<Grid> m_grids;

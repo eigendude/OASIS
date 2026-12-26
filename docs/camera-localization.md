@@ -178,9 +178,12 @@ in J1. Moving the print relative to the track requires updating the map.
 On a valid full-board miss, the current mount seeds a search in the current
 pixels. Before acquisition the seed comes from the direct survey. This
 local search checks the colour phase and requires at least 12 corners
-spanning five columns and three rows. A large jump during occlusion can
-require another full detection. Neither a seed alone nor a rejected fit
-publishes a pose. Full-board visibility and train control are unchanged.
+spanning five columns and three rows. If the local search fails, at most
+once per second the node looks for the top four full-width rows of inner
+corners. It checks for the white margin above all nine squares to reject
+a two-row indexing slip. The resulting seed must pass the same local
+fit on that exposure. Heavier occlusion may require another full detection.
+Full-board visibility and train control are unchanged.
 
 Station keeps the independent per-exposure fit in `pose` and uses it
 for twist. The HUD and optical tracker share `mount_pose` at the same

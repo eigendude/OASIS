@@ -361,6 +361,52 @@ std::optional<StationFit> Station(const cv::Mat& gray,
   return StationFit{*result, std::move(good), false};
 }
 
+std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
+                                           const cv::Matx33d& k,
+                                           const cv::Mat& distortion,
+                                           const Estimate& board)
+{
+  if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
+    return {};
+  // A full-width detection fixes the column indices, even when the
+  // mount moved by more than a cell since the last complete detection.
+  std::vector<cv::Point2f> corners;
+  if (!cv::findChessboardCornersSB(gray, {8, 4}, corners, cv::CALIB_CB_NORMALIZE_IMAGE))
+    return {};
+  if (corners[7].x < corners[0].x)
+    std::reverse(corners.begin(), corners.end());
+  if (corners[24].y <= corners[0].y)
+    return {};
+  auto local = StationCorners();
+  local.resize(corners.size());
+  cv::Vec3d r, t;
+  if (!cv::solvePnP(local, corners, k, distortion, r, t))
+    return {};
+
+  // Skipping two rows preserves checker phase. Require white paper
+  // above all nine squares, including where another row would be dark.
+  // Compare with the black cell in the same column of the top two rows.
+  std::vector<cv::Point3d> samples;
+  for (int x = 0; x < 9; ++x)
+  {
+    samples.emplace_back(.025 * (x - 4), .025 * 3.75, 0);
+    samples.emplace_back(.025 * (x - 4), .025 * (3 - x % 2), 0);
+  }
+  std::vector<cv::Point2d> pixels;
+  cv::projectPoints(samples, r, t, k, distortion, pixels);
+  const cv::Rect bounds(0, 0, gray.cols, gray.rows);
+  for (size_t i = 0; i < pixels.size(); i += 2)
+  {
+    const cv::Point paper(pixels[i]), dark(pixels[i + 1]);
+    if (!bounds.contains(paper) || !bounds.contains(dark) ||
+        gray.at<uint8_t>(paper) < gray.at<uint8_t>(dark) + 7)
+      return {};
+  }
+  // The upper grid only supplies a search seed. Apply the usual phase,
+  // inlier and reprojection checks to this exposure before publishing.
+  return Station(gray, k, distortion, board, cv::Affine3d(r, t));
+}
+
 Estimate StationMount::Update(const StationFit& fit,
                               const cv::Matx33d& k,
                               const cv::Mat& distortion)
