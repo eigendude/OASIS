@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
-from math import isfinite
 
 from oasis_control.input.motor_voltage import MAX_MOTOR_VOLTAGE
 from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
@@ -23,6 +22,7 @@ from oasis_control.measurement.electrical import bridge_count
 from oasis_control.measurement.electrical import center_mv
 from oasis_control.measurement.support import Row
 from oasis_control.train.programmed import programmed
+from oasis_control.train.protection import check_branch as check_branch
 
 
 # Same-host bridge admission and independent Uno timeout, in seconds
@@ -228,19 +228,6 @@ def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
         },
         "rail_ceiling_v": request["stops"]["rail_v"],
     }
-
-
-def check_branch(
-    index: int, reading: tuple[float, float, float, bool], stops: Row
-) -> None:
-    volts, amps, watts, ok = reading
-    channel: str = f"Feeder {index % 4} {'raw' if index >= 4 else 'filtered'}"
-    if not ok or not all(map(isfinite, reading[:3])) or min(volts, amps) < 0:
-        raise ValueError(f"{channel} alarm or invalid measurement {reading}")
-    if amps >= stops["branch_a"] or volts > stops["branch_v"]:
-        raise ValueError(
-            f"{channel} study stop {amps} A RMS, {volts} V RMS. Require < {stops['branch_a']} A and <= {stops['branch_v']} V"
-        )
 
 
 @dataclass

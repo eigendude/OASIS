@@ -524,6 +524,8 @@ def query(root: Path, identifier: str | None) -> Row:
                     "lap_count",
                     "elapsed_s",
                     "volts",
+                    "feed",
+                    "feed_age",
                     "speed_m_s",
                     "fault",
                     "remaining_s",
@@ -577,6 +579,11 @@ def follow(root: Path, identifier: str | None) -> None:
             result.get("error"),
         )
         if signature != previous:
+            if "closed_ns" in result:
+                from oasis_control.train.withdrawal import failure_lines
+
+                for line in failure_lines(root, result):
+                    print(line, file=sys.stderr, flush=True)
             print(json.dumps(result), flush=True)
             previous = signature
         if "closed_ns" in result or result.get("error"):
