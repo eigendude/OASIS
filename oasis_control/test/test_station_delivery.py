@@ -353,3 +353,50 @@ def test_camera_outage_at_hold() -> None:
     d.enter = d.progress = NOW
     assert step(d, [], NOW + NS, view={}, observer=False) == {"index": 2}
     assert step(d, [], NOW + 2 * NS, view={}, observer=False)["requested"] == 45
+
+
+@pytest.mark.parametrize(
+    "case", ["recorded", "clear", "invalid", "twice", "gap", "skipped", "other", "lost"]
+)
+def test_cruise_occupied_crossing(case: str) -> None:
+    # Session 1798104226344042671. Neither the missing rear nor an
+    # unregistered image supplies a position or resets the progress clock.
+    d: Operation = drive_at(2)
+    d.policy = PROFILE["policy"]
+    d.drive = {"seconds": 0, "pwm": 48}
+    d.legs[2] = {"kind": "cruise", "budget_s": 26}
+    a: Row = dict(frame(NOW, 103.13468872365864), sequence=174731)
+    b: Row = dict(
+        frame(NOW + 66655760), sequence=174732, clear=False, quality="missing"
+    )
+    c: Row = dict(frame(NOW + 133309149, 19.51298581729789), sequence=174733)
+    if case == "clear":
+        b["clear"] = True
+    elif case == "invalid":
+        b["pipeline_valid"] = False
+    elif case == "gap":
+        c["ns"] = NOW + 200000001
+    elif case == "skipped":
+        c["sequence"] += 1
+    elif case == "other":
+        d.drive = {}
+    assert step(d, [a]) == {"index": 2}
+    assert step(d, [b], b["ns"]) == {"index": 2}
+    if case == "twice":
+        assert step(
+            d, [dict(b, ns=NOW + 100000000, sequence=174733)], NOW + 100000000
+        ) == {"index": 2}
+        c["sequence"] += 1
+    elif case == "lost":
+        assert step(d, [], NOW + 100000000, observer=False) == {"index": 2}
+    assert d.progress == NS and not d.laps and not d.points
+    event: Row = step(d, [c], c["ns"] + 135558630)
+    assert not d.laps and not d.before and d.occupied_gap is None
+    if case == "recorded":
+        hit: Row = event["crossing"]
+        assert hit["occupied_without_fix"] == 174732
+        assert [x[0] for x in hit["samples"]] == [NOW, c["ns"]]
+        assert d.progress == hit["bounds_ns"][0] < NOW
+        assert hit["bounds_ns"][1] > c["ns"]
+    else:
+        assert event == {"index": 2} and d.progress == NS and not d.anchor

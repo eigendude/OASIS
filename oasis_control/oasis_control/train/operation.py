@@ -141,6 +141,8 @@ class Operation:
         self.motion: Point | None = None
         self.parking: bool = False
         self.before: Point | None = None
+        self.before_sequence: int | None = None
+        self.occupied_gap: int | None = None
         self.anchor: Row | None = None
         self.last_passage: int = 0
         self.laps: int = 0
@@ -155,6 +157,7 @@ class Operation:
         self.unlocated.clear()
         self.points.clear()
         self.before = None
+        self.occupied_gap = None
         # Short steps must not repeatedly reset the visible stall timer
         kind: str = self.legs[self.index]["kind"] if self.index < len(self.legs) else ""
         if not self.drive or kind not in ("hold", "cruise"):
@@ -217,7 +220,45 @@ class Operation:
             self.unlocated.clear()
         self.points.clear()
         self.motion = self.before = None
+        self.occupied_gap = None
         self.parking = False
+
+    def cruise_gap(self, row: Row) -> bool:
+        """Keep only a crossing bracket through one occupied, registered image."""
+        sequence: int | None = row.get("sequence")
+        direct: bool = row.get("rear_m") is not None
+        if self.occupied_gap is None and direct:
+            return False
+        if (
+            self.before is None
+            or self.before_sequence is None
+            or type(sequence) is not int
+            or row.get("pipeline_valid") is not True
+            or row.get("clear") is not False
+            or row["ns"] - self.before[0] > self.policy["gap_s"] * NS
+        ):
+            self.break_support(row["ns"], outage=False)
+            return False
+        if (
+            not direct
+            and self.occupied_gap is None
+            and sequence == self.before_sequence + 1
+            and row.get("quality") == "missing"
+        ):
+            # No position, fit, progress or lap can come from this image
+            self.occupied_gap = sequence
+            self.points.clear()
+            self.motion = None
+            return True
+        if (
+            not direct
+            or self.occupied_gap is None
+            or sequence != self.occupied_gap + 1
+            or row["rear_m"] * 1000
+            >= self.policy["plane_mm"] - self.policy["spread_mm"]
+        ):
+            self.break_support(row["ns"], outage=False)
+        return False
 
     def observations(self, s: Row, now: int) -> list[Row]:
         """Quarantine an invalid batch, including any partial bracket."""
@@ -387,6 +428,8 @@ class Operation:
                     and now >= self.local_deadline
                 ):
                     raise ValueError("Progress or exposure deadline")
+            if self.drive and kind == "cruise" and self.cruise_gap(r):
+                continue
             if r.get("rear_m") is None:
                 self.break_support(t, outage=False)
                 continue
@@ -447,7 +490,7 @@ class Operation:
             ):
                 continue
             if kind in ("cross", "flying", "cruise", "observe") and self.passage(
-                t, x, now, leg
+                t, x, now, leg, r
             ):
                 if s.get("return_requested") and not self.returning():
                     self.index = len(self.legs) - 2
@@ -523,14 +566,23 @@ class Operation:
         """At cruise and on its descending stages, follow the normal return."""
         return bool(self.drive and self.index >= self.route.index(self.drive["pwm"]))
 
-    def passage(self, t: int, x: float, now: int, leg: Row) -> bool:
+    def passage(self, t: int, x: float, now: int, leg: Row, row: Row) -> bool:
         p: Row = self.policy
         plane: float = p["plane_mm"]
         if x > plane + p["spread_mm"]:
             self.before = (t, x)
+            self.before_sequence = (
+                row["sequence"]
+                if type(row.get("sequence")) is int
+                and row.get("pipeline_valid") is True
+                and row.get("clear") is False
+                else None
+            )
         if not self.before or x >= plane - p["spread_mm"]:
             return False
         a, y = self.before
+        missing: int | None = self.occupied_gap
+        self.occupied_gap = None
         self.before = None
         c: Crossing | None = crossing((0, y - plane), ((t - a) / NS, x - plane))
         if c is None or t - a > p["gap_s"] * NS:
@@ -543,6 +595,8 @@ class Operation:
             "bounds_ns": [a - radius, t + radius],
             "samples": [[a, y], [t, x]],
         }
+        if missing is not None:
+            hit["occupied_without_fix"] = missing
         # Delivery time cannot create elapsed travel or buy a later
         # progress deadline. Allow for the full bracket on both laps
         earliest: int = a - radius
