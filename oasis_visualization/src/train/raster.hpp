@@ -9,11 +9,84 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
+#include <span>
 
 #include <opencv2/core.hpp>
 
 namespace OASIS::TRAIN
 {
+inline float Depth(uint64_t pixel)
+{
+  return std::bit_cast<float>(static_cast<uint32_t>(pixel >> 32));
+}
+
+inline cv::Vec3d Color(uint64_t pixel)
+{
+  return {double(pixel & 255), double((pixel >> 8) & 255), double((pixel >> 16) & 255)};
+}
+
+inline uint32_t Pack(cv::Vec3b bgr)
+{
+  return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
+}
+
+// Rectified homogeneous pixels have optical Z in metres until division
+constexpr float NEAR_PLANE = .05f;
+
+inline cv::Vec3f ProjectPixel(const cv::Vec3f& p)
+{
+  const float inverse = 1.f / p[2];
+  return {p[0] * inverse, p[1] * inverse, inverse};
+}
+
+inline cv::Vec3f AtNearPlane(const cv::Vec3f& a, const cv::Vec3f& b)
+{
+  const auto p = a + (b - a) * ((NEAR_PLANE - a[2]) / (b[2] - a[2]));
+  return {p[0], p[1], NEAR_PLANE};
+}
+
+// Clip a convex face before perspective division. One additional vertex
+// suffices when clipping against a single plane.
+inline int ClipNear(std::span<const cv::Vec3f> face, cv::Vec3f* projected)
+{
+  int n = 0;
+  auto previous = face.back();
+  for (const auto& p : face)
+  {
+    if ((previous[2] < NEAR_PLANE) != (p[2] < NEAR_PLANE))
+      projected[n++] = ProjectPixel(AtNearPlane(previous, p));
+    if (p[2] >= NEAR_PLANE)
+      projected[n++] = ProjectPixel(p);
+    previous = p;
+  }
+  return n;
+}
+
+// Include near-plane intersections before bounding. All pairs include
+// all convex hull edges even when the box straddles the eye. Clamp to
+// the image before integer conversion and pad for stroke coverage.
+inline cv::Rect ProjectedBounds(cv::Size size, std::span<const cv::Vec3f> points)
+{
+  cv::Rect bounds;
+  auto include = [&](const cv::Vec3f& p)
+  {
+    const auto uv = ProjectPixel(p);
+    const int x = cvFloor(std::clamp(uv[0], -6.f, float(size.width + 6)));
+    const int y = cvFloor(std::clamp(uv[1], -6.f, float(size.height + 6)));
+    bounds |= cv::Rect(x - 2, y - 2, 6, 6);
+  };
+  for (const auto& p : points)
+    if (p[2] >= NEAR_PLANE)
+    {
+      include(p);
+      for (const auto& q : points)
+        if (q[2] < NEAR_PLANE)
+          include(AtNearPlane(p, q));
+    }
+  return bounds & cv::Rect({}, size);
+}
+
 // Scan a convex face in pixel coordinates. Interpolating reciprocal
 // depth across the projected edges keeps a shallow fixture in front of its
 // wall even when the centre of the wall is closer than the fixture.

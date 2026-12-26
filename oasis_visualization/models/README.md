@@ -120,6 +120,35 @@ RGB face colors in compressed OpenCV FileStorage. This approximation
 can omit tiny recessed surfaces. The HUD treats plastic as opaque,
 including the canopy and engine hose.
 
+### Drawing the ship
+
+Only Hallway loads the [model](../src/train/falcon_model.cpp).
+`SceneAt` supplies T0 from Falcon optical at the image exposure. The
+renderer requires a valid pose and a supporting observation no more
+than 750 ms old. The Hallway-only fallback cannot retain a Falcon.
+For a GLB point `p` and the computed mount `a`, flip port and up to
+obtain optical right and down, keeping forward along the mandibles.
+
+```text
+p_optical = diag(−1, −1, 1) × (p − a)
+p_T0 = T0_from_Falcon_optical × p_optical
+```
+
+The two sign changes preserve handedness. The full measured pitch,
+roll and yaw apply to both the ship and its amber guide. The mount
+affects only the displayed hull. The [shared guide](../src/train/camera_guide.cpp)
+unprojects the corners of Falcon's rectified 1920 × 1080 grid through
+`Scene::falconK` to 0.50 m optical Z. This depth illustrates angular
+coverage. Changing the orbit lens only changes the projection.
+
+The renderer chooses the finer level when a coarse cluster would span
+more than two pixels at the model origin. It clips at 50 mm, shades the
+plates and resolves four samples per pixel. The live view uses registered
+depth and the depth of visible HUD paint. During the orbit the complete
+hull goes straight into the destination depth buffer. The nearest guide
+face tints each pixel once and the edges test depth independently.
+Both leave the underlying depth and boxcar flag intact.
+
 ## Hallway Kinect v2
 
 [The procedural model](../src/train/kinect.cpp) appears during the Hallway

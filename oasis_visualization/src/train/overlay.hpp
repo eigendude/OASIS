@@ -103,7 +103,8 @@ private:
             const cv::Affine3d& optical,
             const Lens& lens,
             const cv::Mat& depthMm = {},
-            HudDepth* capture = nullptr);
+            HudDepth* capture = nullptr,
+            bool orbit = false);
   // Last optical-from-T0 transform supported by the survey
   std::optional<cv::Affine3d> m_falcon;
   // Source time of the last agreeing pair for that exact transform
@@ -113,6 +114,7 @@ private:
   Bridges m_bridges;
   View m_view;
   std::optional<DepthMesh> m_desk;
+  std::optional<FalconModel> m_ship;
   std::optional<HallwayOrbit> m_orbit;
   HallwayTags m_hallwayTags{};
   std::vector<Landmark> m_landmarks{};

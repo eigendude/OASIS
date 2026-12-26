@@ -84,10 +84,12 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
 
 // Project in the destination view. Depth is live optical mm or packed orbit
 // depth and colour, with the positive inverse metres in the upper 32 bits.
+// Optionally record the visible panel depth in the live HUD paint map.
 void DrawDisplay(cv::Mat& image,
                  const Display& display,
                  const cv::Matx33d& k,
                  const cv::Affine3d& fromT0,
                  const cv::Mat& depthMm,
-                 std::span<uint64_t> orbit = {});
+                 std::span<uint64_t> orbit = {},
+                 cv::Mat* paintedMm = nullptr);
 } // namespace OASIS::TRAIN
