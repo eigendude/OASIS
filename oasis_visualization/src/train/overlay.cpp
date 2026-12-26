@@ -32,7 +32,7 @@ double Distance(const Quad& a, const Quad& b)
 }
 
 // A detected print can precede the first multi-tag camera fix. Recover
-// its optical depth from the 151.26 mm square without updating WORLD.
+// its optical depth from the 151.26 mm square without updating J1_base.
 cv::Vec4d MeasuredDepth(const Quad& corners, const cv::Matx33d& k)
 {
   const std::array<cv::Point2f, 4> square{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};

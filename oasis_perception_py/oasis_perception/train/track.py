@@ -18,6 +18,12 @@ import cv2 as cv
 import numpy as np
 
 
+# J1 is the contact midpoint, one brick (three 3.2 mm plates) above
+# the support plane. All distances in this survey are millimetres.
+BASE_FRAME: str = "J1_base"
+J1_HEIGHT_MM: float = 9.6
+
+
 class Track:
     """The calibrated route and fixed Hallway optical extrinsic."""
 
@@ -26,11 +32,15 @@ class Track:
             self.joints: np.ndarray = data["joints"]
             self.along: np.ndarray = data["along"]
             self.slope: np.ndarray = data["deriv"]
-            self.world: np.ndarray = data["world"]
+            self.world: np.ndarray = np.eye(4)
+            self.world[2, 3] = J1_HEIGHT_MM
+            # Only the original survey files use the print-based axes.
+            self.from_survey: np.ndarray = self.world @ np.linalg.inv(data["world"])
+            axes: np.ndarray = self.from_survey[:3, :3]
             self.hallway: np.ndarray = data["hallway"]
             self.k: np.ndarray = data["hallway_k"]
             self.d: np.ndarray = data["hallway_d"]
-            self.covariance: np.ndarray = data["covariance"]
+            self.covariance: np.ndarray = axes @ data["covariance"] @ axes.T
         self.length: float = float(self.along[-1])
 
     def delta(self, a: float, b: float) -> float:
@@ -75,7 +85,7 @@ class Track:
         return poses
 
     def pose(self, s: float) -> np.ndarray:
-        """World-from-car with the rear contact snapped to chainage s."""
+        """J1_base from car with the rear contact snapped to chainage s."""
         return self.world @ self.poses(np.array([s]))[0]
 
 

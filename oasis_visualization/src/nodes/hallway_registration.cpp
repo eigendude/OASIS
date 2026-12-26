@@ -65,10 +65,11 @@ private:
       const double scale = pose ? 1. : 2.;
       Camera observation;
       observation.header = msg.header;
-      observation.header.frame_id = "world";
+      observation.header.frame_id = BASE_FRAME;
       const cv::Matx33d covariance(.0033, 0, 0, 0, .0027, 0, 0, 0, .0019);
-      observation.pose =
-          Distribution(m_previous->inv(), covariance * (scale * scale), .025 * scale);
+      const auto axes = m_scene.surveyAxes;
+      observation.pose = Distribution(m_previous->inv(),
+                                      axes * covariance * axes.t() * (scale * scale), .025 * scale);
       m_camera->publish(observation);
     }
     catch (const cv::Exception& e)

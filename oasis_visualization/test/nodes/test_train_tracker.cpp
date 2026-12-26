@@ -51,7 +51,7 @@ protected:
     lens.optical =
         cv::Affine3d(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(-.079, 0, 1.1)) *
         scene.Pose(1.).inv();
-    pose.header.frame_id = "world";
+    pose.header.frame_id = BASE_FRAME;
     pose.pose = Distribution(scene.world * lens.optical.inv(), cv::Matx33d::eye() * 1e-6, .001);
     info.header.frame_id = image.header.frame_id = "kinect2_rgb_optical_frame";
     info.width = 960;
@@ -319,6 +319,9 @@ TEST_F(Production, AcquisitionReplayAndClockReset)
   EXPECT_EQ(tf->transforms[0].child_frame_id, "boxcar/base_link");
   EXPECT_EQ(tf->transforms[0].transform.rotation, live.boxcar.pose.orientation);
   EXPECT_EQ(world->pose, live.boxcar.pose);
+  EXPECT_EQ(world->header.frame_id, "J1_base");
+  EXPECT_NEAR(world->pose.position.z - local->pose.pose.position.z, .0096, 1e-12);
+  EXPECT_EQ(world->pose.orientation, local->pose.pose.orientation);
   EXPECT_EQ(local->header.frame_id, "J1");
   EXPECT_EQ(local->pose, live.boxcar_j1);
   EXPECT_EQ(imu->orientation, local->pose.pose.orientation);

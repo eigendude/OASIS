@@ -220,7 +220,7 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   auto desks = m_camera->create_publisher<DeskMap>("desks", MapQuality());
   auto poses = m_camera->create_publisher<Stamped>("optical_pose", 5);
   Stamped camera;
-  camera.header.frame_id = "world";
+  camera.header.frame_id = OASIS::TRAIN::BASE_FRAME;
   camera.pose = Distribution(survey.world * survey.hallway.inv(), cv::Matx33d::eye() * .003, .025);
   bool valid = true, car = false, late = false;
   auto service = m_camera->create_service<Query>(
@@ -229,6 +229,7 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
       {
         if (late)
           std::this_thread::sleep_for(60ms);
+        reply->header.frame_id = OASIS::TRAIN::BASE_FRAME;
         reply->header.stamp = request->exposure.stamp;
         reply->hallway_valid = valid;
         reply->hallway = camera.pose;
@@ -461,6 +462,7 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
       "scene_at",
       [&](Query::Request::SharedPtr request, Query::Response::SharedPtr reply)
       {
+        reply->header.frame_id = OASIS::TRAIN::BASE_FRAME;
         reply->header.stamp = request->exposure.stamp;
         reply->boxcar_valid = valid;
         reply->boxcar_j1.pose.position.x = 1.6;

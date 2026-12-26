@@ -50,10 +50,16 @@ TEST(TrainScene, RouteAndPose)
   EXPECT_NEAR(scene.Point(0)[2], -.0064, 1e-6);
   auto out = StaticScene(scene);
   SetCar(out, scene, Observation(10, .128));
-  EXPECT_NEAR(out.boxcar.pose.position.x, .443, .001);
+  EXPECT_EQ(out.header.frame_id, "J1_base");
+  EXPECT_NEAR(out.boxcar.pose.position.x, 0, 1e-8);
+  EXPECT_NEAR(out.boxcar.pose.position.y, 0, 1e-8);
+  EXPECT_NEAR(out.boxcar.pose.position.z, .0096, 1e-8);
   EXPECT_NEAR(out.boxcar_j1.pose.position.x, 0, 1e-6);
   EXPECT_GT(out.boxcar.covariance[0], out.boxcar_j1.covariance[0]);
-  EXPECT_NEAR(out.tags[0].pose.position.x, 0, .001);
+  EXPECT_GT(cv::norm(Transform(out.tags[0]).translation()), .4);
+  EXPECT_GT(out.tags[0].covariance[0], 0.);
+  EXPECT_EQ(out.tags[0].covariance[35], out.tags[1].covariance[35]);
+  EXPECT_EQ(Transform(out.j1).rotation(), cv::Matx33d::eye());
   EXPECT_LT(cv::norm(Transform(out.boxcar).translation() - scene.world.translation()), .00001);
 }
 
@@ -61,7 +67,11 @@ TEST(TrainScene, SurveyClosesAndCarriesWorldUncertainty)
 {
   Scene scene(SurveyPath());
   const auto survey = RailSurvey(scene);
-  ASSERT_EQ(survey.header.frame_id, "world");
+  ASSERT_EQ(survey.header.frame_id, "J1_base");
+  EXPECT_DOUBLE_EQ(survey.joints[1].center.z, .0096);
+  EXPECT_NEAR(survey.joints[2].center.x, .128, 1e-8);
+  EXPECT_NEAR(survey.joints[2].center.y, 0., 1e-8);
+  EXPECT_NEAR(survey.joints[4].center.z, 0., 1e-8);
   EXPECT_EQ(survey.joints[1].center, survey.j1.pose.position);
   EXPECT_EQ(survey.joints.front().center, survey.joints.back().center);
   EXPECT_NEAR(survey.joints.back().distance_m, scene.Length(), 1e-8);
@@ -250,21 +260,51 @@ TEST(TrainFilter, SlipAndStaleCommands)
   EXPECT_FALSE(rolling.At(5));
 }
 
+TEST(TrainScene, AnyConsistentPairVerifiesFalcon)
+{
+  Scene scene(SurveyPath());
+  Corners tags;
+  // A front-facing camera sees synthetic square sheets 2 m away.
+  const auto add = [&](int id, double x)
+  {
+    Quad pixels{};
+    for (int i = 0; i < 4; ++i)
+    {
+      const cv::Vec3d point(x + (i == 1 || i == 2 ? .15 : 0.), i < 2 ? .15 : 0., 2.);
+      std::copy_n(point.val, 3, scene.tags.ptr<double>(4 * id + i));
+      const auto uv = scene.falconK * point;
+      pixels[i] = {uv[0] / uv[2], uv[1] / uv[2]};
+    }
+    tags[id] = pixels;
+  };
+  const auto check = [&]() { return CheckFalcon(scene, tags, cv::Affine3d::Identity()); };
+  add(2, -.7);
+  add(4, .7);
+  EXPECT_EQ(check().support, ProjectionSupport::Verified);
+  add(0, 0.);
+  tags[0]->front().x += 30;
+  EXPECT_EQ(check().support, ProjectionSupport::Conflict);
+  add(3, .2);
+  EXPECT_EQ(check().support, ProjectionSupport::Verified);
+  EXPECT_EQ(check().outlier, 0u);
+  tags[2]->front().x += 30;
+  EXPECT_EQ(check().support, ProjectionSupport::Conflict);
+  const cv::Rect print(100, 100, 70, 70);
+  EXPECT_EQ(OASIS::APRILTAG::LabelBounds({640, 480}, 0, print),
+            OASIS::APRILTAG::LabelBounds({640, 480}, 1, print));
+}
+
 TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
 {
-  // Full survey fix followed by only WORLD and 3 in dim light. The
+  // Full survey fix followed by only tag 0 and 3 in dim light. The
   // detector is 300 ms behind the image presented for each scene query.
   Overlay renderer(Overlay::View::Falcon);
   Query::Response reply;
   reply.falcon_valid = true;
-  reply.falcon.pose.position.x = -.44434;
-  reply.falcon.pose.position.y = .20081;
-  reply.falcon.pose.position.z = .09223;
-  auto& q = reply.falcon.pose.orientation;
-  q.x = -.56332438;
-  q.y = .52078931;
-  q.z = -.43894480;
-  q.w = .46773027;
+  // Recorded camera pose expressed on the J1 axes, in radians and metres
+  reply.falcon = Distribution(cv::Affine3d(cv::Vec3d(-1.30513603, 1.23429243, -1.08359062),
+                                           cv::Vec3d(-.91836023, .00977344, .39952604)),
+                              cv::Matx33d::zeros(), 0);
   reply.falcon_observation.stamp.sec = 10;
 
   apriltag_msgs::msg::AprilTagDetectionArray tags;
@@ -298,9 +338,9 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
   reply.falcon_valid = true;
   const auto full = frame(300, 0);
   const cv::Rect board(1120, 609, 64, 180);
-  const cv::Rect world(1250, 420, 170, 350);
+  const cv::Rect zero(1250, 420, 170, 350);
   ASSERT_GT(cv::norm(full(board), raw(board), cv::NORM_INF), 80.);
-  ASSERT_GT(cv::norm(full(world), raw(world), cv::NORM_INF), 80.);
+  ASSERT_GT(cv::norm(full(zero), raw(zero), cv::NORM_INF), 80.);
 
   reply.falcon_valid = false;
   // A newer partial observation can support the same projection. Its
@@ -308,20 +348,20 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
   tags.detections[0].corners[0].x += 1.;
   const auto partial = frame(800, 500);
   EXPECT_EQ(cv::norm(partial, full, cv::NORM_INF), 0.);
-  // WORLD alone can corroborate that pair until its original expiry.
-  // Seeing WORLD again must never move the expiry time forward.
+  // tag 0 alone can corroborate that pair until its original expiry.
+  // Seeing tag 0 again must never move the expiry time forward.
   const auto distant = tags.detections.back();
   tags.detections.pop_back();
   EXPECT_EQ(cv::norm(frame(900, 600), full, cv::NORM_INF), 0.);
-  const auto worldTag = tags.detections.front();
+  const auto tagZero = tags.detections.front();
   tags.detections = {distant};
   EXPECT_EQ(cv::norm(frame(1000, 700), full, cv::NORM_INF), 0.);
   tags.detections.clear();
   EXPECT_EQ(cv::norm(frame(1100, 800), full, cv::NORM_INF), 0.);
-  tags.detections = {worldTag};
+  tags.detections = {tagZero};
   EXPECT_EQ(cv::norm(frame(1250, 950), full, cv::NORM_INF), 0.);
   EXPECT_EQ(cv::norm(frame(1251, 951), raw, cv::NORM_INF), 0.);
-  // Even a matching sheet cannot renew the pose alongside WORLD
+  // Even a matching sheet cannot renew the pose alongside tag 0
   print(7, {{{1005, 487}, {1027, 487}, {1027, 456}, {1007, 457}}});
   EXPECT_EQ(cv::norm(frame(1255, 955), raw, cv::NORM_INF), 0.);
   tags.detections.back() = distant;
@@ -345,14 +385,10 @@ TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)
   // old, but the renderer has four prints from 267 ms before the image.
   Overlay renderer(Overlay::View::Falcon);
   Query::Response reply;
-  reply.falcon.pose.position.x = -.443451;
-  reply.falcon.pose.position.y = .198948;
-  reply.falcon.pose.position.z = .092691;
-  auto& q = reply.falcon.pose.orientation;
-  q.x = -.564043;
-  q.y = .520506;
-  q.z = -.437742;
-  q.w = .468307;
+  // Recorded camera pose expressed on the J1 axes, in radians and metres
+  reply.falcon = Distribution(cv::Affine3d(cv::Vec3d(-1.3066226, 1.23318521, -1.08048337),
+                                           cv::Vec3d(-.91749372, .00789897, .39997929)),
+                              cv::Matx33d::zeros(), 0);
   reply.falcon_valid = true;
   reply.header.stamp.sec = reply.falcon_observation.stamp.sec = 10;
   const cv::Mat raw(1080, 1920, CV_8UC3, cv::Scalar::all(42));
@@ -384,11 +420,11 @@ TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)
     renderer.Draw(image, &reply, &tags, 10.8);
   };
   render();
-  const cv::Rect world(1250, 420, 170, 350);
+  const cv::Rect zero(1250, 420, 170, 350);
   const cv::Rect board(1120, 609, 64, 180);
   const cv::Rect rejected(995, 450, 45, 45);
   EXPECT_GT(cv::norm(image(board), raw(board), cv::NORM_INF), 80.);
-  EXPECT_GT(cv::norm(image(world), raw(world), cv::NORM_INF), 80.);
+  EXPECT_GT(cv::norm(image(zero), raw(zero), cv::NORM_INF), 80.);
   EXPECT_EQ(cv::norm(image(rejected), raw(rejected), cv::NORM_INF), 0.);
 
   // A single inconsistent fixed print can still be rejected
@@ -399,7 +435,7 @@ TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)
   tags.detections.back().id = 7;
 
   // The movable sheet cannot outvote a bad fixed print. Once the bad
-  // print is removed, WORLD and 4 can verify the pose on their own.
+  // print is removed, tag 0 and 4 can verify the pose on their own.
   tags.detections[1].corners[0].x += 20.;
   render();
   EXPECT_EQ(cv::norm(image, raw, cv::NORM_INF), 0.);
@@ -525,7 +561,7 @@ TEST(TrainScene, HangingPrintCannotEstablishOrConfirmCameraRegistration)
   EXPECT_TRUE(ConfirmsHallway(scene, observed, pose));
 }
 
-TEST(TrainScene, HallwayTracksARelocatedCameraWithoutWorldPrint)
+TEST(TrainScene, HallwayTracksARelocatedCameraWithoutTagZero)
 {
   Scene scene(SurveyPath());
   const auto initial = scene.hallway * scene.world.inv();
@@ -928,10 +964,9 @@ TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
   auto reply = StaticScene(scene);
   reply.hallway_valid = reply.falcon_valid = true;
   reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
-  // Falcon optical pose at the December 18 side-on exposure.
-  const cv::Affine3d falcon(cv::Matx33d(.02448942, -.17592775, .98409842, -.99962635, -.01626546,
-                                        .02196805, .01214203, -.98426869, -.17626035),
-                            cv::Vec3d(-.44924206, .20237746, .09229097));
+  // December 18 side-on Falcon pose expressed in J1_base
+  const cv::Affine3d falcon(cv::Vec3d(-1.28267737725, 1.27137352326, -1.11807775444),
+                            cv::Vec3d(-0.92326492762, 0.01131555118, 0.39928808408));
   reply.falcon = Distribution(falcon, cv::Matx33d::zeros(), 0.);
   const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
   std::vector<cv::Point2f> corners;
