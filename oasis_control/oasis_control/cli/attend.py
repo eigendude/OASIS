@@ -86,7 +86,8 @@ def coordinate(action: str, identifier: str) -> None:
         [
             str(Path.home() / ".local/bin/oasis-agent-run"),
             "--emoji",
-            "🚉",
+            "falcon",
+            "--coordination",
             "--label",
             "Train-coordination",
             sys.executable,
@@ -545,6 +546,7 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
         if not (
             last["resident"] == key
             and last["operation"].startswith("drive-")
+            and "-p1-" not in last["operation"]
             and last["stage"] == "closed"
             and last["outcome"] == last["operation_outcome"] == "completed"
             and 0 < last["closed_ns"] < requested_ns
@@ -577,6 +579,26 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
 def main() -> None:
     requested_ns = time.time_ns()
     args: list[str] = sys.argv[1:]
+    hold_claim: bool = False
+    if args and args[0] in ("program", "preview-program"):
+        program: argparse.ArgumentParser = argparse.ArgumentParser(allow_abbrev=False)
+        program.add_argument("profile", type=Path)
+        launch: bool = args[0] == "program"
+        if launch:
+            program.add_argument("--attended", action="store_true", required=True)
+            program.add_argument("--retain-claim", action="store_true")
+        options_profile: argparse.Namespace = program.parse_args(args[1:])
+        with options_profile.profile.open("rb") as source:
+            content: bytes = source.read(8193)
+        if len(content) > 8192:
+            program.error("Profile exceeds 8192 bytes")
+        payload: str = json.dumps(
+            json.loads(content), allow_nan=False, separators=(",", ":")
+        )
+        args = ["drive" if launch else "preview-drive", "--program", payload]
+        if launch:
+            args.append("--attended")
+            hold_claim = options_profile.retain_claim
     if args == ["optical-check"]:
         try:
             check: subprocess.CompletedProcess[bytes] = subprocess.run(
@@ -635,7 +657,12 @@ def main() -> None:
                 f"Station admission failed. {preview.get('blocked') or 'Cruise unavailable'}. No dispatch, owner, power or new claim. Run train.sh doctor."
             )
         print(
-            f"Attended drive at PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected).",
+            (
+                f"Program {preview['digest']} through PWM {preview['peak']}, "
+                f"{preview['max_s']} s limit, finish {preview['finish']}."
+                if preview.get("program")
+                else f"Attended drive at PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected)."
+            ),
             file=sys.stderr,
             flush=True,
         )
@@ -716,7 +743,13 @@ def main() -> None:
         raise SystemExit(last.returncode)
     if identifier:
         if preview:
-            monitor(command, identifier, path, preview)
+            if hold_claim:
+                print(
+                    f"Retaining {identifier} through evidence closure. Run train.sh attach afterward.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            monitor(command, identifier, None if hold_claim else path, preview)
         else:
             monitor(command, identifier, path)
         return

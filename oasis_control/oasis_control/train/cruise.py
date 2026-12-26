@@ -13,6 +13,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import trajectory
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -160,6 +161,8 @@ def select(
 
 def itinerary(root: Path, key: str) -> Row:
     """Station and worker independently reconstruct the same cruise controls."""
+    if "-p1-" in key:
+        return program(root, key)
     match: re.Match[str] | None = re.fullmatch(
         r"drive-(\d{3})-(\d{1,4})-(\d{1,3})", key.removesuffix(AMBIENT_SUFFIX)
     )
@@ -280,3 +283,71 @@ def expiring(state: Row, now: float) -> bool:
         "cruise_deadline" in state
         and now + LEASE + DISPATCH >= state["cruise_deadline"]
     )
+
+
+def program_key(root: Path, spec: Row) -> str:
+    payload: str = trajectory.encode(spec)
+    peak: int = max(p for p, _, _ in trajectory.decode(payload)[2])
+    limit: int = next((n for n in limits(root)["pwm"] if n >= peak), 0)
+    if not limit:
+        raise ValueError("No enabled ceiling for program")
+    return f"drive-{limit}-0-0-p1-{payload}"
+
+
+def program(root: Path, key: str) -> Row:
+    base, payload = key.split("-p1-", 1)
+    seed, finish, points = trajectory.decode(payload)
+    peak: int = max(p for p, _, _ in points)
+    q: Row = limits(root)
+    ceiling: int = next((n for n in q["pwm"] if n >= peak), 0)
+    if not ceiling or base != f"drive-{ceiling}-0-0":
+        raise ValueError("Changed program ceiling")
+    # A list of approved cruise settings cannot confer arbitrary load duty
+    if ("legacy" in q or "load" in q) and any(p not in q["pwm"] for p, _, _ in points):
+        raise ValueError("Program outside installed duty settings")
+    request: Row = itinerary(root, base)
+    first: int = points[0][0]
+    route: list[int] = [0, 63]
+    legs: list[Row] = request["legs"][:2]
+    for count in request["route"][2 : request["route"].index(ceiling) + 1]:
+        if count >= first:
+            break
+        route.append(count)
+        legs.append({"kind": "hold", "hold_s": 0.3, "budget_s": 3})
+    # Use the strictest passage clock touched, including during short dwells
+    budget: int = 26 if peak > 102 else 27 if peak >= 89 else 55
+    reserve: int = sum(leg["budget_s"] for leg in legs) + 2
+    for pwm, ms, plane in points:
+        route.append(pwm)
+        legs.append({"kind": "program", "ms": ms, "plane": plane, "budget_s": budget})
+        reserve += (ms + 999) // 1000 + (budget if plane else 0)
+    if peak > 114:
+        route.extend([114, 89])
+        legs.extend(
+            [{"kind": "cross", "budget_s": 26}, {"kind": "cross", "budget_s": 27}]
+        )
+        reserve += 53
+    route.extend([63, 0])
+    legs.append(request["legs"][-1])
+    reserve += budget + legs[-1]["budget_s"]
+    if reserve > min(q["max_s"], q["continuous_s"] or q["max_s"]):
+        raise ValueError("Insufficient installed time for program and return")
+    # Adjacent logical steps at the same setting share one real confirmation
+    visits: list[int] = []
+    commands: list[int] = []
+    for p in route:
+        if not commands or p != commands[-1]:
+            commands.append(p)
+        visits.append(len(commands) - 1)
+    if len(commands) > trajectory.CAPACITY:
+        raise ValueError("Program exceeds physical visit capacity")
+    request.update(
+        operation=key,
+        basis="Resident timed forward program",
+        legs=legs,
+        visits=visits,
+        route=commands,
+        seconds=reserve,
+    )
+    request["drive"].update(program=True, seed=seed, finish=finish, peak=peak)
+    return request

@@ -170,9 +170,20 @@ def _preview(root: Path, key: str, digest: str, resident: bool) -> Row:
         departure_view(s["view"], r["policy"])
     else:
         number(s["view"]["rear_m"])
+    if "visits" in r:
+        check_program(s, r)
     check_files(root, r)
     Operation(r)
     return s
+
+
+def check_program(state: Row, route: Row) -> None:
+    lo, hi = route["policy"]["origin_mm"]
+    if not lo <= number(state["view"].get("rear_m")) * 1000 <= hi:
+        raise ValueError("Program requires a visible departure in the origin window")
+    if len(json.dumps(state["plan"])) + len(route["operation"]) > 15360:
+        # Leave 1 KiB in the owner datagram for the bounded launch fields
+        raise ValueError("Program exceeds owner packet capacity")
 
 
 def departure_view(view: Row, policy: Row) -> str:
@@ -384,6 +395,9 @@ def operate(
                 ):
                     reason: str = received.get("reason") or "Withdrawal unverified"
                     raise RuntimeError(f"Operation or withdrawal failed: {reason}")
+                if drive.coasting is True:
+                    withdrawn(received, sid, time.time_ns())
+                    drive.stopped = "programmed coast"
                 return
             if time.monotonic() >= end:
                 raise TimeoutError("Operation timeout")
@@ -394,7 +408,7 @@ def operate(
                 raise RuntimeError("Unexpected owner phase")
             start: float = time.monotonic()
             wall: int = time.time_ns()
-            decision: Row = drive.step(received, wall)
+            decision: Row = drive.step(received, wall, time.monotonic_ns())
             if local:
                 if "delivery" in received:
                     decision["delivery"] = received["delivery"]
@@ -706,6 +720,7 @@ def main() -> None:
         sub = subs.add_parser(action, allow_abbrev=False)
         speed = sub.add_mutually_exclusive_group()
         speed.add_argument("--pwm", type=int)
+        speed.add_argument("--program", help="Inline profile JSON from Mac console")
         speed.add_argument("--voltage", type=float)
         sub.add_argument(
             "--ambient",
@@ -736,9 +751,20 @@ def main() -> None:
     if a.action in ("drive", "preview-drive"):
         from oasis_control.cli.resident import submit
 
-        key_drive: str = cruise.select(
-            root, a.pwm, a.voltage, a.seconds, a.laps, ambient=a.ambient
-        )
+        key_drive: str
+        if a.program is not None:
+            if (
+                a.ambient
+                or a.seconds is not None
+                or a.laps is not None
+                or len(a.program) > 8192
+            ):
+                parser.error("Expected one bounded program with no overrides")
+            key_drive = cruise.program_key(root, json.loads(a.program))
+        else:
+            key_drive = cruise.select(
+                root, a.pwm, a.voltage, a.seconds, a.laps, ambient=a.ambient
+            )
         route: Row = cruise.itinerary(root, key_drive)
         if a.action == "preview-drive":
             preview_result: Row = {
@@ -748,6 +774,12 @@ def main() -> None:
                 "ready": False,
             }
             try:
+                if "visits" in route:
+                    preview_result["steps"] = [
+                        [route["route"][i], leg["ms"], leg["plane"]]
+                        for i, leg in zip(route["visits"], route["legs"])
+                        if leg["kind"] == "program"
+                    ]
                 checked: Row = send(
                     root,
                     {
@@ -787,6 +819,8 @@ def main() -> None:
                 preview_result["departure_view"] = departure_view(
                     checked["view"], route["policy"]
                 )
+                if "visits" in route:
+                    check_program(checked, route)
                 preview_result.update(ready=True, max_s=route["seconds"])
             except (RuntimeError, ValueError, OSError, KeyError) as error:
                 preview_result["blocked"] = str(error)

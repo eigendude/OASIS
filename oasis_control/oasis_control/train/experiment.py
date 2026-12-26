@@ -437,9 +437,15 @@ class Sequence:
         # Evaluate before advancing so a transition cannot qualify as a hold
         issue_limit: float = self.issued + self.renewal_window(msg)
         if index != self.index:
+            # A program can request parking from any confirmed point.
+            # Above 114 only the reviewed descending route is eligible.
+            descending: bool = bool(
+                self.plan["request"].get("visits") and steps[self.index]["pwm"] > 114
+            )
+            exit_index: int = len(steps) - (4 if descending else 2)
             if (
                 index != self.index + 1
-                and not (self.index and index == len(steps) - 2)
+                and not (self.index and index == exit_index)
                 or not evidence.confirmed
                 or (not self.index and not evidence.zero_ns)
             ):

@@ -255,6 +255,57 @@ the Mac client together while idle because the limits digest has changed.
 
 Camera markers alone cannot identify a motor or verify repairs.
 
+## Resident PWM programs
+
+Use `train.sh preview-program FILE` on the Mac. Review the expanded
+counts, dwell times, rear planes, ceiling, duration, digest and admission.
+For one authorized departure use `train.sh program FILE --attended`.
+`train.sh stop` withdraws immediately. B retains priority. `train.sh park`
+requests a controlled return. Never resubmit a lost reply. Use
+`train.sh attach`. With `--retain-claim` the program leaves the fleet
+reserved for an independent recorder. After evidence closure run
+`train.sh attach` to verify and release the same request.
+
+A file contains one JSON object, for example
+
+```json
+{"seed":31,"end":"park","steps":[
+  {"op":"hold","pwm":81,"ms":1700},
+  {"op":"ramp","to":94,"n":4,"ms":550},
+  {"op":"stairs","levels":[98,94,90],"ms":780},
+  {"op":"prbs","levels":[90,98],"n":8,"ms":630},
+  {"op":"random","levels":[87,94,102],"n":7,"ms":910},
+  {"op":"step","pwm":94,"ms":1300,"until_mm":40}
+]}
+```
+
+The Station client expands the file once before submission. The installed
+resident and owner independently reconstruct the exact visits from the
+ticket. The seed is an unsigned 32-bit integer. Random draws are uniform
+with replacement using Python Random.choice. A ramp uses n rounded,
+equally spaced levels from the preceding count, excluding its initial
+value. Each level lasts 400–65535 ms. Consecutive identical counts share
+timer support. The 400 ms minimum leaves more than one 250 ms lease even
+after a 100 ms late decision. A missed deadline withdraws without catch-up.
+The monotonic schedule starts after the existing confirmed departure
+and entry ramp. Each optional until_mm waits after the dwell for a
+fresh, directly bracketed Station rear crossing at 25–65 mm. This is
+a local camera coordinate. It starts a new timed interval. Timed steps
+preserve passage deadlines, minimum lap time and the visible stall clock.
+
+Programs require a visible rested origin. Counts are forward 63–118
+subject to installed restrictions. The lowest enabled cruise ceiling
+covering the peak sets the rail screen. The count at that ceiling and
+its calibrated voltage are reference values only. The complete route
+including startup, return and zero has at most 60 physical visits and
+must fit the installed session and duty limits and local message size.
+A park waits for the next supported passage and uses the existing
+approach, including 114 and 89 on return from above 114. During initial
+acceleration it skips further acceleration. A terminal `"end":"coast"`
+cuts power after the last step and verifies electrical withdrawal.
+It cannot repower, establish physical rest or guarantee a parked origin.
+Use independent observations for the stopping position.
+
 ## Operator on the Mac
 
 Use the installed Mac wrapper and matching Station release. It marks
