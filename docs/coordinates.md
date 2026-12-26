@@ -3,9 +3,16 @@
 T0 is the point on the apartment wall at tabletop height, longitudinally
 aligned with the original J0. +X follows the first straight toward J1,
 +Y goes away from the wall toward Station, and +Z points up. The basis is
-right handed. The wall is Y = 0, the common tabletop is Z = 0, and the
-nominal floor is Z ≈ −735 mm. ROS and native scene translations use metres,
-angles use radians. Python track geometry uses millimetres.
+right handed. W0 is Y = 0, the common tabletop is Z = 0, and the nominal
+floor is Z ≈ −735 mm.
+
+The perpendicular wall W1 is X = 4420 mm. The installation measurement
+runs 580 mm along T0 +X from J30 (X = 3840 mm), where the first straight
+meets the far turn. The room lies at Y ≥ 0 and X ≤ 4420 mm. Both walls
+stay fixed in T0 when the track moves.
+
+ROS and native scene translations use metres, angles use radians.
+Python track geometry uses millimetres.
 
 The straight has 30 pieces and 31 joints. The target for joint n is
 X = 128n mm, Y = 180 mm for n = 0…30. Measure perpendicular to the wall

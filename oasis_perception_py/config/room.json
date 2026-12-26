@@ -7,6 +7,7 @@
     "far_desk":{"category":"repositionable","xyz_m":[3.7121,0.485,0],"rvec_rad":[0,0,-0.0054]}
   },
   "surfaces":{
+    "W1":{"parent":"W0","xyz_m":[-4.42,0,0],"rvec_rad":[0,1.5707963267948966,0],"status":"confirmed"},
     "floor":{"parent":"T0","xyz_m":[0,0,-0.735],"status":"nominal"},
     "station_top":{"parent":"station_desk"},
     "middle_top":{"parent":"middle_desk"},
@@ -17,7 +18,7 @@
   "landmarks":[
     {"family":"tag36h11","id":0,"survey":true,"surface":"W0","status":"confirmed"},
     {"family":"tag36h11","id":1,"survey":true,"hypothesis":"lamp","status":"provisional"},
-    {"family":"tag36h11","id":2,"survey":true,"hypothesis":"under left TV","status":"provisional"},
+    {"family":"tag36h11","id":2,"survey":true,"surface":"W1","status":"confirmed"},
     {"family":"tag36h11","id":3,"survey":true,"hypothesis":"desktop tower","status":"provisional"},
     {"family":"tag36h11","id":4,"survey":true,"hypothesis":"near cupboard","status":"provisional"},
     {"family":"tag36h11","id":5,"survey":true,"surface":"W0","status":"confirmed"},
