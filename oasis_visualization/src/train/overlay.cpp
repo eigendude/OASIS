@@ -76,9 +76,14 @@ std::optional<cv::Affine3d> DeskProjection::At(const Scene& scene,
     return optical;
   }
   const auto& pixels = tags ? *tags : m_pixels;
-  const size_t count = tags ? std::count_if(pixels.begin(), pixels.end(),
-                                            [](const auto& q) { return q.has_value(); })
-                            : m_count;
+  size_t count = m_count;
+  if (tags)
+  {
+    count = 0;
+    for (size_t i = 0; i < pixels.size(); ++i)
+      if (scene.prints[i].reference && pixels[i])
+        ++count;
+  }
 
   // Compare both solutions with the same keyed T0 corners. A change
   // of inlier subset can move the fitted camera 80 mm at a fixed desk.
@@ -87,7 +92,7 @@ std::optional<cv::Affine3d> DeskProjection::At(const Scene& scene,
   auto support = [&](const cv::Affine3d& camera, bool checkMotion)
   {
     std::vector<cv::Point2d> centers;
-    double span = 0.;
+
     for (size_t i = 0; i < pixels.size(); ++i)
     {
       if (!scene.prints[i].reference || !scene.prints[i].valid || !pixels[i] ||
@@ -141,13 +146,13 @@ std::optional<cv::Affine3d> DeskProjection::At(const Scene& scene,
         if (sd[0] >= 20)
           samples[i] = gray;
       }
-      for (const auto& other : centers)
-        span = std::max(span, cv::norm(center - other));
+
       centers.push_back(center);
     }
-    // Add a third print to the independent solve's 240 px baseline
-    return centers.size() >= 3 && 2 * centers.size() > count && span >= 240. ? centers.size()
-                                                                             : size_t{};
+    // Localization already checked information. This is only a display
+    // hold against a current majority of stationary, matching image patches.
+    return 2 * centers.size() > (checkMotion ? std::max(count, m_count) : count) ? centers.size()
+                                                                                 : size_t{};
   };
   const auto held = m_reference ? support(*m_reference, true) : 0;
   const auto fresh = optical && tags ? support(*optical, false) : 0;

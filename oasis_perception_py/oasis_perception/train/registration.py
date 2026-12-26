@@ -16,7 +16,6 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from typing import NamedTuple
 
 import cv2 as cv
 import numpy as np
@@ -31,12 +30,11 @@ from .landmarks import Layout
 from .landmarks import key
 from .landmarks import original
 from .landmarks import resolve
+from .tag_pose import register
 from .track import Track
 
 
-# Pixel gates for the rectified HD grid. RANSAC fits individual corners,
-# then the whole-print check allows one extra pixel of survey residual.
-_CORNER_PX: float = 4.0
+# Maximum whole-print residual on the rectified Falcon grid.
 _PRINT_PX: float = 5.0
 
 
@@ -50,107 +48,40 @@ def project(camera: np.ndarray, k: np.ndarray, points: np.ndarray) -> np.ndarray
     return uvw[:, :2] / uvw[:, 2:]
 
 
-class _PrintFit(NamedTuple):
-    """Optical-from-world fit and its residuals in detector ID order."""
-
-    rotation: np.ndarray  # Rodrigues vector in radians
-    translation: np.ndarray  # Optical displacement in mm
-    error: np.ndarray  # Projected minus observed xy in px, four corners per ID
-    peak: np.ndarray  # Largest Euclidean corner error in px per ID
-
-
-def _check_prints(
-    xyz: np.ndarray, uv: np.ndarray, k: np.ndarray, r: np.ndarray, t: np.ndarray
-) -> _PrintFit:
-    """Test a proposed pose against all the corners, including excluded ones."""
-    error: np.ndarray = cv.projectPoints(xyz, r, t, k, None)[0][:, 0] - uv
-    error = error.reshape(-1, 4, 2)
-    return _PrintFit(r, t, error, np.max(np.linalg.norm(error, axis=2), axis=1))
-
-
-def _recover_print_fit(
-    xyz: np.ndarray,
-    uv: np.ndarray,
-    k: np.ndarray,
-    r: np.ndarray,
-    t: np.ndarray,
-    ids: list[int],
-) -> _PrintFit | None:
-    """Recover a unique fit with one inconsistent room print."""
-    # Removing a print must still leave three independent landmarks
-    if len(ids) < 4:
-        return None
-    result: _PrintFit | None = None
-    for index in range(len(ids)):
-        keep: np.ndarray = np.arange(len(ids)) != index
-        corners: np.ndarray = np.repeat(keep, 4)
-        # OpenCV refines in place. Start each trial from the same RANSAC pose.
-        rotation: np.ndarray
-        translation: np.ndarray
-        rotation, translation = cv.solvePnPRefineLM(
-            xyz[corners], uv[corners], k, None, r.copy(), t.copy()
-        )
-        fit: _PrintFit = _check_prints(xyz, uv, k, rotation, translation)
-        # Require full corner support on every retained print. Dropping
-        # a different print can otherwise pull a second outlier just
-        # inside the looser whole-print gate.
-        if not (fit.peak[index] >= _PRINT_PX and np.all(fit.peak[keep] < _CORNER_PX)):
-            continue
-        if result is not None:
-            return None
-        result = fit
-    return result
-
-
 def camera_pose(
     tags: np.ndarray,
     quads: dict[int, np.ndarray],
     k: np.ndarray,
     trace: dict[str, Any] | None = None,
+    layout: Layout | None = None,
 ) -> np.ndarray | None:
     """Fit optical-from-world from distinct complete tag quads in one exposure."""
     ids: list[int] = [i for i in quads if 0 <= i < len(tags)]
-    if len(ids) < 3:
+    if not ids or any(np.shape(quads[i]) != (4, 2) for i in ids):
         return None
-    xyz: np.ndarray = tags[ids].reshape(-1, 3)
-    uv: np.ndarray = np.vstack([quads[i] for i in ids]).astype(float)
-    if (
-        not np.isfinite(uv).all()
-        or not np.isfinite(k).all()
-        or min(k[0, 0], k[1, 1]) <= 0
-    ):
-        return None
-    ok, r, t, _ = cv.solvePnPRansac(xyz, uv, k, None, reprojectionError=_CORNER_PX)
-    if not ok:
-        return None
-    # A distant subset can agree within a pixel yet displace the near
-    # rails. Test all complete prints together before dropping any of
-    # them. Preserve the original RANSAC seed for leave-one-out trials.
-    rotation: np.ndarray
-    translation: np.ndarray
-    rotation, translation = cv.solvePnPRefineLM(xyz, uv, k, None, r.copy(), t.copy())
-    fit: _PrintFit = _check_prints(xyz, uv, k, rotation, translation)
-    good: np.ndarray = fit.peak < _PRINT_PX
-    if not good.all():
-        # Corner RANSAC can keep part of a bad print and displace another.
-        # Retry only a failed registration, using this exposure alone.
-        recovered: _PrintFit | None = _recover_print_fit(xyz, uv, k, r, t, ids)
-        if recovered is None:
-            if trace is not None:
-                trace.update(ids=ids, inliers=good, corner_error_px=fit.error)
-            return None
-        fit = recovered
-        good = fit.peak < _PRINT_PX
-    keep: np.ndarray = np.repeat(good, 4)
-    r, t = fit.rotation, fit.translation
-    if trace is not None:
-        trace.update(ids=ids, inliers=good, corner_error_px=fit.error)
-    m: np.ndarray = np.eye(4)
-    m[:3, :3] = cv.Rodrigues(r)[0]
-    m[:3, 3] = t.ravel()
-    if not np.isfinite(m).all() or np.min(transform(m, xyz[keep])[:, 2]) <= 0:
-        return None
-    return m
+    uv: np.ndarray = np.stack([quads[i] for i in ids])
+    planes: np.ndarray = np.empty((0, 4))
+    cov: np.ndarray | None = None
+    if layout is not None:
+        planes = np.array([[0.0, 1.0, 0.0, 0.0]])
+        if layout.w1_plane is not None:
+            planes = np.vstack([planes, layout.w1_plane])
+        if layout.poses is not None:
+            index: list[int] = [6 * i + j for i in ids for j in range(6)]
+            cov = layout.poses[np.ix_(index, index)]
+    camera: np.ndarray | None = register(
+        tags[ids], uv, k, cov, planes, _PRINT_PX, trace
+    )
+    if trace is not None and camera is not None:
+        error: np.ndarray = (
+            project(camera, k, tags[ids].reshape(-1, 3)).reshape(uv.shape) - uv
+        )
+        trace.update(
+            ids=ids,
+            inliers=np.max(np.linalg.norm(error, axis=2), axis=1) <= _PRINT_PX,
+            corner_error_px=error,
+        )
+    return camera
 
 
 def _grid(side: bool, margin: int) -> np.ndarray:
@@ -212,6 +143,7 @@ class Registration:
                 path_config = Path(__file__).resolve().parents[2] / "config/room.json"
             self.map_path = path_config
             layout = resolve(json.loads(path_config.read_text()), original(survey))
+        self.layout: Layout = layout
         self.records: list[dict[str, Any]] = layout.records
         self.slots: dict[Key, int] = {
             key(t["family"], t["id"]): i
@@ -311,7 +243,9 @@ class Registration:
                 if slot in corners:
                     return None
                 corners[slot] = quad
-        result: np.ndarray | None = camera_pose(self.optical_tags, corners, k, trace)
+        result: np.ndarray | None = camera_pose(
+            self.optical_tags, corners, k, trace, self.layout
+        )
         if trace is not None and "ids" in trace:
             trace["families"] = [self.records[i]["family"] for i in trace["ids"]]
             trace["ids"] = [self.records[i]["id"] for i in trace["ids"]]

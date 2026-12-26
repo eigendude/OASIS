@@ -29,7 +29,7 @@ TEST(WorldCamera, SharedYawMovesDistantPoints)
   EXPECT_NEAR(cov(1, 5), .02, 1e-10);
 }
 
-TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
+TEST(WorldCamera, TagFitUsesInformationAndPropagatesMapError)
 {
   const cv::Matx33d k(900, 0, 960, 0, 900, 540, 0, 0, 1);
   std::vector<Print> prints;
@@ -47,6 +47,7 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
     }
     prints.push_back(p);
   }
+  // The near-frontal print alone does not resolve the camera centre.
   EXPECT_FALSE(Tags({prints.front()}, k, 3));
   auto a = Tags(prints, k, 3);
   ASSERT_TRUE(a);
@@ -67,7 +68,7 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
     }
     const auto common = Tags(wall, k, 3);
     ASSERT_TRUE(common);
-    ASSERT_EQ(common->shared.size(), 2u);
+    ASSERT_EQ(common->shared.size(), 6u); // Two survey modes and four lens modes
     EXPECT_LT(cv::norm(common->shared[0] - shift), 1e-8);
     EXPECT_LT(cv::norm(common->shared[1] - Vector(0, 0, 0, 0, 0, .01)), 1e-8);
     if (count == 4)
@@ -161,7 +162,7 @@ TEST(WorldCamera, FalconRejectsUnresolvedDistantPlanarBranches)
   EXPECT_FALSE(FalconMount{}.Observe({p}, k, 5., {}));
 }
 
-TEST(WorldCamera, FalconUsesNearbyPrintsWithoutRelaxingOtherCameras)
+TEST(WorldCamera, AllCamerasUseConditionedNearbyPrints)
 {
   const cv::Matx33d k(700., 0, 960., 0, 700., 540., 0, 0, 1);
   std::vector<Print> prints;
@@ -173,7 +174,7 @@ TEST(WorldCamera, FalconUsesNearbyPrintsWithoutRelaxingOtherCameras)
     cv::projectPoints(p.xyz, view.rvec(), view.translation(), k, cv::noArray(), p.uv);
     prints.push_back(p);
   }
-  EXPECT_FALSE(Tags(prints, k, 3.));
+  EXPECT_TRUE(Tags(prints, k, 3.));
   const auto camera = FalconMount{}.Observe(prints, k, 5., {});
   ASSERT_TRUE(camera);
   EXPECT_LT(cv::norm(camera->pose.matrix - view.inv().matrix), 1e-6);
@@ -218,7 +219,7 @@ TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
   split.erase(split.begin() + 1);
   const auto pair = Tags({prints[2], prints[3]}, k, 3);
   ASSERT_TRUE(pair);
-  EXPECT_FALSE(Tags(split, k, 3));
+  EXPECT_TRUE(Tags(split, k, 3));
   for (int i = 0; i < 2; ++i)
   {
     const auto desk = DeskTags(split, k, 3);
@@ -233,6 +234,42 @@ TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
   prints.pop_back();
   prints[2].uv[1].x += 30;
   EXPECT_FALSE(Tags(prints, k, 3));
+}
+
+TEST(WorldCamera, OcclusionCannotRenewOrCollapseAnAmbiguousVisualEstimate)
+{
+  const cv::Matx33d k(700, 0, 960, 0, 700, 540, 0, 0, 1);
+  auto tag = [&](double dx, double depth)
+  {
+    Print p;
+    p.xyz = {{-.075, .075, 0}, {.075, .075, 0}, {.075, -.075, 0}, {-.075, -.075, 0}};
+    cv::projectPoints(p.xyz, cv::Vec3d(.1, .48, .02), cv::Vec3d(dx, -.2, depth), k, cv::noArray(),
+                      p.uv);
+    return p;
+  };
+  CameraMount mount;
+  auto far = tag(.1, 5);
+  EXPECT_FALSE(mount.Observe({far}, k, 3, {}, 1));
+  EXPECT_EQ(mount.Report().modes.front().size(), 2u);
+  auto near = tag(.1, .75);
+  auto first = mount.Observe({near}, k, 3, {}, 1000000000);
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(mount.Observe({}, k, 3, {}, 1050000000));
+  auto shortGap = mount.Predict(1050000000, false, {});
+  auto longGap = mount.Predict(1200000000, false, {});
+  ASSERT_TRUE(shortGap && longGap);
+  EXPECT_GT(cv::trace(longGap->covariance), cv::trace(shortGap->covariance));
+  EXPECT_FALSE(mount.Predict(1200000000, true, {}));
+  EXPECT_FALSE(mount.Predict(1300000000, false, {}));
+  auto shifted = tag(.3, .75);
+  auto moved = mount.Observe({shifted}, k, 3, {}, 1400000000);
+  ASSERT_TRUE(moved);
+  EXPECT_NEAR(cv::norm(moved->pose.translation() - first->pose.translation()), .2, 1e-5);
+  auto conflict = mount.Observe({near, shifted}, k, 3, {}, 1500000000);
+  EXPECT_FALSE(conflict);
+  EXPECT_TRUE(mount.Report().ambiguous);
+  EXPECT_GT(mount.Report().separation, 0.);
+  EXPECT_FALSE(mount.Observe({near}, k, 3, {}, 1600000000, false, {{0, 0, 1, -10}}));
 }
 
 TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)

@@ -57,7 +57,7 @@ bool ValidCovariance(const cv::Matx<double, 6, 6>& covariance)
 
 FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const cv::Affine3d& pose)
 {
-  bool baseline = false;
+  std::vector<LOCALIZATION::Print> confirmed;
   std::optional<size_t> outlier;
   size_t agreeing = 0;
   double worst = 0.;
@@ -87,16 +87,33 @@ FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const c
     }
     ++agreeing;
     worst = std::max(worst, peak);
-    // Require the same one-eighth-frame baseline as the T0 camera fit
-    for (size_t j = 0; j < id; ++j)
-      if (scene.prints[j].reference && j != outlier && observations[j])
-        baseline |= cv::norm(quad.front() - observations[j]->front()) >= 240.;
+    auto& p = confirmed.emplace_back();
+    for (size_t i = 0; i < 4; ++i)
+    {
+      p.xyz.emplace_back(cv::Vec3d(scene.opticalTags.ptr<double>(4 * id + i)));
+      p.uv.push_back(quad[i]);
+    }
   }
-  // As in the observer's retry, only three or more complete prints
-  // inside the 4 px corner fit can outweigh a single inconsistent print.
-  if (outlier && (!baseline || agreeing < 3 || worst >= 4.))
+  // This tests an existing projection on delayed pixels. It cannot
+  // initialize a pose. Require redundancy outside any one common sheet
+  // before extending a lease past an independently measured exposure.
+  bool resolved = false;
+  if (!confirmed.empty())
+  {
+    std::vector<cv::Point3d> xyz;
+    for (auto& print : confirmed)
+      xyz.insert(xyz.end(), print.xyz.begin(), print.xyz.end());
+    cv::Mat jac;
+    std::vector<cv::Point2d> uv;
+    cv::projectPoints(xyz, pose.rvec(), pose.translation(), scene.falconK, cv::noArray(), uv, jac);
+    cv::Mat inv;
+    resolved = confirmed.size() > 1 && cv::invert(jac.colRange(0, 6), inv, cv::DECOMP_SVD) > 1e-7;
+  }
+  // With a displaced sheet, require independent redundancy before
+  // renewing a display lease from delayed detections.
+  if (outlier && (!resolved || agreeing < 3 || worst >= 4.))
     return {ProjectionSupport::Conflict};
-  return {baseline ? ProjectionSupport::Verified : ProjectionSupport::Partial, outlier};
+  return {resolved ? ProjectionSupport::Verified : ProjectionSupport::Partial, outlier};
 }
 
 bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::Affine3d& pose)
@@ -124,66 +141,69 @@ bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::
 
 std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
                                             const Corners& observations,
-                                            const std::optional<cv::Affine3d>& previous)
+                                            const std::optional<cv::Affine3d>& previous,
+                                            LOCALIZATION::Estimate* posterior,
+                                            LOCALIZATION::CameraMount* mount,
+                                            int64_t stamp)
 {
-  const auto& k = scene.hallwayK;
-  std::vector<cv::Point3d> xyz;
-  std::vector<cv::Point2d> uv;
-  for (size_t id = 0; id < observations.size(); ++id)
+  std::vector<LOCALIZATION::Print> prints;
+  if (observations.size() != scene.prints.size())
+    return {};
+  cv::Mat values, axes;
+  if (!cv::eigen(scene.tagPoseCov, values, axes))
+    return {};
+  cv::sqrt(cv::max(values, 0.), values);
+  cv::Mat factors = axes.t() * cv::Mat::diag(values) * axes;
+  for (size_t i = 0; i < observations.size(); ++i)
   {
-    if (!scene.prints.at(id).reference || !observations[id])
+    if (!scene.prints[i].reference || !observations[i] || !InFrame(*observations[i]))
       continue;
-    const auto& quad = *observations[id];
-    if (!InFrame(quad))
-      continue;
-    for (size_t j = 0; j < 4; ++j)
+    auto& p = prints.emplace_back();
+    cv::Vec3d center{};
+    for (int j = 0; j < 4; ++j)
     {
-      xyz.emplace_back(cv::Vec3d(scene.hallwayTags.ptr<double>(4 * id + j)));
-      uv.push_back(quad[j]);
+      cv::Vec3d point(scene.hallwayTags.ptr<double>(4 * i + j));
+      p.xyz.emplace_back(point);
+      p.uv.push_back((*observations[i])[j]);
+      center += .25 * cv::Vec3d(scene.tags.ptr<double>(4 * i + j));
+    }
+    p.landmark.pose.translation(center);
+    p.landmark.covariance = LOCALIZATION::Cov(scene.tagPoseCov(cv::Rect(6 * i, 6 * i, 6, 6)));
+    for (int j = 0; j < factors.cols; ++j)
+      p.landmark.shared.emplace_back(factors.ptr<double>(j) + 6 * i);
+  }
+  LOCALIZATION::TagReport report;
+  std::vector<cv::Vec4d> boundaries{{0, 1, 0, 0}};
+  if (cv::norm(scene.w1Plane) > 0)
+    boundaries.push_back(scene.w1Plane);
+  auto result =
+      mount ? mount->Observe(prints, scene.hallwayK, INLIER_PX, {}, stamp, false, boundaries)
+            : LOCALIZATION::RegisterTags(prints, scene.hallwayK, INLIER_PX, report, {}, nullptr,
+                                         cv::Matx44d::eye() * .5, boundaries);
+  if (!result)
+    return {};
+  if (posterior)
+    *posterior = *result;
+  // Subpixel jitter does not justify rebuilding the optical sampling grid.
+  if (previous)
+  {
+    double peak = 0.;
+    for (auto& p : prints)
+      for (size_t i = 0; i < 4; ++i)
+        peak = std::max(peak, Error(*previous, scene.hallwayK, p.xyz[i], p.uv[i]));
+    if (peak < .75)
+    {
+      if (posterior)
+      {
+        auto delta = previous->inv().translation() - result->pose.translation();
+        auto angle = cv::Affine3d(previous->rotation().t() * result->pose.rotation().t()).rvec();
+        LOCALIZATION::Vector d(delta[0], delta[1], delta[2], angle[0], angle[1], angle[2]);
+        posterior->pose = previous->inv();
+        posterior->covariance += d * d.t();
+      }
+      return previous;
     }
   }
-  // At least two independent prints. One small planar quad is ambiguous.
-  if (xyz.size() < 8)
-    return {};
-  cv::Vec3d r, t;
-  if (!cv::solvePnPRansac(xyz, uv, k, cv::noArray(), r, t, false, 100, INLIER_PX))
-    return {};
-  const cv::Affine3d provisional(r, t);
-  std::vector<cv::Point3d> accepted;
-  std::vector<cv::Point2d> pixels;
-  double span = 0.;
-  for (size_t i = 0; i < xyz.size(); i += 4)
-  {
-    bool good = true;
-    for (size_t j = i; j < i + 4; ++j)
-      good &= Error(provisional, k, xyz[j], uv[j]) <= INLIER_PX;
-    if (good)
-    {
-      // Reject entire inconsistent prints before refining the pose
-      accepted.insert(accepted.end(), xyz.begin() + i, xyz.begin() + i + 4);
-      pixels.insert(pixels.end(), uv.begin() + i, uv.begin() + i + 4);
-      for (size_t j = 0; j < pixels.size(); j += 4)
-        span = std::max(span, cv::norm(pixels[j] - uv[i]));
-    }
-  }
-  // Require a useful baseline (about 1/8 frame) for a two-tag solve.
-  // With additional prints, require agreement from at least three.
-  if (accepted.size() < std::min<size_t>(12, xyz.size()) || span < 240.)
-    return {};
-  cv::solvePnPRefineLM(accepted, pixels, k, cv::noArray(), r, t);
-  const cv::Affine3d result(r, t);
-  double maxPrevious = 0.;
-  for (size_t i = 0; i < accepted.size(); ++i)
-  {
-    if (!(Error(result, k, accepted[i], pixels[i]) <= INLIER_PX))
-      return {};
-    if (previous)
-      maxPrevious = std::max(maxPrevious, Error(*previous, k, accepted[i], pixels[i]));
-  }
-  // Avoid rebuilding a 1,239-pose grid for detector noise. Always test
-  // against the retained pose so a slow pan accumulates past the threshold.
-  if (previous && maxPrevious < .75)
-    return previous;
-  return result;
+  return result->pose.inv();
 }
 } // namespace OASIS::TRAIN

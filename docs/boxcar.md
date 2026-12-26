@@ -238,14 +238,12 @@ The observer and camera pose checks exclude
 with the TV and cannot provide a fixed baseline with any print.
 
 Cinder's HallwayRegistration component fits the optical pose to rectified
-HD AprilTag corners. It requires two prints spanning at least 240 pixels
-or three agreeing prints when more are available. It rejects entire prints
-with a corner residual above 3 pixels. The pose is retained for subpixel
-changes. If a full fit fails, a strict majority of visible prints must
-agree with the last pose within 3 pixels at every corner to confirm it.
-One matching print can confirm the mount with doubled standard deviations.
-Only a new multi-tag fit can initialize or move it. Empty views supply
-no confirmation. The scene server expires the pose after 750 ms.
+HD AprilTag corners using the shared [camera solver](camera-localization.md#fixed-print-registration).
+One sufficiently informative print can establish a pose. Each retained
+corner must agree within 3 pixels. A previous optical grid can suppress
+subpixel jitter with a covariance allowance for the displacement.
+An empty view supplies no confirmation. The scene server expires the
+pose after 750 ms.
 
 `config/hallway_corners.json` holds median rectified corners from
 84 exposures at the reference mount, in pixel-center coordinates. The

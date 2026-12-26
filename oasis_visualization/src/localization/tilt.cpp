@@ -116,6 +116,8 @@ bool FuseTilt(Estimate& camera,
     }
   camera.pose = updated;
   const auto residual = Cov::eye() - gain * h.t();
+  for (auto& mode : camera.shared)
+    mode = residual * mode;
   camera.covariance =
       residual * camera.covariance * residual.t() + (gain * gain.t()) * gravity.variance;
   return true;

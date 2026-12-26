@@ -6,6 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "ros/landmarks.hpp"
 #include "train/messages.hpp"
 #include "train/registration.hpp"
 
@@ -56,22 +57,15 @@ private:
     }
     try
     {
-      const auto pose = RegisterHallway(m_scene, corners, m_previous);
-      if (pose)
-        m_previous = pose;
-      else if (!m_previous || !ConfirmsHallway(m_scene, corners, *m_previous))
+      OASIS::LOCALIZATION::Estimate posterior;
+      const auto pose = RegisterHallway(m_scene, corners, m_previous, &posterior, &m_mount, stamp);
+      if (!pose)
         return;
-
-      // A partial view can confirm the last transform at this exposure.
-      // Double the survey sigmas without a fresh multi-print baseline.
-      const double scale = pose ? 1. : 2.;
+      m_previous = pose;
       Camera observation;
       observation.header = msg.header;
       observation.header.frame_id = BASE_FRAME;
-      const cv::Matx33d covariance(.0033, 0, 0, 0, .0027, 0, 0, 0, .0019);
-      const auto axes = m_scene.fromPrint.rotation();
-      observation.pose = Distribution(m_previous->inv(),
-                                      axes * covariance * axes.t() * (scale * scale), .025 * scale);
+      observation.pose = OASIS::LOCALIZATION::Message(posterior);
       m_camera->publish(observation);
     }
     catch (const cv::Exception& e)
@@ -81,6 +75,7 @@ private:
     }
   }
   Scene m_scene;
+  OASIS::LOCALIZATION::CameraMount m_mount;
   int64_t m_last{};
   std::optional<cv::Affine3d> m_previous;
   rclcpp::Publisher<Camera>::SharedPtr m_camera;

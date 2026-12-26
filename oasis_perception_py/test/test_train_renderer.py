@@ -208,7 +208,7 @@ def test_optical_flow_follows_translation_and_smooths_stationary_noise() -> None
     assert smooth.update(490_000_000, frame, view, Fix(128, 1)).s == 128
 
 
-def test_survey_recovers_camera_and_refuses_one_tag() -> None:
+def test_survey_recovers_camera_from_one_or_more_prints() -> None:
     survey: Registration = rig()
     k: np.ndarray = np.array([[690.0, 0, 960], [0, 689.0, 550], [0, 0, 1]])
     camera: np.ndarray = np.eye(4)
@@ -220,7 +220,9 @@ def test_survey_recovers_camera_and_refuses_one_tag() -> None:
     estimated = survey.fit({("tag36h11", i): q for i, q in points.items()}, k)
     assert estimated is not None
     np.testing.assert_allclose(camera, estimated, atol=1e-4)
-    assert survey.fit({("tag36h11", 0): points[0]}, k) is None
+    single: np.ndarray | None = survey.fit({("tag36h11", 0): points[0]}, k)
+    assert single is not None
+    np.testing.assert_allclose(single, camera, atol=1e-4)
     points[0] += 35
     trace: dict = {}
     estimated = survey.fit({("tag36h11", i): q for i, q in points.items()}, k, trace)
@@ -232,7 +234,9 @@ def test_survey_recovers_camera_and_refuses_one_tag() -> None:
     assert estimated is not None
     np.testing.assert_allclose(estimated, camera, atol=1e-4)
     del points[2]
-    assert survey.fit({("tag36h11", i): q for i, q in points.items()}, k) is None
+    estimated = survey.fit({("tag36h11", i): q for i, q in points.items()}, k)
+    assert estimated is not None
+    np.testing.assert_allclose(estimated, camera, atol=1e-4)
 
 
 def test_distant_print_does_not_shift_joint_at_station() -> None:
@@ -320,7 +324,12 @@ def test_falcon_registration_recovers_one_inconsistent_print() -> None:
     )
     assert camera is not None
     assert trace["ids"] == [0, 3, 4]
-    assert survey.fit({("tag36h11", i): points[i] for i in (0, 3, 7)}, k) is None
+    pair: np.ndarray | None = survey.fit(
+        {("tag36h11", i): points[i] for i in (0, 3, 7)}, k, trace
+    )
+    assert pair is not None
+    assert trace["ids"] == [0, 3]
+    assert trace["camera_covariance_si"].shape == (6, 6)
 
     # As a fixed print this would admit both {0,3,4} and {3,4,6}.
     # Neither solution gets priority, even when one contains tag 0.

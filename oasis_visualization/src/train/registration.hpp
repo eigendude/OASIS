@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "localization/tilt.hpp"
 #include "scene.hpp"
 
 #include <array>
@@ -27,8 +28,8 @@ bool ValidCovariance(const cv::Matx<double, 6, 6>& covariance);
 enum class ProjectionSupport
 {
   Conflict, // The prints contradict the projection
-  Partial, // No conflict, but insufficient baseline to refresh the pose
-  Verified // Two widely spaced prints agree with the projection
+  Partial, // No conflict, but unresolved geometry to refresh the pose
+  Verified // The observation independently resolves the projection
 };
 
 // Evidence for the retained transform, without changing the measured pixels
@@ -47,5 +48,8 @@ bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::
 // The previous pose is only used to suppress subpixel jitter after a fit.
 std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
                                             const Corners& observations,
-                                            const std::optional<cv::Affine3d>& previous);
+                                            const std::optional<cv::Affine3d>& previous,
+                                            LOCALIZATION::Estimate* posterior = nullptr,
+                                            LOCALIZATION::CameraMount* mount = nullptr,
+                                            int64_t stamp = 0);
 } // namespace OASIS::TRAIN
