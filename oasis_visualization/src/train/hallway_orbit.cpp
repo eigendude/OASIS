@@ -270,22 +270,21 @@ Lens HallwayOrbit::LensAt(double elapsed) const
   return lens;
 }
 
-void HallwayOrbit::Render(cv::Mat& image,
-                          const cv::Mat& depthMm,
-                          const HudDepth& paint,
-                          const cv::Affine3d& fromT0,
-                          double elapsed,
-                          const cv::Affine3d& boardInT0,
-                          std::span<const POSE::Person> people,
-                          const Display& display,
-                          std::span<const TagCorners> tags,
-                          const Bridges* bridges,
-                          const Kinect* kinect,
-                          const std::optional<OrbitFocus>& focus,
-                          const FalconView* falcon)
+HudView HallwayOrbit::Render(cv::Mat& image,
+                             const cv::Mat& depthMm,
+                             const HudDepth& paint,
+                             const cv::Affine3d& fromT0,
+                             double elapsed,
+                             const cv::Affine3d& boardInT0,
+                             std::span<const POSE::Person> people,
+                             const Display& display,
+                             std::span<const TagCorners> tags,
+                             const Bridges* bridges,
+                             const std::optional<OrbitFocus>& focus,
+                             const CameraLayer* cameras)
 {
   if (elapsed <= 0 || elapsed >= DURATION)
-    return;
+    return {fromT0, m_lens};
   const auto view = View(elapsed, focus);
   const auto lens = LensAt(elapsed);
   const auto toWorld = fromT0.inv();
@@ -416,12 +415,8 @@ void HallwayOrbit::Render(cv::Mat& image,
   if (bridges)
     bridges->Draw(image, view, lens, {}, {}, m_nearest);
   DrawDisplay(image, display, lens.k, view, {}, m_nearest);
-  if (falcon)
-    falcon->hull.Draw(image.size(), view * falcon->inT0, lens, m_nearest);
-  if (kinect)
-    kinect->Draw(image.size(), view, lens, m_nearest);
-  if (falcon)
-    falcon->DrawGuide(image.size(), view, lens, m_nearest);
+  if (cameras)
+    cameras->Draw(image.size(), view, lens, m_nearest);
 
   // Finish all reads of the live image before replacing its pixels
   std::vector<cv::Rect> carRows(image.rows);
@@ -457,5 +452,6 @@ void HallwayOrbit::Render(cv::Mat& image,
                             static_cast<float>((fromT0 * m_center)[2])};
   for (const auto& person : people)
     pose.Draw(image, person);
+  return {view, lens};
 }
 } // namespace OASIS::TRAIN

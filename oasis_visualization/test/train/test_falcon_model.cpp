@@ -50,7 +50,7 @@ TEST(FalconModel, InstalledShipUsesTheTurretAxisAndTheOriginalHeight)
 
   const cv::Affine3d optical(V(.87, -.54, .73), V(2.8, -.34, .43));
   const CameraGuide guide({1920, 1080}, Scene(SurveyPath()).falconK);
-  const FalconView ship(model, optical, guide);
+  const CameraView ship(&model, optical, &guide, {48, 179, 255});
   EXPECT_LT(cv::norm(ship.inT0 * a - ship.optical.translation()), 1e-12);
   EXPECT_EQ(ship.optical.matrix, optical.matrix);
   EXPECT_LT(cv::norm(ship.inT0.rotation() * V(0, 0, 1) - optical.rotation() * V(0, 0, 1)), 1e-12);
@@ -74,7 +74,8 @@ TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
   const cv::Affine3d pose(V(.27, -.11, .45), V(.84, .94, .6));
   CameraGuide guide({1920, 1080}, physical.k);
   ASSERT_TRUE(guide.SetDistortion(Equidistant(.02797883, 1.20940341, -1.27338848, .34684039)));
-  const FalconView ship(model, pose, guide);
+  CameraLayer ship;
+  ship.cameras.emplace_back(&model, pose, &guide, V(48, 179, 255));
   const int right = CameraGuide::COLS - 1, bottom = CameraGuide::ROWS - 1;
   const V corners[]{guide.Point(0, 0), guide.Point(right, 0), guide.Point(right, bottom),
                     guide.Point(0, bottom)};
@@ -93,7 +94,7 @@ TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
     const auto lens = orbit.LensAt(t);
     const cv::Size size(1920, 1080);
     Pixels pixels(size.area());
-    ship.DrawGuide(size, eye, lens, pixels);
+    guide.Draw(size, eye * ship.cameras.front().optical, lens, pixels, {48, 179, 255});
     for (const auto& corner : corners)
     {
       const cv::Point p = lens.Project(eye * (pose * corner));
@@ -201,7 +202,8 @@ TEST(FalconModel, RegisteredReturnsAndPaintCanEachHideBothLayers)
   const cv::Affine3d pose(V(0, .6, 0), V(0, 0, 1.2));
   CameraGuide guide({1920, 1080}, Scene(SurveyPath()).falconK);
   guide.SetDistortion(Equidistant{});
-  const FalconView ship(model, pose, guide);
+  CameraLayer ship;
+  ship.cameras.emplace_back(&model, pose, &guide, V(48, 179, 255));
   HudDepth paint(SIZE);
   cv::Mat depth = cv::Mat::zeros(SIZE, CV_16U);
   auto draw = [&]()
@@ -245,6 +247,7 @@ TEST(FalconModel, LiveAndOrbitUseOnlyThisExposuresValidPose)
     };
     reply.falcon_valid = false;
     const auto base = draw();
+    const auto unmatched = draw(11.);
     reply.falcon_valid = true;
     reply.falcon_observation.stamp.sec = 9;
     reply.falcon_observation.stamp.nanosec = 250000000;
@@ -256,7 +259,7 @@ TEST(FalconModel, LiveAndOrbitUseOnlyThisExposuresValidPose)
     reply.falcon_observation.stamp.sec = 10;
     EXPECT_EQ(cv::norm(draw(), base, cv::NORM_INF), 0);
     reply.falcon_observation = reply.header;
-    EXPECT_EQ(cv::norm(draw(11.), base, cv::NORM_INF), 0);
+    EXPECT_EQ(cv::norm(draw(11.), unmatched, cv::NORM_INF), 0);
     reply.falcon.pose.position.x = NAN;
     EXPECT_EQ(cv::norm(draw(), base, cv::NORM_INF), 0);
     reply.falcon = original;
@@ -265,7 +268,7 @@ TEST(FalconModel, LiveAndOrbitUseOnlyThisExposuresValidPose)
   }
 }
 
-TEST(FalconModel, StationAndOnboardFeedsDoNotDrawTheExterior)
+TEST(FalconModel, OnboardSkipsHullAndStationClipsOutOfViewHull)
 {
   Overlay station(Overlay::View::Station), onboard(Overlay::View::Falcon);
   const auto& scene = station.Survey();

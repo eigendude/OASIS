@@ -29,6 +29,8 @@ public:
   const cv::Affine3d& Stand() const { return m_stand; }
   cv::Vec3d Infrared() const;
 
+  cv::Rect Bounds(cv::Size size, const cv::Affine3d& view, const Lens& lens) const;
+
   // Draw into the orbit's packed inverse-depth / surface / BGR buffer.
   // Source and destination use different focal lengths on the turn.
   void Draw(cv::Size size,

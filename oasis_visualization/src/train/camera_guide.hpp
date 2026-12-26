@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <variant>
+#include <vector>
 
 namespace OASIS::TRAIN
 {
@@ -36,6 +37,11 @@ public:
 
   CameraGuide(cv::Size grid, const cv::Matx33d& rectified);
 
+  // Raw cameras use the undistorted pixel boundary at the reference Z
+  static std::optional<CameraGuide> Raw(cv::Size grid, const Lens& native);
+  size_t RimSize() const { return m_rim.size(); }
+  const cv::Vec3d& Rim(size_t i) const { return m_points[m_rim[i]]; }
+
   // Rebuild only for a changed calibration. Reject unusable projections.
   bool SetDistortion(const GuideDistortion& distortion);
   const cv::Vec3d& Point(int col, int row) const { return m_points[row * COLS + col]; }
@@ -51,11 +57,17 @@ public:
             double opacity = 1.) const;
 
 private:
+  CameraGuide() = default;
+  void UpdateBounds();
+
   cv::Size m_grid;
   cv::Matx33d m_rectified;
   std::optional<GuideDistortion> m_distortion;
-  std::array<cv::Vec3d, ROWS * COLS> m_points;
+  std::vector<cv::Vec3d> m_points;
+  std::vector<cv::Vec3i> m_faces;
+  std::vector<int> m_rim;
+  std::array<int, 4> m_corners;
   // Cone enclosing the curved cap, with its base at maximum optical Z
-  std::array<cv::Vec3d, 5> m_bounds;
+  std::array<cv::Vec3d, 5> m_bounds{};
 };
 } // namespace OASIS::TRAIN

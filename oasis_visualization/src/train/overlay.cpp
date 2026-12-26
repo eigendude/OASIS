@@ -10,6 +10,7 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "boxcar_rim.hpp"
+#include "desk_camera.hpp"
 #include "raster.hpp"
 
 #include <algorithm>
@@ -171,17 +172,38 @@ Overlay::Overlay(View view)
     m_rails(m_scene),
     m_bridges(m_scene),
     m_view(view),
+    m_rgbGuide({1920, 1080}, m_scene.hallwayK),
+    m_falconGuide({1920, 1080}, m_scene.falconK),
     m_hallwayTags(m_scene.prints.size()),
     m_landmarks(m_scene.prints.size())
 {
   if (view == View::Falcon || view == View::Hallway)
     m_desk.emplace(DeskPath());
+  auto load = [&](auto& model, const std::string& path)
+  {
+    try
+    {
+      model.emplace(path);
+    }
+    catch (const std::exception& error)
+    {
+      m_assetWarnings += path + " " + error.what() + "\n";
+    }
+  };
+  if (view != View::Desk)
+    load(m_laptop, MacBookPath());
+  if (view != View::Falcon)
+    load(m_ship, FalconPath());
+  if (view != View::Station)
+  {
+    load(m_module, StationPath());
+    m_stationGuide = CameraGuide::Raw(
+        {640, 480}, Lens{m_scene.stationK, PlumbBob(m_scene.stationD.ptr<double>())});
+    if (!m_stationGuide)
+      m_assetWarnings += "Invalid Station camera guide calibration\n";
+  }
   if (view == View::Hallway)
   {
-    m_ship.emplace(FalconPath());
-    const cv::Size hd(1920, 1080);
-    m_rgbGuide.emplace(hd, m_scene.hallwayK);
-    m_falconGuide.emplace(hd, m_scene.falconK);
     for (size_t i = 0; i < m_hallwayTags.size(); ++i)
     {
       m_hallwayTags[i].info = m_scene.prints[i];
@@ -197,12 +219,75 @@ Overlay::Overlay(View view)
 
 void Overlay::SetGuideDistortion(View camera, const GuideDistortion& distortion)
 {
-  if (m_view != View::Hallway)
-    return;
   if (camera == View::Hallway && std::holds_alternative<PlumbBob>(distortion))
-    m_rgbGuide->SetDistortion(distortion);
+    m_rgbGuide.SetDistortion(distortion);
   if (camera == View::Falcon && std::holds_alternative<Equidistant>(distortion))
-    m_falconGuide->SetDistortion(distortion);
+    m_falconGuide.SetDistortion(distortion);
+}
+
+void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens)
+{
+  m_deskOptical = optical;
+  if (!optical || (m_deskLens.k == lens.k && m_deskLens.d == lens.d))
+    return;
+  m_deskLens = lens;
+  m_deskGuide = CameraGuide::Raw({1920, 1080}, lens);
+}
+
+CameraLayer Overlay::Cameras(const Query::Response* reply, double time) const
+{
+  CameraLayer layer;
+  if (m_deskOptical && m_laptop)
+  {
+    if (const auto fit = DeskPlacement::Solve(*m_deskOptical, m_laptop->anchor))
+    {
+      auto& lid = layer.cameras.emplace_back(&m_laptop->panel, *m_deskOptical,
+                                             m_deskGuide ? &*m_deskGuide : nullptr,
+                                             cv::Vec3d(178, 255, 78));
+      lid.inT0 = fit->panel;
+      lid.base = &m_laptop->base;
+      lid.baseInT0 = fit->base;
+    }
+  }
+  if (reply &&
+      (reply->header.frame_id != BASE_FRAME || rclcpp::Time(reply->header.stamp).seconds() != time))
+    return layer;
+  // SceneAt.station is the fixed survey in T0. A registered view can
+  // still use its installed survey on a timeout. Never hold mobile poses.
+  if (m_view != View::Station)
+  {
+    // Local timeout responses omit the entire Station distribution.
+    const bool supplied =
+        reply && std::ranges::any_of(reply->station.covariance, [](double v) { return v != 0.; });
+    const auto pose = supplied ? LOCALIZATION::ReadPose(reply->station.pose)
+                               : std::optional<cv::Affine3d>(m_scene.station);
+    if (pose && cv::checkRange(pose->matrix))
+      layer.cameras.emplace_back(m_module ? &*m_module : nullptr, *pose,
+                                 m_stationGuide ? &*m_stationGuide : nullptr,
+                                 cv::Vec3d(255, 105, 190));
+  }
+  if (!reply)
+    return layer;
+  const rclcpp::Time exposure(reply->header.stamp);
+
+  auto fresh = [&](const auto& header, auto limit)
+  {
+    if (header.frame_id != BASE_FRAME || header.stamp.sec < 0)
+      return false;
+    const auto age = (exposure - rclcpp::Time(header.stamp)).nanoseconds();
+    return age >= 0 && std::chrono::nanoseconds(age) <= limit;
+  };
+  if (m_view != View::Falcon && reply->falcon_valid &&
+      fresh(reply->falcon_observation, FALCON_TAG_AGE))
+    if (const auto pose = LOCALIZATION::ReadPose(reply->falcon.pose))
+      layer.cameras.emplace_back(m_ship ? &*m_ship : nullptr, *pose, &m_falconGuide,
+                                 cv::Vec3d(48, 179, 255));
+  // Use the same fixed mount support interval as the live Hallway fallback
+  if (m_view != View::Hallway && reply->hallway_valid &&
+      fresh(reply->hallway_observation, std::chrono::milliseconds(135)))
+    if (const auto pose = LOCALIZATION::ReadPose(reply->hallway.pose))
+      layer.kinect.emplace(pose->inv(), m_rgbGuide);
+  return layer;
 }
 
 void Overlay::SetHallwayTags(const LOCALIZATION::TagPoses& poses)
@@ -244,9 +329,16 @@ void Overlay::DrawTrack(cv::Mat& image,
                         const Lens& lens,
                         const Query::Response* reply)
 {
-  m_rails.Draw(image, fromT0, lens);
+  const auto cameras = Cameras(reply, reply ? rclcpp::Time(reply->header.stamp).seconds() : 0.);
+  std::optional<HudDepth> paint;
+  if (!cameras.Empty())
+    paint.emplace(image.size());
+  auto* capture = paint ? &*paint : nullptr;
+  m_rails.Draw(image, fromT0, lens, {}, capture);
   if (reply && reply->boxcar_valid)
-    Mesh(image, fromT0 * Transform(reply->boxcar), lens);
+    Mesh(image, fromT0 * Transform(reply->boxcar), lens, {}, capture);
+  if (paint)
+    m_raw.Draw(cameras, image, *paint, fromT0, lens);
 }
 
 void Overlay::Draw(cv::Mat& image,
@@ -263,6 +355,7 @@ void Overlay::Draw(cv::Mat& image,
                    std::optional<double> downward,
                    const std::optional<OrbitFocus>& focus)
 {
+  m_projection.reset();
   const bool hallway = m_view == View::Hallway;
   if (image.cols != 1920 || image.rows != 1080)
     return;
@@ -352,25 +445,12 @@ void Overlay::Draw(cv::Mat& image,
       desks = m_orbit->Desks();
   }
 
-  // SceneAt supplies T0 from optical for this exposure. A missed query,
-  // including a local Hallway-only fallback, never retains a ship pose.
-  std::optional<FalconView> ship;
-  if (m_ship && aligned && reply && reply->falcon_valid && reply->header.frame_id == BASE_FRAME &&
-      reply->falcon_observation.frame_id == BASE_FRAME)
-  {
-    const rclcpp::Time exposure(reply->header.stamp);
-    const auto age = exposure - rclcpp::Time(reply->falcon_observation.stamp);
-    if (exposure.seconds() == time && age.nanoseconds() >= 0 &&
-        std::chrono::nanoseconds(age.nanoseconds()) <= FALCON_TAG_AGE)
-    {
-      if (const auto pose = LOCALIZATION::ReadPose(reply->falcon.pose))
-        ship.emplace(*m_ship, *pose, *m_falconGuide);
-    }
-  }
+  auto cameras = aligned ? Cameras(reply, time) : CameraLayer{};
   const bool orbit = m_orbit && orbitSeconds.value_or(0.) > 0;
-  if ((m_orbit || ship) && (depthMm.type() != CV_16U || depthMm.size() != image.size()))
+  if (hallway && (m_orbit || !cameras.Empty()) &&
+      (depthMm.type() != CV_16U || depthMm.size() != image.size()))
     depthMm = DepthFromViridis(image);
-  if (orbit || ship)
+  if (orbit || !cameras.Empty())
     paint.emplace(image.size());
   auto* capture = paint ? &*paint : nullptr;
 
@@ -551,16 +631,20 @@ void Overlay::Draw(cv::Mat& image,
   }
   if (orbit)
   {
-    const Kinect kinect(camera, *m_rgbGuide, downward);
-    m_orbit->Render(image, depthMm, *capture, camera, *orbitSeconds, m_scene.hallwayBoard, people,
-                    display, prints, &m_bridges, &kinect, focus, ship ? &*ship : nullptr);
+    cameras.kinect.emplace(camera, m_rgbGuide, downward);
+    m_projection =
+        m_orbit->Render(image, depthMm, *capture, camera, *orbitSeconds, m_scene.hallwayBoard,
+                        people, display, prints, &m_bridges, focus, &cameras);
   }
   else
   {
     if (hallway && aligned)
+    {
+      m_projection = HudView{camera, Lens{k}};
       DrawDisplay(image, display, k, camera, depthMm, {}, capture ? &capture->mm : nullptr);
-    if (ship)
-      ship->DrawLive(image, depthMm, *capture, camera, Lens{k});
+    }
+    if (!cameras.Empty())
+      cameras.DrawLive(image, depthMm, *capture, camera, Lens{k});
     for (const auto& person : people)
       POSE::DrawPose(image, person);
   }
@@ -653,10 +737,8 @@ void Overlay::Mesh(cv::Mat& image,
     {
       const cv::Mat visible = (coverage > 0) & ~hidden;
       modelMm.copyTo(capture->mm(bounds), visible);
-      // Only the body has a place in the 3D scene. Outline the pixels
-      // that win the orbit depth test in the destination image.
-      if (orbit)
-        capture->surface(bounds).setTo(HudDepth::Boxcar, visible);
+      // In orbit the rim is added after resolving the visible body
+      capture->surface(bounds).setTo(HudDepth::Boxcar, visible);
     }
     if (!orbit)
       rim.setTo(0, hidden);
@@ -666,6 +748,15 @@ void Overlay::Mesh(cv::Mat& image,
     const cv::Mat silhouette = coverage > 0;
     cv::dilate(silhouette, rim, RimBrush());
     cv::subtract(rim, silhouette, rim);
+    if (capture)
+    {
+      cv::Mat expanded, modelMm;
+      cv::dilate(coverage, expanded, RimBrush());
+      expanded.copyTo(coverage, rim);
+      cv::divide(1000., coverage, modelMm, CV_16U);
+      modelMm.copyTo(capture->mm(bounds), coverage > 0);
+      capture->surface(bounds).setTo(HudDepth::Boxcar, coverage > 0);
+    }
   }
   cv::addWeighted(layer, .92, roi, .08, 0, roi);
   if (!rim.empty())

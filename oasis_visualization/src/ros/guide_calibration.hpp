@@ -31,4 +31,19 @@ inline std::optional<GuideDistortion> ReadGuideDistortion(const sensor_msgs::msg
     return PlumbBob(info.d.data());
   return {};
 }
+
+inline std::optional<Lens> ReadDeskLens(const sensor_msgs::msg::CameraInfo& info)
+{
+  if (info.header.frame_id != "desk_camera_optical_frame" || info.width != 1920 ||
+      info.height != 1080 || info.binning_x > 1 || info.binning_y > 1 || info.roi.x_offset ||
+      info.roi.y_offset || (info.roi.width && info.roi.width != info.width) ||
+      (info.roi.height && info.roi.height != info.height) || info.distortion_model != "plumb_bob" ||
+      info.d.size() != 5)
+    return {};
+  const Lens lens{cv::Matx33d(info.k.data()), PlumbBob(info.d.data())};
+  if (!cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) <= 0 ||
+      lens.k(1, 1) <= 0 || lens.k(2, 2) != 1.)
+    return {};
+  return lens;
+}
 } // namespace OASIS::TRAIN
