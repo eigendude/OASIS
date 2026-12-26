@@ -48,6 +48,92 @@ cv::Vec4d MeasuredDepth(const Quad& corners, const cv::Matx33d& k, double size)
 }
 } // namespace
 
+std::optional<cv::Affine3d> DeskProjection::At(
+    const Scene& scene,
+    int64_t ns,
+    const Lens& lens,
+    const apriltag_msgs::msg::AprilTagDetectionArray* tags,
+    const std::optional<cv::Affine3d>& optical)
+{
+  // Two Desk periods since the last independent pose. Missing tags,
+  // clock resets and changes of calibration cannot extend the hold.
+  if (!tags || ns <= m_last || ns - m_fix > 135000000 || lens.k != m_lens.k || lens.d != m_lens.d)
+    m_reference.reset();
+  m_last = ns;
+  if (!tags)
+    return optical;
+
+  Corners pixels(scene.prints.size());
+  size_t count = 0;
+  for (const auto& tag : tags->detections)
+  {
+    const auto slot = scene.Find(tag.family, tag.id);
+    if (!slot || !scene.prints[*slot].reference || !scene.prints[*slot].valid || tag.hamming < 0 ||
+        tag.hamming > 2)
+      continue;
+    if (pixels[*slot])
+    {
+      m_reference.reset();
+      return optical;
+    }
+    auto& q = pixels[*slot].emplace();
+    for (size_t j = 0; j < 4; ++j)
+      q[j] = {tag.corners[j].x - .5, tag.corners[j].y - .5};
+    ++count;
+  }
+
+  // Compare both solutions with the same keyed T0 corners. A change
+  // of inlier subset can move the fitted camera 80 mm at a fixed desk.
+  // Compare centres to the original exposure to catch gradual travel.
+  auto support = [&](const cv::Affine3d& camera, bool checkMotion)
+  {
+    std::vector<cv::Point2d> centers;
+    double span = 0.;
+    for (size_t i = 0; i < pixels.size(); ++i)
+    {
+      if (!pixels[i] || (checkMotion && !m_pixels[i]))
+        continue;
+      cv::Point2d center{}, delta{};
+      bool good = true;
+      for (size_t j = 0; j < 4; ++j)
+      {
+        const auto p = camera * cv::Vec3d(scene.opticalTags.ptr<double>(4 * i + j));
+        const auto& uv = (*pixels[i])[j];
+        if (!(p[2] > 0 && uv.x >= 0 && uv.y >= 0 && uv.x < 1920 && uv.y < 1080 &&
+              cv::norm(lens.Project(p) - uv) <= 3.))
+        {
+          good = false;
+          break;
+        }
+        center += .25 * uv;
+        if (checkMotion)
+          delta += .25 * (uv - (*m_pixels[i])[j]);
+      }
+      if (!good || cv::norm(delta) > .75)
+        continue;
+      for (const auto& other : centers)
+        span = std::max(span, cv::norm(center - other));
+      centers.push_back(center);
+    }
+    return centers.size() >= 3 && 2 * centers.size() > count && span >= 240. ? centers.size()
+                                                                             : size_t{};
+  };
+  const auto held = m_reference ? support(*m_reference, true) : 0;
+  const auto fresh = optical ? support(*optical, false) : 0;
+  if (optical)
+    m_fix = ns;
+  if (held && held >= fresh)
+    return m_reference;
+  m_reference.reset();
+  if (fresh)
+  {
+    m_reference = optical;
+    m_pixels = std::move(pixels);
+    m_lens = lens;
+  }
+  return optical;
+}
+
 Overlay::Overlay(View view)
   : m_scene(SurveyPath()),
     m_rails(m_scene),

@@ -342,7 +342,7 @@ private:
                                                   if (m_deskCars.size() > OVERLAY_HISTORY)
                                                     m_deskCars.pop_back();
                                                 });
-        m_info = create_subscription<Info>("camera_info", rclcpp::SensorDataQoS(),
+        m_info = create_subscription<Info>("camera_info", rclcpp::QoS(10),
                                            [this](Info::ConstSharedPtr info)
                                            {
                                              std::lock_guard lock(m_mutex);
@@ -367,7 +367,7 @@ private:
       }
       if (!m_station && m_includeTags)
       {
-        m_tags = create_subscription<Tags>("apriltags", qos,
+        m_tags = create_subscription<Tags>("apriltags", m_deskView ? rclcpp::QoS(10) : qos,
                                            [this](Tags::ConstSharedPtr msg)
                                            {
                                              if (msg->header.frame_id.empty() ||
@@ -551,16 +551,28 @@ private:
   void DrawDesk(cv::Mat& pixels,
                 const std_msgs::msg::Header& header,
                 const Camera::ConstSharedPtr& pose,
-                const Info::ConstSharedPtr& info)
+                const Info::ConstSharedPtr& info,
+                const Tags::ConstSharedPtr& tags)
   {
-    if (!pose || !info || header.frame_id != "desk_camera_optical_frame" || pixels.cols != 1920 ||
+    if (!info || header.frame_id != "desk_camera_optical_frame" || pixels.cols != 1920 ||
         pixels.rows != 1080 || info->width != 1920 || info->height != 1080 ||
         info->distortion_model != "plumb_bob" || info->d.size() != 5)
       return;
-    const auto camera = OASIS::LOCALIZATION::ReadPose(pose->pose.pose);
+    std::optional<cv::Affine3d> optical;
+    if (pose)
+    {
+      const auto camera = OASIS::LOCALIZATION::ReadPose(pose->pose.pose);
+      if (!camera)
+        return;
+      optical = camera->inv();
+    }
     const OASIS::TRAIN::Lens lens{cv::Matx33d(info->k.data()), cv::Vec<double, 5>(info->d.data())};
-    if (!camera || !cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) < 100 ||
+    if (!cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) < 100 ||
         lens.k(1, 1) < 100 || lens.k(2, 2) != 1)
+      return;
+    const auto projection = m_deskProjection.At(
+        m_scene->Survey(), CaptureTime(header.stamp).count(), lens, tags.get(), optical);
+    if (!projection)
       return;
     bool timedOut = false;
     auto scene = SampleScene(header, &timedOut);
@@ -584,7 +596,7 @@ private:
         scene->boxcar = car->pose;
       }
     }
-    m_scene->DrawTrack(pixels, camera->inv(), lens, scene.get());
+    m_scene->DrawTrack(pixels, *projection, lens, scene.get());
   }
 
   void RenderFrames()
@@ -715,7 +727,7 @@ private:
         if (!m_scene || m_station)
           drawPeople();
         if (m_deskView)
-          DrawDesk(pixels, image->header, camera, info);
+          DrawDesk(pixels, image->header, camera, info, tags);
         else if (m_station)
         {
           if (image->header.frame_id == "camera" && boardInT0 && camera &&
@@ -835,6 +847,7 @@ private:
   bool m_falcon{false};
   bool m_station{false};
   bool m_deskView{false};
+  OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
   rclcpp::Subscription<Info>::SharedPtr m_info;
   rclcpp::Subscription<Camera>::SharedPtr m_deskCar;
