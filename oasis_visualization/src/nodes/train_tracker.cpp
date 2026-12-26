@@ -128,13 +128,18 @@ public:
     m_hallway = create_subscription<Camera>("/oasis/hallway/optical_pose", qos,
                                             [this](Camera::ConstSharedPtr c)
                                             { ObserveCamera(m_hallwayHistory, c); });
-    m_desk = create_subscription<Camera>("/oasis/desk/pose", qos,
-                                         [this](Camera::ConstSharedPtr c)
+    auto localCamera = [this, qos](const std::string& topic, size_t input)
+    {
+      return create_subscription<Camera>(topic, qos,
+                                         [this, input](Camera::ConstSharedPtr c)
                                          {
                                            CheckClock(now().nanoseconds());
                                            if (c->header.frame_id == "J1" && ValidCamera(*c))
-                                             m_inputs[4]->Pose(c);
+                                             m_inputs[input]->Pose(c);
                                          });
+    };
+    m_station = localCamera("/oasis/station/mount_pose", 0);
+    m_desk = localCamera("/oasis/desk/pose", 4);
     m_service = SceneService("/oasis/scene_at", false);
     if (m_lag)
       m_historical = SceneService("/oasis/scene_at_lagged", true);
@@ -537,7 +542,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_diagnostics, m_status;
   rclcpp::Publisher<Estimate>::SharedPtr m_observations;
   History m_cameras, m_hallwayHistory;
-  rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway, m_desk;
+  rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway, m_station, m_desk;
   rclcpp::Service<Query>::SharedPtr m_service, m_historical;
   rclcpp::Publisher<PoseStamped>::SharedPtr m_world;
   rclcpp::Publisher<Camera>::SharedPtr m_local;

@@ -8,6 +8,8 @@
 
 #include "rails.hpp"
 
+#include "localization/camera.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -556,12 +558,14 @@ void DrawProjectedBoard(cv::Mat& image,
   }();
   cv::Mat texture = print;
   std::vector<cv::Point2f> projected;
-  if (corners.size() == (cols - 1) * (rows - 1))
+  // Recover the Station eye in print coordinates from these very rays.
+  // The destination camera has its own registration and exposure time.
+  if (const auto station = LOCALIZATION::StationGrid(corners, scene.stationK, scene.stationD, {}))
   {
-    // Intersect measured Station rays with z=0 in the board frame.
+    // Intersect measured Station rays with z=0 in the board frame
     std::vector<cv::Point2f> measured;
     cv::undistortPoints(corners, measured, scene.stationK, scene.stationD);
-    const auto toBoard = scene.stationFromBoard.inv();
+    const auto& toBoard = station->camera.pose;
     const auto eye = toBoard.translation();
     for (auto& point : measured)
     {

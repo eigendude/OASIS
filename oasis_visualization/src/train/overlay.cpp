@@ -76,10 +76,23 @@ void Overlay::SetHallwayTags(std::span<const cv::Affine3d, 10> poses)
   m_landmarks = {};
 }
 
-void Overlay::DrawDesk(cv::Mat& image,
-                       const cv::Affine3d& fromJ1,
-                       const Lens& lens,
-                       const Query::Response* reply)
+void Overlay::DrawStation(cv::Mat& image,
+                          const cv::Affine3d& fromJ1,
+                          const cv::Affine3d& boardInJ1,
+                          const Query::Response* reply,
+                          const std::vector<cv::Point2f>& corners)
+{
+  if (image.cols != 640 || image.rows != 480)
+    return;
+  const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
+  DrawStationBoard(image, fromJ1 * boardInJ1, lens, corners);
+  DrawTrack(image, fromJ1, lens, reply);
+}
+
+void Overlay::DrawTrack(cv::Mat& image,
+                        const cv::Affine3d& fromJ1,
+                        const Lens& lens,
+                        const Query::Response* reply)
 {
   m_rails.Draw(image, fromJ1, lens);
   if (reply && reply->boxcar_valid)
@@ -100,18 +113,6 @@ void Overlay::Draw(cv::Mat& image,
                    std::optional<double> downward,
                    const std::optional<OrbitFocus>& focus)
 {
-  if (m_view == View::Station)
-  {
-    if (image.cols != 640 || image.rows != 480)
-      return;
-    const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
-    const auto camera = m_scene.station.inv();
-    DrawStationBoard(image, m_scene.stationFromBoard, lens, board);
-    m_rails.Draw(image, camera * m_scene.world, lens);
-    if (reply && reply->boxcar_valid)
-      Mesh(image, camera * Transform(reply->boxcar), lens);
-    return;
-  }
   const bool hallway = m_view == View::Hallway;
   if (image.cols != 1920 || image.rows != 1080)
     return;

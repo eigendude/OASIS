@@ -7,6 +7,7 @@
  */
 
 #include "ros/landmarks.hpp"
+#include "ros/station_grid.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,7 @@
 #include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
 #include <oasis_msgs/srv/scene_at.hpp>
+#include <opencv2/calib3d.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/component_manager.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
@@ -41,6 +43,7 @@ protected:
 
   virtual bool Hallway() const { return false; }
   virtual bool Desk() const { return false; }
+  virtual bool Station() const { return false; }
   virtual bool Annotate() const { return false; }
   virtual bool ConfirmNewPose() const { return false; }
 
@@ -70,6 +73,16 @@ protected:
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
                          "/oasis/hallway/optical_pose:=optical_pose", "-r",
                          "/oasis/world/desks:=desks", "-r", "/oasis/scene_at:=scene_at"});
+    }
+    else if (Station())
+    {
+      options.append_parameter_override("scene_view", std::string("station"));
+      options.append_parameter_override("presentation_delay_ms", 67);
+      options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
+                         "/oasis/station/mount_pose:=station_pose", "-r",
+                         "/oasis/scene_at:=scene_at", "-r",
+                         "/oasis/station/checkerboard_detection:=grid", "-r",
+                         "/oasis/world/checkerboard:=board"});
     }
     else if (Desk())
     {
@@ -302,6 +315,131 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   valid = true;
   ASSERT_NO_FATAL_FAILURE(render(583));
   EXPECT_TRUE(matches());
+}
+
+class StationRendererTest : public ImageAnnotatorTest
+{
+  bool Station() const override { return true; }
+};
+
+TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMissingFits)
+{
+  using namespace OASIS::LOCALIZATION;
+  using namespace OASIS::TRAIN;
+  using Grid = oasis_msgs::msg::CheckerboardDetection;
+  const Scene survey(SurveyPath());
+  auto project = [&](const cv::Affine3d& pose, double x, double y)
+  {
+    const std::vector<cv::Point3d> xyz{{x, y, 0.}};
+    std::vector<cv::Point2d> uv;
+    cv::projectPoints(xyz, pose.rvec(), pose.translation(), survey.stationK, survey.stationD, uv);
+    return uv.front();
+  };
+  auto grids = m_camera->create_publisher<Grid>("grid", rclcpp::SensorDataQoS());
+  auto boards = m_camera->create_publisher<Stamped>("board", MapQuality());
+  auto origins = m_camera->create_publisher<Stamped>("origin", MapQuality());
+  auto extra = m_camera->create_publisher<Stamped>("station_pose", 5);
+  Stamped::ConstSharedPtr raw;
+  auto rawPoses = m_camera->create_subscription<Stamped>(
+      "raw_pose", 5, [&](Stamped::ConstSharedPtr msg) { raw = msg; });
+  m_output = m_camera->create_subscription<Image>(
+      "train_image", 1, [this](Image::ConstSharedPtr image) { m_rendered = std::move(image); });
+
+  rclcpp::NodeOptions options;
+  options.use_intra_process_comms(true);
+  options.append_parameter_override("camera", std::string("station"));
+  options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
+                     "/oasis/station/mount_pose:=station_pose", "-r",
+                     "/oasis/station/pose:=raw_pose", "-r", "/oasis/station/sd/image_raw:=image",
+                     "-r", "/oasis/station/checkerboard_detection:=grid", "-r",
+                     "/oasis/world/checkerboard:=board", "-r", "/oasis/world/j1:=origin"});
+  rclcpp_components::NodeInstanceWrapper world;
+  for (const auto& resource : m_manager.get_component_resources("oasis_visualization"))
+    if (resource.first == "oasis_visualization::WorldCamera")
+      world = m_manager.create_component_factory(resource)->create_node_instance(options);
+  ASSERT_TRUE(world.get_node_base_interface());
+  m_executor.add_node(world.get_node_base_interface());
+  ASSERT_TRUE(SpinUntil(
+      [&]
+      {
+        return grids->get_subscription_count() == 2 && boards->get_subscription_count() == 2 &&
+               origins->get_subscription_count() && m_images->get_subscription_count() == 2 &&
+               extra->get_subscription_count() && rawPoses->get_publisher_count();
+      }));
+
+  const auto board = survey.world.inv() * survey.station * survey.stationFromBoard;
+  Stamped map;
+  map.header.frame_id = "J1";
+  map.pose = Message({cv::Affine3d::Identity(), Cov::zeros()});
+  origins->publish(map);
+  map.pose = Message({board, Cov::eye() * .0001});
+  boards->publish(map);
+  m_executor.spin_all(1s);
+
+  auto frame = [&](unsigned ms, const cv::Affine3d& fromBoard, int offset)
+  {
+    auto image = MakeFrame(ms);
+    image->header.frame_id = "camera";
+    image->width = 640;
+    image->height = 480;
+    image->step = 1920;
+    image->data.assign(image->height * image->step, 23);
+    Grid grid;
+    grid.header = image->header;
+    grid.header.stamp.nanosec += offset;
+    grid.image_width = image->width;
+    grid.image_height = image->height;
+    grid.valid = grid.found = true;
+    grid.pattern_width = 8;
+    grid.pattern_height = 6;
+    for (int y = 0; y < 6; ++y)
+      for (int x = 0; x < 8; ++x)
+      {
+        const auto uv = project(fromBoard, (x - 3.5) * .025, (2.5 - y) * .025);
+        grid.corners_xy.push_back(uv.x);
+        grid.corners_xy.push_back(uv.y);
+      }
+    const auto header = image->header;
+    if (offset)
+    {
+      Stamped future = map;
+      future.header.stamp = grid.header.stamp;
+      future.pose = Message({board * fromBoard.inv(), Cov::eye() * .0001});
+      extra->publish(future);
+    }
+    m_rendered.reset();
+    grids->publish(grid);
+    m_images->publish(std::move(image));
+    ASSERT_TRUE(SpinUntil([&] { return m_rendered != nullptr; }));
+    EXPECT_EQ(m_rendered->header, header);
+  };
+  const auto shifted =
+      cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * survey.stationFromBoard;
+  auto changed = [&](const cv::Affine3d& camera)
+  {
+    const cv::Point p = project(camera, -.1125, .0875);
+    return m_rendered->data.at(p.y * m_rendered->step + 3 * p.x) > 160;
+  };
+  ASSERT_NO_FATAL_FAILURE(frame(100, survey.stationFromBoard, 0));
+  EXPECT_TRUE(changed(survey.stationFromBoard));
+  const auto first = m_rendered;
+  ASSERT_TRUE(SpinUntil([&] { return raw && raw->header.stamp == first->header.stamp; }));
+  const auto original = raw->pose.pose;
+  const auto jitter = cv::Affine3d(cv::Vec3d(), cv::Vec3d(.0006, 0, 0)) * survey.stationFromBoard;
+  ASSERT_NO_FATAL_FAILURE(frame(167, jitter, 0));
+  ASSERT_TRUE(SpinUntil([&] { return raw && raw->header.stamp == m_rendered->header.stamp; }));
+  EXPECT_NE(raw->pose.pose, original);
+  EXPECT_TRUE(std::equal(first->data.begin() + 350 * first->step, first->data.end(),
+                         m_rendered->data.begin() + 350 * m_rendered->step));
+  ASSERT_NO_FATAL_FAILURE(frame(234, shifted, 0));
+  EXPECT_TRUE(changed(shifted));
+  EXPECT_FALSE(changed(survey.stationFromBoard));
+  EXPECT_FALSE(std::equal(first->data.begin() + 350 * first->step, first->data.end(),
+                          m_rendered->data.begin() + 350 * m_rendered->step));
+  // Neither the last fit nor a pose one nanosecond ahead may be drawn
+  ASSERT_NO_FATAL_FAILURE(frame(301, shifted, 1));
+  EXPECT_TRUE(std::all_of(m_rendered->data.begin(), m_rendered->data.end(),
+                          [](auto pixel) { return pixel == 23; }));
 }
 
 class DeskRendererTest : public ImageAnnotatorTest

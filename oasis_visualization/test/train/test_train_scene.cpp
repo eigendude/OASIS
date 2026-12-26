@@ -30,6 +30,15 @@ State Observation(double t, double s)
   fix.cov = {.0001, 0, 0, -1};
   return fix;
 }
+void DrawSurvey(Overlay& station,
+                cv::Mat& image,
+                const Query::Response* scene,
+                const std::vector<cv::Point2f>& corners = {})
+{
+  const auto& survey = station.Survey();
+  const auto fromJ1 = survey.station.inv() * survey.world;
+  station.DrawStation(image, fromJ1, fromJ1.inv() * survey.stationFromBoard, scene, corners);
+}
 } // namespace
 
 TEST(TrainScene, RouteAndPose)
@@ -629,7 +638,7 @@ TEST(TrainOverlay, StationDrawsCellsAndRailsBelowBrightOutlinedCar)
   const cv::Scalar background(24, 24, 24);
   cv::Mat empty(480, 640, CV_8UC3, background);
   cv::Mat rails = empty.clone();
-  station.Draw(rails, &reply, nullptr, 1.);
+  DrawSurvey(station, rails, &reply);
   EXPECT_GT(rails.at<cv::Vec3b>(58, 203)[0], 120);
   EXPECT_LT(rails.at<cv::Vec3b>(58, 174)[0], 30);
   EXPECT_GT(rails.at<cv::Vec3b>(219, 239)[0], 120);
@@ -637,7 +646,7 @@ TEST(TrainOverlay, StationDrawsCellsAndRailsBelowBrightOutlinedCar)
   EXPECT_GT(cv::norm(rails.rowRange(350, 450), empty.rowRange(350, 450), cv::NORM_INF), 90);
   auto car = empty.clone();
   SetCar(reply, scene, Observation(1, .128));
-  station.Draw(car, &reply, nullptr, 1.);
+  DrawSurvey(station, car, &reply);
   cv::Mat mask;
   const auto rim = cv::Scalar(208, 224, 64);
   cv::inRange(car, rim, rim, mask);
@@ -800,15 +809,15 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
   Overlay station(Overlay::View::Station);
   cv::Mat base(480, 640, CV_8UC3, cv::Scalar::all(24));
   auto expected = base.clone();
-  station.Draw(expected, nullptr, nullptr, 1.);
+  DrawSurvey(station, expected, nullptr);
   std::vector<cv::Point2f> corners;
   for (int y = 1; y < 7; ++y)
     for (int x = 1; x < 9; ++x)
       corners.emplace_back(160 + 30 * x, 44 + 28 * y);
   auto complete = base.clone();
-  station.Draw(complete, nullptr, nullptr, 2., corners);
+  DrawSurvey(station, complete, nullptr, corners);
   auto partial = base.clone();
-  station.Draw(partial, nullptr, nullptr, 3., {corners.begin(), corners.end() - 1});
+  DrawSurvey(station, partial, nullptr, {corners.begin(), corners.end() - 1});
   EXPECT_EQ(cv::norm(partial, expected, cv::NORM_INF), 0);
   cv::drawChessboardCorners(expected, {8, 6}, corners, true);
   // The inset scales 640 pixels down to 500. All six connecting strokes
@@ -856,7 +865,7 @@ TEST(TrainOverlay, CornerQuartersTurnWithTheGrid)
       corners.emplace_back(200 + 20 * (x - y), 80 + 20 * (x + y));
   Overlay station(Overlay::View::Station);
   cv::Mat image(480, 640, CV_8UC3, cv::Scalar(60, 90, 30));
-  station.Draw(image, nullptr, nullptr, 1., corners);
+  DrawSurvey(station, image, nullptr, corners);
   for (int sign : {-1, 1})
   {
     EXPECT_EQ(image.at<cv::Vec3b>(80 + sign * 7, 200), cv::Vec3b::all(0));
@@ -875,11 +884,13 @@ TEST(TrainOverlay, ProjectedCheckerboardRowsStaySeparate)
 {
   Scene scene(SurveyPath());
   const Lens station{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
-  std::vector<cv::Point2f> corners;
-  for (int y = 1; y <= 6; ++y)
-    for (int x = 1; x <= 8; ++x)
-      corners.emplace_back(station.Project(scene.stationFromBoard *
-                                           cv::Vec3d((x - 4.5) * .025, (3.5 - y) * .025, 0)));
+  std::vector<cv::Point2f> corners(48);
+  // Move only Station by more than a square, leaving the viewing
+  // camera and print fixed. The same corners must land on the print.
+  const auto moved =
+      cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * scene.stationFromBoard;
+  for (int i = 0; i < 48; ++i)
+    corners[i] = station.Project(moved * cv::Vec3d((i % 8 - 3.5) * .025, (2.5 - i / 8) * .025, 0));
 
   // A frontal projection gives exactly 40 pixels between corner rows.
   const Lens lens{cv::Matx33d(800, 0, 320, 0, 800, 240, 0, 0, 1)};

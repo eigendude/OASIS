@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <sstream>
 #include <thread>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -22,6 +23,7 @@
 #include <rclcpp_components/component_manager.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
+#include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
@@ -197,6 +199,76 @@ protected:
   rclcpp::Subscription<Text>::SharedPtr lagged = node->create_subscription<Text>(
       "/oasis/boxcar/optical/lagged", 10, [this](Text::ConstSharedPtr m) { product = m->data; });
 };
+
+TEST_F(Production, StationLensFollowsOnlyTheExactJ1Registration)
+{
+  using Image = sensor_msgs::msg::Image;
+  auto poses = node->create_publisher<Camera>("/oasis/station/mount_pose", 5);
+  auto video = node->create_publisher<Image>("/oasis/station/sd/image_raw", 5);
+  auto cal = node->create_publisher<Info>("/oasis/station/image_raw/h264/camera_info", 5);
+  std::vector<std::string> rows;
+  auto trace = node->create_subscription<Text>(
+      "/oasis/boxcar/optical/v2", rclcpp::SensorDataQoS(),
+      [&](const Text& msg)
+      {
+        std::istringstream row(msg.data);
+        std::string field, kind;
+        int source;
+        if (row >> field >> field >> kind >> field >> source && kind == "lens" && source == 1)
+          rows.push_back(msg.data);
+      });
+  ASSERT_NO_FATAL_FAILURE(Start(false));
+  ASSERT_TRUE(Spin(
+      [&]
+      {
+        return poses->get_subscription_count() && video->get_subscription_count() &&
+               cal->get_subscription_count() && trace->get_publisher_count();
+      }));
+  // Let Collect enable per-exposure diagnostics
+  ASSERT_NO_FATAL_FAILURE(Feed(0));
+  rows.clear();
+  Image frame;
+  info.header.frame_id = frame.header.frame_id = "camera";
+  info.width = frame.width = 640;
+  info.height = frame.height = 480;
+  frame.encoding = "bgr8";
+  frame.step = frame.width * 3;
+  frame.data.resize(frame.step * frame.height);
+  std::copy_n(scene.stationK.val, 9, info.k.begin());
+  std::copy_n(scene.stationD.ptr<double>(), 5, info.d.begin());
+  for (int i = 1; i <= 3; ++i)
+  {
+    Tick(67 * i);
+    pose.header.frame_id = "J1";
+    pose.header.stamp = rclcpp::Time(now + (i == 1 ? 1 : 0));
+    const auto moved =
+        scene.world.inv() * scene.station * cv::Affine3d(cv::Vec3d(), cv::Vec3d(.01 * i, 0, 0));
+    pose.pose = Distribution(moved, cv::Matx33d::eye() * .0001, .01);
+    frame.header.stamp = info.header.stamp = rclcpp::Time(now);
+    video->publish(frame);
+    cal->publish(info);
+    poses->publish(pose);
+    if (i == 1)
+      continue;
+    ASSERT_TRUE(Spin([&] { return !rows.empty(); }));
+    std::istringstream row(rows.front());
+    rows.clear();
+    std::string field;
+    int64_t exposure, registration;
+    int source;
+    ASSERT_TRUE(row >> field >> field >> field >> exposure >> source >> registration);
+    EXPECT_EQ(source, 1);
+    EXPECT_EQ(exposure, now);
+    EXPECT_EQ(registration, now);
+    // Skip visibility mask, fisheye flag, intrinsics and distortion
+    for (int j = 0; j < 2 + 9 + 5; ++j)
+      row >> field;
+    cv::Matx44d optical;
+    for (auto& value : optical.val)
+      ASSERT_TRUE(row >> value);
+    EXPECT_LT(cv::norm(optical - moved.inv().matrix), 1e-8);
+  }
+}
 
 TEST_F(Production, AcquisitionReplayAndClockReset)
 {

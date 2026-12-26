@@ -142,11 +142,12 @@ The metric Kinect input is lossless 960 by 540 16UC1 PNG on
 `/oasis/hallway/qhd/depth_camera_info`. Zero is missing. Never infer
 metric measurements from the Viridis overlay.
 
-The fixed Station extrinsic and side and end templates apply to this
-mount and straight through J1. Each crop uses two pixels per mm in the
+Station matches the image and its calibration to the exact
+[`/oasis/station/mount_pose`](camera-localization.md#camera-topics) in J1.
+The side and end templates apply to the straight through J1. Each crop uses two pixels per mm in the
 red channel. The side spans X from 157 to 1 mm at Y = 16 mm. The end
 spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
-with the last edge excluded. Re-register after moving Station, the
+with the last edge excluded. Re-register after moving the wall print, the
 straight or surveyed tags. Falcon solves its pose on each exposure
 using WORLD and at least two other surveyed tags. A corner fit can use
 part of a misaligned print and push WORLD outside the five-pixel limit.
@@ -494,12 +495,17 @@ other overlays. Large gaps without measurements retain the base image.
 
 ### Station inset
 
-Station uses its own lens distortion and surveyed side-view transform.
+Station projects the wall print, rails and boxcar with its calibrated
+lens and the [mount pose](camera-localization.md#camera-topics) verified
+at that exact exposure. The mount stays fixed through corner jitter and
+updates on a checkerboard shift. An unregistered exposure shows the
+camera image alone. The nominal Station pose in the static
+scene describes the original survey.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station
 inset to toggle Kodi's `OasisStationMono` and view the original
 `/oasis/station/sd/checkerboard_image`. Station runs no tag or human pose
-inference. The 9 by 7 print has 25 mm squares and a fixed direct calibration
-to Station. Falcon projects its surveyed WORLD pose. Hallway applies the
+inference. The 9 by 7 print has 25 mm squares and a surveyed pose in J1.
+Falcon projects its surveyed WORLD pose. Hallway applies the
 same registration as the wall tags. Both use the optical pose at exposure.
 
 All three views draw the print behind the track and car. Only Station
@@ -509,8 +515,9 @@ black and white corner aligned with the adjacent squares. At full size,
 the 8 px radius checker blends into a 2 px ring of row color with a 10 px
 outer radius. The smallest projections use a 2 by 2 checker so that each
 square still has one pixel.
-The other views take the latest Station result at or before their exposure,
-intersect its rays with the print plane and reproject the marks. Falcon
+The other views take the latest Station result at or before their exposure.
+They recover the Station camera position from that detection, intersect its
+rays with the print plane and reproject the marks. Falcon
 accepts results up to 150 ms old. Hallway holds a result for up to two
 seconds across transport gaps because its depth frames often arrive before
 Station video decodes. A newer miss clears the colors immediately in both
@@ -576,8 +583,8 @@ an exact reconstruction. The publisher retains 64 rows, and each input
 holds at most 64 pending diagnostic rows. Sampling incurs an additional
 projection per surveyed joint and serialization of the depth corridor.
 
-- `lens` carries exposure ns, source bit, matched pose ns (zero for the
-  fixed Station), projected center mask from J0, equidistant flag, K[9],
+- `lens` carries exposure ns, source bit, matched pose ns (zero in older
+  fixed Station traces), projected center mask from J0, equidistant flag, K[9],
   D[5], optical-from-J1[16] in metres and WORLD pose covariance[36] in
   metres and radians, row major. The mask projects the nominal center at
   each joint into the image. Occlusion and identity still require pixels.

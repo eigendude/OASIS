@@ -18,6 +18,19 @@ namespace OASIS::LOCALIZATION
 {
 namespace
 {
+// Wall grid with 8 by 6 inner corners on 25 mm centres, Y up
+std::vector<cv::Point3d> StationCorners()
+{
+  std::vector<cv::Point3d> local;
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      local.emplace_back(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+  return local;
+}
+
+// Maximum corner residual in raw pixels after joint refinement
+constexpr double STATION_LIMIT = 2.;
+
 // A small fixed-axis rotation moves a displaced point by angle cross offset
 Cov Shift(cv::Vec3d p)
 {
@@ -168,31 +181,68 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
   return Fit(accepted, k, {}, r, t, tolerance);
 }
 
-std::optional<Estimate> Station(const cv::Mat& gray,
-                                const cv::Matx33d& k,
-                                const cv::Mat& distortion,
-                                const Estimate& board,
-                                const cv::Affine3d& opticalFromBoard)
+std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
+                                      const cv::Matx33d& k,
+                                      const cv::Mat& distortion,
+                                      const Estimate& board)
+{
+  if (corners.size() != 8 * 6)
+    return {};
+  const auto local = StationCorners();
+  Print grid{board, {}, {}};
+  for (size_t i = 0; i < local.size(); ++i)
+  {
+    const auto& pixel = corners[i];
+    if (!(pixel.x >= 0 && pixel.x < 640 && pixel.y >= 0 && pixel.y < 480))
+      return {};
+    grid.xyz.emplace_back(board.pose * cv::Vec3d(local[i]));
+    grid.uv.emplace_back(pixel);
+  }
+  // The symmetric print can start at either end. The Station camera
+  // stays upright. Resolve the half turn before fitting the physical grid.
+  if (grid.uv[7].x < grid.uv[0].x)
+    std::reverse(grid.uv.begin(), grid.uv.end());
+  if (grid.uv[40].y <= grid.uv[0].y)
+    return {};
+
+  cv::Vec3d r, t;
+  if (!cv::solvePnP(local, grid.uv, k, distortion, r, t))
+    return {};
+  const auto camera = cv::Affine3d(r, t) * board.pose.inv();
+  auto result = Fit({grid}, k, distortion, camera.rvec(), camera.translation(), STATION_LIMIT);
+  // Only the printed face is visible
+  if (!result || (board.pose.inv() * result->pose).translation()[2] <= 0)
+    return {};
+  return StationFit{*result, std::move(grid), true};
+}
+
+std::optional<StationFit> Station(const cv::Mat& gray,
+                                  const cv::Matx33d& k,
+                                  const cv::Mat& distortion,
+                                  const Estimate& board,
+                                  const cv::Affine3d& opticalFromBoard)
 {
   if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
     return {};
-  // The wall grid has 8 by 6 inner corners on 25 mm centres, Y up
-  std::vector<cv::Point3d> local;
-  for (int y = 0; y < 6; ++y)
-    for (int x = 0; x < 8; ++x)
-      local.emplace_back(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+  const auto local = StationCorners();
   std::vector<cv::Point2d> predicted;
   cv::projectPoints(local, opticalFromBoard.rvec(), opticalFromBoard.translation(), k, distortion,
                     predicted);
-  // Stay inside half a cell to keep the absolute grid index when the
-  // lower rows are hidden by the boxcar. The smallest cell spans 23 px.
+  // Keep off-image seed points out of cornerSubPix after a displacement
   std::vector<cv::Point2f> refined(predicted.begin(), predicted.end());
+  const cv::Rect2f bounds(0, 0, gray.cols, gray.rows);
+  for (auto& point : refined)
+    if (!bounds.contains(point))
+      point = {};
   cv::cornerSubPix(gray, refined, {6, 6}, {-1, -1},
                    {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 25, .01});
   Print grid{board, {}, {}};
   std::vector<int> ids;
   for (int i = 0; i < 48; ++i)
   {
+    // Stay inside half a nominal cell to preserve the absolute grid index
+    if (!bounds.contains(cv::Point2f(predicted[i])))
+      continue;
     const cv::Point c(refined[i]);
     if (cv::norm(cv::Point2d(refined[i]) - predicted[i]) > 8 ||
         !cv::Rect(6, 6, 628, 468).contains(c))
@@ -215,7 +265,6 @@ std::optional<Estimate> Station(const cv::Mat& gray,
   // Keep a half-pixel margin for the final joint refinement. Corners
   // along the boxcar roof can pass a looser initial gate and spoil it.
   constexpr double inlier = 1.5;
-  constexpr double limit = 2.;
   cv::Vec3d r, t;
   std::vector<int> inliers;
   if (ids.size() < 12 ||
@@ -233,16 +282,97 @@ std::optional<Estimate> Station(const cv::Mat& gray,
   auto box = cv::boundingRect(cells);
   if (cells.size() < 12 || box.width < 5 || box.height < 3)
     return {};
-  auto result = Fit({good}, k, distortion, r, t, limit);
-  if (result)
+  auto result = Fit({good}, k, distortion, r, t, STATION_LIMIT);
+  if (!result)
+    return {};
+  // Reject an alternative planar solution over 5 cm or about 9 degrees
+  // from the seed when we cannot see the entire print
+  auto delta = (result->pose.inv() * board.pose) * opticalFromBoard.inv();
+  if (cv::norm(delta.translation()) > .05 || cv::norm(delta.rvec()) > .16)
+    return {};
+  return StationFit{*result, std::move(good), false};
+}
+
+std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
+                                           const cv::Matx33d& k,
+                                           const cv::Mat& distortion,
+                                           const Estimate& board)
+{
+  if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
+    return {};
+  // A full-width detection fixes the column indices, even when the
+  // mount moved by more than a cell since the last complete detection.
+  std::vector<cv::Point2f> corners;
+  if (!cv::findChessboardCornersSB(gray, {8, 4}, corners, cv::CALIB_CB_NORMALIZE_IMAGE))
+    return {};
+  if (corners[7].x < corners[0].x)
+    std::reverse(corners.begin(), corners.end());
+  if (corners[24].y <= corners[0].y)
+    return {};
+  auto local = StationCorners();
+  local.resize(corners.size());
+  cv::Vec3d r, t;
+  if (!cv::solvePnP(local, corners, k, distortion, r, t))
+    return {};
+
+  // Skipping two rows preserves checker phase. Require white paper
+  // above all nine squares, including where another row would be dark.
+  // Compare with the black cell in the same column of the top two rows.
+  std::vector<cv::Point3d> samples;
+  for (int x = 0; x < 9; ++x)
   {
-    // Reject the alternative planar solution outside the fixed mount's
-    // 5 cm and ~9 degree neighbourhood
-    auto delta = (result->pose.inv() * board.pose) * opticalFromBoard.inv();
-    if (cv::norm(delta.translation()) > .05 || cv::norm(delta.rvec()) > .16)
+    samples.emplace_back(.025 * (x - 4), .025 * 3.75, 0);
+    samples.emplace_back(.025 * (x - 4), .025 * (3 - x % 2), 0);
+  }
+  std::vector<cv::Point2d> pixels;
+  cv::projectPoints(samples, r, t, k, distortion, pixels);
+  const cv::Rect bounds(0, 0, gray.cols, gray.rows);
+  for (size_t i = 0; i < pixels.size(); i += 2)
+  {
+    const cv::Point paper(pixels[i]), dark(pixels[i + 1]);
+    if (!bounds.contains(paper) || !bounds.contains(dark) ||
+        gray.at<uint8_t>(paper) < gray.at<uint8_t>(dark) + 7)
       return {};
   }
-  return result;
+  // The upper grid only supplies a search seed. Apply the usual phase,
+  // inlier and reprojection checks to this exposure before publishing.
+  return Station(gray, k, distortion, board, cv::Affine3d(r, t));
+}
+
+Estimate StationMount::Update(const StationFit& fit,
+                              const cv::Matx33d& k,
+                              const cv::Mat& distortion)
+{
+  // A few visible rows can constrain the print well yet swing the nearby
+  // rails by many pixels. Test the fixed reference on observed corners
+  // only. A majority outside the fit tolerance indicates a displacement.
+  if (m_reference && (m_full || !fit.full))
+  {
+    const auto optical = m_reference->pose.inv();
+    std::vector<cv::Point2d> predicted;
+    cv::projectPoints(fit.support.xyz, optical.rvec(), optical.translation(), k, distortion,
+                      predicted);
+    size_t outside = 0;
+    for (size_t i = 0; i < predicted.size(); ++i)
+      if (cv::norm(predicted[i] - fit.support.uv[i]) > STATION_LIMIT)
+        ++outside;
+    if (2 * outside <= predicted.size())
+    {
+      // Keep the shared reference uncertainty. Include the current fit's
+      // displacement about the held pose in J1, without accumulating it.
+      auto held = *m_reference;
+      const auto dp = fit.camera.pose.translation() - held.pose.translation();
+      const auto dr = cv::Affine3d(fit.camera.pose.rotation() * held.pose.rotation().t()).rvec();
+      const Vector delta(dp[0], dp[1], dp[2], dr[0], dr[1], dr[2]);
+      held.covariance += delta * delta.t();
+      return held;
+    }
+  }
+  // Prefer the first complete board to a partial acquisition, even when
+  // the two projections agree on the visible rows
+  m_reference = fit.camera;
+  m_full = fit.full;
+  return fit.camera;
 }
 
 std::optional<Motion> Velocity::Update(int64_t stamp, const Estimate& sample)

@@ -60,6 +60,41 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
   EXPECT_LT(cv::norm(c->pose.translation()), 1e-5);
 }
 
+TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)
+{
+  const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
+  const auto board = s.world.inv() * s.station * s.stationFromBoard;
+  const auto moved =
+      cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * s.stationFromBoard;
+  std::vector<cv::Point3f> local;
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      local.emplace_back(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+  std::vector<cv::Point2f> pixels;
+  cv::projectPoints(local, moved.rvec(), moved.translation(), s.stationK, s.stationD, pixels);
+
+  auto solve = [&](const Cov& cov)
+  { return StationGrid(pixels, s.stationK, s.stationD, {board, cov}); };
+  const auto camera = solve(Cov::zeros());
+  ASSERT_TRUE(camera);
+  EXPECT_LT(cv::norm((camera->camera.pose.inv() * board).matrix - moved.matrix), 1e-5);
+  EXPECT_GT(camera->camera.covariance(0, 0), 0.);
+  std::reverse(pixels.begin(), pixels.end());
+  Cov shared = Cov::zeros();
+  shared(0, 0) = .0001;
+  const auto reverse = solve(shared);
+  ASSERT_TRUE(reverse);
+  EXPECT_LT(cv::norm(camera->camera.pose.matrix - reverse->camera.pose.matrix), 1e-8);
+  EXPECT_NEAR(reverse->camera.covariance(0, 0) - camera->camera.covariance(0, 0), shared(0, 0),
+              1e-9);
+  pixels.front().x += 10;
+  EXPECT_FALSE(solve(shared));
+  pixels.front().x = NAN;
+  EXPECT_FALSE(solve(shared));
+  pixels.pop_back();
+  EXPECT_FALSE(solve(shared));
+}
+
 TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
@@ -67,6 +102,8 @@ TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
   const Estimate reference{board, Cov::eye() * .0001};
   cv::Mat image(480, 640, CV_8U, cv::Scalar(90));
   EXPECT_FALSE(Station(image, s.stationK, s.stationD, reference, s.stationFromBoard));
+  const auto moved =
+      cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * s.stationFromBoard;
   // Draw only the first four of seven rows, leaving three inner rows
   for (int y = 0; y < 4; ++y)
     for (int x = 0; x < 9; ++x)
@@ -75,14 +112,85 @@ TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
       for (const auto& corner : std::vector<cv::Point>{{0, 0}, {1, 0}, {1, 1}, {0, 1}})
         xyz.emplace_back(.025 * (x + corner.x - 4.5), .025 * (3.5 - y - corner.y), 0);
       std::vector<cv::Point2d> projected;
-      cv::projectPoints(xyz, s.stationFromBoard.rvec(), s.stationFromBoard.translation(),
-                        s.stationK, s.stationD, projected);
+      cv::projectPoints(xyz, moved.rvec(), moved.translation(), s.stationK, s.stationD, projected);
       std::vector<cv::Point> cell(projected.begin(), projected.end());
       cv::fillConvexPoly(image, cell, cv::Scalar((x + y) % 2 ? 200 : 20));
     }
-  auto found = Station(image, s.stationK, s.stationD, reference, s.stationFromBoard);
+  auto found = Station(image, s.stationK, s.stationD, reference, moved);
   ASSERT_TRUE(found);
-  EXPECT_LT(cv::norm(found->pose.translation() - (s.world.inv() * s.station).translation()), .02);
+  EXPECT_LT(cv::norm(found->camera.pose.translation() - (board * moved.inv()).translation()), .02);
+}
+
+TEST(WorldCamera, StationAcquiresShiftedUpperGridOnlyWithTopMargin)
+{
+  const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
+  const Estimate board{s.world.inv() * s.station * s.stationFromBoard, Cov::zeros()};
+  const cv::Affine3d moved(cv::Vec3d(-2.662, .099, .149), cv::Vec3d(.0284, -.0453, .3704));
+  cv::Mat gray(480, 640, CV_8U, cv::Scalar(72));
+  auto solve = [&] { return StationUpperGrid(gray, s.stationK, s.stationD, board); };
+  EXPECT_FALSE(solve());
+  // Five visible rows of squares with the bottom two behind the car
+  for (int y = 0; y < 5; ++y)
+    for (int x = 0; x < 9; ++x)
+    {
+      if ((x + y) % 2)
+        continue;
+      std::vector<cv::Point3d> xyz;
+      for (const auto& corner : std::vector<cv::Point>{{0, 0}, {1, 0}, {1, 1}, {0, 1}})
+        xyz.emplace_back(.025 * (x + corner.x - 4.5), .025 * (3.5 - y - corner.y), 0);
+      std::vector<cv::Point2d> projected;
+      cv::projectPoints(xyz, moved.rvec(), moved.translation(), s.stationK, s.stationD, projected);
+      std::vector<cv::Point> cell(projected.begin(), projected.end());
+      cv::fillConvexPoly(gray, cell, cv::Scalar(8));
+    }
+  EXPECT_FALSE(Station(gray, s.stationK, s.stationD, board, s.stationFromBoard));
+  auto fit = solve();
+  ASSERT_TRUE(fit);
+  EXPECT_FALSE(fit->full);
+  EXPECT_GE(fit->support.uv.size(), 12u);
+  EXPECT_LT(cv::norm(fit->camera.pose.translation() - (board.pose * moved.inv()).translation()),
+            .02);
+  // Another black cell above row one invalidates the absolute row index
+  cv::rectangle(gray, {230, 27, 15, 14}, cv::Scalar(8), cv::FILLED);
+  EXPECT_FALSE(solve());
+}
+
+TEST(WorldCamera, StationMountTestsVisibleCornersAgainstTheFixedReference)
+{
+  const cv::Matx33d k(600, 0, 320, 0, 600, 240, 0, 0, 1);
+  // At 0.6 m the scale is one pixel per mm. Pivoting around the top
+  // rows can move the camera by centimetres with little image motion.
+  auto observe = [&](double mm, double tilt, bool full)
+  {
+    const cv::Affine3d optical(cv::Vec3d(CV_PI + tilt, 0, 0), cv::Vec3d(mm / 1000., 0, .6));
+    StationFit fit{{optical.inv(), Cov::eye() * .0001}, {}, full};
+    for (int y = 0; y < (full ? 6 : 3); ++y)
+      for (int x = 0; x < 8; ++x)
+        fit.support.xyz.emplace_back(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+    cv::projectPoints(fit.support.xyz, optical.rvec(), optical.translation(), k, cv::Mat(),
+                      fit.support.uv);
+    return fit;
+  };
+
+  StationMount mount;
+  const auto start = observe(0, 0, true);
+  const auto locked = mount.Update(start, k, {});
+  auto noisy = observe(.25, .025, false);
+  noisy.support.uv.front().x += 1.5;
+  ASSERT_GT(cv::norm(noisy.camera.pose.translation() - locked.pose.translation()), .01);
+  const auto held = mount.Update(noisy, k, {});
+  EXPECT_EQ(held.pose.matrix, locked.pose.matrix);
+  EXPECT_GT(held.covariance(1, 1), locked.covariance(1, 1));
+  EXPECT_EQ(mount.Update(noisy, k, {}).covariance, held.covariance);
+  EXPECT_EQ(mount.Update(start, k, {}).covariance, locked.covariance);
+
+  // Small steps add up against the original reference
+  EXPECT_EQ(mount.Update(observe(1.5, 0, false), k, {}).pose.matrix, locked.pose.matrix);
+  const auto moved = observe(3, 0, false);
+  EXPECT_EQ(mount.Update(moved, k, {}).pose.matrix, moved.camera.pose.matrix);
+  const auto complete = observe(3.2, 0, true);
+  EXPECT_EQ(mount.Update(complete, k, {}).pose.matrix, complete.camera.pose.matrix);
+  EXPECT_EQ(mount.Update(moved, k, {}).pose.matrix, complete.camera.pose.matrix);
 }
 
 TEST(WorldCamera, TwistUsesExposureTimesAndResetsAcrossDropouts)
