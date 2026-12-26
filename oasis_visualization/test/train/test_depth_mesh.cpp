@@ -264,3 +264,43 @@ TEST(TrainOverlay, UsesOriginalColorIncludingBlackOnlyAboveMappedDesks)
   EXPECT_EQ(image.at<cv::Vec3b>(p - right), color.at<cv::Vec3b>(p - right));
   EXPECT_EQ(image.at<cv::Vec3b>(p + right * 20), KinectColor(1000));
 }
+
+TEST(Tabletop, RebuildsFootprintAndSupportForEveryDepthExposure)
+{
+  Lens lens{{100., 0., 7., 0., 100., 6., 0., 0., 1.}};
+  cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, .18, 1));
+  std::array desks{cv::Affine3d(cv::Matx33d::eye(), cv::Vec3d(0, .18, 0))};
+  cv::Mat depth = cv::Mat::zeros(17, 29, CV_16U);
+  cv::Mat color(depth.size(), CV_8UC3, KinectColor(980));
+  cv::Mat object;
+  auto draw = [&] { return TabletopMask(color, depth, down, lens, desks, &object); };
+  depth.at<uint16_t>(6, 7) = 980;
+  EXPECT_EQ(draw().at<uint8_t>(6, 17), 255);
+  EXPECT_EQ(object.at<uint16_t>(6, 18), 0);
+  // Raising the tabletop by 1 cm leaves only 1 cm of clearance
+  desks[0].matrix(2, 3) = .01;
+  EXPECT_EQ(cv::countNonZero(draw()), 0);
+  EXPECT_EQ(cv::countNonZero(object), 0);
+  desks[0].matrix(2, 3) = 0.;
+  down.matrix(0, 3) = 1.;
+  EXPECT_EQ(cv::countNonZero(draw()), 0);
+  down.matrix(0, 3) = 0.;
+  lens.k(0, 2) += 100.;
+  EXPECT_EQ(cv::countNonZero(draw()), 0);
+  lens.k(0, 2) -= 100.;
+  EXPECT_EQ(draw().at<uint8_t>(6, 7), 255);
+  depth.setTo(0);
+  EXPECT_EQ(cv::countNonZero(draw()), 0);
+  EXPECT_EQ(cv::countNonZero(object), 0);
+  // The final cell is partial and the backing storage is padded
+  depth = depth(cv::Rect(0, 0, 13, 7));
+  color = color(cv::Rect(0, 0, 13, 7));
+  depth.at<uint16_t>(6, 12) = 980;
+  EXPECT_EQ(draw().at<uint8_t>(6, 12), 255);
+  EXPECT_EQ(object.size(), depth.size());
+  color.setTo(0);
+  EXPECT_EQ(cv::countNonZero(draw()), 0);
+  depth.release();
+  EXPECT_TRUE(draw().empty());
+  EXPECT_TRUE(object.empty());
+}
