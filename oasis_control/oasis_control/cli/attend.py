@@ -174,6 +174,21 @@ def drive_status(live: dict[str, Any]) -> str:
             parts.append("limited")
         if any(optical.get("losses", [])):
             parts.append(f"status/track loss {optical['losses']}")
+    travel: dict[str, Any] = live.get("travel") or {}
+    if travel:
+        parts.extend(
+            [
+                f"J{travel['joint']} {travel['rear_m']:.3f} m",
+                f"{travel['velocity_mps']:.3f} m/s",
+                f"cameras {travel['cameras']}",
+                f"request {live.get('pwm')} timer {live.get('programmed')}",
+                f"{live.get('remaining_s')} s remaining",
+            ]
+        )
+        if "acceleration_m_s2" in travel:
+            parts.append(f"{travel['acceleration_m_s2']:+.2f} m/s²")
+        if live.get("gate"):
+            parts.append(str(live["gate"]["action"]))
     feed: dict[str, Any] = live.get("feed") or {}
     if live.get("observed_pwm") is not None:
         parts.append(f"timer PWM {live['observed_pwm']}")
@@ -313,6 +328,33 @@ def optical_monitor() -> Iterator[dict[str, Any]]:
                         observer.communicate(timeout=0.5)
 
 
+def campaign_check(identifier: str, digest: str, *, submit: bool = False) -> None:
+    nonce: str = os.environ.get("OASIS_TRAIN_CAMPAIGN_NONCE", "")
+    if not nonce:
+        return
+    root: Path = Path.home() / ".local/state/oasis/train-console"
+    state: dict[str, Any] = json.loads((root / "campaign.json").read_bytes())
+    stop: Path = root / "campaign.stop"
+    if (
+        state.get("nonce") != nonce
+        or state.get("phase") != "recording"
+        or "closed_ns" in state
+        or state["plan"]["digest"] != digest
+        or time.monotonic() + state["plan"].get("max_s", 0) >= state["expires"]
+        or state["stop_ns"] != (stop.stat().st_mtime_ns if stop.exists() else 0)
+    ):
+        raise RuntimeError("Campaign cancelled, expired or changed")
+    os.kill(state["pid"], 0)
+    token: Path = root / ("submitted-" + nonce)
+    if submit:
+        with token.open("x") as f:
+            json.dump({"id": state["id"], "key": identifier}, f)
+            f.flush()
+            os.fsync(f.fileno())
+    elif json.loads(token.read_bytes())["key"] != identifier:
+        raise RuntimeError("Changed campaign trial")
+
+
 def recorder_ready(path: Path, identifier: str, digest: str, stage: str) -> None:
     """A recorder may veto one launch. Its reply cannot supply any command."""
     nonce: str = secrets.token_hex(16)
@@ -378,6 +420,8 @@ def monitor(
                     recorder_ready(
                         recorder, identifier, str(preview["digest"]), "confirm"
                     )
+                if preview and recorder:
+                    campaign_check(identifier, str(preview["digest"]))
                 committed = True
                 record["stamp_ns"] = time.time_ns()
                 proc.stdin.write(json.dumps(record).encode() + b"\n")
@@ -639,6 +683,19 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
 def main() -> None:
     requested_ns = time.time_ns()
     args: list[str] = sys.argv[1:]
+    if args and args[0] in ("preview-campaign", "campaign", "campaign-status"):
+        os.execv(
+            sys.executable,
+            [
+                sys.executable,
+                "-IBS",
+                str(Path(__file__).with_name("campaign.py")),
+                *args,
+            ],
+        )
+    if args and args[0] in ("stop", "estop", "park"):
+        with suppress(OSError):
+            (Path.home() / ".local/state/oasis/train-console/campaign.stop").touch()
     hold_claim: bool = False
     recorder: Path | None = None
     if args and args[0] in ("program", "preview-program"):
@@ -726,6 +783,10 @@ def main() -> None:
             raise SystemExit(
                 f"Station admission failed. {preview.get('blocked') or 'Cruise unavailable'}. No dispatch, owner, power or new claim. Run train.sh doctor."
             )
+        if preview.get("entry") and not (recorder and hold_claim):
+            raise SystemExit(
+                "T0 programs require a matched recorder and retained claim"
+            )
         if preview.get("speed_m_s"):
             if socket_path:
                 recorder = Path(socket_path)
@@ -774,6 +835,7 @@ def main() -> None:
                         recorder_ready(
                             recorder, identifier, str(preview["digest"]), "prepare"
                         )
+                        campaign_check(identifier, str(preview["digest"]), submit=True)
                 except (
                     subprocess.CalledProcessError,
                     OSError,

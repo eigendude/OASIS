@@ -420,8 +420,22 @@ class StationService:
                     break
         error: str = ""
         reply: Row = {}
+        state: Row = {}
         try:
-            state: Row = self.status() if requests or e.trace or self.mirror else {}
+            global_preview: bool = msg.get("action") == "preview" and "-p1-g" in str(
+                msg.get("drive", "")
+            )
+            global_run: bool = bool(
+                worker and e.trace and e.result.get("drive", {}).get("entry")
+            )
+            global_start: bool = msg.get("action") == "run" and "-p1-g" in str(
+                msg.get("drive", "")
+            )
+            if (global_preview and not e.trace) or global_run:
+                self.fusion.direct.until = time.time_ns() + 90_000_000_000
+            state = self.status() if requests or e.trace or self.mirror else {}
+            if global_run or global_start or global_preview:
+                state["direct"] = self.fusion.direct.snapshot(time.time_ns())
             updates: Row = self.fusion.drain()
             if worker and e.trace and e.result.get("drive", {}).get("speed_m_s"):
                 state["tracker_trace"] = updates
@@ -469,6 +483,8 @@ class StationService:
                     reply["stop_path"] = self.station.stop_path(0).status()
                 except RuntimeError as exc:
                     error = str(exc)
+            if "direct" in state:
+                reply["direct"] = state["direct"]
             reply.update(self.status())
             reply.update(e.result)
             if any(r.get("action") == "status" for r, _ in requests):

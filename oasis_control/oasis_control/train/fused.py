@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 
 from oasis_control.measurement.support import Row
+from oasis_control.train.departure import Direct
 from oasis_control.train.regulation import supported
 
 
@@ -14,6 +15,7 @@ class Fusion:
     """Retain eight queries per stream, including loss and conflicting copies."""
 
     def __init__(self) -> None:
+        self.direct: Direct = Direct()
         self.pending: list[Row] = []
         self.dropped: int = 0
         self.parts: dict[int, Row] = {}

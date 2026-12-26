@@ -320,7 +320,7 @@ fresh, directly bracketed Station rear crossing at 25–65 mm. This is
 a local camera coordinate. It starts a new timed interval. Timed steps
 preserve passage deadlines, minimum lap time and the visible stall clock.
 
-Programs require a visible rested origin. A terminal coast allows the
+Programs without an explicit T0 entry require a visible rested origin. A terminal coast allows the
 local rear from 0 through +100 mm. Direct fixes during Motor 01 request
 `a81144fad567f3a7a09f4fe17d5c24c7` continued through −106 mm. Keeping
 the origin upstream of the zero plane leaves room for the same measured
@@ -339,6 +339,79 @@ acceleration it skips further acceleration. A terminal `"end":"coast"`
 cuts power after the last step and verifies electrical withdrawal.
 It cannot repower, establish physical rest or guarantee a parked origin.
 Use independent observations for the stopping position.
+
+### Attended T0 experiments
+
+A timed forward program with a terminal coast can request a distinct
+registered origin. Add this member to the program JSON, substituting
+the current measured rear position from the optical survey.
+
+```json
+{"entry":{"origin_mm":960,"travel_mm":0,"half_mm":0,
+          "speed_mm_s":0,"tolerance_mm_s":0,"cut":0}}
+```
+
+Use `train.sh preview-program FILE` to activate the exact evidence reader
+for 90 seconds. Allow discovery and the rest window, then preview again.
+The g prefix in the p1 key binds all six unsigned fields to the expanded
+visits. Arrival at the approach window grants no permission to actuate.
+Check the production Motor 01 assembly and survey, the optical publisher,
+the rear allowance and each direct camera. The resident repeats admission
+at electrical zero. It needs two distinct registered color views in one
+1.5 s history, each spanning at least 850 ms, with at least six samples,
+no gaps over 200 ms, span at most 25 mm, absolute trend below 12 mm/s
+and newest age at most 250 ms. The two-view 45 mm agreement and these
+motion screens derive from the independent Motor 01 rest assessment.
+Use the full range and the installed correspondence gap. Slow drift and
+systematic registration error can remain. Preserve common scales in the
+origin report. A changed publisher or conflicting exposure blocks use.
+
+The exact-only tracker publishes selected peaks and corrections on
+`/oasis/boxcar/optical/evidence`. Only registered color fixes enter the
+worker. A provisional contribution to the fused posterior cannot provide
+a fix. Keep the v3 tape separately. The joined posterior vetoes conflict
+and carries conditional covariance. The Station pipeline stays live.
+A clear field needs a continuous history. Occupancy needs direct local
+rest. Following confirmed PWM 63, require three same-camera exposures,
+net travel over 10 mm, endpoint and delayed secant sensitivity and
+recent advance. Handoff cannot supply a displacement. The one-second
+departure deadline remains. Thereafter require fresh direct progress
+inside the existing stall interval throughout the visits.
+
+For a flying entry set forward travel from the measured origin to a
+positive distance of at most one circuit, half width in mm, trial speed
+450 or 500 mm/s and a positive tolerance up to 120 mm/s. The positioning
+phase starts at 68, then uses the pinned speed controller and its
+confirmed dwell and slew checks. It can cross J78 into the next winding.
+Use a first timed count distinct from 68. On a valid forecast the worker
+tests position and speed at application, including uncertainty, the
+shared term and timing sensitivity. Two direct views must be available.
+A missed gate cuts to coast. Set cut to 1 for a positioning coast only.
+The next standing start requires a new request from the observed rest.
+No operation can use a coast prediction as proof. Controller trials
+are separate from approved ordinary speeds.
+
+### Campaign console
+
+The Mac uses the local acquisition executable named by
+`OASIS_TRAIN_CAMPAIGN_ADAPTER`. Only select a trusted research adapter.
+Its four actions are preview, plan, record and learn. Each receives the
+configuration and reply paths and a JSON state on stdin. A plan returns
+eligibility, family, reason, profile path and SHA256, resident digest
+and max_s. Record runs one matched retained program, then returns the
+sealed directory path. Learn returns verified only after offline checks.
+The adapter owns experiment selection, instrument checks and complete
+evidence, including timestamps and eligibility. The console checks the
+closure seal, matching terminal ticket, electrical zero and independent
+rest before attach and replanning. It pins the configuration and adapter,
+bounds max_trials to 12 and session_s to the installed Aux horizon.
+
+Use `train.sh preview-campaign FILE`, then for an authorized session
+`train.sh campaign FILE --attended`. Inspect `train.sh campaign-status`.
+`train.sh stop` also interrupts between submissions. DualSense B remains
+independent. No restart resumes the loop. Preserve the outstanding ID,
+evidence, latch and booking after any exception. Recover the same request
+before requesting new motion. An expired process journal is historical.
 
 ## Operator on the Mac
 

@@ -32,6 +32,7 @@ from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
 from oasis_control.train import booking
 from oasis_control.train import cruise
+from oasis_control.train import departure
 from oasis_control.train import production
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -180,7 +181,10 @@ def _preview(root: Path, key: str, digest: str, resident: bool) -> Row:
 
 def check_program(state: Row, route: Row) -> None:
     lo, hi = route["policy"]["origin_mm"]
-    if not lo <= number(state["view"].get("rear_m")) * 1000 <= hi:
+    entry: Row = route["drive"].get("entry", {})
+    if entry:
+        departure.origin(state, time.time_ns(), entry["origin_mm"])
+    elif not lo <= number(state["view"].get("rear_m")) * 1000 <= hi:
         raise ValueError("Program requires a visible departure in the origin window")
     if len(json.dumps(state["plan"])) + len(route["operation"]) > 15360:
         # Leave 1 KiB in the owner datagram for the bounded launch fields
@@ -525,10 +529,12 @@ def execute(
     plan: Row = s["plan"]
     request: Row = plan["request"]
     drive: Operation = Operation(request)
-    if drive.regulator:
+    if drive.regulator or drive.positioner:
         from ament_index_python.packages import get_package_share_directory
 
-        drive.regulator.prepare(
+        controller = drive.regulator or drive.positioner
+        assert controller
+        controller.prepare(
             Path(get_package_share_directory("oasis_perception_py"))
             / "config/track.npz"
         )
@@ -868,6 +874,12 @@ def main() -> None:
                 )
                 if "visits" in route:
                     check_program(checked, route)
+                    if route["drive"].get("entry"):
+                        preview_result["global_rest"] = departure.origin(
+                            checked,
+                            time.time_ns(),
+                            route["drive"]["entry"]["origin_mm"],
+                        )
                 preview_result.update(ready=True, max_s=route["seconds"])
             except (RuntimeError, ValueError, OSError, KeyError) as error:
                 preview_result["blocked"] = str(error)
