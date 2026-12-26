@@ -10,6 +10,7 @@
 
 #include "power_meter/LinuxI2cDeviceProbe.hpp"
 #include "power_meter/RaspberryPiI2cConfig.hpp"
+#include "power_meter/ScanSchedule.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <utility>
 
 #include <rclcpp/qos.hpp>
+#include <rclcpp/utilities.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 
 using OASIS::PowerMeter::Sample;
@@ -123,8 +125,30 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
     throw std::invalid_argument("publish_rate_hz is too large to represent as a timer period");
 
   CreatePublishers();
-  m_measurementTimer =
-      create_wall_timer(measurement_period_ns, [this]() { PublishMeasurements(); });
+  // Sharing the container executor can delay even the start of the scan.
+  // The writer remains the only thread that touches DDS publication.
+  m_acquisition = std::jthread(
+      [this, measurement_period_ns](std::stop_token stop)
+      {
+        OASIS::PowerMeter::ScanSchedule::Run(
+            stop, measurement_period_ns,
+            [this]()
+            {
+              if (!rclcpp::ok(get_node_base_interface()->get_context()))
+                return false;
+              try
+              {
+                PublishMeasurements();
+                return true;
+              }
+              catch (const std::exception& error)
+              {
+                // A failed ordered writer cannot safely resume mid-stream
+                RCLCPP_FATAL(get_logger(), "Meter acquisition stopped: %s", error.what());
+                return false;
+              }
+            });
+      });
 }
 
 void Acs37800PowerMeterNode::ReadConfig()

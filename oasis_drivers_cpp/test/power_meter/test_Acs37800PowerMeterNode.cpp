@@ -7,8 +7,10 @@
  */
 
 #include "nodes/Acs37800PowerMeterNode.hpp"
+#include "power_meter/ScanSchedule.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -57,8 +59,9 @@ struct FakeDeviceState
 {
   double voltage{0.0};
   Status status{Status::Ok};
-  bool fail{false};
-  unsigned reads{0};
+  std::atomic<bool> fail{false};
+  std::atomic<unsigned> reads{0};
+  std::shared_future<void> ready;
   std::deque<Sample> scripted_samples;
 };
 
@@ -73,6 +76,11 @@ public:
 
   Sample ReadSample() override
   {
+    // Scripted first samples must wait for the test readers. Production
+    // acquisition proceeds independently of discovery and executor spin.
+    if (m_state->ready.valid() &&
+        m_state->ready.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+      throw std::runtime_error("missing test observer");
     ++m_state->reads;
     if (m_state->fail)
       throw std::runtime_error("scripted read failure");
@@ -171,6 +179,37 @@ protected:
 };
 } // namespace
 
+TEST(ScanScheduleTest, PreservesPhaseAndDropsTimerDebtAfterPublicationStalls)
+{
+  using Schedule = OASIS::PowerMeter::ScanSchedule;
+  using namespace std::chrono_literals;
+  const auto start = Schedule::Clock::time_point{};
+  const auto period = 33333333ns;
+  // The previous inline publication ended just before the 56.792 ms scan.
+  // With an independent writer the same I2C work finishes before the period.
+  EXPECT_EQ(Schedule::Next(start, start + 18230000ns, period), start + period);
+  const auto late = start + 56791888ns;
+  EXPECT_EQ(Schedule::Next(start, late, period), late);
+  EXPECT_EQ(Schedule::Next(late, late + 7ms, period), late + period);
+  EXPECT_EQ(Schedule::Next(start, start + 250ms, period), start + 250ms);
+}
+
+TEST_F(PowerMeterNodeTest, ReadsWithoutSpinningTheSharedExecutorAndJoinsOnUnload)
+{
+  AddChannel(2, 22);
+  auto probe = std::make_unique<FakeI2cDeviceProbe>();
+  probe->results["/dev/i2c-22"] = {I2cProbeStatus::Present, {}};
+  auto state = std::make_shared<FakeDeviceState>();
+  auto node = std::make_shared<Acs37800PowerMeterNode>(
+      Options({"independent_meter"}), std::move(probe), Factory({{"/dev/i2c-22", state}}));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (state->reads < 3 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  EXPECT_GE(state->reads.load(), 3U);
+  node.reset();
+  EXPECT_EQ(state.use_count(), 1);
+}
+
 TEST(ScanPublisherTest, AcquiresNextScanWhilePublishingAndDrainsInOrder)
 {
   std::promise<void> started;
@@ -207,7 +246,7 @@ TEST(ScanPublisherTest, PublicationFailureCannotLookLikeSuccessfulDelivery)
       std::runtime_error);
 }
 
-TEST_F(PowerMeterNodeTest, DiscoversByChannelAndPublishesInSharedTimerOrder)
+TEST_F(PowerMeterNodeTest, DiscoversByChannelAndPublishesInSharedScanOrder)
 {
   AddChannel(3, 4);
   AddChannel(1, 9);
@@ -216,7 +255,9 @@ TEST_F(PowerMeterNodeTest, DiscoversByChannelAndPublishesInSharedTimerOrder)
   FakeI2cDeviceProbe* probe_observer = probe.get();
   probe->results["/dev/i2c-99"] = {I2cProbeStatus::Present, {}};
   probe->results["/dev/i2c-4"] = {I2cProbeStatus::Present, {}};
+  std::promise<void> ready;
   auto first_state = std::make_shared<FakeDeviceState>();
+  first_state->ready = ready.get_future().share();
   first_state->voltage = 12.0;
   auto second_state = std::make_shared<FakeDeviceState>();
   second_state->voltage = 11.8;
@@ -269,6 +310,7 @@ TEST_F(PowerMeterNodeTest, DiscoversByChannelAndPublishesInSharedTimerOrder)
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
   executor.add_node(observer);
+  ready.set_value();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   while ((first_voltages.empty() || second_voltages.empty()) &&
          std::chrono::steady_clock::now() < deadline)
@@ -300,7 +342,9 @@ TEST_F(PowerMeterNodeTest, IsolatesReadFailureAndPublishesExplicitError)
   auto probe = std::make_unique<FakeI2cDeviceProbe>();
   probe->results["/dev/i2c-22"] = {I2cProbeStatus::Present, {}};
   probe->results["/dev/i2c-23"] = {I2cProbeStatus::Present, {}};
+  std::promise<void> ready;
   auto failed_state = std::make_shared<FakeDeviceState>();
+  failed_state->ready = ready.get_future().share();
   failed_state->fail = true;
   auto good_state = std::make_shared<FakeDeviceState>();
   good_state->voltage = 24.0;
@@ -321,6 +365,7 @@ TEST_F(PowerMeterNodeTest, IsolatesReadFailureAndPublishesExplicitError)
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
   executor.add_node(observer);
+  ready.set_value();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   while ((failed_messages.size() < 3 || good_messages.empty()) &&
          std::chrono::steady_clock::now() < deadline)
@@ -369,13 +414,18 @@ TEST_F(PowerMeterNodeTest, IsolatesReadFailureAndPublishesExplicitError)
   const std::size_t new_failure_start = failed_messages.size();
   failed_state->fail = true;
   const auto new_failure_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  while (failed_messages.size() == new_failure_start &&
+  while ((failed_messages.size() == new_failure_start ||
+          failed_messages.back().status == oasis_msgs::msg::PowerMeter::STATUS_OK) &&
          std::chrono::steady_clock::now() < new_failure_deadline)
   {
     executor.spin_some();
   }
   ASSERT_GT(failed_messages.size(), new_failure_start);
-  EXPECT_EQ(failed_messages[new_failure_start].status, oasis_msgs::msg::PowerMeter::STATUS_ERROR);
+  const auto failed_again = std::find_if(
+      failed_messages.begin() + new_failure_start, failed_messages.end(),
+      [](const auto& msg) { return msg.status != oasis_msgs::msg::PowerMeter::STATUS_OK; });
+  ASSERT_NE(failed_again, failed_messages.end());
+  EXPECT_EQ(failed_again->status, oasis_msgs::msg::PowerMeter::STATUS_ERROR);
   (void)failed_subscription;
   (void)good_subscription;
 }
@@ -494,7 +544,9 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
   AddChannel(2, 22);
   auto probe = std::make_unique<FakeI2cDeviceProbe>();
   probe->results["/dev/i2c-22"] = {I2cProbeStatus::Present, {}};
+  std::promise<void> ready;
   auto state = std::make_shared<FakeDeviceState>();
+  state->ready = ready.get_future().share();
   for (double voltage : {1.0, 2.0, 3.0})
   {
     Sample sample;
@@ -523,6 +575,7 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
   executor.add_node(observer);
+  ready.set_value();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   while ((voltages.size() < 3 || raw.size() < 3) && std::chrono::steady_clock::now() < deadline)
     executor.spin_some();
