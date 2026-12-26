@@ -210,7 +210,7 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
   if (posterior)
     *posterior = *result;
   // Subpixel jitter does not justify rebuilding the optical sampling grid.
-  if (previous)
+  if (previous && !mount)
   {
     double peak = 0.;
     for (auto& p : prints)

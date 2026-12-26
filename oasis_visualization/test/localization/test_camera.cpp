@@ -7,6 +7,8 @@
  */
 
 #include "localization/camera.hpp"
+#include "localization/exposure.hpp"
+#include "localization/region.hpp"
 #include "localization/tilt.hpp"
 #include "ros/station_grid.hpp"
 #include "train/messages.hpp"
@@ -684,4 +686,112 @@ TEST(WorldCamera, HallwayOcclusion20261226)
   EXPECT_EQ(mount.Report().result, "winding");
   EXPECT_EQ(mount.Report().invalid, 0);
   EXPECT_TRUE(mount.Report().corners.empty());
+}
+
+TEST(WorldCamera, HistoryHonorsLocalDeadlinesAndNegativeEvidence)
+{
+  ExposureEstimate e;
+  e.id = "desk";
+  e.movable = true;
+  e.generation = 900000000;
+  e.exposure = e.support = 1000000000;
+  e.published = 1010000000;
+  e.state = "filtered";
+  e.seen = 1;
+  e.landmarks = {"tag36h11/42"};
+  e.camera = Estimate{cv::Affine3d::Identity(), Cov::eye() * 1e-6};
+  ExposureHistory history;
+  EXPECT_FALSE(history.Add("invalid", 1));
+  ASSERT_TRUE(history.Add(e.Encode(), 1015000000));
+  EXPECT_FALSE(history.At(e.exposure, 1014999999).camera);
+  const auto expected = history.At(1135000000, 1140000000);
+  ASSERT_TRUE(expected.camera);
+  EXPECT_TRUE(expected.predicted);
+  EXPECT_GT(expected.camera->covariance(2, 2), 1e-6);
+  EXPECT_FALSE(history.At(1135000001, 1140000000).camera);
+  e.exposure = e.support = 1135000000;
+  e.published = 1180000000;
+  e.state = "moving";
+  e.moving = true;
+  ASSERT_TRUE(history.Add(e.Encode(), 1190000000));
+  EXPECT_TRUE(history.At(e.exposure, 1189999999).predicted);
+  EXPECT_FALSE(history.At(e.exposure, 1190000000).predicted);
+  EXPECT_TRUE(history.At(e.exposure, 1190000000).moving);
+  EXPECT_FALSE(history.At(e.exposure + 1, 1190000000).camera);
+  e.state = "ambiguous";
+  e.exposure += 66000000;
+  e.camera.reset();
+  e.landmarks.clear();
+  ASSERT_TRUE(history.Add(e.Encode(), 1290000000));
+  EXPECT_EQ(history.At(e.exposure, 1290000000).state, "ambiguous");
+  EXPECT_FALSE(history.At(e.exposure, 1290000000).camera);
+}
+
+TEST(WorldCamera, RegionIncludesNativeCornersAndExpandsWithMotionUncertainty)
+{
+  const cv::Matx33d k(1100, 0, 960, 0, 1100, 540, 0, 0, 1);
+  Estimate eye{cv::Affine3d::Identity(), Cov::eye() * 1e-6};
+  Print p;
+  p.xyz = {{.6, .2, 1}, {.8, .2, 1}, {.8, 0, 1}, {.6, 0, 1}};
+  std::vector<double> d{-.12, .03, .001, -.002, .01};
+  auto box = ProjectRegion(eye, p, k, d, false);
+  ASSERT_TRUE(box);
+  cv::projectPoints(p.xyz, cv::Vec3d{}, cv::Vec3d{}, k, d, p.uv);
+  for (auto& q : p.uv)
+    EXPECT_TRUE(box->bounds.contains(cv::Point(q)));
+  eye.covariance *= 4;
+  auto moving = ProjectRegion(eye, p, k, d, true);
+  ASSERT_TRUE(moving);
+  EXPECT_GT(moving->bounds.area(), box->bounds.area());
+  EXPECT_GT(moving->growth, box->growth);
+  p.xyz[0].z = -.01;
+  EXPECT_FALSE(ProjectRegion(eye, p, k, d, true));
+}
+
+TEST(WorldCamera, StationaryCornerHistoryReleasesForLiftAndBump)
+{
+  const cv::Matx33d k(900, 0, 960, 0, 900, 540, 0, 0, 1);
+  const Vector shared(.01, 0, 0, 0, 0, 0);
+  auto image = [&](double dz, double dx)
+  {
+    std::vector<Print> prints;
+    for (int i = 0; i < 4; ++i)
+    {
+      auto& p = prints.emplace_back();
+      cv::Vec3d center(i % 2 ? .5 : -.5, i / 2 ? .3 : -.3, 2. + .1 * i);
+      p.landmark.pose.translation(center);
+      p.landmark.shared = {shared};
+      p.landmark.covariance = shared * shared.t();
+      for (const auto& offset :
+           std::vector<cv::Vec3d>{{-.08, .08, 0}, {.08, .08, 0}, {.08, -.08, 0}, {-.08, -.08, 0}})
+        p.xyz.emplace_back(center + offset);
+      cv::projectPoints(p.xyz, cv::Vec3d{}, cv::Vec3d(-dx, 0, -dz), k, cv::noArray(), p.uv);
+    }
+    return prints;
+  };
+  int64_t t = 1000000000;
+  CameraMount mount;
+  for (int i = 0; i < 60; ++i)
+  {
+    auto prints = image(0, 0);
+    prints.back().uv[0].x += .4;
+    if (i % 2)
+      prints.erase(prints.begin());
+    const auto fix = mount.Observe(prints, k, 3., {}, t, true);
+    ASSERT_TRUE(fix);
+    EXPECT_GE(fix->covariance(0, 0), .0001);
+    if (i)
+      EXPECT_EQ(mount.State(), Registration::Filtered);
+    EXPECT_FALSE(mount.Observe(prints, k, 3., {}, t, true));
+    EXPECT_FALSE(mount.Observe(prints, k, 3., {}, t - 1, true));
+    EXPECT_EQ(mount.LastFix(), t);
+    t += 66000000;
+  }
+  auto lift = mount.Observe(image(.06, 0), k, 3., {}, t, true);
+  ASSERT_TRUE(lift);
+  EXPECT_NEAR(lift->pose.translation()[2], .06, .002);
+  auto bump = mount.Observe(image(.06, .09), k, 3., {}, t + 66000000, true);
+  ASSERT_TRUE(bump);
+  EXPECT_EQ(mount.State(), Registration::Moving);
+  EXPECT_NEAR(bump->pose.translation()[0], .09, .001);
 }
