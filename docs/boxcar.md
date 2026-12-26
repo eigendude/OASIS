@@ -580,10 +580,10 @@ same registration as the wall tags. Both use the optical pose at exposure.
 All three views draw the print behind the track and car. Only Station
 detects the checkerboard. A full 8 by 6 observation draws six independent
 colored rows on the matching Station exposure. Each point is a rendered
-black and white corner aligned with the adjacent squares. At full size,
-the 8 px radius checker blends into a 2 px ring of row color with a 10 px
-outer radius. The smallest projections use a 2 by 2 checker so that each
-square still has one pixel.
+black and white corner aligned with the adjacent squares. At full size
+in the Station RGB inset, the checker has a 7 px radius. A 4 px ring of
+row color extends to an 11 px outer radius. The smallest projections use
+a 2 by 2 checker so that each square still has one pixel.
 The other views take the latest Station result at or before their exposure.
 They recover the Station camera position from that detection, intersect its
 rays with the print plane and reproject the marks. Falcon
