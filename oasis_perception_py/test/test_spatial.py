@@ -84,6 +84,14 @@ def test_far_wall_and_flush_tag() -> None:
     finally:
         fs.release()
     layout: Layout = resolve(config, survey)
+    assert layout.w1_plane is not None and survey.w1_plane is not None
+    np.testing.assert_allclose(layout.w1_plane, [[-1, 0, 0, 4.42]], atol=1e-15)
+    np.testing.assert_allclose(layout.w1_plane, survey.w1_plane)
+    bare: Layout = resolve(config | {"landmarks": []}, survey)
+    legacy: Layout = resolve(config | {"landmarks": [], "surfaces": {}}, survey)
+    assert legacy.w1_plane is None
+    assert bare.w1_plane is not None
+    np.testing.assert_array_equal(bare.w1_plane, layout.w1_plane)
     slot: int = next(
         i
         for i, t in enumerate(layout.records)

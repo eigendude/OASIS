@@ -60,11 +60,15 @@ image mapping. Offscreen objects are culled and foreground surfaces
 retain their depth and identity. Models use metres.
 
 Every view clips the viewing volumes to the room side of
-[W0](../../docs/room.md), where T0 Y is nonnegative. Where a ray would
-pass through the wall, it stops at Y = 0. The cut follows the calibrated
-rays and closes with the usual translucent tint. The wall stays fixed
-while the orbit eye moves, including behind the wall. Clipping affects
-only the guides. Camera poses, meshes and calibration are unchanged.
+[W0 and W1](../../docs/room.md). The measured room has T0 Y ≥ 0 and
+X ≤ 4.420 m. The cut follows the calibrated rays, closes with the usual
+translucent tint and stays fixed as the orbit eye moves behind a wall.
+Clipping affects only the guides. Camera poses, meshes and calibration
+are unchanged.
+
+The landmark map carries the inward W1 plane independently of visible
+tags. Older maps without this plane still clip at W0. Regenerate any
+custom OASIS_LANDMARKS overlay with the new room to include W1.
 
 Assimp loads the supplied small GLBs at startup. Materials use the glTF
 linear base color multiplied by the mean vertex color of each triangle
