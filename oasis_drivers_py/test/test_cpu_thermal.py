@@ -232,3 +232,35 @@ def test_unknown_mac_chip(monkeypatch: pytest.MonkeyPatch) -> None:
         probe.assert_called_once()
     finally:
         apple_smc._m2_sensors.cache_clear()
+
+
+def test_package_pressure_across_cpus_and_resets(tmp_path: Path) -> None:
+    monitor: cpu_thermal.PackageThrottle = cpu_thermal.PackageThrottle(tmp_path)
+    normal: CpuThermal = CpuThermal(81, "NORMAL", 110)
+    hot: CpuThermal = CpuThermal(81, "HOT", 110)
+    critical: CpuThermal = CpuThermal(111, "CRITICAL", 110)
+    a: Path = tmp_path / "cpu0/thermal_throttle/package_throttle_count"
+    b: Path = tmp_path / "cpu11/thermal_throttle/package_throttle_count"
+    assert monitor.update(normal) == normal
+    a.parent.mkdir(parents=True)
+    b.parent.mkdir(parents=True)
+    a.write_text("900")
+    b.write_text("10")
+    assert monitor.update(normal) == normal
+    a.write_text("0")
+    b.write_text("11")
+    assert monitor.update(normal) == hot
+    assert monitor.update(normal) == normal
+    a.write_text("1")
+    b.write_text("12")
+    assert monitor.update(critical) == critical
+    a.write_text("bad")
+    b.unlink()
+    assert monitor.update(normal) == normal
+    a.write_text("4")
+    b.write_text("13")
+    assert monitor.update(normal) == normal
+    b.write_text("0")
+    assert monitor.update(normal) == normal
+    a.write_text("5")
+    assert monitor.update(CpuThermal()) == CpuThermal(None, "HOT")

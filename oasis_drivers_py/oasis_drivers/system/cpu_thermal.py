@@ -35,6 +35,40 @@ class CpuThermal(NamedTuple):
     limit: float | None = None
 
 
+class PackageThrottle:
+    """Raise the sample to HOT for new Linux package throttle events."""
+
+    def __init__(self, root: Path = Path("/sys/devices/system/cpu")) -> None:
+        self._root: Path = root
+        self._previous: dict[Path, int] = {}
+
+    def update(self, sample: CpuThermal) -> CpuThermal:
+        """Compare consecutive readable counters, retaining the sensor limits."""
+        counts: dict[Path, int] = {}
+        path: Path
+        try:
+            for path in self._root.glob(
+                "cpu[0-9]*/thermal_throttle/package_throttle_count"
+            ):
+                try:
+                    value: int = int(path.read_text())
+                    if value >= 0:
+                        counts[path] = value
+                except (OSError, ValueError):
+                    continue
+        except OSError:
+            counts.clear()
+
+        # CPU counters can overlap. Baseline new or reset counters individually
+        changed: bool = any(
+            count > self._previous.get(cpu, count) for cpu, count in counts.items()
+        )
+        self._previous = counts
+        if changed and sample.state != "CRITICAL":
+            return sample._replace(state="HOT")
+        return sample
+
+
 # Raspberry Pi 4 and 5 progressively throttle the CPU from 80 degrees Celsius
 _PI_CPU_THROTTLE: float = 80.0
 

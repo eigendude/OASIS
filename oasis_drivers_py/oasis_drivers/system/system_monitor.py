@@ -21,6 +21,7 @@ from std_msgs.msg import Header as HeaderMsg
 from oasis_drivers.network.network_utils import NetworkUtils
 from oasis_drivers.ros.float_field import to_ros_float
 from oasis_drivers.system.cpu_thermal import CpuThermal
+from oasis_drivers.system.cpu_thermal import PackageThrottle
 from oasis_drivers.system.cpu_thermal import read_cpu_thermal
 from oasis_drivers.system.system_power import read_battery_discharge_watts
 from oasis_drivers.system.system_types import Battery
@@ -60,6 +61,9 @@ class SystemMonitor:
       - Network addresses
     """
 
+    # One counter history per telemetry publisher process
+    _package_throttle: PackageThrottle = PackageThrottle()
+
     @classmethod
     def read_psutil(
         cls,
@@ -75,7 +79,7 @@ class SystemMonitor:
         # Read information from psutil
         bootstrap_time = float(psutil.boot_time())
         cpu_utilization = float(psutil.cpu_percent())
-        thermal: CpuThermal = read_cpu_thermal()
+        thermal: CpuThermal = cls._package_throttle.update(read_cpu_thermal())
         cpu_frequency_ghz = cls._read_cpu_frequency_ghz()
         logical_core_count = psutil.cpu_count(logical=True)
         cpu_logical_core_count = (
