@@ -10,9 +10,6 @@
 
 #include "raster.hpp"
 
-#include <opencv2/calib3d.hpp>
-#include <opencv2/imgproc.hpp>
-
 namespace OASIS::TRAIN
 {
 CameraView::CameraView(const CameraModel* model,
@@ -115,42 +112,5 @@ void CameraLayer::DrawLive(cv::Mat& image,
                                                            uint8_t(pixel >> 16)};
       }
   }
-}
-
-void RawCameraLayer::Draw(const CameraLayer& layer,
-                          cv::Mat& image,
-                          const HudDepth& paint,
-                          const cv::Affine3d& view,
-                          const Lens& native)
-{
-  if (layer.Empty())
-    return;
-  if (native.d == PlumbBob{})
-  {
-    layer.DrawLive(image, {}, paint, view, native);
-    return;
-  }
-  if (m_lens.k != native.k || m_lens.d != native.d || m_toRect.size() != image.size())
-  {
-    m_lens = native;
-    cv::initUndistortRectifyMap(native.k, native.d, cv::noArray(), native.k, image.size(), CV_32FC2,
-                                m_toRaw, cv::noArray());
-    cv::Mat grid(image.size(), CV_32FC2);
-    for (int y = 0; y < image.rows; ++y)
-      for (int x = 0; x < image.cols; ++x)
-        grid.at<cv::Vec2f>(y, x) = cv::Vec2f(x, y);
-    cv::undistortPoints(grid.reshape(2, 1), m_toRect, native.k, native.d, cv::noArray(), native.k);
-    m_toRect = m_toRect.reshape(2, image.rows);
-  }
-  cv::Mat before, delta;
-  HudDepth rectified(image.size());
-  cv::remap(image, before, m_toRaw, {}, cv::INTER_LINEAR);
-  cv::remap(paint.mm, rectified.mm, m_toRaw, {}, cv::INTER_NEAREST);
-  auto projected = before.clone();
-  layer.DrawLive(projected, {}, rectified, view, Lens{native.k});
-  cv::subtract(projected, before, delta, cv::noArray(), CV_16S);
-  cv::Mat offset;
-  cv::remap(delta, offset, m_toRect, {}, cv::INTER_LINEAR);
-  cv::add(image, offset, image, cv::noArray(), CV_8U);
 }
 } // namespace OASIS::TRAIN

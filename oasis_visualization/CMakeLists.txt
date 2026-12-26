@@ -146,6 +146,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/hallway_tags.cpp
   src/train/tabletop.cpp
   src/train/overlay.cpp
+  src/train/rectified_view.cpp
   src/train/rails.cpp
 )
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)

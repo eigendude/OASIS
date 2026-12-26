@@ -15,6 +15,7 @@
 #include "ros/station_grid.hpp"
 #include "train/desk_camera.hpp"
 #include "train/overlay.hpp"
+#include "train/rectified_view.hpp"
 #include "train/registration.hpp"
 
 #include <algorithm>
@@ -367,6 +368,7 @@ private:
         m_tags.reset();
         m_camera.reset();
         m_info.reset();
+        m_fullInfo.reset();
         m_lidPose.reset();
         m_shipPose.reset();
         m_lidInfo.reset();
@@ -385,6 +387,7 @@ private:
         m_detections.clear();
         m_cameras.clear();
         m_calibrations.clear();
+        m_fullCalibrations.clear();
         m_lidPoses.Reset();
         m_shipSamples.clear();
         m_shipFix.reset();
@@ -406,9 +409,9 @@ private:
       const auto qos = rclcpp::QoS(1).best_effort();
       if (m_scene)
       {
-        auto subscribe = [this, &qos](const char* topic, auto& history)
+        auto subscribe = [this](const char* topic, auto& history, const rclcpp::QoS& quality)
         {
-          return create_subscription<Info>(topic, qos,
+          return create_subscription<Info>(topic, quality,
                                            [this, &history](Info::ConstSharedPtr info)
                                            {
                                              std::lock_guard lock(m_mutex);
@@ -417,12 +420,18 @@ private:
                                                history.pop_back();
                                            });
         };
-        m_rgbInfo = subscribe("/oasis/hallway/hd/camera_info", m_rgbCalibrations);
+        if (m_deskView || m_station)
+        {
+          m_info = subscribe("camera_info", m_calibrations, m_deskView ? rclcpp::QoS(10) : qos);
+          m_fullInfo =
+              subscribe("image_rect_full/camera_info", m_fullCalibrations, rclcpp::QoS(10));
+        }
+        m_rgbInfo = subscribe("/oasis/hallway/hd/camera_info", m_rgbCalibrations, qos);
         if (!m_falcon)
-          m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations);
+          m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations, qos);
         if (!m_deskView)
         {
-          m_lidInfo = subscribe("/oasis/desk/hd/camera_info", m_lidCalibrations);
+          m_lidInfo = subscribe("/oasis/desk/hd/camera_info", m_lidCalibrations, qos);
           m_lidPose = create_subscription<Camera>(
               "/oasis/desk/pose", rclcpp::SensorDataQoS(),
               [this](Camera::ConstSharedPtr pose)
@@ -524,14 +533,6 @@ private:
                                                   if (m_deskCars.size() > OVERLAY_HISTORY)
                                                     m_deskCars.pop_back();
                                                 });
-        m_info = create_subscription<Info>("camera_info", rclcpp::QoS(10),
-                                           [this](Info::ConstSharedPtr info)
-                                           {
-                                             std::lock_guard lock(m_mutex);
-                                             m_calibrations.push_front(std::move(info));
-                                             if (m_calibrations.size() > OVERLAY_HISTORY)
-                                               m_calibrations.pop_back();
-                                           });
       }
       else if (m_scene)
       {
@@ -784,29 +785,62 @@ private:
     return scene->hallway_valid || scene->falcon_valid ? scene : nullptr;
   }
 
+  using View = OASIS::TRAIN::RectifiedView;
+
+  const View* DisplayView(cv::Size size,
+                          const Info::ConstSharedPtr& info,
+                          const Info::ConstSharedPtr& full)
+  {
+    if (!info || !full || size != (m_station ? cv::Size(640, 480) : cv::Size(1920, 1080)) ||
+        info->header.frame_id != (m_station ? "camera" : "desk_camera_optical_frame"))
+      return nullptr;
+    const auto native = OASIS::TRAIN::ReadImageLens(*info, size);
+    const auto projection = OASIS::TRAIN::ReadImageLens(*full, size);
+    const cv::Matx33d rotation(info->r.data());
+    // Reject malformed rotations. Allow roundoff in calibrated unit axes.
+    constexpr double tolerance = 1e-6;
+    if (!native || !projection || cv::norm(projection->d) != 0 || native->k(0, 0) < 100 ||
+        native->k(1, 1) < 100 || !cv::checkRange(rotation) || cv::determinant(rotation) <= 0 ||
+        cv::norm(rotation.t() * rotation - cv::Matx33d::eye()) > tolerance)
+      return nullptr;
+
+    if (!m_view || !m_view->Matches(size, *native, rotation, projection->k))
+    {
+      m_deskProjection = {};
+      m_view.emplace(size, *native, rotation, projection->k);
+    }
+    return &*m_view;
+  }
+
+  static OASIS::TRAIN::Quad TagPixels(const apriltag_msgs::msg::AprilTagDetection& tag,
+                                      const View* view)
+  {
+    OASIS::TRAIN::Quad corners;
+    // Native Desk detections use pixel edges, OpenCV uses pixel centres
+    const double offset = view ? .5 : 0.;
+    for (size_t i = 0; i < corners.size(); ++i)
+      corners[i] = {tag.corners[i].x - offset, tag.corners[i].y - offset};
+    if (view)
+      view->Rectify(corners);
+    return corners;
+  }
+
   void DrawDesk(cv::Mat& pixels,
                 const std_msgs::msg::Header& header,
                 const Camera::ConstSharedPtr& pose,
-                const Info::ConstSharedPtr& info,
+                const View& view,
                 const Tags::ConstSharedPtr& tags,
                 std::span<const cv::Affine3d> desks)
   {
-    if (!info || header.frame_id != "desk_camera_optical_frame" || pixels.cols != 1920 ||
-        pixels.rows != 1080 || info->width != 1920 || info->height != 1080 ||
-        info->distortion_model != "plumb_bob" || info->d.size() != 5)
-      return;
     std::optional<cv::Affine3d> optical;
     if (pose)
     {
       const auto camera = OASIS::LOCALIZATION::ReadPose(pose->pose.pose);
       if (!camera)
         return;
-      optical = camera->inv();
+      optical = view.FromWorld(camera->inv());
     }
-    const OASIS::TRAIN::Lens lens{cv::Matx33d(info->k.data()), cv::Vec<double, 5>(info->d.data())};
-    if (!cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) < 100 ||
-        lens.k(1, 1) < 100 || lens.k(2, 2) != 1)
-      return;
+    const auto& lens = view.Projection();
     const auto& survey = m_scene->Survey();
     OASIS::TRAIN::Corners corners;
     if (tags)
@@ -824,9 +858,7 @@ private:
           corners.clear();
           break;
         }
-        auto& q = corners[*slot].emplace();
-        for (size_t j = 0; j < q.size(); ++j)
-          q[j] = {tag.corners[j].x - .5, tag.corners[j].y - .5};
+        corners[*slot] = TagPixels(tag, &view);
       }
     }
     const auto projection = m_deskProjection.At(survey, CaptureTime(header.stamp).count(), lens,
@@ -865,7 +897,8 @@ private:
     auto world = header;
     world.frame_id = OASIS::TRAIN::BASE_FRAME;
     return Closest(m_detections, header, 0ms, 0ms) && Closest(m_calibrations, header, 0ms, 0ms) &&
-           Closest(m_cameras, world, 0ms, 0ms) && Closest(m_deskCars, world, 0ms, 0ms) &&
+           Closest(m_fullCalibrations, header, 0ms, 0ms) && Closest(m_cameras, world, 0ms, 0ms) &&
+           Closest(m_deskCars, world, 0ms, 0ms) &&
            std::ranges::find(m_poseResults, header) != m_poseResults.end();
   }
 
@@ -879,7 +912,7 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Camera::ConstSharedPtr camera;
-      Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo;
+      Info::ConstSharedPtr info, full, rgbInfo, falconInfo, lidInfo;
       std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose;
       Board::ConstSharedPtr board;
       std::optional<cv::Affine3d> boardInT0;
@@ -932,11 +965,10 @@ private:
         if (m_deskView || m_station)
         {
           // Either camera can move between consecutive exposures
+          info = Closest(m_calibrations, image->header, 0ms, 0ms);
+          full = Closest(m_fullCalibrations, image->header, 0ms, 0ms);
           if (m_deskView)
-          {
             tags = Closest(m_detections, image->header, 0ms, 0ms);
-            info = Closest(m_calibrations, image->header, 0ms, 0ms);
-          }
           auto world = image->header;
           world.frame_id = OASIS::TRAIN::BASE_FRAME;
           camera = Closest(m_cameras, world, 0ms, 0ms);
@@ -1032,11 +1064,20 @@ private:
                            const_cast<unsigned char*>(depth->data.data()), depth->step);
         else if (m_hallway)
           ranges = OASIS::TRAIN::DepthFromViridis(pixels);
+        // Without both lens messages show Full alone. Never reuse a previous
+        // exposure's calibration or draw native coordinates on this grid.
+        const auto* view =
+            (m_deskView || m_station) ? DisplayView(pixels.size(), info, full) : nullptr;
         const auto drawPeople = [&]()
         {
           if (overlay)
             for (const auto& person : overlay->people)
-              OASIS::POSE::DrawPose(pixels, person);
+            {
+              if (view)
+                view->DrawPose(pixels, person);
+              else
+                OASIS::POSE::DrawPose(pixels, person);
+            }
         };
         if (m_scene)
         {
@@ -1050,23 +1091,29 @@ private:
           m_scene->SetDeskCamera(lidPose ? std::optional(lidPose->optical) : std::nullopt,
                                  lens.value_or(OASIS::TRAIN::Lens{}));
         }
-        if (!m_scene || m_station)
+        if (!m_scene)
           drawPeople();
         const auto poses =
             desks ? std::span<const cv::Affine3d>(*desks) : std::span<const cv::Affine3d>{};
         if (m_deskView)
-          DrawDesk(pixels, image->header, camera, info, tags, poses);
+        {
+          if (view)
+            DrawDesk(pixels, image->header, camera, *view, tags, poses);
+        }
         else if (m_station)
         {
-          if (image->header.frame_id == "camera" && boardInT0 && camera &&
+          if (view && boardInT0 && camera &&
               OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
           {
             if (const auto pose = OASIS::LOCALIZATION::ReadPose(camera->pose.pose))
-              m_scene->DrawStation(pixels, pose->inv(), m_scene->Survey().StationBoard(*boardInT0),
-                                   SampleScene(image->header).get(),
-                                   board ? OASIS::LOCALIZATION::StationPixels(*board)
-                                         : std::vector<cv::Point2f>{},
-                                   poses);
+            {
+              auto points =
+                  board ? OASIS::LOCALIZATION::StationPixels(*board) : std::vector<cv::Point2f>{};
+              view->Rectify(points);
+              m_scene->DrawStation(pixels, view->FromWorld(pose->inv()),
+                                   m_scene->Survey().StationBoard(*boardInT0), view->Projection(),
+                                   SampleScene(image->header).get(), points, poses);
+            }
           }
         }
         else if (m_scene)
@@ -1150,23 +1197,20 @@ private:
             continue;
           }
         }
-        if (tags && (!m_scene || m_deskView))
+        if (tags && (!m_scene || (m_deskView && view)))
         {
           for (const auto& tag : tags->detections)
           {
             if (m_deskView && (tag.hamming < 0 || tag.hamming > 2))
               continue;
-            // Native detections use pixel edges, OpenCV uses pixel centers
-            const double offset = m_deskView ? .5 : 0.;
-            std::array<cv::Point2d, 4> corners;
-            for (size_t i = 0; i < corners.size(); ++i)
-              corners[i] = {tag.corners[i].x - offset, tag.corners[i].y - offset};
-            OASIS::APRILTAG::DrawTag(pixels, tag.family, tag.id, corners);
+            OASIS::APRILTAG::DrawTag(pixels, tag.family, tag.id, TagPixels(tag, view));
           }
         }
         // Keep pose strokes visible on top of the modeled surfaces
-        if (m_falcon || m_deskView)
+        if (m_falcon || (m_deskView && view))
           drawPeople();
+        if (view)
+          view->ClearPadding(pixels);
         const auto exposure = CaptureTime(image->header.stamp);
         const auto drawn = Clock::now();
         m_output.publish(std::move(image));
@@ -1213,9 +1257,10 @@ private:
   bool m_falcon{false};
   bool m_station{false};
   bool m_deskView{false};
+  std::optional<View> m_view;
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
-  rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo, m_lidInfo;
+  rclcpp::Subscription<Info>::SharedPtr m_info, m_fullInfo, m_rgbInfo, m_falconInfo, m_lidInfo;
   rclcpp::Subscription<Camera>::SharedPtr m_lidPose, m_shipPose;
   std::optional<std::chrono::nanoseconds> m_shipFix;
   std::deque<Camera::ConstSharedPtr> m_shipSamples;
@@ -1225,7 +1270,7 @@ private:
   std::deque<Info::ConstSharedPtr> m_rgbCalibrations, m_falconCalibrations;
   rclcpp::Subscription<Camera>::SharedPtr m_deskCar;
   std::deque<Camera::ConstSharedPtr> m_cameras, m_deskCars;
-  std::deque<Info::ConstSharedPtr> m_calibrations;
+  std::deque<Info::ConstSharedPtr> m_calibrations, m_fullCalibrations;
   rclcpp::Subscription<Image>::SharedPtr m_depth;
   std::deque<Image::ConstSharedPtr> m_ranges;
   rclcpp::Subscription<Image>::SharedPtr m_color;

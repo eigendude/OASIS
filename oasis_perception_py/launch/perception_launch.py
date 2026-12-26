@@ -145,13 +145,11 @@ def add_gpu_pose(
 def add_train_renderer(
     nodes: list[ComposableNode], camera: str, hevc_options: str
 ) -> None:
-    """Encode the exposure-aligned HUD from the same grid as its tags."""
+    """Use Full for the HUD. Desk detections stay on the tracking grid."""
     desk: bool = camera == "desk"
-    remaps: list[tuple[str, str]] = (
-        [("image", "image_raw")]
-        if desk
-        else [("image", "image_rect_full"), ("apriltags", "apriltags_full")]
-    )
+    remaps: list[tuple[str, str]] = [("image", "image_rect_full")]
+    if not desk:
+        remaps.append(("apriltags", "apriltags_full"))
     nodes.append(
         ComposableNode(
             namespace=f"/oasis/{camera}/hd",
@@ -637,7 +635,7 @@ def generate_launch_description() -> LaunchDescription:
                 package="oasis_visualization",
                 plugin="oasis_visualization::ImageAnnotator",
                 name="station_renderer",
-                remappings=[("image", "image_raw")],
+                remappings=[("image", "image_rect_full")],
                 parameters=[
                     {
                         "scene_view": "station",

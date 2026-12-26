@@ -11,6 +11,7 @@
 #include "train/desk_camera.hpp"
 #include "train/overlay.hpp"
 #include "train/raster.hpp"
+#include "train/rectified_view.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -27,6 +28,36 @@ const cv::Size SD(640, 480);
 const V VIOLET(255, 105, 190);
 
 const cv::Matx33d DESK_K(1367.71, 0, 959.5, 0, 1367.71, 539.5, 0, 0, 1);
+TEST(RectifiedView, MeasuredRaysMatchWorldProjectionAndInkCannotCoverPadding)
+{
+  const Scene scene(SurveyPath());
+  const Lens native{scene.stationK, PlumbBob(scene.stationD.ptr<double>())};
+  const cv::Matx33d full(395, 0, 310, 0, 401, 203, 0, 0, 1);
+  const auto rotation = cv::Affine3d(V(.02, -.03, .01)).rotation();
+  const RectifiedView view(SD, native, rotation, full);
+  EXPECT_TRUE(view.Matches(SD, native, rotation, full));
+  EXPECT_FALSE(view.Matches(SD, native, cv::Matx33d::eye(), full));
+  const auto optical = scene.station.inv();
+  const auto display = view.FromWorld(optical);
+  Quad corners{{{0, 0}, {0, 479}, {639, 479}, {639, 0}}};
+  const auto original = corners;
+  view.Rectify(corners);
+  for (size_t i = 0; i < corners.size(); ++i)
+  {
+    const auto& p = corners[i];
+    const auto world = display.inv() * (full.inv() * V(p.x, p.y, 1));
+    EXPECT_LT(cv::norm(native.Project(optical * world) - original[i]), 1e-6);
+  }
+
+  cv::Mat ink(SD, CV_8UC3, cv::Scalar::all(255));
+  view.ClearPadding(ink);
+  EXPECT_EQ(ink.at<cv::Vec3b>(0, 0), cv::Vec3b());
+  EXPECT_EQ(ink.at<cv::Vec3b>(479, 639), cv::Vec3b());
+  EXPECT_EQ(ink.at<cv::Vec3b>(240, 320), cv::Vec3b::all(255));
+  for (cv::Point p : corners)
+    EXPECT_EQ(ink.at<cv::Vec3b>(p), cv::Vec3b::all(255));
+}
+
 TEST(DeskCamera, InstalledHingeOpticsAndDegreesOfFreedom)
 {
   const DeskModel book(MacBookPath());
@@ -215,7 +246,7 @@ TEST(StationModule, CalibratedRawRimMatchesEveryPixelCentre)
   EXPECT_FALSE(CameraGuide::Raw(SD, bad));
 }
 
-TEST(StationModule, ForegroundClippingAndRawDestination)
+TEST(StationModule, ForegroundClippingAndRectifiedDestination)
 {
   const Scene scene(SurveyPath());
   const Lens lens{scene.stationK, PlumbBob(scene.stationD.ptr<double>())};
@@ -235,11 +266,11 @@ TEST(StationModule, ForegroundClippingAndRawDestination)
   HudDepth paint(SD);
   cv::Mat image(SD, CV_8UC3, cv::Scalar::all(45));
   const auto base = image.clone();
-  RawCameraLayer raw;
-  raw.Draw(layer, image, paint, {}, lens);
+  const Lens full{lens.k};
+  layer.DrawLive(image, {}, paint, {}, full);
   EXPECT_GT(cv::norm(image, base, cv::NORM_INF), 90.);
   EXPECT_EQ(image.at<cv::Vec3b>(10, 5), cv::Vec3b(45, 45, 45));
-  const auto apex = lens.Project(layer.cameras.front().optical.translation());
+  const auto apex = full.Project(layer.cameras.front().optical.translation());
   EXPECT_GT(
       cv::norm(image(cv::Rect(cvRound(apex.x) - 6, cvRound(apex.y) - 6, 13, 13)), cv::NORM_INF),
       70.);
@@ -311,15 +342,12 @@ TEST(CameraLayer, FredrikBlocksTheEyeWithoutChangingSurfaceOrNativeColor)
   std::ranges::fill(pixels, base);
   layer.Draw(SD, eye, lens, pixels);
   EXPECT_TRUE(std::ranges::all_of(pixels, [&](auto p) { return p == base; }));
-  const Scene scene(SurveyPath());
-  const Lens native{scene.stationK, PlumbBob(scene.stationD.ptr<double>())};
-  RawCameraLayer raw;
   cv::Mat image(SD, CV_8UC3, cv::Scalar(22, 49, 80));
   const auto original = image.clone();
-  raw.Draw(layer, image, HudDepth(SD), eye, native);
+  layer.DrawLive(image, {}, HudDepth(SD), eye, lens);
   EXPECT_EQ(cv::norm(image, original, cv::NORM_INF), 0.);
   layer.desks.poses.front() = cv::Affine3d(V(), V(2, 1, 0));
-  raw.Draw(layer, image, HudDepth(SD), eye, native);
+  layer.DrawLive(image, {}, HudDepth(SD), eye, lens);
   EXPECT_GT(cv::norm(image, original, cv::NORM_INF), 90.);
 }
 

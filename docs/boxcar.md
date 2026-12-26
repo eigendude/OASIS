@@ -561,6 +561,19 @@ Fills never become measurements. The renderer copies the original color
 at the selected pixel, including black, before drawing the track and
 other overlays. Large gaps without measurements retain the base image.
 
+### Rectified train views
+
+Station, Desk and Falcon use `image_rect_full` at the camera's display
+resolution. Full keeps the entire sensor perimeter at one scale. Any
+uncovered pixels stay black. Station and Desk join the native
+`camera_info` and `image_rect_full/camera_info` by frame and exact
+exposure. The display transforms measured corners and Desk body, face
+and hand landmarks into that grid. It rotates the optical pose by the
+native rectification matrix and projects the scene with the Full
+intrinsics and zero distortion. A missing calibration leaves the
+rectified video visible without annotations. Detectors, localization
+and control keep their original inputs.
+
 ### Station inset
 
 Station projects the wall print, rails and boxcar with its calibrated
