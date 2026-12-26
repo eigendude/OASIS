@@ -20,6 +20,9 @@ using Quad = std::array<cv::Point2d, 4>;
 // Rectified pixel centers indexed by decoded ID, in detector corner order
 using Corners = std::array<std::optional<Quad>, 10>;
 
+// WORLD pose covariance in metres and radians with positive marginal variances
+bool ValidCovariance(const cv::Matx<double, 6, 6>& covariance);
+
 // Evidence for an existing Falcon transform in one detector result
 enum class ProjectionSupport
 {

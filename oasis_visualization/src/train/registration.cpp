@@ -41,6 +41,20 @@ double Error(const cv::Affine3d& pose,
 }
 } // namespace
 
+bool ValidCovariance(const cv::Matx<double, 6, 6>& covariance)
+{
+  if (!cv::checkRange(covariance))
+    return false;
+  for (int i = 0; i < 6; ++i)
+    if (covariance(i, i) <= 0)
+      return false;
+  // Relative tolerance for roundoff in a symmetric PSD matrix
+  const double tolerance = cv::norm(covariance) * 1e-10;
+  cv::Vec<double, 6> values;
+  return cv::norm(covariance - covariance.t()) <= tolerance && cv::eigen(covariance, values) &&
+         values[5] >= -tolerance;
+}
+
 FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const cv::Affine3d& pose)
 {
   bool baseline = false;
