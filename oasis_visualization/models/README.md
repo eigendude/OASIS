@@ -432,11 +432,12 @@ the rate at 20 fps. There is no software capture fallback.
 Cinder subscribes through the H.265 image transport with VAAPI decoding.
 The CPU renderer receives BGR pixels and uses the
 [TV pose in T0](../../docs/camera-localization.md#swivel-tv) to map them
-directly into the current view. It reverses the horizontal texture axis
-on the rear face to keep text reading left to right. The panel narrows
-to a line when viewed edge-on. The screen participates in the destination depth
-test independently of the wall. It disappears after 750 ms without a
-fresh frame. A saved pose alone never supplies pixels.
+directly onto the front face. As the eye crosses the screen plane, the
+picture narrows to a line and disappears. The opaque back of the case
+remains visible from behind, even with a live video feed. The screen
+participates in the destination depth test independently of the wall.
+The picture disappears after 750 ms without a fresh frame. A saved pose
+alone never supplies pixels.
 
 The Hallway renderer loads `Vizio-M501d-A2R.glb` from package share once.
 The `VizioScreen` primitive defines the aperture and contributes no pixels.

@@ -442,10 +442,10 @@ ScreenProjection::ScreenProjection(const cv::Matx33d& k, const cv::Affine3d& pan
   for (int i = 0; i < 3; ++i)
     plane(i, 2) = panel.translation()[i];
   plane = k * plane;
-  invertible = cv::invert(plane, inverse) != 0;
-  // Local Z of the viewer is the negative depth of the centre along
-  // the front normal. Avoid a second matrix inversion for this sign.
-  rear = panel.translation().dot(panel.rotation() * cv::Vec3d(0, 0, 1)) > 0;
+  // The eye's signed distance along panel +Z determines which side we
+  // see. Treat sub-nanometre roundoff at the edge as coplanar.
+  const double eyeZ = -panel.translation().dot(panel.rotation() * cv::Vec3d(0, 0, 1));
+  frontVisible = eyeZ > 1e-9 && cv::invert(plane, inverse) != 0;
 }
 
 bool ScreenProjection::Contains(const cv::Vec3d& p)
@@ -470,7 +470,7 @@ void DrawDisplay(cv::Mat& image,
     return;
   const auto panel = fromT0 * *display.inT0;
   const ScreenProjection projection(k, panel);
-  if (!projection.invertible)
+  if (!projection.frontVisible)
     return;
   cv::Rect bounds;
   const cv::Rect frame({}, image.size());
@@ -487,9 +487,7 @@ void DrawDisplay(cv::Mat& image,
   bounds &= frame;
   if (bounds.empty())
     return;
-  // The panel's positive Z points towards the front viewer. Reverse only
-  // texture X for a rear viewer so text still reads left to right.
-  const double sx = (projection.rear ? -1. : 1.) * texture.cols / TV_WIDTH;
+  const double sx = texture.cols / TV_WIDTH;
   const double sy = texture.rows / TV_HEIGHT;
   const cv::Matx33d uv(sx, 0, (texture.cols - 1) / 2., 0, -sy, (texture.rows - 1) / 2., 0, 0, 1);
   const cv::Matx33d offset(1, 0, bounds.x, 0, 1, bounds.y, 0, 0, 1);
@@ -506,8 +504,7 @@ void DrawDisplay(cv::Mat& image,
       if (!ScreenProjection::Contains(p))
         continue;
       const auto color = src[x - bounds.x];
-      // Allow nearby returns from the case itself to lie ahead of the
-      // display when seen from behind. Preserve unrelated foreground.
+      // Allow 9 cm of depth disagreement for returns from the set itself
       constexpr double margin = .09;
       if (!orbit.empty())
       {

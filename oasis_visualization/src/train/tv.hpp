@@ -61,9 +61,8 @@ struct ScreenProjection
   static bool Contains(const cv::Vec3d& p);
 
   cv::Matx33d plane; // Active face (x, y, 1) in metres to homogeneous pixels
-  cv::Matx33d inverse; // Homogeneous pixel to panel, valid away from edge-on
-  bool invertible; // False if the eye is in the screen plane
-  bool rear; // Flip texture X on the back of the set
+  cv::Matx33d inverse; // Homogeneous pixel to panel when frontVisible
+  bool frontVisible; // Eye in front of the screen with an invertible projection
 };
 
 struct DisplayFix
