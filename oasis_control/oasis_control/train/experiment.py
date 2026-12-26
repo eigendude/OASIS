@@ -21,6 +21,7 @@ from oasis_control.measurement.electrical import MOTOR_VOLTAGE_ZERO_EPSILON as Z
 from oasis_control.measurement.electrical import bridge_count
 from oasis_control.measurement.electrical import center_mv
 from oasis_control.measurement.support import Row
+from oasis_control.train import regulation
 from oasis_control.train.programmed import programmed
 from oasis_control.train.protection import check_branch as check_branch
 
@@ -386,6 +387,39 @@ class Sequence:
     index: int = 0
     previous: float = 0.0
     issued: float = 0.0
+    # Active PWM is independent of the immutable route's entry setting
+    regulated: int | None = None
+
+    def count(self) -> int:
+        if self.regulated is not None:
+            return self.regulated
+        return int(self.plan["commands"][self.index]["pwm"])
+
+    def change(self, msg: Row, evidence: Evidence) -> float:
+        current: int = self.count()
+        requested: int = msg.get("requested", current)
+        advice: Row = msg.get("regulation", {})
+        if (
+            type(requested) is not int
+            or not regulation.MINIMUM <= requested <= regulation.MAXIMUM
+            or abs(requested - current) > regulation.SLEW
+            or current != evidence.target
+            or advice.get("pwm") != current
+            or advice.get("proposed") != requested
+        ):
+            raise ValueError("Unverified speed proposal")
+        if requested != current:
+            at: int = msg["decision_ns"]
+            if (
+                not evidence.confirmed
+                or advice.get("confirmed_ns") != evidence.confirmed
+                or at - evidence.confirmed < regulation.DWELL_NS
+                or advice.get("valid") is not True
+                or not regulation.supported(advice.get("optical", {}), at)
+            ):
+                raise ValueError("Unsupported speed change")
+            self.regulated = requested
+        return duty(requested)
 
     def renewal_window(self, event: Row | None) -> float:
         """Return the allowed send-to-write age in seconds for this command."""
@@ -436,6 +470,11 @@ class Sequence:
             return None
         # Evaluate before advancing so a transition cannot qualify as a hold
         issue_limit: float = self.issued + self.renewal_window(msg)
+        if (
+            self.plan["request"].get("drive", {}).get("speed_m_s")
+            and index == self.index == 2
+        ):
+            return self.change(msg, evidence), min(deadline, issue_limit)
         if index != self.index:
             # A program can request parking from any confirmed point.
             # Above 114 only the reviewed descending route is eligible.
@@ -451,6 +490,7 @@ class Sequence:
             ):
                 raise ValueError("Unconfirmed or out of order event")
             self.index = index
+            self.regulated = None
         return steps[index]["duty"], min(deadline, issue_limit)
 
     def proposal(
