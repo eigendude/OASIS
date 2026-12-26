@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import cruise
 from oasis_control.train.experiment import CLOCK_SHIFT
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -75,6 +76,7 @@ class Experiment:
         self.departure_rows: list[Row] = []
         self.handoff: bool = False
         self.seq: int = 0
+        self.overflow: bool = False
         self.offset: float = 0
         self.checks: list[tuple[int, tuple[float, float, float, bool]]] = []
         self.latest: dict[str, Row] = {}
@@ -86,14 +88,24 @@ class Experiment:
         digest: str = msg["digest"]
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise ValueError("Invalid plan digest")
-        path: Path = self.root / "plans" / (digest + ".json")
-        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o222:
-            raise ValueError("Need a staged read-only plan")
-        data: bytes = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError("Changed plan")
+        if "drive" in msg:
+            request: Row = cruise.itinerary(self.root, msg["drive"])
+            if cruise.digest(request) != digest:
+                raise ValueError("Cruise digest mismatch")
+            if msg["action"] == "run":
+                if not msg.get("resident") or msg.get("recording") != "operational":
+                    raise ValueError("Cruise requires resident supervision")
+                cruise.guard(self.root, msg["resident"])
+        else:
+            path: Path = self.root / "plans" / (digest + ".json")
+            data: bytes = cruise.readonly(path)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError("Changed plan")
+            request = json.loads(data)
+            if "drive" in request:
+                raise ValueError("Use resident drive admission")
         plan: Row = preview(
-            json.loads(data),
+            request,
             json.loads((self.root / "equipment.json").read_text()),
         )
         plan["digest"] = digest
@@ -202,6 +214,7 @@ class Experiment:
         self.session = sid
         self.result = {"phase": "observe", "session": sid}
         self.seq = self.stopped = self.withdrawn = 0
+        self.overflow = False
         self.offset = time.time() - now
         self.until = now + msg.get("seconds", 0)
         self.trace = Journal((path / "owner.jsonl").open("x"))
@@ -237,6 +250,13 @@ class Experiment:
                     route_deadline=now + plan["seconds"],
                     laps=[],
                     leg="origin",
+                )
+            if "drive" in plan["request"]:
+                self.result.update(
+                    drive=plan["request"]["drive"],
+                    drive_start=now,
+                    lap_count=0,
+                    speed_m_s=None,
                 )
             if plan["request"].get("operation"):
                 self.result.update(
@@ -275,6 +295,7 @@ class Experiment:
         now: int = time.time_ns()
         if (
             plan["legs"][1]["kind"] != "depart"
+            or "origin_mm" not in self.depart
             or state["estop"]
             or state["manual_owner"]
             or state["ff"] != [0, 0]
@@ -388,6 +409,16 @@ class Experiment:
                 trace.close()
             if cleanup.errors:
                 self.result.update(journal_error=repr(cleanup.errors[-1][1]))
+            elif (
+                self.result.get("drive")
+                and self.result.get("protected")
+                and not self.overflow
+                and trace.written == self.seq + 1
+            ):
+                # The writer drained the header and every numbered batch
+                self.result.update(
+                    journal_rows=self.seq, journal_bytes=trace.bytes_written
+                )
         cleanup.finish()
 
     def tick(
@@ -522,7 +553,13 @@ class Experiment:
                 if renewal:
                     if "refresh_ns" in msg:
                         raise ValueError("Obsolete circulation request")
-                    self.active.renew(msg["sent"], now)
+                    self.active.renew(
+                        msg["sent"],
+                        now,
+                        event=(
+                            msg if self.resident and self.ordinary and events else None
+                        ),
+                    )
                     if not self.ordinary:
                         self.reader = msg["reader"]
                 if full or batch["overflow"]:
@@ -539,7 +576,10 @@ class Experiment:
                     if self.resident and renewal:
                         self.result["leg"] = msg["leg"]
                         if "lap" in msg:
-                            self.result["laps"] = [*self.result["laps"], msg["lap"]]
+                            if self.result.get("drive"):
+                                cruise.record_lap(self.result, msg["lap"])
+                            else:
+                                self.result["laps"] = [*self.result["laps"], msg["lap"]]
                 elif not 0 <= now - self.reader < LEASE:
                     raise ValueError(f"Recorder age {now - self.reader} s")
                 if now - start >= DISPATCH:
@@ -570,17 +610,39 @@ class Experiment:
                 else:
                     self.evidence.fresh(time.time_ns())
                     prior: int = self.active.index
-                    if events:
+                    if self.result.get("drive") and cruise.expiring(self.result, now):
+                        self.station.check_lease(now + DISPATCH)
+                        self.end("cruise expired")
+                        self.evidence.request(0, self.stopped)
+                        command = None
+                    elif events:
                         command = self.active.event(
                             now, self.evidence, msg if renewal else {}
                         )
                     else:
                         command = self.active.proposal(now, self.evidence)
+                    drive: Row = self.result.get("drive", {})
+                    if drive and command is not None and self.active:
+                        count: int = self.active.plan["commands"][self.active.index][
+                            "pwm"
+                        ]
+                        if (
+                            count == drive["pwm"]
+                            and prior != self.active.index
+                            and drive["continuous_s"] is not None
+                        ):
+                            self.result["cruise_deadline"] = now + drive["continuous_s"]
+                        if count != drive["pwm"]:
+                            self.result.pop("cruise_deadline", None)
                     if command is None:
-                        self.end("completed")
-                        self.evidence.request(0, self.stopped)
+                        if not self.stopped:
+                            self.end("completed")
+                            self.evidence.request(0, self.stopped)
                     else:
                         value, deadline = command
+                        if "cruise_deadline" in self.result:
+                            deadline = min(deadline, self.result["cruise_deadline"])
+                        assert self.active is not None
                         p: int = self.active.plan["commands"][self.active.index]["pwm"]
                         if (
                             p
@@ -628,7 +690,14 @@ class Experiment:
                             sent: int = time.time_ns()
                             if prior != self.active.index:
                                 self.evidence.request(p, sent)
-                                if self.ordinary and self.active.index == 1:
+                                # Only a measured local start is eligible for
+                                # the stationary handoff. Never buffer a circuit
+                                # of samples or grant that exception while seeking
+                                if (
+                                    self.ordinary
+                                    and self.active.index == 1
+                                    and not (drive and msg.get("acquiring"))
+                                ):
                                     self.depart = {
                                         **msg,
                                         "policy": self.active.plan["request"]["policy"],
@@ -765,6 +834,7 @@ class Experiment:
             result=self.result.copy(),
             done=time.monotonic(),
         )
+        self.overflow |= bool(full or batch["overflow"])
         self.seq += 1
         try:
             self.trace.offer(receipt)

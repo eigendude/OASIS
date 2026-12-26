@@ -27,6 +27,7 @@ class Journal:
         self.pending: Queue[Row | None] = Queue(capacity)
         self.peak: int = 0
         self.written: int = 0
+        self.bytes_written: int = 0
         self.offered: int = 0
         self.progress: float = time.monotonic_ns() / 1e9
         self.error: BaseException | None = None
@@ -37,9 +38,13 @@ class Journal:
         try:
             try:
                 while (row := self.pending.get()) is not None:
-                    self.stream.write(
+                    # ASCII JSON plus a single LF on Station
+                    line: str = (
                         json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n"
                     )
+                    if self.stream.write(line) != len(line):
+                        raise OSError("Incomplete owner record")
+                    self.bytes_written += len(line)
                     self.written += 1
                     self.progress = time.monotonic_ns() / 1e9
                     if self.closing and self.pending.empty():

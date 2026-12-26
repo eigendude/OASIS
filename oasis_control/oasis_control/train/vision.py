@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 from oasis_control.measurement.support import Row
+from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.observations import FRAME_GAP
 
 
 # A detector must catch up at least once per installed visible stall
 # interval. An isolated delay consumes no position or crossing evidence
-STALL_NS: int = 500_000_000
+STALL_NS: int = round(PROFILE["policy"]["stall_s"] * 1e9)
 
 
 class Progress:
