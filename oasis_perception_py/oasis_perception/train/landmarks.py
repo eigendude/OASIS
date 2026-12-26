@@ -19,6 +19,7 @@ from pathlib import Path
 
 import cv2 as cv
 import numpy as np
+from oasis_perception.calibration.mount import Mount
 from oasis_perception.spatial import Placement
 from oasis_perception.spatial import Room
 from oasis_perception.spatial import Spec
@@ -213,15 +214,7 @@ def resolve(config: Spec, survey: Layout) -> Layout:
             hall[i] = survey.hallway[j]
             physical[i] = optical[i]
             if "surface" in spec:
-                plane: Placement | None = room.frame(spec["surface"])
-                if (
-                    spec.get("status") != "confirmed"
-                    or not plane
-                    or not plane.reference
-                ):
-                    raise ValueError(
-                        "Only confirmed static survey mounts may be constrained"
-                    )
+                plane: Placement = Mount.surveyed(room, spec).placement
                 physical[i] = square(
                     project_mount(from_corners(optical[i]), plane.matrix), size
                 )
