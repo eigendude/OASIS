@@ -84,12 +84,23 @@ TEST(TrainFilter, PredictionPreservesOriginalExposureToTheNanosecond)
   EXPECT_EQ(out.boxcar_observation.stamp.nanosec, 23u);
 }
 
-TEST(TrainFilter, OnlyStationCanInitializeAndCorrectAlone)
+TEST(TrainFilter, AnyCameraCanInitializeAndCorrectAlone)
 {
   Scene scene(SurveyPath());
   Tracker filter(scene.Length());
   auto obs = Observation(10, .130);
-  for (const auto mask : {0, 2, 4, 8, 9})
+  for (const auto mask : {1, 2, 4, 16, 17, 22, 23})
+  {
+    Tracker single(scene.Length());
+    auto fix = obs;
+    fix.views = mask;
+    ASSERT_TRUE(single.Correct(fix));
+    fix.time += .05;
+    ASSERT_TRUE(single.Correct(fix));
+    ASSERT_TRUE(single.At(fix.time));
+    EXPECT_EQ(single.At(fix.time)->views, mask);
+  }
+  for (const auto mask : {0, 8, 9, 32})
   {
     obs.views = mask;
     EXPECT_FALSE(filter.Correct(obs));

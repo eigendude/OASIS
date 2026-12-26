@@ -104,6 +104,21 @@ with the rear wheel at J1 in both cameras. The model's origin is the
 midpoint between the rear axle's two rail contacts. Its local +X points
 toward J2, +Y toward Station, and +Z above the rails.
 
+The [Desk webcam](macbook-camera.md) sends 1920 × 1080 HEVC to Precision
+on `/oasis/desk/image_raw/h265`. Precision forwards each serialized packet
+on `/oasis/desk/hd/image_raw/h265`. Only the relay publishes that suffix.
+The HD scaler decodes the relay, joins the native `desk/camera_info` by
+stamp and publishes the HD image and calibration for local processing.
+The 720p and SD branches share that decode.
+
+MegaPegasus uses a separate VAAPI input for Desk (source bit 16).
+A valid HD calibration and a J1 pose at the exact image stamp let Desk
+search the loop independently, including when the car is parked. A
+resolved stripe can start or renew the track. Two consistent exposures
+can confirm relocation after loss of the old position. Without
+calibration the HUD and pixel detections remain usable. The optical trace
+reports `invalid-calibration`. Station still owns its local control camera.
+
 Cinder encodes Hallway color at 1920 by 1080 on
 `/oasis/hallway/hd/image_color/h265` using hardware HEVC. Station sends
 its original 640 by 480 hardware stream on `/oasis/station/image_raw/h264`
@@ -320,17 +335,25 @@ linear Kalman filter and full joint covariance. The process model is
 constant velocity with white acceleration noise. There is no command,
 motor or feeder input. Reject ambiguous modes, gate innovations, downweight
 large residuals and require repeated evidence for relocation. Drop winding
-confidence on reacquisition. A single strong view suffices. Report camera
-projection allowances separately in evidence. Their retained influence
+confidence on reacquisition. Any one registered camera can initialize,
+maintain or reacquire a track. Station's surveyed search stays local to
+J1 ±256 mm. The close view often has a smaller conditional scale because
+of the resolved panel area. The same motion and expiry gates apply to
+all cameras. When a camera joins the recent contributors, include both
+the predicted and incoming registration variances in the gain. Carry
+that relative spread into velocity variance. Use conditional pixel
+noise for repeated updates from a recent contributor.
+
+Report projection allowances separately in evidence. Their influence
 uses a weighted sum of scales under perfect correlation. The marginal
 position includes this allowance. Search, dynamics and mounting scales are
 conditional models. Residual clock, alignment and geometry systematics
 preclude treating the bands as calibrated absolute accuracy.
 
 Direct `/oasis/boxcar/observation` uses exposure time. Source bits are 1
-for Station, 2 for Hallway color, 4 for Falcon and 8 for registered Hallway
-depth. A negative velocity variance means no measured flow. The filtered
-`/oasis/boxcar/track` is predicted to publication time. The status string
+for Station, 2 for Hallway color, 4 for Falcon, 8 for registered Hallway
+depth and 16 for Desk. A negative velocity variance means no measured flow.
+The filtered `/oasis/boxcar/track` predicts to publication time. The status string
 on `/oasis/boxcar/optical/status` gives query ns, recent (within 100 ms),
 predicted or lost, last observation ns and contributor bits. Lost suppresses
 the dynamic outputs. Inspect age even when a track is valid.
@@ -393,15 +416,15 @@ into WORLD. J78 is the closing copy of J0. To interpolate, transform the
 centers and rotate the tangents into J1, use cubic Hermite on X and Y
 and linearly interpolate Z. Adjacent joints have shared survey errors.
 
-The server orders at most 384 events by exposure and then source bit
+The server orders at most 474 events by exposure and then source bit
 within a three-second lag. Ignore duplicates and expired events. Restore
 the previous checkpoint on insertion and replay associations and flow
 eligibility through the present. A backwards clock jump clears the
 history and decoder queues. Live TF stamps must continue to increase.
 Queries are causal in exposure time and include corrections received by
 the service call. A query cannot advance the live filter. Stop predicting
-after 750 ms, at a combined position scale above 360 mm or, for Station
-alone, after 250 ms or leaving J1 ±256 mm. Use this only for visualization.
+after 750 ms or at a combined position scale above 360 mm. These are
+visualization limits. Station keeps its own local control and stop checks.
 
 Precision, Cinder and MegaPegasus query the scene from native image
 workers with a 40 ms deadline. Hallway projects three
@@ -510,9 +533,11 @@ millimeters to meters and preserves calibration frame conventions.
 
 ### Falcon panel support and transport latency
 
-The Falcon association check in `OpticalHistory::Step` requires eight
-of twelve projected columns. At least two columns must contribute from
-each half even if one half matches perfectly. A roughly half-visible
+Desk, Hallway and Falcon use the same panel checks in `OpticalHistory::Step`.
+An isolated stripe needs a score of at least 0.72 and eight of twelve
+projected columns. Weaker matches need nearby recent evidence or measured
+occupancy. Only a full match can anchor [partial panels](optical-smoothing.md).
+At least two columns must contribute from each half for a full match. A roughly half-visible
 panel can otherwise follow the motion of a different part of the car.
 The Session 2E sensitivity study compared six through ten columns on
 two development laps, three stationary windows and a Station holdout.
@@ -520,6 +545,14 @@ Nine and ten discarded useful oblique views. Keep all scored candidates
 and their support for reanalysis. This check can reject real partial
 views. It neither calibrates the measurement error nor makes the columns
 independent. The separate green-cast detector retains its nine-column test.
+
+Warm light can push both exterior samples into the yellow range. For a
+projected panel at least 36 px wide, test unclipped color differences
+when the exterior sum exceeds 1.25. In at least nine of twelve columns,
+both bands must exceed the samples above the roof and beyond both ends
+by 27 levels of min(red, green) minus blue. Require over 12 levels of
+green contrast at the stripe in those same columns. These tests identify
+a panel in the current image and leave the camera calibration unchanged.
 
 Precision uses the native H.264 parser with one decode thread and CUDA
 surfaces. The direct relay retains every compressed packet and source

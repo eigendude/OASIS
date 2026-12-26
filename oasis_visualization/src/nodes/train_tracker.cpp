@@ -112,7 +112,7 @@ public:
                 static_cast<int>(lag), bool(m_shadow));
     if (m_lag)
       m_delayed = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/lagged", 5);
-    for (size_t i = 0; i < 4; i++)
+    for (size_t i = 0; i < m_inputs.size(); i++)
       m_inputs[i] = std::make_unique<OpticalInput>(*this, m_scene, 1 << i, i == 2 ? rear : side,
                                                    i == 3 ? std::move(background) : nullptr,
                                                    m_promoted || fast, m_promoted, bool(m_shadow));
@@ -128,6 +128,13 @@ public:
     m_hallway = create_subscription<Camera>("/oasis/hallway/optical_pose", qos,
                                             [this](Camera::ConstSharedPtr c)
                                             { ObserveCamera(m_hallwayHistory, c); });
+    m_desk = create_subscription<Camera>("/oasis/desk/pose", qos,
+                                         [this](Camera::ConstSharedPtr c)
+                                         {
+                                           CheckClock(now().nanoseconds());
+                                           if (c->header.frame_id == "J1" && ValidCamera(*c))
+                                             m_inputs[4]->Pose(c);
+                                         });
     m_service = SceneService("/oasis/scene_at", false);
     if (m_lag)
       m_historical = SceneService("/oasis/scene_at_lagged", true);
@@ -202,15 +209,18 @@ private:
     return age >= -.05 && age <= 3.;
   }
 
+  bool ValidCamera(const Camera& c)
+  {
+    const auto& q = c.pose.pose.orientation;
+    const double n = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+    return Fresh(c.header) && std::isfinite(n) && std::abs(n - 1) <= .001 &&
+           cv::checkRange(Transform(c.pose).matrix) &&
+           ValidCovariance(cv::Matx<double, 6, 6>(c.pose.covariance.data()));
+  }
   void ObserveCamera(History& history, const Camera::ConstSharedPtr& c)
   {
     CheckClock(now().nanoseconds());
-    if (c->header.frame_id != "world" || !Fresh(c->header))
-      return;
-    const auto& q = c->pose.pose.orientation;
-    const double n = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
-    if (!std::isfinite(n) || std::abs(n - 1) > .001 || !cv::checkRange(Transform(c->pose).matrix) ||
-        !ValidCovariance(cv::Matx<double, 6, 6>(c->pose.covariance.data())))
+    if (c->header.frame_id != "world" || !ValidCamera(*c))
       return;
     const auto stamp = rclcpp::Time(c->header.stamp);
     auto it =
@@ -519,7 +529,7 @@ private:
   int64_t m_lag{};
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_compare, m_delayed, m_shadowTrace;
   uint64_t m_shadowSequence{};
-  std::array<std::unique_ptr<OpticalInput>, 4> m_inputs;
+  std::array<std::unique_ptr<OpticalInput>, 5> m_inputs;
   int64_t m_published{}, m_epoch{};
   uint64_t m_sequence{};
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_trace;
@@ -527,7 +537,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_diagnostics, m_status;
   rclcpp::Publisher<Estimate>::SharedPtr m_observations;
   History m_cameras, m_hallwayHistory;
-  rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway;
+  rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway, m_desk;
   rclcpp::Service<Query>::SharedPtr m_service, m_historical;
   rclcpp::Publisher<PoseStamped>::SharedPtr m_world;
   rclcpp::Publisher<Camera>::SharedPtr m_local;

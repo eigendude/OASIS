@@ -11,7 +11,6 @@
 #include "scene.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
 
 namespace OASIS::TRAIN
@@ -122,13 +121,12 @@ bool Tracker::Correct(const State& obs, TrackerTrace* trace)
   // Station searches two 128 mm straights either side of J1, one
   // straight from J0. Its close view crosses the loop seam.
   constexpr double straight = .128;
-  constexpr unsigned station = 1, hallway = 2, falcon = 4;
-  const bool direct =
-      obs.views == station && std::abs(Delta(obs.mean[0], straight, m_length)) <= 2 * straight;
-  const bool multiple = obs.views <= (station | hallway | falcon) && std::popcount(obs.views) >= 2;
-  if ((!direct && !multiple) || !std::isfinite(obs.time) || !std::isfinite(obs.mean[0]) ||
-      !std::isfinite(obs.cov(0, 0)) || obs.cov(0, 0) <= 0 ||
-      obs.cov(0, 0) > MAX_SIGMA * MAX_SIGMA ||
+  constexpr unsigned station = 1, hallway = 2, falcon = 4, desk = 16;
+  constexpr unsigned cameras = station | hallway | falcon | desk;
+  if (!obs.views || (obs.views & ~cameras) ||
+      (obs.views == station && std::abs(Delta(obs.mean[0], straight, m_length)) > 2 * straight) ||
+      !std::isfinite(obs.time) || !std::isfinite(obs.mean[0]) || !std::isfinite(obs.cov(0, 0)) ||
+      obs.cov(0, 0) <= 0 || obs.cov(0, 0) > MAX_SIGMA * MAX_SIGMA ||
       (!m_history.empty() && obs.time <= m_history.back().time))
   {
     if (trace)

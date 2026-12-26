@@ -38,6 +38,7 @@ from oasis_perception.train.panels import Panels
 from oasis_perception.train.registration import Registration
 from oasis_perception.train.registration import camera_pose
 from oasis_perception.train.station import Station
+from oasis_perception.train.timing import VIEWS
 from oasis_perception.train.timing import Consensus
 from oasis_perception.train.track import Track
 from oasis_perception.train.track import View
@@ -120,15 +121,15 @@ class TrainObserver(Node):
         )
         if self.declare_parameter("registration_only", False).value:
             return
-        independent: bool = self.declare_parameter("independent_bridge", False).value
+        independent: bool = self.declare_parameter("independent_bridge", True).value
         self.gate: Consensus = Consensus(self.track, conservative=independent)
-        self.continuity: Continuity = Continuity(self.track)
+        self.continuity: dict[str, Continuity] = {
+            name: Continuity(self.track) for name in FIXED_CAMERAS
+        }
         self.panels: Panels = Panels(self.track, self.rig)
         self.bridge: Bridge | None = Bridge(self.panels) if independent else None
         self.station: Station = Station(self.track, self.rig)
-        self.flow: dict[str, Flow] = {
-            name: Flow(self.track) for name in ("station", "hallway", "falcon")
-        }
+        self.flow: dict[str, Flow] = {name: Flow(self.track) for name in VIEWS}
         self.images: deque[Image] = deque(maxlen=8)
         self.last: int = 0
         self.hallway: dict[int, PoseWithCovarianceStamped] = {}
@@ -321,27 +322,10 @@ class TrainObserver(Node):
                     fix = self.station.locate(image, trace)
                 else:
                     fix = self.panels.locate(image, trace)
-                    history = self.gate.history.get("station")
-                    if fix and history:
-                        reference = min(history, key=lambda pair: abs(pair[0] - t))
-                        checked: int = self.get_clock().now().nanoseconds
-                        conflict: bool = self.continuity.conflicts(
-                            t, fix, reference, checked
-                        )
-                        if trace is not None:
-                            trace.update(
-                                station_reference_ns=reference[0],
-                                checked_ns=checked,
-                                station_conflict=conflict,
-                            )
-                        if conflict:
-                            if trace is not None:
-                                trace.update(raw=fix, reason="station disagreement")
-                            fix = None
-                    if fix and not self.continuity.accept(t, fix):
-                        if trace is not None:
-                            trace.update(raw=fix, reason="disconnected panel")
-                        fix = None
+                if fix and not self.continuity[name].accept(t, fix):
+                    if trace is not None:
+                        trace.update(raw=fix, reason="disconnected panel")
+                    fix = None
                 if fix is not None:
                     fix = self.refine(name, t, image, view, fix, trace)
         except (cv.error, ValueError) as error:
@@ -350,10 +334,8 @@ class TrainObserver(Node):
             if trace is not None:
                 trace["reason"] = str(error)
         self.record(name, t, fix, trace)
-        # Station has its own exposure clock. A live Falcon stream can
-        # lack a registered panel or arrive after this view has cleared.
-        if station and fix is not None:
-            self.output(frame.header, t)
+        if fix is not None:
+            self.output(frame.header, t, source=name)
 
     def refine(
         self,
@@ -488,16 +470,24 @@ class TrainObserver(Node):
         )
         if view is not None and (image.width, image.height) == (1920, 1080):
             now: int = self.get_clock().now().nanoseconds
-            auxiliary = (
-                None
-                if self.bridge
-                else (
-                    self.gate.sample("station", t, now)
-                    or self.gate.sample("hallway", t, now)
+            auxiliary = None
+            if self.bridge is None:
+                # The optional hinted detector uses the best available
+                # registration, independent of which camera supplied it.
+                auxiliary = min(
+                    (
+                        pair
+                        for name in FIXED_CAMERAS
+                        if (pair := self.gate.sample(name, t, now)) is not None
+                    ),
+                    key=lambda pair: pair[1].sigma,
+                    default=None,
                 )
-            )
             if trace is not None:
-                trace.update(seed=auxiliary, reason="panel" if auxiliary else "no seed")
+                trace.update(
+                    seed=auxiliary,
+                    reason="panel" if self.bridge or auxiliary else "no seed",
+                )
             if self.bridge is not None:
                 result: Trace = trace if trace is not None else {}
                 try:
@@ -517,7 +507,7 @@ class TrainObserver(Node):
                     if trace is not None:
                         trace["reason"] = str(error)
         self.record("falcon", t, fix, trace)
-        self.output(image.header, t, offset)
+        self.output(image.header, t, offset, source="falcon")
 
     def camera_observation(self, header: Header, optical: np.ndarray) -> None:
         world: np.ndarray = np.linalg.inv(optical)
@@ -544,14 +534,14 @@ class TrainObserver(Node):
         self.cameras.publish(obs)
 
     def output(
-        self, header: Header, t: int, offset: np.ndarray | None = None
+        self, header: Header, t: int, offset: np.ndarray | None = None, *, source: str
     ) -> Fix | None:
         trace: Trace | None = {} if self.log else None
         fix = self.gate.match(t, self.get_clock().now().nanoseconds, trace)
         if self.log and not fix:
             self.log.emit(
                 "attempt",
-                "falcon" if offset is not None else "station",
+                source,
                 t,
                 fusion=trace,
             )
@@ -576,7 +566,7 @@ class TrainObserver(Node):
         if self.log:
             self.log.emit(
                 "attempt",
-                "falcon" if offset is not None else "station",
+                source,
                 t,
                 fusion=trace,
                 emitted_ns=time_ns(),

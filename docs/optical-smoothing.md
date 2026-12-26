@@ -72,7 +72,7 @@ at clock resets, changed calibration, handling or lost trace messages.
 ### Partial Falcon panels
 
 Set `shadow_partial_panels` with a valid `shadow_background` to test
-partial Falcon support in the second history. It can run with exact
+partial color panel support in the second history. It can run with exact
 registrations alone or with `shadow_falcon`. The primary history, query
 service, controller and HUD remain on the production path.
 
@@ -80,7 +80,7 @@ An accepted full observation anchors at most 500 ms of partial support.
 A fragment needs five of twelve columns, score at least 0.64, a preceding
 observation within 300 ms and a residual within 64 mm. Add the unresolved
 fraction of the 160 mm chassis span as a uniform offset uncertainty.
-An established track also screens sudden Falcon jumps beyond both 80 mm
+All cameras screen jumps within 250 ms of a fix that exceed both 80 mm
 and 2.5 conditional standard deviations before ranking alternatives.
 The evidence reasons include `partial-panel` and `panel-jump`. Historical
 pose replacement replays these gates, including the full-support anchor.

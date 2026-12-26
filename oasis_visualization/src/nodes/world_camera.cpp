@@ -18,10 +18,14 @@
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
 #include <geometry_msgs/msg/accel_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
+#include <message_filters/subscriber.hpp>
+#include <message_filters/time_synchronizer.hpp>
 #include <oasis_msgs/msg/camera_tilt.hpp>
+#include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/float64.hpp>
@@ -36,6 +40,7 @@ using OASIS::TRAIN::StaticScene;
 using OASIS::TRAIN::SurveyPath;
 using OASIS::TRAIN::Transform;
 using Detections = apriltag_msgs::msg::AprilTagDetectionArray;
+using Info = sensor_msgs::msg::CameraInfo;
 using Image = sensor_msgs::msg::Image;
 using Gravity = geometry_msgs::msg::AccelWithCovarianceStamped;
 using Imu = sensor_msgs::msg::Imu;
@@ -50,7 +55,8 @@ public:
   {
     const auto camera = declare_parameter<std::string>("camera", "");
     m_hallway = camera == "hallway";
-    if (!m_hallway && camera != "falcon" && camera != "station")
+    m_desk = camera == "desk";
+    if (!m_hallway && !m_desk && camera != "falcon" && camera != "station")
       throw std::invalid_argument("Unknown camera survey");
     const auto prefix = "/oasis/" + camera + "/";
     m_pose = create_publisher<Stamped>(prefix + "pose", 5);
@@ -81,7 +87,7 @@ public:
               m_gravity.Add(rclcpp::Time(msg.header.stamp).nanoseconds(), {a.x, a.y, a.z},
                             cv::Matx33d(msg.linear_acceleration_covariance.data()));
             });
-      else
+      else if (!m_desk)
         m_down = create_subscription<Gravity>(
             prefix + "gravity", rclcpp::SensorDataQoS(),
             [this](const Gravity& msg)
@@ -107,9 +113,26 @@ public:
             });
       m_mapSub = create_subscription<Map>("/oasis/world/apriltags", MapQuality(),
                                           [this](Map::ConstSharedPtr msg) { m_map = msg; });
-      m_quads = create_subscription<Detections>(
-          prefix + (m_hallway ? "hd/apriltags" : "hd/apriltags_full"), rclcpp::SensorDataQoS(),
-          [this](Detections::ConstSharedPtr msg) { Detect(*msg); });
+      if (m_desk)
+      {
+        m_native.subscribe(this, prefix + "hd/apriltags", rclcpp::SensorDataQoS());
+        m_info.subscribe(this, prefix + "hd/camera_info", rclcpp::SensorDataQoS());
+        m_pair.emplace(10, m_native, m_info);
+        m_pair->registerCallback(
+            [this](const Detections::ConstSharedPtr& tags, const Info::ConstSharedPtr& info)
+            {
+              if (tags->header != info->header || info->width != 1920 || info->height != 1080 ||
+                  info->distortion_model != "plumb_bob" || info->d.size() != 5 ||
+                  !cv::checkRange(cv::Mat(info->k)) || !cv::checkRange(cv::Mat(info->d)) ||
+                  info->k[0] < 100 || info->k[4] < 100 || info->k[8] != 1)
+                return;
+              Detect(*tags, info.get());
+            });
+      }
+      else
+        m_quads = create_subscription<Detections>(
+            prefix + (m_hallway ? "hd/apriltags" : "hd/apriltags_full"), rclcpp::SensorDataQoS(),
+            [this](Detections::ConstSharedPtr msg) { Detect(*msg); });
     }
   }
 
@@ -138,10 +161,12 @@ private:
     return landmark;
   }
 
-  void Detect(const Detections& detections)
+  void Detect(const Detections& detections, const Info* native = nullptr)
   {
     if (!m_map ||
-        detections.header.frame_id != (m_hallway ? "kinect2_rgb_optical_frame" : "camera_link") ||
+        detections.header.frame_id != (m_desk      ? "desk_camera_optical_frame"
+                                       : m_hallway ? "kinect2_rgb_optical_frame"
+                                                   : "camera_link") ||
         !Ready(detections.header, m_map->header))
       return;
     try
@@ -175,9 +200,16 @@ private:
         if (p.uv.size() == 4)
           prints.push_back(std::move(p));
       }
-      // The calibrated full Falcon grid tolerates 5 px, Hallway 3 px
-      const auto& k = m_hallway ? m_scene.hallwayK : m_scene.falconK;
-      const double limit = m_hallway ? 3. : 5.;
+      // Keep the native pixel grid for Desk. Remove distortion only
+      // at observed corners and keep the corresponding focal lengths.
+      const auto k = native      ? cv::Matx33d(native->k.data())
+                     : m_hallway ? m_scene.hallwayK
+                                 : m_scene.falconK;
+      if (native)
+        for (auto& print : prints)
+          cv::undistortPoints(print.uv, print.uv, k, native->d, cv::noArray(), k);
+      // Use the existing 3 px pinhole gate and 5 px full Falcon gate
+      const double limit = m_hallway || native ? 3. : 5.;
       auto camera = Tags(prints, k, limit);
       if (!camera)
         return;
@@ -282,7 +314,10 @@ private:
 
   const Scene m_scene{SurveyPath()};
   const Query::Response m_nominal = StaticScene(m_scene);
-  bool m_hallway = false;
+  bool m_hallway = false, m_desk = false;
+  message_filters::Subscriber<Detections> m_native;
+  message_filters::Subscriber<Info> m_info;
+  std::optional<message_filters::TimeSynchronizer<Detections, Info>> m_pair;
   int64_t m_last = 0;
   Velocity m_velocity;
   TiltHistory m_gravity;
