@@ -191,7 +191,7 @@ HallwayOrbit::HallwayOrbit(const cv::Affine3d& fromJ1,
   m_center *= 1. / m_desks.size();
 }
 
-cv::Affine3d HallwayOrbit::View(double elapsed) const
+cv::Affine3d HallwayOrbit::View(double elapsed, const std::optional<OrbitFocus>& focus) const
 {
   if (elapsed <= 0 || elapsed >= DURATION)
     return m_home;
@@ -201,18 +201,39 @@ cv::Affine3d HallwayOrbit::View(double elapsed) const
   const double t = std::min(elapsed, DURATION - elapsed);
   const double travel = t < ramp ? t * t / (2 * ramp) : t - ramp / 2;
   const double angle = 2 * CV_PI * travel / (DURATION - ramp);
-  const cv::Affine3d turn(cv::Vec3d(0, 0, elapsed < DURATION / 2 ? angle : -angle));
   const auto home = m_home.inv();
-  const auto eye = m_center + turn * (home.translation() - m_center);
+  double turnAngle = elapsed < DURATION / 2 ? angle : -angle;
+  if (focus)
+  {
+    // The real Kinect is off axis. Ease the angular correction from zero
+    // to the Station bearing at mid-shot and back, with no endpoint kick.
+    const auto a = home.translation() - m_center;
+    const auto b = focus->nearTurn - m_center;
+    const double error = std::atan2(-a.cross(b)[2], -a[0] * b[0] - a[1] * b[1]);
+    turnAngle += error * (.5 - .5 * std::cos(angle));
+  }
+  const cv::Affine3d turn(cv::Vec3d(0, 0, turnAngle));
+  auto offset = turn * (home.translation() - m_center);
+  if (focus)
+  {
+    // Pull in by up to 12% on each straight at constant height. Squared
+    // sine gives zero radial speed at the apexes and the closest framing.
+    const double straight = std::sin(2 * CV_PI * elapsed / DURATION);
+    const double radius = 1. - .12 * focus->weight * straight * straight;
+    offset[0] *= radius;
+    offset[1] *= radius;
+  }
+  const auto eye = m_center + offset;
 
   // Bisect the horizontal bearings to the two outer tops. The real camera
   // is aimed off center, so holding that offset clips the nearer desk when
   // the ends exchange places. Keep the original pitch, roll and yaw trim.
   auto bearing = [&](const cv::Vec3d& position)
   {
-    // Aim inside each end by a quarter of a half-top (metres) to smooth
-    // steering at the two close passes.
-    constexpr double inset = .75 * 1.38430 / 2;
+    // Timed views aim three quarters of a half-top out from each center.
+    // Use the inner quarter for tracking so passing the far end does
+    // not whip the gaze around as the train pulls ahead. Width in metres.
+    const double inset = (focus ? .25 : .75) * 1.38430 / 2;
     const auto axis = cv::normalize(m_desks.back().translation() - m_desks.front().translation());
     const auto a = m_desks.front().translation() - axis * inset - position;
     const auto b = m_desks.back().translation() + axis * inset - position;
@@ -220,7 +241,21 @@ cv::Affine3d HallwayOrbit::View(double elapsed) const
     return std::atan2(mid[1], mid[0]);
   };
   const cv::Affine3d yaw(cv::Vec3d(0, 0, bearing(eye) - bearing(home.translation())));
-  return cv::Affine3d(yaw.rotation() * home.rotation(), eye).inv();
+  const auto base = yaw.rotation() * home.rotation();
+  if (!focus || focus->weight <= 0.)
+    return cv::Affine3d(base, eye).inv();
+
+  // Optical axes are right, down, forward. Level the horizon during lock
+  // and blend in rotation space so the wall pass has no yaw wrap.
+  const auto forward = cv::normalize(focus->target - eye);
+  const auto right = cv::normalize(forward.cross(cv::Vec3d(0, 0, 1)));
+  if (cv::norm(right) < .5)
+    return cv::Affine3d(base, eye).inv();
+  const auto down = forward.cross(right);
+  const cv::Matx33d aim(right[0], down[0], forward[0], right[1], down[1], forward[1], right[2],
+                        down[2], forward[2]);
+  const auto trim = cv::Affine3d(aim * base.t()).rvec();
+  return cv::Affine3d(cv::Affine3d(trim * focus->weight).rotation() * base, eye).inv();
 }
 
 Lens HallwayOrbit::LensAt(double elapsed) const
@@ -245,11 +280,12 @@ void HallwayOrbit::Render(cv::Mat& image,
                           const Display& display,
                           std::span<const TagCorners> tags,
                           const Bridges* bridges,
-                          const Kinect* kinect)
+                          const Kinect* kinect,
+                          const std::optional<OrbitFocus>& focus)
 {
   if (elapsed <= 0 || elapsed >= DURATION)
     return;
-  const auto view = View(elapsed);
+  const auto view = View(elapsed, focus);
   const auto lens = LensAt(elapsed);
   const auto j1 = fromJ1.inv();
   const bool showWall = (view * boardInJ1).inv().translation()[2] > 0;
@@ -390,41 +426,5 @@ void HallwayOrbit::Render(cv::Mat& image,
                             static_cast<float>((fromJ1 * m_center)[2])};
   for (const auto& person : people)
     pose.Draw(image, person);
-}
-
-void OrbitPlayback::SetHudOpen(bool open)
-{
-  if (open == m_open)
-    return;
-  m_open = open;
-  m_resume = Time::min();
-  if (!open)
-    m_start.reset();
-}
-
-void OrbitPlayback::Start(Time now)
-{
-  m_start = now;
-}
-
-std::optional<double> OrbitPlayback::Update(Time now, bool registered)
-{
-  if (m_start)
-  {
-    const double seconds = std::chrono::duration<double>(now - *m_start).count();
-    if (seconds < HallwayOrbit::DURATION)
-      return seconds;
-
-    // Hold the live view for three seconds from its first frame, even
-    // after a rendering stall. The next turn gets a new depth capture.
-    m_start.reset();
-    m_resume = now + std::chrono::seconds{3};
-  }
-  if (m_open && registered && now >= m_resume)
-  {
-    Start(now);
-    return 0.;
-  }
-  return {};
 }
 } // namespace OASIS::TRAIN

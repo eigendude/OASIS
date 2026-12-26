@@ -49,7 +49,9 @@ public:
             std::optional<double> orbitSeconds = {},
             std::span<const POSE::Person> people = {},
             const Display& display = {},
-            std::optional<double> downward = {});
+            std::optional<double> downward = {},
+            const std::optional<OrbitFocus>& focus = {});
+  const Scene& Survey() const { return m_scene; }
   bool Orbiting() const { return m_orbit.has_value(); }
 
 private:
