@@ -407,8 +407,19 @@ void DrawCornerMarker(cv::Mat& image,
     }
 }
 
+struct CornerStyle
+{
+  int maxCheckerRadius;
+  int colorPadding;
+};
+
+// At the full 8 px stroke width, Station has a 7–11 px color ring.
+// Reprojected train views keep their 8–10 px ring.
+constexpr CornerStyle stationCorners{7, 3};
+constexpr CornerStyle projectedCorners{8, 2};
+
 // Draw after projection so the quarters survive downsampling
-void DrawCornerDots(cv::Mat& image, const std::vector<cv::Point2f>& corners)
+void DrawCornerDots(cv::Mat& image, const std::vector<cv::Point2f>& corners, int maxRadius)
 {
   constexpr int count = cols - 1;
   const double across = cv::norm(corners[count - 1] - corners.front()) / (count - 1);
@@ -417,9 +428,9 @@ void DrawCornerDots(cv::Mat& image, const std::vector<cv::Point2f>& corners)
   if (spacing < 2.5)
     return;
 
-  // Use the full 8 px radius, scaled to 28% of the tighter grid spacing.
+  // Limit the radius to 28% of the tighter grid spacing.
   // Below 4 px between corners, only a 2x2 checker fits.
-  const int radius = spacing < 4 ? 1 : std::clamp(cvRound(.28 * spacing), 2, 8);
+  const int radius = spacing < 4 ? 1 : std::clamp(cvRound(.28 * spacing), 2, maxRadius);
   for (size_t i = 0; i < corners.size(); ++i)
   {
     // Follow the local row and column, using one neighbour at the edges.
@@ -447,7 +458,7 @@ void DrawHallwayCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
 }
 
 // Draw opaque strokes with a dark edge over both black and white cells.
-void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
+void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners, CornerStyle style)
 {
   constexpr int count = cols - 1;
   if (corners.size() != (rows - 1) * count)
@@ -467,9 +478,8 @@ void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
       std::abs(across.cross(corners[corners.size() - count] - corners[0])) / (span * (rows - 2));
   const int width = std::clamp(cvRound(.43 * spacing), 2, 8);
   const bool distinct = span / (count - 1) >= 14;
-  // Leave a 2 px ring around the full-size 8 px checker. Keep the smaller
-  // 1 px margin where the columns are too close for distinct markers.
-  const int radius = distinct ? width + 2 : width / 2 + 1;
+  // Keep a 1 px margin where the columns are too close for distinct markers
+  const int radius = distinct ? width + style.colorPadding : width / 2 + 1;
   for (const int pad : {2, 0})
   {
     for (size_t i = 0; i < corners.size(); ++i)
@@ -480,7 +490,7 @@ void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
       cv::circle(image, corners[i], radius + pad, color, cv::FILLED, cv::LINE_AA);
     }
   }
-  DrawCornerDots(image, corners);
+  DrawCornerDots(image, corners, style.maxCheckerRadius);
 }
 } // namespace
 
@@ -507,7 +517,7 @@ void DrawStationBoard(cv::Mat& image,
   const std::vector<cv::Point> edge = {grid.front(), grid[cols], grid.back(),
                                        grid[rows * (cols + 1)]};
   cv::polylines(image, edge, true, {208, 224, 64}, 2, cv::LINE_AA);
-  DrawTrainCorners(image, corners);
+  DrawTrainCorners(image, corners, stationCorners);
 }
 
 void DrawProjectedBoard(cv::Mat& image,
@@ -618,9 +628,9 @@ void DrawProjectedBoard(cv::Mat& image,
     for (auto& point : projected)
       point = (point + cv::Point2f(.5f, .5f)) / scale - cv::Point2f(.5f, .5f);
     if (style == BoardStyle::Hallway)
-      DrawCornerDots(roi, projected);
+      DrawCornerDots(roi, projected, projectedCorners.maxCheckerRadius);
     else
-      DrawTrainCorners(roi, projected);
+      DrawTrainCorners(roi, projected, projectedCorners);
   }
   if (!hidden.empty())
     background.copyTo(roi, hidden);

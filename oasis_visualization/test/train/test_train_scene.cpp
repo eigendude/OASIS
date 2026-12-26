@@ -1022,10 +1022,11 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
   cv::Mat base(480, 640, CV_8UC3, cv::Scalar::all(24));
   auto expected = base.clone();
   DrawSurvey(station, expected, nullptr);
+  // Leave a clear scanline between the antialiased 13 px outlines
   std::vector<cv::Point2f> corners;
   for (int y = 1; y < 7; ++y)
     for (int x = 1; x < 9; ++x)
-      corners.emplace_back(160 + 30 * x, 44 + 28 * y);
+      corners.emplace_back(160 + 30 * x, 40 + 30 * y);
   auto complete = base.clone();
   DrawSurvey(station, complete, nullptr, corners);
   auto partial = base.clone();
@@ -1034,7 +1035,7 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
   cv::drawChessboardCorners(expected, {8, 6}, corners, true);
   // The inset scales 640 pixels down to 500. All six connecting strokes
   // need a solid core with a dark edge and a miniature checkerboard corner.
-  for (int y = 72; y <= 212; y += 28)
+  for (int y = 70; y <= 220; y += 30)
   {
     const auto color = complete.at<cv::Vec3b>(y, 205);
     for (int offset = -3; offset <= 3; ++offset)
@@ -1044,24 +1045,24 @@ TEST(TrainOverlay, OnlyFullBoardAddsOpenCvMarkers)
     for (int x = 190; x <= 400; x += 30)
     {
       const cv::Point center(x, y);
-      const bool even = ((x - 190) / 30 + (y - 72) / 28) % 2 == 0;
+      const bool even = ((x - 190) / 30 + (y - 70) / 30) % 2 == 0;
       for (int dx : {-1, 1})
         for (int dy : {-1, 1})
         {
           const bool black = (dx == dy) == even;
-          for (int distance : {1, 5})
+          for (int distance : {1, 4})
             EXPECT_EQ(complete.at<cv::Vec3b>(center + distance * cv::Point(dx, dy)),
                       cv::Vec3b::all(black ? 0 : 255));
         }
-      // The 10 px color disk leaves a 2 px ring around the 8 px checker
+      // The 11 px color disk leaves a 4 px ring around the 7 px checker
       for (const auto& axis :
            {cv::Point(1, 0), cv::Point(-1, 0), cv::Point(0, 1), cv::Point(0, -1)})
-        for (int radius : {9, 10})
+        for (int radius : {8, 9, 10, 11})
           EXPECT_EQ(complete.at<cv::Vec3b>(center + radius * axis), color);
     }
   }
   // No colored return stroke through the gap between adjacent rows.
-  for (int y = 86; y < 212; y += 28)
+  for (int y = 85; y < 220; y += 30)
     EXPECT_EQ(cv::norm(complete.row(y), partial.row(y), cv::NORM_INF), 0.);
   EXPECT_GT(cv::norm(complete, partial, cv::NORM_L1),
             2.5 * cv::norm(expected, partial, cv::NORM_L1));
@@ -1080,15 +1081,15 @@ TEST(TrainOverlay, CornerQuartersTurnWithTheGrid)
   DrawSurvey(station, image, nullptr, corners);
   for (int sign : {-1, 1})
   {
-    EXPECT_EQ(image.at<cv::Vec3b>(80 + sign * 7, 200), cv::Vec3b::all(0));
-    EXPECT_EQ(image.at<cv::Vec3b>(80, 200 + sign * 7), cv::Vec3b::all(255));
-    // Only the perimeter of the 8 px disk blends with the red stroke
-    const auto edge = image.at<cv::Vec3b>(80 + sign * 8, 200);
+    EXPECT_EQ(image.at<cv::Vec3b>(80 + sign * 6, 200), cv::Vec3b::all(0));
+    EXPECT_EQ(image.at<cv::Vec3b>(80, 200 + sign * 6), cv::Vec3b::all(255));
+    // Only the perimeter of the 7 px disk blends with the red stroke
+    const auto edge = image.at<cv::Vec3b>(80 + sign * 7, 200);
     EXPECT_GT(edge[2], 0);
     EXPECT_LT(edge[2], 255);
-    for (int radius : {9, 10})
+    for (int radius : {8, 9, 10, 11})
       EXPECT_EQ(image.at<cv::Vec3b>(80 + sign * radius, 200), cv::Vec3b(32, 36, 255));
-    EXPECT_LT(cv::norm(image.at<cv::Vec3b>(80 + sign * 12, 200), cv::NORM_INF), 40);
+    EXPECT_LT(cv::norm(image.at<cv::Vec3b>(80 + sign * 13, 200), cv::NORM_INF), 40);
   }
 }
 
