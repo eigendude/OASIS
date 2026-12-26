@@ -106,6 +106,8 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
         assert settings[prefix + ".output_encoding"] == "bgr8"
     scene = next(r for r in requests if r.node_name == "train_renderer")
     assert scene.plugin_name == "oasis_visualization::ImageAnnotator"
+    falcon_timing: dict[str, Any] = {p.name: p.value for p in scene.parameters}
+    assert falcon_timing["max_pose_age_ms"].integer_value == 180
     assert "image:=image_rect_full" in scene.remap_rules
     assert "apriltags:=apriltags_full" in scene.remap_rules
     train = next(r for r in requests if r.node_name == "train_landmarker")
@@ -245,12 +247,39 @@ def test_precision_packet_relays(mode: str) -> None:
     assert list(
         settings["desk.hd.image_raw.enable_pub_plugins"].string_array_value
     ) == ["image_transport/raw", "image_transport/compressed"]
-    tags: Any = next(r for r in requests if r.node_name == "apriltag_detector_desk")
-    assert "image_rect:=desk/hd/image_raw" in tags.remap_rules
-    assert "detections:=desk/hd/apriltags" in tags.remap_rules
+    assert all(r.node_name != "apriltag_detector_desk" for r in requests)
+    (tags,) = [
+        call.kwargs
+        for call in actions.call_args_list
+        if call.kwargs.get("name") == "apriltag_detector_desk"
+    ]
+    assert tags["executable"] == "apriltag_node"
+    assert tags["namespace"] == "/oasis"
+    assert tags["additional_env"] == {"CUDA_VISIBLE_DEVICES": "-1"}
+    assert dict(tags["remappings"]) == {
+        "image_rect": "desk/hd/image_raw",
+        "camera_info": "desk/hd/camera_info",
+        "detections": "desk/hd/apriltags",
+    }
+    assert tags["parameters"][0]["pose_estimation_method"] == ""
+    assert tags["parameters"][0]["detector.decimate"] == 1.0
+    hud: Any = next(r for r in requests if r.node_name == "train_renderer_desk")
+    assert hud.node_namespace == "/oasis/desk/hd"
+    assert hud.plugin_name == "oasis_visualization::ImageAnnotator"
+    assert hud.remap_rules == ["image:=image_raw"]
+    output: dict[str, Any] = {p.name: p.value for p in hud.parameters}
+    assert output["scene_view"].string_value == "desk"
+    assert output["presentation_delay_ms"].integer_value == 110
+    assert output["confirm_new_pose"].bool_value
+    assert output["max_pose_age_ms"].integer_value == 300
+    assert (
+        "image_transport/h265"
+        in output["train_image.enable_pub_plugins"].string_array_value
+    )
+    assert "zerolatency:1" in output["train_image.h265.encoder_av_options"].string_value
     assert any(
-        p.name == "pose_estimation_method" and not p.value.string_value
-        for p in tags.parameters
+        p.name == "use_intra_process_comms" and p.value.bool_value
+        for p in hud.extra_arguments
     )
     detector: Any = next(r for r in requests if r.node_name == "pose_landmarker_desk")
     renderer: Any = next(r for r in requests if r.node_name == "pose_renderer_desk")
