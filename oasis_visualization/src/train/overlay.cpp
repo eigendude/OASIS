@@ -178,6 +178,7 @@ Overlay::Overlay(View view)
     m_desk.emplace(DeskPath());
   if (view == View::Hallway)
   {
+    m_ship.emplace(FalconPath());
     for (size_t i = 0; i < m_hallwayTags.size(); ++i)
     {
       m_hallwayTags[i].info = m_scene.prints[i];
@@ -336,11 +337,28 @@ void Overlay::Draw(cv::Mat& image,
     }
     if (desks.size() != 3)
       desks = m_orbit->Desks();
-    if (depthMm.type() != CV_16U || depthMm.size() != image.size())
-      depthMm = DepthFromViridis(image);
-    if (*orbitSeconds > 0)
-      paint.emplace(image.size());
   }
+
+  // SceneAt supplies T0 from optical for this exposure. A missed query,
+  // including a local Hallway-only fallback, never retains a ship pose.
+  std::optional<FalconView> ship;
+  if (m_ship && aligned && reply && reply->falcon_valid && reply->header.frame_id == BASE_FRAME &&
+      reply->falcon_observation.frame_id == BASE_FRAME)
+  {
+    const rclcpp::Time exposure(reply->header.stamp);
+    const auto age = exposure - rclcpp::Time(reply->falcon_observation.stamp);
+    if (exposure.seconds() == time && age.nanoseconds() >= 0 &&
+        std::chrono::nanoseconds(age.nanoseconds()) <= FALCON_TAG_AGE)
+    {
+      if (const auto pose = LOCALIZATION::ReadPose(reply->falcon.pose))
+        ship.emplace(*m_ship, *pose, Lens{m_scene.falconK});
+    }
+  }
+  const bool orbit = m_orbit && orbitSeconds.value_or(0.) > 0;
+  if ((m_orbit || ship) && (depthMm.type() != CV_16U || depthMm.size() != image.size()))
+    depthMm = DepthFromViridis(image);
+  if (orbit || ship)
+    paint.emplace(image.size());
   auto* capture = paint ? &*paint : nullptr;
 
   if (aligned)
@@ -366,8 +384,12 @@ void Overlay::Draw(cv::Mat& image,
                        Lens{k}, m_scene, hallway ? BoardStyle::Hallway : BoardStyle::Train, board,
                        depthMm, capture);
     cv::Mat bridgeMm;
-    if (!capture)
+    if (!orbit)
+    {
       bridgeMm = m_bridges.Draw(image, camera, Lens{k}, depthMm, deskInverse);
+      if (capture && !bridgeMm.empty())
+        bridgeMm.copyTo(capture->mm, bridgeMm != 0);
+    }
     m_rails.Draw(image, camera, Lens{k}, depthMm, capture, bridgeMm);
   }
 
@@ -401,7 +423,7 @@ void Overlay::Draw(cv::Mat& image,
     if (info.television && !hallway && !measured[i])
       continue;
     auto& landmark = m_landmarks[i];
-    if (!measured[i] && (capture || (!hallway && !landmark.visible)))
+    if (!measured[i] && (orbit || (!hallway && !landmark.visible)))
       continue;
     // Reproject a missing print with the optical pose at this exposure
     Quad projected{};
@@ -443,7 +465,7 @@ void Overlay::Draw(cv::Mat& image,
       landmark.visible = true;
     }
     // Keep the live filter warm without baking camera-facing ink into the wall
-    if (capture)
+    if (orbit)
       continue;
     // Use the exposure's actual ink boundary for Falcon. Filtered corners
     // can cross the printed border even during a small camera movement.
@@ -469,15 +491,19 @@ void Overlay::Draw(cv::Mat& image,
     const auto pattern = APRILTAG::PatternBounds(image.size(), draw, true);
     if (pattern.empty())
       continue;
-    cv::Mat hidden;
+    cv::Mat hidden, printMm, before;
     if (depthMm.type() == CV_16U && depthMm.size() == image.size())
     {
       if (!projectable)
         zMeters = MeasuredDepth(draw, k, info.size);
-      hidden = PrintForeground(depthMm, pattern, draw, zMeters);
+      hidden = PrintForeground(depthMm, pattern, draw, zMeters, capture ? &printMm : nullptr);
+      if (capture)
+        before = image(pattern).clone();
     }
     if (!APRILTAG::DrawPattern(image, id, draw, pattern, false, hidden))
       continue;
+    if (capture)
+      capture->Record(pattern, before, image(pattern), printMm);
     const auto label = HallwayLabelBounds(image.size(), id, pattern, {}, info.television);
     if (label.empty())
       continue;
@@ -490,6 +516,9 @@ void Overlay::Draw(cv::Mat& image,
       const double mm = 1000. * std::min({zMeters[0], zMeters[1], zMeters[2], zMeters[3]});
       const auto depth = depthMm(label);
       background.copyTo(image(label), (depth != 0) & (depth < mm - PrintMarginMm(mm)));
+      if (capture)
+        capture->Record(label, background, image(label),
+                        cv::Mat(label.size(), CV_16U, cv::Scalar(mm)));
     }
   }
   if (aligned && reply && reply->boxcar_valid)
@@ -505,18 +534,20 @@ void Overlay::Draw(cv::Mat& image,
       adjusted(1, 2) += gain * reply->track.offset_v_px;
     }
     Mesh(image, camera * Transform(reply->boxcar), Lens{adjusted}, hallway ? depthMm : cv::Mat{},
-         capture);
+         capture, orbit);
   }
-  if (capture)
+  if (orbit)
   {
     const Kinect kinect(camera, downward);
     m_orbit->Render(image, depthMm, *capture, camera, *orbitSeconds, m_scene.hallwayBoard, people,
-                    display, prints, &m_bridges, &kinect, focus);
+                    display, prints, &m_bridges, &kinect, focus, ship ? &*ship : nullptr);
   }
   else
   {
     if (hallway && aligned)
-      DrawDisplay(image, display, k, camera, depthMm);
+      DrawDisplay(image, display, k, camera, depthMm, {}, capture ? &capture->mm : nullptr);
+    if (ship)
+      ship->DrawLive(image, depthMm, *capture, camera, Lens{k});
     for (const auto& person : people)
       POSE::DrawPose(image, person);
   }
@@ -526,7 +557,8 @@ void Overlay::Mesh(cv::Mat& image,
                    const cv::Affine3d& optical,
                    const Lens& lens,
                    const cv::Mat& depthMm,
-                   HudDepth* capture)
+                   HudDepth* capture,
+                   bool orbit)
 {
   const auto origin = optical.translation();
   if (origin[2] < .15)
@@ -591,7 +623,7 @@ void Overlay::Mesh(cv::Mat& image,
   cv::Mat rim;
   if (registered)
   {
-    if (!capture)
+    if (!orbit)
     {
       // Form the live rim before clipping to avoid outlining foreground.
       // Extend the nearest depth into it without changing the body.
@@ -610,9 +642,10 @@ void Overlay::Mesh(cv::Mat& image,
       modelMm.copyTo(capture->mm(bounds), visible);
       // Only the body has a place in the 3D scene. Outline the pixels
       // that win the orbit depth test in the destination image.
-      capture->surface(bounds).setTo(HudDepth::Boxcar, visible);
+      if (orbit)
+        capture->surface(bounds).setTo(HudDepth::Boxcar, visible);
     }
-    else
+    if (!orbit)
       rim.setTo(0, hidden);
   }
   else

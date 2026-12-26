@@ -8,6 +8,7 @@
 
 #include "kinect.hpp"
 
+#include "camera_guide.hpp"
 #include "raster.hpp"
 
 #include <algorithm>
@@ -37,111 +38,10 @@ double Visibility(double z)
   return t * t * (3 - 2 * t);
 }
 
-float Depth(uint64_t pixel)
-{
-  return std::bit_cast<float>(static_cast<uint32_t>(pixel >> 32));
-}
-
-V Color(uint64_t pixel)
-{
-  return {double(pixel & 255), double((pixel >> 8) & 255), double((pixel >> 16) & 255)};
-}
-
-uint32_t Pack(cv::Vec3b bgr)
-{
-  return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
-}
-
-// The transparent viewing volume changes the tint only. Leave existing
-// occluder depths and the boxcar surface bit available to later passes.
-void Tint(uint64_t& pixel, double alpha, const V& color)
-{
-  pixel = (pixel & ~uint64_t{0xffffff}) | Pack(Color(pixel) * (1 - alpha) + color * alpha);
-}
-
 cv::Vec3f Project(const cv::Matx33d& k, const V& point)
 {
   const auto p = k * point;
   return cv::Vec3f(p[0] / p[2], p[1] / p[2], 1. / p[2]);
-}
-
-void Frustum(cv::Size size,
-             const cv::Affine3d& view,
-             const Lens& lens,
-             const V& apex,
-             const std::array<V, 4>& window,
-             std::span<uint64_t> orbit)
-{
-  // The far rectangle can already cover much of the screen when the
-  // emitter is still far off the edge. Fade the fill and edges together.
-  double visibility = 1.;
-  std::array<cv::Vec3f, 5> p;
-  cv::Rect bounds;
-  for (size_t i = 0; i < p.size(); ++i)
-  {
-    const auto q = view * (i == 4 ? apex : window[i]);
-    visibility = std::min(visibility, Visibility(q[2]));
-    if (visibility == 0.)
-      return;
-    p[i] = Project(lens.k, q);
-    bounds |= cv::Rect(cvFloor(p[i][0]) - 2, cvFloor(p[i][1]) - 2, 6, 6);
-  }
-  bounds &= cv::Rect({}, size);
-  if (bounds.empty())
-    return;
-  for (auto& v : p)
-    v -= cv::Vec3f(bounds.x, bounds.y, 0);
-
-  // Blend once through the nearest surface, including at grazing angles
-  cv::Mat faces = cv::Mat::zeros(bounds.size(), CV_32F);
-  RasterFace(faces, p.data(), 4);
-  for (int i = 0; i < 4; ++i)
-  {
-    const cv::Vec3f side[]{p[i], p[(i + 1) % 4], p[4]};
-    RasterFace(faces, side, 3);
-  }
-  const V ice(255, 211, 79);
-  auto pixel = [&](int x, int y) -> uint64_t&
-  { return orbit[(bounds.y + y) * size.width + bounds.x + x]; };
-  for (int y = 0; y < bounds.height; ++y)
-    for (int x = 0; x < bounds.width; ++x)
-      if (faces.at<float>(y, x) > Depth(pixel(x, y)))
-        Tint(pixel(x, y), .068 * visibility, ice);
-
-  // A one-pixel antialiased stroke. Interpolate inverse optical Z along
-  // the major screen axis to depth-test each sample against the room.
-  auto edge = [&](cv::Vec3f a, cv::Vec3f b, double opacity)
-  {
-    const bool steep = std::abs(b[1] - a[1]) > std::abs(b[0] - a[0]);
-    if (steep)
-    {
-      std::swap(a[0], a[1]);
-      std::swap(b[0], b[1]);
-    }
-    if (b[0] < a[0])
-      std::swap(a, b);
-    if (b[0] - a[0] < .5f)
-      return;
-    const auto step = (b - a) / (b[0] - a[0]);
-    const int last = std::min(steep ? bounds.height : bounds.width, cvRound(b[0]) + 1);
-    for (int u = std::max(0, cvRound(a[0])); u < last; ++u)
-    {
-      const auto q = a + step * (u - a[0]);
-      for (int v = cvFloor(q[1]); v <= cvFloor(q[1]) + 1; ++v)
-      {
-        if (v < 0 || v >= (steep ? bounds.width : bounds.height))
-          continue;
-        auto& dst = steep ? pixel(v, u) : pixel(u, v);
-        if (q[2] > Depth(dst))
-          Tint(dst, visibility * opacity * (1. - std::abs(q[1] - v)), ice);
-      }
-    }
-  };
-  for (int i = 0; i < 4; ++i)
-  {
-    edge(p[i], p[4], .64);
-    edge(p[i], p[(i + 1) % 4], .92);
-  }
 }
 
 // Front glass in optical metres. Keep the luminous Xbox cutout readable
@@ -252,14 +152,7 @@ V Kinect::Infrared() const
 
 std::array<V, 4> Kinect::Window(cv::Size size, const Lens& rgb) const
 {
-  const auto rays = rgb.k.inv();
-  std::array<V, 4> window;
-  for (size_t i = 0; i < window.size(); ++i)
-  {
-    const V pixel(i == 1 || i == 2 ? size.width - 1 : 0, i >= 2 ? size.height - 1 : 0, 1);
-    window[i] = m_head * (rays * pixel * RANGE);
-  }
-  return window;
+  return CameraGuide(m_head, size, rgb).window;
 }
 
 void Kinect::Draw(cv::Size size,
@@ -269,7 +162,12 @@ void Kinect::Draw(cv::Size size,
                   std::span<uint64_t> orbit) const
 {
   const cv::Affine3d frames[]{view * m_head, view * m_stand};
-  Frustum(size, view, lens, m_head.translation(), Window(size, rgb), orbit);
+  const CameraGuide guide(m_head, size, rgb);
+  // Retain the Kinect's independent fade as the orbit leaves home
+  double fade = Visibility(frames[0].translation()[2]);
+  for (const auto& corner : guide.window)
+    fade = std::min(fade, Visibility((view * corner)[2]));
+  guide.Draw(size, view, lens, orbit, {255, 211, 79}, fade);
 
   // Supersample just the projected fixture, usually about 40 by 12 px.
   // Keep a local face ID to shade the glass and grille in model space.

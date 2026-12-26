@@ -10,6 +10,7 @@
 
 #include "bridges.hpp"
 #include "depth_mesh.hpp"
+#include "falcon_model.hpp"
 #include "hallway_tags.hpp"
 #include "kinect.hpp"
 #include "orbit_playback.hpp"
@@ -58,7 +59,8 @@ public:
               std::span<const TagCorners> tags = {},
               const Bridges* bridges = nullptr,
               const Kinect* kinect = nullptr,
-              const std::optional<OrbitFocus>& focus = {});
+              const std::optional<OrbitFocus>& focus = {},
+              const FalconView* falcon = nullptr);
 
 private:
   cv::Affine3d m_home;

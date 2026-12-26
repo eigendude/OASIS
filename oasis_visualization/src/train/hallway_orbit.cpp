@@ -281,7 +281,8 @@ void HallwayOrbit::Render(cv::Mat& image,
                           std::span<const TagCorners> tags,
                           const Bridges* bridges,
                           const Kinect* kinect,
-                          const std::optional<OrbitFocus>& focus)
+                          const std::optional<OrbitFocus>& focus,
+                          const FalconView* falcon)
 {
   if (elapsed <= 0 || elapsed >= DURATION)
     return;
@@ -389,8 +390,12 @@ void HallwayOrbit::Render(cv::Mat& image,
   if (bridges)
     bridges->Draw(image, view, lens, {}, {}, m_nearest);
   DrawDisplay(image, display, lens.k, view, {}, m_nearest);
+  if (falcon)
+    falcon->hull.Draw(image.size(), view * falcon->inT0, lens, m_nearest);
   if (kinect)
     kinect->Draw(image.size(), view, lens, m_lens, m_nearest);
+  if (falcon)
+    falcon->DrawGuide(image.size(), view, lens, m_nearest);
 
   // Finish all reads of the live image before replacing its pixels
   std::vector<cv::Rect> carRows(image.rows);
