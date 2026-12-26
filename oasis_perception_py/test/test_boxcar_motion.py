@@ -166,3 +166,23 @@ def test_reordered_and_discontinuous_flow() -> None:
     assert tracker.sample(166_000_000, pixels)["flow_from_ns"] == 100_000_000
     late = tracker.sample(366_000_000, pixels)
     assert late["flow_from_ns"] == 0 and late["flow_px"] is None
+
+
+def test_top_border_resolves_absolute_rows_after_translation() -> None:
+    camera, board = calibration()
+    top = np.roll(board, 36, axis=1)
+    top[278:] = 80
+    reference = SideView.calibrate(camera, np.roll(board, 36, axis=1))
+    current = SideView.calibrate(camera, top, top_border=True)
+    assert current.horizontal_mm(440) == pytest.approx(
+        reference.horizontal_mm(440), abs=1
+    )
+    with pytest.raises(ValueError):
+        SideView.calibrate(camera, top, top_border=True, tilted_from=reference)
+    # Obscure the paper over one white square. With two rows missing
+    # from the top this column would instead contain a black square.
+    top[140:152, 269:294] = 0
+    with pytest.raises(ValueError):
+        SideView.calibrate(camera, top, top_border=True)
+    with pytest.raises(ValueError):
+        SideView.calibrate(camera, 255 - top, top_border=True)

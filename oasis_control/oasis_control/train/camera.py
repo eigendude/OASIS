@@ -169,6 +169,17 @@ class Camera:
             current = full
             self.view = reference.registered(current)
             self._check_strip()
+        elif rows == 4 and reg.get("top_border") is True:
+            # A separately pinned partial print with an observed origin.
+            # Fit once at startup. Never adapt the scoring map in motion.
+            current = SideView.calibrate(
+                self.info,
+                cv2.imread(str(root / "tilted.jpg")),
+                face_mm,
+                top_border=True,
+            )
+            self.view = reference.registered(current)
+            self._check_strip()
         elif rows == 4:
             current = SideView.calibrate(
                 self.info,
