@@ -22,6 +22,8 @@ using V = cv::Vec3d;
 // occluder depths and the boxcar surface bit available to later passes.
 void Tint(uint64_t& pixel, double alpha, const V& color)
 {
+  if (pixel & KEEP_INK)
+    return;
   pixel = (pixel & ~uint64_t{0xffffff}) | Pack(Color(pixel) * (1 - alpha) + color * alpha);
 }
 
@@ -30,12 +32,114 @@ void Tint(uint64_t& pixel, double alpha, const V& color)
 CameraGuide::CameraGuide(cv::Size grid, const cv::Matx33d& rectified)
   : m_grid(grid), m_rectified(rectified)
 {
+  for (int row = 0; row < ROWS - 1; ++row)
+    for (int col = 0; col < COLS - 1; ++col)
+    {
+      const int i = row * COLS + col;
+      m_faces.emplace_back(i, i + 1, i + COLS);
+      m_faces.emplace_back(i + 1, i + COLS + 1, i + COLS);
+    }
+  m_corners = {0, COLS - 1, ROWS * COLS - 1, (ROWS - 1) * COLS};
+  const int stride[]{1, COLS, -1, -COLS};
+  for (int edge = 0; edge < 4; ++edge)
+    for (int i = m_corners[edge]; i != m_corners[(edge + 1) % 4]; i += stride[edge])
+      m_rim.push_back(i);
   // Rectified pinhole until the first native CameraInfo arrives
   SetDistortion(PlumbBob{});
 }
 
+std::optional<CameraGuide> CameraGuide::Raw(cv::Size grid, const Lens& native)
+{
+  const auto& k = native.k;
+  if (grid.width < 2 || grid.height < 2 || !cv::checkRange(k) || !cv::checkRange(native.d) ||
+      k(0, 0) <= 0 || k(1, 1) <= 0 || k(0, 2) <= 0 || k(0, 2) >= grid.width - 1 || k(1, 2) <= 0 ||
+      k(1, 2) >= grid.height - 1)
+    return {};
+  const double right = grid.width - 1, bottom = grid.height - 1;
+  const cv::Point2d corners[]{{0, 0}, {right, 0}, {right, bottom}, {0, bottom}};
+  // At most 20 raw Station pixels per interval. The next edge owns the
+  // final corner, so the clockwise loop has exactly 128 distinct samples.
+  constexpr int steps = 32;
+  constexpr int count = 4 * steps;
+  std::vector<cv::Point2d> pixels;
+  for (int edge = 0; edge < 4; ++edge)
+    for (int i = 0; i < steps; ++i)
+      pixels.push_back(corners[edge] +
+                       (corners[(edge + 1) % 4] - corners[edge]) * (double(i) / steps));
+
+  // Invert the raw plumb-bob mapping to the 0.05 px reprojection budget.
+  // Stop once normalized iteration reaches double precision or 40 steps.
+  std::vector<cv::Point2d> rays;
+  cv::undistortPoints(pixels, rays, k, native.d, cv::noArray(), cv::noArray(),
+                      {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 40, 1e-13});
+  CameraGuide guide;
+  guide.m_points.emplace_back(0., 0., RANGE);
+  const Lens normalized{cv::Matx33d::eye(), native.d};
+  // Subdivide the principal-ray fan to resolve interior curvature. Keep
+  // both the optical centre sample and the entire raw rim at 0.50 m Z.
+  constexpr int rings = 4;
+  for (int ring = 1; ring <= rings; ++ring)
+  {
+    const double t = double(ring) / rings;
+    const int start = int(guide.m_points.size());
+    for (int i = 0; i < count; ++i)
+    {
+      const auto& p = rays[i];
+      const V ray(p.x, p.y, 1.);
+      if (!(cv::norm(native.Project(ray) - pixels[i]) < .05))
+        return {};
+      // Remove the linear trend from the axis to the calibrated perimeter.
+      // Only nonlinear radial magnification bends the intermediate rings.
+      auto scale = [&](const cv::Point2d& q)
+      { return q.dot(normalized.Project({q.x, q.y, 1.})) / q.dot(q); };
+      const double z = ring == rings ? RANGE : RANGE * scale(t * p) / std::lerp(1., scale(p), t);
+      if (!(z > 0.) || !std::isfinite(z))
+        return {};
+      guide.m_points.emplace_back(t * p.x * z, t * p.y * z, z);
+      const int a = start + i, b = start + (i + 1) % count;
+      if (ring == 1)
+        guide.m_faces.emplace_back(0, a, b);
+      else
+      {
+        guide.m_faces.emplace_back(a - count, a, b);
+        guide.m_faces.emplace_back(a - count, b, b - count);
+      }
+      if (ring == rings)
+      {
+        guide.m_rim.push_back(a);
+        if (i % steps == 0)
+          guide.m_corners[i / steps] = a;
+      }
+    }
+  }
+  guide.UpdateBounds();
+  return guide;
+}
+
+void CameraGuide::UpdateBounds()
+{
+  // An undistorted border can extend past every corner. Enclose every
+  // normalized sample at the maximum depth before clipping the cone.
+  V low{}, high{};
+  for (const auto& p : m_points)
+  {
+    high[2] = std::max(high[2], p[2]);
+    for (int i : {0, 1})
+    {
+      low[i] = std::min(low[i], p[i] / p[2]);
+      high[i] = std::max(high[i], p[i] / p[2]);
+    }
+  }
+  int i = 0;
+  for (double x : {low[0], high[0]})
+    for (double y : {low[1], high[1]})
+      m_bounds[i++] = V(x, y, 1.) * high[2];
+}
+
 bool CameraGuide::SetDistortion(const GuideDistortion& distortion)
 {
+  if (m_grid.empty())
+    return false;
   if (m_distortion == distortion)
     return true;
 
@@ -47,7 +151,7 @@ bool CameraGuide::SetDistortion(const GuideDistortion& distortion)
     return (i - mid) * (i < mid ? centre : pixels - 1 - centre) / mid;
   };
   std::vector<cv::Point2d> rays;
-  rays.reserve(m_points.size());
+  rays.reserve(ROWS * COLS);
   for (int row = 0; row < ROWS; ++row)
     for (int col = 0; col < COLS; ++col)
       rays.emplace_back(offset(col, COLS, m_rectified(0, 2), m_grid.width) / m_rectified(0, 0),
@@ -69,8 +173,7 @@ bool CameraGuide::SetDistortion(const GuideDistortion& distortion)
   // A lens map specifies angle, not distance. Choose the Z whose transverse
   // coordinates best fit the native projection while preserving direction.
   // This is radial magnification, with a unit limit at the optical axis.
-  decltype(m_points) points;
-  double farthest = 0.;
+  std::vector<V> points(rays.size());
   for (size_t i = 0; i < rays.size(); ++i)
   {
     const auto& p = rays[i];
@@ -80,18 +183,10 @@ bool CameraGuide::SetDistortion(const GuideDistortion& distortion)
     if (!(z > 0.) || !std::isfinite(z))
       return false;
     points[i] = V(p.x, p.y, 1.) * z;
-    farthest = std::max(farthest, z);
   }
-  m_points = points;
+  m_points = std::move(points);
   m_distortion = distortion;
-  m_bounds = {};
-  int i = 0;
-  for (int row : {0, ROWS - 1})
-    for (int col : {0, COLS - 1})
-    {
-      const auto& p = Point(col, row);
-      m_bounds[i++] = p * (farthest / p[2]);
-    }
+  UpdateBounds();
   return true;
 }
 
@@ -128,7 +223,7 @@ void CameraGuide::Draw(cv::Size size,
   k(1, 2) -= bounds.y;
   const auto rotation = k * camera.rotation();
   const auto apex = k * camera.translation();
-  std::array<cv::Vec3f, ROWS * COLS> p;
+  std::vector<cv::Vec3f> p(m_points.size());
   for (size_t i = 0; i < p.size(); ++i)
     p[i] = rotation * m_points[i] + apex;
 
@@ -142,30 +237,18 @@ void CameraGuide::Draw(cv::Size size,
     if (count >= 3)
       RasterFace(faces, projected, count);
   };
-  for (int row = 0; row < ROWS - 1; ++row)
-    for (int col = 0; col < COLS - 1; ++col)
-    {
-      const int i = row * COLS + col;
-      fill(p[i], p[i + 1], p[i + COLS]);
-      fill(p[i + 1], p[i + COLS + 1], p[i + COLS]);
-    }
+  for (const auto& f : m_faces)
+    fill(p[f[0]], p[f[1]], p[f[2]]);
 
-  // Close each planar side against the exact same rim as the cap.
-  // Stroke only the perimeter and the four original corner rays.
+  // Side faces and the cap share a single clockwise rim
   auto rim = [&](auto segment)
   {
-    for (int row : {0, ROWS - 1})
-      for (int col = 0; col < COLS - 1; ++col)
-      {
-        const int i = row * COLS + col;
-        segment(p[i], p[i + 1]);
-      }
-    for (int col : {0, COLS - 1})
-      for (int row = 0; row < ROWS - 1; ++row)
-      {
-        const int i = row * COLS + col;
-        segment(p[i], p[i + COLS]);
-      }
+    int last = m_rim.back();
+    for (int i : m_rim)
+    {
+      segment(p[last], p[i]);
+      last = i;
+    }
   };
   rim([&](auto a, auto b) { fill(a, b, apex); });
   auto pixel = [&](int x, int y) -> uint64_t&
@@ -219,9 +302,8 @@ void CameraGuide::Draw(cv::Size size,
       }
     }
   };
-  for (int row : {0, ROWS - 1})
-    for (int col : {0, COLS - 1})
-      edge(p[row * COLS + col], apex, .64);
+  for (int i : m_corners)
+    edge(p[i], apex, .64);
   rim([&](auto a, auto b) { edge(a, b, .92); });
 }
 

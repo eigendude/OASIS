@@ -148,6 +148,25 @@ V Kinect::Infrared() const
   return m_head * IR;
 }
 
+cv::Rect Kinect::Bounds(cv::Size size, const cv::Affine3d& view, const Lens& lens) const
+{
+  cv::Rect result = m_rgb.Bounds(size, view * m_head, lens);
+  for (const auto& box : BLOCKS)
+  {
+    const auto camera = view * (box.part == Bar ? m_head : m_stand);
+    std::array<cv::Vec3f, 8> corners;
+    for (int i = 0; i < 8; ++i)
+    {
+      V point = box.center;
+      for (int j = 0; j < 3; ++j)
+        point[j] += (i & (1 << j)) ? box.half[j] : -box.half[j];
+      corners[i] = lens.k * (camera * point);
+    }
+    result |= ProjectedBounds(size, corners);
+  }
+  return result;
+}
+
 void Kinect::Draw(cv::Size size,
                   const cv::Affine3d& view,
                   const Lens& lens,

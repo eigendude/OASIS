@@ -11,6 +11,7 @@
 #include "ros/guide_calibration.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
+#include "train/desk_camera.hpp"
 #include "train/overlay.hpp"
 #include "train/registration.hpp"
 
@@ -103,6 +104,8 @@ protected:
                       : m_station ? View::Station
                       : m_hallway ? View::Hallway
                                   : View::Falcon);
+      if (!m_scene->AssetWarnings().empty())
+        RCLCPP_WARN(get_logger(), "%s", m_scene->AssetWarnings().c_str());
       m_query = create_client<Query>("/oasis/scene_at");
       if (m_station)
         m_gridMap = create_subscription<Camera>(
@@ -116,9 +119,8 @@ protected:
               // Never project a buffered fix against a replacement landmark
               m_cameras.clear();
             });
-      if (m_hallway)
+      if (!m_deskView)
       {
-        declare_parameter<bool>("follow_boxcar", true);
         m_tagMap = create_subscription<OASIS::LOCALIZATION::Map>(
             "/oasis/world/apriltags", OASIS::LOCALIZATION::MapQuality(),
             [this](const OASIS::LOCALIZATION::Map& msg)
@@ -130,9 +132,21 @@ protected:
                 return;
               }
               std::lock_guard lock(m_mutex);
-              m_pendingTags = *poses;
+              if (msg.header.stamp != m_tagRevision)
+                m_lidPoses.Reset(CaptureTime(msg.header.stamp));
+              if (m_hallway)
+                m_pendingTags = *poses;
               m_tagRevision = msg.header.stamp;
             });
+      }
+      if (m_hallway)
+      {
+        declare_parameter<bool>("follow_boxcar", true);
+        const auto qos = rclcpp::SensorDataQoS();
+        m_eye = create_publisher<ViewPose>("~/view/pose", qos);
+        m_eyeInfo = create_publisher<Info>("~/view/camera_info", qos);
+        m_panel = create_publisher<ViewPose>("~/view/desk_pose", qos);
+        m_ship = create_publisher<ViewPose>("~/view/falcon_pose", qos);
         m_tv = create_subscription<geometry_msgs::msg::PoseStamped>(
             "/oasis/world/tv", OASIS::LOCALIZATION::MapQuality(),
             [this](const geometry_msgs::msg::PoseStamped& msg)
@@ -244,6 +258,47 @@ private:
   using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
   using Image = sensor_msgs::msg::Image;
   using Info = sensor_msgs::msg::CameraInfo;
+  using ViewPose = geometry_msgs::msg::PoseStamped;
+  using ViewPublisher = rclcpp::Publisher<ViewPose>::SharedPtr;
+
+  // Display diagnostics only. Match the annotated exposure, including
+  // virtual motion, without publishing a physical camera or TF update.
+  void PublishView(const Image& image,
+                   const Query::Response* scene,
+                   const std::optional<OASIS::TRAIN::DeskHistory::Sample>& desk)
+  {
+    const auto& view = m_scene->Projection();
+    if (!view)
+      return;
+    auto publish = [&](const ViewPublisher& publisher, const cv::Affine3d& pose)
+    {
+      ViewPose msg;
+      msg.header.stamp = image.header.stamp;
+      msg.header.frame_id = OASIS::TRAIN::BASE_FRAME;
+      msg.pose = OASIS::TRAIN::Distribution(pose, cv::Matx33d::zeros(), 0.).pose;
+      publisher->publish(msg);
+    };
+    if (m_eye->get_subscription_count())
+      publish(m_eye, view->fromT0.inv());
+    if (desk && m_panel->get_subscription_count())
+      publish(m_panel, desk->optical);
+    if (scene && scene->falcon_valid && m_ship->get_subscription_count())
+      if (auto pose = OASIS::LOCALIZATION::ReadPose(scene->falcon.pose))
+        publish(m_ship, *pose);
+    if (m_eyeInfo->get_subscription_count())
+    {
+      Info info;
+      info.header.stamp = image.header.stamp;
+      info.header.frame_id = m_scene->Orbiting() ? "hallway_orbit_optical" : "hallway_view_optical";
+      info.width = image.width;
+      info.height = image.height;
+      info.r[0] = info.r[4] = info.r[8] = 1.;
+      for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+          info.k[3 * row + col] = info.p[4 * row + col] = view->lens.k(row, col);
+      m_eyeInfo->publish(info);
+    }
+  }
   using Camera = OASIS::LOCALIZATION::Stamped;
   using Combined = oasis_msgs::msg::CombinedPoseArray;
   using Poses = oasis_msgs::msg::PoseLandmarksArray;
@@ -290,6 +345,8 @@ private:
         m_tags.reset();
         m_camera.reset();
         m_info.reset();
+        m_lidPose.reset();
+        m_lidInfo.reset();
         m_rgbInfo.reset();
         m_falconInfo.reset();
         m_deskCar.reset();
@@ -305,6 +362,9 @@ private:
         m_detections.clear();
         m_cameras.clear();
         m_calibrations.clear();
+        m_lidPoses.Reset();
+        m_lastImage = {};
+        m_lidCalibrations.clear();
         m_rgbCalibrations.clear();
         m_falconCalibrations.clear();
         m_deskCars.clear();
@@ -319,7 +379,7 @@ private:
     else if (!m_images)
     {
       const auto qos = rclcpp::QoS(1).best_effort();
-      if (m_hallway)
+      if (m_scene)
       {
         auto subscribe = [this, &qos](const char* topic, auto& history)
         {
@@ -333,7 +393,29 @@ private:
                                            });
         };
         m_rgbInfo = subscribe("/oasis/hallway/hd/camera_info", m_rgbCalibrations);
-        m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations);
+        if (!m_falcon)
+          m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations);
+        if (!m_deskView)
+        {
+          m_lidInfo = subscribe("/oasis/desk/hd/camera_info", m_lidCalibrations);
+          m_lidPose = create_subscription<Camera>(
+              "/oasis/desk/pose", rclcpp::SensorDataQoS(),
+              [this](Camera::ConstSharedPtr pose)
+              {
+                if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME ||
+                    !OASIS::TRAIN::ValidCovariance(
+                        cv::Matx<double, 6, 6>(pose->pose.covariance.data())))
+                  return;
+                if (auto optical = OASIS::LOCALIZATION::ReadPose(pose->pose.pose))
+                {
+                  std::lock_guard lock(m_mutex);
+                  m_lidPoses.Add(CaptureTime(pose->header.stamp), *optical);
+                }
+              });
+        }
+      }
+      if (m_hallway)
+      {
         m_tilt = create_subscription<Tilt>("/oasis/hallway/tilt", rclcpp::QoS(4).best_effort(),
                                            [this](Tilt::ConstSharedPtr tilt)
                                            {
@@ -711,7 +793,8 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Camera::ConstSharedPtr camera;
-      Info::ConstSharedPtr info, rgbInfo, falconInfo;
+      Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo;
+      std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose;
       Board::ConstSharedPtr board;
       std::optional<cv::Affine3d> boardInT0;
       Image::ConstSharedPtr depth, color;
@@ -797,7 +880,7 @@ private:
             }
           }
         }
-        if (m_hallway)
+        if (m_scene)
         {
           // Apply calibration revisions only after their source stamp.
           // Static lens geometry persists between camera packets.
@@ -806,6 +889,25 @@ private:
           rgbInfo = Closest(m_rgbCalibrations, exposure, MAX_HALLWAY_POSE_AGE, 0ms);
           exposure.frame_id = "camera_link";
           falconInfo = Closest(m_falconCalibrations, exposure, OASIS::TRAIN::FALCON_TAG_AGE, 0ms);
+          const auto now = CaptureTime(image->header.stamp);
+          // Reset after a new clock epoch, tolerating ordinary reordering
+          if (now + OASIS::TRAIN::FALCON_TAG_AGE < m_lastImage)
+          {
+            m_lidPoses.Reset();
+            m_lidCalibrations.clear();
+          }
+          m_lastImage = now;
+          lidPose = m_lidPoses.At(now);
+          if (lidPose)
+            for (const auto& cal : m_lidCalibrations)
+              if (CaptureTime(cal->header.stamp) == lidPose->source)
+              {
+                lidInfo = cal;
+                break;
+              }
+        }
+        if (m_hallway)
+        {
           depth = Closest(m_ranges, image->header, 0ms);
           color = Closest(m_colors, image->header, MAX_COLOR_LEAD);
           // Keep at most three 15 Hz frames of pose support, never future
@@ -848,6 +950,21 @@ private:
             for (const auto& person : overlay->people)
               OASIS::POSE::DrawPose(pixels, person);
         };
+        if (m_scene)
+        {
+          using View = OASIS::TRAIN::Overlay::View;
+          auto updateGuide = [this](View camera, const Info::ConstSharedPtr& calibration)
+          {
+            if (calibration)
+              if (const auto d = OASIS::TRAIN::ReadGuideDistortion(*calibration))
+                m_scene->SetGuideDistortion(camera, *d);
+          };
+          updateGuide(View::Hallway, rgbInfo);
+          updateGuide(View::Falcon, falconInfo);
+          const auto lens = lidInfo ? OASIS::TRAIN::ReadDeskLens(*lidInfo) : std::nullopt;
+          m_scene->SetDeskCamera(lidPose ? std::optional(lidPose->optical) : std::nullopt,
+                                 lens.value_or(OASIS::TRAIN::Lens{}));
+        }
         if (!m_scene || m_station)
           drawPeople();
         if (m_deskView)
@@ -866,15 +983,6 @@ private:
         }
         else if (m_scene)
         {
-          using View = OASIS::TRAIN::Overlay::View;
-          auto updateGuide = [this](View camera, const Info::ConstSharedPtr& calibration)
-          {
-            if (calibration)
-              if (const auto d = OASIS::TRAIN::ReadGuideDistortion(*calibration))
-                m_scene->SetGuideDistortion(camera, *d);
-          };
-          updateGuide(View::Hallway, rgbInfo);
-          updateGuide(View::Falcon, falconInfo);
           if (mappedTags)
             m_scene->SetHallwayTags(*mappedTags);
           auto scene = SampleScene(image->header);
@@ -937,6 +1045,8 @@ private:
                         overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
                                              : std::span<const OASIS::POSE::Person>{},
                         display, downward, focus);
+          if (m_hallway)
+            PublishView(*image, scene.get(), lidPose);
         }
         if (tags && (!m_scene || m_deskView))
         {
@@ -983,6 +1093,8 @@ private:
     }
   }
 
+  ViewPublisher m_eye, m_panel, m_ship;
+  rclcpp::Publisher<Info>::SharedPtr m_eyeInfo;
   std::optional<OASIS::TRAIN::Overlay> m_scene;
   rclcpp::Service<Trigger>::SharedPtr m_turn;
   OASIS::TRAIN::OrbitPlayback m_playback;
@@ -1000,7 +1112,11 @@ private:
   bool m_deskView{false};
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
-  rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo;
+  rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo, m_lidInfo;
+  rclcpp::Subscription<Camera>::SharedPtr m_lidPose;
+  OASIS::TRAIN::DeskHistory m_lidPoses;
+  std::chrono::nanoseconds m_lastImage{};
+  std::deque<Info::ConstSharedPtr> m_lidCalibrations;
   std::deque<Info::ConstSharedPtr> m_rgbCalibrations, m_falconCalibrations;
   rclcpp::Subscription<Camera>::SharedPtr m_deskCar;
   std::deque<Camera::ConstSharedPtr> m_cameras, m_deskCars;

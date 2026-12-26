@@ -62,8 +62,12 @@ public:
     Desk
   };
   explicit Overlay(View view);
-  // Native colour calibration for the two Hallway guides only
+  // Physical lens updates are independent of the viewing camera
   void SetGuideDistortion(View camera, const GuideDistortion& distortion);
+  // Replace or clear the current exposure's independent Desk observation
+  void SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens);
+  CameraLayer Cameras(const Query::Response* reply, double time) const;
+  const std::string& AssetWarnings() const { return m_assetWarnings; }
   // Replace the surveyed Hallway print poses with one retained T0 revision
   void SetHallwayTags(const LOCALIZATION::TagPoses& poses);
   // Station uses the same exposure for the print and all T0 geometry
@@ -91,6 +95,7 @@ public:
             std::optional<double> downward = {},
             const std::optional<OrbitFocus>& focus = {});
   const Scene& Survey() const { return m_scene; }
+  const std::optional<HudView>& Projection() const { return m_projection; }
   bool Orbiting() const { return m_orbit.has_value(); }
 
 private:
@@ -111,13 +116,21 @@ private:
   std::optional<cv::Affine3d> m_falcon;
   // Source time of the last agreeing pair for that exact transform
   std::optional<std::chrono::nanoseconds> m_verifiedAt;
+  std::optional<HudView> m_projection;
   Scene m_scene;
   Rails m_rails;
   Bridges m_bridges;
   View m_view;
   std::optional<DepthMesh> m_desk;
   std::optional<FalconModel> m_ship;
-  std::optional<CameraGuide> m_rgbGuide, m_falconGuide;
+  std::optional<StationModel> m_module;
+  std::optional<DeskModel> m_laptop;
+  CameraGuide m_rgbGuide, m_falconGuide;
+  std::optional<CameraGuide> m_stationGuide, m_deskGuide;
+  Lens m_deskLens{};
+  std::optional<cv::Affine3d> m_deskOptical;
+  RawCameraLayer m_raw;
+  std::string m_assetWarnings;
   std::optional<HallwayOrbit> m_orbit;
   HallwayTags m_hallwayTags{};
   std::vector<Landmark> m_landmarks{};

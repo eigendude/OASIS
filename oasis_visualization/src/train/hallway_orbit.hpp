@@ -9,10 +9,9 @@
 #pragma once
 
 #include "bridges.hpp"
+#include "camera_layer.hpp"
 #include "depth_mesh.hpp"
-#include "falcon_model.hpp"
 #include "hallway_tags.hpp"
-#include "kinect.hpp"
 #include "orbit_playback.hpp"
 #include "pose/pose_overlay.hpp"
 #include "tv.hpp"
@@ -24,6 +23,13 @@
 
 namespace OASIS::TRAIN
 {
+// Exact projection used for a rendered frame, including virtual zoom
+struct HudView
+{
+  cv::Affine3d fromT0;
+  Lens lens;
+};
+
 // A single revolution of the rectified optical camera around T0's vertical.
 // Keep the path fixed while reprojecting the latest finished HUD each frame.
 class HallwayOrbit
@@ -48,19 +54,18 @@ public:
 
   // Reproject this exposure in place. The source camera may have a newer
   // registration than the one used to start the orbit.
-  void Render(cv::Mat& image,
-              const cv::Mat& depthMm,
-              const HudDepth& paint,
-              const cv::Affine3d& fromT0,
-              double elapsed,
-              const cv::Affine3d& boardInT0,
-              std::span<const POSE::Person> people = {},
-              const Display& display = {},
-              std::span<const TagCorners> tags = {},
-              const Bridges* bridges = nullptr,
-              const Kinect* kinect = nullptr,
-              const std::optional<OrbitFocus>& focus = {},
-              const FalconView* falcon = nullptr);
+  HudView Render(cv::Mat& image,
+                 const cv::Mat& depthMm,
+                 const HudDepth& paint,
+                 const cv::Affine3d& fromT0,
+                 double elapsed,
+                 const cv::Affine3d& boardInT0,
+                 std::span<const POSE::Person> people = {},
+                 const Display& display = {},
+                 std::span<const TagCorners> tags = {},
+                 const Bridges* bridges = nullptr,
+                 const std::optional<OrbitFocus>& focus = {},
+                 const CameraLayer* cameras = nullptr);
 
 private:
   cv::Affine3d m_home;

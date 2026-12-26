@@ -25,6 +25,8 @@ using Query = oasis_msgs::srv::SceneAt;
 std::string SurveyPath();
 std::string DeskPath();
 std::string FalconPath();
+std::string StationPath();
+std::string MacBookPath();
 cv::Affine3d Transform(const Pose& pose);
 Pose Distribution(const cv::Affine3d& transform, const cv::Matx33d& xyz, double angleSigma);
 Query::Response StaticScene(const Scene& scene);

@@ -657,6 +657,7 @@ TEST_F(OrbitTest, BackRetainsTagsAndReturnsToUnmodifiedLiveRegistration)
   auto before = live.clone();
   renderer.Draw(before, &reply, &tags, 0., {}, depth, desks);
   auto image = live.clone();
+  reply.header.stamp.sec = 1;
   renderer.Draw(image, &reply, &tags, 1., {}, depth, desks, {}, 0.);
   EXPECT_EQ(cv::norm(before, image, cv::NORM_INF), 0);
   ASSERT_TRUE(renderer.Orbiting());
@@ -669,10 +670,12 @@ TEST_F(OrbitTest, BackRetainsTagsAndReturnsToUnmodifiedLiveRegistration)
   auto changed = live.clone();
   reply.boxcar_valid = true;
   reply.boxcar = Distribution(scene.Pose(.7), cv::Matx33d::zeros(), 0);
+  reply.header.stamp.sec = 9;
   renderer.Draw(changed, &reply, nullptr, 9., {}, depth, desks, {}, 8.);
   EXPECT_GT(cv::norm(image, changed, cv::NORM_INF), 0);
   reply.boxcar_valid = false;
   auto after = live.clone();
+  reply.header.stamp.sec = 16;
   renderer.Draw(after, &reply, &tags, 16., {}, depth, desks, {}, 16.);
   EXPECT_FALSE(renderer.Orbiting());
   EXPECT_EQ(cv::norm(before, after, cv::NORM_INF), 0);

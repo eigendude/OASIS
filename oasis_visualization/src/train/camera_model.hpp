@@ -12,11 +12,11 @@
 
 namespace OASIS::TRAIN
 {
-// A rigid, display-only mesh in the supplied GLB axes (port, up, bow)
-class FalconModel
+// Rigid, display-only camera mesh, in model metres
+class CameraModel
 {
 public:
-  explicit FalconModel(const std::string& path);
+  size_t Triangles() const { return m_levels.front().faces.size(); }
 
   // Original unsimplified dimensions and camera center in model metres
   cv::Vec3d Extent() const { return m_high - m_low; }
@@ -31,7 +31,10 @@ public:
             const Lens& lens,
             std::span<uint64_t> pixels) const;
 
-private:
+protected:
+  CameraModel() = default;
+  friend class DeskModel;
+  void Load(class GlbAsset&& asset);
   struct Triangle
   {
     cv::Vec3i index; // Zero-based indices into this level
@@ -43,6 +46,7 @@ private:
     float pitch{}; // Offline vertex cluster pitch in metres
     std::vector<cv::Vec3f> points; // Model metres
     std::vector<Triangle> faces; // Exterior triangles
+    void Add(cv::Vec3i index, cv::Vec3f color);
   };
 
   cv::Vec3d m_low, m_high, m_anchor;
@@ -50,28 +54,24 @@ private:
   std::array<Level, 2> m_levels;
 };
 
-// One exposure only. Never retain the registration in the cached model.
-class FalconView
+class FalconModel final : public CameraModel
 {
 public:
-  FalconView(const FalconModel& model,
-             const cv::Affine3d& opticalInT0,
-             const CameraGuide& physical);
+  explicit FalconModel(const std::string& path);
+};
 
-  const FalconModel& hull; // Immutable geometry in GLB coordinates
-  cv::Affine3d inT0; // T0 from model, metres
-  cv::Affine3d optical; // T0 from camera, origin at the turret mount
-  const CameraGuide& guide; // Cached in Falcon optical coordinates
+class StationModel final : public CameraModel
+{
+public:
+  explicit StationModel(const std::string& path);
+};
 
-  // Pack just the live tile into the same depth format as the orbit
-  void DrawLive(cv::Mat& image,
-                const cv::Mat& depthMm,
-                const HudDepth& paint,
-                const cv::Affine3d& view,
-                const Lens& lens) const;
-  void DrawGuide(cv::Size size,
-                 const cv::Affine3d& view,
-                 const Lens& lens,
-                 std::span<uint64_t> pixels) const;
+// Independently articulated GLB parts in the same hinge-local frame
+class DeskModel
+{
+public:
+  explicit DeskModel(const std::string& path);
+  CameraModel base, panel;
+  cv::Vec3d anchor; // Lens marker in the upright panel, metres from hinge
 };
 } // namespace OASIS::TRAIN

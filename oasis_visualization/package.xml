@@ -23,6 +23,7 @@
   <exec_depend>ffmpeg_image_transport</exec_depend>
   <depend>oasis_msgs</depend>
   <depend>libopencv-dev</depend>
+  <depend>assimp</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
   <depend>sensor_msgs</depend>

@@ -50,7 +50,56 @@ Falcon blends 33% mesh and 67%
 rectified camera color once per covered pixel. The board, track, tags,
 car and pose strokes are drawn over the result.
 
-## Hallway Millennium Falcon
+## Camera models in train views
+
+Each registered view draws the other visible cameras. A virtual Hallway
+eye can also see its own Kinect. The [camera layer](../src/train/camera_layer.cpp)
+projects all opaque bodies into the destination depth buffer before
+tinting the visible parts of each guide. Station and Desk use the raw
+image mapping. Offscreen objects are culled and foreground surfaces
+retain their depth and identity. Models use metres.
+
+Assimp loads the supplied small GLBs at startup. Materials use the glTF
+linear base color multiplied by the mean vertex color of each triangle
+before conversion to display sRGB. Display colors are a flat-shaded
+approximation. The kit examples and detailed meshes are unnecessary.
+
+### Desk MacBook Pro
+
+[Desk-Mac14-9.glb](Desk-Mac14-9.glb) contains 7,188 triangles. Its
+312.6 × 221.2 mm closed footprint follows the 14-inch M2 Pro kit.
+The [hinge solver](../src/train/desk_camera.cpp) replaces the sample
+106° opening. Both parts share the hinge axis and origin. The base
+stays level in T0 and the panel follows the optical forward direction.
+The approximate notch marker is 210.4 mm above the hinge in panel
+coordinates. The mint guide keeps all measured optical roll.
+
+The renderer joins `/oasis/desk/pose` and `/oasis/desk/hd/camera_info`
+by source stamp. It interpolates mobile poses across gaps under 300 ms
+and expires support after 750 ms. A missing calibration hides the guide.
+The current full-frame 1920 × 1080 stream reports zero distortion so
+its cap is flat. The laptop is independent of the three rail tables.
+
+### Station Camera Module 2
+
+[Station-CM2.glb](Station-CM2.glb) contains 2,480 triangles. Use the
+fixed T0-from-optical survey carried by `SceneAt.station` or the local
+survey on a missing reply in a registered view. Its glass is the origin.
+The inverse marker flips X and Y exactly once, using the nominal
+socket-down registration. The IMX219 survey supplies the raw 640 × 480
+lens. The violet guide inverts 32 pixel centers per edge clockwise from
+the top left and checks each reprojection within 0.05 px. Its boundary
+and principal ray lie at optical Z of 0.50 m. Four rings follow the
+nonlinear part of the radial magnification between those constraints.
+
+For display checks, the Hallway annotator publishes the destination
+optical pose in T0 on `~/view/pose` and the actual rectified projection
+on `~/view/camera_info` when subscribed. The display inputs on
+`~/view/desk_pose` and `~/view/falcon_pose` carry that same annotated
+exposure stamp. Use the original pose topics for observation times and
+uncertainty. These diagnostics never update TF or the camera calibration.
+
+## Millennium Falcon
 
 [The runtime asset](falcon/falcon.yml.gz) is a reduced version of the closed
 LEGO Star Wars 75105 vehicle from the supplied Falcon-75105 kit. The GLB
@@ -122,7 +171,7 @@ including the canopy and engine hose.
 
 ### Drawing the ship
 
-Only Hallway loads the [model](../src/train/falcon_model.cpp).
+All other train views load the [model](../src/train/camera_model.cpp).
 `SceneAt` supplies T0 from Falcon optical at the image exposure. The
 renderer requires a valid pose and a supporting observation no more
 than 750 ms old. The Hallway-only fallback cannot retain a Falcon.
@@ -160,8 +209,8 @@ Both leave the underlying depth and boxcar flag intact.
 
 ## Hallway Kinect v2
 
-[The procedural model](../src/train/kinect.cpp) appears during the Hallway
-orbit. The head is 250 × 40 × 64 mm. The RGB optical centre lies 30 mm
+[The procedural model](../src/train/kinect.cpp) appears in the other HUDs and
+during the Hallway orbit. The head is 250 × 40 × 64 mm. The RGB optical centre lies 30 mm
 from the left end seen from the front. The depth aperture uses the IR
 centre from `197714640447/calib_pose.yaml`, about 52.46 mm towards the
 Xbox end. These are display dimensions and a measured baseline. Only the

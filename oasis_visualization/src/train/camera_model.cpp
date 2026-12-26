@@ -6,11 +6,15 @@
  *  See the file LICENSE.txt for more information.
  */
 
-#include "falcon_model.hpp"
+#include "camera_model.hpp"
 
+#include "glb_asset.hpp"
 #include "raster.hpp"
 
 #include <stdexcept>
+
+#include <assimp/Importer.hpp>
+#include <assimp/postprocess.h>
 
 namespace OASIS::TRAIN
 {
@@ -46,16 +50,77 @@ FalconModel::FalconModel(const std::string& path)
     points.copyTo(level.points);
     level.faces.reserve(faces.rows);
     for (const auto& f : cv::Mat_<cv::Vec4i>(faces))
-    {
-      const auto& a = level.points.at(f[0]);
-      const auto normal =
-          cv::normalize((level.points.at(f[1]) - a).cross(level.points.at(f[2]) - a));
-      level.faces.push_back({{f[0], f[1], f[2]}, normal, Color(f[3])});
-    }
+      level.Add({f[0], f[1], f[2]}, Color(f[3]));
   }
 }
 
-cv::Rect FalconModel::Bounds(cv::Size size, const cv::Affine3d& camera, const Lens& lens) const
+void CameraModel::Level::Add(cv::Vec3i f, cv::Vec3f color)
+{
+  const auto& a = points.at(f[0]);
+  const auto normal = cv::normalize((points.at(f[1]) - a).cross(points.at(f[2]) - a));
+  faces.push_back({f, normal, color});
+}
+
+StationModel::StationModel(const std::string& path)
+{
+  Assimp::Importer reader;
+  const auto* scene =
+      reader.ReadFile(path, aiProcess_Triangulate | aiProcess_ValidateDataStructure);
+  if (!scene || !scene->mRootNode)
+    throw std::runtime_error(reader.GetErrorString());
+  GlbAsset asset(*scene);
+  if (!asset.optical)
+    throw std::runtime_error("Missing StationOptical marker");
+  const auto& m = *asset.optical;
+  const cv::Matx33d rotation(m.a1, m.a2, m.a3, m.b1, m.b2, m.b3, m.c1, m.c2, m.c3);
+  m_anchor = {m.a4, m.b4, m.c4};
+  if (!cv::checkRange(m_anchor) || !cv::checkRange(rotation) ||
+      cv::norm(rotation.t() * rotation - cv::Matx33d::eye()) > 1e-6 ||
+      cv::determinant(rotation) < 0)
+    throw std::runtime_error("Non-rigid StationOptical marker");
+  m_toOptical = cv::Affine3d(rotation, m_anchor).inv();
+  Load(std::move(asset));
+}
+
+void CameraModel::Load(GlbAsset&& asset)
+{
+  m_low = asset.low;
+  m_high = asset.high;
+  auto& level = m_levels.front();
+  level.points = std::move(asset.points);
+  level.faces.reserve(asset.faces.size());
+  for (const auto& f : asset.faces)
+    level.Add({f[0], f[1], f[2]}, Color(f[3]));
+}
+
+DeskModel::DeskModel(const std::string& path)
+{
+  Assimp::Importer reader;
+  const auto* scene =
+      reader.ReadFile(path, aiProcess_Triangulate | aiProcess_ValidateDataStructure);
+  if (!scene || !scene->mRootNode)
+    throw std::runtime_error(reader.GetErrorString());
+  const auto* rig = scene->mRootNode->FindNode("DeskRig");
+  if (!rig)
+    throw std::runtime_error("Missing DeskRig");
+  const auto* keys = rig->FindNode("DeskBase");
+  const auto* hinge = rig->FindNode("DeskHinge");
+  const auto* lid = rig->FindNode("DeskPanel");
+  const auto* marker = rig->FindNode("DeskOptical");
+  if (!keys || !hinge || !lid || !marker || keys->mParent != rig || hinge->mParent != rig ||
+      lid->mParent != hinge || marker->mParent != hinge)
+    throw std::runtime_error("Missing Desk hinge or optical marker");
+  const auto& m = marker->mTransformation;
+  anchor = {m.a4, m.b4, m.c4};
+  const cv::Matx33d axes(m.a1, m.a2, m.a3, m.b1, m.b2, m.b3, m.c1, m.c2, m.c3);
+  if (!cv::checkRange(anchor) || axes != cv::Matx33d(-1, 0, 0, 0, -1, 0, 0, 0, 1))
+    throw std::runtime_error("Unexpected Desk optical frame");
+  // Start below the hinge to replace its illustrative 106 degree rotation
+  base.Load(GlbAsset(*scene, keys));
+  panel.Load(GlbAsset(*scene, lid));
+}
+
+cv::Rect CameraModel::Bounds(cv::Size size, const cv::Affine3d& camera, const Lens& lens) const
 {
   std::array<cv::Vec3f, 8> box;
   for (int i = 0; i < 8; ++i)
@@ -68,7 +133,7 @@ cv::Rect FalconModel::Bounds(cv::Size size, const cv::Affine3d& camera, const Le
   return ProjectedBounds(size, box);
 }
 
-void FalconModel::Draw(cv::Size size,
+void CameraModel::Draw(cv::Size size,
                        const cv::Affine3d& camera,
                        const Lens& lens,
                        std::span<uint64_t> pixels) const
@@ -78,7 +143,8 @@ void FalconModel::Draw(cv::Size size,
     return;
   // Switch to fine detail once the room mesh's cells span
   // two output pixels. Supersample at quarter-pixel offsets like bridges.
-  const auto& level = m_levels[m_levels.front().pitch * lens.k(0, 0) > 2 * camera.translation()[2]];
+  const auto& level = m_levels[!m_levels.back().faces.empty() &&
+                               m_levels.front().pitch * lens.k(0, 0) > 2 * camera.translation()[2]];
   const cv::Matx33d tile(2, 0, .5 - 2 * bounds.x, 0, 2, .5 - 2 * bounds.y, 0, 0, 1);
   const auto intrinsics = tile * lens.k;
   const cv::Matx33f rays = intrinsics * camera.rotation();
@@ -168,55 +234,4 @@ void FalconModel::Draw(cv::Size size,
   cv::parallel_for_(cv::Range(0, bounds.height), resolve, std::max(1, bounds.area() / 65536));
 }
 
-FalconView::FalconView(const FalconModel& model,
-                       const cv::Affine3d& opticalInT0,
-                       const CameraGuide& physical)
-  : hull(model), inT0(opticalInT0 * model.ToOptical()), optical(opticalInT0), guide(physical)
-{
-}
-
-void FalconView::DrawGuide(cv::Size size,
-                           const cv::Affine3d& view,
-                           const Lens& lens,
-                           std::span<uint64_t> pixels) const
-{
-  guide.Draw(size, view * optical, lens, pixels, {48, 179, 255});
-}
-
-void FalconView::DrawLive(cv::Mat& image,
-                          const cv::Mat& depthMm,
-                          const HudDepth& paint,
-                          const cv::Affine3d& view,
-                          const Lens& lens) const
-{
-  const auto bounds = guide.Bounds(image.size(), view * optical, lens) |
-                      hull.Bounds(image.size(), view * inT0, lens);
-  if (bounds.empty())
-    return;
-
-  std::vector<uint64_t> pixels(bounds.area());
-  for (int y = 0; y < bounds.height; ++y)
-    for (int x = 0; x < bounds.width; ++x)
-    {
-      const cv::Point p(x + bounds.x, y + bounds.y);
-      const auto mm = paint.mm.at<uint16_t>(p);
-      const int depth = mm ? mm : depthMm.at<uint16_t>(p);
-      const float inverse = depth ? 1000.f / depth : 0.f;
-      pixels[y * bounds.width + x] =
-          (uint64_t{std::bit_cast<uint32_t>(inverse)} << 32) | Pack(image.at<cv::Vec3b>(p));
-    }
-
-  auto tile = lens;
-  tile.k(0, 2) -= bounds.x;
-  tile.k(1, 2) -= bounds.y;
-  hull.Draw(bounds.size(), view * inT0, tile, pixels);
-  DrawGuide(bounds.size(), view, tile, pixels);
-  for (int y = 0; y < bounds.height; ++y)
-    for (int x = 0; x < bounds.width; ++x)
-    {
-      const auto pixel = pixels[y * bounds.width + x];
-      image.at<cv::Vec3b>(y + bounds.y, x + bounds.x) = {uint8_t(pixel), uint8_t(pixel >> 8),
-                                                         uint8_t(pixel >> 16)};
-    }
-}
 } // namespace OASIS::TRAIN
