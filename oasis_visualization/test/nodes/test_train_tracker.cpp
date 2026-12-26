@@ -127,6 +127,9 @@ protected:
                  calibration->get_subscription_count() && query->service_is_ready() &&
                  track->get_publisher_count();
         }));
+    for (const auto* topic :
+         {"/oasis/desk/hd/image_raw/h265", "/oasis/desk/hd/camera_info", "/oasis/desk/pose"})
+      EXPECT_EQ(node->count_subscribers(topic), 1u);
     EXPECT_EQ(track->get_publisher_count(), 1u);
     EXPECT_EQ(observation->get_publisher_count(), 1u);
     EXPECT_EQ(lagged->get_publisher_count(), promoted ? 1u : 0u);

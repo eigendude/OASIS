@@ -17,8 +17,9 @@ float64 velocity_mps
 # velocity variance marks a visual observation without valid optical flow.
 float64[4] covariance
 
-# Views with new evidence, also retained in the posterior. Station can
-# provide a direct fix alone. Reused confirmations add no bits.
+# Any registered camera can supply a direct fix. The posterior reports
+# contributing views. Reused confirmations add no bits.
+# The optical tracker also reports changed depth (8) and Desk (16).
 uint8 STATION=1
 uint8 HALLWAY=2
 uint8 FALCON=4

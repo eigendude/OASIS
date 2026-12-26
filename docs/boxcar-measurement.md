@@ -3,14 +3,14 @@
 This procedure describes the archived Precision detector. The current
 [optical tracker](boxcar.md#optical-boxcar-measurements) runs on MegaPegasus.
 
-Set the train_observer parameter independent_bridge to true to replace
-hinted Falcon confirmation with registered end markings. Use a separate
-process name, remap both observation and optical_pose outputs to private
-topics and set evidence_path to a new file for diagnostics. Individual
-detections in the sidecar remain available without agreement. A current
-Station match can [update the track alone](boxcar.md) within its local
-search window. Check the selected sources and weights before counting
-a second observation. Hallway and Falcon each need another view.
+The private train_observer uses registered Falcon end markings by
+default. Set independent_bridge to false to replay the original hinted
+confirmation. Use a separate process name, remap both observation and
+optical_pose outputs to private topics and set evidence_path to a new
+file for diagnostics. A fresh independent match from any one view can
+[update the track alone](boxcar.md). Check the selected sources and
+weights before counting a second observation. Desk feeds the live
+MegaPegasus tracker directly, outside this archived video path.
 
 The initial search covers J1 ±448 mm. Use a four-millimetre grid and
 allow up to three pixels of horizontal registration residual. After a

@@ -15,6 +15,7 @@
 
   <depend>apriltag</depend>
   <depend>apriltag_msgs</depend>
+  <depend>message_filters</depend>
   <depend>image_transport</depend>
   <depend>ffmpeg_image_transport_msgs</depend>
   <depend>ffmpeg-dev</depend>
