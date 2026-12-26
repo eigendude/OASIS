@@ -129,8 +129,7 @@ void DepthMesh::Rasterize(cv::Mat& nearest,
     for (size_t i = 0; i < m_vertices.size(); ++i)
     {
       const auto p = camera * m_vertices[i];
-      // Reject vertices behind the 5 cm near plane before division
-      if (p[2] < .05)
+      if (p[2] < NEAR_PLANE)
       {
         projected[i] = {};
         continue;
@@ -141,9 +140,28 @@ void DepthMesh::Rasterize(cv::Mat& nearest,
     for (const auto& f : m_triangles)
     {
       const cv::Vec3f triangle[]{projected[f[0]], projected[f[1]], projected[f[2]]};
-      if (triangle[0][2] == 0 || triangle[1][2] == 0 || triangle[2][2] == 0)
+      if (triangle[0][2] && triangle[1][2] && triangle[2][2])
+      {
+        RasterFace(nearest, triangle, 3);
         continue;
-      RasterFace(nearest, triangle, 3);
+      }
+      // A desk can straddle the eye. Clip crossing triangles before
+      // division, or one vertex behind the camera opens a large hole.
+      if (!triangle[0][2] && !triangle[1][2] && !triangle[2][2])
+        continue;
+      cv::Vec3f optical[3], face[4];
+      for (int i = 0; i < 3; ++i)
+        optical[i] = camera * m_vertices[f[i]];
+      const int count = ClipNear(optical, face);
+      if (count < 3)
+        continue;
+      for (int i = 0; i < count; ++i)
+      {
+        const auto uv = lens.Project({face[i][0], face[i][1], 1.});
+        face[i][0] = uv.x;
+        face[i][1] = uv.y;
+      }
+      RasterFace(nearest, face, count);
     }
   }
 }

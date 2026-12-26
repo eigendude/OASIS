@@ -170,12 +170,13 @@ cv::Rect Kinect::Bounds(cv::Size size, const cv::Affine3d& view, const Lens& len
 void Kinect::Draw(cv::Size size,
                   const cv::Affine3d& view,
                   const Lens& lens,
-                  std::span<uint64_t> orbit) const
+                  std::span<uint64_t> orbit,
+                  const GuideOccluders& desks) const
 {
   const cv::Affine3d frames[]{view * m_head, view * m_stand};
   // Fade the whole guide with the nearest point, including its curved cap
   const double fade = Visibility(m_rgb.NearestZ(frames[0]));
-  m_rgb.Draw(size, view, m_head, lens, orbit, {255, 211, 79}, fade);
+  m_rgb.Draw(size, view, m_head, lens, orbit, {255, 211, 79}, fade, desks);
 
   // Supersample just the projected fixture, usually about 40 by 12 px.
   // Keep a local face ID to shade the glass and grille in model space.

@@ -8,6 +8,7 @@
 
 #include "camera_guide.hpp"
 
+#include "guide_shadows.hpp"
 #include "raster.hpp"
 
 #include <opencv2/calib3d.hpp>
@@ -303,7 +304,8 @@ void CameraGuide::Draw(cv::Size size,
                        const Lens& lens,
                        std::span<uint64_t> pixels,
                        const V& bgr,
-                       double visibility) const
+                       double visibility,
+                       const GuideOccluders& desks) const
 {
   if (visibility <= 0.)
     return;
@@ -320,12 +322,13 @@ void CameraGuide::Draw(cv::Size size,
   const Vertex apex{k * camera.translation(), {center[1], normal.dot(center) + m_w1[3]}};
   const auto axes = optical.rotation().t();
   const V w0 = axes * V(0, 1, 0), w1 = axes * normal;
+  // The four far corners bound the angular range. The apex lies on
+  // every shadow plane through the origin and cannot reject a face.
+  const GuideShadows shadows(desks, optical, std::span(m_bounds).first<4>());
+  auto project = [&](const V& q)
+  { return Vertex{rotation * q + apex.pixel, apex.distance + cv::Vec2d(w0.dot(q), w1.dot(q))}; };
   std::vector<Vertex> p(m_points.size());
-  for (size_t i = 0; i < p.size(); ++i)
-  {
-    const auto& q = m_points[i];
-    p[i] = {rotation * q + apex.pixel, apex.distance + cv::Vec2d(w0.dot(q), w1.dot(q))};
-  }
+  std::transform(m_points.begin(), m_points.end(), p.begin(), project);
 
   // Accumulate all faces into one depth tile for a single tint per pixel.
   // Near clipping can add a sixth vertex to a twice-clipped triangle.
@@ -342,7 +345,8 @@ void CameraGuide::Draw(cv::Size size,
       RasterFace(faces, projected, count);
   };
   std::vector<Segment> contour;
-  auto triangle = [&](const Vertex& a, const Vertex& b, const Vertex& c, bool cap)
+  auto triangle =
+      [&](const Vertex& a, const Vertex& b, const Vertex& c, bool cap, bool outline = true)
   {
     const Vertex face[]{a, b, c};
     if (a.Inside() && b.Inside() && c.Inside() && (!cap || apex.Inside()))
@@ -381,7 +385,7 @@ void CameraGuide::Draw(cv::Size size,
           first[nw++] = AtWall(apex, v, wall);
         last = &v;
       }
-      if (nc == 2)
+      if (outline && nc == 2)
         contour.push_back(cut);
       if (nw >= 3)
       {
@@ -391,19 +395,58 @@ void CameraGuide::Draw(cv::Size size,
     }
   };
   for (const auto& f : m_faces)
-    triangle(p[f[0]], p[f[1]], p[f[2]], true);
-
-  // Side faces and the cap share a single clockwise rim
-  auto rim = [&](auto segment)
   {
-    int last = m_rim.back();
-    for (int i : m_rim)
+    const V face[]{m_points[f[0]], m_points[f[1]], m_points[f[2]]};
+    const auto patches = shadows.Cut(face);
+    if (patches.empty())
+      triangle(p[f[0]], p[f[1]], p[f[2]], true);
+    for (const auto& patch : patches)
     {
-      segment(p[last], p[i]);
-      last = i;
+      // Only a depth jump at a silhouette needs a side. At such an edge
+      // the farther patch shares a ray with a nearer endpoint. Close it
+      // back to the apex without outlining any internal seams.
+      const auto first = project(patch.front());
+      auto last = project(patch.back());
+      bool cut = patches.size() > 1 && shadows.Endpoint(patch.back()) != patch.back();
+      for (size_t i = 0; i < patch.size(); ++i)
+      {
+        const auto v = project(patch[i]);
+        if (i >= 2)
+          triangle(first, last, v, true);
+        const bool next = patches.size() > 1 && shadows.Endpoint(patch[i]) != patch[i];
+        if (cut || next)
+          triangle(last, v, apex, false, false);
+        cut = next;
+        last = v;
+      }
     }
-  };
-  rim([&](const auto& a, const auto& b) { triangle(a, b, apex, false); });
+  }
+
+  std::vector<Segment> rim;
+  int lastIndex = m_rim.back();
+  for (int i : m_rim)
+  {
+    const V segment[]{m_points[lastIndex], m_points[i]};
+    const auto pieces = shadows.Cut(segment);
+    if (pieces.empty())
+      rim.push_back({p[lastIndex], p[i]});
+    for (const auto& piece : pieces)
+      rim.push_back({project(piece.front()), project(piece.back())});
+    lastIndex = i;
+  }
+  for (const auto& segment : rim)
+    triangle(segment[0], segment[1], apex, false);
+
+  // Reproject the full mesh from the destination eye. Source paint can
+  // miss the backs of desks in an orbit or be absent on a raw HUD.
+  cv::Mat inverse;
+  if (desks.mesh)
+  {
+    inverse = cv::Mat::zeros(bounds.size(), CV_32F);
+    desks.mesh->Rasterize(inverse, view, Lens{k}, desks.poses);
+  }
+  auto visible = [&](int x, int y, float z, uint64_t dst)
+  { return z > Depth(dst) && (inverse.empty() || z > inverse.at<float>(y, x)); };
   auto pixel = [&](int x, int y) -> uint64_t&
   { return pixels[(bounds.y + y) * size.width + bounds.x + x]; };
   // Low fill opacity keeps room detail legible through the volume
@@ -411,7 +454,7 @@ void CameraGuide::Draw(cv::Size size,
   {
     for (int y = rows.start; y < rows.end; ++y)
       for (int x = 0; x < bounds.width; ++x)
-        if (faces.at<float>(y, x) > Depth(pixel(x, y)))
+        if (visible(x, y, faces.at<float>(y, x), pixel(x, y)))
           Tint(pixel(x, y), .068 * visibility, bgr);
   };
   // Use at least 64 k output pixels per parallel stripe
@@ -450,7 +493,7 @@ void CameraGuide::Draw(cv::Size size,
         if (v < 0 || v >= (steep ? bounds.width : bounds.height))
           continue;
         auto& dst = steep ? pixel(v, u) : pixel(u, v);
-        if (q[2] > Depth(dst))
+        if (visible(steep ? v : u, steep ? u : v, q[2], dst))
           Tint(dst, visibility * opacity * (1. - std::abs(q[1] - v)), bgr);
       }
     }
@@ -469,8 +512,9 @@ void CameraGuide::Draw(cv::Size size,
     edge(a.pixel, b.pixel, opacity);
   };
   for (int i : m_corners)
-    stroke(p[i], apex, .64);
-  rim([&](const auto& a, const auto& b) { stroke(a, b, .92); });
+    stroke(project(shadows.Endpoint(m_points[i])), apex, .64);
+  for (const auto& segment : rim)
+    stroke(segment[0], segment[1], .92);
   for (const auto& segment : contour)
     stroke(segment[0], segment[1], .92);
 }

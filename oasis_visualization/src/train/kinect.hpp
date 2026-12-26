@@ -36,7 +36,8 @@ public:
   void Draw(cv::Size size,
             const cv::Affine3d& view,
             const Lens& lens,
-            std::span<uint64_t> orbit) const;
+            std::span<uint64_t> orbit,
+            const GuideOccluders& desks = {}) const;
 
 private:
   const CameraGuide& m_rgb;
