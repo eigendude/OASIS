@@ -121,13 +121,23 @@ rclcpp_components_register_nodes(world_camera_component
 )
 install(TARGETS world_camera_component LIBRARY DESTINATION lib)
 
+# Camera joins and T0 geometry shared by optical and neural maps
+add_library(cone_inputs STATIC src/nodes/cone_camera.cpp src/cones/map.cpp)
+set_target_properties(cone_inputs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(cone_inputs PUBLIC train_scene ${sensor_msgs_TARGETS} Threads::Threads)
+add_library(cone_network STATIC src/cones/neural.cpp)
+target_link_libraries(cone_network PUBLIC cone_inputs)
+add_executable(neural_cones src/nodes/neural_cones.cpp)
+target_link_libraries(neural_cones PRIVATE cone_network)
+install(TARGETS neural_cones DESTINATION lib/${PROJECT_NAME})
+install(FILES models/cones/cones.txt DESTINATION share/${PROJECT_NAME}/models/cones)
+
 # Image-driven overlays for registered camera images
 add_library(depth_pose_visualizer_component SHARED
   src/apriltag/tag_overlay.cpp
   src/nodes/depth_pose_renderer.cpp
   src/nodes/cone_pipeline.cpp
   src/cones/detector.cpp
-  src/cones/map.cpp
   src/cones/render.cpp
   src/nodes/hallway_registration.cpp
   src/pose/pose_overlay.cpp
@@ -152,6 +162,7 @@ add_library(depth_pose_visualizer_component SHARED
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)
 target_link_libraries(depth_pose_visualizer_component PRIVATE
+  cone_inputs
   assimp::assimp
   apriltag::apriltag
   train_scene
@@ -377,7 +388,8 @@ if(BUILD_TESTING)
     test/train/test_route_motion.cpp
     test/train/test_metric.cpp test/train/test_tv.cpp test/train/test_tv_cabinet.cpp)
   if(TARGET test_train_scene)
-    target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
+    target_compile_definitions(test_train_scene PRIVATE CONE_MODEL_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/cones/cones.txt")
+    target_link_libraries(test_train_scene cone_network train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()
 
   ament_add_gtest(test_metric_depth test/depth/test_metric.cpp)

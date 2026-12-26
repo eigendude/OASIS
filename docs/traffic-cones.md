@@ -111,3 +111,81 @@ height tolerance and unknown support elevation remain unresolved. Do
 not interpret the envelope as a calibrated confidence level or a hard
 position bound. Validate physical accuracy against independent surveyed
 cone positions before using this display for metrology.
+
+## Optional neural cone map
+
+Run one `neural_cones` process on each host in its normal perception
+environment. The process reads the same camera topics, exposure poses
+and T0 desk survey as the HUD workers. It starts a separate camera
+worker for each requested eye. It does not change HUD subscriptions.
+Only the instance with Desk publishes the neural world map.
+
+On Precision run
+
+```sh
+ros2 run oasis_visualization neural_cones --ros-args \
+  -r __node:=neural_cones_precision -p 'cameras:=[desk, falcon]'
+```
+
+On Cinder run
+
+```sh
+ros2 run oasis_visualization neural_cones --ros-args \
+  -r __node:=neural_cones_cinder -p 'cameras:=[hallway]'
+```
+
+Use the installed survey or pass the same `survey` path used for the
+camera calibration. The `model` parameter defaults to the installed
+`models/cones/cones.txt`. Stop the two processes to end the trial. Keep
+the model file and its digest with the observations. The header ID is
+a producer label, so verify the file on each host before comparison.
+
+Read `/oasis/<camera>/neural_cones` and `/oasis/world/neural_cones`
+with sensor-data QoS using
+[NeuralConeArray](../oasis_msgs/msg/NeuralConeArray.msg). Camera messages
+are proposals with zero track ID. World messages contain accepted
+footprints in T0. Join camera evidence by exact source and stamp.
+Independent samplers may select different exposures. Processing time
+measures work on that host. It excludes camera acquisition, transport,
+queueing and the wait for track confirmation.
+
+### What the model learns
+
+This is a cone-only model of stationary upright objects. It uses a
+shared neural image encoder and a permutation-invariant classifier over
+the observations of each world hypothesis. Camera calibration, geometry,
+temporal association and covariance propagation are explicit. The model
+cannot predict movement or infer a clear track from missing detections.
+
+1. Project the 35 mm upright axis and sample the native BGR grid along
+   it. Use the two bands as cheap contrast gates. Retain a 7 × 11 patch
+   in projected height units. Remove each channel mean and divide by RMS
+   with an eight-count noise floor. This adapts the scale matching used
+   by [MIT Driverless](https://github.com/cv-core/MIT-Driverless-CV-TrainingInfra)
+   to the calibration of each exposure.
+2. Encode the 231 samples through 24 and eight ReLU units. Keep up to 48
+   isolated peaks with nonnegative singleton logit per eye. The learned
+   weights contain no camera names, cone coordinates or target count.
+3. Track the proposals using the same time and parallax gates as the
+   HUD. For each T0 group, pool the mean and maximum of eight features
+   across its distinct eyes. An eight-unit ReLU layer and a scalar
+   linear output score the group. This follows the set formulation of
+   [Deep Sets](https://arxiv.org/abs/1703.06114). Require a logit of
+   at least four for the v1 map. Neither the logit nor its sigmoid
+   supplies a calibrated probability of existence.
+4. Archive the per-eye features in observation order with the model ID,
+   source measurements and covariance. Neural footprint noise uses the
+   assumed 1.5 px and 2.5 px scales. The unresolved list flags multiple
+   compatible camera matches when a ray has several feasible partners in
+   another eye. This includes unselected competing bases. The covariance
+   conditions on the selected assignment and excludes the alternatives.
+
+The shipped v1 weights were fit locally to weak labels on a single
+parked layout in white, low light and cycling RGB. A public detector
+was evaluated separately. Those weights are not part of this model.
+The training set uses a wider one-band proposal gate for hard-negative
+mining. The two-band inference gate trades some dim-scene recall for CPU
+time. A different print, a moved camera, occlusion or glare can cause
+misses and extra detections. Keep the neural map separate from motion
+control and from the default HUD until independent placements and
+surveyed positions establish its accuracy.
