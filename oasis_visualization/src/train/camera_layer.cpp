@@ -55,7 +55,7 @@ void CameraLayer::Draw(cv::Size size,
     kinect->Draw(size, view, lens, pixels);
   for (const auto& c : cameras)
     if (c.guide)
-      c.guide->Draw(size, view * c.optical, lens, pixels, c.bgr);
+      c.guide->Draw(size, view, c.optical, lens, pixels, c.bgr);
 }
 
 void CameraLayer::DrawLive(cv::Mat& image,

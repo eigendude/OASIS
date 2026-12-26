@@ -25,7 +25,7 @@ using Equidistant = cv::Vec4d;
 using GuideDistortion = std::variant<PlumbBob, Equidistant>;
 
 // Cached coverage in physical camera coordinates (metres right, down,
-// forward). Supply destination optical from physical optical at draw time.
+// forward). W0 bounds the visible volume to nonnegative T0 Y.
 class CameraGuide
 {
 public:
@@ -48,9 +48,12 @@ public:
   double NearestZ(const cv::Affine3d& camera) const;
   cv::Rect Bounds(cv::Size size, const cv::Affine3d& camera, const Lens& lens) const;
 
-  // Tint visible pixels without changing inverse depth or surface flags
+  // Clip in T0 before near-plane clipping in the destination lens. The
+  // view maps T0 into the destination eye. Optical maps the emitting
+  // camera into T0. Tint leaves inverse depth and surface flags intact.
   void Draw(cv::Size size,
-            const cv::Affine3d& camera,
+            const cv::Affine3d& view,
+            const cv::Affine3d& optical,
             const Lens& lens,
             std::span<uint64_t> pixels,
             const cv::Vec3d& bgr,
