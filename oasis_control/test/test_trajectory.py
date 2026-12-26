@@ -223,3 +223,29 @@ def test_rejected_parking_fit_is_retained(root: Path) -> None:
     assert e["prediction"]["remaining_mm"] < 0
     assert "requested" not in e
     assert e["decision_mono_ns"] == t + 1241000000
+
+
+def test_coast_origin(root: Path) -> None:
+    from oasis_control.cli.train import check_program
+
+    q: Row = make(root, dict(SPEC, end="coast"))
+    state: Row = {"view": {"rear_m": 0.00475}, "plan": {}}
+    check_program(state, q)
+    with pytest.raises(ValueError):
+        check_program(state, make(root, SPEC))
+    d: Operation = Operation(q)
+    for i in range(11):
+        tick(d, NS + i * 100000000, 4.75)
+    assert d.index == 1 and not d.acquiring
+    for j, x in enumerate((4.1, 0, -12), 1):
+        tick(d, 2 * NS + j * 60000000, x)
+    assert d.index == 2
+    for rear in (-1.0, None, 101.0):
+        d = Operation(q)
+        for i in range(11):
+            tick(d, NS + i * 100000000, rear)
+        assert not d.index
+    d = Operation(q)
+    for i in range(11):
+        tick(d, NS + i * 100000000, 4.75)
+    assert "withdraw" in tick(d, 3 * NS, None)

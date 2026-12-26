@@ -306,6 +306,11 @@ def program(root: Path, key: str) -> Row:
     if ("legacy" in q or "load" in q) and any(p not in q["pwm"] for p, _, _ in points):
         raise ValueError("Program outside installed duty settings")
     request: Row = itinerary(root, base)
+    if finish == "coast":
+        # Direct Station rear fixes span the zero plane. A coast program
+        # needs no parking clearance. Keep the full local rest and departure
+        # tests, including the one-second deadline, even below +15 mm
+        request["policy"]["origin_mm"][0] = 0
     first: int = points[0][0]
     route: list[int] = [0, 63]
     legs: list[Row] = request["legs"][:2]

@@ -312,7 +312,14 @@ fresh, directly bracketed Station rear crossing at 25–65 mm. This is
 a local camera coordinate. It starts a new timed interval. Timed steps
 preserve passage deadlines, minimum lap time and the visible stall clock.
 
-Programs require a visible rested origin. Counts are forward 63–118
+Programs require a visible rested origin. A terminal coast allows the
+local rear from 0 through +100 mm. Direct fixes during Motor 01 request
+`a81144fad567f3a7a09f4fe17d5c24c7` continued through −106 mm. Keeping
+the origin upstream of the zero plane leaves room for the same measured
+10 mm advance, three frames and one-second deadline. No unseen acquisition
+or extended departure clock applies. Parking programs retain +15 to +100 mm.
+Off-camera tracker reports cannot establish local departure authority.
+Counts are forward 63–118
 subject to installed restrictions. The lowest enabled cruise ceiling
 covering the peak sets the rail screen. The count at that ceiling and
 its calibrated voltage are reference values only. The complete route
