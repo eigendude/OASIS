@@ -455,7 +455,8 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   boards->publish(map);
   m_executor.spin_all(1s);
 
-  auto frame = [&](unsigned ms, const cv::Affine3d& fromBoard, int offset)
+  auto frame = [&](unsigned ms, const cv::Affine3d& fromBoard, int offset,
+                   std::chrono::milliseconds lag = 0ms)
   {
     auto image = MakeFrame(ms);
     image->header.frame_id = "camera";
@@ -487,8 +488,15 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
       extra->publish(future);
     }
     m_rendered.reset();
-    grids->publish(grid);
+    if (lag == 0ms)
+      grids->publish(grid);
     m_images->publish(std::move(image));
+    if (lag > 0ms)
+    {
+      m_executor.spin_all(1s);
+      std::this_thread::sleep_for(lag);
+      grids->publish(grid);
+    }
     ASSERT_TRUE(SpinUntil([&] { return m_rendered != nullptr; }));
     EXPECT_EQ(m_rendered->header, header);
   };
@@ -520,10 +528,17 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   EXPECT_FALSE(changed(survey.stationFromBoard));
   EXPECT_FALSE(std::equal(first->data.begin() + 350 * first->step, first->data.end(),
                           m_rendered->data.begin() + 350 * m_rendered->step));
+  // A delayed grid must restore the original outline and rails on its
+  // own exposure, even after the normal 67 ms draw time.
+  ASSERT_NO_FATAL_FAILURE(frame(301, survey.stationFromBoard, 0, 85ms));
+  EXPECT_TRUE(changed(survey.stationFromBoard));
+  EXPECT_TRUE(m_rendered->data == first->data);
   // Neither the last fit nor a pose one nanosecond ahead may be drawn
-  ASSERT_NO_FATAL_FAILURE(frame(301, shifted, 1));
+  ASSERT_NO_FATAL_FAILURE(frame(368, shifted, 1));
   EXPECT_TRUE(std::all_of(m_rendered->data.begin(), m_rendered->data.end(),
                           [](auto pixel) { return pixel == 23; }));
+  ASSERT_NO_FATAL_FAILURE(frame(435, shifted, 0));
+  EXPECT_TRUE(changed(shifted));
 }
 
 class DeskRendererTest : public ImageAnnotatorTest
