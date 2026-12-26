@@ -10,6 +10,7 @@
 
 import os
 import runpy
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,10 @@ from launch.launch_description import LaunchDescription
 from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
+from oasis_perception.launch.train_video import tracker_environment
 from oasis_perception.utils.perception_paths import PerceptionPaths
+
+from oasis_drivers.launch import fastdds
 
 
 @pytest.mark.parametrize("stream", ["compressed", "h264", "h265"])
@@ -523,3 +527,38 @@ def test_optical_registration_preserves_discovery(
         defaults = {p.name: p.value for p in default.parameters}
         assert defaults["rolling_stock"].string_value == "motor01-yellow-dual"
         assert len(defaults["hallway_registration"].double_array_value) == 18
+
+
+def test_tracker_socket_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the generated profile's receive buffer should change."""
+    monkeypatch.setattr(fastdds, "profile_root", lambda: tmp_path)
+    monkeypatch.delenv(fastdds.LEGACY, raising=False)
+    monkeypatch.delenv("RMW_IMPLEMENTATION", raising=False)
+    template = Path(__file__).parents[2] / "oasis_drivers_py/config/fastdds.xml"
+    original = fastdds.render(template, ["enp86s0"])
+    source = tmp_path / "version" / "fastdds.xml"
+    source.parent.mkdir()
+    source.write_bytes(original)
+    monkeypatch.setenv(fastdds.PROFILE, str(source))
+    profile = Path(tracker_environment()[fastdds.PROFILE])
+    assert tracker_environment() == {fastdds.PROFILE: str(profile)}
+    assert source.read_bytes() == original
+    modified = ET.parse(profile).getroot()
+    udp = modified.find(".//{*}transport_descriptor[{*}type='UDPv4']")
+    assert udp is not None
+    size = udp.find("{*}receiveBufferSize")
+    assert size is not None and size.text == "1048576"
+    udp.remove(size)
+    ET.indent(modified)
+    assert ET.tostring(modified) == ET.tostring(ET.fromstring(original))
+    source.write_bytes(profile.read_bytes())
+    assert not tracker_environment()
+    source.write_bytes(original)
+    monkeypatch.setenv(fastdds.LEGACY, "custom")
+    assert not tracker_environment()
+    monkeypatch.delenv(fastdds.LEGACY)
+    for path in [tmp_path / "fastdds.xml", source.with_name("fastdds-kinect.xml")]:
+        monkeypatch.setenv(fastdds.PROFILE, str(path))
+        assert not tracker_environment()
