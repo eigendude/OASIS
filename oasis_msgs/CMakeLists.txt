@@ -99,6 +99,8 @@ rosidl_generate_interfaces(
     msg/Throttle.msg
     msg/TrackJoint.msg
     msg/TrackSurvey.msg
+    msg/NeuralCone.msg
+    msg/NeuralConeArray.msg
     msg/TrafficCone.msg
     msg/TrafficConeArray.msg
     msg/UPSStatus.msg

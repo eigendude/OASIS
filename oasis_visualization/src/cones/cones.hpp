@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -36,10 +37,11 @@ struct Observation
 {
   Exposure source;
   cv::Point2d base; // Pixel centre of the bottom of the upright axis
-  double height{}, score{}; // Expected pixels and unitless contrast rank
+  double height{}, score{}; // Expected pixels and contrast rank or neural logit
   cv::Matx22d noise{}; // Model covariance of the base, px squared
   cv::Matx<double, 3, 6> poseJacobian{}; // XYZ per m or rad
   cv::Matx<double, 3, 2> pixelJacobian{}; // XYZ per pixel
+  std::array<float, 8> features{}; // Neural embedding, unused by optical templates
 };
 
 struct Fix
@@ -49,6 +51,7 @@ struct Fix
   cv::Matx33d covariance{}, pixel{}; // Total envelope and image part, m^2
   cv::Vec3d support{}; // Mono XYZ derivative per metre of support height
   std::vector<Observation> views; // One unaveraged observation per camera
+  bool ambiguous{}; // Multiple feasible pairings with the same camera
 };
 
 bool Valid(const Exposure& source);

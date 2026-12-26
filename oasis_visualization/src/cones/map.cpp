@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <queue>
 #include <set>
 #include <tuple>
@@ -234,6 +235,11 @@ std::vector<Fix> Map::At(int64_t now)
   // that group. Discard retired edges by checking the two group sizes.
   using Edge = std::tuple<double, size_t, size_t, size_t, size_t>;
   std::priority_queue<Edge, std::vector<Edge>, std::greater<>> edges;
+  // Count alternatives on the original rays, before greedy merging can
+  // hide a competing base. A third distinct eye alone is unambiguous.
+  std::map<std::pair<size_t, std::string>, size_t> partners;
+  std::vector<std::pair<size_t, size_t>> pairs;
+  std::vector<bool> ambiguous(groups.size());
   const auto consider = [&](size_t i, size_t j)
   {
     if (i == j || groups[i].empty() || groups[j].empty())
@@ -259,11 +265,22 @@ std::vector<Fix> Map::At(int64_t now)
         return;
       cost += r;
     }
+    if (pair.size() == 2)
+    {
+      ++partners[{i, groups[j].front().source.camera}];
+      ++partners[{j, groups[i].front().source.camera}];
+      pairs.emplace_back(i, j);
+    }
     edges.emplace(cost, i, j, groups[i].size(), groups[j].size());
   };
   for (size_t i = 0; i < groups.size(); ++i)
     for (size_t j = 0; j < i; ++j)
       consider(i, j);
+
+  for (auto [i, j] : pairs)
+    if (partners.at({i, groups[j].front().source.camera}) > 1 ||
+        partners.at({j, groups[i].front().source.camera}) > 1)
+      ambiguous[i] = ambiguous[j] = true;
 
   while (!edges.empty())
   {
@@ -272,6 +289,7 @@ std::vector<Fix> Map::At(int64_t now)
     if (groups[a].size() != na || groups[b].size() != nb)
       continue;
     groups[a].insert(groups[a].end(), groups[b].begin(), groups[b].end());
+    ambiguous[a] = ambiguous[a] || ambiguous[b];
     ids[a] = std::min(ids[a], ids[b]);
     groups[b].clear();
     for (size_t i = 0; i < groups.size(); ++i)
@@ -282,6 +300,7 @@ std::vector<Fix> Map::At(int64_t now)
     if (auto f = Locate(std::move(groups[i])))
     {
       f->id = ids[i];
+      f->ambiguous = ambiguous[i];
       result.push_back(std::move(*f));
     }
   return result;
