@@ -38,8 +38,7 @@ void DrawSurvey(Overlay& station,
 {
   const auto& survey = station.Survey();
   const auto fromT0 = survey.station.inv();
-  station.DrawStation(image, fromT0, fromT0.inv() * survey.stationFromBoard, Lens{survey.stationK},
-                      scene, corners);
+  station.DrawStation(image, fromT0, fromT0.inv() * survey.stationFromBoard, scene, corners);
 }
 } // namespace
 

@@ -295,7 +295,7 @@ def test_precision_packet_relays(mode: str) -> None:
     hud: Any = next(r for r in requests if r.node_name == "train_renderer_desk")
     assert hud.node_namespace == "/oasis/desk/hd"
     assert hud.plugin_name == "oasis_visualization::ImageAnnotator"
-    assert hud.remap_rules == ["image:=image_rect_full"]
+    assert hud.remap_rules == ["image:=image_raw"]
     output: dict[str, Any] = {p.name: p.value for p in hud.parameters}
     assert output["scene_view"].string_value == "desk"
     assert output["presentation_delay_ms"].integer_value == 110
@@ -401,7 +401,7 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
     )
     assert station.node_name == "station_renderer"
     assert station.node_namespace == "/oasis/station/sd"
-    assert list(station.remap_rules) == ["image:=image_rect_full"]
+    assert list(station.remap_rules) == ["image:=image_raw"]
     assert any(
         p.name == "scene_view" and p.value.string_value == "station"
         for p in station.parameters
