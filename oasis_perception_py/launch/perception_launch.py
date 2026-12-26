@@ -533,7 +533,9 @@ def generate_launch_description() -> LaunchDescription:
                 "station.image_raw.h264.decoder_av_options": "hwaccel:vaapi,flags:+low_delay",
             },
             transport_remappings=[("station/camera_info", STATION.calibration)],
-            intra_process=True,
+            # Mixed raw image_transport readers received two copies per stamp
+            # with intra-process publication on the deployed ROS overlay
+            intra_process=False,
         )
 
         PerceptionDescriptions.add_image_rectifier(

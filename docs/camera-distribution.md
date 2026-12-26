@@ -21,7 +21,12 @@ Discovery multicast does not determine media routing.
 
 Subscribe with the matching transport suffix and reliable volatile QoS.
 Use a bounded history. Compose compatible consumers around one decoded
-image and its CameraInfo. Keep local images, rectifications, renderings,
+image and its CameraInfo. Keep Station's mixed readers on the shared
+memory path. Validate unique exposure counts for both the checkerboard
+and the rendered image after changing local delivery. Duplicate
+publications can leave the pose count unchanged.
+
+Keep local images, rectifications, renderings,
 inference and submission times separate from the source. Preserve the
 native fisheye model on Falcon. Its rectified grid has a different
 projection. Never use a colorized depth preview as a measurement.
