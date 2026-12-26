@@ -2,29 +2,30 @@
 
 ## Production selection
 
-The [boxcar tracker](boxcar.md#optical-boxcar-measurements) reads startup
-parameters under `/oasis/boxcar/train_tracker` in the file selected by
-`OASIS_BOXCAR_REGISTRATION`. Keep the installed `hallway_registration`
-vector. For the changed-surface estimator add these keys under
-`ros__parameters`, using the service account's local reference path.
-
-```yaml
-optical_estimator: "2i2"
-optical_background: /path/to/registered.yml.gz
-optical_lag_ms: 250
-compare_legacy: false
-```
+The [boxcar tracker](boxcar.md#optical-boxcar-measurements) defaults to
+2i2 with a 250 ms delayed stream. The perception launch supplies the
+installed Hallway vector and Motor 01 configuration from
+[train_tracker.yaml](../oasis_perception_py/config/train_tracker.yaml).
+The registered Kinect background ships as `registered.yml.gz` beside the
+scene. Its SHA-256 is
+`c276126d1cc5f7b500886d6d3d2804397aaabfd3cd10471f34e2922c896ec3d7`.
+It is specific to this installation. The reader converts its legacy pose
+to T0. Check the startup log for `background=1` and the v3 evidence for
+source 8. Missing or invalid calibration leaves RGB operation available.
+For an explicit override, point `OASIS_BOXCAR_REGISTRATION` to a ROS
+parameter file under `/oasis/boxcar/train_tracker`. Override only keys
+that differ from production.
 
 This selects changed surfaces and newly valid returns, early guarded
 Falcon registration and partial panels together. One history supplies
 the causal track, scene, derived poses, twist, IMU, TF and diagnostics.
 The depth sweep retains the occupancy strip for RGB vetoes. The original
 volume hypotheses are skipped unless requested. Direct observations and
-unversioned evidence require final registrations. In the v2 event outcome
+unversioned evidence require final registrations. In the v3 event outcome
 field, apply `provisional` and `replace` with the same source and exposure
 as one revisable measurement, including a replacement with no peaks.
 
-For rollback select `legacy` (the package default), remove the background
+For rollback select `legacy`, remove the background
 and comparator options and set lag to zero. Restart the one tracker
 container. Do not start a second tracker or enable Precision's full
 observer. The packet relays and registration-only observer stay enabled.
@@ -235,10 +236,40 @@ exclude shared registration uncertainty. They depend on association,
 robust gating, flow approximation and calibration. Keep those choices
 with the archive and re-evaluate their suitability before identification.
 
-## Optional route response
+## Live route response
+
+The production launch declares the installed yellow Motor 01 dual feeder.
+There is no automatic vehicle identification. Set `rolling_stock` to the
+actual consist on replacement. An unspecified, changed or unsupported
+profile, legacy estimator or invalid model uses optical prediction.
+The [model](../oasis_visualization/config/motor01.json) is the fixed
+2J.1 response. It requires the J0 forward chainage and the same circuit
+length. The installation profile covers only forward counts 59–114.
+Manual and supervised operation share the same input path.
+
+[LiveMotion](../oasis_visualization/src/train/live_motion.hpp) decodes
+the Uno Timer0 setting in `/oasis/rail_scan`. It requires positive rail
+polarity and positive net signed power across at least two recent exact
+pairs of unfiltered feeder readings. These are evidence of drive, not a
+measurement of wheel contact. Unsupported or stale inputs revert to white
+acceleration. Only a confirmed zero after supported drive permits coasting
+for up to 600 ms. The progress gate prevents a powered start from rest.
+The 120 ms expiry is an estimator limit. No output grants clearance.
+
+Intervals start at tracker receipt on the ROS clock. Late optical updates
+reuse those boundaries. A clock rewind clears them with the filter.
+A 0.005 m²/s³ engineering allowance supplements the fitted process density
+for input timing and load variation. It is not a measured confidence bound.
+The motion status topic `/oasis/boxcar/optical/motion` publishes query ns,
+model, last scan ns, last meter pair ns, eligible count (−1 unsupported,
+0 coast) and last optical ns. Eligibility alone does not imply motion.
+`/oasis/station/registration` reports exposure ns, full or partial support,
+intersection count, radial reprojection RMS in pixels and emission ns.
+
+## Offline route response
 
 For offline experiments, inject a [RouteMotion](../oasis_visualization/src/train/route_motion.hpp)
-into OpticalHistory. The default remains WhiteAcceleration. Pass immutable
+into OpticalHistory. A bare history uses WhiteAcceleration. Pass immutable
 VelocityInterval rows and a RouteResponse. Use a configuration digest over
 the complete tape, its clock mapping, declared consist and every response
 parameter. Archive the survey digest, closure length, increasing direction,

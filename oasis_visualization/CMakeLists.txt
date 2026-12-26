@@ -58,7 +58,7 @@ target_link_libraries(train_scene PUBLIC
   ${OpenCV_LIBRARIES}
   rclcpp::rclcpp
 )
-install(FILES config/end.pgm config/side.pgm config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
+install(FILES config/motor01.json config/registered.yml.gz config/end.pgm config/side.pgm config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
 install(FILES models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
 
 add_executable(tv_location src/nodes/tv_location.cpp)
