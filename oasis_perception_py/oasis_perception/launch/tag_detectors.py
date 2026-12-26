@@ -18,7 +18,7 @@ from launch_ros.descriptions import ComposableNode
 
 
 def detectors(
-    nodes: list[ComposableNode], name: str, topic: str
+    nodes: list[ComposableNode], name: str, topic: str, *, publish_tf: bool = True
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """Set measured black edges for camera-local TF without filtering detections."""
     import cv2 as cv
@@ -63,7 +63,9 @@ def detectors(
     result: list[tuple[str, str, dict[str, Any]]] = []
     for family, sizes in families.items():
         params: dict[str, Any] = {"family": family.removeprefix("tag"), "size": 0.2}
-        if sizes:
+        # Only pose estimation uses measured edges. Passing tag.ids to a
+        # corners-only detector disables apriltag_ros regional search.
+        if publish_tf and sizes:
             params.update({"tag.ids": list(sizes), "tag.sizes": list(sizes.values())})
         result.append(
             (
