@@ -158,8 +158,7 @@ New mounts start with their physical geometry.
 
 ## Coordinated deployment dependencies
 
-This is a source migration only. Plan one compatible revision across
-the following dependencies before any future rollout.
+Deploy one compatible revision across the following dependencies.
 
 * Rebuild `oasis_msgs` and downstream C++, Python and generated type
   support, including `oasis_drivers_cpp`, `oasis_perception_cpp`,

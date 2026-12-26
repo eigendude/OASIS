@@ -584,7 +584,12 @@ def generate_launch_description() -> LaunchDescription:
                 package="oasis_visualization",
                 plugin="oasis_visualization::TrainTracker",
                 name="train_tracker",
-                parameters=[registration] if registration else [],
+                parameters=[
+                    str(Path(__file__).resolve().parents[1] / "config/train_tracker.yaml")
+                    if Path(__file__).parent.name == "launch"
+                    else str(Path(__file__).parent / "config/train_tracker.yaml"),
+                    *([registration] if registration else []),
+                ],
             )
         )
 

@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <sstream>
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
 #include <geometry_msgs/msg/accel_with_covariance_stamped.hpp>
@@ -30,6 +31,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/float64.hpp>
+#include <std_msgs/msg/string.hpp>
 
 namespace oasis_visualization
 {
@@ -70,6 +72,7 @@ public:
     if (camera == "station")
     {
       m_imageRecovery = declare_parameter<bool>("station_image_recovery", true);
+      m_registration = create_publisher<std_msgs::msg::String>(prefix + "registration", 5);
       m_mountPose = create_publisher<Stamped>(prefix + "mount_pose", 5);
       m_boardSub =
           create_subscription<Stamped>("/oasis/world/checkerboard", MapQuality(),
@@ -328,6 +331,20 @@ private:
       m_stationSeed = mount.pose.inv() * board.pose;
       m_mountPose->publish(Registered(msg.header, mount));
       Publish(msg.header, fit->camera);
+      if (m_registration->get_subscription_count())
+      {
+        const auto optical = fit->camera.pose.inv();
+        std::vector<cv::Point2d> projected;
+        cv::projectPoints(fit->support.xyz, optical.rvec(), optical.translation(), m_scene.stationK,
+                          m_scene.stationD, projected);
+        const double rms = cv::norm(projected, fit->support.uv) / std::sqrt(projected.size());
+        std::ostringstream row;
+        row << m_last << ' ' << (fit->full ? "full" : "partial") << ' ' << projected.size() << ' '
+            << rms << ' ' << now().nanoseconds();
+        std_msgs::msg::String diagnostics;
+        diagnostics.data = row.str();
+        m_registration->publish(diagnostics);
+      }
     }
     catch (const cv::Exception& e)
     {
@@ -403,6 +420,7 @@ private:
   message_filters::Subscriber<Grid> m_grids;
   std::optional<message_filters::TimeSynchronizer<Image, Grid>> m_stationPair;
   rclcpp::Subscription<Detections>::SharedPtr m_quads;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_registration;
   rclcpp::Publisher<Stamped>::SharedPtr m_pose, m_mountPose;
   rclcpp::Publisher<Twist>::SharedPtr m_twist, m_body;
   rclcpp::Publisher<Speed>::SharedPtr m_forward;
