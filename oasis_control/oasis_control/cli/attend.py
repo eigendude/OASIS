@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import secrets
@@ -41,11 +42,91 @@ def identify(args: list[str]) -> tuple[str, Path]:
             raise RuntimeError(
                 f"Inspect prior request with train attach {previous['key']}"
             )
+        if args[0] == "drive":
+            raise SystemExit("Outstanding request. Use train.sh attach")
         key = previous["key"]
     return key, path
 
 
-def monitor(command: list[str], identifier: str, path: Path | None) -> None:
+def check_controller() -> None:
+    """Refuse local contention before reserving an ID or contacting the fleet."""
+    state: Path = Path.home() / ".local/state/oasis/train-fleet/falcon"
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # A snapshot only. The subsequent fleet claim still takes the real lock.
+    with (state / "maintenance.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(
+                "MacBook maintenance in progress. Drive not started.", file=sys.stderr
+            )
+            raise SystemExit(75) from None
+        if os.path.lexists(state / "train.json"):
+            raise SystemExit(
+                "MacBook already has a train claim. Check train.sh status."
+            )
+
+
+def coordinate(action: str, identifier: str) -> None:
+    helper: Path = Path(__file__).resolve().parent / "train-tools/fleet.py"
+    subprocess.run(
+        [
+            str(Path.home() / ".local/bin/oasis-agent-run"),
+            "--emoji",
+            "falcon",
+            "--label",
+            "Train-coordination",
+            sys.executable,
+            "-IBS",
+            str(helper),
+            action,
+            identifier,
+        ],
+        check=True,
+        stdout=sys.stderr,
+    )
+
+
+def finish_request(path: Path, identifier: str) -> None:
+    """Resolve only a matching closed ticket. Never resubmit a drive."""
+    # Two short delays allow transient maintenance lock contention to pass.
+    # Station rechecks the ticket and idle zero on each closure request.
+    for delay in (0, 1, 2):
+        if delay:
+            time.sleep(delay)
+        try:
+            pending = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            return
+        if pending["key"] != identifier:
+            return
+        if pending["args"][0] == "drive":
+            try:
+                coordinate("close", identifier)
+            except subprocess.CalledProcessError as conflict:
+                if conflict.returncode == 75 and delay < 2:
+                    print(
+                        "Fleet busy. Retrying release only.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    continue
+                print(
+                    f"Fleet release unconfirmed for {identifier}. Use train.sh attach.",
+                    file=sys.stderr,
+                )
+                raise SystemExit(conflict.returncode) from None
+        if path.exists() and json.loads(path.read_bytes())["key"] == identifier:
+            path.unlink()
+        return
+
+
+def monitor(
+    command: list[str],
+    identifier: str,
+    path: Path | None,
+    preview: dict[str, object] | None = None,
+) -> None:
     print(f"Station request {identifier}", file=sys.stderr, flush=True)
     start: float = time.monotonic()
     with subprocess.Popen(
@@ -63,22 +144,39 @@ def monitor(command: list[str], identifier: str, path: Path | None) -> None:
             if "challenge" in record:
                 if committed or time.monotonic() - start > 100:
                     raise RuntimeError("Expired or duplicate launch challenge")
+                if preview and any(
+                    record.get(k) != preview[k]
+                    for k in ("generation", "digest", "operation")
+                ):
+                    raise RuntimeError("Cruise preview superseded")
                 committed = True
                 record["stamp_ns"] = time.time_ns()
                 proc.stdin.write(json.dumps(record).encode() + b"\n")
                 proc.stdin.flush()
             if "closed_ns" in record:
                 terminal = True
+                owner = record.get("owner", {})
+                if owner.get("protected"):
+                    count = owner.get("lap_count")
+                    laps = (
+                        f" after {count} lap{'s' if count != 1 else ''}"
+                        if type(count) is int
+                        else ""
+                    )
+                    reason = owner.get("reason") or "unspecified"
+                    latch = (
+                        " E-stop latched at withdrawal." if owner.get("estop") else ""
+                    )
+                    print(
+                        f"Protective stop{laps}. {reason}.{latch}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
         code: int = proc.wait()
-        if (
-            terminal
-            and path
-            and path.exists()
-            and json.loads(path.read_bytes())["key"] == identifier
-        ):
-            path.unlink()
+        if terminal and path:
+            finish_request(path, identifier)
         if not terminal:
-            raise RuntimeError(f"Outcome unconfirmed. Use train attach {identifier}")
+            raise RuntimeError(f"Outcome unconfirmed. Use train.sh attach {identifier}")
         raise SystemExit(code)
 
 
@@ -88,7 +186,51 @@ def main() -> None:
     path: Path | None = None
     if any(arg.partition("=")[0] == "--foreground" for arg in args):
         raise SystemExit("The --foreground lap mode has been retired")
-    if args and args[0] in ("lap", "laps") and "--attended" in args:
+    preview: dict[str, object] | None = None
+    drive: bool = bool(args and args[0] == "drive")
+    if drive:
+        if not (Path(__file__).resolve().parent / "train-tools/fleet.py").is_file():
+            raise SystemExit("Install the console with the agents scripts directory")
+        if "--attended" not in args or "--research" in args:
+            raise SystemExit("Drive requires --attended and ordinary recording")
+        if any(x.partition("=")[0] == "--resident" for x in args):
+            raise SystemExit("The drive console owns its resident ID")
+        pending: Path = (
+            Path.home() / ".local/state/oasis/train-console/outstanding.json"
+        )
+        if pending.exists():
+            raise SystemExit("Outstanding request. Use train.sh attach")
+        check_controller()
+        remote_preview: str = shlex.join(
+            [
+                ".local/bin/oasis-agent-run",
+                "--emoji",
+                "🚉",
+                "--label",
+                "Station",
+                ".local/bin/train",
+                "preview-drive",
+                *[x for x in args[1:] if x != "--attended"],
+            ]
+        )
+        preview = json.loads(
+            subprocess.check_output(
+                [
+                    "ssh",
+                    "-T",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=5",
+                    "oasis-station",
+                    remote_preview,
+                ]
+            )
+        )
+        print(json.dumps(preview), file=sys.stderr, flush=True)
+        if preview.get("ready") is not True:
+            raise SystemExit(str(preview.get("blocked") or "Cruise unavailable"))
+    if args and args[0] in ("lap", "laps", "drive") and "--attended" in args:
         # The standalone Mac installation has no Station package imports
         parser: argparse.ArgumentParser = argparse.ArgumentParser(
             add_help=False, allow_abbrev=False
@@ -103,6 +245,23 @@ def main() -> None:
             identifier = options.resident[0]
         elif not options.research:
             identifier, path = identify(args)
+            if drive:
+                try:
+                    coordinate("claim", identifier)
+                    coordinate("check", identifier)
+                except subprocess.CalledProcessError as conflict:
+                    # No launch has been sent. Station must independently
+                    # verify idle zero and absence of a ticket before release.
+                    try:
+                        coordinate("cancel", identifier)
+                    except subprocess.CalledProcessError:
+                        raise SystemExit(
+                            f"Drive not sent. Unresolved fleet claim {identifier}."
+                        ) from None
+                    if json.loads(path.read_bytes())["key"] == identifier:
+                        path.unlink()
+                    print("Drive not sent. Fleet claims released.", file=sys.stderr)
+                    raise SystemExit(conflict.returncode) from None
             args = [*args, "--resident", identifier]
     elif args and args[0] == "attach":
         path = Path.home() / ".local/state/oasis/train-console/outstanding.json"
@@ -117,6 +276,7 @@ def main() -> None:
             "🚉",
             "--label",
             "Station",
+            *(["--train-owner", identifier] if drive else []),
             ".local/bin/train",
             *args,
         ]
@@ -132,7 +292,10 @@ def main() -> None:
         remote,
     ]
     if identifier:
-        monitor(command, identifier, path)
+        if preview:
+            monitor(command, identifier, path, preview)
+        else:
+            monitor(command, identifier, path)
         return
     if "--attended" not in args:
         os.execvp(command[0], command)

@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Garrett Brown
 # SPDX-License-Identifier: Apache-2.0
 """Console loss, local execution and fail-closed historical records."""
+
 from __future__ import annotations
 
 import json
@@ -367,12 +368,14 @@ def test_prior_reservation_blocks_before_light(
     )
 
 
-def aux_pipe(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+def aux_pipe(
+    monkeypatch: pytest.MonkeyPatch, outcome: str, duration: str = "600"
+) -> None:
     """Exercise the local helper protocol over pipes without ROS or SSH."""
     popen = subprocess.Popen
 
     def helper(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
-        assert command[-4:] == ["hold", "--station", "--seconds", "600"]
+        assert command[-4:] == ["hold", "--station", "--seconds", duration]
         assert command[-5].endswith("/.local/bin/oasis-train-aux")
         assert "ssh" not in command
         start: str = "already on" if outcome == "owned" else "turned on"
@@ -393,6 +396,23 @@ def aux_pipe(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
 
     monkeypatch.setattr(resident.subprocess, "Popen", helper)
     monkeypatch.setattr(time, "sleep", lambda _: None)
+
+
+def test_lit_drive(monkeypatch: pytest.MonkeyPatch) -> None:
+    aux_pipe(monkeypatch, "owned", "3600")
+    evidence: Row = {"drive": {"pwm": 118}, "max_s": 3420}
+    with resident.lighting(evidence) as check:
+        check()
+    assert evidence["aux"]["result"] == "already_on"
+    assert "aux_off" not in evidence
+
+
+def test_drive_lighting(monkeypatch: pytest.MonkeyPatch) -> None:
+    aux_pipe(monkeypatch, "released", "3600")
+    evidence: Row = {"max_s": 3420}
+    with resident.lighting(evidence) as check:
+        check()
+    assert evidence["aux_off"]
 
 
 @pytest.mark.parametrize(
@@ -478,3 +498,86 @@ def test_independent_light_result(
     else:
         assert result["failure"] == repr(ValueError(route))
     assert bool(result.get("withdrawn")) == (route != "reject")
+
+
+@pytest.mark.parametrize(
+    "codes,expected,retained",
+    [
+        ([0], 1, False),
+        ([75, 0], 1, False),
+        ([75, 75, 0], 1, False),
+        ([75, 75, 75], 75, True),
+        ([1], 1, True),
+        ([75, 255], 255, True),
+    ],
+)
+def test_drive_close(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    codes: list[int],
+    expected: int,
+    retained: bool,
+) -> None:
+    """A busy release after a trip can only repeat closure of this ID."""
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    identifier, path = attend.identify(["drive", "--voltage", "5.5", "--attended"])
+    record: Row = {
+        "resident": identifier,
+        "closed_ns": 50,
+        "outcome": "failed",
+        "withdrawn": True,
+        "booking": "archived",
+        "owner": {
+            "protected": True,
+            "estop": True,
+            "reason": "Progress or exposure deadline",
+            "lap_count": 6,
+        },
+    }
+    command: list[str] = [
+        sys.executable,
+        "-IBS",
+        "-c",
+        f"print({json.dumps(record)!r}); raise SystemExit(1)",
+    ]
+    result: Mock = Mock(
+        side_effect=[
+            subprocess.CalledProcessError(code, "close") if code else None
+            for code in codes
+        ]
+    )
+    monkeypatch.setattr(attend, "coordinate", result)
+    monkeypatch.setattr(attend.time, "sleep", Mock())
+    with pytest.raises(SystemExit) as exit_status:
+        attend.monitor(command, identifier, path)
+    assert exit_status.value.code == expected
+    assert [c.args for c in result.call_args_list] == [("close", identifier)] * len(
+        codes
+    )
+    assert path.exists() == retained
+    output = capsys.readouterr()
+    assert json.loads(output.out) == record
+    assert "Progress or exposure deadline" in output.err
+    assert "6 laps" in output.err and "E-stop" in output.err
+    assert ("train.sh attach" in output.err) == retained
+
+
+def test_close_changed_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    identifier, path = attend.identify(["drive", "--pwm", "118", "--attended"])
+
+    def conflict(action: str, key: str) -> None:
+        path.write_text(json.dumps({"key": "other", "args": ["drive"]}))
+        raise subprocess.CalledProcessError(75, "close")
+
+    coordinator: Mock = Mock(side_effect=conflict)
+    monkeypatch.setattr(attend, "coordinate", coordinator)
+    monkeypatch.setattr(attend.time, "sleep", Mock())
+    attend.finish_request(path, identifier)
+    coordinator.assert_called_once_with("close", identifier)
+    assert json.loads(path.read_bytes())["key"] == "other"

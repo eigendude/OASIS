@@ -20,6 +20,7 @@ from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import send
 from oasis_control.nodes.station_service import StationService
+from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.operation import NS
 from oasis_control.train.operation import Operation
 from oasis_control.train.vision import STALL_NS
@@ -31,35 +32,6 @@ from .test_operation import POLICY
 
 
 NOW: int = 20 * NS
-PROFILE: Row = {
-    "policy": {
-        "advance_mm": 4,
-        "current_pairs": 15,
-        "depart_mm": 10,
-        "dispatch_s": 0.04,
-        "entry_mm": 80,
-        "fit": 5,
-        "frames": 8,
-        "gap_s": 0.2,
-        "half_frame_s": 0.03333333333333333,
-        "ignore_s": 5,
-        "late_s": 0.05,
-        "min_lap_s": 10,
-        "origin_mm": [15, 100],
-        "park_mm": [15, 65],
-        "plane_mm": 40,
-        "power_s": 1,
-        "rest_frames": 6,
-        "rest_s": 0.3333333333333333,
-        "settle_s": 1,
-        "spread_mm": 2,
-        "stall_s": 0.5,
-        "sum_a": 0.35,
-        "sum_w": -0.15,
-        "support_s": 0.9,
-        "travel_mm": [7, 37],
-    },
-}
 
 
 def frame(t: int, x: float | None = None) -> Row:
@@ -384,3 +356,50 @@ def test_camera_outage_at_hold() -> None:
     d.enter = d.progress = NOW
     assert step(d, [], NOW + NS, view={}, observer=False) == {"index": 2}
     assert step(d, [], NOW + 2 * NS, view={}, observer=False)["requested"] == 45
+
+
+@pytest.mark.parametrize(
+    "case", ["recorded", "clear", "invalid", "twice", "gap", "skipped", "other", "lost"]
+)
+def test_cruise_occupied_crossing(case: str) -> None:
+    # Session 1798104226344042671. Neither the missing rear nor an
+    # unregistered image supplies a position or resets the progress clock.
+    d: Operation = drive_at(2)
+    d.policy = PROFILE["policy"]
+    d.drive = {"seconds": 0, "pwm": 48}
+    d.legs[2] = {"kind": "cruise", "budget_s": 26}
+    a: Row = dict(frame(NOW, 103.13468872365864), sequence=174731)
+    b: Row = dict(
+        frame(NOW + 66655760), sequence=174732, clear=False, quality="missing"
+    )
+    c: Row = dict(frame(NOW + 133309149, 19.51298581729789), sequence=174733)
+    if case == "clear":
+        b["clear"] = True
+    elif case == "invalid":
+        b["pipeline_valid"] = False
+    elif case == "gap":
+        c["ns"] = NOW + 200000001
+    elif case == "skipped":
+        c["sequence"] += 1
+    elif case == "other":
+        d.drive = {}
+    assert step(d, [a]) == {"index": 2}
+    assert step(d, [b], b["ns"]) == {"index": 2}
+    if case == "twice":
+        assert step(
+            d, [dict(b, ns=NOW + 100000000, sequence=174733)], NOW + 100000000
+        ) == {"index": 2}
+        c["sequence"] += 1
+    elif case == "lost":
+        assert step(d, [], NOW + 100000000, observer=False) == {"index": 2}
+    assert d.progress == NS and not d.laps and not d.points
+    event: Row = step(d, [c], c["ns"] + 135558630)
+    assert not d.laps and not d.before and d.occupied_gap is None
+    if case == "recorded":
+        hit: Row = event["crossing"]
+        assert hit["occupied_without_fix"] == 174732
+        assert [x[0] for x in hit["samples"]] == [NOW, c["ns"]]
+        assert d.progress == hit["bounds_ns"][0] < NOW
+        assert hit["bounds_ns"][1] > c["ns"]
+    else:
+        assert event == {"index": 2} and d.progress == NS and not d.anchor
