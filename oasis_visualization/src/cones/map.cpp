@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <queue>
 #include <set>
 #include <tuple>
@@ -234,6 +235,11 @@ std::vector<Fix> Map::At(int64_t now)
   // that group. Discard retired edges by checking the two group sizes.
   using Edge = std::tuple<double, size_t, size_t, size_t, size_t>;
   std::priority_queue<Edge, std::vector<Edge>, std::greater<>> edges;
+  // Count alternatives on the original rays, before greedy merging can
+  // hide a competing base. A third distinct eye alone is unambiguous.
+  using Candidate = std::pair<double, size_t>;
+  std::map<std::pair<size_t, std::string>, std::vector<Candidate>> partners;
+  std::vector<Competition> competition(groups.size());
   const auto consider = [&](size_t i, size_t j)
   {
     if (i == j || groups[i].empty() || groups[j].empty())
@@ -259,11 +265,36 @@ std::vector<Fix> Map::At(int64_t now)
         return;
       cost += r;
     }
+    if (pair.size() == 2)
+    {
+      partners[{i, groups[j].front().source.camera}].emplace_back(cost, j);
+      partners[{j, groups[i].front().source.camera}].emplace_back(cost, i);
+    }
     edges.emplace(cost, i, j, groups[i].size(), groups[j].size());
   };
   for (size_t i = 0; i < groups.size(); ++i)
     for (size_t j = 0; j < i; ++j)
       consider(i, j);
+
+  for (auto& [key, candidates] : partners)
+  {
+    if (candidates.size() < 2)
+      continue;
+    std::sort(candidates.begin(), candidates.end());
+    const auto i = key.first;
+    const auto [best, first] = candidates.front();
+    competition[i] = std::max(competition[i], Competition::Multiple);
+    for (auto [cost, j] : candidates)
+    {
+      competition[j] = std::max(competition[j], Competition::Multiple);
+      // The residual part of the cost is in projected cone heights.
+      // Compare the gap with one pixel in each eye, holding Z fixed.
+      // This is a diagnostic scale, not an assignment probability.
+      const double pixel = 1. / groups[i].front().height + 1. / groups[j].front().height;
+      if (j != first && cost - best <= pixel)
+        competition[i] = competition[first] = competition[j] = Competition::NearTie;
+    }
+  }
 
   while (!edges.empty())
   {
@@ -272,6 +303,7 @@ std::vector<Fix> Map::At(int64_t now)
     if (groups[a].size() != na || groups[b].size() != nb)
       continue;
     groups[a].insert(groups[a].end(), groups[b].begin(), groups[b].end());
+    competition[a] = std::max(competition[a], competition[b]);
     ids[a] = std::min(ids[a], ids[b]);
     groups[b].clear();
     for (size_t i = 0; i < groups.size(); ++i)
@@ -282,6 +314,7 @@ std::vector<Fix> Map::At(int64_t now)
     if (auto f = Locate(std::move(groups[i])))
     {
       f->id = ids[i];
+      f->competition = competition[i];
       result.push_back(std::move(*f));
     }
   return result;
