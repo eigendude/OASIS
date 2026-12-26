@@ -314,7 +314,8 @@ std::optional<StationFit> Station(const cv::Mat& gray,
                                   const cv::Matx33d& k,
                                   const cv::Mat& distortion,
                                   const Estimate& board,
-                                  const cv::Affine3d& opticalFromBoard)
+                                  const cv::Affine3d& opticalFromBoard,
+                                  bool boardConsensus)
 {
   if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
     return {};
@@ -361,8 +362,29 @@ std::optional<StationFit> Station(const cv::Mat& gray,
   constexpr double inlier = 1.5;
   cv::Vec3d r, t;
   std::vector<int> inliers;
-  if (ids.size() < 12 ||
-      !cv::solvePnPRansac(grid.xyz, grid.uv, k, distortion, r, t, false, 100, inlier, .99, inliers))
+  if (ids.size() < 12)
+    return {};
+  if (boardConsensus)
+  {
+    // Estimate consensus in the print plane. The same pixels must select
+    // the same intersections after a change of world origin or axes.
+    std::vector<cv::Point2d> plane, pixels;
+    for (int i : ids)
+      plane.emplace_back(local[i].x, local[i].y);
+    cv::undistortPoints(grid.uv, pixels, k, distortion, cv::noArray(), k);
+    cv::Mat mask;
+    if (cv::findHomography(plane, pixels, cv::RANSAC, inlier, mask).empty())
+      return {};
+    for (int i = 0; i < mask.rows; ++i)
+      if (mask.at<uint8_t>(i))
+        inliers.push_back(i);
+    // Refine only verified corners in the original distorted pixel grid.
+    const auto optical = opticalFromBoard * board.pose.inv();
+    r = optical.rvec();
+    t = optical.translation();
+  }
+  else if (!cv::solvePnPRansac(grid.xyz, grid.uv, k, distortion, r, t, false, 100, inlier, .99,
+                               inliers))
     return {};
   Print good{board, {}, {}};
   std::vector<cv::Point> cells;
@@ -408,7 +430,7 @@ std::optional<StationFit> StationInnerGrid(const cv::Mat& gray,
   // A missing outer cell says nothing about the visibility of interior
   // intersections. The seed supplies indices only. Refine from this image
   // and retain the ordinary phase, spread and pose consistency gates.
-  auto fit = Station(gray, k, distortion, board, cv::Affine3d(r, t));
+  auto fit = Station(gray, k, distortion, board, cv::Affine3d(r, t), true);
   if (!fit || (board.pose.inv() * fit->camera.pose).translation()[2] <= 0)
     return {};
   return fit;
