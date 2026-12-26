@@ -331,17 +331,19 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     const double inflation = std::max(1., std::abs(d) / (2 * std::sqrt(r.variance)));
     r.robustWeight = 1. / inflation;
     const double noise = Square(p.scale) + v * (inflation - 1.);
-    // Condition on a recent, repeatedly resolved coordinate when it
-    // has finer detail and no greater marginal variance. Relative
-    // registration then belongs in the innovation denominator only.
-    // Adding the reference alignment error to the gain numerator lets
-    // an intermittent coarse view move the car on every re-entry.
+    // A coarse view can have slightly smaller total uncertainty than
+    // a repeated fine fix. Switching references at that near tie spends
+    // the common alignment error on every re-entry, even in a parked
+    // scene. Require an advantage exceeding one incoming detail variance
+    // to switch. This margin selects the gain, never the reported noise.
+    const double detail = Square(p.scale);
+    const double marginal = detail + Square(p.shared);
     bool relative = false;
     for (size_t i = 0; i < r.last.size(); ++i)
     {
       const auto& match = r.matches[i];
       if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated &&
-          match.detail < Square(p.scale) && match.marginal <= Square(p.scale) + Square(p.shared))
+          match.detail < detail && match.marginal <= marginal + detail)
       {
         relative = true;
         break;
