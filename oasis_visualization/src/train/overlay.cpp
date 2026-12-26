@@ -177,13 +177,12 @@ Overlay::Overlay(View view)
     m_rails(m_scene),
     m_bridges(m_scene),
     m_view(view),
+    m_desk(DeskPath()),
     m_rgbGuide(
         std::make_shared<CameraGuide>(cv::Size(1920, 1080), m_scene.hallwayK, m_scene.w1Plane)),
     m_hallwayTags(m_scene.prints.size()),
     m_landmarks(m_scene.prints.size())
 {
-  if (view == View::Falcon || view == View::Hallway)
-    m_desk.emplace(DeskPath());
   auto load = [&](auto& model, const std::string& path, const auto&... args)
   {
     try
@@ -256,9 +255,14 @@ void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Le
   m_deskGuide = guide ? std::make_shared<CameraGuide>(std::move(*guide)) : nullptr;
 }
 
-CameraLayer Overlay::Cameras(const Query::Response* reply, double time) const
+CameraLayer Overlay::Cameras(const Query::Response* reply,
+                             double time,
+                             std::span<const cv::Affine3d> desks) const
 {
   CameraLayer layer;
+  // The deferred orbit pass can outlive the map snapshot from this frame
+  if (!desks.empty())
+    layer.desks = {&m_desk, {desks.begin(), desks.end()}};
   if (m_deskOptical && m_laptop)
   {
     if (const auto fit = DeskPlacement::Solve(*m_deskOptical, m_laptop->anchor))
@@ -345,21 +349,24 @@ void Overlay::DrawStation(cv::Mat& image,
                           const cv::Affine3d& fromT0,
                           const cv::Affine3d& boardInT0,
                           const Query::Response* reply,
-                          const std::vector<cv::Point2f>& corners)
+                          const std::vector<cv::Point2f>& corners,
+                          std::span<const cv::Affine3d> desks)
 {
   if (image.cols != 640 || image.rows != 480)
     return;
   const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
   DrawStationBoard(image, fromT0 * boardInT0, lens, corners);
-  DrawTrack(image, fromT0, lens, reply);
+  DrawTrack(image, fromT0, lens, reply, desks);
 }
 
 void Overlay::DrawTrack(cv::Mat& image,
                         const cv::Affine3d& fromT0,
                         const Lens& lens,
-                        const Query::Response* reply)
+                        const Query::Response* reply,
+                        std::span<const cv::Affine3d> desks)
 {
-  const auto cameras = Cameras(reply, reply ? rclcpp::Time(reply->header.stamp).seconds() : 0.);
+  const auto cameras =
+      Cameras(reply, reply ? rclcpp::Time(reply->header.stamp).seconds() : 0., desks);
   std::optional<HudDepth> paint;
   if (!cameras.Empty())
     paint.emplace(image.size());
@@ -478,7 +485,7 @@ void Overlay::Draw(cv::Mat& image,
       desks = m_orbit->Desks();
   }
 
-  auto cameras = aligned ? Cameras(reply, time) : CameraLayer{};
+  auto cameras = aligned ? Cameras(reply, time, desks) : CameraLayer{};
   const bool orbit = m_orbit && orbitSeconds.value_or(0.) > 0;
   if (hallway && (m_orbit || !cameras.Empty()) &&
       (depthMm.type() != CV_16U || depthMm.size() != image.size()))
@@ -491,14 +498,14 @@ void Overlay::Draw(cv::Mat& image,
   {
     cv::Mat deskInverse;
     // Falcon keeps 67% of the live color. Composite once, below the rails.
-    if (m_desk && !desks.empty())
+    if (!desks.empty())
     {
       cv::Mat objects, objectMm;
       if (hallway && color.type() == CV_8UC3 && color.size() == image.size())
         objects =
             TabletopMask(image, depthMm, camera, Lens{k}, desks, capture ? &objectMm : nullptr);
-      deskInverse = m_desk->Draw(image, camera, Lens{k}, desks, hallway ? depthMm : cv::Mat{},
-                                 hallway ? 1. : .33, capture);
+      deskInverse = m_desk.Draw(image, camera, Lens{k}, desks, hallway ? depthMm : cv::Mat{},
+                                hallway ? 1. : .33, capture);
       if (!objects.empty())
       {
         color.copyTo(image, objects);

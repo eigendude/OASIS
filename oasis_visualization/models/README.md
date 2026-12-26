@@ -66,6 +66,17 @@ translucent tint and stays fixed as the orbit eye moves behind a wall.
 Clipping affects only the guides. Camera poses, meshes and calibration
 are unchanged.
 
+Each guide also stops at the first Fredrik mesh surface along each
+calibrated ray. The [guide clipping code](../src/train/guide_shadows.cpp)
+splits the cap and rim at triangle boundaries so an open bridge span
+can admit part of the field of view. The viewer independently tests
+the fill and strokes against the same desk instances from its own eye.
+This hides guides behind posts and undersides even where the Hallway
+orbit has no depth sample. Desk and Station use this depth without
+painting furniture on the raw image. Each frame keeps its own copy of
+the mapped poses. Without a desk map, room and foreground clipping
+still apply.
+
 The landmark map carries the inward W1 plane independently of visible
 tags. Older maps without this plane still clip at W0. Regenerate any
 custom OASIS_LANDMARKS overlay with the new room to include W1.

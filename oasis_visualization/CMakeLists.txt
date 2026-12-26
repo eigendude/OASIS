@@ -120,6 +120,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/camera_model.cpp
   src/train/camera_layer.cpp
   src/train/desk_camera.cpp
+  src/train/guide_shadows.cpp
   src/train/hallway_orbit.cpp
   src/train/tv_cabinet.cpp
   src/train/orbit_playback.cpp

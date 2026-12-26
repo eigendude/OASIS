@@ -250,6 +250,93 @@ TEST(StationModule, ForegroundClippingAndRawDestination)
   EXPECT_TRUE(std::ranges::all_of(pixels, [](auto p) { return Depth(p) <= 20.001; }));
 }
 
+TEST(CameraLayer, FredrikStopsRaysEvenWhenTheEyeSeesUnderTheTop)
+{
+  const DepthMesh mesh(DeskPath());
+  const Lens lens{{500, 0, 320, 0, 500, 240, 0, 0, 1}};
+  const auto guide = CameraGuide::Raw(SD, lens);
+  ASSERT_TRUE(guide);
+  // Look horizontally along the tabletop. Below it the eye can see
+  // through the frame, but the downward camera cannot see through wood.
+  const cv::Affine3d eye(cv::Matx33d(1, 0, 0, 0, 0, -1, 0, 1, 0), V(0, 0, 1));
+  const cv::Affine3d down(V(CV_PI, 0, 0), V(0, 1, .22));
+  CameraLayer layer;
+  layer.cameras.emplace_back(nullptr, down, &*guide, VIOLET);
+  auto draw = [&]()
+  {
+    cv::Mat image = cv::Mat::zeros(SD, CV_8UC3);
+    layer.DrawLive(image, {}, HudDepth(SD), eye, lens);
+    return image;
+  };
+  const auto clear = draw();
+  EXPECT_GT(cv::norm(clear.rowRange(270, 350), cv::NORM_INF), 100.);
+  for (double yaw : {0., .35})
+  {
+    layer.desks = {&mesh, {cv::Affine3d(V(0, 0, yaw), V(0, 1, 0))}};
+    const auto stopped = draw();
+    EXPECT_EQ(cv::countNonZero(stopped.rowRange(242, 480).reshape(1)), 0);
+    EXPECT_GT(cv::norm(stopped.rowRange(180, 238), cv::NORM_INF), 100.);
+    EXPECT_EQ(stopped.at<cv::Vec3b>(215, 320), clear.at<cv::Vec3b>(215, 320));
+  }
+  // Shift the edge under the guide. Only the exposed side continues.
+  layer.desks.poses.front() = cv::Affine3d(V(), V(-.69215, 1, 0));
+  const auto edge = draw();
+  EXPECT_EQ(cv::countNonZero(edge(cv::Rect(0, 260, 318, 100)).reshape(1)), 0);
+  const cv::Rect open(330, 260, 300, 100);
+  EXPECT_EQ(cv::norm(clear(open), edge(open), cv::NORM_INF), 0.);
+  // Two desktops with a narrow open span keep a strip of the cap visible
+  layer.desks.poses = {cv::Affine3d(V(), V(-.74, 1, 0)), cv::Affine3d(V(), V(.74, 1, 0))};
+  const auto gap = draw();
+  EXPECT_EQ(gap.at<cv::Vec3b>(285, 320), clear.at<cv::Vec3b>(285, 320));
+  EXPECT_NE(gap.at<cv::Vec3b>(285, 320), cv::Vec3b());
+  for (int x : {270, 370})
+    EXPECT_EQ(gap.at<cv::Vec3b>(285, x), cv::Vec3b());
+}
+
+TEST(CameraLayer, FredrikBlocksTheEyeWithoutChangingSurfaceOrNativeColor)
+{
+  const DepthMesh mesh(DeskPath());
+  const Lens lens{{500, 0, 320, 0, 500, 240, 0, 0, 1}};
+  const CameraGuide guide(SD, lens.k);
+  // The guide sits entirely under the top and points away from it
+  const cv::Affine3d down(V(CV_PI, 0, 0), V(0, 1, -.1));
+  const cv::Affine3d eye(V(CV_PI, 0, 0), V(0, 1, .9));
+  CameraLayer layer;
+  layer.cameras.emplace_back(nullptr, down, &guide, VIOLET);
+  const uint64_t base = (uint64_t{1} << 24) | 0x102030;
+  std::vector<uint64_t> pixels(SD.area(), base);
+  layer.Draw(SD, eye, lens, pixels);
+  EXPECT_GT(std::ranges::count_if(pixels, [&](auto p) { return p != base; }), 1000);
+  layer.desks = {&mesh, {cv::Affine3d(V(), V(0, 1, 0))}};
+  std::ranges::fill(pixels, base);
+  layer.Draw(SD, eye, lens, pixels);
+  EXPECT_TRUE(std::ranges::all_of(pixels, [&](auto p) { return p == base; }));
+  const Scene scene(SurveyPath());
+  const Lens native{scene.stationK, PlumbBob(scene.stationD.ptr<double>())};
+  RawCameraLayer raw;
+  cv::Mat image(SD, CV_8UC3, cv::Scalar(22, 49, 80));
+  const auto original = image.clone();
+  raw.Draw(layer, image, HudDepth(SD), eye, native);
+  EXPECT_EQ(cv::norm(image, original, cv::NORM_INF), 0.);
+  layer.desks.poses.front() = cv::Affine3d(V(), V(2, 1, 0));
+  raw.Draw(layer, image, HudDepth(SD), eye, native);
+  EXPECT_GT(cv::norm(image, original, cv::NORM_INF), 90.);
+}
+
+TEST(CameraLayer, NearPlaneKeepsTheDeskInFrontOfTheGuide)
+{
+  const DepthMesh mesh(DeskPath());
+  const Lens lens{{500, 0, 320, 0, 500, 240, 0, 0, 1}};
+  // Eye 80 mm above the middle of the desk looking horizontally.
+  // The lower centre ray hits the desktop 200 mm ahead of the eye.
+  const cv::Affine3d eye(cv::Matx33d(1, 0, 0, 0, 0, -1, 0, 1, 0), V(0, .08, 0));
+  cv::Mat depth = cv::Mat::zeros(SD, CV_32F);
+  const std::array<cv::Affine3d, 1> poses{cv::Affine3d::Identity()};
+  mesh.Rasterize(depth, eye, lens, poses);
+  EXPECT_NEAR(depth.at<float>(440, 320), 5., 1.e-5);
+  EXPECT_EQ(depth.at<float>(240, 320), 0.f);
+}
+
 TEST(CameraLayer, EveryHudExcludesItsOwnCameraAndClearsLostPoses)
 {
   for (auto view : {View::Hallway, View::Falcon, View::Station, View::Desk})
@@ -266,7 +353,16 @@ TEST(CameraLayer, EveryHudExcludesItsOwnCameraAndClearsLostPoses)
     const cv::Affine3d lid(V(.2, .1, 0), V(1.5, .5, .7));
     renderer.SetDeskCamera(lid, Lens{scene.hallwayK});
     renderer.SetFalconLens(FisheyeLens{scene.hallwayK, {}, cv::Matx33d::eye()});
-    const auto cameras = renderer.Cameras(&reply, 7.);
+    using namespace OASIS::LOCALIZATION;
+    auto desks = *ReadDesks(DeskLandmarks(DESK_SURVEY));
+    const auto cameras = renderer.Cameras(&reply, 7., desks);
+    ASSERT_TRUE(cameras.desks.mesh);
+    ASSERT_EQ(cameras.desks.poses.size(), desks.size());
+    const auto original = desks.front();
+    desks.front() = cv::Affine3d::Identity();
+    EXPECT_EQ(cameras.desks.poses.front().matrix, original.matrix);
+    EXPECT_EQ(renderer.Cameras(&reply, 7., desks).desks.poses.front().matrix, desks.front().matrix);
+    EXPECT_FALSE(renderer.Cameras(&reply, 7.).desks.mesh);
     EXPECT_EQ(cameras.cameras.size() + cameras.kinect.has_value(), 3u);
     EXPECT_EQ(cameras.kinect.has_value(), view != View::Hallway);
     for (const auto& c : cameras.cameras)

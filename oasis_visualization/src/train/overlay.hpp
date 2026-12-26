@@ -69,7 +69,9 @@ public:
   void SetFalconLens(const std::optional<FisheyeLens>& lens);
   // Replace or clear the current exposure's independent Desk observation
   void SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens);
-  CameraLayer Cameras(const Query::Response* reply, double time) const;
+  CameraLayer Cameras(const Query::Response* reply,
+                      double time,
+                      std::span<const cv::Affine3d> desks = {}) const;
   const std::string& AssetWarnings() const { return m_assetWarnings; }
   // Replace the surveyed Hallway print poses with one retained T0 revision
   void SetHallwayTags(const LOCALIZATION::TagPoses& poses);
@@ -78,12 +80,14 @@ public:
                    const cv::Affine3d& fromT0,
                    const cv::Affine3d& boardInT0,
                    const Query::Response* scene,
-                   const std::vector<cv::Point2f>& corners);
+                   const std::vector<cv::Point2f>& corners,
+                   std::span<const cv::Affine3d> desks = {});
   // Project the rails and car with this exposure's optical-from-T0 transform
   void DrawTrack(cv::Mat& pixels,
                  const cv::Affine3d& fromT0,
                  const Lens& lens,
-                 const Query::Response* scene);
+                 const Query::Response* scene,
+                 std::span<const cv::Affine3d> desks = {});
   // A Hallway producer can hand the destination pass to one ordered
   // consumer. Keep this overlay and borrowed pixel / person storage alive
   // through completion. The result describes that exposure's virtual eye.
@@ -129,7 +133,7 @@ private:
   Rails m_rails;
   Bridges m_bridges;
   View m_view;
-  std::optional<DepthMesh> m_desk;
+  DepthMesh m_desk;
   std::optional<FalconModel> m_ship;
   std::optional<CameraModule> m_module, m_falconCamera;
   std::optional<TvCabinet> m_tvCabinet;

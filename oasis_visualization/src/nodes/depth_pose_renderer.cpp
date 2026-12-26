@@ -194,26 +194,25 @@ protected:
               }
             });
       }
-      if (!m_station && !m_deskView)
-        m_desks = create_subscription<OASIS::LOCALIZATION::DeskMap>(
-            "/oasis/world/desks", OASIS::LOCALIZATION::MapQuality(),
-            [this](const OASIS::LOCALIZATION::DeskMap& msg)
+      m_desks = create_subscription<OASIS::LOCALIZATION::DeskMap>(
+          "/oasis/world/desks", OASIS::LOCALIZATION::MapQuality(),
+          [this](const OASIS::LOCALIZATION::DeskMap& msg)
+          {
+            auto poses = OASIS::LOCALIZATION::ReadDesks(msg);
+            if (!poses)
             {
-              auto poses = OASIS::LOCALIZATION::ReadDesks(msg);
-              if (!poses)
-              {
-                RCLCPP_WARN(get_logger(), "Ignoring invalid T0 desk map");
-                return;
-              }
-              std::lock_guard lock(m_mutex);
-              // Before the first tag revision the installed survey is usable
-              if (!m_hallway || !m_deskPoses)
-                m_deskPoses = *poses;
-              if (!m_hallway)
-                return;
-              m_pendingDesks = *poses;
-              m_deskRevision = msg.header.stamp;
-            });
+              RCLCPP_WARN(get_logger(), "Ignoring invalid T0 desk map");
+              return;
+            }
+            std::lock_guard lock(m_mutex);
+            // Before the first tag revision the installed survey is usable
+            if (!m_hallway || !m_deskPoses)
+              m_deskPoses = *poses;
+            if (!m_hallway)
+              return;
+            m_pendingDesks = *poses;
+            m_deskRevision = msg.header.stamp;
+          });
     }
     const std::string output = (m_falcon || m_station || m_deskView) ? "train_image"
                                : includeTags                         ? "annotated"
@@ -784,7 +783,8 @@ private:
                 const std_msgs::msg::Header& header,
                 const Camera::ConstSharedPtr& pose,
                 const Info::ConstSharedPtr& info,
-                const Tags::ConstSharedPtr& tags)
+                const Tags::ConstSharedPtr& tags,
+                std::span<const cv::Affine3d> desks)
   {
     if (!info || header.frame_id != "desk_camera_optical_frame" || pixels.cols != 1920 ||
         pixels.rows != 1080 || info->width != 1920 || info->height != 1080 ||
@@ -850,7 +850,7 @@ private:
         scene->boxcar = car->pose;
       }
     }
-    m_scene->DrawTrack(pixels, *projection, lens, scene.get());
+    m_scene->DrawTrack(pixels, *projection, lens, scene.get(), desks);
   }
 
   // A complete exposure can leave before the fallback deadline. Allow one
@@ -1046,8 +1046,10 @@ private:
         }
         if (!m_scene || m_station)
           drawPeople();
+        const auto poses =
+            desks ? std::span<const cv::Affine3d>(*desks) : std::span<const cv::Affine3d>{};
         if (m_deskView)
-          DrawDesk(pixels, image->header, camera, info, tags);
+          DrawDesk(pixels, image->header, camera, info, tags, poses);
         else if (m_station)
         {
           if (image->header.frame_id == "camera" && boardInT0 && camera &&
@@ -1057,7 +1059,8 @@ private:
               m_scene->DrawStation(pixels, pose->inv(), m_scene->Survey().StationBoard(*boardInT0),
                                    SampleScene(image->header).get(),
                                    board ? OASIS::LOCALIZATION::StationPixels(*board)
-                                         : std::vector<cv::Point2f>{});
+                                         : std::vector<cv::Point2f>{},
+                                   poses);
           }
         }
         else if (m_scene)
@@ -1116,10 +1119,8 @@ private:
           }
           OASIS::TRAIN::Overlay::Finish finish;
           m_scene->Draw(pixels, scene.get(), tags.get(),
-                        rclcpp::Time(image->header.stamp).seconds(), points, ranges,
-                        desks ? std::span<const cv::Affine3d>(*desks)
-                              : std::span<const cv::Affine3d>{},
-                        bgr, orbitSeconds,
+                        rclcpp::Time(image->header.stamp).seconds(), points, ranges, poses, bgr,
+                        orbitSeconds,
                         overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
                                              : std::span<const OASIS::POSE::Person>{},
                         display, downward, focus, m_hallway ? &finish : nullptr);

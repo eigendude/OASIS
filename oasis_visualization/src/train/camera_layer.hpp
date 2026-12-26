@@ -39,6 +39,7 @@ public:
 class CameraLayer
 {
 public:
+  GuideOccluders desks;
   std::vector<CameraView> cameras;
   std::optional<Kinect> kinect;
   bool Empty() const { return cameras.empty() && !kinect; }
