@@ -346,6 +346,33 @@ TEST_F(Production, AcquisitionReplayAndClockReset)
   EXPECT_TRUE(SceneAt(now).boxcar_valid);
 }
 
+TEST_F(Production, DeskSnapshotUsesTheCausalSceneAtRegistration)
+{
+  auto desk = node->create_publisher<Camera>("/oasis/desk/pose", 5);
+  std::vector<Camera> cars;
+  auto snapshots = node->create_subscription<Camera>(
+      "/oasis/desk/boxcar_pose", 5, [&](const Camera& msg) { cars.push_back(msg); });
+  ASSERT_NO_FATAL_FAILURE(Start(true));
+  ASSERT_TRUE(
+      Spin([&] { return desk->get_subscription_count() && snapshots->get_publisher_count(); }));
+  for (int t : {0, 40, 80, 120})
+    ASSERT_NO_FATAL_FAILURE(Feed(t));
+  Tick(330);
+  Camera frame = pose;
+  frame.header.frame_id = "J1";
+  // Before acquisition, then between two updates
+  frame.header.stamp = rclcpp::Time(now - 290000000);
+  desk->publish(frame);
+  frame.header.stamp = rclcpp::Time(now - 230000000);
+  desk->publish(frame);
+  ASSERT_TRUE(Spin([&] { return !cars.empty(); }));
+  ASSERT_EQ(cars.size(), 1u);
+  EXPECT_EQ(cars.front().header, frame.header);
+  const auto sceneAtFrame = SceneAt(now - 230000000);
+  ASSERT_TRUE(sceneAtFrame.boxcar_valid);
+  EXPECT_EQ(cars.front().pose, sceneAtFrame.boxcar_j1);
+}
+
 TEST_F(Production, LegacyCannotAcquireFromChangedDepth)
 {
   ASSERT_NO_FATAL_FAILURE(Start(false));

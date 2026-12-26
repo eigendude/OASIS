@@ -251,6 +251,7 @@ private:
         m_tags.reset();
         m_camera.reset();
         m_info.reset();
+        m_deskCar.reset();
         m_board.reset();
         m_depth.reset();
         m_color.reset();
@@ -263,6 +264,7 @@ private:
         m_detections.clear();
         m_cameras.clear();
         m_calibrations.clear();
+        m_deskCars.clear();
         m_boards.clear();
         m_ranges.clear();
         m_colors.clear();
@@ -332,6 +334,14 @@ private:
       }
       if (m_deskView)
       {
+        m_deskCar = create_subscription<Camera>("/oasis/desk/boxcar_pose", rclcpp::SensorDataQoS(),
+                                                [this](Camera::ConstSharedPtr car)
+                                                {
+                                                  std::lock_guard lock(m_mutex);
+                                                  m_deskCars.push_front(std::move(car));
+                                                  if (m_deskCars.size() > OVERLAY_HISTORY)
+                                                    m_deskCars.pop_back();
+                                                });
         m_info = create_subscription<Info>("camera_info", rclcpp::SensorDataQoS(),
                                            [this](Info::ConstSharedPtr info)
                                            {
@@ -490,7 +500,8 @@ private:
     return closest;
   }
 
-  Query::Response::SharedPtr SampleScene(const std_msgs::msg::Header& header)
+  Query::Response::SharedPtr SampleScene(const std_msgs::msg::Header& header,
+                                         bool* timedOut = nullptr)
   {
     if (!m_query->service_is_ready())
       return {};
@@ -502,6 +513,8 @@ private:
     if (future.wait_for(40ms) != std::future_status::ready)
     {
       m_query->remove_pending_request(future);
+      if (timedOut)
+        *timedOut = true;
       return {};
     }
     auto response = future.get();
@@ -549,8 +562,28 @@ private:
     if (!camera || !cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) < 100 ||
         lens.k(1, 1) < 100 || lens.k(2, 2) != 1)
       return;
-    // Both the movable camera and the boxcar are localized in J1
-    m_scene->DrawTrack(pixels, camera->inv(), lens, SampleScene(header).get());
+    bool timedOut = false;
+    auto scene = SampleScene(header, &timedOut);
+    // Only a timeout may use the earlier snapshot. A negative or
+    // mismatched reply must never resurrect the car.
+    if (timedOut)
+    {
+      auto j1 = header;
+      j1.frame_id = "J1";
+      Camera::ConstSharedPtr car;
+      {
+        std::lock_guard lock(m_mutex);
+        car = Closest(m_deskCars, j1, 0ms, 0ms);
+      }
+      if (car && OASIS::LOCALIZATION::ReadPose(car->pose.pose) &&
+          OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(car->pose.covariance.data())))
+      {
+        scene = std::make_shared<Query::Response>();
+        scene->boxcar_valid = true;
+        scene->boxcar_j1 = car->pose;
+      }
+    }
+    m_scene->DrawTrack(pixels, camera->inv(), lens, scene.get());
   }
 
   void RenderFrames()
@@ -802,7 +835,8 @@ private:
   bool m_deskView{false};
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
   rclcpp::Subscription<Info>::SharedPtr m_info;
-  std::deque<Camera::ConstSharedPtr> m_cameras;
+  rclcpp::Subscription<Camera>::SharedPtr m_deskCar;
+  std::deque<Camera::ConstSharedPtr> m_cameras, m_deskCars;
   std::deque<Info::ConstSharedPtr> m_calibrations;
   rclcpp::Subscription<Image>::SharedPtr m_depth;
   std::deque<Image::ConstSharedPtr> m_ranges;

@@ -128,14 +128,18 @@ public:
     m_hallway = create_subscription<Camera>("/oasis/hallway/optical_pose", qos,
                                             [this](Camera::ConstSharedPtr c)
                                             { ObserveCamera(m_hallwayHistory, c); });
+    m_deskCar = create_publisher<Camera>("/oasis/desk/boxcar_pose", 5);
     auto localCamera = [this, qos](const std::string& topic, size_t input)
     {
       return create_subscription<Camera>(topic, qos,
                                          [this, input](Camera::ConstSharedPtr c)
                                          {
                                            CheckClock(now().nanoseconds());
-                                           if (c->header.frame_id == "J1" && ValidCamera(*c))
-                                             m_inputs[input]->Pose(c);
+                                           if (c->header.frame_id != "J1" || !ValidCamera(*c))
+                                             return;
+                                           m_inputs[input]->Pose(c);
+                                           if (input == 4 && m_deskCar->get_subscription_count())
+                                             DeskCar(c->header);
                                          });
     };
     m_station = localCamera("/oasis/station/mount_pose", 0);
@@ -206,6 +210,19 @@ private:
           reply->hallway_valid = CameraAt(m_hallwayHistory, stamp.seconds(), reply->hallway,
                                           reply->hallway_observation);
         });
+  }
+
+  // Send the causal J1 pose while the Desk image is still buffered.
+  // Later corrections may improve the ordinary scene reply.
+  void DeskCar(const std_msgs::msg::Header& exposure)
+  {
+    const auto state = m_filter.At(rclcpp::Time(exposure.stamp).nanoseconds());
+    if (!state)
+      return;
+    Camera car;
+    car.header = exposure;
+    car.pose = BodyPose(m_scene, *state, false);
+    m_deskCar->publish(car);
   }
 
   bool Fresh(const std_msgs::msg::Header& header)
@@ -545,7 +562,7 @@ private:
   rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway, m_station, m_desk;
   rclcpp::Service<Query>::SharedPtr m_service, m_historical;
   rclcpp::Publisher<PoseStamped>::SharedPtr m_world;
-  rclcpp::Publisher<Camera>::SharedPtr m_local;
+  rclcpp::Publisher<Camera>::SharedPtr m_local, m_deskCar;
   rclcpp::Publisher<Imu>::SharedPtr m_imu;
   rclcpp::Publisher<Twist>::SharedPtr m_velocity;
   rclcpp::Publisher<Estimate>::SharedPtr m_track;

@@ -28,5 +28,7 @@ cv::Affine3d Transform(const Pose& pose);
 Pose Distribution(const cv::Affine3d& transform, const cv::Matx33d& xyz, double angleSigma);
 Query::Response StaticScene(const Scene& scene);
 Survey RailSurvey(const Scene& scene);
+// Rear axle pose and transported covariance in J1_base (world) or J1
+Pose BodyPose(const Scene& scene, const State& state, bool world);
 void SetCar(Query::Response& reply, const Scene& scene, const State& state);
 } // namespace OASIS::TRAIN
