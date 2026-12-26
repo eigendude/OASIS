@@ -97,6 +97,7 @@ setuptools.setup(
     install_requires=[],
     entry_points={
         "console_scripts": [
+            "hud_visibility = oasis_perception.nodes.hud_visibility:main",
             "station_h264 = oasis_perception.nodes.station_h264:main",
             "train_observer = oasis_perception.nodes.train_observer:main",
             "train_acoustics = oasis_perception.cli.train_acoustics:main",

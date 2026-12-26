@@ -158,7 +158,10 @@ def add_train_renderer(
             parameters=[
                 {
                     "scene_view": camera,
+                    # Keep the original deadline as a fallback for late
+                    # detections. Desk can submit a complete scene early.
                     "presentation_delay_ms": 110,
+                    "hud_visibility": True,
                     # At 15 Hz bridge four Desk misses without delaying the
                     # video. Confirm arrivals so a single hit cannot flash.
                     "confirm_new_pose": desk,
@@ -239,9 +242,12 @@ def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
         max_height=1080,
         output_transports=("raw", "compressed"),
         transport_parameters={
-            "desk.image_raw.h265.decoders.hevc": "hevc_cuvid",
+            # Use native NVDEC without CUVID's display queue, as on Falcon.
+            "desk.image_raw.h265.decoders.hevc": "hevc",
             "desk.image_raw.h265.output_encoding": "bgr8",
-            "desk.image_raw.h265.decoder_av_options": "flags:+low_delay",
+            "desk.image_raw.h265.decoder_av_options": (
+                "hwaccel:cuda,threads:1,flags:+low_delay"
+            ),
         },
         transport_remappings=[("desk/image_raw/h265", packets)],
         intra_process=True,
@@ -350,6 +356,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         image_transport="raw",
         camera_name=SLAM_CAMERA_NAME,
         input_resolution="hd720",
+        hud_visibility=True,
     )
     # Preserve the HD aliases without sending the SLAM messages between processes.
     nodes.append(
@@ -499,6 +506,15 @@ def generate_launch_description() -> LaunchDescription:
         )
 
     if HOST_ID == "oceanplatform":
+        ld.add_action(
+            Node(
+                namespace="/oasis/train_hud",
+                package="oasis_perception_py",
+                executable="hud_visibility",
+                respawn=True,
+                respawn_delay=2.0,
+            )
+        )
         # Precision returns the original packet to the shared HUD decoder
         station_stream: str = (
             "vision/station/h264"

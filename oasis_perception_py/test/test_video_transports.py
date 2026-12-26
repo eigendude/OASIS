@@ -228,7 +228,10 @@ def test_precision_packet_relays(mode: str) -> None:
     desk: Any = next(r for r in requests if r.node_name == "image_downscaler_desk_hd")
     settings: dict[str, Any] = {p.name: p.value for p in desk.parameters}
     assert settings["image_transport"].string_value == "h265"
-    assert settings["desk.image_raw.h265.decoders.hevc"].string_value == "hevc_cuvid"
+    assert settings["desk.image_raw.h265.decoders.hevc"].string_value == "hevc"
+    assert settings["desk.image_raw.h265.decoder_av_options"].string_value == (
+        "hwaccel:cuda,threads:1,flags:+low_delay"
+    )
     assert "desk/image_raw/h265:=desk/hd/image_raw/h265" in desk.remap_rules
     assert list(
         settings["desk.hd.image_raw.enable_pub_plugins"].string_array_value
@@ -270,6 +273,7 @@ def test_precision_packet_relays(mode: str) -> None:
     output: dict[str, Any] = {p.name: p.value for p in hud.parameters}
     assert output["scene_view"].string_value == "desk"
     assert output["presentation_delay_ms"].integer_value == 110
+    assert output["hud_visibility"].bool_value
     assert output["confirm_new_pose"].bool_value
     assert output["max_pose_age_ms"].integer_value == 300
     assert (
