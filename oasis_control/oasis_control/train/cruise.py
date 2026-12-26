@@ -326,6 +326,7 @@ def velocity_route(root: Path, key: str) -> Row:
         **production.configuration(),
         commissioned=target in regulation.COMMISSIONED,
         trial=commissioning,
+        global_departure=commissioning,
         predicted_lap_s=regulation.CIRCUIT / speed,
         pwm_bounds=[regulation.MINIMUM, regulation.MAXIMUM],
         max_step=regulation.SLEW,

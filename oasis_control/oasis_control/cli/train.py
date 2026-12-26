@@ -872,6 +872,10 @@ def main() -> None:
                 preview_result["departure_view"] = departure_view(
                     checked["view"], route["policy"]
                 )
+                if route["drive"].get("global_departure"):
+                    preview_result["global_rest"] = departure.origin(
+                        checked, time.time_ns()
+                    )
                 if "visits" in route:
                     check_program(checked, route)
                     if route["drive"].get("entry"):

@@ -131,6 +131,8 @@ class Experiment:
             if entry:
                 departure.origin(state, time.time_ns(), entry["origin_mm"])
             if speed:
+                if request["drive"].get("global_departure"):
+                    departure.origin(state, time.time_ns())
                 if speed * 1000 not in regulation.COMMISSIONED and not (
                     request["drive"].get("trial") is True
                     and speed * 1000 in regulation.PILOTS

@@ -115,8 +115,11 @@ class Operation:
             else None
         )
         self.travel: departure.Travel | None = (
-            departure.Travel(request["policy"]) if self.entry else None
+            departure.Travel(request["policy"])
+            if self.entry or self.drive.get("global_departure")
+            else None
         )
+        self.speed_progress: departure.Progress | None = None
         self.route: list[int] = list(request["route"])
         self.visits: list[int] = request.get("visits", [])
         self.schedule: Schedule = Schedule()
@@ -290,6 +293,8 @@ class Operation:
             scan,
             reference,
         )
+        if self.speed_progress:
+            self.event["forward_ns"] = self.speed_progress.check(advice, now)
         self.event["regulation"] = advice
         if self.positioner and self.travel:
             gate: Row = positioning.assess(
@@ -675,6 +680,11 @@ class Operation:
                     measured[0]["advance_m"] * 1000,
                 ]
                 self.departed_ns = now
+                if self.regulator:
+                    # Three same-camera samples qualify motion. Retain a
+                    # separate fused progress clock throughout regulation.
+                    self.speed_progress = departure.Progress(self.travel.rear, now)
+                    self.travel = None
                 self.advance(now)
             return
         if self.travel and kind == "origin":
@@ -697,7 +707,7 @@ class Operation:
                 return
             try:
                 proof: Row = departure.origin(
-                    s, now, self.entry["origin_mm"], self.enter
+                    s, now, self.entry.get("origin_mm"), self.enter
                 )
             except ValueError as error:
                 self.event["waiting"] = str(error)

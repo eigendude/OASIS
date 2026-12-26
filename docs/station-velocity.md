@@ -170,3 +170,27 @@ adding a second delay or electrical filter to confirmed history. New
 optical motion after electrical zero is compatible with coasting. Report
 final position and uncertainty only where independent evidence supports
 them.
+
+## Recorded departures away from Station
+
+A speed commissioning request uses the global T0 rest and direct motion
+proof from the [program interface](station-operation.md). Its passive
+preview starts the exact color evidence reader. Allow four seconds for
+history, then inspect the result. A cold preview is never a launch.
+At verified zero the worker obtains a new rest window from two agreeing
+cameras and checks the fused estimate. An occupied Station also requires
+a continuous local rest window. After power, three fresh same-camera
+observations must establish forward motion inside the original one-second
+departure budget. A crossing, prediction or source change cannot do this.
+
+After this proof the speed controller takes over at 68. New supported
+exposures must advance the high-water mark by more than 45 mm with
+forward speed above 0.06 m/s within 750 ms. Holds and reused stamps do
+not renew it. The original loss, electrical, local stall, passage and
+owner deadlines still apply. A duration begins at the motion proof.
+The ordinary voltage route retains its own acquisition procedure.
+
+A T0 excitation program keeps direct travel checks throughout its
+positioning and excitation phases. A speed trial has no randomized
+excitation. Archive each as its own operation with the effective Desk
+epoch, complete resolved configuration and original optical evidence.
