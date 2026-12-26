@@ -86,6 +86,7 @@ public:
     }
     else
     {
+      m_prediction = create_publisher<Stamped>(prefix + "predicted_pose", 5);
       m_tilt = create_publisher<Depression>(prefix + "tilt", 5);
       if (m_hallway)
         m_accel = create_subscription<Imu>(
@@ -128,14 +129,21 @@ public:
                                             m_factors = SurveyFactors(*msg);
                                             m_map = m_factors.empty() ? nullptr : msg;
                                           });
-      if (m_desk)
+      if (m_hallway)
+        m_quads = create_subscription<Detections>(prefix + "hd/apriltags", rclcpp::SensorDataQoS(),
+                                                  [this](Detections::ConstSharedPtr msg)
+                                                  { Detect(*msg); });
+      else
       {
-        // Both small metadata streams cross the network from Precision.
-        // Match their reliable writers and the exact join's queue depth.
+        // Pair both reliable metadata writers by exposure. Falcon uses
+        // rectified pixels, Desk uses its native distorted grid.
         constexpr size_t depth = 10;
         const auto metadata = rclcpp::QoS(depth).reliable();
-        m_native.subscribe(this, prefix + "hd/apriltags", metadata);
-        m_info.subscribe(this, prefix + "hd/camera_info", metadata);
+        m_native.subscribe(this, prefix + (m_desk ? "hd/apriltags" : "hd/apriltags_full"),
+                           metadata);
+        m_info.subscribe(this,
+                         prefix + (m_desk ? "hd/camera_info" : "hd/image_rect_full/camera_info"),
+                         metadata);
         m_pair.emplace(depth, m_native, m_info);
         m_pair->registerCallback(
             [this](const Detections::ConstSharedPtr& tags, const Info::ConstSharedPtr& info)
@@ -143,15 +151,12 @@ public:
               if (tags->header != info->header || info->width != 1920 || info->height != 1080 ||
                   info->distortion_model != "plumb_bob" || info->d.size() != 5 ||
                   !cv::checkRange(cv::Mat(info->k)) || !cv::checkRange(cv::Mat(info->d)) ||
-                  info->k[0] < 100 || info->k[4] < 100 || info->k[8] != 1)
+                  info->k[0] < 100 || info->k[4] < 100 || info->k[8] != 1 ||
+                  (!m_desk && cv::norm(info->d) != 0))
                 return;
               Detect(*tags, info.get());
             });
       }
-      else
-        m_quads = create_subscription<Detections>(
-            prefix + (m_hallway ? "hd/apriltags" : "hd/apriltags_full"), rclcpp::SensorDataQoS(),
-            [this](Detections::ConstSharedPtr msg) { Detect(*msg); });
     }
   }
 
@@ -162,12 +167,13 @@ private:
     if (!m_origin || m_origin->header != map || map.frame_id != OASIS::TRAIN::BASE_FRAME)
       return false;
     const int64_t t = rclcpp::Time(exposure.stamp).nanoseconds();
-    if (t <= m_last)
+    if (t <= m_last || t < rclcpp::Time(map.stamp).nanoseconds())
       return false;
     m_last = t;
     if (map.stamp != m_revision)
     {
       m_velocity = {};
+      m_cameraMount = {};
       m_mount = {};
       m_stationSeed = m_scene.stationFromBoard;
       m_nextGridSearch = 0;
@@ -191,7 +197,7 @@ private:
     return landmark;
   }
 
-  void Detect(const Detections& detections, const Info* native = nullptr)
+  void Detect(const Detections& detections, const Info* info = nullptr)
   {
     if (!m_map ||
         detections.header.frame_id != (m_desk      ? "desk_camera_optical_frame"
@@ -206,9 +212,13 @@ private:
       for (const auto& d : detections.detections)
       {
         const auto slot = m_scene.Find(d.family, d.id);
-        if (!slot || !m_scene.prints[*slot].reference || d.hamming < 0 || d.hamming > 2 ||
-            !seen.insert(int(*slot)).second)
+        if (!slot || !m_scene.prints[*slot].reference || d.hamming < 0 || d.hamming > 2)
           continue;
+        if (!seen.insert(int(*slot)).second)
+        {
+          // One identity at two locations cannot identify a lone tag
+          return;
+        }
         const auto it = std::find_if(m_map->entries.begin(), m_map->entries.end(),
                                      [&](const auto& e)
                                      {
@@ -239,24 +249,33 @@ private:
       }
       // Keep the native pixel grid for Desk. Remove distortion only
       // at observed corners and keep the corresponding focal lengths.
-      const auto k = native      ? cv::Matx33d(native->k.data())
-                     : m_hallway ? m_scene.hallwayK
-                                 : m_scene.falconK;
-      if (native)
+      const auto k = info ? cv::Matx33d(info->k.data()) : m_scene.hallwayK;
+      if (m_desk)
         for (auto& print : prints)
-          cv::undistortPoints(print.uv, print.uv, k, native->d, cv::noArray(), k);
-      // Use the existing 3 px pinhole gate and 5 px full Falcon gate
-      const double limit = m_hallway || native ? 3. : 5.;
-      auto camera = native ? DeskTags(prints, k, limit) : Tags(prints, k, limit);
+          cv::undistortPoints(print.uv, print.uv, k, info->d, cv::noArray(), k);
+      // Keep the existing 3 px pinhole gate and 5 px full Falcon gate
+      const double limit = m_hallway || m_desk ? 3. : 5.;
+      const auto sample = m_gravity.At(m_last);
+      const auto gravity = sample ? std::optional{sample->angle} : std::nullopt;
+      // Visible faces need not be on the same surface. Test the camera
+      // centre against room half-spaces, never against an ID or tag span.
+      std::vector<cv::Vec4d> walls{{0, 1, 0, 0}};
+      if (cv::norm(m_scene.w1Plane) > 0)
+        walls.push_back(m_scene.w1Plane);
+      auto camera = m_cameraMount.Observe(prints, k, limit, gravity, m_last, m_desk, walls);
       if (!camera)
+      {
+        if (prints.empty())
+          if (auto prediction = m_cameraMount.Predict(m_last, m_desk, gravity))
+            m_prediction->publish(Registered(detections.header, *prediction));
         return;
+      }
 
       // Both estimates share the J1 datum. Condition the independent fit,
       // then add that common covariance once, as for Publish below.
       auto inclination = [&]()
       { return CameraTilt({camera->pose, camera->covariance + Alignment(camera->pose)}); };
       const auto visual = inclination();
-      const auto sample = m_gravity.At(m_last);
       const bool fused = sample && FuseTilt(*camera, sample->angle, prints, k, limit);
       const auto angle = inclination();
       if (visual && angle)
@@ -414,6 +433,7 @@ private:
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
   bool m_imageRecovery = false;
   StationMount m_mount;
+  CameraMount m_cameraMount;
   int64_t m_nextGridSearch = 0;
   cv::Affine3d m_stationSeed{m_scene.stationFromBoard};
   message_filters::Subscriber<Image> m_frames;
@@ -421,7 +441,7 @@ private:
   std::optional<message_filters::TimeSynchronizer<Image, Grid>> m_stationPair;
   rclcpp::Subscription<Detections>::SharedPtr m_quads;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_registration;
-  rclcpp::Publisher<Stamped>::SharedPtr m_pose, m_mountPose;
+  rclcpp::Publisher<Stamped>::SharedPtr m_pose, m_mountPose, m_prediction;
   rclcpp::Publisher<Twist>::SharedPtr m_twist, m_body;
   rclcpp::Publisher<Speed>::SharedPtr m_forward;
 };

@@ -10,6 +10,7 @@
 #include "localization/tilt.hpp"
 #include "ros/station_grid.hpp"
 #include "train/messages.hpp"
+#include "train/registration.hpp"
 
 #include <algorithm>
 
@@ -29,7 +30,7 @@ TEST(WorldCamera, SharedYawMovesDistantPoints)
   EXPECT_NEAR(cov(1, 5), .02, 1e-10);
 }
 
-TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
+TEST(WorldCamera, TagFitUsesInformationAndPropagatesMapError)
 {
   const cv::Matx33d k(900, 0, 960, 0, 900, 540, 0, 0, 1);
   std::vector<Print> prints;
@@ -47,6 +48,7 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
     }
     prints.push_back(p);
   }
+  // The near-frontal print alone does not resolve the camera centre.
   EXPECT_FALSE(Tags({prints.front()}, k, 3));
   auto a = Tags(prints, k, 3);
   ASSERT_TRUE(a);
@@ -67,7 +69,7 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
     }
     const auto common = Tags(wall, k, 3);
     ASSERT_TRUE(common);
-    ASSERT_EQ(common->shared.size(), 2u);
+    ASSERT_EQ(common->shared.size(), 6u); // Two survey modes and four lens modes
     EXPECT_LT(cv::norm(common->shared[0] - shift), 1e-8);
     EXPECT_LT(cv::norm(common->shared[1] - Vector(0, 0, 0, 0, 0, .01)), 1e-8);
     if (count == 4)
@@ -93,6 +95,90 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
     for (auto& p : prints[i].uv)
       p.x += 80;
   EXPECT_FALSE(DeskTags(prints, k, 3));
+}
+
+TEST(WorldCamera, FalconRegistersOnePrintFromColdAndChecksTheFixedMount)
+{
+  const cv::Matx33d k(690., 0, 960., 0, 689., 550., 0, 0, 1);
+  const cv::Affine3d view(cv::Vec3d(.18, .35, .07), cv::Vec3d(.1, -.05, 1.1));
+  auto print = [&](double x)
+  {
+    Print p;
+    p.landmark.pose = cv::Affine3d(cv::Matx33d::eye(), cv::Vec3d(x, 0, 0));
+    p.landmark.covariance = Cov::eye() * 1e-6;
+    p.xyz = {{x - .075, .075, 0}, {x + .075, .075, 0}, {x + .075, -.075, 0}, {x - .075, -.075, 0}};
+    cv::projectPoints(p.xyz, view.rvec(), view.translation(), k, cv::noArray(), p.uv);
+    return p;
+  };
+  const auto left = print(-.35), right = print(.35);
+  FalconMount mount;
+  EXPECT_FALSE(mount.Observe({}, k, 5., {}));
+  const auto single = mount.Observe({left}, k, 5., {});
+  ASSERT_TRUE(single);
+  EXPECT_LT(cv::norm(single->pose.matrix - view.inv().matrix), 1e-6);
+  EXPECT_GT(single->covariance(0, 0), 0);
+  const auto anchor = mount.Observe({left, right}, k, 5., {});
+  ASSERT_TRUE(anchor);
+  EXPECT_LT(cv::norm(anchor->pose.matrix - view.inv().matrix), 1e-6);
+
+  auto noisy = left;
+  noisy.uv[1].x += .6;
+  for (int i = 0; i < 3; ++i)
+  {
+    const auto estimate = mount.Observe({noisy}, k, 5., {});
+    ASSERT_TRUE(estimate);
+    EXPECT_EQ(estimate->pose.matrix, anchor->pose.matrix);
+    EXPECT_GT(cv::trace(estimate->covariance), cv::trace(anchor->covariance));
+  }
+  EXPECT_FALSE(mount.Observe({}, k, 5., {}));
+  auto incomplete = left;
+  incomplete.uv.pop_back();
+  EXPECT_FALSE(mount.Observe({incomplete}, k, 5., {}));
+  auto flipped = left;
+  std::swap(flipped.uv[0], flipped.uv[1]);
+  EXPECT_FALSE(mount.Observe({flipped}, k, 5., {}));
+  auto corrupt = right;
+  corrupt.uv[0].x += 60.;
+  EXPECT_FALSE(mount.Observe({corrupt}, k, 5., {}));
+  EXPECT_FALSE(mount.Observe({left, corrupt}, k, 5., {}));
+
+  // A changed grid must invalidate the reference even when it still
+  // projects within the 5 px gate
+  auto changed = k;
+  changed(0, 2) += 1.;
+  const auto updated = mount.Observe({left}, changed, 5., {});
+  ASSERT_TRUE(updated);
+  EXPECT_NE(updated->pose.matrix, anchor->pose.matrix);
+}
+
+TEST(WorldCamera, FalconRejectsUnresolvedDistantPlanarBranches)
+{
+  const cv::Matx33d k(690., 0, 960., 0, 689., 550., 0, 0, 1);
+  Print p;
+  p.xyz = {{-.075, .075, 0}, {.075, .075, 0}, {.075, -.075, 0}, {-.075, -.075, 0}};
+  // At 5 m the print spans about 20 px. Opposite slants project
+  // almost identically despite metre-scale camera displacement.
+  const cv::Affine3d view(cv::Vec3d(.1, .48, .02), cv::Vec3d(.1, -.2, 5.));
+  cv::projectPoints(p.xyz, view.rvec(), view.translation(), k, cv::noArray(), p.uv);
+  EXPECT_FALSE(FalconMount{}.Observe({p}, k, 5., {}));
+}
+
+TEST(WorldCamera, AllCamerasUseConditionedNearbyPrints)
+{
+  const cv::Matx33d k(700., 0, 960., 0, 700., 540., 0, 0, 1);
+  std::vector<Print> prints;
+  const cv::Affine3d view(cv::Vec3d(.4, -.1, .2), cv::Vec3d(.15, -.04, 1.7));
+  for (double x : {-.1, .1})
+  {
+    Print p;
+    p.xyz = {{x - .07, .07, 0}, {x + .07, .07, 0}, {x + .07, -.07, 0}, {x - .07, -.07, 0}};
+    cv::projectPoints(p.xyz, view.rvec(), view.translation(), k, cv::noArray(), p.uv);
+    prints.push_back(p);
+  }
+  EXPECT_TRUE(Tags(prints, k, 3.));
+  const auto camera = FalconMount{}.Observe(prints, k, 5., {});
+  ASSERT_TRUE(camera);
+  EXPECT_LT(cv::norm(camera->pose.matrix - view.inv().matrix), 1e-6);
 }
 
 TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
@@ -134,7 +220,7 @@ TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
   split.erase(split.begin() + 1);
   const auto pair = Tags({prints[2], prints[3]}, k, 3);
   ASSERT_TRUE(pair);
-  EXPECT_FALSE(Tags(split, k, 3));
+  EXPECT_TRUE(Tags(split, k, 3));
   for (int i = 0; i < 2; ++i)
   {
     const auto desk = DeskTags(split, k, 3);
@@ -149,6 +235,42 @@ TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
   prints.pop_back();
   prints[2].uv[1].x += 30;
   EXPECT_FALSE(Tags(prints, k, 3));
+}
+
+TEST(WorldCamera, OcclusionCannotRenewOrCollapseAnAmbiguousVisualEstimate)
+{
+  const cv::Matx33d k(700, 0, 960, 0, 700, 540, 0, 0, 1);
+  auto tag = [&](double dx, double depth)
+  {
+    Print p;
+    p.xyz = {{-.075, .075, 0}, {.075, .075, 0}, {.075, -.075, 0}, {-.075, -.075, 0}};
+    cv::projectPoints(p.xyz, cv::Vec3d(.1, .48, .02), cv::Vec3d(dx, -.2, depth), k, cv::noArray(),
+                      p.uv);
+    return p;
+  };
+  CameraMount mount;
+  auto far = tag(.1, 5);
+  EXPECT_FALSE(mount.Observe({far}, k, 3, {}, 1));
+  EXPECT_EQ(mount.Report().modes.front().size(), 2u);
+  auto near = tag(.1, .75);
+  auto first = mount.Observe({near}, k, 3, {}, 1000000000);
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(mount.Observe({}, k, 3, {}, 1050000000));
+  auto shortGap = mount.Predict(1050000000, false, {});
+  auto longGap = mount.Predict(1200000000, false, {});
+  ASSERT_TRUE(shortGap && longGap);
+  EXPECT_GT(cv::trace(longGap->covariance), cv::trace(shortGap->covariance));
+  EXPECT_FALSE(mount.Predict(1200000000, true, {}));
+  EXPECT_FALSE(mount.Predict(1300000000, false, {}));
+  auto shifted = tag(.3, .75);
+  auto moved = mount.Observe({shifted}, k, 3, {}, 1400000000);
+  ASSERT_TRUE(moved);
+  EXPECT_NEAR(cv::norm(moved->pose.translation() - first->pose.translation()), .2, 1e-5);
+  auto conflict = mount.Observe({near, shifted}, k, 3, {}, 1500000000);
+  EXPECT_FALSE(conflict);
+  EXPECT_TRUE(mount.Report().ambiguous);
+  EXPECT_GT(mount.Report().separation, 0.);
+  EXPECT_FALSE(mount.Observe({near}, k, 3, {}, 1600000000, false, {{0, 0, 1, -10}}));
 }
 
 TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)
@@ -468,4 +590,26 @@ TEST(CameraTilt, RectifiedRotationHomographyRecoversTiltAcrossDifferentWalls)
   EXPECT_NEAR(reading->angle.radians, .16, .001);
   ASSERT_TRUE(FuseTilt(*pose, reading->angle, prints, s.hallwayK, 3.));
   EXPECT_LT(CameraTilt(*pose)->variance, angle->variance);
+}
+
+TEST(WorldCamera, PreserveHighLeveragePrintWhenEveryCornerAgrees)
+{
+  // Cinder exposure 1798294388295254335. The far pair alone mispredicts
+  // the nearer print by more than 6 px. All three agree to subpixel error.
+  using namespace OASIS::TRAIN;
+  Scene scene(SurveyPath());
+  Corners observations(scene.prints.size());
+  observations[5] = Quad{
+      {{762.6746, 498.7854}, {828.8651, 495.1035}, {829.1348, 420.8905}, {762.4889, 421.6234}}};
+  observations[8] = Quad{
+      {{1437.8634, 432.3909}, {1460.7206, 428.9386}, {1463.7941, 386.202}, {1441.488, 388.2113}}};
+  observations[9] = Quad{
+      {{1287.4229, 433.0403}, {1316.2664, 439.196}, {1324.968, 389.5149}, {1296.0072, 381.6801}}};
+  CameraMount mount;
+  auto fit = RegisterHallway(scene, observations, {}, nullptr, &mount, 1798294388295254335);
+  ASSERT_TRUE(fit);
+  ASSERT_EQ(mount.Report().peak.size(), 3u);
+  for (double x : mount.Report().peak)
+    EXPECT_LT(x, 1.);
+  EXPECT_NEAR(fit->inv().translation()[1], 1.895, .005);
 }

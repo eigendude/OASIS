@@ -202,7 +202,7 @@ All other train views load the [model](../src/train/camera_model.cpp).
 `SceneAt` supplies T0 from Falcon optical at the image exposure. The
 renderer requires a valid pose and a supporting observation no more
 than 750 ms old. If a Hallway scene query
-times out, the HUD uses the tracker’s own `/oasis/falcon/optical_pose`
+times out, the HUD uses the tracker’s own `/oasis/falcon/pose`
 input only while the last positive scene observation is still valid.
 The optical sample must be at least as new as that observation and
 no more than 135 ms before the exposure. An explicit invalid reply

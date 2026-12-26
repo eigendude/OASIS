@@ -59,8 +59,7 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
                              const cv::Matx33d& k,
                              double tolerance);
 
-// Register a movable Desk view. On a split vote, require a unique pair
-// of whole prints among all possible pairs in this exposure.
+// Compatibility entry point for rectified Desk detections
 std::optional<Estimate> DeskTags(const std::vector<Print>& prints,
                                  const cv::Matx33d& k,
                                  double tolerance);

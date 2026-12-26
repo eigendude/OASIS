@@ -440,7 +440,7 @@ private:
         // Same optical fixes as TrainTracker. Keep these only to bridge a
         // short SceneAt deadline miss while the registered view is active.
         m_shipPose = create_subscription<Camera>(
-            "/oasis/falcon/optical_pose", rclcpp::SensorDataQoS(),
+            "/oasis/falcon/pose", rclcpp::SensorDataQoS(),
             [this](Camera::ConstSharedPtr pose)
             {
               if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME ||

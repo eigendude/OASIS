@@ -431,15 +431,16 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             nodes.append(observer_decoder(camera, feed))
     nodes.append(world_camera("falcon"))
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
-    ld.add_action(
-        Node(
-            namespace=hd,
-            package="oasis_perception_py",
-            executable="train_observer",
-            parameters=[{"registration_only": optical}],
-            output="screen",
+    if not optical:
+        # Legacy boxcar comparisons consume the same WorldCamera pose.
+        ld.add_action(
+            Node(
+                namespace=hd,
+                package="oasis_perception_py",
+                executable="train_observer",
+                output="screen",
+            )
         )
-    )
     return [ld]
 
 

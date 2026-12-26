@@ -192,7 +192,8 @@ and `/oasis/station` and `/oasis/desk` on MegaPegasus. Each view has a
 
 Hallway uses the rectified HD mono detections with the measured per-corner
 alignment of the rail survey. Falcon uses the full rectified HD detections.
-Both require at least two complete, consistent prints. Station uses the local
+Both use the fixed-print solver described below.
+Station uses the local
 distorted 640 × 480 BGR stream and the 25 mm wall grid. The board placement
 uses Station's direct rail calibration with a covariance allowance for its
 difference from the room survey.
@@ -250,15 +251,55 @@ Precision must offer reliable delivery. The solver on MegaPegasus uses
 reliable readers with the same depth of ten as the exact join. There is
 no hold across missing pairs. It undistorts the corners with
 the 1080p five-coefficient plumb-bob calibration and fits the mapped prints
-on every frame. When corner RANSAC leaves only a minority or an even
-split of complete prints, a pair spanning at least 240 px can seed one
-refinement. All prints are then checked again. A strict majority with
-every corner within 3 px establishes the pose. When this fails with
-three or four fixed prints, Desk tests every sufficiently separated pair.
-Exactly one pair must pass the same eight corner checks and conditioning
-test. Two competing pairs, one print or a blank frame give no pose.
-A change of supporting prints can shift the fit due to survey and lens
-errors. Every solution uses only the current exposure.
+on every joined exposure. Blank frames have no visual solution.
+A change of supporting prints can still move the fit through unresolved
+survey and lens errors.
+
+### Fixed-print registration
+
+WorldCamera, HallwayRegistration and offline Falcon replay use the same
+native solver. Source the visualization install before Python replay.
+An isolated replay may set `OASIS_TAG_LIBRARY` to the built shared library.
+Missing libraries fail explicitly. The map identifies fixed references
+by family and ID. A physical placement and its optical correction supply
+one corner array. A movable object never supplies a room observation.
+
+Solve both IPPE branches in local sheet coordinates. Check winding, depth,
+visible face, room half-spaces, inclination when available, image
+residuals and rank. The measured corners retain any survey nonplanarity.
+Cold starts require a resolved mode and a conditional 95% camera-centre
+radius smaller than the print diagonal. This uses a conservative trace
+bound. Reject excessive projection curvature. Keep competing modes in
+`TagReport` and include the remaining branch spread in the covariance.
+A current compatible quad can confirm a recent mount. Add its displacement
+outer product and never feed that confirmation back into the mount.
+
+Compare two sets of planar hypotheses with their shared covariance
+removed from the difference. A squared innovation above 22.458 for six
+coordinates or a failed joint fit withholds the pair. A missing standalone
+solution can still contribute all four corners to a joint solve. With
+more support check whole-print omissions, competing consensuses and
+individual corner residuals. The 3 px Desk and Hallway and 5 px Falcon
+per-corner bounds still apply. There is no ID, wall or pixel span gate.
+
+The weighted solver marginalizes survey and lens modes in image space.
+A 0.5 px independent corner floor and 0.5 px shared perturbations in
+fx, fy, cx and cy are working allowances. Huber weighting reduces the
+influence of residuals above 1.5 px. Limit an accepted joint LM seed's
+weighted update to one detector floor in image norm. Report a linearized
+conditional covariance in metres and radians. Shared columns include
+lens modes and follow the tilt update. Uncharacterized model bias,
+including wall measurement precision, remains separate.
+
+A blank detection packet can produce a separate `predicted_pose` for
+250 ms on fixed mounts or 135 ms on Desk. Expand position and rotation
+uncertainty at 0.1 m/s and 0.2 rad/s on fixed cameras and five times
+those allowances on Desk. These are motion scenarios. An inconsistent
+inclination withdraws the prediction. A changed map or K resets the
+mount. Predictions never enter the measured pose stream or renew a
+tracking lease.
+
+### Desk motion
 
 The Uplift desk has four presets plus continuous travel.
 There is no stored pose for a preset. Tilt is visual only. The pose
@@ -267,8 +308,8 @@ covariance excludes unresolved webcam lens and presentation-time errors.
 A missing pose produces no sample. Twist needs three accepted exposures over
 at least 100 ms and fits up to 400 ms of history. A gap above 250 ms resets
 the fit. The velocity variance approximates independent per-exposure errors.
-The `optical_pose` topics for Hallway and Falcon use `T0`. The
-tracker rejects poses from the retired `world` frame.
+The tracker reads `/oasis/hallway/optical_pose` and `/oasis/falcon/pose` in
+`T0`. It rejects poses from the retired `world` frame.
 
 ## Downward tilt
 
@@ -317,6 +358,16 @@ uses this same tilt. The train tracker retains the survey registration
 used for projecting live depth and pixels.
 
 ### Fixed Falcon mount
+
+Precision's WorldCamera is the single source of `/oasis/falcon/pose`.
+It pairs `hd/apriltags_full` with `hd/image_rect_full/camera_info`
+at the same exposure in `camera_link`. The tracker, TV registration
+and Hallway all use this T0 pose, source stamp and covariance.
+
+Use the shared fixed-print solver above. The tracker expires the last
+observation after 750 ms. A delayed detector packet can check a HUD
+projection. Extending that display lease requires redundancy across
+prints because a displaced sheet could mimic a camera change.
 
 Falcon is stationary. AHRS levels `base_link` at boot, so
 `/oasis/falcon/ahrs/gravity` loses the inclination of the camera.

@@ -73,8 +73,8 @@ protected:
       options.append_parameter_override("presentation_delay_ms", 0);
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
                          "/oasis/hallway/optical_pose:=optical_pose", "-r",
-                         "/oasis/falcon/optical_pose:=falcon_pose", "-r",
-                         "/oasis/world/desks:=desks", "-r", "/oasis/scene_at:=scene_at"});
+                         "/oasis/falcon/pose:=falcon_pose", "-r", "/oasis/world/desks:=desks", "-r",
+                         "/oasis/scene_at:=scene_at"});
     }
     else if (Station())
     {

@@ -8,6 +8,8 @@
 
 #include "camera.hpp"
 
+#include "tilt.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -159,120 +161,21 @@ std::optional<Estimate> Fit(const std::vector<Print>& prints,
   result.covariance = Cov(cov);
   return result;
 }
+// Preserve uncertainty about an alternative transform in the same T0
+// tangent axes. The two fits share pixels and survey errors.
+Cov Displacement(const Estimate& from, const Estimate& to)
+{
+  const auto dp = to.pose.translation() - from.pose.translation();
+  const auto dr = cv::Affine3d(to.pose.rotation() * from.pose.rotation().t()).rvec();
+  const Vector delta(dp[0], dp[1], dp[2], dr[0], dr[1], dr[2]);
+  return delta * delta.t();
+}
 } // namespace
 
 Cov Transport(const Cov& covariance, cv::Vec3d offset)
 {
   const auto a = Shift(offset);
   return a * covariance * a.t();
-}
-
-std::optional<Estimate> Tags(const std::vector<Print>& prints,
-                             const cv::Matx33d& k,
-                             double tolerance)
-{
-  std::vector<cv::Point3d> xyz;
-  std::vector<cv::Point2d> uv;
-  for (const auto& p : prints)
-  {
-    if (p.xyz.size() != 4 || p.uv.size() != 4)
-      return {};
-    xyz.insert(xyz.end(), p.xyz.begin(), p.xyz.end());
-    uv.insert(uv.end(), p.uv.begin(), p.uv.end());
-  }
-  if (prints.size() < 2)
-    return {};
-  cv::Vec3d r, t;
-  // Same 100-hypothesis RANSAC budget as the train registration
-  if (!cv::solvePnPRansac(xyz, uv, k, cv::noArray(), r, t, false, 100, tolerance))
-    return {};
-  // Corner RANSAC can include part of a displaced print and lose a
-  // good one by a single corner. Refit the whole-print subset once
-  // and test every print again at the same exposure and pixel limit.
-  std::vector<Print> accepted;
-  for (int pass = 0; pass < 2; ++pass)
-  {
-    std::vector<cv::Point2d> projected;
-    cv::projectPoints(xyz, r, t, k, cv::noArray(), projected);
-    accepted.clear();
-    double span = 0;
-    for (size_t i = 0; i < prints.size(); ++i)
-    {
-      bool good = true;
-      for (size_t j = 4 * i; j < 4 * i + 4; ++j)
-        good &= cv::norm(projected[j] - uv[j]) <= tolerance;
-      if (!good)
-        continue;
-      for (const auto& other : accepted)
-        span = std::max(span, cv::norm(other.uv.front() - prints[i].uv.front()));
-      accepted.push_back(prints[i]);
-    }
-    // Two independent prints spanning one eighth of the 1920 px grid
-    if (accepted.size() < 2 || span < 240)
-      return {};
-    if (accepted.size() * 2 > prints.size())
-    {
-      // A subset of distant prints can displace the near rails even
-      // when every print agrees after a joint fit. Check all corners
-      // from the same seed before discarding the excluded prints.
-      if (accepted.size() != prints.size())
-        if (auto all = Fit(prints, k, {}, r, t, tolerance))
-          return all;
-      return Fit(accepted, k, {}, r, t, tolerance);
-    }
-    if (pass == 0)
-    {
-      std::vector<cv::Point3d> points;
-      std::vector<cv::Point2d> pixels;
-      for (const auto& print : accepted)
-      {
-        points.insert(points.end(), print.xyz.begin(), print.xyz.end());
-        pixels.insert(pixels.end(), print.uv.begin(), print.uv.end());
-      }
-      cv::solvePnPRefineLM(points, pixels, k, cv::noArray(), r, t);
-    }
-  }
-  return {};
-}
-
-std::optional<Estimate> DeskTags(const std::vector<Print>& prints,
-                                 const cv::Matx33d& k,
-                                 double tolerance)
-{
-  auto result = Tags(prints, k, tolerance);
-  // A pair must explain at least half the fixed prints. Three or four
-  // visible prints bound the search to six fits on this exposure.
-  if (result || prints.size() < 3 || prints.size() > 4)
-    return result;
-  for (const auto& p : prints)
-    if (p.xyz.size() != 4 || p.uv.size() != 4)
-      return {};
-
-  for (size_t i = 0; i < prints.size(); ++i)
-    for (size_t j = 0; j < i; ++j)
-    {
-      const auto& a = prints[i];
-      const auto& b = prints[j];
-      // The same one-eighth HD frame baseline as the majority fit
-      if (cv::norm(a.uv.front() - b.uv.front()) < 240.)
-        continue;
-      auto xyz = a.xyz;
-      auto uv = a.uv;
-      xyz.insert(xyz.end(), b.xyz.begin(), b.xyz.end());
-      uv.insert(uv.end(), b.uv.begin(), b.uv.end());
-      cv::Vec3d r, t;
-      if (!cv::solvePnP(xyz, uv, k, cv::noArray(), r, t))
-        continue;
-      // All eight corners must pass after refinement. A second viable
-      // pair makes the vote ambiguous, even if the pairs share a print.
-      if (auto pair = Fit({a, b}, k, {}, r, t, tolerance))
-      {
-        if (result)
-          return {};
-        result = pair;
-      }
-    }
-  return result;
 }
 
 std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
@@ -504,10 +407,7 @@ Estimate StationMount::Update(const StationFit& fit,
       // Keep the shared reference uncertainty. Include the current fit's
       // displacement about the held pose in T0, without accumulating it.
       auto held = *m_reference;
-      const auto dp = fit.camera.pose.translation() - held.pose.translation();
-      const auto dr = cv::Affine3d(fit.camera.pose.rotation() * held.pose.rotation().t()).rvec();
-      const Vector delta(dp[0], dp[1], dp[2], dr[0], dr[1], dr[2]);
-      held.covariance += delta * delta.t();
+      held.covariance += Displacement(held, fit.camera);
       return held;
     }
   }
