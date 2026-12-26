@@ -15,6 +15,7 @@ from std_msgs.msg import String
 
 from oasis_control.train.departure import Direct
 from oasis_control.train.fused import Fusion
+from oasis_drivers.telemetrix.motor_window import writer_id
 from oasis_msgs.msg import BoxcarEstimate
 
 
@@ -56,7 +57,7 @@ def subscribe(node: Node, join: Fusion) -> None:
             msg.data,
             time.time_ns(),
             info.get("publication_sequence_number") or 0,
-            bytes(info.get("publisher_gid") or []),
+            writer_id(info.get("publisher_gid")),
         )
 
     def graph() -> None:
