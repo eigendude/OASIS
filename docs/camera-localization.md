@@ -65,14 +65,24 @@ screen visible to Falcon. This calls `/oasis/world/locate_tv`
 
 Cinder enables `watch_motion` in the installed unit. Four times per second
 it pairs recent registered depth with a Hallway pose within 75 ms. The
-search extends half a screen width from the saved left edge, allowing
-the visible side to move beyond the grid fit's 85 mm correction radius.
-Each front endpoint is compared with the old edge at the same T0 height
-to account for mount lean. The median horizontal vector includes both
-lateral and range motion. The watcher requires at least 96 rows within
-20 mm of the median spanning a quarter of the screen height. At least
-two thirds of all candidates must agree. For that fraction alone, rows
-within 10 mm across the sightline can differ by up to 50 mm along it.
+motion search reaches 0.783 m from the saved left edge, the chord of
+a quarter turn about the centre. The grid fit still allows only 85 mm
+of correction. Each candidate strip's front endpoint is compared with
+the old edge at the same T0 height to account for mount lean.
+
+In the wide search, scattered depth returns on the screen can extend
+to the right of the bezel. Group candidate displacements into overlapping
+60 mm squares spaced every 20 mm in T0. Each scanline votes at most
+once per square. On each row take the rightmost strip whose best square
+has at least two thirds of the peak row count. This keeps the front
+edge ahead of a similarly supported strip on the back of the case.
+
+The median horizontal vector includes lateral and range motion. The
+watcher requires at least 96 rows within 20 mm of the median spanning
+a quarter of the screen height. At least two thirds of the original
+candidate rows must agree. Count rows that lost every strip in the
+denominator. For that fraction alone, rows within 10 mm across the
+sightline can differ by up to 50 mm along it.
 This accounts for range drift down a narrow silhouette near the wall.
 
 A displacement of at least 15 mm must stay within 8 mm of a fixed sample
