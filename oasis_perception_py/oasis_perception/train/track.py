@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import cv2 as cv
 import numpy as np
 
 from .coordinates import calibration
@@ -164,6 +163,8 @@ class View:
             points @ optical[:, :3, :3].transpose(0, 2, 1) + optical[:, None, :3, 3]
         )
         if self.d is not None:
+            import cv2 as cv
+
             uv: np.ndarray = cv.projectPoints(
                 xyz.reshape(-1, 3), np.zeros(3), np.zeros(3), self.k, self.d
             )[0].reshape(len(poses), -1, 2)
