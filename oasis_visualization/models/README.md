@@ -174,7 +174,13 @@ including the canopy and engine hose.
 All other train views load the [model](../src/train/camera_model.cpp).
 `SceneAt` supplies T0 from Falcon optical at the image exposure. The
 renderer requires a valid pose and a supporting observation no more
-than 750 ms old. The Hallway-only fallback cannot retain a Falcon.
+than 750 ms old. If a Hallway scene query
+times out, the HUD uses the tracker’s own `/oasis/falcon/optical_pose`
+input only while the last positive scene observation is still valid.
+The optical sample must be at least as new as that observation and
+no more than 135 ms before the exposure. An explicit invalid reply
+disables the fallback. Neither a timeout nor a local sample can renew
+the scene confirmation.
 For a GLB point `p` and the computed mount `a`, flip port and up to
 obtain optical right and down, keeping forward along the mandibles.
 
