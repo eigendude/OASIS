@@ -99,6 +99,12 @@ Vision::Outline Vision::Hull(double s, const Lens& lens) const
   return a;
 }
 
+Vision::Sample Vision::At(double s) const
+{
+  const auto pose = m_scene.Pose(s);
+  return {s, pose, pose.inv()};
+}
+
 Peak Vision::Station(double s, const cv::Mat& image) const
 {
   // Same 3 mm panel samples and +/-20 px stripe search as the registered
@@ -138,12 +144,12 @@ Peak Vision::Station(double s, const cv::Mat& image) const
   return {s, .002 / std::sqrt(area), .5 * (panel + detail), .002, area};
 }
 
-Peak Vision::Rear(double s, const Lens& lens, const cv::Mat& nv12) const
+Peak Vision::Rear(const Sample& sample, const V& eye, const Lens& lens, const cv::Mat& nv12) const
 {
   // The marked rear wall is 1 mm behind the axle center. Search the
   // calibrated bridge directly, independent of a Station detection.
-  const auto pose = m_scene.Pose(s);
-  const auto eye = pose.inv() * lens.optical.inv().translation();
+  const double s = sample.s;
+  const auto& pose = sample.pose;
   if (eye[0] >= -std::abs(eye[1]))
     return {};
   const int rows = nv12.rows * 2 / 3;
@@ -169,10 +175,10 @@ Peak Vision::Rear(double s, const Lens& lens, const cv::Mat& nv12) const
   return {s, .006, score + .25, 0., 1.};
 }
 
-Peak Vision::Panel(double s, const Lens& lens, const cv::Mat& nv12) const
+Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const cv::Mat& nv12) const
 {
-  const auto pose = m_scene.Pose(s);
-  const V eye = pose.inv() * lens.optical.inv().translation();
+  const double s = sample.s;
+  const auto& pose = sample.pose;
   // Interpolate along both visible faces, including end-on views
   const double y = eye[1] > 0 ? .016 : -.016, x = eye[0] > .079 ? .159 : -.001;
   const int rows = nv12.rows * 2 / 3;
@@ -288,8 +294,16 @@ Peak Vision::Panel(double s, const Lens& lens, const cv::Mat& nv12) const
 
 Corridor Vision::Occupancy(double s, const Lens& lens, const cv::Mat& depth) const
 {
-  const auto pose = m_scene.Pose(s);
-  const auto from = pose.inv() * lens.optical.inv();
+  return Occupancy(At(s), lens.optical.inv(), lens, depth);
+}
+
+Corridor Vision::Occupancy(const Sample& sample,
+                           const cv::Affine3d& camera,
+                           const Lens& lens,
+                           const cv::Mat& depth) const
+{
+  const auto& pose = sample.pose;
+  const auto from = sample.inverse * camera;
   // Sample a grid through both walls of the chord-aligned
   // envelope. Unproject optical Z, avoiding any interpolation of holes.
   int bits = 0, front = 0, valid = 0, n = 0;
@@ -329,7 +343,7 @@ Corridor Vision::Occupancy(double s, const Lens& lens, const cv::Mat& depth) con
   return {n, longest, occ, valid / 96., n / 96. * longest / 8 * (1 - occ)};
 }
 
-void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image)
+void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bool volume)
 {
   const bool station = e.source == 1, depth = e.source == 8;
   cv::Mat gray;
@@ -361,23 +375,28 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image)
     strip->reserve(static_cast<size_t>(std::ceil(m_scene.Length() / .012)));
     e.corridor = strip;
   }
-  auto evaluate = [&](double s)
+  // Only the survey is fixed. Recompute the optical transform for each
+  // exposure even when the image has the same resolution and distortion.
+  const auto camera = lens.optical.inv();
+  auto evaluate = [&](const Sample& sample)
   {
+    const double s = sample.s;
     Peak p;
     if (depth)
     {
-      auto c = Occupancy(s, lens, image);
+      auto c = Occupancy(sample, camera, lens, image);
       strip->push_back({c.score, c.occlusion, c.coverage});
-      if (c.tiles < 5 || c.score < .30)
+      if (!volume || c.tiles < 5 || c.score < .30)
         return;
       p = {s, .040, c.score, .044, double(c.points)};
     }
     else
     {
-      p = station ? Station(s, gray) : Panel(s, lens, image);
+      const auto eye = sample.inverse * camera.translation();
+      p = Panel(sample, eye, lens, image);
       if (e.source == 4 && std::abs(Delta(s, 0, m_scene.Length())) <= .384)
       {
-        auto rear = Rear(s, lens, image);
+        auto rear = Rear(sample, eye, lens, image);
         if (rear.score > p.score)
           p = rear;
       }
@@ -387,9 +406,29 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image)
   };
   // A full independent sweep each exposure makes replay independent of
   // previous predictions. Refine the strongest two disjoint route modes.
-  for (double s = station ? -.128 : 0; s < (station ? .384 : m_scene.Length());
-       s += station ? .002 : .012)
-    evaluate(s);
+  if (station)
+  {
+    for (const auto& entry : m_station)
+    {
+      auto p = Station(entry.first, gray);
+      if (p.score > 0)
+        candidates.push_back(p);
+    }
+  }
+  else
+  {
+    // Reuse the same 12 mm survey samples for the color and depth scans
+    if (m_sweep.empty())
+    {
+      std::vector<Sample> sweep;
+      sweep.reserve(static_cast<size_t>(std::ceil(m_scene.Length() / .012)));
+      for (double s = 0; s < m_scene.Length(); s += .012)
+        sweep.push_back(At(s));
+      m_sweep.swap(sweep);
+    }
+    for (const auto& sample : m_sweep)
+      evaluate(sample);
+  }
   for (int i = 0; i < 2 && !candidates.empty(); i++)
   {
     auto better = [](const Peak& a, const Peak& b) { return a.score < b.score; };
@@ -398,7 +437,7 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image)
     {
       const size_t start = candidates.size();
       for (int j = -5; j <= 5; j++)
-        evaluate(p.s + .002 * j);
+        evaluate(At(p.s + .002 * j));
       if (candidates.size() > start)
         p = *std::max_element(candidates.begin() + start, candidates.end(), better);
     }
@@ -411,7 +450,7 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image)
     if (pixels > .04)
     {
       const V center = m_scene.Pose(p.s) * V(.079, 0, .08);
-      const V lever = m_scene.world.rotation() * (center - lens.optical.inv().translation());
+      const V lever = m_scene.world.rotation() * (center - camera.translation());
       cv::Vec<double, 6> jac;
       for (int j = 0; j < 6; j++)
       {
