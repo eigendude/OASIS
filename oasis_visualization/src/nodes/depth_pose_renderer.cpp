@@ -136,8 +136,7 @@ protected:
               if (msg.header.stamp != m_tagRevision)
               {
                 m_lidPoses.Reset(CaptureTime(msg.header.stamp));
-                m_shipSamples.clear();
-                m_shipFix.reset();
+                ResetFalcon();
               }
               if (m_hallway)
                 m_pendingTags = *poses;
@@ -351,6 +350,34 @@ private:
     return clients.size() != 1 || clients.front().node_name() != "kodi_megapegasus";
   }
 
+  void ResetFalcon()
+  {
+    m_shipSamples.clear();
+    m_worldSamples.clear();
+    m_shipFix.reset();
+  }
+
+  rclcpp::Subscription<Camera>::SharedPtr SubscribeFalcon(
+      const std::string& topic, std::deque<Camera::ConstSharedPtr>& history)
+  {
+    return create_subscription<Camera>(
+        topic, rclcpp::SensorDataQoS(),
+        [this, &history](Camera::ConstSharedPtr pose)
+        {
+          const auto stamp = CaptureTime(pose->header.stamp);
+          if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME || stamp <= 0ms ||
+              !OASIS::LOCALIZATION::ReadPose(pose->pose.pose) ||
+              !OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(pose->pose.covariance.data())))
+            return;
+          std::lock_guard lock(m_mutex);
+          if (stamp < CaptureTime(m_tagRevision))
+            return;
+          history.push_front(std::move(pose));
+          if (history.size() > OVERLAY_HISTORY)
+            history.pop_back();
+        });
+  }
+
   void UpdateSubscriptions()
   {
     if (!Requested())
@@ -365,6 +392,7 @@ private:
         m_info.reset();
         m_lidPose.reset();
         m_shipPose.reset();
+        m_worldPose.reset();
         m_lidInfo.reset();
         m_rgbInfo.reset();
         m_falconInfo.reset();
@@ -382,8 +410,7 @@ private:
         m_cameras.clear();
         m_calibrations.clear();
         m_lidPoses.Reset();
-        m_shipSamples.clear();
-        m_shipFix.reset();
+        ResetFalcon();
         m_lastImage = {};
         m_lidCalibrations.clear();
         m_rgbCalibrations.clear();
@@ -437,24 +464,8 @@ private:
       }
       if (m_hallway)
       {
-        // Same optical fixes as TrainTracker. Keep these only to bridge a
-        // short SceneAt deadline miss while the registered view is active.
-        m_shipPose = create_subscription<Camera>(
-            "/oasis/falcon/optical_pose", rclcpp::SensorDataQoS(),
-            [this](Camera::ConstSharedPtr pose)
-            {
-              if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME ||
-                  !OASIS::LOCALIZATION::ReadPose(pose->pose.pose) ||
-                  !OASIS::TRAIN::ValidCovariance(
-                      cv::Matx<double, 6, 6>(pose->pose.covariance.data())))
-                return;
-              std::lock_guard lock(m_mutex);
-              if (CaptureTime(pose->header.stamp) < CaptureTime(m_tagRevision))
-                return;
-              m_shipSamples.push_front(std::move(pose));
-              if (m_shipSamples.size() > OVERLAY_HISTORY)
-                m_shipSamples.pop_back();
-            });
+        m_shipPose = SubscribeFalcon("/oasis/falcon/optical_pose", m_shipSamples);
+        m_worldPose = SubscribeFalcon("/oasis/falcon/pose", m_worldSamples);
         m_tilt = create_subscription<Tilt>("/oasis/hallway/tilt", rclcpp::QoS(4).best_effort(),
                                            [this](Tilt::ConstSharedPtr tilt)
                                            {
@@ -714,8 +725,8 @@ private:
     return response;
   }
 
-  // The reply is authoritative, including a negative result. A timeout
-  // cannot renew the last positive result. Never borrow a previous car.
+  // Only a positive scene reply can authorize the optical timeout bridge.
+  // Never borrow a previous car.
   Query::Response::SharedPtr HallwayScene(const std_msgs::msg::Header& exposure)
   {
     bool timedOut = false;
@@ -734,6 +745,16 @@ private:
             age <= OASIS::TRAIN::FALCON_TAG_AGE)
           m_shipFix = observed;
       }
+      // WorldCamera can still solve T0 from two complete surveyed prints
+      // when the train observer lacks a third. Use that measurement only
+      // for this display frame. It cannot confirm the tracker's stream.
+      if (scene && !scene->falcon_valid)
+        if (auto world = Closest(m_worldSamples, scene->header, OASIS::TRAIN::FALCON_TAG_AGE, 0ms))
+        {
+          scene->falcon_observation = world->header;
+          scene->falcon = world->pose;
+          scene->falcon_valid = true;
+        }
       if (scene)
         return scene;
     }
@@ -976,8 +997,7 @@ private:
           {
             m_lidPoses.Reset();
             m_lidCalibrations.clear();
-            m_shipSamples.clear();
-            m_shipFix.reset();
+            ResetFalcon();
           }
           m_lastImage = now;
           lidPose = m_lidPoses.At(now);
@@ -1208,9 +1228,9 @@ private:
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
   rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo, m_lidInfo;
-  rclcpp::Subscription<Camera>::SharedPtr m_lidPose, m_shipPose;
+  rclcpp::Subscription<Camera>::SharedPtr m_lidPose, m_shipPose, m_worldPose;
   std::optional<std::chrono::nanoseconds> m_shipFix;
-  std::deque<Camera::ConstSharedPtr> m_shipSamples;
+  std::deque<Camera::ConstSharedPtr> m_shipSamples, m_worldSamples;
   OASIS::TRAIN::DeskHistory m_lidPoses;
   std::chrono::nanoseconds m_lastImage{};
   std::deque<Info::ConstSharedPtr> m_lidCalibrations;
