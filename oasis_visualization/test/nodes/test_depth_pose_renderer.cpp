@@ -88,7 +88,8 @@ protected:
     {
       options.append_parameter_override("scene_view", std::string("desk"));
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
-                         "/oasis/desk/pose:=desk_pose", "-r", "/oasis/scene_at:=scene_at"});
+                         "/oasis/desk/pose:=desk_pose", "-r", "/oasis/scene_at:=scene_at", "-r",
+                         "/oasis/desk/boxcar_pose:=desk_car"});
     }
     else
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test"});
@@ -457,13 +458,18 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
   auto tags = m_camera->create_publisher<Tags>("apriltags", 1);
   auto info = m_camera->create_publisher<Info>("camera_info", 1);
   auto pose = m_camera->create_publisher<Camera>("desk_pose", 1);
-  bool valid = false;
+  auto cars = m_camera->create_publisher<Camera>("desk_car", 5);
+  bool valid = false, late = false, wrongStamp = false;
   auto service = m_camera->create_service<Query>(
       "scene_at",
       [&](Query::Request::SharedPtr request, Query::Response::SharedPtr reply)
       {
         reply->header.frame_id = OASIS::TRAIN::BASE_FRAME;
         reply->header.stamp = request->exposure.stamp;
+        if (late)
+          std::this_thread::sleep_for(60ms);
+        if (wrongStamp)
+          ++reply->header.stamp.nanosec;
         reply->boxcar_valid = valid;
         reply->boxcar_j1.pose.position.x = 1.6;
         reply->boxcar_j1.pose.position.y = .2;
@@ -475,7 +481,8 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
       [&]
       {
         return m_images->get_subscription_count() && tags->get_subscription_count() &&
-               info->get_subscription_count() && pose->get_subscription_count();
+               info->get_subscription_count() && pose->get_subscription_count() &&
+               cars->get_subscription_count();
       }));
 
   auto render = [&](unsigned ms, bool print, int offset, bool calibrated)
@@ -539,8 +546,48 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
   valid = true;
   ASSERT_NO_FATAL_FAILURE(render(250, false, 0, true));
   EXPECT_TRUE(rails->data != m_rendered->data);
+  const auto car = m_rendered;
   ASSERT_NO_FATAL_FAILURE(render(300, false, 1, true));
   EXPECT_EQ(changed(), 0);
+
+  Camera snapshot;
+  snapshot.header.frame_id = "J1";
+  snapshot.pose = OASIS::TRAIN::Distribution(cv::Affine3d(cv::Vec3d{}, cv::Vec3d(1.6, .2, 0)),
+                                             cv::Matx33d::eye() * .0004, .006);
+  auto send = [&](unsigned ms)
+  {
+    snapshot.header.stamp.nanosec = ms * 1000000;
+    cars->publish(snapshot);
+  };
+  late = true;
+  for (unsigned ms : {350, 417, 484})
+  {
+    send(ms);
+    ASSERT_NO_FATAL_FAILURE(render(ms, false, 0, true));
+    EXPECT_EQ(m_rendered->data, car->data);
+  }
+  send(551);
+  ASSERT_NO_FATAL_FAILURE(render(550, false, 0, true));
+  EXPECT_EQ(m_rendered->data, rails->data);
+  send(600);
+  ASSERT_NO_FATAL_FAILURE(render(600, false, 1, true));
+  EXPECT_EQ(changed(), 0);
+  late = false;
+  valid = false;
+  send(650);
+  ASSERT_NO_FATAL_FAILURE(render(650, false, 0, true));
+  EXPECT_EQ(m_rendered->data, rails->data);
+  valid = true;
+  wrongStamp = true;
+  send(700);
+  ASSERT_NO_FATAL_FAILURE(render(700, false, 0, true));
+  EXPECT_EQ(m_rendered->data, rails->data);
+  wrongStamp = false;
+  late = true;
+  snapshot.pose.covariance.fill(0.);
+  send(750);
+  ASSERT_NO_FATAL_FAILURE(render(750, false, 0, true));
+  EXPECT_EQ(m_rendered->data, rails->data);
 }
 
 TEST_F(ImageAnnotatorTest, DrawsAlignedTagsAndPoseAndClearsHistory)

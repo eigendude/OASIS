@@ -357,10 +357,28 @@ confidence on reacquisition. Any one registered camera can initialize,
 maintain or reacquire a track. Station's surveyed search stays local to
 J1 ±256 mm. The close view often has a smaller conditional scale because
 of the resolved panel area. The same motion and expiry gates apply to
-all cameras. When a camera joins the recent contributors, include both
-the predicted and incoming registration variances in the gain. Carry
-that relative spread into velocity variance. Use conditional pixel
-noise for repeated updates from a recent contributor.
+all cameras. The local match scale describes repeatable image detail.
+The registration allowance also covers effects that persist when the
+same camera measures the same contact again. A steady side match can
+therefore have a large absolute uncertainty and resolve small changes.
+
+For a new view, use both registration variances in the gain until
+another view establishes a more precise local reference. A reference
+requires two consecutive accepted nonfragment matches no more than
+100 ms apart. Its last fix must be within 100 ms of the incoming
+exposure, with smaller conditional variance and no larger marginal
+variance (including registration). A miss breaks the run. Recompute
+support on rewind and clear it on relocation.
+
+Against such a reference, include both registration variances in the
+denominator of the correction gain. Use only the conditional predicted
+covariance in the numerator. This keeps a shared alignment allowance
+from driving a displacement when a coarse match returns. Carry the
+relative spread into velocity variance and propagate the shared position
+envelope with the applied gain. Otherwise, repeat observations from a
+recent contributor use conditional noise. Camera identity gives no
+priority. The association tests and raw measurement variances are
+unchanged.
 
 Report projection allowances separately in evidence. Their influence
 uses a weighted sum of scales under perfect correlation. The marginal
@@ -444,7 +462,17 @@ after 750 ms or at a combined position scale above 360 mm. These are
 visualization limits. Station keeps its own local control and stop checks.
 
 Precision, Cinder and MegaPegasus query the scene from native image
-workers with a 40 ms deadline. Hallway projects three
+workers with a 40 ms deadline. At each valid Desk registration the
+tracker can also publish the causal boxcar pose and covariance for
+that exposure on `/oasis/desk/boxcar_pose`
+(`geometry_msgs/PoseWithCovarianceStamped`, J1). A missing or expired
+estimate yields no snapshot. The Desk renderer prefers the later scene
+reply, which may include further corrections. Only a timeout allows the
+earlier snapshot, with valid pose, covariance and exact J1 stamp. An
+explicit loss or mismatched reply leaves the car hidden. The renderer
+still requires Desk calibration and camera pose at the image stamp.
+
+Hallway projects three
 [Fredrik desks](../oasis_visualization/models/README.md) into the
 registered depth image. Hallway and Falcon draw four yellow
 [girder bridges](../oasis_visualization/models/README.md#girder-bridges)

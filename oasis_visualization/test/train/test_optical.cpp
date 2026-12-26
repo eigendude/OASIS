@@ -98,6 +98,66 @@ TEST(Optical, RegistrationAndDetailDetermineWeightInEitherOrder)
   }
 }
 
+TEST(Optical, IntermittentContactDoesNotSpendTheReferenceAlignmentOnReentry)
+{
+  // Same parked rear contact, 2 mm detail with 20 mm registration
+  // versus 13 mm detail with 16 mm registration. Swap camera roles.
+  for (uint8_t precise : {1, 16})
+  {
+    OpticalHistory h(length), replay(length);
+    std::vector<OpticalEvent> coarse;
+    for (int i = 0; i < 24; ++i)
+    {
+      auto a = Image(67 * i, .132, precise);
+      a.peaks[0] = {.132, .002, .95, .020, 1.};
+      ASSERT_TRUE(h.Insert(a));
+      ASSERT_TRUE(replay.Insert(a));
+      if (i < 6 || i % 3 == 2)
+        continue;
+
+      auto b = Image(67 * i + 40, .110, 17 - precise);
+      b.peaks[0] = {.110, .013, .95, .016, 1.};
+      coarse.push_back(b);
+      ASSERT_TRUE(h.Insert(b));
+      const auto x = h.At(b.ns);
+      ASSERT_TRUE(x);
+      EXPECT_EQ(x->views, 17);
+      EXPECT_NEAR(x->mean[0], .132, .001);
+      EXPECT_NEAR(x->mean[1], 0., .005);
+      EXPECT_GT(x->cov(0, 0), .019 * .019);
+      EXPECT_GT(cv::determinant(x->cov), 0.);
+    }
+    for (auto it = coarse.rbegin(); it != coarse.rend(); ++it)
+      ASSERT_TRUE(replay.Insert(*it));
+    const auto a = h.At(h.Latest()), b = replay.At(h.Latest());
+    ASSERT_TRUE(a && b);
+    EXPECT_EQ(a->mean, b->mean);
+    EXPECT_EQ(a->cov, b->cov);
+  }
+}
+
+TEST(Optical, ReferenceExpiresAndReleasesTheMovingCar)
+{
+  OpticalHistory h(length);
+  for (int t : {0, 67, 134, 201})
+  {
+    auto a = Image(t, .132, 1);
+    a.peaks[0] = {.132, .002, .95, .020, 1.};
+    ASSERT_TRUE(h.Insert(a));
+  }
+  for (int i = 1; i <= 20; ++i)
+  {
+    auto b = Image(201 + 67 * i, .132 + .015 * i, 16);
+    b.peaks[0] = {b.peaks[0].s, .013, .95, .016, 1.};
+    ASSERT_TRUE(h.Insert(b));
+  }
+  const auto x = h.At(h.Latest());
+  ASSERT_TRUE(x);
+  EXPECT_EQ(x->views, 16);
+  EXPECT_NEAR(x->mean[0], .432, .003);
+  EXPECT_NEAR(x->mean[1], .015 / .067, .01);
+}
+
 TEST(Optical, RegistrationOffsetIsNotSustainedMotion)
 {
   for (double speed : {0., .45})

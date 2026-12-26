@@ -24,6 +24,8 @@ namespace
 // 474 entries allow five 30 Hz streams and 24 simultaneous arrivals.
 constexpr int64_t LAG = 3000000000LL;
 constexpr size_t CAP = 474;
+// Same 100 ms evidence window as the optical status and view mask
+constexpr int64_t RECENT = 100000000;
 double Square(double x)
 {
   return x * x;
@@ -311,6 +313,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     r.segmentNs = e.ns;
     r.winding = !r.state;
     r.last = {};
+    r.matches = {};
     // A possible hand move invalidates the old velocity
     if (outside)
       registerPeak(0.);
@@ -328,8 +331,25 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     const double inflation = std::max(1., std::abs(d) / (2 * std::sqrt(r.variance)));
     r.robustWeight = 1. / inflation;
     const double noise = Square(p.scale) + v * (inflation - 1.);
+    // Condition on a recent, repeatedly resolved coordinate when it
+    // has finer detail and no greater marginal variance. Relative
+    // registration then belongs in the innovation denominator only.
+    // Adding the reference alignment error to the gain numerator lets
+    // an intermittent coarse view move the car on every re-entry.
+    bool relative = false;
+    for (size_t i = 0; i < r.last.size(); ++i)
+    {
+      const auto& match = r.matches[i];
+      if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated &&
+          match.detail < Square(p.scale) && match.marginal <= Square(p.scale) + Square(p.shared))
+      {
+        relative = true;
+        break;
+      }
+    }
     const double weight =
-        Correct(x, h, d, noise, crossView ? r.shared : 0., crossView ? p.shared : 0.);
+        relative ? Correct(x, h, d, noise, 0., std::hypot(r.shared, p.shared))
+                 : Correct(x, h, d, noise, crossView ? r.shared : 0., crossView ? p.shared : 0.);
     // A delayed observation can have a signed gain outside [0,1].
     // Keep worst-aligned shared effects even in extrapolation.
     r.shared = std::abs(1. - weight) * r.shared + std::abs(weight) * p.shared;
@@ -355,10 +375,14 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     r.corridor.reset();
     r.occupancy = p.score;
   }
+  auto& match = r.matches[index];
+  const bool repeated = previous && e.ns - previous <= RECENT && match.detail > 0;
+  match = fragment ? Result::Match{}
+                   : Result::Match{Square(p.scale), Square(p.scale) + Square(p.shared), repeated};
   r.last[index] = e.ns;
   x.views = 0;
   for (size_t i = 0; i < r.last.size(); i++)
-    if (r.last[i] && e.ns - r.last[i] <= 100000000)
+    if (r.last[i] && e.ns - r.last[i] <= RECENT)
       x.views |= 1 << i;
   x.time = e.ns * 1e-9;
   x.observedNs = e.ns;
