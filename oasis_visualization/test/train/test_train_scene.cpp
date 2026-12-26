@@ -51,17 +51,12 @@ TEST(TrainScene, DeskProjectionNeedsFreshWidePrintsAndNeverRenewsItself)
                           {.95037318, .47272779, 2.9031051});
   const cv::Affine3d subset(cv::Vec3d(.524028, -1.79437943, 1.94255531),
                             {.94243401, .47138193, 2.88803863});
-  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  Corners tags(scene.prints.size());
   auto add = [&](int id, Quad q)
   {
-    auto& tag = tags.detections.emplace_back();
-    tag.id = id;
-    tag.family = "tag36h11";
-    for (int j = 0; j < 4; ++j)
-    {
-      tag.corners[j].x = q[j].x;
-      tag.corners[j].y = q[j].y;
-    }
+    for (auto& p : q)
+      p -= cv::Point2d(.5, .5);
+    tags.at(scene.Find("tag36h11", id).value()) = q;
   };
   add(0, {{{1529.405, 630.865}, {1610.81, 634.644}, {1612.569, 557.679}, {1530.938, 556.491}}});
   add(1, {{{1718.897, 448.256}, {1798.556, 434.256}, {1788.493, 335.209}, {1717.793, 353.635}}});
@@ -91,7 +86,7 @@ TEST(TrainScene, DeskProjectionNeedsFreshWidePrintsAndNeverRenewsItself)
   cv::Mat image(1080, 1920, CV_8UC3);
   cv::RNG rng(71);
   rng.fill(image, cv::RNG::UNIFORM, 0, 256);
-  apriltag_msgs::msg::AprilTagDetectionArray missing;
+  Corners missing(scene.prints.size());
   auto gap = [&](const cv::Mat& next, bool negative = false)
   {
     DeskProjection d;
@@ -105,12 +100,14 @@ TEST(TrainScene, DeskProjectionNeedsFreshWidePrintsAndNeverRenewsItself)
   image.colRange(1, image.cols).copyTo(shifted.colRange(0, image.cols - 1));
   EXPECT_FALSE(gap(shifted));
   ASSERT_TRUE(at(669, full));
-  for (auto& tag : tags.detections)
-    for (auto& q : tag.corners)
-      q.x += 1;
+  for (auto& tag : tags)
+    if (tag)
+      for (auto& q : *tag)
+        q.x += 1;
   EXPECT_FALSE(at(736));
   ASSERT_TRUE(at(803, subset));
-  tags.detections.resize(2);
+  for (int id : {0, 1, 2})
+    tags[scene.Find("tag36h11", id).value()].reset();
   EXPECT_FALSE(at(870));
   EXPECT_FALSE(display.At(scene, 937000000, lens, nullptr, {}));
 }

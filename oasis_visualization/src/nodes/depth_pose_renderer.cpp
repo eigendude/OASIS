@@ -571,8 +571,30 @@ private:
     if (!cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) < 100 ||
         lens.k(1, 1) < 100 || lens.k(2, 2) != 1)
       return;
-    const auto projection = m_deskProjection.At(
-        m_scene->Survey(), CaptureTime(header.stamp).count(), lens, tags.get(), optical, pixels);
+    const auto& survey = m_scene->Survey();
+    OASIS::TRAIN::Corners corners;
+    if (tags)
+    {
+      corners.resize(survey.prints.size());
+      for (const auto& tag : tags->detections)
+      {
+        const auto slot = survey.Find(tag.family, tag.id);
+        if (!slot || !survey.prints[*slot].reference || !survey.prints[*slot].valid ||
+            tag.hamming < 0 || tag.hamming > 2)
+          continue;
+        if (corners[*slot])
+        {
+          // Duplicate keys invalidate this packet for projection reuse
+          corners.clear();
+          break;
+        }
+        auto& q = corners[*slot].emplace();
+        for (size_t j = 0; j < q.size(); ++j)
+          q[j] = {tag.corners[j].x - .5, tag.corners[j].y - .5};
+      }
+    }
+    const auto projection = m_deskProjection.At(survey, CaptureTime(header.stamp).count(), lens,
+                                                tags ? &corners : nullptr, optical, pixels);
     if (!projection)
       return;
     bool timedOut = false;
