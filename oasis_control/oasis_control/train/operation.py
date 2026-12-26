@@ -23,6 +23,8 @@ from oasis_control.measurement.crossing import crossing
 from oasis_control.measurement.support import Row
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.protection import ElectricalWindow
+from oasis_control.train.regulation import Regulator
+from oasis_control.train.regulation import supported as speed_support
 from oasis_control.train.trajectory import Schedule
 from oasis_control.train.vision import live
 from oasis_control.train.vision import supported
@@ -101,7 +103,10 @@ class Operation:
     def __init__(self, request: Row) -> None:
         self.stopped: str = ""
         self.drive: Row = request.get("drive", {})
-        self.route: list[int] = request["route"]
+        self.regulator: Regulator | None = (
+            Regulator(self.drive["speed_m_s"]) if "speed_m_s" in self.drive else None
+        )
+        self.route: list[int] = list(request["route"])
         self.visits: list[int] = request.get("visits", [])
         self.schedule: Schedule = Schedule()
         self.steady: int = 0
@@ -214,13 +219,24 @@ class Operation:
                     raise ValueError("Missing or reversed program clock")
                 self.steady = steady_ns
                 self.event["decision_mono_ns"] = steady_ns
+            if self.regulator:
+                self.event["decision_mono_ns"] = steady_ns
             self.update(state, now)
+            if (
+                self.regulator
+                and not self.terminal
+                and self.index == 2
+                and state["index"] == 2
+            ):
+                self.regulate(state, now, steady_ns)
         except ValueError as error:
             self.terminal = True
             failure: Row = {"index": self.index, "withdraw": str(error)}
             # Preserve the rejected fit and the actual decision clock.
             # The owner gives withdrawal priority over all other fields.
-            if self.visits and steady_ns > 0:
+            if self.regulator:
+                failure["fused"] = state.get("fused", {})
+            if (self.visits or self.regulator) and steady_ns > 0:
                 failure["decision_mono_ns"] = steady_ns
             prediction: Row | None = self.event.get("prediction")
             if prediction and isfinite(prediction["remaining_mm"]):
@@ -229,6 +245,37 @@ class Operation:
                 failure["failure_kind"] = NoMotion.code
             return failure
         return {"index": self.command_index(), **self.event}
+
+    def regulate(self, state: Row, now: int, steady: int) -> None:
+        assert self.regulator is not None
+        timer: list[int] = state["timer"]
+        scan: int = timer[0] * NS + timer[1] * 1000
+        # Ramp reference from the measured rolling region at 0.15 m/s²
+        reference: float = min(
+            self.regulator.target, 0.33 + 0.15 * (now - self.enter) / NS
+        )
+        advice: Row = self.regulator.update(
+            state.get("fused", {}),
+            now,
+            steady,
+            state["pwm"],
+            state["confirmed_ns"],
+            state["volts"],
+            state["supply_v"],
+            scan,
+            reference,
+        )
+        self.event["regulation"] = advice
+        if state.get("return_requested"):
+            advice.update(state="park pending", proposed=state["pwm"])
+        if advice["proposed"] != state["pwm"]:
+            self.route[self.index] = advice["proposed"]
+            self.event["requested"] = advice["proposed"]
+
+    def coast(self, now: int) -> None:
+        self.coasting = True
+        self.index = len(self.legs) - 1
+        self.advance(now)
 
     def command_index(self) -> int:
         # Departure and return can share a single confirmed electrical visit
@@ -367,7 +414,8 @@ class Operation:
             and self.drive["seconds"]
             and (now - self.enter >= self.drive["seconds"] * NS)
         ):
-            s = dict(s, return_requested=True)
+            if not self.regulator:
+                s = dict(s, return_requested=True)
         if not self.start:
             self.start = self.enter = self.progress = now
             if "client_run_ns" in s:
@@ -416,6 +464,25 @@ class Operation:
             if row["kind"] == "raw" and i and row["ns"] > self.power_start:
                 self.electrical(row["ns"], row["values"])
 
+        if (
+            self.regulator
+            and kind in ("origin", "depart")
+            and not speed_support(s.get("fused", {}), now)
+        ):
+            if i:
+                raise ValueError("Lost departure velocity support")
+            self.points.clear()
+            self.unlocated.clear()
+            return
+        if (
+            self.regulator
+            and kind == "cruise"
+            and not s.get("return_requested")
+            and self.drive["seconds"]
+            and now - self.enter >= self.drive["seconds"] * NS
+        ):
+            self.coast(now)
+            return
         frames: list[Row] = self.observations(s, now)
         # An unavailable view can never authorize a start
         if not i and not live(s, now):
@@ -524,6 +591,16 @@ class Operation:
                 if t >= self.enter + p["ignore_s"] * NS and supported(t, now, p):
                     self.passage(t, x, now, leg, r)
                 continue
+            # A supported crossing is spatial. PWM changes must not erase
+            # a bracket or restart the clock during velocity regulation
+            if self.regulator and kind == "cruise":
+                if t >= self.enter + p["ignore_s"] * NS and supported(t, now, p):
+                    if self.passage(t, x, now, leg, r) and not s.get(
+                        "return_requested"
+                    ):
+                        self.coast(now)
+                        return
+                continue
             if not confirmed or t < max(
                 self.enter + p["ignore_s"] * NS, confirmed + p["settle_s"] * NS
             ):
@@ -621,9 +698,7 @@ class Operation:
                 self.advance(now)
                 return
             if coast:
-                self.coasting = True
-                self.index = len(self.legs) - 1
-                self.advance(now)
+                self.coast(now)
                 return
         # At high speed use the original two descending crossing legs
         self.index = len(self.legs) - (4 if self.route[self.index] > 114 else 2)
@@ -647,6 +722,8 @@ class Operation:
         """At cruise and on its descending stages, follow the normal return."""
         if self.visits:
             return self.legs[self.index]["kind"] == "cross"
+        if self.regulator:
+            return self.index >= 2
         return bool(self.drive and self.index >= self.route.index(self.drive["pwm"]))
 
     def passage(self, t: int, x: float, now: int, leg: Row, row: Row) -> bool:

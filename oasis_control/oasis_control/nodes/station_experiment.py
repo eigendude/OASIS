@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from oasis_control.measurement.support import Row
 from oasis_control.train import cruise
+from oasis_control.train import regulation
 from oasis_control.train.experiment import CLOCK_SHIFT
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -124,6 +125,16 @@ class Experiment:
                 "Need idle supervised neutral, clear B and sole healthy writer"
             )
         try:
+            speed: float = request.get("drive", {}).get("speed_m_s", 0.0)
+            if speed:
+                if speed * 1000 not in regulation.COMMISSIONED and not cruise.trial(
+                    self.root, digest, self.generation, time.time_ns()
+                ):
+                    issues.append(
+                        "Speed not commissioned or selected for a supervised trial"
+                    )
+                if not regulation.supported(state.get("fused", {}), time.time_ns()):
+                    issues.append("No fresh matched fused velocity")
             self.station.require_neutral()
             e: Evidence = Evidence(plan["request"]["stops"])
             now: int = time.time_ns()
@@ -612,6 +623,10 @@ class Experiment:
                     self.supervision(msg if renewal else {}, state, now)
                     if self.resident and renewal:
                         self.result["leg"] = msg["leg"]
+                        if "regulation" in msg:
+                            self.result["regulation"] = msg["regulation"]
+                        elif msg["leg"] != "cruise":
+                            self.result.pop("regulation", None)
                         if "lap" in msg:
                             if self.result.get("drive"):
                                 cruise.record_lap(self.result, msg["lap"])
@@ -662,16 +677,19 @@ class Experiment:
                         command = self.active.proposal(now, self.evidence)
                     drive: Row = self.result.get("drive", {})
                     if drive and command is not None and self.active:
-                        count: int = self.active.plan["commands"][self.active.index][
-                            "pwm"
-                        ]
+                        count: int = self.active.count()
+                        cruising: bool = (
+                            self.active.index == 2
+                            if drive.get("speed_m_s")
+                            else count == drive["pwm"]
+                        )
                         if (
-                            count == drive["pwm"]
+                            cruising
                             and prior != self.active.index
                             and drive["continuous_s"] is not None
                         ):
                             self.result["cruise_deadline"] = now + drive["continuous_s"]
-                        if count != drive["pwm"]:
+                        if not cruising:
                             self.result.pop("cruise_deadline", None)
                     if command is None:
                         if not self.stopped:
@@ -682,7 +700,7 @@ class Experiment:
                         if "cruise_deadline" in self.result:
                             deadline = min(deadline, self.result["cruise_deadline"])
                         assert self.active is not None
-                        p: int = self.active.plan["commands"][self.active.index]["pwm"]
+                        p: int = self.active.count()
                         if (
                             p
                             and prior != self.active.index
@@ -727,7 +745,7 @@ class Experiment:
                                 value, deadline
                             )
                             sent: int = time.time_ns()
-                            if prior != self.active.index:
+                            if prior != self.active.index or p != self.evidence.target:
                                 self.evidence.request(p, sent)
                                 # Only a measured local start is eligible for
                                 # the stationary handoff. Never buffer a circuit

@@ -147,6 +147,33 @@ def drive_status(live: dict[str, Any]) -> str:
         f"{volts:.3f} V" if volts is not None else "unknown V",
         f"{count} lap{'s' if count != 1 else ''}",
     ]
+    advice: dict[str, Any] = live.get("regulation") or {}
+    if advice:
+        optical: dict[str, Any] = advice["optical"]
+        parts = [f"target {advice['target']:.3f} m/s", *parts, advice["state"]]
+        if "error" in advice:
+            j: int = advice["joint"]
+            names: str = "+".join(
+                name
+                for i, name in enumerate(
+                    ("Station", "Hallway", "Falcon", "Kinect", "Desk")
+                )
+                if optical["cameras"] & (1 << i)
+            )
+            parts.extend(
+                [
+                    f"{optical['velocity_mps']:.3f} m/s Δ {advice['error']:+.3f}",
+                    f"{advice['rear_m']:.3f} m J{j}–J{(j + 1) % 78}",
+                    names,
+                ]
+            )
+        if "predicted" in advice:
+            parts.append(f"pred {advice['predicted']:.3f} m/s")
+        parts.append(f"optical {advice['age_ns'] / 1e6:.0f} ms")
+        if advice["saturated"]:
+            parts.append("limited")
+        if any(optical.get("losses", [])):
+            parts.append(f"status/track loss {optical['losses']}")
     feed: dict[str, Any] = live.get("feed") or {}
     if live.get("observed_pwm") is not None:
         parts.append(f"timer PWM {live['observed_pwm']}")
@@ -189,6 +216,7 @@ def show_location(
     owner: dict[str, Any] = record.get("owner") or {}
     if not (
         owner.get("protected")
+        or (record.get("drive") or {}).get("speed_m_s")
         or record.get("failure")
         or record.get("outcome") == "failed"
     ):
@@ -693,16 +721,29 @@ def main() -> None:
             raise SystemExit(
                 f"Station admission failed. {preview.get('blocked') or 'Cruise unavailable'}. No dispatch, owner, power or new claim. Run train.sh doctor."
             )
-        print(
-            (
-                f"Program {preview['digest']} through PWM {preview['peak']}, "
-                f"{preview['max_s']} s limit, finish {preview['finish']}."
-                if preview.get("program")
-                else f"Attended drive at PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected)."
-            ),
-            file=sys.stderr,
-            flush=True,
-        )
+        if preview.get("speed_m_s"):
+            socket_path: str = os.environ.get("OASIS_TRAIN_SPEED_RECORDER", "")
+            if socket_path:
+                recorder = Path(socket_path)
+                hold_claim = True
+            if not preview.get("commissioned") and not recorder:
+                raise SystemExit("Commissioning requires a matched optical recorder")
+            print(
+                f"Target {preview['speed_m_s']} m/s · {preview['controller']} · nominal PWM {preview['pwm']} · coast at goal",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            print(
+                (
+                    f"Program {preview['digest']} through PWM {preview['peak']}, "
+                    f"{preview['max_s']} s limit, finish {preview['finish']}."
+                    if preview.get("program")
+                    else f"Attended drive at PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected)."
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
     if args and args[0] in ("lap", "laps", "drive") and "--attended" in args:
         # The standalone Mac installation has no Station package imports
         parser: argparse.ArgumentParser = argparse.ArgumentParser(

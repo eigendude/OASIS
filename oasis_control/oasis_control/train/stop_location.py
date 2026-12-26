@@ -221,6 +221,17 @@ class StopHistory:
         if after:
             lines.append(describe("After withdrawal", after[-1], stop))
             result["after_withdrawal"] = after[-1]
+            if freshcut := result.get("near_withdrawal"):
+                if self.joints:
+                    delta: float = (
+                        after[-1]["position_m"] - freshcut["position_m"]
+                    ) % self.joints[-1]
+                    if delta > self.joints[-1] / 2:
+                        delta -= self.joints[-1]
+                    result["post_cut_displacement_m"] = delta
+                    lines.append(
+                        f"Observed displacement {delta:+.3f} m · physical rest unverified"
+                    )
         else:
             lines.append("After withdrawal · no fresh post-cut observation")
         if len(trail) > 1:
@@ -236,5 +247,6 @@ def describe(label: str, sample: dict[str, Any], stop: int) -> str:
         f"{label} · rear estimate {sample['location']} · "
         f"{sample['velocity_mps']:+.3f} m/s · {sample['state']} · {sources} · "
         f"query {(sample['ns'] - stop) / MS:+.1f} ms · "
-        f"observation {(sample['observed_ns'] - stop) / MS:+.1f} ms"
+        f"observation {(sample['observed_ns'] - stop) / MS:+.1f} ms · "
+        f"conditional position σ {sample['variance_m2'] ** .5:.3f} m"
     )

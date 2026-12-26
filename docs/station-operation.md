@@ -5,6 +5,14 @@ the active control release and its installed route index before using it.
 An unpacked overlay, a successful preview or an old recording grants no
 permission to move. Installation is a separate maintenance operation.
 
+## Speed regulation
+
+See [attended velocity regulation](station-velocity.md) for selection,
+measurement timing, separate coast and parking outcomes, and acceptance.
+`train.sh configuration` inspects the installed assembly.
+`train.sh preview-drive --speed 0.5` checks a target in metres per second.
+Fixed-count behavior below applies to PWM and voltage requests.
+
 ## Ordinary resident driving
 
 Use `train.sh` from the Mac Bash prompt. The launcher in

@@ -13,6 +13,8 @@ from copy import deepcopy
 from pathlib import Path
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import production
+from oasis_control.train import regulation
 from oasis_control.train import trajectory
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.experiment import DISPATCH
@@ -132,8 +134,18 @@ def select(
     laps: int | None,
     *,
     ambient: bool = False,
+    speed: float | None = None,
 ) -> str:
     choices: list[int] = limits(root)["pwm"]
+    if speed is not None:
+        if (
+            pwm is not None
+            or voltage is not None
+            or type(speed) not in (int, float)
+            or speed * 1000 not in (*regulation.COMMISSIONED, *regulation.PILOTS)
+        ):
+            raise ValueError("Unsupported or ambiguous Motor 01 speed in m/s")
+        pwm = regulation.MAXIMUM
     if voltage is not None:
         if (
             pwm is not None
@@ -156,11 +168,15 @@ def select(
     ):
         raise ValueError("Invalid cruise duration or lap count")
     suffix: str = AMBIENT_SUFFIX if ambient else ""
+    if speed is not None:
+        return f"drive-v1-{round(speed * 1000)}-{seconds or 0}-{laps or 0}{suffix}"
     return f"drive-{pwm}-{seconds or 0}-{laps or 0}{suffix}"
 
 
 def itinerary(root: Path, key: str) -> Row:
     """Station and worker independently reconstruct the same cruise controls."""
+    if key.startswith("drive-v1-"):
+        return velocity_route(root, key)
     if "-p1-" in key:
         return program(root, key)
     match: re.Match[str] | None = re.fullmatch(
@@ -234,6 +250,66 @@ def itinerary(root: Path, key: str) -> Row:
     if suffix:
         request["drive"]["ambient"] = True
     request["stops"]["rail_v"] = CEILING[pwm]
+    return request
+
+
+def velocity_route(root: Path, key: str) -> Row:
+    match: re.Match[str] | None = re.fullmatch(
+        r"drive-v1-(\d{3})-(\d{1,4})-(\d{1,3})", key.removesuffix(AMBIENT_SUFFIX)
+    )
+    if not match:
+        raise ValueError("Invalid speed key")
+    target, seconds, laps = map(int, match.groups())
+    speed: float = target / 1000
+    ambient: bool = key.endswith(AMBIENT_SUFFIX)
+    if key != select(
+        root, None, None, seconds or None, laps or None, speed=speed, ambient=ambient
+    ):
+        raise ValueError("Noncanonical speed key")
+    q: Row = limits(root)
+    if "load" in q or "legacy" in q:
+        raise ValueError("Variable PWM outside installed duty settings")
+    # Keep the strictest passage budget, rail limit, expiry and reserve
+    request: Row = itinerary(
+        root,
+        select(
+            root,
+            regulation.MAXIMUM,
+            None,
+            seconds or None,
+            laps or None,
+            ambient=ambient,
+        ),
+    )
+    if (
+        laps
+        and (laps + 1) * regulation.CIRCUIT / speed + request["drive"]["acquire_s"] + 2
+        > request["seconds"]
+    ):
+        raise ValueError("Insufficient speed session")
+    request.update(
+        operation=key,
+        basis="Attended Motor 01 velocity",
+        route=[0, 63, 68, 63, 0],
+        legs=[*request["legs"][:2], *request["legs"][-2:]],
+    )
+    nominal: int = round(regulation.nominal(speed))
+    request["drive"].update(
+        speed_m_s=speed,
+        pwm=nominal,
+        expected_rail_v=nominal * 11.912038928491494 / 255,
+        **production.configuration(),
+        commissioned=target in regulation.COMMISSIONED,
+        predicted_lap_s=regulation.CIRCUIT / speed,
+        pwm_bounds=[regulation.MINIMUM, regulation.MAXIMUM],
+        max_step=regulation.SLEW,
+        dwell_ns=regulation.DWELL_NS,
+        delay_s=regulation.DELAY,
+        passage_s=request["legs"][2]["budget_s"],
+        loss_ns=regulation.LOSS,
+        finish="coast",
+        passive_damping="unidentified",
+    )
     return request
 
 
@@ -356,3 +432,22 @@ def program(root: Path, key: str) -> Row:
     )
     request["drive"].update(program=True, seed=seed, finish=finish, peak=peak)
     return request
+
+
+def trial(root: Path, digest: str, generation: int, now: int) -> bool:
+    """Match one temporary, immutable pilot selection before acquisition.
+
+    Any start, stop, interlock change or service restart invalidates it.
+    The reviewed operation digest includes the complete assembly binding.
+    """
+    path: Path = root / "speed-trial.json"
+    if not path.exists():
+        return False
+    pin: Row = json.loads(readonly(path))
+    return (
+        isinstance(pin, dict)
+        and pin.get("generation") == generation
+        and pin.get("digest") == digest
+        and type(pin.get("selected_ns")) is int
+        and 0 <= now - pin["selected_ns"] < 300_000_000_000
+    )
