@@ -160,25 +160,93 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
   // Same 100-hypothesis RANSAC budget as the train registration
   if (!cv::solvePnPRansac(xyz, uv, k, cv::noArray(), r, t, false, 100, tolerance))
     return {};
-  std::vector<cv::Point2d> projected;
-  cv::projectPoints(xyz, r, t, k, cv::noArray(), projected);
+  // Corner RANSAC can include part of a displaced print and lose a
+  // good one by a single corner. Refit the whole-print subset once
+  // and test every print again at the same exposure and pixel limit.
   std::vector<Print> accepted;
-  double span = 0;
-  for (size_t i = 0; i < prints.size(); ++i)
+  for (int pass = 0; pass < 2; ++pass)
   {
-    bool good = true;
-    for (size_t j = 4 * i; j < 4 * i + 4; ++j)
-      good &= cv::norm(projected[j] - uv[j]) <= tolerance;
-    if (good)
+    std::vector<cv::Point2d> projected;
+    cv::projectPoints(xyz, r, t, k, cv::noArray(), projected);
+    accepted.clear();
+    double span = 0;
+    for (size_t i = 0; i < prints.size(); ++i)
     {
+      bool good = true;
+      for (size_t j = 4 * i; j < 4 * i + 4; ++j)
+        good &= cv::norm(projected[j] - uv[j]) <= tolerance;
+      if (!good)
+        continue;
+      for (const auto& other : accepted)
+        span = std::max(span, cv::norm(other.uv.front() - prints[i].uv.front()));
       accepted.push_back(prints[i]);
-      span = std::max(span, cv::norm(accepted.front().uv[0] - prints[i].uv[0]));
+    }
+    // Two independent prints spanning one eighth of the 1920 px grid
+    if (accepted.size() < 2 || span < 240)
+      return {};
+    if (accepted.size() * 2 > prints.size())
+    {
+      // A subset of distant prints can displace the near rails even
+      // when every print agrees after a joint fit. Check all corners
+      // from the same seed before discarding the excluded prints.
+      if (accepted.size() != prints.size())
+        if (auto all = Fit(prints, k, {}, r, t, tolerance))
+          return all;
+      return Fit(accepted, k, {}, r, t, tolerance);
+    }
+    if (pass == 0)
+    {
+      std::vector<cv::Point3d> points;
+      std::vector<cv::Point2d> pixels;
+      for (const auto& print : accepted)
+      {
+        points.insert(points.end(), print.xyz.begin(), print.xyz.end());
+        pixels.insert(pixels.end(), print.uv.begin(), print.uv.end());
+      }
+      cv::solvePnPRefineLM(points, pixels, k, cv::noArray(), r, t);
     }
   }
-  // At least two whole prints spanning one eighth of the 1920 px grid
-  if (accepted.size() < 2 || accepted.size() * 2 <= prints.size() || span < 240)
-    return {};
-  return Fit(accepted, k, {}, r, t, tolerance);
+  return {};
+}
+
+std::optional<Estimate> DeskTags(const std::vector<Print>& prints,
+                                 const cv::Matx33d& k,
+                                 double tolerance)
+{
+  auto result = Tags(prints, k, tolerance);
+  // A pair must explain at least half the fixed prints. Three or four
+  // visible prints bound the search to six fits on this exposure.
+  if (result || prints.size() < 3 || prints.size() > 4)
+    return result;
+  for (const auto& p : prints)
+    if (p.xyz.size() != 4 || p.uv.size() != 4)
+      return {};
+
+  for (size_t i = 0; i < prints.size(); ++i)
+    for (size_t j = 0; j < i; ++j)
+    {
+      const auto& a = prints[i];
+      const auto& b = prints[j];
+      // The same one-eighth HD frame baseline as the majority fit
+      if (cv::norm(a.uv.front() - b.uv.front()) < 240.)
+        continue;
+      auto xyz = a.xyz;
+      auto uv = a.uv;
+      xyz.insert(xyz.end(), b.xyz.begin(), b.xyz.end());
+      uv.insert(uv.end(), b.uv.begin(), b.uv.end());
+      cv::Vec3d r, t;
+      if (!cv::solvePnP(xyz, uv, k, cv::noArray(), r, t))
+        continue;
+      // All eight corners must pass after refinement. A second viable
+      // pair makes the vote ambiguous, even if the pairs share a print.
+      if (auto pair = Fit({a, b}, k, {}, r, t, tolerance))
+      {
+        if (result)
+          return {};
+        result = pair;
+      }
+    }
+  return result;
 }
 
 std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,

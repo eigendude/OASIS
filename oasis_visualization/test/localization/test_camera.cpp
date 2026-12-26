@@ -10,6 +10,8 @@
 #include "localization/tilt.hpp"
 #include "train/messages.hpp"
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
@@ -58,6 +60,69 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
   auto c = Tags(prints, k, 3);
   ASSERT_TRUE(c);
   EXPECT_LT(cv::norm(c->pose.translation()), 1e-5);
+  // Two equally good pairs from different camera positions must fail.
+  for (auto& p : prints[1].uv)
+    p.x -= 80;
+  for (size_t i : {2, 3})
+    for (auto& p : prints[i].uv)
+      p.x += 80;
+  EXPECT_FALSE(DeskTags(prints, k, 3));
+}
+
+TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
+{
+  // Desk exposure 1798268424019141292. Print 1 pulls one corner of 8
+  // outside the initial three-pixel limit. The movable TV is excluded.
+  const OASIS::TRAIN::Scene scene(OASIS::TRAIN::SurveyPath());
+  const cv::Matx33d k(1367.71, 0, 959.5, 0, 1367.71, 539.5, 0, 0, 1);
+  std::vector<Print> prints;
+  auto add = [&](int id, std::vector<cv::Point2d> corners)
+  {
+    auto& p = prints.emplace_back();
+    for (int i = 0; i < 4; ++i)
+    {
+      p.xyz.emplace_back(scene.world.inv() * cv::Vec3d(scene.tags.ptr<double>(4 * id + i)));
+      p.uv.emplace_back(corners[i] - cv::Point2d(.5, .5));
+    }
+  };
+  add(1, {{1719.194, 448.104}, {1798.589, 434.343}, {1788.357, 335.447}, {1718.185, 353.655}});
+  add(2, {{110.477, 657.778}, {153.405, 657.873}, {155.203, 616.427}, {112.111, 615.802}});
+  add(8, {{1093.988, 646.697}, {1148.813, 642.585}, {1145.033, 578.989}, {1089.671, 584.697}});
+  add(9, {{828.827, 640.921}, {871.077, 648.948}, {878.343, 593.486}, {835.662, 586.708}});
+  const auto expected = Tags({prints[1], prints[2], prints[3]}, k, 3);
+  ASSERT_TRUE(expected);
+  const auto check = [&]()
+  {
+    const auto pose = Tags(prints, k, 3);
+    ASSERT_TRUE(pose);
+    EXPECT_LT(cv::norm(pose->pose.matrix - expected->pose.matrix), 1e-5);
+    EXPECT_LT(cv::norm(pose->covariance - expected->covariance), 1e-7);
+  };
+  check();
+  // Add an inconsistent zero. The same three prints still control the fit.
+  add(0, {{1529.604, 623.725}, {1611.041, 635.805}, {1612.676, 557.333}, {1531.116, 556.219}});
+  check();
+  // When the far print disappears, 8 and 9 are the only consistent
+  // pair. A single bad corner on either must withdraw the pose.
+  auto split = prints;
+  split.erase(split.begin() + 1);
+  const auto pair = Tags({prints[2], prints[3]}, k, 3);
+  ASSERT_TRUE(pair);
+  EXPECT_FALSE(Tags(split, k, 3));
+  for (int i = 0; i < 2; ++i)
+  {
+    const auto desk = DeskTags(split, k, 3);
+    ASSERT_TRUE(desk);
+    EXPECT_LT(cv::norm(desk->pose.matrix - pair->pose.matrix), 1e-5);
+    EXPECT_LT(cv::norm(desk->covariance - pair->covariance), 1e-7);
+    std::reverse(split.begin(), split.end());
+  }
+  split[1].uv.front().x += 30;
+  EXPECT_FALSE(DeskTags(split, k, 3));
+  EXPECT_FALSE(DeskTags({prints[2]}, k, 3));
+  prints.pop_back();
+  prints[2].uv[1].x += 30;
+  EXPECT_FALSE(Tags(prints, k, 3));
 }
 
 TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)

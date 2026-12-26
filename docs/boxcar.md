@@ -152,8 +152,10 @@ with the last edge excluded. Re-register after moving the wall print, the
 straight or surveyed tags. Falcon solves its pose on each exposure
 using at least three fixed surveyed tags. A corner fit can use
 part of a misaligned print and push another outside the five-pixel limit.
-If the initial fit lacks whole-print support and at least four tags are
-visible, the observer retries without each fixed print in turn.
+The observer refines all prints together before excluding any. A
+distant subset can have small residuals and still displace J1 in the
+foreground. If the joint fit fails and at least four tags are visible,
+the observer retries without each fixed print in turn.
 Exactly one omission must explain the disagreement. Every retained corner
 must be within four pixels and the omitted print must have a corner at
 least five pixels away. The retry uses only the original exposure.
@@ -620,6 +622,6 @@ On Precision subscribe to the full-resolution tag node's private
 detections. A remembered region carries no geometry into the output.
 Partial searches may miss a new ID until the periodic full scan.
 Explicit tag lists and bundles always scan the full image. The observer
-requires tag zero and two other fixed prints on one exposure. The movable
+requires at least three fixed prints on the same exposure. The movable
 TV print cannot supply a fixed landmark. A weak scene can have normal
 packet, decode and search rates without a single camera registration.
