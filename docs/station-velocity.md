@@ -218,3 +218,40 @@ The first valid Station bracket after a supported forward wrap through
 J0–J3 may establish an anchor. It earns no lap. Keep both bracket
 endpoints and the normal minimum time for every subsequent lap.
 Loss of correspondence never restores the initial exception.
+
+## Terminal breakaway
+
+A recorded T0 program can measure a single departure at PWM 63. This
+mode requires a standing entry, one 400 ms hold and a terminal coast.
+The minimum starts at the first firmware confirmation. Station also
+checks 400 ms on the worker monotonic clock from its first observation
+of that confirmation. The original departure deadline continues to
+run. Station must observe direct forward movement after confirmation
+and retain support until the cut. A missing or changed confirmation,
+lost support, failed departure or protective stop cannot complete the
+program. Protective withdrawal always has priority over minimum dwell.
+
+An illustrative preview profile for a measured 956 mm origin is
+
+```json
+{
+  "seed": 208,
+  "end": "coast",
+  "breakaway": true,
+  "entry": {
+    "origin_mm": 956, "travel_mm": 0, "half_mm": 0,
+    "speed_mm_s": 0, "tolerance_mm_s": 0, "cut": 0
+  },
+  "steps": [{"op": "hold", "pwm": 63, "ms": 400}]
+}
+```
+
+Use `train.sh preview-program FILE`. The `k` immediately after the T0
+entry binds this mode to both the key and the resident digest. Ordinary
+programs omit the field. Their first timed visit still starts only after
+the departure proof, including when the visit shares PWM 63 with departure.
+Retain the first confirmation, worker observation, first measured movement,
+cut request, firmware zero and independent rest as separate events.
+A 400 ms minimum alone predicts neither powered duration nor terminal
+chainage. A preview cannot establish a safe route or resolve a previous
+refusal. Each operation needs its own origin and terminal coverage screen.
