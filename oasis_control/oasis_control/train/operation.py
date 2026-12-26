@@ -25,6 +25,7 @@ from oasis_control.train import departure
 from oasis_control.train import positioning
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.protection import ElectricalWindow
+from oasis_control.train.regulation import CIRCUIT
 from oasis_control.train.regulation import Regulator
 from oasis_control.train.regulation import supported as speed_support
 from oasis_control.train.trajectory import Schedule
@@ -653,7 +654,9 @@ class Operation:
             # A supported crossing is spatial. PWM changes must not erase
             # a bracket or restart the clock during velocity regulation
             if self.regulator and kind == "cruise":
-                if t >= self.enter + p["ignore_s"] * NS and supported(t, now, p):
+                if (
+                    self.first_partial() or t >= self.enter + p["ignore_s"] * NS
+                ) and supported(t, now, p):
                     if self.passage(t, x, now, leg, r) and not s.get(
                         "return_requested"
                     ):
@@ -829,6 +832,19 @@ class Operation:
             return self.index >= 2
         return bool(self.drive and self.index >= self.route.index(self.drive["pwm"]))
 
+    def first_partial(self) -> bool:
+        """A forward T0 wrap can reach Station before a full circuit.
+
+        Limit this to the first direct bracket near J0 through J3 after
+        verified global departure. Never restore it after losing an anchor.
+        """
+        return bool(
+            self.speed_progress
+            and not self.last_passage
+            and not self.anchor
+            and CIRCUIT <= self.speed_progress.rear <= CIRCUIT + 0.384
+        )
+
     def passage(self, t: int, x: float, now: int, leg: Row, row: Row) -> bool:
         p: Row = self.policy
         plane: float = leg.get("plane") or p["plane_mm"]
@@ -872,7 +888,13 @@ class Operation:
             previous = self.anchor["bounds_ns"][1]
         minimum: float = p["min_lap_s"] * NS
         if earliest - previous < minimum:
-            raise ValueError("Ambiguous early passage")
+            if (
+                leg["kind"] != "cruise"
+                or earliest <= previous
+                or not self.first_partial()
+            ):
+                raise ValueError("Ambiguous early passage")
+            hit["partial"] = True
         if now - earliest >= minimum:
             self.anchor = None
             return False

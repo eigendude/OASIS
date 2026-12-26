@@ -194,3 +194,9 @@ A T0 excitation program keeps direct travel checks throughout its
 positioning and excitation phases. A speed trial has no randomized
 excitation. Archive each as its own operation with the effective Desk
 epoch, complete resolved configuration and original optical evidence.
+
+A global departure can reach the timing plane after only part of a lap.
+The first valid Station bracket after a supported forward wrap through
+J0–J3 may establish an anchor. It earns no lap. Keep both bracket
+endpoints and the normal minimum time for every subsequent lap.
+Loss of correspondence never restores the initial exception.
