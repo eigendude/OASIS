@@ -86,6 +86,43 @@ TEST(ConeGeometry, RepeatedEvidenceDoesNotShrinkOrRenew)
   EXPECT_TRUE(map.At(left.ns + 1200000001).empty());
 }
 
+TEST(ConeGeometry, RejectSecondTrackAtSameFoot)
+{
+  auto camera = Eye("hallway");
+  Map map;
+  for (int i = 0; i < 12; ++i)
+  {
+    camera.ns += 200000000;
+    auto v = See(camera, {0, .5, 0});
+    // A partially visible foot moves by about half a cone height
+    if (i % 2)
+      v.base.y -= v.height * .48;
+    map.Update(camera.camera, camera.ns, {v});
+  }
+  EXPECT_EQ(map.At(camera.ns).size(), 1u);
+}
+
+TEST(ConeGeometry, RequireContinuousBandsUpClose)
+{
+  auto camera = Eye("falcon");
+  camera.k(0, 0) = camera.k(1, 1) = 1200;
+  camera.pose.translation({0, -1, .25});
+  const std::array<cv::Affine3d, 1> desks{cv::Affine3d(cv::Matx33d::eye(), {0, .5, 0})};
+  cv::Mat image(480, 640, CV_8UC3, cv::Scalar(32, 32, 32));
+  // 35 mm at 1.5 m projects to 28 pixels
+  for (int i = 0; i < 28; ++i)
+  {
+    const int w = i < 9 ? 8 : 4;
+    const bool band = (i >= 12 && i <= 16) || (i >= 21 && i <= 25);
+    cv::line(image, {320 - w, 280 - i}, {320 + w, 280 - i},
+             band ? cv::Scalar(214, 214, 222) : cv::Scalar(28, 70, 199));
+  }
+  ASSERT_EQ(Detect(image, camera, desks).size(), 1u);
+  for (int i : {12, 13, 15, 16, 21, 22, 24, 25})
+    cv::line(image, {316, 280 - i}, {324, 280 - i}, {38, 38, 38});
+  EXPECT_TRUE(Detect(image, camera, desks).empty());
+}
+
 TEST(ConeGeometry, MissesAndFutureData)
 {
   Map map;

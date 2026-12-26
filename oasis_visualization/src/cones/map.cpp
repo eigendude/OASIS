@@ -61,12 +61,13 @@ std::optional<V> Intersect(const std::vector<Observation>& views)
   return pos;
 }
 
-double Residual(const Observation& v, V p)
+double Residual(const Observation& v, V p, double vertical = 1.)
 {
   const auto uv = v.source.k * (v.source.pose.inv() * p);
   if (uv[2] <= 0)
     return INFINITY;
-  return cv::norm(cv::Point2d(uv[0], uv[1]) / uv[2] - v.base);
+  const auto delta = cv::Point2d(uv[0], uv[1]) / uv[2] - v.base;
+  return std::hypot(delta.x, vertical * delta.y);
 }
 
 template<int N>
@@ -192,10 +193,10 @@ void Map::Update(const std::string& camera, int64_t ns, std::vector<Observation>
     for (size_t j = 0; j < observed.size(); ++j)
     {
       const auto& v = observed[j];
-      const double distance = Residual(v, *anchor);
-      // A third of a height is less than one base width. Preserve
-      // identity through camera movement by predicting in the new eye.
-      if (distance < .35 * v.height)
+      // Use the same footprint as peak suppression. Alternating
+      // between a stripe and the base must not start a second track.
+      const double distance = Residual(v, *anchor, .65);
+      if (distance < .54 * v.height)
         edges.emplace_back(distance, i, j);
     }
   }
