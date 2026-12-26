@@ -71,6 +71,7 @@ class HomeAssistantDescriptions:
                 # Topics
                 ("plug", f"{HOME_ASSISTANT_ID}/plug"),
                 ("rgb", f"{HOME_ASSISTANT_ID}/rgb"),
+                ("lego_light", f"{HOME_ASSISTANT_ID}/lego_light"),
                 # Services
                 ("set_plug", f"{HOME_ASSISTANT_ID}/set_plug"),
                 ("set_rgb", f"{HOME_ASSISTANT_ID}/set_rgb"),

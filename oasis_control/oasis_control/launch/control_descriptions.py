@@ -111,6 +111,7 @@ class ControlDescriptions:
                 ],
                 ("plug", f"{home_assistant_id}/plug"),
                 ("rgb", f"{home_assistant_id}/rgb"),
+                ("lego_light", f"{home_assistant_id}/lego_light"),
                 *[
                     (f"set_display_{zone_id}", f"{zone_id}/set_display")
                     for zone_id in smart_display_zones
