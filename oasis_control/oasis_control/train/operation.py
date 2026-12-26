@@ -23,6 +23,7 @@ from oasis_control.measurement.crossing import crossing
 from oasis_control.measurement.support import Row
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.protection import ElectricalWindow
+from oasis_control.train.trajectory import Schedule
 from oasis_control.train.vision import live
 from oasis_control.train.vision import supported
 
@@ -101,6 +102,13 @@ class Operation:
         self.stopped: str = ""
         self.drive: Row = request.get("drive", {})
         self.route: list[int] = request["route"]
+        self.visits: list[int] = request.get("visits", [])
+        self.schedule: Schedule = Schedule()
+        self.steady: int = 0
+        self.changed: int = 0
+        self.coasting: bool = False
+        if self.visits:
+            self.route = [self.route[j] for j in self.visits]
         self.continuous: bool = request.get("continuous", False)
         if self.continuous:
             if len(self.route) != 3:
@@ -115,7 +123,8 @@ class Operation:
             or self.legs[1]["kind"] != "depart"
             or self.legs[-1]["kind"] != "park"
             or any(
-                l["kind"] not in ("hold", "cross", "flying", "cruise", "observe")
+                l["kind"]
+                not in ("hold", "cross", "flying", "cruise", "observe", "program")
                 for l in self.legs[2:-1]
             )
         ):
@@ -147,12 +156,37 @@ class Operation:
         self.occupied_gap: int | None = None
         self.anchor: Row | None = None
         self.last_passage: int = 0
+        self.last_plane: float = 0.0
         self.laps: int = 0
         self.terminal: bool = False
         self.event: Row = {}
 
     def advance(self, now: int) -> None:
         self.index += 1
+        if self.visits:
+            if self.visits[self.index] != self.visits[self.index - 1]:
+                self.changed = now
+            if (
+                self.index < len(self.legs)
+                and self.legs[self.index]["kind"] == "program"
+            ):
+                # Preserve continuous stall, motion, crossing and progress history
+                if self.legs[self.index - 1]["kind"] != "program":
+                    self.enter = self.progress = self.departed_ns
+                    self.before = None
+                if (
+                    self.legs[self.index - 1].get("plane")
+                    != self.legs[self.index]["plane"]
+                ):
+                    self.before = None
+                    self.occupied_gap = None
+                self.schedule.enter(self.steady, self.legs[self.index]["ms"])
+                self.event.update(
+                    requested=self.route[self.index],
+                    visit=self.index,
+                    due_mono_ns=self.schedule.due,
+                )
+                return
         self.enter = self.progress = now
         if self.index == 1:
             self.power_start = now
@@ -170,11 +204,16 @@ class Operation:
         self.terminal = self.index == len(self.legs)
         self.event["requested"] = self.route[self.index]
 
-    def step(self, state: Row, now: int) -> Row:
+    def step(self, state: Row, now: int, steady_ns: int = 0) -> Row:
         if self.terminal:
             raise ValueError("Terminal request")
         self.event = {}
         try:
+            if self.visits:
+                if steady_ns <= self.steady:
+                    raise ValueError("Missing or reversed program clock")
+                self.steady = steady_ns
+                self.event["decision_mono_ns"] = steady_ns
             self.update(state, now)
         except ValueError as error:
             self.terminal = True
@@ -186,6 +225,8 @@ class Operation:
 
     def command_index(self) -> int:
         # Departure and return can share a single confirmed electrical visit
+        if self.visits:
+            return self.visits[self.index]
         return self.index - int(self.continuous and self.index >= 2)
 
     def electrical(self, stamp: int, values: list[float]) -> None:
@@ -353,6 +394,8 @@ class Operation:
         # arrives. Only the initial, unpowered leg permits that ordering.
         # Never advance on this early scan alone or shorten the hold
         lower: int = self.power_start if self.continuous and i == 2 else self.enter
+        if self.visits and i:
+            lower = self.changed
         if i == 0 and self.run_ns and self.route[i] == 0:
             lower = self.run_ns + 1
         if confirmed and (
@@ -411,7 +454,7 @@ class Operation:
                     and now >= self.local_deadline
                 ):
                     raise ValueError("Progress or exposure deadline")
-            if self.drive and kind == "cruise" and self.cruise_gap(r):
+            if self.drive and kind in ("cruise", "program") and self.cruise_gap(r):
                 continue
             if r.get("rear_m") is None:
                 self.break_support(t, outage=False)
@@ -419,7 +462,7 @@ class Operation:
             x: float = r["rear_m"] * 1000
             if (
                 self.last_passage
-                and x > p["plane_mm"] + p["spread_mm"]
+                and x > self.last_plane + p["spread_mm"]
                 and t - self.last_passage < p["min_lap_s"] * NS
             ):
                 raise ValueError("Unexpected early return")
@@ -468,6 +511,12 @@ class Operation:
                     self.index = len(self.legs) - 2
                 self.advance(now)
                 return
+            if kind == "program":
+                # An observed passage is independent of PWM settling. Reject
+                # old brackets as position triggers and never predict a hit.
+                if t >= self.enter + p["ignore_s"] * NS and supported(t, now, p):
+                    self.passage(t, x, now, leg, r)
+                continue
             if not confirmed or t < max(
                 self.enter + p["ignore_s"] * NS, confirmed + p["settle_s"] * NS
             ):
@@ -480,6 +529,9 @@ class Operation:
                 self.advance(now)
                 return
 
+        if kind == "program":
+            self.program_step(s, now, leg, confirmed)
+            return
         if (
             s.get("return_requested")
             and kind in ("hold", "cross", "flying", "cruise", "observe")
@@ -505,9 +557,14 @@ class Operation:
         if kind == "origin":
             origin: float | None = rest(list(self.points), p)
             located: bool = origin is not None and (
-                bool(self.drive) or p["origin_mm"][0] <= origin <= p["origin_mm"][1]
+                (bool(self.drive) and not self.visits)
+                or p["origin_mm"][0] <= origin <= p["origin_mm"][1]
             )
-            unseen: bool = bool(self.drive) and contiguous(list(self.unlocated), p)
+            unseen: bool = (
+                bool(self.drive)
+                and not self.visits
+                and contiguous(list(self.unlocated), p)
+            )
             if (
                 (located or unseen)
                 and confirmed
@@ -531,6 +588,40 @@ class Operation:
         elif kind == "hold" and confirmed and now - confirmed >= leg["hold_s"] * NS:
             self.advance(now)
 
+    def program_step(self, s: Row, now: int, leg: Row, confirmed: int) -> None:
+        hit: Row = self.event.get("crossing", {})
+        final: bool = self.legs[self.index + 1]["kind"] != "program"
+        park: bool = bool(s.get("return_requested"))
+        coast: bool = final and self.drive["finish"] == "coast"
+        if park:
+            if not hit or not confirmed:
+                return
+        else:
+            # Both bracket endpoints must be after the minimum dwell
+            fresh: bool = bool(
+                hit
+                and hit["samples"][0][0]
+                >= max(confirmed, now - (self.steady - self.schedule.due))
+            )
+            if not self.schedule.ready(
+                self.steady,
+                bool(confirmed),
+                bool(leg["plane"]) or (final and not coast),
+                fresh,
+            ):
+                return
+            if not final:
+                self.advance(now)
+                return
+            if coast:
+                self.coasting = True
+                self.index = len(self.legs) - 1
+                self.advance(now)
+                return
+        # At high speed use the original two descending crossing legs
+        self.index = len(self.legs) - (4 if self.route[self.index] > 114 else 2)
+        self.advance(now)
+
     def departure_supported(self, now: int, t: int, x: float) -> bool:
         # Require measured advance without counting predicted travel.
         # Perturb both secant endpoints by the registration allowance
@@ -547,11 +638,13 @@ class Operation:
 
     def returning(self) -> bool:
         """At cruise and on its descending stages, follow the normal return."""
+        if self.visits:
+            return self.legs[self.index]["kind"] == "cross"
         return bool(self.drive and self.index >= self.route.index(self.drive["pwm"]))
 
     def passage(self, t: int, x: float, now: int, leg: Row, row: Row) -> bool:
         p: Row = self.policy
-        plane: float = p["plane_mm"]
+        plane: float = leg.get("plane") or p["plane_mm"]
         if x > plane + p["spread_mm"]:
             self.before = (t, x)
             self.before_sequence = (
@@ -597,6 +690,7 @@ class Operation:
             self.anchor = None
             return False
         self.last_passage = earliest
+        self.last_plane = plane
         self.event["crossing"] = hit
         if leg["kind"] == "cross":
             return True
@@ -613,7 +707,7 @@ class Operation:
             }
         self.anchor = hit
         self.progress = earliest
-        if leg["kind"] == "cruise" and "count" not in leg:
+        if leg["kind"] in ("cruise", "program") and "count" not in leg:
             return False
         return self.laps >= leg["count"]
 
