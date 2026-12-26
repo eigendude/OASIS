@@ -125,9 +125,35 @@ std::optional<Estimate> Fit(const std::vector<Print>& prints,
   {
     int end = row + 2 * static_cast<int>(p.xyz.size());
     cv::Mat g = inverse.colRange(row, end) * printJac.rowRange(row, end);
-    cov += g * cv::Mat(p.landmark.covariance) * g.t();
+    // A common displacement affects every corner on its surface. Sum
+    // the signed sensitivities before taking the outer product. Retain
+    // their signs so another camera can recover the cross-covariance.
+    Cov independent = p.landmark.covariance;
+    const auto& modes = p.landmark.shared;
+    if (!modes.empty())
+    {
+      if (result.shared.empty())
+        result.shared.resize(modes.size(), Vector::all(0));
+      if (modes.size() != result.shared.size())
+        return {};
+      const Cov gain(g);
+      for (size_t j = 0; j < modes.size(); ++j)
+      {
+        independent -= modes[j] * modes[j].t();
+        result.shared[j] -= gain * modes[j];
+      }
+      // A caller must supply the marginal including the shared part.
+      cv::Vec<double, 6> eigen;
+      const double tolerance = cv::norm(p.landmark.covariance) * 1e-10;
+      if (!cv::checkRange(independent) || cv::norm(independent - independent.t()) > tolerance ||
+          !cv::eigen(independent, eigen) || eigen[5] < -tolerance)
+        return {};
+    }
+    cov += g * cv::Mat(independent) * g.t();
     row = end;
   }
+  for (const auto& mode : result.shared)
+    cov += cv::Mat(mode * mode.t());
   if (!cv::checkRange(cov))
     return {};
   result.covariance = Cov(cov);

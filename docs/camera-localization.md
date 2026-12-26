@@ -321,3 +321,20 @@ sensor noise. This can suppress faint prints. A failed GPU setup or dispatch
 falls back to the reference CPU detector. Verify the AprilTag activation
 line in the perception journal, then compare IDs, Hamming counts and corners
 on identical exposures before retuning.
+
+### Correlated survey inputs for offline registration
+
+The camera fitter accepts optional shared error columns on each print
+estimate. Use the same survey revision and column order in every view.
+A column is the signed effect of one unit-variance latent perturbation on
+the print centre and fixed-axis orientation, in metres and radians.
+Transport a surface rotation through its lever arm to each centre first.
+The marginal covariance must include these columns. The fit subtracts
+their contributions before propagating independent residual errors. It
+sums the signed influences and adds each common covariance once. With
+shared matrices A and B, the camera cross-covariance is A Bᵀ.
+
+Leave the common origin out when the caller adds it after registration.
+The existing pose messages preserve only marginal covariance. Retain the
+column basis and survey ID alongside research estimates. The online
+publishers have no new assumptions about which landmarks share a mount.
