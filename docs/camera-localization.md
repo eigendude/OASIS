@@ -179,8 +179,8 @@ a two-row indexing slip. The resulting seed must pass the same local
 fit on that exposure. Heavier occlusion may require another full detection.
 Full-board visibility and train control are unchanged.
 
-The optional `station_image_recovery` parameter on Station's world camera
-defaults to false. With recovery enabled, a correctly paired empty result
+Station's world camera enables `station_image_recovery` by default.
+Set it to false to disable recovery. A correctly paired empty result
 can also trigger a new search of the raw image after the detector rejects
 an outer cell. The result stays invalid. No reported corners enter that
 fit. The wider search tries the inner lattice as an indexing seed before
