@@ -24,7 +24,7 @@ class Kinect
 public:
   // Use the registered RGB center and bearing, with optional measured
   // depression in radians. Fall back to the registered pitch if absent.
-  Kinect(const cv::Affine3d& fromJ1, std::optional<double> downward = {});
+  Kinect(const cv::Affine3d& fromT0, std::optional<double> downward = {});
 
   const cv::Affine3d& Head() const { return m_head; }
   const cv::Affine3d& Stand() const { return m_stand; }

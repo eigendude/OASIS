@@ -24,13 +24,17 @@ using OASIS::TRAIN::Scene;
 using OASIS::TRAIN::StaticScene;
 using OASIS::TRAIN::Survey;
 using OASIS::TRAIN::SurveyPath;
-using OASIS::TRAIN::Transform;
 
 class LandmarkMap final : public rclcpp::Node
 {
 public:
   explicit LandmarkMap(const rclcpp::NodeOptions& options) : Node("landmark_map", options)
   {
+    // Numeric overrides have no header. Refuse old launch files explicitly.
+    for (const auto& [name, value] : get_node_parameters_interface()->get_parameter_overrides())
+      if (name == "desks" || name == "checkerboard" || name.starts_with("tag_") ||
+          name.starts_with("t0.tag_") || name == "t0.checkerboard")
+        throw std::invalid_argument("Use a T0 room file for prints and t0.desks for furniture");
     m_tags = create_publisher<Map>("/oasis/world/apriltags", MapQuality());
     m_board = create_publisher<Stamped>("/oasis/world/checkerboard", MapQuality());
     m_desks = create_publisher<DeskMap>("/oasis/world/desks", MapQuality());
@@ -42,36 +46,21 @@ public:
           result.successful = true;
           for (const auto& p : params)
           {
-            if (p.get_name() == "desks")
+            if (p.get_name() == "t0.desks")
             {
               if (p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY &&
                   ValidDesks(p.as_double_array()))
                 continue;
               result.successful = false;
-              result.reason = "Expected three finite XYZ and Rodrigues vectors in J1";
+              result.reason = "Expected three finite XYZ and Rodrigues vectors in T0";
               return result;
             }
-            if (p.get_name() != "checkerboard" && !p.get_name().starts_with("tag_"))
-              continue;
-            if (p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY)
-            {
-              auto& v = p.as_double_array();
-              if (v.empty() ||
-                  (v.size() == 12 &&
-                   std::all_of(v.begin(), v.end(), [](double x) { return std::isfinite(x); }) &&
-                   std::all_of(v.begin() + 6, v.end(), [](double x) { return x > 0; })))
-                continue;
-            }
-            result.successful = false;
-            result.reason =
-                "Expected XYZ, Rodrigues vector and six positive sigmas, or [] for survey";
           }
           return result;
         });
-    for (size_t i = 0; i < m_nominal.tags.size(); ++i)
-      declare_parameter<std::vector<double>>("tag_" + std::to_string(i), std::vector<double>{});
-    declare_parameter<std::vector<double>>("checkerboard", std::vector<double>{});
-    declare_parameter<std::vector<double>>("desks", {DESK_SURVEY.begin(), DESK_SURVEY.end()});
+    declare_parameter<std::vector<double>>(
+        "t0.desks",
+        {m_scene.desks.ptr<double>(), m_scene.desks.ptr<double>() + m_scene.desks.total()});
     m_survey = create_subscription<Survey>("/oasis/track/survey", MapQuality(),
                                            [this](Survey::ConstSharedPtr s)
                                            {
@@ -85,8 +74,7 @@ public:
         [this](const auto& parameters)
         {
           for (const auto& p : parameters)
-            if (p.get_name() == "desks" || p.get_name() == "checkerboard" ||
-                p.get_name().starts_with("tag_"))
+            if (p.get_name() == "t0.desks")
             {
               Publish();
               return;
@@ -95,56 +83,39 @@ public:
   }
 
 private:
-  Estimate Landmark(const std::string& name, const Pose& old, const Cov& origin) const
-  {
-    auto v = get_parameter(name).as_double_array();
-    Estimate value = Read(old);
-    const auto j1 = Transform(m_j1->j1).inv();
-    const auto axes = Axes(j1.rotation());
-    value.pose = j1 * value.pose;
-    value.covariance = axes * value.covariance * axes.t();
-    if (!v.empty())
-    {
-      value.pose = cv::Affine3d(cv::Vec3d(v[3], v[4], v[5]), cv::Vec3d(v[0], v[1], v[2]));
-      value.covariance = Cov::zeros();
-      for (int i = 0; i < 6; ++i)
-        value.covariance(i, i) = v[6 + i] * v[6 + i];
-    }
-    value.covariance += Transport(origin, value.pose.translation());
-    return value;
-  }
-
   void Publish()
   {
     if (!m_j1)
       return;
     Stamped j1, board;
     Map tags;
-    tags.header.frame_id = "J1";
+    tags.header.frame_id = OASIS::TRAIN::BASE_FRAME;
     tags.header.stamp = now();
-    auto desks = DeskLandmarks(get_parameter("desks").as_double_array());
+    auto desks = DeskLandmarks(get_parameter("t0.desks").as_double_array());
     j1.header = board.header = desks.header = tags.header;
-    const auto axes = Axes(Transform(m_j1->j1).rotation().t());
-    const auto origin = axes * Read(m_j1->j1).covariance * axes.t();
-    j1.pose = Message({cv::Affine3d::Identity(), origin});
-    // Anchor the print to the direct Station rail survey. The spread
+    j1.pose = m_j1->j1;
+    const auto origin = Read(j1.pose).covariance;
+    // Keep the physical print on its configured surface. The spread
     // between the wall and rail surveys is an additional mounting error.
     auto print = Read(m_nominal.checkerboard);
     const auto measured = m_scene.station * m_scene.stationFromBoard;
-    const auto dp = measured.translation() - print.pose.translation();
-    const auto dr = cv::Affine3d(measured.rotation() * print.pose.rotation().t()).rvec();
+    const auto dp = measured.translation() - m_scene.opticalBoard.translation();
+    const auto dr = cv::Affine3d(measured.rotation() * m_scene.opticalBoard.rotation().t()).rvec();
     const Vector residual(dp[0], dp[1], dp[2], dr[0], dr[1], dr[2]);
-    print.pose = measured;
     print.covariance += residual * residual.t();
-    board.pose = Message(Landmark("checkerboard", Message(print), origin));
-    for (size_t i = 0; i < m_nominal.tags.size(); ++i)
+    print.covariance +=
+        Transport(origin, print.pose.translation() - Read(j1.pose).pose.translation());
+    board.pose = Message(print);
+    tags.pose_covariance = m_nominal.tag_pose_covariance;
+    tags.entries = m_nominal.tags;
+    for (auto& entry : tags.entries)
     {
-      auto& entry = tags.entries.emplace_back();
-      entry.family = "tag36h11";
-      entry.id = i;
-      entry.initialized = true;
-      entry.pose = Message(Landmark("tag_" + std::to_string(i), m_nominal.tags[i], origin));
-      entry.last_reprojection_error_px = std::numeric_limits<double>::quiet_NaN();
+      if (!entry.initialized)
+        continue;
+      auto value = Read(entry.pose);
+      value.covariance +=
+          Transport(origin, value.pose.translation() - Read(j1.pose).pose.translation());
+      entry.pose = Message(value);
     }
     m_origin->publish(j1);
     m_board->publish(board);

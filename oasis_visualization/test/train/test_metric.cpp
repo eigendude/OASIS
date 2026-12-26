@@ -12,6 +12,8 @@
 #include "train/mount.hpp"
 #include "train/smoother.hpp"
 
+#include <cstdio>
+
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
 
@@ -28,6 +30,46 @@ OpticalEvent Event(int t, double s, uint8_t source = 8)
   e.count = 1;
   return e;
 }
+TEST(Metric, BackgroundEditionSelectsTheLensFrame)
+{
+  const Scene scene(SurveyPath());
+  Lens lens;
+  lens.k = cv::Matx33d(560, 0, 480, 0, 560, 270, 0, 0, 1);
+  lens.optical = scene.hallway;
+  lens.covariance = decltype(lens.covariance)::eye() * .001;
+  const auto path = cv::tempfile(".yml.gz");
+  const auto write = [&](bool legacy, const std::string& frame)
+  {
+    cv::FileStorage fs(path, cv::FileStorage::WRITE);
+    fs << "format" << (legacy ? "oasis.optical.background/1" : "oasis.optical.background/2");
+    if (!frame.empty())
+      fs << "frame" << frame;
+    if (frame != (legacy ? "" : "T0"))
+      return;
+    cv::Mat row = cv::Mat::zeros(1, 66, CV_64F);
+    const auto camera = legacy ? lens.optical * FromLegacyJ1() : lens.optical;
+    std::copy_n(lens.k.val, 9, row.ptr<double>());
+    std::copy_n(camera.matrix.val, 16, row.ptr<double>() + 14);
+    std::copy_n(lens.covariance.val, 36, row.ptr<double>() + 30);
+    const cv::Mat mask = cv::Mat::zeros(540, 960, CV_8U);
+    const cv::Mat depth = cv::Mat::zeros(540, 960, CV_16U);
+    fs << "lens" << row << "mask" << mask << "depth" << "[";
+    for (int i = 0; i < 5; ++i)
+      fs << depth;
+    fs << "]";
+  };
+  write(false, "J1_base");
+  EXPECT_THROW(MetricSurvey::Load(scene, path), std::invalid_argument);
+  write(true, "T0");
+  EXPECT_THROW(MetricSurvey::Load(scene, path), std::invalid_argument);
+  for (bool legacy : {true, false})
+  {
+    write(legacy, legacy ? "" : "T0");
+    EXPECT_TRUE(MetricSurvey::Load(scene, path)->Compatible(lens));
+  }
+  std::remove(path.c_str());
+}
+
 TEST(Metric, UnknownOcclusionAndChangedSurfaces)
 {
   using K = BackgroundRay::Class;

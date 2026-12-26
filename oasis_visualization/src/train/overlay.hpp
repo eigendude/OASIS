@@ -13,6 +13,7 @@
 #include "pose/pose_overlay.hpp"
 #include "rails.hpp"
 #include "registration.hpp"
+#include "ros/landmarks.hpp"
 
 #include <array>
 #include <chrono>
@@ -37,17 +38,17 @@ public:
     Desk
   };
   explicit Overlay(View view);
-  // Replace the surveyed Hallway print poses with one retained J1 revision
-  void SetHallwayTags(std::span<const cv::Affine3d, 10> poses);
-  // Station uses the same exposure for the print and all J1 geometry
+  // Replace the surveyed Hallway print poses with one retained T0 revision
+  void SetHallwayTags(const LOCALIZATION::TagPoses& poses);
+  // Station uses the same exposure for the print and all T0 geometry
   void DrawStation(cv::Mat& pixels,
-                   const cv::Affine3d& fromJ1,
-                   const cv::Affine3d& boardInJ1,
+                   const cv::Affine3d& fromT0,
+                   const cv::Affine3d& boardInT0,
                    const Query::Response* scene,
                    const std::vector<cv::Point2f>& corners);
-  // Project the rails and car with this exposure's optical-from-J1 transform
+  // Project the rails and car with this exposure's optical-from-T0 transform
   void DrawTrack(cv::Mat& pixels,
-                 const cv::Affine3d& fromJ1,
+                 const cv::Affine3d& fromT0,
                  const Lens& lens,
                  const Query::Response* scene);
   void Draw(cv::Mat& pixels,
@@ -79,7 +80,7 @@ private:
             const Lens& lens,
             const cv::Mat& depthMm = {},
             HudDepth* capture = nullptr);
-  // Last optical-from-J1_base transform supported by the survey
+  // Last optical-from-T0 transform supported by the survey
   std::optional<cv::Affine3d> m_falcon;
   // Source time of the last agreeing pair for that exact transform
   std::optional<std::chrono::nanoseconds> m_verifiedAt;
@@ -90,7 +91,7 @@ private:
   std::optional<DepthMesh> m_desk;
   std::optional<HallwayOrbit> m_orbit;
   HallwayTags m_hallwayTags{};
-  std::array<Landmark, 10> m_landmarks{};
+  std::vector<Landmark> m_landmarks{};
   double m_time{};
 };
 } // namespace OASIS::TRAIN

@@ -56,7 +56,7 @@ void DrawTag(cv::Mat& image,
   cv::polylines(image, outline, true, cyan, 4 * thickness, cv::LINE_AA);
 
 
-  const std::string label = std::to_string(id);
+  const std::string label = std::string(family) + " " + std::to_string(id);
   const double scale = std::max(0.4, image.rows / 1080.0);
   const cv::Size size = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, scale, thickness, nullptr);
   const int x = std::clamp(bounds.x, 0, std::max(0, image.cols - size.width - thickness));

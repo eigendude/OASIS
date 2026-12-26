@@ -55,7 +55,7 @@ TEST_F(BridgeTest, DesksClearTheEndRowsOnBothSidesOfEachTrack)
     std::vector<double> seams;
     for (int joint = 0; joint < scene.JointCount() - 1; ++joint)
     {
-      const auto p = pose.inv() * scene.Point(scene.Distance(joint));
+      const auto p = pose.inv() * scene.Contact(scene.Distance(joint));
       if (p[0] > left && p[0] < right && std::abs(p[1]) < halfWidth)
       {
         EXPECT_NEAR(p[1], 0., 1e-7);
@@ -128,8 +128,8 @@ TEST_F(BridgeTest, ReverseOrbitDrawsAllFourSpansOutsideTheKinectSamples)
   cv::Mat image = cv::Mat::zeros(1080, 1920, CV_8UC3);
   const HudDepth empty(image.size());
   constexpr double seconds = HallwayOrbit::DURATION / 2;
-  orbit.Render(image, empty.mm, empty, scene.hallway, seconds,
-               scene.world.inv() * scene.hallwayBoard, {}, {}, {}, &bridges);
+  orbit.Render(image, empty.mm, empty, scene.hallway, seconds, scene.hallwayBoard, {}, {}, {},
+               &bridges);
   for (const auto& pose : bridges.Poses())
   {
     const auto camera = orbit.View(seconds) * pose;
@@ -157,9 +157,10 @@ TEST_F(BridgeTest, YellowGuardsFlankBothRegisteredViewsOnly)
     // Aim down at a complete gap. Check two guards per end on each run.
     for (double x : {.896, 2.688})
     {
-      const cv::Affine3d camera(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(-x, .23, .85));
+      const cv::Affine3d camera(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1),
+                                cv::Vec3d(-x - .128, .410, .8692));
       (hallway ? reply.hallway : reply.falcon) =
-          Distribution(scene.world * camera.inv(), cv::Matx33d::zeros(), 0);
+          Distribution(camera.inv(), cv::Matx33d::zeros(), 0);
       const auto draw = [&](bool aligned, int mm)
       {
         reply.hallway_valid = reply.falcon_valid = aligned;
@@ -173,12 +174,13 @@ TEST_F(BridgeTest, YellowGuardsFlankBothRegisteredViewsOnly)
       const auto covered = draw(true, 500);
       for (int joint : {x < 1. ? 8 : 22, x < 1. ? 61 : 46})
       {
-        const auto center = scene.Point(scene.Distance(joint) + (joint > 40 ? .064 : 0.));
+        const auto center = scene.Contact(scene.Distance(joint) + (joint > 40 ? .064 : 0.));
         for (int end : {-1, 1})
           for (int side : {-1, 1})
           {
             const cv::Point px =
                 lens.Project(camera * (center + cv::Vec3d(end * .22, side * .04, .011)));
+            ASSERT_TRUE(cv::Rect({}, image.size()).contains(px)) << px;
             const auto bgr = image.at<cv::Vec3b>(px);
             EXPECT_GT(bgr[2], bgr[0] + 70) << px;
             EXPECT_GT(bgr[1], bgr[0] + 45) << px;
