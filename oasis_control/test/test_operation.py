@@ -230,3 +230,99 @@ def test_origin_early_confirmation_cannot_authorize() -> None:
     assert drive.step(s, now) == {"index": 0}
     assert drive.index == 0
     assert drive.step({**s, "zero_ns": now + 1}, now + 2)["index"] == 1
+
+
+def origin_reply(stamp: int, age: int) -> Row:
+    view: Row = {"ns": stamp - age, "kind": "station", "rear_m": 0.05}
+    return {
+        "phase": "run",
+        "resident": "test",
+        "supervision": "dualsense",
+        "observer": True,
+        "autonomous": True,
+        "endpoint": True,
+        "manual_owner": "",
+        "stop_channel": {"session": 1},
+        "session": 1,
+        "fault": "",
+        "estop": False,
+        "index": 0,
+        "pwm": 0,
+        "duty": 0,
+        "programmed": 0,
+        "volts": 0,
+        "tap_v": [0, 0],
+        "confirmed_ns": NS + 1,
+        "zero_ns": stamp - 1,
+        "view": dict(view, pipeline_valid=True),
+        "camera_progress_ns": stamp - 1,
+        "inputs": [view],
+    }
+
+
+def origin_drive() -> Operation:
+    drive: Operation = Operation(
+        dict(
+            MOCK,
+            policy=dict(POLICY, origin_mm=[15, 100]),
+            legs=[dict(MOCK["legs"][0], hold_s=1), *MOCK["legs"][1:]],
+        )
+    )
+    drive.start = drive.enter = drive.progress = NS
+    drive.points.extend([(NS, 50), (NS + NS // 10, 50), (NS + NS // 5, 50)])
+    return drive
+
+
+@pytest.mark.parametrize("age", [250000000, 250000001, 253191996])
+def test_expiry_at_confirmed_rest(age: int) -> None:
+    drive: Operation = origin_drive()
+    assert drive.step(origin_reply(2 * NS, age), 2 * NS) == {
+        "index": 0,
+        "origin_expired_ns": age,
+    }
+    assert not drive.points and drive.progress == drive.enter == NS
+    for i in range(1, 4):
+        stamp: int = 2 * NS + i * (NS // 10)
+        result: Row = drive.step(origin_reply(stamp, NS // 10), stamp)
+        assert result["index"] == int(i == 3)
+    assert result["requested"] == 45
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"confirmed_ns": 0},
+        {"duty": 0.1},
+        {"tap_v": [0.01, 0.01]},
+        {"volts": 0.01},
+        {"programmed": 1},
+        {"autonomous": False},
+        {"endpoint": False},
+        {"manual_owner": "pad"},
+        {"stop_channel": None},
+        {"stop_channel": {"session": 2}},
+        {"resident": ""},
+        {"estop": True},
+        {"fault": "alarm"},
+        {"zero_ns": NS},
+        {"zero_ns": 2 * NS + 1},
+        {"zero_ns": 2 * NS - NS // 4},
+        {"return_requested": True},
+    ],
+)
+def test_no_origin_wait_with_conflict(change: Row) -> None:
+    drive: Operation = origin_drive()
+    state: Row = origin_reply(2 * NS, NS // 4)
+    assert "withdraw" in drive.step({**state, **change}, 2 * NS)
+
+
+def test_camera_wait_limits() -> None:
+    drive: Operation = origin_drive()
+    assert "withdraw" in drive.step(origin_reply(11 * NS, NS // 4), 11 * NS)
+    drive = origin_drive()
+    assert drive.step(origin_reply(2 * NS, -1), 2 * NS) == {"index": 0}
+    drive = origin_drive()
+    drive.advance(NS)
+    state: Row = origin_reply(2 * NS - 1, NS // 4)
+    state.update(pwm=45, index=1, programmed=45, camera_progress_ns=NS)
+    assert drive.step(state, 2 * NS - 1) == {"index": 1}

@@ -66,10 +66,12 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     # The independent native recorder still needs every exposure.
     qos: Any = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
     callbacks: int = 0
+    last_sent: tuple[int, int] | None = None
 
     def emit(
         kind: str, stamp: int, info: dict[str, Any], entry: int, value: list[Any]
     ) -> None:
+        nonlocal last_sent
         # Fit in the observer process. A slow numerical library must never
         # run on the serialized DualSense and command executor
         fit: dict[str, Any] | None = None
@@ -91,8 +93,14 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                 "done": time.time_ns(),
                 "value": value,
                 "fit": fit,
+                "previous_sent": last_sent,
             },
         )
+
+        # The following datagram can bound completion of this send.
+        # Never treat processing completion as evidence of socket delivery
+        if kind == "shared":
+            last_sent = (stamp, time.time_ns())
 
     import cv2
     import numpy as np

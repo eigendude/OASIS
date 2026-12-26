@@ -87,6 +87,7 @@ Restart=always
 RestartSec=3s
 Environment=OASIS_ENV=$dest/overlay.bash
 Environment=OASIS_STATION_DIR=$root
+Environment=OASIS_TRAIN_ROUTES=$dest/routes/routes.json
 # Give the conductor its own scheduling share alongside login sessions
 # and system services. Keep the reader below the writer, bridge and meters.
 Slice=oasiscontrol.slice
