@@ -767,3 +767,43 @@ def test_new_drive_after_monitor_loss(
         assert queries[1][-3:] == ["preview-drive", "--voltage", "5.5"]
     else:
         assert len(queries) == 1
+
+
+def test_drive_display() -> None:
+    from oasis_control.cli.attend import drive_status
+
+    state: Row = {
+        "phase": "run",
+        "leg": "hold",
+        "programmed": 68,
+        "volts": 3.19,
+        "elapsed_s": 12.5,
+        "motion": [110, 9],
+        "camera_live": True,
+    }
+    assert "movement confirmed" in drive_status(state)
+    assert "m/s" not in drive_status(state)
+    state.update(
+        leg="cruise",
+        programmed=106,
+        volts=4.982,
+        elapsed_s=42.3,
+        lap_count=1,
+        laps=[{"duration_ns": 16000000000}],
+        speed_m_s=0.61933,
+        camera_live=False,
+        diagnostic_loss=5,
+        diagnostics={"dropped": 2, "failed": 1},
+    )
+    display: str = drive_status(state)
+    for part in (
+        "PWM 106",
+        "4.982 V",
+        "42.3 s",
+        "1 lap",
+        "0.619 m/s",
+        "camera unavailable",
+        "5 lost",
+        "2 dropped, 1 failed",
+    ):
+        assert part in display

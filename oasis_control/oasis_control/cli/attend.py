@@ -131,6 +131,37 @@ def finish_request(path: Path, identifier: str) -> bool:
     return False
 
 
+def drive_status(live: dict[str, Any]) -> str:
+    """Show measured progress and lost diagnostics from this reply alone."""
+    count: int = live.get("lap_count") or 0
+    intervals: list[dict[str, Any]] = live.get("laps") or []
+    volts: float | None = live.get("volts")
+    parts: list[str] = [
+        live.get("leg") or live["phase"],
+        f"PWM {live.get('programmed')}",
+        f"{volts:.3f} V" if volts is not None else "unknown V",
+        f"{count} lap{'s' if count != 1 else ''}",
+    ]
+    if live.get("elapsed_s") is not None:
+        parts.append(f"{live['elapsed_s']:.1f} s elapsed")
+    if intervals:
+        parts.append(f"last lap {intervals[-1]['duration_ns'] / 1e9:.3f} s")
+        if live.get("speed_m_s") is not None:
+            parts.append(f"{live['speed_m_s']:.3f} m/s lap average")
+    elif live.get("motion"):
+        parts.append("movement confirmed")
+    if live.get("camera_live") is False:
+        parts.append("camera unavailable")
+    if live.get("diagnostic_loss") or live.get("diagnostic_error"):
+        parts.append(f"journal degraded ({live.get('diagnostic_loss')} lost)")
+    diagnostics: dict[str, Any] = live.get("diagnostics") or {}
+    if diagnostics.get("dropped") or diagnostics.get("failed"):
+        parts.append(
+            f"display totals {diagnostics.get('dropped')} dropped, {diagnostics.get('failed')} failed"
+        )
+    return " · ".join(parts)
+
+
 def monitor(
     command: list[str],
     identifier: str,
@@ -152,30 +183,7 @@ def monitor(
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
             elif record.get("live"):
-                live: dict[str, Any] = record["live"]
-                intervals: list[dict[str, Any]] = live.get("laps") or []
-                live_count: int = live.get("lap_count", 0)
-                latest: str = (
-                    f", last lap {intervals[-1]['duration_ns'] / 1e9:.3f} s"
-                    if intervals
-                    else ""
-                )
-                voltage: str = (
-                    f"{live['volts']:.3f}"
-                    if isinstance(live.get("volts"), (int, float))
-                    else "unknown"
-                )
-                movement: str = (
-                    " · movement confirmed"
-                    if live.get("motion")
-                    and live.get("leg") == "cruise"
-                    and not intervals
-                    else ""
-                )
-                print(
-                    f"{live.get('leg') or live['phase']} · PWM {live.get('programmed')} · {voltage} V · {live_count} lap{'s' if live_count != 1 else ''}{latest}{movement}",
-                    flush=True,
-                )
+                print(drive_status(record["live"]), flush=True)
             elif record.get("monitor"):
                 print(record["monitor"], file=sys.stderr, flush=True)
             if record.get("resident") != identifier:

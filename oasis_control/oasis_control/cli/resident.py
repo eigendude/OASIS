@@ -24,6 +24,7 @@ from oasis_control.train import booking
 from oasis_control.train import cruise
 from oasis_control.train.experiment import AUX_MARGIN
 from oasis_control.train.failures import Cleanup
+from oasis_control.train.vision import live as camera_live
 
 
 def durable(path: Path, value: Row, *, exclusive: bool = False) -> None:
@@ -541,8 +542,10 @@ def query(root: Path, identifier: str | None) -> Row:
                     "owner_accepted",
                     "diagnostic_loss",
                     "diagnostic_error",
+                    "diagnostics",
                 )
             }
+            record["live"]["camera_live"] = camera_live(state, time.time_ns())
         if not state.get("resident_available", True):
             record.update(
                 error="Worker unavailable. Inspect local withdrawal and booking"
@@ -566,6 +569,10 @@ def follow(root: Path, identifier: str | None) -> None:
             live.get("observed_pwm"),
             live.get("laps"),
             live.get("estop"),
+            bool(live.get("motion")),
+            bool(live.get("diagnostic_error")),
+            # Show prolonged departure or outages without extra owner polls
+            int(live.get("elapsed_s") or 0) // 15,
             result.get("monitor"),
             result.get("error"),
         )
