@@ -303,13 +303,14 @@ private:
         fit = StationGrid(StationPixels(grid), m_scene.stationK, m_scene.stationD, board);
       else
       {
-        // No detector pixels are used here. The car can cover the lower rows. Search for visible corners
+        // No detector pixels enter this fit. Search for visible corners
         // near the current mount projection.
         cv::Mat bgr(msg.height, msg.width, CV_8UC3, const_cast<uint8_t*>(msg.data.data()),
                     msg.step);
         cv::Mat gray;
         cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
-        fit = Station(gray, m_scene.stationK, m_scene.stationD, board, m_stationSeed);
+        fit = Station(gray, m_scene.stationK, m_scene.stationD, board, m_stationSeed,
+                      m_imageRecovery);
         // Bound the wider partial-board search to one attempt per
         // second of camera time while the local search has no support.
         if (!fit && m_last >= m_nextGridSearch)

@@ -298,6 +298,12 @@ TEST(WorldCamera, HiddenOuterSquareStillSupportsPartialRegistration)
   EXPECT_GE(fit->support.uv.size(), 12u);
   EXPECT_LT(cv::norm(fit->camera.pose.translation() - (board.pose * moved.inv()).translation()),
             .02);
+  const cv::Affine3d change(cv::Vec3d(.09, -.03, .2), cv::Vec3d(3.6, -.7, .08));
+  const Estimate other{change * board.pose, Cov::zeros()};
+  const auto second = StationInnerGrid(gray, s.stationK, s.stationD, other);
+  ASSERT_TRUE(second);
+  EXPECT_EQ(second->support.uv, fit->support.uv);
+  EXPECT_LT(cv::norm(second->camera.pose.matrix - (change * fit->camera.pose).matrix), 1e-6);
   cv::bitwise_not(gray, gray);
   EXPECT_FALSE(solve());
 }
