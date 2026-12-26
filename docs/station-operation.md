@@ -262,9 +262,28 @@ counts, dwell times, rear planes, ceiling, duration, digest and admission.
 For one authorized departure use `train.sh program FILE --attended`.
 `train.sh stop` withdraws immediately. B retains priority. `train.sh park`
 requests a controlled return. Never resubmit a lost reply. Use
-`train.sh attach`. With `--retain-claim` the program leaves the fleet
-reserved for an independent recorder. After evidence closure run
-`train.sh attach` to verify and release the same request.
+`train.sh attach`. For instrumented acquisitions pair `--retain-claim` with
+`--recorder-socket PATH`. After evidence closure run `train.sh attach`
+to verify and release the same request.
+
+Use a private Mac Unix socket and a fresh capture directory. The Mac helper
+`observer/oasis_control/cli/record_v3.py DIR SOCKET SECONDS` takes the
+passive preview from DIR/preview.json. The main recorder publishes
+DIR/progress.json by replacement, with pid, monotonic_ns, counts, publishers,
+steady receipt ns by topic key and v3 as [source sequence, SHA-256 hex of
+the stripped payload]. Flush data before publishing progress. Give both
+recorders enough time to cover preflight, the complete preview and closure.
+The helper writes v3.txt.gz and two identity-bound proofs in recorder.jsonl.
+Create DIR/STOP after withdrawal and check relay-end.json and the merged
+sequence before claiming complete evidence.
+
+The console checks both recordings after the fleet claim and before
+submitting to Station. The second check precedes the one-time challenge
+response. A recorder has veto only. It supplies no profile or motor data.
+A pre-submission refusal follows the verified unsubmitted cancellation
+path. A challenge refusal leaves the ID for closure review. Preserve
+all evidence, including failed starts. Lost recording after launch
+cannot alter a command or authorize a retry.
 
 A file contains one JSON object, for example
 
