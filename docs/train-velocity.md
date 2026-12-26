@@ -108,3 +108,70 @@ The existing longitudinal law already integrates inertia and damping.
 Do not add a second motor lag. Profile replacement requires a new
 episode and an external check of epoch, geometry and equipment identity.
 See the executable [timing vectors](../oasis_control/test/test_velocity.py).
+
+## Assembled plants
+
+Use [the component registry](train-components.md) to verify the complete
+assembly before constructing a controller. Pin a separate calibration,
+allowed count set, observer configuration and validation record to that
+assembly. A profile for a combined effective plant never supplies the
+missing characteristics of another motor. Reject a passive or locally
+non-forward combination. For synthetic tests, a shared count feeds the
+entire consist. The force inverse evaluates the full acceleration law.
+MPC uses the assembly's acceleration at low, high and mid-duty at every
+preview cell to include different axle locations, contact loss, supply
+sag and opposing drives. This local secant is an approximation. Validate
+the approximation at the requested operating point. Robust prediction
+requires an uncertainty function calibrated for this composition.
+
+Use `response.linearize(plant, state, low, high).gains(kp, ki)` to turn
+chosen acceleration feedback rates in 1/s and 1/s² into count gains
+using local acceleration per count. A near-zero forward sensitivity can
+produce large gains. Check authority and saturation over the full route,
+including split grades, before adopting a schedule. Never infer an
+equipment limit or a validated calibration from motor count.
+
+### Experimental descent preview
+
+For offline comparison, construct `velocity.envelope.Preview` using the
+same four arguments as `Adapter` and the keyword arguments
+`visit_s=0.45, visits=3, margin_m_s=0.020`. This uses a separate, private
+controller instance. Each forecast tests the proposed input followed by
+the fastest allowed powered decrements. If the nominal prediction crosses
+the reference plus the margin, a bounded bisection searches for a lower
+first count. Outward trim freezes behind the limit. The approach may slow
+too early. An infeasible result still contains a bounded recommendation
+marked `preview exceeded`. Neither success nor failure establishes a speed
+bound. No passive model, reliable future change time or actuator permission
+can be inferred. Recheck peak and minimum speed over complete laps.
+
+The preview assumes locally monotone forward speed response over a dense
+integer count range. Quantization, changing track loads, supply sag and
+wheel contact can violate that approximation. A call adds at most ten
+short rollouts of eight samples per visit, for up to four visits. Measure
+timing on the intended equipment before considering integration. The
+installed adapter and its defaults are unaffected.
+
+## Forward positioning in simulation
+
+Use `velocity.positioning.Window` with unwrapped T0 rear-contact metres,
+an ordered interval and SI speed, acceleration and history requirements.
+Lift the entire interval with `ahead` before comparing distances. Keep a
+crossing interval continuous across J0. A caller can score several upcoming
+windows from the same state. The experimental designer selects the request.
+
+For each projected command transition pass `onset` a decision-time
+`Forecast`, a confirmed input and a prospective application-delay bracket.
+The three samples check kinematics, including the previous input through the
+transition. Derive margins from the posterior, common registration error
+and model uncertainty. Check continuous support and the resident envelope
+separately. Sampling neither bounds extrema nor establishes probability.
+Never propagate an already projected state over the future bracket again.
+
+For a standing start independently observe rest and electrical zero.
+Recheck after the entire coast before considering another request.
+`allocate_damping` tests alternative unpowered behaviour on the unsplit
+single effective motor. The powered trajectory alone cannot determine this
+allocation. These helpers cannot authorize an experiment, clear a stop or
+resume motion. The separate resident positioning module owns wire limits
+and execution checks.
