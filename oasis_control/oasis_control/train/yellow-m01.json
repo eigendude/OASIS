@@ -1,0 +1,446 @@
+{
+  "commissioned": false,
+  "components": [
+    {
+      "data": {
+        "placement": "Effective reference, mount offset is the force reference, actual motor position not independently determined.",
+        "reference": "rear contact of tracked vehicle",
+        "tracked": "yellow",
+        "units": [
+          {
+            "id": "yellow",
+            "mounts": [
+              {
+                "connected": true,
+                "motor": "motors/01",
+                "offset_m": 0,
+                "orientation": 1
+              }
+            ],
+            "payload_kg": 0,
+            "rear_offset_m": 0,
+            "vehicle": "vehicles/yellow-boxcar"
+          }
+        ]
+      },
+      "dependencies": {
+        "motors/01": "943f8065a4dbf432172f38ea22a9934c38230a19a4c4687905589d52540deb15",
+        "vehicles/yellow-boxcar": "4b9ecc04a68f484d84cb4831cb78c94348d7b63b6edba8bf7bb4133e9dd11cbe"
+      },
+      "domain": {
+        "units": "SI"
+      },
+      "id": "consists/yellow-m01",
+      "kind": "consist",
+      "provenance": "2J.3 Motor 01 yellow reference, dual feeder",
+      "revision": "d5a91282aebeb3d56e6debead2ef712f52af5f7acf28b3ba07945face699ca17",
+      "schema": "oasis.train.component/1",
+      "status": "provisional"
+    },
+    {
+      "data": {
+        "joint_covariance": "profile.conditional_covariance with covariance_order, no component-wise resampling",
+        "model_revision": "12501ec50ef1baf854475dc8674f542b2bea338ca44adcda28bb76d1c09a27bc",
+        "profile": {
+          "actuation": "Request to issue, last old and first new confirmation in model.json and edges.csv. Per-edge midpoint.",
+          "applicable": "Provisional recorded-input forecast. powered_s_inv is TOTAL linear damping under power. linear_s_inv is fixed to zero by convention. Off dynamics unidentified.",
+          "assumed": {
+            "drag_m_inv": 0,
+            "front_share": 0.5,
+            "gravity_m_s2": 9.80665,
+            "gravity_ratio": 0.85
+          },
+          "at_bound": [],
+          "calibration": {
+            "full.jpg": "f0b7770886aed2c07f80af21eed6af9849be9951e1beacd5517b5318569e47bb",
+            "intrinsics.json": "f97a50fe6ba8542396bd75381f5258f7412d4cfefe09b058026f2fb5c44b4044",
+            "registration.json": "53e05e3aff758598a2763949a97f790bb3c48ea3ee487216fb8071eccf9a7647",
+            "tilted.jpg": "8aecb88970383f031e0d7232cbf2e46ec0440e67488af285c36982941d28b035"
+          },
+          "commissioned": false,
+          "condition": 42.87891762768363,
+          "conditional_covariance": [
+            [
+              0.000737099982727463,
+              0.004033950421471705,
+              0.000989184571644121,
+              8.431931196675251e-05
+            ],
+            [
+              0.0040339504214717044,
+              0.023749917039161756,
+              0.0046563778088882166,
+              0.0004938934967175604
+            ],
+            [
+              0.000989184571644121,
+              0.004656377808888217,
+              0.0017317901463232831,
+              7.696878021183398e-05
+            ],
+            [
+              8.431931196675251e-05,
+              0.0004938934967175606,
+              7.696878021183398e-05,
+              2.6034443695311532e-05
+            ]
+          ],
+          "consist": "motor01-yellow-dual",
+          "contract_version": 1,
+          "correlations": [
+            [
+              1.0000000000000002,
+              0.9641315777030534,
+              0.8755208669367757,
+              0.6086809398717933
+            ],
+            [
+              0.9641315777030531,
+              1.0,
+              0.7260550162136906,
+              0.628099008974751
+            ],
+            [
+              0.8755208669367757,
+              0.7260550162136908,
+              1.0,
+              0.362487321256922
+            ],
+            [
+              0.6086809398717933,
+              0.6280990089747511,
+              0.362487321256922,
+              1.0
+            ]
+          ],
+          "covariance_order": [
+            "traction_m_s2_V",
+            "powered_s_inv",
+            "rolling_m_s2",
+            "bend_m2_s2"
+          ],
+          "created_ns": 1798304727660390000,
+          "damping": "powered_s_inv is TOTAL linear damping under power. linear_s_inv is fixed to zero by convention. Off dynamics unidentified.",
+          "delay_accounting": "delay-accounting.json",
+          "effective_mass_normalization_kg": 1.0,
+          "execution": {
+            "confirmed_history": "Use already confirmed epochs without added dispatch, acknowledgment, ADC or observation shift. With a new request sample execution delay exactly once before mechanical propagation. Use ROS header for observation time, delivery for causal availability. No motor delay inferred from camera response.",
+            "electrical": "Indicated post-filter plateau median by confirmed count on each visit in identification. Forecast uses training voltage/count. Torque and winding dynamics unresolved. Electrical time constant scenarios replace instantaneous gain and never filter measured transient twice.",
+            "filter": {
+              "adc": "A3 before A4. Mux discard then 10 retained conversions at nominal 104 us each. Use spans, separation, timestamp age and nominal 25 Hz report clock. PWM phase imperfect. Tap pole is sensor response, never add as torque lag.",
+              "divider_kohm": [
+                [
+                  17.8,
+                  9.84
+                ],
+                [
+                  17.78,
+                  9.89
+                ]
+              ],
+              "feeder": "ACS37800 N=1023 31.969 ms, sequential, filtered windows overlap. Use separate raw branches for screening only, not winding current.",
+              "rise_fall_ms": [
+                [
+                  5.77,
+                  5.64
+                ],
+                [
+                  6.28,
+                  6.15
+                ]
+              ],
+              "source": "docs/station-operation.md, docs/station-traction.md, docs/station-measurements.md and oasis_mcu/src/telemetrix/profiles/conductor/rail_scan.cpp at dda911600",
+              "taps": "Uno R3 D5 OC0B 1024 us PWM, forward A4 green minus A3 blue, A0 supply. Pololu, common bridge. Retained firmware binary identity unverified."
+            },
+            "input_epoch": "Last-old / first-new firmware bracket intersected with request and supported issue. Midpoint for central fit. See intervals.json for common edge phase and edge-wise perturbations.",
+            "quality": "Research only. No automatic model swap or commissioning.",
+            "timing_dataset": {
+              "receipts": [
+                {
+                  "id": "a81144fad567f3a7a09f4fe17d5c24c7",
+                  "kind": "training",
+                  "path": "/Users/garrett/Datasets/Train/Dynamics/20261226T163540Z/timing/4e92927ccd15df4cc1671fc356ff6afd9fdd03a8c797e558b34a977a4f3f89de.json",
+                  "revision": "4e92927ccd15df4cc1671fc356ff6afd9fdd03a8c797e558b34a977a4f3f89de",
+                  "sha256": "c70108cf68c8594a961794866cfb76749099d6cd0011ca6fffd58526f8698447"
+                }
+              ],
+              "revision": "b84d6b6434bfd9891e1b7d84530379f114d63a28d14d4d5130c1132fe7abbbfd"
+            },
+            "transport": "Contiguous positive decisions only from each training receipt for changed-command simulation. Sample whole ordered rows and their paired bounds, not sums of marginal quantiles. No bridge receipt or exact application timestamp."
+          },
+          "full_v": 11.912038928491494,
+          "geometry_sha256": "29f2cdaee0ef2a2fec3c0eb435e82f66d8d2453be4d634fd763f575d22676772",
+          "limitations": "Effective coefficients only. Static excess unresolved, zero in replay. Fixed 0.85 mass ratio and zero quadratic term. Review active bounds, uncertainty and sensitivity.",
+          "motor": "01",
+          "operating_region": {
+            "off_supported": false,
+            "pwm": [
+              63,
+              70,
+              77,
+              83,
+              87,
+              90,
+              98,
+              102
+            ],
+            "velocity_mps": [
+              0.15245135844215235,
+              0.617584947305562
+            ]
+          },
+          "parameters": {
+            "bend_m2_s2": 0.032878026232573944,
+            "drag_m_inv": 0.0,
+            "gravity_ratio": 0.85,
+            "linear_s_inv": 0.0,
+            "powered_s_inv": 1.3826113572146301,
+            "rolling_m_s2": 0.2927295637945807,
+            "traction_m_s2_V": 0.24291977624575567
+          },
+          "parent_revision": "038409c0a5e830adeb8128c6f2781ace8ad6429e76df74430fa9c19c1c80d094",
+          "powered_only": true,
+          "revision": "12501ec50ef1baf854475dc8674f542b2bea338ca44adcda28bb76d1c09a27bc",
+          "schema": "oasis.offline.longitudinal/1",
+          "separated_rank": 4,
+          "source_commit": "dda91160062f78ce7c62747c684551adb18e39a3",
+          "timing_contract_version": 1,
+          "timing_revision": "b84d6b6434bfd9891e1b7d84530379f114d63a28d14d4d5130c1132fe7abbbfd",
+          "training": [
+            "a81144fad567f3a7a09f4fe17d5c24c7"
+          ],
+          "training_hashes": {
+            "a81144fad567f3a7a09f4fe17d5c24c7": "3b2302dfc4dad426ad33119a4cd8e15f8f5aa7ace1c641ad6ff8f48d792deec9"
+          },
+          "unidentified": [
+            "inertia vs motor scale",
+            "static threshold",
+            "pickup mechanism",
+            "thermal drift",
+            "off dynamics"
+          ],
+          "units": {
+            "bend_m2_s2": "m\u00b2/s\u00b2",
+            "drag_m_inv": "1/m",
+            "gravity_ratio": "1",
+            "linear_s_inv": "1/s",
+            "powered_s_inv": "1/s",
+            "rolling_m_s2": "m/s\u00b2",
+            "traction_m_s2_V": "m/s\u00b2/V"
+          },
+          "validation": "Frozen before reserved scoring. See validation.json when present.",
+          "validation_ids": [],
+          "working_covariance": [
+            [
+              0.0007381994077158965,
+              0.004039571542661237,
+              0.000990855134730135,
+              8.442801633356116e-05
+            ],
+            [
+              0.004039571542661236,
+              0.0237802595394411,
+              0.004663951609570914,
+              0.000494580356731593
+            ],
+            [
+              0.000990855134730135,
+              0.004663951609570915,
+              0.0017349378338782386,
+              7.704701128080951e-05
+            ],
+            [
+              8.442801633356116e-05,
+              0.0004945803567315932,
+              7.704701128080951e-05,
+              2.6058692467968536e-05
+            ]
+          ]
+        },
+        "profile_sha256": "6b313446fd032773749cb480309a567eaad02b31368b61d193b7751e03ede883",
+        "timing_sha256": "0f0be5701c1b72fa552cc2caedec83c092bf3174187bd5b603f64e24cb768fbd"
+      },
+      "dependencies": {
+        "consists/yellow-m01": "d5a91282aebeb3d56e6debead2ef712f52af5f7acf28b3ba07945face699ca17",
+        "electrical/station": "918ebbc16d0f5e7b1cdc684a76b4cdc5d04ca723a3d3476bb34b72fd470b8b0b",
+        "motors/01": "943f8065a4dbf432172f38ea22a9934c38230a19a4c4687905589d52540deb15",
+        "sensors/current": "b710c697e168592fe3e23667fd1178e2fb0e93dfed3dfb13466e3eb73c070110",
+        "timing/current": "31f13dbb5b5c79512fb425aff6dc1c2eb66ad9b48ad42649f24e45959bb2b7a6",
+        "tracks/current": "ec8462b8b9a98defd9adf5bca2918caca5fb7dae4e5979b33665891833baf40f",
+        "vehicles/yellow-boxcar": "4b9ecc04a68f484d84cb4831cb78c94348d7b63b6edba8bf7bb4133e9dd11cbe"
+      },
+      "domain": {
+        "direction": "forward",
+        "motor": "01",
+        "powered_only": true,
+        "pwm": [
+          63,
+          102
+        ]
+      },
+      "id": "effective/yellow-m01",
+      "kind": "effective",
+      "provenance": "/Users/garrett/Datasets/Train/Dynamics/20261226T163540Z/models/1db210b82e301a49/profile.json",
+      "revision": "8df24eff3b22a06807f463539545b2683ae5e9014608c23aa0b6f5b9e26636eb",
+      "schema": "oasis.train.component/1",
+      "status": "provisional"
+    },
+    {
+      "data": {
+        "driver": "Pololu, 8 bit PWM",
+        "equipment_sha256": "70f0d08e8508343a4cafa02b1bf37caa3ef9c53a14b82e9a3112e785a24c75f8",
+        "firmware": "retained Uno R3, binary revision unknown",
+        "pwm_to_voltage": "effective fit owns indicated voltage, independent sag law unresolved",
+        "topology": "shared bridge, two feeders"
+      },
+      "dependencies": {},
+      "domain": {
+        "units": "SI"
+      },
+      "id": "electrical/station",
+      "kind": "electrical",
+      "provenance": "Station calibration and docs/station-traction.md",
+      "revision": "918ebbc16d0f5e7b1cdc684a76b4cdc5d04ca723a3d3476bb34b72fd470b8b0b",
+      "schema": "oasis.train.component/1",
+      "status": "provisional"
+    },
+    {
+      "data": {
+        "family": null,
+        "identity": "01",
+        "individual_fit": false,
+        "parameters": null
+      },
+      "dependencies": {},
+      "domain": {
+        "units": "SI"
+      },
+      "id": "motors/01",
+      "kind": "motor",
+      "provenance": "2J.3 Motor 01 yellow reference, dual feeder",
+      "revision": "943f8065a4dbf432172f38ea22a9934c38230a19a4c4687905589d52540deb15",
+      "schema": "oasis.train.component/1",
+      "status": "unidentified"
+    },
+    {
+      "data": {
+        "calibration": {
+          "full.jpg": "f0b7770886aed2c07f80af21eed6af9849be9951e1beacd5517b5318569e47bb",
+          "intrinsics.json": "f97a50fe6ba8542396bd75381f5258f7412d4cfefe09b058026f2fb5c44b4044",
+          "registration.json": "53e05e3aff758598a2763949a97f790bb3c48ea3ee487216fb8071eccf9a7647",
+          "tilted.jpg": "8aecb88970383f031e0d7232cbf2e46ec0440e67488af285c36982941d28b035"
+        },
+        "coverage_sha256": "76635cf2211263bdcbe5db439ad8621ffe9fab67ae14e8da3121f5eb1b742b75",
+        "filters": {
+          "adc": "A3 before A4. Mux discard then 10 retained conversions at nominal 104 us each. Use spans, separation, timestamp age and nominal 25 Hz report clock. PWM phase imperfect. Tap pole is sensor response, never add as torque lag.",
+          "divider_kohm": [
+            [
+              17.8,
+              9.84
+            ],
+            [
+              17.78,
+              9.89
+            ]
+          ],
+          "feeder": "ACS37800 N=1023 31.969 ms, sequential, filtered windows overlap. Use separate raw branches for screening only, not winding current.",
+          "rise_fall_ms": [
+            [
+              5.77,
+              5.64
+            ],
+            [
+              6.28,
+              6.15
+            ]
+          ],
+          "source": "docs/station-operation.md, docs/station-traction.md, docs/station-measurements.md and oasis_mcu/src/telemetrix/profiles/conductor/rail_scan.cpp at dda911600",
+          "taps": "Uno R3 D5 OC0B 1024 us PWM, forward A4 green minus A3 blue, A0 supply. Pololu, common bridge. Retained firmware binary identity unverified."
+        },
+        "registration_sha256": "caee51bc28cd562c595299e7383f118b2c1036f4029c5b970f3fb5a8c7fbeaa5",
+        "state_epoch": "tracker query"
+      },
+      "dependencies": {},
+      "domain": {
+        "units": "SI"
+      },
+      "id": "sensors/current",
+      "kind": "sensors",
+      "provenance": "2J.3 calibration, 2J.5 optical and measurement audit",
+      "revision": "b710c697e168592fe3e23667fd1178e2fb0e93dfed3dfb13466e3eb73c070110",
+      "schema": "oasis.train.component/1",
+      "status": "provisional"
+    },
+    {
+      "data": {
+        "contract_version": 1,
+        "epoch": "firmware application bracket",
+        "extension": 2,
+        "revision": "b84d6b6434bfd9891e1b7d84530379f114d63a28d14d4d5130c1132fe7abbbfd",
+        "stage_policy": "external future dispatch once, no pure lag in plant"
+      },
+      "dependencies": {},
+      "domain": {
+        "units": "SI"
+      },
+      "id": "timing/current",
+      "kind": "timing",
+      "provenance": "2J.7 paired timing evidence",
+      "revision": "31f13dbb5b5c79512fb425aff6dc1c2eb66ad9b48ad42649f24e45959bb2b7a6",
+      "schema": "oasis.train.component/1",
+      "status": "provisional"
+    },
+    {
+      "data": {
+        "axle_model": "rail_load.axle_load",
+        "bank": "geometry only",
+        "frame": "T0",
+        "seams": "unidentified",
+        "survey_sha256": "29f2cdaee0ef2a2fec3c0eb435e82f66d8d2453be4d634fd763f575d22676772",
+        "track_sha256": "bb1c92f5d2411e35483aaaef3dfbe7ede386767ee49f06edb1416b1c3c04a326",
+        "winding": "increasing unwrapped"
+      },
+      "dependencies": {},
+      "domain": {
+        "units": "SI"
+      },
+      "id": "tracks/current",
+      "kind": "track",
+      "provenance": "T0 survey and registered contact model",
+      "revision": "ec8462b8b9a98defd9adf5bca2918caca5fb7dae4e5979b33665891833baf40f",
+      "schema": "oasis.train.component/1",
+      "status": "provisional"
+    },
+    {
+      "data": {
+        "axles_m": [
+          0,
+          0.16
+        ],
+        "chord_m": 0.16,
+        "couplers_m": null,
+        "marker": "yellow",
+        "mass_kg": null,
+        "reference": "rear axle",
+        "weight_shares": [
+          0.5,
+          0.5
+        ],
+        "wheel_diameter_m": null
+      },
+      "dependencies": {},
+      "domain": {
+        "units": "SI"
+      },
+      "id": "vehicles/yellow-boxcar",
+      "kind": "vehicle",
+      "provenance": "Registered yellow reference geometry T0, equal axle weighting assumed",
+      "revision": "4b9ecc04a68f484d84cb4831cb78c94348d7b63b6edba8bf7bb4133e9dd11cbe",
+      "schema": "oasis.train.component/1",
+      "status": "provisional"
+    }
+  ],
+  "id": "yellow-m01",
+  "revision": "8ae77bb053e682428bddbbca458f4f74df3e035dcf5fb92b55311691966a9b62",
+  "schema": "oasis.train.assembly/1"
+}

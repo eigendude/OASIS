@@ -1,0 +1,171 @@
+# Attended velocity regulation
+
+The operator console requests one immutable operation. The managed worker
+on Station estimates and proposes a forward PWM. The existing owner still
+decides whether a dispatch is eligible. The remote console never schedules
+PWM. Its attendance, the independent DualSense channel and B are required.
+
+## Commands
+
+```sh
+train.sh configuration
+train.sh status
+train.sh preview-drive --speed 0.5
+train.sh preview-drive --speed 0.45 --seconds 17
+train.sh preview-drive --speed 0.5 --laps 10
+train.sh drive --speed 0.5 --attended
+train.sh stop
+train.sh last
+train.sh doctor
+```
+
+The speed unit is m/s. Supply one of speed, voltage or raw PWM. Duration
+and lap goals are mutually exclusive. With neither goal, regulation
+continues until operator action, expiry of the existing session allowance
+or withdrawal. At 0.500 m/s the 9.909238596594932 m circuit takes 19.82 s
+at target. A speed goal ends in a coast. The nominal count is an empirical
+preview, never an open-loop fallback. Voltage operation and td5 keep
+their original plan keys, digests and parking behavior.
+
+The commissioned list is empty in this release. The discrete 0.450 and
+0.500 m/s points are candidates for supervised commissioning only. A
+preview can describe a candidate even if machine admission is blocked.
+Previews never reserve the train. An unavailable assembly or speed,
+unresolved previous booking, duty policy without a variable-count rating,
+calibration mismatch or stop interlock prevents operation. Unknown
+endurance remains unknown. A learned parameter never changes an equipment
+limit or the stop channel.
+
+### Selection and acceptance
+
+`configuration` compares the installed command binding with the running
+owner's binding. A drive automatically selects the reviewed yellow Motor
+01 assembly. Append `--configuration` followed by its entire assembly
+SHA-256 to require that exact selection for one preview or drive.
+A prefix, name, changed component revision or request on a voltage drive
+cannot select a speed configuration. This is a software declaration.
+There is no motor identity sensor. A hardware substitution requires
+physical reidentification and fresh commissioning before use.
+
+The installed yellow-m01.json is a self-contained registry snapshot.
+The [component contract](train-components.md) defines the replacement
+procedure. Regenerate that document with the producer, verify all
+dependencies and data provenance and bind a new review to the complete
+assembly, model, timing dataset and controller. Review equipment, camera
+and survey pins, operating domain, covariance and load limits again. Reset
+and independently establish the approved speeds. Verify measured commands,
+withdrawal and independent motion on the new configuration before recording
+approval. The registry's content hash alone cannot approve a drive.
+Replacing this control package does not require flashing firmware or
+replacing sensors, cameras, the bridge or the tracker.
+
+At commissioning time an authorized deployment selects an exact
+operation digest for one idle owner generation. Station checks its
+read-only speed-trial.json before every preview and start. The selection
+contains the digest, generation and Station wall time selected_ns. It
+expires after 300 s. Start, stop, restart and interlock generation changes
+invalidate the selection. Missing, writable, linked or different
+selections grant no pilot admission. No selection changes the normal
+launch, freshness, progress, reservation or withdrawal conditions.
+
+The commissioning harness sets OASIS_TRAIN_SPEED_RECORDER to the matched
+local recorder socket for the ordinary attended command. The console
+challenges live primary and secondary optical recordings before sending
+the request and confirms the binding during monitoring. It retains the
+fleet claim for evidence closure. Preserve the ticket, independent
+observations and exact controller inputs through electrical withdrawal
+and the post-cut tail. Do not repeat an interrupted operation. Review
+the initiating evidence before any new request.
+
+## Which evidence each operation uses
+
+| Operation | Required evidence | Termination |
+| --- | --- | --- |
+| Speed regulation | Installed electrical and optical checks, direct Station origin or supported clear acquisition, continuous Station pipeline and stall checks, matched fused velocity, supported progress passages | Timed goal, requested lap count, normal stop, expiry or withdrawal |
+| Program | Immutable profile, scheduled visits and dwell, original acquisition and progress checks, applicable event crossings and measurement gates | Specified coast or separately qualified return |
+| Normal coast | No parking fit. Electrical zero must be verified after withdrawal. Independent optical samples support any physical rest claim | Power removed at the goal or explicit stop, wherever the train is |
+| Precision parking | Explicit park or a return profile, Station crossing geometry, measurement timing, arrival visibility, calibrated conservative braking fit and final rest | Retain rejected as well as accepted fits |
+| Protection | Independent physical stop, supervision, electrical screens, watchdogs, progress and machine interlocks | Never wait for a crossing, camera or fit to remove power |
+
+The departure and circuit progress rules remain independent of setpoint
+tracking. A locally visible departure needs direct motion within the
+installed stall budget. An eligible clear view uses the existing bounded
+acquisition procedure. During a circuit the marker can leave Station.
+A live pipeline, correspondence and the inherited maximum time between
+supported passages remain necessary for the resident progress safeguard.
+A lap goal needs measured complete crossings. The elapsed-time cutoff
+does not wait for one. No ordinary speed goal requests precision
+parking. The operation still verifies the shared Station camera files
+because that camera also supports departure, health and progress.
+
+The initial command at departure is 63 counts. Regulated entry uses 68
+and a reference ramp from 0.33 m/s at 0.15 m/s². The worker calculates at
+most one proposal per fresh original exposure, no faster than once every
+300 ms. It may change by at most seven counts in [63,102], at least
+300 ms after confirmation. A change is subject to the short dispatch
+window. A renewal with no count change retains the existing separate
+deadline. Every changed count starts a new electrical evidence interval,
+including changes within one cruise leg. Session and continuous-duty
+expiry are independent of setpoint error. The 250 ms authority lease
+is never extended to cover computation or a missed meter update.
+A historical 55 ms meter gap is a delivery observation. It does not
+identify an actuator delay or replace a protection threshold.
+
+## Evidence and replay
+
+The only new ROS inputs are the existing fused track posterior and
+optical status. Join their identical query stamps and contributor masks.
+Preserve publication and receipt times, callback times, source sequences,
+unwrapped rear chainage, original observation time and the 2×2
+conditional covariance. Repeated exposure stamps do not earn a new
+integral update. At admission or powered departure require current
+support. During regulation hold for an unsupported update, withdraw on
+a persistent gap, a malformed estimate or incompatible history. A held
+count still needs every electrical check and worker renewal.
+
+A usable query is at most 100 ms old. Original support must be within
+250 ms and the conditional velocity standard deviation at most 0.12 m/s.
+At 750 ms without usable original support the worker requests withdrawal.
+A stale optical measurement never renews the independent watchdogs.
+The tracker already propagated the state from exposure to query.
+Only propagate from query through the confirmed interval and a single
+53 ms future dispatch estimate. Keep the full original age at application.
+The newest eligible posterior must follow the latest confirmed change.
+No extrapolation across a pending PWM transition is allowed.
+
+Use the signed rail plateau after settling at the confirmed count.
+Rebuild the recent same-count history from the journal. The step to an
+expected application holds that input and retains the duration from
+the last measured scan. A discrepancy outside the reviewed range is a
+fault. A bounded correction to the loaded PWM scale compensates modest
+supply variation. The conditional linearized parameter term is separate
+from tracker covariance and the assumed common acceleration scale.
+Unmeasured registration bias, cross-covariance, pickup and temperature
+cannot be removed by repeating an observation.
+
+The common powered profile evaluates grade and turn loading at both
+contacts on the registered path. The 160 mm chord belongs to the yellow
+vehicle. The effective powered damping cannot predict passive motion.
+The force controller uses the upcoming load and a bounded PI trim.
+Saturation freezes outward integration and the external slew limit
+freezes trim. A change in the loaded controller, gains, timing scheme or
+assembly requires a fresh acquisition. No optimizer runs during a drive.
+
+Replay the owner journal in sequence. Reconstruct Operation from its
+embedded request, prepare the exact track archive and use the previous
+owner reply and recorded wall and monotonic decision stamps. Compare
+the selected count, pre- and post-update controller state, propagated
+state, uncertainty and diagnostics. Keep holes and withdrawals. The
+owner journal is optional for actuation. A missing or dropped record
+limits reproducibility and must be reported. Never use the later
+optical trajectory as a causal input.
+
+For each actual transition bound application between the later of
+issue and the previous old scan, and the first compatible new timer
+scan, subject to the MCU clock mapping. A successful write is neither a
+firmware timestamp nor a voltage observation. Inspect signed tap response,
+both filtered feeder branches and later direct motion separately. Avoid
+adding a second delay or electrical filter to confirmed history. New
+optical motion after electrical zero is compatible with coasting. Report
+final position and uncertainty only where independent evidence supports
+them.

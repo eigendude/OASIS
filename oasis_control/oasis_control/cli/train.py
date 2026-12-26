@@ -32,6 +32,7 @@ from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
 from oasis_control.train import booking
 from oasis_control.train import cruise
+from oasis_control.train import production
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import ZERO
@@ -397,7 +398,11 @@ def operate(
                     raise RuntimeError(f"Operation or withdrawal failed: {reason}")
                 if drive.coasting is True:
                     withdrawn(received, sid, time.time_ns())
-                    drive.stopped = "programmed coast"
+                    drive.stopped = (
+                        "speed goal coast"
+                        if drive.drive.get("speed_m_s")
+                        else "programmed coast"
+                    )
                 return
             if time.monotonic() >= end:
                 raise TimeoutError("Operation timeout")
@@ -416,6 +421,13 @@ def operate(
                     drive.legs[drive.index]["kind"]
                     if drive.index < len(drive.legs)
                     else "withdrawal"
+                )
+            if drive.regulator:
+                decision["complete_ns"] = time.time_ns()
+                decision["complete_mono_ns"] = time.monotonic_ns()
+            if "regulation" in decision:
+                decision["regulation"]["compute_ns"] = (
+                    time.monotonic_ns() - decision["decision_mono_ns"]
                 )
             if time.monotonic() - start >= DISPATCH:
                 raise TimeoutError("Late decision")
@@ -513,6 +525,13 @@ def execute(
     plan: Row = s["plan"]
     request: Row = plan["request"]
     drive: Operation = Operation(request)
+    if drive.regulator:
+        from ament_index_python.packages import get_package_share_directory
+
+        drive.regulator.prepare(
+            Path(get_package_share_directory("oasis_perception_py"))
+            / "config/track.npz"
+        )
     if rich:
         from oasis_drivers.launch.fastdds import configure
         from oasis_drivers.ros.discovery import use_local_discovery
@@ -716,12 +735,17 @@ def main() -> None:
     subs.add_parser("last", allow_abbrev=False)
     monitor = subs.add_parser("attach", allow_abbrev=False)
     monitor.add_argument("identifier", nargs="?")
+    subs.add_parser("configuration", allow_abbrev=False)
     for action in ("drive", "preview-drive"):
         sub = subs.add_parser(action, allow_abbrev=False)
+        sub.add_argument(
+            "--configuration", help="Require this exact speed assembly digest"
+        )
         speed = sub.add_mutually_exclusive_group()
         speed.add_argument("--pwm", type=int)
         speed.add_argument("--program", help="Inline profile JSON from Mac console")
         speed.add_argument("--voltage", type=float)
+        speed.add_argument("--speed", type=float, help="Forward speed in m/s")
         sub.add_argument(
             "--ambient",
             action="store_true",
@@ -748,7 +772,17 @@ def main() -> None:
             sub.add_argument("--attended", action="store_true", required=True)
     a: argparse.Namespace = parser.parse_args()
     root: Path = Path(os.environ["OASIS_STATION_DIR"])
+    if a.action == "configuration":
+        config: Row = production.configuration()
+        if send(root, {"action": "status"}).get("configuration") != config:
+            raise ValueError("Loaded controller configuration differs")
+        print(json.dumps(config))
+        return
     if a.action in ("drive", "preview-drive"):
+        if a.configuration is not None:
+            if a.speed is None:
+                raise ValueError("Configuration requires speed")
+            production.configuration(a.configuration)
         from oasis_control.cli.resident import submit
 
         key_drive: str
@@ -763,7 +797,13 @@ def main() -> None:
             key_drive = cruise.program_key(root, json.loads(a.program))
         else:
             key_drive = cruise.select(
-                root, a.pwm, a.voltage, a.seconds, a.laps, ambient=a.ambient
+                root,
+                a.pwm,
+                a.voltage,
+                a.seconds,
+                a.laps,
+                ambient=a.ambient,
+                speed=a.speed,
             )
         route: Row = cruise.itinerary(root, key_drive)
         if a.action == "preview-drive":

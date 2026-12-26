@@ -29,6 +29,8 @@ from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
 from oasis_control.train.failures import Cleanup
+from oasis_control.train.fused import Fusion
+from oasis_control.train.production import configuration
 from oasis_control.train.vision import Progress
 from oasis_control.train.vision import advancing
 
@@ -101,6 +103,11 @@ class StationService:
         self.commands.bind(str(path))
         self.commands.setblocking(False)
         self.experiment: Experiment = Experiment(root, station, manager)
+        self.fusion: Fusion = Fusion()
+        if os.environ.get("OASIS_TRAIN_ROUTES"):
+            from oasis_control.nodes.station_velocity import subscribe
+
+            subscribe(manager._node, self.fusion)
         self.stream: Progress = Progress()
         self.info: Progress = Progress()
         self.view: Row = {}
@@ -274,6 +281,7 @@ class StationService:
             "sources_ready": electrical
             and advancing(self.info.caught_up, time.time_ns()),
             "phase": "idle",
+            "fused": self.fusion.snapshot(),
             "manual_owner": s.manual_owner,
             "autonomous": s.leased,
             "supervisor": s.supervisor,
@@ -414,6 +422,9 @@ class StationService:
         reply: Row = {}
         try:
             state: Row = self.status() if requests or e.trace or self.mirror else {}
+            updates: Row = self.fusion.drain()
+            if worker and e.trace and e.result.get("drive", {}).get("speed_m_s"):
+                state["tracker_trace"] = updates
             if self.mirror:
                 if (
                     msg
@@ -460,6 +471,11 @@ class StationService:
                     error = str(exc)
             reply.update(self.status())
             reply.update(e.result)
+            if any(r.get("action") == "status" for r, _ in requests):
+                try:
+                    reply["configuration"] = configuration()
+                except (KeyError, OSError, TypeError, ValueError) as exc:
+                    reply["configuration"] = {"unavailable": str(exc)}
             if e.resident and "drive_start" in e.result:
                 finish: float = (
                     e.stopped / 1e9 - e.offset if e.stopped else time.monotonic()
