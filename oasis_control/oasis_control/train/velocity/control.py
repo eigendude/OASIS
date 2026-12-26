@@ -17,11 +17,14 @@ from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from oasis_control.train.longitudinal import Input
 from oasis_control.train.longitudinal import Plant
 from oasis_control.train.longitudinal import State
 from oasis_control.train.prediction import Plan
 from oasis_control.train.velocity.observer import Forecast
 from oasis_control.train.velocity.observer import Unsupported
+from oasis_control.train.velocity.response import Response
+from oasis_control.train.velocity.response import linearize
 
 
 Reference = Callable[[float, float], float]
@@ -141,6 +144,12 @@ class Controller:
         ):
             raise Unsupported("unknown count or nonmonotonic decision")
         x: State = f.state
+        if not self.plant.motors:
+            raise Unsupported("passive assembly")
+        if type(self.plant) is not Plant and self.plant.acceleration(
+            x, Input(p.actions[-1])
+        ) <= self.plant.acceleration(x, Input(p.actions[0])):
+            raise Unsupported("no local forward authority")
         t: float = (f.application - origin_ns) * 1e-9
         v: float = speed(reference, t, x.s)
         err: float = v - x.v
@@ -229,13 +238,15 @@ class Controller:
         robust: bool = self.mode == "robust"
         radius: float = math.sqrt(f.covariance[2]) if robust else 0
         intercept: float = x.v
+        first_decay: float = decay
         first: float = 0
         second: float = 0
         s: float = x.s
         path_v: float = x.v
         rows: list[tuple[float, float, float, float, float]] = []
         for i in range(2 * cells):
-            r = plant.road.at(s + h * path_v / 2)
+            mid: float = s + h * path_v / 2
+            r = plant.road.at(mid)
             load: float = (
                 c.rolling
                 + c.curve * r.curvature
@@ -243,6 +254,16 @@ class Controller:
                 + c.mass * plant.gravity * r.slope
                 - c.drag * x.v * x.v
             ) / mass
+            if type(plant) is not Plant:
+                # Resolve all body positions, pickup, mounts and bus sag
+                local: Response = linearize(
+                    plant, State(mid, path_v), p.actions[0], p.actions[-1]
+                )
+                load, gain, damping = local.load, local.gain, local.damping
+                decay = math.exp(-damping * h)
+                area = -math.expm1(-damping * h) / damping if damping else h
+            if i == 0:
+                first_decay = decay
             s += path_v * h
             goal: float = speed(reference, t + (i + 1) * h, s)
             # Preview around a smoothed path to avoid a position jump on steps
@@ -257,6 +278,16 @@ class Controller:
                 offset: float = f.fix.shared_m + math.sqrt(f.covariance[0])
                 shift: float = 0
                 for delta in (-offset, offset):
+                    if type(plant) is not Plant:
+                        control: Input = Input(p.nearest(p.lookup(goal)))
+                        shift = max(
+                            shift,
+                            abs(
+                                plant.acceleration(State(mid + delta, path_v), control)
+                                - plant.acceleration(State(mid, path_v), control)
+                            ),
+                        )
+                        continue
                     edge = plant.road.at(s - h * path_v / 2 + delta)
                     shift = max(
                         shift,
@@ -292,7 +323,9 @@ class Controller:
                 u, w, best = candidate, tail, cost
         # Equilibrium count from the first cell, before error or bias trim
         e0, a0, _, _, goal0 = rows[0]
-        base: float = (decay * (x.v - goal0) - e0) / a0 - bias
+        if a0 <= 0:
+            raise Unsupported("no powered preview")
+        base: float = (first_decay * (x.v - goal0) - e0) / a0 - bias
         return (
             u,
             base,

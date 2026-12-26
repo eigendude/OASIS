@@ -108,3 +108,25 @@ The existing longitudinal law already integrates inertia and damping.
 Do not add a second motor lag. Profile replacement requires a new
 episode and an external check of epoch, geometry and equipment identity.
 See the executable [timing vectors](../oasis_control/test/test_velocity.py).
+
+## Assembled plants
+
+Use [the component registry](train-components.md) to verify the complete
+assembly before constructing a controller. Pin a separate calibration,
+allowed count set, observer configuration and validation record to that
+assembly. A profile for a combined effective plant never supplies the
+missing characteristics of another motor. Reject a passive or locally
+non-forward combination. For synthetic tests, a shared count feeds the
+entire consist. The force inverse evaluates the full acceleration law.
+MPC uses the assembly's acceleration at low, high and mid-duty at every
+preview cell to include different axle locations, contact loss, supply
+sag and opposing drives. This local secant is an approximation. Validate
+the approximation at the requested operating point. Robust prediction
+requires an uncertainty function calibrated for this composition.
+
+Use `response.linearize(plant, state, low, high).gains(kp, ki)` to turn
+chosen acceleration feedback rates in 1/s and 1/s² into count gains
+using local acceleration per count. A near-zero forward sensitivity can
+produce large gains. Check authority and saturation over the full route,
+including split grades, before adopting a schedule. Never infer an
+equipment limit or a validated calibration from motor count.

@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from test.test_consist import fixture
+from test.test_consist import rig
 from typing import Any
 
 import pytest
@@ -39,6 +41,7 @@ from oasis_control.train.velocity.observer import Interval
 from oasis_control.train.velocity.observer import Observer
 from oasis_control.train.velocity.observer import Unsupported
 from oasis_control.train.velocity.observer import propagate
+from oasis_control.train.velocity.response import linearize
 
 
 ROAD: Road = Road(1, (Section(0, 0, 0), Section(0.02, 2, 0)))
@@ -233,3 +236,29 @@ def test_edge_and_rail() -> None:
     with pytest.raises(Unsupported):
         step(U, False, 0.05)
     assert step(U, True, 0.05).volts == pytest.approx(12 * 86 / 255 / math.e)
+
+
+def test_resolved_consist() -> None:
+    """Shared supply and per-body offsets affect control authority."""
+    f: Forecast = Forecast(F, State(0.1, 0.4), 0.1, F.covariance, 100000000)
+    for mode in MODES:
+        with pytest.raises(Unsupported):
+            Controller(mode, rig(fixture(0)), P, MODEL.acceleration_sd).update(
+                f, 86, lambda t, s: 0.5
+            )
+    for doc in (
+        fixture(),
+        fixture(2),
+        fixture(2, payload=0.2),
+        fixture(2, open_last=True),
+    ):
+        plant: Plant = rig(doc)
+        response = linearize(plant, f.state, 63, 102)
+        kp, ki = response.gains(1.0, 0.5)
+        assert kp > ki > 0
+        assert response.gain * 39 == pytest.approx(
+            plant.acceleration(f.state, Input(102))
+            - plant.acceleration(f.state, Input(63))
+        )
+        c: Controller = Controller("mpc", plant, replace(P, kp=kp, ki=ki))
+        assert c.update(f, 86, lambda t, s: 0.5).pwm in P.actions
