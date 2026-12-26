@@ -15,18 +15,18 @@ vision. The AprilTag detector and GPU MediaPipe Heavy pipeline share
 tags so GPU contention cannot queue tag searches behind other vision work.
 The pose pipeline runs on demand. Kodi reads `/oasis/desk/hd/pose_image/h265`.
 MegaPegasus pairs `hd/apriltags` with matching `hd/camera_info` to estimate
-[optical motion](camera-localization.md) and joins the J1 pose to the
+[optical motion](camera-localization.md) and joins the T0 pose to the
 original HD packets for train localization. Check for nonzero focal lengths
 if tags arrive without `/oasis/desk/forward_speed`. This topic measures
 camera motion along optical Z in m/s. Train velocity is the
 `velocity_mps` field of `/oasis/boxcar/track`.
 
 The Train HUD reads `/oasis/desk/hd/train_image/h265`. Precision draws
-detected AprilTags on the native grid. It projects rails using the J1
+detected AprilTags on the native grid. It projects rails using the T0
 camera pose and CameraInfo for that exact exposure, then draws the
 boxcar from `/oasis/scene_at` when available. A missing pose leaves the
 live image and detected tags visible. The original HD packets remain
-available to the tracker without any graphics. Compare tag and J1 pose
+available to the tracker without any graphics. Compare tag and T0 pose
 arrival with the start of the 110 ms render window on Precision. Match by
 image stamp. Body landmarks use two detections to appear and expire after
 300 ms without another match. Camera registration still requires the

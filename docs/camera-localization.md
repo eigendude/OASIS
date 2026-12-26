@@ -1,15 +1,12 @@
-# Camera localization at J1
+# Camera localization in T0
 
 MegaPegasus owns the live landmark map in `/oasis/landmark_map`, inside
 `/oasis/perception_container_oceanplatform`. Its baseline is
 [`train.yml.gz`](../oasis_visualization/config/train.yml.gz), loaded through
-the installed `oasis_visualization` package. The track survey supplies J1 and
-its covariance. The Train HUD, track survey and scene use `J1_base`.
-X points towards J2, Y towards Station and Z up. J1 is the midpoint
-between the rail tops at the joint between the two protruding bricks in
-the Station close-up. In `J1_base` it is at (0, 0, 0.0096) m, one brick
-above the base. The `J1` frame on camera and map topics has the same axes
-and its origin at that contact. The tabletop stays 19.2 mm below the contact.
+the installed `oasis_visualization` package. The [T0 survey](coordinates.md)
+places J1 at (0.128, 0.180, 0.0096) m on the track underside. The
+calibrated rail contact is 0.0192 m above the tabletop. The map,
+camera poses, Train HUD, track survey and scene all use T0.
 The rear wheel may be away from J1 even when the car is parked.
 
 The `/oasis/world/` namespace stays the same. Tag 0 is an ordinary fixed
@@ -21,24 +18,25 @@ so the other cameras need no view of the joint.
 
 | ROS topic | Message | Contents |
 | --- | --- | --- |
-| `/oasis/world/apriltags` | `oasis_msgs/AprilTagMap` | tag36h11 IDs 0–9, print centres and orientations |
+| `/oasis/world/apriltags` | `oasis_msgs/AprilTagMap` | Variable list of keyed prints, sizes, surfaces, reference and validity flags |
 | `/oasis/world/checkerboard` | `geometry_msgs/PoseWithCovarianceStamped` | Station print centre, X right and Y up |
-| `/oasis/world/desks` | `geometry_msgs/PoseArray` | Three Fredrik tabletop poses in J1, from Station to the far turn |
-| `/oasis/world/j1` | `geometry_msgs/PoseWithCovarianceStamped` | Identity pose with the survey alignment error expressed on J1 axes |
+| `/oasis/world/desks` | `geometry_msgs/PoseArray` | Three Fredrik tabletop poses in T0, from Station to the far turn |
+| `/oasis/world/j1` | `geometry_msgs/PoseWithCovarianceStamped` | J1 underside pose and shared survey alignment covariance in T0 |
 
 Use reliable, transient-local QoS with depth one. Match the revision stamps
 before combining topics. The timestamp is publication time. Covariances
 are 6 by 6 in XYZ and fixed-axis rotation order, in metres and radians.
 Tag poses include the lever arm of the uncertain J1 origin. The tracker
 removes this common contribution before propagating pixel and print errors
-through the pose fit, then adds it once at the camera centre. It treats the
-remaining print errors as independent. Map entries have no current pixel
+through the pose fit, then adds it once at the camera centre. It propagates the
+conditional 6N by 6N pose covariance in map order, including cross terms among
+the accepted prints. Map entries have no current pixel
 observation, so their reprojection error is NaN.
 
 ### Desk poses
 
 The [Fredrik mesh](../oasis_visualization/models/README.md) has its
-origin at the tabletop center. The `desks` double-array parameter on
+origin at the tabletop center. The `t0.desks` double-array parameter on
 `/oasis/landmark_map` updates all three poses in one operation. Supply
 three groups of six values, each containing XYZ in metres followed by a
 Rodrigues rotation vector in radians. The survey defaults are in
@@ -51,14 +49,15 @@ they have a valid map and a camera pose for the exposure.
 
 Cinder's `tv_location` publishes the latest measured display on
 `/oasis/world/tv` as a reliable, transient-local `geometry_msgs/PoseStamped`.
-The pose maps the active screen centre into J1, with X right, Y up and Z
+The pose maps the active screen centre into T0, with X right, Y up and Z
 toward a viewer facing the screen. Its timestamp is the Falcon exposure.
 This movable surface has its own revision. It never enters camera registration
 or resets the train tracker.
 
 Set `state_file` to an absolute path in a writable directory. The current
-Cinder unit uses `~/.local/state/oasis/tv/J1.pose`. It restores the original
-measurement stamp and pose on startup. A failed locate keeps both.
+Cinder template uses `~/.local/state/oasis/tv/T0.pose`. When absent, the
+explicit `legacy_j1_file` input restores the original `J1.pose` measurement
+in T0 with its original stamp. New measurements use the tagged T0 file. A failed locate keeps both.
 For an initial measurement or manual override, run `scripts/train/locate-tv`
 from the agents checkout with the train stationary and the entire
 screen visible to Falcon. This calls `/oasis/world/locate_tv`
@@ -68,7 +67,7 @@ Cinder enables `watch_motion` in the installed unit. Four times per second
 it pairs recent registered depth with a Hallway pose within 75 ms. The
 search extends half a screen width from the saved left edge, allowing
 the visible side to move beyond the grid fit's 85 mm correction radius.
-Each front endpoint is compared with the old edge at the same J1 height
+Each front endpoint is compared with the old edge at the same T0 height
 to account for mount lean. The median horizontal vector includes both
 lateral and range motion. The watcher requires 96 inlier rows spanning
 at least a quarter of the screen, with two thirds of candidate rows
@@ -119,14 +118,14 @@ requires two consistent fits before publishing.
 ID 7 hangs from tape on the front of the Vizio. Its ink centre is about
 319 mm right of the screen centre and 124 mm below the active area.
 Hallway transforms [four measured corners](../oasis_visualization/src/train/tv.cpp)
-from screen coordinates to J1 for both the live view and the orbit. These
+from screen coordinates to T0 for both the live view and the orbit. These
 offsets approximate the curl seen in two swivel positions. A new locate
 moves the print even if the video feed stops. If the tape moves or the
 paper bends further, remeasure the corners against Falcon's screen grid
 and the edge of the paper in Hallway colour.
 
-The tag-7 entry in `/oasis/world/apriltags` is a survey reference. Hallway
-uses it for drawing only until a TV pose arrives. Falcon draws the print
+Tag 7 has no initialized static pose in `/oasis/world/apriltags`. Hallway
+can draw its dated survey until a TV pose arrives. Falcon draws the print
 only on the exposure where it detects the ink. Both cameras exclude it
 from pose estimates and confirmation. Use fixed prints when checking
 RGB alignment and compare registered depth at several distances before
@@ -134,18 +133,13 @@ changing Kinect calibration.
 
 ### Updating a moved landmark
 
-After measuring a new pose, set the corresponding double-array parameter
-`tag_0` through `tag_9` or `checkerboard` on `/oasis/landmark_map`. The 12
-numbers are J1 XYZ in metres, the Rodrigues rotation vector in radians,
-then six positive one-sigma errors in that order excluding J1 uncertainty.
-Use a typed empty double array to restore the survey. Changing a parameter
-publishes a new revision and clears camera velocity histories. A bad
-observation alone never moves a print in the map.
-
-Runtime changes last until restart. To retain a measurement, include its
-parameter in the standard ROS parameter file for `/oasis/landmark_map`
-under `ros__parameters` in `~/.config/oasis/landmark_map.yaml` on
-MegaPegasus. Omit any unchanged landmarks. That file is optional.
+Use the [room configuration and mounting guide](room.md) for prints
+and their parent objects. The print list is variable length, keyed by
+family and ID. Reject legacy unframed launch overrides. For desks only,
+the optional ROS parameter file on MegaPegasus is
+`~/.config/oasis/landmark_map.yaml`. A `t0.desks` override changes the
+mesh poses. Move any desk carrying landmarks through the room hierarchy
+so its children move with it.
 
 ## Camera topics
 
@@ -155,9 +149,9 @@ and `/oasis/station` and `/oasis/desk` on MegaPegasus. Each view has a
 
 | Suffix | Message | Meaning |
 | --- | --- | --- |
-| `pose` | `geometry_msgs/PoseWithCovarianceStamped` | J1 from the optical frame |
-| `mount_pose` | `geometry_msgs/PoseWithCovarianceStamped` | Station only, J1 from the optical frame with the mount held between detected shifts |
-| `twist` | `geometry_msgs/TwistWithCovarianceStamped` | Linear m/s and angular rad/s on J1 axes |
+| `pose` | `geometry_msgs/PoseWithCovarianceStamped` | T0 from the optical frame |
+| `mount_pose` | `geometry_msgs/PoseWithCovarianceStamped` | Station only, T0 from the optical frame with the mount held between detected shifts |
+| `twist` | `geometry_msgs/TwistWithCovarianceStamped` | Linear m/s and angular rad/s on T0 axes |
 | `optical_twist` | `geometry_msgs/TwistWithCovarianceStamped` | Same motion on optical axes, X right, Y down, Z forward |
 | `forward_speed` | `std_msgs/Float64` | Signed optical Z speed in m/s. Use `optical_twist.twist.twist.linear.z` for stamps and variance. |
 
@@ -173,7 +167,7 @@ stamp and optical frame. A complete detection locates the upright camera
 from the 48 distorted corner coordinates, even after a jump of several
 squares. The solver resolves reversed corner order and checks the visible
 face and a maximum reprojection error of 2 pixels. The print stays fixed
-in J1. Moving the print relative to the track requires updating the map.
+in T0. Moving the print relative to the track requires updating the map.
 
 On a valid full-board miss, the current mount seeds a search in the current
 pixels. Before acquisition the seed comes from the direct survey. This
@@ -205,7 +199,7 @@ the same reference. A complete detection always replaces a partial
 reference. Changing the map clears the reference.
 
 The mount retains the reference covariance and adds the outer product of
-the current fit's displacement from the reference in J1 (metres and
+the current fit's displacement from the reference in T0 (metres and
 fixed-axis radians). This allowance for disagreement is recomputed each
 frame. The common origin enters once. Repeated uses of a mount share its
 uncertainty. The 2 px decision threshold is neither a standard deviation
@@ -234,7 +228,7 @@ covariance excludes unresolved webcam lens and presentation-time errors.
 A missing pose produces no sample. Twist needs three accepted exposures over
 at least 100 ms and fits up to 400 ms of history. A gap above 250 ms resets
 the fit. The velocity variance approximates independent per-exposure errors.
-The `optical_pose` topics for Hallway and Falcon use `J1_base`. The
+The `optical_pose` topics for Hallway and Falcon use `T0`. The
 tracker rejects poses from the retired `world` frame.
 
 ## Downward tilt
@@ -242,13 +236,13 @@ tracker rejects poses from the retired `world` frame.
 The `world_camera` nodes on Cinder and Precision publish
 [`oasis_msgs/CameraTilt`](../oasis_msgs/msg/CameraTilt.msg) at
 `/oasis/hallway/tilt` and `/oasis/falcon/tilt`. Pair the optical header
-stamp with the J1 `pose` stamp. Positive `downward_rad` points below
+stamp with the T0 `pose` stamp. Positive `downward_rad` points below
 horizontal. For degrees and a one-sigma error, multiply the angle and
 `sqrt(variance_rad2)` by 180/π. A camera without enough fixed prints
 publishes neither a tilt nor a pose.
 
 The visual fit uses the accepted tag corners to estimate the optical centre.
-From that centre a J1 direction maps to a rectified pixel by the rotation
+From that centre a T0 direction maps to a rectified pixel by the rotation
 homography H = K R. Fitting unit rays with an orthogonal rotation lets
 prints on different walls contribute. The fit contributes one visual
 observation. The `visual_rad` and `visual_variance_rad2` fields preserve
