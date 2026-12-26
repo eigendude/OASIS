@@ -22,6 +22,8 @@ struct CaptureConfig
   int fps;
   // Desired uncompressed output FourCC or "auto" to prefer the native range
   std::string pixelFormat{"auto"};
+  // Positive count of capture periods per published frame
+  int publishStride{1};
 };
 
 // Owns one capture sample and its attachments until the last reference drops

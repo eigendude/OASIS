@@ -208,7 +208,9 @@ def get_host_hardware_config(
                     jpeg_quality=80,
                     # At the transport's 100 Hz clock this targets 1.5 Mbit per
                     # independent frame, about 22.5 Mbit/s at 15 fps
-                    avfoundation=AvFoundationConfig(hevc_bit_rate=150_000_000),
+                    avfoundation=AvFoundationConfig(
+                        hevc_bit_rate=150_000_000, capture_multiplier=2
+                    ),
                 ),
             ),
         )

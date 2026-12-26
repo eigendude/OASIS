@@ -321,6 +321,7 @@ private:
     delegate = nil;
     device = nil;
     mapping = {};
+    cadence = {};
     previousClock = nullptr;
     invalidStreak = 0;
     events->recover = false;
@@ -450,7 +451,7 @@ private:
     detail << device.localizedName.UTF8String << " UID " << selected << " " << config.width << "x"
            << config.height << " " << FourCC(native) << " -> " << FourCC(format)
            << (format == video ? " video" : " full") << " range, requested " << config.fps
-           << " fps, rotation 0, unmirrored";
+           << " fps, rotation 0, unmirrored, publication stride " << config.publishStride;
     report(detail.str());
   }
 
@@ -466,12 +467,17 @@ private:
     {
       owner.frames.Flush();
       mapping = {};
+      cadence = {};
       previousClock = clock;
     }
     const auto hostNs = Nanoseconds(CMClockGetTime(host));
-    const auto stamp = mapping.Map(Nanoseconds(converted), hostNs, now());
+    const int64_t ptsNs = Nanoseconds(converted);
+    const auto stamp = mapping.Map(ptsNs, hostNs, now());
     if (mapping.Changed())
+    {
       owner.frames.Flush();
+      cadence = {};
+    }
     if (!stamp)
     {
       ++owner.stats.invalidTime;
@@ -482,6 +488,11 @@ private:
       auto frame = RetainFrame(buffer, *stamp, config.width, config.height, format);
       ++accepted;
       invalidStreak = 0;
+      if (!cadence.Select(ptsNs, config.fps, config.publishStride))
+      {
+        ++owner.stats.skipped;
+        return;
+      }
       if (owner.frames.Put(std::move(frame)))
         ++owner.stats.replaced;
     }
@@ -513,6 +524,7 @@ private:
   NSMutableArray* observers{};
   id sleepObserver{}, wakeObserver{};
   CaptureClock mapping;
+  FrameCadence cadence;
   CMClockRef previousClock{};
   unsigned invalidStreak{};
   OSType format{};
