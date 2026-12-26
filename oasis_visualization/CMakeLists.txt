@@ -161,6 +161,10 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/overlay.cpp
   src/train/rails.cpp
 )
+# Scalar splats store the column product before adding the row term.
+# Keep that rounding in AVX2 too, or a fused operation can move a pixel.
+set_property(SOURCE src/train/hallway_orbit.cpp APPEND PROPERTY COMPILE_OPTIONS
+  "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>")
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)
 target_link_libraries(depth_pose_visualizer_component PRIVATE
@@ -383,6 +387,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_world_camera train_scene)
 
   ament_add_gtest(test_train_scene test/train/test_cone_world.cpp test/train/test_cones.cpp test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
+    test/train/test_raster_bands.cpp
     test/train/test_camera_layer.cpp test/train/test_falcon_model.cpp test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
     test/train/test_orbit_playback.cpp
     test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_relaxation.cpp
