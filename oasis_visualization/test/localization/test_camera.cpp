@@ -8,6 +8,7 @@
 
 #include "localization/camera.hpp"
 #include "localization/tilt.hpp"
+#include "ros/station_grid.hpp"
 #include "train/messages.hpp"
 
 #include <algorithm>
@@ -217,6 +218,62 @@ TEST(WorldCamera, StationAcquiresShiftedUpperGridOnlyWithTopMargin)
             .02);
   // Another black cell above row one invalidates the absolute row index
   cv::rectangle(gray, {230, 27, 15, 14}, cv::Scalar(8), cv::FILLED);
+  EXPECT_FALSE(solve());
+}
+
+TEST(WorldCamera, EmptyRejectionCanOnlyRequestIndependentPixels)
+{
+  oasis_msgs::msg::CheckerboardDetection msg;
+  msg.header.frame_id = "camera";
+  msg.image_width = 640;
+  msg.image_height = 480;
+  msg.pattern_width = 8;
+  msg.pattern_height = 6;
+  EXPECT_TRUE(StationImageSearch(msg));
+  EXPECT_FALSE(StationDetection(msg));
+  EXPECT_TRUE(StationPixels(msg).empty());
+  msg.image_width = 1280;
+  EXPECT_FALSE(StationImageSearch(msg));
+  msg.image_width = 640;
+  msg.corners_xy.resize(96);
+  EXPECT_FALSE(StationImageSearch(msg));
+  msg.found = true;
+  EXPECT_FALSE(StationImageSearch(msg));
+  EXPECT_TRUE(StationPixels(msg).empty());
+  msg.valid = true;
+  EXPECT_EQ(StationPixels(msg).size(), 48u);
+}
+
+TEST(WorldCamera, HiddenOuterSquareStillSupportsPartialRegistration)
+{
+  const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
+  const Estimate board{s.world.inv() * s.station * s.stationFromBoard, Cov::zeros()};
+  const cv::Affine3d moved(cv::Vec3d(-2.662, .099, .149), cv::Vec3d(.0284, -.0453, .3704));
+  cv::Mat gray(480, 640, CV_8U, cv::Scalar(90));
+  auto solve = [&] { return StationInnerGrid(gray, s.stationK, s.stationD, board); };
+  EXPECT_FALSE(solve());
+  for (int y = 0; y < 7; ++y)
+    for (int x = 0; x < 9; ++x)
+    {
+      if ((x + y) % 2)
+        continue;
+      std::vector<cv::Point3d> xyz;
+      for (const auto& c : std::vector<cv::Point>{{0, 0}, {1, 0}, {1, 1}, {0, 1}})
+        xyz.emplace_back(.025 * (x + c.x - 4.5), .025 * (3.5 - y - c.y), 0);
+      std::vector<cv::Point2d> uv;
+      cv::projectPoints(xyz, moved.rvec(), moved.translation(), s.stationK, s.stationD, uv);
+      std::vector<cv::Point> cell(uv.begin(), uv.end());
+      cv::fillConvexPoly(gray, cell, cv::Scalar(8));
+      if (x == 8 && y == 6)
+        cv::circle(gray, (cell[0] + cell[2]) * .5, 9, cv::Scalar(125), cv::FILLED);
+    }
+  auto fit = solve();
+  ASSERT_TRUE(fit);
+  EXPECT_FALSE(fit->full);
+  EXPECT_GE(fit->support.uv.size(), 12u);
+  EXPECT_LT(cv::norm(fit->camera.pose.translation() - (board.pose * moved.inv()).translation()),
+            .02);
+  cv::bitwise_not(gray, gray);
   EXPECT_FALSE(solve());
 }
 

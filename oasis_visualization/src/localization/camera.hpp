@@ -93,6 +93,14 @@ std::optional<StationFit> Station(const cv::Mat& gray,
                                   const Estimate& board,
                                   const cv::Affine3d& opticalFromBoard);
 
+// Initialize from the inner lattice when an outer square is hidden.
+// Only independently refined and phase-checked pixels support this fit.
+// It is always partial, even if the seed has all 48 intersections.
+std::optional<StationFit> StationInnerGrid(const cv::Mat& gray,
+                                           const cv::Matx33d& k,
+                                           const cv::Mat& distortion,
+                                           const Estimate& board);
+
 // Acquire a shifted Station mount when the boxcar hides the lower rows.
 // The complete width and white top margin establish absolute indices.
 std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,

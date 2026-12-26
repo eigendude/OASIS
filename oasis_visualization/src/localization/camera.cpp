@@ -361,6 +361,33 @@ std::optional<StationFit> Station(const cv::Mat& gray,
   return StationFit{*result, std::move(good), false};
 }
 
+std::optional<StationFit> StationInnerGrid(const cv::Mat& gray,
+                                           const cv::Matx33d& k,
+                                           const cv::Mat& distortion,
+                                           const Estimate& board)
+{
+  if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
+    return {};
+  std::vector<cv::Point2f> corners;
+  if (!cv::findChessboardCornersSB(gray, {8, 6}, corners, cv::CALIB_CB_NORMALIZE_IMAGE) ||
+      corners.size() != 48)
+    return {};
+  if (corners[7].x < corners[0].x)
+    std::reverse(corners.begin(), corners.end());
+  if (corners[40].y <= corners[0].y)
+    return {};
+  cv::Vec3d r, t;
+  if (!cv::solvePnP(StationCorners(), corners, k, distortion, r, t) || t[2] <= 0)
+    return {};
+  // A missing outer cell says nothing about the visibility of interior
+  // intersections. The seed supplies indices only. Refine from this image
+  // and retain the ordinary phase, spread and pose consistency gates.
+  auto fit = Station(gray, k, distortion, board, cv::Affine3d(r, t));
+  if (!fit || (board.pose.inv() * fit->camera.pose).translation()[2] <= 0)
+    return {};
+  return fit;
+}
+
 std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
                                            const cv::Matx33d& k,
                                            const cv::Mat& distortion,
