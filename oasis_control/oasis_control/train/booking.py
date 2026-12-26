@@ -100,12 +100,78 @@ def check_journal(path: Path, route: Row, ticket: Row, state: Row) -> None:
     raise ValueError("Missing final firmware zero")
 
 
+def terminal(root: Path, ticket: Row, state: Row) -> None:
+    """Persist the owner's actual post-stop scan separately from diagnostics."""
+    from oasis_control.cli.resident import durable
+
+    scan: Row = state["zero_scan"]
+    cruise.guard(root, ticket["resident"])
+    pending: Path = root / "operation.pending"
+    reservation: Row = json.loads(pending.read_bytes())
+    if pending.is_symlink() or any(
+        reservation[k] != ticket[k]
+        for k in (
+            "session",
+            "resident",
+            "digest",
+            "reserved_s",
+            "prepared_ns",
+            "supervision",
+        )
+    ):
+        raise ValueError("Changed terminal reservation")
+    if (
+        any(
+            state[k] != ticket[k]
+            for k in ("session", "resident", "operation", "digest")
+        )
+        or state["phase"] != "idle"
+        or state["pwm"] != 0
+        or state["pending"]
+        or not ticket["accepted_ns"] < state["stop_ns"] < state["zero_ns"]
+        or state.get("withdrawal_error")
+        or scan["kind"] != "uno"
+        or scan["ns"] != state["zero_ns"]
+        or scan["firmware_reported"] is not True
+        or programmed(*scan["snapshot"][9:11]) != 0
+        or scan["pwm"] != 0
+        or not abs(scan["v"]) <= ZERO
+        or len(scan["tap_v"]) != 2
+        or not all(0 <= tap <= ZERO for tap in scan["tap_v"])
+    ):
+        raise ValueError("Mismatched drive withdrawal")
+    proof: Row = {
+        k: state[k]
+        for k in (
+            "session",
+            "resident",
+            "operation",
+            "digest",
+            "phase",
+            "pwm",
+            "positive_pwm",
+            "owner_accepted",
+            "stop_ns",
+            "zero_ns",
+            "reason",
+            "protected",
+            "zero_scan",
+        )
+    }
+    durable(root / str(ticket["session"]) / "terminal.json", proof, exclusive=True)
+
+
 def reconcile(root: Path, ticket: Row, state: Row) -> None:
     """Only the resident closing this failed drive can settle its booking."""
     sid: int = ticket["session"]
     owner: Path = root / str(sid)
     pending: Path = root / "operation.pending"
-    files: list[str] = ["owner.jsonl", "closure.json", "failure.json"]
+    compact: bool = "owner_accepted" in state
+    files: list[str] = [
+        "terminal.json" if compact else "owner.jsonl",
+        "closure.json",
+        "failure.json",
+    ]
     cruise.guard(root, ticket["resident"])
     route: Row = cruise.itinerary(root, ticket["operation"])
     if owner.is_symlink() or any(
@@ -119,7 +185,7 @@ def reconcile(root: Path, ticket: Row, state: Row) -> None:
         "session",
         "digest",
         "reserved_s",
-        "accepted_ns",
+        "prepared_ns" if "prepared_ns" in ticket else "accepted_ns",
         "supervision",
     )
     aux: Row = ticket["aux"]
@@ -164,5 +230,23 @@ def reconcile(root: Path, ticket: Row, state: Row) -> None:
         )
     ):
         raise ValueError("Unverified protective stop")
-    check_journal(owner / "owner.jsonl", route, ticket, state)
+    if compact:
+        proof: Row = json.loads((owner / "terminal.json").read_bytes())
+        if any(
+            state[k] != proof[k]
+            for k in (
+                "session",
+                "resident",
+                "operation",
+                "digest",
+                "zero_scan",
+                "stop_ns",
+                "zero_ns",
+                "reason",
+                "protected",
+            )
+        ):
+            raise ValueError("Changed terminal evidence")
+    else:
+        check_journal(owner / "owner.jsonl", route, ticket, state)
     archive(owner, files, interrupted=True)
