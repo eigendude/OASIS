@@ -349,9 +349,11 @@ branch. A range image used for position is removed from color scoring.
 ### Time-indexed scene
 
 Use an unwrapped position and signed velocity with a variable-interval
-linear Kalman filter and full joint covariance. The process model is
-constant velocity with white acceleration noise. There is no command,
-motor or feeder input. Reject ambiguous modes, gate innovations, downweight
+linear Kalman filter and full joint covariance. The optical baseline
+uses constant velocity with white acceleration noise. The supported Motor 01
+profile also uses [observed drive and feeder data](optical-smoothing.md#production-selection)
+for prediction. Only optical evidence renews freshness. Reject ambiguous
+modes, gate innovations, downweight
 large residuals and require repeated evidence for relocation. Drop winding
 confidence on reacquisition. Any one registered camera can initialize,
 maintain or reacquire a track. Station's surveyed search stays local to
@@ -366,8 +368,11 @@ For a new view, use both registration variances in the gain until
 another view establishes a more precise local reference. A reference
 requires two consecutive accepted nonfragment matches no more than
 100 ms apart. Its last fix must be within 100 ms of the incoming
-exposure, with smaller conditional variance and no larger marginal
-variance (including registration). A miss breaks the run. Recompute
+exposure, with smaller conditional variance. Keep this reference when
+its marginal variance (including registration) exceeds the incoming
+marginal variance by at most one incoming conditional variance. This
+margin prevents switching on nearly tied registration estimates.
+A miss breaks the run. Recompute
 support on rewind and clear it on relocation.
 
 Against such a reference, include both registration variances in the
@@ -473,7 +478,16 @@ estimate yields no snapshot. The Desk renderer prefers the later scene
 reply, which may include further corrections. Only a timeout allows the
 earlier snapshot, with valid pose, covariance and exact T0 stamp. An
 explicit loss or mismatched reply leaves the car hidden. The renderer
-still requires Desk calibration and camera pose at the image stamp.
+requires calibration at the image stamp and normally uses the exact
+Desk pose. For display only, recheck the previous projection against
+the current fixed prints. At least three prints and a strict majority
+must pass. Require a 240 px span, every corner within 3 px and print
+centres within 0.75 px of their original locations. Prefer a fresh
+projection with stronger support. A missing pose can only be covered
+within 135 ms of an independent solution. A held projection cannot
+renew itself. Calibration changes, missing tags, time reversal or
+loss of support invalidate it. This changes neither the published
+Desk measurements nor the boxcar estimate.
 
 Hallway projects three
 [Fredrik desks](../oasis_visualization/models/README.md) into the

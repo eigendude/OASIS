@@ -26,6 +26,24 @@ namespace OASIS::TRAIN
 // Same exposure horizon as the train tracker's camera history lookup
 inline constexpr std::chrono::milliseconds FALCON_TAG_AGE{750};
 
+// Display only. Validate the rails and car against this exposure's
+// whole prints. Never retain a car or feed a held camera to the tracker.
+class DeskProjection
+{
+public:
+  std::optional<cv::Affine3d> At(const Scene& scene,
+                                 int64_t ns,
+                                 const Lens& lens,
+                                 const apriltag_msgs::msg::AprilTagDetectionArray* tags,
+                                 const std::optional<cv::Affine3d>& optical);
+
+private:
+  std::optional<cv::Affine3d> m_reference;
+  Lens m_lens{};
+  int64_t m_last{}, m_fix{};
+  Corners m_pixels;
+};
+
 // Per-view appearance residuals. The boxcar dynamics live only on MegaPegasus.
 class Overlay
 {
