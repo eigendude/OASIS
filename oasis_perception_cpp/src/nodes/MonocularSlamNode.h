@@ -7,11 +7,14 @@
  */
 #pragma once
 
+#include <chrono>
 #include <memory>
 
 #include <image_transport/publisher.hpp>
 #include <image_transport/subscriber.hpp>
+#include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/string.hpp>
 
 namespace rclcpp
 {
@@ -40,6 +43,8 @@ public:
 
 private:
   // ROS interface
+  bool HasExternalReader() const;
+  void UpdateInput();
   void OnImage(const sensor_msgs::msg::Image& imageMsg);
 
   // Construction parameters
@@ -48,6 +53,11 @@ private:
   // ROS parameters
   std::unique_ptr<rclcpp::Logger> m_logger;
   std::unique_ptr<image_transport::Subscriber> m_imgSubscriber;
+
+  std::string m_imageTopic, m_imageTransport;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr m_view;
+  rclcpp::TimerBase::SharedPtr m_demand;
+  std::chrono::steady_clock::time_point m_hiddenUntil{};
 
   // SLAM parameters
   std::unique_ptr<SLAM::MonocularSlam> m_monocularSlam;

@@ -43,6 +43,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
 using namespace std::chrono_literals;
@@ -199,6 +200,28 @@ protected:
                                : includeTags                         ? "annotated"
                                                                      : "pose_image";
     m_output = image_transport::create_publisher(*this, output, rclcpp::QoS(1));
+    if ((m_deskView || m_falcon) && declare_parameter("hud_visibility", false))
+    {
+      m_visible = create_subscription<std_msgs::msg::String>(
+          "/oasis/train_hud/visible", 1,
+          [this](const std_msgs::msg::String& msg)
+          {
+            const bool hidden =
+                m_falcon ? msg.data == "desk" : msg.data == "falcon" || msg.data == "slam";
+            const auto now = Clock::now();
+            if (!hidden)
+            {
+              m_hideAfter = {};
+              if (!m_images)
+                UpdateSubscriptions();
+            }
+            else if (m_hideAfter == Clock::time_point{})
+              // Keep rendering through the skin's VisibleChange animation
+              m_hideAfter = now + 1500ms;
+            m_expires = now + 1s;
+          });
+      m_timing = create_publisher<std_msgs::msg::String>("train_image/timing", 4);
+    }
     m_demand = create_wall_timer(DEMAND_INTERVAL, [this] { UpdateSubscriptions(); });
     m_worker = std::thread([this] { RenderFrames(); });
   }
@@ -240,9 +263,24 @@ private:
     std::vector<OASIS::POSE::Person> people;
   };
 
+  bool Requested() const
+  {
+    const auto readers = m_output.getNumSubscribers();
+    if (readers == 0)
+      return false;
+    const auto now = Clock::now();
+    if (readers > 1 || m_hideAfter == Clock::time_point{} || now < m_hideAfter || now >= m_expires)
+      return true;
+
+    // Kodi keeps a reader on each HEVC topic. Only suppress a known hidden
+    // singleton. Other transports, recordings and ambiguous graphs stay live.
+    const auto clients = get_subscriptions_info_by_topic(m_output.getTopic() + "/h265");
+    return clients.size() != 1 || clients.front().node_name() != "kodi_megapegasus";
+  }
+
   void UpdateSubscriptions()
   {
-    if (m_output.getNumSubscribers() == 0)
+    if (!Requested())
     {
       if (m_images)
       {
@@ -270,6 +308,7 @@ private:
         m_rgbCalibrations.clear();
         m_falconCalibrations.clear();
         m_deskCars.clear();
+        m_poseResults.clear();
         m_boards.clear();
         m_ranges.clear();
         m_colors.clear();
@@ -446,6 +485,14 @@ private:
     if (message.header.frame_id.empty())
       return;
 
+    if (m_deskView)
+    {
+      std::lock_guard lock(m_mutex);
+      m_poseResults.push_front(message.header);
+      if (m_poseResults.size() > OVERLAY_HISTORY)
+        m_poseResults.pop_back();
+    }
+
     // A miss cancels a tentative detection but leaves confirmed poses to
     // expire in capture time. This avoids flashes at both ends of a track.
     if (message.poses.empty())
@@ -526,16 +573,19 @@ private:
       return {};
     auto request = std::make_shared<Query::Request>();
     request->exposure = header;
+    const auto start = Clock::now();
     auto future = m_query->async_send_request(request);
     // Only the worker waits. Neither executor callbacks nor the camera
     // queue are locked. Remove pending RPCs on loss of MegaPegasus.
     if (future.wait_for(40ms) != std::future_status::ready)
     {
+      m_queryTime = Clock::now() - start;
       m_query->remove_pending_request(future);
       if (timedOut)
         *timedOut = true;
       return {};
     }
+    m_queryTime = Clock::now() - start;
     auto response = future.get();
     if (response->header.frame_id != OASIS::TRAIN::BASE_FRAME ||
         response->header.stamp != header.stamp)
@@ -640,11 +690,24 @@ private:
     m_scene->DrawTrack(pixels, *projection, lens, scene.get());
   }
 
+  // A complete exposure can leave before the fallback deadline. Allow one
+  // frame interval plus a tracker collection cycle and transport margin.
+  bool DeskReady(const std_msgs::msg::Header& header) const
+  {
+    auto world = header;
+    world.frame_id = OASIS::TRAIN::BASE_FRAME;
+    return Closest(m_detections, header, 0ms, 0ms) && Closest(m_calibrations, header, 0ms, 0ms) &&
+           Closest(m_cameras, world, 0ms, 0ms) && Closest(m_deskCars, world, 0ms, 0ms) &&
+           std::ranges::find(m_poseResults, header) != m_poseResults.end();
+  }
+
   void RenderFrames()
   {
     while (true)
     {
       Image::UniquePtr image;
+      Clock::time_point queued, started;
+      size_t pending = 0;
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Camera::ConstSharedPtr camera;
@@ -664,13 +727,25 @@ private:
         const auto due = m_imagesByDeadline.front().due;
         if (now < due)
         {
-          m_ready.wait_until(lock, due);
-          continue;
+          const auto early = due - m_delay + 75ms;
+          if (!m_visible || !m_deskView || early >= due)
+          {
+            m_ready.wait_until(lock, due);
+            continue;
+          }
+          if (now < early || !DeskReady(m_imagesByDeadline.front().image->header))
+          {
+            m_ready.wait_until(lock, now < early ? early : due);
+            continue;
+          }
         }
+        pending = m_imagesByDeadline.size();
+        started = now;
 
         // After a slow render, submit only the freshest frame that is due
         do
         {
+          queued = m_imagesByDeadline.front().due - m_delay;
           image = std::move(m_imagesByDeadline.front().image);
           m_imagesByDeadline.pop_front();
         } while (!m_imagesByDeadline.empty() && m_imagesByDeadline.front().due <= now);
@@ -742,6 +817,7 @@ private:
 
       try
       {
+        m_queryTime = {};
         if (m_output.getNumSubscribers() == 0)
           continue;
         const bool rgb = image->encoding == sensor_msgs::image_encodings::RGB8;
@@ -879,7 +955,25 @@ private:
         // Keep pose strokes visible on top of the modeled surfaces
         if (m_falcon || m_deskView)
           drawPeople();
+        const auto exposure = CaptureTime(image->header.stamp);
+        const auto drawn = Clock::now();
         m_output.publish(std::move(image));
+        if (m_timing && m_timing->get_subscription_count())
+        {
+          const auto sent = Clock::now();
+          const auto ns = [](auto duration)
+          {
+            return std::to_string(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
+          };
+          // Exposure ns, queue depth at selection, wait, scene RPC, draw
+          // excluding RPC and synchronous publish durations in steady ns
+          std_msgs::msg::String timing;
+          timing.data = ns(exposure) + " " + std::to_string(pending) + " " + ns(started - queued) +
+                        " " + ns(m_queryTime) + " " + ns(drawn - started - m_queryTime) + " " +
+                        ns(sent - drawn);
+          m_timing->publish(timing);
+        }
       }
       catch (const std::exception& e)
       {
@@ -926,6 +1020,11 @@ private:
   std::optional<std_msgs::msg::Header> m_pending;
   std::chrono::milliseconds m_maxAge{};
   std::chrono::milliseconds m_delay{};
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr m_visible;
+  Clock::time_point m_hideAfter{}, m_expires{};
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_timing;
+  Clock::duration m_queryTime{};
+  std::deque<std_msgs::msg::Header> m_poseResults;
   image_transport::Publisher m_output;
   rclcpp::Subscription<Image>::SharedPtr m_images;
   rclcpp::Subscription<Poses>::SharedPtr m_poses;

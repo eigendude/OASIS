@@ -695,6 +695,7 @@ class PerceptionDescriptions:
         image_transport: str,
         camera_name: str,
         input_resolution: str,
+        hud_visibility: bool = False,
     ) -> None:
         RESOLUTION_PREFIX = f"{input_resolution}/" if input_resolution else ""
         RESOLUTION_SUFFIX = f"_{input_resolution}" if input_resolution else ""
@@ -722,6 +723,7 @@ class PerceptionDescriptions:
                             "image_transport": image_transport,
                             "vocabulary_file": vocabulary_file,
                             "settings_file": settings_file,
+                            "hud_visibility": hud_visibility,
                         }
                     ],
                     remappings=[
