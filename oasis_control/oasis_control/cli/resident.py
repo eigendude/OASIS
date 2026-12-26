@@ -409,7 +409,15 @@ def query(root: Path, identifier: str | None) -> Row:
         identifier = json.loads(current.read_bytes())["resident"]
     record: Row = Ticket(root, identifier, "").read()
     if "closed_ns" not in record:
-        state: Row = send(root, {"action": "status"})
+        try:
+            state: Row = send(root, {"action": "status"})
+        except TimeoutError:
+            # Passive display only. Pin follow() to this ticket, without
+            # replaying a launch, renewal or any earlier live measurement.
+            record = Ticket(root, identifier, "").read()
+            if "closed_ns" not in record:
+                record["monitor"] = "Status timed out. Live state unknown."
+            return record
         if state.get("session") == record["session"]:
             record["live"] = {
                 k: state.get(k)
@@ -429,6 +437,7 @@ def query(root: Path, identifier: str | None) -> Row:
                     "cruise_deadline",
                     "stop_channel",
                     "protected",
+                    "journal_error",
                     "estop",
                     "manual_owner",
                     "reason",
@@ -458,6 +467,7 @@ def follow(root: Path, identifier: str | None) -> None:
             live.get("index"),
             live.get("laps"),
             live.get("estop"),
+            result.get("monitor"),
             result.get("error"),
         )
         if signature != previous:
