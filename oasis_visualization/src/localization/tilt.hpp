@@ -63,7 +63,18 @@ std::optional<Estimate> RegisterTags(const std::vector<Print>& prints,
                                      const cv::Matx44d& lens = cv::Matx44d::eye() * .5,
                                      const std::vector<cv::Vec4d>& boundaries = {});
 
-// Static hold with finite motion uncertainty. A new map resets the instance.
+// Visual support for a stamped update. Prediction is queried separately.
+enum class Registration
+{
+  Unavailable, // No accepted current observation
+  Observed, // Fresh absolute solve, including acquisition
+  Filtered, // Current observations and stationary corner history
+  Confirmed, // Current quad supports only an unexpired prior
+  Moving // Fresh solve after a coherent displacement
+};
+
+// One instance per camera and calibration revision. Timestamps are integer
+// exposure ns. Zero selects independent, untimed compatibility mode.
 class CameraMount
 {
 public:
@@ -75,10 +86,30 @@ public:
                                   bool movable = false,
                                   const std::vector<cv::Vec4d>& boundaries = {});
   std::optional<Estimate> Predict(int64_t stamp, bool movable, std::optional<Tilt> gravity) const;
+  Registration State() const { return m_state; }
   int64_t LastFix() const { return m_stamp; }
+  double InnovationPixels() const { return m_innovation; }
+  size_t Inliers() const { return m_inliers.size(); }
+  const std::vector<size_t>& Accepted() const { return m_inliers; }
   const TagReport& Report() const { return m_report; }
 
 private:
+  struct Track
+  {
+    Print mean; // One factor per landmark, in the original calibrated grid
+    cv::Point2d residual; // Last centroid offset from the running mean, px
+    int64_t stamp; // Most recent inlier exposure, ns
+    int samples; // Saturating effective length of the running mean
+  };
+
+  std::vector<Track> m_tracks;
+  Registration m_state = Registration::Unavailable;
+  Cov m_axisError{};
+  std::optional<double> m_height;
+  bool m_moving = false;
+  int64_t m_last = 0;
+  double m_innovation = 0.;
+  std::vector<size_t> m_inliers;
   std::optional<Estimate> m_reference;
   int64_t m_stamp = 0;
   cv::Matx33d m_k{};

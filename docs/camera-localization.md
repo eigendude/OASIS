@@ -305,15 +305,104 @@ inclination withdraws the prediction. A changed map or K resets the
 mount. Predictions never enter the measured pose stream or renew a
 tracking lease.
 
+### Stamped corner history
+
+Each camera has its own causal CameraMount. Run the independent solver
+first, including on return from a gap. A weak singleton may only confirm
+an unexpired independent observation. Empty packets, negative evidence,
+duplicates and backward time never advance the support clock. Reset on
+map, K or distortion change or a new process. Never match by receipt time.
+
+For a stationary mount keep one running corner mean per surveyed sheet.
+This compresses repeated pixel factors at a common linearization pose.
+The means have length capped at 32 samples on fixed mounts and 16 on
+Desk. After saturation each new sample has weight 1/32 or 1/16. Include
+a new sheet immediately. Require a second sighting to keep an absent
+sheet in the solve. Keep the full detector floor, the common survey
+columns and the lens nuisance parameters once. Refit the means jointly.
+Move the pose by the same fraction on the local translation and rotation
+tangent. Interpolate the two correlated marginal covariances, adding
+their between-mode outer product with weight g(1−g) for gain g. This
+avoids independent information updates on reused pixels. Gravity
+conditions the output once at its original time. It does not recursively
+shrink the next visual prior.
+
+Every current inlier must still project within its original gate. A
+partially covered sheet can be omitted if a strict majority independently
+solves and agrees with the old pose under small centroid innovations.
+A centroid beyond the full gate or sustained offsets on two fixes
+release the stationary assumption when a majority of matched prints
+agree. The two-frame dot product thresholds are (0.5 px)² on Desk
+and (0.75 px)² elsewhere. A conflicting gravity sample also releases
+the assumption. A fresh solve can reinitialize after a bump. A moved
+single print and a camera displacement can be indistinguishable.
+
+Hallway optical registration uses the same policy on its own calibrated
+rays. It publishes only a current visual fix to the tracker. The
+independent camera shown in T0 keeps its gravity conditioning. Station
+continues to use the separate grid path.
+
+### Deadline queries and discovery
+
+Subscribe to the camera's reliable `registration` String and feed
+`ExposureHistory::Add` in `src/localization/exposure.hpp` with the
+local receipt time in integer ROS ns. Keep one history per camera and
+serialize access. `At(exposure, deadline)` searches the last 256 arrivals,
+excluding future exposures and arrivals after the deadline. A later
+deadline can replace provisional geometry at the same exposure. Check
+the optional camera and state on every query.
+
+| State | Meaning |
+| --- | --- |
+| observed | Independent visual acquisition or reinitialization |
+| filtered | Current visual fix with stationary history |
+| moving | Current displaced mount, suspend extrapolation |
+| confirmed | Current weak quad supports a recent reference within its original lease |
+| predicted | Provisional geometry using the original support age |
+| ambiguous, unavailable | No usable geometry, withdraw speculative work |
+
+Only the first three advance the independent source time. The measured
+topic also carries actual conditional confirmations as before. Never
+promote a prediction into a tracker observation. The v1 diagnostic
+includes camera, T0 from optical in metres, full fixed-axis covariance
+including J1, family/id support, exposure, publication and source ns,
+survey stamp, generation start, maximum centroid innovation in pixels,
+motion and reset flags. Reject cross-generation history and expire
+search and speculative work whenever the producer changes.
+
+The optional sensor-QoS `tag_regions` String carries exposure, support
+and generation in ns, grid width and height, then count and repeated
+family, id, inclusive left, top, right, bottom, projected sigma in px
+and growth in px/s. Coordinates include native Desk distortion. Search
+all eligible projected sheets, including missing ones. Apply age growth,
+clip to the grid and invalidate on empty updates, movement, changed
+calibration or expiry. Retain independent full-image discovery. A
+projection is never evidence of detection.
+
+For recorded rays use the create, step and destroy functions in
+`src/localization/tag_replay.cpp`. Create a fresh stream for each
+camera and survey. Pass rectified pixels in survey slot order with an
+explicit validity mask and integer exposure ns. Evaluate subsets with
+commit zero before advancing once with the complete packet. Return code
+5 means prediction only. The original untimed entry point remains
+available for cold reconstructions.
+
 ### Desk motion
 
 The Uplift desk has four presets plus continuous travel.
+Fit vertical travel by reprojecting the current corners along T0 Z.
+A two-sample mean suppresses alternating readout jitter during travel.
+If it fails the image tests, try the instantaneous height then the
+unconstrained 6DoF solve. Transport the stationary rays and retain the
+unconstrained disagreement in the movement uncertainty.
 There is no stored pose for a preset. Tilt is visual only. The pose
 covariance excludes unresolved webcam lens and presentation-time errors.
 
 A missing pose produces no sample. Twist needs three accepted exposures over
 at least 100 ms and fits up to 400 ms of history. A gap above 250 ms resets
-the fit. The velocity variance approximates independent per-exposure errors.
+the fit. With survey modes, velocity propagates their signed derivatives jointly
+and bounds unknown residual correlations by the sample count. The
+separate grid path retains its existing independent approximation.
 The tracker reads `/oasis/hallway/optical_pose` and `/oasis/falcon/pose` in
 `T0`. It rejects poses from the retired `world` frame.
 

@@ -119,7 +119,7 @@ std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
 struct Motion
 {
   Vector rate{}; // Linear m/s then angular rad/s, XYZ
-  Cov covariance{}; // Velocity covariance from independent measurement errors
+  Cov covariance{}; // SI slope covariance, including shared modes
 };
 
 class Velocity

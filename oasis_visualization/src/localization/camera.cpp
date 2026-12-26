@@ -436,6 +436,13 @@ std::optional<Motion> Velocity::Update(int64_t stamp, const Estimate& sample)
     mean += double(time - stamp) * 1e-9;
   mean /= m_history.size();
   Motion motion;
+  // A stationary estimate reuses corners. Propagate matching survey and
+  // lens columns jointly. Bound the remaining unknown time correlation by
+  // (sum x)^2 <= N sum x^2 instead of assuming independent exposures.
+  size_t columns = 0;
+  for (const auto& entry : m_history)
+    columns = std::max(columns, entry.second.shared.size());
+  std::vector<Vector> shared(columns);
   double sum = 0;
   for (const auto& [time, pose] : m_history)
   {
@@ -444,8 +451,18 @@ std::optional<Motion> Velocity::Update(int64_t stamp, const Estimate& sample)
     cv::Vec3d p = pose.pose.translation() - sample.pose.translation();
     cv::Vec3d a = cv::Affine3d(pose.pose.rotation() * sample.pose.rotation().t()).rvec();
     motion.rate += Vector(p[0], p[1], p[2], a[0], a[1], a[2]) * dt;
-    motion.covariance += pose.covariance * (dt * dt);
+    Cov residual = pose.covariance;
+    for (size_t i = 0; i < pose.shared.size(); ++i)
+    {
+      shared[i] += pose.shared[i] * dt;
+      residual -= pose.shared[i] * pose.shared[i].t();
+    }
+    motion.covariance += residual * (dt * dt);
   }
+  if (columns)
+    motion.covariance *= double(m_history.size());
+  for (const auto& mode : shared)
+    motion.covariance += mode * mode.t();
   motion.rate *= 1. / sum;
   motion.covariance *= 1. / (sum * sum);
   return motion;
