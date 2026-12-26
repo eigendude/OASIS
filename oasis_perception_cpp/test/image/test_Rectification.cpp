@@ -34,6 +34,15 @@ void CheckViews(const cv::Mat& D, bool fisheye)
   const cv::Mat white(size, CV_8UC3, cv::Scalar::all(255));
   const cv::Mat filled = crop.Apply(white);
   const cv::Mat padded = full.Apply(white);
+
+  cv::Mat color(size, CV_8UC3);
+  cv::randu(color, 0, 256);
+  const auto reference = full.Apply(color);
+  std::vector<unsigned char> storage(reference.total() * reference.elemSize());
+  cv::Mat output(size, color.type(), storage.data());
+  full.Apply(color, output);
+  EXPECT_EQ(output.data, storage.data());
+  EXPECT_EQ(cv::norm(output, reference, cv::NORM_INF), 0);
   EXPECT_EQ(cv::norm(white, filled, cv::NORM_INF), 0);
   EXPECT_EQ(padded.size(), size);
   EXPECT_EQ(padded.type(), white.type());

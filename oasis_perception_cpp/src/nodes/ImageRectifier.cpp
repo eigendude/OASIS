@@ -8,6 +8,7 @@
 
 #include "image/Rectification.h"
 
+#include <bit>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -120,9 +121,20 @@ private:
         if (view.image.getNumSubscribers())
         {
           const auto source = cv_bridge::toCvShare(image);
-          const cv::Mat result = view.map->Apply(source->image);
-          view.image.publish(
-              cv_bridge::CvImage(image->header, image->encoding, result).toImageMsg());
+          // Write straight into the outgoing message. Each view owns its
+          // pixels even while an intra-process reader retains a prior frame.
+          auto output = std::make_shared<Image>();
+          output->header = image->header;
+          output->width = image->width;
+          output->height = image->height;
+          output->encoding = image->encoding;
+          output->is_bigendian = std::endian::native == std::endian::big;
+          output->step = output->width * source->image.elemSize();
+          output->data.resize(static_cast<size_t>(output->step) * output->height);
+          cv::Mat result(size, source->image.type(), output->data.data(), output->step);
+          view.map->Apply(source->image, result);
+          CV_Assert(result.data == output->data.data());
+          view.image.publish(output);
         }
         if (view.info->get_subscription_count())
         {

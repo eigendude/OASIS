@@ -38,6 +38,7 @@ public:
 
   // Preserve pixel format and dimensions
   cv::Mat Apply(const cv::Mat& image) const;
+  void Apply(const cv::Mat& image, cv::Mat& result) const;
 
 private:
   cv::Matx33d m_projection;
