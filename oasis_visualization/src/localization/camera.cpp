@@ -185,7 +185,15 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
     if (accepted.size() < 2 || span < 240)
       return {};
     if (accepted.size() * 2 > prints.size())
+    {
+      // A subset of distant prints can displace the near rails even
+      // when every print agrees after a joint fit. Check all corners
+      // from the same seed before discarding the excluded prints.
+      if (accepted.size() != prints.size())
+        if (auto all = Fit(prints, k, {}, r, t, tolerance))
+          return all;
       return Fit(accepted, k, {}, r, t, tolerance);
+    }
     if (pass == 0)
     {
       std::vector<cv::Point3d> points;
@@ -199,6 +207,46 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
     }
   }
   return {};
+}
+
+std::optional<Estimate> DeskTags(const std::vector<Print>& prints,
+                                 const cv::Matx33d& k,
+                                 double tolerance)
+{
+  auto result = Tags(prints, k, tolerance);
+  // A pair must explain at least half the fixed prints. Three or four
+  // visible prints bound the search to six fits on this exposure.
+  if (result || prints.size() < 3 || prints.size() > 4)
+    return result;
+  for (const auto& p : prints)
+    if (p.xyz.size() != 4 || p.uv.size() != 4)
+      return {};
+
+  for (size_t i = 0; i < prints.size(); ++i)
+    for (size_t j = 0; j < i; ++j)
+    {
+      const auto& a = prints[i];
+      const auto& b = prints[j];
+      // The same one-eighth HD frame baseline as the majority fit
+      if (cv::norm(a.uv.front() - b.uv.front()) < 240.)
+        continue;
+      auto xyz = a.xyz;
+      auto uv = a.uv;
+      xyz.insert(xyz.end(), b.xyz.begin(), b.xyz.end());
+      uv.insert(uv.end(), b.uv.begin(), b.uv.end());
+      cv::Vec3d r, t;
+      if (!cv::solvePnP(xyz, uv, k, cv::noArray(), r, t))
+        continue;
+      // All eight corners must pass after refinement. A second viable
+      // pair makes the vote ambiguous, even if the pairs share a print.
+      if (auto pair = Fit({a, b}, k, {}, r, t, tolerance))
+      {
+        if (result)
+          return {};
+        result = pair;
+      }
+    }
+  return result;
 }
 
 std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,

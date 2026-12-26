@@ -10,6 +10,8 @@
 #include "localization/tilt.hpp"
 #include "train/messages.hpp"
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
@@ -58,6 +60,13 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
   auto c = Tags(prints, k, 3);
   ASSERT_TRUE(c);
   EXPECT_LT(cv::norm(c->pose.translation()), 1e-5);
+  // Two equally good pairs from different camera positions must fail.
+  for (auto& p : prints[1].uv)
+    p.x -= 80;
+  for (size_t i : {2, 3})
+    for (auto& p : prints[i].uv)
+      p.x += 80;
+  EXPECT_FALSE(DeskTags(prints, k, 3));
 }
 
 TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
@@ -93,6 +102,24 @@ TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
   // Add an inconsistent zero. The same three prints still control the fit.
   add(0, {{1529.604, 623.725}, {1611.041, 635.805}, {1612.676, 557.333}, {1531.116, 556.219}});
   check();
+  // When the far print disappears, 8 and 9 are the only consistent
+  // pair. A single bad corner on either must withdraw the pose.
+  auto split = prints;
+  split.erase(split.begin() + 1);
+  const auto pair = Tags({prints[2], prints[3]}, k, 3);
+  ASSERT_TRUE(pair);
+  EXPECT_FALSE(Tags(split, k, 3));
+  for (int i = 0; i < 2; ++i)
+  {
+    const auto desk = DeskTags(split, k, 3);
+    ASSERT_TRUE(desk);
+    EXPECT_LT(cv::norm(desk->pose.matrix - pair->pose.matrix), 1e-5);
+    EXPECT_LT(cv::norm(desk->covariance - pair->covariance), 1e-7);
+    std::reverse(split.begin(), split.end());
+  }
+  split[1].uv.front().x += 30;
+  EXPECT_FALSE(DeskTags(split, k, 3));
+  EXPECT_FALSE(DeskTags({prints[2]}, k, 3));
   prints.pop_back();
   prints[2].uv[1].x += 30;
   EXPECT_FALSE(Tags(prints, k, 3));

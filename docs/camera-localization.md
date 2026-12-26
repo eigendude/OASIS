@@ -204,8 +204,15 @@ Desk joins native `hd/apriltags` and `hd/camera_info` in
 the 1080p five-coefficient plumb-bob calibration and fits the mapped prints
 on every frame. When corner RANSAC leaves only a minority or an even
 split of complete prints, a pair spanning at least 240 px can seed one
-refinement. All prints are then checked again. A strict majority must
-support the result within 3 px at every corner. The Uplift desk has four presets plus continuous travel.
+refinement. All prints are then checked again. A strict majority with
+every corner within 3 px establishes the pose. When this fails with
+three or four fixed prints, Desk tests every sufficiently separated pair.
+Exactly one pair must pass the same eight corner checks and conditioning
+test. Two competing pairs, one print or a blank frame give no pose.
+A change of supporting prints can shift the fit due to survey and lens
+errors. Every solution uses only the current exposure.
+
+The Uplift desk has four presets plus continuous travel.
 There is no stored pose for a preset. Tilt is visual only. The pose
 covariance excludes unresolved webcam lens and presentation-time errors.
 

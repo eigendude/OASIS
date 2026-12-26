@@ -114,15 +114,15 @@ def camera_pose(
     ok, r, t, _ = cv.solvePnPRansac(xyz, uv, k, None, reprojectionError=_CORNER_PX)
     if not ok:
         return None
-    fit: _PrintFit = _check_prints(xyz, uv, k, r, t)
+    # A distant subset can agree within a pixel yet displace the near
+    # rails. Test all complete prints together before dropping any of
+    # them. Preserve the original RANSAC seed for leave-one-out trials.
+    rotation: np.ndarray
+    translation: np.ndarray
+    rotation, translation = cv.solvePnPRefineLM(xyz, uv, k, None, r.copy(), t.copy())
+    fit: _PrintFit = _check_prints(xyz, uv, k, rotation, translation)
     good: np.ndarray = fit.peak < _PRINT_PX
-    if good.all():
-        keep: np.ndarray = np.repeat(good, 4)
-        r, t = cv.solvePnPRefineLM(xyz[keep], uv[keep], k, None, r, t)
-        fit = _check_prints(xyz, uv, k, r, t)
-        if not np.all(fit.peak < _PRINT_PX):
-            return None
-    else:
+    if not good.all():
         # Corner RANSAC can keep part of a bad print and displace another.
         # Retry only a failed registration, using this exposure alone.
         recovered: _PrintFit | None = _recover_print_fit(xyz, uv, k, r, t, ids)
@@ -132,8 +132,8 @@ def camera_pose(
             return None
         fit = recovered
         good = fit.peak < _PRINT_PX
-        keep = np.repeat(good, 4)
-        r, t = fit.rotation, fit.translation
+    keep: np.ndarray = np.repeat(good, 4)
+    r, t = fit.rotation, fit.translation
     if trace is not None:
         trace.update(ids=ids, inliers=good, corner_error_px=fit.error)
     m: np.ndarray = np.eye(4)

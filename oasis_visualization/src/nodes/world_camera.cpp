@@ -219,7 +219,7 @@ private:
           cv::undistortPoints(print.uv, print.uv, k, native->d, cv::noArray(), k);
       // Use the existing 3 px pinhole gate and 5 px full Falcon gate
       const double limit = m_hallway || native ? 3. : 5.;
-      auto camera = Tags(prints, k, limit);
+      auto camera = native ? DeskTags(prints, k, limit) : Tags(prints, k, limit);
       if (!camera)
         return;
 

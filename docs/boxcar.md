@@ -152,8 +152,10 @@ with the last edge excluded. Re-register after moving the wall print, the
 straight or surveyed tags. Falcon solves its pose on each exposure
 using at least three fixed surveyed tags. A corner fit can use
 part of a misaligned print and push another outside the five-pixel limit.
-If the initial fit lacks whole-print support and at least four tags are
-visible, the observer retries without each fixed print in turn.
+The observer refines all prints together before excluding any. A
+distant subset can have small residuals and still displace J1 in the
+foreground. If the joint fit fails and at least four tags are visible,
+the observer retries without each fixed print in turn.
 Exactly one omission must explain the disagreement. Every retained corner
 must be within four pixels and the omitted print must have a corner at
 least five pixels away. The retry uses only the original exposure.
