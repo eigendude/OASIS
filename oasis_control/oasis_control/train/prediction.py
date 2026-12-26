@@ -64,6 +64,7 @@ class Plan:
     goal: float | None = None
 
     def __post_init__(self) -> None:
+        """Check action ordering, forward PWM counts and timing bounds."""
         if not (
             self.actions
             and tuple(sorted(set(self.actions))) == self.actions

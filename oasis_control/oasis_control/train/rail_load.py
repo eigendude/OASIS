@@ -35,6 +35,7 @@ class Road:
     sections: tuple[Section, ...]
 
     def __post_init__(self) -> None:
+        """Validate track length, sampled loads and section geometry."""
         if not (
             self.sections
             and np.isfinite(self.length_m)
