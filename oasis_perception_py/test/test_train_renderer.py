@@ -233,6 +233,59 @@ def test_survey_recovers_camera_and_refuses_one_tag() -> None:
     assert camera_pose(survey.tags, points, k) is None
 
 
+def test_distant_print_does_not_shift_joint_at_station() -> None:
+    """Falcon HD exposure 1798269401763935026, in pixel centers."""
+    survey: Registration = rig()
+    k: np.ndarray = np.array(
+        [[690.06562547, 0, 959.6446237], [0, 688.53412704, 550.78955965], [0, 0, 1]]
+    )
+    points: dict[int, np.ndarray] = {
+        0: np.array(
+            [
+                [1318.529, 661.523],
+                [1416.438, 755.811],
+                [1449.441, 461.574],
+                [1338.158, 449.664],
+            ]
+        ),
+        2: np.array(
+            [
+                [1033.170, 491.457],
+                [1053.167, 491.224],
+                [1053.172, 471.145],
+                [1032.766, 471.212],
+            ]
+        ),
+        3: np.array(
+            [
+                [845.141, 498.116],
+                [863.522, 498.649],
+                [864.099, 478.720],
+                [844.856, 478.063],
+            ]
+        ),
+        4: np.array(
+            [
+                [445.528, 357.152],
+                [478.951, 364.160],
+                [477.154, 327.104],
+                [442.798, 317.692],
+            ]
+        ),
+    }
+    trace: dict = {}
+    full: np.ndarray | None = camera_pose(survey.tags, points, k, trace)
+    assert full is not None
+    assert trace["inliers"].all()
+    del points[2]
+    partial: np.ndarray | None = camera_pose(survey.tags, points, k)
+    assert partial is not None
+    joint: np.ndarray = track().pose(128)[:3, 3].reshape(1, 3)
+    np.testing.assert_allclose(
+        project(full, k, joint), project(partial, k, joint), atol=2
+    )
+
+
 def test_falcon_registration_recovers_one_inconsistent_print() -> None:
     """Replay Falcon exposure 1797817234083640951 on the rectified HD grid."""
     survey: Registration = rig()
