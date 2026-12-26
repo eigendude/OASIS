@@ -44,6 +44,14 @@ struct Observation
   std::array<float, 8> features{}; // Neural embedding, unused by optical templates
 };
 
+// Competition for one ray across the pairwise geometric gates
+enum class Competition
+{
+  None, // At most one admissible partner per other eye
+  Multiple, // Feasible alternatives, separated in association cost
+  NearTie // A competing cost is within one pixel of residual per eye
+};
+
 struct Fix
 {
   uint64_t id{}; // Process-local, zero before association
@@ -51,7 +59,7 @@ struct Fix
   cv::Matx33d covariance{}, pixel{}; // Total envelope and image part, m^2
   cv::Vec3d support{}; // Mono XYZ derivative per metre of support height
   std::vector<Observation> views; // One unaveraged observation per camera
-  bool ambiguous{}; // Multiple feasible pairings with the same camera
+  Competition competition{}; // Worst pairwise ambiguity among the views
 };
 
 bool Valid(const Exposure& source);
