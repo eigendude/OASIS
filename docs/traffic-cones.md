@@ -112,13 +112,94 @@ not interpret the envelope as a calibrated confidence level or a hard
 position bound. Validate physical accuracy against independent surveyed
 cone positions before using this display for metrology.
 
-## Optional neural cone map
+## Persistent T0 cone map
 
-Run one `neural_cones` process on each host in its normal perception
-environment. The process reads the same camera topics, exposure poses
-and T0 desk survey as the HUD workers. It starts a separate camera
-worker for each requested eye. It does not change HUD subscriptions.
-Only the instance with Desk publishes the neural world map.
+The camera workers in the depth pose visualizers share each sampled
+native HD exposure and rectification between the original and neural
+detectors. Precision handles Desk and Falcon and owns the single 10 Hz
+fusion timer. Cinder handles Hallway. The Station plan subscribes on
+the rendering host. No new camera stream or control input is needed.
+The standalone `neural_cones` program is for isolated replay with the
+same code. Do not run a second world owner on the production domain.
+
+### Evidence
+
+* `/oasis/<camera>/cone_frame_v2` carries one exposure, including an
+  empty scan, model, pinhole K, optical frame, T0 transform, marginal
+  covariance, estimator epoch, survey revision and sampled BGR. The
+  only remote input to neural fusion is compact Hallway evidence.
+* `/oasis/world/cones_v2` contains measured bases, location IDs,
+  evidence, per-camera exposure stamps, conditional uncertainty, search
+  statistics and lifecycle. The header dates the publication. Inspect
+  each landmark's `last_ns` for age, and the estimate's observations for
+  which actual measurements produced the selected medoid. Neither a
+  repeated publication nor the arrival time is an independent hit.
+* `/oasis/world/traffic_cones` remains available and warm for automatic
+  fallback. The legacy neural topics remain available on demand. The
+  two maps have separate ID spaces. Keep neural evidence outside the
+  train estimator and protective limits.
+
+Only native, exactly joined image and pose pairs enter the pipeline.
+Desk also needs exact camera info. Hallway keeps its measured optical
+solver for the conventional detector. A versioned registration trace
+joins on the same exposure and supplies the neural estimate. Conditional
+support and predictions cannot renew a landmark. Motion and estimator
+resets inhibit negative evidence. The older exact pose works without a
+trace. The shared alignment contribution is already included in the new
+marginal. W0, W1 and the surveyed optical residuals stay fixed.
+
+### Selection and persistence
+
+Thresholding a set after greedy assignment can discard both a bad
+match and a competing good match. Instead the source tracker offers
+confirmed rays. Candidate construction considers singletons, cross-eye
+pairs and connected triples. Reprojection costs include pose Jacobians,
+pixel noise, support height, projected 35 mm scale and parallax checks.
+The encoder sees appearance. The symmetric match head sees geometric
+summaries and absolute latent differences. No camera ID, timestamp or
+T0 position enters its input. Its output is a logit. The existence
+rank, utility margin and conditional measurement covariance answer
+different questions. None is a calibrated probability of identity.
+
+The generic packer decomposes the observation conflict graph, seeds a
+feasible solution and branches within each ambiguity component. A
+counterfactual solve forbids a chosen offer to expose alternatives and
+bound its utility loss. One observation cannot be spent twice. The
+search gap pertains to the generated offers. Generation truncation has
+no such guarantee. The tracker then solves a second exclusive assignment
+between accepted groups and remembered locations. The two stages do
+not certify a joint optimum across time.
+
+A recent measured medoid retains its covariance and source Jacobians.
+No inverse square root discount applies to common camera or calibration
+errors across frames or objects. The world checks for coherent projected
+jumps with stationary pixels, correlated loss of support, duplicate
+observations, uncertain visibility and blocked sight lines. A missing
+camera casts no removal vote. Loss of all support eventually forgets a
+location without certifying physical removal. A relocation requires an
+isolated loss and gain, new image support in two views and previously
+clear destination pixels. Reappearing or interchangeable cones can have
+unknown physical identity. A location ID does not identify a particular
+piece of plastic.
+
+Only confirmed or recently relocated measurements enter the atomic
+checkpoint at `~/.local/state/oasis/cone-world/landmarks.cdr` on
+Precision. A matching survey, calibration, desk transforms and model
+permit a tentative restore. New hits must revalidate it. A different
+pixel grid drops old pixel associations. The cache is disposable.
+Set `OASIS_CONE_WORLD=0` on producers to fall back to the conventional
+map. A component overlay rollback must preserve successor deployments.
+
+The native-room replay and training record is in
+`~/Datasets/Train/World/20261226T152007Z/`. The private recordings remain
+separate from this repository. See its report for weak labels,
+comparisons, model selection and limits under changing illumination.
+
+
+## Standalone neural replay
+
+Run only on an isolated ROS domain containing the recorded sources.
+Use one process per camera host. Only Desk publishes the world map.
 
 On Precision run
 
@@ -173,18 +254,11 @@ cannot predict movement or infer a clear track from missing detections.
    [Deep Sets](https://arxiv.org/abs/1703.06114). Require a logit of
    at least four for the v1 map. Neither the logit nor its sigmoid
    supplies a calibrated probability of existence.
-4. Archive the per-eye features in observation order with the model ID,
-   source measurements and covariance. Neural footprint noise uses the
-   assumed 1.5 px and 2.5 px scales. The unresolved list flags multiple
-   compatible camera matches when a ray has several feasible partners in
-   another eye. This includes unselected competing bases. A second flag
-   identifies near ties. For each ray and other camera, compare the best
-   pair cost with each alternative. The flag applies when the difference
-   is within the sum of one pixel divided by the projected height in
-   each eye. This compares residuals at fixed Z. It does not bound the
-   effect of recalculating the intersection or assign probabilities.
-   The covariance conditions on the selected assignment and excludes
-   the alternatives.
+4. Archive per-eye features in observation order with the model ID,
+   source measurements and covariance. The neural footprint noise uses
+   the assumed 1.5 px and 2.5 px scales. Global assignment reports a
+   utility interval for close competitors. Conditional covariance
+   excludes competing assignments.
 
 The shipped v1 weights were fit locally to weak labels on a single
 parked layout in white, low light and cycling RGB. A public detector
@@ -192,6 +266,5 @@ was evaluated separately. Those weights are not part of this model.
 The training set uses a wider one-band proposal gate for hard-negative
 mining. The two-band inference gate trades some dim-scene recall for CPU
 time. A different print, a moved camera, occlusion or glare can cause
-misses and extra detections. Keep the neural map separate from motion
-control and from the default HUD until independent placements and
-surveyed positions establish its accuracy.
+misses and extra detections. The persistent HUD is descriptive only.
+Keep the map separate from motion control and safety decisions.

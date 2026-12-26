@@ -125,13 +125,15 @@ install(TARGETS world_camera_component LIBRARY DESTINATION lib)
 # Camera joins and T0 geometry shared by optical and neural maps
 add_library(cone_inputs STATIC src/nodes/cone_camera.cpp src/cones/map.cpp)
 set_target_properties(cone_inputs PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(cone_inputs PUBLIC train_scene ${sensor_msgs_TARGETS} Threads::Threads)
-add_library(cone_network STATIC src/cones/neural.cpp)
+target_link_libraries(cone_inputs PUBLIC train_scene ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} Threads::Threads)
+add_library(cone_network STATIC src/nodes/neural_pipeline.cpp src/cones/neural.cpp src/cones/association.cpp
+  src/cones/world.cpp src/world/packing.cpp)
+set_target_properties(cone_network PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(cone_network PUBLIC cone_inputs)
 add_executable(neural_cones src/nodes/neural_cones.cpp)
 target_link_libraries(neural_cones PRIVATE cone_network)
 install(TARGETS neural_cones DESTINATION lib/${PROJECT_NAME})
-install(FILES models/cones/cones.txt DESTINATION share/${PROJECT_NAME}/models/cones)
+install(FILES models/cones/cones.txt models/cones/match.txt DESTINATION share/${PROJECT_NAME}/models/cones)
 
 # Image-driven overlays for registered camera images
 add_library(depth_pose_visualizer_component SHARED
@@ -162,7 +164,7 @@ add_library(depth_pose_visualizer_component SHARED
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)
 target_link_libraries(depth_pose_visualizer_component PRIVATE
-  cone_inputs
+  cone_network
   assimp::assimp
   apriltag::apriltag
   train_scene
@@ -381,14 +383,14 @@ if(BUILD_TESTING)
   ament_add_gtest(test_world_camera test/localization/test_camera.cpp)
   target_link_libraries(test_world_camera train_scene)
 
-  ament_add_gtest(test_train_scene test/train/test_cones.cpp test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
+  ament_add_gtest(test_train_scene test/train/test_cone_world.cpp test/train/test_cones.cpp test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
     test/train/test_camera_layer.cpp test/train/test_falcon_model.cpp test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
     test/train/test_orbit_playback.cpp
     test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_relaxation.cpp
     test/train/test_route_motion.cpp
     test/train/test_metric.cpp test/train/test_tv.cpp test/train/test_tv_cabinet.cpp)
   if(TARGET test_train_scene)
-    target_compile_definitions(test_train_scene PRIVATE CONE_MODEL_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/cones/cones.txt")
+    target_compile_definitions(test_train_scene PRIVATE CONE_MATCH_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/cones/match.txt" CONE_MODEL_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/cones/cones.txt")
     target_link_libraries(test_train_scene cone_network train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()
 
