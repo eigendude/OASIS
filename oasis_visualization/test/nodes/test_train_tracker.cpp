@@ -6,6 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "depth/metric.hpp"
 #include "train/messages.hpp"
 #include "train/metric.hpp"
 
@@ -106,9 +107,15 @@ protected:
     return false;
   }
 
+  bool metric{};
   void Start(bool promoted, bool missing = false)
   {
     rclcpp::NodeOptions options;
+    if (metric)
+    {
+      options.append_parameter_override("depth_transport", std::string("metric_qhd_v1"));
+      depth = node->create_publisher<Depth>("/oasis/hallway/qhd/image_depth_rect/metric_qhd_v1", 5);
+    }
     if (!promoted)
       options.append_parameter_override("optical_estimator", std::string("legacy"));
     if (promoted)
@@ -152,7 +159,18 @@ protected:
     image.header.stamp = info.header.stamp = pose.header.stamp = rclcpp::Time(now);
     camera->publish(pose);
     calibration->publish(info);
-    depth->publish(image);
+    if (metric)
+    {
+      auto packet = image;
+      packet.format = OASIS::DEPTH::FORMAT;
+      cv::Mat raster =
+          cv::imdecode(std::vector<uchar>(image.data.begin() + 12, image.data.end()), -1);
+      ASSERT_TRUE(
+          OASIS::DEPTH::Encoder().Encode({raster.data, 2 * raster.total()}, now, packet.data));
+      depth->publish(packet);
+    }
+    else
+      depth->publish(image);
     const auto expected = events + 1;
     ASSERT_TRUE(Spin([&] { return events >= expected; }));
   }
@@ -289,6 +307,37 @@ TEST_F(Production, StationLensFollowsOnlyTheExactT0Registration)
       ASSERT_TRUE(row >> field);
     ASSERT_TRUE(row >> field);
     EXPECT_EQ(field, "T0");
+  }
+}
+
+TEST_F(Production, IdenticalDepthObservationsAcrossTransports)
+{
+  std::optional<Estimate> baseline;
+  for (bool optimized : {false, true})
+  {
+    metric = optimized;
+    ASSERT_NO_FATAL_FAILURE(Start(true));
+    for (int t : {0, 40, 80, 120})
+      ASSERT_NO_FATAL_FAILURE(Feed(t));
+    Tick(330);
+    ASSERT_TRUE(Spin(
+        [&]
+        { return direct && current && rclcpp::Time(current->header.stamp).nanoseconds() == now; }));
+    ASSERT_EQ(direct->cameras, 8);
+    if (!baseline)
+      baseline = *direct;
+    else
+    {
+      EXPECT_EQ(direct->header, baseline->header);
+      EXPECT_EQ(direct->position_m, baseline->position_m);
+      EXPECT_EQ(direct->velocity_mps, baseline->velocity_mps);
+      EXPECT_EQ(direct->covariance, baseline->covariance);
+    }
+    executor.remove_node(tracker);
+    executor.remove_node(node);
+    tracker.reset();
+    current.reset();
+    direct.reset();
   }
 }
 

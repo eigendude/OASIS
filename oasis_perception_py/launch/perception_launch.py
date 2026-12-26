@@ -620,7 +620,14 @@ def generate_launch_description() -> LaunchDescription:
                 package="oasis_visualization",
                 plugin="oasis_visualization::TrainTracker",
                 name="train_tracker",
-                parameters=[registration],
+                parameters=[
+                    registration,
+                    {
+                        "depth_transport": os.environ.get(
+                            "OASIS_DEPTH_TRANSPORT", "metric_qhd_v1"
+                        )
+                    },
+                ],
             )
         )
 
@@ -692,6 +699,15 @@ def generate_launch_description() -> LaunchDescription:
             composable_nodes.append(hallway_encoder())
             if HOST_ID == "nas":
                 composable_nodes.append(world_camera("hallway"))
+                composable_nodes.append(
+                    ComposableNode(
+                        namespace="/oasis/hallway/qhd",
+                        package="oasis_visualization",
+                        plugin="oasis_visualization::MetricPublisher",
+                        name="metric_depth",
+                        extra_arguments=[{"use_intra_process_comms": True}],
+                    )
+                )
 
         PerceptionDescriptions.add_image_downscaler(
             composable_nodes,
