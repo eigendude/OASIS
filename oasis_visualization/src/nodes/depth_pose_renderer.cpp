@@ -318,17 +318,17 @@ private:
         const auto topic = m_hallway   ? "/oasis/hallway/optical_pose"
                            : m_station ? "/oasis/station/mount_pose"
                                        : "/oasis/desk/pose";
-        m_camera =
-            create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),
-                                        [this](Camera::ConstSharedPtr pose)
-                                        {
-                                          if (pose->header.frame_id != (m_hallway ? "world" : "J1"))
-                                            return;
-                                          std::lock_guard lock(m_mutex);
-                                          m_cameras.push_front(std::move(pose));
-                                          if (m_cameras.size() > OVERLAY_HISTORY)
-                                            m_cameras.pop_back();
-                                        });
+        m_camera = create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),
+                                               [this](Camera::ConstSharedPtr pose)
+                                               {
+                                                 if (pose->header.frame_id !=
+                                                     (m_hallway ? OASIS::TRAIN::BASE_FRAME : "J1"))
+                                                   return;
+                                                 std::lock_guard lock(m_mutex);
+                                                 m_cameras.push_front(std::move(pose));
+                                                 if (m_cameras.size() > OVERLAY_HISTORY)
+                                                   m_cameras.pop_back();
+                                               });
       }
       if (m_deskView)
       {
@@ -505,7 +505,8 @@ private:
       return {};
     }
     auto response = future.get();
-    if (response->header.stamp != header.stamp)
+    if (response->header.frame_id != OASIS::TRAIN::BASE_FRAME ||
+        response->header.stamp != header.stamp)
       return {};
     return response;
   }
@@ -517,7 +518,7 @@ private:
     if (exposure.frame_id != "kinect2_rgb_optical_frame")
       return {};
     auto world = exposure;
-    world.frame_id = "world";
+    world.frame_id = OASIS::TRAIN::BASE_FRAME;
     Camera::ConstSharedPtr camera;
     {
       std::lock_guard lock(m_mutex);

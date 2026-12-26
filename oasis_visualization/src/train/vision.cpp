@@ -474,13 +474,13 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bo
     if (pixels > .04)
     {
       const V center = m_scene.Pose(p.s) * V(.079, 0, .08);
-      const V lever = m_scene.world.rotation() * (center - camera.translation());
+      const V lever = center - camera.translation();
       cv::Vec<double, 6> jac;
       for (int j = 0; j < 6; j++)
       {
         V unit{};
         unit[j % 3] = 1;
-        const V step = m_scene.world.rotation().t() * (j < 3 ? unit : unit.cross(lever)) * .0001;
+        const V step = (j < 3 ? unit : unit.cross(lever)) * .0001;
         jac[j] = (lens.Pixel(center + step) - lens.Pixel(center - step)).dot(tangent) /
                  (.0002 * tangent.dot(tangent));
       }

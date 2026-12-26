@@ -8,7 +8,6 @@
 
 #include "optical_input.hpp"
 
-#include "ros/landmarks.hpp"
 #include "train/optical_trace.hpp"
 
 #include <algorithm>
@@ -257,16 +256,11 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
   job.waiting = "invalid-pose";
   job.poseNs = it->first;
   const auto& pose = it->second->pose;
-  // Station and Desk are localized in J1. Other poses are in WORLD.
+  // Station and Desk are localized in J1. Other poses use J1_base.
   lens.optical = Transform(pose).inv();
   lens.covariance = cv::Matx<double, 6, 6>(pose.covariance.data());
-  if (m_source == 1 || m_source == 16)
-  {
-    // The panel Jacobian uses WORLD axes about the camera centre
-    const auto axes = OASIS::LOCALIZATION::Axes(m_scene.world.rotation());
-    lens.covariance = axes * lens.covariance * axes.t();
-  }
-  else
+  // The two frames share axes and covariance at the camera centre
+  if (m_source != 1 && m_source != 16)
     lens.optical = lens.optical * m_scene.world;
   if (!cv::checkRange(lens.optical.matrix) || !cv::checkRange(lens.covariance))
     return false;

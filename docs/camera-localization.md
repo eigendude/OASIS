@@ -4,10 +4,18 @@ MegaPegasus owns the live landmark map in `/oasis/landmark_map`, inside
 `/oasis/perception_container_oceanplatform`. Its baseline is
 [`train.yml.gz`](../oasis_visualization/config/train.yml.gz), loaded through
 the installed `oasis_visualization` package. The track survey supplies J1 and
-its covariance. The train HUD retains the tag-0 frame named `world`. The
-camera topics below use `J1`, with the origin at rail joint 1, X towards J2,
-Y towards Station and Z up. The rear wheel contact can be displaced from J1
-even when the car is parked.
+its covariance. The Train HUD, track survey and scene use `J1_base`.
+X points towards J2, Y towards Station and Z up. J1 is the midpoint
+between the rail tops at the joint between the two protruding bricks in
+the Station close-up. In `J1_base` it is at (0, 0, 0.0096) m, one brick
+above the base. The `J1` frame on camera and map topics has the same axes
+and its origin at that contact. The tabletop stays 19.2 mm below the contact.
+The rear wheel may be away from J1 even when the car is parked.
+
+The `/oasis/world/` namespace stays the same. Tag 0 is an ordinary fixed
+print. Its measured rotation describes the paper only. Moving or losing
+it cannot redefine the axes. Station uses its direct print-to-rail survey,
+so the other cameras need no view of the joint.
 
 ## Map topics
 
@@ -197,15 +205,18 @@ nor a bound on rail error.
 Desk joins native `hd/apriltags` and `hd/camera_info` in
 `desk_camera_optical_frame` by exact stamp. It undistorts the corners with
 the 1080p five-coefficient plumb-bob calibration and fits the mapped prints
-on every frame. The Uplift desk has four presets plus continuous travel.
+on every frame. When corner RANSAC leaves only a minority or an even
+split of complete prints, a pair spanning at least 240 px can seed one
+refinement. All prints are then checked again. A strict majority must
+support the result within 3 px at every corner. The Uplift desk has four presets plus continuous travel.
 There is no stored pose for a preset. Tilt is visual only. The pose
 covariance excludes unresolved webcam lens and presentation-time errors.
 
 A missing pose produces no sample. Twist needs three accepted exposures over
 at least 100 ms and fits up to 400 ms of history. A gap above 250 ms resets
 the fit. The velocity variance approximates independent per-exposure errors.
-The older `optical_pose` topics remain available to the train HUD and observer
-in their original survey convention.
+The `optical_pose` topics for Hallway and Falcon use `J1_base`. The
+tracker rejects poses from the retired `world` frame.
 
 ## Downward tilt
 
