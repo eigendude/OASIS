@@ -28,6 +28,7 @@ def install_test_stubs() -> None:
     _install_geometry_msgs_stub()
     _install_sensor_msgs_stub()
     _install_std_msgs_stub()
+    _install_std_srvs_stub()
     _install_oasis_msgs_stub()
     _install_launch_stub()
     _install_launch_ros_stub()
@@ -80,8 +81,8 @@ class _Float32:
 
 
 class _String:
-    def __init__(self) -> None:
-        self.data: str = ""
+    def __init__(self, data: str = "") -> None:
+        self.data: str = data
 
 
 class _Message:
@@ -762,6 +763,7 @@ class _QoSReliabilityPolicy:
 
 class _QoSHistoryPolicy:
     KEEP_LAST: int = 1
+    KEEP_ALL: int = 2
 
 
 class _QoSDurabilityPolicy:
@@ -911,6 +913,17 @@ def _install_std_msgs_stub() -> None:
     _register_module("std_msgs.msg", std_msgs_msg_module)
 
 
+def _install_std_srvs_stub() -> None:
+    if _module_exists("std_srvs.srv"):
+        return
+    package: ModuleType = _make_package("std_srvs")
+    services: ModuleType = ModuleType("std_srvs.srv")
+    _set_module_attr(services, "SetBool", _ServiceType)
+    _set_module_attr(package, "srv", services)
+    _register_module("std_srvs", package)
+    _register_module("std_srvs.srv", services)
+
+
 def _install_oasis_msgs_stub() -> None:
     if (
         _module_exists("oasis_msgs")
@@ -940,6 +953,7 @@ def _install_oasis_msgs_stub() -> None:
     _set_module_attr(oasis_msgs_msg_module, "AnalogButton", _AnalogButton)
     _set_module_attr(oasis_msgs_msg_module, "AnalogStick", _AnalogStick)
     _set_module_attr(oasis_msgs_msg_module, "ConductorState", _ConductorState)
+    _set_module_attr(oasis_msgs_msg_module, "RGB", _Message)
     _set_module_attr(oasis_msgs_msg_module, "RailUncertainty", _RailUncertainty)
     _set_module_attr(oasis_msgs_msg_module, "DigitalButton", _DigitalButton)
     _set_module_attr(oasis_msgs_msg_module, "DigitalWriteCommand", _DigitalWriteCommand)
@@ -976,6 +990,7 @@ def _install_oasis_msgs_stub() -> None:
     _set_module_attr(oasis_msgs_srv_module, "SetAnalogMode", _SetAnalogMode)
     _set_module_attr(oasis_msgs_srv_module, "SetDigitalMode", _SetDigitalMode)
     _set_module_attr(oasis_msgs_srv_module, "SetEffect", _SetEffect)
+    _set_module_attr(oasis_msgs_srv_module, "SetRGB", _ServiceType)
     _set_module_attr(oasis_msgs_srv_module, "SetSamplingInterval", _SetSamplingInterval)
     _set_module_attr(oasis_msgs_srv_module, "UPSCommand", _UPSCommand)
     _set_module_attr(oasis_msgs_srv_module, "WoLCommand", _WoLCommand)

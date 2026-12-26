@@ -31,7 +31,9 @@ import rclpy.node
 import rclpy.publisher
 import rclpy.qos
 import rclpy.service
+import rclpy.subscription
 from builtin_interfaces.msg import Time as TimeMsg
+from std_msgs.msg import String
 
 from oasis_home.nodes.router_wifi_reporter import RouterWifiReporter
 from oasis_home.utils.smarthome_config import SmarthomeConfig
@@ -138,6 +140,10 @@ class HassMqttBridgeNode(rclpy.node.Node):
         # MQTT topics
         self.mqtt.subscribe(f"{MQTT_PREFIX}/light/+/+")
 
+        self._lego_light: rclpy.subscription.Subscription[String] = (
+            self.create_subscription(String, "lego_light", self._on_lego_light, 10)
+        )
+
         # Start the network loop in a background thread
         self.mqtt.loop_start()
 
@@ -222,6 +228,13 @@ class HassMqttBridgeNode(rclpy.node.Node):
         self.mqtt.publish(topic, payload)
 
         return response
+
+    def _on_lego_light(self, msg: String) -> None:
+        """Ask for task lighting only on a known, active RGB lamp."""
+        light_id: str = msg.data
+        if not self._activated_lights.get(light_id, False):
+            return
+        self.mqtt.publish(f"{CMD_PREFIX}/lego/{light_id}/set", "ON")
 
     def _on_set_rgb(
         self, request: SetRGBSrv.Request, response: SetRGBSrv.Response
