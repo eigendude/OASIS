@@ -49,9 +49,10 @@ TEST(FalconModel, InstalledShipUsesTheTurretAxisAndTheOriginalHeight)
   EXPECT_EQ(R * V(0, 0, 1), V(0, 0, 1));
 
   const cv::Affine3d optical(V(.87, -.54, .73), V(2.8, -.34, .43));
-  const FalconView ship(model, optical, Lens{Scene(SurveyPath()).falconK});
-  EXPECT_LT(cv::norm(ship.inT0 * a - ship.guide.apex), 1e-12);
-  EXPECT_EQ(ship.guide.apex, optical.translation());
+  const CameraGuide guide({1920, 1080}, Scene(SurveyPath()).falconK);
+  const FalconView ship(model, optical, guide);
+  EXPECT_LT(cv::norm(ship.inT0 * a - ship.optical.translation()), 1e-12);
+  EXPECT_EQ(ship.optical.matrix, optical.matrix);
   EXPECT_LT(cv::norm(ship.inT0.rotation() * V(0, 0, 1) - optical.rotation() * V(0, 0, 1)), 1e-12);
   // The front round tiles of the two actual mandibles straddle the ray
   for (int side : {-1, 1})
@@ -71,12 +72,17 @@ TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
   const Lens physical{scene.falconK};
   const FalconModel model(FalconPath());
   const cv::Affine3d pose(V(.27, -.11, .45), V(.84, .94, .6));
-  const FalconView ship(model, pose, physical);
+  CameraGuide guide({1920, 1080}, physical.k);
+  ASSERT_TRUE(guide.SetDistortion(Equidistant(.02797883, 1.20940341, -1.27338848, .34684039)));
+  const FalconView ship(model, pose, guide);
+  const int right = CameraGuide::COLS - 1, bottom = CameraGuide::ROWS - 1;
+  const V corners[]{guide.Point(0, 0), guide.Point(right, 0), guide.Point(right, bottom),
+                    guide.Point(0, bottom)};
   for (size_t i = 0; i < 4; ++i)
   {
-    const auto p = pose.inv() * ship.guide.window[i];
+    const auto p = corners[i];
     const auto uv = physical.Project(p);
-    EXPECT_NEAR(p[2], .5, 1e-10);
+    EXPECT_LT(p[2], .5);
     EXPECT_NEAR(uv.x, i == 1 || i == 2 ? 1919 : 0, 1e-6);
     EXPECT_NEAR(uv.y, i >= 2 ? 1079 : 0, 1e-6);
   }
@@ -88,9 +94,9 @@ TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
     const cv::Size size(1920, 1080);
     Pixels pixels(size.area());
     ship.DrawGuide(size, eye, lens, pixels);
-    for (const auto& corner : ship.guide.window)
+    for (const auto& corner : corners)
     {
-      const cv::Point p = lens.Project(eye * corner);
+      const cv::Point p = lens.Project(eye * (pose * corner));
       const auto pixel = pixels[p.y * size.width + p.x];
       EXPECT_GT(Color(pixel)[2], 75);
       EXPECT_EQ(Depth(pixel), 0);
@@ -98,18 +104,54 @@ TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
   }
 }
 
+TEST(CameraGuide, NativeProjectionChangesDepthWithoutMovingRectifiedRays)
+{
+  CameraGuide guide(SIZE, VIEW.k);
+  const int x = CameraGuide::COLS / 2, y = CameraGuide::ROWS / 2;
+  const auto corner = guide.Point(0, 0);
+  EXPECT_DOUBLE_EQ(corner[2], .5);
+  // Even with zero polynomial coefficients the fisheye maps r to atan(r)
+  ASSERT_TRUE(guide.SetDistortion(Equidistant{}));
+  const double r = std::hypot(.8, .45);
+  EXPECT_NEAR(guide.Point(0, 0)[2], .5 * std::atan(r) / r, 1e-12);
+  EXPECT_LT(guide.Point(0, 0)[2], guide.Point(x, 0)[2]);
+  EXPECT_LT(guide.Point(x, 0)[2], guide.Point(x, y)[2]);
+  EXPECT_EQ(guide.Point(x, y), V(0, 0, .5));
+  EXPECT_LT(cv::norm(corner.cross(guide.Point(0, 0))), 1e-12);
+  // A tangential correction contributes its component along the ray
+  ASSERT_TRUE(guide.SetDistortion(PlumbBob(.1, 0., 0., .02, 0.)));
+  EXPECT_NEAR(guide.Point(0, y)[2], .5 * (1. + .1 * .8 * .8 - 3 * .02 * .8), 1e-12);
+  const auto valid = guide.Point(0, 0);
+  EXPECT_FALSE(guide.SetDistortion(PlumbBob(-2., 0., 0., 0., 0.)));
+  EXPECT_EQ(guide.Point(0, 0), valid);
+}
+
+TEST(CameraGuide, CurvedCapOccludesAgainstTheActualSurface)
+{
+  CameraGuide guide(SIZE, VIEW.k);
+  ASSERT_TRUE(guide.SetDistortion(Equidistant{}));
+  const cv::Affine3d front(V(0, CV_PI, 0), V(0, 0, 1.5));
+  Pixels pixels(SIZE.area(), Surface(1.f / 1.025f));
+  guide.Draw(SIZE, front, VIEW, pixels, {48, 179, 255});
+  // The centre is 1 m away. Both corners and most of the rim lie behind
+  // the same occluder despite sharing the original pinhole bearings.
+  EXPECT_EQ(Color(pixels[190 * SIZE.width + 320]), V(6, 14, 18));
+  EXPECT_EQ(pixels[190 * SIZE.width + 440], Surface(1.f / 1.025f));
+}
+
 TEST(CameraGuide, BlendsOnlyOnceAndLeavesDepthAndSurfaceIntact)
 {
-  const CameraGuide guide(cv::Affine3d(cv::Matx33d::eye(), V(0, 0, 1)), SIZE, VIEW);
+  const CameraGuide guide(SIZE, VIEW.k);
+  const cv::Affine3d camera(cv::Matx33d::eye(), V(0, 0, 1));
   Pixels pixels(SIZE.area(), Surface(.4f));
-  guide.Draw(SIZE, {}, VIEW, pixels, {48, 179, 255});
+  guide.Draw(SIZE, camera, VIEW, pixels, {48, 179, 255});
   for (const auto p : pixels)
     ASSERT_EQ(p >> 24, Surface(.4f) >> 24);
   // The ray meets both the left side and the end face
   const auto p = Color(pixels[175 * SIZE.width + 266]);
   EXPECT_EQ(p, V(6, 14, 18));
   std::ranges::fill(pixels, Surface(2.f));
-  guide.Draw(SIZE, {}, VIEW, pixels, {48, 179, 255});
+  guide.Draw(SIZE, camera, VIEW, pixels, {48, 179, 255});
   EXPECT_TRUE(std::ranges::all_of(pixels, [](uint64_t p) { return p == Surface(2.f); }));
 }
 
@@ -117,9 +159,11 @@ TEST(CameraGuide, ClipsFacesAndRaysAcrossTheNearPlaneAndImageEdge)
 {
   auto draw = [](V center)
   {
-    const CameraGuide guide(cv::Affine3d(cv::Matx33d::eye(), center), SIZE, VIEW);
+    CameraGuide guide(SIZE, VIEW.k);
+    guide.SetDistortion(Equidistant{});
+    const cv::Affine3d camera(cv::Matx33d::eye(), center);
     Pixels pixels(SIZE.area());
-    guide.Draw(SIZE, {}, VIEW, pixels, {48, 179, 255});
+    guide.Draw(SIZE, camera, VIEW, pixels, {48, 179, 255});
     return pixels;
   };
   for (const auto& center : {V(.22, 0, -.10), V(.86, 0, 1.)})
@@ -155,7 +199,9 @@ TEST(FalconModel, RegisteredReturnsAndPaintCanEachHideBothLayers)
 {
   const FalconModel model(FalconPath());
   const cv::Affine3d pose(V(0, .6, 0), V(0, 0, 1.2));
-  const FalconView ship(model, pose, Lens{Scene(SurveyPath()).falconK});
+  CameraGuide guide({1920, 1080}, Scene(SurveyPath()).falconK);
+  guide.SetDistortion(Equidistant{});
+  const FalconView ship(model, pose, guide);
   HudDepth paint(SIZE);
   cv::Mat depth = cv::Mat::zeros(SIZE, CV_16U);
   auto draw = [&]()

@@ -393,7 +393,7 @@ void HallwayOrbit::Render(cv::Mat& image,
   if (falcon)
     falcon->hull.Draw(image.size(), view * falcon->inT0, lens, m_nearest);
   if (kinect)
-    kinect->Draw(image.size(), view, lens, m_lens, m_nearest);
+    kinect->Draw(image.size(), view, lens, m_nearest);
   if (falcon)
     falcon->DrawGuide(image.size(), view, lens, m_nearest);
 

@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include "rails.hpp"
+#include "camera_guide.hpp"
 
-#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -24,24 +23,21 @@ class Kinect
 public:
   // Use the registered RGB center and bearing, with optional measured
   // depression in radians. Fall back to the registered pitch if absent.
-  Kinect(const cv::Affine3d& fromT0, std::optional<double> downward = {});
+  Kinect(const cv::Affine3d& fromT0, const CameraGuide& rgb, std::optional<double> downward = {});
 
   const cv::Affine3d& Head() const { return m_head; }
   const cv::Affine3d& Stand() const { return m_stand; }
   cv::Vec3d Infrared() const;
-
-  // Four RGB image corners at 0.50 m optical Z, clockwise from top left
-  std::array<cv::Vec3d, 4> Window(cv::Size size, const Lens& rgb) const;
 
   // Draw into the orbit's packed inverse-depth / surface / BGR buffer.
   // Source and destination use different focal lengths on the turn.
   void Draw(cv::Size size,
             const cv::Affine3d& view,
             const Lens& lens,
-            const Lens& rgb,
             std::span<uint64_t> orbit) const;
 
 private:
+  const CameraGuide& m_rgb;
   cv::Affine3d m_head;
   cv::Affine3d m_stand;
 };

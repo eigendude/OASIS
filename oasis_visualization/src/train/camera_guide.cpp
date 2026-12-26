@@ -10,6 +10,8 @@
 
 #include "raster.hpp"
 
+#include <opencv2/calib3d.hpp>
+
 namespace OASIS::TRAIN
 {
 namespace
@@ -25,29 +27,92 @@ void Tint(uint64_t& pixel, double alpha, const V& color)
 
 } // namespace
 
-CameraGuide::CameraGuide(const cv::Affine3d& opticalInT0, cv::Size grid, const Lens& physical)
-  : apex(opticalInT0.translation())
+CameraGuide::CameraGuide(cv::Size grid, const cv::Matx33d& rectified)
+  : m_grid(grid), m_rectified(rectified)
 {
-  // Half a metre of optical depth illustrates angular coverage
-  constexpr double distance = .50;
-  const auto rays = physical.k.inv();
-  for (size_t i = 0; i < window.size(); ++i)
-  {
-    const V pixel(i == 1 || i == 2 ? grid.width - 1 : 0, i >= 2 ? grid.height - 1 : 0, 1);
-    window[i] = opticalInT0 * (rays * pixel * distance);
-  }
+  // Rectified pinhole until the first native CameraInfo arrives
+  SetDistortion(PlumbBob{});
 }
 
-std::array<cv::Vec3f, 5> CameraGuide::Project(const cv::Affine3d& view, const Lens& lens) const
+bool CameraGuide::SetDistortion(const GuideDistortion& distortion)
 {
-  std::array<cv::Vec3f, 5> p;
-  for (size_t i = 0; i < p.size(); ++i)
-    p[i] = lens.k * (view * (i == 4 ? apex : window[i]));
-  return p;
+  if (m_distortion == distortion)
+    return true;
+
+  // Interpolate pixel centres on either side of the principal point.
+  // Keep every sample on its rectified ray, including the four corners.
+  auto offset = [](int i, int count, double centre, int pixels)
+  {
+    const int mid = count / 2;
+    return (i - mid) * (i < mid ? centre : pixels - 1 - centre) / mid;
+  };
+  std::vector<cv::Point2d> rays;
+  rays.reserve(m_points.size());
+  for (int row = 0; row < ROWS; ++row)
+    for (int col = 0; col < COLS; ++col)
+      rays.emplace_back(offset(col, COLS, m_rectified(0, 2), m_grid.width) / m_rectified(0, 0),
+                        offset(row, ROWS, m_rectified(1, 2), m_grid.height) / m_rectified(1, 1));
+
+  // Evaluate the native mapping in unit focal lengths. Raw pixels and the
+  // rectified image have different focal lengths, particularly on Falcon.
+  std::vector<cv::Point2d> mapped;
+  if (const auto* fish = std::get_if<Equidistant>(&distortion))
+    cv::fisheye::distortPoints(rays, mapped, cv::Matx33d::eye(), *fish);
+  else
+  {
+    const Lens native{cv::Matx33d::eye(), std::get<PlumbBob>(distortion)};
+    mapped.reserve(rays.size());
+    for (const auto& p : rays)
+      mapped.push_back(native.Project({p.x, p.y, 1.}));
+  }
+
+  // A lens map specifies angle, not distance. Choose the Z whose transverse
+  // coordinates best fit the native projection while preserving direction.
+  // This is radial magnification, with a unit limit at the optical axis.
+  decltype(m_points) points;
+  double farthest = 0.;
+  for (size_t i = 0; i < rays.size(); ++i)
+  {
+    const auto& p = rays[i];
+    const double rr = p.dot(p);
+    const double scale = rr > 0 ? p.dot(mapped[i]) / rr : 1.;
+    const double z = RANGE * scale;
+    if (!(z > 0.) || !std::isfinite(z))
+      return false;
+    points[i] = V(p.x, p.y, 1.) * z;
+    farthest = std::max(farthest, z);
+  }
+  m_points = points;
+  m_distortion = distortion;
+  m_bounds = {};
+  int i = 0;
+  for (int row : {0, ROWS - 1})
+    for (int col : {0, COLS - 1})
+    {
+      const auto& p = Point(col, row);
+      m_bounds[i++] = p * (farthest / p[2]);
+    }
+  return true;
+}
+
+double CameraGuide::NearestZ(const cv::Affine3d& camera) const
+{
+  double z = camera.translation()[2];
+  for (const auto& p : m_points)
+    z = std::min(z, (camera * p)[2]);
+  return z;
+}
+
+cv::Rect CameraGuide::Bounds(cv::Size size, const cv::Affine3d& camera, const Lens& lens) const
+{
+  std::array<cv::Vec3f, 5> box;
+  for (size_t i = 0; i < box.size(); ++i)
+    box[i] = lens.k * (camera * m_bounds[i]);
+  return ProjectedBounds(size, box);
 }
 
 void CameraGuide::Draw(cv::Size size,
-                       const cv::Affine3d& view,
+                       const cv::Affine3d& camera,
                        const Lens& lens,
                        std::span<uint64_t> pixels,
                        const V& bgr,
@@ -55,30 +120,54 @@ void CameraGuide::Draw(cv::Size size,
 {
   if (visibility <= 0.)
     return;
-  auto p = Project(view, lens);
-  const auto bounds = ProjectedBounds(size, p);
+  const auto bounds = Bounds(size, camera, lens);
   if (bounds.empty())
     return;
-  for (auto& q : p)
-  {
-    q[0] -= bounds.x * q[2];
-    q[1] -= bounds.y * q[2];
-  }
+  auto k = lens.k;
+  k(0, 2) -= bounds.x;
+  k(1, 2) -= bounds.y;
+  const auto rotation = k * camera.rotation();
+  const auto apex = k * camera.translation();
+  std::array<cv::Vec3f, ROWS * COLS> p;
+  for (size_t i = 0; i < p.size(); ++i)
+    p[i] = rotation * m_points[i] + apex;
+
   // Only the nearest face tints a pixel, even at grazing angles
   cv::Mat faces = cv::Mat::zeros(bounds.size(), CV_32F);
-  auto fill = [&](std::span<const cv::Vec3f> face)
+  auto fill = [&](cv::Vec3f a, cv::Vec3f b, cv::Vec3f c)
   {
-    cv::Vec3f projected[5];
-    const int count = ClipNear(face, projected);
+    const cv::Vec3f triangle[]{a, b, c};
+    cv::Vec3f projected[4];
+    const int count = ClipNear(triangle, projected);
     if (count >= 3)
       RasterFace(faces, projected, count);
   };
-  fill(std::span(p).first<4>());
-  for (int i = 0; i < 4; ++i)
+  for (int row = 0; row < ROWS - 1; ++row)
+    for (int col = 0; col < COLS - 1; ++col)
+    {
+      const int i = row * COLS + col;
+      fill(p[i], p[i + 1], p[i + COLS]);
+      fill(p[i + 1], p[i + COLS + 1], p[i + COLS]);
+    }
+
+  // Close each planar side against the exact same rim as the cap.
+  // Stroke only the perimeter and the four original corner rays.
+  auto rim = [&](auto segment)
   {
-    const cv::Vec3f side[]{p[i], p[(i + 1) % 4], p[4]};
-    fill(side);
-  }
+    for (int row : {0, ROWS - 1})
+      for (int col = 0; col < COLS - 1; ++col)
+      {
+        const int i = row * COLS + col;
+        segment(p[i], p[i + 1]);
+      }
+    for (int col : {0, COLS - 1})
+      for (int row = 0; row < ROWS - 1; ++row)
+      {
+        const int i = row * COLS + col;
+        segment(p[i], p[i + COLS]);
+      }
+  };
+  rim([&](auto a, auto b) { fill(a, b, apex); });
   auto pixel = [&](int x, int y) -> uint64_t&
   { return pixels[(bounds.y + y) * size.width + bounds.x + x]; };
   // Low fill opacity keeps room detail legible through the volume
@@ -130,11 +219,10 @@ void CameraGuide::Draw(cv::Size size,
       }
     }
   };
-  for (int i = 0; i < 4; ++i)
-  {
-    edge(p[i], p[4], .64);
-    edge(p[i], p[(i + 1) % 4], .92);
-  }
+  for (int row : {0, ROWS - 1})
+    for (int col : {0, COLS - 1})
+      edge(p[row * COLS + col], apex, .64);
+  rim([&](auto a, auto b) { edge(a, b, .92); });
 }
 
 } // namespace OASIS::TRAIN

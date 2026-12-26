@@ -12,28 +12,50 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <variant>
 
 namespace OASIS::TRAIN
 {
-// Physical camera coverage in T0 metres, independent of the viewing lens
+// Native normalized lens models, independent of the rectified HUD grid
+using PlumbBob = cv::Vec<double, 5>;
+using Equidistant = cv::Vec4d;
+using GuideDistortion = std::variant<PlumbBob, Equidistant>;
+
+// Cached coverage in physical camera coordinates (metres right, down,
+// forward). Supply destination optical from physical optical at draw time.
 class CameraGuide
 {
 public:
-  CameraGuide(const cv::Affine3d& opticalInT0, cv::Size grid, const Lens& physical);
+  // Sample each half of the HD grid in approximately 60 pixel steps.
+  // Include the principal point even for an off-centre calibration.
+  static constexpr int COLS = 33;
+  static constexpr int ROWS = 19;
+  static constexpr double RANGE = .50;
 
-  cv::Vec3d apex; // Physical optical center
-  std::array<cv::Vec3d, 4> window; // Clockwise from top left at 0.50 m Z
+  CameraGuide(cv::Size grid, const cv::Matx33d& rectified);
 
-  // Homogeneous destination pixels, four corners followed by the apex
-  std::array<cv::Vec3f, 5> Project(const cv::Affine3d& view, const Lens& lens) const;
+  // Rebuild only for a changed calibration. Reject unusable projections.
+  bool SetDistortion(const GuideDistortion& distortion);
+  const cv::Vec3d& Point(int col, int row) const { return m_points[row * COLS + col]; }
+  double NearestZ(const cv::Affine3d& camera) const;
+  cv::Rect Bounds(cv::Size size, const cv::Affine3d& camera, const Lens& lens) const;
 
   // Tint visible pixels without changing inverse depth or surface flags
   void Draw(cv::Size size,
-            const cv::Affine3d& view,
+            const cv::Affine3d& camera,
             const Lens& lens,
             std::span<uint64_t> pixels,
             const cv::Vec3d& bgr,
             double opacity = 1.) const;
+
+private:
+  cv::Size m_grid;
+  cv::Matx33d m_rectified;
+  std::optional<GuideDistortion> m_distortion;
+  std::array<cv::Vec3d, ROWS * COLS> m_points;
+  // Cone enclosing the curved cap, with its base at maximum optical Z
+  std::array<cv::Vec3d, 5> m_bounds;
 };
 } // namespace OASIS::TRAIN
