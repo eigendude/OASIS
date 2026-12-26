@@ -20,9 +20,11 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
 from threading import Thread
@@ -31,7 +33,7 @@ from typing import Any
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import MAX_SECONDS
-from oasis_drivers.cli.record_microphone import record
+from oasis_control.train.failures import Cleanup
 
 
 Row = dict[str, Any]
@@ -53,19 +55,32 @@ def capture_directory(root: Path) -> Path:
     return directory
 
 
-def send(root: Path, request: Row) -> Row:
-    with tempfile.TemporaryDirectory(dir=capture_directory(root)) as tmp, socket.socket(
-        socket.AF_UNIX, socket.SOCK_DGRAM
-    ) as s:
-        s.bind(tmp + "/r")
+def send(
+    root: Path, request: Row, wait: Callable[[socket.socket], None] | None = None
+) -> Row:
+    with ExitStack() as stack, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        if sys.platform == "linux":
+            # Linux autobind gives every exchange an independent reply address
+            s.bind("")
+        else:
+            tmp: str = stack.enter_context(
+                tempfile.TemporaryDirectory(dir=capture_directory(root))
+            )
+            s.bind(tmp + "/r")
         s.settimeout(1)
+        s.connect(str(root / "control.sock"))
         request["sent"] = time.monotonic()
-        s.sendto(
-            json.dumps(request, allow_nan=False).encode(), str(root / "control.sock")
-        )
+        # Local bound only. Never rely on a remote echo of the client clock
+        packet: bytes = json.dumps(request, allow_nan=False).encode()
+        run_ns: int = time.time_ns() if request.get("action") == "run" else 0
+        s.send(packet)
+        if wait is not None:
+            wait(s)
         result: Row = json.loads(s.recv(65536))
         if result.get("error"):
             raise RuntimeError(result["error"])
+        if run_ns:
+            result["client_run_ns"] = run_ns
         return result
 
 
@@ -110,6 +125,8 @@ def capture(
     decide: Callable[[Row, int], Row] | None = None,
     attend: Callable[[], None] | None = None,
 ) -> None:
+    from oasis_drivers.cli.record_microphone import record
+
     duration: int = math.ceil(
         msg["plan"]["seconds"] if msg["action"] == "run" else msg["seconds"]
     )
@@ -119,7 +136,7 @@ def capture(
         if decide is None:
             raise ValueError("Event route requires a local decision client")
         msg["mode"] = "event"
-    sid: int = time.time_ns()
+    sid: int = msg.get("session", time.time_ns())
     msg.update(session=sid)
     path: Path = capture_directory(root) / str(sid)
     owner: Path = root / str(sid)
@@ -141,8 +158,8 @@ def capture(
     def mic() -> None:
         try:
             record(path, duration + 40, block)
-        except Exception as exc:
-            failures.append(str(exc))
+        except BaseException as exc:
+            failures.append(repr(exc))
 
     worker: Thread = Thread(target=mic, daemon=True)
 
@@ -178,9 +195,9 @@ def capture(
             stdout=output,
             stderr=subprocess.STDOUT,
         )
-        tx.close()
-        worker.start()
         try:
+            tx.close()
+            worker.start()
             start: float = time.monotonic()
             earliest: float = start + msg["pre_roll_s"]
             end: float = start + 30
@@ -235,39 +252,71 @@ def capture(
                 state = send(
                     root, {**extra, "action": "renew", "session": sid, "reader": stamp}
                 )
+            if not state.get("zero_ns") or state.get("reason") not in (
+                "completed",
+                "observed",
+            ):
+                raise RuntimeError(
+                    f"Incomplete sequence or unverified withdrawal: {state.get('reason')}"
+                )
         finally:
-            try:
-                if started and not done:
-                    event(
-                        {
-                            "stop": send(root, {"action": "stop", "failed": True}),
-                            "native_ns": native,
-                            "audio_ns": audio,
-                        }
+            cleanup: Cleanup = Cleanup()
+            if started and not done:
+                with cleanup.attempt("withdrawal"):
+                    result: Row = send(
+                        root, {"action": "stop", "failed": True, "session": sid}
                     )
+                    event({"stop": result, "native_ns": native, "audio_ns": audio})
+                with cleanup.attempt("withdrawal evidence"):
                     time.sleep(1.2)
-                    event({"after": send(root, {"action": "status"})})
-            finally:
-                stop.set()
+                    after: Row = send(root, {"action": "status"})
+                    event({"after": after})
+                    if (
+                        after.get("session") != sid
+                        or after.get("pending")
+                        or not after.get("zero_ns")
+                    ):
+                        raise RuntimeError("Withdrawal unverified")
+            stop.set()
+            with cleanup.attempt("native end"):
                 if raw.exists():
                     (raw / "end").touch()
-                worker.join(6)
-                try:
-                    code: int = proc.wait(timeout=8)
-                except subprocess.TimeoutExpired:
+            with cleanup.attempt("microphone drain"):
+                if worker.ident is not None:
+                    worker.join(6)
+            with cleanup.attempt("reader drain"):
+                proc.wait(timeout=8)
+            if proc.returncode is None:
+                with cleanup.attempt("reader termination"):
                     proc.terminate()
-                    code = proc.wait(timeout=5)
+                    proc.wait(timeout=5)
+            if proc.returncode is None:
+                with cleanup.attempt("reader kill"):
+                    proc.kill()
+                    proc.wait(timeout=1)
+            with cleanup.attempt("recording integrity"):
+                if proc.returncode != 0 or worker.is_alive() or failures:
+                    raise RuntimeError(
+                        f"Incomplete recording: reader exit {proc.returncode}, "
+                        f"audio {failures}, closed {not worker.is_alive()}"
+                    )
+            with cleanup.attempt("closure log"):
                 event(
                     {
-                        "reader_exit": code,
+                        "failure": (
+                            repr(cleanup.original)
+                            if cleanup.original is not None
+                            else None
+                        ),
+                        "cleanup": [
+                            [label, repr(exc)] for label, exc in cleanup.errors
+                        ],
+                        "reader_exit": proc.returncode,
                         "audio_error": failures,
                         "closed": not worker.is_alive(),
                     }
                 )
-                if code or worker.is_alive() or failures:
-                    raise RuntimeError("Incomplete recording")
-    if not state.get("zero_ns") or state.get("reason") not in ("completed", "observed"):
-        raise RuntimeError("Incomplete sequence or unverified withdrawal")
+            cleanup.finish()
 
 
 def main() -> None:

@@ -14,24 +14,30 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import select
 import shutil
 import signal
+import socket
 import sys
 import tempfile
 import time
+from collections import deque
 from pathlib import Path
 
 from oasis_control.cli.station_electrical import capture
 from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
+from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import ZERO
+from oasis_control.train.failures import Cleanup
 from oasis_control.train.operation import Operation
 from oasis_control.train.operation import Point
 from oasis_control.train.operation import check_files
 from oasis_control.train.operation import rest
+from oasis_control.train.operation import window
 from oasis_control.train.vision import live
 from oasis_control.train.vision import supported
 
@@ -42,14 +48,35 @@ class Attendance:
     def __init__(self, fd: int) -> None:
         self.fd: int = fd
         self.buffer: bytes = b""
+        # Match the sender's bounded tail by stamp. Keep Station monotonic
+        # seconds separate from both hosts' Unix nanoseconds.
+        self.receipts: deque[tuple[int, float, int]] = deque(maxlen=32)
+        self.checked: float = 0
         self.stamp: int = 0
         self.received: float = 0
         self.start: float = time.monotonic()
+
+    def wait(self, reply: socket.socket) -> None:
+        """Consume genuine pulses while the one owner request is outstanding."""
+        # Bound the whole reply wait even when the console keeps writing
+        deadline: float = time.monotonic() + 1
+        while True:
+            now: float = time.monotonic()
+            if now >= deadline:
+                raise TimeoutError("Owner reply timeout")
+            remaining: float = min(deadline, self.received + 0.2) - now
+            readers: list[int | socket.socket] = [self.fd, reply]
+            ready, _, _ = select.select(readers, [], [], max(0, remaining))
+            if self.fd in ready or reply not in ready:
+                self.check()
+            if reply in ready:
+                return
 
     def check(self) -> None:
         # Match the attended console's 200 ms gap and 50 ms skew allowance.
         # Check the last pulse even when the producer stalls with stdin open.
         now: float = time.monotonic()
+        self.checked = now
         if self.received and not 0 <= now - self.received < 0.2:
             raise RuntimeError("Attendance gap")
         for _ in range(8):
@@ -64,13 +91,12 @@ class Attendance:
             while b"\n" in self.buffer:
                 line, self.buffer = self.buffer.split(b"\n", 1)
                 value: int = int(line)
-                if (
-                    value <= self.stamp
-                    or not -50_000_000 < time.time_ns() - value < 200_000_000
-                ):
+                wall: int = time.time_ns()
+                if value <= self.stamp or not -50_000_000 < wall - value < 200_000_000:
                     raise RuntimeError("Stale attendance")
                 self.stamp = value
                 self.received = now
+                self.receipts.append((value, now, wall))
         if (
             not self.stamp
             or now - self.received >= 0.2
@@ -91,7 +117,7 @@ def prepare(root: Path, key: str) -> Row:
     index: Path = Path(os.environ["OASIS_TRAIN_ROUTES"])
     if index.is_symlink() or index.stat().st_mode & 0o222:
         raise ValueError("Expected read-only route manifest")
-    if (root / "operation.pending").exists():
+    if os.path.lexists(root / "operation.pending"):
         raise RuntimeError("Review previous operation and archive before another start")
     digest: str = json.loads(index.read_bytes()).get(key, "")
     if not digest:
@@ -106,66 +132,116 @@ def prepare(root: Path, key: str) -> Row:
         or plan["digest"] != digest
         or r["operation"] != key
         or plan["issues"]
+        or s.get("sources_ready") is not True
         or not live(s, time.time_ns())
         or not supported(s["view"]["ns"], time.time_ns(), r["policy"])
         or s["view"].get("rear_m") is None
     ):
-        raise RuntimeError(f"Unavailable owner, route or origin {plan['issues']}")
+        raise RuntimeError(
+            f"Unavailable owner, route or origin {plan['issues']}, "
+            f"version={s.get('operation_version')}, "
+            f"digest_match={plan['digest'] == digest}, key={r['operation']}, "
+            f"sources={s.get('sources_ready')}, observer={s['observer']}, "
+            f"camera_age={s['camera_age']}, rear_m={s['view'].get('rear_m')}"
+        )
+    number(s["view"]["rear_m"])
     check_files(root, r)
     Operation(r)
     return s
 
 
+def number(value: object) -> float:
+    """Reject booleans, nulls and nonfinite or coerced readings."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError("Invalid measurement")
+    return float(value)
+
+
+def idle(s: Row, session: int | None, now: int) -> None:
+    """A new launch and a completed park both require a clear latch."""
+    if s["estop"] is not False or (session is not None and s["reason"] != "completed"):
+        raise RuntimeError("Cannot verify idle withdrawal")
+    withdrawn(s, session, now)
+
+
+def withdrawn(s: Row, session: int | None, now: int) -> None:
+    """Prove withdrawal without treating a protected stop as launch ready."""
+    taps: list[float] = s["tap_v"]
+    if (
+        s["phase"] != "idle"
+        or (
+            s["estop"] is not False
+            and not (
+                session is not None
+                and s["estop"] is True
+                and s.get("protected") is True
+            )
+        )
+        or any(s[k] is not False for k in ("pending", "autonomous", "cruise", "park"))
+        or s["manual_owner"] != ""
+        or s["fault"] != ""
+        or s["ff"] != [0, 0]
+        or number(s["duty"]) != 0
+        or number(s["programmed"]) != 0
+        or s["endpoint"] is not True
+        or abs(number(s["volts"])) > ZERO
+        or not isinstance(taps, list)
+        or len(taps) != 2
+        or any(not 0 <= number(v) <= ZERO for v in taps)
+        or any(not 0 <= number(s[k]) < LEASE for k in ("adc_age", "feed_age"))
+        or s["feed"]["alarm"] is not False
+        or (
+            session is not None
+            and (
+                type(s["session"]) is not int
+                or s["session"] != session
+                or type(s["zero_ns"]) is not int
+                or type(s["stop_ns"]) is not int
+                or not 0 < s["stop_ns"] < s["zero_ns"] <= now
+            )
+        )
+    ):
+        raise RuntimeError("Cannot verify idle withdrawal")
+
+
 def verify(root: Path, policy: Row, session: int | None = None) -> float:
     """Require independent fresh parked evidence. Never search under power."""
-    samples: list[Point] = []
+    samples: deque[Point] = window(policy)
     end: float = time.monotonic() + 2
     while time.monotonic() < end:
         s: Row = send(root, {"action": "status"})
-        if (
-            any(
-                s[k]
-                for k in (
-                    "pending",
-                    "autonomous",
-                    "manual_owner",
-                    "estop",
-                    "fault",
-                    "duty",
-                    "programmed",
-                    "cruise",
-                    "park",
-                )
-            )
-            or s["programmed"] != 0
-            or not s["endpoint"]
-            or abs(s["volts"]) > ZERO
-            or not live(s, time.time_ns())
-            or not supported(s["view"]["ns"], time.time_ns(), policy)
-            or not 0 <= s["adc_age"] < LEASE
-            or not 0 <= s["feed_age"] < LEASE
-            or s["feed"]["alarm"]
-            or (
-                session is not None
-                and (
-                    s["session"] != session
-                    or s["reason"] != "completed"
-                    or not s["zero_ns"]
-                )
-            )
-        ):
-            raise RuntimeError("Cannot verify idle withdrawal")
-        v: Row = s["view"]
-        if v.get("rear_m") is None:
-            raise RuntimeError("No direct rear at rest")
-        if not samples or v["ns"] > samples[-1][0]:
-            samples.append((v["ns"], 1000 * v["rear_m"]))
-        elif v["ns"] < samples[-1][0]:
-            raise RuntimeError("Reordered rear")
-        position: float | None = rest(samples, policy)
+        now: int = time.time_ns()
+        try:
+            idle(s, session, now)
+            v: Row = s["view"]
+            stamp: int = v["ns"]
+            if (
+                not live(s, now)
+                or type(stamp) is not int
+                or not 0 < stamp <= now
+                or (session is not None and stamp <= s["stop_ns"])
+            ):
+                raise RuntimeError("No fresh direct rear at rest")
+            point: Point = (stamp, 1000 * number(v["rear_m"]))
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
+            raise RuntimeError("Invalid rest evidence") from exc
+        if samples and stamp <= samples[-1][0]:
+            if point != samples[-1]:
+                raise RuntimeError("Reordered or conflicting rear")
+            continue
+        if samples and stamp - samples[-1][0] > policy["gap_s"] * 1e9:
+            samples.clear()
+        samples.append(point)
+        position: float | None = rest(list(samples), policy)
         if (
             position is not None
+            and supported(stamp, now, policy)
             and policy["park_mm"][0] <= position <= policy["park_mm"][1]
+            and time.monotonic() < end
         ):
             return position
     raise RuntimeError("No verified park. Use manual Start under supervision")
@@ -211,6 +287,9 @@ def check_archive(folder: Path) -> None:
             blocks += 1
     if (
         not frames
+        or meta.get("error")
+        or meta.get("overrun")
+        or (meta["rate"], meta["channels"], meta["format"]) != (48000, 1, "S16_LE")
         or meta["blocks"] != blocks
         or meta["frames"] != frames
         or meta["closed_ns"] < last
@@ -219,20 +298,111 @@ def check_archive(folder: Path) -> None:
         raise RuntimeError("Incomplete microphone archive")
 
 
-def execute(root: Path, s: Row, rich: bool) -> None:
-    from oasis_drivers.launch.fastdds import configure
+def operate(root: Path, msg: Row, drive: Operation, pulse: Attendance) -> None:
+    """Exchange one decision per reply. No recorder or background renewal."""
+    sid: int = msg["session"]
+    complete: bool = False
+    attempted: bool = False
+    received: Row = {}
+    request: Row = {**msg, "mode": "event"}
+    end: float = time.monotonic() + msg["plan"]["seconds"] + 10
+    try:
+        while True:
+            pulse.check()
+            if not drive.start and time.monotonic() - pulse.start > 3:
+                raise TimeoutError("Authorization expired before entry")
+            request["attendance"] = pulse.received
+            attempted = True
+            received = send(root, request, pulse.wait)
+            if received.get("session") != sid:
+                raise RuntimeError("Wrong session")
+            if not received["pending"]:
+                complete = True
+                if (
+                    received.get("reason") != "completed"
+                    or not received.get("zero_ns")
+                    or received.get("journal_error")
+                ):
+                    raise RuntimeError(f"Operation or withdrawal failed: {received}")
+                return
+            if time.monotonic() >= end:
+                raise TimeoutError("Operation timeout")
+            if received["phase"] == "withdrawal":
+                request = {"action": "status", "session": sid}
+                continue
+            if received["phase"] != "run":
+                raise RuntimeError("Unexpected owner phase")
+            start: float = time.monotonic()
+            wall: int = time.time_ns()
+            decision: Row = drive.step(received, wall)
+            if time.monotonic() - start >= DISPATCH:
+                raise TimeoutError("Late decision")
+            request = {
+                **decision,
+                "action": "renew",
+                "session": sid,
+                "decision_ns": wall,
+            }
+    finally:
+        cleanup: Cleanup = Cleanup()
+        evidence: Row = {"last": received, "session": sid}
+        if attempted and not complete:
+            with cleanup.attempt("withdrawal"):
+                evidence["stop"] = send(
+                    root, {"action": "stop", "failed": True, "session": sid}
+                )
+            with cleanup.attempt("withdrawal evidence"):
+                time.sleep(1.2)
+                after: Row = send(root, {"action": "status"})
+                evidence["after"] = after
+                if (
+                    after.get("session") != sid
+                    or after.get("pending")
+                    or not after.get("zero_ns")
+                ):
+                    raise RuntimeError("Withdrawal unverified")
+                withdrawn(after, sid, time.time_ns())
+                if after["estop"] is True:
+                    evidence["verified_protective_withdrawal"] = True
+        if cleanup.original is not None:
+            with cleanup.attempt("failure evidence"):
+                evidence.update(
+                    attendance_receipts=list(pulse.receipts),
+                    attendance_checked=pulse.checked,
+                    failure=repr(cleanup.original),
+                    cleanup=[[k, repr(v)] for k, v in cleanup.errors],
+                )
+                (root / str(sid) / "failure.json").write_text(
+                    json.dumps(evidence, allow_nan=False)
+                )
+        cleanup.finish()
 
-    os.environ["OASIS_SKIP_NETWORK_READY_CHECK"] = "1"
-    configure()
+
+def execute(root: Path, s: Row, rich: bool) -> None:
     plan: Row = s["plan"]
     request: Row = plan["request"]
     drive: Operation = Operation(request)
-    reader: Path = Path(os.environ["OASIS_STATION_READER"])
-    if not os.access(reader, os.X_OK):
-        raise RuntimeError("Missing native reader")
+    if rich:
+        from oasis_drivers.launch.fastdds import configure
+        from oasis_drivers.ros.discovery import use_local_discovery
+
+        os.environ["OASIS_SKIP_NETWORK_READY_CHECK"] = "1"
+        configure()
+        # Every mandatory native recording topic originates on Station.
+        # Avoid discovering remote video and HUD graphs during admission.
+        use_local_discovery()
+        reader: Path = Path(os.environ["OASIS_STATION_READER"])
+        if not os.access(reader, os.X_OK):
+            raise RuntimeError("Missing native reader")
     # Retain the existing RAM capture floor on both storage paths
     ram: Path = Path("/dev/shm")
-    if min(shutil.disk_usage(folder).free for folder in (root, ram)) < 2 * 1024**3:
+    if (
+        min(
+            shutil.disk_usage(folder).free
+            for folder in ((root, ram) if rich else (root,))
+        )
+        < 2 * 1024**3
+    ):
         raise RuntimeError("Insufficient recording space")
     memory: str = Path("/proc/meminfo").read_text().split("MemAvailable:")[1]
     if int(memory.split()[0]) < 2 * 1024**2:
@@ -248,7 +418,8 @@ def execute(root: Path, s: Row, rich: bool) -> None:
     }
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, signal.default_int_handler)
-    os.environ["OASIS_CAPTURE_DIR"] = tempfile.mkdtemp(prefix="train.", dir=ram)
+    if rich:
+        os.environ["OASIS_CAPTURE_DIR"] = tempfile.mkdtemp(prefix="train.", dir=ram)
     pulse: Attendance = Attendance(sys.stdin.fileno())
     print("READY", flush=True)
     if not select.select([pulse.fd], [], [], 1)[0]:
@@ -266,8 +437,11 @@ def execute(root: Path, s: Row, rich: bool) -> None:
         "wall_ns": time.time_ns(),
         "reserved_s": plan["seconds"] + 1,
         "digest": plan["digest"],
-        "capture": os.environ["OASIS_CAPTURE_DIR"],
+        "capture": os.environ["OASIS_CAPTURE_DIR"] if rich else str(root),
+        "recording": "research" if rich else "operational",
+        "session": time.time_ns(),
     }
+    msg.update(session=reservation["session"], recording=reservation["recording"])
     with pending.open("x") as out:
         print(json.dumps(reservation), file=out)
         out.flush()
@@ -278,28 +452,69 @@ def execute(root: Path, s: Row, rich: bool) -> None:
     finally:
         os.close(parent)
     attend()
-    capture(root, reader, msg, drive.step, attend)
-    if not drive.terminal or drive.index != len(drive.legs):
-        raise RuntimeError("No automatic return")
-    folder: Path = Path(os.environ["OASIS_CAPTURE_DIR"]) / str(msg["session"])
     owner: Path = root / str(msg["session"])
-    check_archive(folder)
-    for filename in (
-        "events.jsonl",
-        "reader.log",
-        "microphone/audio.json",
-        "microphone/audio.jsonl",
-    ):
-        shutil.copyfile(folder / filename, owner / Path(filename).name)
-    result: Row = {
-        "session": msg["session"],
-        "timed_laps": (
-            drive.laps if any(l["kind"] == "flying" for l in drive.legs) else 0
-        ),
-        "parked_mm": verify(root, request["policy"], msg["session"]),
-    }
-    (owner / "park.json").write_text(json.dumps(result))
-    pending.rename(owner / "reservation.json")
+    files: list[str] = ["owner.jsonl", "park.json"]
+    try:
+        if rich:
+            capture(root, reader, msg, drive.step, attend)
+        else:
+            owner.mkdir(mode=0o700)
+            operate(root, msg, drive, pulse)
+        if not drive.terminal or drive.index != len(drive.legs):
+            raise RuntimeError("No automatic return")
+    finally:
+        closure: Cleanup = Cleanup()
+        if drive.terminal and drive.index == len(drive.legs):
+            with closure.attempt("terminal verification"):
+                result: Row = {
+                    "session": msg["session"],
+                    "timed_laps": (
+                        drive.laps
+                        if any(l["kind"] == "flying" for l in drive.legs)
+                        else 0
+                    ),
+                    "parked_mm": verify(root, request["policy"], msg["session"]),
+                }
+                (owner / "park.json").write_text(json.dumps(result))
+        if rich:
+            folder: Path = Path(os.environ["OASIS_CAPTURE_DIR"]) / str(msg["session"])
+            with closure.attempt("archive integrity"):
+                check_archive(folder)
+            for filename in (
+                "events.jsonl",
+                "reader.log",
+                "microphone/audio.json",
+                "microphone/audio.jsonl",
+            ):
+                with closure.attempt(filename):
+                    files.append(Path(filename).name)
+                    shutil.copyfile(folder / filename, owner / Path(filename).name)
+        if closure.errors or closure.original is not None:
+            with closure.attempt("closure log"):
+                (owner / "closure.json").write_text(
+                    json.dumps(
+                        {
+                            "failure": repr(closure.original),
+                            "errors": [
+                                [label, repr(exc)] for label, exc in closure.errors
+                            ],
+                        }
+                    )
+                )
+        closure.finish()
+    # Keep the reservation visible until its terminal evidence is durable
+    for name in files:
+        with (owner / name).open("rb") as stream:
+            os.fsync(stream.fileno())
+    os.link(pending, owner / "reservation.json")
+    for directory in (owner, root):
+        descriptor: int = os.open(directory, os.O_RDONLY)
+        try:
+            if directory == root:
+                pending.unlink()
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
     print(json.dumps(result), flush=True)
 
 
@@ -321,7 +536,13 @@ def main() -> None:
         reply: Row = send(root, {"action": a.action})
         print(json.dumps(reply))
         if a.action == "stop" and (
-            reply.get("autonomous") or reply.get("manual_owner") or reply.get("duty")
+            reply.get("autonomous")
+            or reply.get("manual_owner")
+            or reply.get("duty")
+            or reply.get("programmed") != 0
+            or reply.get("pending")
+            or not reply.get("endpoint")
+            or abs(number(reply["volts"])) > ZERO
         ):
             raise RuntimeError("Withdrawal not verified. Use the operator stop")
         return

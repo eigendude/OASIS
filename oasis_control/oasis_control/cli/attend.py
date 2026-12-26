@@ -12,12 +12,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import select
 import shlex
 import subprocess
 import sys
 import time
+from collections import deque
 
 
 def main() -> None:
@@ -56,19 +58,57 @@ def main() -> None:
                 or proc.stdout.readline() != b"READY\n"
             ):
                 raise RuntimeError("Station did not accept attendance")
+            # Use the foreground clock for a 50 ms period. Output readiness
+            # may wake us early. Skip missed periods and never replay a pulse.
+            # One second plus slack. Sender Unix ns and local monotonic
+            # seconds bracketing the pipe write, kept off the output path.
+            writes: deque[tuple[int, float, float]] = deque(maxlen=32)
+            deadline: float = time.monotonic()
             while proc.poll() is None:
-                proc.stdin.write(f"{time.time_ns()}\n".encode())
-                if select.select([proc.stdout], [], [], 0.05)[0]:
+                now: float = time.monotonic()
+                if now >= deadline:
+                    stamp: int = time.time_ns()
+                    proc.stdin.write(f"{stamp}\n".encode())
+                    writes.append((stamp, now, time.monotonic()))
+                    deadline += 0.05
+                    if deadline <= time.monotonic():
+                        deadline = time.monotonic() + 0.05
+                remaining: float = max(0.0, deadline - time.monotonic())
+                if select.select([proc.stdout], [], [], remaining)[0]:
                     data: bytes = os.read(proc.stdout.fileno(), 65536)
                     if not data:
                         break
                     sys.stdout.buffer.write(data)
                     sys.stdout.buffer.flush()
-            sys.exit(proc.wait(timeout=2))
+            code: int = proc.wait(timeout=2)
+            if code:
+                print(json.dumps({"attendance_writes": list(writes)}), file=sys.stderr)
+            sys.exit(code)
         finally:
-            proc.stdin.close()
-            if proc.poll() is None:
-                proc.terminate()
+            original: BaseException | None = sys.exception()
+            errors: list[BaseException] = []
+            try:
+                proc.stdin.close()
+            except BaseException as exc:
+                errors.append(exc)
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                        raise
+            except BaseException as exc:
+                errors.append(exc)
+            if errors:
+                if original is None or (
+                    isinstance(original, SystemExit) and not original.code
+                ):
+                    raise BaseExceptionGroup("Console cleanup", errors)
+                for error in errors:
+                    original.add_note(f"Console cleanup: {error!r}")
 
 
 if __name__ == "__main__":

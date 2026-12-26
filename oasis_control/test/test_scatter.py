@@ -64,3 +64,13 @@ def test_skip_gap_at_refresh_boundary() -> None:
     assert display.update(1.46, 0.005) is None
     assert display.update(1.50, 0.005) is None
     assert display.update(1.54, 0.005) == "±5 mV"
+
+
+def test_scaled_finite_spread() -> None:
+    """A finite sample SD must survive squaring near float limits."""
+    history: Scatter = Scatter(25)
+    assert history.update(1, 59, (-1e-180, -1e180)) is None
+    result: tuple[float, ...] | None = history.update(1.04, 59, (1e-180, 1e180))
+    assert result is not None
+    assert result[0] == pytest.approx(math.sqrt(2) * 1e-180, rel=1e-14, abs=0)
+    assert result[1] == pytest.approx(math.sqrt(2) * 1e180)

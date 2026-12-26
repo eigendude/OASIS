@@ -7,15 +7,13 @@ permission to move. Installation is a separate maintenance operation.
 
 ## Operator on the Mac
 
-Use the wrapper from the matching checkout. It marks both hosts, connects
-to `oasis-station` once and runs `~/.local/bin/train` there. With this
-checkout as the current directory, define the function once in this shell.
+Use the installed Mac wrapper and matching Station release. It marks
+both hosts and connects to `oasis-station` once. The two passive checks
+are available without a source checkout.
 
 ```bash
-station_train="$PWD/oasis_tooling/scripts/station/train"
-train() { "$station_train" "$@"; }
-train status
-train prepare
+~/.local/bin/train status
+~/.local/bin/train prepare
 ```
 
 Status is one read. Inspect present endpoint, ownership, pending work,
@@ -46,7 +44,8 @@ queue, detach, loop, retry or resend a start after interruption.
 
 The manifest limits counts, PWM and combinations. Omission selects the
 installed default. Unsupported keys fail. `--research` on a moving request
-adds recorder pre-roll. A timed run counts intervals between consecutive
+requires the full recorder, microphone and ten-second pre-roll. A timed
+run counts intervals between consecutive
 qualified rear crossings after acceleration. Its anchor and final return
 are additional travel. A park acknowledgement reports a request, never
 completion. Check the original foreground result for actual completed
@@ -66,13 +65,45 @@ neutral again before a new command. Holding B, delayed input stamped at
 or before the trip, device replacement and restarting the service cannot
 supply that sequence. Never delete the marker to rearm.
 
+### When an ordinary departure fails
+
+A failed start ends the sequence. Leave the controls neutral while the
+owner withdraws traction and verifies zero. The console exits with a
+failure. A final idle result with `failure_kind=departure_no_motion`,
+`protected=false`, a fresh `zero_ns` after `stop_ns` and a clear live stop
+allows supervised manual recovery. Release all controls to fresh neutral
+**after** withdrawal, then make a new deliberate input. Holding a trigger,
+replaying an earlier report or returning to neutral alone cannot start the
+train. Check the live status if the console disconnects. Keep the full
+pending reservation and journal. Inspect and reconcile before a new
+autonomous request. There is no retry, extra pulse or increase in PWM.
+
+The ordinary attended client distinguishes continuous visible rest at the
+origin from a reversal or a stall after travel. The owner corroborates the
+typed failure against the installed departure leg, confirmed timer, direct
+samples across the stall interval, current electrical limits, deadlines,
+recorder and supervision. It checks queued observations too. The existing
+rest spread, support and gap limits apply. A stationary start alone does
+not identify an electrical or mechanical cause.
+
+The owner releases the lease and commands zero on that decision. During
+the one-second tail a matching foreground status carries console attendance
+without granting traction. The same mapped stop input must remain live.
+The owner continues checking direct rest, Timer0, both taps, differential
+and paired meters. Lost supervision, invalid feedback, failed withdrawal
+or new motion invokes protection. B can always engage, including during
+withdrawal and handoff. Even a stale B report can engage but cannot clear.
+Unknown failure codes, running stalls, reversals, unconfirmed departures
+and recorder-backed research withdrawals stay protective. No automatic
+path clears a stop. Deploy the Station decision client and owner together.
+
 ## Camera evidence
 
 The observer decodes and fits off the input executor. The owner reads
 nonblocking datagrams. B engages and attempts zero from the input
 callback independently of the observer, client and console. A dead
 observer, invalid decode, conflicting source clocks, invalid calibration
-or invalid camera metadata invalidate optical evidence. None directly
+or ambiguous camera publishers invalidate optical evidence. None directly
 withdraws traction. Camera info and images each need
 advancing source stamps. Each keeps a separate wall timestamp for the
 last advancing packet delivered within the 15 Hz correspondence window
@@ -139,20 +170,107 @@ change. On failure use the matching prior control release and restore
 its CLI mapping or leave the new command unavailable. An older owner
 without operation version 1 cannot accept this interface.
 
-Each attempt reserves the full plan plus one second in `operation.pending`
-before capture. A successful run moves it to `<session>/reservation.json`
-beside the owner journal, ordered client events, recorder counts,
-microphone index and `park.json`. The reservation locates bulk files in
-private volatile storage. Inspect and verify these promptly. Preserve
+Once attendance is established the client reserves the full plan plus
+one second in `operation.pending` before acquisition. A successful run
+moves it to `<session>/reservation.json`
+beside the ordered numerical `owner.jsonl` and `park.json`. Research also
+keeps client events, recorder counts and the microphone index. Its
+reservation locates bulk files in private volatile storage. Inspect and
+verify these promptly. Preserve
 numerical evidence and review retention before reclaiming RAM. Check the
 prior exposure record, including earlier generations. No cooling or
 unused time is credited. A pending file after interruption blocks another
 start. Reconcile the booking, recorder, owner, equipment and withdrawal
 before maintenance archives it. An incomplete capture stays incomplete.
 
+Stage a matching standalone console on the Mac with
+`oasis_tooling/scripts/station/install-client.sh NEW_ABSOLUTE_DIRECTORY`.
+Verify the two-file manifest there and compare the console to the source
+of the release. Keep the old link target. Atomically switch the local
+`~/.local/bin/train` symlink to the new directory's `train` file and
+check both passive commands. The launcher marks the local shell and
+Station. Preserve the two marker installations on rollback.
+
+## Which mode to use
+
+For a routine supervised request use the installed command directly once
+the installation and current clearance are established. No checkout,
+dataset, new route, rebuild, pre-warming command or extra recording is
+needed. A stale command link after another rollout can point at a different
+owner. Check the effective service overlay and the installed release
+when recovering. Preview checks version, exact digest, local calibration,
+direct source health and origin. It cannot replace human inspection.
+
+**Ordinary.** The foreground console starts one SSH session and one
+Station decision client. No microphone, archive reader, extra participant
+or new ROS subscription starts. The owner requires the matching pending
+booking and an actual console receipt less than 200 ms old. A renewal
+cannot extend that timestamp. Each dispatch is also limited by command
+age, the previous write, the decision clock, electrical freshness and
+the active exposure. The 250 ms independent Uno watchdog is unchanged.
+The owner checks the six original electrical readers and recent local
+state, uncertainty and joint publication against the recorder's 215 ms
+progress interval. Camera source and calibration checks use the
+[camera contract](#camera-evidence).
+Direct camera and electrical source clocks remain independent. The local
+publication check cannot attest to delivery at another subscriber.
+
+The Mac sender uses a monotonic 50 ms schedule. Output can wake the
+sender early without producing extra pulses. It skips missed periods
+and stamps each write with the actual wall clock. A blocked foreground
+sender cannot generate attendance elsewhere.
+
+While one ordinary request is outstanding, the same decision thread
+waits for both the reply and the foreground pipe. Only a validated line
+advances the monotonic receipt. A read never schedules a new decision.
+The previous receipt expires before draining any backlog. Sender stamps
+must increase and remain within the existing clock and age bounds. The
+owner still sees the latest receipt carried by each serialized request.
+Journal intervals can therefore span multiple received pulses. A gap
+alone cannot identify a delayed sender, SSH delivery or receiver.
+
+When the SSH process exits unsuccessfully, the Mac console prints the
+last 32 completed writes as `attendance_writes`. Each entry holds the
+sent Unix ns and the Mac monotonic seconds before and after writing.
+The Station failure record includes `attendance_receipts` with the same
+sent Unix ns, Station monotonic receipt seconds and Station Unix ns
+at validation. Compare stamps for alignment. Subtract monotonic times
+only on the same host. A cross-host wall difference includes clock offset.
+A killed client may leave no diagnostic tail.
+
+If an outstanding renewal and its failed stop arrive in the same owner
+tick, the matching failure takes priority. This preserves the protective
+stop even when the original reply socket has closed.
+
+New raw pairs and direct observations survive ticks without a decision
+request. A full queue or expired evidence fails closed. The journal
+retains ordered numerical batches, support and covariance, meter metadata,
+local views, supervisor, faults, decisions, timing and withdrawal. Check
+its sequence through the idle result. The worker has 256 slots. A write
+error, saturated queue or 250 ms without progress while behind fails the
+operation. Closing uses bounded sentinel insertion and join. Durability
+is checked after withdrawal. An interrupted console may leave only the
+pending booking and the owner record. Review `failure.json`,
+`closure.json` and any exception notes separately from the actual stop
+and subsequent fresh zero. A closure error never authorizes a retry.
+
+**Research.** Only explicit research adds all eleven native subscriptions,
+the microphone and their independent progress checks. Require the
+original archive checks, even if the mechanism parks successfully. Retain
+failed discovery evidence, even with no native packet. For passive
+commissioning use the [electrical interface](station-electrical.md).
+The train observation command involves physical travel.
+
+**Passive diagnostics.** An idle local Linux autobound status peer can
+request `sample_batches` for up to 600 ticks. One nonblocking copy carries
+the original clocks, callback batch and queue metadata. A send error
+ends that copy. A command, owner, stop or demand ends it too. There is no
+diagnostic command authority. Verify every counter and never substitute
+archived file visibility for owner receipt time.
+
 ## Control and evidence inventory
 
-The conductor is the sole writer. The console reads the current immutable
+The conductor is the sole writer. The console requests the current immutable
 request, verifies the equipment and calibration and sends ordered decisions
 through the existing socket. Only a current renewal can command a write.
 The owner repeats validation before acquisition and requires a subsequent
@@ -183,3 +301,39 @@ marker touch and directory sync. A long wall interval with little CPU is
 compatible with either blocking or descheduling. Inspect block counts and
 switches alongside independent sensor, recorder and DDS times. Counters
 alone cannot identify a syscall or attribute kernel writeback.
+
+### Final verification
+
+After a failed exchange, check the original session, ordered withdrawal
+and zero timestamps, fresh electrical evidence and released ownership.
+A latched E-stop with an explicitly protected result can satisfy these
+checks. The failure record then sets `verified_protective_withdrawal`.
+It remains a failed operation. Preserve the latch and booking. Idle
+admission and successful parking still require a clear latch.
+
+A terminal operation requires an idle reply for the original session with a
+completed result and a positive zero timestamp after withdrawal. Inspect both
+firmware-backed tap means (A3, A4 in V) from the exact timer batch. A small
+difference alone cannot establish zero. The final two-second check uses the
+same bounded direct-rear window as the origin. Repeated identical exposures
+provide no new support. A long gap starts a new window, while a missing,
+stale, contradictory or reordered reading fails verification. The deadline
+includes receipt of the qualifying status. Keep the pending reservation
+through failed closure or verification and review any interrupted transfer.
+
+The latest camera timing record retains source, publication, DDS receipt
+(or callback entry when unavailable), callback entry, processing completion
+and owner receipt in wall ns. Match the source to the direct view. Compare
+these intervals separately from the monotonic recorder heartbeat.
+
+The close observer can supersede waiting intra frames before decoding.
+The reader keeps its own complete archive queue. Compare publication
+sequences, exposure times and callback indices with the native camera
+tape. A sequence gap alone cannot identify which queue lost a packet.
+A skipped frame supplies no evidence. Preserve every detected loss and
+stale observation through the ordered decision batch. A failed transfer
+of a completed detection invalidates the observer, including during
+parking. Bound correspondence by elapsed exposure time. The local
+recorder discovers all eleven Station sources. After discovery, absence
+or ambiguity of either camera source marks the archive incomplete at
+closure. The heartbeat continues to require all nine other sources.
