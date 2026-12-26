@@ -157,3 +157,26 @@ def test_terminal_choice_and_program_roundtrip() -> None:
             }
         )
     ) == (0, "coast", [(83, 400, 0)])
+
+
+def test_below_minimum_powered_stop() -> None:
+    model: Plant = replace(MODEL, full_v=5)
+    case: Scenario = Scenario(model, State(0, 0.3), ())
+    low: float | None = model.coast(model.advance(case.observed, Input(63), 0.4), 3)
+    off: float | None = model.coast(case.observed, 3)
+    assert low is not None and off is not None and low > off
+    plan: Plan = Plan(lambda _: 1, (63, 75, 90), 0.4, 3, 2, 3, 3, low - 0.001)
+    for mpc in (False, True):
+        assert plan.choose(case, predictive=mpc) == 63
+        assert replace(plan, goal=off + 0.001).choose(case, predictive=mpc) == 0
+
+
+def test_gap_between_one_and_two_visits() -> None:
+    model: Plant = replace(MODEL, full_v=5)
+    case: Scenario = Scenario(model, State(0, 0.3), ())
+    one: float | None = model.coast(model.advance(case.observed, Input(72), 0.4), 3)
+    two: float | None = model.coast(model.advance(case.observed, Input(63), 0.8), 3)
+    assert one is not None and two is not None and one < two
+    plan: Plan = Plan(lambda _: 1, (63, 67, 72), 0.4, 3, 2, 3, 3, one + 0.001)
+    assert plan.choose(case, predictive=True) == 72
+    assert replace(plan, goal=two - 0.001).choose(case, predictive=True) == 63
