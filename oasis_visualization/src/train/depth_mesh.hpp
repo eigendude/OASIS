@@ -52,13 +52,16 @@ public:
                double opacity = 1.,
                HudDepth* capture = nullptr) const;
 
-private:
+  std::span<const cv::Vec3d> Vertices() const { return m_vertices; }
+  std::span<const cv::Vec3i> Triangles() const { return m_triangles; }
+
   // Add instances to a shared CV_32F buffer of nearest inverse metres
   void Rasterize(cv::Mat& nearest,
                  const cv::Affine3d& fromT0,
                  const Lens& lens,
                  std::span<const cv::Affine3d> poses) const;
 
+private:
   std::vector<cv::Vec3d> m_vertices;
   std::vector<cv::Vec3i> m_triangles;
 };

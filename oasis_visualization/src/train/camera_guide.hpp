@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "rails.hpp"
+#include "depth_mesh.hpp"
 
 #include <array>
 #include <cstdint>
@@ -26,6 +26,13 @@ struct FisheyeLens
   cv::Vec4d d; // Four equidistant coefficients in ascending order
   cv::Matx33d r; // Rotation from raw rays to the Full optical frame
   bool operator==(const FisheyeLens&) const = default;
+};
+
+// Instances of the same physical mesh at one rendered exposure
+struct GuideOccluders
+{
+  const DepthMesh* mesh{}; // Borrowed metre-scale geometry, null if absent
+  std::vector<cv::Affine3d> poses; // Mesh to T0, metres, one per instance
 };
 
 // Cached coverage in physical camera coordinates (metres right, down,
@@ -66,7 +73,8 @@ public:
             const Lens& lens,
             std::span<uint64_t> pixels,
             const cv::Vec3d& bgr,
-            double opacity = 1.) const;
+            double opacity = 1.,
+            const GuideOccluders& desks = {}) const;
 
 private:
   CameraGuide() = default;
