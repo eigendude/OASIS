@@ -1,5 +1,5 @@
 # Fredrik Desk.SLDPRT, Default configuration. Metres, tabletop centre, Z up.
-# J1 axes from SolidWorks XYZ = (-X, Z, Y). Each face is a triangle.
+# T0 axes from SolidWorks XYZ = (-X, Z, Y). Each face is a triangle.
 v -0.62865001 0.30638751 -0.047625
 v -0.59928125 0.30638751 -0.047625
 v -0.59928125 0.2809875 -0.047625
