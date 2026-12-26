@@ -122,25 +122,46 @@ TEST(TvCabinet, StalePixelsExpireIndependentlyOfThePose)
   EXPECT_FALSE(Display::Fresh(1ms, -750ms));
 }
 
-TEST(TvCabinet, RearPanelProtectsReadableVideoAndShowsTheCaseAfterTimeout)
+TEST(TvCabinet, RearAndEdgeAreOpaqueWithOrWithoutVideo)
 {
   const TvCabinet cabinet(TvCabinetPath());
-  const cv::Affine3d rear(cv::Vec3d(0, 0, CV_PI), cv::Vec3d(0, 0, 2));
-  cv::Mat frame = cv::Mat::zeros(480, 800, CV_8UC3);
-  Display display{cv::Affine3d{}, cv::Mat(90, 160, CV_8UC3, cv::Scalar(10, 20, 30))};
-  display.bgr.colRange(0, 80).setTo(cv::Scalar(80, 190, 230));
-  DrawDisplay(frame, display, K, rear, {});
-  cabinet.Draw(frame, display, K, rear, {});
-  EXPECT_EQ(frame.at<cv::Vec3b>(240, 300), cv::Vec3b(80, 190, 230));
-  EXPECT_EQ(frame.at<cv::Vec3b>(240, 500), cv::Vec3b(10, 20, 30));
-  display.bgr.release();
-  frame.setTo(0);
-  cv::Mat mm = cv::Mat::zeros(frame.size(), CV_16U);
-  cabinet.Draw(frame, display, K, rear, {}, {}, &mm);
-  EXPECT_NE(frame.at<cv::Vec3b>(240, 300), cv::Vec3b(80, 190, 230));
-  double near = 0;
-  cv::minMaxLoc(mm, &near, nullptr, nullptr, nullptr, mm > 0);
-  EXPECT_NEAR(near, 1956, 1.);
+  const cv::Mat video(90, 160, CV_8UC3, cv::Scalar(80, 190, 230));
+  const Display live{cv::Affine3d{}, video};
+  const Display stale{cv::Affine3d{}, {}};
+  for (double angle : {CV_PI / 2, 1.6, 2.2, CV_PI, 4.7, 3 * CV_PI / 2})
+  {
+    SCOPED_TRACE(angle);
+    const auto eye = FRONT * cv::Affine3d(cv::Vec3d(0, angle, 0));
+    cv::Mat frame = cv::Mat::zeros(480, 800, CV_8UC3);
+    cv::Mat expected = frame.clone();
+    cv::Mat mm = cv::Mat::zeros(frame.size(), CV_16U);
+    cv::Mat depth = mm.clone();
+    depth.col(401).setTo(1000);
+    DrawDisplay(frame, live, K, eye, depth, {}, &mm);
+    EXPECT_EQ(cv::countNonZero(mm), 0);
+    cabinet.Draw(frame, live, K, eye, depth, {}, &mm);
+    cabinet.Draw(expected, stale, K, eye, depth);
+    EXPECT_GT(cv::countNonZero(mm), 0);
+    EXPECT_EQ(cv::countNonZero(mm.col(401)), 0);
+    EXPECT_EQ(cv::norm(frame, expected, cv::NORM_INF), 0);
+    if (angle == CV_PI)
+    {
+      // At a 2 m range the rear panel is 41.05 mm behind the screen.
+      // The rubber feet reach the full 44.45 mm case depth.
+      EXPECT_NEAR(mm.at<uint16_t>(240, 400), 2000 - 41.05, 1);
+      double nearest = 0;
+      cv::minMaxLoc(mm, &nearest, nullptr, nullptr, nullptr, mm > 0);
+      EXPECT_NEAR(nearest, 2000 - 44.45, 1);
+    }
+
+    std::vector<uint64_t> cells(frame.total()), shell(frame.total());
+    DrawDisplay(frame, live, K, eye, {}, cells);
+    EXPECT_TRUE(cells == shell);
+    cabinet.Draw(frame, live, K, eye, {}, cells);
+    cabinet.Draw(frame, stale, K, eye, {}, shell);
+    EXPECT_TRUE(cells == shell);
+    EXPECT_TRUE(std::ranges::any_of(cells, [](auto cell) { return Depth(cell) > 0; }));
+  }
 }
 
 TEST(TvCabinet, ConsecutiveOverlayFramesMovePictureAndRimInTheDestinationEye)
@@ -184,6 +205,11 @@ TEST(TvCabinet, ConsecutiveOverlayFramesMovePictureAndRimInTheDestinationEye)
       const auto stale = draw({inT0, {}});
       EXPECT_EQ(stale.at<cv::Vec3b>(rim), frame.at<cv::Vec3b>(rim));
       EXPECT_EQ(stale.at<cv::Vec3b>(centre), noTv.at<cv::Vec3b>(centre));
+
+      const auto rear = inT0 * cv::Affine3d(cv::Vec3d(0, CV_PI, 0));
+      const auto back = draw({rear, picture});
+      EXPECT_NE(back.at<cv::Vec3b>(centre), noTv.at<cv::Vec3b>(centre));
+      EXPECT_EQ(cv::norm(back, draw({rear, {}}), cv::NORM_INF), 0);
     }
   }
 }

@@ -117,11 +117,9 @@ void TvCabinet::Draw(cv::Mat& image,
     RasterFace(depth, vertices, count, &color, Color(f[3]));
   }
 
-  // Keep the exact same aperture as DrawDisplay, including the readable
-  // reverse view. No opaque model pixels may cover the active picture.
+  // Only the front has an aperture. The rear case stays opaque even
+  // while the decoder is delivering live frames.
   const ScreenProjection projection(k, panel);
-  const bool haveVideo = !display.bgr.empty() && display.bgr.type() == CV_8UC3;
-  const bool mask = projection.invertible && (haveVideo || !projection.rear);
   for (int j = 0; j < roi.height; ++j)
   {
     const int y = roi.y + j;
@@ -132,7 +130,8 @@ void TvCabinet::Draw(cv::Mat& image,
       if (!(z > 0))
         continue;
       const int x = roi.x + i;
-      if (mask && ScreenProjection::Contains(projection.inverse * cv::Vec3d(x, y, 1)))
+      if (projection.frontVisible &&
+          ScreenProjection::Contains(projection.inverse * cv::Vec3d(x, y, 1)))
         continue;
       const auto pixel = color.at<cv::Vec3b>(j, i);
       if (!orbit.empty())
