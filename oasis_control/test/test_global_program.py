@@ -244,3 +244,99 @@ def test_stop_and_nonce(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     (root / "campaign.stop").touch()
     with pytest.raises(RuntimeError):
         attend.campaign_check("key", "hash")
+
+
+def breakaway() -> Row:
+    return dict(profile(), breakaway=True, steps=[{"op": "hold", "pwm": 63, "ms": 400}])
+
+
+def test_breakaway_key(installation: Path) -> None:
+    spec: Row = breakaway()
+    route: Row = make(installation, spec)
+    key: str = route["operation"]
+    assert key == "drive-102-0-0-p1-g03e8" + "0000" * 5 + "k0000000c013f019000"
+    assert route["drive"]["breakaway"] is True
+    assert route["route"] == [0, 63, 0]
+    assert route["visits"] == [0, 1, 1, 1, 2]
+    del spec["breakaway"]
+    old: Row = make(installation, spec)
+    assert old["operation"] == key.replace("k", "")
+    assert "breakaway" not in old["drive"]
+    assert cruise.digest(old) != cruise.digest(route)
+    for bad in (
+        key[:-4] + "01f400",
+        key.replace("3f0190", "440190"),
+        key + "3f019000",
+        key.replace("g03e8" + "0000" * 5, ""),
+    ):
+        with pytest.raises(ValueError):
+            cruise.program(installation, bad)
+    for bad_profile in (
+        dict(profile(travel=500), breakaway=True, steps=spec["steps"]),
+        dict(profile(), breakaway=True),
+        dict(spec, breakaway=1),
+        dict(spec, breakaway=False),
+        dict(breakaway(), end="park"),
+        dict(breakaway(), steps=[{"op": "step", "pwm": 63, "ms": 400}]),
+    ):
+        with pytest.raises(ValueError):
+            make(installation, bad_profile)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "early",
+        "late",
+        "normal",
+        "stalled",
+        "restart",
+        "loss",
+        "estop",
+        "no_timer",
+        "slow_clock",
+    ],
+)
+def test_breakaway(installation: Path, case: str) -> None:
+    spec: Row = breakaway()
+    if case == "normal":
+        del spec["breakaway"]
+    op: Operation = Operation(make(installation, spec))
+    d: departure.Direct = departure.Direct()
+    for i in range(11):
+        t: int = NS + i * 100_000_000
+        row: Row = tick(op, t, **sample(d, t, 1.0))
+        assert "withdraw" not in row
+    assert op.index == 1
+    first: int = t + 90_000_000
+    motion: int = 0
+    for i in range(1, 12):
+        now: int = t + i * 100_000_000
+        j: int = 0 if case == "stalled" else max(0, i - 5) if case == "late" else i
+        state: Row = sample(d, now, 1 + j * 0.03, speed=0.3 if j else 0.0)
+        state["confirmed_ns"] = 0 if case == "no_timer" else first
+        if i == 4:
+            if case == "restart":
+                state["confirmed_ns"] = first + 1
+            if case == "loss":
+                state["direct"] = {}
+            if case == "estop":
+                state["estop"] = True
+        clock: int = t + NS + i * (75_000_000 if case == "slow_clock" else 100_000_000)
+        row = tick(op, now, clock=clock, **state)
+        if "motion" in row:
+            motion = i
+        if op.terminal:
+            break
+    assert op.terminal
+    if case in ("stalled", "restart", "loss", "estop", "no_timer"):
+        assert not op.coasting and row["withdraw"]
+        return
+    assert op.coasting and motion and row["index"] == 2
+    if case == "normal":
+        assert i == motion + 4
+    else:
+        assert i == max(motion, 7 if case == "slow_clock" else 5)
+        assert row["breakaway"]["confirmed_ns"] == first
+        assert row["breakaway"]["motion_ns"] == t + motion * 100_000_000
+        assert row["breakaway"]["elapsed_ns"] >= 400_000_000
