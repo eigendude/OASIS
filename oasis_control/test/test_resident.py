@@ -590,6 +590,39 @@ def test_drive_close(
     assert ("train.sh attach" in output.err) == retained
 
 
+def test_drive_stop_reason(capsys: pytest.CaptureFixture[str]) -> None:
+    """A normal stop also needs a visible cause in the concise console."""
+    from oasis_control.cli import attend
+
+    key: str = "b" * 32
+    live: Row = {"resident": key, "live": {"leg": "cruise", "lap_count": 1}}
+    ticket: Row = {
+        "resident": key,
+        "closed_ns": 100,
+        "outcome": "completed",
+        "stopped": "operator cancellation",
+        "withdrawn": True,
+        "owner": {"protected": False, "owner_accepted": True, "positive_pwm": True},
+    }
+    with pytest.raises(SystemExit) as status:
+        attend.monitor(
+            [
+                sys.executable,
+                "-IBS",
+                "-c",
+                f"print({json.dumps(live)!r}); print({json.dumps(ticket)!r})",
+            ],
+            key,
+            None,
+            {"ready": True},
+        )
+    assert status.value.code == 0
+    output = capsys.readouterr()
+    assert "1 lap" in output.out and "1 laps" not in output.out
+    assert output.err.index("operator cancellation") < output.err.index("zero verified")
+    assert "Protective stop" not in output.err and "failed" not in output.err
+
+
 def test_monitor_missing_withdrawal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -636,3 +669,141 @@ def test_close_changed_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     attend.finish_request(path, identifier)
     coordinator.assert_called_once_with("close", identifier)
     assert json.loads(path.read_bytes())["key"] == "other"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "stop",
+        "park",
+        "live",
+        "different",
+        "protected",
+        "estop",
+        "ambiguous",
+        "unverified",
+        "expired",
+        "lost",
+        "raced",
+        "failed_release",
+        "blocked",
+    ],
+)
+def test_new_drive_after_monitor_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from oasis_control.cli import attend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(attend, "__file__", str(tmp_path / "attend.py"))
+    (tmp_path / "train-tools").mkdir()
+    (tmp_path / "train-tools/fleet.py").touch()
+    old, path = attend.identify(["drive", "--voltage", "5", "--attended"])
+    args = ["drive", "--voltage", "5.5", "--attended"]
+    monkeypatch.setattr(sys, "argv", ["train.sh", *args])
+    reason = {"park": "completed", "expired": "cruise expired"}.get(
+        case, "operator cancellation"
+    )
+    ticket: Row = {
+        "resident": "other" if case == "different" else old,
+        "operation": "drive-106-0-0",
+        "outcome": "completed",
+        "operation_outcome": "completed",
+        "stage": "accepted" if case == "live" else "closed",
+        "closed_ns": 2**63 if case == "raced" else time.time_ns() - 1,
+        "stopped": None if case == "park" else reason,
+        "parked_mm": 0.0 if case == "park" else None,
+        "booking": "unresolved" if case == "ambiguous" else "archived",
+        "withdrawn": case != "unverified",
+        "owner": {
+            "reason": reason,
+            "protected": case == "protected",
+            "estop": case == "estop",
+        },
+    }
+    reads = Mock(
+        side_effect=[
+            (
+                subprocess.TimeoutExpired("ssh", 15)
+                if case == "lost"
+                else json.dumps(ticket)
+            ),
+            json.dumps({"ready": case != "blocked"}),
+        ]
+    )
+    monkeypatch.setattr(attend.subprocess, "check_output", reads)
+    guard = Mock()
+    if case == "failed_release":
+        guard.side_effect = subprocess.CalledProcessError(1, "close")
+    monkeypatch.setattr(attend, "coordinate", guard)
+    launch = Mock()
+    monkeypatch.setattr(attend, "monitor", launch)
+    if case in ("stop", "park"):
+        attend.main()
+        launch.assert_called_once()
+        _, fresh, saved, _ = launch.call_args.args
+        assert fresh != old and saved == path
+        assert json.loads(path.read_bytes()) == {"key": fresh, "args": args}
+        assert [c.args for c in guard.call_args_list] == [
+            ("close", old),
+            ("claim", fresh),
+            ("check", fresh),
+        ]
+    else:
+        with pytest.raises(SystemExit):
+            attend.main()
+        launch.assert_not_called()
+        if case in ("blocked", "failed_release"):
+            guard.assert_called_once_with("close", old)
+        else:
+            guard.assert_not_called()
+        if case == "blocked":
+            assert not path.exists()
+        else:
+            assert json.loads(path.read_bytes())["key"] == old
+    queries = [shlex.split(c.args[0][-1]) for c in reads.call_args_list]
+    assert queries[0][-1] == "last"
+    if case in ("stop", "park", "blocked"):
+        assert queries[1][-3:] == ["preview-drive", "--voltage", "5.5"]
+    else:
+        assert len(queries) == 1
+
+
+def test_drive_display() -> None:
+    from oasis_control.cli.attend import drive_status
+
+    state: Row = {
+        "phase": "run",
+        "leg": "hold",
+        "programmed": 68,
+        "volts": 3.19,
+        "elapsed_s": 12.5,
+        "motion": [110, 9],
+        "camera_live": True,
+    }
+    assert "movement confirmed" in drive_status(state)
+    assert "m/s" not in drive_status(state)
+    state.update(
+        leg="cruise",
+        programmed=106,
+        volts=4.982,
+        elapsed_s=42.3,
+        lap_count=1,
+        laps=[{"duration_ns": 16000000000}],
+        speed_m_s=0.61933,
+        camera_live=False,
+        diagnostic_loss=5,
+        diagnostics={"dropped": 2, "failed": 1},
+    )
+    display: str = drive_status(state)
+    for part in (
+        "PWM 106",
+        "4.982 V",
+        "42.3 s",
+        "1 lap",
+        "0.619 m/s",
+        "camera unavailable",
+        "5 lost",
+        "2 dropped, 1 failed",
+    ):
+        assert part in display
