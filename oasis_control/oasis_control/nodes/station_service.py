@@ -422,15 +422,24 @@ class StationService:
         reply: Row = {}
         state: Row = {}
         try:
-            global_preview: bool = msg.get("action") == "preview" and "-p1-g" in str(
-                msg.get("drive", "")
+            key: str = str(msg.get("drive", ""))
+            direct: bool = "-p1-g" in key or (
+                key.startswith("drive-v1-") and "-trial" in key
             )
+            global_preview: bool = msg.get("action") == "preview" and direct
+            active_drive: Row = e.result.get("drive", {})
             global_run: bool = bool(
-                worker and e.trace and e.result.get("drive", {}).get("entry")
+                worker
+                and e.trace
+                and (
+                    active_drive.get("entry")
+                    or (
+                        active_drive.get("global_departure")
+                        and e.result.get("leg") != "cruise"
+                    )
+                )
             )
-            global_start: bool = msg.get("action") == "run" and "-p1-g" in str(
-                msg.get("drive", "")
-            )
+            global_start: bool = msg.get("action") == "run" and direct
             if (global_preview and not e.trace) or global_run:
                 self.fusion.direct.until = time.time_ns() + 90_000_000_000
             state = self.status() if requests or e.trace or self.mirror else {}

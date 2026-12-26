@@ -15,6 +15,7 @@ from statistics import median
 from oasis_control.measurement.support import Row
 from oasis_control.train.regulation import CIRCUIT
 from oasis_control.train.regulation import FRESH
+from oasis_control.train.regulation import LOSS
 from oasis_control.train.regulation import supported
 from oasis_control.train.track import JOINTS
 
@@ -332,3 +333,28 @@ class Travel:
         if now - self.progress >= p["stall_s"] * NS and not departing:
             raise ValueError("Lost direct progress or stalled")
         return report
+
+
+class Progress:
+    """Additional forward-progress watchdog for recorded speed trials.
+
+    Count only new supported exposures, independently of PWM, crossings
+    and the tracker support watchdog. Keep the high-water mark on holds.
+    """
+
+    def __init__(self, rear: float, now: int) -> None:
+        self.rear: float = rear
+        self.advanced: int = now
+
+    def check(self, advice: Row, now: int) -> int:
+        if now - self.advanced >= LOSS:
+            raise ValueError("Lost forward progress")
+        x: Row = advice["optical"]
+        if "rear_m" in advice and x["observed_ns"] > self.advanced:
+            dx: float = remainder(advice["rear_m"] - self.rear, CIRCUIT)
+            if dx < -AGREEMENT:
+                raise ValueError("Reverse progress")
+            if dx > AGREEMENT and x["velocity_mps"] > 0.06:
+                self.rear += dx
+                self.advanced = x["observed_ns"]
+        return self.advanced

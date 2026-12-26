@@ -273,3 +273,46 @@ def test_no_direct_trial(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     with pytest.raises(SystemExit, match="recorder"):
         attend.main()
+
+
+@pytest.mark.parametrize("moving", [True, False])
+def test_trial_departure(installation: Path, moving: bool) -> None:
+    from oasis_control.train.departure import Direct
+
+    from .test_global_program import sample
+    from .test_trajectory import tick
+
+    route(installation)
+    op = Operation(cruise.itinerary(installation, "drive-v1-450-15-0-trial"))
+    direct = Direct()
+    for i in range(11):
+        t = NS + i * 100_000_000
+        event = tick(op, t, **sample(direct, t, 0.92))
+    assert "global_origin" in event and op.index == 1
+    for j in range(1, 11):
+        at = t + j * 100_000_000
+        event = tick(
+            op,
+            at,
+            confirmed_ns=t + 1,
+            **sample(
+                direct,
+                at,
+                0.92 + (0.03 * j if moving else 0),
+                speed=0.3 if moving else 0,
+            ),
+        )
+        if "motion" in event or "withdraw" in event:
+            break
+    if moving:
+        assert op.index == 2 and event["travel"]["measured"] and op.speed_progress
+        assert (
+            op.speed_progress.check(
+                {"optical": {"observed_ns": at}, "rear_m": 1.4}, at + 1
+            )
+            == at
+        )
+        with pytest.raises(ValueError, match="progress"):
+            op.speed_progress.check({"optical": {}}, at + 750_000_000)
+    else:
+        assert op.terminal and "withdraw" in event and op.index == 1
