@@ -204,8 +204,8 @@ bool MapVizNode::Initialize()
   m_imageSubscriber->registerCallback(
       [this](const sensor_msgs::msg::Image::ConstSharedPtr& imageMsg)
       {
-        if (imageMsg)
-          OnImage(*imageMsg);
+        std::scoped_lock lock(m_backgroundMutex);
+        m_background = imageMsg;
       });
 
   m_poseSubscription = m_node.create_subscription<geometry_msgs::msg::PoseStamped>(
@@ -293,21 +293,15 @@ void MapVizNode::OnPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
   if (!PointCloudToVector(*msg, worldPoints) || worldPoints.empty())
     return;
 
-  cv::Mat backgroundImage;
-  std_msgs::msg::Header backgroundHeader;
+  sensor_msgs::msg::Image::ConstSharedPtr background;
   {
     std::scoped_lock lock(m_backgroundMutex);
-    backgroundImage = m_backgroundImage;
-    backgroundHeader = m_backgroundHeader;
+    background = m_background;
   }
-
-  if (backgroundImage.empty())
-  {
-    RCLCPP_WARN_THROTTLE(m_logger, *m_node.get_clock(), 5000,
-                         "Skipping map viz: waiting for background image");
+  if (!background)
     return;
-  }
 
+  const auto& backgroundHeader = background->header;
   const rclcpp::Time pointCloudTime(msg->header.stamp);
   const rclcpp::Time backgroundTime(backgroundHeader.stamp);
   const double backgroundDeltaSeconds = std::abs((pointCloudTime - backgroundTime).seconds());
@@ -317,6 +311,21 @@ void MapVizNode::OnPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
     RCLCPP_WARN_THROTTLE(m_logger, *m_node.get_clock(), 5000,
                          "Skipping map viz: background is %.0f ms out of sync",
                          backgroundDeltaSeconds * 1000.0);
+    return;
+  }
+
+  // Convert only for a time-matched cloud with a waiting map consumer
+  cv::Mat backgroundImage;
+  try
+  {
+    const auto image = cv_bridge::toCvShare(background, sensor_msgs::image_encodings::BGR8);
+    if (image->image.empty())
+      return;
+    image->image.convertTo(backgroundImage, image->image.type(), m_backgroundAlpha);
+  }
+  catch (const cv_bridge::Exception& exception)
+  {
+    RCLCPP_ERROR(m_logger, "cv_bridge exception: %s", exception.what());
     return;
   }
 
@@ -375,35 +384,6 @@ void MapVizNode::OnPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
   }
 
   m_mapImagePublisher->publish(outputMsg);
-}
-
-bool MapVizNode::OnImage(const sensor_msgs::msg::Image& imageMsg)
-{
-  cv_bridge::CvImageConstPtr cvImage;
-  try
-  {
-    cvImage = cv_bridge::toCvCopy(imageMsg, sensor_msgs::image_encodings::BGR8);
-  }
-  catch (const cv_bridge::Exception& exception)
-  {
-    RCLCPP_ERROR(m_logger, "cv_bridge exception: %s", exception.what());
-    return false;
-  }
-
-  const cv::Mat& image = cvImage->image;
-  if (image.empty())
-  {
-    RCLCPP_WARN(m_logger, "Received empty background image frame");
-    return false;
-  }
-
-  cv::Mat darkenedImage;
-  image.convertTo(darkenedImage, image.type(), m_backgroundAlpha, 0.0);
-
-  std::scoped_lock lock(m_backgroundMutex);
-  m_backgroundImage = darkenedImage;
-  m_backgroundHeader = imageMsg.header;
-  return true;
 }
 
 void MapVizNode::OnCameraInfo(const sensor_msgs::msg::CameraInfo::ConstSharedPtr& msg)

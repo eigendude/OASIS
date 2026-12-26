@@ -21,7 +21,7 @@
 
 namespace image_transport
 {
-class CameraPublisher;
+class Publisher;
 class CameraSubscriber;
 class TransportHints;
 } // namespace image_transport
@@ -52,7 +52,6 @@ public:
   // ROS interface
   void ReceiveImage(const sensor_msgs::msg::Image::ConstSharedPtr& imageMsg,
                     const sensor_msgs::msg::CameraInfo::ConstSharedPtr& cameraInfoPtr);
-  void ReceiveCameraInfo();
 
 private:
   std::pair<unsigned int, unsigned int> CalculateTargetDimensions(unsigned int width,
@@ -60,7 +59,8 @@ private:
 
   rclcpp::Logger m_logger;
   std::shared_ptr<rclcpp::Node> m_node;
-  std::unique_ptr<image_transport::CameraPublisher> m_downscaledPublisher;
+  std::unique_ptr<image_transport::Publisher> m_downscaledPublisher;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr m_infoPublisher;
   std::unique_ptr<image_transport::CameraSubscriber> m_cameraSubscriber;
   std::optional<unsigned int> m_outputWidth;
   std::optional<unsigned int> m_outputHeight;

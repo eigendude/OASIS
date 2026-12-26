@@ -49,7 +49,6 @@ private:
   void OnPose(const geometry_msgs::msg::PoseStamped::ConstSharedPtr& msg);
   void OnPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& msg);
   void OnDetections(const apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr& msg);
-  bool OnImage(const sensor_msgs::msg::Image& imageMsg);
   void OnCameraInfo(const sensor_msgs::msg::CameraInfo::ConstSharedPtr& msg);
 
   static Eigen::Isometry3f PoseMsgToIsometry(const geometry_msgs::msg::PoseStamped& poseMsg);
@@ -84,8 +83,7 @@ private:
   double m_backgroundAlpha{0.25};
   std::string m_outputEncoding;
 
-  cv::Mat m_backgroundImage;
-  std_msgs::msg::Header m_backgroundHeader;
+  sensor_msgs::msg::Image::ConstSharedPtr m_background;
   std::mutex m_backgroundMutex;
 
   std::mutex m_detectionsMutex;

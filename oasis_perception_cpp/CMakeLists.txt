@@ -986,6 +986,14 @@ if(BUILD_TESTING)
     endif()
   endif()
 
+  ament_add_gtest(test_ImageDownscaler
+    test/image/test_ImageDownscaler.cpp
+    src/image/ImageDownscaler.cpp
+  )
+  if(TARGET test_ImageDownscaler)
+    target_link_libraries(test_ImageDownscaler ${IMAGE_DOWNSCALER_LIBRARIES})
+  endif()
+
   ament_add_gtest(test_Rectification
     test/image/test_Rectification.cpp
     src/image/Rectification.cpp
