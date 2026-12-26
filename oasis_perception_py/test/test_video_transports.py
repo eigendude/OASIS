@@ -75,7 +75,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
                 == f"{codec}_cuvid"
             )
 
-    assert len(requests) == 29
+    assert len(requests) == 30
     tracker: Any = requests[-1]
     assert tracker.plugin_name == "oasis_visualization::WorldCamera"
     assert tracker.node_namespace == "/oasis/falcon"
@@ -231,6 +231,20 @@ def test_precision_packet_relays(mode: str) -> None:
     requests: list[Any] = [
         get_composable_node_load_request(node, context) for node in nodes
     ]
+    preview: Any = next(r for r in requests if r.node_name == "vision_preview")
+    assert preview.plugin_name == "oasis_perception::ImagePreviewPublisher"
+    assert preview.node_namespace == "/oasis"
+    options: dict[str, Any] = {p.name: p.value for p in preview.parameters}
+    assert options["enable_video"].bool_value
+    assert options["max_height"].integer_value == 128
+    assert list(options["topics"].string_array_value) == [
+        "desk/hd/train_image",
+        "desk/hd/pose_image",
+        "desk/sd/image_raw",
+        "falcon/hd/train_image",
+        "falcon/sd/image_raw",
+        "falcon/sd/pose_image",
+    ]
     desk: Any = next(r for r in requests if r.node_name == "image_downscaler_desk_hd")
     settings: dict[str, Any] = {p.name: p.value for p in desk.parameters}
     assert settings["image_transport"].string_value == "h265"
@@ -360,7 +374,7 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
     scaler: Any
     rectifier: Any
     detector: Any
-    scaler, rectifier, detector, tracker, station, landmarks, camera, desk = [
+    scaler, rectifier, detector, tracker, station, preview, landmarks, camera, desk = [
         get_composable_node_load_request(node, LaunchContext()) for node in nodes
     ]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
@@ -386,6 +400,13 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
         p.name == "scene_view" and p.value.string_value == "station"
         for p in station.parameters
     )
+    assert preview.node_name == "station_preview"
+    assert preview.node_namespace == "/oasis"
+    assert preview.plugin_name == "oasis_perception::ImagePreviewPublisher"
+    options: dict[str, Any] = {p.name: p.value for p in preview.parameters}
+    assert list(options["topics"].string_array_value) == ["station/sd/train_image"]
+    assert options["enable_video"].bool_value
+    assert options["max_height"].integer_value == 128
     assert tracker.plugin_name == "oasis_visualization::TrainTracker"
     assert params["image_transport"] == "h264"
     assert not any(
