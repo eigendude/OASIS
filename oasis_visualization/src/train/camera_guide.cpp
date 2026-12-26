@@ -18,6 +18,36 @@ namespace
 {
 using V = cv::Vec3d;
 
+// Clockwise pixel centres. The following edge owns each final corner.
+std::vector<cv::Point2d> Perimeter(cv::Size grid, int steps)
+{
+  const double right = grid.width - 1, bottom = grid.height - 1;
+  const cv::Point2d corners[]{{0, 0}, {right, 0}, {right, bottom}, {0, bottom}};
+  std::vector<cv::Point2d> pixels;
+  pixels.reserve(4 * steps);
+  for (int edge = 0; edge < 4; ++edge)
+    for (int i = 0; i < steps; ++i)
+      pixels.push_back(corners[edge] +
+                       (corners[(edge + 1) % 4] - corners[edge]) * (double(i) / steps));
+  return pixels;
+}
+
+// Pixel coordinates remain homogeneous until both planes are clipped.
+// Signed distance to W0 is the physical T0 Y coordinate in metres.
+struct Vertex
+{
+  V pixel;
+  double y;
+};
+
+// Use the same endpoint order on both sides of a shared triangle edge
+V AtWall(const Vertex& a, const Vertex& b)
+{
+  const auto& inside = a.y >= 0 ? a : b;
+  const auto& outside = a.y >= 0 ? b : a;
+  return inside.pixel + (outside.pixel - inside.pixel) * (inside.y / (inside.y - outside.y));
+}
+
 // The transparent viewing volume changes the tint only. Leave existing
 // occluder depths and the boxcar surface bit available to later passes.
 void Tint(uint64_t& pixel, double alpha, const V& color)
@@ -55,17 +85,10 @@ std::optional<CameraGuide> CameraGuide::Raw(cv::Size grid, const Lens& native)
       k(0, 0) <= 0 || k(1, 1) <= 0 || k(0, 2) <= 0 || k(0, 2) >= grid.width - 1 || k(1, 2) <= 0 ||
       k(1, 2) >= grid.height - 1)
     return {};
-  const double right = grid.width - 1, bottom = grid.height - 1;
-  const cv::Point2d corners[]{{0, 0}, {right, 0}, {right, bottom}, {0, bottom}};
-  // At most 20 raw Station pixels per interval. The next edge owns the
-  // final corner, so the clockwise loop has exactly 128 distinct samples.
+  // At most 20 pixels per interval on the raw Station grid
   constexpr int steps = 32;
   constexpr int count = 4 * steps;
-  std::vector<cv::Point2d> pixels;
-  for (int edge = 0; edge < 4; ++edge)
-    for (int i = 0; i < steps; ++i)
-      pixels.push_back(corners[edge] +
-                       (corners[(edge + 1) % 4] - corners[edge]) * (double(i) / steps));
+  const auto pixels = Perimeter(grid, steps);
 
   // Invert the raw plumb-bob mapping to the 0.05 px reprojection budget.
   // Stop once normalized iteration reaches double precision or 40 steps.
@@ -116,6 +139,56 @@ std::optional<CameraGuide> CameraGuide::Raw(cv::Size grid, const Lens& native)
   return guide;
 }
 
+std::optional<CameraGuide> CameraGuide::Wide(cv::Size grid, const FisheyeLens& native)
+{
+  const auto& [k, d, r] = native;
+  if (!cv::checkRange(k) || !cv::checkRange(d) || !cv::checkRange(r) || k(0, 0) <= 0 ||
+      k(1, 1) <= 0 || k(0, 2) <= 0 || k(0, 2) >= grid.width - 1 || k(1, 2) <= 0 ||
+      k(1, 2) >= grid.height - 1 || k(2, 2) != 1 || k(0, 1) != 0 || k(1, 0) != 0 || k(2, 0) != 0 ||
+      k(2, 1) != 0 || cv::norm(r.t() * r - cv::Matx33d::eye()) > 1e-6 || cv::determinant(r) < 0)
+    return {};
+
+  // 64 samples per raw HD edge. The Full canvas includes padding.
+  constexpr int steps = 64;
+  constexpr int count = 4 * steps;
+  const auto pixels = Perimeter(grid, steps);
+  std::vector<cv::Point2d> rays, check;
+  // Use the same convergence limits as the Full rectifier
+  cv::fisheye::undistortPoints(pixels, rays, k, d, cv::noArray(), cv::noArray(),
+                               {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 50, 1e-10});
+  cv::fisheye::distortPoints(rays, check, k, d);
+
+  CameraGuide guide;
+  guide.m_points.emplace_back(0., 0., RANGE);
+  for (int i = 0; i < count; ++i)
+  {
+    // A failed inverse may be finite. Require a round trip within one
+    // interpolation table step on the original raw sensor grid.
+    if (!(cv::norm(check[i] - pixels[i]) < 1. / 32.))
+      return {};
+    const V v = r * V(rays[i].x, rays[i].y, 1.);
+    if (!(v[2] > 0))
+      return {};
+    const V p(v[0] * RANGE / v[2], v[1] * RANGE / v[2], RANGE);
+    if (!cv::checkRange(p))
+      return {};
+    guide.m_points.push_back(p);
+    guide.m_rim.push_back(i + 1);
+    if (i % steps == 0)
+      guide.m_corners[i / steps] = i + 1;
+  }
+  for (int i = 0; i < count; ++i)
+  {
+    const int next = (i + 1) % count;
+    // Reject folded fans and rectifications that exclude the optical axis
+    if (!(guide.Rim(i).cross(guide.Rim(next))[2] > 0))
+      return {};
+    guide.m_faces.emplace_back(0, i + 1, next + 1);
+  }
+  guide.UpdateBounds();
+  return guide;
+}
+
 void CameraGuide::UpdateBounds()
 {
   // An undistorted border can extend past every corner. Enclose every
@@ -136,7 +209,7 @@ void CameraGuide::UpdateBounds()
       m_bounds[i++] = V(x, y, 1.) * high[2];
 }
 
-bool CameraGuide::SetDistortion(const GuideDistortion& distortion)
+bool CameraGuide::SetDistortion(const PlumbBob& distortion)
 {
   if (m_grid.empty())
     return false;
@@ -157,19 +230,7 @@ bool CameraGuide::SetDistortion(const GuideDistortion& distortion)
       rays.emplace_back(offset(col, COLS, m_rectified(0, 2), m_grid.width) / m_rectified(0, 0),
                         offset(row, ROWS, m_rectified(1, 2), m_grid.height) / m_rectified(1, 1));
 
-  // Evaluate the native mapping in unit focal lengths. Raw pixels and the
-  // rectified image have different focal lengths, particularly on Falcon.
-  std::vector<cv::Point2d> mapped;
-  if (const auto* fish = std::get_if<Equidistant>(&distortion))
-    cv::fisheye::distortPoints(rays, mapped, cv::Matx33d::eye(), *fish);
-  else
-  {
-    const Lens native{cv::Matx33d::eye(), std::get<PlumbBob>(distortion)};
-    mapped.reserve(rays.size());
-    for (const auto& p : rays)
-      mapped.push_back(native.Project({p.x, p.y, 1.}));
-  }
-
+  const Lens native{cv::Matx33d::eye(), distortion};
   // A lens map specifies angle, not distance. Choose the Z whose transverse
   // coordinates best fit the native projection while preserving direction.
   // This is radial magnification, with a unit limit at the optical axis.
@@ -178,7 +239,7 @@ bool CameraGuide::SetDistortion(const GuideDistortion& distortion)
   {
     const auto& p = rays[i];
     const double rr = p.dot(p);
-    const double scale = rr > 0 ? p.dot(mapped[i]) / rr : 1.;
+    const double scale = rr > 0 ? p.dot(native.Project({p.x, p.y, 1.})) / rr : 1.;
     const double z = RANGE * scale;
     if (!(z > 0.) || !std::isfinite(z))
       return false;
@@ -207,7 +268,8 @@ cv::Rect CameraGuide::Bounds(cv::Size size, const cv::Affine3d& camera, const Le
 }
 
 void CameraGuide::Draw(cv::Size size,
-                       const cv::Affine3d& camera,
+                       const cv::Affine3d& view,
+                       const cv::Affine3d& optical,
                        const Lens& lens,
                        std::span<uint64_t> pixels,
                        const V& bgr,
@@ -215,6 +277,7 @@ void CameraGuide::Draw(cv::Size size,
 {
   if (visibility <= 0.)
     return;
+  const auto camera = view * optical;
   const auto bounds = Bounds(size, camera, lens);
   if (bounds.empty())
     return;
@@ -222,23 +285,63 @@ void CameraGuide::Draw(cv::Size size,
   k(0, 2) -= bounds.x;
   k(1, 2) -= bounds.y;
   const auto rotation = k * camera.rotation();
-  const auto apex = k * camera.translation();
-  std::vector<cv::Vec3f> p(m_points.size());
+  const Vertex apex{k * camera.translation(), optical.translation()[1]};
+  const auto rotationInT0 = optical.rotation();
+  const V normal(rotationInT0(1, 0), rotationInT0(1, 1), rotationInT0(1, 2));
+  std::vector<Vertex> p(m_points.size());
   for (size_t i = 0; i < p.size(); ++i)
-    p[i] = rotation * m_points[i] + apex;
+    p[i] = {rotation * m_points[i] + apex.pixel, apex.y + normal.dot(m_points[i])};
 
-  // Only the nearest face tints a pixel, even at grazing angles
+  // A triangle can gain one vertex at W0 and another at the near plane.
+  // Accumulate all faces into one depth tile for a single tint per pixel.
   cv::Mat faces = cv::Mat::zeros(bounds.size(), CV_32F);
-  auto fill = [&](cv::Vec3f a, cv::Vec3f b, cv::Vec3f c)
+  auto fill = [&](std::span<const cv::Vec3f> polygon)
   {
-    const cv::Vec3f triangle[]{a, b, c};
-    cv::Vec3f projected[4];
-    const int count = ClipNear(triangle, projected);
+    if (polygon.size() < 3)
+      return;
+    cv::Vec3f projected[5];
+    const int count = ClipNear(polygon, projected);
     if (count >= 3)
       RasterFace(faces, projected, count);
   };
+  std::vector<std::array<cv::Vec3f, 2>> contour;
+  auto triangle = [&](const Vertex& a, const Vertex& b, const Vertex& c, bool cap)
+  {
+    if (a.y >= 0 && b.y >= 0 && c.y >= 0 && (!cap || apex.y >= 0))
+    {
+      const cv::Vec3f face[]{a.pixel, b.pixel, c.pixel};
+      fill(face);
+      return;
+    }
+    // Split the actual triangle at W0. Close the volume by tracing just
+    // the cap portion opposite the apex along its optical rays to W0.
+    // This preserves the original curvature up to the exact cut.
+    cv::Vec3f room[4], wall[4], cut[2];
+    int nr = 0, nw = 0, nc = 0;
+    const Vertex* last = &c;
+    for (const auto* v : {&a, &b, &c})
+    {
+      if ((last->y < 0) != (v->y < 0))
+      {
+        const auto hit = AtWall(*last, *v);
+        cut[nc++] = hit;
+        room[nr++] = hit;
+        if (cap)
+          wall[nw++] = hit;
+      }
+      if (v->y >= 0)
+        room[nr++] = v->pixel;
+      if (cap && ((v->y < 0) != (apex.y < 0)))
+        wall[nw++] = AtWall(apex, *v);
+      last = v;
+    }
+    fill({room, static_cast<size_t>(nr)});
+    fill({wall, static_cast<size_t>(nw)});
+    if (nc == 2)
+      contour.push_back({cut[0], cut[1]});
+  };
   for (const auto& f : m_faces)
-    fill(p[f[0]], p[f[1]], p[f[2]]);
+    triangle(p[f[0]], p[f[1]], p[f[2]], true);
 
   // Side faces and the cap share a single clockwise rim
   auto rim = [&](auto segment)
@@ -250,7 +353,7 @@ void CameraGuide::Draw(cv::Size size,
       last = i;
     }
   };
-  rim([&](auto a, auto b) { fill(a, b, apex); });
+  rim([&](const auto& a, const auto& b) { triangle(a, b, apex, false); });
   auto pixel = [&](int x, int y) -> uint64_t&
   { return pixels[(bounds.y + y) * size.width + bounds.x + x]; };
   // Low fill opacity keeps room detail legible through the volume
@@ -302,9 +405,17 @@ void CameraGuide::Draw(cv::Size size,
       }
     }
   };
+  auto stroke = [&](const Vertex& a, const Vertex& b, double opacity)
+  {
+    if (a.y < 0 && b.y < 0)
+      return;
+    edge(a.y < 0 ? AtWall(a, b) : a.pixel, b.y < 0 ? AtWall(a, b) : b.pixel, opacity);
+  };
   for (int i : m_corners)
-    edge(p[i], apex, .64);
-  rim([&](auto a, auto b) { edge(a, b, .92); });
+    stroke(p[i], apex, .64);
+  rim([&](const auto& a, const auto& b) { stroke(a, b, .92); });
+  for (const auto& segment : contour)
+    edge(segment[0], segment[1], .92);
 }
 
 } // namespace OASIS::TRAIN

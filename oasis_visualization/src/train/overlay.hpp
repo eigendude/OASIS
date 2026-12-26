@@ -63,7 +63,8 @@ public:
   };
   explicit Overlay(View view);
   // Physical lens updates are independent of the viewing camera
-  void SetGuideDistortion(View camera, const GuideDistortion& distortion);
+  void SetHallwayDistortion(const PlumbBob& distortion) { m_rgbGuide.SetDistortion(distortion); }
+  void SetFalconLens(const std::optional<FisheyeLens>& lens);
   // Replace or clear the current exposure's independent Desk observation
   void SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens);
   CameraLayer Cameras(const Query::Response* reply, double time) const;
@@ -123,10 +124,11 @@ private:
   View m_view;
   std::optional<DepthMesh> m_desk;
   std::optional<FalconModel> m_ship;
-  std::optional<StationModel> m_module;
+  std::optional<CameraModule> m_module, m_falconCamera;
   std::optional<DeskModel> m_laptop;
-  CameraGuide m_rgbGuide, m_falconGuide;
-  std::optional<CameraGuide> m_stationGuide, m_deskGuide;
+  CameraGuide m_rgbGuide;
+  std::optional<CameraGuide> m_stationGuide, m_deskGuide, m_falconGuide;
+  std::optional<FisheyeLens> m_falconLens;
   Lens m_deskLens{};
   std::optional<cv::Affine3d> m_deskOptical;
   RawCameraLayer m_raw;

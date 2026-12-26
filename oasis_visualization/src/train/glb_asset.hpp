@@ -14,7 +14,6 @@
 #include <cctype>
 #include <cmath>
 #include <limits>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -30,18 +29,46 @@ class GlbAsset
 public:
   explicit GlbAsset(const aiScene& scene, const aiNode* root = nullptr)
   {
-    Visit(scene, root ? *root : *scene.mRootNode, {});
-    if (faces.empty())
-      throw std::runtime_error("No physical triangles");
+    Load(scene, root, [](const aiNode&, const aiMatrix4x4&) { return true; });
   }
 
-  std::optional<aiMatrix4x4> optical; // Assembly from the optical marker
-  cv::Vec3f pivot{}; // Turret pivot in assembly metres
+  // Preserve the optical transform when flattening a rigid module
+  GlbAsset(const aiScene& scene, std::string_view marker, aiMatrix4x4& optical)
+  {
+    bool found = false;
+    Load(scene, nullptr,
+         [&](const aiNode& node, const aiMatrix4x4& transform)
+         {
+           if (marker == node.mName.C_Str())
+           {
+             if (found)
+               throw std::runtime_error("Duplicate optical marker");
+             optical = transform;
+             found = true;
+           }
+           return true;
+         });
+    if (!found)
+      throw std::runtime_error("Missing " + std::string(marker));
+  }
+
   // Physical extrema before reduction in GLB metres
   cv::Vec3f low = cv::Vec3f::all(std::numeric_limits<float>::max());
   cv::Vec3f high = -low;
   std::vector<cv::Vec3f> points; // Assembly positions in GLB metres
   std::vector<cv::Vec4i> faces; // Three point indices and sRGB 0xRRGGBB
+
+protected:
+  GlbAsset() = default;
+
+  // Inspect a composed transform before accepting the node and its subtree
+  template<typename Accept>
+  void Load(const aiScene& scene, const aiNode* root, Accept accept)
+  {
+    Visit(scene, root ? *root : *scene.mRootNode, {}, accept);
+    if (faces.empty())
+      throw std::runtime_error("No physical triangles");
+  }
 
 private:
   static int Color(const aiMaterial& material, const aiColor4D& tint = aiColor4D(1, 1, 1, 1))
@@ -69,18 +96,16 @@ private:
            name.starts_with("nonphysical");
   }
 
-  void Visit(const aiScene& scene, const aiNode& node, const aiMatrix4x4& parent)
+  template<typename Accept>
+  void Visit(const aiScene& scene, const aiNode& node, const aiMatrix4x4& parent, Accept& accept)
   {
     // Transform-only pivots, cameras and lights do not contribute points,
     // but their physical children still can. Ignore helper subtrees.
     if (Helper(node.mName))
       return;
     const auto world = parent * node.mTransformation;
-    const std::string_view name(node.mName.C_Str());
-    if (name.find("Pivot") != name.npos && name.find("07.02 Upper quad laser") != name.npos)
-      pivot = {world.a4, world.b4, world.c4};
-    if (name == "StationOptical")
-      optical = world;
+    if (!accept(node, world))
+      return;
 
     for (unsigned i = 0; i < node.mNumMeshes; ++i)
     {
@@ -128,7 +153,7 @@ private:
       }
     }
     for (unsigned i = 0; i < node.mNumChildren; ++i)
-      Visit(scene, *node.mChildren[i], world);
+      Visit(scene, *node.mChildren[i], world, accept);
   }
 };
 } // namespace OASIS::TRAIN
