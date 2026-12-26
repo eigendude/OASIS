@@ -100,6 +100,10 @@ bool World::Push(Frame f, int64_t now)
         v.source.covariance != s.covariance || !std::isfinite(v.score) ||
         !cv::checkRange(v.noise) || !Intersection({v}))
       return false;
+  // The first frame after a restart must also match saved image anchors.
+  if (!frames[e] && std::any_of(landmarks.begin(), landmarks.end(), [&](const auto& l)
+                                { return l.previous[e] && l.previous[e]->source.k != s.k; }))
+    landmarks.clear();
   if (frames[e])
   {
     const auto& prev = frames[e]->source;

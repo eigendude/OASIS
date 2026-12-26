@@ -155,9 +155,16 @@ TEST(WorldMemory, DistinctExposureRestartAndNegativeEvidence)
   EXPECT_FALSE(Restore(restored, path, "test", "other", t));
   EXPECT_FALSE(Restore(restored, path, "other", "room", t));
   ASSERT_TRUE(Restore(restored, path, "test", "room", t));
+  World changed;
+  ASSERT_TRUE(Restore(changed, path, "test", "room", t));
+  auto first = Example(model, t, true);
+  first.source.k(0, 0) += 1;
+  ASSERT_TRUE(changed.Push(first, t));
+  EXPECT_TRUE(changed.Landmarks().empty());
   std::filesystem::remove(path);
   ASSERT_EQ(restored.Landmarks().size(), 1u);
   EXPECT_TRUE(restored.Landmarks().front().history.restored);
+  EXPECT_EQ(Publish(restored, t, "test", "room").landmarks.front().existence, 0.);
   EXPECT_EQ(restored.Landmarks().front().history.votes, 0u);
   for (int i = 0; i < 4; ++i, t += 200000000)
   {

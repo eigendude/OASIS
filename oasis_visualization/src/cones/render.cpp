@@ -93,10 +93,12 @@ void Plan(cv::Mat& image, const TRAIN::Scene& scene, std::span<const Fix> fixes)
   for (int i = 0; i < scene.JointCount(); ++i)
     route.push_back(map(scene.Joint(i).translation()));
   cv::polylines(image, route, true, cv::Scalar(155, 140, 120), 1, cv::LINE_AA);
-  cv::putText(image,
-              std::to_string(std::count_if(fixes.begin(), fixes.end(), [](const auto& f)
-                                           { return f.state != WORLD::State::Removed; })),
-              {20, image.rows - 34}, cv::FONT_HERSHEY_DUPLEX, .62, ORANGE, 1, cv::LINE_AA);
+  cv::putText(
+      image,
+      std::to_string(std::count_if(
+          fixes.begin(), fixes.end(), [](const auto& f)
+          { return f.state != WORLD::State::Removed && f.state != WORLD::State::Occluded; })),
+      {20, image.rows - 34}, cv::FONT_HERSHEY_DUPLEX, .62, ORANGE, 1, cv::LINE_AA);
   cv::putText(image, "T0", {22, image.rows - 15}, cv::FONT_HERSHEY_SIMPLEX, .36, WHITE, 1,
               cv::LINE_AA);
   for (const auto& f : fixes)

@@ -210,7 +210,8 @@ std::vector<Fix> ConePipeline::At(int64_t exposure) const
     for (const auto& l : persistent->landmarks)
     {
       const auto it = std::find(WORLD::NAMES.begin(), WORLD::NAMES.end(), l.state);
-      if (it == WORLD::NAMES.end() || l.state == "candidate" || l.last_ns > exposure ||
+      if (it == WORLD::NAMES.end() || l.state == "candidate" ||
+          (l.state == "uncertain" && !(l.existence > 0)) || l.last_ns > exposure ||
           l.last_ns <= 0 || l.object_class != "miniature-cone-35mm" || !l.id ||
           l.id != l.estimate.id)
         continue;
