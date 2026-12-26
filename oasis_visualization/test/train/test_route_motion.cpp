@@ -118,3 +118,55 @@ TEST(RouteMotion, DelayedReplacementRewindsBothPasses)
   ASSERT_TRUE(late.At(finish));
   EXPECT_EQ(late.At(finish)->observedNs, events.back().ns);
 }
+
+#include "train/live_motion.hpp"
+#include "train/messages.hpp"
+
+#include <filesystem>
+
+TEST(LiveMotion, CausalTimerPowerInterruptionCoastAndReset)
+{
+  const auto path = (std::filesystem::path(SurveyPath()).parent_path() / "motor01.json").string();
+  LiveMotion model(path, Scene(SurveyPath()).Length());
+  EXPECT_THROW(LiveMotion(path, 1.), std::invalid_argument);
+  constexpr int64_t t = 2000000000;
+  std::vector<uint32_t> scan = {2, 0, 2, 8000, 0,    1320, 3024, 10,   236, 19302, 9062,
+                                0, 0, 0, 1160, 3538, 335,  373,  1160, 2,   0,     1253218};
+  EXPECT_EQ(model.Timer(scan), 102);
+  model.Scan(scan, t + 10000000);
+  EXPECT_EQ(model.Mode(t + 10000000), -1);
+  for (auto s : {t - 10000000, t + 20000000})
+    for (int i = 0; i < 2; ++i)
+      model.Meter(i, s, s + 21000000, .2, true);
+  scan[1] += 40000;
+  scan[3] += 40000;
+  model.Scan(scan, t + 50000000);
+  EXPECT_EQ(model.Mode(t + 49000000), -1);
+  EXPECT_EQ(model.Mode(t + 50000000), 102);
+  State x;
+  x.mean = {1., .25};
+  x.observedNs = t;
+  auto prior = model.Step(x, t, t + 90000000).Advance(x, t + 90000000);
+  EXPECT_GT(prior.mean[1], .25);
+  EXPECT_EQ(prior.observedNs, t);
+  EXPECT_GT(cv::determinant(prior.cov), 0);
+  EXPECT_EQ(model.Mode(t + 200000000), -1);
+  scan[1] += 40000;
+  scan[3] += 40000;
+  scan[9] = scan[10] = 818;
+  model.Scan(scan, t + 90000000);
+  EXPECT_EQ(model.Mode(t + 90000000), 0);
+  EXPECT_LT(model.Step(x, t + 90000000, t + 150000000).Advance(x, t + 150000000).mean[1], .25);
+  EXPECT_EQ(prior.mean, model.Step(x, t, t + 90000000).Advance(x, t + 90000000).mean);
+  scan[9] = 19302;
+  scan[10] = 9062;
+  scan[1] += 40000;
+  scan[3] += 40000;
+  model.Scan(scan, t + 130000000);
+  EXPECT_EQ(model.Mode(t + 130000000), -1);
+  scan[10]++;
+  EXPECT_EQ(model.Timer(scan), -1);
+  model.Clear();
+  EXPECT_EQ(model.Mode(t + 50000000), -1);
+  EXPECT_EQ(model.Step(x, t, t + 90000000).f, OpticalBaseline.Step(x, t, t + 90000000).f);
+}

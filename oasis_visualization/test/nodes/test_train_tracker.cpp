@@ -109,8 +109,8 @@ protected:
   void Start(bool promoted, bool missing = false)
   {
     rclcpp::NodeOptions options;
-    options.append_parameter_override("optical_estimator",
-                                      std::string(promoted ? "2i2" : "legacy"));
+    if (!promoted)
+      options.append_parameter_override("optical_estimator", std::string("legacy"));
     if (promoted)
     {
       options.append_parameter_override("optical_background",

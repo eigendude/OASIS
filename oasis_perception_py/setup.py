@@ -71,6 +71,7 @@ setuptools.setup(
                 "config/boxcar.npz",
                 "config/track.npz",
                 "config/room.json",
+                "config/train_tracker.yaml",
             ],
         ),
         # Systemd services

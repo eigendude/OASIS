@@ -7,6 +7,7 @@
  */
 
 #include "optical_input.hpp"
+#include "train/live_motion.hpp"
 #include "train/optical_trace.hpp"
 #include "train/smoother.hpp"
 
@@ -28,11 +29,13 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
+#include <oasis_msgs/msg/power_meter.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_msgs/msg/u_int32_multi_array.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 
 namespace oasis_visualization
@@ -56,11 +59,34 @@ public:
       m_map(StaticScene(m_scene)),
       m_registration(declare_parameter<std::vector<double>>(
           "hallway_registration", std::vector<double>{}, Startup())),
-      m_mode(declare_parameter<std::string>("optical_estimator", "legacy", Startup())),
+      m_mode(declare_parameter<std::string>("optical_estimator", "2i2", Startup())),
       m_promoted(m_mode == "2i2"),
-      m_filter(m_scene.Length(), m_registration, nullptr, m_promoted, m_promoted)
+      m_motion(LoadMotion()),
+      m_filter(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted)
   {
     const auto qos = rclcpp::SensorDataQoS();
+    m_motionStatus = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/motion", 5);
+    if (m_motion)
+    {
+      m_scan = create_subscription<Scan>("/oasis/rail_scan", qos,
+                                         [this](const Scan& m)
+                                         {
+                                           const auto receipt = now().nanoseconds();
+                                           CheckClock(receipt);
+                                           m_motion->Scan(m.data, receipt);
+                                         });
+      for (int i = 0; i < 2; ++i)
+        m_power[i] = create_subscription<Power>(
+            "/oasis/power_meter_" + std::to_string(i) + "/unfiltered", qos,
+            [this, i](const Power& m)
+            {
+              const auto receipt = now().nanoseconds();
+              CheckClock(receipt);
+              if (m.header.stamp.sec >= 0 && m.header.stamp.nanosec < 1000000000)
+                m_motion->Meter(i, rclcpp::Time(m.header.stamp).nanoseconds(), receipt, m.power,
+                                m.status == Power::STATUS_OK && !m.overcurrent);
+            });
+    }
     const auto file = std::filesystem::path(SurveyPath()).parent_path() / "side.pgm";
     const auto side = cv::imread(file.string(), cv::IMREAD_GRAYSCALE);
     const auto rear = cv::imread((file.parent_path() / "end.pgm").string(), cv::IMREAD_GRAYSCALE);
@@ -70,7 +96,9 @@ public:
       throw std::runtime_error("Missing Station side panel");
     if (!m_promoted && m_mode != "legacy")
       throw std::invalid_argument("Expected optical_estimator legacy or 2i2");
-    const auto fileName = declare_parameter<std::string>("optical_background", "", Startup());
+    const auto reference = m_promoted ? (file.parent_path() / "registered.yml.gz").string() : "";
+    const auto fileName =
+        declare_parameter<std::string>("optical_background", reference, Startup());
     const auto legacy = declare_parameter<bool>("compare_legacy", false, Startup());
     const auto shadow = declare_parameter<std::string>("shadow_background", "", Startup());
     const auto fast = declare_parameter<bool>("shadow_falcon", false, Startup());
@@ -179,6 +207,25 @@ private:
     rcl_interfaces::msg::ParameterDescriptor descriptor;
     descriptor.read_only = true;
     return descriptor;
+  }
+
+  std::shared_ptr<LiveMotion> LoadMotion()
+  {
+    const auto stock = declare_parameter<std::string>("rolling_stock", "unspecified", Startup());
+    const auto path = declare_parameter<std::string>(
+        "response_model",
+        (std::filesystem::path(SurveyPath()).parent_path() / "motor01.json").string(), Startup());
+    if (!m_promoted || stock != "motor01-yellow-dual")
+      return {};
+    try
+    {
+      return std::make_shared<LiveMotion>(path, m_scene.Length());
+    }
+    catch (const std::exception& e)
+    {
+      RCLCPP_ERROR(get_logger(), "Optical-only prediction: %s", e.what());
+      return {};
+    }
   }
 
   void ResetComparator()
@@ -336,7 +383,9 @@ private:
   {
     if (current < m_epoch)
     {
-      m_filter = OpticalHistory(m_scene.Length(), m_registration, nullptr, m_promoted, m_promoted);
+      if (m_motion)
+        m_motion->Clear();
+      m_filter = OpticalHistory(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted);
       m_snapshots.clear();
       if (m_shadow)
         ResetComparator();
@@ -489,6 +538,17 @@ private:
         << (state ? state->observedNs : 0) << ' ' << (state ? int(state->views) : 0);
     status.data = out.str();
     m_status->publish(status);
+    if (m_motionStatus->get_subscription_count())
+    {
+      std::ostringstream support;
+      support << ns << ' ' << (m_motion ? m_motion->Configuration() : "optical-only") << ' '
+              << (m_motion ? m_motion->ScanTime() : 0) << ' '
+              << (m_motion ? m_motion->MeterTime() : 0) << ' '
+              << (m_motion ? m_motion->Mode(ns) : -1) << ' ' << (state ? state->observedNs : 0);
+      std_msgs::msg::String msg;
+      msg.data = support.str();
+      m_motionStatus->publish(msg);
+    }
     if (m_compare)
       Product(m_compare, ns, 0);
     if (m_delayed)
@@ -544,6 +604,12 @@ private:
   const std::vector<double> m_registration;
   const std::string m_mode;
   const bool m_promoted;
+  using Scan = std_msgs::msg::UInt32MultiArray;
+  using Power = oasis_msgs::msg::PowerMeter;
+  std::shared_ptr<LiveMotion> m_motion;
+  rclcpp::Subscription<Scan>::SharedPtr m_scan;
+  std::array<rclcpp::Subscription<Power>::SharedPtr, 2> m_power;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_motionStatus;
   OpticalHistory m_filter;
   std::map<int64_t, State> m_snapshots;
   std::optional<OpticalHistory> m_shadow;
