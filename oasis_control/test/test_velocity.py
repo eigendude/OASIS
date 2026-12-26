@@ -42,6 +42,10 @@ from oasis_control.train.velocity.observer import Interval
 from oasis_control.train.velocity.observer import Observer
 from oasis_control.train.velocity.observer import Unsupported
 from oasis_control.train.velocity.observer import propagate
+from oasis_control.train.velocity.positioning import Support
+from oasis_control.train.velocity.positioning import Window
+from oasis_control.train.velocity.positioning import allocate_damping
+from oasis_control.train.velocity.positioning import onset
 from oasis_control.train.velocity.response import linearize
 
 
@@ -290,3 +294,70 @@ def test_preview() -> None:
     assert a.update(f, 86, 0.5) == capped
     with pytest.raises(ValueError):
         Preview(a.controller, 0.25, 0.12, 7, visit_s=0.45, visits=5, margin_m_s=0.02)
+
+
+def test_lift_onset_window() -> None:
+    w = Window(
+        "flying",
+        0,
+        (-0.1, 0.15),
+        0.12,
+        0.5,
+        0.12,
+        settle_s=0.4,
+        history_pwm=86,
+        history_s=0.3,
+    )
+    assert w.ahead(1.09, 1).bounds() == pytest.approx((0.9, 1.12))
+    assert w.ahead(1.13, 1).rear_m == 2
+    assert w.ahead(-0.5, 1) == w
+    with pytest.raises(ValueError):
+        w.ahead(0, 0.2)
+    with pytest.raises(ValueError):
+        replace(w, mode="standing")
+    with pytest.raises(ValueError):
+        replace(w, history_s=math.nan)
+    now = Forecast(F, State(0.99, 0.5), 0.05, F.covariance, 50_000_000)
+    h = Support(U, 0.31, 0.42, False, False, True)
+    result = onset(PLANT, w.ahead(0.99, 1), h, now, (0.01, 0.05))
+    assert not result.reasons
+    assert result.states[1] == PLANT.advance(now.state, U, 0.03)
+    assert "position" in w.errors(State(0.1, 0.5), 0, pad_m=0.03)
+    assert "acceleration" in replace(w, acceleration_m_s2=0.2).errors(State(0, 0.5), 0)
+    with pytest.raises(ValueError):
+        onset(PLANT, w, h, replace(now, application=60_000_000), (0.01, 0.05))
+    with pytest.raises(ValueError):
+        onset(PLANT, w, h, now, (0.05, 0.01))
+    bad = Support(Input(70), 0.1, 0.2, False, False, False, True)
+    refusal = onset(PLANT, w, bad, now, (0.0, 0.0))
+    assert not refusal.states
+    assert refusal.reasons == (
+        "interrupted",
+        "optical support",
+        "preceding count",
+        "preceding duration",
+        "settling",
+    )
+
+
+def test_supported_departure() -> None:
+    w = Window("standing", 0.1, (0, 0.2), 0.08, 0, 0.01)
+    h = Support(Input(0), 1, 1, True, True, True)
+    assert not h.reasons(w)
+    for missing in (
+        replace(h, confirmed=U),
+        replace(h, zero_verified=False),
+        replace(h, rest_verified=False),
+    ):
+        assert missing.reasons(w) == ("unverified rest",)
+    assert h.reasons(replace(w, mode="opportunistic", speed_m_s=0.5)) == (
+        "missing powered history",
+    )
+    x = State(0.6, 0.4)
+    loss = allocate_damping(PLANT, 0.5)
+    assert PLANT.acceleration(x, U) == pytest.approx(loss.acceleration(x, U))
+    assert PLANT.acceleration(x, Input(0)) > loss.acceleration(x, Input(0))
+    with pytest.raises(ValueError):
+        allocate_damping(loss, 0.8)
+    with pytest.raises(ValueError):
+        allocate_damping(PLANT, -0.1)

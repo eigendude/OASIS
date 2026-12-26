@@ -151,3 +151,27 @@ wheel contact can violate that approximation. A call adds at most ten
 short rollouts of eight samples per visit, for up to four visits. Measure
 timing on the intended equipment before considering integration. The
 installed adapter and its defaults are unaffected.
+
+## Forward positioning in simulation
+
+Use `velocity.positioning.Window` with unwrapped T0 rear-contact metres,
+an ordered interval and SI speed, acceleration and history requirements.
+Lift the entire interval with `ahead` before comparing distances. Keep a
+crossing interval continuous across J0. A caller can score several upcoming
+windows from the same state. The experimental designer selects the request.
+
+For each projected command transition pass `onset` a decision-time
+`Forecast`, a confirmed input and a prospective application-delay bracket.
+The three samples check kinematics, including the previous input through the
+transition. Derive margins from the posterior, common registration error
+and model uncertainty. Check continuous support and the resident envelope
+separately. Sampling neither bounds extrema nor establishes probability.
+Never propagate an already projected state over the future bracket again.
+
+For a standing start independently observe rest and electrical zero.
+Recheck after the entire coast before considering another request.
+`allocate_damping` tests alternative unpowered behaviour on the unsplit
+single effective motor. The powered trajectory alone cannot determine this
+allocation. These helpers cannot authorize an experiment, clear a stop or
+resume motion. The separate resident positioning module owns wire limits
+and execution checks.
