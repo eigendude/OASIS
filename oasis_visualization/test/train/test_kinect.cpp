@@ -6,6 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "ros/registration_trace.hpp"
 #include "train/kinect.hpp"
 
 #include <algorithm>
@@ -86,3 +87,21 @@ TEST(Kinect, DepthTestsLitFrontAndTransparentEdges)
   EXPECT_TRUE(std::ranges::all_of(pixels, [&](uint64_t p) { return p == occluder; }));
 }
 } // namespace
+
+TEST(Kinect, LocalDetectionHasNoDdsClock)
+{
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  RegistrationTrace trace(tags, 200, 0, 0);
+  rmw_message_info_t info{};
+  info.source_timestamp = 101;
+  info.received_timestamp = 131466610178682624;
+  info.publication_sequence_number = 7;
+  info.from_intra_process = true;
+  const auto row = [&] { return trace.Message(rclcpp::MessageInfo(info), 1, 0, 201).data; };
+  EXPECT_NE(row().find(R"("intra":true,"source_ns":0,"receive_ns":0,"writer_sequence":0)"),
+            std::string::npos);
+  info.from_intra_process = false;
+  info.received_timestamp = 102;
+  EXPECT_NE(row().find(R"("intra":false,"source_ns":101,"receive_ns":102,"writer_sequence":7)"),
+            std::string::npos);
+}
