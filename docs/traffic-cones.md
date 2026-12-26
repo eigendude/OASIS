@@ -70,6 +70,12 @@ eye. Station includes a plan of all mapped cones along the track with a
 count, white points for triangulated cones and orange rings for single
 views. These are annotations through occlusion.
 
+The optional Falcon SLAM view has a separate metric plan. X increases
+to the right and Y increases toward the top. Its white points and orange
+rings have the same meaning as on Station. The monocular reconstruction
+has no surveyed scale or origin in T0. The plan appears on fresh SLAM
+frames only. It does not wake the SLAM worker.
+
 ## Position uncertainty
 
 The base centre is in metres in [T0](coordinates.md). With one view the
