@@ -643,7 +643,9 @@ def generate_launch_description() -> LaunchDescription:
                         "train_image.enable_pub_plugins": ["image_transport/raw"],
                     }
                 ],
-                extra_arguments=[{"use_intra_process_comms": True}],
+                # A second Full reader can trigger both intra-process and
+                # DDS delivery of one exposure. Use shared memory throughout.
+                extra_arguments=[{"use_intra_process_comms": False}],
             )
         )
 
