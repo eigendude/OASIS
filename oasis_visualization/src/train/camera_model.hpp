@@ -10,6 +10,8 @@
 
 #include "camera_guide.hpp"
 
+#include <string_view>
+
 namespace OASIS::TRAIN
 {
 // Rigid, display-only camera mesh, in model metres
@@ -60,10 +62,10 @@ public:
   explicit FalconModel(const std::string& path);
 };
 
-class StationModel final : public CameraModel
+class CameraModule final : public CameraModel
 {
 public:
-  explicit StationModel(const std::string& path);
+  CameraModule(const std::string& path, std::string_view marker);
 };
 
 // Independently articulated GLB parts in the same hinge-local frame

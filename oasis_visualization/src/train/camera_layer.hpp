@@ -27,8 +27,8 @@ public:
   cv::Affine3d inT0; // T0 from model, metres
   cv::Affine3d optical; // T0 from optical, metres
   const CameraGuide* guide; // Borrowed geometry in optical metres
-  const CameraModel* base{}; // Optional articulated keyboard
-  cv::Affine3d baseInT0; // T0 from keyboard, shares the panel hinge
+  const CameraModel* part{}; // Optional keyboard or separate camera module
+  cv::Affine3d partInT0; // T0 from secondary model, metres
   cv::Vec3d bgr; // Rim colour, 0 to 255
 
   cv::Rect Bounds(cv::Size size, const cv::Affine3d& view, const Lens& lens) const;

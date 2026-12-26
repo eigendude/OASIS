@@ -32,8 +32,8 @@ cv::Rect CameraView::Bounds(cv::Size size, const cv::Affine3d& view, const Lens&
   cv::Rect bounds;
   if (hull)
     bounds = hull->Bounds(size, view * inT0, lens);
-  if (base)
-    bounds |= base->Bounds(size, view * baseInT0, lens);
+  if (part)
+    bounds |= part->Bounds(size, view * partInT0, lens);
   if (guide)
     bounds |= guide->Bounds(size, view * optical, lens);
   return bounds;
@@ -48,8 +48,8 @@ void CameraLayer::Draw(cv::Size size,
   {
     if (c.hull)
       c.hull->Draw(size, view * c.inT0, lens, pixels);
-    if (c.base)
-      c.base->Draw(size, view * c.baseInT0, lens, pixels);
+    if (c.part)
+      c.part->Draw(size, view * c.partInT0, lens, pixels);
   }
   if (kinect)
     kinect->Draw(size, view, lens, pixels);

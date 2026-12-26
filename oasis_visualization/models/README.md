@@ -136,16 +136,32 @@ top (3679) agree with the nested upper quad laser pivot to within
 optical center in model XYZ is approximately
 `(−0.000132393, 0.127414942, −0.000002023)` m. Only the Y coordinate
 comes from the global maximum, currently on the rectangular dish.
-A taller mast or dish changes the height even if the highest point
-is far from the centerline.
+A taller off-axis dish changes only the height. A camera mast cannot
+raise the optical centre.
 
-[The converter](../src/train/convert_falcon.cpp) composes node transforms,
-including shared mesh instances, before measuring the physical bounds.
-Keep the `Pivot  |  07.02 Upper quad laser` node in replacement GLBs.
-A flattened export uses the documented origin beneath the turret for
-X and Z. Keep geometry for new hardware in the scene. Cameras, lights
-and empty nodes have no triangles. Prefix nonphysical nodes or meshes
-with `Debug`, `Helper`, `Studio` or `Nonphysical` to exclude them.
+[The converter](../src/train/convert_falcon.cpp) composes the closed
+hull's node transforms before measuring every referenced triangle vertex.
+It stores the mount in the reduced mesh. Keep the upper turntable parts
+849 (3679.dat), 850 (3680.dat) and the 07.02 upper quad laser pivot.
+Their XZ centres must agree within one micrometre. For a replacement
+hull, preserve the turntable axis with a `FalconTopTurret` node. A
+missing axis fails conversion. The dorsal hatch hinge is off-axis.
+
+Export the bare ship. The converter skips camera, mast, FOV, frustum
+and view polygon nodes with their children. Mark any other attachments
+with the glTF node extra `excludeFromHull: true`. Prefix helpers with
+`Debug`, `Helper`, `Studio` or `Nonphysical`. Reconvert after a hull
+change to recalculate height without source changes.
+
+[The separate Camera Module 3 Wide](Falcon-CM3-Wide.glb) comes from
+the Falcon-CM3-Wide kit. Its 2,722 triangles include the 25 mm board,
+autofocus carrier and rear CSI socket. The supplied `FalconCameraOptical`
+marker at the front glass maps optical right, down and forward into
+the module with a half turn around +Z. Both module and hull use this
+same optical pose. The nominal mounting height places the rear socket
+partly inside the stock upper gun hardware (parts 855 and 856). This
+is a virtual registration. No lift, physical mast estimate or additional
+IMU correction is applied.
 
 ### Rebuild the mesh
 
@@ -197,20 +213,30 @@ p_T0 = T0_from_Falcon_optical × p_optical
 ```
 
 The two sign changes preserve handedness. The full measured pitch,
-roll and yaw apply to both the ship and its amber guide. The mount
-affects only the displayed hull. The amber and cyan guides share the
-[same curved surface renderer](../src/train/camera_guide.cpp).
+roll and yaw apply to the hull, module and amber guide together.
+The HUD maps the separate module into T0 by composing the measured
+pose with the inverse optical marker. The guide starts at that same
+lens centre. The turret offset enters only the hull transform.
 
-Each guide uses the rectified HD rays from the survey and the native
-colour distortion from its own HD camera info. At each normalized
-rectified ray `(x,y,1)`, let `p = (x,y)` and `d` be its projection through
-the native distortion model in unit focal lengths. Choose the depth
-`Z = 0.50 m × dot(p,d) / dot(p,p)`. At the principal ray use 0.50 m.
-This display convention fits the transverse displacement along each ray
-while keeping its direction fixed. The Falcon uses the equidistant model.
-Kinect RGB uses five plumb-bob coefficients and has a much shallower curve.
-The guide starts flat until a valid calibration arrives. The mesh is cached
-across exposures. The orbit lens changes only the destination projection.
+### IMX708 Wide coverage
+
+The HD relay supplies native `/oasis/falcon/hd/camera_info` from
+the [2304 × 1296 sensor mode](../../oasis_drivers_py/config/camera_info/imx708_wide__base_axi_pcie_120000_rp1_i2c_80000_imx708_1a_1920x1080_2304x1296_BGGR_PISP_COMP1_RAW.yaml).
+[CameraGuide](../src/train/camera_guide.cpp) samples 64 pixel centres per
+edge of the 1920 × 1080 raw perimeter clockwise, including each corner
+once. Invert the four-coefficient equidistant mapping. Check the raw
+round trip to within 1/32 pixel, rotate each ray into the Full optical
+frame once and intersect it with Z = 0.50 m. A fan of triangles joins
+this curved outline to the optical axis. Its span is 1390.45 × 779.86 mm
+at this display depth. The principal sections span 102.596° horizontally
+and 67.263° vertically. Full rectification adds unused border pixels,
+so its rectangular canvas would overstate physical coverage.
+
+Cache the guide by raw intrinsics, distortion and rectification.
+Missing initial calibration or an invalid update suppresses the guide
+while leaving the model visible. The destination lens sets only the
+projection for that view. Kinect RGB continues to use the rectified HD
+rays and native plumb-bob magnification for its curved surface.
 
 The renderer chooses the finer level when a coarse cluster would span
 more than two pixels at the model origin. It clips at 50 mm, shades the

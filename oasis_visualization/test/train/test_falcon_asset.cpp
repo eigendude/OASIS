@@ -67,10 +67,42 @@ TEST_F(Assembly, OnlyVerticalExtremaChangeTheTurretMount)
   dish->mTransformation.b4 += .04f;
   EXPECT_LT(cv::norm(FalconAsset(scene).anchor - cv::Vec3f(0, .17, 0)), 1e-6);
   mast->mTransformation.b4 += .16f;
-  EXPECT_LT(cv::norm(FalconAsset(scene).anchor - cv::Vec3f(0, .27, 0)), 1e-6);
+  EXPECT_LT(cv::norm(FalconAsset(scene).anchor - cv::Vec3f(0, .17, 0)), 1e-6);
   hull->mTransformation.a4 = -.85f;
   hull->mTransformation.c4 = .55f;
-  EXPECT_LT(cv::norm(FalconAsset(scene).anchor - cv::Vec3f(0, .27, 0)), 1e-6);
+  EXPECT_LT(cv::norm(FalconAsset(scene).anchor - cv::Vec3f(0, .17, 0)), 1e-6);
+}
+
+TEST_F(Assembly, HardwareAndHelperSubtreesNeverRaiseTheLens)
+{
+  for (const auto* name : {"FalconCameraRig", "Mast", "FOV", "View polygon", "Custom mount"})
+  {
+    auto* part = Part(turret, name, {.01f, .8f, .02f});
+    Part(part, "Bracket", {0, 1, 0});
+    if (part->mName == aiString("Custom mount"))
+    {
+      part->mMetaData = aiMetadata::Alloc(1);
+      part->mMetaData->Set(0, "excludeFromHull", true);
+    }
+  }
+  EXPECT_LT(cv::norm(FalconAsset(scene).anchor - cv::Vec3f(0, .13, 0)), 1e-6);
+}
+
+TEST_F(Assembly, ChecksBothTurntablePartsAndRequiresAnAxis)
+{
+  turret->mName.Set("Unlabelled assembly");
+  EXPECT_THROW(FalconAsset{scene}, std::runtime_error);
+  auto* top = Part(turret, "Turntable top", {.009f, 0, -.004f});
+  top->mMetaData = aiMetadata::Alloc(2);
+  top->mMetaData->Set(0, "reference", uint64_t{849});
+  top->mMetaData->Set(1, "ldraw", aiString("3679.dat"));
+  auto* base = Part(turret, "0850  3680  |  Turntable base", {.009f, -.003f, -.004f});
+  EXPECT_LT(cv::norm(FalconAsset(scene).anchor - cv::Vec3f(.009, .13, -.004)), 1e-6);
+  base->mTransformation.a4 += .001f;
+  EXPECT_THROW(FalconAsset{scene}, std::runtime_error);
+  base->mName.Set("Modified base");
+  top->mName.Set("FalconTopTurret");
+  EXPECT_LT(cv::norm(FalconAsset(scene).anchor - cv::Vec3f(.009, .13, -.004)), 1e-6);
 }
 
 TEST_F(Assembly, AppliesParentRotationAndScaleBeforeFindingTheTop)
@@ -90,8 +122,7 @@ TEST_F(Assembly, AppliesParentRotationAndScaleBeforeFindingTheTop)
 
 TEST_F(Assembly, TiedMaximaAreIndependentOfTraversalAndIndexOrder)
 {
-  mast->mTransformation.a4 = -.1f;
-  mast->mTransformation.b4 = .02f;
+  Part(turret, "Second dish", {-.1f, .02f, 0});
   const auto before = FalconAsset(scene).anchor;
   std::swap(scene.mRootNode->mChildren[0], scene.mRootNode->mChildren[1]);
   std::swap(scene.mMeshes[0]->mFaces[0].mIndices[0], scene.mMeshes[0]->mFaces[0].mIndices[2]);

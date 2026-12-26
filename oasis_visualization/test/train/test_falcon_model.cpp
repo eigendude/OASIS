@@ -13,6 +13,7 @@
 #include <bit>
 
 #include <gtest/gtest.h>
+#include <opencv2/calib3d.hpp>
 
 using namespace OASIS::TRAIN;
 using namespace OASIS::LOCALIZATION;
@@ -23,6 +24,20 @@ const cv::Size SIZE(640, 360);
 const Lens VIEW{cv::Matx33d(400, 0, 320, 0, 400, 180, 0, 0, 1)};
 using V = cv::Vec3d;
 using Pixels = std::vector<uint64_t>;
+
+// Independent regression fixture from the 2304 x 1296 IMX708 Wide mode
+const FisheyeLens WIDE{
+    cv::Matx33d(832.79313527415741,
+                0,
+                959.57301568134255,
+                0,
+                830.94487428079424,
+                548.20955553320027,
+                0,
+                0,
+                1),
+    {.027978827823831629, 1.2094034134265199, -1.2733884753384448, .34684038601457284},
+    cv::Matx33d::eye()};
 // Put projection-only fixtures entirely on the room side of W0
 const cv::Affine3d IN_ROOM(cv::Matx33d::eye(), V(0, 1, 0));
 
@@ -51,7 +66,7 @@ TEST(FalconModel, InstalledShipUsesTheTurretAxisAndTheOriginalHeight)
   EXPECT_EQ(R * V(0, 0, 1), V(0, 0, 1));
 
   const cv::Affine3d optical(V(.87, -.54, .73), V(2.8, -.34, .43));
-  const CameraGuide guide({1920, 1080}, Scene(SurveyPath()).falconK);
+  const auto guide = CameraGuide::Wide({1920, 1080}, WIDE).value();
   const CameraView ship(&model, optical, &guide, {48, 179, 255});
   EXPECT_LT(cv::norm(ship.inT0 * a - ship.optical.translation()), 1e-12);
   EXPECT_EQ(ship.optical.matrix, optical.matrix);
@@ -66,6 +81,130 @@ TEST(FalconModel, InstalledShipUsesTheTurretAxisAndTheOriginalHeight)
   }
 }
 
+TEST(FalconModel, ModuleAndHullRegisterToOneOpticalPoseThroughTheTurn)
+{
+  Overlay overlay(Overlay::View::Hallway);
+  ASSERT_TRUE(overlay.AssetWarnings().empty()) << overlay.AssetWarnings();
+  overlay.SetFalconLens(WIDE);
+  const auto& scene = overlay.Survey();
+  auto reply = StaticScene(scene);
+  reply.falcon_valid = true;
+  reply.header.stamp.sec = 12;
+  reply.falcon_observation = reply.header;
+  const auto desks = *ReadDesks(DeskLandmarks(DESK_SURVEY));
+  const HallwayOrbit orbit(scene.hallway, desks, Lens{scene.hallwayK});
+  const cv::Affine3d optical(V(.86, -.42, .39), V(1.7, .44, .72));
+  reply.falcon = Distribution(optical, cv::Matx33d::eye(), .01);
+  const auto layer = overlay.Cameras(&reply, 12.);
+  ASSERT_EQ(layer.cameras.size(), 2u);
+  const auto& ship = layer.cameras.back();
+  ASSERT_TRUE(ship.hull);
+  ASSERT_TRUE(ship.part);
+  ASSERT_TRUE(ship.guide);
+  EXPECT_EQ(ship.part->Triangles(), 2722u);
+  EXPECT_LT(cv::norm(ship.part->Extent() - V(.025, .023871, .012029)), 1e-7);
+  EXPECT_EQ(ship.part->Anchor(), V());
+  EXPECT_EQ(ship.part->ToOptical().rotation(), ship.hull->ToOptical().rotation());
+  EXPECT_LT(cv::norm((ship.partInT0 * ship.part->ToOptical().inv()).matrix - optical.matrix),
+            1e-12);
+  EXPECT_LT(cv::norm(ship.partInT0.rotation() - ship.inT0.rotation()), 1e-12);
+  const auto lens = ship.partInT0 * ship.part->Anchor();
+  EXPECT_LT(cv::norm(ship.inT0.inv() * lens - ship.hull->Anchor()), 1e-12);
+  EXPECT_LT(cv::norm(ship.optical.matrix - optical.matrix), 1e-12);
+  for (int i = 0; i <= 72; ++i)
+  {
+    const double t = HallwayOrbit::DURATION * i / 72.;
+    const auto view = orbit.View(t);
+    const auto apex = view * ship.optical.translation();
+    EXPECT_LT(cv::norm(view * lens - apex), 1e-12);
+    if (apex[2] > NEAR_PLANE)
+      EXPECT_LT(cv::norm(orbit.LensAt(t).Project(view * lens) - orbit.LensAt(t).Project(apex)),
+                1e-9);
+  }
+  EXPECT_LT(cv::norm(orbit.View(HallwayOrbit::DURATION).matrix - orbit.Home().matrix), 1e-10);
+  EXPECT_THROW(CameraModule(FalconCameraPath(), "StationOptical"), std::runtime_error);
+}
+
+TEST(CameraGuide, WideBoundaryRoundTripsRawPixelsAndExcludesFullPadding)
+{
+  const auto guide = CameraGuide::Wide({1920, 1080}, WIDE);
+  ASSERT_TRUE(guide);
+  ASSERT_EQ(guide->RimSize(), 256u);
+  const Lens full{Scene(SurveyPath()).falconK};
+  std::vector<cv::Point2d> rays, raw;
+  const cv::Point2d corners[]{{0, 0}, {1919, 0}, {1919, 1079}, {0, 1079}};
+  for (size_t i = 0; i < guide->RimSize(); ++i)
+  {
+    const auto p = guide->Rim(i);
+    EXPECT_EQ(p[2], .5);
+    const auto uv = full.Project(p);
+    EXPECT_GE(uv.x, -1e-6);
+    EXPECT_LE(uv.x, 1919. + 1e-6);
+    EXPECT_GT(uv.y, 2.53);
+    EXPECT_LT(uv.y, 1076.47);
+    rays.emplace_back(p[0] / p[2], p[1] / p[2]);
+  }
+  cv::fisheye::distortPoints(rays, raw, WIDE.k, WIDE.d);
+  for (size_t i = 0; i < raw.size(); ++i)
+  {
+    const auto a = corners[i / 64], b = corners[(i / 64 + 1) % 4];
+    EXPECT_LT(cv::norm(raw[i] - (a + (b - a) * (double(i % 64) / 64))), 1. / 32.);
+  }
+  EXPECT_NEAR(guide->Rim(64)[0] - guide->Rim(0)[0], 1.390447466, 1e-8);
+  EXPECT_NEAR(guide->Rim(192)[1] - guide->Rim(0)[1], .779860990, 1e-8);
+  EXPECT_GT(full.Project(guide->Rim(32)).y, 70.);
+  auto shifted = WIDE;
+  shifted.r = cv::Affine3d(V(.01, -.05, .04), V()).rotation();
+  const auto other = CameraGuide::Wide({1920, 1080}, shifted);
+  ASSERT_TRUE(other);
+  for (size_t i = 0; i < guide->RimSize(); ++i)
+  {
+    const auto v = shifted.r * guide->Rim(i);
+    EXPECT_LT(cv::norm(other->Rim(i) - v * (.50 / v[2])), 1e-12);
+  }
+}
+
+TEST(FalconModel, InvalidWideCalibrationRemovesOnlyTheGuideAndRecovers)
+{
+  Overlay overlay(Overlay::View::Hallway);
+  auto reply = StaticScene(overlay.Survey());
+  reply.falcon_valid = true;
+  reply.header.stamp.sec = 10;
+  reply.falcon_observation = reply.header;
+  reply.falcon = Distribution(IN_ROOM, cv::Matx33d::eye(), .01);
+  auto hasGuide = [&]()
+  {
+    const auto layer = overlay.Cameras(&reply, 10.);
+    EXPECT_TRUE(layer.cameras.front().guide);
+    const auto& ship = layer.cameras.back();
+    EXPECT_TRUE(ship.hull && ship.part);
+    return ship.guide != nullptr;
+  };
+  EXPECT_FALSE(hasGuide());
+  for (int i = 0; i < 5; ++i)
+  {
+    overlay.SetFalconLens(WIDE);
+    EXPECT_TRUE(hasGuide());
+    auto bad = WIDE;
+    if (i == 0)
+      bad.k(0, 0) = 0.;
+    if (i == 1)
+      bad.d[3] = NAN;
+    if (i == 2)
+      bad.d = {-5, 0, 0, 0};
+    if (i == 3)
+      bad.r(0, 0) = -1.;
+    if (i == 4)
+      bad.r = cv::Affine3d(V(0, CV_PI, 0), V()).rotation();
+    overlay.SetFalconLens(bad);
+    EXPECT_FALSE(hasGuide());
+  }
+  overlay.SetFalconLens(WIDE);
+  EXPECT_TRUE(hasGuide());
+  overlay.SetFalconLens(std::nullopt);
+  EXPECT_FALSE(hasGuide());
+}
+
 TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
 {
   const Scene scene(SurveyPath());
@@ -74,20 +213,17 @@ TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
   const Lens physical{scene.falconK};
   const FalconModel model(FalconPath());
   const cv::Affine3d pose(V(.27, -.11, .45), V(.84, .94, .6));
-  CameraGuide guide({1920, 1080}, physical.k);
-  ASSERT_TRUE(guide.SetDistortion(Equidistant(.02797883, 1.20940341, -1.27338848, .34684039)));
+  const auto guide = CameraGuide::Wide({1920, 1080}, WIDE);
+  ASSERT_TRUE(guide);
   CameraLayer ship;
-  ship.cameras.emplace_back(&model, pose, &guide, V(48, 179, 255));
-  const int right = CameraGuide::COLS - 1, bottom = CameraGuide::ROWS - 1;
-  const V corners[]{guide.Point(0, 0), guide.Point(right, 0), guide.Point(right, bottom),
-                    guide.Point(0, bottom)};
-  for (size_t i = 0; i < 4; ++i)
+  ship.cameras.emplace_back(&model, pose, &*guide, V(48, 179, 255));
+  const V corners[]{guide->Rim(0), guide->Rim(64), guide->Rim(128), guide->Rim(192)};
+  for (const auto& corner : corners)
   {
-    const auto p = corners[i];
-    const auto uv = physical.Project(p);
-    EXPECT_LT(p[2], .5);
-    EXPECT_NEAR(uv.x, i == 1 || i == 2 ? 1919 : 0, 1e-6);
-    EXPECT_NEAR(uv.y, i >= 2 ? 1079 : 0, 1e-6);
+    EXPECT_DOUBLE_EQ(corner[2], .5);
+    const auto uv = physical.Project(corner);
+    EXPECT_GT(uv.y, 0.);
+    EXPECT_LT(uv.y, 1079.);
   }
   // Hold the eye fixed and test actual edge coverage with both lenses
   const cv::Affine3d eye = cv::Affine3d(cv::Matx33d::eye(), V(0, 0, 2)) * pose.inv();
@@ -96,7 +232,7 @@ TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
     const auto lens = orbit.LensAt(t);
     const cv::Size size(1920, 1080);
     Pixels pixels(size.area());
-    guide.Draw(size, eye, ship.cameras.front().optical, lens, pixels, {48, 179, 255});
+    guide->Draw(size, eye, ship.cameras.front().optical, lens, pixels, {48, 179, 255});
     for (const auto& corner : corners)
     {
       const cv::Point p = lens.Project(eye * (pose * corner));
@@ -113,10 +249,9 @@ TEST(CameraGuide, NativeProjectionChangesDepthWithoutMovingRectifiedRays)
   const int x = CameraGuide::COLS / 2, y = CameraGuide::ROWS / 2;
   const auto corner = guide.Point(0, 0);
   EXPECT_DOUBLE_EQ(corner[2], .5);
-  // Even with zero polynomial coefficients the fisheye maps r to atan(r)
-  ASSERT_TRUE(guide.SetDistortion(Equidistant{}));
+  ASSERT_TRUE(guide.SetDistortion(PlumbBob(-.2, 0., 0., 0., 0.)));
   const double r = std::hypot(.8, .45);
-  EXPECT_NEAR(guide.Point(0, 0)[2], .5 * std::atan(r) / r, 1e-12);
+  EXPECT_NEAR(guide.Point(0, 0)[2], .5 * (1. - .2 * r * r), 1e-12);
   EXPECT_LT(guide.Point(0, 0)[2], guide.Point(x, 0)[2]);
   EXPECT_LT(guide.Point(x, 0)[2], guide.Point(x, y)[2]);
   EXPECT_EQ(guide.Point(x, y), V(0, 0, .5));
@@ -132,7 +267,7 @@ TEST(CameraGuide, NativeProjectionChangesDepthWithoutMovingRectifiedRays)
 TEST(CameraGuide, CurvedCapOccludesAgainstTheActualSurface)
 {
   CameraGuide guide(SIZE, VIEW.k);
-  ASSERT_TRUE(guide.SetDistortion(Equidistant{}));
+  ASSERT_TRUE(guide.SetDistortion(PlumbBob(-.2, 0., 0., 0., 0.)));
   const cv::Affine3d front(V(0, CV_PI, 0), V(0, 0, 1.5));
   Pixels pixels(SIZE.area(), Surface(1.f / 1.025f));
   guide.Draw(SIZE, front * IN_ROOM.inv(), IN_ROOM, VIEW, pixels, {48, 179, 255});
@@ -162,15 +297,19 @@ TEST(CameraGuide, ClipsFacesAndRaysAcrossTheNearPlaneAndImageEdge)
 {
   auto draw = [](V center)
   {
-    CameraGuide guide(SIZE, VIEW.k);
-    guide.SetDistortion(Equidistant{});
+    const auto guide = CameraGuide::Wide({1920, 1080}, WIDE).value();
     const cv::Affine3d camera(cv::Matx33d::eye(), center);
     Pixels pixels(SIZE.area());
     guide.Draw(SIZE, camera * IN_ROOM.inv(), IN_ROOM, VIEW, pixels, {48, 179, 255});
     return pixels;
   };
-  for (const auto& center : {V(.22, 0, -.10), V(.86, 0, 1.)})
+  // Inside the wider lens the entire eye sees the translucent cap.
+  // Move sideways until the physical rim enters the viewport.
+  const auto inside = draw(V(.22, 0, -.10));
+  EXPECT_EQ(Color(inside[180 * SIZE.width + 320])[2], 17);
+  for (const auto& center : {V(.45, 0, -.10), V(.86, 0, 1.)})
   {
+    SCOPED_TRACE(cv::format("eye offset %.2f", center[0]));
     const auto pixels = draw(center);
     EXPECT_GT(std::ranges::count_if(pixels, [](uint64_t p) { return Color(p)[2] > 80; }), 20);
     EXPECT_GT(std::ranges::count_if(pixels, [](uint64_t p) { return Color(p)[2] == 17; }), 100);
@@ -181,8 +320,7 @@ TEST(CameraGuide, ClipsFacesAndRaysAcrossTheNearPlaneAndImageEdge)
 
 TEST(CameraGuide, CutsAtW0BeforeOrbitProjectionAndNearClipping)
 {
-  CameraGuide guide(SIZE, VIEW.k);
-  guide.SetDistortion(Equidistant{});
+  const auto guide = CameraGuide::Wide({1920, 1080}, WIDE).value();
   // Looking along W0, all points in the room project below the principal
   // row. Rotate the eye about its axis to put W0 on the principal column.
   for (double roll : {0., CV_PI / 2})
@@ -298,10 +436,10 @@ TEST(FalconModel, RegisteredReturnsAndPaintCanEachHideBothLayers)
 {
   const FalconModel model(FalconPath());
   const cv::Affine3d pose(V(0, .6, 0), V(0, 0, 1.2));
-  CameraGuide guide({1920, 1080}, Scene(SurveyPath()).falconK);
-  guide.SetDistortion(Equidistant{});
+  const auto guide = CameraGuide::Wide({1920, 1080}, WIDE);
+  ASSERT_TRUE(guide);
   CameraLayer ship;
-  ship.cameras.emplace_back(&model, pose, &guide, V(48, 179, 255));
+  ship.cameras.emplace_back(&model, pose, &*guide, V(48, 179, 255));
   HudDepth paint(SIZE);
   cv::Mat depth = cv::Mat::zeros(SIZE, CV_16U);
   auto draw = [&]()
@@ -324,6 +462,7 @@ TEST(FalconModel, RegisteredReturnsAndPaintCanEachHideBothLayers)
 TEST(FalconModel, LiveAndOrbitUseOnlyThisExposuresValidPose)
 {
   Overlay overlay(Overlay::View::Hallway);
+  overlay.SetFalconLens(WIDE);
   const auto& scene = overlay.Survey();
   auto reply = StaticScene(scene);
   reply.header.stamp.sec = 10;

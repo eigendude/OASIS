@@ -61,23 +61,21 @@ void CameraModel::Level::Add(cv::Vec3i f, cv::Vec3f color)
   faces.push_back({f, normal, color});
 }
 
-StationModel::StationModel(const std::string& path)
+CameraModule::CameraModule(const std::string& path, std::string_view marker)
 {
   Assimp::Importer reader;
   const auto* scene =
       reader.ReadFile(path, aiProcess_Triangulate | aiProcess_ValidateDataStructure);
   if (!scene || !scene->mRootNode)
     throw std::runtime_error(reader.GetErrorString());
-  GlbAsset asset(*scene);
-  if (!asset.optical)
-    throw std::runtime_error("Missing StationOptical marker");
-  const auto& m = *asset.optical;
+  aiMatrix4x4 m;
+  GlbAsset asset(*scene, marker, m);
   const cv::Matx33d rotation(m.a1, m.a2, m.a3, m.b1, m.b2, m.b3, m.c1, m.c2, m.c3);
   m_anchor = {m.a4, m.b4, m.c4};
   if (!cv::checkRange(m_anchor) || !cv::checkRange(rotation) ||
       cv::norm(rotation.t() * rotation - cv::Matx33d::eye()) > 1e-6 ||
       cv::determinant(rotation) < 0)
-    throw std::runtime_error("Non-rigid StationOptical marker");
+    throw std::runtime_error("Non-rigid " + std::string(marker));
   m_toOptical = cv::Affine3d(rotation, m_anchor).inv();
   Load(std::move(asset));
 }

@@ -14,15 +14,19 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <variant>
 #include <vector>
 
 namespace OASIS::TRAIN
 {
 // Native normalized lens models, independent of the rectified HUD grid
 using PlumbBob = cv::Vec<double, 5>;
-using Equidistant = cv::Vec4d;
-using GuideDistortion = std::variant<PlumbBob, Equidistant>;
+struct FisheyeLens
+{
+  cv::Matx33d k; // Raw pixel intrinsics, positive focal lengths
+  cv::Vec4d d; // Four equidistant coefficients in ascending order
+  cv::Matx33d r; // Rotation from raw rays to the Full optical frame
+  bool operator==(const FisheyeLens&) const = default;
+};
 
 // Cached coverage in physical camera coordinates (metres right, down,
 // forward). W0 bounds the visible volume to nonnegative T0 Y.
@@ -39,11 +43,12 @@ public:
 
   // Raw cameras use the undistorted pixel boundary at the reference Z
   static std::optional<CameraGuide> Raw(cv::Size grid, const Lens& native);
+  static std::optional<CameraGuide> Wide(cv::Size grid, const FisheyeLens& native);
   size_t RimSize() const { return m_rim.size(); }
   const cv::Vec3d& Rim(size_t i) const { return m_points[m_rim[i]]; }
 
   // Rebuild only for a changed calibration. Reject unusable projections.
-  bool SetDistortion(const GuideDistortion& distortion);
+  bool SetDistortion(const PlumbBob& distortion);
   const cv::Vec3d& Point(int col, int row) const { return m_points[row * COLS + col]; }
   double NearestZ(const cv::Affine3d& camera) const;
   cv::Rect Bounds(cv::Size size, const cv::Affine3d& camera, const Lens& lens) const;
@@ -65,7 +70,7 @@ private:
 
   cv::Size m_grid;
   cv::Matx33d m_rectified;
-  std::optional<GuideDistortion> m_distortion;
+  std::optional<PlumbBob> m_distortion;
   std::vector<cv::Vec3d> m_points;
   std::vector<cv::Vec3i> m_faces;
   std::vector<int> m_rim;
