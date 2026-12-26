@@ -19,6 +19,7 @@ from launch_ros.actions import LoadComposableNodes
 from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.tag_detectors import detectors
+from oasis_perception.launch.train_video import tracker_environment
 from oasis_perception.utils.perception_paths import PerceptionPaths
 
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions
@@ -97,6 +98,8 @@ class PerceptionDescriptions:
             environment.update(
                 {key: os.environ.get(key, value) for key, value in defaults.items()}
             )
+        if container_id == "oceanplatform" and not has_kinect:
+            environment.update(tracker_environment())
         if has_kinect:
             name = f"vision_container_{container_id}"
             environment.update(DriverDescriptions.kinect_environment())

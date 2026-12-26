@@ -10,8 +10,15 @@
 
 """Local raw camera paths for the train observer and native video transports."""
 
+import os
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.train.video import CameraFeed
+
+from oasis_drivers.launch import fastdds
 
 
 def hallway_encoder() -> ComposableNode:
@@ -60,3 +67,30 @@ def observer_decoder(camera: str, feed: CameraFeed) -> ComposableNode:
             }
         ],
     )
+
+
+def tracker_environment() -> dict[str, str]:
+    """Allow a burst of depth and video on the shared tracker UDP socket."""
+    if (
+        os.getenv(fastdds.LEGACY)
+        or os.getenv("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp") != "rmw_fastrtps_cpp"
+    ):
+        return {}
+    source: Path = Path(os.getenv(fastdds.PROFILE, ""))
+    if source.name != "fastdds.xml" or source.parent.parent != fastdds.profile_root():
+        return {}
+
+    tree: ET.ElementTree[ET.Element] = ET.parse(source)
+    udp = tree.find(".//{*}transport_descriptor[{*}type='UDPv4']")
+    if udp is None or udp.find("{*}receiveBufferSize") is not None:
+        return {}
+    # Linux doubles this request for kernel accounting, subject to rmem_max.
+    size: int = 1 << 20
+    ET.SubElement(udp, f"{{{fastdds.NS}}}receiveBufferSize").text = str(size)
+    ET.register_namespace("", fastdds.NS)
+    ET.indent(tree)
+    target: Path = source.with_name(f"fastdds-tracker-{size}.xml")
+    with NamedTemporaryFile(dir=source.parent, delete=False) as output:
+        tree.write(output, encoding="utf-8", xml_declaration=True)
+    os.replace(output.name, target)
+    return {fastdds.PROFILE: str(target)}

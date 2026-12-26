@@ -63,3 +63,10 @@ destination at each receiver, and compare matching exposure, length
 and payload checksum. Count each multicast datagram once at the source.
 Report camera startup, packet delivery, detector decisions and display
 submissions separately.
+
+The MegaPegasus tracker shares one UDP receive socket across several
+video feeds and registered depth. It requests a 1 MiB receive buffer
+in a private copy of the generated LAN profile. Keep explicit operator
+profiles intact. Check the actual allocation with `ss -unmpa` and the
+socket drop delta during a matched video window. Linux can cap the
+request and includes kernel accounting in its reported buffer size.
