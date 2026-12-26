@@ -177,8 +177,14 @@ cannot predict movement or infer a clear track from missing detections.
    source measurements and covariance. Neural footprint noise uses the
    assumed 1.5 px and 2.5 px scales. The unresolved list flags multiple
    compatible camera matches when a ray has several feasible partners in
-   another eye. This includes unselected competing bases. The covariance
-   conditions on the selected assignment and excludes the alternatives.
+   another eye. This includes unselected competing bases. A second flag
+   identifies near ties. For each ray and other camera, compare the best
+   pair cost with each alternative. The flag applies when the difference
+   is within the sum of one pixel divided by the projected height in
+   each eye. This compares residuals at fixed Z. It does not bound the
+   effect of recalculating the intersection or assign probabilities.
+   The covariance conditions on the selected assignment and excludes
+   the alternatives.
 
 The shipped v1 weights were fit locally to weak labels on a single
 parked layout in white, low light and cycling RGB. A public detector

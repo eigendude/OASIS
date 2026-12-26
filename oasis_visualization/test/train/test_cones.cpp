@@ -110,7 +110,7 @@ TEST(NeuralCones, T0RoundTripRejectsMixedBatchesAndExpires)
   EXPECT_LT(cv::norm(f.position - point), 1.e-8);
   ASSERT_EQ(f.views.size(), 2u);
   EXPECT_GT(f.covariance(2, 2), 0);
-  EXPECT_FALSE(f.ambiguous);
+  EXPECT_EQ(f.competition, Competition::None);
   EXPECT_NEAR(*model->Score(f.views), 15.212551, 1.e-4);
   NeuralBatch out;
   Append(out, f, *model->Score(f.views));
@@ -157,10 +157,32 @@ TEST(ConeGeometry, WarnWhenNeighbourAlsoFitsTheRays)
   ASSERT_EQ(fixes.size(), 2u);
   for (const auto& f : fixes)
   {
-    EXPECT_TRUE(f.ambiguous);
+    EXPECT_EQ(f.competition, Competition::Multiple);
     const auto wire = Encode(f, true);
     EXPECT_NE(std::find(wire.unresolved.begin(), wire.unresolved.end(),
                         "multiple compatible camera matches"),
+              wire.unresolved.end());
+  }
+}
+
+TEST(ConeGeometry, SimilarPairCostsFlagAllAffectedBases)
+{
+  Map map;
+  auto left = Eye("left", -.35), right = Eye("right", .35);
+  for (int i = 0; i < 3; ++i)
+  {
+    left.ns += 200000000;
+    right.ns = left.ns;
+    map.Update("left", left.ns, {See(left, {-.012, .5, 0}), See(left, {.012, .5, 0})});
+    map.Update("right", right.ns, {See(right, {0, .5, 0})});
+  }
+  const auto fixes = map.At(left.ns);
+  ASSERT_EQ(fixes.size(), 2u);
+  for (const auto& f : fixes)
+  {
+    EXPECT_EQ(f.competition, Competition::NearTie);
+    const auto wire = Encode(f, true);
+    EXPECT_NE(std::find(wire.unresolved.begin(), wire.unresolved.end(), "near-tied camera matches"),
               wire.unresolved.end());
   }
 }

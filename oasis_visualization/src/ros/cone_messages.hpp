@@ -30,8 +30,10 @@ inline Cone Encode(const Fix& fix, bool neural = false)
   c.unresolved = {
       "association",    "lens", "footprint bias", "nominal height", "cross-camera calibration",
       "clock alignment"};
-  if (fix.ambiguous)
+  if (fix.competition != Competition::None)
     c.unresolved.emplace_back("multiple compatible camera matches");
+  if (fix.competition == Competition::NearTie)
+    c.unresolved.emplace_back("near-tied camera matches");
   if (c.tabletop)
     c.unresolved.emplace_back("support elevation");
   std::copy_n(fix.covariance.val, 9, c.covariance.begin());

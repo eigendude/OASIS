@@ -149,8 +149,12 @@ std::vector<Fix> ConePipeline::At(int64_t exposure) const
   {
     Fix f;
     f.id = c.id;
-    f.ambiguous = std::find(c.unresolved.begin(), c.unresolved.end(),
-                            "multiple compatible camera matches") != c.unresolved.end();
+    if (std::find(c.unresolved.begin(), c.unresolved.end(), "near-tied camera matches") !=
+        c.unresolved.end())
+      f.competition = Competition::NearTie;
+    else if (std::find(c.unresolved.begin(), c.unresolved.end(),
+                       "multiple compatible camera matches") != c.unresolved.end())
+      f.competition = Competition::Multiple;
     f.position = {c.base_m.x, c.base_m.y, c.base_m.z};
     f.covariance = cv::Matx33d(c.covariance.data());
     f.pixel = cv::Matx33d(c.pixel_covariance.data());
