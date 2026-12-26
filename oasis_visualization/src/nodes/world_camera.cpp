@@ -69,7 +69,7 @@ public:
         "/oasis/world/j1", MapQuality(), [this](Stamped::ConstSharedPtr msg) { m_origin = msg; });
     if (camera == "station")
     {
-      m_imageRecovery = declare_parameter<bool>("station_image_recovery", false);
+      m_imageRecovery = declare_parameter<bool>("station_image_recovery", true);
       m_mountPose = create_publisher<Stamped>(prefix + "mount_pose", 5);
       m_boardSub =
           create_subscription<Stamped>("/oasis/world/checkerboard", MapQuality(),
