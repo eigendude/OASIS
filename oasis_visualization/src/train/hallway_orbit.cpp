@@ -281,7 +281,8 @@ HudView HallwayOrbit::Render(cv::Mat& image,
                              std::span<const TagCorners> tags,
                              const Bridges* bridges,
                              const std::optional<OrbitFocus>& focus,
-                             const CameraLayer* cameras)
+                             const CameraLayer* cameras,
+                             const TvCabinet* cabinet)
 {
   if (elapsed <= 0 || elapsed >= DURATION)
     return {fromT0, m_lens};
@@ -415,6 +416,8 @@ HudView HallwayOrbit::Render(cv::Mat& image,
   if (bridges)
     bridges->Draw(image, view, lens, {}, {}, m_nearest);
   DrawDisplay(image, display, lens.k, view, {}, m_nearest);
+  if (cabinet)
+    cabinet->Draw(image, display, lens.k, view, {}, m_nearest);
   if (cameras)
     cameras->Draw(image.size(), view, lens, m_nearest);
 

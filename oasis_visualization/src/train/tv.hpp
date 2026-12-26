@@ -43,6 +43,26 @@ struct Display
 {
   std::optional<cv::Affine3d> inT0; // Retained even when video stops
   cv::Mat bgr; // Latest decoded screen with row zero at the top
+
+  // Limit both steady-clock receipt age and signed exposure mismatch
+  static bool Fresh(std::chrono::nanoseconds age, std::chrono::nanoseconds skew)
+  {
+    constexpr auto timeout = std::chrono::milliseconds(750);
+    return age >= age.zero() && age < timeout && skew > -timeout && skew < timeout;
+  }
+};
+
+// Shared aperture for the video and the housing in one destination eye
+struct ScreenProjection
+{
+  ScreenProjection(const cv::Matx33d& k, const cv::Affine3d& panel);
+
+  // Test a pixel mapped by inverse to (panel X/Z, panel Y/Z, 1/Z)
+  static bool Contains(const cv::Vec3d& p);
+
+  cv::Matx33d plane; // Active face (x, y, 1) in metres to homogeneous pixels
+  cv::Matx33d inverse; // Homogeneous pixel to panel when frontVisible
+  bool frontVisible; // Eye in front of the screen with an invertible projection
 };
 
 struct DisplayFix
@@ -52,6 +72,7 @@ struct DisplayFix
   double edge; // Median front rim residual after correction in metres
   size_t samples; // Kinect side pixels on accepted scanlines
   cv::Vec3d shift; // Centre offset in Falcon panel axes, metres (X, 0, Z)
+  cv::Affine3d hallwayInT0; // Hallway optical pose used for this fit, metres
 };
 
 // Horizontal T0 displacement (metres) of the left bezel at matching
@@ -65,10 +86,21 @@ std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
 class DisplayMotion
 {
 public:
-  // Supply increasing depth exposure times and horizontal offsets in metres
-  bool Update(std::chrono::nanoseconds stamp, std::optional<cv::Vec2d> shift);
+  // Bind the saved edge to the Hallway pose used for the accepted grid
+  void Calibrated(const cv::Affine3d& hallwayInT0);
+
+  // Break the dwell without forgetting where the bezel was observed
+  void Interrupt() { m_anchor.reset(); }
+
+  // Supply the depth exposure time, BezelShift in metres and the two
+  // transforms used to measure it. A missing edge breaks the dwell.
+  bool Update(std::chrono::nanoseconds stamp,
+              std::optional<cv::Vec2d> shift,
+              const cv::Affine3d& panel,
+              const cv::Affine3d& hallwayInT0);
 
 private:
+  std::optional<cv::Affine3d> m_reference;
   std::optional<cv::Vec2d> m_anchor;
   std::chrono::nanoseconds m_since{};
   std::chrono::nanoseconds m_last{};

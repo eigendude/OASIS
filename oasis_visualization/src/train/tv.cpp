@@ -8,6 +8,7 @@
 
 #include "tv.hpp"
 
+#include "raster.hpp"
 #include "scene.hpp"
 
 #include <algorithm>
@@ -281,21 +282,55 @@ std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
   return shift;
 }
 
-bool DisplayMotion::Update(std::chrono::nanoseconds stamp, std::optional<cv::Vec2d> shift)
+void DisplayMotion::Calibrated(const cv::Affine3d& hallwayInT0)
+{
+  Interrupt();
+  m_reference = hallwayInT0;
+}
+
+bool DisplayMotion::Update(std::chrono::nanoseconds stamp,
+                           std::optional<cv::Vec2d> shift,
+                           const cv::Affine3d& panel,
+                           const cv::Affine3d& hallwayInT0)
 {
   using namespace std::chrono_literals;
   if (stamp <= m_last)
     return false;
-  // At 4 Hz tolerate one dropped sample. Ignore displacement below
-  // 15 mm (three times the observed median edge noise).
+  // At 4 Hz tolerate one dropped sample
   if (stamp - m_last > 600ms)
-    m_anchor.reset();
+    Interrupt();
   m_last = stamp;
-  if (!shift || !(cv::norm(*shift) >= .015))
+
+  // Three times the observed median edge noise, in metres
+  constexpr double minimum = .015;
+  if (!shift || !(cv::norm(*shift) >= minimum))
   {
-    m_anchor.reset();
+    Interrupt();
+    // A restored file has no camera observation. Bind only on agreement
+    // with the saved panel, so a move during downtime remains detectable.
+    if (!m_reference && shift && cv::norm(*shift) < minimum)
+      m_reference = hallwayInT0;
     return false;
   }
+
+  if (m_reference)
+  {
+    // A different set of fixed prints can move the camera solution in
+    // T0 with no change in the depth image. Express the same measured
+    // edge in the original Hallway view, keeping range as well as bearing.
+    const auto edge = panel * cv::Vec3d(-TV_WIDTH / 2, 0, 0);
+    const auto observed = edge + cv::Vec3d((*shift)[0], (*shift)[1], 0);
+    const auto local = hallwayInT0.inv() * observed;
+    const auto delta = *m_reference * local - edge;
+    // Compare at matching heights along the leaning edge
+    const auto up = panel.rotation() * cv::Vec3d(0, 1, 0);
+    if (!(cv::norm(delta - up * (delta[2] / up[2])) >= minimum))
+    {
+      Interrupt();
+      return false;
+    }
+  }
+
   // Compare with a fixed anchor so a slow pan cannot pass as rest
   if (!m_anchor || cv::norm(*shift - *m_anchor) > .008)
   {
@@ -423,7 +458,7 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
     const auto residual = inverse * row.front;
     distances.push_back(std::hypot(residual[0], residual[2]));
   }
-  return DisplayFix{pose * correction, rms, Median(distances), samples, shift};
+  return DisplayFix{pose * correction, rms, Median(distances), samples, shift, hallwayInT0};
 }
 
 std::array<cv::Vec3d, 4> TvTagCorners(const cv::Affine3d& panel)
@@ -433,6 +468,24 @@ std::array<cv::Vec3d, 4> TvTagCorners(const cv::Affine3d& panel)
   // Keep the small differential curl of the four corners below the tape.
   return {panel * cv::Vec3d(.244, -.512, -.008), panel * cv::Vec3d(.395, -.509, -.016),
           panel * cv::Vec3d(.392, -.358, -.020), panel * cv::Vec3d(.242, -.361, -.019)};
+}
+
+ScreenProjection::ScreenProjection(const cv::Matx33d& k, const cv::Affine3d& panel)
+{
+  plane = panel.rotation();
+  for (int i = 0; i < 3; ++i)
+    plane(i, 2) = panel.translation()[i];
+  plane = k * plane;
+  // The eye's signed distance along panel +Z determines which side we
+  // see. Treat sub-nanometre roundoff at the edge as coplanar.
+  const double eyeZ = -panel.translation().dot(panel.rotation() * cv::Vec3d(0, 0, 1));
+  frontVisible = eyeZ > 1e-9 && cv::invert(plane, inverse) != 0;
+}
+
+bool ScreenProjection::Contains(const cv::Vec3d& p)
+{
+  return p[2] > 0 && p[2] <= 1. / NEAR_PLANE && std::abs(p[0]) <= p[2] * TV_WIDTH / 2 &&
+         std::abs(p[1]) <= p[2] * TV_HEIGHT / 2;
 }
 
 void DrawDisplay(cv::Mat& image,
@@ -446,25 +499,21 @@ void DrawDisplay(cv::Mat& image,
   const auto& texture = display.bgr;
   if (!display.inT0 || texture.empty() || texture.type() != CV_8UC3 ||
       (!orbit.empty() && orbit.size() != image.total()) ||
+      (paintedMm && (paintedMm->type() != CV_16U || paintedMm->size() != image.size())) ||
       (!depthMm.empty() && (depthMm.type() != CV_16U || depthMm.size() != image.size())))
     return;
   const auto panel = fromT0 * *display.inT0;
-  auto plane = panel.rotation();
-  for (int i = 0; i < 3; ++i)
-    plane(i, 2) = panel.translation()[i];
-  // The inverse homography yields (local X / Z, local Y / Z, 1 / Z).
-  const auto h = k * plane;
-  cv::Matx33d inverse;
-  if (!cv::invert(h, inverse))
+  const ScreenProjection projection(k, panel);
+  if (!projection.frontVisible)
     return;
   cv::Rect bounds;
   const cv::Rect frame({}, image.size());
   for (double x : {-TV_WIDTH / 2, TV_WIDTH / 2})
     for (double y : {-TV_HEIGHT / 2, TV_HEIGHT / 2})
     {
-      const auto p = h * cv::Vec3d(x, y, 1);
+      const auto p = projection.plane * cv::Vec3d(x, y, 1);
       // Fall back to per-ray clipping if a corner crosses the near plane
-      if (p[2] < .05)
+      if (p[2] < NEAR_PLANE)
         bounds = frame;
       else
         bounds |= cv::Rect(cvFloor(p[0] / p[2]), cvFloor(p[1] / p[2]), 2, 2);
@@ -472,15 +521,12 @@ void DrawDisplay(cv::Mat& image,
   bounds &= frame;
   if (bounds.empty())
     return;
-  // The panel's positive Z points towards the front viewer. Reverse only
-  // texture X for a rear viewer so text still reads left to right.
-  const bool rear = panel.inv().translation()[2] < 0;
-  const double sx = (rear ? -1. : 1.) * texture.cols / TV_WIDTH;
+  const double sx = texture.cols / TV_WIDTH;
   const double sy = texture.rows / TV_HEIGHT;
   const cv::Matx33d uv(sx, 0, (texture.cols - 1) / 2., 0, -sy, (texture.rows - 1) / 2., 0, 0, 1);
   const cv::Matx33d offset(1, 0, bounds.x, 0, 1, bounds.y, 0, 0, 1);
   cv::Mat patch;
-  cv::warpPerspective(texture, patch, uv * inverse * offset, bounds.size(),
+  cv::warpPerspective(texture, patch, uv * projection.inverse * offset, bounds.size(),
                       cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REPLICATE);
   for (int y = bounds.y; y < bounds.br().y; ++y)
   {
@@ -488,14 +534,11 @@ void DrawDisplay(cv::Mat& image,
     const auto* src = patch.ptr<cv::Vec3b>(y - bounds.y);
     for (int x = bounds.x; x < bounds.br().x; ++x)
     {
-      const auto p = inverse * cv::Vec3d(x, y, 1);
-      // The renderer clips at 5 cm, or 20 inverse metres
-      if (p[2] <= 0 || p[2] > 20 || std::abs(p[0]) > p[2] * TV_WIDTH / 2 ||
-          std::abs(p[1]) > p[2] * TV_HEIGHT / 2)
+      const auto p = projection.inverse * cv::Vec3d(x, y, 1);
+      if (!ScreenProjection::Contains(p))
         continue;
       const auto color = src[x - bounds.x];
-      // Allow nearby returns from the case itself to lie ahead of the
-      // display when seen from behind. Preserve unrelated foreground.
+      // Allow 9 cm of depth disagreement for returns from the set itself
       constexpr double margin = .09;
       if (!orbit.empty())
       {
@@ -509,7 +552,8 @@ void DrawDisplay(cv::Mat& image,
       else
       {
         const int mm = depthMm.empty() ? 0 : depthMm.at<uint16_t>(y, x);
-        if (!mm || mm * .001 + margin >= 1. / p[2])
+        const auto painted = paintedMm ? paintedMm->at<uint16_t>(y, x) : 0;
+        if ((!mm || mm * .001 + margin >= 1. / p[2]) && (!painted || painted * .001 >= 1. / p[2]))
         {
           dst[x] = color;
           if (paintedMm)
