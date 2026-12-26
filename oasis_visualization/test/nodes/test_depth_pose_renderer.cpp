@@ -14,11 +14,14 @@
 
 #include <ament_index_cpp/has_resource.hpp>
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <gtest/gtest.h>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
+#include <oasis_msgs/srv/scene_at.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/component_manager.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 
@@ -34,6 +37,7 @@ protected:
   static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
+  virtual bool Desk() const { return false; }
   virtual bool Annotate() const { return false; }
   virtual bool ConfirmNewPose() const { return false; }
 
@@ -56,7 +60,14 @@ protected:
       options.append_parameter_override("presentation_delay_ms", 100);
     }
     options.use_intra_process_comms(true);
-    options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test"});
+    if (Desk())
+    {
+      options.append_parameter_override("scene_view", std::string("desk"));
+      options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
+                         "/oasis/desk/pose:=desk_pose", "-r", "/oasis/scene_at:=scene_at"});
+    }
+    else
+      options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test"});
     m_renderer = factory->create_node_instance(options);
     m_executor.add_node(m_renderer.get_node_base_interface());
     m_executor.add_node(m_camera);
@@ -171,6 +182,105 @@ class ImageAnnotatorTest : public DepthPoseRendererTest
 {
   bool Annotate() const override { return true; }
 };
+
+class DeskRendererTest : public ImageAnnotatorTest
+{
+  bool Desk() const override { return true; }
+};
+
+TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
+{
+  using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
+  using Info = sensor_msgs::msg::CameraInfo;
+  using Camera = geometry_msgs::msg::PoseWithCovarianceStamped;
+  using Query = oasis_msgs::srv::SceneAt;
+  auto tags = m_camera->create_publisher<Tags>("apriltags", 1);
+  auto info = m_camera->create_publisher<Info>("camera_info", 1);
+  auto pose = m_camera->create_publisher<Camera>("desk_pose", 1);
+  bool valid = false;
+  auto service = m_camera->create_service<Query>(
+      "scene_at",
+      [&](Query::Request::SharedPtr request, Query::Response::SharedPtr reply)
+      {
+        reply->header.stamp = request->exposure.stamp;
+        reply->boxcar_valid = valid;
+        reply->boxcar_j1.pose.position.x = 1.6;
+        reply->boxcar_j1.pose.position.y = .2;
+        reply->boxcar_j1.pose.orientation.w = 1;
+      });
+  m_output = m_camera->create_subscription<Image>(
+      "train_image", 1, [this](Image::ConstSharedPtr image) { m_rendered = std::move(image); });
+  ASSERT_TRUE(SpinUntil(
+      [&]
+      {
+        return m_images->get_subscription_count() && tags->get_subscription_count() &&
+               info->get_subscription_count() && pose->get_subscription_count();
+      }));
+
+  auto render = [&](unsigned ms, bool print, int offset, bool calibrated)
+  {
+    auto image = MakeFrame(ms);
+    image->header.frame_id = "desk_camera_optical_frame";
+    image->width = 1920;
+    image->height = 1080;
+    image->step = 5760;
+    image->data.assign(image->height * image->step, 23);
+    const auto header = image->header;
+    if (print)
+    {
+      Tags detected;
+      detected.header = header;
+      auto& tag = detected.detections.emplace_back();
+      tag.family = "tag36h11";
+      for (int i = 0; i < 4; ++i)
+      {
+        tag.corners[i].x = (i == 1 || i == 2) ? 180 : 100;
+        tag.corners[i].y = i < 2 ? 180 : 100;
+      }
+      tags->publish(detected);
+    }
+    Info k;
+    k.header = header;
+    k.width = image->width;
+    k.height = image->height;
+    k.distortion_model = "plumb_bob";
+    k.d.resize(5);
+    if (calibrated)
+      k.k = {1360, 0, 960, 0, 1360, 540, 0, 0, 1};
+    info->publish(k);
+    Camera camera;
+    camera.header = header;
+    camera.header.frame_id = "J1";
+    camera.header.stamp.nanosec += offset;
+    camera.pose.pose.position.x = 1.6;
+    camera.pose.pose.position.y = .2;
+    camera.pose.pose.position.z = 3.5;
+    camera.pose.pose.orientation.x = 1;
+    camera.pose.pose.orientation.w = 0;
+    pose->publish(camera);
+    m_rendered.reset();
+    m_images->publish(std::move(image));
+    ASSERT_TRUE(SpinUntil([&] { return m_rendered != nullptr; }));
+    EXPECT_EQ(m_rendered->header, header);
+  };
+  const auto changed = [&]
+  {
+    return std::count_if(m_rendered->data.begin(), m_rendered->data.end(),
+                         [](auto v) { return v != 23; });
+  };
+  ASSERT_NO_FATAL_FAILURE(render(100, true, 1, true));
+  EXPECT_GT(changed(), 0);
+  ASSERT_NO_FATAL_FAILURE(render(150, false, 0, false));
+  EXPECT_EQ(changed(), 0);
+  ASSERT_NO_FATAL_FAILURE(render(200, false, 0, true));
+  EXPECT_GT(changed(), 1000);
+  const auto rails = m_rendered;
+  valid = true;
+  ASSERT_NO_FATAL_FAILURE(render(250, false, 0, true));
+  EXPECT_TRUE(rails->data != m_rendered->data);
+  ASSERT_NO_FATAL_FAILURE(render(300, false, 1, true));
+  EXPECT_EQ(changed(), 0);
+}
 
 TEST_F(ImageAnnotatorTest, DrawsAlignedTagsAndPoseAndClearsHistory)
 {
