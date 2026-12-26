@@ -71,7 +71,7 @@ TEST(Display, BothSidesReadLeftToRightWithForeground)
   EXPECT_EQ(cv::countNonZero(frame.reshape(1)), 0);
 }
 
-TEST(Display, NeedsBothGridAndVerticalDepthSupport)
+cv::Mat GridView()
 {
   cv::Mat board(1080, 1920, CV_8UC3, cv::Scalar::all(210));
   for (int y = 0; y < 6; ++y)
@@ -80,6 +80,12 @@ TEST(Display, NeedsBothGridAndVerticalDepthSupport)
         board(cv::Rect(210 + x * 150, 90 + y * 150, 150, 150)).setTo(0);
   cv::Mat falcon(540, 960, CV_8UC3, cv::Scalar::all(0));
   cv::resize(board, falcon(cv::Rect(320, 180, 320, 180)), {320, 180});
+  return falcon;
+}
+
+TEST(Display, NeedsBothGridAndVerticalDepthSupport)
+{
+  const auto falcon = GridView();
   const double focal = 320 * 2 / TV_WIDTH;
   const cv::Matx33d k(focal, 0, 479.5, 0, focal, 269.5, 0, 0, 1);
   const cv::Affine3d eye(cv::Vec3d(-CV_PI / 2, 0, 0), cv::Vec3d(0, 0, 1));
@@ -113,6 +119,11 @@ TEST(Display, NeedsBothGridAndVerticalDepthSupport)
   EXPECT_LT(fix->edge, .002);
   EXPECT_FALSE(LocateDisplay(cv::Mat::zeros(falcon.size(), CV_8UC3), k, eye, depth, lens, side));
 
+  // A shifted patch around just one corner can hide under 1 px RMS
+  auto damaged = falcon.clone();
+  falcon(cv::Rect(464, 243, 32, 45)).copyTo(damaged(cv::Rect(464, 247, 32, 45)));
+  EXPECT_FALSE(LocateDisplay(damaged, k, eye, depth, lens, side));
+
   // A corner, an isolated vertical line or a continuous wall crossing
   // the search cylinder cannot identify the front edge of the bezel.
   depth.setTo(0);
@@ -124,6 +135,79 @@ TEST(Display, NeedsBothGridAndVerticalDepthSupport)
   EXPECT_FALSE(LocateDisplay(falcon, k, eye, depth, lens, side));
   depth.setTo(3400);
   EXPECT_FALSE(LocateDisplay(falcon, k, eye, depth, lens, side));
+}
+
+TEST(Display, SeparatesRangeDriftFromLeanWhenTheScreenTurnsTowardsHallway)
+{
+  auto falcon = GridView();
+  // Darken the top of the panel without moving its corners
+  falcon.rowRange(180, 240) *= .4;
+  const double focal = 320 * 2 / TV_WIDTH;
+  const cv::Matx33d k(focal, 0, 479.5, 0, focal, 269.5, 0, 0, 1);
+  const cv::Affine3d eye(cv::Vec3d(-CV_PI / 2, 0, 0), cv::Vec3d(0, 0, 1));
+  const cv::Affine3d panel(cv::Vec3d(CV_PI / 2, 0, 0), cv::Vec3d(0, 2, 1));
+  const cv::Matx33d lens(1000, 0, 480, 0, 1000, 270, 0, 0, 1);
+  // The camera is 1 m left and 750 mm forward of the edge. The
+  // principal ray reaches the rim after 1.25 m (a 3:4:5 triangle).
+  const auto side = panel * cv::Affine3d(cv::Matx33d(.6, 0, .8, 0, -1, 0, .8, 0, -.6),
+                                         cv::Vec3d(-TV_WIDTH / 2 - 1, 0, .75));
+  cv::Mat depth = cv::Mat::zeros(falcon.size(), CV_16U);
+  // Changing range along a vertical line implies over three degrees
+  // of apparent lean in the raw panel YZ coordinates
+  for (int y = 120; y < 420; ++y)
+    depth.row(y).colRange(465, 481).setTo(1250 + cvRound(.14 * (y - 270)));
+
+  // Move the search window off centre. Its offset must not enter PnP.
+  const cv::Affine3d previous(panel.rotation(), cv::Vec3d(.3, 2, 1));
+  const auto fix = LocateDisplay(falcon, k, eye, depth, lens, side, previous);
+  ASSERT_TRUE(fix);
+  const auto correction = panel.inv() * fix->inT0;
+  EXPECT_LT(cv::norm(correction.translation()), .004);
+  EXPECT_LT(cv::norm(correction.rvec()), .01);
+
+  // A stale prior outside the frame must still allow full discovery
+  const cv::Affine3d stale(panel.rotation(), cv::Vec3d(4, 2, 1));
+  EXPECT_TRUE(LocateDisplay(falcon, k, eye, depth, lens, side, stale));
+
+  // An actual slope across the rays must fail the lean check
+  depth.setTo(0);
+  for (int y = 120; y < 420; ++y)
+  {
+    const int end = 480 + cvRound(.08 * (270 - y));
+    depth.row(y).colRange(end - 15, end + 1).setTo(1250);
+  }
+  EXPECT_FALSE(LocateDisplay(falcon, k, eye, depth, lens, side, previous));
+}
+
+TEST(Display, AllowsRangeScatterOnlyAlongOneSupportedSilhouette)
+{
+  const cv::Affine3d panel(cv::Vec3d(CV_PI / 2, 0, 0), cv::Vec3d(0, 2, 1));
+  const cv::Matx33d k(1000, 0, 480, 0, 1000, 270, 0, 0, 1);
+  const auto eye = panel * cv::Affine3d(cv::Matx33d(0, 0, 1, 0, -1, 0, 1, 0, 0),
+                                        cv::Vec3d(-TV_WIDTH / 2 - 1, 0, 0));
+  cv::Mat depth = cv::Mat::zeros(540, 960, CV_16U);
+  // At a new swivel the strip runs diagonally in the previous axes.
+  // Three rows in five agree in 3D. The others have 40 mm range error.
+  for (int offset : {0, 35})
+  {
+    depth.setTo(0);
+    for (int y = 150; y < 390; ++y)
+    {
+      const int drift = y % 5 == 0 ? -40 : (y % 5 == 1 ? 40 : 0);
+      const int end = 480 + (drift ? offset : 0);
+      for (int x = 0; x <= 16; ++x)
+        depth.at<uint16_t>(y, end - x) = 1100 + drift + 2 * x;
+    }
+    const auto shift = BezelShift(panel, depth, k, eye);
+    if (offset)
+      EXPECT_FALSE(shift);
+    else
+    {
+      ASSERT_TRUE(shift);
+      EXPECT_NEAR((*shift)[0], .1, .001);
+      EXPECT_NEAR((*shift)[1], 0, .001);
+    }
+  }
 }
 
 TEST(Display, DetectsHorizontalMotionIncludingRangeAlongTheSameImageColumn)
