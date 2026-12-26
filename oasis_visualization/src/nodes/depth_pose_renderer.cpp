@@ -94,6 +94,7 @@ protected:
       m_query = create_client<Query>("/oasis/scene_at");
       if (m_hallway)
       {
+        declare_parameter<bool>("follow_boxcar", true);
         m_tagMap = create_subscription<OASIS::LOCALIZATION::Map>(
             "/oasis/world/apriltags", OASIS::LOCALIZATION::MapQuality(),
             [this](const OASIS::LOCALIZATION::Map& msg)
@@ -589,8 +590,10 @@ private:
           OASIS::TRAIN::Display display;
           Image::ConstSharedPtr screen;
           std::optional<double> orbitSeconds;
+          std::optional<OASIS::TRAIN::OrbitFocus> focus;
           if (m_hallway)
           {
+            const bool followBoxcar = get_parameter("follow_boxcar").as_bool();
             std::lock_guard lock(m_mutex);
             const auto now = Clock::now();
             // The paper below the bezel stays attached without a video frame
@@ -608,7 +611,14 @@ private:
             }
             if (scene && scene->hallway_valid)
               m_lastFix = now;
-            orbitSeconds = m_playback.Update(now, scene && scene->hallway_valid && desks);
+            std::optional<OASIS::TRAIN::OrbitSample> train;
+            if (scene && scene->boxcar_valid)
+              train = OASIS::TRAIN::OrbitSample{scene->track.position_m, scene->track.velocity_mps,
+                                                CaptureTime(scene->boxcar_observation.stamp)};
+            orbitSeconds =
+                m_playback.Update(now, scene && scene->hallway_valid && desks, m_scene->Survey(),
+                                  CaptureTime(image->header.stamp), train, followBoxcar);
+            focus = m_playback.Focus();
           }
           m_scene->Draw(pixels, scene.get(), tags.get(),
                         rclcpp::Time(image->header.stamp).seconds(), points, ranges,
@@ -617,7 +627,7 @@ private:
                         bgr, orbitSeconds,
                         overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
                                              : std::span<const OASIS::POSE::Person>{},
-                        display, downward);
+                        display, downward, focus);
         }
         else if (tags)
         {
