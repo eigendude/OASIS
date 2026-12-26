@@ -10,6 +10,12 @@
 
 #include "camera/Frame.hpp"
 
+#ifdef __APPLE__
+#include "camera/avfoundation/Hevc.hpp"
+
+#include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
+#endif
+
 #include <camera_info_manager/camera_info_manager.hpp>
 #include <image_transport/image_transport.hpp>
 #include <oasis_msgs/msg/nv12_metadata.hpp>
@@ -44,5 +50,12 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr m_info;
   image_transport::Publisher m_bgr;
   Camera::BgrConverter m_converter;
+#ifdef __APPLE__
+  using Packet = ffmpeg_image_transport_msgs::msg::FFMPEGPacket;
+  rclcpp::Publisher<Packet>::SharedPtr m_hevc;
+  std::unique_ptr<Camera::Hevc> m_encoder;
+  int m_bitRate{};
+  int64_t m_pts{};
+#endif
 };
 } // namespace OASIS::ROS

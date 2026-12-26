@@ -80,6 +80,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR BUILD_TESTING)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  find_package(ffmpeg_image_transport_msgs REQUIRED)
+  target_sources(camera_publication PRIVATE src/camera/avfoundation/Hevc.mm)
+  set_target_properties(camera_publication PROPERTIES
+    OBJCXX_STANDARD ${CMAKE_CXX_STANDARD} OBJCXX_STANDARD_REQUIRED YES)
+  target_compile_options(camera_publication PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+  target_link_libraries(camera_publication PUBLIC ${ffmpeg_image_transport_msgs_TARGETS}
+    "-framework VideoToolbox" "-framework Foundation" "-framework CoreMedia" "-framework CoreVideo")
+
   add_library(avfoundation_capture STATIC
     src/camera/avfoundation/Capture.mm
     src/camera/avfoundation/Sample.mm)

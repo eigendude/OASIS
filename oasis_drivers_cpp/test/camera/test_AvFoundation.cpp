@@ -6,8 +6,11 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "camera/avfoundation/Hevc.hpp"
 #include "camera/avfoundation/Sample.hpp"
 #include "nodes/AvFoundationCameraNode.hpp"
+
+#include <algorithm>
 
 #include <gtest/gtest.h>
 
@@ -62,4 +65,26 @@ TEST(AvFoundation, RejectsSimulationAndFreezesStartupParameters)
     EXPECT_FALSE(node.set_parameter(rclcpp::Parameter("use_sim_time", true)).successful);
   }
   rclcpp::shutdown();
+}
+
+TEST(AvFoundation, IndependentHevcPictureWithoutSubsequentCapture)
+{
+  Camera::Hevc encoder(1920, 1080, 150000000);
+  EXPECT_THROW(encoder.Encode({}, 0), std::invalid_argument);
+  for (int i = 0; i < 3; ++i)
+  {
+    const std::vector<uint8_t> image(Camera::BgrSize(1920, 1080), 50 * i);
+    const auto data = encoder.Encode(image, i);
+    std::vector<int> types;
+    for (size_t j = 0; j + 4 < data.size(); ++j)
+    {
+      if (!data[j] && !data[j + 1] && !data[j + 2] && data[j + 3] == 1)
+        types.push_back((data[j + 4] >> 1) & 63);
+    }
+    // HEVC parameter sets and an independently decodable picture
+    for (int type : {32, 33, 34})
+      EXPECT_NE(std::find(types.begin(), types.end(), type), types.end());
+    EXPECT_TRUE(
+        std::any_of(types.begin(), types.end(), [](int type) { return type >= 16 && type <= 21; }));
+  }
 }
