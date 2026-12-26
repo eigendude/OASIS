@@ -6,12 +6,15 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "render/render_stage.hpp"
 #include "ros/guide_calibration.hpp"
 #include "train/desk_camera.hpp"
 #include "train/overlay.hpp"
 #include "train/raster.hpp"
 
 #include <algorithm>
+#include <memory>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -299,4 +302,60 @@ TEST(CameraLayer, EveryHudExcludesItsOwnCameraAndClearsLostPoses)
     EXPECT_TRUE(renderer.Cameras(&reply, 7.).Empty());
   }
 }
+TEST(RenderStage, PreservesOrderThroughErrorsAndDrainsTheLastImage)
+{
+  std::vector<int> sent;
+  int errors = 0;
+  {
+    auto failed = [&](const std::exception&) { ++errors; };
+    OASIS::RenderStage delivery(failed), projection(failed);
+    for (int i = 0; i < 12; ++i)
+      projection.Submit(
+          [&, image = std::make_unique<int>(i)]() mutable
+          {
+            if (*image == 4)
+              throw std::runtime_error("bad exposure");
+            delivery.Submit([&, pixels = std::move(image)] { sent.push_back(*pixels); });
+          });
+  }
+  EXPECT_EQ(errors, 1);
+  EXPECT_EQ(sent, (std::vector<int>{0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11}));
+}
+
+TEST(CameraLayer, DeferredExposureSurvivesCalibrationChangeAndTurnEnd)
+{
+  using namespace OASIS::LOCALIZATION;
+  Overlay renderer(View::Hallway);
+  const auto& scene = renderer.Survey();
+  auto reply = StaticScene(scene);
+  reply.header.stamp.sec = 7;
+  reply.hallway_valid = reply.falcon_valid = true;
+  reply.falcon_observation = reply.header;
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::eye(), .01);
+  reply.falcon = Distribution(cv::Affine3d(V(.1, .3, -.1), V(1, 2, 3)), cv::Matx33d::eye(), .01);
+  renderer.SetDeskCamera(cv::Affine3d(V(.2, .1, 0), V(1.5, .5, .7)), Lens{DESK_K});
+  const auto desks = *ReadDesks(DeskLandmarks(DESK_SURVEY));
+  renderer.SetFalconLens(FisheyeLens{scene.hallwayK, {}, cv::Matx33d::eye()});
+  cv::Mat image(1080, 1920, CV_8UC3, cv::Scalar(33, 57, 98)), expected = image.clone();
+  cv::Mat depth = cv::Mat::zeros(image.size(), CV_16U);
+  depth(cv::Rect(640, 360, 640, 360)).setTo(420);
+  renderer.Draw(expected, &reply, nullptr, 7., {}, depth, desks, {}, 3.);
+  ASSERT_TRUE(renderer.Projection());
+  auto eye = *renderer.Projection();
+  Overlay::Finish finish;
+  renderer.Draw(image, &reply, nullptr, 7., {}, depth, desks, {}, 3., {}, {}, {}, {}, &finish);
+  ASSERT_TRUE(finish);
+  renderer.SetDeskCamera(cv::Affine3d(), Lens{scene.hallwayK});
+  renderer.SetHallwayDistortion(PlumbBob(.001, .002, .001, .002, .003));
+  renderer.SetFalconLens({});
+  cv::Mat live = image.clone();
+  renderer.Draw(live, nullptr, nullptr, 8., {}, depth);
+  EXPECT_FALSE(renderer.Orbiting());
+  auto view = finish();
+  ASSERT_TRUE(view);
+  EXPECT_EQ(eye.fromT0.matrix, view->fromT0.matrix);
+  EXPECT_EQ(eye.lens.k, view->lens.k);
+  EXPECT_EQ(cv::norm(expected, image, cv::NORM_INF), 0.);
+}
+
 } // namespace
