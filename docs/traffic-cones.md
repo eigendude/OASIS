@@ -186,7 +186,10 @@ Only confirmed or recently relocated measurements enter the atomic
 checkpoint at `~/.local/state/oasis/cone-world/landmarks.cdr` on
 Precision. A matching survey, calibration, desk transforms and model
 permit a tentative restore. New hits must revalidate it. A different
-pixel grid drops old pixel associations. The cache is disposable.
+pixel grid drops old pixel associations, including on first contact
+after a restart. Until revalidated, prior locations carry zero support
+and stay off the HUD. The plan count excludes occlusion diamonds and
+removal crosses. The cache is disposable.
 Set `OASIS_CONE_WORLD=0` on producers to fall back to the conventional
 map. A component overlay rollback must preserve successor deployments.
 

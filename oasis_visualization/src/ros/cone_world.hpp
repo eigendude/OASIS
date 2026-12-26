@@ -88,7 +88,8 @@ inline WorldMessage Publish(const World& world,
     r.visible = h.visible;
     // Pseudocounts express two-update confirmation and accumulated
     // healthy misses. This support rank is not a probability.
-    r.existence = h.state == WORLD::State::Removed ? 0. : double(h.votes) / (2. + h.misses);
+    r.existence =
+        h.restored || h.state == WORLD::State::Removed ? 0. : double(h.votes) / (2. + h.misses);
     r.correspondence = l.match;
     r.margin = l.margin;
     r.margin_upper = l.upper;
