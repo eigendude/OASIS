@@ -21,8 +21,8 @@ PROFILE: Row = {
     "calibration": {
         "full.jpg": "f0b7770886aed2c07f80af21eed6af9849be9951e1beacd5517b5318569e47bb",
         "intrinsics.json": "f97a50fe6ba8542396bd75381f5258f7412d4cfefe09b058026f2fb5c44b4044",
-        "registration.json": "e88c7f90e54ea10848d38d7ca64c30d5b9ac9baef217b1aed632b56301b77292",
-        "tilted.jpg": "b9ddc1ec93ef6f73bb95e89334bb113ea2659ebd136a04efeea789fa867c510d",
+        "registration.json": "53e05e3aff758598a2763949a97f790bb3c48ea3ee487216fb8071eccf9a7647",
+        "tilted.jpg": "8aecb88970383f031e0d7232cbf2e46ec0440e67488af285c36982941d28b035",
     },
     "stops": {
         "bandgap": [186, 272],

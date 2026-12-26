@@ -55,6 +55,34 @@ def _lower_grid(gray: np.ndarray, predicted: np.ndarray) -> bool:
     return True
 
 
+def _top_border(
+    gray: np.ndarray, rotation: np.ndarray, shift: np.ndarray, p: np.ndarray
+) -> bool:
+    """Identify the first row independently of an older camera pose."""
+    # Whole-width 8x4 corners alone can skip two rows without changing
+    # phase. Check all nine columns of paper a quarter pitch above the
+    # print, and alternating phase in every complete row of the seed.
+    points: np.ndarray = (
+        np.array([(x - 4, y, 0) for y in (-3.75, -3, -2, -1, 0) for x in range(9)])
+        * PITCH_MM
+    )
+    pixels: np.ndarray = cv2.projectPoints(points, rotation, shift, p, None)[0].reshape(
+        -1, 2
+    )
+    if not np.all((pixels >= 2) & (pixels < np.array(SIZE) - 3)):
+        return False
+    samples: np.ndarray = np.array(
+        [
+            np.median(gray[y - 2 : y + 3, x - 2 : x + 3])
+            for x, y in np.rint(pixels).astype(int)
+        ]
+    ).reshape(5, 9)
+    dark: np.ndarray = np.indices((4, 9)).sum(axis=0) % 2 == 0
+    black: np.ndarray = np.where(dark, samples[1:], -np.inf).max(axis=0)
+    white: np.ndarray = np.where(dark, np.inf, samples[1:]).min(axis=0)
+    return bool(np.all(np.minimum(samples[0], white) >= black + 7))
+
+
 @dataclass(frozen=True)
 class SideView:
     """Fixed camera pose for straight track parallel to the print."""
@@ -79,11 +107,12 @@ class SideView:
         empty: np.ndarray,
         face_mm: float = DEFAULT_FACE_MM,
         *,
-        tilted_from: "SideView | None" = None
+        tilted_from: "SideView | None" = None,
+        top_border: bool = False,
     ) -> "SideView":
         """Fit the print, optionally using only its top four rows after a tilt.
 
-        A partial fit needs an earlier full view to disambiguate grid rows.
+        Use either a full anchor for a tilt or the observed top margin.
         It never changes the stream that reports actual board occlusion.
         """
         if (
@@ -109,8 +138,10 @@ class SideView:
         gray: np.ndarray = cv2.normalize(
             corrected.max(axis=2), None, 0, 255, cv2.NORM_MINMAX
         )
+        if top_border and tilted_from is not None:
+            raise ValueError("Choose one registration method")
         pattern: tuple[int, int] = (
-            (CORNERS[0], 4) if tilted_from is not None else CORNERS
+            (CORNERS[0], 4) if top_border or tilted_from is not None else CORNERS
         )
         found: bool
         corners: np.ndarray
@@ -149,6 +180,10 @@ class SideView:
         extrinsic: np.ndarray = np.eye(4)
         extrinsic[:3, :3] = axes @ np.diag([1.0, -1.0, -1.0])
         extrinsic[:3, 3] = shift[:, 0]
+        if top_border and (
+            corners[-1, 1] <= corners[0, 1] or not _top_border(gray, rotation, shift, p)
+        ):
+            raise ValueError("Ambiguous print origin or checker phase")
         if tilted_from is not None:
             prior: np.ndarray = tilted_from.camera_from_board
             old_center: np.ndarray = -prior[:3, :3].T @ prior[:3, 3]
