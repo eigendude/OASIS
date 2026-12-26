@@ -75,6 +75,9 @@ public:
                                 int64_t finished) const
   {
     const auto& rmw = info.get_rmw_message_info();
+    // Intra-process callbacks have no DDS envelope. The middleware may
+    // leave delivery fields unspecified, even when they appear nonzero.
+    const bool local = rmw.from_intra_process;
     const auto& header = m_msg.header;
     std::ostringstream out;
     out.imbue(std::locale::classic());
@@ -84,9 +87,10 @@ public:
         << ",\"frame\":";
     Quote(out, header.frame_id);
     out << ",\"valid_stamp\":" << ValidStamp() << ",\"previous_ns\":" << previous
-        << ",\"fix_ns\":" << fix << ",\"intra\":" << rmw.from_intra_process
-        << ",\"source_ns\":" << rmw.source_timestamp << ",\"receive_ns\":" << rmw.received_timestamp
-        << ",\"writer_sequence\":" << rmw.publication_sequence_number
+        << ",\"fix_ns\":" << fix << ",\"intra\":" << local
+        << ",\"source_ns\":" << (local ? 0 : rmw.source_timestamp)
+        << ",\"receive_ns\":" << (local ? 0 : rmw.received_timestamp)
+        << ",\"writer_sequence\":" << (local ? 0 : rmw.publication_sequence_number)
         << ",\"callback_ns\":" << callback << ",\"finished_ns\":" << finished << ",\"outcome\":\""
         << outcome << "\",\"predicted\":" << predicted << ",\"tags\":[";
     for (size_t i = 0; i < m_msg.detections.size(); ++i)
