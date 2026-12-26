@@ -8,22 +8,108 @@
 #
 ################################################################################
 
-"""One foreground SSH connection. The same process supplies all attendance."""
+"""Management console for Station jobs and explicit foreground recordings."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import secrets
 import select
 import shlex
 import subprocess
 import sys
 import time
 from collections import deque
+from pathlib import Path
+
+
+def identify(args: list[str]) -> tuple[str, Path]:
+    """Retain one key across uncertain replies, including terminal closure."""
+    path: Path = Path.home() / ".local/state/oasis/train-console/outstanding.json"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key: str = secrets.token_hex(16)
+    try:
+        with path.open("x") as f:
+            json.dump({"key": key, "args": args}, f)
+            f.flush()
+            os.fsync(f.fileno())
+    except FileExistsError:
+        previous = json.loads(path.read_bytes())
+        if previous["args"] != args:
+            raise RuntimeError(
+                f"Inspect prior request with train attach {previous['key']}"
+            )
+        key = previous["key"]
+    return key, path
+
+
+def monitor(command: list[str], identifier: str, path: Path | None) -> None:
+    print(f"Station request {identifier}", file=sys.stderr, flush=True)
+    start: float = time.monotonic()
+    with subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as proc:
+        assert proc.stdin and proc.stdout
+        committed: bool = False
+        terminal: bool = False
+        for line in proc.stdout:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+            record = json.loads(line)
+            if record.get("resident") != identifier:
+                raise RuntimeError("Station request identity changed")
+            if "challenge" in record:
+                if committed or time.monotonic() - start > 100:
+                    raise RuntimeError("Expired or duplicate launch challenge")
+                committed = True
+                record["stamp_ns"] = time.time_ns()
+                proc.stdin.write(json.dumps(record).encode() + b"\n")
+                proc.stdin.flush()
+            if "closed_ns" in record:
+                terminal = True
+        code: int = proc.wait()
+        if (
+            terminal
+            and path
+            and path.exists()
+            and json.loads(path.read_bytes())["key"] == identifier
+        ):
+            path.unlink()
+        if not terminal:
+            raise RuntimeError(f"Outcome unconfirmed. Use train attach {identifier}")
+        raise SystemExit(code)
 
 
 def main() -> None:
     args: list[str] = sys.argv[1:]
+    identifier: str = ""
+    path: Path | None = None
+    if any(arg.partition("=")[0] == "--foreground" for arg in args):
+        raise SystemExit("The --foreground lap mode has been retired")
+    if args and args[0] in ("lap", "laps") and "--attended" in args:
+        # The standalone Mac installation has no Station package imports
+        parser: argparse.ArgumentParser = argparse.ArgumentParser(
+            add_help=False, allow_abbrev=False
+        )
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--resident", action="append")
+        mode.add_argument("--research", action="store_true")
+        options, _ = parser.parse_known_args(args)
+        if options.resident:
+            if len(options.resident) != 1 or not options.resident[0]:
+                parser.error("Expected one resident request ID")
+            identifier = options.resident[0]
+        elif not options.research:
+            identifier, path = identify(args)
+            args = [*args, "--resident", identifier]
+    elif args and args[0] == "attach":
+        path = Path.home() / ".local/state/oasis/train-console/outstanding.json"
+        if len(args) == 1 and path.exists():
+            args.append(json.loads(path.read_bytes())["key"])
+        if len(args) == 2:
+            identifier = args[1]
     remote: str = shlex.join(
         [
             ".local/bin/oasis-agent-run",
@@ -45,6 +131,9 @@ def main() -> None:
         "oasis-station",
         remote,
     ]
+    if identifier:
+        monitor(command, identifier, path)
+        return
     if "--attended" not in args:
         os.execvp(command[0], command)
     with subprocess.Popen(

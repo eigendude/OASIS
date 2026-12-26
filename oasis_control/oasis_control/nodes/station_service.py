@@ -16,6 +16,7 @@ import fcntl
 import json
 import os
 import socket
+import struct
 import time
 from dataclasses import asdict
 from multiprocessing import get_context
@@ -23,6 +24,7 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from oasis_control.cli.resident import serve
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
@@ -34,6 +36,18 @@ from oasis_control.train.vision import advancing
 if TYPE_CHECKING:
     from oasis_control.input.station_input import StationInput
     from oasis_control.lego_models.station_manager import StationManager
+
+
+def authorized(msg: Row, resident: bool, worker: int, pid: int) -> bool:
+    """Only the managed child may submit a resident start or decision."""
+    if msg.get("action") == "run":
+        if "resident" in msg:
+            return "foreground" not in msg and worker > 0 and pid == worker
+        if msg.get("recording") == "operational":
+            return msg.get("foreground") is True
+    if resident and msg.get("action") == "renew":
+        return worker > 0 and pid == worker
+    return True
 
 
 def select_command(requests: list[Row], busy: bool, session: int = 0) -> Row:
@@ -75,6 +89,11 @@ class StationService:
         self.commands: socket.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         path: Path = root / "control.sock"
         path.unlink(missing_ok=True)
+        self.worker: BaseProcess | None = None
+        if os.environ.get("OASIS_TRAIN_ROUTES"):
+            self.commands.setsockopt(
+                socket.SOL_SOCKET, getattr(socket, "SO_PASSCRED"), 1
+            )
         self.commands.bind(str(path))
         self.commands.setblocking(False)
         self.experiment: Experiment = Experiment(root, station, manager)
@@ -93,6 +112,15 @@ class StationService:
         self.state_time: float = 0
         self.mirror: bytes | None = None
         self.remaining: int = 0
+        if os.environ.get("OASIS_TRAIN_ROUTES"):
+            if os.path.lexists(root / "resident-current.json") and os.path.lexists(
+                root / "operation.pending"
+            ):
+                station.protect()
+            self.worker = get_context("spawn").Process(
+                target=serve, args=(root,), daemon=True
+            )
+            self.worker.start()
 
     def start_camera(self) -> BaseProcess:
         child: BaseProcess = get_context("spawn").Process(
@@ -110,14 +138,15 @@ class StationService:
         now: float = time.monotonic()
         return 0 <= now - self.state_time < 0.215 and self.manager.sources_ready(now)
 
-    def views(self) -> list[Row]:
+    def views(self, *, late: bool = False) -> list[Row]:
         rows: list[Row] = []
-        self.receipts = []
+        if not late:
+            self.receipts = []
         for _ in range(16):
             try:
                 packet: bytes = self.camera.recv(4096)
                 received: int = time.time_ns()
-                row: Row | None = self.decode(packet, received)
+                row: Row | None = self.decode(packet, received, late)
             except BlockingIOError:
                 break
             except (
@@ -142,7 +171,7 @@ class StationService:
                 rows.append(row)
         return rows
 
-    def decode(self, packet: bytes, received: int) -> Row | None:
+    def decode(self, packet: bytes, received: int, late: bool) -> Row | None:
         msg: Row = json.loads(packet)
         if type(msg["source"]) is not int:
             raise ValueError("Invalid exposure clock")
@@ -156,6 +185,7 @@ class StationService:
                 }
         if msg["kind"] != "shared":
             return None
+        msg.update(owner_rx_ns=received, late=late)
         now: int = time.time_ns()
         timing: Row = {
             key: msg.get(key)
@@ -200,6 +230,20 @@ class StationService:
         self.receipts.append(msg)
         return self.view
 
+    def collect(self, state: Row, batch: Row) -> None:
+        """Append a bounded second intake to both the journal and decision."""
+        extra: list[Row] = self.views(late=True)
+        if extra:
+            additional: Row = self.manager.measurements(extra)
+            batch["rows"].extend(additional["rows"])
+            batch["overflow"] |= additional["overflow"]
+            state.update(view=self.view, camera_timing=self.camera_timing)
+        if self.view:
+            state["camera_age"] = (time.time_ns() - self.view["ns"]) / 1e9
+        state["observer"] = self.observer.is_alive()
+        state["camera_progress_ns"] = self.stream.caught_up
+        state["camera_info_progress_ns"] = self.info.caught_up
+
     def status(self) -> Row:
         m: StationManager = self.manager
         s: StationInput = self.station
@@ -210,6 +254,8 @@ class StationService:
         electrical: bool = self.electrical_ready()
         return {
             "operation_version": 1,
+            "resident_available": bool(self.worker and self.worker.is_alive()),
+            "stop_channel": s.channel.status() if s.channel else None,
             "electrical_ready": electrical,
             "sources_ready": electrical
             and advancing(self.info.caught_up, time.time_ns()),
@@ -279,21 +325,39 @@ class StationService:
             self.camera_timing = {}
             self.observer = self.start_camera()
             self.restart = time.monotonic() + 10
+        e: Experiment = self.experiment
+        worker: int = (
+            (self.worker.pid or 0) if self.worker and self.worker.is_alive() else 0
+        )
+        if e.resident and e.trace and not worker:
+            e.end("Resident worker exited", True)
         requests: list[tuple[Row, str]] = []
         for _ in range(16):
             try:
-                data, address = self.commands.recvfrom(16384)
+                pid: int = 0
+                if self.worker:
+                    data, control, _, address = self.commands.recvmsg(
+                        16384, socket.CMSG_SPACE(12)
+                    )
+                    for level, kind, credentials in control:
+                        if level == socket.SOL_SOCKET and kind == getattr(
+                            socket, "SCM_CREDENTIALS"
+                        ):
+                            pid = struct.unpack("3i", credentials)[0]
+                else:
+                    data, address = self.commands.recvfrom(16384)
             except BlockingIOError:
                 break
             try:
                 body: Row = json.loads(data)
-                if isinstance(body, dict):
+                if isinstance(body, dict) and authorized(
+                    body, bool(e.resident and e.trace), worker, pid
+                ):
                     requests.append((body, address))
             except ValueError:
                 continue
         # A return request can only shorten the current routine operation.
         # Never replace its fresh decision or change an unrelated session.
-        e: Experiment = self.experiment
         for request, _ in requests:
             if (
                 request.get("action") == "park"
@@ -347,6 +411,7 @@ class StationService:
                 batch,
                 self.receipts,
                 start,
+                self.collect,
             )
         except (
             TypeError,
@@ -366,9 +431,25 @@ class StationService:
                 raise
             error = " | ".join([error, *getattr(exc, "__notes__", [])])
         if requests:
+            if msg.get("action") == "preview" and msg.get("resident_preview"):
+                try:
+                    reply["stop_path"] = self.station.stop_path(0).status()
+                except RuntimeError as exc:
+                    error = str(exc)
             reply.update(self.status())
             reply.update(e.result)
+            if e.resident and "route_deadline" in e.result:
+                reply.update(
+                    remaining_s=(
+                        max(0.0, e.result["route_deadline"] - time.monotonic())
+                        if e.active
+                        else 0.0
+                    ),
+                    evidence=str(self.root / str(e.session)),
+                )
             reply.update(pending=bool(e.trace), error=error)
+            if e.resident and "inputs" in reply:
+                reply["delivery"] = {"encode_ns": time.time_ns()}
             try:
                 data_out: bytes = json.dumps(reply, allow_nan=False).encode()
             except (TypeError, ValueError):
@@ -419,6 +500,9 @@ class StationService:
         self.observer.join(2)
         if self.observer.is_alive():
             self.observer.terminate()
+        if self.worker:
+            self.worker.terminate()
+            self.worker.join(2)
         self.camera.close()
         self.images.close()
         self.commands.close()

@@ -10,10 +10,13 @@
 """Owner intake, evidence freshness and crossing history with isolated output."""
 
 import socket
+import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import send
 from oasis_control.nodes.station_service import StationService
@@ -94,6 +97,8 @@ def step(d: Operation, rows: list[Row], now: int = NOW, **overrides: Any) -> Row
         "estop": False,
         "inputs": rows,
         "observer": True,
+        "resident": "test",
+        "supervision": "dualsense",
         "confirmed_ns": d.enter + 1,
         "view": next(
             (r for r in reversed(rows) if r["kind"] == "station"), frame(d.last_frame)
@@ -111,6 +116,46 @@ def anchored() -> Operation:
         "index": 2
     }
     return d
+
+
+def test_late_datagram(monkeypatch: pytest.MonkeyPatch) -> None:
+    srv: Any = object.__new__(StationService)
+    srv.stream = Progress()
+    srv.info = Progress()
+    optical: Optical = Optical()
+    srv.view = {}
+    srv.observer = SimpleNamespace(is_alive=lambda: True)
+    srv.manager = SimpleNamespace(measurements=lambda r: {"rows": r, "overflow": False})
+    rx, tx = socket.socketpair(type=socket.SOCK_DGRAM)
+    with rx, tx:
+        srv.camera = rx
+        rx.setblocking(False)
+        for i, age in enumerate([253211407, 186592741]):
+            stamp: int = NOW - age
+            monkeypatch.setattr(time, "time_ns", lambda: NOW - 4000000)
+            assert send(
+                tx,
+                {
+                    "kind": "shared",
+                    "source": stamp,
+                    "receipt": stamp + 100000000,
+                    "done": stamp + 140000000,
+                    "sequence": i,
+                    "value": [None, True, None],
+                    "fit": optical.observe(stamp, None, NOW),
+                },
+            )
+            if not i:
+                monkeypatch.setattr(time, "time_ns", lambda: NOW - 8000000)
+                batch: Row = {"rows": srv.views(), "overflow": False}
+                state: Row = {"view": srv.view}
+        srv.collect(state, batch)
+        assert [v["late"] for v in srv.receipts] == [False, True]
+        assert [v["sequence"] for v in batch["rows"]] == [0, 1]
+        assert state["view"] == batch["rows"][-1]
+        assert state["camera_timing"]["source"] == NOW - 186592741
+        assert step(drive_at(2), batch["rows"]) == {"index": 2}
+        assert srv.views() == []
 
 
 @pytest.mark.parametrize("age", [249999999, 250000000, 253211407, 253805286, 340000000])
@@ -319,7 +364,7 @@ def test_damaged_camera_datagram() -> None:
         assert service.views()[0]["kind"] == "camera_fault"
         assert not service.stream.caught_up
         assert send(tx, {"kind": "info", "source": NOW, "value": [False]})
-        assert service.views()[0]["pipeline_valid"] is False
+        assert service.views(late=True)[0]["pipeline_valid"] is False
         assert not service.info.caught_up
 
 
