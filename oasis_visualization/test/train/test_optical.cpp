@@ -802,6 +802,28 @@ TEST(Optical, EmptyCorridorAndMissingRanges)
   EXPECT_TRUE(h.At(start + 150000000));
 }
 
+TEST(Optical, AccurateCameraDoesNotCollapseThePanelSearch)
+{
+  auto decision = [](double scale, double score, int offset)
+  {
+    OpticalHistory h(length);
+    auto z = Image(0, .15, 8);
+    auto strip = std::make_shared<Strip>(826, Slice{0., 0., .99});
+    strip->at(13 + offset) = {.8, 0., .99};
+    z.corridor = strip;
+    h.Insert(z);
+    auto e = Image(50, .15, 2);
+    e.peaks[0] = {.15, scale, score, .013, .92};
+    h.Insert(e);
+    return std::string(h.Find(e.ns, 2)->reason);
+  };
+  EXPECT_EQ(decision(.032, .93, 6), "stripe");
+  EXPECT_EQ(decision(.006, .93, 6), "range-veto");
+  EXPECT_EQ(decision(.032, .93, 11), "range-veto");
+  EXPECT_EQ(decision(.032, .65, 6), "weak");
+  EXPECT_EQ(decision(.032, .65, 2), "stripe");
+}
+
 TEST(Optical, WeakStationaryAlias)
 {
   OpticalHistory h(length);

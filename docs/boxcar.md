@@ -142,9 +142,12 @@ so it cannot feed its own decoder. The scaler takes calibration from
 The returned HD overlay uses NVENC HEVC. Kinect color and Falcon each use a
 low-delay VAAPI decoder with one NV12 download and a packed host copy on
 MegaPegasus.
-The metric Kinect input is lossless 960 by 540 16UC1 PNG on
-`/oasis/hallway/qhd/image_depth_rect/compressedDepth` with matching
-`/oasis/hallway/qhd/depth_camera_info`. Zero is missing. Never infer
+The metric Kinect input is lossless 960 by 540 16UC1 in millimetres.
+[Registered depth](camera-distribution.md#registered-depth) uses
+`/oasis/hallway/qhd/image_depth_rect/metric_qhd_v1` in production and
+`/oasis/hallway/qhd/image_depth_rect/compressedDepth` for PNG replay.
+Match `/oasis/hallway/qhd/depth_camera_info` by stamp and frame.
+Zero is missing. Never infer
 metric measurements from the Viridis overlay.
 
 Station matches the image and its calibration to the exact
@@ -333,7 +336,11 @@ Recheck any fit after changes to geometry, camera clocks or transport.
 Unproject registered optical Z into each chord-aligned body volume.
 Measure contiguous support across eight slices, missing rays and foreground
 occlusion. Recent occupancy can disambiguate Hallway color or veto a well
-sampled empty volume. With 2i2, score changed surfaces and newly valid
+sampled empty volume. Test absence over three conditional panel scales
+plus the shared projection allowance, limited to ten 12 mm bins on either
+side. A more precise camera cannot remove the stripe's own uncertainty.
+Use only the narrower registration band for positive corroboration.
+A peripheral depth return cannot rescue a weak identity. With 2i2, score changed surfaces and newly valid
 returns against the registered background. Coherent shell support over
 three exposures can initialize the car. In legacy mode a dense range peak
 can continue a previously

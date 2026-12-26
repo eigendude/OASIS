@@ -202,17 +202,24 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
       const int n = int(strip.size());
       const int center = int(std::lround(std::fmod(p.s, m_length) / .012)) + n;
       double blocked = 1, coverage = 1;
-      // Check a wider band where the view is oblique. A return in
-      // any plausible slice prevents an empty-corridor veto.
+      // A precise camera fix does not resolve the longitudinal extent
+      // of a stripe. Test the negative evidence over its conditional
+      // three-sigma interval plus the shared registration allowance.
+      // Keep the original search cap. A distant slice can invalidate
+      // a veto but must not corroborate a weak or ambiguous identity.
       const int radius = std::clamp(int(std::ceil(p.shared / .012)), 3, 10);
-      for (int k = -radius; k <= radius; k++)
+      const int extent = std::clamp(int(std::ceil((p.shared + 3 * p.scale) / .012)), radius, 10);
+      double possible = 0;
+      for (int k = -extent; k <= extent; k++)
       {
         const auto& a = strip[(center + k + n) % n];
-        support = std::max(support, a.match);
+        possible = std::max(possible, a.match);
+        if (std::abs(k) <= radius)
+          support = std::max(support, a.match);
         coverage = std::min(coverage, a.coverage);
         blocked = std::min(blocked, a.blocked);
       }
-      if (blocked > .60 || (coverage > .75 && support < .03))
+      if (blocked > .60 || (coverage > .75 && possible < .03))
       {
         r.reason = "range-veto";
         continue;

@@ -82,10 +82,24 @@ add_library(oasis_tag_pose SHARED src/localization/tag_replay.cpp)
 target_link_libraries(oasis_tag_pose PRIVATE train_scene)
 install(TARGETS oasis_tag_pose LIBRARY DESTINATION lib)
 
+find_package(ZLIB REQUIRED)
+pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
+add_library(metric_depth STATIC src/depth/metric.cpp)
+set_target_properties(metric_depth PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(metric_depth PUBLIC cxx_std_20)
+target_include_directories(metric_depth PUBLIC src)
+target_link_libraries(metric_depth PUBLIC ZLIB::ZLIB PkgConfig::ZSTD)
+
+add_library(metric_publisher_component SHARED src/nodes/metric_publisher.cpp)
+target_link_libraries(metric_publisher_component PRIVATE metric_depth
+  rclcpp::rclcpp rclcpp_components::component ${sensor_msgs_TARGETS})
+rclcpp_components_register_nodes(metric_publisher_component "oasis_visualization::MetricPublisher")
+install(TARGETS metric_publisher_component LIBRARY DESTINATION lib)
+
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp
   src/nodes/optical_input.cpp src/train/decoder.cpp)
 target_link_libraries(train_tracker_component PRIVATE
-  train_scene rclcpp_components::component ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS}
+  train_scene metric_depth rclcpp_components::component ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS}
   ${ffmpeg_image_transport_msgs_TARGETS} ${std_msgs_TARGETS} Threads::Threads PkgConfig::VIDEO)
 rclcpp_components_register_node(train_tracker_component
   PLUGIN "oasis_visualization::TrainTracker" EXECUTABLE train_optical)
@@ -365,10 +379,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()
 
+  ament_add_gtest(test_metric_depth test/depth/test_metric.cpp)
+  target_link_libraries(test_metric_depth metric_depth)
+
   ament_add_gtest(test_train_tracker test/nodes/test_train_tracker.cpp
     ENV "ROS_AUTOMATIC_DISCOVERY_RANGE=OFF" "ROS_STATIC_PEERS=" "ROS_DOMAIN_ID=108")
   if(TARGET test_train_tracker)
-    target_link_libraries(test_train_tracker train_scene
+    target_link_libraries(test_train_tracker train_scene metric_depth
       rclcpp_components::component_manager ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${tf2_msgs_TARGETS})
   endif()
 

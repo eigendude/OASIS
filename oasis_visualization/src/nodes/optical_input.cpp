@@ -8,9 +8,11 @@
 
 #include "optical_input.hpp"
 
+#include "depth/metric.hpp"
 #include "train/optical_trace.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <string_view>
 
@@ -74,10 +76,40 @@ OpticalInput::OpticalInput(rclcpp::Node& node,
                });
         });
   else if (source == 8)
+  {
+    rcl_interfaces::msg::ParameterDescriptor descriptor;
+    descriptor.read_only = true;
+    const auto transport =
+        node.declare_parameter<std::string>("depth_transport", "compressedDepth", descriptor);
+    const bool metric = transport == "metric_qhd_v1";
+    if (!metric && transport != "compressedDepth")
+      throw std::invalid_argument("Unsupported registered depth transport: " + transport);
+    RCLCPP_INFO(node.get_logger(), "Registered depth transport %s", transport.c_str());
+    auto decoder = std::make_shared<OASIS::DEPTH::Decoder>();
     m_video = node.create_subscription<Depth>(
-        "/oasis/hallway/qhd/image_depth_rect/compressedDepth", rclcpp::QoS(4),
-        [this](Depth::ConstSharedPtr m)
+        "/oasis/hallway/qhd/image_depth_rect/" + transport, rclcpp::QoS(4),
+        [this, metric, decoder](Depth::ConstSharedPtr m)
         {
+          if (m->header.stamp.sec < 0 || m->header.stamp.nanosec >= 1000000000u)
+            return;
+          if (metric)
+          {
+            Push(m->header,
+                 [m, decoder]
+                 {
+                   if (m->format != OASIS::DEPTH::FORMAT)
+                     return cv::Mat{};
+                   cv::Mat z(OASIS::DEPTH::HEIGHT, OASIS::DEPTH::WIDTH, CV_16UC1);
+                   if (!decoder->Decode(m->data, rclcpp::Time(m->header.stamp).nanoseconds(),
+                                        {z.data, z.total() * 2}))
+                     return cv::Mat{};
+                   if constexpr (std::endian::native == std::endian::big)
+                     for (auto& v : cv::Mat_<uint16_t>(z))
+                       v = (v >> 8) | (v << 8);
+                   return z;
+                 });
+            return;
+          }
           // compressedDepth prepends a 12 byte configuration block to 16UC1 PNG
           if (!m->format.starts_with("16UC1; compressedDepth png") || m->data.size() < 36 ||
               m->data.size() > 2000000)
@@ -91,6 +123,7 @@ OpticalInput::OpticalInput(rclcpp::Node& node,
                  return z.type() == CV_16UC1 && z.size() == cv::Size(960, 540) ? z : cv::Mat{};
                });
         });
+  }
   else
     m_video = node.create_subscription<Packet>(
         source == 16  ? "/oasis/desk/hd/image_raw/h265"
@@ -195,7 +228,7 @@ void OpticalInput::Push(const std_msgs::msg::Header& header, std::function<cv::M
   if (ns <= 0 || ns > now + 50000000 || now - ns > 3000000000LL)
     return Reject(job.event, "clock");
   // Never feed an old or duplicate access unit to a live decoder
-  if ((m_source == 2 || m_source == 4 || m_source == 16) && ns <= m_last)
+  if (m_source != 1 && ns <= m_last)
     return Reject(job.event, "order");
   m_last = ns;
   if (m_queue.size() >= 8)
