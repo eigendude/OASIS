@@ -148,6 +148,7 @@ and `/oasis/station` and `/oasis/desk` on MegaPegasus. Each view has a
 | Suffix | Message | Meaning |
 | --- | --- | --- |
 | `pose` | `geometry_msgs/PoseWithCovarianceStamped` | J1 from the optical frame |
+| `mount_pose` | `geometry_msgs/PoseWithCovarianceStamped` | Station only, J1 from the optical frame with the mount held between detected shifts |
 | `twist` | `geometry_msgs/TwistWithCovarianceStamped` | Linear m/s and angular rad/s on J1 axes |
 | `optical_twist` | `geometry_msgs/TwistWithCovarianceStamped` | Same motion on optical axes, X right, Y down, Z forward |
 | `forward_speed` | `std_msgs/Float64` | Signed optical Z speed in m/s. Use `optical_twist.twist.twist.linear.z` for stamps and variance. |
@@ -166,12 +167,29 @@ squares. The solver resolves reversed corner order and checks the visible
 face and a maximum reprojection error of 2 pixels. The print stays fixed
 in J1. Moving the print relative to the track requires updating the map.
 
-On a valid full-board miss, the previous fit seeds a search in the current
+On a valid full-board miss, the current mount seeds a search in the current
 pixels. Before acquisition the seed comes from the direct survey. This
 local search checks the colour phase and requires at least 12 corners
 spanning five columns and three rows. A large jump during occlusion can
 require another full detection. Neither a seed alone nor a rejected fit
 publishes a pose. Full-board visibility and train control are unchanged.
+
+Station keeps the independent per-exposure fit in `pose` and uses it
+for twist. The HUD and optical tracker share `mount_pose` at the same
+stamp. A partial view can fit the wall closely while small changes in
+the fitted tilt move the projected rails substantially. Each accepted
+exposure tests the fixed mount against the measured inlier corners in
+distorted pixels. If more than half miss by over 2 px, that exposure's
+fit becomes the new mount immediately. Small steps accumulate against
+the same reference. A complete detection always replaces a partial
+reference. Changing the map clears the reference.
+
+The mount retains the reference covariance and adds the outer product of
+the current fit's displacement from the reference in J1 (metres and
+fixed-axis radians). This allowance for disagreement is recomputed each
+frame. The common origin enters once. Repeated uses of a mount share its
+uncertainty. The 2 px decision threshold is neither a standard deviation
+nor a bound on rail error.
 
 Desk joins native `hd/apriltags` and `hd/camera_info` in
 `desk_camera_optical_frame` by exact stamp. It undistorts the corners with

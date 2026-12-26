@@ -316,7 +316,7 @@ private:
       if (m_deskView || m_hallway || m_station)
       {
         const auto topic = m_hallway   ? "/oasis/hallway/optical_pose"
-                           : m_station ? "/oasis/station/pose"
+                           : m_station ? "/oasis/station/mount_pose"
                                        : "/oasis/desk/pose";
         m_camera =
             create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),

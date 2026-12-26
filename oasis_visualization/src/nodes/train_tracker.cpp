@@ -138,7 +138,7 @@ public:
                                              m_inputs[input]->Pose(c);
                                          });
     };
-    m_station = localCamera("/oasis/station/pose", 0);
+    m_station = localCamera("/oasis/station/mount_pose", 0);
     m_desk = localCamera("/oasis/desk/pose", 4);
     m_service = SceneService("/oasis/scene_at", false);
     if (m_lag)

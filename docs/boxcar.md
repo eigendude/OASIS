@@ -143,7 +143,7 @@ The metric Kinect input is lossless 960 by 540 16UC1 PNG on
 metric measurements from the Viridis overlay.
 
 Station matches the image and its calibration to the exact
-[`/oasis/station/pose`](camera-localization.md#camera-topics) in J1.
+[`/oasis/station/mount_pose`](camera-localization.md#camera-topics) in J1.
 The side and end templates apply to the straight through J1. Each crop uses two pixels per mm in the
 red channel. The side spans X from 157 to 1 mm at Y = 16 mm. The end
 spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
@@ -496,8 +496,10 @@ other overlays. Large gaps without measurements retain the base image.
 ### Station inset
 
 Station projects the wall print, rails and boxcar with its calibrated
-lens and the camera pose at that exact exposure. An unregistered exposure
-shows the camera image alone. The nominal Station pose in the static
+lens and the [mount pose](camera-localization.md#camera-topics) verified
+at that exact exposure. The mount stays fixed through corner jitter and
+updates on a checkerboard shift. An unregistered exposure shows the
+camera image alone. The nominal Station pose in the static
 scene describes the original survey.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station
 inset to toggle Kodi's `OasisStationMono` and view the original

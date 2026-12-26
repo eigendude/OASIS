@@ -43,19 +43,39 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
                              const cv::Matx33d& k,
                              double tolerance);
 
+// One accepted Station exposure
+struct StationFit
+{
+  Estimate camera; // Optical pose in J1 from this exposure alone
+  Print support; // Actual inlier pixels paired with mapped corners
+  bool full; // True for a complete detection with absolute grid indexing
+};
+
+// Hold a fixed mount while the visible corners agree with its projection
+class StationMount
+{
+public:
+  // Start a new instance on a map revision
+  Estimate Update(const StationFit& fit, const cv::Matx33d& k, const cv::Mat& distortion);
+
+private:
+  std::optional<Estimate> m_reference;
+  bool m_full = false;
+};
+
 // Full 8 by 6 detection, row-major in either OpenCV orientation. The
 // surveyed board supplies J1 coordinates, never a camera position prior.
-std::optional<Estimate> StationGrid(std::span<const cv::Point2f> corners,
-                                    const cv::Matx33d& k,
-                                    const cv::Mat& distortion,
-                                    const Estimate& board);
+std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
+                                      const cv::Matx33d& k,
+                                      const cv::Mat& distortion,
+                                      const Estimate& board);
 
 // Register visible corners near a predicted optical-from-board transform
-std::optional<Estimate> Station(const cv::Mat& gray,
-                                const cv::Matx33d& k,
-                                const cv::Mat& distortion,
-                                const Estimate& board,
-                                const cv::Affine3d& opticalFromBoard);
+std::optional<StationFit> Station(const cv::Mat& gray,
+                                  const cv::Matx33d& k,
+                                  const cv::Mat& distortion,
+                                  const Estimate& board,
+                                  const cv::Affine3d& opticalFromBoard);
 
 // Least-squares slope over recent exposures, expressed in J1
 struct Motion

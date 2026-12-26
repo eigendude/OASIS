@@ -181,10 +181,10 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
   return Fit(accepted, k, {}, r, t, tolerance);
 }
 
-std::optional<Estimate> StationGrid(std::span<const cv::Point2f> corners,
-                                    const cv::Matx33d& k,
-                                    const cv::Mat& distortion,
-                                    const Estimate& board)
+std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
+                                      const cv::Matx33d& k,
+                                      const cv::Mat& distortion,
+                                      const Estimate& board)
 {
   if (corners.size() != 8 * 6)
     return {};
@@ -213,14 +213,14 @@ std::optional<Estimate> StationGrid(std::span<const cv::Point2f> corners,
   // Only the printed face is visible
   if (!result || (board.pose.inv() * result->pose).translation()[2] <= 0)
     return {};
-  return result;
+  return StationFit{*result, std::move(grid), true};
 }
 
-std::optional<Estimate> Station(const cv::Mat& gray,
-                                const cv::Matx33d& k,
-                                const cv::Mat& distortion,
-                                const Estimate& board,
-                                const cv::Affine3d& opticalFromBoard)
+std::optional<StationFit> Station(const cv::Mat& gray,
+                                  const cv::Matx33d& k,
+                                  const cv::Mat& distortion,
+                                  const Estimate& board,
+                                  const cv::Affine3d& opticalFromBoard)
 {
   if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
     return {};
@@ -283,15 +283,50 @@ std::optional<Estimate> Station(const cv::Mat& gray,
   if (cells.size() < 12 || box.width < 5 || box.height < 3)
     return {};
   auto result = Fit({good}, k, distortion, r, t, STATION_LIMIT);
-  if (result)
+  if (!result)
+    return {};
+  // Reject an alternative planar solution over 5 cm or about 9 degrees
+  // from the seed when we cannot see the entire print
+  auto delta = (result->pose.inv() * board.pose) * opticalFromBoard.inv();
+  if (cv::norm(delta.translation()) > .05 || cv::norm(delta.rvec()) > .16)
+    return {};
+  return StationFit{*result, std::move(good), false};
+}
+
+Estimate StationMount::Update(const StationFit& fit,
+                              const cv::Matx33d& k,
+                              const cv::Mat& distortion)
+{
+  // A few visible rows can constrain the print well yet swing the nearby
+  // rails by many pixels. Test the fixed reference on observed corners
+  // only. A majority outside the fit tolerance indicates a displacement.
+  if (m_reference && (m_full || !fit.full))
   {
-    // Reject an alternative planar solution over 5 cm or about 9 degrees
-    // from the seed when we cannot see the entire print
-    auto delta = (result->pose.inv() * board.pose) * opticalFromBoard.inv();
-    if (cv::norm(delta.translation()) > .05 || cv::norm(delta.rvec()) > .16)
-      return {};
+    const auto optical = m_reference->pose.inv();
+    std::vector<cv::Point2d> predicted;
+    cv::projectPoints(fit.support.xyz, optical.rvec(), optical.translation(), k, distortion,
+                      predicted);
+    size_t outside = 0;
+    for (size_t i = 0; i < predicted.size(); ++i)
+      if (cv::norm(predicted[i] - fit.support.uv[i]) > STATION_LIMIT)
+        ++outside;
+    if (2 * outside <= predicted.size())
+    {
+      // Keep the shared reference uncertainty. Include the current fit's
+      // displacement about the held pose in J1, without accumulating it.
+      auto held = *m_reference;
+      const auto dp = fit.camera.pose.translation() - held.pose.translation();
+      const auto dr = cv::Affine3d(fit.camera.pose.rotation() * held.pose.rotation().t()).rvec();
+      const Vector delta(dp[0], dp[1], dp[2], dr[0], dr[1], dr[2]);
+      held.covariance += delta * delta.t();
+      return held;
+    }
   }
-  return result;
+  // Prefer the first complete board to a partial acquisition, even when
+  // the two projections agree on the visible rows
+  m_reference = fit.camera;
+  m_full = fit.full;
+  return fit.camera;
 }
 
 std::optional<Motion> Velocity::Update(int64_t stamp, const Estimate& sample)

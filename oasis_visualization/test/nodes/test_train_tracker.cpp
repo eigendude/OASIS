@@ -203,7 +203,7 @@ protected:
 TEST_F(Production, StationLensFollowsOnlyTheExactJ1Registration)
 {
   using Image = sensor_msgs::msg::Image;
-  auto poses = node->create_publisher<Camera>("/oasis/station/pose", 5);
+  auto poses = node->create_publisher<Camera>("/oasis/station/mount_pose", 5);
   auto video = node->create_publisher<Image>("/oasis/station/sd/image_raw", 5);
   auto cal = node->create_publisher<Info>("/oasis/station/image_raw/h264/camera_info", 5);
   std::vector<std::string> rows;

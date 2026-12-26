@@ -565,7 +565,7 @@ void DrawProjectedBoard(cv::Mat& image,
     // Intersect measured Station rays with z=0 in the board frame
     std::vector<cv::Point2f> measured;
     cv::undistortPoints(corners, measured, scene.stationK, scene.stationD);
-    const auto& toBoard = station->pose;
+    const auto& toBoard = station->camera.pose;
     const auto eye = toBoard.translation();
     for (auto& point : measured)
     {
