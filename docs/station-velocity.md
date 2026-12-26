@@ -11,7 +11,7 @@ PWM. Its attendance, the independent DualSense channel and B are required.
 train.sh configuration
 train.sh status
 train.sh preview-drive --speed 0.5
-train.sh preview-drive --speed 0.45 --seconds 17
+train.sh preview-drive --speed 0.45 --seconds 15 --commissioning
 train.sh preview-drive --speed 0.5 --laps 10
 train.sh drive --speed 0.5 --attended
 train.sh stop
@@ -82,22 +82,40 @@ the initiating evidence before any new request.
 
 | Operation | Required evidence | Termination |
 | --- | --- | --- |
-| Speed regulation | Installed electrical and optical checks, direct Station origin or supported clear acquisition, continuous Station pipeline and stall checks, matched fused velocity, supported progress passages | Timed goal, requested lap count, normal stop, expiry or withdrawal |
-| Program | Immutable profile, scheduled visits and dwell, original acquisition and progress checks, applicable event crossings and measurement gates | Specified coast or separately qualified return |
+| Speed regulation | Installed electrical and optical checks, two-view T0 origin for a recorded trial, local acquisition for ordinary drive, continuous Station pipeline and stall checks, matched fused velocity, supported progress passages | Timed goal, requested lap count, normal stop, expiry or withdrawal |
+| Program | Immutable profile, scheduled visits and dwell, T0 origin and measured progress for entry profiles, applicable event crossings and measurement gates | Specified coast or separately qualified return |
 | Normal coast | No parking fit. Electrical zero must be verified after withdrawal. Independent optical samples support any physical rest claim | Power removed at the goal or explicit stop, wherever the train is |
 | Precision parking | Explicit park or a return profile, Station crossing geometry, measurement timing, arrival visibility, calibrated conservative braking fit and final rest | Retain rejected as well as accepted fits |
 | Protection | Independent physical stop, supervision, electrical screens, watchdogs, progress and machine interlocks | Never wait for a crossing, camera or fit to remove power |
 
-The departure and circuit progress rules remain independent of setpoint
-tracking. A locally visible departure needs direct motion within the
-installed stall budget. An eligible clear view uses the existing bounded
-acquisition procedure. During a circuit the marker can leave Station.
-A live pipeline, correspondence and the inherited maximum time between
-supported passages remain necessary for the resident progress safeguard.
-A lap goal needs measured complete crossings. The elapsed-time cutoff
-does not wait for one. No ordinary speed goal requests precision
-parking. The operation still verifies the shared Station camera files
-because that camera also supports departure, health and progress.
+A first supervised preview can activate an idle evidence subscription.
+Allow time for discovery and an uninterrupted 1.5 s history. A subsequent
+read-only preview must show readiness. An absent or changing publisher,
+conflicting position, stale exposure or excessive uncertainty blocks
+launch. A preview neither reserves the operator channel nor substitutes
+for the resident's fresh checks.
+
+Recorded speed trials and T0 entry programs require a stationary rear
+contact in two independent registered color views. Each view needs at
+least six exposures spanning 850 ms with gaps up to 200 ms, at most 25 mm
+spread and less than 12 mm/s fitted drift. The 45 mm agreement screen
+and the fused position variance veto are independent. Neither is a
+deterministic position guarantee. Keep the full shared uncertainty.
+Direct travel requires multiple new exposures after confirmed traction,
+consistent forward displacement beyond local uncertainty and a live
+tracker. The 4 s origin limit and subsequent departure watchdog prevent
+waiting a circuit to diagnose a failed start.
+
+The Station observer must remain live. A clear field at rest is eligible
+only with consistent observation history. The ordinary acquisition path
+still has a bounded clear-view approach. Recorded speed trials also
+check supported forward progress within 750 ms. A first partial circuit
+may establish a crossing anchor after a verified T0 wrap. Only subsequent
+supported complete circuits count. Retain the passage deadline and
+independent duty limits. Elapsed cruise duration starts after measured
+departure and can expire between crossings. A goal or normal stop can
+coast anywhere. Parking requires a separate explicit request. Calibration
+files used for Station health and crossings remain mandatory.
 
 The initial command at departure is 63 counts. Regulated entry uses 68
 and a reference ramp from 0.33 m/s at 0.15 m/s². The worker calculates at
