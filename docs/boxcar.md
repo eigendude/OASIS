@@ -367,7 +367,8 @@ therefore have a large absolute uncertainty and resolve small changes.
 For a new view, use both registration variances in the gain until
 another view establishes a more precise local reference. A reference
 requires two consecutive accepted nonfragment matches no more than
-100 ms apart. Its last fix must be within 100 ms of the incoming
+135 ms apart, allowing one skipped 15 Hz exposure. Its last fix
+must still be within 100 ms of the incoming
 exposure, with smaller conditional variance. Keep this reference when
 its marginal variance (including registration) exceeds the incoming
 marginal variance by at most one incoming conditional variance. This

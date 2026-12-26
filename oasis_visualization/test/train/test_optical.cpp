@@ -166,6 +166,45 @@ TEST(Optical, LateStripeDoesNotDisplaceRepeatedDetailAtItsOwnExposure)
   }
 }
 
+TEST(Optical, SkippedExposureDoesNotResetDetailOrRenewOpticalFreshness)
+{
+  // At 1798282063246496250 a late stripe followed a new close fix
+  // by 7 ms. Its predecessor was two frame periods earlier.
+  for (bool missed : {false, true})
+  {
+    OpticalHistory h(length);
+    for (int ms : {0, 67, 134, 201, 268, 401})
+    {
+      auto a = Image(ms, .104, 1);
+      a.peaks[0] = {.104, .002, .95, .0211, 1.};
+      ASSERT_TRUE(h.Insert(a));
+    }
+    auto stripe = Image(408, .114, 16);
+    stripe.peaks[0] = {.114, .013, .95, .01437, 1.};
+    ASSERT_TRUE(h.Insert(stripe));
+    if (missed)
+    {
+      auto miss = Image(335, .104, 1);
+      miss.count = 0;
+      ASSERT_TRUE(h.Insert(miss));
+    }
+    const auto before = h.At(Image(395, 0).ns);
+    ASSERT_TRUE(before);
+    EXPECT_EQ(before->observedNs, Image(268, 0).ns);
+    const auto after = h.At(stripe.ns);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after->views, 17);
+    if (missed)
+      EXPECT_GT(after->mean[0], .108);
+    else
+      EXPECT_NEAR(after->mean[0], .104, .001);
+    auto next = Image(505, .114, 16);
+    ASSERT_TRUE(h.Insert(next));
+    ASSERT_TRUE(h.At(next.ns));
+    EXPECT_EQ(h.At(next.ns)->views, 16);
+  }
+}
+
 TEST(Optical, SubstantialRegistrationAdvantageStillCorrectsAFinerView)
 {
   OpticalHistory h(length);
