@@ -34,7 +34,10 @@ inline Cov Axes(const cv::Matx33d& rotation)
 struct Estimate
 {
   cv::Affine3d pose; // J1 from object, metres
-  Cov covariance{}; // XYZ, rotation XYZ, metres and radians
+  Cov covariance{}; // Total XYZ, rotation XYZ, metres and radians
+  // Columns of a shared square root, included in covariance. Matching
+  // columns across estimates refer to the same survey perturbation.
+  std::vector<Vector> shared{};
 };
 
 // Transfer shared uncertainty from a reference origin to a point at offset m
@@ -43,6 +46,9 @@ Cov Transport(const Cov& covariance, cv::Vec3d offset);
 // One identified print in a single exposure, including independent map error
 struct Print
 {
+  // Independent landmark error plus optional shared survey modes. Each
+  // mode is already transported to the print centre. All prints use the
+  // same column order. A print with no shared contribution may omit it.
   Estimate landmark; // J1 centre and covariance excluding shared origin error
   std::vector<cv::Point3d> xyz; // Surveyed corners in J1, metres
   std::vector<cv::Point2d> uv; // Corresponding pixel centres, OpenCV convention
