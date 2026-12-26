@@ -12,11 +12,11 @@ namespace OASIS::TRAIN
 {
 // Causal reference for one stationary placement. Only exact tag
 // registrations may create, update or renew it. No vehicle input.
-class FalconEpoch
+class CameraEpoch
 {
 public:
-  explicit FalconEpoch(const Scene& scene) : m_scene(scene) {}
-  bool Observe(int64_t ns, const Lens& lens, const cv::Mat& luma);
+  explicit CameraEpoch(const Scene& scene) : m_scene(scene) {}
+  bool Observe(int64_t ns, const Lens& lens, const cv::Mat& luma, bool persistent = false);
   std::optional<Lens> Project(int64_t ns,
                               const Lens& intrinsics,
                               const cv::Mat& luma,
