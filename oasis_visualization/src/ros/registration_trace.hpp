@@ -133,7 +133,14 @@ public:
       }
       out << '}';
     }
-    out << "],\"gate_px\":";
+    out << "],\"accepted\":[";
+    for (size_t i = 0; i < accepted.size(); ++i)
+    {
+      if (i)
+        out << ',';
+      out << accepted[i];
+    }
+    out << "],\"support_ns\":" << support << ",\"mount_state\":" << state << ",\"gate_px\":";
     Number(out, fit.gate);
     out << ",\"prior_px\":";
     Errors(out, fit.prior);
@@ -152,6 +159,9 @@ public:
   }
   bool ValidStamp() const { return m_msg.header.stamp.nanosec < 1000000000 && Stamp() > 0; }
 
+  std::vector<size_t> accepted; // Input indices after the stationary gate
+  int64_t support = 0; // Last independent exposure after this callback
+  int state = 0; // LOCALIZATION::Registration
   HallwayFit fit; // Exposure-local mapping and prior diagnostics
   const LOCALIZATION::TagReport* report = nullptr; // Current solver only
   std::string_view outcome = "input"; // Terminal gate or publication outcome

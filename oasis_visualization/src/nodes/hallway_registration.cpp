@@ -95,6 +95,9 @@ private:
       return trace.fit.stage;
     }
     trace.report = &m_mount.Report();
+    trace.accepted = m_mount.Accepted();
+    trace.support = m_mount.LastFix();
+    trace.state = int(m_mount.State());
     Camera observation;
     observation.header = msg.header;
     observation.header.frame_id = BASE_FRAME;
