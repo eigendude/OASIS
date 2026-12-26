@@ -342,15 +342,19 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     // a repeated fine fix. Switching references at that near tie spends
     // the common alignment error on every re-entry, even in a parked
     // scene. Require an advantage exceeding one incoming detail variance
-    // to switch. This margin selects the gain, never the reported noise.
+    // to switch. Conversely, finer pixels cannot justify moving the
+    // reference to a view whose registration makes its total variance
+    // worse by more than either detail variance. In both cases update
+    // with relative registration noise and retain the shared envelope.
     const double detail = Square(p.scale);
     const double marginal = detail + Square(p.shared);
     bool relative = false;
     for (size_t i = 0; i < r.last.size(); ++i)
     {
       const auto& match = r.matches[i];
-      if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated && match.detail < detail &&
-          match.marginal <= marginal + detail)
+      if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated &&
+          ((match.detail < detail && match.marginal <= marginal + detail) ||
+           match.marginal + std::max(match.detail, detail) < marginal))
       {
         relative = true;
         break;
