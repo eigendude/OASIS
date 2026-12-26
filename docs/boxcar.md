@@ -561,14 +561,25 @@ Fills never become measurements. The renderer copies the original color
 at the selected pixel, including black, before drawing the track and
 other overlays. Large gaps without measurements retain the base image.
 
+### Train camera images
+
+The Desk and Station renderers read the decoded `image_raw` at
+`desk/hd` and `station/sd`. They draw detections at native pixel positions
+and project the scene through the matching lens. Neither renderer waits
+for a rectified image or its calibration. Rectified topics remain available
+to other readers. Falcon uses `hd/image_rect_full` with matching Full
+detections for its fisheye view.
+
 ### Station inset
 
 Station projects the wall print, rails and boxcar with its calibrated
 lens and the [mount pose](camera-localization.md#camera-topics) verified
 at that exact exposure. The mount stays fixed through corner jitter and
-updates on a checkerboard shift. An unregistered exposure shows the
-camera image alone. The nominal Station pose in the static
-scene describes the original survey.
+updates on a checkerboard shift. If the mount pose is missing at the
+usual 67 ms draw time, the renderer waits up to 34 ms longer for that
+exposure's fit. The wait ends as soon as the fit arrives or the next
+frame is due. An unregistered exposure shows the camera image alone.
+The nominal Station pose in the static scene describes the original survey.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station
 inset to toggle Kodi's `OasisStationMono` and view the original
 `/oasis/station/sd/checkerboard_image`. Station runs no tag or human pose

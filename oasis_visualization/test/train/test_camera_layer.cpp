@@ -314,7 +314,8 @@ TEST(CameraLayer, FredrikBlocksTheEyeWithoutChangingSurfaceOrNativeColor)
   const Scene scene(SurveyPath());
   const Lens native{scene.stationK, PlumbBob(scene.stationD.ptr<double>())};
   RawCameraLayer raw;
-  cv::Mat image(SD, CV_8UC3, cv::Scalar(22, 49, 80));
+  cv::Mat image(SD, CV_8UC3);
+  cv::RNG(42).fill(image, cv::RNG::UNIFORM, 0, 256);
   const auto original = image.clone();
   raw.Draw(layer, image, HudDepth(SD), eye, native);
   EXPECT_EQ(cv::norm(image, original, cv::NORM_INF), 0.);
