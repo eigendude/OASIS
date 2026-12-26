@@ -111,6 +111,10 @@ install(TARGETS world_camera_component LIBRARY DESTINATION lib)
 add_library(depth_pose_visualizer_component SHARED
   src/apriltag/tag_overlay.cpp
   src/nodes/depth_pose_renderer.cpp
+  src/nodes/cone_pipeline.cpp
+  src/cones/detector.cpp
+  src/cones/map.cpp
+  src/cones/render.cpp
   src/nodes/hallway_registration.cpp
   src/pose/pose_overlay.cpp
   src/train/bridge_model.cpp
@@ -351,7 +355,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_world_camera test/localization/test_camera.cpp)
   target_link_libraries(test_world_camera train_scene)
 
-  ament_add_gtest(test_train_scene test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
+  ament_add_gtest(test_train_scene test/train/test_cones.cpp test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
     test/train/test_camera_layer.cpp test/train/test_falcon_model.cpp test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
     test/train/test_orbit_playback.cpp
     test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_relaxation.cpp
