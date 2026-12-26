@@ -907,3 +907,87 @@ TEST(Optical, RejectInvalidCalibration)
   invalid[4] = 1.;
   EXPECT_THROW(OpticalHistory(length, invalid), std::invalid_argument);
 }
+
+TEST(Optical, DeskReassociationRewindsBothAxesWithoutChangingIssuedSnapshot)
+{
+  OpticalHistory early(length, {}, {}, true, true), exact(length, {}, {}, true, true);
+  auto startFix = Image(0, length - .02);
+  auto preview = Image(67, .002, 16);
+  preview.provisional = true;
+  auto final = Image(67, .3, 16);
+  final.count = 2;
+  final.peaks[1] = {.009, .013, .92, .04, 1.};
+  auto other = Image(134, .023, 4);
+  ASSERT_TRUE(early.Insert(startFix));
+  ASSERT_TRUE(early.Insert(preview));
+  ASSERT_TRUE(early.Insert(other));
+  const auto issued = OpticalSmoother::At(early, preview.ns, other.ns);
+  ASSERT_TRUE(issued);
+  const auto snapshot = issued->smoothed;
+  ASSERT_TRUE(early.Insert(final));
+  ASSERT_EQ(early.Find(final.ns, 16)->selected, 1);
+  ASSERT_FALSE(early.Insert(preview));
+  ASSERT_FALSE(early.Insert(final));
+  ASSERT_FALSE(early.Retract(final.ns, 16));
+  for (auto e : {startFix, final, other})
+    ASSERT_TRUE(exact.Insert(e));
+  const auto revised = OpticalSmoother::At(early, preview.ns, other.ns);
+  const auto reference = OpticalSmoother::At(exact, preview.ns, other.ns);
+  ASSERT_TRUE(reference && revised);
+  EXPECT_EQ(revised->smoothed.mean, reference->smoothed.mean);
+  EXPECT_EQ(revised->smoothed.cov, reference->smoothed.cov);
+  EXPECT_EQ(revised->envelope, reference->envelope);
+  EXPECT_GT(revised->smoothed.mean[0], length);
+  EXPECT_NE(snapshot.mean, reference->smoothed.mean);
+  EXPECT_EQ(issued->smoothed.mean, snapshot.mean);
+  EXPECT_EQ(issued->smoothed.cov, snapshot.cov);
+}
+
+TEST(Optical, UnsupportedPreviewRetractsWithoutBecomingAnExactMiss)
+{
+  for (const auto source : {4, 16})
+  {
+    OpticalHistory history(length, {}, {}, true, true);
+    auto first = Image(0, 1., source);
+    first.provisional = true;
+    ASSERT_TRUE(history.Insert(first));
+    auto fragment = Image(100, 1., 2);
+    fragment.peaks[0].support = .5;
+    ASSERT_TRUE(history.Insert(fragment));
+    ASSERT_TRUE(history.At(fragment.ns));
+    ASSERT_TRUE(history.Retract(first.ns, source));
+    EXPECT_FALSE(history.Retract(first.ns, source));
+    EXPECT_FALSE(history.Find(first.ns, source));
+    EXPECT_FALSE(history.At(fragment.ns));
+    first.provisional = false;
+    first.count = 0;
+    ASSERT_TRUE(history.Insert(first));
+    EXPECT_STREQ(history.Find(first.ns, source)->reason, "miss");
+    EXPECT_FALSE(history.At(fragment.ns));
+    EXPECT_FALSE(history.Retract(first.ns, source));
+    ASSERT_TRUE(history.Insert(Image(400, 3., source)));
+    ASSERT_TRUE(history.At(start + 400000000));
+  }
+  for (const auto source : {1, 2, 8})
+  {
+    auto invalid = Image(0, 1., source);
+    invalid.provisional = true;
+    EXPECT_FALSE(OpticalHistory(length).Insert(invalid));
+  }
+}
+
+TEST(Optical, UnresolvedPreviewMustNotSurviveHistoryEviction)
+{
+  OpticalHistory history(length, {}, {}, true, true);
+  auto first = Image(0, 1., 16);
+  first.provisional = true;
+  ASSERT_TRUE(history.Insert(first));
+  auto fragment = Image(101, 1., 4);
+  fragment.peaks[0].support = .5;
+  ASSERT_TRUE(history.Insert(fragment));
+  ASSERT_TRUE(history.At(fragment.ns));
+  ASSERT_TRUE(history.Insert(Image(3010, 3.)));
+  EXPECT_FALSE(history.At(fragment.ns));
+  EXPECT_FALSE(history.Find(first.ns, 16));
+  EXPECT_TRUE(history.Find(start + 3010000000LL, 4)->winding);
+}

@@ -7,10 +7,11 @@
  */
 
 #pragma once
+#include "train/camera_epoch.hpp"
 #include "train/decoder.hpp"
-#include "train/falcon.hpp"
 #include "train/messages.hpp"
 #include "train/metric.hpp"
+#include "train/registration_gate.hpp"
 #include "train/vision.hpp"
 
 #include <condition_variable>
@@ -36,6 +37,12 @@ class OpticalInput
   using Image = sensor_msgs::msg::Image;
   using Depth = sensor_msgs::msg::CompressedImage;
   using Event = OASIS::TRAIN::OpticalEvent;
+  struct Preview
+  {
+    Event event; // Current image, withheld until calibration is verified
+    OASIS::TRAIN::Lens lens; // Intrinsics and held T0 registration used
+    int64_t anchor; // Independent support exposure in ROS ns
+  };
   struct Job
   {
     Event event;
@@ -44,6 +51,7 @@ class OpticalInput
     cv::Mat pixels;
     uint64_t generation{};
     bool attempted{};
+    std::optional<Preview> preview;
     int64_t poseNs{};
     const char* waiting{"calibration-missing"};
   };
@@ -65,7 +73,10 @@ public:
                bool promoted = false,
                bool compare = false);
   ~OpticalInput();
-  void Pose(Camera::ConstSharedPtr message);
+  std::optional<OASIS::TRAIN::RegistrationGate::Snapshot> Registration(const std::string& row,
+                                                                       int64_t received);
+  void InvalidPose(int64_t ns);
+  void Pose(Camera::ConstSharedPtr message, bool expectRegistration = false);
   std::deque<Measurement> Drain();
   void Clear();
   // Disabled between drains without subscribers
@@ -78,6 +89,8 @@ private:
   void Reject(const Event& event, const char* reason);
   bool m_trace{};
   std::deque<std::string> m_notes;
+  void Cancel(int64_t ns);
+  void Release(Job& job, const OASIS::TRAIN::Lens& calibration);
   bool Ready(Job& job, OASIS::TRAIN::Lens& lens);
   rclcpp::Node& m_node;
   const OASIS::TRAIN::Scene& m_scene;
@@ -94,7 +107,8 @@ private:
   std::map<int64_t, Info::ConstSharedPtr> m_info;
   std::map<int64_t, Camera::ConstSharedPtr> m_pose;
   std::unique_ptr<OASIS::TRAIN::MetricSurvey> m_survey;
-  std::optional<OASIS::TRAIN::FalconEpoch> m_epoch;
+  std::optional<OASIS::TRAIN::CameraEpoch> m_epoch;
+  OASIS::TRAIN::RegistrationGate m_registration;
   void Complete(Measurement measurement);
   const bool m_promoted, m_compare;
   std::deque<Measurement> m_complete;

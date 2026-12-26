@@ -6,7 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
-#include "falcon.hpp"
+#include "camera_epoch.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,9 +16,15 @@ namespace OASIS::TRAIN
 {
 namespace
 {
+// Falcon keeps its existing placement lifetime. Desk can move at any
+// exposure. Permit only two nominal 15 Hz intervals with clock rounding.
+int64_t Lifetime(const Lens& lens)
+{
+  return lens.fisheye ? 20000000000LL : 135000000;
+}
 bool Matches(const Lens& a, const Lens& b)
 {
-  return a.fisheye && b.fisheye && a.k == b.k && a.d == b.d;
+  return a.fisheye == b.fisheye && a.k == b.k && a.d == b.d;
 }
 bool Nearby(const Lens& a, const Lens& b, double d, double r)
 {
@@ -26,21 +32,21 @@ bool Nearby(const Lens& a, const Lens& b, double d, double r)
          cv::norm((a.optical * b.optical.inv()).rvec()) <= r;
 }
 } // namespace
-void FalconEpoch::Clear()
+void CameraEpoch::Clear()
 {
   m_count = 0;
   m_guard = {};
   m_mask.release();
 }
-bool FalconEpoch::Observe(int64_t ns, const Lens& lens, const cv::Mat& y)
+bool CameraEpoch::Observe(int64_t ns, const Lens& lens, const cv::Mat& y, bool persistent)
 {
   if (ns <= m_stamp)
     return false;
-  if (m_stamp && ns - m_stamp > 20000000000LL)
+  if (m_stamp && ns - m_stamp > Lifetime(lens))
     Clear();
   m_stamp = ns;
-  if (y.type() != CV_8UC1 || y.size() != cv::Size(1920, 1080) || !lens.fisheye ||
-      !cv::checkRange(lens.k) || !cv::checkRange(lens.d) || !cv::checkRange(lens.optical.matrix) ||
+  if (y.type() != CV_8UC1 || y.size() != cv::Size(1920, 1080) || !cv::checkRange(lens.k) ||
+      !cv::checkRange(lens.d) || !cv::checkRange(lens.optical.matrix) ||
       !cv::checkRange(lens.covariance) || lens.k(0, 0) <= 0 || lens.k(1, 1) <= 0 ||
       std::abs(cv::determinant(lens.optical.rotation()) - 1.) > .001)
   {
@@ -62,16 +68,24 @@ bool FalconEpoch::Observe(int64_t ns, const Lens& lens, const cv::Mat& y)
     m_size = y.size();
     return false;
   }
+  // Desk registration already owns temporal localization. Use its last
+  // measurement unchanged, including pose cross terms. Legacy Falcon keeps
+  // the existing bounded average within one verified stationary placement.
   // Bounded influence in the local rotation tangent. Retain shared
   // registration error even after thousands of coincident observations.
   m_count = std::min(12, m_count + 1);
   const double weight = 1. / m_count;
-  auto a = m_estimate.optical.inv(), b = lens.optical.inv();
-  auto delta = (b * a.inv()).rvec();
-  auto center = a.translation() * (1. - weight) + b.translation() * weight;
-  m_estimate.optical =
-      cv::Affine3d(cv::Affine3d(delta * weight).rotation() * a.rotation(), center).inv();
-  m_estimate.covariance = m_estimate.covariance * (1. - weight) + lens.covariance * weight;
+  if (persistent || !lens.fisheye)
+    m_estimate = lens;
+  else
+  {
+    auto a = m_estimate.optical.inv(), b = lens.optical.inv();
+    auto delta = (b * a.inv()).rvec();
+    auto center = a.translation() * (1. - weight) + b.translation() * weight;
+    m_estimate.optical =
+        cv::Affine3d(cv::Affine3d(delta * weight).rotation() * a.rotation(), center).inv();
+    m_estimate.covariance = m_estimate.covariance * (1. - weight) + lens.covariance * weight;
+  }
   if (m_count < 3)
     return false;
   // Static checks exclude the swept vehicle envelope including its
@@ -104,7 +118,7 @@ bool FalconEpoch::Observe(int64_t ns, const Lens& lens, const cv::Mat& y)
   m_guard.Confirm(ns, m_estimate, y, m_mask);
   return true;
 }
-std::optional<Lens> FalconEpoch::Project(int64_t ns,
+std::optional<Lens> CameraEpoch::Project(int64_t ns,
                                          const Lens& intrinsics,
                                          const cv::Mat& y,
                                          double& shift)
@@ -112,7 +126,7 @@ std::optional<Lens> FalconEpoch::Project(int64_t ns,
   shift = -1;
   if (!m_count || ns <= m_stamp)
     return {};
-  if (y.size() != m_size || !Matches(intrinsics, m_origin) || ns - m_stamp > 20000000000LL)
+  if (y.size() != m_size || !Matches(intrinsics, m_origin) || ns - m_stamp > Lifetime(intrinsics))
   {
     Clear();
     return {};

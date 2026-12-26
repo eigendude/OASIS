@@ -47,7 +47,7 @@ struct OpticalEvent
   int64_t ready{}; // Pose and lens calibration joined
   size_t backlog{}; // Frames awaiting decode or calibration
   int support{}; // Inlier count for LK
-  bool provisional{}; // Falcon image evaluated before exact registration
+  bool provisional{}; // Desk or Falcon pixels scored before exact registration
   std::shared_ptr<const Strip> corridor; // Depth only, bounded by route length
 };
 
@@ -70,6 +70,9 @@ public:
     return OpticalBaseline;
   }
   bool Insert(const OpticalEvent& event);
+  // Remove only an unconfirmed entry. Unlike an exact miss this leaves
+  // no observation at that time and permits a later exact insertion.
+  bool Retract(int64_t ns, uint8_t source);
   std::optional<State> At(int64_t ns, const char** decision = nullptr) const;
   // Latest retained exposure, zero before initialization
   int64_t Latest() const { return m_log.empty() ? 0 : m_log.rbegin()->first.first; }
@@ -125,7 +128,9 @@ private:
   std::shared_ptr<const OpticalMotion> m_motion;
   cv::Vec3d m_domain{};
   std::vector<cv::Vec3d> m_fits;
-  std::map<Key, Entry> m_log;
+  using Log = std::map<Key, Entry>;
+  void Replay(Log::iterator first);
+  Log m_log;
   Result m_base;
   Key m_cut{};
 };

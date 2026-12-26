@@ -93,25 +93,58 @@ The gate assumes continuity along the railway. It cannot establish
 identity through a complete occlusion or diagnose a departure. Compare
 against held-out cameras before interpreting any coverage improvement.
 
-### Early Falcon observations
+### Early Desk and Falcon observations
 
-With a shadow background, set `shadow_falcon` to true to test an early
-registration on source 4. Legacy waits for exact exposure and
-calibration matches. The guarded estimator can first use the
-same decoded pixels and a previously confirmed camera pose. It needs
-three consistent solutions, unchanged intrinsics and sufficient static
-features outside the swept vehicle envelope. A failed displacement check
-or an anchor older than 20 seconds invalidates the hold. Age inflates the
-shared registration covariance. Verify feature coverage after moves.
+The promoted tracker starts a full vehicle search on current decoded
+pixels in parallel with camera processing. Source 16 uses native pinhole
+Desk pixels. Source 4 uses native equidistant Falcon pixels, even though
+its tags are measured on the rectified grid. The worker reuses the
+independent anchor's intrinsics for speculative work. It releases a
+nonempty result only after validating this exposure's frame, dimensions,
+distortion model, coefficients and K. A changed lens discards that work.
+A pose that wins the race goes straight to exact scoring. Each worker
+retains the decoded frame until the normal exact join or queue expiry.
+The sweep reuses fixed route samples. A change in camera pose or its
+covariance requires evaluating both competing peaks again.
 
-The guarded trace uses `provisional` for an early event and `replace` for
-a subsequent exact event at the same exposure. Replace the entire entry
-even when the later detector reports no peaks. Recompute subsequent
-associations and posterior moments within retained history. Never count
-both events. The replacement cannot revise a decision already emitted.
-A preview is opportunistic. The worker prioritizes ready exact jobs.
-For timing trials record packet and calibration arrival, exact pose
-arrival and both event completion times on the receiving host.
+[CameraEpoch](../oasis_visualization/src/train/camera_epoch.cpp) requires
+three consistent measured poses. Check static image texture outside the
+swept rail envelope against an independently registered image. No chaining
+of provisional poses or tracking of the vehicle as a camera feature.
+The Desk anchor expires after 135 ms and must pass both the 75th and
+90th percentile displacement tests. Falcon retains the original two-pixel
+test. Camera uncertainty includes the full last marginal and the age
+allowance from FixedMount, projected onto the local rail tangent once.
+These allowances describe an image-verified stationary placement. They
+do not bound all possible motion or resolve systematic map errors.
+
+With persistent registration, query the camera history by exposure and
+receipt deadline. Require an independently supported anchor, within
+135 ms on Desk or 250 ms on Falcon. Use the measured pose unchanged.
+An explicit prediction, an ambiguous packet or a conditional single
+print cannot supply a new anchor. Motion and resets cancel outstanding
+holds from that exposure. An independent measurement during motion can
+still be scored at its own time. Legacy camera producers supply measured
+poses alone. The legacy Falcon comparison retains its original stationary
+average and 20 s placement limit. Setting shadow_falcon with a shadow
+background runs that comparison on the legacy estimator.
+
+In the v3 trace, insert provisional once per (exposure ns, source).
+A replace substitutes the entire event, including an exact miss, and
+replays the suffix. A retract row carries exposure ns, source and reason.
+Call OpticalHistory::Retract for that key in delivery order. This erases
+the preview without recording a miss. A later exact result may still
+enter the ordinary three-second history. The causal tracker withdraws
+unresolved previews after 250 ms. History also refuses to fold such a
+preview into its base checkpoint. Neither correction alters an issued
+snapshot. Replay only operations delivered by the requested deadline.
+
+The direct observation and unversioned evidence streams use a separate
+exact-only association history. Even a previously admitted preview cannot
+authorize a later exact fragment. The association index on the v3 event
+belongs to the causal history and may therefore differ. Track status
+retains the original 100 ms recent criterion. Track publication is a
+prediction to the query time and is never a new visual observation.
 
 ### Registered background
 
@@ -134,11 +167,8 @@ and veto strip until compatibility returns. RGB and exact camera
 registration continue independently. Verify scene contents separately.
 A matching transform cannot detect rearranged scenery.
 
-The optional portable FixedMount check and native-grid comparisons
-remain offline experiments. FixedMount needs exact calibration from
-the same placement, time epoch, intrinsics and image dimensions. Discard
-the anchor when any of these changes. The ROS worker uses the guarded
-Falcon epoch described above.
+FixedMount needs calibration from the same placement, time epoch,
+intrinsics and image dimensions. Discard the anchor on change.
 
 ## Fixed deadlines
 

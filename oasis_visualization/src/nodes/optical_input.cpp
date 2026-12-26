@@ -40,7 +40,7 @@ OpticalInput::OpticalInput(rclcpp::Node& node,
     m_promoted(promoted),
     m_compare(compare)
 {
-  if (fastFalcon && source == 4)
+  if ((fastFalcon && source == 4) || (promoted && source == 16))
     m_epoch.emplace(scene);
   const char* info = source == 16  ? "desk/hd/camera_info"
                      : source == 1 ? "station/image_raw/h264/camera_info"
@@ -186,6 +186,7 @@ void OpticalInput::Clear()
   ++m_generation;
   m_info.clear();
   m_pose.clear();
+  m_registration = {};
   m_complete.clear();
   m_notes.clear();
   m_pending.clear();
@@ -193,9 +194,41 @@ void OpticalInput::Clear()
   m_reset = true;
   m_last = 0;
 }
-void OpticalInput::Pose(Camera::ConstSharedPtr m)
+std::optional<RegistrationGate::Snapshot> OpticalInput::Registration(const std::string& row,
+                                                                     int64_t received)
 {
   std::lock_guard lock(m_mutex);
+  auto fix = m_registration.Add(row, m_source == 4 ? "falcon" : "desk", received);
+  if (fix)
+  {
+    if (!RegistrationGate::Independent(*fix) || fix->moving || fix->reset)
+      Cancel(fix->exposure);
+    m_wake.notify_one();
+  }
+  return fix;
+}
+void OpticalInput::Cancel(int64_t ns)
+{
+  for (auto it = m_pending.lower_bound(ns); it != m_pending.end(); ++it)
+    it->second.preview.reset();
+  std::erase_if(m_complete,
+                [ns](const auto& m) { return m.primary.provisional && m.primary.ns >= ns; });
+}
+void OpticalInput::InvalidPose(int64_t ns)
+{
+  std::lock_guard lock(m_mutex);
+  Cancel(ns);
+  m_registration.Invalidate(ns);
+  m_pose.emplace(ns, nullptr);
+  if (m_pose.size() > 96)
+    m_pose.erase(m_pose.begin());
+  m_wake.notify_one();
+}
+void OpticalInput::Pose(Camera::ConstSharedPtr m, bool expectRegistration)
+{
+  std::lock_guard lock(m_mutex);
+  if (expectRegistration)
+    m_registration.Expect();
   m_pose.emplace(rclcpp::Time(m->header.stamp).nanoseconds(), m);
   if (m_pose.size() > 96)
     m_pose.erase(m_pose.begin());
@@ -278,6 +311,9 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
       return false;
   }
   job.waiting = "pose-missing";
+  // The exact pose wins if it arrived while scoring or awaiting CameraInfo
+  if (job.preview)
+    Release(job, lens);
   auto it = m_pose.upper_bound(ns);
   if (it == m_pose.begin())
     return false;
@@ -286,8 +322,15 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
   // mount for one color interval plus one lost frame.
   if (ns - it->first > (m_source == 8 ? 135000000 : 0))
     return false;
+  if (m_registration.Active() && !m_registration.Exact(ns, m_node.now().nanoseconds()))
+  {
+    job.waiting = "registration-unsupported";
+    return false;
+  }
   job.waiting = "invalid-pose";
   job.poseNs = it->first;
+  if (!it->second)
+    return false;
   const auto& pose = it->second->pose;
   if (it->second->header.frame_id != BASE_FRAME)
     return false;
@@ -300,6 +343,20 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
       return false;
   return true;
 }
+void OpticalInput::Release(Job& job, const Lens& calibration)
+{
+  auto preview = std::move(*job.preview);
+  job.preview.reset();
+  auto& e = preview.event;
+  if (preview.lens.k != calibration.k || preview.lens.d != calibration.d ||
+      preview.lens.fisheye != calibration.fisheye || m_pose.contains(e.ns) ||
+      !m_registration.Preview(e.ns, preview.anchor, m_node.now().nanoseconds()))
+    return;
+  if (m_trace)
+    Note(TraceLens(m_scene, e, preview.anchor, preview.lens));
+  Complete({std::move(e), {}});
+}
+
 void OpticalInput::Run()
 {
   bool announced = false;
@@ -367,23 +424,27 @@ void OpticalInput::Run()
       }
     if (it == m_pending.end() && m_epoch)
     {
-      // A decoded Falcon frame can be scored before tag completion.
-      // Retain the decoded job for exact replacement, including
-      // an exact miss. Never stall the compressed packet queue.
-      auto preview = std::find_if(m_pending.begin(), m_pending.end(),
-                                  [&](const auto& item)
-                                  {
-                                    return !item.second.attempted &&
-                                           item.first > m_epoch->Stamp() &&
-                                           m_info.contains(item.first) &&
-                                           std::string_view(item.second.waiting) == "pose-missing";
-                                  });
+      // Overlap the vehicle search with both registration and calibration
+      // delivery. A speculative score stays private until this exposure's
+      // frame, grid, distortion and all intrinsics match exactly.
+      auto preview =
+          std::find_if(m_pending.begin(), m_pending.end(),
+                       [&](const auto& item)
+                       {
+                         const std::string_view wait = item.second.waiting;
+                         return !item.second.attempted && item.first > m_epoch->Stamp() &&
+                                !m_pose.contains(item.first) &&
+                                (wait == "pose-missing" || wait == "calibration-missing");
+                       });
       if (preview != m_pending.end())
       {
         auto& pending = preview->second;
         pending.attempted = true;
-        Lens calibration;
-        if (Ready(pending, calibration) || std::string_view(pending.waiting) != "pose-missing")
+        if (!m_registration.Preview(pending.event.ns, m_epoch->Stamp(), now))
+          continue;
+        Lens calibration = m_epoch->Estimate();
+        if (m_info.contains(pending.event.ns) &&
+            (Ready(pending, calibration) || std::string_view(pending.waiting) != "pose-missing"))
           continue;
         auto job = pending;
         auto& e = job.event;
@@ -400,18 +461,15 @@ void OpticalInput::Run()
             m_vision.Measure(e, *held, job.pixels);
             e.done = m_node.now().nanoseconds();
             lock.lock();
-            if (job.generation == m_generation)
-            {
-              if (m_trace)
-                Note(TraceLens(m_scene, e, m_epoch->Stamp(), *held));
-              Complete({std::move(e), {}});
-            }
+            // Clear may have discarded the pending job while unlocked
+            if (job.generation == m_generation && e.count && !m_pose.contains(e.ns))
+              pending.preview.emplace(Preview{std::move(e), *held, m_epoch->Stamp()});
           }
         }
         catch (const std::exception& ex)
         {
-          RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Falcon preview: %s",
-                               ex.what());
+          RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
+                               "Optical preview %d: %s", m_source, ex.what());
         }
         if (!lock.owns_lock())
           lock.lock();
@@ -503,15 +561,16 @@ void OpticalInput::Run()
     Complete(std::move(result));
     if (m_epoch && !failed)
     {
+      const bool persistent = m_registration.Active();
       lock.unlock();
       try
       {
-        m_epoch->Observe(ns, lens, job.pixels.rowRange(0, 1080));
+        m_epoch->Observe(ns, lens, job.pixels.rowRange(0, 1080), persistent);
       }
       catch (const std::exception& ex)
       {
         m_epoch.emplace(m_scene);
-        RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Falcon anchor: %s",
+        RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Optical anchor: %s",
                              ex.what());
       }
       lock.lock();

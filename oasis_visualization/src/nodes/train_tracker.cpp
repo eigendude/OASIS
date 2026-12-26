@@ -18,6 +18,7 @@
 #include <deque>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -62,7 +63,8 @@ public:
       m_mode(declare_parameter<std::string>("optical_estimator", "2i2", Startup())),
       m_promoted(m_mode == "2i2"),
       m_motion(LoadMotion()),
-      m_filter(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted)
+      m_filter(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted),
+      m_exact(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted)
   {
     const auto qos = rclcpp::SensorDataQoS();
     m_motionStatus = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/motion", 5);
@@ -159,17 +161,39 @@ public:
     m_deskCar = create_publisher<Camera>("/oasis/desk/boxcar_pose", 5);
     auto inputCamera = [this, qos](const std::string& topic, size_t input)
     {
-      return create_subscription<Camera>(topic, qos,
-                                         [this, input](Camera::ConstSharedPtr c)
-                                         {
-                                           CheckClock(now().nanoseconds());
-                                           if (c->header.frame_id != BASE_FRAME || !ValidCamera(*c))
-                                             return;
-                                           m_inputs[input]->Pose(c);
-                                           if (input == 4 && m_deskCar->get_subscription_count())
-                                             DeskCar(c->header);
-                                         });
+      return create_subscription<Camera>(
+          topic, qos,
+          [this, input](Camera::ConstSharedPtr c)
+          {
+            CheckClock(now().nanoseconds());
+            if (c->header.frame_id != BASE_FRAME || !ValidCamera(*c))
+            {
+              if (input == 4)
+                RejectPose(input, c->header);
+              return;
+            }
+            m_inputs[input]->Pose(c, m_registrations[input] &&
+                                         m_registrations[input]->get_publisher_count());
+            if (input == 4 && m_deskCar->get_subscription_count())
+              DeskCar(c->header);
+          });
     };
+    if (m_promoted)
+      for (size_t i : {2, 4})
+      {
+        const std::string topic =
+            i == 2 ? "/oasis/falcon/registration" : "/oasis/desk/registration";
+        m_registrations[i] = create_subscription<std_msgs::msg::String>(
+            topic, 5,
+            [this, i](const std_msgs::msg::String& message)
+            {
+              const auto receipt = now().nanoseconds();
+              CheckClock(receipt);
+              const auto fix = m_inputs[i]->Registration(message.data, receipt);
+              if (fix && (!RegistrationGate::Independent(*fix) || fix->moving || fix->reset))
+                Withdraw(1 << i, fix->exposure, "registration");
+            });
+      }
     m_station = inputCamera("/oasis/station/mount_pose", 0);
     m_desk = inputCamera("/oasis/desk/pose", 4);
     m_service = SceneService("/oasis/scene_at", false);
@@ -286,11 +310,23 @@ private:
            cv::checkRange(Transform(c.pose).matrix) &&
            ValidCovariance(cv::Matx<double, 6, 6>(c.pose.covariance.data()));
   }
+  void RejectPose(size_t input, const std_msgs::msg::Header& header)
+  {
+    if (!Fresh(header))
+      return;
+    const auto ns = rclcpp::Time(header.stamp).nanoseconds();
+    m_inputs[input]->InvalidPose(ns);
+    Withdraw(1 << input, ns, "invalid-pose");
+  }
   void ObserveCamera(History& history, const Camera::ConstSharedPtr& c)
   {
     CheckClock(now().nanoseconds());
     if (c->header.frame_id != BASE_FRAME || !ValidCamera(*c))
+    {
+      if (&history == &m_cameras)
+        RejectPose(2, c->header);
       return;
+    }
     const auto stamp = rclcpp::Time(c->header.stamp);
     auto it =
         std::lower_bound(history.begin(), history.end(), stamp, [](const auto& a, const auto& t)
@@ -299,7 +335,7 @@ private:
       return;
     history.insert(it, c);
     if (&history == &m_cameras)
-      m_inputs[2]->Pose(c);
+      m_inputs[2]->Pose(c, m_registrations[2] && m_registrations[2]->get_publisher_count());
     else
     {
       m_inputs[1]->Pose(c);
@@ -386,6 +422,8 @@ private:
       if (m_motion)
         m_motion->Clear();
       m_filter = OpticalHistory(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted);
+      m_exact = m_filter;
+      m_previews.clear();
       m_snapshots.clear();
       if (m_shadow)
         ResetComparator();
@@ -398,6 +436,28 @@ private:
         input->Clear();
     }
     m_epoch = current;
+    // Do not let an unresolved registration survive the 250 ms optical
+    // freshness horizon. A delayed exact result can still enter history.
+    while (!m_previews.empty() && current - m_previews.begin()->first > 250000000)
+      RemovePreview(m_previews.begin(), "timeout");
+  }
+
+  using Previews = std::set<std::pair<int64_t, uint8_t>>;
+  Previews::iterator RemovePreview(Previews::iterator it, const char* reason)
+  {
+    const auto [ns, source] = *it;
+    if (m_filter.Retract(ns, source) && m_trace->get_subscription_count())
+      Trace("retract " + std::to_string(ns) + " " + std::to_string(source) + " " + reason);
+    return m_previews.erase(it);
+  }
+
+  void Withdraw(uint8_t source, int64_t from, const char* reason)
+  {
+    for (auto it = m_previews.lower_bound({from, 0}); it != m_previews.end();)
+      if (it->second == source)
+        it = RemovePreview(it, reason);
+      else
+        ++it;
   }
 
   void Collect()
@@ -418,7 +478,7 @@ private:
         if (e.provisional && !m_promoted)
           continue;
         const auto rewind = std::max<int64_t>(0, m_filter.Latest() - e.ns);
-        const bool stale = current - e.ns > 3000000000LL;
+        const bool stale = current - e.ns > (e.provisional ? 250000000 : 3000000000LL);
         const bool revision = m_filter.Find(e.ns, e.source) != nullptr;
         const bool inserted = !stale && m_filter.Insert(e);
         const auto* result = inserted ? m_filter.Find(e.ns, e.source) : nullptr;
@@ -432,10 +492,28 @@ private:
                                                            : "invalid-or-cut",
                            rewind, result));
         if (!result)
+        {
+          if (!e.provisional)
+          {
+            const auto preview = m_previews.find({e.ns, e.source});
+            if (preview != m_previews.end())
+              RemovePreview(preview, "invalid");
+          }
+          continue;
+        }
+        if (e.provisional)
+        {
+          m_previews.emplace(e.ns, e.source);
+          continue;
+        }
+        m_previews.erase({e.ns, e.source});
+        // An earlier preview could resolve a rival or anchor a fragment.
+        // Associate irreversible outputs in an independent exact-only log.
+        if (!m_exact.Insert(e) || !(result = m_exact.Find(e.ns, e.source)))
           continue;
         // A direct observation cannot be retracted. Only exact registrations
         // can publish here, even when a preview updated the causal history.
-        if (!e.provisional && result->selected >= 0 && result->selected < e.count)
+        if (result->selected >= 0 && result->selected < e.count)
         {
           const auto& p = e.peaks[result->selected];
           Estimate obs;
@@ -449,8 +527,8 @@ private:
           m_observations->publish(obs);
         }
         // The original evidence format has no replacement flag. Reserve it
-        // for final registrations and carry both revisions on v2.
-        if (!e.provisional && m_diagnostics->get_subscription_count())
+        // for final registrations and carry both revisions on v3.
+        if (m_diagnostics->get_subscription_count())
         {
           std::ostringstream out;
           out.precision(15);
@@ -610,7 +688,9 @@ private:
   rclcpp::Subscription<Scan>::SharedPtr m_scan;
   std::array<rclcpp::Subscription<Power>::SharedPtr, 2> m_power;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_motionStatus;
-  OpticalHistory m_filter;
+  OpticalHistory m_filter, m_exact;
+  Previews m_previews;
+  std::array<rclcpp::Subscription<std_msgs::msg::String>::SharedPtr, 5> m_registrations;
   std::map<int64_t, State> m_snapshots;
   std::optional<OpticalHistory> m_shadow;
   bool m_partialPanels{};

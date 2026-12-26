@@ -17,8 +17,8 @@ namespace OASIS::TRAIN
 void FixedMount::Confirm(int64_t ns, const Lens& lens, const cv::Mat& luma, const cv::Mat& mask)
 {
   m_ns = 0;
-  if (luma.empty() || luma.type() != CV_8UC1 || !lens.fisheye ||
-      !cv::checkRange(lens.optical.matrix) || !cv::checkRange(lens.covariance) || ns <= 0)
+  if (luma.empty() || luma.type() != CV_8UC1 || !cv::checkRange(lens.optical.matrix) ||
+      !cv::checkRange(lens.covariance) || ns <= 0)
     return;
   cv::resize(luma, m_gray, {}, .25, .25, cv::INTER_AREA);
   cv::goodFeaturesToTrack(m_gray, m_points, 96, .015, 15, mask);
@@ -50,7 +50,11 @@ std::optional<Lens> FixedMount::Hold(int64_t ns, const cv::Mat& luma, double& di
     return {};
   std::sort(shifts.begin(), shifts.end());
   displacement = shifts[shifts.size() * 3 / 4];
-  if (!(displacement <= 2.))
+  // Limit Desk to subpixel movement. Also check the tail so that a
+  // stationary foreground cannot easily hide a moving background.
+  // Half a native pixel is the nearest-neighbour panel sampling radius.
+  if (m_lens.fisheye ? !(displacement <= 2.)
+                     : !(displacement <= .5 && shifts[shifts.size() * 9 / 10] <= 1.))
     return {};
   Lens held = m_lens;
   const double age = (ns - m_ns) * 1e-9;
