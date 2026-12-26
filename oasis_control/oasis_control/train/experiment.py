@@ -27,6 +27,9 @@ from oasis_control.train.programmed import programmed
 
 # Same-host bridge admission and independent Uno timeout, in seconds
 DISPATCH: float = 0.1
+# Operator-selected age in seconds for unchanged resident drive commands.
+# The owner iteration and every transition still use the dispatch budget.
+DRIVE_RENEWAL: float = 0.2
 LEASE: float = 0.25
 LEASE_NS: int = round(LEASE * 1e9)
 # At 25 and 30 Hz these allow jitter but exclude a full missed period
@@ -182,16 +185,21 @@ def preview(request: Row, equipment: Row) -> Row:
 
 # Long acquisitions reserve another 45 s for discovery and shutdown
 MAX_SECONDS: int = 420
+# The ordinary worker holds the existing vision light for at most one hour.
+# Keep its original margin for acquisition, setup and withdrawal.
+AUX_MARGIN: int = 180
+MAX_DRIVE_SECONDS: int = 3600 - AUX_MARGIN
 
 
 def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
     """A bounded forward route. Only the final approach and stop may skip ahead."""
     route: list[int] = request["route"]
     seconds: int = request["seconds"]
+    maximum: int = MAX_DRIVE_SECONDS if request.get("drive") else MAX_SECONDS
     if (
         "steps" in request
         or type(seconds) is not int
-        or not 1 <= seconds <= MAX_SECONDS
+        or not 1 <= seconds <= maximum
         or not isinstance(route, list)
         or not 3 <= len(route) <= 60
         or any(type(p) is not int or not 0 < p < 255 for p in route[1:-1])
@@ -215,6 +223,7 @@ def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
         ],
         "limits": {
             **LIMITS,
+            **({"drive_renewal_s": DRIVE_RENEWAL} if request.get("drive") else {}),
             "protocol": "Event route, one start, ordered transitions or early return, terminal zero",
         },
         "rail_ceiling_v": request["stops"]["rail_v"],
@@ -384,11 +393,30 @@ class Sequence:
     previous: float = 0.0
     issued: float = 0.0
 
-    def renew(self, sent: float, now: float) -> None:
+    def renewal_window(self, event: Row | None) -> float:
+        """Return the allowed send-to-write age in seconds for this command."""
+        if (
+            event is not None
+            and self.plan["request"].get("drive")
+            and self.previous
+            and self.issued
+            and event.get("action") == "renew"
+            and type(event.get("index")) is int
+            and event["index"] == self.index
+            # Exclude initial zero, final approach and terminal zero
+            and 0 < self.index < len(self.plan["commands"]) - 2
+            and not any(k in event for k in ("requested", "withdraw", "failure_kind"))
+        ):
+            return DRIVE_RENEWAL
+        return DISPATCH
+
+    def renew(self, sent: float, now: float, *, event: Row | None = None) -> None:
         if (
             not self.issued < sent <= now
-            or now - sent >= DISPATCH
-            or (self.issued and sent - self.issued >= LEASE)
+            or now >= sent + self.renewal_window(event)
+            or (self.issued and sent >= self.issued + LEASE)
+            # A delayed command must never revive an expired worker lease
+            or (now >= sent + DISPATCH and now >= self.issued + LEASE)
         ):
             raise ValueError("Stale client renewal")
         self.issued = sent
@@ -412,6 +440,8 @@ class Sequence:
             raise ValueError("Invalid event index")
         if index == len(steps) - 1:
             return None
+        # Evaluate before advancing so a transition cannot qualify as a hold
+        issue_limit: float = self.issued + self.renewal_window(msg)
         if index != self.index:
             if (
                 index != self.index + 1
@@ -421,7 +451,7 @@ class Sequence:
             ):
                 raise ValueError("Unconfirmed or out of order event")
             self.index = index
-        return steps[index]["duty"], min(deadline, self.issued + DISPATCH)
+        return steps[index]["duty"], min(deadline, issue_limit)
 
     def proposal(
         self, now: float, evidence: Evidence

@@ -359,6 +359,14 @@ class StationService:
         # A return request can only shorten the current routine operation.
         # Never replace its fresh decision or change an unrelated session.
         for request, _ in requests:
+            if request.get("action") == "park" and request.get("current_drive"):
+                if not e.trace:
+                    # Cancel any uncommitted preview, including Aux setup
+                    e.generation += 1
+                elif e.active and e.result.get("drive"):
+                    e.result["return_requested"] = True
+                    if e.active.index == 0:
+                        e.end("operator cancellation")
             if (
                 request.get("action") == "park"
                 and e.active
@@ -438,6 +446,11 @@ class StationService:
                     error = str(exc)
             reply.update(self.status())
             reply.update(e.result)
+            if e.resident and "drive_start" in e.result:
+                finish: float = (
+                    e.stopped / 1e9 - e.offset if e.stopped else time.monotonic()
+                )
+                reply.update(elapsed_s=max(0.0, finish - e.result["drive_start"]))
             if e.resident and "route_deadline" in e.result:
                 reply.update(
                     remaining_s=(

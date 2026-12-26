@@ -47,20 +47,21 @@ def window(policy: Row) -> deque[Point]:
     return deque(maxlen=policy["frames"])
 
 
+def contiguous(stamps: list[int], policy: Row) -> bool:
+    """Check direct exposure support independently of what was visible."""
+    return bool(
+        len(stamps) >= policy["rest_frames"]
+        and stamps[-1] - stamps[0] >= policy["rest_s"] * NS
+        and all(0 < b - a <= policy["gap_s"] * NS for a, b in zip(stamps, stamps[1:]))
+    )
+
+
 def rest(points: list[Point], policy: Row) -> float | None:
     """Return direct rear position in mm only with continuous support."""
-    if len(points) < policy["rest_frames"]:
+    if not contiguous([stamp for stamp, _ in points], policy):
         return None
     x: list[float] = [v for _, v in points]
-    if (
-        not all(map(isfinite, x))
-        or max(x) - min(x) > policy["spread_mm"]
-        or points[-1][0] - points[0][0] < policy["rest_s"] * NS
-        or any(
-            not 0 < b[0] - a[0] <= policy["gap_s"] * NS
-            for a, b in zip(points, points[1:])
-        )
-    ):
+    if not all(map(isfinite, x)) or max(x) - min(x) > policy["spread_mm"]:
         return None
     return median(x)
 
@@ -96,6 +97,8 @@ class Operation:
     """Consume one serialized owner reply at a time. Never schedule a write."""
 
     def __init__(self, request: Row) -> None:
+        self.stopped: str = ""
+        self.drive: Row = request.get("drive", {})
         self.route: list[int] = request["route"]
         self.continuous: bool = request.get("continuous", False)
         if self.continuous:
@@ -111,7 +114,7 @@ class Operation:
             or self.legs[1]["kind"] != "depart"
             or self.legs[-1]["kind"] != "park"
             or any(
-                l["kind"] not in ("hold", "cross", "flying", "observe")
+                l["kind"] not in ("hold", "cross", "flying", "cruise", "observe")
                 for l in self.legs[2:-1]
             )
         ):
@@ -124,13 +127,22 @@ class Operation:
         self.last_frame: int = 0
         self.last_time: int = 0
         self.power_start: int = 0
+        # Decision time of verified movement, independent of the cruise clock
+        self.departed_ns: int = 0
         self.origin: float = 0
+        self.unlocated: deque[int] = deque(maxlen=self.policy["frames"])
+        self.clear: bool | None = None
+        self.acquiring: bool = False
+        self.offscreen: bool = False
+        self.local_deadline: int = 0
         self.points: deque[Point] = window(self.policy)
         self.power: deque[tuple[int, float, float]] = deque()
         self.departure: list[Row] = []
         self.motion: Point | None = None
         self.parking: bool = False
         self.before: Point | None = None
+        self.before_sequence: int | None = None
+        self.occupied_gap: int | None = None
         self.anchor: Row | None = None
         self.last_passage: int = 0
         self.laps: int = 0
@@ -142,8 +154,16 @@ class Operation:
         self.enter = self.progress = now
         if self.index == 1:
             self.power_start = now
+        self.unlocated.clear()
         self.points.clear()
-        self.motion = self.before = None
+        self.before = None
+        self.occupied_gap = None
+        # Short steps must not repeatedly reset the visible stall timer
+        kind: str = self.legs[self.index]["kind"] if self.index < len(self.legs) else ""
+        if not self.drive or kind not in ("hold", "cruise"):
+            self.motion = None
+        if self.drive and kind == "cruise" and self.departed_ns:
+            self.progress = self.departed_ns
         self.anchor = None
         self.terminal = self.index == len(self.legs)
         self.event["requested"] = self.route[self.index]
@@ -196,9 +216,49 @@ class Operation:
             and now - self.last_passage >= self.policy["min_lap_s"] * NS
         ):
             self.anchor = None
+        if outage:
+            self.unlocated.clear()
         self.points.clear()
         self.motion = self.before = None
+        self.occupied_gap = None
         self.parking = False
+
+    def cruise_gap(self, row: Row) -> bool:
+        """Keep only a crossing bracket through one occupied, registered image."""
+        sequence: int | None = row.get("sequence")
+        direct: bool = row.get("rear_m") is not None
+        if self.occupied_gap is None and direct:
+            return False
+        if (
+            self.before is None
+            or self.before_sequence is None
+            or type(sequence) is not int
+            or row.get("pipeline_valid") is not True
+            or row.get("clear") is not False
+            or row["ns"] - self.before[0] > self.policy["gap_s"] * NS
+        ):
+            self.break_support(row["ns"], outage=False)
+            return False
+        if (
+            not direct
+            and self.occupied_gap is None
+            and sequence == self.before_sequence + 1
+            and row.get("quality") == "missing"
+        ):
+            # No position, fit, progress or lap can come from this image
+            self.occupied_gap = sequence
+            self.points.clear()
+            self.motion = None
+            return True
+        if (
+            not direct
+            or self.occupied_gap is None
+            or sequence != self.occupied_gap + 1
+            or row["rear_m"] * 1000
+            >= self.policy["plane_mm"] - self.policy["spread_mm"]
+        ):
+            self.break_support(row["ns"], outage=False)
+        return False
 
     def observations(self, s: Row, now: int) -> list[Row]:
         """Quarantine an invalid batch, including any partial bracket."""
@@ -217,6 +277,16 @@ class Operation:
                 self.break_support(t)
             self.last_frame = t
             x: float | None = row.get("rear_m")
+            if (
+                self.drive
+                and self.index <= 1
+                and (
+                    row.get("pipeline_valid") is not True
+                    or type(row.get("clear")) is not bool
+                    or (row["clear"] and x is not None)
+                )
+            ):
+                usable = False
             if row.get("pipeline_valid") is False or (
                 x is not None and (type(x) not in (float, int) or not isfinite(x))
             ):
@@ -227,15 +297,46 @@ class Operation:
             if self.legs[self.index]["kind"] == "depart":
                 self.departure.clear()
             return []
-        if self.legs[self.index]["kind"] == "depart":
+        if self.legs[self.index]["kind"] == "depart" and not self.acquiring:
             self.departure.extend(r for r in frames if r["ns"] >= self.enter)
         return frames
+
+    def observe_start(self, row: Row, powered: bool) -> None:
+        """Allow one clear interval at departure speed before local tracking."""
+        t: int = row["ns"]
+        clear: bool = row["clear"]
+        if row.get("rear_m") is not None or clear != self.clear:
+            self.unlocated.clear()
+        self.clear = clear
+        if row.get("rear_m") is None:
+            self.unlocated.append(t)
+        if not powered:
+            return
+        if (
+            not self.offscreen
+            and clear
+            and contiguous(list(self.unlocated), self.policy)
+        ):
+            # Partial exit at launch. Clearance cannot supply a motion fix
+            self.offscreen = True
+            self.local_deadline = 0
+        if self.offscreen and not clear and not self.local_deadline:
+            # The first occupied exposure starts the local clock. Further
+            # losses of the marker cannot renew either deadline
+            self.local_deadline = t + round(self.legs[1]["budget_s"] * NS)
 
     def update(self, s: Row, now: int) -> None:
         i: int = self.index
         leg: Row = self.legs[i]
         kind: str = leg["kind"]
         p: Row = self.policy
+        if (
+            self.drive
+            and kind == "cruise"
+            and self.drive["seconds"]
+            and (now - self.enter >= self.drive["seconds"] * NS)
+        ):
+            s = dict(s, return_requested=True)
         if not self.start:
             self.start = self.enter = self.progress = now
             if "client_run_ns" in s:
@@ -251,10 +352,12 @@ class Operation:
             or s["fault"]
         ):
             raise ValueError("Lost owner")
+        budget: float = self.drive["acquire_s"] if self.acquiring else leg["budget_s"]
         if (
             now <= self.last_time
             or now - self.start >= self.limit
-            or now - self.progress >= leg["budget_s"] * NS
+            or now - self.progress >= budget * NS
+            or (self.acquiring and self.local_deadline and now >= self.local_deadline)
         ):
             raise ValueError("Progress or exposure deadline")
         if s.get("return_requested") and kind == "origin":
@@ -305,6 +408,7 @@ class Operation:
             ):
                 raise ValueError("Lost owner")
             self.points.clear()
+            self.unlocated.clear()
             self.event["origin_expired_ns"] = now - s["view"]["ns"]
             return
 
@@ -314,6 +418,16 @@ class Operation:
                 continue
             if self.points and t - self.points[-1][0] > p["gap_s"] * NS:
                 self.break_support(t)
+            if self.drive and (not i or self.acquiring):
+                self.observe_start(r, bool(i))
+                if (
+                    self.acquiring
+                    and self.local_deadline
+                    and now >= self.local_deadline
+                ):
+                    raise ValueError("Progress or exposure deadline")
+            if self.drive and kind == "cruise" and self.cruise_gap(r):
+                continue
             if r.get("rear_m") is None:
                 self.break_support(t, outage=False)
                 continue
@@ -334,6 +448,8 @@ class Operation:
                 self.points.clear()
                 self.motion = None
                 self.parking = True
+            if self.acquiring and (not confirmed or t < confirmed):
+                continue
             self.points.append((t, x))
             if not i:
                 continue
@@ -342,6 +458,7 @@ class Operation:
             elif t - self.motion[0] > p["stall_s"] * NS:
                 if (
                     kind == "depart"
+                    and not self.acquiring
                     and confirmed
                     and stationary_departure(
                         self.departure, p, self.origin, self.enter, now
@@ -353,33 +470,41 @@ class Operation:
                 kind == "depart"
                 and confirmed
                 and t >= confirmed
-                and self.origin - x > p["depart_mm"]
                 and len(self.points) >= 3
+                and (self.points[0][1] if self.acquiring else self.origin) - x
+                > p["depart_mm"]
                 and t == self.last_frame
                 and self.departure_supported(now, t, x)
             ):
                 self.event["motion"] = [t, x]
+                self.departed_ns = now
+                self.acquiring = False
+                if self.drive and s.get("return_requested"):
+                    self.index = len(self.legs) - 2
                 self.advance(now)
                 return
             if not confirmed or t < max(
                 self.enter + p["ignore_s"] * NS, confirmed + p["settle_s"] * NS
             ):
                 continue
-            if kind in ("cross", "flying", "observe") and self.passage(t, x, now, leg):
-                if s.get("return_requested"):
+            if kind in ("cross", "flying", "cruise", "observe") and self.passage(
+                t, x, now, leg, r
+            ):
+                if s.get("return_requested") and not self.returning():
                     self.index = len(self.legs) - 2
                 self.advance(now)
                 return
 
         if (
             s.get("return_requested")
-            and kind in ("hold", "cross", "flying", "observe")
+            and kind in ("hold", "cross", "flying", "cruise", "observe")
             and confirmed
         ):
             # Return from a resolved passage or while still accelerating.
             # During a passage avoid changing speed in the braking window.
             if kind == "hold" or self.event.get("crossing"):
-                self.index = len(self.legs) - 2
+                if not self.returning():
+                    self.index = len(self.legs) - 2
                 self.advance(now)
                 return
 
@@ -394,17 +519,29 @@ class Operation:
             return
         if kind == "origin":
             origin: float | None = rest(list(self.points), p)
+            located: bool = origin is not None and (
+                bool(self.drive) or p["origin_mm"][0] <= origin <= p["origin_mm"][1]
+            )
+            unseen: bool = bool(self.drive) and contiguous(list(self.unlocated), p)
             if (
-                origin is not None
-                and p["origin_mm"][0] <= origin <= p["origin_mm"][1]
+                (located or unseen)
                 and confirmed
                 and s["zero_ns"]
                 and (not self.run_ns or self.enter < s["zero_ns"] <= now)
                 and now - self.enter >= leg["hold_s"] * NS
-                and supported(self.points[-1][0], now, p)
+                and supported(
+                    self.points[-1][0] if located else self.unlocated[-1], now, p
+                )
             ):
-                self.origin = origin
-                self.event["origin_mm"] = origin
+                if origin is not None:
+                    self.origin = origin
+                    self.event["origin_mm"] = origin
+                if unseen or (self.drive and self.origin < p["origin_mm"][0]):
+                    self.acquiring = True
+                    self.offscreen = self.clear is True
+                    if not self.offscreen:
+                        self.local_deadline = now + round(self.legs[1]["budget_s"] * NS)
+                    self.event.update(acquiring=True, clear=self.clear)
                 self.advance(now)
         elif kind == "hold" and confirmed and now - confirmed >= leg["hold_s"] * NS:
             self.advance(now)
@@ -423,14 +560,27 @@ class Operation:
             and y - x > max(2 * p["spread_mm"], radius)
         )
 
-    def passage(self, t: int, x: float, now: int, leg: Row) -> bool:
+    def returning(self) -> bool:
+        """At cruise and on its descending stages, follow the normal return."""
+        return bool(self.drive and self.index >= self.route.index(self.drive["pwm"]))
+
+    def passage(self, t: int, x: float, now: int, leg: Row, row: Row) -> bool:
         p: Row = self.policy
         plane: float = p["plane_mm"]
         if x > plane + p["spread_mm"]:
             self.before = (t, x)
+            self.before_sequence = (
+                row["sequence"]
+                if type(row.get("sequence")) is int
+                and row.get("pipeline_valid") is True
+                and row.get("clear") is False
+                else None
+            )
         if not self.before or x >= plane - p["spread_mm"]:
             return False
         a, y = self.before
+        missing: int | None = self.occupied_gap
+        self.occupied_gap = None
         self.before = None
         c: Crossing | None = crossing((0, y - plane), ((t - a) / NS, x - plane))
         if c is None or t - a > p["gap_s"] * NS:
@@ -443,10 +593,18 @@ class Operation:
             "bounds_ns": [a - radius, t + radius],
             "samples": [[a, y], [t, x]],
         }
+        if missing is not None:
+            hit["occupied_without_fix"] = missing
         # Delivery time cannot create elapsed travel or buy a later
         # progress deadline. Allow for the full bracket on both laps
         earliest: int = a - radius
-        previous: int = self.anchor["bounds_ns"][1] if self.anchor else self.enter
+        # A first circuit includes the ramp. The first cruise crossing
+        # establishes an anchor only. Never include ramp time in a lap.
+        previous: int = self.enter
+        if self.drive and leg["kind"] == "cruise" and self.departed_ns:
+            previous = self.departed_ns
+        if self.anchor:
+            previous = self.anchor["bounds_ns"][1]
         minimum: float = p["min_lap_s"] * NS
         if earliest - previous < minimum:
             raise ValueError("Ambiguous early passage")
@@ -470,6 +628,8 @@ class Operation:
             }
         self.anchor = hit
         self.progress = earliest
+        if leg["kind"] == "cruise" and "count" not in leg:
+            return False
         return self.laps >= leg["count"]
 
     def brake(self, now: int, t: int, x: float) -> bool:

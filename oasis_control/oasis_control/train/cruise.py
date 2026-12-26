@@ -1,0 +1,282 @@
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+"""Resident cruise with optional goals and independent operating limits."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+from copy import deepcopy
+from pathlib import Path
+
+from oasis_control.measurement.support import Row
+from oasis_control.train.drive_profile import PROFILE
+from oasis_control.train.experiment import DISPATCH
+from oasis_control.train.experiment import LEASE
+from oasis_control.train.experiment import MAX_DRIVE_SECONDS
+from oasis_control.train.operation import check_files
+
+
+def readonly(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o222:
+        raise ValueError(f"Missing or writable installation file {path.name}")
+    return path.read_bytes()
+
+
+AMBIENT_SUFFIX: str = "-ambient"
+
+# Signed A4 minus A3, median of loaded flying interval means in volts.
+# Motor 01 yellow dual feeder. See station-operation.md for limits.
+VOLTS: dict[int, float] = {102: 4.749, 106: 4.945, 110: 5.140, 114: 5.335, 118: 5.530}
+# Retain the lower reviewed ceiling in volts for each acceleration endpoint
+CEILING: dict[int, float] = {102: 4.9, 106: 5.1, 110: 5.3, 114: 5.5, 118: 5.7}
+# Provenance and compatibility with optional restrictions from older installs
+TEMPLATE: str = "fd6b46b340d6a4c94634b52799b2a0ff69445cc232ea46650ca17660d62227f4"
+CIRCUIT_M: float = 9.909238597
+
+
+def limits(root: Path) -> Row:
+    """Use installed load data. An older bounded installation can only tighten it."""
+    equipment: Row = json.loads((root / "equipment.json").read_bytes())
+    installation: Row = equipment.get("installation", {})
+    duty: Row | None = installation.get("traction_duty")
+    if "traction_duty" in installation and not duty:
+        raise ValueError("Invalid installation load limits")
+    path: Path = root / "cruise.json"
+    installed: bool = os.path.lexists(path)
+    q: Row = json.loads(readonly(path)) if installed else {}
+    if installed and (not isinstance(q, dict) or q.get("template") != TEMPLATE):
+        raise ValueError("Changed cruise installation")
+    # The retired campaign allowance has no role in the drive or its digest
+    q.pop("budget_s", None)
+    if "traction_duty" in q:
+        # A load data addendum may supply missing ratings for the pinned
+        # hardware without changing any shared experimental equipment files.
+        if duty or set(q) != {"template", "traction_duty"} or not q["traction_duty"]:
+            raise ValueError("Conflicting cruise installation")
+        duty = q["traction_duty"]
+        q = {}
+    policy: Row = {
+        "pwm": sorted(VOLTS),
+        "max_s": MAX_DRIVE_SECONDS,
+        "continuous_s": None,
+        "endurance": "unknown",
+    }
+    if duty:
+        if not isinstance(duty, dict) or set(duty) != {
+            "pwm",
+            "configuration",
+            "motor",
+            "contacts",
+            "motor_s",
+            "contacts_s",
+        }:
+            raise ValueError("Review installed load data")
+        policy["load"] = digest(duty)
+        counts: list[int] = duty["pwm"]
+        if (
+            not isinstance(counts, list)
+            or not counts
+            or any(type(n) is not int or n not in VOLTS for n in counts)
+            or any(
+                not isinstance(duty.get(k), str) or not duty[k].strip()
+                for k in ("configuration", "motor", "contacts")
+            )
+        ):
+            raise ValueError("Invalid installed traction duty")
+        session: int = MAX_DRIVE_SECONDS
+        for component in ("motor_s", "contacts_s"):
+            rating: int | str = duty[component]
+            if type(rating) is int and rating > 1:
+                session = min(session, rating)
+            elif rating != "continuous":
+                raise ValueError("Invalid load rating")
+        policy.update(pwm=sorted(counts), max_s=session, endurance="configured")
+    if not q:
+        return policy
+    if (
+        any(
+            not isinstance(q.get(k), str) or not q[k].strip()
+            for k in ("configuration_evidence", "duration_evidence")
+        )
+        or type(q.get("max_s")) is not int
+        or not 1 < q["max_s"] <= MAX_DRIVE_SECONDS
+        or type(q.get("continuous_s")) is not int
+        or not 1 <= q["continuous_s"] <= q["max_s"]
+        or not isinstance(q.get("pwm"), list)
+        or not q["pwm"]
+        or any(type(n) is not int or n not in VOLTS for n in q["pwm"])
+    ):
+        raise ValueError("Invalid legacy cruise limits")
+    enabled: list[int] = sorted(set(policy["pwm"]).intersection(q["pwm"]))
+    if not enabled:
+        raise ValueError("No common cruise settings")
+    policy.update(
+        pwm=enabled,
+        legacy=digest(q),
+        max_s=min(policy["max_s"], q["max_s"]),
+        continuous_s=q["continuous_s"],
+    )
+    return policy
+
+
+def select(
+    root: Path,
+    pwm: int | None,
+    voltage: float | None,
+    seconds: int | None,
+    laps: int | None,
+    *,
+    ambient: bool = False,
+) -> str:
+    choices: list[int] = limits(root)["pwm"]
+    if voltage is not None:
+        if (
+            pwm is not None
+            or not math.isfinite(voltage)
+            or not min(VOLTS.values()) <= voltage <= max(VOLTS.values())
+        ):
+            raise ValueError("Voltage outside calibrated cruise range")
+        pwm = min(choices, key=lambda n: abs(VOLTS[n] - voltage))
+    if pwm is None:
+        pwm = choices[0]
+    if (
+        type(pwm) is not int
+        or pwm not in choices
+        or (seconds is not None and laps is not None)
+    ):
+        raise ValueError("Unsupported cruise setting")
+    if any(
+        x is not None and (type(x) is not int or not 1 <= x <= MAX_DRIVE_SECONDS)
+        for x in (seconds, laps)
+    ):
+        raise ValueError("Invalid cruise duration or lap count")
+    suffix: str = AMBIENT_SUFFIX if ambient else ""
+    return f"drive-{pwm}-{seconds or 0}-{laps or 0}{suffix}"
+
+
+def itinerary(root: Path, key: str) -> Row:
+    """Station and worker independently reconstruct the same cruise controls."""
+    match: re.Match[str] | None = re.fullmatch(
+        r"drive-(\d{3})-(\d{1,4})-(\d{1,3})", key.removesuffix(AMBIENT_SUFFIX)
+    )
+    if not match:
+        raise ValueError("Invalid drive key")
+    pwm, seconds, laps = map(int, match.groups())
+    suffix: str = AMBIENT_SUFFIX if key.endswith(AMBIENT_SUFFIX) else ""
+    q: Row = limits(root)
+    if (
+        pwm not in q["pwm"]
+        or (seconds and laps)
+        or f"drive-{pwm}-{seconds}-{laps}{suffix}" != key
+    ):
+        raise ValueError("Noncanonical drive key")
+    request: Row = deepcopy(PROFILE)
+    check_files(root, request)
+    maximum: int = q["max_s"]
+    ramp: list[int] = [0, 63, 68, 75, 81, 84, 87, 90, 94, 98, 102, 106, 110, 114, 118]
+    i: int = ramp.index(pwm)
+    legs: list[Row] = request["legs"][:2]
+    # Allow six nominal 50 ms owner cycles after each timer confirmation.
+    # Keep the original count increments without waiting for intermediate laps.
+    for _ in ramp[2:i]:
+        legs.append({"kind": "hold", "hold_s": 0.3, "budget_s": 3})
+    flight: Row = {"kind": "cruise", "budget_s": 27 if pwm == 102 else 26}
+    if laps:
+        flight["count"] = laps
+    # Follow D's observed return at 118, with one supported passage
+    # per reduction. Never request another acceleration after park.
+    tail: list[int] = [114, 89, 63, 0] if pwm == 118 else [63, 0]
+    returning: list[Row] = [
+        {"kind": "cross", "budget_s": 26 if n == 114 else 27} for n in tail[:-2]
+    ] + [request["legs"][-1]]
+    reserve: int = sum(x["budget_s"] for x in returning) + 2
+    continuous: int = q["continuous_s"] or maximum
+    if maximum <= reserve or (
+        seconds
+        and (
+            seconds + flight["budget_s"] + reserve > maximum
+            or seconds + flight["budget_s"] + 1 > continuous
+        )
+    ):
+        raise ValueError("Insufficient session time for controlled return")
+    if laps and (laps + 1) * request["policy"]["min_lap_s"] >= min(
+        continuous, maximum - reserve
+    ):
+        raise ValueError("Lap count exceeds session capacity")
+    request.update(
+        operation=key,
+        basis="Attended Motor 01 cruise",
+        seconds=maximum,
+        route=ramp[: i + 1] + tail,
+        legs=legs + [flight] + returning,
+        drive={
+            # A clear Station may be up to one circuit away. Use the
+            # installed approach budget at the same count, once
+            "acquire_s": returning[-1]["budget_s"],
+            "pwm": pwm,
+            "expected_rail_v": VOLTS[pwm],
+            "seconds": seconds,
+            "laps": laps,
+            "continuous_s": q["continuous_s"],
+            "template": TEMPLATE,
+            "limits": digest(q),
+            "endurance": q["endurance"],
+        },
+    )
+    # Keep existing operation keys and digests valid for interrupted bookings
+    if suffix:
+        request["drive"]["ambient"] = True
+    request["stops"]["rail_v"] = CEILING[pwm]
+    return request
+
+
+def digest(request: Row) -> str:
+    return hashlib.sha256(
+        json.dumps(request, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+def check_drive(root: Path, request: Row) -> None:
+    """Check only the current operation and the installation it was built for."""
+    if os.path.lexists(root / "operation.pending"):
+        raise ValueError("Previous operation pending")
+    if request["drive"]["limits"] != digest(limits(root)):
+        raise ValueError("Changed operating limits")
+
+
+def guard(root: Path, identifier: str) -> None:
+    claim: Row = json.loads((root.parent / "train-fleet/train.json").read_bytes())
+    if claim.get("host") != "station" or claim.get("request") != identifier:
+        raise ValueError("Cruise requires the matching maintenance claim")
+
+
+def record_lap(state: Row, lap: Row) -> None:
+    """Keep status constant size. The journal preserves every crossing."""
+    elapsed: int = lap.get("duration_ns", 0)
+    if (
+        type(elapsed) is not int
+        or elapsed <= 0
+        or lap.get("number") != state["lap_count"] + 1
+    ):
+        raise ValueError("Invalid cruise lap")
+    state.update(
+        laps=[lap], lap_count=lap["number"], speed_m_s=CIRCUIT_M * 1e9 / elapsed
+    )
+
+
+def expiring(state: Row, now: float) -> bool:
+    """Retire before the last possible dispatch and firmware lease.
+
+    The operation also reserves its final second for withdrawal. Keep
+    another dispatch interval ahead of that independent decision limit.
+    """
+    if now + 1 + DISPATCH >= state["route_deadline"]:
+        return True
+    return bool(
+        "cruise_deadline" in state
+        and now + LEASE + DISPATCH >= state["cruise_deadline"]
+    )
