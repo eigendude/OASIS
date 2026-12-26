@@ -112,6 +112,20 @@ double Match(const cv::Mat& image, int x, int y, double h, double lean, cv::Vec3
         return 0;
     }
   const auto stripe = centre(row(.65));
+  // A close cone resolves both bands over several scanlines. Test
+  // both edges of each band against the gap at three columns. Bright
+  // studs in a sleeper can pass the centre test at just one row.
+  if (h >= 22)
+  {
+    const double threshold = .10 * mean(white);
+    for (int i : {-1, 0, 1})
+    {
+      const auto level = [&](double f) { return mean(cv::Vec3f(row(f)[i * width]).mul(balance)); };
+      const double gap = level(.65);
+      if (std::min({level(.46), level(.52), level(.79), level(.85)}) < gap + threshold)
+        return 0;
+    }
+  }
   const auto red = [](cv::Vec3f c) { return c[2] - c[0]; };
   const double change = red(foot - white) * gain;
   const double local =
@@ -227,7 +241,9 @@ std::vector<Observation> Detect(const cv::Mat& bgr,
                                                  std::abs(p.base.x - q.base.x) < 2.5 * p.height &&
                                                  std::abs(p.base.y - q.base.y) < .34 * p.height;
                                         });
-    if (p.score >= 7.0 || (adjacent >= 3 && p.height < 13) || (adjacent >= 2 && p.score >= 5.3))
+    // Resolved bands need no reflected orange tint on the white paint
+    if (p.score >= (p.height >= 22 ? 6.4 : 7.0) || (adjacent >= 3 && p.height < 13) ||
+        (adjacent >= 2 && p.score >= 5.3))
       result.push_back(p);
   }
   return result;
@@ -261,8 +277,12 @@ std::vector<Observation> Detector::Measure(const cv::Mat& bgr,
     const cv::Rect box(cvRound(v.base.x) - x, cvRound(v.base.y) - y, 2 * x + 1, y + 1);
     if ((box & bounds) != box)
       continue;
-    auto it = std::find_if(m_refs.begin(), m_refs.end(), [&](const auto& ref)
-                           { return cv::norm(project(ref) - v.base) < .37 * v.height; });
+    auto it = std::find_if(m_refs.begin(), m_refs.end(),
+                           [&](const auto& ref)
+                           {
+                             const auto d = project(ref) - v.base;
+                             return std::hypot(d.x, .65 * d.y) < .54 * v.height;
+                           });
     auto fix = Locate({v});
     if (!fix)
       continue;
@@ -299,7 +319,11 @@ std::vector<Observation> Detector::Measure(const cv::Mat& bgr,
     const auto near = [&](cv::Point2d point)
     {
       return std::any_of(result.begin(), result.end(),
-                         [&](const auto& v) { return cv::norm(point - v.base) < .5 * h; });
+                         [&](const auto& v)
+                         {
+                           const auto d = point - v.base;
+                           return std::hypot(d.x, .65 * d.y) < .54 * h;
+                         });
     };
     if (near(predicted))
       continue;
