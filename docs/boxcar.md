@@ -622,6 +622,6 @@ On Precision subscribe to the full-resolution tag node's private
 detections. A remembered region carries no geometry into the output.
 Partial searches may miss a new ID until the periodic full scan.
 Explicit tag lists and bundles always scan the full image. The observer
-requires tag zero and two other fixed prints on one exposure. The movable
+requires at least three fixed prints on the same exposure. The movable
 TV print cannot supply a fixed landmark. A weak scene can have normal
 packet, decode and search rates without a single camera registration.
