@@ -86,6 +86,16 @@ CameraPublisher::CameraPublisher(rclcpp::Node& node,
       node.declare_parameter<int>("image_raw.compressed.jpeg_quality", 80, startup);
   if (quality < 1 || quality > 100)
     throw std::invalid_argument("image_raw.compressed.jpeg_quality must be 1..100");
+#ifdef __APPLE__
+  m_bitRate = node.declare_parameter<int>("native_hevc_bit_rate", 0, startup);
+  if (m_bitRate > 0)
+  {
+    const auto plugins = node.get_parameter("image_raw.enable_pub_plugins").as_string_array();
+    if (std::find(plugins.begin(), plugins.end(), "image_transport/h265") != plugins.end())
+      throw std::invalid_argument("Choose a single HEVC camera publisher");
+    m_hevc = node.create_publisher<Packet>("image_raw/h265", qos);
+  }
+#endif
   m_bgr = image_transport::Publisher(node, "image_raw", std::move(loader), qos);
 }
 
@@ -96,6 +106,11 @@ void CameraPublisher::Publish(const Camera::Frame& frame)
   const bool info = m_info->get_subscription_count() > 0;
   // image_transport sums the raw and every enabled transport's subscriptions
   bool compatible = m_bgr.getNumSubscribers() > 0;
+#ifdef __APPLE__
+  const bool encode = m_hevc && (m_hevc->get_subscription_count() ||
+                                 m_hevc->get_intra_process_subscription_count());
+  compatible |= encode;
+#endif
   if (!(native || meta || info || compatible))
     return;
 
@@ -182,6 +197,31 @@ void CameraPublisher::Publish(const Camera::Frame& frame)
   if (compatible)
   {
     ++conversions;
+#ifdef __APPLE__
+    if (encode)
+    {
+      try
+      {
+        if (!m_encoder)
+          m_encoder = std::make_unique<Camera::Hevc>(m_config.width, m_config.height, m_bitRate);
+        auto packet = std::make_unique<Packet>();
+        packet->header = header;
+        packet->width = m_config.width;
+        packet->height = m_config.height;
+        packet->encoding = "hevc;yuv420p;bgr8;bgr8";
+        packet->flags = 1; // AV_PKT_FLAG_KEY
+        packet->pts = m_pts++;
+        packet->data = m_encoder->Encode(bgr.data, packet->pts);
+        m_hevc->publish(std::move(packet));
+      }
+      catch (const std::exception& error)
+      {
+        m_encoder.reset();
+        RCLCPP_ERROR_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
+                              "HEVC publication failed: %s", error.what());
+      }
+    }
+#endif
     m_bgr.publish(std::make_unique<Image>(std::move(bgr)));
     ++bgrCount;
   }
