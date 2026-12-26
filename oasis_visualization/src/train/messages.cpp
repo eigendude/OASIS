@@ -49,6 +49,13 @@ std::string MacBookPath()
       .string();
 }
 
+std::string TvCabinetPath()
+{
+  return (ament_index_cpp::get_package_share_path("oasis_visualization") /
+          "models/Vizio-M501d-A2R.glb")
+      .string();
+}
+
 std::string StationPath()
 {
   return (ament_index_cpp::get_package_share_path("oasis_visualization") / "models/Station-CM2.glb")

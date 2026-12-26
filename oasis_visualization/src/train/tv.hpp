@@ -43,6 +43,27 @@ struct Display
 {
   std::optional<cv::Affine3d> inT0; // Retained even when video stops
   cv::Mat bgr; // Latest decoded screen with row zero at the top
+
+  // Limit both steady-clock receipt age and signed exposure mismatch
+  static bool Fresh(std::chrono::nanoseconds age, std::chrono::nanoseconds skew)
+  {
+    constexpr auto timeout = std::chrono::milliseconds(750);
+    return age >= age.zero() && age < timeout && skew > -timeout && skew < timeout;
+  }
+};
+
+// Shared aperture for the video and the housing in one destination eye
+struct ScreenProjection
+{
+  ScreenProjection(const cv::Matx33d& k, const cv::Affine3d& panel);
+
+  // Test a pixel mapped by inverse to (panel X/Z, panel Y/Z, 1/Z)
+  static bool Contains(const cv::Vec3d& p);
+
+  cv::Matx33d plane; // Active face (x, y, 1) in metres to homogeneous pixels
+  cv::Matx33d inverse; // Homogeneous pixel to panel, valid away from edge-on
+  bool invertible; // False if the eye is in the screen plane
+  bool rear; // Flip texture X on the back of the set
 };
 
 struct DisplayFix
