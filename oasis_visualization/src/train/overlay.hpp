@@ -35,13 +35,16 @@ public:
                                  int64_t ns,
                                  const Lens& lens,
                                  const apriltag_msgs::msg::AprilTagDetectionArray* tags,
-                                 const std::optional<cv::Affine3d>& optical);
+                                 const std::optional<cv::Affine3d>& optical,
+                                 const cv::Mat& image = {});
 
 private:
   std::optional<cv::Affine3d> m_reference;
   Lens m_lens{};
   int64_t m_last{}, m_fix{};
   Corners m_pixels;
+  std::vector<cv::Mat> m_prints;
+  size_t m_count{};
 };
 
 // Per-view appearance residuals. The boxcar dynamics live only on MegaPegasus.

@@ -86,6 +86,24 @@ TEST(TrainScene, DeskProjectionNeedsFreshWidePrintsAndNeverRenewsItself)
   Lens changed = lens;
   changed.k(0, 0) += 1;
   EXPECT_FALSE(display.At(scene, 602000000, changed, &tags, {}));
+  // Dropped metadata needs an independent check of the current pixels.
+  // Explicit empty detections, blank images and camera travel withdraw it.
+  cv::Mat image(1080, 1920, CV_8UC3);
+  cv::RNG rng(71);
+  rng.fill(image, cv::RNG::UNIFORM, 0, 256);
+  apriltag_msgs::msg::AprilTagDetectionArray missing;
+  auto gap = [&](const cv::Mat& next, bool negative = false)
+  {
+    DeskProjection d;
+    d.At(scene, 100000000, lens, &tags, full, image);
+    return d.At(scene, 167000000, lens, negative ? &missing : nullptr, {}, next);
+  };
+  EXPECT_TRUE(gap(image));
+  EXPECT_FALSE(gap(image, true));
+  EXPECT_FALSE(gap(cv::Mat::zeros(image.size(), image.type())));
+  cv::Mat shifted = image.clone();
+  image.colRange(1, image.cols).copyTo(shifted.colRange(0, image.cols - 1));
+  EXPECT_FALSE(gap(shifted));
   ASSERT_TRUE(at(669, full));
   for (auto& tag : tags.detections)
     for (auto& q : tag.corners)
