@@ -134,6 +134,8 @@ public:
         [this](const Voltage& v) { m_idle = Idle(v) ? Clock::now() : Clock::time_point{}; });
   }
 
+  void Calibrated(const DisplayFix& fix) { m_motion.Calibrated(fix.hallwayInT0); }
+
   std::optional<cv::Vec2d> Moved(int64_t now, const Scene& scene, const cv::Affine3d& panel)
   {
     using namespace std::chrono;
@@ -143,15 +145,19 @@ public:
     if (!ValidDepth(depth) || !falcon || falcon->header.frame_id != BASE_FRAME ||
         Clock::now() - m_idle > 1s)
     {
-      m_motion = {};
+      m_motion.Interrupt();
       return {};
     }
     const auto stamp = Stamp(*depth);
     const auto eye = m_hallway.Nearest(stamp, 75ms);
-    std::optional<cv::Vec2d> shift;
-    if (eye && eye->header.frame_id == BASE_FRAME)
-      shift = BezelShift(panel, Millimetres(*depth), scene.hallwayK, Transform(eye->pose));
-    return m_motion.Update(nanoseconds(stamp), shift) ? shift : std::nullopt;
+    if (!eye || eye->header.frame_id != BASE_FRAME)
+    {
+      m_motion.Interrupt();
+      return {};
+    }
+    const auto camera = Transform(eye->pose);
+    const auto shift = BezelShift(panel, Millimetres(*depth), scene.hallwayK, camera);
+    return m_motion.Update(nanoseconds(stamp), shift, panel, camera) ? shift : std::nullopt;
   }
 
 private:
@@ -345,6 +351,8 @@ private:
     out.close();
     std::filesystem::rename(tmp, m_file);
     m_panel = fix.inT0;
+    if (m_watch)
+      m_watch->Calibrated(fix);
     m_map->publish(update);
     std::ostringstream result;
     result << "T0 centre " << fix.inT0.translation() << " m, right axis "

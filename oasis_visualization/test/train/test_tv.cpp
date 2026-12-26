@@ -304,36 +304,97 @@ TEST(Display, CoversTheLongSwivelBetweenTheTwoExtremePositions)
   EXPECT_FALSE(BezelShift(panel, depth, k, eye));
 }
 
+TEST(Display, CameraRegistrationAloneCannotMoveTheBezel)
+{
+  using namespace std::chrono_literals;
+  const cv::Affine3d panel(cv::Vec3d(CV_PI / 2, 0, 0), cv::Vec3d(0, 2, 1));
+  const cv::Matx33d k(1000, 0, 480, 0, 1000, 270, 0, 0, 1);
+  const auto eye = panel * cv::Affine3d(cv::Matx33d(0, 0, 1, 0, -1, 0, 1, 0, 0),
+                                        cv::Vec3d(-TV_WIDTH / 2 - 1, 0, 0));
+  cv::Mat depth = cv::Mat::zeros(540, 960, CV_16U);
+  auto rim = depth(cv::Rect(461, 150, 20, 240));
+  rim.setTo(1000);
+
+  // A change of fixed-print support can shift the T0 estimate by
+  // 36 mm. Include a yaw change around the optical centre as well.
+  const cv::Affine3d other(cv::Affine3d(cv::Vec3d(0, 0, .02)).rotation() * eye.rotation(),
+                           eye.translation() + cv::Vec3d(.023, .028, .004));
+  const auto apparent = BezelShift(panel, depth, k, other);
+  ASSERT_TRUE(apparent);
+  EXPECT_GT(cv::norm(*apparent), .035);
+  DisplayMotion motion;
+  auto t = 1s + 0ms;
+  // Restore from the saved panel, then lose and regain the camera
+  ASSERT_FALSE(motion.Update(t, BezelShift(panel, depth, k, eye), panel, eye));
+  motion.Interrupt();
+  for (int i = 0; i < 16; ++i)
+    EXPECT_FALSE(motion.Update(t += 250ms, apparent, panel, other));
+
+  // The same image column at a different range is real movement
+  rim.setTo(1018);
+  const auto moved = BezelShift(panel, depth, k, other);
+  ASSERT_TRUE(moved);
+  for (int i = 0; i < 8; ++i)
+    EXPECT_FALSE(motion.Update(t += 250ms, moved, panel, other));
+  EXPECT_TRUE(motion.Update(t += 250ms, moved, panel, other));
+
+  // The accepted survey binds its own camera even if the next exposure
+  // immediately switches back to the first registration
+  const cv::Affine3d updated(panel.rotation(),
+                             panel.translation() + cv::Vec3d((*moved)[0], (*moved)[1], 0));
+  motion.Calibrated(other);
+  const auto back = BezelShift(updated, depth, k, eye);
+  ASSERT_TRUE(back);
+  EXPECT_GT(cv::norm(*back), .035);
+  for (int i = 0; i < 16; ++i)
+    EXPECT_FALSE(motion.Update(t += 250ms, back, updated, eye));
+}
+
+TEST(Display, DisplacedFirstFrameCannotSeedTheReference)
+{
+  using namespace std::chrono_literals;
+  const cv::Affine3d panel(cv::Vec3d(CV_PI / 2, 0, 0), cv::Vec3d(0, 2, 1));
+  const cv::Affine3d eye;
+  DisplayMotion motion;
+  const cv::Vec2d moved(.023, .028);
+  for (int i = 1; i <= 8; ++i)
+    EXPECT_FALSE(motion.Update(i * 250ms, moved, panel, eye));
+  EXPECT_TRUE(motion.Update(2250ms, moved, panel, eye));
+}
+
 TEST(Display, RequiresFreshSettledMovementAndRearmsAtTheNewPose)
 {
   using namespace std::chrono_literals;
   DisplayMotion motion;
+  const cv::Affine3d panel(cv::Vec3d(CV_PI / 2, 0, 0), cv::Vec3d(0, 2, 1));
+  const auto update = [&](std::chrono::nanoseconds stamp, std::optional<cv::Vec2d> shift)
+  { return motion.Update(stamp, shift, panel, cv::Affine3d{}); };
   auto t = 1s + 0ms;
   for (int i = 0; i < 20; ++i)
   {
     t += 250ms;
-    EXPECT_FALSE(motion.Update(t, cv::Vec2d(.008, -.006)));
+    EXPECT_FALSE(update(t, cv::Vec2d(.008, -.006)));
   }
   // Drift by less than the jitter allowance on every sample
   for (int i = 0; i < 20; ++i)
   {
     t += 250ms;
-    EXPECT_FALSE(motion.Update(t, cv::Vec2d(.025 + .004 * i, 0)));
+    EXPECT_FALSE(update(t, cv::Vec2d(.025 + .004 * i, 0)));
   }
   const cv::Vec2d moved(.012, -.012);
   for (int i = 0; i < 8; ++i)
-    EXPECT_FALSE(motion.Update(t += 250ms, moved));
-  EXPECT_FALSE(motion.Update(t += 250ms, {}));
-  EXPECT_FALSE(motion.Update(t += 250ms, moved));
-  EXPECT_FALSE(motion.Update(t += 3s, moved));
-  EXPECT_FALSE(motion.Update(t - 2s, moved));
+    EXPECT_FALSE(update(t += 250ms, moved));
+  EXPECT_FALSE(update(t += 250ms, {}));
+  EXPECT_FALSE(update(t += 250ms, moved));
+  EXPECT_FALSE(update(t += 3s, moved));
+  EXPECT_FALSE(update(t - 2s, moved));
   for (int i = 0; i < 7; ++i)
   {
-    EXPECT_FALSE(motion.Update(t += 250ms, moved));
-    EXPECT_FALSE(motion.Update(t, moved));
+    EXPECT_FALSE(update(t += 250ms, moved));
+    EXPECT_FALSE(update(t, moved));
   }
-  EXPECT_TRUE(motion.Update(t += 250ms, moved));
+  EXPECT_TRUE(update(t += 250ms, moved));
   for (int i = 0; i < 12; ++i)
-    EXPECT_FALSE(motion.Update(t += 250ms, cv::Vec2d()));
+    EXPECT_FALSE(update(t += 250ms, cv::Vec2d()));
 }
 } // namespace
