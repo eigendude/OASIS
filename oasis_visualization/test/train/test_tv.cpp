@@ -255,6 +255,55 @@ TEST(Display, DetectsHorizontalMotionIncludingRangeAlongTheSameImageColumn)
   EXPECT_FALSE(BezelShift(tilted, depth, k, eye));
 }
 
+TEST(Display, FindsTheBezelBehindScatteredRightHandReturns)
+{
+  const cv::Affine3d panel(cv::Vec3d(CV_PI / 2, 0, 0), cv::Vec3d(0, 2, 1));
+  const cv::Matx33d k(1000, 0, 480, 0, 1000, 270, 0, 0, 1);
+  const auto eye = panel * cv::Affine3d(cv::Matx33d(0, 0, 1, 0, -1, 0, 1, 0, 0),
+                                        cv::Vec3d(-TV_WIDTH / 2 - 1, 0, 0));
+  cv::Mat depth = cv::Mat::zeros(540, 960, CV_16U);
+  // Three adjacent strips on each of half the rows. Counting strips
+  // instead of rows would let this cluster outvote the true bezel.
+  for (int y = 150; y < 390; y += 2)
+    for (int x : {560, 570, 580})
+      depth.row(y).colRange(x, x + 8).setTo(1200);
+  // In the remaining rows the last apparent strip wanders in range
+  for (int y = 151; y < 390; y += 2)
+    depth.row(y).colRange(590, 600).setTo(950 + (y % 8) * 50);
+  EXPECT_FALSE(BezelShift(panel, depth, k, eye));
+
+  // At the new pose the front edge is 100 mm nearer and 207 mm
+  // sideways. A second full-height strip is behind it.
+  depth(cv::Rect(176, 150, 18, 240)).setTo(960);
+  depth(cv::Rect(233, 150, 18, 240)).setTo(900);
+  const auto shift = BezelShift(panel, depth, k, eye);
+  ASSERT_TRUE(shift);
+  EXPECT_NEAR((*shift)[0], -.100, .001);
+  EXPECT_NEAR((*shift)[1], .207, .001);
+  const cv::Affine3d moved(panel.rotation(), panel.translation() + cv::Vec3d(-.100, .207, 0));
+  const auto rest = BezelShift(moved, depth, k, eye);
+  ASSERT_TRUE(rest);
+  EXPECT_LT(cv::norm(*rest), .001);
+}
+
+TEST(Display, CoversTheLongSwivelBetweenTheTwoExtremePositions)
+{
+  const cv::Affine3d panel(cv::Vec3d(CV_PI / 2, 0, 0), cv::Vec3d(0, 2, 1));
+  const cv::Matx33d k(1000, 0, 480, 0, 1000, 270, 0, 0, 1);
+  const auto eye = panel * cv::Affine3d(cv::Matx33d(0, 0, 1, 0, -1, 0, 1, 0, 0),
+                                        cv::Vec3d(-TV_WIDTH / 2 - 1, 0, 0));
+  cv::Mat depth = cv::Mat::zeros(540, 960, CV_16U);
+  // The edge moves 600 mm along the viewing ray at the same column
+  depth(cv::Rect(460, 150, 21, 240)).setTo(1600);
+  const auto shift = BezelShift(panel, depth, k, eye);
+  ASSERT_TRUE(shift);
+  EXPECT_NEAR((*shift)[0], .600, .001);
+
+  // A distant wall detail beyond the swivel search stays excluded
+  depth(cv::Rect(460, 150, 21, 240)).setTo(1850);
+  EXPECT_FALSE(BezelShift(panel, depth, k, eye));
+}
+
 TEST(Display, RequiresFreshSettledMovementAndRearmsAtTheNewPose)
 {
   using namespace std::chrono_literals;
