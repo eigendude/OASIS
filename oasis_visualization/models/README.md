@@ -59,6 +59,13 @@ tinting the visible parts of each guide. Station and Desk use the raw
 image mapping. Offscreen objects are culled and foreground surfaces
 retain their depth and identity. Models use metres.
 
+Every view clips the viewing volumes to the room side of
+[W0](../../docs/room.md), where T0 Y is nonnegative. Where a ray would
+pass through the wall, it stops at Y = 0. The cut follows the calibrated
+rays and closes with the usual translucent tint. The wall stays fixed
+while the orbit eye moves, including behind the wall. Clipping affects
+only the guides. Camera poses, meshes and calibration are unchanged.
+
 Assimp loads the supplied small GLBs at startup. Materials use the glTF
 linear base color multiplied by the mean vertex color of each triangle
 before conversion to display sRGB. Display colors are a flat-shaded

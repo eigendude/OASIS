@@ -23,6 +23,8 @@ const cv::Size SIZE(640, 360);
 const Lens VIEW{cv::Matx33d(400, 0, 320, 0, 400, 180, 0, 0, 1)};
 using V = cv::Vec3d;
 using Pixels = std::vector<uint64_t>;
+// Put projection-only fixtures entirely on the room side of W0
+const cv::Affine3d IN_ROOM(cv::Matx33d::eye(), V(0, 1, 0));
 
 // A marked surface exercises both the depth key and boxcar flag
 uint64_t Surface(float inverse)
@@ -94,7 +96,7 @@ TEST(FalconModel, PhysicalWindowStaysFixedWhenTheOrbitLensWidens)
     const auto lens = orbit.LensAt(t);
     const cv::Size size(1920, 1080);
     Pixels pixels(size.area());
-    guide.Draw(size, eye * ship.cameras.front().optical, lens, pixels, {48, 179, 255});
+    guide.Draw(size, eye, ship.cameras.front().optical, lens, pixels, {48, 179, 255});
     for (const auto& corner : corners)
     {
       const cv::Point p = lens.Project(eye * (pose * corner));
@@ -133,7 +135,7 @@ TEST(CameraGuide, CurvedCapOccludesAgainstTheActualSurface)
   ASSERT_TRUE(guide.SetDistortion(Equidistant{}));
   const cv::Affine3d front(V(0, CV_PI, 0), V(0, 0, 1.5));
   Pixels pixels(SIZE.area(), Surface(1.f / 1.025f));
-  guide.Draw(SIZE, front, VIEW, pixels, {48, 179, 255});
+  guide.Draw(SIZE, front * IN_ROOM.inv(), IN_ROOM, VIEW, pixels, {48, 179, 255});
   // The centre is 1 m away. Both corners and most of the rim lie behind
   // the same occluder despite sharing the original pinhole bearings.
   EXPECT_EQ(Color(pixels[190 * SIZE.width + 320]), V(6, 14, 18));
@@ -145,14 +147,14 @@ TEST(CameraGuide, BlendsOnlyOnceAndLeavesDepthAndSurfaceIntact)
   const CameraGuide guide(SIZE, VIEW.k);
   const cv::Affine3d camera(cv::Matx33d::eye(), V(0, 0, 1));
   Pixels pixels(SIZE.area(), Surface(.4f));
-  guide.Draw(SIZE, camera, VIEW, pixels, {48, 179, 255});
+  guide.Draw(SIZE, camera * IN_ROOM.inv(), IN_ROOM, VIEW, pixels, {48, 179, 255});
   for (const auto p : pixels)
     ASSERT_EQ(p >> 24, Surface(.4f) >> 24);
   // The ray meets both the left side and the end face
   const auto p = Color(pixels[175 * SIZE.width + 266]);
   EXPECT_EQ(p, V(6, 14, 18));
   std::ranges::fill(pixels, Surface(2.f));
-  guide.Draw(SIZE, camera, VIEW, pixels, {48, 179, 255});
+  guide.Draw(SIZE, camera * IN_ROOM.inv(), IN_ROOM, VIEW, pixels, {48, 179, 255});
   EXPECT_TRUE(std::ranges::all_of(pixels, [](uint64_t p) { return p == Surface(2.f); }));
 }
 
@@ -164,7 +166,7 @@ TEST(CameraGuide, ClipsFacesAndRaysAcrossTheNearPlaneAndImageEdge)
     guide.SetDistortion(Equidistant{});
     const cv::Affine3d camera(cv::Matx33d::eye(), center);
     Pixels pixels(SIZE.area());
-    guide.Draw(SIZE, camera, VIEW, pixels, {48, 179, 255});
+    guide.Draw(SIZE, camera * IN_ROOM.inv(), IN_ROOM, VIEW, pixels, {48, 179, 255});
     return pixels;
   };
   for (const auto& center : {V(.22, 0, -.10), V(.86, 0, 1.)})
@@ -175,6 +177,102 @@ TEST(CameraGuide, ClipsFacesAndRaysAcrossTheNearPlaneAndImageEdge)
   }
   for (const auto& center : {V(0, 0, -1.), V(4, 0, 1.)})
     EXPECT_EQ(draw(center), Pixels(SIZE.area()));
+}
+
+TEST(CameraGuide, CutsAtW0BeforeOrbitProjectionAndNearClipping)
+{
+  CameraGuide guide(SIZE, VIEW.k);
+  guide.SetDistortion(Equidistant{});
+  // Looking along W0, all points in the room project below the principal
+  // row. Rotate the eye about its axis to put W0 on the principal column.
+  for (double roll : {0., CV_PI / 2})
+    for (double distance : {.08, 1.5})
+    {
+      const cv::Affine3d view(V(0, 0, roll), V(0, 0, distance));
+      auto draw = [&](double y, double pitch)
+      {
+        Pixels pixels(SIZE.area());
+        const cv::Affine3d emitter(V(pitch, 0, 0), V(0, y, 0));
+        guide.Draw(SIZE, view, emitter, VIEW, pixels, {48, 179, 255});
+        return pixels;
+      };
+      // Entire volume behind W0, then touching it at just the apex
+      EXPECT_EQ(draw(-.02, CV_PI / 2), Pixels(SIZE.area()));
+      EXPECT_EQ(draw(0., CV_PI / 2), Pixels(SIZE.area()));
+      // Partial cuts through a curved cap, including a source on W0
+      for (double h : {0., .09})
+      {
+        const auto pixels = draw(h, .26);
+        int tinted = 0, bright = 0, leaks = 0;
+        for (int y = 0; y < SIZE.height; ++y)
+          for (int x = 0; x < SIZE.width; ++x)
+          {
+            const auto pixel = pixels[y * SIZE.width + x];
+            if (!pixel)
+              continue;
+            // Allow one pixel for antialiasing of the cut contour
+            leaks += roll == 0 ? y < 179 : x > 321;
+            tinted += Color(pixel)[2] == 17;
+            bright += Color(pixel)[2] > 75;
+          }
+        EXPECT_EQ(leaks, 0);
+        EXPECT_GT(tinted, 100);
+        EXPECT_GT(bright, 5);
+      }
+    }
+}
+
+TEST(CameraGuide, WallFootprintUsesTheOriginalRaysAndPreservesDepth)
+{
+  const CameraGuide guide(SIZE, VIEW.k);
+  const cv::Affine3d emitter(V(CV_PI / 2, 0, 0), V(0, .26, 0));
+  // Look through the clipped end from one metre behind W0. The original
+  // cap would be only 0.76 m from this eye. The cut is exactly 1 m away.
+  const auto view = cv::Affine3d(V(-CV_PI / 2, 0, 0), V(0, -1, 0)).inv();
+  CameraLayer layer;
+  layer.cameras.emplace_back(nullptr, emitter, &guide, V(48, 179, 255));
+  Pixels pixels(SIZE.area(), Surface(1.f / .95f));
+  layer.Draw(SIZE, view, VIEW, pixels);
+  EXPECT_TRUE(std::ranges::all_of(pixels, [](auto p) { return p == Surface(1.f / .95f); }));
+  // A surface just beyond W0 reveals the translucent end while hiding
+  // the apex. No internal mesh edges should be painted across this face.
+  std::ranges::fill(pixels, Surface(1.f / 1.01f));
+  layer.Draw(SIZE, view, VIEW, pixels);
+  EXPECT_EQ(Color(pixels[180 * SIZE.width + 320]), V(6, 14, 18));
+  EXPECT_EQ(pixels[180 * SIZE.width + 430], Surface(1.f / 1.01f));
+  for (const auto pixel : pixels)
+    ASSERT_EQ(pixel >> 24, Surface(1.f / 1.01f) >> 24);
+  // At Y = 0 the corner rays have travelled 260 mm along optical Z
+  for (int i : {0, CameraGuide::COLS - 1})
+    for (int j : {0, CameraGuide::ROWS - 1})
+    {
+      const auto hit = emitter * (guide.Point(i, j) * (.26 / .5));
+      EXPECT_NEAR(hit[1], 0., 1.e-12);
+      const cv::Point at = VIEW.Project(view * hit);
+      EXPECT_GT(Color(pixels[at.y * SIZE.width + at.x])[2], 70);
+    }
+}
+
+TEST(CameraGuide, RawStationGuideEndsAtTheSameWallOnLiveTiles)
+{
+  const Scene survey(SurveyPath());
+  const Lens lens{survey.stationK, PlumbBob(survey.stationD.ptr<double>())};
+  const auto guide = CameraGuide::Raw({640, 480}, lens);
+  ASSERT_TRUE(guide);
+  int behind = 0;
+  for (size_t i = 0; i < guide->RimSize(); ++i)
+    behind += (survey.station * guide->Rim(i))[1] < 0.;
+  ASSERT_GT(behind, 0);
+  ASSERT_LT(behind, 128);
+  CameraLayer layer;
+  layer.cameras.emplace_back(nullptr, survey.station, &*guide, V(255, 105, 190));
+  const cv::Affine3d view(cv::Matx33d::eye(), V(-.2, 0, 1.5));
+  cv::Mat frame = cv::Mat::zeros(SIZE, CV_8UC3);
+  HudDepth paint(SIZE);
+  layer.DrawLive(frame, {}, paint, view, VIEW);
+  EXPECT_EQ(cv::countNonZero(frame.rowRange(0, 179).reshape(1)), 0);
+  EXPECT_GT(cv::countNonZero(frame.rowRange(180, 360).reshape(1)), 1000);
+  EXPECT_GT(cv::norm(frame.row(180), cv::NORM_INF), 80.);
 }
 
 TEST(FalconModel, OpaqueSurfaceAndGuideRespectForegroundAndClipAtTheEye)

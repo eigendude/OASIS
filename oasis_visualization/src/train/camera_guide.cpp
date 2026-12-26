@@ -18,6 +18,22 @@ namespace
 {
 using V = cv::Vec3d;
 
+// Pixel coordinates remain homogeneous until both planes are clipped.
+// Signed distance to W0 is the physical T0 Y coordinate in metres.
+struct Vertex
+{
+  V pixel;
+  double y;
+};
+
+// Use the same endpoint order on both sides of a shared triangle edge
+V AtWall(const Vertex& a, const Vertex& b)
+{
+  const auto& inside = a.y >= 0 ? a : b;
+  const auto& outside = a.y >= 0 ? b : a;
+  return inside.pixel + (outside.pixel - inside.pixel) * (inside.y / (inside.y - outside.y));
+}
+
 // The transparent viewing volume changes the tint only. Leave existing
 // occluder depths and the boxcar surface bit available to later passes.
 void Tint(uint64_t& pixel, double alpha, const V& color)
@@ -207,7 +223,8 @@ cv::Rect CameraGuide::Bounds(cv::Size size, const cv::Affine3d& camera, const Le
 }
 
 void CameraGuide::Draw(cv::Size size,
-                       const cv::Affine3d& camera,
+                       const cv::Affine3d& view,
+                       const cv::Affine3d& optical,
                        const Lens& lens,
                        std::span<uint64_t> pixels,
                        const V& bgr,
@@ -215,6 +232,7 @@ void CameraGuide::Draw(cv::Size size,
 {
   if (visibility <= 0.)
     return;
+  const auto camera = view * optical;
   const auto bounds = Bounds(size, camera, lens);
   if (bounds.empty())
     return;
@@ -222,23 +240,63 @@ void CameraGuide::Draw(cv::Size size,
   k(0, 2) -= bounds.x;
   k(1, 2) -= bounds.y;
   const auto rotation = k * camera.rotation();
-  const auto apex = k * camera.translation();
-  std::vector<cv::Vec3f> p(m_points.size());
+  const Vertex apex{k * camera.translation(), optical.translation()[1]};
+  const auto rotationInT0 = optical.rotation();
+  const V normal(rotationInT0(1, 0), rotationInT0(1, 1), rotationInT0(1, 2));
+  std::vector<Vertex> p(m_points.size());
   for (size_t i = 0; i < p.size(); ++i)
-    p[i] = rotation * m_points[i] + apex;
+    p[i] = {rotation * m_points[i] + apex.pixel, apex.y + normal.dot(m_points[i])};
 
-  // Only the nearest face tints a pixel, even at grazing angles
+  // A triangle can gain one vertex at W0 and another at the near plane.
+  // Accumulate all faces into one depth tile for a single tint per pixel.
   cv::Mat faces = cv::Mat::zeros(bounds.size(), CV_32F);
-  auto fill = [&](cv::Vec3f a, cv::Vec3f b, cv::Vec3f c)
+  auto fill = [&](std::span<const cv::Vec3f> polygon)
   {
-    const cv::Vec3f triangle[]{a, b, c};
-    cv::Vec3f projected[4];
-    const int count = ClipNear(triangle, projected);
+    if (polygon.size() < 3)
+      return;
+    cv::Vec3f projected[5];
+    const int count = ClipNear(polygon, projected);
     if (count >= 3)
       RasterFace(faces, projected, count);
   };
+  std::vector<std::array<cv::Vec3f, 2>> contour;
+  auto triangle = [&](const Vertex& a, const Vertex& b, const Vertex& c, bool cap)
+  {
+    if (a.y >= 0 && b.y >= 0 && c.y >= 0 && (!cap || apex.y >= 0))
+    {
+      const cv::Vec3f face[]{a.pixel, b.pixel, c.pixel};
+      fill(face);
+      return;
+    }
+    // Split the actual triangle at W0. Close the volume by tracing just
+    // the cap portion opposite the apex along its optical rays to W0.
+    // This preserves the original curvature up to the exact cut.
+    cv::Vec3f room[4], wall[4], cut[2];
+    int nr = 0, nw = 0, nc = 0;
+    const Vertex* last = &c;
+    for (const auto* v : {&a, &b, &c})
+    {
+      if ((last->y < 0) != (v->y < 0))
+      {
+        const auto hit = AtWall(*last, *v);
+        cut[nc++] = hit;
+        room[nr++] = hit;
+        if (cap)
+          wall[nw++] = hit;
+      }
+      if (v->y >= 0)
+        room[nr++] = v->pixel;
+      if (cap && ((v->y < 0) != (apex.y < 0)))
+        wall[nw++] = AtWall(apex, *v);
+      last = v;
+    }
+    fill({room, static_cast<size_t>(nr)});
+    fill({wall, static_cast<size_t>(nw)});
+    if (nc == 2)
+      contour.push_back({cut[0], cut[1]});
+  };
   for (const auto& f : m_faces)
-    fill(p[f[0]], p[f[1]], p[f[2]]);
+    triangle(p[f[0]], p[f[1]], p[f[2]], true);
 
   // Side faces and the cap share a single clockwise rim
   auto rim = [&](auto segment)
@@ -250,7 +308,7 @@ void CameraGuide::Draw(cv::Size size,
       last = i;
     }
   };
-  rim([&](auto a, auto b) { fill(a, b, apex); });
+  rim([&](const auto& a, const auto& b) { triangle(a, b, apex, false); });
   auto pixel = [&](int x, int y) -> uint64_t&
   { return pixels[(bounds.y + y) * size.width + bounds.x + x]; };
   // Low fill opacity keeps room detail legible through the volume
@@ -302,9 +360,17 @@ void CameraGuide::Draw(cv::Size size,
       }
     }
   };
+  auto stroke = [&](const Vertex& a, const Vertex& b, double opacity)
+  {
+    if (a.y < 0 && b.y < 0)
+      return;
+    edge(a.y < 0 ? AtWall(a, b) : a.pixel, b.y < 0 ? AtWall(a, b) : b.pixel, opacity);
+  };
   for (int i : m_corners)
-    edge(p[i], apex, .64);
-  rim([&](auto a, auto b) { edge(a, b, .92); });
+    stroke(p[i], apex, .64);
+  rim([&](const auto& a, const auto& b) { stroke(a, b, .92); });
+  for (const auto& segment : contour)
+    edge(segment[0], segment[1], .92);
 }
 
 } // namespace OASIS::TRAIN
