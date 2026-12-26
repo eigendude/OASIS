@@ -108,7 +108,12 @@ def lens_row(row: str, source: str, track: Track) -> str:
     # covariance alone uses print axes. The camera centre does not change.
     to_world: np.ndarray = from_archive("J1", track.from_survey)
     to_world[:3, 3] *= 0.001
-    optical: np.ndarray = rigid(values[14:30].reshape(4, 4)) @ np.linalg.inv(to_world)
+    # Legacy OpenCV inversions can leave a few ulps in the homogeneous
+    # row. Normalize only this padding before validating the rigid pose.
+    legacy: np.ndarray = values[14:30].reshape(4, 4)
+    if np.allclose(legacy[3], [0, 0, 0, 1], atol=1e-14, rtol=0):
+        legacy[3] = [0, 0, 0, 1]
+    optical: np.ndarray = rigid(legacy) @ np.linalg.inv(to_world)
     covariance: np.ndarray = values[30:].reshape(6, 6)
     if source == "v2-print":
         covariance = rotate_covariance(covariance, track.from_survey[:3, :3])
