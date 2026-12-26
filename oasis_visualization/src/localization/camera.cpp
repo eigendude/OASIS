@@ -18,6 +18,19 @@ namespace OASIS::LOCALIZATION
 {
 namespace
 {
+// Wall grid with 8 by 6 inner corners on 25 mm centres, Y up
+std::vector<cv::Point3d> StationCorners()
+{
+  std::vector<cv::Point3d> local;
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      local.emplace_back(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+  return local;
+}
+
+// Maximum corner residual in raw pixels after joint refinement
+constexpr double STATION_LIMIT = 2.;
+
 // A small fixed-axis rotation moves a displaced point by angle cross offset
 Cov Shift(cv::Vec3d p)
 {
@@ -168,6 +181,41 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
   return Fit(accepted, k, {}, r, t, tolerance);
 }
 
+std::optional<Estimate> StationGrid(std::span<const cv::Point2f> corners,
+                                    const cv::Matx33d& k,
+                                    const cv::Mat& distortion,
+                                    const Estimate& board)
+{
+  if (corners.size() != 8 * 6)
+    return {};
+  const auto local = StationCorners();
+  Print grid{board, {}, {}};
+  for (size_t i = 0; i < local.size(); ++i)
+  {
+    const auto& pixel = corners[i];
+    if (!(pixel.x >= 0 && pixel.x < 640 && pixel.y >= 0 && pixel.y < 480))
+      return {};
+    grid.xyz.emplace_back(board.pose * cv::Vec3d(local[i]));
+    grid.uv.emplace_back(pixel);
+  }
+  // The symmetric print can start at either end. The Station camera
+  // stays upright. Resolve the half turn before fitting the physical grid.
+  if (grid.uv[7].x < grid.uv[0].x)
+    std::reverse(grid.uv.begin(), grid.uv.end());
+  if (grid.uv[40].y <= grid.uv[0].y)
+    return {};
+
+  cv::Vec3d r, t;
+  if (!cv::solvePnP(local, grid.uv, k, distortion, r, t))
+    return {};
+  const auto camera = cv::Affine3d(r, t) * board.pose.inv();
+  auto result = Fit({grid}, k, distortion, camera.rvec(), camera.translation(), STATION_LIMIT);
+  // Only the printed face is visible
+  if (!result || (board.pose.inv() * result->pose).translation()[2] <= 0)
+    return {};
+  return result;
+}
+
 std::optional<Estimate> Station(const cv::Mat& gray,
                                 const cv::Matx33d& k,
                                 const cv::Mat& distortion,
@@ -176,23 +224,25 @@ std::optional<Estimate> Station(const cv::Mat& gray,
 {
   if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
     return {};
-  // The wall grid has 8 by 6 inner corners on 25 mm centres, Y up
-  std::vector<cv::Point3d> local;
-  for (int y = 0; y < 6; ++y)
-    for (int x = 0; x < 8; ++x)
-      local.emplace_back(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+  const auto local = StationCorners();
   std::vector<cv::Point2d> predicted;
   cv::projectPoints(local, opticalFromBoard.rvec(), opticalFromBoard.translation(), k, distortion,
                     predicted);
-  // Stay inside half a cell to keep the absolute grid index when the
-  // lower rows are hidden by the boxcar. The smallest cell spans 23 px.
+  // Keep off-image seed points out of cornerSubPix after a displacement
   std::vector<cv::Point2f> refined(predicted.begin(), predicted.end());
+  const cv::Rect2f bounds(0, 0, gray.cols, gray.rows);
+  for (auto& point : refined)
+    if (!bounds.contains(point))
+      point = {};
   cv::cornerSubPix(gray, refined, {6, 6}, {-1, -1},
                    {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 25, .01});
   Print grid{board, {}, {}};
   std::vector<int> ids;
   for (int i = 0; i < 48; ++i)
   {
+    // Stay inside half a nominal cell to preserve the absolute grid index
+    if (!bounds.contains(cv::Point2f(predicted[i])))
+      continue;
     const cv::Point c(refined[i]);
     if (cv::norm(cv::Point2d(refined[i]) - predicted[i]) > 8 ||
         !cv::Rect(6, 6, 628, 468).contains(c))
@@ -215,7 +265,6 @@ std::optional<Estimate> Station(const cv::Mat& gray,
   // Keep a half-pixel margin for the final joint refinement. Corners
   // along the boxcar roof can pass a looser initial gate and spoil it.
   constexpr double inlier = 1.5;
-  constexpr double limit = 2.;
   cv::Vec3d r, t;
   std::vector<int> inliers;
   if (ids.size() < 12 ||
@@ -233,11 +282,11 @@ std::optional<Estimate> Station(const cv::Mat& gray,
   auto box = cv::boundingRect(cells);
   if (cells.size() < 12 || box.width < 5 || box.height < 3)
     return {};
-  auto result = Fit({good}, k, distortion, r, t, limit);
+  auto result = Fit({good}, k, distortion, r, t, STATION_LIMIT);
   if (result)
   {
-    // Reject the alternative planar solution outside the fixed mount's
-    // 5 cm and ~9 degree neighbourhood
+    // Reject an alternative planar solution over 5 cm or about 9 degrees
+    // from the seed when we cannot see the entire print
     auto delta = (result->pose.inv() * board.pose) * opticalFromBoard.inv();
     if (cv::norm(delta.translation()) > .05 || cv::norm(delta.rvec()) > .16)
       return {};

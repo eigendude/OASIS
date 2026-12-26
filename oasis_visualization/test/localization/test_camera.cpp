@@ -60,6 +60,40 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
   EXPECT_LT(cv::norm(c->pose.translation()), 1e-5);
 }
 
+TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)
+{
+  const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
+  const auto board = s.world.inv() * s.station * s.stationFromBoard;
+  const auto moved =
+      cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * s.stationFromBoard;
+  std::vector<cv::Point3f> local;
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      local.emplace_back(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+  std::vector<cv::Point2f> pixels;
+  cv::projectPoints(local, moved.rvec(), moved.translation(), s.stationK, s.stationD, pixels);
+
+  auto solve = [&](const Cov& cov)
+  { return StationGrid(pixels, s.stationK, s.stationD, {board, cov}); };
+  const auto camera = solve(Cov::zeros());
+  ASSERT_TRUE(camera);
+  EXPECT_LT(cv::norm((camera->pose.inv() * board).matrix - moved.matrix), 1e-5);
+  EXPECT_GT(camera->covariance(0, 0), 0.);
+  std::reverse(pixels.begin(), pixels.end());
+  Cov shared = Cov::zeros();
+  shared(0, 0) = .0001;
+  const auto reverse = solve(shared);
+  ASSERT_TRUE(reverse);
+  EXPECT_LT(cv::norm(camera->pose.matrix - reverse->pose.matrix), 1e-8);
+  EXPECT_NEAR(reverse->covariance(0, 0) - camera->covariance(0, 0), shared(0, 0), 1e-9);
+  pixels.front().x += 10;
+  EXPECT_FALSE(solve(shared));
+  pixels.front().x = NAN;
+  EXPECT_FALSE(solve(shared));
+  pixels.pop_back();
+  EXPECT_FALSE(solve(shared));
+}
+
 TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
@@ -67,6 +101,8 @@ TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
   const Estimate reference{board, Cov::eye() * .0001};
   cv::Mat image(480, 640, CV_8U, cv::Scalar(90));
   EXPECT_FALSE(Station(image, s.stationK, s.stationD, reference, s.stationFromBoard));
+  const auto moved =
+      cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * s.stationFromBoard;
   // Draw only the first four of seven rows, leaving three inner rows
   for (int y = 0; y < 4; ++y)
     for (int x = 0; x < 9; ++x)
@@ -75,14 +111,13 @@ TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
       for (const auto& corner : std::vector<cv::Point>{{0, 0}, {1, 0}, {1, 1}, {0, 1}})
         xyz.emplace_back(.025 * (x + corner.x - 4.5), .025 * (3.5 - y - corner.y), 0);
       std::vector<cv::Point2d> projected;
-      cv::projectPoints(xyz, s.stationFromBoard.rvec(), s.stationFromBoard.translation(),
-                        s.stationK, s.stationD, projected);
+      cv::projectPoints(xyz, moved.rvec(), moved.translation(), s.stationK, s.stationD, projected);
       std::vector<cv::Point> cell(projected.begin(), projected.end());
       cv::fillConvexPoly(image, cell, cv::Scalar((x + y) % 2 ? 200 : 20));
     }
-  auto found = Station(image, s.stationK, s.stationD, reference, s.stationFromBoard);
+  auto found = Station(image, s.stationK, s.stationD, reference, moved);
   ASSERT_TRUE(found);
-  EXPECT_LT(cv::norm(found->pose.translation() - (s.world.inv() * s.station).translation()), .02);
+  EXPECT_LT(cv::norm(found->pose.translation() - (board * moved.inv()).translation()), .02);
 }
 
 TEST(WorldCamera, TwistUsesExposureTimesAndResetsAcrossDropouts)

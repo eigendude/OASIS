@@ -10,6 +10,7 @@
 
 #include <deque>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <opencv2/core/affine.hpp>
@@ -42,7 +43,14 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
                              const cv::Matx33d& k,
                              double tolerance);
 
-// Register a partial Station grid near its independently surveyed mount
+// Full 8 by 6 detection, row-major in either OpenCV orientation. The
+// surveyed board supplies J1 coordinates, never a camera position prior.
+std::optional<Estimate> StationGrid(std::span<const cv::Point2f> corners,
+                                    const cv::Matx33d& k,
+                                    const cv::Mat& distortion,
+                                    const Estimate& board);
+
+// Register visible corners near a predicted optical-from-board transform
 std::optional<Estimate> Station(const cv::Mat& gray,
                                 const cv::Matx33d& k,
                                 const cv::Mat& distortion,

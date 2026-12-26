@@ -157,10 +157,21 @@ alignment of the rail survey. Falcon uses the full rectified HD detections.
 Both require at least two complete, consistent prints. Station uses the local
 distorted 640 × 480 BGR stream and the 25 mm wall grid. The board placement
 uses Station's direct rail calibration with a covariance allowance for its
-difference from the room survey. The fixed-mount search checks the colour
-phase and requires at least 12 corners spanning five columns and three rows.
-A moved mount outside the local search needs recalibration. The existing
-full-board visibility signal and train control rules are unchanged.
+difference from the room survey.
+
+Station pairs each raw exposure with its `checkerboard_detection` by exact
+stamp and optical frame. A complete detection locates the upright camera
+from the 48 distorted corner coordinates, even after a jump of several
+squares. The solver resolves reversed corner order and checks the visible
+face and a maximum reprojection error of 2 pixels. The print stays fixed
+in J1. Moving the print relative to the track requires updating the map.
+
+On a valid full-board miss, the previous fit seeds a search in the current
+pixels. Before acquisition the seed comes from the direct survey. This
+local search checks the colour phase and requires at least 12 corners
+spanning five columns and three rows. A large jump during occlusion can
+require another full detection. Neither a seed alone nor a rejected fit
+publishes a pose. Full-board visibility and train control are unchanged.
 
 Desk joins native `hd/apriltags` and `hd/camera_info` in
 `desk_camera_optical_frame` by exact stamp. It undistorts the corners with

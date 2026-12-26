@@ -8,6 +8,7 @@
 
 #include "localization/tilt.hpp"
 #include "ros/landmarks.hpp"
+#include "ros/station_grid.hpp"
 #include "train/tv.hpp"
 
 #include <array>
@@ -42,6 +43,7 @@ using OASIS::TRAIN::Transform;
 using Detections = apriltag_msgs::msg::AprilTagDetectionArray;
 using Info = sensor_msgs::msg::CameraInfo;
 using Image = sensor_msgs::msg::Image;
+using Grid = oasis_msgs::msg::CheckerboardDetection;
 using Gravity = geometry_msgs::msg::AccelWithCovarianceStamped;
 using Imu = sensor_msgs::msg::Imu;
 using Depression = oasis_msgs::msg::CameraTilt;
@@ -70,8 +72,12 @@ public:
       m_boardSub =
           create_subscription<Stamped>("/oasis/world/checkerboard", MapQuality(),
                                        [this](Stamped::ConstSharedPtr msg) { m_board = msg; });
-      m_frames = create_subscription<Image>(prefix + "sd/image_raw", rclcpp::SensorDataQoS(),
-                                            [this](Image::ConstSharedPtr msg) { Frame(*msg); });
+      m_frames.subscribe(this, prefix + "sd/image_raw", rclcpp::SensorDataQoS());
+      m_grids.subscribe(this, prefix + "checkerboard_detection", rclcpp::SensorDataQoS());
+      m_stationPair.emplace(5, m_frames, m_grids);
+      m_stationPair->registerCallback(
+          [this](const Image::ConstSharedPtr& image, const Grid::ConstSharedPtr& grid)
+          { Frame(*image, *grid); });
     }
     else
     {
@@ -253,19 +259,31 @@ private:
     }
   }
 
-  void Frame(const Image& msg)
+  void Frame(const Image& msg, const Grid& grid)
   {
-    if (!m_board || msg.header.frame_id != "camera" || msg.width != 640 || msg.height != 480 ||
-        msg.encoding != "bgr8" || msg.step < 3 * msg.width ||
+    if (!m_board || msg.header != grid.header || !StationDetection(grid) || msg.width != 640 ||
+        msg.height != 480 || msg.encoding != "bgr8" || msg.step < 3 * msg.width ||
         msg.data.size() < size_t(msg.step) * msg.height || !Ready(msg.header, m_board->header))
       return;
     try
     {
-      cv::Mat bgr(msg.height, msg.width, CV_8UC3, const_cast<uint8_t*>(msg.data.data()), msg.step);
-      cv::Mat gray;
-      cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
-      Publish(msg.header, Station(gray, m_scene.stationK, m_scene.stationD,
-                                  Independent(m_board->pose), m_scene.stationFromBoard));
+      const auto board = Independent(m_board->pose);
+      std::optional<Estimate> camera;
+      if (grid.found)
+        camera = StationGrid(StationPixels(grid), m_scene.stationK, m_scene.stationD, board);
+      else
+      {
+        // The car can cover the lower rows. Use the last fit only to
+        // seed a new search in these pixels, never as a measurement.
+        cv::Mat bgr(msg.height, msg.width, CV_8UC3, const_cast<uint8_t*>(msg.data.data()),
+                    msg.step);
+        cv::Mat gray;
+        cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+        camera = Station(gray, m_scene.stationK, m_scene.stationD, board, m_stationSeed);
+      }
+      if (camera)
+        m_stationSeed = camera->pose.inv() * board.pose;
+      Publish(msg.header, camera);
     }
     catch (const cv::Exception& e)
     {
@@ -329,7 +347,10 @@ private:
   Map::ConstSharedPtr m_map;
   rclcpp::Subscription<Map>::SharedPtr m_mapSub;
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
-  rclcpp::Subscription<Image>::SharedPtr m_frames;
+  cv::Affine3d m_stationSeed{m_scene.stationFromBoard};
+  message_filters::Subscriber<Image> m_frames;
+  message_filters::Subscriber<Grid> m_grids;
+  std::optional<message_filters::TimeSynchronizer<Image, Grid>> m_stationPair;
   rclcpp::Subscription<Detections>::SharedPtr m_quads;
   rclcpp::Publisher<Stamped>::SharedPtr m_pose;
   rclcpp::Publisher<Twist>::SharedPtr m_twist, m_body;

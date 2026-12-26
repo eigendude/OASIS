@@ -9,6 +9,7 @@
 #include "apriltag/tag_overlay.hpp"
 #include "pose/pose_overlay.hpp"
 #include "ros/landmarks.hpp"
+#include "ros/station_grid.hpp"
 #include "train/overlay.hpp"
 #include "train/registration.hpp"
 
@@ -33,7 +34,6 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <image_transport/image_transport.hpp>
 #include <oasis_msgs/msg/camera_tilt.hpp>
-#include <oasis_msgs/msg/checkerboard_detection.hpp>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
 #include <opencv2/imgproc.hpp>
@@ -102,6 +102,18 @@ protected:
                       : m_hallway ? View::Hallway
                                   : View::Falcon);
       m_query = create_client<Query>("/oasis/scene_at");
+      if (m_station)
+        m_gridMap = create_subscription<Camera>(
+            "/oasis/world/checkerboard", OASIS::LOCALIZATION::MapQuality(),
+            [this](const Camera& map)
+            {
+              std::lock_guard lock(m_mutex);
+              m_boardInJ1 = map.header.frame_id == "J1"
+                                ? OASIS::LOCALIZATION::ReadPose(map.pose.pose)
+                                : std::nullopt;
+              // Never project a buffered fix against a replacement landmark
+              m_cameras.clear();
+            });
       if (m_hallway)
       {
         declare_parameter<bool>("follow_boxcar", true);
@@ -301,9 +313,11 @@ private:
                 m_ranges.pop_back();
             });
       }
-      if (m_deskView || m_hallway)
+      if (m_deskView || m_hallway || m_station)
       {
-        const auto topic = m_hallway ? "/oasis/hallway/optical_pose" : "/oasis/desk/pose";
+        const auto topic = m_hallway   ? "/oasis/hallway/optical_pose"
+                           : m_station ? "/oasis/station/pose"
+                                       : "/oasis/desk/pose";
         m_camera =
             create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),
                                         [this](Camera::ConstSharedPtr pose)
@@ -535,7 +549,7 @@ private:
         lens.k(1, 1) < 100 || lens.k(2, 2) != 1)
       return;
     // Both the movable camera and the boxcar are localized in J1
-    m_scene->DrawDesk(pixels, camera->inv(), lens, SampleScene(header).get());
+    m_scene->DrawTrack(pixels, camera->inv(), lens, SampleScene(header).get());
   }
 
   void RenderFrames()
@@ -548,6 +562,7 @@ private:
       Camera::ConstSharedPtr camera;
       Info::ConstSharedPtr info;
       Board::ConstSharedPtr board;
+      std::optional<cv::Affine3d> boardInJ1;
       Image::ConstSharedPtr depth, color;
       std::optional<double> downward;
       std::optional<OASIS::LOCALIZATION::DeskPoses> desks;
@@ -582,11 +597,14 @@ private:
         overlay = Closest(m_overlays, image->header, m_maxAge);
         // Falcon can verify a projection with a late observation, but
         // never use a future detection or skip over an explicit miss.
-        if (m_deskView)
+        if (m_deskView || m_station)
         {
-          // A height change invalidates even the preceding frame's pose
-          tags = Closest(m_detections, image->header, 0ms, 0ms);
-          info = Closest(m_calibrations, image->header, 0ms, 0ms);
+          // Either camera can move between consecutive exposures
+          if (m_deskView)
+          {
+            tags = Closest(m_detections, image->header, 0ms, 0ms);
+            info = Closest(m_calibrations, image->header, 0ms, 0ms);
+          }
           auto j1 = image->header;
           j1.frame_id = "J1";
           camera = Closest(m_cameras, j1, 0ms, 0ms);
@@ -595,7 +613,10 @@ private:
           tags = m_falcon ? Closest(m_detections, image->header, OASIS::TRAIN::FALCON_TAG_AGE, 0ms)
                           : Closest(m_detections, image->header, MAX_TAG_AGE);
         if (m_station)
-          board = Closest(m_boards, image->header, 0ms);
+        {
+          board = Closest(m_boards, image->header, 0ms, 0ms);
+          boardInJ1 = m_boardInJ1;
+        }
         else
         {
           // Hallway depth can arrive well before the corresponding Station
@@ -660,7 +681,18 @@ private:
           drawPeople();
         if (m_deskView)
           DrawDesk(pixels, image->header, camera, info);
-        if (m_scene && !m_deskView)
+        else if (m_station)
+        {
+          if (image->header.frame_id == "camera" && boardInJ1 && camera &&
+              OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
+          {
+            if (const auto pose = OASIS::LOCALIZATION::ReadPose(camera->pose.pose))
+              m_scene->DrawStation(
+                  pixels, pose->inv(), *boardInJ1, SampleScene(image->header).get(),
+                  board ? OASIS::LOCALIZATION::StationPixels(*board) : std::vector<cv::Point2f>{});
+          }
+        }
+        else if (m_scene)
         {
           if (mappedTags)
             m_scene->SetHallwayTags(*mappedTags);
@@ -671,12 +703,8 @@ private:
           if (m_falcon && !scene && tags && tags->header.stamp != image->header.stamp)
             tags.reset();
           std::vector<cv::Point2f> points;
-          if (board && (!m_station || board->header.stamp == image->header.stamp) && board->valid &&
-              board->found && board->image_width == 640 && board->image_height == 480 &&
-              board->pattern_width == 8 && board->pattern_height == 6 &&
-              board->corners_xy.size() == 96)
-            for (size_t i = 0; i < board->corners_xy.size(); i += 2)
-              points.emplace_back(board->corners_xy[i], board->corners_xy[i + 1]);
+          if (board)
+            points = OASIS::LOCALIZATION::StationPixels(*board);
           cv::Mat bgr;
           if (color)
           {
@@ -729,7 +757,7 @@ private:
                                              : std::span<const OASIS::POSE::Person>{},
                         display, downward, focus);
         }
-        else if (tags)
+        if (tags && (!m_scene || m_deskView))
         {
           for (const auto& tag : tags->detections)
           {
@@ -781,6 +809,8 @@ private:
   std::deque<Image::ConstSharedPtr> m_colors;
   rclcpp::Subscription<Tilt>::SharedPtr m_tilt;
   std::deque<Tilt::ConstSharedPtr> m_tilts;
+  rclcpp::Subscription<Camera>::SharedPtr m_gridMap;
+  std::optional<cv::Affine3d> m_boardInJ1;
   rclcpp::Subscription<Board>::SharedPtr m_board;
   std::deque<Board::ConstSharedPtr> m_boards;
   const bool m_includeTags;
