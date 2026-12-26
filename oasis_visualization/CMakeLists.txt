@@ -47,7 +47,8 @@ find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
 add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/metric.cpp src/train/mount.cpp src/train/falcon.cpp src/train/optical.cpp src/train/smoother.cpp src/train/registration.cpp
-  src/localization/camera.cpp src/localization/tilt.cpp src/localization/tag_fit.cpp)
+  src/localization/camera.cpp src/localization/tilt.cpp src/localization/tag_fit.cpp
+  src/localization/mount.cpp src/localization/region.cpp)
 set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(train_scene PUBLIC cxx_std_20)
 target_include_directories(train_scene PUBLIC src)
