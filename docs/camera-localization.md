@@ -185,6 +185,15 @@ a two-row indexing slip. The resulting seed must pass the same local
 fit on that exposure. Heavier occlusion may require another full detection.
 Full-board visibility and train control are unchanged.
 
+The optional `station_image_recovery` parameter on Station's world camera
+defaults to false. With recovery enabled, a correctly paired empty result
+can also trigger a new search of the raw image after the detector rejects
+an outer cell. The result stays invalid. No reported corners enter that
+fit. The wider search tries the inner lattice as an indexing seed before
+the upper rows, under the same one-second retry limit. The measured
+intersections must pass the local fit. This always produces partial pose
+support. It cannot supply a complete board or clearance to train control.
+
 Station keeps the independent per-exposure fit in `pose` and uses it
 for twist. The HUD and optical tracker share `mount_pose` at the same
 stamp. A partial view can fit the wall closely while small changes in

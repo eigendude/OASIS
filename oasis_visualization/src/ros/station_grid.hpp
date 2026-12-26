@@ -16,11 +16,24 @@
 namespace OASIS::LOCALIZATION
 {
 // Distorted Station pixels. A valid miss may still expose part of the grid.
+inline bool StationGridLayout(const oasis_msgs::msg::CheckerboardDetection& grid)
+{
+  return grid.header.frame_id == "camera" && grid.image_width == 640 && grid.image_height == 480 &&
+         grid.pattern_width == 8 && grid.pattern_height == 6 &&
+         grid.corners_xy.size() == (grid.found ? 96u : 0u);
+}
+
 inline bool StationDetection(const oasis_msgs::msg::CheckerboardDetection& grid)
 {
-  return grid.valid && grid.header.frame_id == "camera" && grid.image_width == 640 &&
-         grid.image_height == 480 && grid.pattern_width == 8 && grid.pattern_height == 6 &&
-         grid.corners_xy.size() == (grid.found ? 96u : 0u);
+  return grid.valid && StationGridLayout(grid);
+}
+
+// An invalid, empty result carries no pixels. Only the matching raw image
+// can provide independent optical evidence. Never reinterpret a detection
+// failure as a valid miss or a clearance observation.
+inline bool StationImageSearch(const oasis_msgs::msg::CheckerboardDetection& grid)
+{
+  return !grid.found && StationGridLayout(grid);
 }
 
 inline std::vector<cv::Point2f> StationPixels(const oasis_msgs::msg::CheckerboardDetection& grid)
