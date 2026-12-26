@@ -60,7 +60,7 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def retire(path: Path, identifier: str) -> None:
+def retire(path: Path, identifier: str) -> bool:
     """Concurrent attaches can retire only the inode they verified."""
     try:
         with path.open() as file:
@@ -71,8 +71,10 @@ def retire(path: Path, identifier: str) -> None:
             ):
                 path.unlink()
                 sync_directory(path)
+                return True
     except FileNotFoundError:
         pass
+    return False
 
 
 def coordinate(action: str, identifier: str) -> None:
@@ -96,7 +98,7 @@ def coordinate(action: str, identifier: str) -> None:
     )
 
 
-def finish_request(path: Path, identifier: str) -> None:
+def finish_request(path: Path, identifier: str) -> bool:
     """Resolve only a matching closed ticket. Never resubmit a drive."""
     # Two short delays allow transient maintenance lock contention to pass.
     # Station rechecks the ticket and idle zero on each closure request.
@@ -106,9 +108,9 @@ def finish_request(path: Path, identifier: str) -> None:
         try:
             pending = json.loads(path.read_bytes())
         except FileNotFoundError:
-            return
+            return False
         if pending["key"] != identifier:
-            return
+            return False
         if pending["args"][0] == "drive":
             try:
                 coordinate("close", identifier)
@@ -125,8 +127,39 @@ def finish_request(path: Path, identifier: str) -> None:
                     file=sys.stderr,
                 )
                 raise SystemExit(conflict.returncode) from None
-        retire(path, identifier)
-        return
+        return retire(path, identifier)
+    return False
+
+
+def drive_status(live: dict[str, Any]) -> str:
+    """Show measured progress and lost diagnostics from this reply alone."""
+    count: int = live.get("lap_count") or 0
+    intervals: list[dict[str, Any]] = live.get("laps") or []
+    volts: float | None = live.get("volts")
+    parts: list[str] = [
+        live.get("leg") or live["phase"],
+        f"PWM {live.get('programmed')}",
+        f"{volts:.3f} V" if volts is not None else "unknown V",
+        f"{count} lap{'s' if count != 1 else ''}",
+    ]
+    if live.get("elapsed_s") is not None:
+        parts.append(f"{live['elapsed_s']:.1f} s elapsed")
+    if intervals:
+        parts.append(f"last lap {intervals[-1]['duration_ns'] / 1e9:.3f} s")
+        if live.get("speed_m_s") is not None:
+            parts.append(f"{live['speed_m_s']:.3f} m/s lap average")
+    elif live.get("motion"):
+        parts.append("movement confirmed")
+    if live.get("camera_live") is False:
+        parts.append("camera unavailable")
+    if live.get("diagnostic_loss") or live.get("diagnostic_error"):
+        parts.append(f"journal degraded ({live.get('diagnostic_loss')} lost)")
+    diagnostics: dict[str, Any] = live.get("diagnostics") or {}
+    if diagnostics.get("dropped") or diagnostics.get("failed"):
+        parts.append(
+            f"display totals {diagnostics.get('dropped')} dropped, {diagnostics.get('failed')} failed"
+        )
+    return " · ".join(parts)
 
 
 def monitor(
@@ -150,29 +183,7 @@ def monitor(
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
             elif record.get("live"):
-                live: dict[str, Any] = record["live"]
-                intervals: list[dict[str, Any]] = live.get("laps") or []
-                latest: str = (
-                    f", last lap {intervals[-1]['duration_ns'] / 1e9:.3f} s"
-                    if intervals
-                    else ""
-                )
-                voltage: str = (
-                    f"{live['volts']:.3f}"
-                    if isinstance(live.get("volts"), (int, float))
-                    else "unknown"
-                )
-                movement: str = (
-                    " · movement confirmed"
-                    if live.get("motion")
-                    and live.get("leg") == "cruise"
-                    and not intervals
-                    else ""
-                )
-                print(
-                    f"{live.get('leg') or live['phase']} · PWM {live.get('programmed')} · {voltage} V · {live.get('lap_count', 0)} laps{latest}{movement}",
-                    flush=True,
-                )
+                print(drive_status(record["live"]), flush=True)
             elif record.get("monitor"):
                 print(record["monitor"], file=sys.stderr, flush=True)
             if record.get("resident") != identifier:
@@ -211,6 +222,12 @@ def monitor(
                     )
                     if record.get("notes"):
                         print("Cleanup", record["notes"], file=sys.stderr)
+                elif preview and not owner.get("protected"):
+                    reason: str = record.get("stopped") or owner.get("reason") or ""
+                    if reason:
+                        print(
+                            f"Station stopped · {reason}", file=sys.stderr, flush=True
+                        )
                 never: bool = (
                     record.get("launch") == "not_sent"
                     or record.get("outcome") == "refused"
@@ -285,7 +302,10 @@ def doctor() -> None:
     path: Path = Path.home() / ".local/state/oasis/train-console/outstanding.json"
     blocked: bool = os.path.lexists(path)
     if blocked:
-        print("Outstanding request", path.read_text())
+        try:
+            print("Outstanding request", path.read_text())
+        except (OSError, UnicodeError) as error:
+            print("Outstanding request unreadable", error)
     helper: Path = Path(__file__).resolve().parent / "train-tools/fleet.py"
     probe: subprocess.CompletedProcess[bytes] = subprocess.run(
         [sys.executable, "-IBS", str(helper), "--drive", "doctor", "0" * 32]
@@ -352,7 +372,88 @@ def doctor() -> None:
     raise SystemExit(int(blocked))
 
 
+def station_read(*args: str) -> dict[str, Any]:
+    remote = shlex.join(
+        [
+            ".local/bin/oasis-agent-run",
+            "--status",
+            "--emoji",
+            "🚉",
+            "--label",
+            "Station",
+            ".local/bin/train",
+            *args,
+        ]
+    )
+    result = json.loads(
+        subprocess.check_output(
+            [
+                "ssh",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "oasis-station",
+                remote,
+            ],
+            timeout=15,
+        )
+    )
+    if not isinstance(result, dict):
+        raise ValueError("Expected Station record")
+    return result
+
+
+def reconcile_drive(path: Path, requested_ns: int) -> None:
+    """Only a new explicit drive may follow an already completed stop or park."""
+    try:
+        saved = json.loads(path.read_bytes())
+        key = saved["key"]
+        if saved["args"][0] != "drive" or not isinstance(key, str) or not key:
+            raise ValueError("Prior request is not a drive")
+        last = station_read("last")
+        owner = last["owner"]
+        stopped = last.get("stopped") == owner["reason"] == "operator cancellation"
+        parked = (
+            owner["reason"] == "completed"
+            and not last.get("stopped")
+            and type(last.get("parked_mm")) in (int, float)
+        )
+        if not (
+            last["resident"] == key
+            and last["operation"].startswith("drive-")
+            and last["stage"] == "closed"
+            and last["outcome"] == last["operation_outcome"] == "completed"
+            and 0 < last["closed_ns"] < requested_ns
+            and last["booking"] == "archived"
+            and last["withdrawn"] is True
+            and owner["protected"] is False
+            and owner["estop"] is False
+            and not owner.get("journal_error")
+            and not last.get("failure")
+            and (stopped or parked)
+        ):
+            raise ValueError("No matching normal stop or park")
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        IndexError,
+        KeyError,
+        AttributeError,
+        subprocess.SubprocessError,
+    ):
+        raise SystemExit("Outstanding request. Use train.sh attach") from None
+    # The summary alone cannot release anything. The coordinator checks the
+    # ticket, booking, terminal scan, live idle zero and all participant claims.
+    if not finish_request(path, key):
+        raise SystemExit("Request changed during closure. Check train.sh doctor.")
+    print(f"Verified previous stop and released {key}.", file=sys.stderr, flush=True)
+
+
 def main() -> None:
+    requested_ns = time.time_ns()
     args: list[str] = sys.argv[1:]
     if args == ["doctor"]:
         doctor()
@@ -389,34 +490,11 @@ def main() -> None:
         pending: Path = (
             Path.home() / ".local/state/oasis/train-console/outstanding.json"
         )
-        if pending.exists():
-            raise SystemExit("Outstanding request. Use train.sh attach")
-        remote_preview: str = shlex.join(
-            [
-                ".local/bin/oasis-agent-run",
-                "--emoji",
-                "🚉",
-                "--label",
-                "Station",
-                ".local/bin/train",
-                "preview-drive",
-                *[x for x in args[1:] if x != "--attended"],
-            ]
-        )
+        if os.path.lexists(pending):
+            reconcile_drive(pending, requested_ns)
         try:
-            preview = json.loads(
-                subprocess.check_output(
-                    [
-                        "ssh",
-                        "-T",
-                        "-o",
-                        "BatchMode=yes",
-                        "-o",
-                        "ConnectTimeout=5",
-                        "oasis-station",
-                        remote_preview,
-                    ]
-                )
+            preview = station_read(
+                "preview-drive", *[x for x in args[1:] if x != "--attended"]
             )
         except (OSError, ValueError, subprocess.SubprocessError) as preview_error:
             raise SystemExit(
