@@ -316,3 +316,21 @@ def test_trial_departure(installation: Path, moving: bool) -> None:
             op.speed_progress.check({"optical": {}}, at + 750_000_000)
     else:
         assert op.terminal and "withdraw" in event and op.index == 1
+
+
+def test_first_partial_lap(installation: Path) -> None:
+    from oasis_control.train.departure import Progress
+    from oasis_control.train.regulation import CIRCUIT
+
+    op = Operation(route(installation))
+    op.speed_progress = Progress(CIRCUIT + 0.17, NOW)
+    op.enter = op.departed_ns = NOW - 5 * NS
+    leg: Row = {"kind": "cruise", "count": 1}
+    assert not op.passage(NOW, 60, NOW, leg, {})
+    assert not op.passage(NOW + 70_000_000, 20, NOW + 75_000_000, leg, {})
+    assert op.event["crossing"]["partial"] and not op.laps and not op.first_partial()
+    assert not op.passage(NOW + NS, 60, NOW + NS, leg, {})
+    with pytest.raises(ValueError, match="early"):
+        op.passage(NOW + NS + 70_000_000, 20, NOW + NS + 75_000_000, leg, {})
+    op.anchor = None
+    assert not op.first_partial()
