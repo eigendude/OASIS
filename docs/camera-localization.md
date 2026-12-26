@@ -203,7 +203,10 @@ uncertainty. The 2 px decision threshold is neither a standard deviation
 nor a bound on rail error.
 
 Desk joins native `hd/apriltags` and `hd/camera_info` in
-`desk_camera_optical_frame` by exact stamp. It undistorts the corners with
+`desk_camera_optical_frame` by exact stamp. Both metadata publishers on
+Precision must offer reliable delivery. The solver on MegaPegasus uses
+reliable readers with the same depth of ten as the exact join. There is
+no hold across missing pairs. It undistorts the corners with
 the 1080p five-coefficient plumb-bob calibration and fits the mapped prints
 on every frame. When corner RANSAC leaves only a minority or an even
 split of complete prints, a pair spanning at least 240 px can seed one

@@ -122,9 +122,13 @@ public:
                                           [this](Map::ConstSharedPtr msg) { m_map = msg; });
       if (m_desk)
       {
-        m_native.subscribe(this, prefix + "hd/apriltags", rclcpp::SensorDataQoS());
-        m_info.subscribe(this, prefix + "hd/camera_info", rclcpp::SensorDataQoS());
-        m_pair.emplace(10, m_native, m_info);
+        // Both small metadata streams cross the network from Precision.
+        // Match their reliable writers and the exact join's queue depth.
+        constexpr size_t depth = 10;
+        const auto metadata = rclcpp::QoS(depth).reliable();
+        m_native.subscribe(this, prefix + "hd/apriltags", metadata);
+        m_info.subscribe(this, prefix + "hd/camera_info", metadata);
+        m_pair.emplace(depth, m_native, m_info);
         m_pair->registerCallback(
             [this](const Detections::ConstSharedPtr& tags, const Info::ConstSharedPtr& info)
             {
