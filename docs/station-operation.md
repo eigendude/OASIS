@@ -367,6 +367,10 @@ owner result, the post-stop firmware snapshot, decoded PWM and taps
 against live idle zero and the booking. It persists this proof in
 `terminal.json` independently of `owner.jsonl`. An uncertain delivery,
 unverified withdrawal or failed durable closure requires review.
+The previous worker lease must still be valid at renewal intake, even
+when the new message itself is fresh. A reader can run ahead of its
+sibling, but a raw or filtered stream that passes an unmatched opposite
+stamp makes that scan impossible to complete. Reject it immediately.
 The independent Uno watchdog remains 250 ms. A stopped
 worker, an expired renewal or lost feedback withdraws traction. No callback
 or local clock generates a controller report. No automatic mode switch
@@ -390,9 +394,15 @@ cannot advance it. Exposure age remains available for diagnostics.
 
 Every valid rear fix and its conditional fit refer to the exposure.
 A clear view or occupied image without a direct rear provides no fix.
-Gaps discard partial crossings, motion history and brake fits. If a
-passage might have been missed, reacquire an anchor before timing
-another lap. During any outage the owner keeps enforcing electrical
+Loss of support discards motion history and brake fits. During ordinary
+cruise alone, a single registered, occupied image without a rear fix can
+separate two direct fixes on opposite sides of the plane. All three
+sequence numbers must be consecutive. The two direct exposures still
+span at most 200 ms and the full bracket and interpolation allowance
+determine the timing bounds. The journal records the intervening sequence
+as `occupied_without_fix`. That image contributes no position, time
+extension or progress. Clear, invalid, repeated or longer gaps discard
+a partial crossing. Reacquire an anchor if a passage could be missing. During any outage the owner keeps enforcing electrical
 source health, ownership, the controller and all deadlines. The worker
 continues time-based holds and waits for supported measurements for
 departure, crossing and parking decisions. A pending park request stays
@@ -405,6 +415,12 @@ cause this deadline to expire. The next progress deadline runs from the earliest
 supported crossing time. Include both outer bracket uncertainties when
 testing minimum separation. Reject a delayed bracket if another passage
 could already have occurred. No missing lap can be inferred.
+
+The passive drive monitor reports elapsed time, measured voltage,
+programmed count, timing and lap-average speed from the latest owner
+reply. A missing view and losses in optional journal or display output
+appear separately. A fifteen-second display interval uses the existing
+status polls and grants no control authority.
 
 The owner checks for queued results again before sealing each resident
 decision batch. It appends them in order to the measurements and journal.
