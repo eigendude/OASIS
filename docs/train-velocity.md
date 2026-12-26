@@ -130,3 +130,24 @@ using local acceleration per count. A near-zero forward sensitivity can
 produce large gains. Check authority and saturation over the full route,
 including split grades, before adopting a schedule. Never infer an
 equipment limit or a validated calibration from motor count.
+
+### Experimental descent preview
+
+For offline comparison, construct `velocity.envelope.Preview` using the
+same four arguments as `Adapter` and the keyword arguments
+`visit_s=0.45, visits=3, margin_m_s=0.020`. This uses a separate, private
+controller instance. Each forecast tests the proposed input followed by
+the fastest allowed powered decrements. If the nominal prediction crosses
+the reference plus the margin, a bounded bisection searches for a lower
+first count. Outward trim freezes behind the limit. The approach may slow
+too early. An infeasible result still contains a bounded recommendation
+marked `preview exceeded`. Neither success nor failure establishes a speed
+bound. No passive model, reliable future change time or actuator permission
+can be inferred. Recheck peak and minimum speed over complete laps.
+
+The preview assumes locally monotone forward speed response over a dense
+integer count range. Quantization, changing track loads, supply sag and
+wheel contact can violate that approximation. A call adds at most ten
+short rollouts of eight samples per visit, for up to four visits. Measure
+timing on the intended equipment before considering integration. The
+installed adapter and its defaults are unaffected.

@@ -30,6 +30,7 @@ from oasis_control.train.velocity.adapter import Decision
 from oasis_control.train.velocity.control import MODES
 from oasis_control.train.velocity.control import Controller
 from oasis_control.train.velocity.control import Policy
+from oasis_control.train.velocity.envelope import Preview
 from oasis_control.train.velocity.epochs import Edge
 from oasis_control.train.velocity.epochs import rail_mean
 from oasis_control.train.velocity.epochs import timeline
@@ -262,3 +263,30 @@ def test_resolved_consist() -> None:
         )
         c: Controller = Controller("mpc", plant, replace(P, kp=kp, ki=ki))
         assert c.update(f, 86, lambda t, s: 0.5).pwm in P.actions
+
+
+def test_preview() -> None:
+    falling: Plant = replace(
+        PLANT, road=Road(2, (Section(0, 0, 0), Section(-0.045, 0, 0)))
+    )
+    f: Forecast = Forecast(F, State(0.79, 0.5), 0.05, F.covariance, 100_000_000)
+    baseline: Adapter = Adapter(Controller("force", falling, P), 0.25, 0.12, 7)
+    a: Preview = Preview(
+        Controller("force", falling, P),
+        0.25,
+        0.12,
+        7,
+        visit_s=0.45,
+        visits=3,
+        margin_m_s=0.02,
+    )
+    assert not a.update(None, 86, 0.5).valid
+    first: Decision = baseline.update(f, 86, 0.5)
+    capped: Decision = a.update(f, 86, 0.5)
+    assert first.pwm and capped.pwm and 79 <= capped.pwm < first.pwm
+    assert capped.saturated and capped.replay[0] == 0
+    assert capped.reason == "preview exceeded"
+    a.reset()
+    assert a.update(f, 86, 0.5) == capped
+    with pytest.raises(ValueError):
+        Preview(a.controller, 0.25, 0.12, 7, visit_s=0.45, visits=5, margin_m_s=0.02)
