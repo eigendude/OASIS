@@ -455,7 +455,8 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   boards->publish(map);
   m_executor.spin_all(1s);
 
-  auto frame = [&](unsigned ms, const cv::Affine3d& fromBoard, int offset)
+  auto frame = [&](unsigned ms, const cv::Affine3d& fromBoard, int offset,
+                   std::chrono::milliseconds lag = 0ms)
   {
     auto image = MakeFrame(ms);
     image->header.frame_id = "camera";
@@ -487,8 +488,15 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
       extra->publish(future);
     }
     m_rendered.reset();
-    grids->publish(grid);
+    if (lag == 0ms)
+      grids->publish(grid);
     m_images->publish(std::move(image));
+    if (lag > 0ms)
+    {
+      m_executor.spin_all(1s);
+      std::this_thread::sleep_for(lag);
+      grids->publish(grid);
+    }
     ASSERT_TRUE(SpinUntil([&] { return m_rendered != nullptr; }));
     EXPECT_EQ(m_rendered->header, header);
   };
@@ -501,6 +509,11 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   };
   ASSERT_NO_FATAL_FAILURE(frame(100, survey.stationFromBoard, 0));
   EXPECT_TRUE(changed(survey.stationFromBoard));
+  // The native corner ring and the original image edge need no Full metadata
+  const cv::Point mark = project(survey.stationFromBoard, -.0875, .0625);
+  const auto index = (mark.y - 9) * m_rendered->step + 3 * mark.x;
+  EXPECT_EQ(m_rendered->data.at(index + 2), 255);
+  EXPECT_EQ(m_rendered->data.front(), 23);
   const auto first = m_rendered;
   ASSERT_TRUE(SpinUntil([&] { return raw && raw->header.stamp == first->header.stamp; }));
   const auto original = raw->pose.pose;
@@ -515,10 +528,17 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   EXPECT_FALSE(changed(survey.stationFromBoard));
   EXPECT_FALSE(std::equal(first->data.begin() + 350 * first->step, first->data.end(),
                           m_rendered->data.begin() + 350 * m_rendered->step));
+  // A delayed grid must restore the original outline and rails on its
+  // own exposure, even after the normal 67 ms draw time.
+  ASSERT_NO_FATAL_FAILURE(frame(301, survey.stationFromBoard, 0, 85ms));
+  EXPECT_TRUE(changed(survey.stationFromBoard));
+  EXPECT_TRUE(m_rendered->data == first->data);
   // Neither the last fit nor a pose one nanosecond ahead may be drawn
-  ASSERT_NO_FATAL_FAILURE(frame(301, shifted, 1));
+  ASSERT_NO_FATAL_FAILURE(frame(368, shifted, 1));
   EXPECT_TRUE(std::all_of(m_rendered->data.begin(), m_rendered->data.end(),
                           [](auto pixel) { return pixel == 23; }));
+  ASSERT_NO_FATAL_FAILURE(frame(435, shifted, 0));
+  EXPECT_TRUE(changed(shifted));
 }
 
 class DeskRendererTest : public ImageAnnotatorTest
@@ -562,7 +582,7 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
                cars->get_subscription_count();
       }));
 
-  auto render = [&](unsigned ms, bool print, int offset, bool calibrated)
+  auto render = [&](unsigned ms, bool print, int offset, bool calibrated, double radial = 0.)
   {
     auto image = MakeFrame(ms);
     image->header.frame_id = "desk_camera_optical_frame";
@@ -589,7 +609,7 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
     k.width = image->width;
     k.height = image->height;
     k.distortion_model = "plumb_bob";
-    k.d.resize(5);
+    k.d = {radial, 0., 0., 0., 0.};
     if (calibrated)
       k.k = {1360, 0, 960, 0, 1360, 540, 0, 0, 1};
     info->publish(k);
@@ -665,6 +685,24 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
   send(750);
   ASSERT_NO_FATAL_FAILURE(render(750, false, 0, true));
   EXPECT_EQ(m_rendered->data, rails->data);
+
+  // Even with distortion, the detector and pose model report native pixels.
+  // Only the projected rails and car depend on the lens and camera pose.
+  late = false;
+  Pose(800, "desk_camera_optical_frame");
+  ASSERT_NO_FATAL_FAILURE(render(800, true, 1, true, -.1));
+  auto pixel = [&](int x, int y)
+  {
+    const auto index = m_rendered->step * y + 3 * x;
+    return cv::Vec3b(m_rendered->data.data() + index);
+  };
+  EXPECT_EQ(pixel(1919, 1079), cv::Vec3b::all(23));
+  EXPECT_EQ(pixel(480, 540), cv::Vec3b(0, 138, 255));
+  // The stroke sits outside the measured edge to preserve the black frame
+  EXPECT_EQ(pixel(98, 140), cv::Vec3b(208, 224, 64));
+  EXPECT_NE(pixel(140, 140), cv::Vec3b::all(23));
+  ASSERT_NO_FATAL_FAILURE(render(999, false, 1, true));
+  EXPECT_EQ(changed(), 0);
 }
 
 TEST_F(ImageAnnotatorTest, DrawsAlignedTagsAndPoseAndClearsHistory)

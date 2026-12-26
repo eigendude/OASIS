@@ -59,6 +59,9 @@ constexpr size_t MAX_BUFFERED_IMAGES = 10;
 constexpr size_t OVERLAY_HISTORY = 16;
 // Half of one 15 Hz color interval, for matching independent depth and RGB
 constexpr auto MAX_COLOR_LEAD = 34ms;
+// Allow a late Station fit half a 15 Hz frame, leaving the other half
+// for drawing before the next exposure is due.
+constexpr auto STATION_FIT_GRACE = 34ms;
 // Allow two missed 15 Hz color samples before dropping a tag outline
 constexpr auto MAX_TAG_AGE = 150ms;
 // Same as OpticalInput for fixed Kinect depth. Allow one lost 15 Hz
@@ -512,6 +515,8 @@ private:
                                           m_cameras.push_front(std::move(pose));
                                           if (m_cameras.size() > OVERLAY_HISTORY)
                                             m_cameras.pop_back();
+                                          if (m_station)
+                                            m_ready.notify_one();
                                         });
       }
       if (m_deskView)
@@ -791,10 +796,12 @@ private:
                 const Tags::ConstSharedPtr& tags,
                 std::span<const cv::Affine3d> desks)
   {
-    if (!info || header.frame_id != "desk_camera_optical_frame" || pixels.cols != 1920 ||
-        pixels.rows != 1080 || info->width != 1920 || info->height != 1080 ||
-        info->distortion_model != "plumb_bob" || info->d.size() != 5)
+    if (!info || info->header != header || pixels.size() != cv::Size(1920, 1080))
       return;
+    const auto calibration = OASIS::TRAIN::ReadDeskLens(*info);
+    if (!calibration || calibration->k(0, 0) < 100 || calibration->k(1, 1) < 100)
+      return;
+    const auto& lens = *calibration;
     std::optional<cv::Affine3d> optical;
     if (pose)
     {
@@ -803,10 +810,6 @@ private:
         return;
       optical = camera->inv();
     }
-    const OASIS::TRAIN::Lens lens{cv::Matx33d(info->k.data()), cv::Vec<double, 5>(info->d.data())};
-    if (!cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) < 100 ||
-        lens.k(1, 1) < 100 || lens.k(2, 2) != 1)
-      return;
     const auto& survey = m_scene->Survey();
     OASIS::TRAIN::Corners corners;
     if (tags)
@@ -905,6 +908,21 @@ private:
           if (now < early || !DeskReady(m_imagesByDeadline.front().image->header))
           {
             m_ready.wait_until(lock, now < early ? early : due);
+            continue;
+          }
+        }
+        // Wait only for this exposure's mount. A late partial-board fit
+        // can still arrive before the next draw, even on a detector miss.
+        if (m_station && m_boardInT0 && now < due + STATION_FIT_GRACE)
+        {
+          const auto until = m_imagesByDeadline.size() > 1
+                                 ? std::min(due + STATION_FIT_GRACE, m_imagesByDeadline[1].due)
+                                 : due + STATION_FIT_GRACE;
+          auto world = m_imagesByDeadline.front().image->header;
+          world.frame_id = OASIS::TRAIN::BASE_FRAME;
+          if (now < until && !Closest(m_cameras, world, 0ms, 0ms))
+          {
+            m_ready.wait_until(lock, until);
             continue;
           }
         }

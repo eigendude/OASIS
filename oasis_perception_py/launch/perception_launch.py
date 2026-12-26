@@ -145,7 +145,7 @@ def add_gpu_pose(
 def add_train_renderer(
     nodes: list[ComposableNode], camera: str, hevc_options: str
 ) -> None:
-    """Encode the exposure-aligned HUD from the same grid as its tags."""
+    """Draw on the detection grid, native for Desk and Full for Falcon."""
     desk: bool = camera == "desk"
     remaps: list[tuple[str, str]] = (
         [("image", "image_raw")]
@@ -645,7 +645,9 @@ def generate_launch_description() -> LaunchDescription:
                         "train_image.enable_pub_plugins": ["image_transport/raw"],
                     }
                 ],
-                extra_arguments=[{"use_intra_process_comms": True}],
+                # Share the decoder's native frames with the other SD readers
+                # through DDS to avoid duplicate exposures.
+                extra_arguments=[{"use_intra_process_comms": False}],
             )
         )
 
