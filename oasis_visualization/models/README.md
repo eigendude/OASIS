@@ -50,6 +50,76 @@ Falcon blends 33% mesh and 67%
 rectified camera color once per covered pixel. The board, track, tags,
 car and pose strokes are drawn over the result.
 
+## Hallway Millennium Falcon
+
+[The runtime asset](falcon/falcon.yml.gz) is a reduced version of the closed
+LEGO Star Wars 75105 vehicle from the supplied Falcon-75105 kit. The GLB
+in the kit and the standalone download have the same SHA-256
+`20fd9e33e34d485589e88346d729730cbe8586d3ba9df5a57271d8b43e438640`.
+Blender's glTF exporter v4.3.47 wrote 263 shared meshes, 32 materials
+and 1,293 mesh instances for 1,290 elements. Expanding the hierarchy
+gives 1,131,503 triangles.
+
+Dahel and vean supplied the placement references. See the kit's
+[credits and individual LDraw attributions](falcon/Credits.txt),
+[parts agreement](falcon/CAreadme.txt), [CC BY 2.0](falcon/CAlicense.txt)
+and [CC BY 4.0](falcon/CAlicense4.txt). These notices accompany the
+installed mesh. The Three.js viewer is separate from the geometry.
+
+### Mount and orientation
+
+The GLB uses metres with +X to port, +Y up and +Z forward. Its gear plane
+is at Y = 0. The two mandible tips reach Z = 292.8 mm at X = ±32 mm.
+The hose runs across the rear near Z = −164 mm. Stock length, width and
+height measure 459.2, 316.8 and 127.415 mm. The HUD uses the original
+scale without fitting these dimensions.
+
+The X and Z midpoints of the dorsal turntable base (part 3680) and
+top (3679) agree with the nested upper quad laser pivot to within
+0.001 mm. The pivot lies just off the nominal origin. The stock
+optical center in model XYZ is approximately
+`(−0.000132393, 0.127414942, −0.000002023)` m. Only the Y coordinate
+comes from the global maximum, currently on the rectangular dish.
+A taller mast or dish changes the height even if the highest point
+is far from the centerline.
+
+[The converter](../src/train/convert_falcon.cpp) composes node transforms,
+including shared mesh instances, before measuring the physical bounds.
+Keep the `Pivot  |  07.02 Upper quad laser` node in replacement GLBs.
+A flattened export uses the documented origin beneath the turret for
+X and Z. Keep geometry for new hardware in the scene. Cameras, lights
+and empty nodes have no triangles. Prefix nonphysical nodes or meshes
+with `Debug`, `Helper`, `Studio` or `Nonphysical` to exclude them.
+
+### Rebuild the mesh
+
+Ordinary builds install the checked-in mesh. To convert an updated GLB,
+use the repository's OASIS environment with Assimp installed for this
+offline step (tested with 6.0.6). Run from the repository root with
+`glb` set to the input file's absolute path.
+
+```sh
+model="$PWD/oasis_visualization/models/falcon/falcon.yml.gz"
+source oasis_tooling/scripts/env_oasis.sh
+set +u
+source "$OASIS_DEPENDS_INSTALL_DIRECTORY/setup.bash"
+cd "$OASIS_DIRECTORY"
+colcon build --merge-install --packages-select oasis_visualization \
+  --cmake-args -DBUILD_TESTING=ON -DBUILD_FALCON_CONVERTER=ON
+build/oasis_visualization/convert_falcon "$glb" "$model"
+colcon build --merge-install --packages-select oasis_visualization
+colcon test --merge-install --packages-select oasis_visualization
+colcon test-result --verbose
+```
+
+The converter maps linear glTF base colors to sRGB, clusters vertices
+at 2.5 and 0.75 mm, and keeps triangles visible from 26 orthographic
+directions at half the cluster spacing. The resulting levels have
+52,831 and 218,954 triangles. Each stores indexed metre positions and
+RGB face colors in compressed OpenCV FileStorage. This approximation
+can omit tiny recessed surfaces. The HUD treats plastic as opaque,
+including the canopy and engine hose.
+
 ## Hallway Kinect v2
 
 [The procedural model](../src/train/kinect.cpp) appears during the Hallway

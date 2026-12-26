@@ -60,6 +60,17 @@ target_link_libraries(train_scene PUBLIC
 )
 install(FILES config/motor01.json config/registered.yml.gz config/end.pgm config/side.pgm config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
 install(FILES models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
+install(FILES models/falcon/falcon.yml.gz models/falcon/Credits.txt
+  models/falcon/CAreadme.txt models/falcon/CAlicense.txt models/falcon/CAlicense4.txt
+  DESTINATION share/${PROJECT_NAME}/models/falcon)
+
+option(BUILD_FALCON_CONVERTER "Build the offline Falcon GLB converter" OFF)
+if(BUILD_FALCON_CONVERTER)
+  find_package(assimp REQUIRED)
+  add_executable(convert_falcon src/train/convert_falcon.cpp)
+  target_compile_features(convert_falcon PRIVATE cxx_std_20)
+  target_link_libraries(convert_falcon PRIVATE assimp::assimp ${OpenCV_LIBRARIES})
+endif()
 
 add_executable(tv_location src/nodes/tv_location.cpp)
 target_link_libraries(tv_location PRIVATE train_scene ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${std_srvs_TARGETS})
@@ -315,6 +326,13 @@ ament_export_dependencies(OpenCV
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+
+  if(BUILD_FALCON_CONVERTER)
+    ament_add_gtest(test_falcon_asset test/train/test_falcon_asset.cpp)
+    target_compile_features(test_falcon_asset PRIVATE cxx_std_20)
+    target_include_directories(test_falcon_asset PRIVATE src)
+    target_link_libraries(test_falcon_asset assimp::assimp ${OpenCV_LIBRARIES})
+  endif()
 
   ament_add_gtest(test_world_camera test/localization/test_camera.cpp)
   target_link_libraries(test_world_camera train_scene)
