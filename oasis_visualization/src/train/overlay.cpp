@@ -179,6 +179,9 @@ Overlay::Overlay(View view)
   if (view == View::Hallway)
   {
     m_ship.emplace(FalconPath());
+    const cv::Size hd(1920, 1080);
+    m_rgbGuide.emplace(hd, m_scene.hallwayK);
+    m_falconGuide.emplace(hd, m_scene.falconK);
     for (size_t i = 0; i < m_hallwayTags.size(); ++i)
     {
       m_hallwayTags[i].info = m_scene.prints[i];
@@ -190,6 +193,16 @@ Overlay::Overlay(View view)
         m_hallwayTags[i][j] = cv::Vec3d(m_scene.hallwayTags.ptr<double>(4 * i + j));
     }
   }
+}
+
+void Overlay::SetGuideDistortion(View camera, const GuideDistortion& distortion)
+{
+  if (m_view != View::Hallway)
+    return;
+  if (camera == View::Hallway && std::holds_alternative<PlumbBob>(distortion))
+    m_rgbGuide->SetDistortion(distortion);
+  if (camera == View::Falcon && std::holds_alternative<Equidistant>(distortion))
+    m_falconGuide->SetDistortion(distortion);
 }
 
 void Overlay::SetHallwayTags(const LOCALIZATION::TagPoses& poses)
@@ -351,7 +364,7 @@ void Overlay::Draw(cv::Mat& image,
         std::chrono::nanoseconds(age.nanoseconds()) <= FALCON_TAG_AGE)
     {
       if (const auto pose = LOCALIZATION::ReadPose(reply->falcon.pose))
-        ship.emplace(*m_ship, *pose, Lens{m_scene.falconK});
+        ship.emplace(*m_ship, *pose, *m_falconGuide);
     }
   }
   const bool orbit = m_orbit && orbitSeconds.value_or(0.) > 0;
@@ -538,7 +551,7 @@ void Overlay::Draw(cv::Mat& image,
   }
   if (orbit)
   {
-    const Kinect kinect(camera, downward);
+    const Kinect kinect(camera, *m_rgbGuide, downward);
     m_orbit->Render(image, depthMm, *capture, camera, *orbitSeconds, m_scene.hallwayBoard, people,
                     display, prints, &m_bridges, &kinect, focus, ship ? &*ship : nullptr);
   }

@@ -170,8 +170,8 @@ void FalconModel::Draw(cv::Size size,
 
 FalconView::FalconView(const FalconModel& model,
                        const cv::Affine3d& opticalInT0,
-                       const Lens& physical)
-  : hull(model), inT0(opticalInT0 * model.ToOptical()), guide(opticalInT0, {1920, 1080}, physical)
+                       const CameraGuide& physical)
+  : hull(model), inT0(opticalInT0 * model.ToOptical()), optical(opticalInT0), guide(physical)
 {
 }
 
@@ -180,7 +180,7 @@ void FalconView::DrawGuide(cv::Size size,
                            const Lens& lens,
                            std::span<uint64_t> pixels) const
 {
-  guide.Draw(size, view, lens, pixels, {48, 179, 255});
+  guide.Draw(size, view * optical, lens, pixels, {48, 179, 255});
 }
 
 void FalconView::DrawLive(cv::Mat& image,
@@ -189,7 +189,7 @@ void FalconView::DrawLive(cv::Mat& image,
                           const cv::Affine3d& view,
                           const Lens& lens) const
 {
-  const auto bounds = ProjectedBounds(image.size(), guide.Project(view, lens)) |
+  const auto bounds = guide.Bounds(image.size(), view * optical, lens) |
                       hull.Bounds(image.size(), view * inT0, lens);
   if (bounds.empty())
     return;

@@ -54,11 +54,14 @@ private:
 class FalconView
 {
 public:
-  FalconView(const FalconModel& model, const cv::Affine3d& opticalInT0, const Lens& physical);
+  FalconView(const FalconModel& model,
+             const cv::Affine3d& opticalInT0,
+             const CameraGuide& physical);
 
   const FalconModel& hull; // Immutable geometry in GLB coordinates
   cv::Affine3d inT0; // T0 from model, metres
-  CameraGuide guide; // Physical Falcon frustum in T0
+  cv::Affine3d optical; // T0 from camera, origin at the turret mount
+  const CameraGuide& guide; // Cached in Falcon optical coordinates
 
   // Pack just the live tile into the same depth format as the orbit
   void DrawLive(cv::Mat& image,

@@ -136,10 +136,19 @@ p_T0 = T0_from_Falcon_optical × p_optical
 
 The two sign changes preserve handedness. The full measured pitch,
 roll and yaw apply to both the ship and its amber guide. The mount
-affects only the displayed hull. The [shared guide](../src/train/camera_guide.cpp)
-unprojects the corners of Falcon's rectified 1920 × 1080 grid through
-`Scene::falconK` to 0.50 m optical Z. This depth illustrates angular
-coverage. Changing the orbit lens only changes the projection.
+affects only the displayed hull. The amber and cyan guides share the
+[same curved surface renderer](../src/train/camera_guide.cpp).
+
+Each guide uses the rectified HD rays from the survey and the native
+colour distortion from its own HD camera info. At each normalized
+rectified ray `(x,y,1)`, let `p = (x,y)` and `d` be its projection through
+the native distortion model in unit focal lengths. Choose the depth
+`Z = 0.50 m × dot(p,d) / dot(p,p)`. At the principal ray use 0.50 m.
+This display convention fits the transverse displacement along each ray
+while keeping its direction fixed. The Falcon uses the equidistant model.
+Kinect RGB uses five plumb-bob coefficients and has a much shallower curve.
+The guide starts flat until a valid calibration arrives. The mesh is cached
+across exposures. The orbit lens changes only the destination projection.
 
 The renderer chooses the finer level when a coarse cluster would span
 more than two pixels at the model origin. It clips at 50 mm, shades the
@@ -166,7 +175,7 @@ front panel includes a lit Xbox emblem. Its radius grows from 6.3 mm
 up to 16 mm at room scale to keep the cutout readable.
 
 Four rays through the corners of the rectified HD colour image meet
-the cyan rectangle at 0.50 m of optical depth. This short guide shows
+the curved cyan rim around the 0.50 m centre ray. This short guide shows
 the angular coverage. It does not specify the usable depth range.
 Use the physical intrinsics for these rays even as the orbit lens
 widens. The housing writes depth and the translucent guide preserves

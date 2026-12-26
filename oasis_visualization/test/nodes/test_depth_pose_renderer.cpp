@@ -6,6 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "ros/guide_calibration.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
 
@@ -207,6 +208,32 @@ class ImageAnnotatorTest : public DepthPoseRendererTest
 {
   bool Annotate() const override { return true; }
 };
+
+TEST(GuideCalibration, AcceptsOnlyNativeColourModelsOnTheExpectedGrid)
+{
+  using namespace OASIS::TRAIN;
+  sensor_msgs::msg::CameraInfo info;
+  info.width = 1920;
+  info.height = 1080;
+  info.header.frame_id = "camera_link";
+  info.k = {832., 0., 959., 0., 831., 548., 0., 0., 1.};
+  info.distortion_model = "equidistant";
+  info.d = {.028, 1.209, -1.273, .347};
+  ASSERT_TRUE(ReadGuideDistortion(info));
+  EXPECT_EQ(std::get<Equidistant>(*ReadGuideDistortion(info)), Equidistant(info.d.data()));
+  info.header.frame_id = "kinect2_rgb_optical_frame";
+  EXPECT_FALSE(ReadGuideDistortion(info));
+  info.distortion_model = "plumb_bob";
+  EXPECT_FALSE(ReadGuideDistortion(info));
+  info.d = {.00991, .00406, -.00055, .00097, -.01218};
+  ASSERT_TRUE(ReadGuideDistortion(info));
+  EXPECT_EQ(std::get<PlumbBob>(*ReadGuideDistortion(info)), PlumbBob(info.d.data()));
+  info.width = 960;
+  EXPECT_FALSE(ReadGuideDistortion(info));
+  info.width = 1920;
+  info.d[0] = NAN;
+  EXPECT_FALSE(ReadGuideDistortion(info));
+}
 
 class HallwayRendererTest : public ImageAnnotatorTest
 {

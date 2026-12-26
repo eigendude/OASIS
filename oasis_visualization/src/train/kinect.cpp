@@ -8,10 +8,10 @@
 
 #include "kinect.hpp"
 
-#include "camera_guide.hpp"
 #include "raster.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 
@@ -25,16 +25,13 @@ const V IR(-.052459437807, .0000024496857, -.00026726163);
 // The RGB lens is 30 mm in from the left end as seen from the front
 const V HINGE(-.095, .023, -.030);
 
-// Length of the guide along the real camera's optical axis, metres
-constexpr double RANGE = .50;
-
 // Ease in over the first half metre of virtual optical depth. Begin at
 // the 5 cm near plane to avoid projecting through the eye. The cubic has
 // zero slope at both ends, including when the orbit reverses the approach.
 double Visibility(double z)
 {
   constexpr double near = .05;
-  const double t = std::clamp((z - near) / (RANGE - near), 0., 1.);
+  const double t = std::clamp((z - near) / (CameraGuide::RANGE - near), 0., 1.);
   return t * t * (3 - 2 * t);
 }
 
@@ -130,7 +127,8 @@ V Shade(const Block& box, const V& hit, int axis, bool high, double scale)
 }
 } // namespace
 
-Kinect::Kinect(const cv::Affine3d& fromT0, std::optional<double> downward)
+Kinect::Kinect(const cv::Affine3d& fromT0, const CameraGuide& rgb, std::optional<double> downward)
+  : m_rgb(rgb)
 {
   const auto home = fromT0.inv();
   const auto aim = home.rotation() * V(0, 0, 1);
@@ -150,24 +148,15 @@ V Kinect::Infrared() const
   return m_head * IR;
 }
 
-std::array<V, 4> Kinect::Window(cv::Size size, const Lens& rgb) const
-{
-  return CameraGuide(m_head, size, rgb).window;
-}
-
 void Kinect::Draw(cv::Size size,
                   const cv::Affine3d& view,
                   const Lens& lens,
-                  const Lens& rgb,
                   std::span<uint64_t> orbit) const
 {
   const cv::Affine3d frames[]{view * m_head, view * m_stand};
-  const CameraGuide guide(m_head, size, rgb);
-  // Retain the Kinect's independent fade as the orbit leaves home
-  double fade = Visibility(frames[0].translation()[2]);
-  for (const auto& corner : guide.window)
-    fade = std::min(fade, Visibility((view * corner)[2]));
-  guide.Draw(size, view, lens, orbit, {255, 211, 79}, fade);
+  // Fade the whole guide with the nearest point, including its curved cap
+  const double fade = Visibility(m_rgb.NearestZ(frames[0]));
+  m_rgb.Draw(size, frames[0], lens, orbit, {255, 211, 79}, fade);
 
   // Supersample just the projected fixture, usually about 40 by 12 px.
   // Keep a local face ID to shade the glass and grille in model space.

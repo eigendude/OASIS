@@ -137,14 +137,16 @@ TEST_F(OrbitTest, KinectGuideEasesInWhileTheEmitterIsStillOffScreen)
       rgb.k(i, j) *= .25;
   const cv::Size size(480, 270);
   HallwayOrbit orbit(scene.hallway, desks, rgb);
-  const Kinect model(orbit.Home());
+  CameraGuide guide(size, rgb.k);
+  guide.SetDistortion(PlumbBob(.00991305, .0040588, -.00054865, .00097251, -.01217882));
+  const Kinect model(orbit.Home(), guide);
   std::vector<uint64_t> pixels(size.area());
   double previous = 0., peak = 0.;
   for (int frame = 0; frame <= 45; ++frame)
   {
     std::ranges::fill(pixels, 0);
     const double t = frame / 30.;
-    model.Draw(size, orbit.View(t), orbit.LensAt(t), rgb, pixels);
+    model.Draw(size, orbit.View(t), orbit.LensAt(t), pixels);
     double blue = 0.;
     for (const auto p : pixels)
       blue += p & 255;
