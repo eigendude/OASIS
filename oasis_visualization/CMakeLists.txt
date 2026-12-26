@@ -59,14 +59,14 @@ target_link_libraries(train_scene PUBLIC
   rclcpp::rclcpp
 )
 install(FILES config/motor01.json config/registered.yml.gz config/end.pgm config/side.pgm config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
-install(FILES models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
+install(FILES models/Desk-Mac14-9.glb models/Station-CM2.glb models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
 install(FILES models/falcon/falcon.yml.gz models/falcon/Credits.txt
   models/falcon/CAreadme.txt models/falcon/CAlicense.txt models/falcon/CAlicense4.txt
   DESTINATION share/${PROJECT_NAME}/models/falcon)
 
+find_package(assimp REQUIRED)
 option(BUILD_FALCON_CONVERTER "Build the offline Falcon GLB converter" OFF)
 if(BUILD_FALCON_CONVERTER)
-  find_package(assimp REQUIRED)
   add_executable(convert_falcon src/train/convert_falcon.cpp)
   target_compile_features(convert_falcon PRIVATE cxx_std_20)
   target_link_libraries(convert_falcon PRIVATE assimp::assimp ${OpenCV_LIBRARIES})
@@ -111,7 +111,9 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/bridges.cpp
   src/train/camera_guide.cpp
   src/train/depth_mesh.cpp
-  src/train/falcon_model.cpp
+  src/train/camera_model.cpp
+  src/train/camera_layer.cpp
+  src/train/desk_camera.cpp
   src/train/hallway_orbit.cpp
   src/train/orbit_playback.cpp
   src/train/kinect.cpp
@@ -123,6 +125,7 @@ add_library(depth_pose_visualizer_component SHARED
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)
 target_link_libraries(depth_pose_visualizer_component PRIVATE
+  assimp::assimp
   apriltag::apriltag
   train_scene
   ${apriltag_msgs_TARGETS}
@@ -341,7 +344,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_world_camera train_scene)
 
   ament_add_gtest(test_train_scene test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
-    test/train/test_falcon_model.cpp test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
+    test/train/test_camera_layer.cpp test/train/test_falcon_model.cpp test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
     test/train/test_orbit_playback.cpp
     test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_relaxation.cpp
     test/train/test_route_motion.cpp

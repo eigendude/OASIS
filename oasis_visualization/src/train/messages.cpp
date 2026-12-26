@@ -42,6 +42,19 @@ std::string DeskPath()
       .string();
 }
 
+std::string MacBookPath()
+{
+  return (ament_index_cpp::get_package_share_path("oasis_visualization") /
+          "models/Desk-Mac14-9.glb")
+      .string();
+}
+
+std::string StationPath()
+{
+  return (ament_index_cpp::get_package_share_path("oasis_visualization") / "models/Station-CM2.glb")
+      .string();
+}
+
 std::string FalconPath()
 {
   return (ament_index_cpp::get_package_share_path("oasis_visualization") /

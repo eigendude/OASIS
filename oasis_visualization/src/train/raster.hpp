@@ -16,6 +16,10 @@
 
 namespace OASIS::TRAIN
 {
+// Bit 24 identifies the orbit boxcar. Bit 25 protects live calibration
+// marks and the car outline from guide tint until an opaque surface wins.
+constexpr uint64_t KEEP_INK = uint64_t{1} << 25;
+
 inline float Depth(uint64_t pixel)
 {
   return std::bit_cast<float>(static_cast<uint32_t>(pixel >> 32));
