@@ -9,6 +9,7 @@
 #include "hallway_orbit.hpp"
 
 #include "boxcar_rim.hpp"
+#include "hallway_simd.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -313,20 +314,8 @@ HudView HallwayOrbit::Render(cv::Mat& image,
   };
   cv::parallel_for_(cv::Range(0, image.rows), clear);
 
-  auto splat = [&](const cv::Vec3f& p, float z, cv::Vec3b color, bool boxcar)
+  auto emit = [&](float inverse, int u, int v, int radius, cv::Vec3b color, bool boxcar)
   {
-    // Clip against the same 5 cm near plane as the train renderer
-    if (p[2] < .05f)
-      return;
-    const float inverse = 1.f / p[2];
-    const float xPixel = p[0] * inverse;
-    const float yPixel = p[1] * inverse;
-    // Two pixels per axis at native scale. Expand beyond 25% magnification
-    // but limit silhouette growth to a three-pixel radius.
-    const float width = z * inverse * scale;
-    const int radius = width > 1.25f ? std::min(3, cvRound(width)) : 0;
-    const int u = radius ? cvRound(xPixel) : cvFloor(xPixel);
-    const int v = radius ? cvRound(yPixel) : cvFloor(yPixel);
     const int end = std::max(1, radius);
     const int x0 = std::max(0, u - radius);
     const int x1 = std::min(image.cols - 1, u + end);
@@ -363,6 +352,25 @@ HudView HallwayOrbit::Render(cv::Mat& image,
     }
   };
 
+  auto splat = [&](const cv::Vec3f& p, float z, cv::Vec3b color, bool boxcar)
+  {
+    // Clip against the same 5 cm near plane as the train renderer
+    if (p[2] < .05f)
+      return;
+    const float inverse = 1.f / p[2];
+    const float xPixel = p[0] * inverse;
+    const float yPixel = p[1] * inverse;
+    // Two pixels per axis at native scale. Expand beyond 25% magnification
+    // but limit silhouette growth to a three-pixel radius.
+    const float width = z * inverse * scale;
+    const int radius = width > 1.25f ? std::min(3, cvRound(width)) : 0;
+    const int u = radius ? cvRound(xPixel) : cvFloor(xPixel);
+    const int v = radius ? cvRound(yPixel) : cvFloor(yPixel);
+    emit(inverse, u, v, radius, color, boxcar);
+  };
+#if defined(__x86_64__) && defined(__GNUC__)
+  const bool vectorize = cv::checkHardwareSupport(CV_CPU_AVX2);
+#endif
   auto project = [&](const cv::Range& rows)
   {
     // Visit the near end of each source strip first. A nearer return
@@ -375,8 +383,79 @@ HudView HallwayOrbit::Render(cv::Mat& image,
       const auto* surface = paint.surface.ptr<uint8_t>(y);
       const auto start = rays * cv::Vec3f(0, y, 1);
       const float rayY = world(1, 1) * y + world(1, 2);
+#if defined(__x86_64__) && defined(__GNUC__)
+      // Vectorize runs of sensor pixels. Any paint in a group needs
+      // the scalar path for surface tags and vertical interpolation.
+      const auto sensors = [&](int x) __attribute__((target("avx2")))
+      {
+        for (; x <= image.cols - 8; x += 8)
+        {
+          const auto ink = _mm_loadu_si128(reinterpret_cast<const __m128i*>(painted + x));
+          if (!_mm_testz_si128(ink, ink))
+            break;
+          const auto packed = LoadBgr8(pixels + x);
+          const auto d =
+              _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(mm + x)));
+          auto ok = _mm256_and_si256(_mm256_cmpgt_epi32(packed, _mm256_setzero_si256()),
+                                     _mm256_cmpgt_epi32(d, _mm256_set1_epi32(299)));
+          ok = _mm256_and_si256(ok, _mm256_cmpgt_epi32(_mm256_set1_epi32(4501), d));
+          auto valid = _mm256_castsi256_ps(ok);
+          if (!_mm256_movemask_ps(valid))
+            continue;
+          const auto z = _mm256_cvtepi32_ps(d) * _mm256_set1_ps(.001f);
+          const auto col = _mm256_setr_ps(x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7);
+          if (!showWall)
+          {
+            const auto wy = _mm256_set1_ps(eyeY) +
+                            (_mm256_set1_ps(rayY) + col * _mm256_set1_ps(world(1, 0))) * z;
+            valid = _mm256_and_ps(valid, _mm256_cmp_ps(wy, _mm256_set1_ps(WALL_Y), _CMP_GT_OQ));
+          }
+          __m256 p[3];
+          for (int i = 0; i < 3; ++i)
+            p[i] = _mm256_set1_ps(offset[i]) +
+                   (_mm256_set1_ps(start[i]) + col * _mm256_set1_ps(step[i])) * z;
+          valid = _mm256_and_ps(valid, _mm256_cmp_ps(p[2], _mm256_set1_ps(.05f), _CMP_GE_OQ));
+          int mask = _mm256_movemask_ps(valid);
+          if (!mask)
+            continue;
+          // Avoid division by zero in rejected lanes. Keep full precision
+          // for the depth sort key and match the scalar rounding at each scale.
+          const auto inv = _mm256_set1_ps(1.f) / _mm256_max_ps(p[2], _mm256_set1_ps(.05f));
+          const auto width = z * inv * _mm256_set1_ps(scale);
+          const auto wide = _mm256_cmp_ps(width, _mm256_set1_ps(1.25f), _CMP_GT_OQ);
+          const auto r =
+              _mm256_and_si256(_mm256_castps_si256(wide),
+                               _mm256_min_epi32(_mm256_set1_epi32(3), _mm256_cvtps_epi32(width)));
+          const auto u = p[0] * inv, v = p[1] * inv;
+          alignas(32) int us[8], vs[8], rs[8];
+          alignas(32) float inverses[8];
+          _mm256_store_ps(inverses, inv);
+          _mm256_store_si256(reinterpret_cast<__m256i*>(us),
+                             _mm256_cvtps_epi32(_mm256_blendv_ps(_mm256_floor_ps(u), u, wide)));
+          _mm256_store_si256(reinterpret_cast<__m256i*>(vs),
+                             _mm256_cvtps_epi32(_mm256_blendv_ps(_mm256_floor_ps(v), v, wide)));
+          _mm256_store_si256(reinterpret_cast<__m256i*>(rs), r);
+          while (mask)
+          {
+            const int i = std::countr_zero(static_cast<unsigned>(mask));
+            emit(inverses[i], us[i], vs[i], rs[i], pixels[x + i],
+                 surface[x + i] == HudDepth::Boxcar);
+            mask &= mask - 1;
+          }
+        }
+        return x;
+      };
+#endif
       for (int x = 0; x < image.cols; ++x)
       {
+#if defined(__x86_64__) && defined(__GNUC__)
+        if (vectorize && x % 8 == 0 && !painted[x])
+        {
+          x = sensors(x);
+          if (x == image.cols)
+            break;
+        }
+#endif
         // Reject near-field spikes and returns beyond the 4.5 m palette.
         // The visible desk and rail paint has its own optical depth.
         if (!painted[x] && (!ValidDepth(mm[x]) || pixels[x] == cv::Vec3b()))

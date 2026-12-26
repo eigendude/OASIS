@@ -7,6 +7,7 @@
  */
 
 #include "depth_mesh.hpp"
+#include "hallway_simd.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,76 @@ constexpr int RADIUS = 10;
 
 constexpr uint8_t BACKGROUND = 1;
 constexpr uint8_t OBJECT = 2;
+
+#if defined(__x86_64__) && defined(__GNUC__)
+// Each lane is one pixel in an eight-pixel cell row. Level desks share
+// one height and support test, even when their yaw angles differ.
+__attribute__((target("avx2"))) int ClassifyLevel(const uint16_t* depth,
+                                                  const cv::Vec3b* color,
+                                                  uint8_t* samples,
+                                                  uint8_t* cells,
+                                                  int width,
+                                                  const cv::Vec3f& origin,
+                                                  const cv::Vec3f& start,
+                                                  const cv::Vec3f& step,
+                                                  std::span<const cv::Affine3f> desks)
+{
+  static_assert(CELL == 8);
+  const auto zero = _mm256_setzero_ps();
+  const auto sign = _mm256_set1_ps(-0.f);
+  int x = 0;
+  for (; x <= width - CELL; x += CELL)
+  {
+    const auto mm =
+        _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(depth + x)));
+    const auto pixel = LoadBgr8(color + x);
+    const auto valid = _mm256_cmpgt_epi32(_mm256_min_epi32(mm, pixel), _mm256_setzero_si256());
+    const auto z = _mm256_cvtepi32_ps(mm);
+    const auto column = _mm256_setr_ps(x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7);
+    // Keep the scalar order of ray construction and affine evaluation
+    const auto wy = _mm256_set1_ps(origin[1]) +
+                    (_mm256_set1_ps(start[1]) + column * _mm256_set1_ps(step[1])) * z;
+    const auto wz = _mm256_set1_ps(origin[2]) +
+                    (_mm256_set1_ps(start[2]) + column * _mm256_set1_ps(step[2])) * z;
+    auto possible = _mm256_and_ps(_mm256_castsi256_ps(valid),
+                                  _mm256_cmp_ps(wy, _mm256_set1_ps(WALL_Y), _CMP_GT_OQ));
+    possible = _mm256_and_ps(possible, _mm256_cmp_ps(wz, _mm256_set1_ps(MIN_HEIGHT), _CMP_GT_OQ));
+    auto object = zero;
+    if (_mm256_movemask_ps(possible))
+    {
+      const auto wx = _mm256_set1_ps(origin[0]) +
+                      (_mm256_set1_ps(start[0]) + column * _mm256_set1_ps(step[0])) * z;
+      for (const auto& desk : desks)
+      {
+        const auto* m = desk.matrix.val;
+        const auto a = _mm256_set1_ps(m[0]) * wx + _mm256_set1_ps(m[1]) * wy +
+                       _mm256_set1_ps(m[2]) * wz + _mm256_set1_ps(m[3]);
+        const auto b = _mm256_set1_ps(m[4]) * wx + _mm256_set1_ps(m[5]) * wy +
+                       _mm256_set1_ps(m[6]) * wz + _mm256_set1_ps(m[7]);
+        auto inside =
+            _mm256_cmp_ps(_mm256_andnot_ps(sign, a), _mm256_set1_ps(HALF_LENGTH), _CMP_LE_OQ);
+        inside = _mm256_and_ps(inside, _mm256_cmp_ps(_mm256_andnot_ps(sign, b),
+                                                     _mm256_set1_ps(HALF_WIDTH), _CMP_LE_OQ));
+        object = _mm256_or_ps(object, inside);
+      }
+      object = _mm256_and_ps(object, possible);
+      if (_mm256_movemask_ps(object))
+      {
+        const auto low = _mm256_cmp_ps(wz, _mm256_set1_ps(SUPPORT_HEIGHT), _CMP_LE_OQ);
+        cells[x / CELL] |= _mm256_movemask_ps(_mm256_and_ps(low, object)) ? 2 : 1;
+      }
+    }
+    // Comparison masks are -1 for true. Objects are always valid.
+    static_assert(BACKGROUND == 1 && OBJECT == 2);
+    const auto code = _mm256_sub_epi32(_mm256_setzero_si256(),
+                                       _mm256_add_epi32(valid, _mm256_castps_si256(object)));
+    const auto words =
+        _mm_packs_epi32(_mm256_castsi256_si128(code), _mm256_extracti128_si256(code, 1));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(samples + x), _mm_packus_epi16(words, words));
+  }
+  return x;
+}
+#endif
 
 // Classify missing pixels from real measurements only. Search by image
 // distance and break ties in favor of the smaller optical Z in mm.
@@ -127,7 +198,12 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
       auto* sample = samples.ptr<uint8_t>(y);
       auto* cell = cells.ptr<uint8_t>(y / CELL);
       const cv::Vec3f start = rays * cv::Vec3f(0, y, 1);
-      for (int x = 0; x < samples.cols; ++x)
+      int x = 0;
+#if defined(__x86_64__) && defined(__GNUC__)
+      if (level && cv::checkHardwareSupport(CV_CPU_AVX2))
+        x = ClassifyLevel(depth, bgr, sample, cell, samples.cols, origin, start, step, local);
+#endif
+      for (; x < samples.cols; ++x)
       {
         if (!depth[x] || bgr[x] == cv::Vec3b())
           continue;
