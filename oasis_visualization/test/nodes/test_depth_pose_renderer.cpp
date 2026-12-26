@@ -74,7 +74,8 @@ protected:
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
                          "/oasis/hallway/optical_pose:=optical_pose", "-r",
                          "/oasis/falcon/optical_pose:=falcon_pose", "-r",
-                         "/oasis/world/desks:=desks", "-r", "/oasis/scene_at:=scene_at"});
+                         "/oasis/falcon/pose:=world_pose", "-r", "/oasis/world/desks:=desks", "-r",
+                         "/oasis/scene_at:=scene_at"});
     }
     else if (Station())
     {
@@ -289,7 +290,8 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   auto render = [&](unsigned ms)
   {
     SCOPED_TRACE(ms);
-    auto image = MakeFrame(ms);
+    auto image = MakeFrame(ms % 1000);
+    image->header.stamp.sec = ms / 1000;
     image->header.frame_id = "kinect2_rgb_optical_frame";
     image->width = 1920;
     image->height = 1080;
@@ -394,6 +396,45 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   late = true;
   ASSERT_NO_FATAL_FAILURE(render(800));
   EXPECT_TRUE(matches()) << "Timeout cannot undo a negative reply";
+
+  // The world solver still sees two prints. Only a valid measurement
+  // at or before this exposure can supply the missing hull and guide.
+  late = false;
+  auto world = m_camera->create_publisher<Stamped>("world_pose", 5);
+  ASSERT_TRUE(SpinUntil([&] { return world->get_subscription_count() == 1; }));
+  Stamped measured = ship;
+  measured.header.stamp.nanosec = 810000000;
+  measured.pose.covariance.fill(0.);
+  world->publish(measured);
+  measured = ship;
+  measured.header.stamp.nanosec = 830000000;
+  world->publish(measured);
+  m_executor.spin_all(1s);
+  ASSERT_NO_FATAL_FAILURE(render(820));
+  EXPECT_TRUE(matches()) << "Reject invalid covariance and future measurements";
+  ASSERT_NO_FATAL_FAILURE(render(830));
+  EXPECT_TRUE(
+      std::equal(visible->data.begin() + 1, visible->data.end(), m_rendered->data.begin() + 1));
+
+  late = true;
+  fix(840);
+  ASSERT_NO_FATAL_FAILURE(render(845));
+  EXPECT_TRUE(matches()) << "A world measurement cannot confirm the optical stream";
+  late = false;
+  shipValid = true;
+  ship.pose.pose.position.x += .15;
+  ASSERT_NO_FATAL_FAILURE(render(850));
+  EXPECT_FALSE(matches());
+  EXPECT_FALSE(
+      std::equal(visible->data.begin() + 1, visible->data.end(), m_rendered->data.begin() + 1))
+      << "Prefer the tracker";
+
+  shipValid = false;
+  ASSERT_NO_FATAL_FAILURE(render(1580));
+  EXPECT_TRUE(
+      std::equal(visible->data.begin() + 1, visible->data.end(), m_rendered->data.begin() + 1));
+  ASSERT_NO_FATAL_FAILURE(render(1581));
+  EXPECT_TRUE(matches()) << "Never refresh the world sample by displaying it";
 }
 
 class StationRendererTest : public ImageAnnotatorTest
