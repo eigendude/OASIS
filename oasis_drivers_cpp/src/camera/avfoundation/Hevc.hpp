@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "camera/Timing.hpp"
+
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -24,7 +26,9 @@ public:
   ~Hevc();
 
   // One tightly packed BGR8 picture in, one Annex B keyframe out
-  std::vector<uint8_t> Encode(std::span<const uint8_t> bgr, int64_t pts);
+  std::vector<uint8_t> Encode(std::span<const uint8_t> bgr,
+                              int64_t pts,
+                              PublicationTiming* timing = nullptr);
 
 private:
   class Impl;

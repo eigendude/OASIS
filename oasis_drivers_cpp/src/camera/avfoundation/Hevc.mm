@@ -132,7 +132,9 @@ Hevc::Hevc(int width, int height, int bitRate) : m_impl(std::make_unique<Impl>()
 
 Hevc::~Hevc() = default;
 
-std::vector<uint8_t> Hevc::Encode(std::span<const uint8_t> bgr, int64_t pts)
+std::vector<uint8_t> Hevc::Encode(std::span<const uint8_t> bgr,
+                                  int64_t pts,
+                                  PublicationTiming* timing)
 {
   @autoreleasepool
   {
@@ -160,13 +162,25 @@ std::vector<uint8_t> Hevc::Encode(std::span<const uint8_t> bgr, int64_t pts)
     // Waiting until the next capture adds a whole frame interval or more.
     __block id result = nil;
     const auto time = CMTimeMake(pts, RATE);
+    __block int64_t completion = 0;
+    if (timing)
+      timing->submit = Tick();
     Check(VTCompressionSessionEncodeFrameWithOutputHandler(
         encoder.session, buffer, time, CMTimeMake(1, RATE), nullptr, nullptr,
         ^(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
+          if (timing)
+            completion = Tick();
           if (!status && !(flags & kVTEncodeInfo_FrameDropped) && sample)
             result = (__bridge id)sample;
         }));
+    if (timing)
+      timing->sent = Tick();
     Check(VTCompressionSessionCompleteFrames(encoder.session, time));
+    if (timing)
+    {
+      timing->complete = completion;
+      timing->drained = Tick();
+    }
     if (!result)
       throw std::runtime_error("VideoToolbox did not return the current picture");
     return AnnexB((__bridge CMSampleBufferRef)result);

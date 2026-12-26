@@ -9,6 +9,7 @@
 #pragma once
 
 #include "camera/Frame.hpp"
+#include "camera/Timing.hpp"
 
 #ifdef __APPLE__
 #include "camera/avfoundation/Hevc.hpp"
@@ -34,7 +35,9 @@ public:
   CameraPublisher(rclcpp::Node& node,
                   Camera::CaptureConfig config,
                   image_transport::PubLoaderPtr loader);
-  void Publish(const Camera::Frame& frame);
+  // Pass ownership to release the camera sample immediately after conversion
+  void Publish(std::shared_ptr<const Camera::Frame> frame,
+               Camera::PublicationTiming* timing = nullptr);
   std::atomic<uint64_t> nativeCount{}, bgrCount{}, conversions{}, metadataCount{}, infoCount{};
   // Last completed publication age in milliseconds
   std::atomic<double> ageMs{};
@@ -50,6 +53,8 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr m_info;
   image_transport::Publisher m_bgr;
   Camera::BgrConverter m_converter;
+  // Retained only for the encoder-only path. ROS owns transported images
+  std::vector<uint8_t> m_scratch;
 #ifdef __APPLE__
   using Packet = ffmpeg_image_transport_msgs::msg::FFMPEGPacket;
   rclcpp::Publisher<Packet>::SharedPtr m_hevc;

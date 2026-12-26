@@ -18,6 +18,7 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/NSWorkspace.h>
+#import <IOSurface/IOSurface.h>
 
 using namespace OASIS::Camera;
 using namespace std::chrono_literals;
@@ -26,7 +27,7 @@ using namespace std::chrono_literals;
 {
 @public
   std::function<void(CMSampleBufferRef)> sample;
-  std::function<void()> dropped;
+  std::function<void(CMSampleBufferRef)> dropped;
 }
 @end
 @implementation OasisVideoDelegate
@@ -40,7 +41,7 @@ using namespace std::chrono_literals;
     didDropSampleBuffer:(CMSampleBufferRef)buffer
          fromConnection:(AVCaptureConnection*)connection
 {
-  dropped();
+  dropped(buffer);
 }
 @end
 
@@ -272,6 +273,15 @@ public:
           lastCount = accepted.load();
           return;
         }
+        if (owner.trace.enabled && !probing.exchange(true))
+        {
+          owner.trace.thermal = NSProcessInfo.processInfo.thermalState;
+          const auto start = Tick();
+          dispatch_async(queue, ^{
+            owner.trace.queueNs = Tick() - start;
+            probing = false;
+          });
+        }
         const auto count = accepted.load();
         if (count != lastCount)
         {
@@ -421,7 +431,7 @@ private:
                                                                 }]];
     }
     delegate = [OasisVideoDelegate new];
-    delegate->dropped = [this] { ++owner.stats.dropped; };
+    delegate->dropped = [this](CMSampleBufferRef buffer) { Receive(buffer, true); };
     delegate->sample = [this](CMSampleBufferRef buffer) { Receive(buffer); };
     [output setSampleBufferDelegate:delegate queue:queue];
     [session startRunning];
@@ -450,50 +460,139 @@ private:
     detail << device.localizedName.UTF8String << " UID " << selected << " " << config.width << "x"
            << config.height << " " << FourCC(native) << " -> " << FourCC(format)
            << (format == video ? " video" : " full") << " range, requested " << config.fps
-           << " fps, rotation 0, unmirrored";
+           << " fps, rotation 0, unmirrored, transport " << FourCC(device.transportType)
+           << " active duration ns " << Nanoseconds(device.activeVideoMinFrameDuration) << ".."
+           << Nanoseconds(device.activeVideoMaxFrameDuration) << " exposure mode "
+           << static_cast<int>(device.exposureMode);
     report(detail.str());
   }
 
-  void Receive(CMSampleBufferRef buffer)
+  void Receive(CMSampleBufferRef buffer, bool dropped = false)
   {
-    ++owner.stats.captured;
-    const auto pts = CMSampleBufferGetPresentationTimeStamp(buffer);
-    const auto clock = session.synchronizationClock;
-    auto host = CMClockGetHostTimeClock();
-    auto converted =
-        clock && CMTIME_IS_NUMERIC(pts) ? CMSyncConvertTime(pts, clock, host) : kCMTimeInvalid;
-    if (previousClock != clock)
+    @autoreleasepool
+    {
+      SampleTiming row;
+      row.entry = Tick();
+      auto host = CMClockGetHostTimeClock();
+      row.arrival = Nanoseconds(CMClockGetTime(host));
+      row.sequence = ++sequence;
+      const bool tracing = owner.trace.enabled;
+      const auto pts = CMSampleBufferGetPresentationTimeStamp(buffer);
+      auto clock = session.synchronizationClock;
+      row.converted =
+          clock && CMTIME_IS_NUMERIC(pts) ? Nanoseconds(CMSyncConvertTime(pts, clock, host)) : -1;
+      if (previousClock != clock)
+      {
+        owner.frames.Flush();
+        mapping = {};
+        previousClock = clock;
+        previousPts = -1;
+        ++generation;
+      }
+      row.before = Nanoseconds(CMClockGetTime(host));
+      row.wall = now();
+      row.after = Nanoseconds(CMClockGetTime(host));
+      row.generation = generation;
+      if (dropped)
+      {
+        ++owner.stats.dropped;
+        auto reason =
+            CMGetAttachment(buffer, kCMSampleBufferAttachmentKey_DroppedFrameReason, nullptr);
+        row.result = 4;
+        if (reason && CFEqual(reason, kCMSampleBufferDroppedFrameReason_FrameWasLate))
+        {
+          row.result = 1;
+          ++owner.stats.late;
+        }
+        else if (reason && CFEqual(reason, kCMSampleBufferDroppedFrameReason_OutOfBuffers))
+        {
+          row.result = 2;
+          ++owner.stats.buffers;
+        }
+        else if (reason && CFEqual(reason, kCMSampleBufferDroppedFrameReason_Discontinuity))
+        {
+          row.result = 3;
+          ++owner.stats.discontinuities;
+        }
+      }
+      else
+      {
+        ++owner.stats.captured;
+        Admit(buffer, row);
+      }
+      if (tracing)
+      {
+        row.value = pts.value;
+        row.scale = pts.timescale;
+        row.epoch = pts.epoch;
+        row.flags = pts.flags;
+        row.duration = Nanoseconds(CMSampleBufferGetDuration(buffer));
+        if (auto pixel = CMSampleBufferGetImageBuffer(buffer))
+          if (auto surface = CVPixelBufferGetIOSurface(pixel))
+            row.surface = IOSurfaceGetID(surface);
+        NSDictionary* exif =
+            (__bridge NSDictionary*)CMGetAttachment(buffer, CFSTR("{Exif}"), nullptr);
+        if ([exif isKindOfClass:NSDictionary.class])
+        {
+          // Convert EXIF exposure seconds to ns, leave unsupported fields zero
+          id seconds = exif[@"ExposureTime"];
+          if ([seconds isKindOfClass:NSNumber.class])
+            row.exposure = std::llround([seconds doubleValue] * 1e9);
+          id ratings = exif[@"ISOSpeedRatings"];
+          if ([ratings isKindOfClass:NSArray.class] &&
+              [[ratings firstObject] isKindOfClass:NSNumber.class])
+            row.iso = [[ratings firstObject] longLongValue];
+        }
+        row.end = Tick();
+        owner.trace.samples.Push(row);
+      }
+    }
+  }
+
+  void Admit(CMSampleBufferRef buffer, SampleTiming& row)
+  {
+    const auto stamp = mapping.Map(row.converted, row.before, row.wall);
+    owner.stats.ageNs = stamp ? row.arrival - row.converted : -1;
+    if (mapping.Changed())
     {
       owner.frames.Flush();
-      mapping = {};
-      previousClock = clock;
+      previousPts = -1;
+      ++generation;
     }
-    const auto hostNs = Nanoseconds(CMClockGetTime(host));
-    const auto stamp = mapping.Map(Nanoseconds(converted), hostNs, now());
-    if (mapping.Changed())
-      owner.frames.Flush();
     if (!stamp)
     {
+      row.result = 5;
       ++owner.stats.invalidTime;
       return;
     }
+    // Count intervals longer than one and a half requested frame periods
+    if (previousPts >= 0 && row.converted - previousPts > 1'500'000'000LL / config.fps)
+      ++owner.stats.gaps;
+    previousPts = row.converted;
+    row.stamp = *stamp;
     try
     {
       auto frame = RetainFrame(buffer, *stamp, config.width, config.height, format);
       ++accepted;
       invalidStreak = 0;
-      if (owner.frames.Put(std::move(frame)))
+      row.put = Tick();
+      if (auto displaced = owner.frames.Exchange(std::move(frame)))
+      {
+        row.displaced = displaced->stamp;
         ++owner.stats.replaced;
+      }
     }
     catch (const std::exception&)
     {
-      // Persistent format changes can follow contention with another session
       if (++invalidStreak >= 3)
         events->formatChanged = true;
+      row.result = 6;
       ++owner.stats.invalidFormat;
     }
   }
 
+  std::atomic<bool> probing{};
+  int64_t generation{}, sequence{}, previousPts{-1};
   Capture& owner;
   CaptureConfig config;
   std::function<int64_t()> now;
@@ -505,7 +604,9 @@ private:
   uint64_t lastCount{};
   std::atomic<uint64_t> accepted{};
   std::shared_ptr<Events> events = std::make_shared<Events>();
-  dispatch_queue_t queue = dispatch_queue_create("org.oasis.camera.samples", DISPATCH_QUEUE_SERIAL);
+  dispatch_queue_t queue = dispatch_queue_create(
+      "org.oasis.camera.samples",
+      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
   AVCaptureSession* session{};
   AVCaptureDevice* device{};
   AVCaptureVideoDataOutput* output{};

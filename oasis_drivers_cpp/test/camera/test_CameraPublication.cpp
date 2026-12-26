@@ -108,7 +108,7 @@ protected:
   rclcpp::executors::SingleThreadedExecutor executor;
   std::shared_ptr<rclcpp::Node> node;
   std::unique_ptr<ROS::CameraPublisher> publisher;
-  TestFrame frame;
+  std::shared_ptr<TestFrame> frame = std::make_shared<TestFrame>();
   std::string directory;
 };
 } // namespace
@@ -116,7 +116,7 @@ protected:
 TEST_F(CameraPublication, RawAndCompressedTransportRoundTripsAreLazy)
 {
   publisher->Publish(frame);
-  EXPECT_EQ(frame.reads, 0u);
+  EXPECT_EQ(frame->reads, 0u);
 
   Meta::ConstSharedPtr metadata;
   Info::ConstSharedPtr info;
@@ -129,7 +129,7 @@ TEST_F(CameraPublication, RawAndCompressedTransportRoundTripsAreLazy)
   EXPECT_EQ(info->width, 64u);
   EXPECT_EQ(info->height, 48u);
   EXPECT_EQ(info->k[0], 0);
-  EXPECT_EQ(frame.reads, 0u);
+  EXPECT_EQ(frame->reads, 0u);
 
   Image::ConstSharedPtr native;
   auto nativeSub = node->create_subscription<Image>("image_nv12", 1, [&](Image::ConstSharedPtr msg)
@@ -172,9 +172,9 @@ TEST_F(CameraPublication, RawAndCompressedTransportRoundTripsAreLazy)
                                                  [&](Image::ConstSharedPtr msg) { raw = msg; });
   ASSERT_TRUE(Wait([&] { return !!raw; }));
   auto before = publisher->conversions.load();
-  auto reads = frame.reads;
+  auto reads = frame->reads;
   publisher->Publish(frame);
-  EXPECT_EQ(frame.reads, reads + 1);
+  EXPECT_EQ(frame->reads, reads + 1);
   EXPECT_EQ(publisher->conversions, before + 1);
   EXPECT_EQ(raw->header, decoded->header);
 }
@@ -236,7 +236,7 @@ TEST_F(CameraPublication, CalibrationServicePersistsAndIncompatibleModeClearsInt
   ASSERT_TRUE(Wait([&] { return info->k[0] == 0; }));
   EXPECT_EQ(info->width, 64u);
   EXPECT_EQ(info->height, 48u);
-  EXPECT_EQ(frame.reads, 0u);
+  EXPECT_EQ(frame->reads, 0u);
 }
 
 TEST(CameraIdentity, SeparatesDevicesAndSupportsExplicitName)

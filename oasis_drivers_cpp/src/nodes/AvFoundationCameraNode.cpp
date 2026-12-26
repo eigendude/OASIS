@@ -56,7 +56,16 @@ AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loa
         m_state = state;
         RCLCPP_INFO(get_logger(), "%s", state.c_str());
       });
-  m_poll = create_wall_timer(100ms, [this] { m_capture->Poll(); });
+  declare_parameter("trace_frames", false);
+  m_poll = create_wall_timer(100ms,
+                             [this]
+                             {
+                               auto path =
+                                   m_capture->trace.Poll(get_parameter("trace_frames").as_bool());
+                               if (!path.empty())
+                                 RCLCPP_INFO(get_logger(), "Camera trace %s", path.c_str());
+                               m_capture->Poll();
+                             });
   declare_parameter("log_statistics", false);
   m_status = create_wall_timer(
       5s,
@@ -69,8 +78,13 @@ AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loa
         RCLCPP_INFO_STREAM(
             get_logger(),
             "state=" << m_state << " captured=" << s.captured << " av_drops=" << s.dropped
-                     << " replaced=" << s.replaced << " invalid_format=" << s.invalidFormat
-                     << " invalid_pts=" << s.invalidTime << " native=" << m_publisher->nativeCount
+                     << " late=" << s.late << " buffers=" << s.buffers
+                     << " discontinuities=" << s.discontinuities << " gaps=" << s.gaps
+                     << " callback_age_ns=" << s.ageNs << " trace_lost="
+                     << m_capture->trace.samples.lost + m_capture->trace.publications.lost
+                     << " trace_errors=" << m_capture->trace.errors << " replaced=" << s.replaced
+                     << " invalid_format=" << s.invalidFormat << " invalid_pts=" << s.invalidTime
+                     << " native=" << m_publisher->nativeCount
                      << " metadata=" << m_publisher->metadataCount
                      << " info=" << m_publisher->infoCount << " bgr=" << m_publisher->bgrCount
                      << " conversions=" << m_publisher->conversions
@@ -81,15 +95,27 @@ AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loa
       {
         while (auto frame = m_capture->frames.Take())
         {
+          Camera::PublicationTiming row;
+          const bool tracing = m_capture->trace.enabled;
+          if (tracing)
+          {
+            row.take = Camera::Tick();
+            row.stamp = frame->stamp;
+          }
           try
           {
             if (rclcpp::ok())
-              m_publisher->Publish(*frame);
+              m_publisher->Publish(std::move(frame), tracing ? &row : nullptr);
           }
           catch (const std::exception& e)
           {
             RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Frame publication: %s",
                                   e.what());
+          }
+          if (tracing)
+          {
+            row.done = Camera::Tick();
+            m_capture->trace.publications.Push(row);
           }
         }
       });
