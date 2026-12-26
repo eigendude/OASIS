@@ -145,11 +145,13 @@ def add_gpu_pose(
 def add_train_renderer(
     nodes: list[ComposableNode], camera: str, hevc_options: str
 ) -> None:
-    """Use Full for the HUD. Desk detections stay on the tracking grid."""
+    """Draw on the detection grid, native for Desk and Full for Falcon."""
     desk: bool = camera == "desk"
-    remaps: list[tuple[str, str]] = [("image", "image_rect_full")]
-    if not desk:
-        remaps.append(("apriltags", "apriltags_full"))
+    remaps: list[tuple[str, str]] = (
+        [("image", "image_raw")]
+        if desk
+        else [("image", "image_rect_full"), ("apriltags", "apriltags_full")]
+    )
     nodes.append(
         ComposableNode(
             namespace=f"/oasis/{camera}/hd",
@@ -635,7 +637,7 @@ def generate_launch_description() -> LaunchDescription:
                 package="oasis_visualization",
                 plugin="oasis_visualization::ImageAnnotator",
                 name="station_renderer",
-                remappings=[("image", "image_rect_full")],
+                remappings=[("image", "image_raw")],
                 parameters=[
                     {
                         "scene_view": "station",
@@ -643,8 +645,8 @@ def generate_launch_description() -> LaunchDescription:
                         "train_image.enable_pub_plugins": ["image_transport/raw"],
                     }
                 ],
-                # A second Full reader can trigger both intra-process and
-                # DDS delivery of one exposure. Use shared memory throughout.
+                # Share the decoder's native frames with the other SD readers
+                # through DDS to avoid duplicate exposures.
                 extra_arguments=[{"use_intra_process_comms": False}],
             )
         )

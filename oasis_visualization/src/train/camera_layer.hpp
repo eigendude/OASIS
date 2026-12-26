@@ -52,5 +52,30 @@ public:
                 const HudDepth& paint,
                 const cv::Affine3d& view,
                 const Lens& lens) const;
+
+private:
+  friend class RawCameraLayer;
+  cv::Mat DrawTiles(cv::Mat& image,
+                    const cv::Mat& depthMm,
+                    const HudDepth& paint,
+                    const cv::Affine3d& view,
+                    const Lens& lens,
+                    const cv::Mat& nativePixels) const;
+};
+
+// Raw destinations require the inverse sample map as well as the forward
+// lens map. Cache both and composite only changes to the camera layer.
+class RawCameraLayer
+{
+public:
+  void Draw(const CameraLayer& layer,
+            cv::Mat& image,
+            const HudDepth& paint,
+            const cv::Affine3d& view,
+            const Lens& native);
+
+private:
+  Lens m_lens{};
+  cv::Mat m_toRaw, m_toRect, m_weights;
 };
 } // namespace OASIS::TRAIN

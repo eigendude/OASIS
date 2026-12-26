@@ -21,15 +21,12 @@ if tags arrive without `/oasis/desk/forward_speed`. This topic measures
 camera motion along optical Z in m/s. Train velocity is the
 `velocity_mps` field of `/oasis/boxcar/track`.
 
-The Train HUD reads `/oasis/desk/hd/train_image/h265`. Precision maps
-native AprilTag corners and body landmarks onto `hd/image_rect_full`.
-The installed zero-distortion model preserves the original framing.
-With a calibrated distortion model, [Full](boxcar.md#rectified-train-views)
-keeps the entire view and pads uncovered pixels black. Precision projects
-rails using the T0 camera pose and rectified intrinsics for that exposure,
-then draws the
-boxcar from `/oasis/scene_at` when available. A missing pose leaves the
-live image and detected tags visible. The original HD packets remain
+The Train HUD reads `/oasis/desk/hd/train_image/h265`. Precision draws
+detected AprilTags and pose landmarks directly on `hd/image_raw`. It
+projects rails using the T0 camera pose and CameraInfo for that exact
+exposure, then draws the boxcar from `/oasis/scene_at` when available.
+A missing pose leaves the live image and detected tags visible.
+The original HD packets remain
 available to the tracker without any graphics. Compare tag and T0 pose
 arrival with the start of the 110 ms render window on Precision. Match by
 image stamp. Body landmarks use two detections to appear and expire after
