@@ -150,9 +150,9 @@ public:
     m_status = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/status", 5);
     m_observations = create_publisher<Estimate>("/oasis/boxcar/observation", 10);
     m_collect = create_wall_timer(5ms, [this] { Collect(); });
-    m_camera = create_subscription<Camera>("/oasis/falcon/optical_pose", qos,
-                                           [this](Camera::ConstSharedPtr c)
-                                           { ObserveCamera(m_cameras, c); });
+    m_camera =
+        create_subscription<Camera>("/oasis/falcon/pose", qos, [this](Camera::ConstSharedPtr c)
+                                    { ObserveCamera(m_cameras, c); });
     m_hallway = create_subscription<Camera>("/oasis/hallway/optical_pose", qos,
                                             [this](Camera::ConstSharedPtr c)
                                             { ObserveCamera(m_hallwayHistory, c); });

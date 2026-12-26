@@ -604,7 +604,7 @@ def test_register_camera_before_hd_image_and_only_on_matching_stamp() -> None:
     from unittest.mock import patch
 
     import rclpy
-    from apriltag_msgs.msg import AprilTagDetectionArray
+    from geometry_msgs.msg import PoseWithCovarianceStamped
     from oasis_perception.nodes import train_observer as node
     from sensor_msgs.msg import CameraInfo
 
@@ -615,27 +615,30 @@ def test_register_camera_before_hd_image_and_only_on_matching_stamp() -> None:
         observer: node.TrainObserver = node.TrainObserver()
         try:
             info: CameraInfo = CameraInfo(width=1920, height=1080)
+            info.k = [690.0, 0.0, 960.0, 0.0, 690.0, 540.0, 0.0, 0.0, 1.0]
             info.header.frame_id = "camera_link"
             info.header.stamp.sec = 3
             info.header.stamp.nanosec = 42
-            tags: AprilTagDetectionArray = AprilTagDetectionArray()
-            tags.header.frame_id = "camera_link"
-            tags.header.stamp.sec = 3
-            with patch.object(
-                observer.rig, "fit", return_value=np.eye(4)
-            ), patch.object(observer.cameras, "publish") as emit:
-                observer.registration_input(tags)
-                observer.registration_input(info)
-                emit.assert_not_called()
-                pair: AprilTagDetectionArray = AprilTagDetectionArray(
-                    header=info.header
-                )
-                observer.registration_input(pair)
-                observer.registration_input(info)
-                emit.assert_called_once()
-                assert emit.call_args.args[0].header.stamp == info.header.stamp
-                assert not observer.images
-                assert 3_000_000_042 in observer.registered
+            pose: PoseWithCovarianceStamped = PoseWithCovarianceStamped()
+            pose.header.frame_id = "T0"
+            pose.header.stamp.sec = 3
+            pose.pose.pose.orientation.w = 1.0
+            pose.pose.pose.position.x = 0.25
+            observer.registration_input(pose)
+            observer.registration_input(info)
+            assert not observer.registered
+            pose.header.stamp.nanosec = 42
+            pose.header.frame_id = "world"
+            observer.registration_input(pose)
+            assert not observer.registered
+            pose.header.frame_id = "T0"
+            observer.registration_input(pose)
+            observer.registration_input(info)
+            assert not observer.images
+            assert list(observer.registered) == [3_000_000_042]
+            optical: np.ndarray | None = node.optical_transform(pose)
+            assert optical is not None
+            np.testing.assert_allclose(optical[:3, 3], [-250.0, 0.0, 0.0])
         finally:
             observer.destroy_node()
 

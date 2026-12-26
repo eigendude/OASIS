@@ -21,6 +21,23 @@ struct Tilt
   double variance; // Marginal variance in rad², including systematic errors
 };
 
+// Falcon is a fixed mount. Only a multi-print exposure can establish
+// its reference. Construct a new instance when the survey changes.
+class FalconMount
+{
+public:
+  // Return a visual estimate from this exposure. Gravity may distinguish
+  // planar solutions here and is applied once by FuseTilt after selection.
+  std::optional<Estimate> Observe(const std::vector<Print>& prints,
+                                  const cv::Matx33d& k,
+                                  double tolerance,
+                                  std::optional<Tilt> gravity);
+
+private:
+  std::optional<Estimate> m_reference;
+  cv::Matx33d m_k{};
+};
+
 // Project a T0 camera pose and its fixed-axis covariance onto depression
 std::optional<Tilt> CameraTilt(const Estimate& camera);
 

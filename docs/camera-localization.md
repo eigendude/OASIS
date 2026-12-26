@@ -179,7 +179,8 @@ and `/oasis/station` and `/oasis/desk` on MegaPegasus. Each view has a
 
 Hallway uses the rectified HD mono detections with the measured per-corner
 alignment of the rail survey. Falcon uses the full rectified HD detections.
-Both require at least two complete, consistent prints. Station uses the local
+Hallway requires two complete, consistent prints. Falcon can use one.
+Station uses the local
 distorted 640 × 480 BGR stream and the 25 mm wall grid. The board placement
 uses Station's direct rail calibration with a covariance allowance for its
 difference from the room survey.
@@ -254,8 +255,8 @@ covariance excludes unresolved webcam lens and presentation-time errors.
 A missing pose produces no sample. Twist needs three accepted exposures over
 at least 100 ms and fits up to 400 ms of history. A gap above 250 ms resets
 the fit. The velocity variance approximates independent per-exposure errors.
-The `optical_pose` topics for Hallway and Falcon use `T0`. The
-tracker rejects poses from the retired `world` frame.
+The tracker reads `/oasis/hallway/optical_pose` and `/oasis/falcon/pose` in
+`T0`. It rejects poses from the retired `world` frame.
 
 ## Downward tilt
 
@@ -304,6 +305,30 @@ uses this same tilt. The train tracker retains the survey registration
 used for projecting live depth and pixels.
 
 ### Fixed Falcon mount
+
+Precision's WorldCamera is the single source of `/oasis/falcon/pose`.
+It pairs `hd/apriltags_full` with `hd/image_rect_full/camera_info`
+at the same exposure in `camera_link`. The tracker, TV registration
+and Hallway all use this T0 pose, source stamp and covariance.
+
+With several mapped prints, fit all corners and require a strict
+majority of complete inlier prints. Never resolve a split by choosing
+a convenient single print. With exactly one mapped print, solve both
+planar orientations with IPPE. Check depth, conditioning and the 5 px
+limit at every corner. From a cold start, rank solutions by pixel
+residual and available inclination. Reject a gravity conflict above
+five degrees or unresolved solutions separated by more than the
+print diagonal. The latter check requires a difference of nine in
+normalized squared error. Carry the remaining alternative solution's
+weighted displacement in the covariance.
+
+A multi-print visual solution also establishes a fixed mount reference.
+A single print can confirm it only when all four current corners agree.
+Retain the reference covariance plus the current solution's displacement
+outer product. Neither the single-print result nor the gravity update
+feeds back into that reference. A map revision or changed rectified
+intrinsics clears it. Without a complete fixed print there is no new
+pose. The tracker still expires the last observation after 750 ms.
 
 Falcon is stationary. AHRS levels `base_link` at boot, so
 `/oasis/falcon/ahrs/gravity` loses the inclination of the camera.

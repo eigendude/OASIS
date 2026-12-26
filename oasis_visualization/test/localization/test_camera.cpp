@@ -95,6 +95,90 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
   EXPECT_FALSE(DeskTags(prints, k, 3));
 }
 
+TEST(WorldCamera, FalconRegistersOnePrintFromColdAndChecksTheFixedMount)
+{
+  const cv::Matx33d k(690., 0, 960., 0, 689., 550., 0, 0, 1);
+  const cv::Affine3d view(cv::Vec3d(.18, .35, .07), cv::Vec3d(.1, -.05, 1.1));
+  auto print = [&](double x)
+  {
+    Print p;
+    p.landmark.pose = cv::Affine3d(cv::Matx33d::eye(), cv::Vec3d(x, 0, 0));
+    p.landmark.covariance = Cov::eye() * 1e-6;
+    p.xyz = {{x - .075, .075, 0}, {x + .075, .075, 0}, {x + .075, -.075, 0}, {x - .075, -.075, 0}};
+    cv::projectPoints(p.xyz, view.rvec(), view.translation(), k, cv::noArray(), p.uv);
+    return p;
+  };
+  const auto left = print(-.35), right = print(.35);
+  FalconMount mount;
+  EXPECT_FALSE(mount.Observe({}, k, 5., {}));
+  const auto single = mount.Observe({left}, k, 5., {});
+  ASSERT_TRUE(single);
+  EXPECT_LT(cv::norm(single->pose.matrix - view.inv().matrix), 1e-6);
+  EXPECT_GT(single->covariance(0, 0), 0);
+  const auto anchor = mount.Observe({left, right}, k, 5., {});
+  ASSERT_TRUE(anchor);
+  EXPECT_LT(cv::norm(anchor->pose.matrix - view.inv().matrix), 1e-6);
+
+  auto noisy = left;
+  noisy.uv[1].x += .6;
+  for (int i = 0; i < 3; ++i)
+  {
+    const auto estimate = mount.Observe({noisy}, k, 5., {});
+    ASSERT_TRUE(estimate);
+    EXPECT_EQ(estimate->pose.matrix, anchor->pose.matrix);
+    EXPECT_GT(cv::trace(estimate->covariance), cv::trace(anchor->covariance));
+  }
+  EXPECT_FALSE(mount.Observe({}, k, 5., {}));
+  auto incomplete = left;
+  incomplete.uv.pop_back();
+  EXPECT_FALSE(mount.Observe({incomplete}, k, 5., {}));
+  auto flipped = left;
+  std::swap(flipped.uv[0], flipped.uv[1]);
+  EXPECT_FALSE(mount.Observe({flipped}, k, 5., {}));
+  auto corrupt = right;
+  corrupt.uv[0].x += 60.;
+  EXPECT_FALSE(mount.Observe({corrupt}, k, 5., {}));
+  EXPECT_FALSE(mount.Observe({left, corrupt}, k, 5., {}));
+
+  // A changed grid must invalidate the reference even when it still
+  // projects within the 5 px gate
+  auto changed = k;
+  changed(0, 2) += 1.;
+  const auto updated = mount.Observe({left}, changed, 5., {});
+  ASSERT_TRUE(updated);
+  EXPECT_NE(updated->pose.matrix, anchor->pose.matrix);
+}
+
+TEST(WorldCamera, FalconRejectsUnresolvedDistantPlanarBranches)
+{
+  const cv::Matx33d k(690., 0, 960., 0, 689., 550., 0, 0, 1);
+  Print p;
+  p.xyz = {{-.075, .075, 0}, {.075, .075, 0}, {.075, -.075, 0}, {-.075, -.075, 0}};
+  // At 5 m the print spans about 20 px. Opposite slants project
+  // almost identically despite metre-scale camera displacement.
+  const cv::Affine3d view(cv::Vec3d(.1, .48, .02), cv::Vec3d(.1, -.2, 5.));
+  cv::projectPoints(p.xyz, view.rvec(), view.translation(), k, cv::noArray(), p.uv);
+  EXPECT_FALSE(FalconMount{}.Observe({p}, k, 5., {}));
+}
+
+TEST(WorldCamera, FalconUsesNearbyPrintsWithoutRelaxingOtherCameras)
+{
+  const cv::Matx33d k(700., 0, 960., 0, 700., 540., 0, 0, 1);
+  std::vector<Print> prints;
+  const cv::Affine3d view(cv::Vec3d(.4, -.1, .2), cv::Vec3d(.15, -.04, 1.7));
+  for (double x : {-.1, .1})
+  {
+    Print p;
+    p.xyz = {{x - .07, .07, 0}, {x + .07, .07, 0}, {x + .07, -.07, 0}, {x - .07, -.07, 0}};
+    cv::projectPoints(p.xyz, view.rvec(), view.translation(), k, cv::noArray(), p.uv);
+    prints.push_back(p);
+  }
+  EXPECT_FALSE(Tags(prints, k, 3.));
+  const auto camera = FalconMount{}.Observe(prints, k, 5., {});
+  ASSERT_TRUE(camera);
+  EXPECT_LT(cv::norm(camera->pose.matrix - view.inv().matrix), 1e-6);
+}
+
 TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
 {
   // Desk exposure 1798268424019141292. Print 1 pulls one corner of 8

@@ -29,7 +29,7 @@ as one revisable measurement, including a replacement with no peaks.
 For rollback select `legacy`, remove the background
 and comparator options and set lag to zero. Restart the one tracker
 container. Do not start a second tracker or enable Precision's full
-observer. The packet relays and registration-only observer stay enabled.
+observer. The packet relays and Falcon WorldCamera stay enabled.
 
 ## Shadow and delayed topics
 

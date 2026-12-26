@@ -202,22 +202,12 @@ All other train views load the [model](../src/train/camera_model.cpp).
 `SceneAt` supplies T0 from Falcon optical at the image exposure. The
 renderer requires a valid pose and a supporting observation no more
 than 750 ms old. If a Hallway scene query
-times out, the HUD uses the tracker’s own `/oasis/falcon/optical_pose`
+times out, the HUD uses the tracker’s own `/oasis/falcon/pose`
 input only while the last positive scene observation is still valid.
 The optical sample must be at least as new as that observation and
 no more than 135 ms before the exposure. An explicit invalid reply
 disables the fallback. Neither a timeout nor a local sample can renew
 the scene confirmation.
-
-When a matching scene reply lacks Falcon, Hallway can instead draw
-the ship and guide from WorldCamera’s `/oasis/falcon/pose`. It solves
-the same T0 transform from at least two consistent surveyed prints.
-The train observer requires three. The world measurement must belong
-to the current map, have valid covariance and fall within the 750 ms
-ending at the displayed exposure. Its original stamp sets the deadline.
-The two estimates share detections, so the HUD never combines them.
-This display choice cannot confirm a tracker fix or supply a car pose.
-
 For a GLB point `p` and the computed mount `a`, flip port and up to
 obtain optical right and down, keeping forward along the mandibles.
 

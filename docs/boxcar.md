@@ -91,7 +91,7 @@ can confirm a projection, but only detections from the displayed
 exposure supply pixel coordinates.
 The HUD still needs a fresh scene reply for the requested exposure and
 uses only that reply's boxcar estimate. This display check does not
-publish a pose or relax the observer's three-print registration.
+publish a pose or change the shared camera estimate.
 
 The survey in `oasis_perception_py/config/boxcar.npz` uses millimeters.
 Its tag corners are in decoded bottom-left, bottom-right, top-right,
@@ -153,16 +153,10 @@ The side and end templates apply to the straight through J1. Each crop uses two 
 red channel. The side spans X from 157 to 1 mm at Y = 16 mm. The end
 spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
 with the last edge excluded. Re-register after moving the wall print, the
-straight or surveyed tags. Falcon solves its pose on each exposure
-using at least three fixed surveyed tags. A corner fit can use
-part of a misaligned print and push another outside the five-pixel limit.
-The observer refines all prints together before excluding any. A
-distant subset can have small residuals and still displace J1 in the
-foreground. If the joint fit fails and at least four tags are visible,
-the observer retries without each fixed print in turn.
-Exactly one omission must explain the disagreement. Every retained corner
-must be within four pixels and the omitted print must have a corner at
-least five pixels away. The retry uses only the original exposure.
+straight or surveyed tags. Falcon uses the [shared camera pose](camera-localization.md#fixed-falcon-mount)
+from the full rectified exposure and the latest eligible gravity reading.
+One complete fixed print is sufficient. Each additional fixed print
+participates in the same robust fit.
 
 The Falcon AprilTag overlay
 maps only the 6 by 6 payload into each measured 8 by 8 black square.
@@ -261,14 +255,14 @@ These local projection corrections leave the rail survey unchanged.
 ### Optical boxcar measurements
 
 MegaPegasus runs `oasis_visualization::TrainTracker` in the perception
-container. Precision keeps camera registration independent and publishes
-`/oasis/falcon/optical_pose`. Cinder supplies `/oasis/hallway/optical_pose`.
+container. Precision runs WorldCamera and publishes
+`/oasis/falcon/pose`. Cinder supplies `/oasis/hallway/optical_pose`.
 The tracker joins native HD camera info and pose at each exposure. Depth
 may take a preceding fixed Hallway registration up to 135 ms old. Check
 source frames, clocks, original distortion and covariance before fitting.
-The observer's registration-only mode avoids the old consensus and two
-additional camera decodes. Keep the full observer for private comparisons
-with the old release only. See [passive measurement](boxcar-measurement.md).
+Production omits the Python observer and two additional camera decodes.
+Private comparisons with the older boxcar algorithm consume the same
+camera pose. See [passive measurement](boxcar-measurement.md).
 
 Keep `OASIS_BOXCAR_OPTICAL=1` on Precision and MegaPegasus. This selects
 the packet relays and keeps a single boxcar publisher. Choose the filter
@@ -686,8 +680,8 @@ On Precision subscribe to the full-resolution tag node's private
 `~/search_v2` for exposure ns, path, retained region count and raw
 detections. A remembered region carries no geometry into the output.
 Partial searches may miss a new ID until the periodic full scan.
-Explicit tag lists and bundles always scan the full image. The observer
-requires at least three fixed prints on the same exposure. The movable
+Explicit tag lists and bundles always scan the full image. WorldCamera
+requires at least one complete fixed print per Falcon exposure. The movable
 TV print cannot supply a fixed landmark. A weak scene can have normal
 packet, decode and search rates without a single camera registration.
 

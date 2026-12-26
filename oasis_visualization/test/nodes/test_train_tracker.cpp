@@ -201,6 +201,24 @@ protected:
       "/oasis/boxcar/optical/lagged", 10, [this](Text::ConstSharedPtr m) { product = m->data; });
 };
 
+TEST_F(Production, FalconSceneUsesTheWorldMeasurementAndItsOwnDeadline)
+{
+  auto falcon = node->create_publisher<Camera>("/oasis/falcon/pose", 5);
+  ASSERT_NO_FATAL_FAILURE(Start(false));
+  ASSERT_TRUE(Spin([&] { return falcon->get_subscription_count() == 1; }));
+  pose.header.stamp = rclcpp::Time(now);
+  falcon->publish(pose);
+  ASSERT_TRUE(Spin([&] { return tracker->count_publishers("/oasis/falcon/pose") == 1; }));
+  const auto reply = SceneAt(now);
+  ASSERT_TRUE(reply.falcon_valid);
+  EXPECT_EQ(reply.falcon_observation, pose.header);
+  EXPECT_EQ(reply.falcon, pose.pose);
+  Tick(750);
+  EXPECT_TRUE(SceneAt(now).falcon_valid);
+  Tick(751);
+  EXPECT_FALSE(SceneAt(now).falcon_valid);
+}
+
 TEST_F(Production, StationLensFollowsOnlyTheExactT0Registration)
 {
   using Image = sensor_msgs::msg::Image;
