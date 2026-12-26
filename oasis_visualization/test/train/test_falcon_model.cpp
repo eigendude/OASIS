@@ -360,6 +360,62 @@ TEST(CameraGuide, CutsAtW0BeforeOrbitProjectionAndNearClipping)
     }
 }
 
+TEST(CameraGuide, ClipsBothWallsAtTheFarCorner)
+{
+  const Scene scene(SurveyPath());
+  const V corner(4.420, 0, 0);
+  EXPECT_LT(cv::norm(scene.w1Plane - cv::Vec4d(-1, 0, 0, corner[0])), 1.e-12);
+  const auto tag = scene.Find("tag36h11", 2);
+  ASSERT_TRUE(tag);
+  EXPECT_EQ(scene.prints[*tag].surface, "W1");
+  for (int i = 0; i < 4; ++i)
+    EXPECT_NEAR(scene.tags.at<double>(4 * *tag + i, 0), corner[0], 1.e-12);
+
+  const auto guide = CameraGuide::Wide({1920, 1080}, WIDE, scene.w1Plane).value();
+  for (const double distance : {.08, 1.5})
+  {
+    // Look along the W0/W1 intersection. The room occupies the lower left.
+    const cv::Affine3d view(cv::Matx33d::eye(), V(0, 0, distance) - corner);
+    for (const auto& offset : {V(-.04, .06, 0), V(0, 0, 0), V(.02, -.04, 0)})
+    {
+      const cv::Affine3d emitter(V(.13, .22, 0), corner + offset);
+      Pixels pixels(SIZE.area());
+      guide.Draw(SIZE, view, emitter, VIEW, pixels, {48, 179, 255});
+      int leaks = 0, tinted = 0;
+      for (int y = 0; y < SIZE.height; ++y)
+        for (int x = 0; x < SIZE.width; ++x)
+          if (const auto p = pixels[y * SIZE.width + x])
+          {
+            // Allow the antialiased edge to extend by one pixel
+            leaks += y < 179 || x > 321;
+            tinted += Color(p)[2] == 17;
+          }
+      EXPECT_EQ(leaks, 0);
+      EXPECT_GT(tinted, 100);
+    }
+  }
+}
+
+TEST(CameraGuide, FarWallClosesTheVolumeAtTheMeasuredDepth)
+{
+  const Scene scene(SurveyPath());
+  const CameraGuide guide(SIZE, VIEW.k, scene.w1Plane);
+  const cv::Affine3d view = cv::Affine3d(V(0, -CV_PI / 2, 0), V(5.42, 1, 0)).inv();
+  const cv::Affine3d emitter(V(0, CV_PI / 2, 0), V(4.16, 1, 0));
+  Pixels pixels(SIZE.area(), Surface(1.f / .95f));
+  guide.Draw(SIZE, view, emitter, VIEW, pixels, {48, 179, 255});
+  EXPECT_TRUE(std::ranges::all_of(pixels, [](auto p) { return p == Surface(1.f / .95f); }));
+  std::ranges::fill(pixels, Surface(1.f / 1.01f));
+  guide.Draw(SIZE, view, emitter, VIEW, pixels, {48, 179, 255});
+  EXPECT_EQ(Color(pixels[180 * SIZE.width + 320]), V(6, 14, 18));
+  EXPECT_EQ(pixels[180 * SIZE.width + 430], Surface(1.f / 1.01f));
+
+  const cv::Affine3d outside(V(0, CV_PI / 2, 0), V(4.45, 1, 0));
+  std::ranges::fill(pixels, 0);
+  guide.Draw(SIZE, view, outside, VIEW, pixels, {48, 179, 255});
+  EXPECT_EQ(pixels, Pixels(SIZE.area()));
+}
+
 TEST(CameraGuide, WallFootprintUsesTheOriginalRaysAndPreservesDepth)
 {
   const CameraGuide guide(SIZE, VIEW.k);

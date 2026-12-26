@@ -98,6 +98,8 @@ public:
   std::optional<size_t> Find(const std::string& family, int id) const;
   cv::Mat tags, tagCov; // Physical corners and centre covariance in row order
   cv::Mat tagPoseCov, boardCov, desks;
+  // Inward T0 unit normal and offset (m). Old maps have no second wall.
+  cv::Vec4d w1Plane{};
   cv::Mat opticalTags; // Original registration, separate from physical mounts
   cv::Affine3d opticalBoard;
   cv::Affine3d StationBoard(const cv::Affine3d& mount) const

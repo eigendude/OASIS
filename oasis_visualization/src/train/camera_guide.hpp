@@ -29,7 +29,8 @@ struct FisheyeLens
 };
 
 // Cached coverage in physical camera coordinates (metres right, down,
-// forward). W0 bounds the visible volume to nonnegative T0 Y.
+// forward). W0 bounds T0 Y. An optional W1 uses the inward unit normal
+// and offset in metres from the room map. Zero leaves W1 unbounded.
 class CameraGuide
 {
 public:
@@ -39,11 +40,13 @@ public:
   static constexpr int ROWS = 19;
   static constexpr double RANGE = .50;
 
-  CameraGuide(cv::Size grid, const cv::Matx33d& rectified);
+  CameraGuide(cv::Size grid, const cv::Matx33d& rectified, cv::Vec4d w1Plane = {});
 
   // Raw cameras use the undistorted pixel boundary at the reference Z
-  static std::optional<CameraGuide> Raw(cv::Size grid, const Lens& native);
-  static std::optional<CameraGuide> Wide(cv::Size grid, const FisheyeLens& native);
+  static std::optional<CameraGuide> Raw(cv::Size grid, const Lens& native, cv::Vec4d w1Plane = {});
+  static std::optional<CameraGuide> Wide(cv::Size grid,
+                                         const FisheyeLens& native,
+                                         cv::Vec4d w1Plane = {});
   size_t RimSize() const { return m_rim.size(); }
   const cv::Vec3d& Rim(size_t i) const { return m_points[m_rim[i]]; }
 
@@ -71,6 +74,7 @@ private:
 
   cv::Size m_grid;
   cv::Matx33d m_rectified;
+  cv::Vec4d m_w1{};
   std::optional<PlumbBob> m_distortion;
   std::vector<cv::Vec3d> m_points;
   std::vector<cv::Vec3i> m_faces;

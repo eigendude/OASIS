@@ -67,6 +67,17 @@ U points along **−T0 X**, V along +T0 Z and the normal along +T0 Y.
 This keeps the surface basis right handed, with U rightward as seen
 by a viewer facing the wall. W0 is built in and cannot be redefined.
 
+W1 is the far wall. Its origin is the tabletop corner (4.420, 0, 0) m
+in T0, 580 mm past the original J30 along +X. In W0 coordinates this
+is U = −4.420 m followed by a +90° turn about V. W1 has U along −T0 Y,
+V along +T0 Z and its room-facing normal along −T0 X.
+
+Tag 2 lies flush on W1. Keep the surveyed centre within the wall and
+the best fitting in-plane rotation. The original optical centre was
+9.56 mm beyond the wall and its normal differed by 8.26°. These are
+survey residuals. The optical and Hallway corner sets remain separate
+from the physical mount.
+
 A print pose is the product of all parent transforms, the surface
 transform, translation by (U,V,standoff), and the in-plane rotation.
 An unattached print takes `xyz_m` and `rvec_rad` in T0 or another named
@@ -87,7 +98,6 @@ Example additions to the existing objects, surfaces and landmarks
                       "angle_rad":0.2,"sigma_rad":0.01}}
   },
   "surfaces": {
-    "W1":{"parent":"T0","xyz_m":[4,0,0],"rvec_rad":[0,-1.52,0.02]},
     "cupboard_front":{"parent":"cupboard","rvec_rad":[1.57,0.01,0]},
     "door_panel":{"parent":"door","rvec_rad":[1.57,0,0]}
   },
@@ -144,7 +154,7 @@ wall, display and nearby furniture. All original IDs are tag36h11.
 | --- | --- |
 | 0 | Confirmed W0. Retain the visible in-plane tilt. |
 | 1 | Near lamp. Exact backing unresolved. Keep the measured free pose. |
-| 2 | Below the TV on the left. Attachment unresolved. Keep free. |
+| 2 | Confirmed W1 below the TV. All four physical corners lie at X = 4.420 m. |
 | 3 | Beside the desktop tower. Tower attachment remains provisional. |
 | 4 | Near cupboard. Face and possible door unresolved. Keep free. |
 | 5 | Confirmed W0 below display. Only one oblique Hallway constraint in the fit. |
@@ -160,3 +170,27 @@ If an object moves, disable its reference until remeasured. The
 `Room.candidates` method filters by distance and normal for inspection.
 Only an explicit confirmed assignment can constrain a surveyed print.
 See [the calibration comparison](coordinate-migration.md#checkerboard).
+
+### Architectural calibration
+
+Use `calibration.mount.Mount.surveyed` on an explicitly assigned survey
+entry. It resolves the static support through the same room graph as the
+landmark exporter. Its residual is the signed centre distance in metres
+(positive into the room) and the difference between unit normals in T0.
+Rotation about the print normal and both in-plane translations stay free.
+Apply this factor once per sheet. Share one surface displacement across
+all its observations. Carry the full parent covariance from Placement.
+A flat mount alone does not calibrate a lens.
+
+The W1 measurement in room.json records provenance. The original J30
+reference stays fixed. The surface transform is authoritative even after
+moving track. A null measurement sigma means unknown precision. Sweep
+a proposed increase in wall X as a negative inward offset, in metres.
+Keep that sensitivity separate from local survey covariance.
+
+In a resolved layout, optical minus physical and hallway minus physical
+are corner corrections in metres. Apply each once on its own grid.
+Station uses station_from_board. Never feed a reprojected quad back as
+an independent observation. Regenerate the native scene and any selected
+landmark override together. Verify both print metadata and all three
+corner arrays before reusing a previous optical background.

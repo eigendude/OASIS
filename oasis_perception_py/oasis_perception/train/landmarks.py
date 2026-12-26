@@ -19,6 +19,7 @@ from pathlib import Path
 
 import cv2 as cv
 import numpy as np
+from oasis_perception.calibration.mount import Mount
 from oasis_perception.spatial import Placement
 from oasis_perception.spatial import Room
 from oasis_perception.spatial import Spec
@@ -72,6 +73,8 @@ class Layout:
     hallway: np.ndarray
     covariance: np.ndarray
     poses: np.ndarray | None = None
+    # Inward T0 normal and offset in metres, absent on earlier maps
+    w1_plane: np.ndarray | None = None
 
     @classmethod
     def read(cls, fs: cv.FileStorage) -> Layout:
@@ -103,9 +106,16 @@ class Layout:
             matrix("hallway_tags"),
             fs.getNode("tag_cov").mat() if records else np.empty((0, 0)),
             fs.getNode("pose_cov").mat() if records else None,
+            (
+                fs.getNode("w1_plane").mat()
+                if not fs.getNode("w1_plane").empty()
+                else None
+            ),
         )
 
     def write(self, fs: cv.FileStorage) -> None:
+        if self.w1_plane is not None:
+            fs.write("w1_plane", self.w1_plane)
         fs.startWriteStruct("prints", cv.FileNode_SEQ)
         for record in self.records:
             fs.startWriteStruct("", cv.FileNode_MAP)
@@ -204,15 +214,7 @@ def resolve(config: Spec, survey: Layout) -> Layout:
             hall[i] = survey.hallway[j]
             physical[i] = optical[i]
             if "surface" in spec:
-                plane: Placement | None = room.frame(spec["surface"])
-                if (
-                    spec.get("status") != "confirmed"
-                    or not plane
-                    or not plane.reference
-                ):
-                    raise ValueError(
-                        "Only confirmed static survey mounts may be constrained"
-                    )
+                plane: Placement = Mount.surveyed(room, spec).placement
                 physical[i] = square(
                     project_mount(from_corners(optical[i]), plane.matrix), size
                 )
@@ -271,7 +273,14 @@ def resolve(config: Spec, survey: Layout) -> Layout:
         if not np.any(poses[i, 3:, i, 3:]):
             poses[i, 3:, i, 3:] = np.eye(3) * 0.025**2
     poses = poses.reshape(6 * n, 6 * n)
-    return Layout(records, physical, optical, hall, cov, poses)
+    layout: Layout = Layout(records, physical, optical, hall, cov, poses)
+    # The wall persists even if all its prints are removed
+    if "W1" in room.surfaces:
+        wall: Placement | None = room.frame("W1")
+        if wall and wall.reference:
+            normal: np.ndarray = wall.matrix[:3, 2]
+            layout.w1_plane = np.r_[normal, -normal @ wall.matrix[:3, 3]].reshape(1, 4)
+    return layout
 
 
 def station_board(config: Spec, observed: np.ndarray) -> Placement:

@@ -172,7 +172,8 @@ Overlay::Overlay(View view)
     m_rails(m_scene),
     m_bridges(m_scene),
     m_view(view),
-    m_rgbGuide(std::make_shared<CameraGuide>(cv::Size(1920, 1080), m_scene.hallwayK)),
+    m_rgbGuide(
+        std::make_shared<CameraGuide>(cv::Size(1920, 1080), m_scene.hallwayK, m_scene.w1Plane)),
     m_hallwayTags(m_scene.prints.size()),
     m_landmarks(m_scene.prints.size())
 {
@@ -200,7 +201,8 @@ Overlay::Overlay(View view)
   {
     load(m_module, StationPath(), "StationOptical");
     m_stationGuide = CameraGuide::Raw(
-        {640, 480}, Lens{m_scene.stationK, PlumbBob(m_scene.stationD.ptr<double>())});
+        {640, 480}, Lens{m_scene.stationK, PlumbBob(m_scene.stationD.ptr<double>())},
+        m_scene.w1Plane);
     if (!m_stationGuide)
       m_assetWarnings += "Invalid Station camera guide calibration\n";
   }
@@ -235,7 +237,7 @@ void Overlay::SetFalconLens(const std::optional<FisheyeLens>& lens)
   if (lens == m_falconLens)
     return;
   m_falconLens = lens;
-  auto guide = lens ? CameraGuide::Wide({1920, 1080}, *lens) : std::nullopt;
+  auto guide = lens ? CameraGuide::Wide({1920, 1080}, *lens, m_scene.w1Plane) : std::nullopt;
   m_falconGuide = guide ? std::make_shared<CameraGuide>(std::move(*guide)) : nullptr;
 }
 
@@ -245,7 +247,7 @@ void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Le
   if (!optical || (m_deskLens.k == lens.k && m_deskLens.d == lens.d))
     return;
   m_deskLens = lens;
-  auto guide = CameraGuide::Raw({1920, 1080}, lens);
+  auto guide = CameraGuide::Raw({1920, 1080}, lens, m_scene.w1Plane);
   m_deskGuide = guide ? std::make_shared<CameraGuide>(std::move(*guide)) : nullptr;
 }
 
