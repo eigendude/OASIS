@@ -38,18 +38,38 @@ class Vision
 public:
   Vision(const Scene& scene, const cv::Mat& reference);
   // Mono or NV12 at color resolution, registered optical Z in mm for depth
-  void Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image);
+  // With volume disabled, depth supplies only the shared RGB veto strip
+  void Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bool volume = true);
   Corridor Occupancy(double s, const Lens& lens, const cv::Mat& depth) const;
 
 private:
   using Outline = std::vector<cv::Point2f>;
   Outline Hull(double s, const Lens& lens) const;
-  Peak Rear(double s, const Lens& lens, const cv::Mat& image) const;
-  Peak Panel(double s, const Lens& lens, const cv::Mat& image) const;
+  // Rigid axle chord at one position on the fixed survey
+  struct Sample
+  {
+    double s; // Rear contact chainage in metres, periodic
+    cv::Affine3d pose; // J1 from body, metres
+    cv::Affine3d inverse; // Body from J1, metres
+  };
+  Sample At(double s) const;
+  Peak Rear(const Sample& sample,
+            const cv::Vec3d& eye,
+            const Lens& lens,
+            const cv::Mat& image) const;
+  Peak Panel(const Sample& sample,
+             const cv::Vec3d& eye,
+             const Lens& lens,
+             const cv::Mat& image) const;
+  Corridor Occupancy(const Sample& sample,
+                     const cv::Affine3d& camera,
+                     const Lens& lens,
+                     const cv::Mat& depth) const;
   Peak Station(double s, const cv::Mat& image) const;
   using PanelGrid = std::array<std::array<cv::Point, 52>, 26>;
   const Scene& m_scene;
   cv::Mat m_reference;
+  std::vector<Sample> m_sweep;
   Lens m_fixed;
   std::map<double, PanelGrid> m_station;
 };
