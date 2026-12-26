@@ -117,6 +117,13 @@ double Match(const cv::Mat& image, int x, int y, double h, double lean, cv::Vec3
   // studs in a sleeper can pass the centre test at just one row.
   if (h >= 22)
   {
+    // The gap must also contain orange pigment. A dark space
+    // between neutral studs can give an excellent correlation
+    // through a lighting change without this independent cue.
+    const double pigment = white[1] / (white[2] + 1) - stripe[1] / (stripe[2] + 1);
+    if (pigment < .12 || stripe[2] < .6 * white[2] ||
+        (stripe[2] - stripe[1]) - (white[2] - white[1]) < .08 * white[2])
+      return 0;
     const double threshold = .10 * mean(white);
     for (int i : {-1, 0, 1})
     {
@@ -341,7 +348,9 @@ std::vector<Observation> Detector::Measure(const cv::Mat& bgr,
     cv::minMaxLoc(response, nullptr, &score, nullptr, &offset);
     const cv::Point2d base(search.x + offset.x + ref.patch.cols / 2,
                            search.y + offset.y + ref.patch.rows - 1);
-    if (!(score >= .63) || near(base))
+    // Resolved bands contain enough texture to reject a partial match
+    const double minimum = h >= 22 ? .90 : .63;
+    if (!(score >= minimum) || near(base))
       continue;
     // Require fresh, measurable band contrast even if the background
     // happens to correlate. Allow greater uncertainty in the footprint.

@@ -48,7 +48,10 @@ They are not calibrated probabilities.
 Three direct matches seed a small grayscale template. Reproject its
 anchor and search within two to four pixels for the same pattern under
 changed lighting. This needs fresh band contrast and a normalized
-correlation score of 0.63 to 1. A direct match scores above 3. Only a
+correlation score of at least 0.63. At heights of 22 px and above the
+threshold rises to 0.90. Initial detection at that scale requires orange
+pigment in the separator and a continuous print across each band. This
+helps reject the illuminated studs on curved track. A direct match scores above 3. Only a
 direct match can extend the 45 s template lifetime. A cold start under
 a saturated color may wait for a different phase of the lighting cycle.
 
