@@ -144,11 +144,19 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
                                             const std::optional<cv::Affine3d>& previous,
                                             LOCALIZATION::Estimate* posterior,
                                             LOCALIZATION::CameraMount* mount,
-                                            int64_t stamp)
+                                            int64_t stamp,
+                                            HallwayFit* trace)
 {
+  if (trace)
+  {
+    *trace = {};
+    trace->gate = INLIER_PX;
+  }
   std::vector<LOCALIZATION::Print> prints;
   if (observations.size() != scene.prints.size())
     return {};
+  if (trace)
+    trace->stage = "survey_covariance";
   cv::Mat values, axes;
   if (!cv::eigen(scene.tagPoseCov, values, axes))
     return {};
@@ -158,6 +166,8 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
   {
     if (!scene.prints[i].reference || !observations[i] || !InFrame(*observations[i]))
       continue;
+    if (trace)
+      trace->slots.push_back(i);
     auto& p = prints.emplace_back();
     cv::Vec3d center{};
     for (int j = 0; j < 4; ++j)
@@ -171,6 +181,21 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
     p.landmark.covariance = LOCALIZATION::Cov(scene.tagPoseCov(cv::Rect(6 * i, 6 * i, 6, 6)));
     for (int j = 0; j < factors.cols; ++j)
       p.landmark.shared.emplace_back(factors.ptr<double>(j) + 6 * i);
+  }
+  if (trace)
+  {
+    trace->stage = "solver";
+    if (mount)
+      if (const auto prior = mount->Predict(stamp, false, {}))
+      {
+        const auto view = prior->pose.inv();
+        for (const auto& p : prints)
+        {
+          auto& norms = trace->prior.emplace_back();
+          for (size_t j = 0; j < norms.size(); ++j)
+            norms[j] = Error(view, scene.hallwayK, p.xyz[j], p.uv[j]);
+        }
+      }
   }
   LOCALIZATION::TagReport report;
   std::vector<cv::Vec4d> boundaries{{0, 1, 0, 0}};

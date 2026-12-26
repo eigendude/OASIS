@@ -613,3 +613,75 @@ TEST(WorldCamera, PreserveHighLeveragePrintWhenEveryCornerAgrees)
     EXPECT_LT(x, 1.);
   EXPECT_NEAR(fit->inv().translation()[1], 1.895, .005);
 }
+
+TEST(WorldCamera, HallwayOcclusion20261226)
+{
+  // Exact 2L.7 Cinder exposure offsets (ns) at 15:25:10 UTC. The detector
+  // payload was not retained. Replay empty arrays between the two fixes,
+  // using real 2M.1 corners from exposure 1798298770467735221 at both ends.
+  using namespace OASIS::TRAIN;
+  constexpr int64_t start = 1798298710466618259;
+  constexpr int64_t rgb[] = {0,          66638257,   133385926,  199945172,  266925382,
+                             333472419,  400453779,  467263017,  533843475,  600362767,
+                             666773843,  733373165,  800162784,  867000595,  933774758,
+                             1000047858, 1066747523, 1133321767, 1200430600, 1266885736};
+  constexpr int64_t depth[] = {
+      21511451,   43953678,   78964879,   111207857,  145255621,  178154498, 213186020,  244004962,
+      288291726,  311357625,  345245581,  378210322,  412223643,  444226474, 479181033,  511377544,
+      544470181,  578292021,  619715175,  644573948,  680231223,  711153881, 744607554,  778009063,
+      821170264,  844776053,  879723632,  911622654,  944588681,  979119289, 1021224629, 1044220409,
+      1088732768, 1111115398, 1144902474, 1178153765, 1211907696, 1244334752};
+  Scene scene(SurveyPath());
+  Corners visible(scene.prints.size()), empty(scene.prints.size());
+  visible[5] = Quad{{{762.509704590, 498.856994629},
+                     {828.753112793, 495.057006836},
+                     {829.023620605, 420.842407227},
+                     {762.374267578, 421.644287109}}};
+  visible[8] = Quad{{{1437.738769531, 432.446228027},
+                     {1460.648437500, 428.916564941},
+                     {1463.698730469, 386.230041504},
+                     {1441.441894531, 388.275848389}}};
+  visible[9] = Quad{{{1287.313842773, 433.004638672},
+                     {1316.208129883, 439.162445068},
+                     {1324.884765625, 389.541961670},
+                     {1295.967529297, 381.691131592}}};
+
+  CameraMount mount;
+  OASIS::LOCALIZATION::Estimate anchor;
+  ASSERT_TRUE(RegisterHallway(scene, visible, {}, &anchor, &mount, start));
+  ASSERT_FALSE(mount.Report().trials.empty());
+  EXPECT_GT(mount.Report().trials.front().reciprocal, 0.);
+  int predictions = 0;
+  for (const auto offset : rgb)
+  {
+    if (!offset || offset == rgb[19])
+      continue;
+    const int64_t stamp = start + offset;
+    EXPECT_FALSE(RegisterHallway(scene, empty, {}, nullptr, &mount, stamp));
+    EXPECT_EQ(mount.Report().result, "no_geometry");
+    EXPECT_TRUE(mount.Report().trials.empty());
+    EXPECT_EQ(mount.LastFix(), start);
+    if (auto predicted = mount.Predict(stamp, false, {}))
+    {
+      ++predictions;
+      EXPECT_GT(predicted->covariance(0, 0), anchor.covariance(0, 0));
+      EXPECT_EQ(cv::norm(predicted->pose.translation() - anchor.pose.translation()), 0.);
+    }
+  }
+  EXPECT_EQ(predictions, 3);
+  // Depth may only pair against the last measured exposure within 135 ms
+  EXPECT_EQ(std::count_if(std::begin(depth), std::end(depth), [&](int64_t offset)
+                          { return start + offset - mount.LastFix() > 135000000; }),
+            34);
+  EXPECT_FALSE(mount.Predict(start + rgb[19], false, {}));
+  ASSERT_TRUE(RegisterHallway(scene, visible, {}, nullptr, &mount, start + rgb[19]));
+  EXPECT_EQ(mount.LastFix(), start + rgb[19]);
+  EXPECT_EQ(mount.Report().result, "accepted");
+
+  // A reversed observation must leave a distinct failure and no stale fit
+  std::swap((*visible[5])[0], (*visible[5])[1]);
+  EXPECT_FALSE(RegisterHallway(scene, visible, {}, nullptr, &mount, start + rgb[19] + rgb[1]));
+  EXPECT_EQ(mount.Report().result, "winding");
+  EXPECT_EQ(mount.Report().invalid, 0);
+  EXPECT_TRUE(mount.Report().corners.empty());
+}
