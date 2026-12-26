@@ -318,7 +318,8 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_train_scene test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
     test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
-    test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_metric.cpp test/train/test_tv.cpp)
+    test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_relaxation.cpp
+    test/train/test_metric.cpp test/train/test_tv.cpp)
   if(TARGET test_train_scene)
     target_link_libraries(test_train_scene train_scene depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()
