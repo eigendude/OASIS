@@ -48,6 +48,7 @@ public:
   const cv::Vec3d& Rim(size_t i) const { return m_points[m_rim[i]]; }
 
   // Rebuild only for a changed calibration. Reject unusable projections.
+  bool Matches(const PlumbBob& distortion) const { return m_distortion == distortion; }
   bool SetDistortion(const PlumbBob& distortion);
   const cv::Vec3d& Point(int col, int row) const { return m_points[row * COLS + col]; }
   double NearestZ(const cv::Affine3d& camera) const;

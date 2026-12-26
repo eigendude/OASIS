@@ -8,6 +8,7 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "pose/pose_overlay.hpp"
+#include "render/render_stage.hpp"
 #include "ros/guide_calibration.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
@@ -241,6 +242,16 @@ protected:
       m_timing = create_publisher<std_msgs::msg::String>("train_image/timing", 4);
     }
     m_demand = create_wall_timer(DEMAND_INTERVAL, [this] { UpdateSubscriptions(); });
+    if (m_hallway)
+    {
+      auto failed = [this](const std::exception& e)
+      {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Hallway frame skipped: %s",
+                             e.what());
+      };
+      m_delivery.emplace(failed);
+      m_projection.emplace(failed);
+    }
     m_worker = std::thread([this] { RenderFrames(); });
   }
 
@@ -253,6 +264,8 @@ public:
     }
     m_ready.notify_one();
     m_worker.join();
+    m_projection.reset();
+    m_delivery.reset();
   }
 
 private:
@@ -269,9 +282,10 @@ private:
   // virtual motion, without publishing a physical camera or TF update.
   void PublishView(const Image& image,
                    const Query::Response* scene,
-                   const std::optional<OASIS::TRAIN::DeskHistory::Sample>& desk)
+                   const std::optional<OASIS::TRAIN::DeskHistory::Sample>& desk,
+                   const std::optional<OASIS::TRAIN::HudView>& view,
+                   bool orbiting)
   {
-    const auto& view = m_scene->Projection();
     if (!view)
       return;
     auto publish = [&](const ViewPublisher& publisher, const cv::Affine3d& pose)
@@ -293,7 +307,7 @@ private:
     {
       Info info;
       info.header.stamp = image.header.stamp;
-      info.header.frame_id = m_scene->Orbiting() ? "hallway_orbit_optical" : "hallway_view_optical";
+      info.header.frame_id = orbiting ? "hallway_orbit_optical" : "hallway_view_optical";
       info.width = image.width;
       info.height = image.height;
       info.r[0] = info.r[4] = info.r[8] = 1.;
@@ -1100,6 +1114,7 @@ private:
                                   CaptureTime(image->header.stamp), train, followBoxcar);
             focus = m_playback.Focus();
           }
+          OASIS::TRAIN::Overlay::Finish finish;
           m_scene->Draw(pixels, scene.get(), tags.get(),
                         rclcpp::Time(image->header.stamp).seconds(), points, ranges,
                         desks ? std::span<const cv::Affine3d>(*desks)
@@ -1107,9 +1122,26 @@ private:
                         bgr, orbitSeconds,
                         overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
                                              : std::span<const OASIS::POSE::Person>{},
-                        display, downward, focus);
+                        display, downward, focus, m_hallway ? &finish : nullptr);
           if (m_hallway)
-            PublishView(*image, scene.get(), lidPose);
+          {
+            // Keep the borrowed depth, TV and people buffers attached to
+            // this image until projection ends. The view travels with the
+            // pixels through synchronous image_transport publication.
+            m_projection->Submit(
+                [this, finish = std::move(finish), image = std::move(image), depth, screen, overlay,
+                 scene, lidPose, orbiting = m_scene->Orbiting()]() mutable
+                {
+                  const auto view = finish ? finish() : std::optional<OASIS::TRAIN::HudView>{};
+                  m_delivery->Submit(
+                      [this, image = std::move(image), scene, lidPose, view, orbiting]() mutable
+                      {
+                        PublishView(*image, scene.get(), lidPose, view, orbiting);
+                        m_output.publish(std::move(image));
+                      });
+                });
+            continue;
+          }
         }
         if (tags && (!m_scene || m_deskView))
         {
@@ -1218,6 +1250,7 @@ private:
   std::deque<std::shared_ptr<const Overlay>> m_overlays;
   std::deque<Tags::ConstSharedPtr> m_detections;
   bool m_stopping{false};
+  std::optional<OASIS::RenderStage> m_delivery, m_projection;
   std::thread m_worker;
   std::optional<cv::Affine3d> m_tvPose;
   Image::ConstSharedPtr m_screenFrame;
