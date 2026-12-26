@@ -74,6 +74,7 @@ public:
   }
 
 private:
+  friend class RouteMotion;
   static OpticalTransition Integrate(const VelocityInterval& p, double dt)
   {
     OpticalTransition tr(0);

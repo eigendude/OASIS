@@ -230,3 +230,42 @@ the mean outer product to its own covariance. These conditional moments
 exclude shared registration uncertainty. They depend on association,
 robust gating, flow approximation and calibration. Keep those choices
 with the archive and re-evaluate their suitability before identification.
+
+## Optional route response
+
+For offline experiments, inject a [RouteMotion](../oasis_visualization/src/train/route_motion.hpp)
+into OpticalHistory. The default remains WhiteAcceleration. Pass immutable
+VelocityInterval rows and a RouteResponse. Use a configuration digest over
+the complete tape, its clock mapping, declared consist and every response
+parameter. Archive the survey digest, closure length, increasing direction,
+origin and sample spacing alongside the model ID. A rigid change of world
+frame leaves nominal chainage unchanged. Changing survey chainage requires
+new inputs. Never infer the route from the current installation on replay.
+
+For nonzero drive the signed target is the tape value plus the periodic
+piecewise linear field at unwrapped rear position. A half step of spatial
+acceleration, exact VelocityRelaxation transition and second half step give
+a symmetric approximation. Each half step adds half the elapsed time times
+the local field times the rate to velocity. Its Jacobian includes the local
+slope. Compose tangents and transport every process covariance by subsequent
+tangents. At a field knot use the right derivative. Check convergence with
+smaller steps at the highest supported speed and sharpest change in slope.
+Use the native exposure grid for the joint posterior. Inserting intermediate
+predictions can change the partition of a nonlinear transition.
+
+Zero target means relax toward rest without the field. Zero rate gives
+free prediction with the supplied diffusion. If enabled, the progress gate
+switches to free prediction with added diffusion when speed along the
+declared drive is insufficient at the start of a prediction or input
+interval. This avoids initiating motion from a stationary observation.
+Its derivative is conditional on the mode. It cannot establish pickup,
+rest or on-rail status. End a history on external evidence of handling,
+loss of guidance, reset or changed calibration. Do not propagate a segment
+through a known physical interruption.
+
+Use distinct immutable tapes for retrospective application estimates and
+decision-time availability. A late input may only affect a new replay after
+it arrives. Keep previous outputs immutable. Use a zero-rate row for an
+explicitly unsupported drive mode or leave a gap to reject prediction.
+Keep latest direct exposure, state time, model version and deadline separate.
+The model supplies no optical observation or operational authority.
