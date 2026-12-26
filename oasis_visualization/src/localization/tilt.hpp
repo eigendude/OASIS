@@ -10,6 +10,7 @@
 
 #include "camera.hpp"
 
+#include <array>
 #include <cstdint>
 
 namespace OASIS::LOCALIZATION
@@ -21,22 +22,50 @@ struct Tilt
   double variance; // Marginal variance in rad², including systematic errors
 };
 
-// Falcon is a fixed mount. Only a multi-print exposure can establish
-// its reference. Construct a new instance when the survey changes.
-class FalconMount
+// Solutions and residuals stay in the input print order. Retain both planar
+// modes on a tie, even when there is no publishable camera pose.
+struct TagReport
+{
+  std::vector<std::vector<Estimate>> modes; // IPPE candidates in T0
+  std::vector<std::array<double, 4>> corners; // Corner errors in detector order, px
+  std::vector<double> peak; // Largest corner residual per print, px
+  std::vector<double> omitted; // Prediction when withheld, px, NaN if unavailable
+  double separation = NAN; // Best pair disagreement, squared Mahalanobis units
+  bool ambiguous = false; // Multiple incompatible fits remain plausible
+};
+
+// Fresh visual measurement only. Geometry and gravity rank the alternatives.
+// The lens columns are shared one-sigma perturbations of fx, fy, cx, cy in px.
+std::optional<Estimate> RegisterTags(const std::vector<Print>& prints,
+                                     const cv::Matx33d& k,
+                                     double tolerance,
+                                     TagReport& report,
+                                     std::optional<Tilt> gravity = {},
+                                     const Estimate* previous = nullptr,
+                                     const cv::Matx44d& lens = cv::Matx44d::eye() * .5,
+                                     const std::vector<cv::Vec4d>& boundaries = {});
+
+// Static hold with finite motion uncertainty. A new map resets the instance.
+class CameraMount
 {
 public:
-  // Return a visual estimate from this exposure. Gravity may distinguish
-  // planar solutions here and is applied once by FuseTilt after selection.
   std::optional<Estimate> Observe(const std::vector<Print>& prints,
                                   const cv::Matx33d& k,
                                   double tolerance,
-                                  std::optional<Tilt> gravity);
+                                  std::optional<Tilt> gravity,
+                                  int64_t stamp = 0,
+                                  bool movable = false,
+                                  const std::vector<cv::Vec4d>& boundaries = {});
+  std::optional<Estimate> Predict(int64_t stamp, bool movable, std::optional<Tilt> gravity) const;
+  const TagReport& Report() const { return m_report; }
 
 private:
   std::optional<Estimate> m_reference;
+  int64_t m_stamp = 0;
   cv::Matx33d m_k{};
+  TagReport m_report;
 };
+using FalconMount = CameraMount;
 
 // Project a T0 camera pose and its fixed-axis covariance onto depression
 std::optional<Tilt> CameraTilt(const Estimate& camera);

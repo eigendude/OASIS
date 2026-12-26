@@ -86,6 +86,7 @@ public:
     }
     else
     {
+      m_prediction = create_publisher<Stamped>(prefix + "predicted_pose", 5);
       m_tilt = create_publisher<Depression>(prefix + "tilt", 5);
       if (m_hallway)
         m_accel = create_subscription<Imu>(
@@ -172,7 +173,7 @@ private:
     if (map.stamp != m_revision)
     {
       m_velocity = {};
-      m_falcon = {};
+      m_cameraMount = {};
       m_mount = {};
       m_stationSeed = m_scene.stationFromBoard;
       m_nextGridSearch = 0;
@@ -216,9 +217,7 @@ private:
         if (!seen.insert(int(*slot)).second)
         {
           // One identity at two locations cannot identify a lone tag
-          if (!m_hallway && !m_desk)
-            return;
-          continue;
+          return;
         }
         const auto it = std::find_if(m_map->entries.begin(), m_map->entries.end(),
                                      [&](const auto& e)
@@ -257,13 +256,20 @@ private:
       // Keep the existing 3 px pinhole gate and 5 px full Falcon gate
       const double limit = m_hallway || m_desk ? 3. : 5.;
       const auto sample = m_gravity.At(m_last);
-      auto camera = m_desk ? DeskTags(prints, k, limit)
-                    : m_hallway
-                        ? Tags(prints, k, limit)
-                        : m_falcon.Observe(prints, k, limit,
-                                           sample ? std::optional{sample->angle} : std::nullopt);
+      const auto gravity = sample ? std::optional{sample->angle} : std::nullopt;
+      // Visible faces need not be on the same surface. Test the camera
+      // centre against room half-spaces, never against an ID or tag span.
+      std::vector<cv::Vec4d> walls{{0, 1, 0, 0}};
+      if (cv::norm(m_scene.w1Plane) > 0)
+        walls.push_back(m_scene.w1Plane);
+      auto camera = m_cameraMount.Observe(prints, k, limit, gravity, m_last, m_desk, walls);
       if (!camera)
+      {
+        if (prints.empty())
+          if (auto prediction = m_cameraMount.Predict(m_last, m_desk, gravity))
+            m_prediction->publish(Registered(detections.header, *prediction));
         return;
+      }
 
       // Both estimates share the J1 datum. Condition the independent fit,
       // then add that common covariance once, as for Publish below.
@@ -427,7 +433,7 @@ private:
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
   bool m_imageRecovery = false;
   StationMount m_mount;
-  FalconMount m_falcon;
+  CameraMount m_cameraMount;
   int64_t m_nextGridSearch = 0;
   cv::Affine3d m_stationSeed{m_scene.stationFromBoard};
   message_filters::Subscriber<Image> m_frames;
@@ -435,7 +441,7 @@ private:
   std::optional<message_filters::TimeSynchronizer<Image, Grid>> m_stationPair;
   rclcpp::Subscription<Detections>::SharedPtr m_quads;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_registration;
-  rclcpp::Publisher<Stamped>::SharedPtr m_pose, m_mountPose;
+  rclcpp::Publisher<Stamped>::SharedPtr m_pose, m_mountPose, m_prediction;
   rclcpp::Publisher<Twist>::SharedPtr m_twist, m_body;
   rclcpp::Publisher<Speed>::SharedPtr m_forward;
 };

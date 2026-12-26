@@ -47,7 +47,7 @@ find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
 add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/metric.cpp src/train/mount.cpp src/train/falcon.cpp src/train/optical.cpp src/train/smoother.cpp src/train/registration.cpp
-  src/localization/camera.cpp src/localization/tilt.cpp)
+  src/localization/camera.cpp src/localization/tilt.cpp src/localization/tag_fit.cpp)
 set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(train_scene PUBLIC cxx_std_20)
 target_include_directories(train_scene PUBLIC src)
@@ -76,6 +76,11 @@ endif()
 add_executable(tv_location src/nodes/tv_location.cpp)
 target_link_libraries(tv_location PRIVATE train_scene ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${std_srvs_TARGETS})
 install(TARGETS tv_location DESTINATION lib/${PROJECT_NAME})
+
+# Numerical replay uses the serving solver and the same map covariance
+add_library(oasis_tag_pose SHARED src/localization/tag_replay.cpp)
+target_link_libraries(oasis_tag_pose PRIVATE train_scene)
+install(TARGETS oasis_tag_pose LIBRARY DESTINATION lib)
 
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp
   src/nodes/optical_input.cpp src/train/decoder.cpp)

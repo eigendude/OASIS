@@ -219,7 +219,7 @@ def test_variable_landmark_pipeline(
             "id": 99,
             "size_m": 0.1,
             "xyz_m": [0.47, 0.01, 0.4],
-            "rvec_rad": [0.2, 0, 0],
+            "rvec_rad": [-1.4, 0, 0],  # Visible face toward the test camera
         },
     ]
     config["landmarks"].reverse()

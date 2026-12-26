@@ -29,6 +29,7 @@
   <!--<exec_depend>oasis_home</exec_depend>-->
   <!--<exec_depend>oasis_msgs</exec_depend>-->
   <!--<exec_depend>oasis_perception_cpp</exec_depend>-->
+  <exec_depend>oasis_visualization</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>rosidl_runtime_py</exec_depend>
