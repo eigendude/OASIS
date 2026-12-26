@@ -7,15 +7,13 @@
  */
 
 #pragma once
+#include "registration.hpp"
 #include "vision.hpp"
 
 #include <span>
 
 namespace OASIS::TRAIN
 {
-// WORLD pose covariance in metres and radians with positive marginal variances
-bool ValidCovariance(const cv::Matx<double, 6, 6>& covariance);
-
 // One frozen optical-Z field. All values in mm except the return class.
 struct BackgroundRay
 {

@@ -10,6 +10,7 @@
 #include "pose/pose_overlay.hpp"
 #include "ros/landmarks.hpp"
 #include "train/overlay.hpp"
+#include "train/registration.hpp"
 
 #include <algorithm>
 #include <array>
@@ -55,6 +56,9 @@ constexpr size_t OVERLAY_HISTORY = 16;
 constexpr auto MAX_COLOR_LEAD = 34ms;
 // Allow two missed 15 Hz color samples before dropping a tag outline
 constexpr auto MAX_TAG_AGE = 150ms;
+// Same as OpticalInput for fixed Kinect depth. Allow one lost 15 Hz
+// registration and rounding of the two color intervals to 135 ms.
+constexpr auto MAX_HALLWAY_POSE_AGE = 135ms;
 constexpr auto DEMAND_INTERVAL = 200ms;
 
 std::chrono::nanoseconds CaptureTime(const builtin_interfaces::msg::Time& stamp)
@@ -297,18 +301,23 @@ private:
                 m_ranges.pop_back();
             });
       }
+      if (m_deskView || m_hallway)
+      {
+        const auto topic = m_hallway ? "/oasis/hallway/optical_pose" : "/oasis/desk/pose";
+        m_camera =
+            create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),
+                                        [this](Camera::ConstSharedPtr pose)
+                                        {
+                                          if (pose->header.frame_id != (m_hallway ? "world" : "J1"))
+                                            return;
+                                          std::lock_guard lock(m_mutex);
+                                          m_cameras.push_front(std::move(pose));
+                                          if (m_cameras.size() > OVERLAY_HISTORY)
+                                            m_cameras.pop_back();
+                                        });
+      }
       if (m_deskView)
       {
-        m_camera = create_subscription<Camera>("/oasis/desk/pose", rclcpp::SensorDataQoS(),
-                                               [this](Camera::ConstSharedPtr pose)
-                                               {
-                                                 if (pose->header.frame_id != "J1")
-                                                   return;
-                                                 std::lock_guard lock(m_mutex);
-                                                 m_cameras.push_front(std::move(pose));
-                                                 if (m_cameras.size() > OVERLAY_HISTORY)
-                                                   m_cameras.pop_back();
-                                               });
         m_info = create_subscription<Info>("camera_info", rclcpp::SensorDataQoS(),
                                            [this](Info::ConstSharedPtr info)
                                            {
@@ -487,6 +496,30 @@ private:
     return response;
   }
 
+  // A scene timeout need not remove the desks during the live pause.
+  // Use the tracker's local input at this exposure, never a cached car.
+  Query::Response::SharedPtr LocalHallwayScene(const std_msgs::msg::Header& exposure)
+  {
+    if (exposure.frame_id != "kinect2_rgb_optical_frame")
+      return {};
+    auto world = exposure;
+    world.frame_id = "world";
+    Camera::ConstSharedPtr camera;
+    {
+      std::lock_guard lock(m_mutex);
+      camera = Closest(m_cameras, world, MAX_HALLWAY_POSE_AGE, 0ms);
+    }
+    if (!camera || !OASIS::LOCALIZATION::ReadPose(camera->pose.pose) ||
+        !OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
+      return {};
+    auto scene = std::make_shared<Query::Response>();
+    scene->header = world;
+    scene->hallway_observation = camera->header;
+    scene->hallway = camera->pose;
+    scene->hallway_valid = true;
+    return scene;
+  }
+
   void DrawDesk(cv::Mat& pixels,
                 const std_msgs::msg::Header& header,
                 const Camera::ConstSharedPtr& pose,
@@ -631,7 +664,9 @@ private:
         {
           if (mappedTags)
             m_scene->SetHallwayTags(*mappedTags);
-          const auto scene = SampleScene(image->header);
+          auto scene = SampleScene(image->header);
+          if (m_hallway && !scene)
+            scene = LocalHallwayScene(image->header);
           // Without the stamped scene only exact Falcon pixels can be used
           if (m_falcon && !scene && tags && tags->header.stamp != image->header.stamp)
             tags.reset();
