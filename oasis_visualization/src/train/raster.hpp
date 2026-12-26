@@ -91,23 +91,79 @@ inline cv::Rect ProjectedBounds(cv::Size size, std::span<const cv::Vec3f> points
   return bounds & cv::Rect({}, size);
 }
 
-// Scan a convex face in pixel coordinates. Interpolating reciprocal
-// depth across the projected edges keeps a shallow fixture in front of its
-// wall even when the centre of the wall is closer than the fixture.
-inline void RasterFace(cv::Mat& depth,
+// Integer sample centres include the left boundary and exclude the right.
+// Evaluate reciprocal Z from the left intersection, never by accumulation.
+inline void RasterSpan(cv::Mat& depth,
+                       cv::Mat* layer,
+                       cv::Vec3b color,
+                       int y,
+                       const cv::Vec3f& left,
+                       const cv::Vec3f& right)
+{
+  const int x0 = std::max(0, cvCeil(left[0]));
+  const int x1 = std::min(depth.cols, cvCeil(right[0]));
+  if (x0 >= x1)
+    return;
+  const float slope = (right[2] - left[2]) / (right[0] - left[0]);
+  auto* nearest = depth.ptr<float>(y);
+  auto* row = layer ? layer->ptr<cv::Vec3b>(y) : nullptr;
+  for (int x = x0; x < x1; ++x)
+  {
+    const float inverse = left[2] + slope * (x - left[0]);
+    if (inverse > nearest[x])
+    {
+      nearest[x] = inverse;
+      if (row)
+        row[x] = color;
+    }
+  }
+}
+
+// Only interpolate X and reciprocal Z. Splitting at the middle Y makes
+// both active edges invariant for each run, even with a horizontal side.
+inline void RasterTriangle(
+    cv::Mat& depth, const cv::Vec3f* points, cv::Mat* layer, cv::Vec3b color, int first, int end)
+{
+  const auto* top = points;
+  const auto* mid = points + 1;
+  const auto* low = points + 2;
+  if ((*top)[1] > (*mid)[1])
+    std::swap(top, mid);
+  if ((*mid)[1] > (*low)[1])
+    std::swap(mid, low);
+  if ((*top)[1] > (*mid)[1])
+    std::swap(top, mid);
+  auto scan = [&](int begin, int bottom, const cv::Vec3f& a, const cv::Vec3f& b)
+  {
+    const auto major = *low - *top, minor = b - a;
+    for (int y = begin; y < bottom; ++y)
+    {
+      const auto u = *top + major * ((y - (*top)[1]) / major[1]);
+      const auto v = a + minor * ((y - a[1]) / minor[1]);
+      RasterSpan(depth, layer, color, y, u[0] < v[0] ? u : v, u[0] < v[0] ? v : u);
+    }
+  };
+  const int split = std::clamp(cvCeil((*mid)[1]), first, end);
+  scan(first, split, *top, *mid);
+  scan(split, end, *mid, *low);
+}
+
+// Recompute intersections from the original endpoints in every band.
+// Incremental stepping would change shared-edge rounding at pixel centres.
+inline void RasterRows(cv::Mat& depth,
                        const cv::Vec3f* points,
                        int count,
-                       cv::Mat* layer = nullptr,
-                       cv::Vec3b color = {})
+                       cv::Mat* layer,
+                       cv::Vec3b color,
+                       int firstRow,
+                       int bottom)
 {
-  float low = points[0][1], high = low;
-  for (int i = 1; i < count; ++i)
+  if (count == 3 && firstRow < bottom)
   {
-    low = std::min(low, points[i][1]);
-    high = std::max(high, points[i][1]);
+    RasterTriangle(depth, points, layer, color, firstRow, bottom);
+    return;
   }
-  const int bottom = std::min(depth.rows, cvCeil(high));
-  for (int y = std::max(0, cvCeil(low)); y < bottom; ++y)
+  for (int y = firstRow; y < bottom; ++y)
   {
     cv::Vec3f left{}, right{};
     bool first = true;
@@ -127,23 +183,26 @@ inline void RasterFace(cv::Mat& depth,
         right = hit;
       first = false;
     }
-    const int x0 = std::max(0, cvCeil(left[0]));
-    const int x1 = std::min(depth.cols, cvCeil(right[0]));
-    if (x0 >= x1)
-      continue;
-    const float slope = (right[2] - left[2]) / (right[0] - left[0]);
-    auto* nearest = depth.ptr<float>(y);
-    auto* row = layer ? layer->ptr<cv::Vec3b>(y) : nullptr;
-    for (int x = x0; x < x1; ++x)
-    {
-      const float inverse = left[2] + slope * (x - left[0]);
-      if (inverse > nearest[x])
-      {
-        nearest[x] = inverse;
-        if (row)
-          row[x] = color;
-      }
-    }
+    RasterSpan(depth, layer, color, y, left, right);
   }
+}
+
+// Scan a convex face in pixel coordinates. Interpolating reciprocal
+// depth across the projected edges keeps a shallow fixture in front of its
+// wall even when the centre of the wall is closer than the fixture.
+inline void RasterFace(cv::Mat& depth,
+                       const cv::Vec3f* points,
+                       int count,
+                       cv::Mat* layer = nullptr,
+                       cv::Vec3b color = {})
+{
+  float low = points[0][1], high = low;
+  for (int i = 1; i < count; ++i)
+  {
+    low = std::min(low, points[i][1]);
+    high = std::max(high, points[i][1]);
+  }
+  const int bottom = std::min(depth.rows, cvCeil(high));
+  RasterRows(depth, points, count, layer, color, std::max(0, cvCeil(low)), bottom);
 }
 } // namespace OASIS::TRAIN

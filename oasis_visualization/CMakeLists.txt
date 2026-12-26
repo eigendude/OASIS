@@ -384,6 +384,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_world_camera train_scene)
 
   ament_add_gtest(test_train_scene test/train/test_cone_world.cpp test/train/test_cones.cpp test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
+    test/train/test_raster_bands.cpp
     test/train/test_camera_layer.cpp test/train/test_falcon_model.cpp test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
     test/train/test_orbit_playback.cpp
     test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_relaxation.cpp
