@@ -320,18 +320,50 @@ void Rails::Draw(cv::Mat& image,
     const cv::Rect bounds(0, rows.start, image.cols, rows.size());
     auto original = image(bounds);
     auto painted = layer(bounds);
-    if (registered)
-      original.copyTo(painted, ForegroundMask(z(bounds), depthMm(bounds)));
-    if (!bridgeMm.empty())
+    if (registered && capture)
     {
-      // At shallow angles the near cheek hides the ends of the ties.
-      // A tie depth stroke runs through its middle, up to 8 mm from
-      // either edge. Both surfaces come from the same rail survey.
-      const auto bridge = bridgeMm(bounds);
-      original.copyTo(painted, (bridge != 0) & (z(bounds) > bridge + 8));
+      // For registered HUD paint, fuse the foreground and 8 mm bridge
+      // tests with the change test in HudDepth::Record. Unknown depth
+      // and unchanged antialiasing pixels retain the previous surface.
+      for (int y = rows.start; y < rows.end; ++y)
+      {
+        const auto* depth = depthMm.ptr<uint16_t>(y);
+        const auto* bridge = bridgeMm.empty() ? nullptr : bridgeMm.ptr<uint16_t>(y);
+        const auto* mm = z.ptr<uint16_t>(y);
+        const auto* before = image.ptr<cv::Vec3b>(y);
+        auto* after = layer.ptr<cv::Vec3b>(y);
+        auto* out = capture->mm.ptr<uint16_t>(y);
+        auto* kind = capture->surface.ptr<uint8_t>(y);
+        for (int x = 0; x < image.cols; ++x)
+        {
+          if (!mm[x])
+            continue;
+          if ((depth[x] && mm[x] > depth[x] + FOREGROUND_MARGIN_MM) ||
+              (bridge && bridge[x] && mm[x] > bridge[x] + 8))
+            after[x] = before[x];
+          else if (after[x] != before[x])
+          {
+            out[x] = mm[x];
+            kind[x] = HudDepth::Scene;
+          }
+        }
+      }
     }
-    if (capture)
-      capture->Record(bounds, original, painted, z(bounds));
+    else
+    {
+      if (registered)
+        original.copyTo(painted, ForegroundMask(z(bounds), depthMm(bounds)));
+      if (!bridgeMm.empty())
+      {
+        // At shallow angles the near cheek hides the ends of the ties.
+        // A tie depth stroke runs through its middle, up to 8 mm from
+        // either edge. Both surfaces come from the same rail survey.
+        const auto bridge = bridgeMm(bounds);
+        original.copyTo(painted, (bridge != 0) & (z(bounds) > bridge + 8));
+      }
+      if (capture)
+        capture->Record(bounds, original, painted, z(bounds));
+    }
     cv::addWeighted(painted, .76, original, .24, 0, original);
   };
   if (firstRow <= lastRow)
