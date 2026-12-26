@@ -686,3 +686,23 @@ Explicit tag lists and bundles always scan the full image. The observer
 requires at least three fixed prints on the same exposure. The movable
 TV print cannot supply a fixed landmark. A weak scene can have normal
 packet, decode and search rates without a single camera registration.
+
+## MegaPegasus CPU placement
+
+Use the packaged [185H service drop-in](../oasis_perception_py/config/systemd/oceanplatform-185h.conf)
+only on `oceanplatform` after verifying the CPU map. Check
+`/sys/devices/cpu_core/cpus` for 0–11 and `/sys/devices/cpu_atom/cpus`
+for 12–21. The eight cores at 12–19 must have the higher Atom maximum
+frequency (3.8 GHz here). Recheck after firmware or topology changes.
+Keep the other hosts' placement and pool settings.
+
+Install the file under `/etc/systemd/system/oasis_perception.service.d/`
+as `80-oceanplatform-185h.conf` during guarded maintenance. Reload systemd
+and restart the active perception unit. Verify `EffectiveCPUs`, the child
+thread masks, the three OpenCV variables and the actual loaded components.
+The profile uses six threads with sleeping waits. Without this profile
+the launch default for the unbound MegaPegasus container is three threads.
+A smaller pool alone reduced CPU time but left the fastest P-cores under
+thermal pressure. Check package counters, registration age, accepted
+observations, delayed estimates and HUD cadence over the same interval.
+Remove just this drop-in, reload and restart to reverse placement.
