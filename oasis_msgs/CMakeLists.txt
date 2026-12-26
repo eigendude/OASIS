@@ -52,6 +52,7 @@ rosidl_generate_interfaces(
     msg/CheckerboardDetection.msg
     msg/CombinedPose.msg
     msg/CombinedPoseArray.msg
+    msg/ConeObservation.msg
     msg/ConductorState.msg
     msg/CPUFanSpeed.msg
     msg/DigitalButton.msg
@@ -98,6 +99,8 @@ rosidl_generate_interfaces(
     msg/Throttle.msg
     msg/TrackJoint.msg
     msg/TrackSurvey.msg
+    msg/TrafficCone.msg
+    msg/TrafficConeArray.msg
     msg/UPSStatus.msg
     msg/UsbDevice.msg
     msg/Vibration.msg

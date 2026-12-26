@@ -7,6 +7,7 @@
  */
 
 #include "apriltag/tag_overlay.hpp"
+#include "cone_pipeline.hpp"
 #include "pose/pose_overlay.hpp"
 #include "render/render_stage.hpp"
 #include "ros/guide_calibration.hpp"
@@ -107,6 +108,8 @@ protected:
                                   : View::Falcon);
       if (!m_scene->AssetWarnings().empty())
         RCLCPP_WARN(get_logger(), "%s", m_scene->AssetWarnings().c_str());
+      const auto& survey = m_scene->Survey();
+      m_cones.emplace(*this, view, m_hallway ? survey.hallwayK : survey.falconK);
       m_query = create_client<Query>("/oasis/scene_at");
       if (m_station)
         m_gridMap = create_subscription<Camera>(
@@ -204,6 +207,8 @@ protected:
               RCLCPP_WARN(get_logger(), "Ignoring invalid T0 desk map");
               return;
             }
+            if (!m_station)
+              m_cones->SetDesks(*poses);
             std::lock_guard lock(m_mutex);
             // Before the first tag revision the installed survey is usable
             if (!m_hallway || !m_deskPoses)
@@ -1035,6 +1040,7 @@ private:
         };
         if (m_scene)
         {
+          m_scene->SetCones(m_cones->At(CaptureTime(image->header.stamp).count()));
           if (rgbInfo)
             if (const auto d = OASIS::TRAIN::ReadHallwayDistortion(*rgbInfo))
               m_scene->SetHallwayDistortion(*d);
@@ -1192,6 +1198,7 @@ private:
   ViewPublisher m_eye, m_panel, m_ship;
   rclcpp::Publisher<Info>::SharedPtr m_eyeInfo;
   std::optional<OASIS::TRAIN::Overlay> m_scene;
+  std::optional<ConePipeline> m_cones;
   rclcpp::Service<Trigger>::SharedPtr m_turn;
   OASIS::TRAIN::OrbitPlayback m_playback;
   Clock::time_point m_lastFix{};

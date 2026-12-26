@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "cones/cones.hpp"
 #include "hallway_orbit.hpp"
 #include "messages.hpp"
 #include "pose/pose_overlay.hpp"
@@ -64,6 +65,7 @@ public:
     Desk
   };
   explicit Overlay(View view);
+  void SetCones(std::vector<CONES::Fix> cones) { m_cones = std::move(cones); }
   // Physical lens updates are independent of the viewing camera
   void SetHallwayDistortion(const PlumbBob& distortion);
   void SetFalconLens(const std::optional<FisheyeLens>& lens);
@@ -129,6 +131,7 @@ private:
   // Source time of the last agreeing pair for that exact transform
   std::optional<std::chrono::nanoseconds> m_verifiedAt;
   std::optional<HudView> m_projection;
+  std::vector<CONES::Fix> m_cones;
   Scene m_scene;
   Rails m_rails;
   Bridges m_bridges;

@@ -12,6 +12,7 @@
 #include "slam/CameraModel.h"
 #include "slam/MapViewRenderer.h"
 
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -23,6 +24,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <image_transport/image_transport.hpp>
 #include <image_transport/subscriber_filter.hpp>
+#include <oasis_msgs/msg/traffic_cone_array.hpp>
 #include <opencv2/core.hpp>
 #include <rclcpp/callback_group.hpp>
 #include <rclcpp/logger.hpp>
@@ -71,6 +73,9 @@ private:
       m_detectionsSubscription;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr m_cameraInfoSubscription;
 
+  using ConeMap = oasis_msgs::msg::TrafficConeArray;
+  rclcpp::Subscription<ConeMap>::SharedPtr m_coneSubscription;
+  std::deque<ConeMap::ConstSharedPtr> m_cones;
   SLAM::CameraModel m_cameraModel;
   SLAM::MapViewRenderer m_renderer;
   AprilTagVisualizer m_aprilTagVisualizer;

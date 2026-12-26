@@ -9,6 +9,7 @@
 #include "nodes/MapVizNode.h"
 
 #include "slam/CameraModel.h"
+#include "slam/ConePlan.h"
 
 #include <algorithm>
 #include <array>
@@ -222,6 +223,19 @@ bool MapVizNode::Initialize()
       [this](const apriltag_msgs::msg::AprilTagDetectionArray::ConstSharedPtr& msg)
       { OnDetections(msg); }, detectionsOptions);
 
+  if (systemId == "falcon")
+    m_coneSubscription = m_node.create_subscription<ConeMap>(
+        "/oasis/world/traffic_cones", rclcpp::SensorDataQoS(),
+        [this](ConeMap::ConstSharedPtr map)
+        {
+          if (map->header.frame_id != "T0" || map->header.stamp.sec < 0)
+            return;
+          std::scoped_lock lock(m_mapStateMutex);
+          m_cones.push_back(std::move(map));
+          // Half a second at the 10 Hz map rate plus one boundary sample
+          if (m_cones.size() > 6)
+            m_cones.pop_front();
+        });
   m_cameraInfoSubscription = m_node.create_subscription<sensor_msgs::msg::CameraInfo>(
       cameraInfoTopic, {1}, [this](const sensor_msgs::msg::CameraInfo::ConstSharedPtr& msg)
       { OnCameraInfo(msg); }, cameraInfoOptions);
@@ -233,6 +247,7 @@ bool MapVizNode::Initialize()
 
 void MapVizNode::Deinitialize()
 {
+  m_coneSubscription.reset();
   m_cameraInfoSubscription.reset();
   m_cameraInfoCallbackGroup.reset();
   if (m_detectionsSubscription)
@@ -352,6 +367,31 @@ void MapVizNode::OnPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
       m_aprilTagVisualizer.RenderDetections(m_imageBuffer, backgroundHeader);
     }
 
+    for (auto it = m_cones.rbegin(); it != m_cones.rend(); ++it)
+    {
+      const auto age = (backgroundTime - rclcpp::Time((*it)->header.stamp)).seconds();
+      if (age < 0 || age >= MAX_SYNC_INTERVAL_SECONDS)
+        continue;
+      std::vector<SLAM::Footprint> points;
+      for (const auto& cone : (*it)->cones)
+      {
+        if (cone.observations.empty() || !cone.id)
+          continue;
+        // Source stamps expire separately from the current map
+        if (std::all_of(cone.observations.begin(), cone.observations.end(),
+                        [&](const auto& view)
+                        {
+                          if (view.header.stamp.sec < 0)
+                            return false;
+                          const double dt =
+                              (backgroundTime - rclcpp::Time(view.header.stamp)).seconds();
+                          return dt >= 0 && dt <= 1.2;
+                        }))
+          points.push_back({{cone.base_m.x, cone.base_m.y}, cone.tabletop});
+      }
+      SLAM::DrawConePlan(m_imageBuffer, points);
+      break;
+    }
     std::string publishEncoding = sensor_msgs::image_encodings::BGR8;
 
     if (m_outputEncoding == sensor_msgs::image_encodings::RGB8)
