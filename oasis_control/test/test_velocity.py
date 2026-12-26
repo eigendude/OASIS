@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from typing import Any
 
@@ -27,6 +28,9 @@ from oasis_control.train.velocity.adapter import Decision
 from oasis_control.train.velocity.control import MODES
 from oasis_control.train.velocity.control import Controller
 from oasis_control.train.velocity.control import Policy
+from oasis_control.train.velocity.epochs import Edge
+from oasis_control.train.velocity.epochs import rail_mean
+from oasis_control.train.velocity.epochs import timeline
 from oasis_control.train.velocity.model import KEYS
 from oasis_control.train.velocity.model import Profile
 from oasis_control.train.velocity.observer import Fix
@@ -34,6 +38,7 @@ from oasis_control.train.velocity.observer import Forecast
 from oasis_control.train.velocity.observer import Interval
 from oasis_control.train.velocity.observer import Observer
 from oasis_control.train.velocity.observer import Unsupported
+from oasis_control.train.velocity.observer import propagate
 
 
 ROAD: Road = Road(1, (Section(0, 0, 0), Section(0.02, 2, 0)))
@@ -156,3 +161,75 @@ def test_decision_replay() -> None:
     a.reset()
     a.restore(d.replay)
     assert expected == a.update(second, 89, 0.5)
+
+
+def test_epochs() -> None:
+    """100 ms additional transport and 200 ms exposure age are distinct."""
+    query: int = 100_000_000
+    now: int = 170_000_000
+    app: int = 200_000_000
+    state: State = State(0.1, 0.5)
+    raw: Fix = replace(F, received=160000000, state=state)
+    advanced: Fix = replace(raw, state_ns=query, state=PLANT.advance(state, U, 0.1))
+
+    def forward(f: Fix, at: int, end: int) -> Forecast:
+        return propagate(
+            PLANT,
+            f,
+            at,
+            end,
+            (Interval(f.epoch, at, U),) if at > f.epoch else (),
+            U,
+            max_age_s=0.25,
+            acceleration_sd=0.22,
+        )
+
+    x: Forecast = forward(advanced, now, app)
+    assert x.history_s == pytest.approx(0.07)
+    assert x.delay_s == pytest.approx(0.03)
+    assert x.propagation_s == pytest.approx(0.1)
+    assert x.application_age_s == pytest.approx(0.2)
+    y: Forecast = forward(raw, now, app)
+    assert x.state.s == pytest.approx(y.state.s, abs=1e-6)
+    assert x.state.v == pytest.approx(y.state.v, abs=1e-6)
+    assert forward(replace(raw, received=0), 0, 0).state == state
+    # A common clock shift leaves the prediction unchanged
+    shift: int = 1_798_301_000_000_000_000
+    shifted: Fix = replace(
+        advanced,
+        exposure=shift,
+        state_ns=query + shift,
+        received=shift + advanced.received,
+    )
+    assert forward(shifted, now + shift, app + shift).state == x.state
+    for future in (replace(raw, received=now + 1), replace(raw, received=now + 2)):
+        with pytest.raises(Unsupported):
+            forward(future, now, app)
+    with pytest.raises(Unsupported):
+        forward(raw, now, now - 1)
+    with pytest.raises(Unsupported):
+        forward(advanced, 300000000, 300000000)
+
+
+def test_edge_and_rail() -> None:
+    measured: Input = Input(90, 4.2)
+    edge: Edge = Edge(10, 20, 24, measured)
+    for fraction in (0.0, 0.5, 1.0):
+        parts: tuple[Interval, ...] = timeline(0, 30, U, (edge,), fraction=fraction)
+        assert parts[0].end == parts[1].start == 10 + 10 * fraction
+        assert parts[-1].value == measured
+    with pytest.raises(Unsupported):
+        timeline(0, 23, U, (edge,))
+    with pytest.raises(Unsupported):
+        timeline(0, 30, U, (edge, edge))
+
+    def step(u: Input, explicit: bool, tau: float | None) -> Input:
+        return rail_mean(
+            u, 12.0, initial_v=0, duration_s=0.05, tau_s=tau, explicit=explicit
+        )
+
+    assert step(measured, True, 0.05) == measured
+    assert step(U, False, None) == U
+    with pytest.raises(Unsupported):
+        step(U, False, 0.05)
+    assert step(U, True, 0.05).volts == pytest.approx(12 * 86 / 255 / math.e)

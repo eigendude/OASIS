@@ -42,13 +42,19 @@ class Fix:
     covariance: Covariance
     shared_m: float
     provisional: bool = False
+    state_ns: int | None = None
+
+    @property
+    def epoch(self) -> int:
+        """Posterior time, defaulting to exposure for raw observations."""
+        return self.exposure if self.state_ns is None else self.state_ns
 
     def __post_init__(self) -> None:
         """Check clock order and conditional covariance."""
         ss, sv, vv = self.covariance
         if not (
             self.camera
-            and self.exposure <= self.received
+            and self.exposure <= self.epoch <= self.received
             and self.sequence >= 0
             and min(ss, vv, self.shared_m) >= 0
             and all(map(math.isfinite, (*self.covariance, self.shared_m)))
@@ -79,6 +85,26 @@ class Forecast:
     age_s: float
     covariance: Covariance
     application: int
+
+    @property
+    def propagation_s(self) -> float:
+        """Additional transport from the state epoch, including future hold."""
+        return (self.application - self.fix.epoch) * 1e-9
+
+    @property
+    def application_age_s(self) -> float:
+        """Age of the original observation at anticipated application."""
+        return (self.application - self.fix.exposure) * 1e-9
+
+    @property
+    def history_s(self) -> float:
+        """Confirmed duration from the posterior epoch through decision."""
+        return (round(self.age_s * 1e9) - (self.fix.epoch - self.fix.exposure)) * 1e-9
+
+    @property
+    def delay_s(self) -> float:
+        """Anticipated future application delay only."""
+        return (self.application - self.fix.exposure - round(self.age_s * 1e9)) * 1e-9
 
 
 class Unsupported(ValueError):
@@ -159,38 +185,79 @@ class Observer:
         )
         if fix is None or fix.state is None:
             raise Unsupported("no optical state")
-        age: float = (now - fix.exposure) * 1e-9
-        if age > self.max_age_s:
-            raise Unsupported("expired optical state")
-        cursor: int = fix.exposure
-        spans: list[tuple[Input, float]] = []
-        previous: int | None = None
-        for part in history:
-            if (
-                part.end <= part.start
-                or (previous is not None and part.start < previous)
-                or part.end > now
-            ):
-                raise Unsupported("ambiguous input timeline")
-            previous = part.end
-            if part.end <= cursor:
-                continue
-            if part.start > cursor or part.value is None:
-                raise Unsupported("unknown input")
-            spans.append((part.value, (part.end - cursor) * 1e-9))
-            cursor = part.end
-        if cursor != now or (spans and spans[-1][0] != hold):
-            raise Unsupported("unconfirmed hold")
-        spans.append((hold, (application - now) * 1e-9))
-        x: State = Scenario(plant, fix.state, tuple(spans)).predicted()
-        # Constant velocity transition with a single common acceleration
-        # disturbance over the entire age and transport interval
-        dt: float = (application - fix.exposure) * 1e-9
-        ss, sv, vv = fix.covariance
-        q: float = (dt * self.acceleration_sd) ** 2
-        p: Covariance = (
-            ss + 2 * dt * sv + dt * dt * (vv + q / 4),
-            sv + dt * (vv + q / 2),
-            vv + q,
+        return propagate(
+            plant,
+            fix,
+            now,
+            application,
+            history,
+            hold,
+            max_age_s=self.max_age_s,
+            acceleration_sd=self.acceleration_sd,
         )
-        return Forecast(fix, x, age, p, application)
+
+
+def propagate(
+    plant: Plant,
+    fix: Fix,
+    now: int,
+    application: int,
+    history: tuple[Interval, ...],
+    hold: Input,
+    *,
+    max_age_s: float,
+    acceleration_sd: float,
+) -> Forecast:
+    """Advance one available posterior over confirmed inputs then future hold.
+
+    All timestamps are joined integer ns. Keep exposure age for freshness,
+    even for estimates previously advanced by the tracker. Acceleration
+    dispersion is a common conditional scale in m/s² over this interval.
+    """
+    if not (
+        fix.state is not None
+        and fix.received <= now <= application
+        and 0 < max_age_s < math.inf
+        and 0 <= acceleration_sd < math.inf
+        and application - now <= max_age_s * 1e9
+        and len(history) <= 256
+    ):
+        raise Unsupported("unavailable state or invalid forecast horizon")
+    # Cap integrator work independently of caller-supplied step size
+    if (application - fix.epoch) * 1e-9 > 4096 * plant.step_s:
+        raise Unsupported("integration budget")
+    age: float = (now - fix.exposure) * 1e-9
+    if age > max_age_s:
+        raise Unsupported("expired optical state")
+    cursor: int = fix.epoch
+    spans: list[tuple[Input, float]] = []
+    previous: int | None = None
+    for part in history:
+        if (
+            part.end <= part.start
+            or (previous is not None and part.start < previous)
+            or part.end > now
+        ):
+            raise Unsupported("ambiguous input timeline")
+        previous = part.end
+        if part.end <= cursor:
+            continue
+        if part.start > cursor or part.value is None:
+            raise Unsupported("unknown input")
+        spans.append((part.value, (part.end - cursor) * 1e-9))
+        cursor = part.end
+    if cursor != now or (spans and spans[-1][0] != hold):
+        raise Unsupported("unconfirmed hold")
+    spans.append((hold, (application - now) * 1e-9))
+    x: State = Scenario(plant, fix.state, tuple(spans)).predicted()
+    # Constant velocity transition with a single common acceleration
+    # disturbance over the remaining propagation interval
+    dt: float = (application - fix.epoch) * 1e-9
+    ss, sv, vv = fix.covariance
+    q: float = (dt * acceleration_sd) ** 2
+    p: Covariance = (
+        ss + 2 * dt * sv + dt * dt * (vv + q / 4),
+        sv + dt * (vv + q / 2),
+        vv + q,
+    )
+    return Forecast(fix, x, age, p, application)
