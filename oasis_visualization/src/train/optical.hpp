@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "tracker.hpp"
+#include "motion.hpp"
 
 #include <array>
 #include <map>
@@ -47,6 +47,7 @@ struct OpticalEvent
   int64_t ready{}; // Pose and lens calibration joined
   size_t backlog{}; // Frames awaiting decode or calibration
   int support{}; // Inlier count for LK
+  bool provisional{}; // Falcon image evaluated before exact registration
   std::shared_ptr<const Strip> corridor; // Depth only, bounded by route length
 };
 
@@ -57,7 +58,17 @@ public:
   // Optional local panel calibration. Pass the signed limits and fade
   // distance (m), then [intercept m, slope m/m, speed coefficient s]
   // for the central fit and each independent block deletion.
-  explicit OpticalHistory(double length, std::span<const double> hallway = {});
+  explicit OpticalHistory(double length,
+                          std::span<const double> hallway = {},
+                          std::shared_ptr<const OpticalMotion> motion = {},
+                          bool independentDepth = false,
+                          bool partialPanels = false);
+  const OpticalMotion& Motion() const
+  {
+    if (m_motion)
+      return *m_motion;
+    return OpticalBaseline;
+  }
   bool Insert(const OpticalEvent& event);
   std::optional<State> At(int64_t ns, const char** decision = nullptr) const;
   // Latest retained exposure, zero before initialization
@@ -71,6 +82,14 @@ public:
     double shared{}; // Registration envelope in metres
     double adjustment{}; // Modelled panel displacement in metres
     double sensitivity{}; // Largest block deletion effect in metres
+    double measurementVariance{}; // Raw peak, shared and fragment variance in m²
+    double robustWeight{1.}; // Inverse Huber measurement variance multiplier
+    // A proposal is not yet a position measurement. These fields must
+    // rewind with the filter, including misses between confirmations.
+    int rangeCount{};
+    std::optional<Peak> bearing;
+    int64_t bearingNs{};
+    int64_t anchorNs{}; // Last accepted exposure with full support
     int64_t colorNs{}; // Last camera identification
     std::optional<double> priorRange; // Continuous occupied volume
     int64_t depthNs{}; // Last available range image
@@ -78,6 +97,7 @@ public:
     double occupancy{}; // Support at the chosen RGB hypothesis
     const char* reason{"miss"};
     int selected{-1}; // Peak index, or no accepted observation
+    int64_t segmentNs{}; // First exposure of this identity, in ns
     bool winding{}; // Relative to initial branch, lost on relocation
     int64_t flowStart{}; // Start ns of flow used for this update
     std::array<int64_t, 4> last{}; // Most recent direct time per source
@@ -85,6 +105,7 @@ public:
   const Result* Find(int64_t ns, uint8_t source) const;
 
 private:
+  friend class OpticalSmoother;
   struct Entry
   {
     OpticalEvent event;
@@ -93,6 +114,9 @@ private:
   using Key = std::pair<int64_t, uint8_t>;
   Result Step(Result prior, const OpticalEvent& e) const;
   double m_length;
+  bool m_independentDepth; // Source 8 supplies changed-shell hypotheses
+  bool m_partialPanels; // Shadow only, never weakens cold acquisition
+  std::shared_ptr<const OpticalMotion> m_motion;
   cv::Vec3d m_domain{};
   std::vector<cv::Vec3d> m_fits;
   std::map<Key, Entry> m_log;

@@ -14,6 +14,7 @@
 #include <bit>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace OASIS::TRAIN
 {
@@ -27,20 +28,6 @@ double Square(double x)
 {
   return x * x;
 }
-State Predict(State state, int64_t ns)
-{
-  const double dt = (ns - state.observedNs) * 1e-9;
-  const cv::Matx22d f(1, dt, 0, 1);
-  // White acceleration spectral density (m²/s³), the existing unknown
-  // motion scale of 0.65 m/s² over independent 50 ms intervals
-  constexpr double q = .65 * .65 * .05;
-  const cv::Matx22d noise(dt * dt * dt / 3, dt * dt / 2, dt * dt / 2, dt);
-  state.mean = f * state.mean;
-  state.cov = f * state.cov * f.t() + noise * q;
-  state.time = ns * 1e-9;
-  return state;
-}
-
 double Correct(State& s, const cv::Vec2d& h, double error, double variance)
 {
   const cv::Vec2d gain = s.cov * h / (h.dot(s.cov * h) + variance);
@@ -51,7 +38,15 @@ double Correct(State& s, const cv::Vec2d& h, double error, double variance)
 }
 } // namespace
 
-OpticalHistory::OpticalHistory(double length, std::span<const double> hallway) : m_length(length)
+OpticalHistory::OpticalHistory(double length,
+                               std::span<const double> hallway,
+                               std::shared_ptr<const OpticalMotion> motion,
+                               bool independentDepth,
+                               bool partialPanels)
+  : m_length(length),
+    m_independentDepth(independentDepth),
+    m_partialPanels(partialPanels),
+    m_motion(std::move(motion))
 {
   if (hallway.empty())
     return;
@@ -75,6 +70,8 @@ OpticalHistory::OpticalHistory(double length, std::span<const double> hallway) :
 OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) const
 {
   r.reason = "miss";
+  r.measurementVariance = 0;
+  r.robustWeight = 1.;
   r.adjustment = r.sensitivity = 0;
   r.selected = -1;
   r.flowStart = 0;
@@ -91,16 +88,48 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     r.priorRange.reset();
     r.corridor = e.corridor;
     r.depthNs = e.ns;
-    // A volume cannot establish identity. Continue a visually identified
-    // car only with a unique, dense, connected range peak. Check continuity
-    // at consecutive depth times and never initiate relocation from range.
-    if (!e.corridor || e.count != 1 || e.peaks[0].support < 48 || e.peaks[0].score < .45)
-      return r;
-    r.priorRange = e.peaks[0].s;
-    if (!r.state || !prior || elapsed > 100000000 || e.ns - r.colorNs < 100000000 ||
-        e.ns - r.colorNs > 3000000000LL || e.ns - r.state->observedNs > 750000000 ||
-        std::abs(Delta(*r.priorRange, *prior, m_length) - elapsed * 1e-9 * r.state->mean[1]) > .072)
-      return r;
+    if (m_independentDepth)
+    {
+      // A new, box-sized shell is evidence even when its background
+      // was a hole. Require three distinct exposures for acquisition.
+      r.reason = "insufficient-change";
+      if (!e.count || e.peaks[0].support < 8 || e.peaks[0].score < .065)
+      {
+        r.rangeCount = 0;
+        return r;
+      }
+      const auto& p = e.peaks[0];
+      bool coherent = prior && elapsed > 0 && elapsed <= 120000000 &&
+                      std::abs(Delta(p.s, *prior, m_length)) < .055 + 1.3 * elapsed * 1e-9;
+      r.priorRange = p.s;
+      r.rangeCount = coherent ? std::min(3, r.rangeCount + 1) : 1;
+      bool recent = r.state && e.ns - r.state->observedNs < 250000000;
+      if (!recent && (r.rangeCount < 3 || p.score < .105))
+      {
+        r.reason = "tentative-range";
+        return r;
+      }
+      if (!recent && e.count == 2 && p.score - e.peaks[1].score < .09)
+      {
+        r.rangeCount = 0;
+        r.reason = "ambiguous";
+        return r;
+      }
+    }
+    else
+    {
+      // A volume cannot establish identity. Continue a visually identified
+      // car only with a unique, dense, connected range peak. Check continuity
+      // at consecutive depth times and never initiate relocation from range.
+      if (!e.corridor || e.count != 1 || e.peaks[0].support < 48 || e.peaks[0].score < .45)
+        return r;
+      r.priorRange = e.peaks[0].s;
+      if (!r.state || !prior || elapsed > 100000000 || e.ns - r.colorNs < 100000000 ||
+          e.ns - r.colorNs > 3000000000LL || e.ns - r.state->observedNs > 750000000 ||
+          std::abs(Delta(*r.priorRange, *prior, m_length) - elapsed * 1e-9 * r.state->mean[1]) >
+              .072)
+        return r;
+    }
   }
   if (!e.count)
     return r;
@@ -108,15 +137,19 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   // Stop using a winding after one second blind. At the close Station
   // camera even a single coast must end inside the surveyed window.
   const bool live = r.state && e.ns - r.state->observedNs <= 1000000000;
-  State x = live ? Predict(*r.state, e.ns) : State{};
+  State x =
+      live ? Motion().Step(*r.state, r.state->observedNs, e.ns).Advance(*r.state, e.ns) : State{};
   r.reason = "geometry";
   double best = -1e30, second = best;
   int choice = 0;
+  constexpr double panelSupport = 8. / 12.;
   for (int i = 0; i < e.count; ++i)
   {
     const auto& p = e.peaks[i];
     const double d = live ? Delta(p.s, x.mean[0], m_length) : 0;
     const double v = x.cov(0, 0) + Square(p.scale) + Square(p.shared) + Square(r.shared);
+    if (m_independentDepth && e.source == 8 && (p.support < 8 || p.score < .065))
+      continue;
     if (e.source == 8 && std::abs(d) > .12)
       continue;
     // A projected stripe alone is ambiguous when a shift of half the
@@ -125,9 +158,30 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     // Seeing only one half of a side can also fit an offset part of
     // the same moving body. Require two thirds of the twelve projected
     // columns so both halves contribute, even on repeated detections.
-    constexpr double panelSupport = 8. / 12.;
-    if (e.source == 4 && ((p.shared > .080 && p.scale > .02) || p.support < panelSupport))
-      continue;
+    if (e.source == 4)
+    {
+      if (p.shared > .080 && p.scale > .02)
+        continue;
+      if (p.support < panelSupport)
+      {
+        // Five resolved columns can extend an existing trajectory briefly.
+        // Repeated fragments cannot renew their own half-second anchor.
+        // The spatial gate is less than half the 160 mm chassis chord.
+        if (!m_partialPanels || !live || !r.anchorNs || e.ns - r.anchorNs > 500000000 ||
+            e.ns - r.state->observedNs > 300000000 || p.support < 5. / 12. || p.score < .64 ||
+            std::abs(d) > .064)
+          continue;
+      }
+      // A one-frame end swap can pass a shared registration gate and
+      // corrupt velocity. Test conditional motion before ranking rivals.
+      if (m_partialPanels && live && e.ns - r.segmentNs > 200000000 &&
+          e.ns - r.state->observedNs < 250000000 && std::abs(d) > .080 &&
+          Square(d) > 6.25 * (x.cov(0, 0) + Square(p.scale)))
+      {
+        r.reason = "panel-jump";
+        continue;
+      }
+    }
     // Gating uses conditional motion uncertainty. A common frame error
     // cannot make the same car jump a whole body length between frames.
     if (live && e.source != 1 && e.ns - r.state->observedNs < 250000000 &&
@@ -186,6 +240,27 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     return r;
   }
   Peak p = e.peaks[choice];
+  if (m_independentDepth && e.source == 2)
+  {
+    // A repeated stationary stripe is not identity evidence. Require
+    // coherent displacement for an isolated wide-camera acquisition.
+    // Station can still find a parked vehicle, as can a changed shell.
+    bool recent = live && e.ns - r.state->observedNs <= 250000000 &&
+                  std::abs(Delta(p.s, x.mean[0], m_length)) <= .12;
+    auto dt = e.ns - r.bearingNs;
+    double shift = r.bearing ? std::abs(Delta(p.s, r.bearing->s, m_length)) : 0.;
+    if (!r.bearing || dt > 240000000 || shift > .055 + 1.3 * dt * 1e-9)
+    {
+      r.bearing = p;
+      r.bearingNs = e.ns;
+      shift = 0;
+    }
+    if (!recent && (dt < 50000000 || shift < .038))
+    {
+      r.reason = "unconfirmed-stripe";
+      return r;
+    }
+  }
   cv::Vec2d h(1., 0.);
   // Select a real peak first. Model its local registration error as
   // b0 + b1 * measured chainage + b2 * velocity. This is an observation
@@ -220,6 +295,10 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     }
   };
   registerPeak(live ? x.mean[1] : 0.);
+  const bool fragment = m_partialPanels && e.source == 4 && p.support < panelSupport;
+  // Allow a uniform unknown offset over the unresolved part of the body.
+  if (fragment)
+    p.scale = std::hypot(p.scale, .160 * (1. - p.support) / std::sqrt(12.));
   const double d = live ? Delta(p.s, x.mean[0], m_length) : 0;
   // Keep the shared term out of the repeated per-view likelihood.
   // Between views use relative registration spread for the association.
@@ -229,7 +308,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   r.variance = h.dot(x.cov * h) + v;
   const bool outside = live && (Square(d) > 16 * r.variance || std::abs(d) > .32);
 
-  if (outside && e.source == 8)
+  if (outside && (e.source == 8 || fragment))
     return r;
   if (outside)
   {
@@ -247,6 +326,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   }
   if (!live || outside)
   {
+    r.segmentNs = e.ns;
     r.winding = !r.state;
     r.last = {};
     // A possible hand move invalidates the old velocity
@@ -264,6 +344,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   {
     // Huber downweight beyond two conditional innovation scales
     const double noise = v * std::max(1., std::abs(d) / (2 * std::sqrt(r.variance)));
+    r.robustWeight = v / noise;
     const double weight = Correct(x, h, d, noise);
     // A delayed observation can have a signed gain outside [0,1].
     // Keep worst-aligned shared effects even in extrapolation.
@@ -299,9 +380,15 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   x.observedNs = e.ns;
   r.state = x;
   r.pending.reset();
-  r.reason = e.source == 8   ? "volume"
+  r.reason = e.source == 8   ? (m_independentDepth ? "changed-shell" : "volume")
              : e.source == 1 ? "side"
                              : (e.source == 4 && p.scale == .006 ? "end" : "stripe");
+  if (!fragment)
+    r.anchorNs = e.ns;
+  else
+    r.reason = "partial-panel";
+  const auto& measured = e.peaks[choice];
+  r.measurementVariance = Square(fragment ? p.scale : measured.scale) + Square(measured.shared);
   r.selected = choice;
   return r;
 }
@@ -309,8 +396,9 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
 bool OpticalHistory::Insert(const OpticalEvent& e)
 {
   const Key key{e.ns, e.source};
-  if (e.ns <= 0 || key <= m_cut || e.count < 0 || e.count > 2 || !std::has_single_bit(e.source) ||
-      e.source > 8 || (!m_log.empty() && m_log.rbegin()->first.first - e.ns > LAG))
+  if ((e.provisional && e.source != 4) || e.ns <= 0 || key <= m_cut || e.count < 0 || e.count > 2 ||
+      !std::has_single_bit(e.source) || e.source > 8 ||
+      (!m_log.empty() && m_log.rbegin()->first.first - e.ns > LAG))
     return false;
   for (int i = 0; i < e.count; i++)
   {
@@ -322,7 +410,13 @@ bool OpticalHistory::Insert(const OpticalEvent& e)
   }
   auto [it, added] = m_log.emplace(key, Entry{e, {}});
   if (!added)
-    return false;
+  {
+    // Substitute a later exact registration at the same exposure.
+    // Rewind all subsequent decisions, never add a second correction.
+    if (e.provisional || !it->second.event.provisional)
+      return false;
+    it->second.event = e;
+  }
   Result previous = it == m_log.begin() ? m_base : std::prev(it)->second.result;
   for (; it != m_log.end(); ++it)
   {
@@ -358,7 +452,7 @@ std::optional<State> OpticalHistory::At(int64_t ns, const char** decision) const
     return reject("uninitialized");
   if (ns - r.state->observedNs > 750000000)
     return reject("expired");
-  State x = Predict(*r.state, ns);
+  State x = Motion().Step(*r.state, r.state->observedNs, ns).Advance(*r.state, ns);
   x.cov(0, 0) += Square(r.shared);
   if (x.cov(0, 0) > Square(.36))
     return reject("uncertain");

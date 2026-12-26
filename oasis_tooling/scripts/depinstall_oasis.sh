@@ -104,6 +104,7 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       libgstreamer1.0-dev
       libopenblas-dev
       libopenexr-dev
+      libprotobuf-dev # OpenCV DNN links against system Protobuf
       libswscale-dev
     )
   fi
@@ -130,7 +131,6 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       libegl-dev
       libgles-dev
       libgoogle-glog-dev
-      libprotobuf-dev
     )
   fi
 
