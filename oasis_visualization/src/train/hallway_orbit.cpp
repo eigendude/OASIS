@@ -300,7 +300,18 @@ void HallwayOrbit::Render(cv::Mat& image,
   const cv::Matx33f world = toWorld.rotation() * m_lens.k.inv();
   const float eyeY = toWorld.translation()[1];
   const float scale = lens.k(0, 0) / m_lens.k(0, 0);
-  m_nearest.assign(image.total(), 0);
+  // Both the measured and virtual lenses can change. Rebuild the
+  // column terms once per view and clear all prior depth decisions.
+  std::vector<cv::Vec3f> columns(image.cols);
+  for (int x = 0; x < image.cols; ++x)
+    columns[x] = step * x;
+  m_nearest.resize(image.total());
+  auto clear = [&](const cv::Range& rows)
+  {
+    std::fill(m_nearest.begin() + rows.start * image.cols,
+              m_nearest.begin() + rows.end * image.cols, 0);
+  };
+  cv::parallel_for_(cv::Range(0, image.rows), clear);
 
   auto splat = [&](const cv::Vec3f& p, float z, cv::Vec3b color, bool boxcar)
   {
@@ -325,23 +336,38 @@ void HallwayOrbit::Render(cv::Mat& image,
     // so overlapping source rows always select the same nearest pixel.
     const uint64_t pixel = (uint64_t{std::bit_cast<uint32_t>(inverse)} << 32) |
                            (boxcar ? BOXCAR : 0) | (color[2] << 16) | (color[1] << 8) | color[0];
+    auto update = [pixel](uint64_t& value)
+    {
+      std::atomic_ref<uint64_t> dst(value);
+      auto old = dst.load(std::memory_order_relaxed);
+      while (old < pixel && !dst.compare_exchange_weak(old, pixel, std::memory_order_relaxed))
+      {
+      }
+    };
+    // Most returns cover a fully visible 2 x 2 footprint. Keep the
+    // clipped path for every edge and for magnified surfaces.
+    if (!radius && u >= 0 && u < image.cols - 1 && v >= 0 && v < image.rows - 1)
+    {
+      auto* top = m_nearest.data() + v * image.cols + u;
+      update(top[0]);
+      update(top[1]);
+      update(top[image.cols]);
+      update(top[image.cols + 1]);
+      return;
+    }
     for (int y = std::max(0, v - radius); y <= std::min(image.rows - 1, v + end); ++y)
     {
       auto* row = m_nearest.data() + y * image.cols;
       for (int x = x0; x <= x1; ++x)
-      {
-        std::atomic_ref<uint64_t> dst(row[x]);
-        auto old = dst.load(std::memory_order_relaxed);
-        while (old < pixel && !dst.compare_exchange_weak(old, pixel, std::memory_order_relaxed))
-        {
-        }
-      }
+        update(row[x]);
     }
   };
 
   auto project = [&](const cv::Range& rows)
   {
-    for (int y = rows.start; y < rows.end; ++y)
+    // Visit the near end of each source strip first. A nearer return
+    // already in the buffer saves atomic writes on overlapping desks.
+    for (int y = rows.end - 1; y >= rows.start; --y)
     {
       const auto* pixels = image.ptr<cv::Vec3b>(y);
       const auto* mm = depthMm.ptr<uint16_t>(y);
@@ -359,7 +385,7 @@ void HallwayOrbit::Render(cv::Mat& image,
         if (!showWall && (painted[x] ? surface[x] == HudDepth::Print
                                      : eyeY + (rayY + world(1, 0) * x) * z <= WALL_Y))
           continue;
-        const auto ray = start + step * x;
+        const auto ray = start + columns[x];
         const auto p = offset + ray * z;
         splat(p, z, pixels[x], surface[x] == HudDepth::Boxcar);
 
