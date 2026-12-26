@@ -24,9 +24,11 @@ namespace
 using V = cv::Vec3d;
 using Kind = BackgroundRay::Class;
 // Indoor working range. Far reflections and zero are unsampled.
+constexpr int MIN_DEPTH_MM = 300;
+constexpr int MAX_DEPTH_MM = 4500;
 bool Valid(int z)
 {
-  return z >= 300 && z <= 4500;
+  return z >= MIN_DEPTH_MM && z <= MAX_DEPTH_MM;
 }
 int Median(std::vector<uint16_t>& v)
 {
@@ -109,7 +111,11 @@ MetricSurvey::MetricSurvey(const Scene& scene,
     Check(a, m_size);
   if (!mask.empty() && (mask.size() != m_size || mask.type() != CV_8UC1))
     throw std::invalid_argument("Invalid exclusion mask");
+  std::vector<BackgroundRay> background;
+  background.reserve(m_size.area());
+  m_limit.reserve(m_size.area());
   std::vector<cv::Point2f> uv;
+  uv.reserve(m_size.area());
   std::vector<uint16_t> samples(frames.size());
   std::vector<cv::Vec2d> intensity(m_size.area());
   for (int y = 0; y < m_size.height; y++)
@@ -121,7 +127,16 @@ MetricSurvey::MetricSurvey(const Scene& scene,
       auto b = Reference(samples);
       if (!mask.empty() && mask.at<uchar>(y, x))
         b.kind = Kind::Masked;
-      m_background.push_back(b);
+      background.push_back(b);
+      // Stable pixels need strictly more change than the frozen margin.
+      // A sparse ray accepts any valid return. Keep the lower bound signed
+      // until after clipping so a large margin cannot wrap around.
+      int limit = 0;
+      if (b.kind == Kind::Sparse)
+        limit = MAX_DEPTH_MM + 1;
+      else if (b.kind == Kind::Stable)
+        limit = std::max(0, b.z - Margin(b));
+      m_limit.push_back(static_cast<uint16_t>(limit));
       if (!ir.empty())
       {
         for (size_t i = 0; i < ir.size(); i++)
@@ -197,8 +212,8 @@ MetricSurvey::MetricSurvey(const Scene& scene,
     for (size_t j = 0; j < n; j++)
     {
       int i = pixels[j * pixels.size() / n];
-      model.rays.push_back({i % m_size.width, i / m_size.width, depth[i], surface[i],
-                            m_background[i], intensity[i][0], intensity[i][1]});
+      model.rays.push_back({i % m_size.width, i / m_size.width, depth[i], surface[i], background[i],
+                            intensity[i][0], intensity[i][1]});
     }
     for (int i : pixels)
       depth[i] = 0;
@@ -270,34 +285,55 @@ DepthScan MetricSurvey::Measure(const cv::Mat& depth, const cv::Mat& ir) const
   if (!ir.empty())
     Check(ir, m_size);
   DepthScan result;
-  cv::Mat change(m_size, CV_8UC1, cv::Scalar(0));
+  cv::Mat change(m_size, CV_8UC1);
   for (int y = 0; y < m_size.height; y++)
   {
     auto* out = change.ptr<uchar>(y);
-    auto* row = depth.ptr<uint16_t>(y);
+    const auto* row = depth.ptr<uint16_t>(y);
+    const auto* limit = m_limit.data() + y * m_size.width;
     for (int x = 0; x < m_size.width; x++)
-    {
-      auto b = m_background[y * m_size.width + x];
-      out[x] = Valid(row[x]) &&
-               ((b.kind == Kind::Stable && b.z - row[x] > Margin(b)) || b.kind == Kind::Sparse);
-    }
+      out[x] = row[x] >= MIN_DEPTH_MM && row[x] < limit[x];
   }
   // Components are unconstrained in world space. Do not project an
   // off-track centroid onto the route just because it is the closest.
   cv::morphologyEx(change, change, cv::MORPH_OPEN,
                    cv::getStructuringElement(cv::MORPH_CROSS, {3, 3}));
-  cv::Mat labels, stats, centroids;
-  const int n = cv::connectedComponentsWithStats(change, labels, stats, centroids);
+  // Keep the same 8-connected labels. Only foreground bounds and counts
+  // are used. Avoid accumulating background moments or a stats table for
+  // every parallel stripe on noisy frames.
+  cv::Mat labels;
+  const int n = cv::connectedComponents(change, labels);
+  struct Bounds
+  {
+    int left, top, right, bottom; // Inclusive pixel coordinates
+    int count; // Number of pixels with this label
+  };
+  std::vector<Bounds> bounds(n, {depth.cols, depth.rows, -1, -1, 0});
+  for (int y = 0; y < labels.rows; ++y)
+  {
+    const auto* row = labels.ptr<int>(y);
+    for (int x = 0; x < labels.cols; ++x)
+    {
+      if (!row[x])
+        continue;
+      auto& b = bounds[row[x]];
+      b.left = std::min(b.left, x);
+      b.top = std::min(b.top, y);
+      b.right = std::max(b.right, x);
+      b.bottom = y;
+      ++b.count;
+    }
+  }
   auto camera = m_lens.optical.inv();
   std::vector<double> weights;
   for (int i = 1; i < n; i++)
   {
-    auto* t = stats.ptr<int>(i);
-    if (t[4] < 12 || t[4] > 12000)
+    const auto& box = bounds[i];
+    if (box.count < 12 || box.count > 12000)
       continue;
     V center{}, lo = V::all(10), hi = V::all(-10);
-    for (int y = t[1]; y < t[1] + t[3]; y++)
-      for (int x = t[0]; x < t[0] + t[2]; x++)
+    for (int y = box.top; y <= box.bottom; y++)
+      for (int x = box.left; x <= box.right; x++)
       {
         if (labels.at<int>(y, x) != i)
           continue;
@@ -313,8 +349,8 @@ DepthScan MetricSurvey::Measure(const cv::Mat& depth, const cv::Mat& ir) const
     double length = cv::norm(hi - lo);
     if (length < .052 || length > .34)
       continue;
-    result.objects.push_back(center / t[4]);
-    weights.push_back(std::min(1., t[4] / (m_size.width == 512 ? 38. : 100.)) *
+    result.objects.push_back(center / box.count);
+    weights.push_back(std::min(1., box.count / (m_size.width == 512 ? 38. : 100.)) *
                       std::exp(-.5 * std::pow((length - .18) / .102, 2)));
   }
   // Each method keeps a second spatial hypothesis, never two adjacent
@@ -322,6 +358,8 @@ DepthScan MetricSurvey::Measure(const cv::Mat& depth, const cv::Mat& ir) const
   using Scores = std::array<double, 6>;
   std::vector<Scores> scores;
   std::vector<DepthSupport> evidence;
+  scores.reserve(m_models.size());
+  evidence.reserve(m_models.size());
   for (const Model& m : m_models)
   {
     double cluster = 0;
