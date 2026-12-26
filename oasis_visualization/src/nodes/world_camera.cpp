@@ -8,6 +8,7 @@
 
 #include "localization/tilt.hpp"
 #include "ros/landmarks.hpp"
+#include "ros/station_grid.hpp"
 #include "train/tv.hpp"
 
 #include <array>
@@ -42,6 +43,7 @@ using OASIS::TRAIN::Transform;
 using Detections = apriltag_msgs::msg::AprilTagDetectionArray;
 using Info = sensor_msgs::msg::CameraInfo;
 using Image = sensor_msgs::msg::Image;
+using Grid = oasis_msgs::msg::CheckerboardDetection;
 using Gravity = geometry_msgs::msg::AccelWithCovarianceStamped;
 using Imu = sensor_msgs::msg::Imu;
 using Depression = oasis_msgs::msg::CameraTilt;
@@ -67,11 +69,16 @@ public:
         "/oasis/world/j1", MapQuality(), [this](Stamped::ConstSharedPtr msg) { m_origin = msg; });
     if (camera == "station")
     {
+      m_mountPose = create_publisher<Stamped>(prefix + "mount_pose", 5);
       m_boardSub =
           create_subscription<Stamped>("/oasis/world/checkerboard", MapQuality(),
                                        [this](Stamped::ConstSharedPtr msg) { m_board = msg; });
-      m_frames = create_subscription<Image>(prefix + "sd/image_raw", rclcpp::SensorDataQoS(),
-                                            [this](Image::ConstSharedPtr msg) { Frame(*msg); });
+      m_frames.subscribe(this, prefix + "sd/image_raw", rclcpp::SensorDataQoS());
+      m_grids.subscribe(this, prefix + "checkerboard_detection", rclcpp::SensorDataQoS());
+      m_stationPair.emplace(5, m_frames, m_grids);
+      m_stationPair->registerCallback(
+          [this](const Image::ConstSharedPtr& image, const Grid::ConstSharedPtr& grid)
+          { Frame(*image, *grid); });
     }
     else
     {
@@ -149,6 +156,9 @@ private:
     if (map.stamp != m_revision)
     {
       m_velocity = {};
+      m_mount = {};
+      m_stationSeed = m_scene.stationFromBoard;
+      m_nextGridSearch = 0;
       m_revision = map.stamp;
     }
     return true;
@@ -245,7 +255,7 @@ private:
         }
         m_tilt->publish(msg);
       }
-      Publish(detections.header, camera);
+      Publish(detections.header, *camera);
     }
     catch (const cv::Exception& e)
     {
@@ -253,19 +263,41 @@ private:
     }
   }
 
-  void Frame(const Image& msg)
+  void Frame(const Image& msg, const Grid& grid)
   {
-    if (!m_board || msg.header.frame_id != "camera" || msg.width != 640 || msg.height != 480 ||
-        msg.encoding != "bgr8" || msg.step < 3 * msg.width ||
+    if (!m_board || msg.header != grid.header || !StationDetection(grid) || msg.width != 640 ||
+        msg.height != 480 || msg.encoding != "bgr8" || msg.step < 3 * msg.width ||
         msg.data.size() < size_t(msg.step) * msg.height || !Ready(msg.header, m_board->header))
       return;
     try
     {
-      cv::Mat bgr(msg.height, msg.width, CV_8UC3, const_cast<uint8_t*>(msg.data.data()), msg.step);
-      cv::Mat gray;
-      cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
-      Publish(msg.header, Station(gray, m_scene.stationK, m_scene.stationD,
-                                  Independent(m_board->pose), m_scene.stationFromBoard));
+      const auto board = Independent(m_board->pose);
+      std::optional<StationFit> fit;
+      if (grid.found)
+        fit = StationGrid(StationPixels(grid), m_scene.stationK, m_scene.stationD, board);
+      else
+      {
+        // The car can cover the lower rows. Search for visible corners
+        // near the current mount projection.
+        cv::Mat bgr(msg.height, msg.width, CV_8UC3, const_cast<uint8_t*>(msg.data.data()),
+                    msg.step);
+        cv::Mat gray;
+        cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+        fit = Station(gray, m_scene.stationK, m_scene.stationD, board, m_stationSeed);
+        // Bound the wider partial-board search to one attempt per
+        // second of camera time while the local search has no support.
+        if (!fit && m_last >= m_nextGridSearch)
+        {
+          m_nextGridSearch = m_last + 1000000000;
+          fit = StationUpperGrid(gray, m_scene.stationK, m_scene.stationD, board);
+        }
+      }
+      if (!fit)
+        return;
+      const auto mount = m_mount.Update(*fit, m_scene.stationK, m_scene.stationD);
+      m_stationSeed = mount.pose.inv() * board.pose;
+      m_mountPose->publish(Registered(msg.header, mount));
+      Publish(msg.header, fit->camera);
     }
     catch (const cv::Exception& e)
     {
@@ -273,18 +305,22 @@ private:
     }
   }
 
-  void Publish(const Header& exposure, std::optional<Estimate> pose)
+  Stamped Registered(const Header& exposure, Estimate pose) const
   {
-    if (!pose)
-      return;
-    // Static common translation cannot produce a velocity
-    const auto motion = m_velocity.Update(m_last, *pose);
     const auto origin = Read(m_origin->pose).covariance;
-    pose->covariance += Transport(origin, pose->pose.translation());
+    pose.covariance += Transport(origin, pose.pose.translation());
     Stamped msg;
     msg.header = exposure;
     msg.header.frame_id = "J1";
-    msg.pose = Message(*pose);
+    msg.pose = Message(pose);
+    return msg;
+  }
+
+  void Publish(const Header& exposure, const Estimate& pose)
+  {
+    // Static common translation cannot produce a velocity
+    const auto motion = m_velocity.Update(m_last, pose);
+    const auto msg = Registered(exposure, pose);
     m_pose->publish(msg);
     if (!motion)
       return;
@@ -303,7 +339,7 @@ private:
       std::copy_n(cov.val, 36, t.twist.covariance.begin());
       publisher->publish(t);
     };
-    const auto axes = Axes(pose->pose.rotation().t());
+    const auto axes = Axes(pose.pose.rotation().t());
     const auto local = axes * motion->rate;
     publish(m_twist, msg.header, motion->rate, motion->covariance);
     publish(m_body, exposure, local, axes * motion->covariance * axes.t());
@@ -329,9 +365,14 @@ private:
   Map::ConstSharedPtr m_map;
   rclcpp::Subscription<Map>::SharedPtr m_mapSub;
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
-  rclcpp::Subscription<Image>::SharedPtr m_frames;
+  StationMount m_mount;
+  int64_t m_nextGridSearch = 0;
+  cv::Affine3d m_stationSeed{m_scene.stationFromBoard};
+  message_filters::Subscriber<Image> m_frames;
+  message_filters::Subscriber<Grid> m_grids;
+  std::optional<message_filters::TimeSynchronizer<Image, Grid>> m_stationPair;
   rclcpp::Subscription<Detections>::SharedPtr m_quads;
-  rclcpp::Publisher<Stamped>::SharedPtr m_pose;
+  rclcpp::Publisher<Stamped>::SharedPtr m_pose, m_mountPose;
   rclcpp::Publisher<Twist>::SharedPtr m_twist, m_body;
   rclcpp::Publisher<Speed>::SharedPtr m_forward;
 };
