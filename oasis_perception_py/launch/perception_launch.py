@@ -137,6 +137,44 @@ def add_gpu_pose(
     )
 
 
+def add_train_renderer(
+    nodes: list[ComposableNode], camera: str, hevc_options: str
+) -> None:
+    """Encode the exposure-aligned HUD from the same grid as its tags."""
+    desk: bool = camera == "desk"
+    remaps: list[tuple[str, str]] = (
+        [("image", "image_raw")]
+        if desk
+        else [("image", "image_rect_full"), ("apriltags", "apriltags_full")]
+    )
+    nodes.append(
+        ComposableNode(
+            namespace=f"/oasis/{camera}/hd",
+            package="oasis_visualization",
+            plugin="oasis_visualization::ImageAnnotator",
+            name="train_renderer_desk" if desk else "train_renderer",
+            remappings=remaps,
+            parameters=[
+                {
+                    "scene_view": camera,
+                    "presentation_delay_ms": 110,
+                    # At 15 Hz bridge four Desk misses without delaying the
+                    # video. Confirm arrivals so a single hit cannot flash.
+                    "confirm_new_pose": desk,
+                    "max_pose_age_ms": 300 if desk else 180,
+                    "train_image.enable_pub_plugins": [
+                        "image_transport/raw",
+                        "image_transport/h265",
+                    ],
+                    "train_image.h265.encoder_av_options": hevc_options,
+                    "train_image.h265.cv_bridge_target_format": "bgr8",
+                }
+            ],
+            extra_arguments=[{"use_intra_process_comms": True}],
+        )
+    )
+
+
 def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
     """Decode the native HD packets once and share the original HEVC stream."""
     packets: str = "desk/hd/image_raw/h265"
@@ -159,16 +197,38 @@ def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
         transport_remappings=[("desk/image_raw/h265", packets)],
         intra_process=True,
     )
-    # Native corners remain observable before calibration. WorldCamera
-    # removes distortion with the matching CameraInfo before fitting J1.
-    PerceptionDescriptions.add_apriltag_detector(
-        nodes,
-        ["desk"],
-        input_topic="image_raw",
-        input_resolution="hd",
-        image_transport="raw",
-        estimate_pose=False,
-        intra_process=True,
+    # Desk needs corners from this exact frame before the HUD deadline.
+    # Keep full-grid detection off the shared CUDA queue. Only this process
+    # uses the CPU path, leaving the decoder and MediaPipe on the GPU.
+    ld.add_action(
+        Node(
+            namespace="/oasis",
+            package="apriltag_ros",
+            executable="apriltag_node",
+            name="apriltag_detector_desk",
+            additional_env={"CUDA_VISIBLE_DEVICES": "-1"},
+            parameters=[
+                {
+                    "image_transport": "raw",
+                    "family": "36h11",
+                    "size": 0.2,
+                    "max_hamming": 2,
+                    "pose_estimation_method": "",
+                    "qos_profile": "sensor_data",
+                    "detector.threads": 4,
+                    "detector.decimate": 1.0,
+                    "detector.refine": True,
+                }
+            ],
+            remappings=[
+                ("image_rect", "desk/hd/image_raw"),
+                ("camera_info", "desk/hd/camera_info"),
+                ("detections", "desk/hd/apriltags"),
+            ],
+            output="screen",
+            respawn=True,
+            respawn_delay=2.0,
+        )
     )
     for resolution, width, height in (("hd720", 1280, 720), ("sd", 640, 360)):
         PerceptionDescriptions.add_image_downscaler(
@@ -340,32 +400,10 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
             extra_arguments=[{"use_intra_process_comms": True}],
         )
     )
-    # Encode directly from the renderer in the shared camera container
-    nodes.append(
-        ComposableNode(
-            namespace=hd,
-            package="oasis_visualization",
-            plugin="oasis_visualization::ImageAnnotator",
-            name="train_renderer",
-            remappings=[("image", "image_rect_full"), ("apriltags", "apriltags_full")],
-            parameters=[
-                {
-                    "scene_view": "falcon",
-                    "presentation_delay_ms": 110,
-                    "max_pose_age_ms": 180,
-                    "train_image.enable_pub_plugins": [
-                        "image_transport/raw",
-                        "image_transport/h265",
-                    ],
-                    "train_image.h265.encoder_av_options": hevc_options,
-                    "train_image.h265.cv_bridge_target_format": "bgr8",
-                }
-            ],
-            extra_arguments=[{"use_intra_process_comms": True}],
-        )
-    )
+    add_train_renderer(nodes, "falcon", hevc_options)
     add_desk_camera(ld, nodes)
     add_gpu_pose(nodes, "desk", "hd", "heavy", hevc_options)
+    add_train_renderer(nodes, "desk", hevc_options)
     if relay:
         if stream != "h264":
             raise ValueError("Optical packet relays require the original H.264 feeds")

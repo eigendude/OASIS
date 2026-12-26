@@ -33,11 +33,17 @@ public:
   {
     Falcon,
     Hallway,
-    Station
+    Station,
+    Desk
   };
   explicit Overlay(View view);
   // Replace the surveyed Hallway print poses with one retained J1 revision
   void SetHallwayTags(std::span<const cv::Affine3d, 10> poses);
+  // Native Desk pixels use this exposure's optical-from-J1 transform
+  void DrawDesk(cv::Mat& pixels,
+                const cv::Affine3d& fromJ1,
+                const Lens& lens,
+                const Query::Response* scene);
   void Draw(cv::Mat& pixels,
             const Query::Response* scene,
             const apriltag_msgs::msg::AprilTagDetectionArray* detections,
