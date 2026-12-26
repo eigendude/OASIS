@@ -316,7 +316,7 @@ falls back to the reference CPU detector. Verify the AprilTag activation
 line in the perception journal, then compare IDs, Hamming counts and corners
 on identical exposures before retuning.
 
-### Correlated survey inputs for offline registration
+### Correlated survey inputs for registration
 
 The camera fitter accepts optional shared error columns on each print
 estimate. Use the same survey revision and column order in every view.
@@ -329,6 +329,9 @@ sums the signed influences and adds each common covariance once. With
 shared matrices A and B, the camera cross-covariance is A Bᵀ.
 
 Leave the common origin out when the caller adds it after registration.
-The existing pose messages preserve only marginal covariance. Retain the
-column basis and survey ID alongside research estimates. The online
-publishers have no new assumptions about which landmarks share a mount.
+WorldCamera computes the symmetric positive semidefinite square root of
+the 6N by 6N conditional covariance once per map revision. Select the
+six rows for the matched map record. This preserves shared translations,
+rotations and their cross terms, even if detection order changes.
+Individual camera pose messages preserve only marginal covariance.
+Retain the mode basis, map order and revision with research estimates.

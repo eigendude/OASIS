@@ -180,7 +180,7 @@ on every frame. The wall and checkerboard disappear from behind. Areas
 hidden from the Kinect have no pixels to show, so gaps can appear at
 side and rear angles.
 
-Hallway draws all ten mapped AprilTags that project into the view, even
+Hallway draws configured AprilTags that project into the view, even
 before the first detection of an individual print. The installed survey
 supplies the initial corners. Updates from
 [`/oasis/world/apriltags`](../../docs/camera-localization.md#map-topics)
