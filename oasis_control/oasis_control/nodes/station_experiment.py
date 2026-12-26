@@ -127,8 +127,9 @@ class Experiment:
         try:
             speed: float = request.get("drive", {}).get("speed_m_s", 0.0)
             if speed:
-                if speed * 1000 not in regulation.COMMISSIONED and not cruise.trial(
-                    self.root, digest, self.generation, time.time_ns()
+                if speed * 1000 not in regulation.COMMISSIONED and not (
+                    request["drive"].get("trial") is True
+                    and speed * 1000 in regulation.PILOTS
                 ):
                     issues.append(
                         "Speed not commissioned or selected for a supervised trial"

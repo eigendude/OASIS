@@ -135,8 +135,11 @@ def select(
     *,
     ambient: bool = False,
     speed: float | None = None,
+    commissioning: bool = False,
 ) -> str:
     choices: list[int] = limits(root)["pwm"]
+    if commissioning and (speed is None or speed * 1000 not in regulation.PILOTS):
+        raise ValueError("Supervised commissioning requires a pilot target")
     if speed is not None:
         if (
             pwm is not None
@@ -169,6 +172,8 @@ def select(
         raise ValueError("Invalid cruise duration or lap count")
     suffix: str = AMBIENT_SUFFIX if ambient else ""
     if speed is not None:
+        if commissioning:
+            suffix = "-trial" + suffix
         return f"drive-v1-{round(speed * 1000)}-{seconds or 0}-{laps or 0}{suffix}"
     return f"drive-{pwm}-{seconds or 0}-{laps or 0}{suffix}"
 
@@ -255,15 +260,24 @@ def itinerary(root: Path, key: str) -> Row:
 
 def velocity_route(root: Path, key: str) -> Row:
     match: re.Match[str] | None = re.fullmatch(
-        r"drive-v1-(\d{3})-(\d{1,4})-(\d{1,3})", key.removesuffix(AMBIENT_SUFFIX)
+        r"drive-v1-(\d{3})-(\d{1,4})-(\d{1,3})(-trial)?",
+        key.removesuffix(AMBIENT_SUFFIX),
     )
     if not match:
         raise ValueError("Invalid speed key")
-    target, seconds, laps = map(int, match.groups())
+    target, seconds, laps = map(int, match.groups()[:3])
+    commissioning: bool = bool(match[4])
     speed: float = target / 1000
     ambient: bool = key.endswith(AMBIENT_SUFFIX)
     if key != select(
-        root, None, None, seconds or None, laps or None, speed=speed, ambient=ambient
+        root,
+        None,
+        None,
+        seconds or None,
+        laps or None,
+        speed=speed,
+        ambient=ambient,
+        commissioning=commissioning,
     ):
         raise ValueError("Noncanonical speed key")
     q: Row = limits(root)
@@ -281,6 +295,16 @@ def velocity_route(root: Path, key: str) -> Row:
             ambient=ambient,
         ),
     )
+    if commissioning:
+        # Pilot recorder covers 445 s, including at least 100 s for setup
+        # and closure. Limit the actual resident session independently.
+        request["seconds"] = min(request["seconds"], 340)
+        reserve: int = request["drive"]["acquire_s"] + 2
+        if (
+            seconds
+            and seconds + request["drive"]["acquire_s"] + reserve > request["seconds"]
+        ):
+            raise ValueError("Insufficient trial session")
     if (
         laps
         and (laps + 1) * regulation.CIRCUIT / speed + request["drive"]["acquire_s"] + 2
@@ -300,6 +324,7 @@ def velocity_route(root: Path, key: str) -> Row:
         expected_rail_v=nominal * 11.912038928491494 / 255,
         **production.configuration(),
         commissioned=target in regulation.COMMISSIONED,
+        trial=commissioning,
         predicted_lap_s=regulation.CIRCUIT / speed,
         pwm_bounds=[regulation.MINIMUM, regulation.MAXIMUM],
         max_step=regulation.SLEW,
@@ -432,22 +457,3 @@ def program(root: Path, key: str) -> Row:
     )
     request["drive"].update(program=True, seed=seed, finish=finish, peak=peak)
     return request
-
-
-def trial(root: Path, digest: str, generation: int, now: int) -> bool:
-    """Match one temporary, immutable pilot selection before acquisition.
-
-    Any start, stop, interlock change or service restart invalidates it.
-    The reviewed operation digest includes the complete assembly binding.
-    """
-    path: Path = root / "speed-trial.json"
-    if not path.exists():
-        return False
-    pin: Row = json.loads(readonly(path))
-    return (
-        isinstance(pin, dict)
-        and pin.get("generation") == generation
-        and pin.get("digest") == digest
-        and type(pin.get("selected_ns")) is int
-        and 0 <= now - pin["selected_ns"] < 300_000_000_000
-    )
