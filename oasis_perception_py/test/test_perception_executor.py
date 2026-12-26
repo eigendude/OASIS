@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+import os
 from unittest.mock import patch
 
 from launch.launch_description import LaunchDescription
@@ -36,3 +37,35 @@ def test_capture_container_is_idle_without_local_consumers() -> None:
     ld: LaunchDescription = LaunchDescription()
     PerceptionDescriptions.add_perception_components(ld, "macbook", [])
     assert not ld.entities
+
+
+def test_opencv_pool_is_local_to_the_train_container() -> None:
+    component: ComposableNode = ComposableNode(package="test", plugin="TestComponent")
+    key: str = "OPENCV_FOR_THREADS_NUM"
+    defaults: dict[str, str] = {
+        key: "3",
+        "OPENCV_THREAD_POOL_ACTIVE_WAIT_WORKER": "0",
+        "OPENCV_THREAD_POOL_ACTIVE_WAIT_MAIN": "0",
+    }
+
+    def environment(host: str) -> dict[str, str]:
+        with patch(
+            "oasis_perception.launch.perception_descriptions.ComposableNodeContainer",
+            wraps=ComposableNodeContainer,
+        ) as container:
+            PerceptionDescriptions.add_perception_components(
+                LaunchDescription(), host, [component]
+            )
+        env: dict[str, str] = container.call_args.kwargs["additional_env"]
+        return env
+
+    with patch.dict(os.environ):
+        setting: str
+        for setting in defaults:
+            os.environ.pop(setting, None)
+        assert defaults.items() <= environment("oceanplatform").items()
+        assert defaults.keys().isdisjoint(os.environ)
+        assert defaults.keys().isdisjoint(environment("vision"))
+        assert defaults.keys().isdisjoint(environment("nas"))
+        os.environ[key] = "6"
+        assert environment("oceanplatform")[key] == "6"

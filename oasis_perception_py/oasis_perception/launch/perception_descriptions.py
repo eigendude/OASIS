@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+import os
 from typing import Any
 from typing import List
 
@@ -84,6 +85,18 @@ class PerceptionDescriptions:
         environment: dict[str, str] = {
             "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
         }
+        if container_id == "oceanplatform":
+            # The isolated executors already overlap camera work. Share a small
+            # sleeping pthread pool across SB search and registered depth.
+            # OpenCV reads these at process startup, before components load.
+            defaults: dict[str, str] = {
+                "OPENCV_FOR_THREADS_NUM": "3",
+                "OPENCV_THREAD_POOL_ACTIVE_WAIT_WORKER": "0",
+                "OPENCV_THREAD_POOL_ACTIVE_WAIT_MAIN": "0",
+            }
+            environment.update(
+                {key: os.environ.get(key, value) for key, value in defaults.items()}
+            )
         if has_kinect:
             name = f"vision_container_{container_id}"
             environment.update(DriverDescriptions.kinect_environment())
