@@ -947,6 +947,7 @@ def _install_oasis_msgs_stub() -> None:
     _set_module_attr(oasis_msgs_msg_module, "AirQualityIndex", _Message)
     _set_module_attr(oasis_msgs_msg_module, "AVRConstants", _AVRConstants)
     _set_module_attr(oasis_msgs_msg_module, "BoundingBox", _BoundingBox)
+    _set_module_attr(oasis_msgs_msg_module, "BoxcarEstimate", _Message)
     _set_module_attr(oasis_msgs_msg_module, "CameraScene", _CameraScene)
     _set_module_attr(oasis_msgs_msg_module, "CPUFanSpeed", _Message)
     _set_module_attr(oasis_msgs_msg_module, "DigitalReading", _DigitalReading)
