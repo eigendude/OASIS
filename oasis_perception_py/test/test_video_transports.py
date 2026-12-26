@@ -79,7 +79,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
     for camera, topic, decoded, transport, codec in (
         (
             "station",
-            "station/sd/image_raw",
+            "station/image_raw",
             "vision/station/sd/image_raw",
             "h264",
             "h264",
@@ -205,20 +205,16 @@ def test_precision_packet_relays(mode: str) -> None:
     relays: dict[str, dict[str, str]] = {
         call.kwargs["name"]: dict(call.kwargs["remappings"])
         for call in actions.call_args_list
-        if call.kwargs["executable"] == "station_h264"
+        if call.kwargs["executable"] == "packet_relay"
     }
     assert relays == {
         "desk_packet_relay": {
-            "image_raw/h264": "/oasis/desk/image_raw/h265",
-            "sd/image_raw/h264": "/oasis/desk/hd/image_raw/h265",
-        },
-        "station_packet_relay": {
-            "image_raw/h264": "/oasis/station/sd/image_raw/h264",
-            "sd/image_raw/h264": "/oasis/vision/station/h264",
+            "input": "/oasis/desk/image_raw/h265",
+            "output": "/oasis/desk/hd/image_raw/h265",
         },
         "falcon_packet_relay": {
-            "image_raw/h264": "/oasis/falcon/image_raw/h264",
-            "sd/image_raw/h264": "/oasis/falcon/hd/image_raw/h264",
+            "input": "/oasis/falcon/image_raw/h264",
+            "output": "/oasis/falcon/hd/image_raw/h264",
         },
     }
     nodes: list[ComposableNode] = container.call_args.args[2]
@@ -333,14 +329,23 @@ def test_precision_packet_relays(mode: str) -> None:
     )
 
 
-def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
+@pytest.mark.parametrize("mode", ["0", "shadow", "1"])
+def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
+    actions: Mock = Mock(wraps=launch.__globals__["Node"])
     with (
-        patch.dict(launch.__globals__, HOST_ID="oceanplatform", ZONE_ID="train"),
+        patch.dict(os.environ, OASIS_BOXCAR_OPTICAL=mode),
+        patch.dict(
+            launch.__globals__, HOST_ID="oceanplatform", ZONE_ID="train", Node=actions
+        ),
         patch.object(PerceptionDescriptions, "add_perception_components") as container,
     ):
         launch()
+    assert all(
+        call.kwargs["executable"] not in ("station_h264", "packet_relay")
+        for call in actions.call_args_list
+    )
     nodes: list[ComposableNode] = container.call_args.args[2]
     scaler: Any
     rectifier: Any
@@ -355,6 +360,11 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     assert camera.node_namespace == "/oasis/station"
     assert camera.plugin_name == "oasis_visualization::WorldCamera"
     assert camera.parameters[0].value.string_value == "station"
+    for component in (scaler, detector, station, camera):
+        assert any(
+            arg.name == "use_intra_process_comms" and arg.value.bool_value
+            for arg in component.extra_arguments
+        )
     assert station.node_name == "station_renderer"
     assert station.node_namespace == "/oasis/station/sd"
     assert list(station.remap_rules) == ["image:=image_raw"]
@@ -364,7 +374,9 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input() -> None:
     )
     assert tracker.plugin_name == "oasis_visualization::TrainTracker"
     assert params["image_transport"] == "h264"
-    assert "station/image_raw/h264:=vision/station/h264" in scaler.remap_rules
+    assert not any(
+        rule.startswith("station/image_raw/h264:=") for rule in scaler.remap_rules
+    )
     plugins: list[str] = next(
         list(p.value.string_array_value)
         for p in scaler.parameters
@@ -430,20 +442,31 @@ def test_macbook_hallway_pose_relay() -> None:
     ]
 
 
-def test_station_relay_forwards_serialized_packets() -> None:
-    from oasis_perception.nodes import station_h264
+def test_wireless_relay_tracks_matched_readers() -> None:
+    from oasis_perception.nodes import packet_relay
 
-    with patch.object(station_h264, "rclpy") as ros:
-        station_h264.main()
-    node: Mock = ros.create_node.return_value
-    publisher: Mock = node.create_publisher.return_value
-    node.create_publisher.assert_called_once_with(
-        station_h264.FFMPEGPacket, "sd/image_raw/h264", 5
-    )
+    node: Mock = Mock()
+    with patch.object(packet_relay, "PublisherEventCallbacks") as callbacks:
+        packet_relay.connect(node)
+    change: Callable[[Mock], None] = callbacks.call_args.kwargs["matched"]
+    node.create_subscription.assert_not_called()
+    for count in (1, 2, 1):
+        change(Mock(current_count=count))
     node.create_subscription.assert_called_once_with(
-        station_h264.FFMPEGPacket, "image_raw/h264", publisher.publish, 5, raw=True
+        packet_relay.FFMPEGPacket,
+        "input",
+        node.create_publisher.return_value.publish,
+        5,
+        raw=True,
     )
-    node.destroy_node.assert_called_once_with()
+    node.destroy_subscription.assert_not_called()
+    change(Mock(current_count=0))
+    change(Mock(current_count=0))
+    node.destroy_subscription.assert_called_once_with(
+        node.create_subscription.return_value
+    )
+    change(Mock(current_count=1))
+    assert node.create_subscription.call_count == 2
 
 
 def test_optical_registration_preserves_discovery(
@@ -479,7 +502,10 @@ def test_optical_registration_preserves_discovery(
         (tracker,) = [r for r in requests if r.node_name == "train_tracker"]
         assert tracker.parameters[0].name == "hallway_registration"
         assert list(tracker.parameters[0].value.double_array_value)[5] == -0.09
-        assert "station/image_raw/h264:=vision/station/h264" in requests[0].remap_rules
+        assert not any(
+            rule.startswith("station/image_raw/h264:=")
+            for rule in requests[0].remap_rules
+        )
         profile.unlink()
         with pytest.raises(FileNotFoundError):
             launch()

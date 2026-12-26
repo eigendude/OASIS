@@ -16,6 +16,36 @@ from typing import NamedTuple
 import numpy as np
 
 
+class EncodedCamera(NamedTuple):
+    """Original packet and calibration topics relative to /oasis."""
+
+    image: str
+    transport: str
+    calibration: str
+    publisher: str
+
+    @property
+    def packets(self) -> str:
+        return f"{self.image}/{self.transport}"
+
+
+STATION: EncodedCamera = EncodedCamera(
+    "station/image_raw",
+    "h264",
+    "station/image_raw/h264/camera_info",
+    "camera_ros_station",
+)
+DESK: EncodedCamera = EncodedCamera(
+    "desk/image_raw", "h265", "desk/camera_info", "avfoundation_camera"
+)
+FALCON: EncodedCamera = EncodedCamera(
+    "falcon/image_raw", "h264", "falcon/image_raw/h264/camera_info", "camera_ros_falcon"
+)
+HALLWAY: EncodedCamera = EncodedCamera(
+    "hallway/hd/image_color", "h265", "hallway/hd/camera_info", "hallway_color_hevc"
+)
+
+
 class CameraFeed(NamedTuple):
     """Topics relative to /oasis and the transport on the original wire feed."""
 
@@ -27,16 +57,15 @@ class CameraFeed(NamedTuple):
 
 FIXED_CAMERAS: dict[str, CameraFeed] = {
     "hallway": CameraFeed(
-        "hallway/hd/image_color",
-        "h265",
-        "hallway/hd/camera_info",
+        HALLWAY.image,
+        HALLWAY.transport,
+        HALLWAY.calibration,
         "vision/hallway/hd/image_color",
     ),
-    # MegaPegasus relays the original packets. Calibration comes from the Pi.
     "station": CameraFeed(
-        "station/sd/image_raw",
-        "h264",
-        "station/image_raw/h264/camera_info",
+        STATION.image,
+        STATION.transport,
+        STATION.calibration,
         "vision/station/sd/image_raw",
     ),
 }

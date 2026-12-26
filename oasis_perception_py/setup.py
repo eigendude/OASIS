@@ -98,7 +98,7 @@ setuptools.setup(
     entry_points={
         "console_scripts": [
             "hud_visibility = oasis_perception.nodes.hud_visibility:main",
-            "station_h264 = oasis_perception.nodes.station_h264:main",
+            "packet_relay = oasis_perception.nodes.packet_relay:main",
             "train_observer = oasis_perception.nodes.train_observer:main",
             "train_acoustics = oasis_perception.cli.train_acoustics:main",
             "boxcar_video = oasis_perception.nodes.boxcar_video:main",
