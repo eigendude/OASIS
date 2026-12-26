@@ -642,6 +642,22 @@ def generate_launch_description() -> LaunchDescription:
             )
         )
 
+        composable_nodes.append(
+            ComposableNode(
+                namespace="/oasis",
+                package="oasis_perception_cpp",
+                plugin="oasis_perception::ImagePreviewPublisher",
+                name="station_preview",
+                parameters=[
+                    {
+                        "topics": ["station/sd/train_image"],
+                        "enable_video": True,
+                        "max_height": 128,
+                    }
+                ],
+            )
+        )
+
         survey: Path = Path.home() / ".config/oasis/landmark_map.yaml"
         composable_nodes.append(
             ComposableNode(
