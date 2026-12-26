@@ -13,8 +13,9 @@ It is specific to this installation. The reader converts its legacy pose
 to T0. Check the startup log for `background=1` and the v3 evidence for
 source 8. Missing or invalid calibration leaves RGB operation available.
 For an explicit override, point `OASIS_BOXCAR_REGISTRATION` to a ROS
-parameter file under `/oasis/boxcar/train_tracker`. Override only keys
-that differ from production.
+parameter file under `/oasis/boxcar/train_tracker`. The file replaces
+the installation profile. Copy the provided YAML and change the intended
+keys so that the registration and consist remain explicit.
 
 This selects changed surfaces and newly valid returns, early guarded
 Falcon registration and partial panels together. One history supplies

@@ -176,6 +176,50 @@ def add_train_renderer(
     )
 
 
+def add_registration_detector(
+    ld: LaunchDescription, nodes: list[ComposableNode], camera: str
+) -> None:
+    """Keep the exact-exposure detector off the decoder and pose GPU queue."""
+    falcon = camera == "falcon"
+    name = "apriltag_detector_falcon_apriltags_full" if falcon else "apriltag_detector_desk"
+    image = "falcon/hd/image_rect_full" if falcon else "desk/hd/image_raw"
+    # CameraSubscriber resolves the camera_info name from the remapped image.
+    info_source = "falcon/hd/camera_info" if falcon else "camera_info"
+    info = image + "/camera_info" if falcon else "desk/hd/camera_info"
+    topic = "falcon/hd/apriltags_full" if falcon else "desk/hd/apriltags"
+    for suffix, output, params in detectors(nodes, name, topic):
+        ld.add_action(
+            Node(
+                namespace="/oasis",
+                package="apriltag_ros",
+                executable="apriltag_node",
+                name=name + suffix,
+                additional_env={"CUDA_VISIBLE_DEVICES": "-1"},
+                parameters=[
+                    {
+                        "image_transport": "raw",
+                        **params,
+                        "max_hamming": 2,
+                        "pose_estimation_method": "",
+                        "qos_profile": "sensor_data",
+                        "detector.threads": 5 if falcon else 4,
+                        "detector.local_search": falcon,
+                        "detector.decimate": 1.0,
+                        "detector.refine": True,
+                    }
+                ],
+                remappings=[
+                    ("image_rect", image),
+                    (info_source, info),
+                    ("detections", output),
+                ],
+                output="screen",
+                respawn=True,
+                respawn_delay=2.0,
+            )
+        )
+
+
 def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
     """Decode the native HD packets once and share the original HEVC stream."""
     packets: str = "desk/hd/image_raw/h265"
@@ -198,41 +242,7 @@ def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
         transport_remappings=[("desk/image_raw/h265", packets)],
         intra_process=True,
     )
-    # Desk needs corners from this exact frame before the HUD deadline.
-    # Keep full-grid detection off the shared CUDA queue. Only this process
-    # uses the CPU path, leaving the decoder and MediaPipe on the GPU.
-    for suffix, output, params in detectors(
-        nodes, "apriltag_detector_desk", "desk/hd/apriltags"
-    ):
-        ld.add_action(
-            Node(
-                namespace="/oasis",
-                package="apriltag_ros",
-                executable="apriltag_node",
-                name="apriltag_detector_desk" + suffix,
-                additional_env={"CUDA_VISIBLE_DEVICES": "-1"},
-                parameters=[
-                    {
-                        "image_transport": "raw",
-                        **params,
-                        "max_hamming": 2,
-                        "pose_estimation_method": "",
-                        "qos_profile": "sensor_data",
-                        "detector.threads": 4,
-                        "detector.decimate": 1.0,
-                        "detector.refine": True,
-                    }
-                ],
-                remappings=[
-                    ("image_rect", "desk/hd/image_raw"),
-                    ("camera_info", "desk/hd/camera_info"),
-                    ("detections", output),
-                ],
-                output="screen",
-                respawn=True,
-                respawn_delay=2.0,
-            )
-        )
+    add_registration_detector(ld, nodes, "desk")
     for resolution, width, height in (("hd720", 1280, 720), ("sd", 640, 360)):
         PerceptionDescriptions.add_image_downscaler(
             nodes,
@@ -355,17 +365,6 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     )
     # The HUD needs corners in the full projection. Keep map detections
     # on the standard rectified grid and publish tag transforms only once.
-    PerceptionDescriptions.add_apriltag_detector(
-        nodes,
-        ["falcon"],
-        input_topic="image_rect_full",
-        input_resolution="hd",
-        image_transport="raw",
-        camera_info="image_rect_full/camera_info",
-        detections="apriltags_full",
-        estimate_pose=False,
-        intra_process=True,
-    )
     PerceptionDescriptions.add_apriltag_visualizer(
         nodes,
         ["falcon"],
@@ -404,6 +403,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         )
     )
     add_train_renderer(nodes, "falcon", hevc_options)
+    add_registration_detector(ld, nodes, "falcon")
     add_desk_camera(ld, nodes)
     add_gpu_pose(nodes, "desk", "hd", "heavy", hevc_options)
     add_train_renderer(nodes, "desk", hevc_options)
@@ -575,8 +575,15 @@ def generate_launch_description() -> LaunchDescription:
         )
         """
 
-        registration: str = os.environ.get("OASIS_BOXCAR_REGISTRATION", "")
-        if registration and not Path(registration).is_file():
+        # A custom installation replaces the whole survey profile. Do not
+        # silently apply Motor 01 dynamics to a different installation.
+        root = Path(__file__).resolve().parent
+        if root.name == "launch":
+            root = root.parent
+        registration = os.environ.get("OASIS_BOXCAR_REGISTRATION") or str(
+            root / "config/train_tracker.yaml"
+        )
+        if not Path(registration).is_file():
             raise FileNotFoundError(registration)
         composable_nodes.append(
             ComposableNode(
@@ -584,12 +591,7 @@ def generate_launch_description() -> LaunchDescription:
                 package="oasis_visualization",
                 plugin="oasis_visualization::TrainTracker",
                 name="train_tracker",
-                parameters=[
-                    str(Path(__file__).resolve().parents[1] / "config/train_tracker.yaml")
-                    if Path(__file__).parent.name == "launch"
-                    else str(Path(__file__).parent / "config/train_tracker.yaml"),
-                    *([registration] if registration else []),
-                ],
+                parameters=[registration],
             )
         )
 

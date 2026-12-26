@@ -71,7 +71,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
                 == f"{codec}_cuvid"
             )
 
-    assert len(requests) == 30
+    assert len(requests) == 29
     tracker: Any = requests[-1]
     assert tracker.plugin_name == "oasis_visualization::WorldCamera"
     assert tracker.node_namespace == "/oasis/falcon"
@@ -128,21 +128,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
     )
     assert "image_rect:=falcon/hd/image_rect" in standard.remap_rules
     assert "detections:=falcon/hd/apriltags" in standard.remap_rules
-    full = detectors["apriltag_detector_falcon_apriltags_full"]
-    assert any(
-        p.name == "detector.local_search" and p.value.bool_value
-        for p in full.parameters
-    )
-    assert "image_rect:=falcon/hd/image_rect_full" in full.remap_rules
-    assert (
-        "falcon/hd/camera_info:=falcon/hd/image_rect_full/camera_info"
-        in full.remap_rules
-    )
-    assert "detections:=falcon/hd/apriltags_full" in full.remap_rules
-    assert any(
-        p.name == "pose_estimation_method" and p.value.string_value == ""
-        for p in full.parameters
-    )
+    assert "apriltag_detector_falcon_apriltags_full" not in detectors
     hud = next(
         r for r in requests if r.plugin_name == "oasis_perception::AprilTagVizComponent"
     )
@@ -248,6 +234,20 @@ def test_precision_packet_relays(mode: str) -> None:
         settings["desk.hd.image_raw.enable_pub_plugins"].string_array_value
     ) == ["image_transport/raw", "image_transport/compressed"]
     assert all(r.node_name != "apriltag_detector_desk" for r in requests)
+    (full,) = [
+        call.kwargs
+        for call in actions.call_args_list
+        if call.kwargs.get("name") == "apriltag_detector_falcon_apriltags_full"
+    ]
+    assert full["executable"] == "apriltag_node"
+    assert full["additional_env"] == {"CUDA_VISIBLE_DEVICES": "-1"}
+    assert full["parameters"][0]["detector.local_search"]
+    assert full["parameters"][0]["pose_estimation_method"] == ""
+    assert dict(full["remappings"]) == {
+        "image_rect": "falcon/hd/image_rect_full",
+        "falcon/hd/camera_info": "falcon/hd/image_rect_full/camera_info",
+        "detections": "falcon/hd/apriltags_full",
+    }
     (tags,) = [
         call.kwargs
         for call in actions.call_args_list
@@ -479,3 +479,13 @@ def test_optical_registration_preserves_discovery(
         profile.unlink()
         with pytest.raises(FileNotFoundError):
             launch()
+        monkeypatch.delenv("OASIS_BOXCAR_REGISTRATION")
+        launch()
+        requests = [
+            get_composable_node_load_request(node, LaunchContext())
+            for node in container.call_args.args[2]
+        ]
+        (default,) = [r for r in requests if r.node_name == "train_tracker"]
+        defaults = {p.name: p.value for p in default.parameters}
+        assert defaults["rolling_stock"].string_value == "motor01-yellow-dual"
+        assert len(defaults["hallway_registration"].double_array_value) == 18
