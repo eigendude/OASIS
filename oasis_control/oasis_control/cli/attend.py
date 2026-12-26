@@ -698,6 +698,11 @@ def main() -> None:
     preview: dict[str, object] | None = None
     drive: bool = bool(args and args[0] == "drive")
     if drive:
+        socket_path: str = os.environ.get("OASIS_TRAIN_SPEED_RECORDER", "")
+        if any(x.partition("=")[0] == "--commissioning" for x in args):
+            raise SystemExit("The matched recorder selects commissioning")
+        if socket_path and any(x.partition("=")[0] == "--speed" for x in args):
+            args.append("--commissioning")
         if not (Path(__file__).resolve().parent / "train-tools/fleet.py").is_file():
             raise SystemExit("Install the console with the agents scripts directory")
         if "--attended" not in args or "--research" in args:
@@ -722,10 +727,11 @@ def main() -> None:
                 f"Station admission failed. {preview.get('blocked') or 'Cruise unavailable'}. No dispatch, owner, power or new claim. Run train.sh doctor."
             )
         if preview.get("speed_m_s"):
-            socket_path: str = os.environ.get("OASIS_TRAIN_SPEED_RECORDER", "")
             if socket_path:
                 recorder = Path(socket_path)
                 hold_claim = True
+            if bool(preview.get("trial")) != bool(recorder):
+                raise SystemExit("Station trial mismatch")
             if not preview.get("commissioned") and not recorder:
                 raise SystemExit("Commissioning requires a matched optical recorder")
             print(

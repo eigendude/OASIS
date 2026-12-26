@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from oasis_control.cli import attend
 from oasis_control.cli import train
 from oasis_control.cli.attend import drive_status
 from oasis_control.measurement.support import Row
@@ -248,14 +249,27 @@ def test_assembly_and_trial(installation: Path) -> None:
                 )
             )
     a: str = cruise.digest(route(installation))
-    assert not cruise.trial(installation, a, 7, NOW)
-    selection: Path = installation / "speed-trial.json"
-    selection.write_text(json.dumps({"digest": a, "generation": 7, "selected_ns": NOW}))
-    with pytest.raises(ValueError, match="writable"):
-        cruise.trial(installation, a, 7, NOW)
-    selection.chmod(0o400)
-    assert cruise.trial(installation, a, 7, NOW)
-    assert not cruise.trial(installation, a, 8, NOW)
-    assert not cruise.trial(installation, a, 7, NOW - 1)
-    assert not cruise.trial(installation, a, 7, NOW + 300 * NS)
-    assert not cruise.trial(installation, cruise.digest(route(installation, 3)), 7, NOW)
+    key = cruise.select(
+        installation, None, None, None, None, speed=0.5, commissioning=True
+    )
+    assert key == "drive-v1-500-0-0-trial"
+    pilot = cruise.itinerary(installation, key)
+    assert pilot["drive"]["trial"] and not pilot["drive"]["commissioned"]
+    assert pilot["seconds"] == 340
+    assert cruise.digest(pilot) != a
+    with pytest.raises(ValueError, match="trial session"):
+        cruise.itinerary(installation, "drive-v1-450-340-0-trial")
+    with pytest.raises(ValueError, match="pilot"):
+        cruise.select(installation, None, 5.0, None, None, commissioning=True)
+    with pytest.raises(ValueError):
+        cruise.itinerary(installation, key + "-trial")
+
+
+def test_no_direct_trial(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["train", "drive", "--attended", "--speed", "0.5", "--commissioning"],
+    )
+    with pytest.raises(SystemExit, match="recorder"):
+        attend.main()

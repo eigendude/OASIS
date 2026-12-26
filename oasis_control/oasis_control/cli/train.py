@@ -741,6 +741,11 @@ def main() -> None:
         sub.add_argument(
             "--configuration", help="Require this exact speed assembly digest"
         )
+        sub.add_argument(
+            "--commissioning",
+            action="store_true",
+            help="Select a supervised speed trial",
+        )
         speed = sub.add_mutually_exclusive_group()
         speed.add_argument("--pwm", type=int)
         speed.add_argument("--program", help="Inline profile JSON from Mac console")
@@ -791,6 +796,7 @@ def main() -> None:
                 a.ambient
                 or a.seconds is not None
                 or a.laps is not None
+                or a.commissioning
                 or len(a.program) > 8192
             ):
                 parser.error("Expected one bounded program with no overrides")
@@ -804,6 +810,7 @@ def main() -> None:
                 a.laps,
                 ambient=a.ambient,
                 speed=a.speed,
+                commissioning=a.commissioning,
             )
         route: Row = cruise.itinerary(root, key_drive)
         if a.action == "preview-drive":

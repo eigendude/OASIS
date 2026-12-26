@@ -59,14 +59,15 @@ approval. The registry's content hash alone cannot approve a drive.
 Replacing this control package does not require flashing firmware or
 replacing sensors, cameras, the bridge or the tracker.
 
-At commissioning time an authorized deployment selects an exact
-operation digest for one idle owner generation. Station checks its
-read-only speed-trial.json before every preview and start. The selection
-contains the digest, generation and Station wall time selected_ns. It
-expires after 300 s. Start, stop, restart and interlock generation changes
-invalidate the selection. Missing, writable, linked or different
-selections grant no pilot admission. No selection changes the normal
-launch, freshness, progress, reservation or withdrawal conditions.
+Use `train.sh preview-drive --speed 0.5 --commissioning` to inspect the
+trial separately. The supervised pilot uses its own operation key with
+a `-trial` suffix and a distinct digest. Only the matched recorder path
+selects this key on the Mac. The request binds the exact target, goal,
+assembly and pilot mode to one resident ticket. All normal freshness,
+generation, reservation, progress and withdrawal checks still apply.
+The pilot session is capped at 340 s so the 445 s recording also covers
+setup and withdrawal. There is no persistent pilot selection or change
+to equipment settings.
 
 The commissioning harness sets OASIS_TRAIN_SPEED_RECORDER to the matched
 local recorder socket for the ordinary attended command. The console
