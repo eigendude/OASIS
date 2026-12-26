@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 from oasis_control.cli.station_electrical import capture
@@ -113,7 +114,7 @@ def select_route(action: str, count: int, pwm: int | None) -> str:
     return "lap" if pwm is None else f"lap-{pwm}"
 
 
-def prepare(root: Path, key: str) -> Row:
+def lookup(root: Path, key: str) -> str:
     index: Path = Path(os.environ["OASIS_TRAIN_ROUTES"])
     if index.is_symlink() or index.stat().st_mode & 0o222:
         raise ValueError("Expected read-only route manifest")
@@ -122,7 +123,17 @@ def prepare(root: Path, key: str) -> Row:
     digest: str = json.loads(index.read_bytes()).get(key, "")
     if not digest:
         raise ValueError(f"No reviewed route for {key}")
-    s: Row = send(root, {"action": "preview", "digest": digest})
+    return digest
+
+
+def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
+    digest: str = lookup(root, key)
+    preview: Row = {"action": "preview", "digest": digest}
+    if resident:
+        preview["resident_preview"] = True
+    s: Row = send(root, preview)
+    if resident and (not s.get("resident_available") or not s.get("stop_path")):
+        raise RuntimeError("Resident worker or stop channel unavailable")
     if "plan" not in s:
         raise RuntimeError("Owner busy or preview superseded")
     plan: Row = s["plan"]
@@ -298,9 +309,17 @@ def check_archive(folder: Path) -> None:
         raise RuntimeError("Incomplete microphone archive")
 
 
-def operate(root: Path, msg: Row, drive: Operation, pulse: Attendance) -> None:
+def operate(
+    root: Path,
+    msg: Row,
+    drive: Operation,
+    pulse: Attendance | None,
+    local: Callable[[], None] | None = None,
+) -> None:
     """Exchange one decision per reply. No recorder or background renewal."""
     sid: int = msg["session"]
+    if (pulse is None) != (local is not None) or ("resident" in msg) != (pulse is None):
+        raise ValueError("Explicit operation mode required")
     complete: bool = False
     attempted: bool = False
     received: Row = {}
@@ -308,12 +327,15 @@ def operate(root: Path, msg: Row, drive: Operation, pulse: Attendance) -> None:
     end: float = time.monotonic() + msg["plan"]["seconds"] + 10
     try:
         while True:
-            pulse.check()
-            if not drive.start and time.monotonic() - pulse.start > 3:
-                raise TimeoutError("Authorization expired before entry")
-            request["attendance"] = pulse.received
+            if pulse is not None:
+                pulse.check()
+                if not drive.start and time.monotonic() - pulse.start > 3:
+                    raise TimeoutError("Authorization expired before entry")
+                request["attendance"] = pulse.received
+            elif local is not None:
+                local()
             attempted = True
-            received = send(root, request, pulse.wait)
+            received = send(root, request, pulse.wait if pulse else None)
             if received.get("session") != sid:
                 raise RuntimeError("Wrong session")
             if not received["pending"]:
@@ -335,6 +357,14 @@ def operate(root: Path, msg: Row, drive: Operation, pulse: Attendance) -> None:
             start: float = time.monotonic()
             wall: int = time.time_ns()
             decision: Row = drive.step(received, wall)
+            if local:
+                if "delivery" in received:
+                    decision["delivery"] = received["delivery"]
+                decision["leg"] = (
+                    drive.legs[drive.index]["kind"]
+                    if drive.index < len(drive.legs)
+                    else "withdrawal"
+                )
             if time.monotonic() - start >= DISPATCH:
                 raise TimeoutError("Late decision")
             request = {
@@ -367,8 +397,8 @@ def operate(root: Path, msg: Row, drive: Operation, pulse: Attendance) -> None:
         if cleanup.original is not None:
             with cleanup.attempt("failure evidence"):
                 evidence.update(
-                    attendance_receipts=list(pulse.receipts),
-                    attendance_checked=pulse.checked,
+                    attendance_receipts=list(pulse.receipts) if pulse else None,
+                    attendance_checked=pulse.checked if pulse else None,
                     failure=repr(cleanup.original),
                     cleanup=[[k, repr(v)] for k, v in cleanup.errors],
                 )
@@ -378,7 +408,21 @@ def operate(root: Path, msg: Row, drive: Operation, pulse: Attendance) -> None:
         cleanup.finish()
 
 
-def execute(root: Path, s: Row, rich: bool) -> None:
+def execute(
+    root: Path,
+    s: Row,
+    rich: bool,
+    *,
+    resident: Row | None = None,
+    commit: Callable[[Row], None] | None = None,
+    local: Callable[[], None] | None = None,
+) -> Row:
+    if (
+        (resident is None) != (local is None)
+        or (resident is None) != (commit is None)
+        or (rich and resident is not None)
+    ):
+        raise ValueError("Invalid execution mode")
     plan: Row = s["plan"]
     request: Row = plan["request"]
     drive: Operation = Operation(request)
@@ -416,17 +460,22 @@ def execute(root: Path, s: Row, rich: bool) -> None:
         "clear": plan["topology"],
         "pre_roll_s": 10 if rich else 0,
     }
-    for sig in (signal.SIGHUP, signal.SIGTERM):
-        signal.signal(sig, signal.default_int_handler)
-    if rich:
-        os.environ["OASIS_CAPTURE_DIR"] = tempfile.mkdtemp(prefix="train.", dir=ram)
-    pulse: Attendance = Attendance(sys.stdin.fileno())
-    print("READY", flush=True)
-    if not select.select([pulse.fd], [], [], 1)[0]:
-        raise RuntimeError("No attending console")
-    pulse.check()
+    pulse: Attendance | None = None
+    if resident is None:
+        msg["foreground"] = True
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, signal.default_int_handler)
+        if rich:
+            os.environ["OASIS_CAPTURE_DIR"] = tempfile.mkdtemp(prefix="train.", dir=ram)
+        pulse = Attendance(sys.stdin.fileno())
+        print("READY", flush=True)
+        if not select.select([pulse.fd], [], [], 1)[0]:
+            raise RuntimeError("No attending console")
+        pulse.check()
 
     def attend() -> None:
+        if pulse is None:
+            raise RuntimeError("No foreground console")
         pulse.check()
         if not drive.start and time.monotonic() - pulse.start > (15 if rich else 3):
             raise TimeoutError("Authorization expired before entry")
@@ -441,6 +490,16 @@ def execute(root: Path, s: Row, rich: bool) -> None:
         "recording": "research" if rich else "operational",
         "session": time.time_ns(),
     }
+    if resident is not None:
+        assert commit is not None and local is not None
+        local()
+        reservation.update(
+            session=resident["session"],
+            resident=resident["resident"],
+            supervision="dualsense",
+        )
+        commit(reservation)
+        msg["resident"] = resident["resident"]
     msg.update(session=reservation["session"], recording=reservation["recording"])
     with pending.open("x") as out:
         print(json.dumps(reservation), file=out)
@@ -451,7 +510,10 @@ def execute(root: Path, s: Row, rich: bool) -> None:
         os.fsync(parent)
     finally:
         os.close(parent)
-    attend()
+    if pulse:
+        attend()
+    elif time.monotonic() - reservation["accepted"] >= DISPATCH:
+        raise TimeoutError("Reservation commit expired")
     owner: Path = root / str(msg["session"])
     files: list[str] = ["owner.jsonl", "park.json"]
     try:
@@ -459,7 +521,12 @@ def execute(root: Path, s: Row, rich: bool) -> None:
             capture(root, reader, msg, drive.step, attend)
         else:
             owner.mkdir(mode=0o700)
-            operate(root, msg, drive, pulse)
+            if (
+                resident
+                and not 0 <= time.monotonic() - reservation["accepted"] < DISPATCH
+            ):
+                raise TimeoutError("Expired local launch")
+            operate(root, msg, drive, pulse, local)
         if not drive.terminal or drive.index != len(drive.legs):
             raise RuntimeError("No automatic return")
     finally:
@@ -515,36 +582,47 @@ def execute(root: Path, s: Row, rich: bool) -> None:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
-    print(json.dumps(result), flush=True)
+    return result
 
 
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
+    subs.add_parser("last", allow_abbrev=False)
+    monitor = subs.add_parser("attach", allow_abbrev=False)
+    monitor.add_argument("identifier", nargs="?")
     for action in ("status", "prepare", "lap", "laps", "park", "stop", "observe"):
         sub = subs.add_parser(action, allow_abbrev=False)
         if action in ("laps", "observe"):
             sub.add_argument("count", type=int)
         if action in ("lap", "laps"):
             sub.add_argument("--pwm", type=int)
+            mode = sub.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--resident", metavar="REQUEST_ID", action="append")
+            mode.add_argument("--research", action="store_true")
+        elif action == "observe":
+            sub.add_argument("--research", action="store_true")
         if action in ("lap", "laps", "observe"):
             sub.add_argument("--attended", action="store_true", required=True)
-            sub.add_argument("--research", action="store_true")
     a: argparse.Namespace = parser.parse_args()
     root: Path = Path(os.environ["OASIS_STATION_DIR"])
+    if a.action == "last":
+        print((root / "resident-last.json").read_text())
+        return
+    if a.action == "attach":
+        from oasis_control.cli.resident import follow
+
+        follow(root, a.identifier)
+        return
     if a.action in ("status", "stop"):
         reply: Row = send(root, {"action": a.action})
+        if a.action == "stop":
+            session: int | None = reply.get("session") if reply.get("pending") else None
+            until: float = time.monotonic() + 2
+            while reply.get("pending") and time.monotonic() < until:
+                reply = send(root, {"action": "status"})
+            withdrawn(reply, session, time.time_ns())
         print(json.dumps(reply))
-        if a.action == "stop" and (
-            reply.get("autonomous")
-            or reply.get("manual_owner")
-            or reply.get("duty")
-            or reply.get("programmed") != 0
-            or reply.get("pending")
-            or not reply.get("endpoint")
-            or abs(number(reply["volts"])) > ZERO
-        ):
-            raise RuntimeError("Withdrawal not verified. Use the operator stop")
         return
     if a.action == "park":
         state: Row = send(root, {"action": "status"})
@@ -560,13 +638,20 @@ def main() -> None:
             print(json.dumps({"return_requested": state["session"]}))
             return
     key: str = select_route(a.action, getattr(a, "count", 1), getattr(a, "pwm", None))
+    if a.action in ("lap", "laps") and not a.research:
+        if len(a.resident) != 1 or not a.resident[0]:
+            parser.error("Expected one resident request ID")
+        from oasis_control.cli.resident import submit
+
+        submit(root, key, a.resident[0])
+        return
     s: Row = prepare(root, key)
     if a.action == "prepare":
         print(json.dumps(s))
     elif a.action == "park":
         print(json.dumps({"parked_mm": verify(root, s["plan"]["request"]["policy"])}))
     else:
-        execute(root, s, a.research)
+        print(json.dumps(execute(root, s, a.research)), flush=True)
 
 
 if __name__ == "__main__":

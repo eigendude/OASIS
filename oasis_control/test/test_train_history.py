@@ -30,7 +30,14 @@ def load(suffix: str) -> tuple[list[Exposure], list[list[float]]]:
 def test_covered_entry_preserves_return_without_claiming_a_stall() -> None:
     frames, _ = load("ddda1b91")
     edges: list[int] = crossings(frames)
-    assert len(edges) == 5
+    # Original closed-clip interpolation at print center, in Unix ns
+    assert edges == [
+        1797326090497953268,
+        1797326139516750665,
+        1797326188204491503,
+        1797326237068882623,
+        1797326283988077488,
+    ]
     assert [(b - a) / 1e9 for a, b in zip(edges, edges[1:])] == pytest.approx(
         [49.018797, 48.687741, 48.864391, 46.919195]
     )
@@ -40,6 +47,7 @@ def test_flying_and_queued_exposures() -> None:
     frames, powered = load("93ad4495")
     assert not powered
     a, b = crossings(frames)
+    assert (a, b) == (1797403143743864087, 1797403185590971225)
     # Interpolation of the rear at print center uses a different definition
     # from the operator's board edge, within one nominal exposure
     assert (b - a) / 1e9 == pytest.approx(41.866166, abs=1 / 15)

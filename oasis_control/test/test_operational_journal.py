@@ -57,6 +57,7 @@ def test_write_error() -> None:
 
 def test_execution_progress_is_distinct_from_attendance() -> None:
     owner: Experiment = object.__new__(Experiment)
+    owner.resident = False
     owner.attendance = 0
     state: Row = {"electrical_ready": True, "sources_ready": True}
     owner.supervision({"attendance": 5.0, "sent": 5.01}, state, 5.05)

@@ -16,6 +16,7 @@ import hashlib
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -67,6 +68,7 @@ class Experiment:
         self.result: Row = {}
         self.trace: Journal | None = None
         self.ordinary: bool = False
+        self.resident: bool = False
         self.attendance: float = 0
         self.inputs: list[Row] = []
         self.depart: Row = {}
@@ -155,6 +157,9 @@ class Experiment:
         if plan and ("route" in plan["request"]) != (msg.get("mode") == "event"):
             raise ValueError("Wrong execution mode")
         self.ordinary = msg.get("recording") == "operational"
+        self.resident = "resident" in msg
+        if self.resident and not self.ordinary:
+            raise ValueError("Resident mode requires ordinary recording")
         self.inputs.clear()
         self.depart = {}
         self.departure_rows.clear()
@@ -176,7 +181,17 @@ class Experiment:
                 or pending["recording"] != "operational"
             ):
                 raise ValueError("Reservation mismatch")
-            self.supervision(msg, state, now)
+            if self.resident:
+                if (
+                    not msg["resident"]
+                    or pending.get("resident") != msg["resident"]
+                    or pending.get("supervision") != "dualsense"
+                ):
+                    raise ValueError("Resident reservation mismatch")
+            else:
+                if "resident" in pending:
+                    raise ValueError("Wrong supervision mode")
+                self.supervision(msg, state, time.monotonic())
         else:
             self.reader = msg["reader"]
             if not 0 <= now - self.reader < LEASE:
@@ -206,10 +221,23 @@ class Experiment:
             self.missed = state["missed_batches"]
             if not 0 <= time.monotonic() - msg["sent"] < DISPATCH:
                 raise ValueError("Expired while opening journal")
+            if self.resident:
+                self.station.bind_stop(sid)
+                self.supervision(msg, state, time.monotonic())
+                if not time.monotonic() - msg["sent"] < DISPATCH:
+                    raise ValueError("Expired during stop channel check")
             self.station.acquire()
             self.active = Sequence(plan, now)
             self.active.renew(msg["sent"], time.monotonic())
             self.result.update(phase="run", pwm=0, index=0, confirmed_ns=0)
+            if self.resident:
+                self.result.update(
+                    resident=msg["resident"],
+                    supervision="dualsense",
+                    route_deadline=now + plan["seconds"],
+                    laps=[],
+                    leg="origin",
+                )
             if plan["request"].get("operation"):
                 self.result.update(
                     operation=plan["request"]["operation"], return_requested=False
@@ -218,7 +246,18 @@ class Experiment:
     def supervision(self, msg: Row, state: Row, now: float) -> None:
         # Console receipt is sampled only on a real SSH pulse. An owner
         # tick or a client renewal alone cannot extend this deadline
-        if msg:
+        if self.resident:
+            channel = self.station.channel
+            if (
+                not channel
+                or channel.session != msg.get("session", self.session)
+                or "attendance" in msg
+                or not channel.receipt <= now < channel.deadline
+            ):
+                raise ValueError("DualSense supervision expired")
+            # The deadline includes source age already spent in transport
+            self.attendance = channel.receipt
+        elif msg:
             pulse: float = msg["attendance"]
             if type(pulse) is not float or not self.attendance <= pulse <= msg["sent"]:
                 raise ValueError("Invalid attendance receipt")
@@ -352,7 +391,13 @@ class Experiment:
         cleanup.finish()
 
     def tick(
-        self, msg: Row, state: Row, batch: Row, views: list[Row], start: float
+        self,
+        msg: Row,
+        state: Row,
+        batch: Row,
+        views: list[Row],
+        start: float,
+        collect: Callable[[Row, Row], None] | None = None,
     ) -> Row:
         self.timing = {"after_poll": counters()} if self.trace else {}
         m: StationManager = self.manager
@@ -432,12 +477,28 @@ class Experiment:
         if not self.trace:
             return reply
         now: float = time.monotonic()
+        if self.resident and self.station.input_events:
+            receipt["controller_events"] = self.station.input_events
+            self.station.input_events = []
         if self.active and not self.station.leased:
             if action == "renew" and msg.get("session") == self.session:
                 receipt["event"] = msg
-            self.end(
-                "B emergency stop" if self.station.estop else "controller cancellation"
-            )
+            if self.resident and self.station.channel_fault:
+                self.end("DualSense stop channel lost", True)
+            elif self.resident and not self.station.estop:
+                if any(
+                    e["cause"] == "manual_takeover" and e["session"] == self.session
+                    for e in receipt.get("controller_events", ())
+                ):
+                    self.end("manual takeover")
+                else:
+                    self.end("Unexpected resident lease loss", True)
+            else:
+                self.end(
+                    "B emergency stop"
+                    if self.station.estop
+                    else "controller cancellation"
+                )
         if self.active:
             try:
                 renewal: bool = action == "renew" and msg.get("session") == self.session
@@ -459,6 +520,8 @@ class Experiment:
                                 )
                             no_motion = True
                 if renewal:
+                    if "refresh_ns" in msg:
+                        raise ValueError("Obsolete circulation request")
                     self.active.renew(msg["sent"], now)
                     if not self.ordinary:
                         self.reader = msg["reader"]
@@ -473,6 +536,10 @@ class Experiment:
                 self.trace.check()
                 if self.ordinary:
                     self.supervision(msg if renewal else {}, state, now)
+                    if self.resident and renewal:
+                        self.result["leg"] = msg["leg"]
+                        if "lap" in msg:
+                            self.result["laps"] = [*self.result["laps"], msg["lap"]]
                 elif not 0 <= now - self.reader < LEASE:
                     raise ValueError(f"Recorder age {now - self.reader} s")
                 if now - start >= DISPATCH:
@@ -538,6 +605,10 @@ class Experiment:
                             )
                             / 1e9,
                         )
+                        if self.resident:
+                            if not self.station.channel:
+                                raise ValueError("Lost DualSense channel")
+                            deadline = min(deadline, self.station.channel.deadline)
                         if no_motion:
                             self.check_departure(msg, state)
                             self.station.check_lease(deadline)
@@ -601,6 +672,14 @@ class Experiment:
         elif not self.stopped and now >= self.until:
             self.end("observed")
         if self.stopped:
+            if (
+                self.resident
+                and self.station.estop
+                and not self.result.get("protected")
+            ):
+                self.result.update(
+                    protected=True, withdrawal_error="Stop latched during withdrawal"
+                )
             for row in rows:
                 if row["kind"] == "uno" and row["ns"] > self.stopped + 50000000:
                     self.withdrawn = (
@@ -645,6 +724,24 @@ class Experiment:
             self.result.update(
                 confirmed_ns=self.evidence.confirmed, zero_ns=self.evidence.zero_ns
             )
+            # A detector result may arrive while polling, checking the
+            # feedback or writing. Take it before sealing this reply. Never
+            # overwrite earlier negative evidence or feed a row twice
+            if collect and self.resident and action in ("run", "renew"):
+                receipt["checked_camera"] = state["camera_timing"]
+                receipt["checked_age_s"] = state["camera_age"]
+                offset: int = len(batch["rows"])
+                collect(state, batch)
+                extra: list[Row] = batch["rows"][offset:]
+                if rows is not batch["rows"]:
+                    rows.extend(extra)
+                if self.depart:
+                    self.departure_rows.extend(extra)
+                    if len(self.departure_rows) > 256:
+                        self.end("Departure input queue full", True)
+                self.timing["reply_intake_ns"] = time.time_ns()
+                if batch["overflow"]:
+                    self.end("Feedback queue full", True)
             # Return only the new decision inputs. Full sensor rows stay on disk
             self.inputs.extend(
                 r for r in rows if r["kind"] in ("station", "raw", "camera_fault")
