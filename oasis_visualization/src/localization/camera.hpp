@@ -20,6 +20,16 @@ namespace OASIS::LOCALIZATION
 using Cov = cv::Matx<double, 6, 6>;
 using Vector = cv::Vec<double, 6>;
 
+// Rotate the translation and fixed-axis rotation blocks together
+inline Cov Axes(const cv::Matx33d& rotation)
+{
+  Cov out = Cov::zeros();
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      out(i, j) = out(i + 3, j + 3) = rotation(i, j);
+  return out;
+}
+
 // Centre and fixed-axis orientation in J1. Covariance follows ROS ordering.
 struct Estimate
 {

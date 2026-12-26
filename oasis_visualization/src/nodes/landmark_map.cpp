@@ -75,7 +75,7 @@ public:
     m_survey = create_subscription<Survey>("/oasis/track/survey", MapQuality(),
                                            [this](Survey::ConstSharedPtr s)
                                            {
-                                             if (s->header.frame_id == "world")
+                                             if (s->header.frame_id == OASIS::TRAIN::BASE_FRAME)
                                              {
                                                m_j1 = s;
                                                Publish();

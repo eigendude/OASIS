@@ -225,7 +225,7 @@ private:
   void ObserveCamera(History& history, const Camera::ConstSharedPtr& c)
   {
     CheckClock(now().nanoseconds());
-    if (c->header.frame_id != "world" || !ValidCamera(*c))
+    if (c->header.frame_id != BASE_FRAME || !ValidCamera(*c))
       return;
     const auto stamp = rclcpp::Time(c->header.stamp);
     auto it =
@@ -480,7 +480,7 @@ private:
       return;
     Query::Response output;
     output.header.stamp = stamp;
-    output.header.frame_id = "world";
+    output.header.frame_id = BASE_FRAME;
     SetCar(output, m_scene, *state);
     PoseStamped world;
     world.header = output.header;

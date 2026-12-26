@@ -160,25 +160,45 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
   // Same 100-hypothesis RANSAC budget as the train registration
   if (!cv::solvePnPRansac(xyz, uv, k, cv::noArray(), r, t, false, 100, tolerance))
     return {};
-  std::vector<cv::Point2d> projected;
-  cv::projectPoints(xyz, r, t, k, cv::noArray(), projected);
+  // Corner RANSAC can include part of a displaced print and lose a
+  // good one by a single corner. Refit the whole-print subset once
+  // and test every print again at the same exposure and pixel limit.
   std::vector<Print> accepted;
-  double span = 0;
-  for (size_t i = 0; i < prints.size(); ++i)
+  for (int pass = 0; pass < 2; ++pass)
   {
-    bool good = true;
-    for (size_t j = 4 * i; j < 4 * i + 4; ++j)
-      good &= cv::norm(projected[j] - uv[j]) <= tolerance;
-    if (good)
+    std::vector<cv::Point2d> projected;
+    cv::projectPoints(xyz, r, t, k, cv::noArray(), projected);
+    accepted.clear();
+    double span = 0;
+    for (size_t i = 0; i < prints.size(); ++i)
     {
+      bool good = true;
+      for (size_t j = 4 * i; j < 4 * i + 4; ++j)
+        good &= cv::norm(projected[j] - uv[j]) <= tolerance;
+      if (!good)
+        continue;
+      for (const auto& other : accepted)
+        span = std::max(span, cv::norm(other.uv.front() - prints[i].uv.front()));
       accepted.push_back(prints[i]);
-      span = std::max(span, cv::norm(accepted.front().uv[0] - prints[i].uv[0]));
+    }
+    // Two independent prints spanning one eighth of the 1920 px grid
+    if (accepted.size() < 2 || span < 240)
+      return {};
+    if (accepted.size() * 2 > prints.size())
+      return Fit(accepted, k, {}, r, t, tolerance);
+    if (pass == 0)
+    {
+      std::vector<cv::Point3d> points;
+      std::vector<cv::Point2d> pixels;
+      for (const auto& print : accepted)
+      {
+        points.insert(points.end(), print.xyz.begin(), print.xyz.end());
+        pixels.insert(pixels.end(), print.uv.begin(), print.uv.end());
+      }
+      cv::solvePnPRefineLM(points, pixels, k, cv::noArray(), r, t);
     }
   }
-  // At least two whole prints spanning one eighth of the 1920 px grid
-  if (accepted.size() < 2 || accepted.size() * 2 <= prints.size() || span < 240)
-    return {};
-  return Fit(accepted, k, {}, r, t, tolerance);
+  return {};
 }
 
 std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,

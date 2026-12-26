@@ -60,6 +60,44 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
   EXPECT_LT(cv::norm(c->pose.translation()), 1e-5);
 }
 
+TEST(WorldCamera, DeskRechecksWholePrintsWithoutZero)
+{
+  // Desk exposure 1798268424019141292. Print 1 pulls one corner of 8
+  // outside the initial three-pixel limit. The movable TV is excluded.
+  const OASIS::TRAIN::Scene scene(OASIS::TRAIN::SurveyPath());
+  const cv::Matx33d k(1367.71, 0, 959.5, 0, 1367.71, 539.5, 0, 0, 1);
+  std::vector<Print> prints;
+  auto add = [&](int id, std::vector<cv::Point2d> corners)
+  {
+    auto& p = prints.emplace_back();
+    for (int i = 0; i < 4; ++i)
+    {
+      p.xyz.emplace_back(scene.world.inv() * cv::Vec3d(scene.tags.ptr<double>(4 * id + i)));
+      p.uv.emplace_back(corners[i] - cv::Point2d(.5, .5));
+    }
+  };
+  add(1, {{1719.194, 448.104}, {1798.589, 434.343}, {1788.357, 335.447}, {1718.185, 353.655}});
+  add(2, {{110.477, 657.778}, {153.405, 657.873}, {155.203, 616.427}, {112.111, 615.802}});
+  add(8, {{1093.988, 646.697}, {1148.813, 642.585}, {1145.033, 578.989}, {1089.671, 584.697}});
+  add(9, {{828.827, 640.921}, {871.077, 648.948}, {878.343, 593.486}, {835.662, 586.708}});
+  const auto expected = Tags({prints[1], prints[2], prints[3]}, k, 3);
+  ASSERT_TRUE(expected);
+  const auto check = [&]()
+  {
+    const auto pose = Tags(prints, k, 3);
+    ASSERT_TRUE(pose);
+    EXPECT_LT(cv::norm(pose->pose.matrix - expected->pose.matrix), 1e-5);
+    EXPECT_LT(cv::norm(pose->covariance - expected->covariance), 1e-7);
+  };
+  check();
+  // Add an inconsistent zero. The same three prints still control the fit.
+  add(0, {{1529.604, 623.725}, {1611.041, 635.805}, {1612.676, 557.333}, {1531.116, 556.219}});
+  check();
+  prints.pop_back();
+  prints[2].uv[1].x += 30;
+  EXPECT_FALSE(Tags(prints, k, 3));
+}
+
 TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());

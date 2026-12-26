@@ -79,13 +79,13 @@ reads `/oasis/falcon/hd/train_image/h265`. The original AprilTag and SD
 pose views remain independently available.
 
 When a Falcon scene reply lacks a camera fix, the HUD can still verify
-the last transform using WORLD and a second surveyed print. They must
+the last transform using any two fixed surveyed prints. They must
 span at least 240 px. With a pair, every measured corner must agree
 within 5 px. The HUD may exclude one inconsistent room print only if
-WORLD and at least two other prints agree within 4 px at every corner.
+at least three other prints agree within 4 px at every corner.
 The excluded print cannot supply the baseline or establish a new label.
-A conflicting WORLD corner or a second inconsistent print cancels the
-fallback immediately. Evidence expires 750 ms after its exposure.
+A second inconsistent print cancels the fallback immediately.
+Evidence expires 750 ms after its exposure.
 A single print or a miss cannot renew that deadline. Late detections
 can confirm a projection, but only detections from the displayed
 exposure supply pixel coordinates.
@@ -96,13 +96,14 @@ publish a pose or relax the observer's three-print registration.
 The survey in `oasis_perception_py/config/boxcar.npz` uses millimeters.
 Its tag corners are in decoded bottom-left, bottom-right, top-right,
 top-left order, measured at the black border. The December 18 survey
-fit one shared 151.26 mm edge against a 25 mm checker pitch. WORLD is
-the center of ID 0. World +X points left along its print, +Y out from
-its face, +Z up the print. This is a survey convention. Gravity was
-not measured. The track transform includes the rigid correction fitted
-with the rear wheel at J1 in both cameras. The model's origin is the
-midpoint between the rear axle's two rail contacts. Its local +X points
-toward J2, +Y toward Station, and +Z above the rails.
+fit one shared 151.26 mm edge against a 25 mm checker pitch.
+The original files retain the print-based calibration. Both the observer
+and native scene exporter use the refined rail transform from `track.npz`
+to express all ten prints in [J1_base](camera-localization.md). The J1
+rail contact is one brick (9.6 mm) high. ID 0 has a numeric label and
+the same registration and uncertainty rules as other fixed prints.
+The model's origin is the midpoint between the rear axle's two rail
+contacts. Its local +X points toward J2, +Y toward Station, and +Z above the rails.
 
 The [Desk webcam](macbook-camera.md) sends 1920 × 1080 HEVC to Precision
 on `/oasis/desk/image_raw/h265`. Precision forwards each serialized packet
@@ -149,10 +150,10 @@ red channel. The side spans X from 157 to 1 mm at Y = 16 mm. The end
 spans Y from 15 to -15 mm at X = -1 mm. Both sample Z from 118 to 41 mm
 with the last edge excluded. Re-register after moving the wall print, the
 straight or surveyed tags. Falcon solves its pose on each exposure
-using WORLD and at least two other surveyed tags. A corner fit can use
-part of a misaligned print and push WORLD outside the five-pixel limit.
+using at least three fixed surveyed tags. A corner fit can use
+part of a misaligned print and push another outside the five-pixel limit.
 If the initial fit lacks whole-print support and at least four tags are
-visible, the observer retries without each non-WORLD print in turn.
+visible, the observer retries without each fixed print in turn.
 Exactly one omission must explain the disagreement. Every retained corner
 must be within four pixels and the omitted print must have a corner at
 least five pixels away. The retry uses only the original exposure.
@@ -200,7 +201,7 @@ joints close the model while preserving nominal piece lengths.
 chainages. `deriv` gives the XY slopes for periodic interpolation.
 Heights interpolate linearly between joints. The front axle is one
 160 mm chord ahead of the rear contact. Pose follows that chord with
-zero local bank. Reported world RPY includes the print's tilt.
+zero local bank. Reported RPY follows the track grade on J1 axes.
 
 Use 3.2 mm per plate and an assumed 9.6 mm from track base to running
 surface. J0 through J4 have 1, 3, 3, 1 and 0 plates of support. The
@@ -210,11 +211,12 @@ J77. The one-plate J0 support joins the raised return at the seam.
 Depth cannot resolve the individual steps. Their heights come from
 the supplied construction details.
 
-`world` anchors J1 at the measured rear wheel position and fits the
+The archived `world` matrix anchors J1 at the rear wheel position and fits the
 track orientation to Falcon rail and car landmarks. `hallway` maps
 local coordinates into the reference Cinder optical frame. `hallway_k` and
 `hallway_d` describe that 1920 by 1080 camera. `covariance` stores
-one 3 by 3 world covariance per joint in square mm. The survey uses
+one 3 by 3 survey covariance per joint in square mm. The exporter
+rotates each covariance into J1 axes. The survey uses
 49 Hallway and 20 Falcon rail centers plus the J1 calibration. Its
 Gaussian model conditions joint play and length error on closure and
 the projected rails. Absolute uncertainty includes shared registration
@@ -224,7 +226,7 @@ On December 19 we refined the registration with the same parked car
 near J31 in both views. We fit one rear contact, the ends of the roof
 and stripe, and visible sections of the near and far rails. The fit
 also limited changes at four earlier Hallway positions. It rotates
-the route about J1 in WORLD and adjusts the reference Hallway pose.
+the route about J1 in the original survey and adjusts the reference Hallway pose.
 The joint coordinates, lengths, Station projection and intrinsics stay
 fixed. The joint covariances rotate with the route. The paired exposures
 and pixel checks are in [the registration test](../oasis_perception_py/test/test_train_renderer.py).
@@ -233,7 +235,7 @@ car alone cannot establish absolute accuracy around the loop.
 
 The observer and camera pose checks exclude
 [ID 7](camera-localization.md#paper-below-the-swivel-tv). Its sheet moves
-with the TV and cannot provide a fixed baseline with WORLD.
+with the TV and cannot provide a fixed baseline with any print.
 
 Cinder's HallwayRegistration component fits the optical pose to rectified
 HD AprilTag corners. It requires two prints spanning at least 240 pixels
@@ -248,7 +250,7 @@ no confirmation. The scene server expires the pose after 750 ms.
 `config/hallway_corners.json` holds median rectified corners from
 84 exposures at the reference mount, in pixel-center coordinates. The
 exporter uses the PnP depths to tie the measured rays to the rail fit.
-These local projection corrections leave the WORLD survey unchanged.
+These local projection corrections leave the rail survey unchanged.
 
 ### Optical boxcar measurements
 
@@ -373,7 +375,7 @@ Later arrivals may revise historical associations.
 A client of `/oasis/scene_at` sends an `oasis_msgs/srv/SceneAt`
 request with `exposure.stamp` set to the image's source time on the
 shared ROS clock. Copy the image header into `exposure`. The reply
-uses the requested stamp and WORLD coordinates, except for the
+uses the requested stamp and `J1_base` coordinates, except for the
 explicit J1 pose and scalar track state. Check `hallway_valid`,
 `falcon_valid` and `boxcar_valid` before reading dynamic poses. The respective
 observation headers report the last contributing observation. Fixed
@@ -411,11 +413,10 @@ preserves the exact accepted measurement time.
 Subscribe once to `/oasis/track/survey` with reliable, transient-local QoS
 and depth 1 to receive `oasis_msgs/msg/TrackSurvey`, even after startup.
 The static survey is separate from the per-frame reply. Joint index 0
-through 78 gives distance in metres from J0, the WORLD contact midpoint,
-its row-major XYZ covariance in square metres and a plan tangent rotated
-into WORLD. J78 is the closing copy of J0. To interpolate, transform the
-centers and rotate the tangents into J1, use cubic Hermite on X and Y
-and linearly interpolate Z. Adjacent joints have shared survey errors.
+through 78 gives distance in metres from J0, the `J1_base` contact midpoint,
+its row-major XYZ covariance in square metres and the plan tangent on
+J1 axes. J78 is the closing copy of J0. Use cubic Hermite on X and Y
+and linearly interpolate Z. Subtract 0.0096 m from Z for local `J1`. Adjacent joints have shared survey errors.
 
 The server orders at most 474 events by exposure and then source bit
 within a three-second lag. Ignore duplicates and expired events. Restore
@@ -505,7 +506,7 @@ The inset defaults to `/oasis/station/sd/train_image`. Select the Station
 inset to toggle Kodi's `OasisStationMono` and view the original
 `/oasis/station/sd/checkerboard_image`. Station runs no tag or human pose
 inference. The 9 by 7 print has 25 mm squares and a surveyed pose in J1.
-Falcon projects its surveyed WORLD pose. Hallway applies the
+Falcon projects its surveyed `J1_base` pose. Hallway applies the
 same registration as the wall tags. Both use the optical pose at exposure.
 
 All three views draw the print behind the track and car. Only Station
@@ -524,8 +525,8 @@ Station video decodes. A newer miss clears the colors immediately in both
 views. The grid remains visible when the marks expire.
 Rendering never feeds the park detector.
 
-MegaPegasus publishes WORLD PoseStamped on `/oasis/boxcar/pose`, TF
-from world to J1 and boxcar/base_link, and a J1-relative pose with
+MegaPegasus publishes a `J1_base` PoseStamped on `/oasis/boxcar/pose`, TF
+from `J1_base` to `J1` and `boxcar/base_link`, and a J1-relative pose with
 covariance on `/oasis/boxcar/j1/pose`. `/oasis/boxcar/track` carries
 the predicted distance, speed and covariance. The HUD adapters
 `/oasis/boxcar/ahrs/imu` and `/oasis/boxcar/ahrs/forward_twist`
@@ -536,7 +537,8 @@ To regenerate the versioned scene, run
 `python3 -m oasis_perception.train.export_scene` with the perception
 config directory, December 18 survey root and destination
 `oasis_visualization/config/train.yml.gz`. The exporter converts
-millimeters to meters and preserves calibration frame conventions.
+millimeters to meters and rotates survey covariances onto J1 axes.
+The native loader checks the frame and J1 height before use.
 
 ### Falcon panel support and transport latency
 
@@ -585,8 +587,10 @@ projection per surveyed joint and serialization of the depth corridor.
 
 - `lens` carries exposure ns, source bit, matched pose ns (zero in older
   fixed Station traces), projected center mask from J0, equidistant flag, K[9],
-  D[5], optical-from-J1[16] in metres and WORLD pose covariance[36] in
-  metres and radians, row major. The mask projects the nominal center at
+  D[5], optical-from-J1[16] in metres and pose covariance[36] on J1 axes in
+  metres and radians, row major. For recordings made before the change
+  to `J1_base`, rotate both covariance blocks from the original survey
+  axes. The background loader does this for version 1 files. The mask projects the nominal center at
   each joint into the image. Occlusion and identity still require pixels.
   The independent search spans the entire circuit at 12 mm spacing
   (Station from −128 to below +384 mm every 2 mm).

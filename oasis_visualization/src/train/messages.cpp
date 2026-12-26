@@ -64,7 +64,7 @@ Pose Distribution(const cv::Affine3d& transform, const cv::Matx33d& xyz, double 
 Query::Response StaticScene(const Scene& scene)
 {
   Query::Response reply;
-  reply.header.frame_id = "world";
+  reply.header.frame_id = BASE_FRAME;
   // Survey marginal floors. Fixed angular mounting error is in radians.
   reply.j1 = Distribution(scene.world, scene.Covariance(scene.Distance(1), true), .021);
   reply.checkerboard = Distribution(scene.board, cv::Matx33d::eye() * .0001, .02);
@@ -81,7 +81,7 @@ Query::Response StaticScene(const Scene& scene)
     for (int r = 0; r < 3; r++)
       for (int c = 0; c < 3; c++)
         cov(r, c) = scene.tagCov.at<double>(3 * i + r, 3 * i + c);
-    reply.tags[i] = Distribution(cv::Affine3d(rot, center), cov, i == 0 ? 0. : .025);
+    reply.tags[i] = Distribution(cv::Affine3d(rot, center), cov, .025);
   }
   return reply;
 }
@@ -89,7 +89,7 @@ Query::Response StaticScene(const Scene& scene)
 Survey RailSurvey(const Scene& scene)
 {
   Survey survey;
-  survey.header.frame_id = "world";
+  survey.header.frame_id = BASE_FRAME;
   survey.j1 = StaticScene(scene).j1;
   if (static_cast<size_t>(scene.JointCount()) != survey.joints.size())
     throw std::runtime_error("Survey length does not match TrackSurvey");

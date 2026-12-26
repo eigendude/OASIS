@@ -79,7 +79,7 @@ private:
             const Lens& lens,
             const cv::Mat& depthMm = {},
             HudDepth* capture = nullptr);
-  // Last optical-from-WORLD transform supported by the survey
+  // Last optical-from-J1_base transform supported by the survey
   std::optional<cv::Affine3d> m_falcon;
   // Source time of the last agreeing pair for that exact transform
   std::optional<std::chrono::nanoseconds> m_verifiedAt;

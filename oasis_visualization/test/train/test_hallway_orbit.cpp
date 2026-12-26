@@ -421,7 +421,7 @@ TEST_F(OrbitTest, IgnoresSensorSpikesAndEmptyPixels)
   EXPECT_EQ(cv::norm(source, cv::NORM_INF), 0);
 }
 
-TEST_F(OrbitTest, ShowsEveryMappedTagWithoutDetectionsAndKeepsWorldReadableFromBehind)
+TEST_F(OrbitTest, ShowsEveryMappedTagWithoutDetectionsAndKeepsZeroReadableFromBehind)
 {
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
@@ -583,11 +583,11 @@ TEST(OrbitTags, RearPayloadAndLabelMatchFrontAndRespectForeground)
   EXPECT_EQ(cv::norm(draw(), cv::NORM_INF), 31);
   std::fill(depth.begin(), depth.end(), 0);
   for (auto& point : tags[0])
-    point[0] += .62;
+    point[0] += .74;
   // The right edge clips the print. The full inscription must still fit.
   const auto edge = draw();
   const auto a = OASIS::APRILTAG::LabelBounds(front.size(), 0, {115, 75, 91, 91});
-  const auto b = OASIS::APRILTAG::LabelBounds(edge.size(), 0, {270, 75, 50, 91});
+  const auto b = OASIS::APRILTAG::LabelBounds(edge.size(), 0, {300, 75, 20, 91});
   EXPECT_EQ(b.br().x, edge.cols);
   EXPECT_EQ(cv::norm(front(a), edge(b), cv::NORM_INF), 0);
   EXPECT_GT(cv::norm(edge(cv::Rect(270, 80, 50, 80)), cv::NORM_INF), 200);
@@ -596,8 +596,7 @@ TEST(OrbitTags, RearPayloadAndLabelMatchFrontAndRespectForeground)
 TEST(OrbitTags, SeparatesCrowdedLabelsWithoutCoveringEitherPrint)
 {
   const Lens k{cv::Matx33d(500, 0, 160, 0, 500, 120, 0, 0, 1)};
-  // Two 40 pixel prints with 70 pixels between centres. The WORLD label
-  // extends over the top of the neighbouring print.
+  // Two 40 pixel prints with 70 pixels between centres
   std::array<TagCorners, 2> tags;
   tags[0] = {{{-.24, .08, 2}, {-.08, .08, 2}, {-.08, -.08, 2}, {-.24, -.08, 2}}};
   tags[1] = tags[0];
@@ -606,7 +605,7 @@ TEST(OrbitTags, SeparatesCrowdedLabelsWithoutCoveringEitherPrint)
   cv::Mat image = cv::Mat::zeros(240, 320, CV_8UC3);
   std::vector<uint64_t> depth(image.total());
   DrawOrbitTags(image, tags, {}, k, depth);
-  // Each complete glyph must match once, on opposite sides of the row
+  // Each complete glyph must match once
   for (int id : {0, 1})
   {
     const auto box = OASIS::APRILTAG::LabelBounds(image.size(), id, {95 + 70 * id, 95, 51, 51});
