@@ -32,20 +32,46 @@ std::vector<cv::Point2d> Perimeter(cv::Size grid, int steps)
   return pixels;
 }
 
-// Pixel coordinates remain homogeneous until both planes are clipped.
-// Signed distance to W0 is the physical T0 Y coordinate in metres.
+// Keep the T0 distances to W0 and W1 alongside the homogeneous
+// destination pixel. Both interpolate linearly before perspective division.
 struct Vertex
 {
   V pixel;
-  double y;
+  cv::Vec2d distance;
+
+  bool Inside() const { return distance[0] >= 0 && distance[1] >= 0; }
 };
 
 // Use the same endpoint order on both sides of a shared triangle edge
-V AtWall(const Vertex& a, const Vertex& b)
+Vertex AtWall(const Vertex& a, const Vertex& b, int wall)
 {
-  const auto& inside = a.y >= 0 ? a : b;
-  const auto& outside = a.y >= 0 ? b : a;
-  return inside.pixel + (outside.pixel - inside.pixel) * (inside.y / (inside.y - outside.y));
+  const auto& inside = a.distance[wall] >= 0 ? a : b;
+  const auto& outside = a.distance[wall] >= 0 ? b : a;
+  const double d = inside.distance[wall];
+  const double t = d / (d - outside.distance[wall]);
+  Vertex hit{inside.pixel + (outside.pixel - inside.pixel) * t,
+             inside.distance + (outside.distance - inside.distance) * t};
+  hit.distance[wall] = 0.;
+  return hit;
+}
+
+// An original triangle gains at most one vertex per room plane
+using Polygon = std::array<Vertex, 5>;
+using Segment = std::array<Vertex, 2>;
+
+int ClipWall(std::span<const Vertex> face, int wall, Polygon& result)
+{
+  int n = 0;
+  const Vertex* last = &face.back();
+  for (const auto& v : face)
+  {
+    if ((last->distance[wall] < 0) != (v.distance[wall] < 0))
+      result[n++] = AtWall(*last, v, wall);
+    if (v.distance[wall] >= 0)
+      result[n++] = v;
+    last = &v;
+  }
+  return n;
 }
 
 // The transparent viewing volume changes the tint only. Leave existing
@@ -59,8 +85,8 @@ void Tint(uint64_t& pixel, double alpha, const V& color)
 
 } // namespace
 
-CameraGuide::CameraGuide(cv::Size grid, const cv::Matx33d& rectified)
-  : m_grid(grid), m_rectified(rectified)
+CameraGuide::CameraGuide(cv::Size grid, const cv::Matx33d& rectified, cv::Vec4d w1Plane)
+  : m_grid(grid), m_rectified(rectified), m_w1(w1Plane)
 {
   for (int row = 0; row < ROWS - 1; ++row)
     for (int col = 0; col < COLS - 1; ++col)
@@ -78,7 +104,7 @@ CameraGuide::CameraGuide(cv::Size grid, const cv::Matx33d& rectified)
   SetDistortion(PlumbBob{});
 }
 
-std::optional<CameraGuide> CameraGuide::Raw(cv::Size grid, const Lens& native)
+std::optional<CameraGuide> CameraGuide::Raw(cv::Size grid, const Lens& native, cv::Vec4d w1Plane)
 {
   const auto& k = native.k;
   if (grid.width < 2 || grid.height < 2 || !cv::checkRange(k) || !cv::checkRange(native.d) ||
@@ -96,6 +122,7 @@ std::optional<CameraGuide> CameraGuide::Raw(cv::Size grid, const Lens& native)
   cv::undistortPoints(pixels, rays, k, native.d, cv::noArray(), cv::noArray(),
                       {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 40, 1e-13});
   CameraGuide guide;
+  guide.m_w1 = w1Plane;
   guide.m_points.emplace_back(0., 0., RANGE);
   const Lens normalized{cv::Matx33d::eye(), native.d};
   // Subdivide the principal-ray fan to resolve interior curvature. Keep
@@ -139,7 +166,9 @@ std::optional<CameraGuide> CameraGuide::Raw(cv::Size grid, const Lens& native)
   return guide;
 }
 
-std::optional<CameraGuide> CameraGuide::Wide(cv::Size grid, const FisheyeLens& native)
+std::optional<CameraGuide> CameraGuide::Wide(cv::Size grid,
+                                             const FisheyeLens& native,
+                                             cv::Vec4d w1Plane)
 {
   const auto& [k, d, r] = native;
   if (!cv::checkRange(k) || !cv::checkRange(d) || !cv::checkRange(r) || k(0, 0) <= 0 ||
@@ -159,6 +188,7 @@ std::optional<CameraGuide> CameraGuide::Wide(cv::Size grid, const FisheyeLens& n
   cv::fisheye::distortPoints(rays, check, k, d);
 
   CameraGuide guide;
+  guide.m_w1 = w1Plane;
   guide.m_points.emplace_back(0., 0., RANGE);
   for (int i = 0; i < count; ++i)
   {
@@ -285,60 +315,80 @@ void CameraGuide::Draw(cv::Size size,
   k(0, 2) -= bounds.x;
   k(1, 2) -= bounds.y;
   const auto rotation = k * camera.rotation();
-  const Vertex apex{k * camera.translation(), optical.translation()[1]};
-  const auto rotationInT0 = optical.rotation();
-  const V normal(rotationInT0(1, 0), rotationInT0(1, 1), rotationInT0(1, 2));
+  const auto center = optical.translation();
+  const V normal(m_w1[0], m_w1[1], m_w1[2]);
+  const Vertex apex{k * camera.translation(), {center[1], normal.dot(center) + m_w1[3]}};
+  const auto axes = optical.rotation().t();
+  const V w0 = axes * V(0, 1, 0), w1 = axes * normal;
   std::vector<Vertex> p(m_points.size());
   for (size_t i = 0; i < p.size(); ++i)
-    p[i] = {rotation * m_points[i] + apex.pixel, apex.y + normal.dot(m_points[i])};
+  {
+    const auto& q = m_points[i];
+    p[i] = {rotation * q + apex.pixel, apex.distance + cv::Vec2d(w0.dot(q), w1.dot(q))};
+  }
 
-  // A triangle can gain one vertex at W0 and another at the near plane.
   // Accumulate all faces into one depth tile for a single tint per pixel.
+  // Near clipping can add a sixth vertex to a twice-clipped triangle.
   cv::Mat faces = cv::Mat::zeros(bounds.size(), CV_32F);
-  auto fill = [&](std::span<const cv::Vec3f> polygon)
+  auto fill = [&](std::span<const Vertex> polygon)
   {
     if (polygon.size() < 3)
       return;
-    cv::Vec3f projected[5];
-    const int count = ClipNear(polygon, projected);
+    cv::Vec3f face[5], projected[6];
+    for (size_t i = 0; i < polygon.size(); ++i)
+      face[i] = polygon[i].pixel;
+    const int count = ClipNear({face, polygon.size()}, projected);
     if (count >= 3)
       RasterFace(faces, projected, count);
   };
-  std::vector<std::array<cv::Vec3f, 2>> contour;
+  std::vector<Segment> contour;
   auto triangle = [&](const Vertex& a, const Vertex& b, const Vertex& c, bool cap)
   {
-    if (a.y >= 0 && b.y >= 0 && c.y >= 0 && (!cap || apex.y >= 0))
+    const Vertex face[]{a, b, c};
+    if (a.Inside() && b.Inside() && c.Inside() && (!cap || apex.Inside()))
     {
-      const cv::Vec3f face[]{a.pixel, b.pixel, c.pixel};
       fill(face);
       return;
     }
-    // Split the actual triangle at W0. Close the volume by tracing just
-    // the cap portion opposite the apex along its optical rays to W0.
-    // This preserves the original curvature up to the exact cut.
-    cv::Vec3f room[4], wall[4], cut[2];
-    int nr = 0, nw = 0, nc = 0;
-    const Vertex* last = &c;
-    for (const auto* v : {&a, &b, &c})
+    Polygon first, second;
+    const int n = ClipWall(face, 0, first);
+    if (n >= 3)
     {
-      if ((last->y < 0) != (v->y < 0))
-      {
-        const auto hit = AtWall(*last, *v);
-        cut[nc++] = hit;
-        room[nr++] = hit;
-        if (cap)
-          wall[nw++] = hit;
-      }
-      if (v->y >= 0)
-        room[nr++] = v->pixel;
-      if (cap && ((v->y < 0) != (apex.y < 0)))
-        wall[nw++] = AtWall(apex, *v);
-      last = v;
+      const int m = ClipWall(std::span(first).first(n), 1, second);
+      fill(std::span(second).first(m));
     }
-    fill({room, static_cast<size_t>(nr)});
-    fill({wall, static_cast<size_t>(nw)});
-    if (nc == 2)
-      contour.push_back({cut[0], cut[1]});
+
+    // A cap triangle and the apex form a tetrahedron. Its section on
+    // each wall is a triangle or quad. Clip that section to the other
+    // half-space too, so neither closure extends past the room corner.
+    for (int wall : {0, 1})
+    {
+      if (a.distance[wall] >= 0 && b.distance[wall] >= 0 && c.distance[wall] >= 0 &&
+          (!cap || apex.distance[wall] >= 0))
+        continue;
+      Segment cut;
+      int nc = 0, nw = 0;
+      const Vertex* last = &c;
+      for (const auto& v : face)
+      {
+        if ((last->distance[wall] < 0) != (v.distance[wall] < 0))
+        {
+          cut[nc++] = AtWall(*last, v, wall);
+          if (cap)
+            first[nw++] = cut[nc - 1];
+        }
+        if (cap && ((v.distance[wall] < 0) != (apex.distance[wall] < 0)))
+          first[nw++] = AtWall(apex, v, wall);
+        last = &v;
+      }
+      if (nc == 2)
+        contour.push_back(cut);
+      if (nw >= 3)
+      {
+        const int m = ClipWall(std::span(first).first(nw), 1 - wall, second);
+        fill(std::span(second).first(m));
+      }
+    }
   };
   for (const auto& f : m_faces)
     triangle(p[f[0]], p[f[1]], p[f[2]], true);
@@ -405,17 +455,24 @@ void CameraGuide::Draw(cv::Size size,
       }
     }
   };
-  auto stroke = [&](const Vertex& a, const Vertex& b, double opacity)
+  auto stroke = [&](Vertex a, Vertex b, double opacity)
   {
-    if (a.y < 0 && b.y < 0)
-      return;
-    edge(a.y < 0 ? AtWall(a, b) : a.pixel, b.y < 0 ? AtWall(a, b) : b.pixel, opacity);
+    for (int wall : {0, 1})
+    {
+      if (a.distance[wall] < 0 && b.distance[wall] < 0)
+        return;
+      if (a.distance[wall] < 0)
+        a = AtWall(a, b, wall);
+      else if (b.distance[wall] < 0)
+        b = AtWall(a, b, wall);
+    }
+    edge(a.pixel, b.pixel, opacity);
   };
   for (int i : m_corners)
     stroke(p[i], apex, .64);
   rim([&](const auto& a, const auto& b) { stroke(a, b, .92); });
   for (const auto& segment : contour)
-    edge(segment[0], segment[1], .92);
+    stroke(segment[0], segment[1], .92);
 }
 
 } // namespace OASIS::TRAIN

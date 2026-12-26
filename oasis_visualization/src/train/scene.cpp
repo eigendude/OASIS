@@ -73,6 +73,15 @@ Scene::Scene(const std::string& file)
       throw std::runtime_error("Invalid T0 landmark configuration");
   }
   const auto& room = custom.isOpened() ? custom : fs;
+  if (!room["w1_plane"].empty())
+  {
+    cv::Mat plane;
+    room["w1_plane"] >> plane;
+    if (plane.type() != CV_64F || plane.size() != cv::Size(4, 1) || !cv::checkRange(plane) ||
+        std::abs(cv::norm(plane.colRange(0, 3)) - 1.) > 1e-9)
+      throw std::runtime_error("Invalid W1 plane");
+    w1Plane = cv::Vec4d(plane.ptr<double>());
+  }
   room["board"] >> board.matrix;
   room["board_cov"] >> boardCov;
   room["desks"] >> desks;
