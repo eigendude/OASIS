@@ -42,6 +42,76 @@ void DrawSurvey(Overlay& station,
 }
 } // namespace
 
+TEST(TrainScene, DeskProjectionNeedsFreshWidePrintsAndNeverRenewsItself)
+{
+  // Recorded Desk solutions 15 frames apart. Both passed registration.
+  const Scene scene(SurveyPath());
+  const Lens lens{{1367.71, 0, 959.5, 0, 1367.71, 539.5, 0, 0, 1}};
+  const cv::Affine3d full(cv::Vec3d(.51198059, -1.82016793, 1.91954144),
+                          {.95037318, .47272779, 2.9031051});
+  const cv::Affine3d subset(cv::Vec3d(.524028, -1.79437943, 1.94255531),
+                            {.94243401, .47138193, 2.88803863});
+  Corners tags(scene.prints.size());
+  auto add = [&](int id, Quad q)
+  {
+    for (auto& p : q)
+      p -= cv::Point2d(.5, .5);
+    tags.at(scene.Find("tag36h11", id).value()) = q;
+  };
+  add(0, {{{1529.405, 630.865}, {1610.81, 634.644}, {1612.569, 557.679}, {1530.938, 556.491}}});
+  add(1, {{{1718.897, 448.256}, {1798.556, 434.256}, {1788.493, 335.209}, {1717.793, 353.635}}});
+  add(2, {{{110.64, 658.729}, {153.52, 658.692}, {154.545, 617.476}, {111.673, 616.641}}});
+  add(8, {{{1093.908, 647.011}, {1148.561, 642.917}, {1144.931, 579.459}, {1089.581, 585.075}}});
+  add(9, {{{828.822, 641.444}, {870.856, 649.483}, {878.218, 593.992}, {835.562, 587.4}}});
+  DeskProjection display;
+  auto at = [&](int ms, std::optional<cv::Affine3d> camera = {})
+  { return display.At(scene, ms * 1000000LL, lens, &tags, camera); };
+  EXPECT_FALSE(at(1));
+  ASSERT_TRUE(at(67, subset));
+  ASSERT_TRUE(at(134, full));
+  auto held = at(201, subset);
+  ASSERT_TRUE(held);
+  EXPECT_EQ(held->matrix, full.matrix);
+  EXPECT_TRUE(at(268));
+  EXPECT_TRUE(at(335));
+  EXPECT_FALSE(at(402));
+  ASSERT_TRUE(at(469, full));
+  EXPECT_FALSE(at(401));
+  ASSERT_TRUE(at(535, full));
+  Lens changed = lens;
+  changed.k(0, 0) += 1;
+  EXPECT_FALSE(display.At(scene, 602000000, changed, &tags, {}));
+  // Dropped metadata needs an independent check of the current pixels.
+  // Explicit empty detections, blank images and camera travel withdraw it.
+  cv::Mat image(1080, 1920, CV_8UC3);
+  cv::RNG rng(71);
+  rng.fill(image, cv::RNG::UNIFORM, 0, 256);
+  Corners missing(scene.prints.size());
+  auto gap = [&](const cv::Mat& next, bool negative = false)
+  {
+    DeskProjection d;
+    d.At(scene, 100000000, lens, &tags, full, image);
+    return d.At(scene, 167000000, lens, negative ? &missing : nullptr, {}, next);
+  };
+  EXPECT_TRUE(gap(image));
+  EXPECT_FALSE(gap(image, true));
+  EXPECT_FALSE(gap(cv::Mat::zeros(image.size(), image.type())));
+  cv::Mat shifted = image.clone();
+  image.colRange(1, image.cols).copyTo(shifted.colRange(0, image.cols - 1));
+  EXPECT_FALSE(gap(shifted));
+  ASSERT_TRUE(at(669, full));
+  for (auto& tag : tags)
+    if (tag)
+      for (auto& q : *tag)
+        q.x += 1;
+  EXPECT_FALSE(at(736));
+  ASSERT_TRUE(at(803, subset));
+  for (int id : {0, 1, 2})
+    tags[scene.Find("tag36h11", id).value()].reset();
+  EXPECT_FALSE(at(870));
+  EXPECT_FALSE(display.At(scene, 937000000, lens, nullptr, {}));
+}
+
 TEST(TrainScene, SurveyFactorsRetainTheFullPoseCovarianceInRecordOrder)
 {
   const Scene scene(SurveyPath());

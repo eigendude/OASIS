@@ -331,17 +331,19 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     const double inflation = std::max(1., std::abs(d) / (2 * std::sqrt(r.variance)));
     r.robustWeight = 1. / inflation;
     const double noise = Square(p.scale) + v * (inflation - 1.);
-    // Condition on a recent, repeatedly resolved coordinate when it
-    // has finer detail and no greater marginal variance. Relative
-    // registration then belongs in the innovation denominator only.
-    // Adding the reference alignment error to the gain numerator lets
-    // an intermittent coarse view move the car on every re-entry.
+    // A coarse view can have slightly smaller total uncertainty than
+    // a repeated fine fix. Switching references at that near tie spends
+    // the common alignment error on every re-entry, even in a parked
+    // scene. Require an advantage exceeding one incoming detail variance
+    // to switch. This margin selects the gain, never the reported noise.
+    const double detail = Square(p.scale);
+    const double marginal = detail + Square(p.shared);
     bool relative = false;
     for (size_t i = 0; i < r.last.size(); ++i)
     {
       const auto& match = r.matches[i];
-      if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated &&
-          match.detail < Square(p.scale) && match.marginal <= Square(p.scale) + Square(p.shared))
+      if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated && match.detail < detail &&
+          match.marginal <= marginal + detail)
       {
         relative = true;
         break;
@@ -376,7 +378,12 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     r.occupancy = p.score;
   }
   auto& match = r.matches[index];
-  const bool repeated = previous && e.ns - previous <= RECENT && match.detail > 0;
+  // One skipped 15 Hz exposure separates two actual matches by
+  // 133.3 ms. Allow rounding to 135 ms only for forming the pair.
+  // A miss clears previous. RECENT still limits the last supporting
+  // observation and every bit of the public camera mask to 100 ms.
+  constexpr int64_t pairInterval = 135000000;
+  const bool repeated = previous && e.ns - previous <= pairInterval && match.detail > 0;
   match = fragment ? Result::Match{}
                    : Result::Match{Square(p.scale), Square(p.scale) + Square(p.shared), repeated};
   r.last[index] = e.ns;

@@ -136,6 +136,91 @@ TEST(Optical, IntermittentContactDoesNotSpendTheReferenceAlignmentOnReentry)
   }
 }
 
+TEST(Optical, LateStripeDoesNotDisplaceRepeatedDetailAtItsOwnExposure)
+{
+  // J0, exposure 1798280797253398375. Desk entered 403 ms late.
+  // Its total sigma was 19.4 mm against 21.3 mm for the close side.
+  // Inspect the historical scene, not just the latest output.
+  for (uint8_t precise : {1, 16})
+  {
+    OpticalHistory h(length);
+    for (int i = 0; i < 20; ++i)
+    {
+      auto side = Image(i * 67, .104, precise);
+      side.peaks[0] = {.104, .002, .95, .02118, 1.};
+      ASSERT_TRUE(h.Insert(side));
+    }
+    for (int i : {4, 7, 11})
+    {
+      auto stripe = Image(i * 67 + 35, .122, 17 - precise);
+      stripe.peaks[0] = {.122, .013, .689, .014387, 8. / 12.};
+      ASSERT_TRUE(h.Insert(stripe));
+      const auto state = h.At(stripe.ns);
+      ASSERT_TRUE(state);
+      EXPECT_EQ(state->views, 17);
+      EXPECT_EQ(state->observedNs, stripe.ns);
+      EXPECT_GT(state->mean[0], .104);
+      EXPECT_NEAR(state->mean[0], .104, .001);
+      EXPECT_GT(state->cov(0, 0), .020 * .020);
+    }
+  }
+}
+
+TEST(Optical, SkippedExposureDoesNotResetDetailOrRenewOpticalFreshness)
+{
+  // At 1798282063246496250 a late stripe followed a new close fix
+  // by 7 ms. Its predecessor was two frame periods earlier.
+  for (bool missed : {false, true})
+  {
+    OpticalHistory h(length);
+    for (int ms : {0, 67, 134, 201, 268, 401})
+    {
+      auto a = Image(ms, .104, 1);
+      a.peaks[0] = {.104, .002, .95, .0211, 1.};
+      ASSERT_TRUE(h.Insert(a));
+    }
+    auto stripe = Image(408, .114, 16);
+    stripe.peaks[0] = {.114, .013, .95, .01437, 1.};
+    ASSERT_TRUE(h.Insert(stripe));
+    if (missed)
+    {
+      auto miss = Image(335, .104, 1);
+      miss.count = 0;
+      ASSERT_TRUE(h.Insert(miss));
+    }
+    const auto before = h.At(Image(395, 0).ns);
+    ASSERT_TRUE(before);
+    EXPECT_EQ(before->observedNs, Image(268, 0).ns);
+    const auto after = h.At(stripe.ns);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after->views, 17);
+    if (missed)
+      EXPECT_GT(after->mean[0], .108);
+    else
+      EXPECT_NEAR(after->mean[0], .104, .001);
+    auto next = Image(505, .114, 16);
+    ASSERT_TRUE(h.Insert(next));
+    ASSERT_TRUE(h.At(next.ns));
+    EXPECT_EQ(h.At(next.ns)->views, 16);
+  }
+}
+
+TEST(Optical, SubstantialRegistrationAdvantageStillCorrectsAFinerView)
+{
+  OpticalHistory h(length);
+  for (int i = 0; i < 6; ++i)
+  {
+    auto side = Image(i * 67, .104, 1);
+    side.peaks[0] = {.104, .002, .95, .085, 1.};
+    ASSERT_TRUE(h.Insert(side));
+  }
+  auto stripe = Image(370, .122, 16);
+  stripe.peaks[0] = {.122, .013, .95, .005, 1.};
+  ASSERT_TRUE(h.Insert(stripe));
+  ASSERT_TRUE(h.At(stripe.ns));
+  EXPECT_NEAR(h.At(stripe.ns)->mean[0], .122, .001);
+}
+
 TEST(Optical, ReferenceExpiresAndReleasesTheMovingCar)
 {
   OpticalHistory h(length);

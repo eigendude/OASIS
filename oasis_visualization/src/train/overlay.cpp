@@ -48,6 +48,124 @@ cv::Vec4d MeasuredDepth(const Quad& corners, const cv::Matx33d& k, double size)
 }
 } // namespace
 
+std::optional<cv::Affine3d> DeskProjection::At(const Scene& scene,
+                                               int64_t ns,
+                                               const Lens& lens,
+                                               const Corners* tags,
+                                               const std::optional<cv::Affine3d>& optical,
+                                               const cv::Mat& image)
+{
+  // At most two Desk periods since the last independent pose.
+  if (ns <= m_last || ns - m_fix > 135000000 || lens.k != m_lens.k || lens.d != m_lens.d)
+    m_reference.reset();
+  m_last = ns;
+  // A dropped detector packet is distinct from a negative detection.
+  // Only the former may use exact-location matches to the original
+  // print pixels, before any overlay. Never chain matches or refresh m_fix.
+  const bool bgr = image.type() == CV_8UC3 && image.size() == cv::Size(1920, 1080);
+  if (!tags && (!m_reference || !bgr))
+  {
+    m_reference.reset();
+    return optical;
+  }
+
+  if (tags && tags->size() != scene.prints.size())
+  {
+    m_reference.reset();
+    return optical;
+  }
+  const auto& pixels = tags ? *tags : m_pixels;
+  const size_t count = tags ? std::count_if(pixels.begin(), pixels.end(),
+                                            [](const auto& q) { return q.has_value(); })
+                            : m_count;
+
+  // Compare both solutions with the same keyed T0 corners. A change
+  // of inlier subset can move the fitted camera 80 mm at a fixed desk.
+  // Compare centres to the original exposure to catch gradual travel.
+  std::vector<cv::Mat> samples(pixels.size());
+  auto support = [&](const cv::Affine3d& camera, bool checkMotion)
+  {
+    std::vector<cv::Point2d> centers;
+    double span = 0.;
+    for (size_t i = 0; i < pixels.size(); ++i)
+    {
+      if (!scene.prints[i].reference || !scene.prints[i].valid || !pixels[i] ||
+          (checkMotion && !m_pixels[i]))
+        continue;
+      const auto& corners = *pixels[i];
+      cv::Point2d center{}, delta{};
+      bool good = true;
+      for (size_t j = 0; j < 4; ++j)
+      {
+        const auto p = camera * cv::Vec3d(scene.opticalTags.ptr<double>(4 * i + j));
+        const auto& uv = corners[j];
+        if (!(p[2] > 0 && uv.x >= 0 && uv.y >= 0 && uv.x < 1920 && uv.y < 1080 &&
+              cv::norm(lens.Project(p) - uv) <= 3.))
+        {
+          good = false;
+          break;
+        }
+        center += .25 * uv;
+        if (checkMotion)
+          delta += .25 * (uv - (*m_pixels[i])[j]);
+      }
+      // Subpixel centre tolerance below one output pixel of motion
+      if (!good || cv::norm(delta) > .75)
+        continue;
+      // The smallest distant print spans about 42 px. Keep the central
+      // 36 px and test a two-pixel border for a competing displacement.
+      const cv::Rect patch(cvRound(center.x) - 18, cvRound(center.y) - 18, 36, 36);
+      const cv::Rect search(patch.x - 2, patch.y - 2, 40, 40);
+      if (!tags)
+      {
+        if (m_prints[i].empty())
+          continue;
+        cv::Mat gray, score;
+        cv::cvtColor(image(search), gray, cv::COLOR_BGR2GRAY);
+        cv::matchTemplate(gray, m_prints[i], score, cv::TM_CCOEFF_NORMED);
+        cv::Point best;
+        double peak;
+        cv::minMaxLoc(score, nullptr, &peak, nullptr, &best);
+        // Demand near-identical texture with the maximum at zero shift
+        if (!(peak >= .95 && best == cv::Point(2, 2)))
+          continue;
+      }
+      else if (!checkMotion && bgr && (search & cv::Rect(0, 0, 1920, 1080)) == search)
+      {
+        cv::Mat gray;
+        cv::cvtColor(image(patch), gray, cv::COLOR_BGR2GRAY);
+        cv::Scalar mean, sd;
+        cv::meanStdDev(gray, mean, sd);
+        // Require contrast of at least 20 gray levels on the 8-bit image
+        if (sd[0] >= 20)
+          samples[i] = gray;
+      }
+      for (const auto& other : centers)
+        span = std::max(span, cv::norm(center - other));
+      centers.push_back(center);
+    }
+    // Add a third print to the independent solve's 240 px baseline
+    return centers.size() >= 3 && 2 * centers.size() > count && span >= 240. ? centers.size()
+                                                                             : size_t{};
+  };
+  const auto held = m_reference ? support(*m_reference, true) : 0;
+  const auto fresh = optical && tags ? support(*optical, false) : 0;
+  if (optical)
+    m_fix = ns;
+  if (held && held >= fresh)
+    return m_reference;
+  m_reference.reset();
+  if (fresh)
+  {
+    m_reference = optical;
+    m_pixels = pixels;
+    m_prints = std::move(samples);
+    m_count = count;
+    m_lens = lens;
+  }
+  return optical;
+}
+
 Overlay::Overlay(View view)
   : m_scene(SurveyPath()),
     m_rails(m_scene),
