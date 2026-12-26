@@ -107,6 +107,7 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
     } <= topics
     assert not any(topic.endswith("_full") for topic in topics)
     assert preview.node_name == "hallway_preview"
+    assert ("hd/annotated" in topics) == (host_id == "nas")
     assert any(
         p.name == "enable_video" and p.value.bool_value for p in preview.parameters
     )

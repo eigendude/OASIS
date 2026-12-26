@@ -751,6 +751,8 @@ def generate_launch_description() -> LaunchDescription:
                 "image_ir_rect",
             )
         ]
+        if kinect is not None and kinect.publish_viridis:
+            preview_topics.append("hd/annotated")
         composable_nodes.append(
             ComposableNode(
                 namespace=f"/oasis/{ZONE_ID}",
