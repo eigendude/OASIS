@@ -6,10 +6,11 @@
  *  See the file LICENSE.txt for more information.
  */
 
-#include "train/falcon.hpp"
+#include "train/camera_epoch.hpp"
 #include "train/messages.hpp"
 #include "train/metric.hpp"
 #include "train/mount.hpp"
+#include "train/registration_gate.hpp"
 #include "train/smoother.hpp"
 
 #include <cstdio>
@@ -269,7 +270,7 @@ TEST(Falcon, ExactRegistrationReplacesEarlierDecisionAndRewinds)
 TEST(Falcon, VerifiedEpochRejectsReorderingDisplacementAndChangedCalibration)
 {
   Scene scene(SurveyPath());
-  FalconEpoch camera(scene);
+  CameraEpoch camera(scene);
   Lens l;
   l.k = cv::Matx33d(832, 0, 960, 0, 831, 540, 0, 0, 1);
   l.fisheye = true;
@@ -364,4 +365,77 @@ TEST(Metric, PanelJumpCanSelectConsistentRivalAcrossSeam)
   miss.peaks[0].scale = .013;
   ASSERT_TRUE(trial.Insert(miss));
   EXPECT_STREQ(trial.Find(miss.ns, 4)->reason, "panel-jump");
+}
+
+TEST(Desk, MovementCalibrationLossExpiryAndRecovery)
+{
+  Scene scene(SurveyPath());
+  CameraEpoch camera(scene);
+  Lens lens;
+  lens.k = cv::Matx33d(1368, 0, 960, 0, 1368, 540, 0, 0, 1);
+  lens.optical.translation({.1, 0, 2});
+  lens.covariance = cv::Matx<double, 6, 6>::eye() * .001;
+  lens.covariance(1, 3) = lens.covariance(3, 1) = -.0003;
+  cv::Mat gray(1080, 1920, CV_8UC1), shifted;
+  cv::RNG(59).fill(gray, cv::RNG::UNIFORM, 0, 255);
+  cv::warpAffine(gray, shifted, cv::Matx23d(1, 0, 0, 0, 1, 4), gray.size());
+  double shift;
+  for (int i = 0; i < 3; ++i)
+    camera.Observe(epoch + i, lens, gray, true);
+  auto held = camera.Project(epoch + 67000000, lens, gray, shift);
+  ASSERT_TRUE(held);
+  EXPECT_EQ(held->covariance(1, 3), lens.covariance(1, 3));
+  EXPECT_GT(held->covariance(1, 1), lens.covariance(1, 1));
+  EXPECT_FALSE(camera.Project(epoch + 134000000, lens, shifted, shift));
+  EXPECT_FALSE(camera.Project(epoch + 134000001, lens, gray, shift));
+  for (int i = 0; i < 3; ++i)
+    camera.Observe(epoch + 200000000 + i, lens, shifted, true);
+  ASSERT_TRUE(camera.Project(epoch + 267000000, lens, shifted, shift));
+  EXPECT_FALSE(camera.Project(epoch + 336000000, lens, shifted, shift));
+}
+
+TEST(Desk, CameraEvidenceHonorsOriginalDeadlinesAndNegativeRegistrations)
+{
+  RegistrationGate gate;
+  EXPECT_TRUE(gate.Exact(epoch, epoch));
+  gate.Invalidate(epoch);
+  EXPECT_FALSE(gate.Preview(epoch + 2, epoch - 1, epoch + 3));
+  EXPECT_TRUE(gate.Preview(epoch + 2, epoch + 1, epoch + 3));
+  gate = {};
+  gate.Expect();
+  EXPECT_FALSE(gate.Exact(epoch, epoch));
+  EXPECT_FALSE(gate.Preview(epoch + 1, epoch, epoch + 2));
+  RegistrationGate::Snapshot a;
+  a.exposure = a.support = a.generation = epoch;
+  a.state = "filtered";
+  a.id = "desk";
+  a.movable = true;
+  a.camera.emplace();
+  a.camera->covariance = cv::Matx<double, 6, 6>::eye() * .001;
+  a.landmarks = {"tag36h11/0"};
+  a.seen = 1;
+  a.published = epoch + 80000000;
+  ASSERT_FALSE(gate.Add(a.Encode(), "falcon", a.published));
+  ASSERT_TRUE(gate.Add(a.Encode(), "desk", a.published));
+  EXPECT_TRUE(gate.Exact(epoch, a.published));
+  EXPECT_FALSE(gate.Exact(epoch, a.published - 1));
+  const auto next = epoch + 67000000;
+  const auto issued = epoch + 145000000;
+  EXPECT_TRUE(gate.Preview(next, epoch, issued));
+  EXPECT_FALSE(gate.Preview(epoch + 136000000, epoch, issued));
+  EXPECT_FALSE(gate.Exact(next, issued));
+  a.exposure = next;
+  a.state = "predicted";
+  a.published = issued + 1;
+  ASSERT_TRUE(gate.Add(a.Encode(), "desk", issued + 2));
+  EXPECT_FALSE(gate.Exact(next, issued + 2));
+  EXPECT_FALSE(gate.Preview(next, epoch, issued + 2));
+  EXPECT_TRUE(gate.Preview(next, epoch, issued));
+  a.exposure = a.support = next + 67000000;
+  a.state = "moving";
+  a.moving = a.reset = true;
+  a.published += 67000000;
+  ASSERT_TRUE(gate.Add(a.Encode(), "desk", a.published));
+  EXPECT_TRUE(gate.Exact(a.exposure, a.published));
+  EXPECT_FALSE(gate.Preview(a.exposure + 67000000, a.exposure, a.published));
 }

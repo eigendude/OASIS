@@ -349,8 +349,8 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     for (size_t i = 0; i < r.last.size(); ++i)
     {
       const auto& match = r.matches[i];
-      if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated &&
-          match.detail < detail && match.marginal <= marginal + detail)
+      if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated && match.detail < detail &&
+          match.marginal <= marginal + detail)
       {
         relative = true;
         break;
@@ -418,8 +418,8 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
 bool OpticalHistory::Insert(const OpticalEvent& e)
 {
   const Key key{e.ns, e.source};
-  if ((e.provisional && e.source != 4) || e.ns <= 0 || key <= m_cut || e.count < 0 || e.count > 2 ||
-      !std::has_single_bit(e.source) || e.source > 16 ||
+  if ((e.provisional && e.source != 4 && e.source != 16) || e.ns <= 0 || key <= m_cut ||
+      e.count < 0 || e.count > 2 || !std::has_single_bit(e.source) || e.source > 16 ||
       (!m_log.empty() && m_log.rbegin()->first.first - e.ns > LAG))
     return false;
   for (int i = 0; i < e.count; i++)
@@ -439,19 +439,38 @@ bool OpticalHistory::Insert(const OpticalEvent& e)
       return false;
     it->second.event = e;
   }
+  Replay(it);
+  while (m_log.size() > CAP || m_log.rbegin()->first.first - m_log.begin()->first.first > LAG)
+  {
+    // Never freeze an unresolved camera hold into the replay base
+    if (m_log.begin()->second.event.provisional)
+    {
+      m_cut = m_log.begin()->first;
+      Replay(m_log.erase(m_log.begin()));
+      continue;
+    }
+    m_base = m_log.begin()->second.result;
+    m_cut = m_log.begin()->first;
+    m_log.erase(m_log.begin());
+  }
+  return true;
+}
+bool OpticalHistory::Retract(int64_t ns, uint8_t source)
+{
+  auto it = m_log.find({ns, source});
+  if (it == m_log.end() || !it->second.event.provisional)
+    return false;
+  Replay(m_log.erase(it));
+  return true;
+}
+void OpticalHistory::Replay(Log::iterator it)
+{
   Result previous = it == m_log.begin() ? m_base : std::prev(it)->second.result;
   for (; it != m_log.end(); ++it)
   {
     auto& row = it->second;
     previous = row.result = Step(previous, row.event);
   }
-  while (m_log.size() > CAP || m_log.rbegin()->first.first - m_log.begin()->first.first > LAG)
-  {
-    m_base = m_log.begin()->second.result;
-    m_cut = m_log.begin()->first;
-    m_log.erase(m_log.begin());
-  }
-  return true;
 }
 const OpticalHistory::Result* OpticalHistory::Find(int64_t ns, uint8_t source) const
 {
