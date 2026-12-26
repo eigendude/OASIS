@@ -98,6 +98,39 @@ TEST(Optical, RegistrationAndDetailDetermineWeightInEitherOrder)
   }
 }
 
+TEST(Optical, RegistrationDominatesSmallDetailAdvantage)
+{
+  OpticalHistory h(length), replay(length);
+  std::vector<OpticalEvent> other;
+  for (int i = 0; i < 32; ++i)
+  {
+    auto a = Image(67 * i, .942, 2);
+    a.peaks[0] = {.942, .032, .95, .014, 1.};
+    ASSERT_TRUE(h.Insert(a));
+    ASSERT_TRUE(replay.Insert(a));
+    if (i < 5)
+      continue;
+    auto b = Image(67 * i + 14, .912, 16);
+    b.peaks[0] = {.912, .025, .95, .073, 1.};
+    other.push_back(b);
+    ASSERT_TRUE(h.Insert(b));
+    const auto x = h.At(b.ns);
+    ASSERT_TRUE(x);
+    EXPECT_EQ(x->views, 18);
+    EXPECT_GT(x->mean[0], .923);
+    EXPECT_LT(x->mean[0], .942);
+    EXPECT_GT(x->cov(0, 0), .014 * .014);
+    EXPECT_LT(x->cov(0, 0), .045 * .045);
+    EXPECT_GT(cv::determinant(x->cov), 0.);
+  }
+  for (auto it = other.rbegin(); it != other.rend(); ++it)
+    ASSERT_TRUE(replay.Insert(*it));
+  const auto a = h.At(h.Latest()), b = replay.At(h.Latest());
+  ASSERT_TRUE(a && b);
+  EXPECT_EQ(a->mean, b->mean);
+  EXPECT_EQ(a->cov, b->cov);
+}
+
 TEST(Optical, IntermittentContactDoesNotSpendTheReferenceAlignmentOnReentry)
 {
   // Same parked rear contact, 2 mm detail with 20 mm registration
