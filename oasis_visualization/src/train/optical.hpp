@@ -98,6 +98,14 @@ public:
     int64_t segmentNs{}; // First exposure of this identity, in ns
     bool winding{}; // Relative to initial branch, lost on relocation
     int64_t flowStart{}; // Start ns of flow used for this update
+    // A fragment cannot establish the reference for other cameras
+    struct Match
+    {
+      double detail{}; // Conditional variance in m², zero without full support
+      double marginal{}; // Detail plus squared registration allowance in m²
+      bool repeated{}; // Consecutive full matches within the recent-view window
+    };
+    std::array<Match, 5> matches{}; // Same source indices as last
     std::array<int64_t, 5> last{}; // Most recent direct time per source
   };
   const Result* Find(int64_t ns, uint8_t source) const;

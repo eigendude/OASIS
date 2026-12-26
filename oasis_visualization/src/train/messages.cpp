@@ -111,8 +111,6 @@ Survey RailSurvey(const Scene& scene)
   return survey;
 }
 
-namespace
-{
 Pose BodyPose(const Scene& scene, const State& state, bool world)
 {
   const double s = state.mean[0];
@@ -132,7 +130,6 @@ Pose BodyPose(const Scene& scene, const State& state, bool world)
       result.covariance[6 * r + c] += j[r] * j[c] * state.cov(0, 0);
   return result;
 }
-} // namespace
 
 void SetCar(Query::Response& reply, const Scene& scene, const State& state)
 {
