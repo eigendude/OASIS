@@ -92,12 +92,14 @@ std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
                                       const cv::Mat& distortion,
                                       const Estimate& board);
 
-// Register visible corners near a predicted optical-from-board transform
+// Register visible corners near a predicted optical-from-board transform.
+// Board consensus isolates robust inlier selection from map placement.
 std::optional<StationFit> Station(const cv::Mat& gray,
                                   const cv::Matx33d& k,
                                   const cv::Mat& distortion,
                                   const Estimate& board,
-                                  const cv::Affine3d& opticalFromBoard);
+                                  const cv::Affine3d& opticalFromBoard,
+                                  bool boardConsensus = false);
 
 // Initialize from the inner lattice when an outer square is hidden.
 // Only independently refined and phase-checked pixels support this fit.
