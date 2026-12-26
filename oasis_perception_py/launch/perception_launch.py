@@ -300,13 +300,13 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         ),
         transport_parameters=(
             {
-                # Native H.264 parser + CUDA surfaces. Avoid the CUVID
-                # parser's display queue on the low-delay Falcon stream.
+                # At 1080p15 Falcon's low-delay H.264 decodes on a single
+                # CPU thread faster than the CUDA download alone on Precision.
                 f"falcon.image_raw.{stream}.decoders.h264": "h264",
                 f"falcon.image_raw.{stream}.decoders.hevc": "hevc_cuvid",
                 f"falcon.image_raw.{stream}.output_encoding": "bgr8",
                 f"falcon.image_raw.{stream}.decoder_av_options": (
-                    "hwaccel:cuda,threads:1,flags:+low_delay"
+                    "threads:1,flags:+low_delay"
                     if stream == "h264"
                     else "flags:+low_delay"
                 ),
