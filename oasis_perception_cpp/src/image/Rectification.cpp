@@ -137,10 +137,15 @@ Rectification::Rectification(cv::Size size,
 
 cv::Mat Rectification::Apply(const cv::Mat& image) const
 {
-  CV_Assert(image.size() == m_xy.size());
   cv::Mat result;
+  Apply(image, result);
+  return result;
+}
+
+void Rectification::Apply(const cv::Mat& image, cv::Mat& result) const
+{
+  CV_Assert(image.size() == m_xy.size());
   cv::remap(image, result, m_xy, m_fractions, cv::INTER_LINEAR, cv::BORDER_CONSTANT,
             cv::Scalar::all(0));
-  return result;
 }
 } // namespace OASIS::IMAGE
