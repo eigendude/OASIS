@@ -14,27 +14,6 @@
 
 namespace OASIS::Camera
 {
-// Select original exposures before the mailbox. Compare host PTS so a
-// dropped callback does not cost another publication or shift timestamps.
-class FrameCadence
-{
-public:
-  // Host PTS in ns, positive capture rate in Hz and samples per publication
-  bool Select(int64_t pts, int fps, int stride)
-  {
-    // Half a capture period tolerates quantization and frame period jitter
-    constexpr int64_t nsPerSecond = 1'000'000'000;
-    const int64_t minimum = (nsPerSecond * stride - nsPerSecond / 2) / fps;
-    if (stride > 1 && m_last && pts - *m_last < minimum)
-      return false;
-    m_last = pts;
-    return true;
-  }
-
-private:
-  std::optional<int64_t> m_last;
-};
-
 // Maps host-clock presentation time using a contemporaneous ROS clock pair
 class CaptureClock
 {

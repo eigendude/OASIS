@@ -310,7 +310,6 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
     assert params["frame_id"] == "desk_camera_optical_frame"
     assert params["image_raw.compressed.jpeg_quality"] == 80
     assert params["native_hevc_bit_rate"] == 150_000_000
-    assert params["capture_multiplier"] == 2
     assert params["image_raw.enable_pub_plugins"] == [
         "image_transport/raw",
         "image_transport/compressed",
