@@ -9,7 +9,7 @@
 #include "camera_model.hpp"
 
 #include "glb_asset.hpp"
-#include "raster.hpp"
+#include "raster_bands.hpp"
 
 #include <stdexcept>
 
@@ -160,7 +160,7 @@ void CameraModel::Draw(cv::Size size,
                  ((p[1] >= 2 * bounds.height * p[2]) << 3) | (near ? nearBit : 0);
     points[i] = near ? p : ProjectPixel(p);
   }
-  cv::Mat inverse = cv::Mat::zeros(bounds.size() * 2, CV_32F), layer(inverse.size(), CV_8UC3);
+  RasterBands<4> bands(bounds.size() * 2, level.faces.size());
   // Broad key from the viewer's upper left with ambient fill on the
   // underside. The kit's double-sided plastic also covers thin panels.
   const cv::Vec3f light = camera.rotation().t() * cv::Vec3d(-.42, -.70, -.57);
@@ -196,12 +196,13 @@ void CameraModel::Draw(cv::Size size,
     const float sign = a[0] * b[1] < a[1] * b[0] ? 1.f : -1.f;
     // Ambient at 63% of base color plus up to 50% direct light
     const float shade = .63f + .50f * std::max(0.f, sign * face.normal.dot(light));
-    RasterFace(inverse, q, count, &layer, face.color * shade);
+    bands.Add(q, count, face.color * shade);
   }
 
+  cv::Mat inverse(bounds.size() * 2, CV_32F), layer(inverse.size(), CV_8UC3);
   auto resolve = [&](const cv::Range& rows)
   {
-    for (int y = rows.start; y < rows.end; ++y)
+    for (int y = rows.start / 2; y < rows.end / 2; ++y)
       for (int x = 0; x < bounds.width; ++x)
       {
         auto& dst = pixels[(y + bounds.y) * size.width + x + bounds.x];
@@ -228,8 +229,7 @@ void CameraModel::Draw(cv::Size size,
         }
       }
   };
-  // Use at least 64 k output pixels per parallel stripe
-  cv::parallel_for_(cv::Range(0, bounds.height), resolve, std::max(1, bounds.area() / 65536));
+  bands.Draw(inverse, &layer, resolve);
 }
 
 } // namespace OASIS::TRAIN

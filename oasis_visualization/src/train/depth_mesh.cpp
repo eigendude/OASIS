@@ -8,7 +8,7 @@
 
 #include "depth_mesh.hpp"
 
-#include "raster.hpp"
+#include "raster_bands.hpp"
 
 #include <array>
 #include <cmath>
@@ -122,6 +122,7 @@ void DepthMesh::Rasterize(cv::Mat& nearest,
                           const Lens& lens,
                           std::span<const cv::Affine3d> poses) const
 {
+  RasterBands<4> bands(nearest.size(), m_triangles.size() * poses.size());
   std::vector<cv::Vec3f> projected(m_vertices.size());
   for (const auto& pose : poses)
   {
@@ -142,7 +143,7 @@ void DepthMesh::Rasterize(cv::Mat& nearest,
       const cv::Vec3f triangle[]{projected[f[0]], projected[f[1]], projected[f[2]]};
       if (triangle[0][2] && triangle[1][2] && triangle[2][2])
       {
-        RasterFace(nearest, triangle, 3);
+        bands.Add(triangle, 3);
         continue;
       }
       // A desk can straddle the eye. Clip crossing triangles before
@@ -161,9 +162,10 @@ void DepthMesh::Rasterize(cv::Mat& nearest,
         face[i][0] = uv.x;
         face[i][1] = uv.y;
       }
-      RasterFace(nearest, face, count);
+      bands.Add(face, count);
     }
   }
+  bands.Draw(nearest, nullptr, [](cv::Range) {}, false);
 }
 
 cv::Mat DepthMesh::Draw(cv::Mat& image,

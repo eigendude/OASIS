@@ -9,7 +9,7 @@
 #include "camera_guide.hpp"
 
 #include "guide_shadows.hpp"
-#include "raster.hpp"
+#include "raster_bands.hpp"
 
 #include <opencv2/calib3d.hpp>
 
@@ -332,7 +332,7 @@ void CameraGuide::Draw(cv::Size size,
 
   // Accumulate all faces into one depth tile for a single tint per pixel.
   // Near clipping can add a sixth vertex to a twice-clipped triangle.
-  cv::Mat faces = cv::Mat::zeros(bounds.size(), CV_32F);
+  RasterBands<6> bands(bounds.size(), m_faces.size() + m_rim.size());
   auto fill = [&](std::span<const Vertex> polygon)
   {
     if (polygon.size() < 3)
@@ -342,7 +342,7 @@ void CameraGuide::Draw(cv::Size size,
       face[i] = polygon[i].pixel;
     const int count = ClipNear({face, polygon.size()}, projected);
     if (count >= 3)
-      RasterFace(faces, projected, count);
+      bands.Add(projected, count);
   };
   std::vector<Segment> contour;
   auto triangle =
@@ -449,16 +449,31 @@ void CameraGuide::Draw(cv::Size size,
   { return z > Depth(dst) && (inverse.empty() || z > inverse.at<float>(y, x)); };
   auto pixel = [&](int x, int y) -> uint64_t&
   { return pixels[(bounds.y + y) * size.width + bounds.x + x]; };
+  cv::Mat faces(bounds.size(), CV_32F);
+  // The fill has a single opacity. Generate channel tables with the
+  // same double arithmetic, saturation and rounding as edge tinting.
+  std::array<std::array<uint32_t, 256>, 3> tint;
+  for (int i = 0; i < 256; ++i)
+  {
+    uint64_t sample = i * 0x010101;
+    Tint(sample, .068 * visibility, bgr);
+    for (int k = 0; k < 3; ++k)
+      tint[k][i] = sample & (255u << (8 * k));
+  }
   // Low fill opacity keeps room detail legible through the volume
   auto blend = [&](const cv::Range& rows)
   {
     for (int y = rows.start; y < rows.end; ++y)
       for (int x = 0; x < bounds.width; ++x)
         if (visible(x, y, faces.at<float>(y, x), pixel(x, y)))
-          Tint(pixel(x, y), .068 * visibility, bgr);
+        {
+          auto& dst = pixel(x, y);
+          if (!(dst & KEEP_INK))
+            dst = (dst & ~uint64_t{0xffffff}) | tint[0][dst & 255] | tint[1][(dst >> 8) & 255] |
+                  tint[2][(dst >> 16) & 255];
+        }
   };
-  // Use at least 64 k output pixels per parallel stripe
-  cv::parallel_for_(cv::Range(0, bounds.height), blend, std::max(1, bounds.area() / 65536));
+  bands.Draw(faces, nullptr, blend);
 
   // A one-pixel antialiased stroke. Interpolate inverse optical Z along
   // the major screen axis to depth-test each sample against the room.
