@@ -4,6 +4,8 @@ OASIS is a smart home operating system based on ROS 2.
 
 OASIS currently specializes in computer vision, input streaming and general automation.
 
+[World coordinates and railway geometry](docs/coordinates.md)
+
 [Fast DDS LAN policy, validation and rollout](docs/fastdds.md)
 
 ## Computer Vision

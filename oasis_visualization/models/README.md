@@ -25,7 +25,7 @@ Check the cross products against the stored normals. Weld positions at
 eight decimal places in metres. Each of the 498 edges belongs to two
 oppositely wound triangles (168 vertices, 332 triangles).
 
-The tabletop center is the origin. Map SolidWorks XYZ to J1 axes as
+The tabletop center is the origin. Map SolidWorks XYZ to T0 axes as
 `(-X, Z, Y)` in metres. The desk measures 1.38430 m along the track,
 0.720725 m across and 0.7350125 m high. The loader accepts plain
 `v x y z` and `f i j k` records with positive one-based indices.
@@ -36,7 +36,7 @@ MegaPegasus publishes [the desk poses](../../docs/camera-localization.md#desk-po
 on `/oasis/world/desks`. Hallway corners and feet and the rectified Falcon
 wall edges constrain the initial placement. The girder ends refine X and
 yaw at each gap. The far desk moves 20 mm toward the wall to support the
-back guard. All three tops lie 19.2 mm below J1 in the
+back guard. All three tops lie at T0 height, 9.6 mm below the J1 underside in the
 [rail survey](../../docs/boxcar.md). The two gaps remain open under
 the girder bridges.
 
@@ -62,7 +62,7 @@ bridge calibration determines the actual image registration.
 The live registration supplies the RGB centre and bearing. The head uses
 the [exposure-matched downward angle](../../docs/camera-localization.md#downward-tilt)
 or the registered pitch if the angle is missing, stale or inconsistent.
-The microphone grille and foot stay level in J1 under the hinge. The
+The microphone grille and foot stay level in T0 under the hinge. The
 front panel includes a lit Xbox emblem. Its radius grows from 6.3 mm
 up to 16 mm at room scale to keep the cutout readable.
 
@@ -184,7 +184,7 @@ Hallway draws all ten mapped AprilTags that project into the view, even
 before the first detection of an individual print. The installed survey
 supplies the initial corners. Updates from
 [`/oasis/world/apriltags`](../../docs/camera-localization.md#map-topics)
-and the desk map take effect together at matching J1 revision stamps.
+and the desk map take effect together at matching T0 revision stamps.
 During a turn the renderer projects the calibrated corners directly into
 the virtual camera, including prints outside the Kinect image. It clips
 the pattern against foreground in that view and draws the payload
@@ -221,7 +221,7 @@ the rate at 20 fps. There is no software capture fallback.
 
 Cinder subscribes through the H.265 image transport with VAAPI decoding.
 The CPU renderer receives BGR pixels and uses the
-[TV pose in J1](../../docs/camera-localization.md#swivel-tv) to map them
+[TV pose in T0](../../docs/camera-localization.md#swivel-tv) to map them
 directly into the current view. It reverses the horizontal texture axis
 on the rear face to keep text reading left to right. The panel narrows
 to a line when viewed edge-on. The screen participates in the destination depth
