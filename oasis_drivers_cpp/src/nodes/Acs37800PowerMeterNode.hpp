@@ -12,17 +12,18 @@
 #include "power_meter/I2cDeviceProbe.hpp"
 #include "power_meter/I2cMuxResolver.hpp"
 #include "power_meter/SampleMovingAverage.hpp"
+#include "power_meter/ScanPublisher.hpp"
 
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <oasis_msgs/msg/power_meter.hpp>
 #include <rclcpp/node.hpp>
 #include <rclcpp/publisher.hpp>
-#include <rclcpp/timer.hpp>
 
 namespace OASIS::ROS
 {
@@ -75,6 +76,8 @@ private:
   std::unique_ptr<OASIS::PowerMeter::II2cDeviceProbe> m_probe;
   DeviceFactory m_deviceFactory;
   std::vector<PowerMeterInstance> m_powerMeters;
-  rclcpp::TimerBase::SharedPtr m_measurementTimer;
+  // Join acquisition first and drain the writer before its publishers
+  OASIS::PowerMeter::ScanPublisher m_writer;
+  std::jthread m_acquisition;
 };
 } // namespace OASIS::ROS

@@ -10,6 +10,7 @@
 
 #include "power_meter/LinuxI2cDeviceProbe.hpp"
 #include "power_meter/RaspberryPiI2cConfig.hpp"
+#include "power_meter/ScanSchedule.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <utility>
 
 #include <rclcpp/qos.hpp>
+#include <rclcpp/utilities.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 
 using OASIS::PowerMeter::Sample;
@@ -123,8 +125,30 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
     throw std::invalid_argument("publish_rate_hz is too large to represent as a timer period");
 
   CreatePublishers();
-  m_measurementTimer =
-      create_wall_timer(measurement_period_ns, [this]() { PublishMeasurements(); });
+  // Sharing the container executor can delay even the start of the scan.
+  // The writer remains the only thread that touches DDS publication.
+  m_acquisition = std::jthread(
+      [this, measurement_period_ns](std::stop_token stop)
+      {
+        OASIS::PowerMeter::ScanSchedule::Run(
+            stop, measurement_period_ns,
+            [this]()
+            {
+              if (!rclcpp::ok(get_node_base_interface()->get_context()))
+                return false;
+              try
+              {
+                PublishMeasurements();
+                return true;
+              }
+              catch (const std::exception& error)
+              {
+                // A failed ordered writer cannot safely resume mid-stream
+                RCLCPP_FATAL(get_logger(), "Meter acquisition stopped: %s", error.what());
+                return false;
+              }
+            });
+      });
 }
 
 void Acs37800PowerMeterNode::ReadConfig()
@@ -304,7 +328,11 @@ void Acs37800PowerMeterNode::CreatePublishers()
 
 void Acs37800PowerMeterNode::PublishMeasurements()
 {
-  // One host timestamp identifies all samples acquired by this timer callback
+  using Message = oasis_msgs::msg::PowerMeter;
+  std::vector<std::pair<Message, Message>> scan;
+  scan.reserve(m_powerMeters.size());
+  // Read both feeders before any DDS call. Preserve the actual scan start
+  // even when publication of the previous scan is still in progress.
   const rclcpp::Time timestamp = now();
   for (PowerMeterInstance& meter : m_powerMeters)
   {
@@ -388,29 +416,36 @@ void Acs37800PowerMeterNode::PublishMeasurements()
     message.power_variance = sample.power_variance;
     message.overcurrent = sample.overcurrent;
     message.status = ToMessageStatus(sample.status);
-    meter.publisher->publish(message);
-
-    // Retain the timer stamp and status. Never retry a device read or feed
-    // diagnostic delivery errors into the success window
-    try
+    auto& raw = scan.emplace_back(message, message).second;
+    if (sample.status == OASIS::PowerMeter::Status::Ok)
     {
-      if (meter.unfiltered->get_subscription_count() > 0)
-      {
-        if (sample.status == OASIS::PowerMeter::Status::Ok)
-        {
-          message.voltage = raw_sample.voltage;
-          message.current = raw_sample.current;
-          message.power = raw_sample.power;
-          message.overcurrent = raw_sample.overcurrent;
-        }
-        meter.unfiltered->publish(message);
-      }
-    }
-    catch (const std::exception& error)
-    {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Unfiltered meter: %s", error.what());
+      raw.voltage = raw_sample.voltage;
+      raw.current = raw_sample.current;
+      raw.power = raw_sample.power;
+      raw.overcurrent = raw_sample.overcurrent;
     }
   }
+
+  // Publish the safety channels first. Raw copies use the same status
+  // and stamp without graph queries, further bus reads or filter updates.
+  m_writer.Submit(
+      [this, scan = std::move(scan)]()
+      {
+        for (std::size_t i = 0; i < scan.size(); ++i)
+          m_powerMeters[i].publisher->publish(scan[i].first);
+        for (std::size_t i = 0; i < scan.size(); ++i)
+        {
+          try
+          {
+            m_powerMeters[i].unfiltered->publish(scan[i].second);
+          }
+          catch (const std::exception& error)
+          {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Unfiltered meter: %s",
+                                 error.what());
+          }
+        }
+      });
 }
 
 RCLCPP_COMPONENTS_REGISTER_NODE(OASIS::ROS::Acs37800PowerMeterNode)
