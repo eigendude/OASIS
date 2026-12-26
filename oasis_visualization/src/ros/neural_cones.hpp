@@ -29,8 +29,11 @@ inline void Append(NeuralBatch& batch, const Fix& fix, float score)
 
 // Reject a broken batch atomically. Only a genuine empty exposure should
 // count as negative evidence against all of this camera's existing tracks.
-inline bool Ingest(
-    Map& map, const NeuralModel& net, const NeuralBatch& b, const std::string& camera, int64_t now)
+inline bool Decode(std::vector<Observation>& views,
+                   const NeuralModel& net,
+                   const NeuralBatch& b,
+                   const std::string& camera,
+                   int64_t now)
 {
   if (b.model_id != net.Id() || b.header.frame_id != TRAIN::BASE_FRAME || b.header.stamp.sec < 0 ||
       b.header.stamp.nanosec >= 1000000000 || b.cones.size() > 48)
@@ -39,7 +42,6 @@ inline bool Ingest(
   // As for the HUD map, admit exposures at most half a second old
   if (ns <= 0 || ns > now || now - ns > 500000000)
     return false;
-  std::vector<Observation> views;
   for (const auto& cone : b.cones)
   {
     if (cone.fix.observations.size() != 1 || cone.fix.height_m != HEIGHT || !cone.fix.tabletop ||
@@ -56,7 +58,16 @@ inline bool Ingest(
       return false;
     views.push_back(*v);
   }
-  map.Update(camera, ns, std::move(views));
+  return true;
+}
+
+inline bool Ingest(
+    Map& map, const NeuralModel& net, const NeuralBatch& b, const std::string& camera, int64_t now)
+{
+  std::vector<Observation> views;
+  if (!Decode(views, net, b, camera, now))
+    return false;
+  map.Update(camera, rclcpp::Time(b.header.stamp).nanoseconds(), std::move(views));
   return true;
 }
 } // namespace OASIS::CONES
