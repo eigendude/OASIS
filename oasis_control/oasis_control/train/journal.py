@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterator
 from queue import Full
 from queue import Queue
 from threading import Thread
@@ -16,10 +17,19 @@ from oasis_control.train.experiment import LEASE
 from oasis_control.train.failures import Cleanup
 
 
+# Session 1798151574338520855 produced about 150 KiB/s. Bound queued
+# ASCII to 8 MiB (about 54 s at that rate) and cap small records separately.
+DRIVE_BYTES: int = 8 * 1024 * 1024
+DRIVE_ROWS: int = 2048
+
+
 class Journal:
     """Hand off immutable owner batches. Only the worker writes or closes."""
 
-    def __init__(self, stream: TextIO, capacity: int = 256) -> None:
+    def __init__(
+        self, stream: TextIO, capacity: int = 256, *, drive: bool = False
+    ) -> None:
+        self.drive: bool = drive
         if capacity < 1:
             raise ValueError("Invalid journal capacity")
         self.stream: TextIO = stream
@@ -31,24 +41,58 @@ class Journal:
         self.offered: int = 0
         self.progress: float = time.monotonic_ns() / 1e9
         self.error: BaseException | None = None
+        self.encoded: Queue[str | None] | None = None
+        self.encoder: Thread | None = None
+        if drive:
+            # Reserve one entry for shutdown even at the backlog limit
+            self.encoded = Queue(DRIVE_ROWS + 1)
+            self.encoder = Thread(target=self.encode, daemon=True)
+            self.encoder.start()
         self.worker: Thread = Thread(target=self.consume, daemon=True)
         self.worker.start()
+
+    def lines(self) -> Iterator[str]:
+        while (row := self.pending.get()) is not None:
+            # ASCII JSON plus a single LF on Station
+            yield json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n"
+            if self.closing and self.pending.empty():
+                break
+
+    def encode(self) -> None:
+        """Keep draining drive receipts even while the file write is blocked."""
+        assert self.encoded is not None
+        total: int = 0
+        try:
+            for line in self.lines():
+                if self.error is not None:
+                    break
+                total += len(line)
+                # One producer. Only a completed write returns byte credit.
+                if (
+                    total - self.bytes_written > DRIVE_BYTES
+                    or self.encoded.qsize() >= DRIVE_ROWS
+                ):
+                    raise BufferError("Drive journal storage backlog full")
+                self.encoded.put_nowait(line)
+        except BaseException as exc:
+            self.error = exc
+        finally:
+            self.encoded.put_nowait(None)
 
     def consume(self) -> None:
         try:
             try:
-                while (row := self.pending.get()) is not None:
-                    # ASCII JSON plus a single LF on Station
-                    line: str = (
-                        json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n"
-                    )
+                source: Iterator[str] = (
+                    self.lines()
+                    if self.encoded is None
+                    else iter(self.encoded.get, None)
+                )
+                for line in source:
                     if self.stream.write(line) != len(line):
                         raise OSError("Incomplete owner record")
                     self.bytes_written += len(line)
                     self.written += 1
                     self.progress = time.monotonic_ns() / 1e9
-                    if self.closing and self.pending.empty():
-                        break
             finally:
                 cleanup: Cleanup = Cleanup()
                 with cleanup.attempt("owner file close"):
@@ -60,8 +104,11 @@ class Journal:
     def check(self) -> None:
         if self.error is not None:
             raise RuntimeError(f"Owner journal: {self.error!r}") from self.error
+        # Drive feedback uses the source clocks, independently of file I/O.
+        # A slow writer can consume the bounded queue, never delay a renewal.
         if (
-            self.offered > self.written
+            not self.drive
+            and self.offered > self.written
             and time.monotonic_ns() / 1e9 - self.progress >= LEASE
         ):
             raise TimeoutError("Owner journal stalled")
@@ -77,7 +124,7 @@ class Journal:
 
     def close(self) -> None:
         try:
-            if self.worker.is_alive():
+            if (self.encoder or self.worker).is_alive():
                 self.pending.put(None, timeout=LEASE)
         except Full as exc:
             self.closing = True

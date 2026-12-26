@@ -17,6 +17,8 @@ import pytest
 from oasis_control.cli import train
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train import journal as storage
+from oasis_control.train.experiment import Evidence
 from oasis_control.train.journal import Journal
 
 
@@ -44,6 +46,67 @@ def test_backpressure() -> None:
         unblock.set()
         journal.close()
     assert journal.written == 2
+
+
+def test_slow_drive_log_does_not_define_meter_freshness() -> None:
+    entered: Event = Event()
+    unblock: Event = Event()
+
+    class Slow(io.StringIO):
+        def write(self, text: str, /) -> int:
+            entered.set()
+            unblock.wait(2)
+            return super().write(text)
+
+    lines: list[str] = []
+
+    class Store(Slow):
+        def write(self, text: str, /) -> int:
+            lines.append(text)
+            return super().write(text)
+
+    journal: Journal = Journal(Store(), drive=True)
+    try:
+        journal.offer({"seq": 0})
+        assert entered.wait(1)
+        journal.progress -= 1
+        journal.check()
+        # Thirty seconds of nominal 20 Hz receipts while disk is blocked.
+        # Yield to the encoder every 100 receipts, never to the file.
+        assert journal.encoded is not None
+        for seq in range(1, 601):
+            journal.offer({"seq": seq, "data": "a" * 8000})
+            if seq % 100 == 0:
+                deadline: float = time.monotonic() + 1
+                while journal.encoded.qsize() < seq and time.monotonic() < deadline:
+                    time.sleep(0.001)
+                assert journal.encoded.qsize() == seq
+        assert journal.written == 0
+        # Same gap as session 1798148358349947483, before either output file
+        # or console delivery can influence the timing test
+        evidence: Evidence = Evidence({})
+        for kind in ("filtered", "raw"):
+            evidence.last[kind] = 1798148382800164584
+            stamp: int = 1798148382856956472
+            row: Row = {"kind": kind, "quality": "startup", "ns": stamp}
+            with pytest.raises(ValueError, match=f"{kind} gap 56791888 ns"):
+                evidence.check([row], stamp)
+    finally:
+        unblock.set()
+        journal.close()
+    assert journal.written == 601
+    assert [json.loads(line)["seq"] for line in lines] == list(range(601))
+    assert journal.bytes_written == sum(map(len, lines))
+
+
+@pytest.mark.parametrize("limit", ["DRIVE_BYTES", "DRIVE_ROWS"])
+def test_drive_storage_limit(limit: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(storage, limit, 0)
+    log: Journal = Journal(io.StringIO(), drive=True)
+    log.offer({"seq": 0})
+    with pytest.raises(RuntimeError, match="storage backlog full"):
+        log.close()
+    assert not log.written
 
 
 def test_write_error() -> None:

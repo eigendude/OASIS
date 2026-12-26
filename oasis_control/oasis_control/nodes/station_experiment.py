@@ -217,7 +217,10 @@ class Experiment:
         self.overflow = False
         self.offset = time.time() - now
         self.until = now + msg.get("seconds", 0)
-        self.trace = Journal((path / "owner.jsonl").open("x"))
+        self.trace = Journal(
+            (path / "owner.jsonl").open("x"),
+            drive=self.resident and self.ordinary and "drive" in msg,
+        )
         self.trace.offer(
             {
                 "request": msg,
@@ -580,6 +583,8 @@ class Experiment:
                                 cruise.record_lap(self.result, msg["lap"])
                             else:
                                 self.result["laps"] = [*self.result["laps"], msg["lap"]]
+                elif state.get("recording_ready") is False:
+                    raise ValueError("Recording relay unavailable")
                 elif not 0 <= now - self.reader < LEASE:
                     raise ValueError(f"Recorder age {now - self.reader} s")
                 if now - start >= DISPATCH:
@@ -837,9 +842,17 @@ class Experiment:
         self.overflow |= bool(full or batch["overflow"])
         self.seq += 1
         try:
-            self.trace.offer(receipt)
+            if not self.result.get("journal_error"):
+                self.trace.offer(receipt)
         except BaseException as exc:
             self.result.update(journal_error=repr(exc))
+            if self.result.get("drive") and isinstance(
+                exc, (BufferError, RuntimeError)
+            ):
+                # A failed file cannot certify closure. Withdraw now but keep
+                # polling the Uno through the normal independent zero check.
+                self.end("journal failure", True)
+                return reply
             cleanup: Cleanup = Cleanup()
             with cleanup.attempt("protect"):
                 self.end("journal failure", True)
