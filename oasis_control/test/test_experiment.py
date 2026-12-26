@@ -26,6 +26,7 @@ from oasis_control.measurement.support import Row
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
 from oasis_control.nodes.station_experiment import Experiment
 from oasis_control.train.experiment import Evidence
+from oasis_control.train.experiment import Sequence
 from oasis_control.train.experiment import check_branch
 from oasis_control.train.experiment import duty
 from oasis_control.train.experiment import preview
@@ -536,3 +537,51 @@ def test_separate_capture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     folder.chmod(0o755)
     with pytest.raises(PermissionError):
         capture_directory(tmp_path)
+
+
+@pytest.mark.parametrize("lead", [1, 2])
+def test_ordered_meter_handoff(lead: int) -> None:
+    # A reader can drain more than one scan before its sibling is polled
+    a: int = 1798148382800164584
+    b: int = a + 33333333
+    follow: int = 3 - lead
+    e: Evidence = Evidence(STOPS)
+    e.check([batch(a)[lead], batch(b)[lead]], a + 56791888)
+    assert "pair" not in e.last
+    e.check([batch(a)[follow], batch(b)[follow]], a + 56791888)
+    assert e.last["pair"] == b and not e.unmatched
+    e = Evidence(STOPS)
+    e.check([batch(a)[lead], batch(b)[lead]], b)
+    with pytest.raises(ValueError, match="Missing matching meter report"):
+        e.check([batch(b)[follow]], b)
+    assert "pair" not in e.last
+
+
+@pytest.mark.parametrize("delay", [0, 100000000, 249999999])
+def test_delivery_cannot_extend_source_lease(delay: int) -> None:
+    e: Evidence = Evidence(STOPS)
+    start: int = 1000000000
+    stamp: int = start
+    for interval in (0, 55000000, 12000000, 54000000, 13000000):
+        stamp += interval
+        e.check(batch(stamp), stamp + delay)
+        e.fresh(stamp + delay)
+        assert e.last["pair"] == stamp
+    with pytest.raises(ValueError, match="expired"):
+        e.fresh(stamp + 250000000)
+
+
+@pytest.mark.parametrize("index, gap", [(0, 65001000), (1, 56791888), (2, 66666666)])
+def test_actual_missing_scan(index: int, gap: int) -> None:
+    e: Evidence = Evidence(STOPS)
+    start: int = 1000000000
+    e.check(batch(start), start)
+    with pytest.raises(ValueError, match=f"gap {gap} ns"):
+        e.check([batch(start + gap)[index]], start + gap)
+
+
+def test_renewal_received_after_worker_deadline() -> None:
+    seq: Sequence = Sequence({"request": {}}, 1.0, issued=1.0, previous=1.04)
+    with pytest.raises(ValueError, match="Stale client renewal"):
+        seq.renew(1.24, 1.25)
+    assert seq.issued == 1.0

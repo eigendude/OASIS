@@ -259,3 +259,45 @@ def test_missing_origin_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     )
     with pytest.raises(RuntimeError, match="camera_age=0.125, rear_m=None"):
         train.prepare(tmp_path, "lap")
+
+
+def test_diagnostic_disk_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        storage.os, "fstatvfs", lambda fd: SimpleNamespace(f_bavail=1, f_frsize=4096)
+    )
+    path: Path = tmp_path / "owner.jsonl"
+    writer: Journal = Journal(path, drive=True)
+    writer.offer({"seq": 0})
+    writer.worker.join(1)
+    assert isinstance(writer.error, OSError) and not writer.written
+    owner: Experiment = object.__new__(Experiment)
+    owner.trace = writer
+    owner.result = {"drive": {"pwm": 106}, "diagnostic_loss": 0}
+    owner.offer({"seq": 1})
+    assert owner.result["diagnostic_loss"] == 1
+    assert "reserve" in owner.result["diagnostic_error"]
+    with pytest.raises(RuntimeError, match="disk reserve"):
+        writer.close()
+    assert path.read_bytes() == b""
+
+
+def test_worker_exit_precedes_next_command() -> None:
+    from oasis_control.nodes.station_service import StationService
+
+    service: Any = Mock()
+    service.worker.is_alive.return_value = False
+    service.observer.is_alive.return_value = True
+    service.commands.recvmsg.side_effect = BlockingIOError
+    service.mirror = None
+    service.receipts = []
+    owner: Any = service.experiment
+    owner.trace = owner.resident = True
+    owner.handoff = False
+    StationService.update(service)
+    owner.end.assert_called_once_with("Resident worker exited", True)
+    assert owner.method_calls[0][0] == "end"
+    assert owner.tick.call_args.args[0] == {}

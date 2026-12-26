@@ -287,6 +287,11 @@ class Evidence:
                     (v[i], v[i + 2], v[i + 4], True),
                     self.stops,
                 )
+            # One reader may drain ahead of the other. Once this ordered
+            # stream passes an unmatched opposite stamp it can no longer
+            # complete that scan. A later pair cannot hide the loss.
+            if any(other != k and stamp < t for stamp, other in self.unmatched.items()):
+                raise ValueError(f"Missing matching meter report before {k} {t}")
             self.rms[k] = (v[0], v[1])
             if t in self.unmatched:
                 if self.unmatched.pop(t) == k:
@@ -416,9 +421,9 @@ class Sequence:
         if (
             not self.issued < sent <= now
             or now >= sent + self.renewal_window(event)
-            or (self.issued and sent >= self.issued + LEASE)
-            # A delayed command must never revive an expired worker lease
-            or (now >= sent + DISPATCH and now >= self.issued + LEASE)
+            # A fresh send cannot revive the previous worker lease if
+            # intake itself crossed that deadline
+            or (self.issued and now >= self.issued + LEASE)
         ):
             raise ValueError("Stale client renewal")
         self.issued = sent
