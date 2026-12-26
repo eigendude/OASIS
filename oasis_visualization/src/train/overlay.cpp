@@ -349,13 +349,13 @@ void Overlay::SetHallwayTags(const LOCALIZATION::TagPoses& poses)
 void Overlay::DrawStation(cv::Mat& image,
                           const cv::Affine3d& fromT0,
                           const cv::Affine3d& boardInT0,
+                          const Lens& lens,
                           const Query::Response* reply,
                           const std::vector<cv::Point2f>& corners,
                           std::span<const cv::Affine3d> desks)
 {
   if (image.cols != 640 || image.rows != 480)
     return;
-  const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
   DrawStationBoard(image, fromT0 * boardInT0, lens, corners);
   DrawTrack(image, fromT0, lens, reply, desks);
   CONES::Plan(image, m_scene, m_cones);
@@ -377,7 +377,7 @@ void Overlay::DrawTrack(cv::Mat& image,
   if (reply && reply->boxcar_valid)
     Mesh(image, fromT0 * Transform(reply->boxcar), lens, {}, capture);
   if (paint)
-    m_raw.Draw(cameras, image, *paint, fromT0, lens);
+    cameras.DrawLive(image, {}, *paint, fromT0, lens);
   CONES::Draw(image, fromT0, lens, m_cones);
 }
 

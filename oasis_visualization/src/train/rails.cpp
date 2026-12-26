@@ -500,7 +500,7 @@ void DrawStationBoard(cv::Mat& image,
                       const std::vector<cv::Point2f>& corners)
 {
   // Origin at the grid center, +Y up. Project every vertex through the
-  // raw lens so the board stays fixed when the boxcar hides lower rows.
+  // display lens so the board stays fixed when the boxcar hides lower rows.
   std::array<cv::Point, (rows + 1) * (cols + 1)> grid;
   for (int y = 0; y <= rows; ++y)
     for (int x = 0; x <= cols; ++x)

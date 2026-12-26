@@ -406,7 +406,17 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   using namespace OASIS::LOCALIZATION;
   using namespace OASIS::TRAIN;
   using Grid = oasis_msgs::msg::CheckerboardDetection;
+  using Info = sensor_msgs::msg::CameraInfo;
+  auto native = m_camera->create_publisher<Info>("camera_info", 1);
+  auto full = m_camera->create_publisher<Info>("image_rect_full/camera_info", 1);
   const Scene survey(SurveyPath());
+  // Deliberately separate native and display pixels by more than a stroke
+  const cv::Matx33d fullK(390, 0, 310, 0, 395, 202, 0, 0, 1);
+  auto display = [&](const cv::Vec3d& camera)
+  {
+    const auto p = fullK * camera;
+    return cv::Point(cvRound(p[0] / p[2]), cvRound(p[1] / p[2]));
+  };
   auto project = [&](const cv::Affine3d& pose, double x, double y)
   {
     const std::vector<cv::Point3d> xyz{{x, y, 0.}};
@@ -441,7 +451,8 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   ASSERT_TRUE(SpinUntil(
       [&]
       {
-        return grids->get_subscription_count() == 2 && boards->get_subscription_count() == 2 &&
+        return native->get_subscription_count() && full->get_subscription_count() &&
+               grids->get_subscription_count() == 2 && boards->get_subscription_count() == 2 &&
                origins->get_subscription_count() && m_images->get_subscription_count() == 2 &&
                extra->get_subscription_count() && rawPoses->get_publisher_count();
       }));
@@ -463,6 +474,18 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
     image->height = 480;
     image->step = 1920;
     image->data.assign(image->height * image->step, 23);
+    Info info;
+    info.header = image->header;
+    info.width = image->width;
+    info.height = image->height;
+    info.distortion_model = "plumb_bob";
+    info.r = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    std::copy_n(survey.stationK.val, 9, info.k.begin());
+    info.d.assign(survey.stationD.begin<double>(), survey.stationD.end<double>());
+    native->publish(info);
+    std::copy_n(fullK.val, 9, info.k.begin());
+    info.d.assign(5, 0.);
+    full->publish(info);
     Grid grid;
     grid.header = image->header;
     grid.header.stamp.nanosec += offset;
@@ -496,11 +519,17 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
       cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * survey.stationFromBoard;
   auto changed = [&](const cv::Affine3d& camera)
   {
-    const cv::Point p = project(camera, -.1125, .0875);
+    const cv::Point p = display(camera * cv::Vec3d(-.1125, .0875, 0.));
     return m_rendered->data.at(p.y * m_rendered->step + 3 * p.x) > 160;
   };
   ASSERT_NO_FATAL_FAILURE(frame(100, survey.stationFromBoard, 0));
   EXPECT_TRUE(changed(survey.stationFromBoard));
+  // First detected corner has a red ring in the rectified inset
+  const cv::Point mark = display(survey.stationFromBoard * cv::Vec3d(-.0875, .0625, 0.));
+  const auto index = (mark.y - 9) * m_rendered->step + 3 * mark.x;
+  EXPECT_EQ(m_rendered->data.at(index + 2), 255);
+  EXPECT_EQ(m_rendered->data.front(), 0);
+  EXPECT_EQ(m_rendered->data.back(), 0);
   const auto first = m_rendered;
   ASSERT_TRUE(SpinUntil([&] { return raw && raw->header.stamp == first->header.stamp; }));
   const auto original = raw->pose.pose;
@@ -518,7 +547,8 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   // Neither the last fit nor a pose one nanosecond ahead may be drawn
   ASSERT_NO_FATAL_FAILURE(frame(301, shifted, 1));
   EXPECT_TRUE(std::all_of(m_rendered->data.begin(), m_rendered->data.end(),
-                          [](auto pixel) { return pixel == 23; }));
+                          [](auto pixel) { return pixel == 23 || pixel == 0; }));
+  EXPECT_EQ(m_rendered->data.at(index + 2), 23);
 }
 
 class DeskRendererTest : public ImageAnnotatorTest
@@ -534,6 +564,7 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
   using Query = oasis_msgs::srv::SceneAt;
   auto tags = m_camera->create_publisher<Tags>("apriltags", 1);
   auto info = m_camera->create_publisher<Info>("camera_info", 1);
+  auto full = m_camera->create_publisher<Info>("image_rect_full/camera_info", 1);
   auto pose = m_camera->create_publisher<Camera>("desk_pose", 1);
   auto cars = m_camera->create_publisher<Camera>("desk_car", 5);
   bool valid = false, late = false, wrongStamp = false;
@@ -558,10 +589,12 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
       [&]
       {
         return m_images->get_subscription_count() && tags->get_subscription_count() &&
-               info->get_subscription_count() && pose->get_subscription_count() &&
-               cars->get_subscription_count();
+               info->get_subscription_count() && full->get_subscription_count() &&
+               pose->get_subscription_count() && cars->get_subscription_count();
       }));
 
+  bool distorted = false;
+  int fullOffset = 0;
   auto render = [&](unsigned ms, bool print, int offset, bool calibrated)
   {
     auto image = MakeFrame(ms);
@@ -592,7 +625,15 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
     k.d.resize(5);
     if (calibrated)
       k.k = {1360, 0, 960, 0, 1360, 540, 0, 0, 1};
+    k.r = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    if (distorted)
+      k.d[0] = -.1;
     info->publish(k);
+    k.d[0] = 0.;
+    if (distorted)
+      k.k[0] = k.k[4] = 1000;
+    k.header.stamp.nanosec += fullOffset;
+    full->publish(k);
     Camera camera;
     camera.header = header;
     camera.header.frame_id = "T0";
@@ -665,6 +706,31 @@ TEST_F(DeskRendererTest, DrawsMeasuredTagsAndRegistersRailsAndCarOnlyAtExposure)
   send(750);
   ASSERT_NO_FATAL_FAILURE(render(750, false, 0, true));
   EXPECT_EQ(m_rendered->data, rails->data);
+
+  // An exact print and a normalized body joint stay visible without a
+  // camera solution. The old native positions fall in the black border.
+  distorted = true;
+  late = false;
+  Pose(800, "desk_camera_optical_frame");
+  ASSERT_NO_FATAL_FAILURE(render(800, true, 1, true));
+  auto pixel = [&](int x, int y)
+  {
+    const auto index = m_rendered->step * y + 3 * x;
+    return cv::Vec3b(m_rendered->data.data() + index);
+  };
+  EXPECT_EQ(pixel(140, 140), cv::Vec3b());
+  EXPECT_EQ(pixel(1919, 1079), cv::Vec3b());
+  EXPECT_EQ(pixel(480, 540), cv::Vec3b::all(23));
+  EXPECT_EQ(pixel(602, 540), cv::Vec3b(0, 138, 255));
+  EXPECT_NE(pixel(330, 232), cv::Vec3b::all(23));
+  // A one-nanosecond mismatch suppresses all ink, even with a cached map
+  fullOffset = 1;
+  ASSERT_NO_FATAL_FAILURE(render(850, true, 0, true));
+  EXPECT_EQ(changed(), 0);
+  fullOffset = 0;
+  distorted = false;
+  ASSERT_NO_FATAL_FAILURE(render(999, false, 1, true));
+  EXPECT_EQ(changed(), 0);
 }
 
 TEST_F(ImageAnnotatorTest, DrawsAlignedTagsAndPoseAndClearsHistory)

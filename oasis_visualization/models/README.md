@@ -55,9 +55,10 @@ car and pose strokes are drawn over the result.
 Each registered view draws the other visible cameras. A virtual Hallway
 eye can also see its own Kinect. The [camera layer](../src/train/camera_layer.cpp)
 projects all opaque bodies into the destination depth buffer before
-tinting the visible parts of each guide. Station and Desk use the raw
-image mapping. Offscreen objects are culled and foreground surfaces
-retain their depth and identity. Models use metres.
+tinting the visible parts of each guide. Station and Desk draw on the
+[full rectified grid](../../docs/boxcar.md#rectified-train-views). The
+guides still describe the physical lenses. Offscreen objects are culled
+and foreground surfaces retain their depth and identity. Models use metres.
 
 Every view clips the viewing volumes to the room side of
 [W0 and W1](../../docs/room.md). The measured room has T0 Y ≥ 0 and

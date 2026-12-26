@@ -31,7 +31,7 @@ inline constexpr std::chrono::milliseconds FALCON_TAG_AGE{750};
 
 // Display only. Validate the rails and car against this exposure's
 // whole prints. Never retain a car or feed a held camera to the tracker.
-// Supply native pixel centres in scene order and the independently
+// Supply rectified pixel centres in scene order and the independently
 // solved optical-from-T0 transform if present. A null corners pointer
 // means no packet. An empty set means the detector found no support.
 class DeskProjection
@@ -81,6 +81,7 @@ public:
   void DrawStation(cv::Mat& pixels,
                    const cv::Affine3d& fromT0,
                    const cv::Affine3d& boardInT0,
+                   const Lens& lens,
                    const Query::Response* scene,
                    const std::vector<cv::Point2f>& corners,
                    std::span<const cv::Affine3d> desks = {});
@@ -146,7 +147,6 @@ private:
   std::optional<FisheyeLens> m_falconLens;
   Lens m_deskLens{};
   std::optional<cv::Affine3d> m_deskOptical;
-  RawCameraLayer m_raw;
   std::string m_assetWarnings;
   std::shared_ptr<HallwayOrbit> m_orbit;
   HallwayTags m_hallwayTags{};

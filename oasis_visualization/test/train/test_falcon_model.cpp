@@ -580,9 +580,9 @@ TEST(FalconModel, OnboardSkipsHullAndStationClipsOutOfViewHull)
   EXPECT_EQ(cv::norm(draw(true), draw(false), cv::NORM_INF), 0);
   EXPECT_FALSE(onboard.Orbiting());
   cv::Mat a = cv::Mat::zeros(480, 640, CV_8UC3), b = a.clone();
-  station.DrawStation(a, scene.station.inv(), scene.board, &reply, {});
+  station.DrawStation(a, scene.station.inv(), scene.board, Lens{scene.stationK}, &reply, {});
   reply.falcon_valid = false;
-  station.DrawStation(b, scene.station.inv(), scene.board, &reply, {});
+  station.DrawStation(b, scene.station.inv(), scene.board, Lens{scene.stationK}, &reply, {});
   EXPECT_EQ(cv::norm(a, b, cv::NORM_INF), 0);
 }
 } // namespace
