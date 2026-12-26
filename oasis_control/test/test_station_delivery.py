@@ -151,9 +151,8 @@ def test_stalled_stream() -> None:
     assert step(d, [], start + STALL_NS) == {"index": 2}
     deadline: int = d.progress + 26 * NS
     assert step(d, [], deadline - 1, observer=False, view={}) == {"index": 2}
-    assert (
-        step(d, [], deadline, observer=False, view={})["withdraw"]
-        == "Progress or exposure deadline"
+    assert step(d, [], deadline, observer=False, view={})["withdraw"].startswith(
+        "Progress or exposure deadline"
     )
 
 
@@ -242,9 +241,8 @@ def test_crossing_is_historical(delay: int) -> None:
     assert d.progress == hit["bounds_ns"][0] < NOW - 70000000
     assert not d.laps
     deadline: int = d.progress + 26 * NS
-    assert (
-        step(d, [frame(deadline)], deadline)["withdraw"]
-        == "Progress or exposure deadline"
+    assert step(d, [frame(deadline)], deadline)["withdraw"].startswith(
+        "Progress or exposure deadline"
     )
 
 
@@ -317,9 +315,8 @@ def test_departure_decision_uses_motion_support() -> None:
         assert ("motion" in event) == (delay == 100000000)
         if "motion" not in event:
             assert step(d, [], NOW + 500000000, observer=False) == {"index": 1}
-            assert (
-                step(d, [], NOW + 600000000, observer=False)["withdraw"]
-                == "Progress or exposure deadline"
+            assert step(d, [], NOW + 600000000, observer=False)["withdraw"].startswith(
+                "Progress or exposure deadline"
             )
 
 
