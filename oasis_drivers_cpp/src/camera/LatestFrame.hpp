@@ -20,13 +20,14 @@ template<class T>
 class LatestFrame
 {
 public:
-  bool Put(std::shared_ptr<const T> frame)
+  bool Put(std::shared_ptr<const T> frame) { return static_cast<bool>(Exchange(std::move(frame))); }
+  // Destroy displaced samples outside the lock and retain their identity
+  std::shared_ptr<const T> Exchange(std::shared_ptr<const T> frame)
   {
     std::lock_guard lock(m_mutex);
     if (m_closed)
-      return false;
-    bool replaced = static_cast<bool>(m_pending);
-    m_pending = std::move(frame);
+      return {};
+    auto replaced = std::exchange(m_pending, std::move(frame));
     m_ready.notify_one();
     return replaced;
   }

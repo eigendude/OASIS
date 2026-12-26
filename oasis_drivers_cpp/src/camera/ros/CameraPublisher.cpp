@@ -86,27 +86,53 @@ CameraPublisher::CameraPublisher(rclcpp::Node& node,
       node.declare_parameter<int>("image_raw.compressed.jpeg_quality", 80, startup);
   if (quality < 1 || quality > 100)
     throw std::invalid_argument("image_raw.compressed.jpeg_quality must be 1..100");
+#ifdef __APPLE__
+  m_bitRate = node.declare_parameter<int>("native_hevc_bit_rate", 0, startup);
+  if (m_bitRate > 0)
+  {
+    const auto plugins = node.get_parameter("image_raw.enable_pub_plugins").as_string_array();
+    if (std::find(plugins.begin(), plugins.end(), "image_transport/h265") != plugins.end())
+      throw std::invalid_argument("Choose a single HEVC camera publisher");
+    m_hevc = node.create_publisher<Packet>("image_raw/h265", qos);
+  }
+#endif
   m_bgr = image_transport::Publisher(node, "image_raw", std::move(loader), qos);
 }
 
-void CameraPublisher::Publish(const Camera::Frame& frame)
+void CameraPublisher::Publish(std::shared_ptr<const Camera::Frame> frame,
+                              Camera::PublicationTiming* timing)
 {
   const bool native = m_nv12->get_subscription_count() > 0;
   const bool meta = m_metadata->get_subscription_count() > 0;
   const bool info = m_info->get_subscription_count() > 0;
   // image_transport sums the raw and every enabled transport's subscriptions
-  bool compatible = m_bgr.getNumSubscribers() > 0;
+  const bool transport = m_bgr.getNumSubscribers() > 0;
+  bool compatible = transport;
+#ifdef __APPLE__
+  const auto readers =
+      m_hevc ? m_hevc->get_subscription_count() + m_hevc->get_intra_process_subscription_count()
+             : 0;
+  if (timing)
+    timing->readers = readers;
+  const bool encode = readers > 0;
+  compatible |= encode;
+#endif
   if (!(native || meta || info || compatible))
+  {
+    frame.reset();
+    if (timing)
+      timing->released = Camera::Tick();
     return;
+  }
 
   std_msgs::msg::Header header;
   header.frame_id = m_frameId;
-  header.stamp = rclcpp::Time(frame.stamp);
+  header.stamp = rclcpp::Time(frame->stamp);
   Camera::Color color{};
   Camera::Interpretation interpretation;
   if (meta || compatible)
   {
-    color = frame.GetColor();
+    color = frame->GetColor();
     interpretation = Camera::Interpret(color, m_override);
     if (compatible && interpretation.matrix.empty())
     {
@@ -127,12 +153,24 @@ void CameraPublisher::Publish(const Camera::Frame& frame)
     message.step = step;
     message.data.resize(size);
   };
+  if (timing)
+    timing->pixels = Camera::Tick();
   if (native)
     prepare(nv12, "nv12", m_config.width, Camera::PackedSize(m_config.width, m_config.height));
-  if (compatible)
+  if (compatible && transport)
     prepare(bgr, "bgr8", 3 * m_config.width, Camera::BgrSize(m_config.width, m_config.height));
+  if (compatible && !transport)
+    m_scratch.resize(Camera::BgrSize(m_config.width, m_config.height));
+  auto pixels = compatible && !transport ? std::span<uint8_t>(m_scratch)
+                                         : std::span<uint8_t>(bgr.data.data(), bgr.data.size());
   if (native || compatible)
-    frame.Write(nv12.data, bgr.data, m_converter, interpretation);
+    frame->Write(nv12.data, pixels, m_converter, interpretation);
+  if (timing)
+    timing->converted = Camera::Tick();
+  const auto stamp = frame->stamp;
+  frame.reset();
+  if (timing)
+    timing->released = Camera::Tick();
   if (native)
   {
     m_nv12->publish(nv12);
@@ -151,7 +189,11 @@ void CameraPublisher::Publish(const Camera::Frame& frame)
     message.chroma_bottom = color.chromaBottom;
     message.conversion_matrix = interpretation.matrix;
     message.conversion_matrix_source = interpretation.source;
+    if (timing)
+      timing->meta = Camera::Tick();
     m_metadata->publish(message);
+    if (timing)
+      timing->metadataEnd = Camera::Tick();
     ++metadataCount;
   }
   if (info)
@@ -176,16 +218,60 @@ void CameraPublisher::Publish(const Camera::Frame& frame)
       message.height = m_config.height;
     }
     message.header = header;
+    if (timing)
+      timing->info = Camera::Tick();
     m_info->publish(message);
+    if (timing)
+      timing->infoEnd = Camera::Tick();
     ++infoCount;
   }
   if (compatible)
   {
     ++conversions;
-    m_bgr.publish(std::make_unique<Image>(std::move(bgr)));
-    ++bgrCount;
+#ifdef __APPLE__
+    if (encode)
+    {
+      try
+      {
+        if (!m_encoder)
+          m_encoder = std::make_unique<Camera::Hevc>(m_config.width, m_config.height, m_bitRate);
+        auto packet = std::make_unique<Packet>();
+        packet->header = header;
+        packet->width = m_config.width;
+        packet->height = m_config.height;
+        packet->encoding = "hevc;yuv420p;bgr8;bgr8";
+        packet->flags = 1; // AV_PKT_FLAG_KEY
+        packet->pts = m_pts++;
+        if (timing)
+        {
+          timing->pts = packet->pts;
+          timing->encode = Camera::Tick();
+        }
+        packet->data = m_encoder->Encode(pixels, packet->pts, timing);
+        if (timing)
+        {
+          timing->bytes = packet->data.size();
+          timing->packet = Camera::Tick();
+        }
+        m_hevc->publish(std::move(packet));
+        if (timing)
+          timing->packetEnd = Camera::Tick();
+      }
+      catch (const std::exception& error)
+      {
+        m_encoder.reset();
+        RCLCPP_ERROR_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000,
+                              "HEVC publication failed: %s", error.what());
+      }
+    }
+#endif
+    if (transport)
+    {
+      m_bgr.publish(std::make_unique<Image>(std::move(bgr)));
+      ++bgrCount;
+    }
   }
   // One million nanoseconds per millisecond
-  ageMs = (m_node.now().nanoseconds() - frame.stamp) / 1.0e6;
+  ageMs = (m_node.now().nanoseconds() - stamp) / 1.0e6;
 }
 } // namespace OASIS::ROS
