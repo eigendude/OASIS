@@ -336,7 +336,11 @@ Recheck any fit after changes to geometry, camera clocks or transport.
 Unproject registered optical Z into each chord-aligned body volume.
 Measure contiguous support across eight slices, missing rays and foreground
 occlusion. Recent occupancy can disambiguate Hallway color or veto a well
-sampled empty volume. With 2i2, score changed surfaces and newly valid
+sampled empty volume. Test absence over three conditional panel scales
+plus the shared projection allowance, limited to ten 12 mm bins on either
+side. A more precise camera cannot remove the stripe's own uncertainty.
+Use only the narrower registration band for positive corroboration.
+A peripheral depth return cannot rescue a weak identity. With 2i2, score changed surfaces and newly valid
 returns against the registered background. Coherent shell support over
 three exposures can initialize the car. In legacy mode a dense range peak
 can continue a previously
