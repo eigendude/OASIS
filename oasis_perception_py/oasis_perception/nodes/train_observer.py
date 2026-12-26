@@ -24,7 +24,6 @@ import cv2 as cv
 import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
-from apriltag_msgs.msg import AprilTagDetectionArray
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from oasis_perception.train.coordinates import BASE_FRAME
@@ -35,7 +34,6 @@ from oasis_perception.train.evidence import Trace
 from oasis_perception.train.flow import BODY
 from oasis_perception.train.flow import Fix
 from oasis_perception.train.flow import Flow
-from oasis_perception.train.landmarks import Key
 from oasis_perception.train.panels import Panels
 from oasis_perception.train.registration import Registration
 from oasis_perception.train.station import Station
@@ -74,8 +72,44 @@ def remember(
         del cache[min(cache)]
 
 
+def optical_transform(message: PoseWithCovarianceStamped) -> np.ndarray | None:
+    """Convert T0-from-optical in metres to optical-from-T0 in millimetres."""
+    if message.header.frame_id != BASE_FRAME:
+        return None
+    pose = message.pose.pose
+    q = pose.orientation
+    point = pose.position
+    quat: np.ndarray = np.array([q.x, q.y, q.z, q.w])
+    if not np.isclose(quat @ quat, 1.0):
+        return None
+    world: np.ndarray = np.eye(4)
+    world[:3, :3] = np.eye(3) + 2 * np.array(
+        [
+            [
+                -q.y * q.y - q.z * q.z,
+                q.x * q.y - q.w * q.z,
+                q.x * q.z + q.w * q.y,
+            ],
+            [
+                q.x * q.y + q.w * q.z,
+                -q.x * q.x - q.z * q.z,
+                q.y * q.z - q.w * q.x,
+            ],
+            [
+                q.x * q.z - q.w * q.y,
+                q.y * q.z + q.w * q.x,
+                -q.x * q.x - q.y * q.y,
+            ],
+        ]
+    )
+    world[:3, 3] = np.array([point.x, point.y, point.z]) * 1000
+    if not np.isfinite(world).all():
+        return None
+    return np.linalg.inv(world)
+
+
 class TrainObserver(Node):
-    """Fuse exact Falcon image, calibration and detector stamps on Precision."""
+    """Join Falcon images with the calibrated pose at the same exposure."""
 
     def __init__(self) -> None:
         super().__init__("train_observer")
@@ -103,7 +137,7 @@ class TrainObserver(Node):
             self.create_subscription(
                 DiagnosticArray, "/diagnostics", self.settings, qos_profile_sensor_data
             )
-        self.tags: dict[int, AprilTagDetectionArray] = {}
+        self.falcon: dict[int, PoseWithCovarianceStamped] = {}
         self.info: dict[int, CameraInfo] = {}
         self.registered: dict[int, View] = {}
         self.last_camera: int = 0
@@ -114,16 +148,11 @@ class TrainObserver(Node):
             qos_profile_sensor_data,
         )
         self.create_subscription(
-            AprilTagDetectionArray,
-            "apriltags_full",
+            PoseWithCovarianceStamped,
+            "/oasis/falcon/pose",
             self.receive("falcon", self.registration_input),
             qos_profile_sensor_data,
         )
-        self.cameras = self.create_publisher(
-            PoseWithCovarianceStamped, "/oasis/falcon/optical_pose", 5
-        )
-        if self.declare_parameter("registration_only", False).value:
-            return
         independent: bool = self.declare_parameter("independent_bridge", True).value
         self.gate: Consensus = Consensus(self.track, conservative=independent)
         self.continuity: dict[str, Continuity] = {
@@ -261,38 +290,11 @@ class TrainObserver(Node):
         if not station:
             # Rectified mono corners and raw color share an optical frame
             # and timestamp. Raw lens distortion belongs only in the scan.
-            pose = self.hallway.pop(t).pose.pose
-            q = pose.orientation
-            point = pose.position
-            quat: np.ndarray = np.array([q.x, q.y, q.z, q.w])
-            if not np.isclose(quat @ quat, 1.0):
+            optical: np.ndarray | None = optical_transform(self.hallway.pop(t))
+            if optical is None:
                 self.record(name, t, None)
                 return
-            world: np.ndarray = np.eye(4)
-            world[:3, :3] = np.eye(3) + 2 * np.array(
-                [
-                    [
-                        -q.y * q.y - q.z * q.z,
-                        q.x * q.y - q.w * q.z,
-                        q.x * q.z + q.w * q.y,
-                    ],
-                    [
-                        q.x * q.y + q.w * q.z,
-                        -q.x * q.x - q.z * q.z,
-                        q.y * q.z - q.w * q.x,
-                    ],
-                    [
-                        q.x * q.z - q.w * q.y,
-                        q.y * q.z + q.w * q.x,
-                        -q.x * q.x - q.y * q.y,
-                    ],
-                ]
-            )
-            world[:3, 3] = np.array([point.x, point.y, point.z]) * 1000
-            if not np.isfinite(world).all():
-                self.record(name, t, None)
-                return
-            view = self.panels.register_hallway(np.linalg.inv(world))
+            view = self.panels.register_hallway(optical)
         shape: tuple[int, int] = (480, 640) if station else (1080, 1920)
         frame_id: str = "camera" if station else "kinect2_rgb_optical_frame"
         fix: Fix | None = None
@@ -381,56 +383,41 @@ class TrainObserver(Node):
             self.flow[name].reset()
         self.gate.update(name, t, fix)
 
-    def registration_input(self, message: CameraInfo | AprilTagDetectionArray) -> None:
-        """Register on matching metadata even when the full HD image drops."""
+    def registration_input(
+        self, message: CameraInfo | PoseWithCovarianceStamped
+    ) -> None:
+        """Join WorldCamera and the rectified grid independently of image delivery."""
+        t: int = stamp(message)
+        if t <= self.last_camera:
+            return
         if isinstance(message, CameraInfo):
             remember(self.info, message, self.log, "falcon")
-        else:
-            remember(self.tags, message, self.log, "falcon")
-        t: int = stamp(message)
-        tags: AprilTagDetectionArray | None = self.tags.get(t)
+        elif message.header.frame_id == BASE_FRAME:
+            remember(self.falcon, message, self.log, "falcon")
         info: CameraInfo | None = self.info.get(t)
+        pose: PoseWithCovarianceStamped | None = self.falcon.get(t)
         if (
-            t <= self.last_camera
-            or info is None
-            or tags is None
+            info is None
+            or pose is None
             or info.header.frame_id != "camera_link"
-            or tags.header.frame_id != info.header.frame_id
             or (info.width, info.height) != (1920, 1080)
         ):
             return
-        # AprilTag measures from pixel edges. OpenCV uses pixel centers.
-        quads: dict[Key, np.ndarray] = {
-            (d.family, d.id): np.array([(c.x, c.y) for c in d.corners]) - 0.5
-            for d in tags.detections
-            if d.family and 0 <= d.hamming <= 2 and d.id >= 0
-        }
-        try:
-            k: np.ndarray = np.asarray(info.k).reshape(3, 3)
-            trace: Trace | None = {} if self.log else None
-            camera: np.ndarray | None = self.rig.fit(quads, k, trace)
+        camera: np.ndarray | None = optical_transform(pose)
+        k: np.ndarray = np.asarray(info.k).reshape(3, 3)
+        if camera is None or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) < 100:
+            return
+        if self.log:
+            self.log.emit("registration", "falcon", t, optical=camera, quality=None)
+            self.log.emit("pose", "falcon", t, pose=message_to_ordereddict(pose))
+        self.last_camera = t
+        self.registered[t] = View(camera, k)
+        if len(self.registered) > 12:
             if self.log:
                 self.log.emit(
-                    "registration", "falcon", t, optical=camera, quality=trace
+                    "eviction", "falcon", min(self.registered), channel="registration"
                 )
-            if camera is None:
-                return
-            self.camera_observation(info.header, camera)
-            self.last_camera = t
-            self.registered[t] = View(camera, k)
-            if len(self.registered) > 12:
-                if self.log:
-                    self.log.emit(
-                        "eviction",
-                        "falcon",
-                        min(self.registered),
-                        channel="registration",
-                    )
-                del self.registered[min(self.registered)]
-        except (cv.error, ValueError, np.linalg.LinAlgError) as error:
-            if self.log:
-                self.log.emit("registration failure", "falcon", t, reason=str(error))
-            self.get_logger().warning(str(error), throttle_duration_sec=5.0)
+            del self.registered[min(self.registered)]
 
     def present(self) -> None:
         if not self.images:
@@ -438,9 +425,9 @@ class TrainObserver(Node):
         image: Image = self.images[0]
         t: int = stamp(image)
         # Loaded HD tag latency can exceed 500 ms. Present immediately
-        # once calibration and detections have reached this exposure.
+        # once calibration and registration have reached this exposure.
         if self.get_clock().now().nanoseconds - t < 600_000_000 and any(
-            max(cache, default=0) < t for cache in (self.tags, self.info)
+            max(cache, default=0) < t for cache in (self.falcon, self.info)
         ):
             return
         self.images.popleft()
@@ -509,30 +496,6 @@ class TrainObserver(Node):
                         trace["reason"] = str(error)
         self.record("falcon", t, fix, trace)
         self.output(image.header, t, offset, source="falcon")
-
-    def camera_observation(self, header: Header, optical: np.ndarray) -> None:
-        world: np.ndarray = np.linalg.inv(optical)
-        obs: PoseWithCovarianceStamped = PoseWithCovarianceStamped(
-            header=Header(stamp=header.stamp, frame_id=BASE_FRAME)
-        )
-        point = obs.pose.pose.position
-        point.x, point.y, point.z = (world[:3, 3] * 0.001).tolist()
-        rv: np.ndarray = cv.Rodrigues(world[:3, :3])[0].ravel()
-        half: float = float(np.linalg.norm(rv)) * 0.5
-        q = obs.pose.pose.orientation
-        q.x, q.y, q.z = (rv * np.sinc(half / np.pi) * 0.5).tolist()
-        q.w = float(np.cos(half))
-        # Approximate survey floors in m and radians shared across frames
-        axes: np.ndarray = np.kron(np.eye(2), self.track.from_survey[:3, :3])
-        floor: np.ndarray = np.diag(
-            np.square([0.014, 0.028, 0.018, 0.015, 0.018, 0.015])
-        )
-        obs.pose.covariance = (axes @ floor @ axes.T).ravel().tolist()
-        if self.log:
-            self.log.emit(
-                "pose", "falcon", stamp(obs), pose=message_to_ordereddict(obs)
-            )
-        self.cameras.publish(obs)
 
     def output(
         self, header: Header, t: int, offset: np.ndarray | None = None, *, source: str

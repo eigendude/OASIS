@@ -8,6 +8,8 @@
 
 #include "camera.hpp"
 
+#include "tilt.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -167,9 +169,12 @@ Cov Transport(const Cov& covariance, cv::Vec3d offset)
   return a * covariance * a.t();
 }
 
-std::optional<Estimate> Tags(const std::vector<Print>& prints,
-                             const cv::Matx33d& k,
-                             double tolerance)
+namespace
+{
+std::optional<Estimate> MultiTagFit(const std::vector<Print>& prints,
+                                    const cv::Matx33d& k,
+                                    double tolerance,
+                                    double minimumSpan)
 {
   std::vector<cv::Point3d> xyz;
   std::vector<cv::Point2d> uv;
@@ -207,8 +212,7 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
         span = std::max(span, cv::norm(other.uv.front() - prints[i].uv.front()));
       accepted.push_back(prints[i]);
     }
-    // Two independent prints spanning one eighth of the 1920 px grid
-    if (accepted.size() < 2 || span < 240)
+    if (accepted.size() < 2 || span < minimumSpan)
       return {};
     if (accepted.size() * 2 > prints.size())
     {
@@ -233,6 +237,148 @@ std::optional<Estimate> Tags(const std::vector<Print>& prints,
     }
   }
   return {};
+}
+
+// Squared pixel residual on a complete, forward-facing observation
+double PixelError(const Print& print,
+                  const cv::Matx33d& k,
+                  const Estimate& camera,
+                  double tolerance)
+{
+  const auto view = camera.pose.inv();
+  double sum = 0;
+  for (size_t i = 0; i < 4; ++i)
+  {
+    const auto ray = k * (view * cv::Vec3d(print.xyz[i]));
+    if (!(ray[2] > 0))
+      return INFINITY;
+    const auto delta = cv::Point2d(ray[0] / ray[2], ray[1] / ray[2]) - print.uv[i];
+    if (!(cv::norm(delta) <= tolerance))
+      return INFINITY;
+    sum += delta.dot(delta);
+  }
+  return sum;
+}
+
+// Preserve uncertainty about an alternative transform in the same T0
+// tangent axes. The two fits share pixels and survey errors.
+Cov Displacement(const Estimate& from, const Estimate& to)
+{
+  const auto dp = to.pose.translation() - from.pose.translation();
+  const auto dr = cv::Affine3d(to.pose.rotation() * from.pose.rotation().t()).rvec();
+  const Vector delta(dp[0], dp[1], dp[2], dr[0], dr[1], dr[2]);
+  return delta * delta.t();
+}
+} // namespace
+
+std::optional<Estimate> Tags(const std::vector<Print>& prints,
+                             const cv::Matx33d& k,
+                             double tolerance)
+{
+  // Hallway and Desk require a baseline of one eighth of the HD grid
+  return MultiTagFit(prints, k, tolerance, 240);
+}
+
+std::optional<Estimate> FalconMount::Observe(const std::vector<Print>& prints,
+                                             const cv::Matx33d& k,
+                                             double tolerance,
+                                             std::optional<Tilt> gravity)
+{
+  if (k != m_k)
+  {
+    m_reference.reset();
+    m_k = k;
+  }
+  if (prints.empty())
+    return {};
+  if (prints.size() > 1)
+  {
+    // A split vote cannot be resolved by picking one convenient tag
+    auto fit = MultiTagFit(prints, k, tolerance, 0);
+    if (fit)
+      m_reference = fit;
+    return fit;
+  }
+
+  const auto& print = prints.front();
+  if (print.xyz.size() != 4 || print.uv.size() != 4)
+    return {};
+  // Decoded order runs from bottom left to bottom right, then upward.
+  // Reject folded, degenerate and reversed quads before planar inversion.
+  for (size_t i = 0; i < 4; ++i)
+  {
+    const auto a = print.uv[(i + 1) % 4] - print.uv[i];
+    const auto b = print.uv[(i + 2) % 4] - print.uv[(i + 1) % 4];
+    if (!(a.cross(b) < 0))
+      return {};
+  }
+
+  // The fixed mount supplies a stronger hypothesis than either solution
+  // of a distant planar tag. Require all four current corners to confirm
+  // it. Never feed a one-print result or fused tilt back into the prior.
+  const bool confirmed =
+      m_reference && std::isfinite(PixelError(print, k, *m_reference, tolerance));
+  std::vector<cv::Vec3d> rotations, translations;
+  cv::solvePnPGeneric(print.xyz, print.uv, k, cv::noArray(), rotations, translations, false,
+                      cv::SOLVEPNP_IPPE);
+  std::optional<Estimate> best, other;
+  double bestCost = INFINITY, otherCost = INFINITY;
+  for (size_t i = 0; i < rotations.size(); ++i)
+  {
+    if (!cv::checkRange(rotations[i]) || !cv::checkRange(translations[i]))
+      continue;
+    auto fit = Fit(prints, k, {}, rotations[i], translations[i], tolerance);
+    if (!fit)
+      continue;
+    // Same half-pixel measurement floor as Fit. Rank the branches by
+    // normalized reprojection and, when available, inclination residual.
+    double cost = PixelError(print, k, *fit, tolerance) / .25;
+    if (confirmed)
+      cost =
+          cv::trace(Displacement(*m_reference, *fit) * m_reference->covariance.inv(cv::DECOMP_SVD));
+    else if (gravity && gravity->variance > 0)
+      if (const auto v = CameraTilt(*fit))
+        cost += std::pow(v->radians - gravity->radians, 2) / (v->variance + gravity->variance);
+    if (!std::isfinite(cost))
+      continue;
+    if (cost < bestCost)
+    {
+      std::swap(best, fit);
+      std::swap(bestCost, cost);
+    }
+    other = std::move(fit);
+    otherCost = cost;
+  }
+  if (!best)
+    return {};
+  if (confirmed)
+  {
+    auto held = *m_reference;
+    held.covariance += Displacement(held, *best);
+    return held;
+  }
+  // On first acquisition there is no mount to break a planar tie. If
+  // the two camera centres differ by more than the entire observed
+  // baseline, require a three-sigma score margin (nine squared units).
+  // A gravity conflict cannot be resolved from one print alone.
+  if (gravity && gravity->variance > 0)
+  {
+    const auto visual = CameraTilt(*best);
+    if (!visual || std::abs(visual->radians - gravity->radians) > 5 * CV_PI / 180)
+      return {};
+  }
+  if (other && otherCost - bestCost < 9 &&
+      cv::norm(best->pose.translation() - other->pose.translation()) >
+          cv::norm(print.xyz[0] - print.xyz[2]))
+    return {};
+  // Retain the second mode's displacement around the selected pose.
+  // Equal branch priors give odds exp(-delta chi-squared / 2).
+  if (other)
+  {
+    const double odds = std::exp((bestCost - otherCost) / 2);
+    best->covariance += Displacement(*best, *other) * (odds / (1 + odds));
+  }
+  return best;
 }
 
 std::optional<Estimate> DeskTags(const std::vector<Print>& prints,
@@ -504,10 +650,7 @@ Estimate StationMount::Update(const StationFit& fit,
       // Keep the shared reference uncertainty. Include the current fit's
       // displacement about the held pose in T0, without accumulating it.
       auto held = *m_reference;
-      const auto dp = fit.camera.pose.translation() - held.pose.translation();
-      const auto dr = cv::Affine3d(fit.camera.pose.rotation() * held.pose.rotation().t()).rvec();
-      const Vector delta(dp[0], dp[1], dp[2], dr[0], dr[1], dr[2]);
-      held.covariance += delta * delta.t();
+      held.covariance += Displacement(held, fit.camera);
       return held;
     }
   }
