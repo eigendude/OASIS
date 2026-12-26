@@ -133,7 +133,11 @@ protected:
               }
               std::lock_guard lock(m_mutex);
               if (msg.header.stamp != m_tagRevision)
+              {
                 m_lidPoses.Reset(CaptureTime(msg.header.stamp));
+                m_shipSamples.clear();
+                m_shipFix.reset();
+              }
               if (m_hallway)
                 m_pendingTags = *poses;
               m_tagRevision = msg.header.stamp;
@@ -346,6 +350,7 @@ private:
         m_camera.reset();
         m_info.reset();
         m_lidPose.reset();
+        m_shipPose.reset();
         m_lidInfo.reset();
         m_rgbInfo.reset();
         m_falconInfo.reset();
@@ -363,6 +368,8 @@ private:
         m_cameras.clear();
         m_calibrations.clear();
         m_lidPoses.Reset();
+        m_shipSamples.clear();
+        m_shipFix.reset();
         m_lastImage = {};
         m_lidCalibrations.clear();
         m_rgbCalibrations.clear();
@@ -416,6 +423,24 @@ private:
       }
       if (m_hallway)
       {
+        // Same optical fixes as TrainTracker. Keep these only to bridge a
+        // short SceneAt deadline miss while the registered view is active.
+        m_shipPose = create_subscription<Camera>(
+            "/oasis/falcon/optical_pose", rclcpp::SensorDataQoS(),
+            [this](Camera::ConstSharedPtr pose)
+            {
+              if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME ||
+                  !OASIS::LOCALIZATION::ReadPose(pose->pose.pose) ||
+                  !OASIS::TRAIN::ValidCovariance(
+                      cv::Matx<double, 6, 6>(pose->pose.covariance.data())))
+                return;
+              std::lock_guard lock(m_mutex);
+              if (CaptureTime(pose->header.stamp) < CaptureTime(m_tagRevision))
+                return;
+              m_shipSamples.push_front(std::move(pose));
+              if (m_shipSamples.size() > OVERLAY_HISTORY)
+                m_shipSamples.pop_back();
+            });
         m_tilt = create_subscription<Tilt>("/oasis/hallway/tilt", rclcpp::QoS(4).best_effort(),
                                            [this](Tilt::ConstSharedPtr tilt)
                                            {
@@ -675,28 +700,70 @@ private:
     return response;
   }
 
+  // The reply is authoritative, including a negative result. A timeout
+  // cannot renew the last positive result. Never borrow a previous car.
+  Query::Response::SharedPtr HallwayScene(const std_msgs::msg::Header& exposure)
+  {
+    bool timedOut = false;
+    auto scene = SampleScene(exposure, &timedOut);
+    if (!timedOut)
+    {
+      std::lock_guard lock(m_mutex);
+      m_shipFix.reset();
+      if (scene && scene->falcon_valid &&
+          scene->falcon_observation.frame_id == OASIS::TRAIN::BASE_FRAME &&
+          OASIS::LOCALIZATION::ReadPose(scene->falcon.pose))
+      {
+        const auto observed = CaptureTime(scene->falcon_observation.stamp);
+        const auto age = CaptureTime(exposure.stamp) - observed;
+        if (observed >= CaptureTime(m_tagRevision) && age >= 0ms &&
+            age <= OASIS::TRAIN::FALCON_TAG_AGE)
+          m_shipFix = observed;
+      }
+      if (scene)
+        return scene;
+    }
+    return LocalHallwayScene(exposure, timedOut);
+  }
+
   // A scene timeout need not remove the desks during the live pause.
   // Use the tracker's local input at this exposure, never a cached car.
-  Query::Response::SharedPtr LocalHallwayScene(const std_msgs::msg::Header& exposure)
+  Query::Response::SharedPtr LocalHallwayScene(const std_msgs::msg::Header& exposure, bool timedOut)
   {
     if (exposure.frame_id != "kinect2_rgb_optical_frame")
       return {};
     auto world = exposure;
     world.frame_id = OASIS::TRAIN::BASE_FRAME;
-    Camera::ConstSharedPtr camera;
+    Camera::ConstSharedPtr camera, ship;
     {
       std::lock_guard lock(m_mutex);
       camera = Closest(m_cameras, world, MAX_HALLWAY_POSE_AGE, 0ms);
+      // Require both recent SceneAt support and a causal optical sample
+      // inside two 15 Hz intervals. Never extrapolate or renew a fix.
+      if (timedOut && m_shipFix &&
+          CaptureTime(world.stamp) - *m_shipFix <= OASIS::TRAIN::FALCON_TAG_AGE)
+      {
+        ship = Closest(m_shipSamples, world, 135ms, 0ms);
+        if (ship && CaptureTime(ship->header.stamp) < *m_shipFix)
+          ship.reset();
+      }
     }
-    if (!camera || !OASIS::LOCALIZATION::ReadPose(camera->pose.pose) ||
-        !OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
-      return {};
     auto scene = std::make_shared<Query::Response>();
     scene->header = world;
-    scene->hallway_observation = camera->header;
-    scene->hallway = camera->pose;
-    scene->hallway_valid = true;
-    return scene;
+    if (camera && OASIS::LOCALIZATION::ReadPose(camera->pose.pose) &&
+        OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
+    {
+      scene->hallway_observation = camera->header;
+      scene->hallway = camera->pose;
+      scene->hallway_valid = true;
+    }
+    if (ship)
+    {
+      scene->falcon_observation = ship->header;
+      scene->falcon = ship->pose;
+      scene->falcon_valid = true;
+    }
+    return scene->hallway_valid || scene->falcon_valid ? scene : nullptr;
   }
 
   void DrawDesk(cv::Mat& pixels,
@@ -895,6 +962,8 @@ private:
           {
             m_lidPoses.Reset();
             m_lidCalibrations.clear();
+            m_shipSamples.clear();
+            m_shipFix.reset();
           }
           m_lastImage = now;
           lidPose = m_lidPoses.At(now);
@@ -985,9 +1054,7 @@ private:
         {
           if (mappedTags)
             m_scene->SetHallwayTags(*mappedTags);
-          auto scene = SampleScene(image->header);
-          if (m_hallway && !scene)
-            scene = LocalHallwayScene(image->header);
+          auto scene = m_hallway ? HallwayScene(image->header) : SampleScene(image->header);
           // Without the stamped scene only exact Falcon pixels can be used
           if (m_falcon && !scene && tags && tags->header.stamp != image->header.stamp)
             tags.reset();
@@ -1113,7 +1180,9 @@ private:
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
   rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo, m_lidInfo;
-  rclcpp::Subscription<Camera>::SharedPtr m_lidPose;
+  rclcpp::Subscription<Camera>::SharedPtr m_lidPose, m_shipPose;
+  std::optional<std::chrono::nanoseconds> m_shipFix;
+  std::deque<Camera::ConstSharedPtr> m_shipSamples;
   OASIS::TRAIN::DeskHistory m_lidPoses;
   std::chrono::nanoseconds m_lastImage{};
   std::deque<Info::ConstSharedPtr> m_lidCalibrations;

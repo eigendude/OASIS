@@ -73,6 +73,7 @@ protected:
       options.append_parameter_override("presentation_delay_ms", 0);
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
                          "/oasis/hallway/optical_pose:=optical_pose", "-r",
+                         "/oasis/falcon/optical_pose:=falcon_pose", "-r",
                          "/oasis/world/desks:=desks", "-r", "/oasis/scene_at:=scene_at"});
     }
     else if (Station())
@@ -250,7 +251,13 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   Stamped camera;
   camera.header.frame_id = OASIS::TRAIN::BASE_FRAME;
   camera.pose = Distribution(survey.hallway.inv(), cv::Matx33d::eye() * .003, .025);
-  bool valid = true, car = false, late = false;
+  auto falcon = m_camera->create_publisher<Stamped>("falcon_pose", 5);
+  Stamped ship;
+  ship.header.frame_id = BASE_FRAME;
+  ship.pose =
+      Distribution(survey.hallway.inv() * cv::Affine3d(cv::Vec3d(0, .8, 0), cv::Vec3d(0, -.3, 2.4)),
+                   cv::Matx33d::eye() * .001, .01);
+  bool valid = true, car = false, late = false, shipValid = false;
   auto service = m_camera->create_service<Query>(
       "scene_at",
       [&](Query::Request::SharedPtr request, Query::Response::SharedPtr reply)
@@ -261,6 +268,9 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
         reply->header.stamp = request->exposure.stamp;
         reply->hallway_valid = valid;
         reply->hallway = camera.pose;
+        reply->falcon_valid = shipValid;
+        reply->falcon_observation = reply->header;
+        reply->falcon = ship.pose;
         reply->boxcar_valid = car;
         reply->boxcar = Distribution(survey.Pose(.7), cv::Matx33d::zeros(), 0);
       });
@@ -344,6 +354,39 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   valid = true;
   ASSERT_NO_FATAL_FAILURE(render(583));
   EXPECT_TRUE(matches());
+
+  // The tracker may briefly miss its deadline while its optical stream
+  // is healthy. The hull and amber guide must survive on those frames.
+  shipValid = true;
+  ASSERT_NO_FATAL_FAILURE(render(600));
+  ASSERT_FALSE(matches());
+  const auto visible = m_rendered;
+  auto fix = [&](unsigned ms)
+  {
+    ship.header.stamp.nanosec = ms * 1000000;
+    falcon->publish(ship);
+    observe(ms);
+  };
+  late = true;
+  fix(620);
+  for (unsigned ms : {633, 666, 699, 732, 755})
+  {
+    ASSERT_NO_FATAL_FAILURE(render(ms));
+    EXPECT_TRUE(
+        std::equal(visible->data.begin() + 1, visible->data.end(), m_rendered->data.begin() + 1))
+        << ms;
+  }
+  observe(754);
+  fix(770);
+  ASSERT_NO_FATAL_FAILURE(render(756));
+  EXPECT_TRUE(matches()) << "Ignore expired and future optical samples";
+  late = false;
+  shipValid = false;
+  ASSERT_NO_FATAL_FAILURE(render(780));
+  EXPECT_TRUE(matches()) << "Respect an explicit invalid Falcon";
+  late = true;
+  ASSERT_NO_FATAL_FAILURE(render(800));
+  EXPECT_TRUE(matches()) << "Timeout cannot undo a negative reply";
 }
 
 class StationRendererTest : public ImageAnnotatorTest
