@@ -10,6 +10,7 @@
 #include "optical.hpp"
 #include "scene.hpp"
 
+#include <utility>
 #include <vector>
 namespace OASIS::TRAIN
 {
@@ -65,7 +66,13 @@ private:
                      const cv::Affine3d& camera,
                      const Lens& lens,
                      const cv::Mat& depth) const;
-  Peak Station(double s, const cv::Mat& image) const;
+  // Full-side hypotheses with enough raw contrast to check for shading.
+  // Each pair holds chainage in metres and vertical alignment in pixels.
+  using Alignments = std::vector<std::pair<double, int>>;
+  Peak Station(double s, const cv::Mat& image, Alignments& shaded) const;
+  void RecoverStation(const cv::Mat& image,
+                      const Alignments& shaded,
+                      std::vector<Peak>& candidates) const;
   using PanelGrid = std::array<std::array<cv::Point, 52>, 26>;
   const Scene& m_scene;
   cv::Mat m_reference;
