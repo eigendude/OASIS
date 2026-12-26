@@ -44,6 +44,16 @@ FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const c
 // Verify an established optical-from-T0 pose without solving for motion
 bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::Affine3d& pose);
 
+// Optional provenance for the current Hallway exposure. Indices in the
+// mount's TagReport refer to slots here, independent of detector order.
+struct HallwayFit
+{
+  std::string_view stage = "input"; // Last stage entered, including early exits
+  std::vector<size_t> slots; // Survey indices admitted to the solver
+  std::vector<std::array<double, 4>> prior; // Errors against leased prior, px
+  double gate = NAN; // Maximum admissible inlier corner norm, px
+};
+
 // Recover optical-from-T0 (metres) using the surveyed room prints.
 // The previous pose is only used to suppress subpixel jitter after a fit.
 std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
@@ -51,5 +61,6 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
                                             const std::optional<cv::Affine3d>& previous,
                                             LOCALIZATION::Estimate* posterior = nullptr,
                                             LOCALIZATION::CameraMount* mount = nullptr,
-                                            int64_t stamp = 0);
+                                            int64_t stamp = 0,
+                                            HallwayFit* trace = nullptr);
 } // namespace OASIS::TRAIN

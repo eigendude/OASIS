@@ -70,8 +70,14 @@ Fix Refine(const Group& group,
            const cv::Matx44d& lens,
            cv::Affine3d view,
            double limit,
+           TagTrial& trial,
            double* cost = nullptr)
 {
+  auto reject = [&](std::string_view reason) -> Fix
+  {
+    trial.result = reason;
+    return {};
+  };
   const int rows = 8 * int(group.size());
   size_t common = 0;
   for (auto& p : group)
@@ -91,17 +97,17 @@ Fix Refine(const Group& group,
     for (const auto& p : group)
     {
       if (!Front(p, result))
-        return {};
+        return reject("back_face");
       const auto& modes = p.landmark.shared;
       if (!modes.empty() && modes.size() != common)
-        return {};
+        return reject("survey_modes");
       cv::Mat h(8, 6, CV_64F);
       for (int i = 0; i < 4; ++i)
       {
         const cv::Vec3d x(p.xyz[i]);
         const auto q = rotation * (x - eye);
         if (!(q[2] > 0))
-          return {};
+          return reject("behind_camera");
         const double u = q[0] / q[2], v = q[1] / q[2], a = k(0, 0) / q[2], b = k(1, 1) / q[2];
         const auto g = cv::Matx<double, 2, 3>(a, 0, -a * u, 0, b, -b * v) * rotation;
         const cv::Vec2d r(k(0, 0) * u + k(0, 2) - p.uv[i].x, k(1, 1) * v + k(1, 2) - p.uv[i].y);
@@ -133,7 +139,7 @@ Fix Refine(const Group& group,
         independent -= Cov(cv::Mat(root * root.t()));
         cv::Vec<double, 6> eigen;
         if (!cv::eigen(independent, eigen) || eigen[5] < -1e-10 * cv::norm(p.landmark.covariance))
-          return {};
+          return reject("survey_covariance");
         cv::Mat block = sources(cv::Rect(0, row, int(common), 8));
         cv::gemm(h, root, 1, cv::noArray(), 0, block);
       }
@@ -141,22 +147,31 @@ Fix Refine(const Group& group,
       diagonal += h * cv::Mat(independent) * h.t();
       row += 8;
     }
+    trial.peak = peak;
+    // Save norms already evaluated in the final linearization. A failed
+    // solve has no posterior from which to reconstruct the residuals.
+    trial.errors.resize(group.size());
+    for (int i = 0; i < rows; i += 2)
+      trial.errors[i / 8][(i % 8) / 2] = cv::norm(cv::Vec2d(errors.ptr<double>(i)));
     noise += sources * sources.t();
     cv::Mat weighted;
     if (!cv::solve(noise, j, weighted, cv::DECOMP_CHOLESKY))
-      return {};
+      return reject("noise_covariance");
     cv::Mat information = weighted.t() * j, posterior;
     // Eight digits of dynamic range in the scaled residual derivative.
-    if (!(cv::invert(information, posterior, cv::DECOMP_SVD) > 1.e-14))
-      return {};
+    trial.reciprocal = cv::invert(information, posterior, cv::DECOMP_SVD);
+    if (!(trial.reciprocal > 1.e-14))
+      return reject("ill_conditioned");
     cv::Mat gain = posterior * weighted.t();
     cv::Mat update = -gain * errors;
     if (!cv::checkRange(update))
-      return {};
+      return reject("nonfinite_step");
     if (step == 6 || cv::norm(update) < 1.e-9)
     {
-      if (!(peak <= limit) || !cv::checkRange(posterior))
-        return {};
+      if (!(peak <= limit))
+        return reject("pixel_gate");
+      if (!cv::checkRange(posterior))
+        return reject("posterior");
       result.covariance = Cov(cv::Mat((posterior + posterior.t()) * .5));
       {
         cv::Mat factors = -gain * sources;
@@ -167,9 +182,10 @@ Fix Refine(const Group& group,
       {
         cv::Mat whitened;
         if (!cv::solve(noise, errors, whitened, cv::DECOMP_CHOLESKY))
-          return {};
+          return reject("whitening");
         *cost = errors.dot(whitened);
       }
+      trial.result = "fit";
       return result;
     }
     // Optical residuals in the map were calibrated on a fixed grid.
@@ -202,10 +218,14 @@ Fix Refine(const Group& group,
         step = 5;
     }
   }
-  return {};
+  return reject("iteration_limit");
 }
 
-Fix Joint(const Group& prints, const cv::Matx33d& k, const cv::Matx44d& lens, double tolerance)
+Fix Joint(const Group& prints,
+          const cv::Matx33d& k,
+          const cv::Matx44d& lens,
+          double tolerance,
+          TagTrial& trial)
 {
   std::vector<cv::Point3d> x;
   std::vector<cv::Point2d> y;
@@ -216,9 +236,12 @@ Fix Joint(const Group& prints, const cv::Matx33d& k, const cv::Matx44d& lens, do
   }
   cv::Vec3d r, t;
   if (!cv::solvePnP(x, y, k, cv::noArray(), r, t, false, cv::SOLVEPNP_SQPNP))
+  {
+    trial.result = "sqpnp";
     return {};
+  }
   cv::solvePnPRefineLM(x, y, k, cv::noArray(), r, t);
-  return Refine(prints, k, lens, {r, t}, tolerance);
+  return Refine(prints, k, lens, {r, t}, tolerance, trial);
 }
 } // namespace
 
@@ -232,8 +255,15 @@ std::optional<Estimate> RegisterTags(const Group& prints,
                                      const std::vector<cv::Vec4d>& boundaries)
 {
   report = {};
-  if (prints.empty() || !cv::checkRange(k) || !(k(0, 0) > 0 && k(1, 1) > 0 && tolerance > 0))
+  auto reject = [&](std::string_view reason) -> Fix
+  {
+    report.result = reason;
     return {};
+  };
+  if (prints.empty())
+    return reject("no_geometry");
+  if (!cv::checkRange(k) || !(k(0, 0) > 0 && k(1, 1) > 0 && tolerance > 0))
+    return reject("calibration");
   auto inside = [&](const Estimate& e)
   {
     auto c = e.pose.translation();
@@ -244,8 +274,10 @@ std::optional<Estimate> RegisterTags(const Group& prints,
   };
   auto finish = [&](Fix fit) -> Fix
   {
-    if (!fit || !inside(*fit))
-      return {};
+    if (!fit)
+      return reject("consensus_fit");
+    if (!inside(*fit))
+      return reject("boundary");
     for (auto& p : prints)
     {
       report.peak.push_back(Peak(p, k, *fit));
@@ -256,16 +288,19 @@ std::optional<Estimate> RegisterTags(const Group& prints,
         errors[i] = q[2] > 0 ? cv::norm(cv::Point2d(q[0] / q[2], q[1] / q[2]) - p.uv[i]) : INFINITY;
       }
     }
+    report.result = "accepted";
     return fit;
   };
   std::vector<double> costs;
   for (const auto& p : prints)
   {
+    report.invalid = int(&p - prints.data());
     if (p.xyz.size() != 4 || p.uv.size() != 4 || !cv::checkRange(p.xyz) || !cv::checkRange(p.uv))
-      return {};
+      return reject("corners");
     for (int i = 0; i < 4; ++i)
       if (!((p.uv[(i + 1) % 4] - p.uv[i]).cross(p.uv[(i + 2) % 4] - p.uv[(i + 1) % 4]) < 0))
-        return {};
+        return reject("winding");
+    report.invalid = -1;
     // Defer individual IPPE solves on redundant exposures. Joint
     // information and leave-one-out errors usually settle them.
     if (prints.size() > 2)
@@ -276,7 +311,10 @@ std::optional<Estimate> RegisterTags(const Group& prints,
     auto a = cv::normalize(cv::Vec3d(p.xyz[1] - p.xyz[0]));
     auto z = cv::normalize(a.cross(cv::Vec3d(p.xyz[3] - p.xyz[0])));
     if (cv::norm(z) < .99)
-      return {};
+    {
+      report.invalid = int(&p - prints.data());
+      return reject("degenerate_plane");
+    }
     auto b = z.cross(a);
     cv::Affine3d plane(cv::Matx33d(a[0], b[0], z[0], a[1], b[1], z[1], a[2], b[2], z[2]),
                        cv::Vec3d(p.xyz[0]));
@@ -290,12 +328,22 @@ std::optional<Estimate> RegisterTags(const Group& prints,
     cv::solvePnPGeneric(local, p.uv, k, cv::noArray(), r, t, false, cv::SOLVEPNP_IPPE);
     for (size_t i = 0; i < r.size(); ++i)
     {
+      auto& trial = report.trials.emplace_back("ippe", int(&p - prints.data()), int(i));
       if (!cv::checkRange(r[i]) || !cv::checkRange(t[i]))
+      {
+        trial.result = "nonfinite_seed";
         continue;
+      }
       double cost = 0;
-      auto e = Refine({p}, k, lens, cv::Affine3d(r[i], t[i]) * plane.inv(), tolerance, &cost);
-      if (!e || !inside(*e))
+      auto e =
+          Refine({p}, k, lens, cv::Affine3d(r[i], t[i]) * plane.inv(), tolerance, trial, &cost);
+      if (!e)
         continue;
+      if (!inside(*e))
+      {
+        trial.result = "boundary";
+        continue;
+      }
       if (gravity && gravity->variance > 0)
         if (auto angle = CameraTilt(*e))
           cost += std::pow(angle->radians - gravity->radians, 2) /
@@ -303,6 +351,7 @@ std::optional<Estimate> RegisterTags(const Group& prints,
       if (previous && Peak(p, k, *previous) <= tolerance)
         cost += Distance(*e, *previous);
       branches.push_back(*e);
+      trial.score = cost;
       costs.push_back(cost);
     }
   }
@@ -310,7 +359,7 @@ std::optional<Estimate> RegisterTags(const Group& prints,
   {
     auto& m = report.modes.front();
     if (m.empty())
-      return {};
+      return reject("no_planar_mode");
     if (m.size() == 2 && costs[1] < costs[0])
     {
       std::swap(costs[0], costs[1]);
@@ -331,7 +380,7 @@ std::optional<Estimate> RegisterTags(const Group& prints,
       if (costs[1] - costs[0] < 9 && Distance(m[0], m[1]) > 9)
       {
         report.ambiguous = true;
-        return {};
+        return reject("planar_ambiguity");
       }
       best.covariance += diff * diff.t() * (1 / (1 + std::exp(.5 * (costs[1] - costs[0]))));
     }
@@ -339,18 +388,18 @@ std::optional<Estimate> RegisterTags(const Group& prints,
     // invalidates the first-order covariance used here.
     if (.5 * std::max(k(0, 0), k(1, 1)) * cv::trace(best.covariance.get_minor<3, 3>(3, 3)) >
         tolerance)
-      return {};
+      return reject("angular_uncertainty");
     // Reject a cold start if even the 95% camera-centre region
     // cannot resolve the diagonal of its own reference. Use the trace
     // bound on the largest eigenvalue, independent of T0 orientation.
     if (2.796 * std::sqrt(cv::trace(best.covariance.get_minor<3, 3>(0, 0))) >
         cv::norm(prints[0].xyz[0] - prints[0].xyz[2]))
-      return {};
+      return reject("position_uncertainty");
     if (gravity && gravity->variance > 0)
     {
       auto v = CameraTilt(best);
       if (!v || std::abs(v->radians - gravity->radians) > 5 * CV_PI / 180)
-        return {};
+        return reject("gravity");
     }
     return finish(best);
   }
@@ -363,21 +412,21 @@ std::optional<Estimate> RegisterTags(const Group& prints,
     report.separation = separation;
     // Jointly evaluate both even on disagreement. Six-dimensional 99.9%
     // innovation gate. A pair cannot determine which mount has moved.
-    auto both = Joint(prints, k, lens, tolerance);
+    auto both = Joint(prints, k, lens, tolerance, report.trials.emplace_back("joint"));
     if (!both || (std::isfinite(separation) && separation > 22.458))
     {
       report.ambiguous = true;
-      return {};
+      return reject(both ? "pair_disagreement" : "pair_fit");
     }
     return finish(both);
   }
-  auto all = Joint(prints, k, lens, tolerance);
+  auto all = Joint(prints, k, lens, tolerance, report.trials.emplace_back("joint"));
   std::vector<Estimate> subsets, strong;
   for (size_t i = 0; i < prints.size(); ++i)
   {
     auto subset = prints;
     subset.erase(subset.begin() + i);
-    auto fit = Joint(subset, k, lens, tolerance);
+    auto fit = Joint(subset, k, lens, tolerance, report.trials.emplace_back("omit", int(i)));
     report.omitted.push_back(fit ? Peak(prints[i], k, *fit) : NAN);
     if (fit && report.omitted.back() > tolerance)
     {
@@ -410,7 +459,8 @@ std::optional<Estimate> RegisterTags(const Group& prints,
     for (size_t i = 1; i < prints.size(); ++i)
       for (size_t j = 0; j < i; ++j)
       {
-        auto pair = Joint({prints[j], prints[i]}, k, lens, tolerance);
+        auto pair = Joint({prints[j], prints[i]}, k, lens, tolerance,
+                          report.trials.emplace_back("pair", int(j), int(i)));
         if (!pair)
           continue;
         std::vector<size_t> in;
@@ -441,25 +491,25 @@ std::optional<Estimate> RegisterTags(const Group& prints,
           TagReport one;
           RegisterTags({p}, k, tolerance, one, gravity, nullptr, lens, boundaries);
           if (one.modes.empty())
-            return {};
+            return reject("split_invalid");
           report.modes.push_back(std::move(one.modes.front()));
         }
         if (std::any_of(report.modes.begin(), report.modes.end(),
                         [](auto& modes) { return modes.empty(); }))
-          return {};
+          return reject("split_modes");
         TagReport pair;
         auto fit = RegisterTags(group, k, tolerance, pair, gravity, nullptr, lens, boundaries);
         if (!fit || !std::isfinite(pair.separation))
-          return {};
+          return reject("split_pair");
         return finish(fit);
       }
-      return finish(Joint(group, k, lens, tolerance));
+      return finish(Joint(group, k, lens, tolerance, report.trials.emplace_back("consensus")));
     }
     report.ambiguous = tied;
-    return {};
+    return reject(tied ? "consensus_tie" : "insufficient_consensus");
   }
   report.ambiguous = subsets.size() > 1;
-  return {};
+  return reject(report.ambiguous ? "multiple_exclusions" : "no_consensus");
 }
 
 std::optional<Estimate> Tags(const Group& prints, const cv::Matx33d& k, double tolerance)

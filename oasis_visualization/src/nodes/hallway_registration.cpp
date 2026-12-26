@@ -7,6 +7,7 @@
  */
 
 #include "ros/landmarks.hpp"
+#include "ros/registration_trace.hpp"
 #include "train/messages.hpp"
 #include "train/registration.hpp"
 
@@ -32,53 +33,107 @@ public:
     : Node("hallway_registration", options), m_scene(SurveyPath())
   {
     m_camera = create_publisher<Camera>("/oasis/hallway/optical_pose", 5);
-    m_tags = create_subscription<Tags>("apriltags", rclcpp::SensorDataQoS(),
-                                       [this](Tags::ConstSharedPtr msg) { Register(*msg); });
+    m_prediction = create_publisher<Camera>("/oasis/hallway/optical_prediction", 5);
+    // Retain roughly 30 seconds at 15 Hz for local incident collection.
+    // Slow diagnostic consumers must never block optical evidence.
+    m_trace = create_publisher<std_msgs::msg::String>(
+        "/oasis/hallway/optical_registration", rclcpp::QoS(450).best_effort().transient_local());
+    m_tags =
+        create_subscription<Tags>("apriltags", rclcpp::SensorDataQoS(),
+                                  [this](Tags::ConstSharedPtr msg, const rclcpp::MessageInfo& info)
+                                  { Register(*msg, info); });
   }
 
 private:
-  void Register(const Tags& msg)
+  void Register(const Tags& msg, const rclcpp::MessageInfo& info)
   {
-    const auto stamp = rclcpp::Time(msg.header.stamp).nanoseconds();
-    if (msg.header.frame_id != "kinect2_rgb_optical_frame" || stamp <= m_last)
-      return;
-    m_last = stamp;
-    Corners corners(m_scene.prints.size());
-    for (const auto& d : msg.detections)
-    {
-      const auto slot = m_scene.Find(d.family, d.id);
-      if (!slot || d.hamming < 0 || d.hamming > 2 || !m_scene.prints[*slot].reference)
-        continue;
-      if (corners[*slot])
-        return;
-      auto& quad = corners[*slot].emplace();
-      for (size_t i = 0; i < 4; ++i)
-        quad[i] = {d.corners[i].x - .5, d.corners[i].y - .5};
-    }
+    RegistrationTrace trace(msg, now().nanoseconds(), m_last, m_mount.LastFix());
+    ++m_callbacks;
     try
     {
-      OASIS::LOCALIZATION::Estimate posterior;
-      const auto pose = RegisterHallway(m_scene, corners, m_previous, &posterior, &m_mount, stamp);
-      if (!pose)
-        return;
-      m_previous = pose;
-      Camera observation;
-      observation.header = msg.header;
-      observation.header.frame_id = BASE_FRAME;
-      observation.pose = OASIS::LOCALIZATION::Message(posterior);
-      m_camera->publish(observation);
+      trace.outcome = Process(msg, trace);
     }
-    catch (const cv::Exception& e)
+    catch (const std::exception& e)
     {
+      m_canPredict = false;
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Hallway registration skipped: %s",
                            e.what());
     }
+    try
+    {
+      m_trace->publish(trace.Message(info, m_callbacks, m_publications, now().nanoseconds()));
+    }
+    catch (const std::exception& e)
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Hallway trace skipped: %s", e.what());
+    }
   }
+
+  std::string_view Process(const Tags& msg, RegistrationTrace& trace)
+  {
+    const auto stamp = trace.Stamp();
+    const auto corners = trace.Select(m_scene);
+    if (!trace.ValidStamp())
+      return "invalid_stamp";
+    if (msg.header.frame_id != "kinect2_rgb_optical_frame")
+      return "wrong_frame";
+    if (stamp <= m_last)
+      return "nonmonotonic";
+    m_last = stamp;
+    if (trace.duplicate)
+    {
+      m_canPredict = false;
+      return "duplicate";
+    }
+    trace.outcome = "solver_exception";
+    OASIS::LOCALIZATION::Estimate posterior;
+    const auto pose =
+        RegisterHallway(m_scene, corners, m_previous, &posterior, &m_mount, stamp, &trace.fit);
+    if (trace.fit.stage != "solver")
+    {
+      m_canPredict = false;
+      return trace.fit.stage;
+    }
+    trace.report = &m_mount.Report();
+    Camera observation;
+    observation.header = msg.header;
+    observation.header.frame_id = BASE_FRAME;
+    if (!pose)
+    {
+      if (!trace.fit.slots.empty())
+      {
+        m_canPredict = false;
+        return "solver_rejection";
+      }
+      // Missing geometry can be predicted only within the original lease.
+      // Never bridge a contradictory fit or publish a hold as a measurement.
+      if (m_canPredict)
+        if (auto prediction = m_mount.Predict(stamp, false, {}))
+        {
+          trace.outcome = "prediction_publish_error";
+          observation.pose = OASIS::LOCALIZATION::Message(*prediction);
+          m_prediction->publish(observation);
+          trace.predicted = true;
+        }
+      return msg.detections.empty() ? "empty" : "no_geometry";
+    }
+    m_previous = pose;
+    trace.outcome = "pose_publish_error";
+    observation.pose = OASIS::LOCALIZATION::Message(posterior);
+    m_camera->publish(observation);
+    ++m_publications;
+    m_canPredict = true;
+    return "published";
+  }
+
   Scene m_scene;
   OASIS::LOCALIZATION::CameraMount m_mount;
   int64_t m_last{};
+  uint64_t m_callbacks{}, m_publications{};
+  bool m_canPredict = false;
   std::optional<cv::Affine3d> m_previous;
-  rclcpp::Publisher<Camera>::SharedPtr m_camera;
+  rclcpp::Publisher<Camera>::SharedPtr m_camera, m_prediction;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_trace;
   rclcpp::Subscription<Tags>::SharedPtr m_tags;
 };
 } // namespace oasis_visualization

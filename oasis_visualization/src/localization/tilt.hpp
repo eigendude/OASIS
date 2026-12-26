@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 namespace OASIS::LOCALIZATION
 {
@@ -20,6 +21,20 @@ struct Tilt
 {
   double radians; // [-pi/2, pi/2] for a nonvertical optical axis
   double variance; // Marginal variance in rad², including systematic errors
+};
+
+// Numerical evidence from one hypothesis, including unsuccessful fits
+struct TagTrial
+{
+  TagTrial(std::string_view name, int a = -1, int b = -1) : method(name), first(a), second(b) {}
+  std::string_view method; // IPPE, joint, omission or consensus
+  int first = -1; // Input print index, omitted for omission, -1 for all
+  int second = -1; // Pair partner or IPPE branch, -1 if unused
+  std::string_view result = "started"; // Final solver gate or success
+  double reciprocal = NAN; // SVD reciprocal condition of information (m, rad)
+  double peak = NAN; // Maximum detector corner error, px
+  double score = NAN; // Penalized squared IPPE residual, dimensionless
+  std::vector<std::array<double, 4>> errors; // Trial corner norms by print, px
 };
 
 // Solutions and residuals stay in the input print order. Retain both planar
@@ -31,6 +46,9 @@ struct TagReport
   std::vector<double> peak; // Largest corner residual per print, px
   std::vector<double> omitted; // Prediction when withheld, px, NaN if unavailable
   double separation = NAN; // Best pair disagreement, squared Mahalanobis units
+  std::vector<TagTrial> trials; // In evaluation order, including rejected modes
+  std::string_view result = "unattempted"; // Terminal gate or accepted fit
+  int invalid = -1; // Input print index at a validation failure, else -1
   bool ambiguous = false; // Multiple incompatible fits remain plausible
 };
 
@@ -57,6 +75,7 @@ public:
                                   bool movable = false,
                                   const std::vector<cv::Vec4d>& boundaries = {});
   std::optional<Estimate> Predict(int64_t stamp, bool movable, std::optional<Tilt> gravity) const;
+  int64_t LastFix() const { return m_stamp; }
   const TagReport& Report() const { return m_report; }
 
 private:
