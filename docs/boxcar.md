@@ -142,9 +142,12 @@ so it cannot feed its own decoder. The scaler takes calibration from
 The returned HD overlay uses NVENC HEVC. Kinect color and Falcon each use a
 low-delay VAAPI decoder with one NV12 download and a packed host copy on
 MegaPegasus.
-The metric Kinect input is lossless 960 by 540 16UC1 PNG on
-`/oasis/hallway/qhd/image_depth_rect/compressedDepth` with matching
-`/oasis/hallway/qhd/depth_camera_info`. Zero is missing. Never infer
+The metric Kinect input is lossless 960 by 540 16UC1 in millimetres.
+[Registered depth](camera-distribution.md#registered-depth) uses
+`/oasis/hallway/qhd/image_depth_rect/metric_qhd_v1` in production and
+`/oasis/hallway/qhd/image_depth_rect/compressedDepth` for PNG replay.
+Match `/oasis/hallway/qhd/depth_camera_info` by stamp and frame.
+Zero is missing. Never infer
 metric measurements from the Viridis overlay.
 
 Station matches the image and its calibration to the exact

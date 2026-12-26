@@ -257,7 +257,9 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         options["hallway.hd.image_color.enable_pub_plugins"].string_array_value
     ) == ["image_transport/h265"]
     assert options["hallway.hd.image_color.h265.vaapi_rgb_conversion"].bool_value
-    assert len(requests) == 22
+    metric: Any = next(r for r in requests if r.node_name == "metric_depth")
+    assert metric.plugin_name == "oasis_visualization::MetricPublisher"
+    assert len(requests) == 23
     camera: Any = next(r for r in requests if r.node_name == "world_camera")
     assert camera.plugin_name == "oasis_visualization::WorldCamera"
     assert camera.parameters[0].value.string_value == "hallway"
@@ -271,6 +273,7 @@ def test_cinder_composes_kinect_and_perception_in_one_process() -> None:
         "/oasis/kinect2_bridge_hallway",
         "/oasis/hallway_color_hevc",
         "/oasis/hallway/world_camera",
+        "/oasis/hallway/qhd/metric_depth",
         "/oasis/apriltag_detector_hallway",
         "/oasis/hallway/hd/image_annotator",
         "/oasis/hallway/hd/hallway_registration",
