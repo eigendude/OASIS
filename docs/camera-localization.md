@@ -69,9 +69,11 @@ search extends half a screen width from the saved left edge, allowing
 the visible side to move beyond the grid fit's 85 mm correction radius.
 Each front endpoint is compared with the old edge at the same T0 height
 to account for mount lean. The median horizontal vector includes both
-lateral and range motion. The watcher requires 96 inlier rows spanning
-at least a quarter of the screen, with two thirds of candidate rows
-within 20 mm of the median.
+lateral and range motion. The watcher requires at least 96 rows within
+20 mm of the median spanning a quarter of the screen height. At least
+two thirds of all candidates must agree. For that fraction alone, rows
+within 10 mm across the sightline can differ by up to 50 mm along it.
+This accounts for range drift down a narrow silhouette near the wall.
 
 A displacement of at least 15 mm must stay within 8 mm of a fixed sample
 for two seconds. A missing fit or a gap over 600 ms resets the dwell.
@@ -93,9 +95,14 @@ alone never updates the world map.
 The grid has ten by six squares, each 150 pixels across, centred on a
 1920 by 1080 canvas. The fit assumes a nominal 50-inch 16:9 active area
 (1.107 by 0.623 m). A different panel or overscan changes the scale.
-Falcon supplies the initial pose from 45 interior corners and its
-same-exposure camera pose. The reported grid RMS measures this initial
-fit in Falcon pixels.
+At a steep swivel the narrow grid can be lost among background details.
+Falcon first searches within one projected panel width of the previous
+centre in each direction, then the full image if needed. The previous
+pose only guides the search. The fit uses all 45 interior corners in
+the original image coordinates and the same-exposure camera pose.
+It requires less than 1 px RMS and no corner more than 2 px out. A
+dark or displaced patch may prevent a measurement. A uniform shift
+of the whole displayed image can still bias the centre height.
 
 Hallway sees the side of the bezel at the panel's left edge. In the
 registered depth image the case extends left, behind the screen. For
@@ -104,8 +111,13 @@ that has a continuous strip of case points running away from Falcon.
 It rejects isolated returns and requires support spanning a quarter of
 the panel height. Each accepted row contributes one front endpoint.
 
-The fit moves the display along its right and front axes and estimates
-the lean of the rim about the right axis. Falcon's swivel and centre
+The median lateral offset locates the side plane. After rejecting
+outlying endpoints in 3D, intersect each remaining Hallway ray with
+that plane to estimate front offset and lean about the right axis.
+When the face turns towards Hallway, a range error changes both the
+lateral and front coordinates. Using the ray for lean keeps that
+error from imitating tilt. The residual still uses the measured 3D
+points, so it includes range scatter. Falcon's swivel and centre
 height along the original up axis stay fixed. The service reports the
 shift in the original panel axes and the median 3D distance from the
 accepted endpoints to the corrected edge. To check alignment, project

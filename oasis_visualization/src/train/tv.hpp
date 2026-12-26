@@ -75,12 +75,14 @@ private:
 };
 
 // Fit the grid in Falcon and anchor the near front edge in Hallway.
+// The previous T0 pose, if known, only guides the image search
 std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
                                         const cv::Matx33d& falconK,
                                         const cv::Affine3d& falconInT0,
                                         const cv::Mat& depthMm,
                                         const cv::Matx33d& hallwayK,
-                                        const cv::Affine3d& hallwayInT0);
+                                        const cv::Affine3d& hallwayInT0,
+                                        const std::optional<cv::Affine3d>& previousPanel = {});
 
 // Project in the destination view. Depth is live optical mm or packed orbit
 // depth and colour, with the positive inverse metres in the upper 32 bits.

@@ -164,6 +164,7 @@ private:
 };
 
 std::optional<DisplayFix> Measure(const Scene& scene,
+                                  const std::optional<cv::Affine3d>& previousPanel,
                                   Location& location,
                                   rclcpp::Publisher<Grid>& grid,
                                   bool automatic)
@@ -236,7 +237,7 @@ std::optional<DisplayFix> Measure(const Scene& scene,
       continue;
     ++pairs;
     auto fix = LocateDisplay(image, scene.falconK, Transform(pose->pose), Millimetres(*depth),
-                             scene.hallwayK, Transform(eye->pose));
+                             scene.hallwayK, Transform(eye->pose), previousPanel);
     if (!fix)
       continue;
     ++supported;
@@ -319,7 +320,7 @@ private:
     try
     {
       Location update;
-      const auto fix = Measure(m_scene, update, *m_grid, automatic);
+      const auto fix = Measure(m_scene, m_panel, update, *m_grid, automatic);
       if (fix)
         Save(update, *fix, reply);
       else
