@@ -282,21 +282,55 @@ std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
   return shift;
 }
 
-bool DisplayMotion::Update(std::chrono::nanoseconds stamp, std::optional<cv::Vec2d> shift)
+void DisplayMotion::Calibrated(const cv::Affine3d& hallwayInT0)
+{
+  Interrupt();
+  m_reference = hallwayInT0;
+}
+
+bool DisplayMotion::Update(std::chrono::nanoseconds stamp,
+                           std::optional<cv::Vec2d> shift,
+                           const cv::Affine3d& panel,
+                           const cv::Affine3d& hallwayInT0)
 {
   using namespace std::chrono_literals;
   if (stamp <= m_last)
     return false;
-  // At 4 Hz tolerate one dropped sample. Ignore displacement below
-  // 15 mm (three times the observed median edge noise).
+  // At 4 Hz tolerate one dropped sample
   if (stamp - m_last > 600ms)
-    m_anchor.reset();
+    Interrupt();
   m_last = stamp;
-  if (!shift || !(cv::norm(*shift) >= .015))
+
+  // Three times the observed median edge noise, in metres
+  constexpr double minimum = .015;
+  if (!shift || !(cv::norm(*shift) >= minimum))
   {
-    m_anchor.reset();
+    Interrupt();
+    // A restored file has no camera observation. Bind only on agreement
+    // with the saved panel, so a move during downtime remains detectable.
+    if (!m_reference && shift && cv::norm(*shift) < minimum)
+      m_reference = hallwayInT0;
     return false;
   }
+
+  if (m_reference)
+  {
+    // A different set of fixed prints can move the camera solution in
+    // T0 with no change in the depth image. Express the same measured
+    // edge in the original Hallway view, keeping range as well as bearing.
+    const auto edge = panel * cv::Vec3d(-TV_WIDTH / 2, 0, 0);
+    const auto observed = edge + cv::Vec3d((*shift)[0], (*shift)[1], 0);
+    const auto local = hallwayInT0.inv() * observed;
+    const auto delta = *m_reference * local - edge;
+    // Compare at matching heights along the leaning edge
+    const auto up = panel.rotation() * cv::Vec3d(0, 1, 0);
+    if (!(cv::norm(delta - up * (delta[2] / up[2])) >= minimum))
+    {
+      Interrupt();
+      return false;
+    }
+  }
+
   // Compare with a fixed anchor so a slow pan cannot pass as rest
   if (!m_anchor || cv::norm(*shift - *m_anchor) > .008)
   {
@@ -424,7 +458,7 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
     const auto residual = inverse * row.front;
     distances.push_back(std::hypot(residual[0], residual[2]));
   }
-  return DisplayFix{pose * correction, rms, Median(distances), samples, shift};
+  return DisplayFix{pose * correction, rms, Median(distances), samples, shift, hallwayInT0};
 }
 
 std::array<cv::Vec3d, 4> TvTagCorners(const cv::Affine3d& panel)

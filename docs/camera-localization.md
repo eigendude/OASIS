@@ -91,8 +91,21 @@ denominator. For that fraction alone, rows within 10 mm across the
 sightline can differ by up to 50 mm along it.
 This accounts for range drift down a narrow silhouette near the wall.
 
-A displacement of at least 15 mm must stay within 8 mm of a fixed sample
-for two seconds. A missing fit or a gap over 600 ms resets the dwell.
+A change in fixed-print support can shift the estimated Hallway camera
+in T0 while the depth silhouette stays still. After a successful grid,
+keep the Hallway transform that supported the accepted fit. Map the
+observed edge at screen centre height back into optical coordinates,
+then through that fixed transform. Compare at matching heights along
+the saved edge. This checks both bearing and range, including a move
+along one ray. The two checks use the same depth samples.
+
+Require at least 15 mm of displacement both in T0 and relative to that
+camera reference. The T0 shift must stay within 8 mm of a fixed sample
+for two seconds. A missing fit or a gap over 600 ms resets the dwell
+and preserves the reference. The reference lives in memory. On restart,
+the first supported edge within 15 mm of the saved pose establishes it.
+Until then the T0 test alone can catch a move during downtime.
+
 Automatic surveys need an existing pose, a grid subscriber, a recent
 Falcon pose and recent Station traction voltage below 0.1 V in magnitude.
 The watcher defers while the train is powered. It cannot detect a turn
