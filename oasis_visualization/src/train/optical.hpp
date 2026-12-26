@@ -38,7 +38,7 @@ using Strip = std::vector<Slice>;
 struct OpticalEvent
 {
   int64_t ns{}; // Original ROS image time, never arrival time
-  uint8_t source{}; // Station 1, Hallway 2, Falcon 4 or metric depth 8
+  uint8_t source{}; // Station 1, Hallway 2, Falcon 4, metric depth 8 or Desk 16
   std::array<Peak, 2> peaks{};
   int count{}; // Zero means an explicit miss
   int64_t from{}; // Start of optional LK pair, zero if absent
@@ -87,8 +87,6 @@ public:
     // A proposal is not yet a position measurement. These fields must
     // rewind with the filter, including misses between confirmations.
     int rangeCount{};
-    std::optional<Peak> bearing;
-    int64_t bearingNs{};
     int64_t anchorNs{}; // Last accepted exposure with full support
     int64_t colorNs{}; // Last camera identification
     std::optional<double> priorRange; // Continuous occupied volume
@@ -100,7 +98,7 @@ public:
     int64_t segmentNs{}; // First exposure of this identity, in ns
     bool winding{}; // Relative to initial branch, lost on relocation
     int64_t flowStart{}; // Start ns of flow used for this update
-    std::array<int64_t, 4> last{}; // Most recent direct time per source
+    std::array<int64_t, 5> last{}; // Most recent direct time per source
   };
   const Result* Find(int64_t ns, uint8_t source) const;
 

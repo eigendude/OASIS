@@ -8,6 +8,7 @@
 
 #include "optical_input.hpp"
 
+#include "ros/landmarks.hpp"
 #include "train/optical_trace.hpp"
 
 #include <algorithm>
@@ -40,7 +41,8 @@ OpticalInput::OpticalInput(rclcpp::Node& node,
 {
   if (fastFalcon && source == 4)
     m_epoch.emplace(scene);
-  const char* info = source == 1   ? "station/image_raw/h264/camera_info"
+  const char* info = source == 16  ? "desk/hd/camera_info"
+                     : source == 1 ? "station/image_raw/h264/camera_info"
                      : source == 2 ? "hallway/hd/camera_info"
                      : source == 4 ? "falcon/hd/camera_info"
                                    : "hallway/qhd/depth_camera_info";
@@ -92,17 +94,19 @@ OpticalInput::OpticalInput(rclcpp::Node& node,
         });
   else
     m_video = node.create_subscription<Packet>(
-        source == 2 ? "/oasis/hallway/hd/image_color/h265" : "/oasis/falcon/hd/image_raw/h264",
+        source == 16  ? "/oasis/desk/hd/image_raw/h265"
+        : source == 2 ? "/oasis/hallway/hd/image_color/h265"
+                      : "/oasis/falcon/hd/image_raw/h264",
         rclcpp::QoS(8),
         [this](Packet::ConstSharedPtr m)
         {
-          if (!m->encoding.starts_with(m_source == 2 ? "hevc" : "h264") || m->width != 1920 ||
+          if (!m->encoding.starts_with(m_source == 4 ? "h264" : "hevc") || m->width != 1920 ||
               m->height != 1080)
             return;
           Push(m->header,
                [this, m]()
                {
-                 auto frame = m_decoder.Read(m->data, m->flags & 1, m_source == 2,
+                 auto frame = m_decoder.Read(m->data, m->flags & 1, m_source != 4,
                                              rclcpp::Time(m->header.stamp).nanoseconds());
                  if (!frame.empty())
                    RCLCPP_INFO_ONCE(m_node.get_logger(), "Optical VAAPI NV12 range %d",
@@ -192,7 +196,7 @@ void OpticalInput::Push(const std_msgs::msg::Header& header, std::function<cv::M
   if (ns <= 0 || ns > now + 50000000 || now - ns > 3000000000LL)
     return Reject(job.event, "clock");
   // Never feed an old or duplicate access unit to a live decoder
-  if ((m_source == 2 || m_source == 4) && ns <= m_last)
+  if ((m_source == 2 || m_source == 4 || m_source == 16) && ns <= m_last)
     return Reject(job.event, "order");
   m_last = ns;
   if (m_queue.size() >= 8)
@@ -217,7 +221,8 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
     return false;
   job.waiting = "invalid-calibration";
   const auto& info = *cal->second;
-  const char* frame = m_source == 1   ? "camera"
+  const char* frame = m_source == 16  ? "desk_camera_optical_frame"
+                      : m_source == 1 ? "camera"
                       : m_source == 4 ? "camera_link"
                                       : "kinect2_rgb_optical_frame";
   if (job.frame != frame || info.header.frame_id != frame ||
@@ -255,8 +260,17 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
   job.waiting = "invalid-pose";
   job.poseNs = it->first;
   const auto& pose = it->second->pose;
-  lens.optical = Transform(pose).inv() * m_scene.world;
+  // Desk is localized directly in J1. Other camera poses are in WORLD.
+  lens.optical = Transform(pose).inv();
   lens.covariance = cv::Matx<double, 6, 6>(pose.covariance.data());
+  if (m_source == 16)
+  {
+    // The panel Jacobian uses WORLD axes about the camera centre
+    const auto axes = OASIS::LOCALIZATION::Axes(m_scene.world.rotation());
+    lens.covariance = axes * lens.covariance * axes.t();
+  }
+  else
+    lens.optical = lens.optical * m_scene.world;
   if (!cv::checkRange(lens.optical.matrix) || !cv::checkRange(lens.covariance))
     return false;
   for (int i = 0; i < 6; i++)
@@ -316,6 +330,19 @@ void OpticalInput::Run()
     Lens lens;
     auto it = std::find_if(m_pending.begin(), m_pending.end(),
                            [&](auto& item) { return Ready(item.second, lens); });
+    // An uncalibrated Desk still supplies pixels and landmarks to the HUD.
+    // Retire unsupported exposures as soon as their own metadata arrives.
+    if (m_source == 16)
+      for (auto item = m_pending.begin(); item != it;)
+      {
+        if (std::string_view(item->second.waiting) == "invalid-calibration")
+        {
+          Reject(item->second.event, item->second.waiting);
+          item = m_pending.erase(item);
+        }
+        else
+          ++item;
+      }
     if (it == m_pending.end() && m_epoch)
     {
       // A decoded Falcon frame can be scored before tag completion.
@@ -390,8 +417,8 @@ void OpticalInput::Run()
       if (!announced)
       {
         RCLCPP_INFO(m_node.get_logger(), "Optical source=%d frame=%s width=%d VAAPI=%d range=%d",
-                    m_source, job.frame.c_str(), job.pixels.cols, m_source == 2 || m_source == 4,
-                    m_decoder.Range());
+                    m_source, job.frame.c_str(), job.pixels.cols,
+                    m_source == 2 || m_source == 4 || m_source == 16, m_decoder.Range());
         announced = true;
       }
       // Both detectors need the same RGB veto strip. Skip the volume

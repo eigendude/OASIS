@@ -34,6 +34,153 @@ OpticalEvent Image(int ms, double s, uint8_t source = 4)
 template<class T>
 concept AcceptsDrive = requires(T t, Drive d) { t.Input(d); };
 static_assert(!AcceptsDrive<OpticalHistory>);
+TEST(Optical, EveryCameraAcquiresTracksAndRelocatesAlone)
+{
+  for (uint8_t source : {1, 2, 4, 16})
+  {
+    SCOPED_TRACE(int(source));
+    OpticalHistory h(length, {}, {}, true, true);
+    for (int t = 0; t <= 600; t += 50)
+    {
+      auto e = Image(t, .02, source);
+      // The distant Desk stripe has a large projection allowance.
+      if (source == 16)
+        e.peaks[0] = {.02, .032, .90, .130, 1.};
+      ASSERT_TRUE(h.Insert(e));
+      ASSERT_TRUE(h.At(e.ns));
+      EXPECT_EQ(h.At(e.ns)->views, source);
+      EXPECT_EQ(h.At(e.ns)->observedNs, e.ns);
+      EXPECT_GE(h.At(e.ns)->cov(0, 0), e.peaks[0].shared * e.peaks[0].shared);
+      EXPECT_FALSE(h.Insert(e));
+    }
+    for (int t : {910, 960})
+    {
+      auto e = Image(t, .36, source);
+      ASSERT_TRUE(h.Insert(e));
+      ASSERT_TRUE(h.At(e.ns));
+      EXPECT_NEAR(h.At(e.ns)->mean[0], t == 910 ? .02 : .36, .001);
+    }
+  }
+}
+
+TEST(Optical, RegistrationAndDetailDetermineWeightInEitherOrder)
+{
+  for (uint8_t precise : {1, 16})
+  {
+    OpticalHistory h(length, {}, {}, true, true);
+    auto a = Image(0, .120, precise);
+    a.peaks[0] = {.120, .002, .95, .002, 1.};
+    auto b = Image(0, .145, 17 - precise);
+    b.peaks[0] = {.145, .032, .95, .130, 1.};
+    ASSERT_TRUE(h.Insert(b));
+    ASSERT_TRUE(h.Insert(a));
+    auto fused = h.At(start);
+    ASSERT_TRUE(fused);
+    EXPECT_EQ(fused->views, 17);
+    EXPECT_NEAR(fused->mean[0], .120, .001);
+    const double fine = .002 * .002, coarse = .032 * .032;
+    const double w = 2 * fine / (2 * fine + coarse + .130 * .130);
+    const double shared = (1 - w) * .002 + w * .130;
+    EXPECT_NEAR(fused->mean[0], .120 + .025 * w, 1e-12);
+    EXPECT_NEAR(fused->cov(0, 0), (1 - w) * (1 - w) * fine + w * w * coarse + shared * shared,
+                1e-12);
+
+    OpticalHistory equal(length);
+    b.peaks[0] = {.122, .002, .95, .002, 1.};
+    ASSERT_TRUE(equal.Insert(a));
+    ASSERT_TRUE(equal.Insert(b));
+    ASSERT_TRUE(equal.At(start));
+    EXPECT_NEAR(equal.At(start)->mean[0], .121, 1e-10);
+    // Independent pixel noise halves in variance. Shared alignment remains.
+    EXPECT_NEAR(equal.At(start)->cov(0, 0), .000006, 1e-12);
+  }
+}
+
+TEST(Optical, RegistrationOffsetIsNotSustainedMotion)
+{
+  for (double speed : {0., .45})
+  {
+    OpticalHistory h(length, {}, {}, true, true);
+    for (int t = 0; t <= 6000; t += 33)
+    {
+      auto e = Image(t, 6.75 + speed * t * .001, 2);
+      e.peaks[0] = {e.peaks[0].s, .032, .95, .150, 1.};
+      if ((t / 33) % 2)
+      {
+        e.source = 16;
+        e.peaks[0].s += .060;
+        e.peaks[0].shared = .050;
+      }
+      ASSERT_TRUE(h.Insert(e));
+      if (t > 3000)
+      {
+        auto x = h.At(e.ns);
+        ASSERT_TRUE(x);
+        EXPECT_EQ(x->views, 18);
+        EXPECT_NEAR(x->mean[1], speed, .025);
+        EXPECT_GE(x->cov(0, 0), .050 * .050);
+        EXPECT_GT(cv::determinant(x->cov), 0.);
+      }
+    }
+  }
+}
+
+TEST(Optical, EveryCameraRejectsOneFrameJumps)
+{
+  for (uint8_t source : {1, 2, 4, 16})
+  {
+    OpticalHistory h(length, {}, {}, true, true);
+    for (int t = 0; t <= 400; t += 40)
+      ASSERT_TRUE(h.Insert(Image(t, .12, source)));
+    auto jump = Image(440, .28, source);
+    ASSERT_TRUE(h.Insert(jump));
+    EXPECT_EQ(h.Find(jump.ns, source)->selected, -1);
+    EXPECT_EQ(h.At(jump.ns)->observedNs, start + 400000000);
+  }
+}
+
+TEST(Optical, WarmBackgroundNeedsBothPanelEndsRoofAndStripe)
+{
+  Scene scene(SurveyPath());
+  Vision vision(scene, {});
+  Lens lens;
+  const double s = .120;
+  lens.k = {1000., 0., 320., 0., 1000., 240., 0., 0., 1.};
+  lens.optical =
+      cv::Affine3d(cv::Matx33d(1, 0, 0, 0, 0, -1, 0, 1, 0), cv::Vec3d(-.079, .081, 2.016)) *
+      scene.Pose(s).inv();
+  // At two metres the projected side is 80 by 40 px. Both the wall and
+  // the warm backdrop clip the normalized yellow score at one.
+  auto measure = [&](uint8_t source, int width, int height, bool stripe)
+  {
+    cv::Mat nv12(720, 640, CV_8U, cv::Scalar(145));
+    cv::Mat uv(240, 320, CV_8UC2, nv12.ptr(480));
+    uv.setTo(cv::Scalar(109, 138));
+    uv(cv::Rect(160 - width / 4, 130 - height / 2, width / 2, height / 2))
+        .setTo(cv::Scalar(72, 145));
+    if (stripe)
+      nv12(cv::Rect(320 - width / 2, 238, width, 5)).setTo(65);
+    OpticalEvent e;
+    e.ns = start;
+    e.source = source;
+    vision.Measure(e, lens, nv12);
+    return e;
+  };
+  for (uint8_t source : {2, 4, 16})
+  {
+    auto car = measure(source, 80, 40, true);
+    ASSERT_EQ(car.count, 1);
+    EXPECT_NEAR(car.peaks[0].s, s, .016);
+    EXPECT_GE(car.peaks[0].support, .75);
+    OpticalHistory history(scene.Length(), {}, nullptr, true, true);
+    ASSERT_TRUE(history.Insert(car));
+    EXPECT_TRUE(history.At(start));
+    EXPECT_EQ(measure(source, 80, 40, false).count, 0);
+    EXPECT_EQ(measure(source, 160, 40, true).count, 0);
+    EXPECT_EQ(measure(source, 80, 80, true).count, 0);
+  }
+}
+
 TEST(Optical, SurveySweepUsesCurrentLensAndDepth)
 {
   Scene scene(SurveyPath());
@@ -80,7 +227,7 @@ TEST(Optical, AdjacentMomentsAndClockOrder)
   const auto a = Image(0, 2.);
   const auto b = Image(83, 2.02, 2);
   const auto c = Image(83, 2.022, 4);
-  const auto d = Image(214, 2.048, 2);
+  const auto d = Image(214, 2.048, 16);
   for (const auto& e : {a, d})
     ASSERT_TRUE(h.Insert(e));
   const auto old = OpticalSmoother::Corrections(h, start, 4, d.ns);
@@ -101,17 +248,27 @@ TEST(Optical, AdjacentMomentsAndClockOrder)
   ASSERT_TRUE(at);
   EXPECT_EQ(v[0].nextCross, at->nextCross);
   EXPECT_EQ(v[0].smoothed.cov, at->smoothed.cov);
-  // Analytical joint Gaussian for a position observation after propagation
+  // Analytical joint covariance across cameras. The registration
+  // envelope is reported separately from conditional position variance.
   auto pair = OpticalSmoother::Corrections(h, b.ns, 4, d.ns);
   ASSERT_EQ(pair.size(), 2);
   const auto& x = pair[0].filtered;
   const auto step = h.Motion().Step(x, c.ns, d.ns);
   const auto predicted = step.Advance(x, d.ns);
   const auto cross = step.f * x.cov;
-  const auto& r = *h.Find(d.ns, 2);
-  const cv::Vec2d column{predicted.cov(0, 0), predicted.cov(1, 0)};
-  const cv::Vec2d row{cross(0, 0), cross(0, 1)};
-  const auto expected = cross - column * row.t() * (1. / r.variance);
+  const auto& r = *h.Find(d.ns, d.source);
+  const double shared = .010 * .010;
+  const double noise = d.peaks[0].scale * d.peaks[0].scale;
+  EXPECT_NEAR(r.variance, predicted.cov(0, 0) + noise + 2 * shared, 1e-12);
+  const cv::Vec2d column{predicted.cov(0, 0) + shared, predicted.cov(1, 0)};
+  auto posterior = predicted.cov - column * column.t() * (1. / r.variance);
+  const double k = column[0] / r.variance;
+  posterior(0, 0) += 2 * shared * k * (1 - k);
+  posterior(0, 1) = posterior(1, 0) =
+      (1 - k) * predicted.cov(1, 0) -
+      (column[1] / r.variance) * (predicted.cov(0, 0) - k * (predicted.cov(0, 0) + noise));
+  EXPECT_LT(cv::norm(pair[1].filtered.cov - posterior), 1e-12);
+  const auto expected = posterior * predicted.cov.inv() * cross;
   ASSERT_TRUE(pair[0].nextCross);
   EXPECT_LT(cv::norm(*pair[0].nextCross - expected), 1e-12);
   EXPECT_GT(cv::norm(expected - expected.t()), 1e-8);
@@ -211,12 +368,12 @@ TEST(Optical, SmoothingStopsAtRelocationAndExpiry)
   EXPECT_EQ(start, a.through);
   EXPECT_DOUBLE_EQ(a.smoothed.mean[0], 1);
   EXPECT_FALSE(OpticalSmoother::At(h, start + 900000000, h.Latest()));
-  for (int i = 1; i <= 390; ++i)
+  for (int i = 1; i <= 480; ++i)
     ASSERT_TRUE(h.Insert(Image(1250 + i, 4)));
   const char* why = nullptr;
   EXPECT_FALSE(OpticalSmoother::At(h, start, h.Latest(), &why));
   EXPECT_STREQ("history-expired", why);
-  EXPECT_EQ(384u, h.Size());
+  EXPECT_EQ(474u, h.Size());
   EXPECT_THROW(OpticalTransition(-.1), std::invalid_argument);
 }
 
@@ -235,8 +392,8 @@ TEST(Optical, DiagnosticReasonsPreserveSuppressionAndHistory)
   ASSERT_TRUE(h.Insert(e));
   EXPECT_TRUE(h.At(e.ns, &reason));
   EXPECT_STREQ(reason, "publish");
-  EXPECT_FALSE(h.At(e.ns + 260000000, &reason));
-  EXPECT_STREQ(reason, "station-window");
+  EXPECT_TRUE(h.At(e.ns + 260000000, &reason));
+  EXPECT_STREQ(reason, "publish");
   EXPECT_FALSE(h.At(e.ns + 751000000, &reason));
   EXPECT_STREQ(reason, "expired");
   EXPECT_EQ(h.Latest(), e.ns);
@@ -305,7 +462,7 @@ TEST(Optical, StationAndLoss)
   EXPECT_FALSE(h.Insert(Image(0, .52, 1)));
   ASSERT_TRUE(h.Insert(Image(0, length - .05, 1)));
   EXPECT_TRUE(h.At(start + 100000000));
-  EXPECT_FALSE(h.At(start + 300000000));
+  EXPECT_TRUE(h.At(start + 300000000));
   EXPECT_TRUE(h.Insert(Image(2500, 6, 2)));
   EXPECT_FALSE(h.Find(start + 2500000000LL, 2)->winding);
   EXPECT_EQ(h.At(start + 2500000000LL)->observedNs, start + 2500000000LL);
@@ -355,7 +512,7 @@ TEST(Optical, BoundedAndShared)
     ASSERT_EQ(result->selected, 0);
     EXPECT_GE(h.At(e.ns)->cov(0, 0), .0001);
   }
-  EXPECT_LE(h.Size(), 384u);
+  EXPECT_LE(h.Size(), 474u);
 }
 TEST(Optical, FlowPairInvalidatedOnReplay)
 {

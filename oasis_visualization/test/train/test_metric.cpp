@@ -117,12 +117,13 @@ TEST(Metric, IndependentInitializationRewindsAndDoesNotRenewOnMisses)
   EXPECT_EQ(k->segmentNs, Event(1366, 5).ns);
   EXPECT_FALSE(k->winding);
 }
-TEST(Metric, AmbiguousRangeAndStationaryStripeCannotSeed)
+TEST(Metric, AmbiguousRangeCannotSeedButResolvedParkedPanelCan)
 {
   OpticalHistory h(10, {}, nullptr, true);
   for (int i = 0; i < 12; ++i)
   {
     auto e = Event(66 * i, 4.752, 2);
+    e.peaks[0].score = .65;
     h.Insert(e);
     auto m = Event(66 * i + 3, 1.2);
     m.peaks[1] = m.peaks[0];
@@ -131,7 +132,7 @@ TEST(Metric, AmbiguousRangeAndStationaryStripeCannotSeed)
     h.Insert(m);
     EXPECT_FALSE(h.At(m.ns));
   }
-  auto parked = Event(900, .07, 1);
+  auto parked = Event(900, .07, 2);
   h.Insert(parked);
   ASSERT_TRUE(h.At(parked.ns));
   EXPECT_NEAR(h.At(parked.ns)->mean[0], .07, 1e-8);
