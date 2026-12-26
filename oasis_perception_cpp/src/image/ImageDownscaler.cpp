@@ -16,6 +16,7 @@
 #include <utility>
 
 #include <cv_bridge/cv_bridge.hpp>
+#include <image_transport/camera_common.hpp>
 #include <image_transport/image_transport.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/logging.hpp>
@@ -31,14 +32,16 @@ namespace
 {
 constexpr double SCALE_EPSILON = 1e-6;
 
-sensor_msgs::msg::Image::SharedPtr ResizeImage(const cv_bridge::CvImage& source, cv::Size size)
+sensor_msgs::msg::Image::UniquePtr ResizeImage(const cv_bridge::CvImage& source, cv::Size size)
 {
   if (sensor_msgs::image_encodings::isPlanar(source.encoding))
   {
     // Let cv_bridge translate planar storage height to ROS pixel height
     cv::Mat resized;
     cv::resize(source.image, resized, size, 0.0, 0.0, cv::INTER_AREA);
-    return cv_bridge::CvImage(source.header, source.encoding, resized).toImageMsg();
+    auto message = std::make_unique<sensor_msgs::msg::Image>();
+    cv_bridge::CvImage(source.header, source.encoding, resized).toImageMsg(*message);
+    return message;
   }
 
   if (size.empty() || static_cast<size_t>(size.width) >
@@ -50,7 +53,7 @@ sensor_msgs::msg::Image::SharedPtr ResizeImage(const cv_bridge::CvImage& source,
     throw std::length_error("Resized ROS image exceeds addressable memory");
 
   // OpenCV writes packed pixels directly into the published frame's storage
-  auto message = std::make_shared<sensor_msgs::msg::Image>();
+  auto message = std::make_unique<sensor_msgs::msg::Image>();
   message->header = source.header;
   message->encoding = source.encoding;
   message->width = size.width;
@@ -74,7 +77,7 @@ ImageDownscaler::ImageDownscaler(std::shared_ptr<rclcpp::Node> node,
                                  std::optional<unsigned int> maxHeight)
   : m_logger(node->get_logger()),
     m_node(std::move(node)),
-    m_downscaledPublisher(std::make_unique<image_transport::CameraPublisher>()),
+    m_downscaledPublisher(std::make_unique<image_transport::Publisher>()),
     m_cameraSubscriber(std::make_unique<image_transport::CameraSubscriber>())
 {
   if (!m_node)
@@ -114,9 +117,11 @@ ImageDownscaler::ImageDownscaler(std::shared_ptr<rclcpp::Node> node,
   m_maxWidth = maxWidth;
   m_maxHeight = maxHeight;
 
-  // Publishers
-  *m_downscaledPublisher =
-      image_transport::create_camera_publisher(*m_node, downscaledTopic, rclcpp::QoS{1});
+  // Follow CameraPublisher's remapping order, but keep calibration independent
+  const auto topic = m_node->get_node_topics_interface()->resolve_topic_name(downscaledTopic);
+  *m_downscaledPublisher = image_transport::create_publisher(*m_node, topic, rclcpp::QoS{1});
+  m_infoPublisher = m_node->create_publisher<sensor_msgs::msg::CameraInfo>(
+      image_transport::getCameraInfoTopic(topic), 1);
 
   // Subscribers
   *m_cameraSubscriber = image_transport::create_camera_subscription(
@@ -152,56 +157,31 @@ void ImageDownscaler::ReceiveImage(
     return;
   }
 
-  //
-  // Get downscaled image
-  //
-
-  cv_bridge::CvImageConstPtr cvImagePtr;
-  try
-  {
-    cvImagePtr = cv_bridge::toCvShare(imageMsg, imageMsg->encoding);
-  }
-  catch (const cv_bridge::Exception& e)
-  {
-    RCLCPP_ERROR(m_logger, "cv_bridge exception: %s", e.what());
+  // Matched publisher counts cover enabled transports without enumerating
+  // graph endpoints. Keep the source synchronized across reader changes.
+  const bool pixels = m_downscaledPublisher->getNumSubscribers() != 0;
+  const bool info = m_infoPublisher->get_subscription_count() != 0 ||
+                    m_infoPublisher->get_intra_process_subscription_count() != 0;
+  if (!pixels && !info)
     return;
-  }
 
-  const cv::Mat& image = cvImagePtr->image;
-  if (image.empty())
-  {
-    RCLCPP_WARN(m_logger, "Received empty image frame");
+  const auto width = imageMsg->width;
+  const auto height = imageMsg->height;
+  if (width == 0 || height == 0)
     return;
-  }
-
-  const int width = image.cols;
-  const int height = image.rows;
-
-  if (width <= 0 || height <= 0)
-  {
-    RCLCPP_WARN(m_logger, "Invalid image dimensions: %dx%d", width, height);
-    return;
-  }
 
   const auto [targetWidth, targetHeight] = CalculateTargetDimensions(width, height);
-
-  if (targetWidth == static_cast<unsigned int>(width) &&
-      targetHeight == static_cast<unsigned int>(height))
+  if (targetWidth == width && targetHeight == height)
   {
-    m_downscaledPublisher->publish(imageMsg, cameraInfoPtr);
+    if (pixels)
+      m_downscaledPublisher->publish(imageMsg);
+    if (info)
+      m_infoPublisher->publish(*cameraInfoPtr);
     return;
   }
 
-  const auto downscaledMessage = ResizeImage(*cvImagePtr, cv::Size(targetWidth, targetHeight));
-
-  //
-  // Get downscaled camera info
-  //
-
-  sensor_msgs::msg::CameraInfo cameraInfo = *cameraInfoPtr;
-
-  const unsigned int originalWidth = static_cast<unsigned int>(cameraInfo.width);
-  const unsigned int originalHeight = static_cast<unsigned int>(cameraInfo.height);
+  const unsigned int originalWidth = cameraInfoPtr->width;
+  const unsigned int originalHeight = cameraInfoPtr->height;
 
   if (originalWidth == 0 || originalHeight == 0)
   {
@@ -209,6 +189,27 @@ void ImageDownscaler::ReceiveImage(
     return;
   }
 
+  if (pixels)
+  {
+    try
+    {
+      const auto source = cv_bridge::toCvShare(imageMsg, imageMsg->encoding);
+      if (source->image.empty())
+        return;
+      // Planar storage can have more rows than the visible ROS height
+      const auto [cols, rows] = CalculateTargetDimensions(source->image.cols, source->image.rows);
+      m_downscaledPublisher->publish(ResizeImage(*source, cv::Size(cols, rows)));
+    }
+    catch (const cv_bridge::Exception& e)
+    {
+      RCLCPP_ERROR(m_logger, "cv_bridge exception: %s", e.what());
+      return;
+    }
+  }
+  if (!info)
+    return;
+
+  sensor_msgs::msg::CameraInfo cameraInfo = *cameraInfoPtr;
   const auto [outputWidth, outputHeight] = CalculateTargetDimensions(originalWidth, originalHeight);
 
   const bool shouldScale = (outputWidth != originalWidth) || (outputHeight != originalHeight);
@@ -255,12 +256,7 @@ void ImageDownscaler::ReceiveImage(
     cameraInfo.height = static_cast<uint32_t>(std::max(1U, outputHeight));
   }
 
-  //
-  // Publish image/camera info pair
-  //
-
-  m_downscaledPublisher->publish(
-      downscaledMessage, std::make_shared<sensor_msgs::msg::CameraInfo>(std::move(cameraInfo)));
+  m_infoPublisher->publish(cameraInfo);
 }
 
 std::pair<unsigned int, unsigned int> ImageDownscaler::CalculateTargetDimensions(

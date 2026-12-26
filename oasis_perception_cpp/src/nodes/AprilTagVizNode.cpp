@@ -121,7 +121,7 @@ void AprilTagVizNode::Deinitialize()
 
 void AprilTagVizNode::OnImage(const Image& imageMsg)
 {
-  if (!m_overlayPublisher)
+  if (!m_overlayPublisher || m_overlayPublisher->getNumSubscribers() == 0)
     return;
 
   std::scoped_lock lock(m_visualizerMutex);
