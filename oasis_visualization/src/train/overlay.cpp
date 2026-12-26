@@ -10,6 +10,7 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "boxcar_rim.hpp"
+#include "cones/render.hpp"
 #include "desk_camera.hpp"
 #include "raster.hpp"
 
@@ -357,6 +358,7 @@ void Overlay::DrawStation(cv::Mat& image,
   const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
   DrawStationBoard(image, fromT0 * boardInT0, lens, corners);
   DrawTrack(image, fromT0, lens, reply, desks);
+  CONES::Plan(image, m_scene, m_cones);
 }
 
 void Overlay::DrawTrack(cv::Mat& image,
@@ -376,6 +378,7 @@ void Overlay::DrawTrack(cv::Mat& image,
     Mesh(image, fromT0 * Transform(reply->boxcar), lens, {}, capture);
   if (paint)
     m_raw.Draw(cameras, image, *paint, fromT0, lens);
+  CONES::Draw(image, fromT0, lens, m_cones);
 }
 
 void Overlay::Draw(cv::Mat& image,
@@ -678,14 +681,18 @@ void Overlay::Draw(cv::Mat& image,
                  display, prints = std::move(prints), focus, cameras = std::move(cameras),
                  paint = std::move(paint),
                  guides = std::array{m_rgbGuide, m_falconGuide, m_deskGuide}, hallway,
-                 aligned]() mutable -> std::optional<HudView>
+                 cones = m_cones, aligned]() mutable -> std::optional<HudView>
   {
     (void)guides; // CameraView and Kinect borrow their physical guides
     auto* ink = paint ? &*paint : nullptr;
     if (orbit)
-      return path->Render(image, depthMm, *ink, camera, *orbitSeconds, m_scene.hallwayBoard, people,
-                          display, prints, &m_bridges, focus, &cameras,
-                          m_tvCabinet ? &*m_tvCabinet : nullptr);
+    {
+      auto view = path->Render(image, depthMm, *ink, camera, *orbitSeconds, m_scene.hallwayBoard,
+                               people, display, prints, &m_bridges, focus, &cameras,
+                               m_tvCabinet ? &*m_tvCabinet : nullptr);
+      CONES::Draw(image, view.fromT0, view.lens, cones);
+      return view;
+    }
     if (hallway && aligned)
     {
       DrawDisplay(image, display, k, camera, depthMm, {}, ink ? &ink->mm : nullptr);
@@ -696,6 +703,8 @@ void Overlay::Draw(cv::Mat& image,
       cameras.DrawLive(image, depthMm, *ink, camera, Lens{k});
     for (const auto& person : people)
       POSE::DrawPose(image, person);
+    if (aligned)
+      CONES::Draw(image, camera, Lens{k}, cones);
     if (hallway && aligned)
       return HudView{camera, Lens{k}};
     return {};

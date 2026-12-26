@@ -45,6 +45,12 @@ The desk array carries no covariance and does not enter the camera solve.
 Both renderers consume the retained array. They leave out the desks until
 they have a valid map and a camera pose for the exposure.
 
+### Traffic cones
+
+[Miniature traffic cones](traffic-cones.md) are published on
+`/oasis/world/traffic_cones` with source exposures, 3D covariance and
+the distinction between triangulated and tabletop positions.
+
 ### Swivel TV
 
 Cinder's `tv_location` publishes the latest measured display on
