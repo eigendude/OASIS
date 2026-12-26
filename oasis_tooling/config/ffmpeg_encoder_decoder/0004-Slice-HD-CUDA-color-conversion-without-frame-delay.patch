@@ -1,0 +1,146 @@
+diff --git a/src/decoder.cpp b/src/decoder.cpp
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -16,6 +16,7 @@
+ #include <ffmpeg_encoder_decoder/decoder.hpp>
+ #include <ffmpeg_encoder_decoder/utils.hpp>
+ #include <fstream>
++#include <memory>
+ #include <iomanip>
+ #include <opencv2/imgcodecs.hpp>
+ #include <opencv2/imgproc/imgproc.hpp>
+@@ -25,6 +26,29 @@
+ namespace ffmpeg_encoder_decoder
+ {
+
++namespace
++{
++// Use FFmpeg's own row scheduling. Codec threads would buffer whole frames.
++SwsContext * createConverter(int width, int height, AVPixelFormat src, AVPixelFormat dst, int threads)
++{
++  const int flags = SWS_FAST_BILINEAR | SWS_ACCURATE_RND;
++  if (threads > 1) {
++    auto * ctx = sws_alloc_context();
++    if (
++      ctx && av_opt_set_int(ctx, "threads", threads, 0) >= 0 &&
++      av_opt_set_int(ctx, "sws_flags", flags, 0) >= 0 &&
++      av_opt_set_int(ctx, "srcw", width, 0) >= 0 && av_opt_set_int(ctx, "srch", height, 0) >= 0 &&
++      av_opt_set_int(ctx, "dstw", width, 0) >= 0 && av_opt_set_int(ctx, "dsth", height, 0) >= 0 &&
++      av_opt_set_int(ctx, "src_format", src, 0) >= 0 &&
++      av_opt_set_int(ctx, "dst_format", dst, 0) >= 0 && sws_init_context(ctx, nullptr, nullptr) >= 0) {
++      return ctx;
++    }
++    sws_freeContext(ctx);
++  }
++  return sws_getContext(width, height, src, width, height, dst, flags, nullptr, nullptr, nullptr);
++}
++}  // namespace
++
+ Decoder::Decoder() : logger_(rclcpp::get_logger("Decoder")) {}
+
+ Decoder::~Decoder() { resetNoLock(); }
+@@ -37,6 +61,8 @@
+
+ void Decoder::resetNoLock()
+ {
++  // A reconnect can reuse PTS values from an incomplete GOP.
++  ptsToStamp_.clear();
+   if (codecContext_) {
+     avcodec_free_context(&codecContext_);
+     codecContext_ = NULL;
+@@ -376,9 +402,28 @@
+ int Decoder::convertFrameToMessage(const AVFrame * frame, const ImagePtr & image)
+ {
+   const auto srcFmt = static_cast<AVPixelFormat>(frame->format);
++  // Restrict the parallel path to full-size CUDA downloads with aligned
++  // BGR strides. Keep the legacy converter for other layouts and backends.
++  int workers = 1;
++#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(6, 1, 100)
++  if (
++    swFrame_->format == AV_PIX_FMT_CUDA && srcFmt == AV_PIX_FMT_NV12 &&
++    image->encoding == "bgr8" && frame->height >= 720 && frame->width % 32 == 0) {
++    // Four row workers amortize dispatch on HD without a frame queue.
++    workers = 4;
++  }
++#endif
+   const bool encAsColor = utils::encode_single_channel_as_color(image->encoding, srcFmt);
++  int64_t previousFormat = -1;
++  if (swsContext_) {
++    av_opt_get_int(swsContext_, "src_format", 0, &previousFormat);
++  }
++  // swscale normalizes deprecated YUVJ420P to YUV420P with full range.
++  const bool formatChanged = previousFormat != srcFmt &&
++    !(previousFormat == AV_PIX_FMT_YUV420P && srcFmt == AV_PIX_FMT_YUVJ420P);
+   if (
+-    swsContext_ && (outputFrame_->color_range != frame->color_range ||
++    swsContext_ && (outputFrame_->width != frame->width || outputFrame_->height != frame->height ||
++                    formatChanged || outputFrame_->color_range != frame->color_range ||
+                     outputFrame_->colorspace != frame->colorspace)) {
+     sws_freeContext(swsContext_);
+     swsContext_ = nullptr;
+@@ -387,10 +432,10 @@
+     // If encode-mono-as-color hack has been used, leave the pixel
+     // format as is, and later simply crop away the bottom 1/3 of image.
+     outputFrame_->format = encAsColor ? srcFmt : utils::ros_to_av_pix_format(outputMsgEncoding_);
+-    swsContext_ = sws_getContext(
+-      frame->width, frame->height, srcFmt,                                            // src
+-      frame->width, frame->height, static_cast<AVPixelFormat>(outputFrame_->format),  // dest
+-      SWS_FAST_BILINEAR | SWS_ACCURATE_RND, NULL, NULL, NULL);
++    outputFrame_->width = frame->width;
++    outputFrame_->height = frame->height;
++    swsContext_ = createConverter(
++      frame->width, frame->height, srcFmt, static_cast<AVPixelFormat>(outputFrame_->format), workers);
+     if (!swsContext_) {
+       RCLCPP_ERROR(logger_, "cannot allocate sws context!!!!");
+       return (AVERROR_BUFFER_TOO_SMALL);
+@@ -448,6 +493,23 @@
+   av_image_fill_arrays(
+     outputFrame_->data, outputFrame_->linesize, &(image->data[0]),
+     static_cast<AVPixelFormat>(outputFrame_->format), frame->width, frame->height, 1);
++#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(6, 1, 100)
++  if (workers > 1) {
++    // sws_scale_frame retains AVBufferRefs during conversion. Give it an
++    // explicit owner for the ROS allocation, with no extra image copy.
++    auto owner = std::make_unique<ImagePtr>(image);
++    outputFrame_->buf[0] = av_buffer_create(
++      image->data.data(), image->data.size(),
++      [](void * p, uint8_t *) { delete static_cast<ImagePtr *>(p); }, owner.get(), 0);
++    if (!outputFrame_->buf[0]) {
++      return AVERROR(ENOMEM);
++    }
++    owner.release();
++    const int converted = sws_scale_frame(swsContext_, outputFrame_, frame);
++    av_buffer_unref(&outputFrame_->buf[0]);
++    return converted < 0 ? converted : 0;
++  }
++#endif
+   sws_scale(
+     swsContext_, frame->data, frame->linesize, 0,                // src
+     frame->height, outputFrame_->data, outputFrame_->linesize);  // dest
+@@ -477,17 +539,23 @@
+   }
+   AVCodecContext * ctx = codecContext_;
+   AVPacket * packet = av_packet_alloc();
+-  av_new_packet(packet, size);  // will add some padding!
++  if (!packet || av_new_packet(packet, size) < 0) {
++    av_packet_free(&packet);
++    return false;
++  }
+   memcpy(packet->data, data, size);
+   packet->pts = pts;
+   packet->dts = packet->pts;
+
+-  ptsToStamp_.insert(PTSMap::value_type(packet->pts, {stamp, frame_id}));
++  const auto entry = ptsToStamp_.insert(PTSMap::value_type(packet->pts, {stamp, frame_id}));
+
+   int ret = avcodec_send_packet(ctx, packet);
+   if (ret != 0) {
+     RCLCPP_WARN_STREAM(logger_, "send_packet failed for pts: " << pts);
+-    av_packet_unref(packet);
++    if (entry.second) {
++      ptsToStamp_.erase(entry.first);
++    }
++    av_packet_free(&packet);
+     return (false);
+   }
+   int rret{0};
