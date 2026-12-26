@@ -67,6 +67,17 @@ U points along **−T0 X**, V along +T0 Z and the normal along +T0 Y.
 This keeps the surface basis right handed, with U rightward as seen
 by a viewer facing the wall. W0 is built in and cannot be redefined.
 
+W1 is the far wall. Its origin is the tabletop corner (4.420, 0, 0) m
+in T0, 580 mm past the original J30 along +X. In W0 coordinates this
+is U = −4.420 m followed by a +90° turn about V. W1 has U along −T0 Y,
+V along +T0 Z and its room-facing normal along −T0 X.
+
+Tag 2 lies flush on W1. Keep the surveyed centre within the wall and
+the best fitting in-plane rotation. The original optical centre was
+9.56 mm beyond the wall and its normal differed by 8.26°. These are
+survey residuals. The optical and Hallway corner sets remain separate
+from the physical mount.
+
 A print pose is the product of all parent transforms, the surface
 transform, translation by (U,V,standoff), and the in-plane rotation.
 An unattached print takes `xyz_m` and `rvec_rad` in T0 or another named
@@ -87,7 +98,6 @@ Example additions to the existing objects, surfaces and landmarks
                       "angle_rad":0.2,"sigma_rad":0.01}}
   },
   "surfaces": {
-    "W1":{"parent":"T0","xyz_m":[4,0,0],"rvec_rad":[0,-1.52,0.02]},
     "cupboard_front":{"parent":"cupboard","rvec_rad":[1.57,0.01,0]},
     "door_panel":{"parent":"door","rvec_rad":[1.57,0,0]}
   },
@@ -144,7 +154,7 @@ wall, display and nearby furniture. All original IDs are tag36h11.
 | --- | --- |
 | 0 | Confirmed W0. Retain the visible in-plane tilt. |
 | 1 | Near lamp. Exact backing unresolved. Keep the measured free pose. |
-| 2 | Below the TV on the left. Attachment unresolved. Keep free. |
+| 2 | Confirmed W1 below the TV. All four physical corners lie at X = 4.420 m. |
 | 3 | Beside the desktop tower. Tower attachment remains provisional. |
 | 4 | Near cupboard. Face and possible door unresolved. Keep free. |
 | 5 | Confirmed W0 below display. Only one oblique Hallway constraint in the fit. |

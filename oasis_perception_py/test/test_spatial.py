@@ -59,12 +59,47 @@ def room_config() -> Spec:
     )
     config["surfaces"].update(
         {
-            "W1": {"xyz_m": [1.0, 0.0, 0.0], "rvec_rad": [0, 1.49, 0.02]},
+            "angled": {"xyz_m": [1.0, 0.0, 0.0], "rvec_rad": [0, 1.49, 0.02]},
             "front": {"parent": "cupboard", "rvec_rad": [0.1, 0, 0.3]},
             "panel": {"parent": "door"},
         }
     )
     return config
+
+
+def test_far_wall_and_flush_tag() -> None:
+    config: Spec = room_config()
+    room: Room = Room(config)
+    wall: Placement | None = room.frame("W1")
+    assert wall and wall.reference
+    track: Track = Track(CONFIG / "track.npz")
+    end_x: float = track.joint(30)[0, 3] / 1000
+    np.testing.assert_allclose(wall.matrix[:3, 3], [end_x + 0.580, 0, 0])
+    np.testing.assert_allclose(
+        wall.matrix[:3, :3], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]], atol=1e-15
+    )
+    fs: cv.FileStorage = cv.FileStorage(str(SURVEY), cv.FILE_STORAGE_READ)
+    try:
+        survey: Layout = Layout.read(fs)
+    finally:
+        fs.release()
+    layout: Layout = resolve(config, survey)
+    slot: int = next(
+        i
+        for i, t in enumerate(layout.records)
+        if (t["family"], t["id"]) == ("tag36h11", 2)
+    )
+    assert layout.records[slot]["surface"] == survey.records[slot]["surface"] == "W1"
+    quad: np.ndarray = layout.physical[slot]
+    np.testing.assert_allclose(quad[:, 0], 4.420, rtol=0, atol=1e-14)
+    np.testing.assert_allclose(
+        quad.mean(axis=0)[1:], survey.optical[slot].mean(axis=0)[1:]
+    )
+    assert np.cross(quad[1] - quad[0], quad[3] - quad[0])[0] < 0
+    np.testing.assert_allclose(quad, survey.physical[slot])
+    assert not np.allclose(quad, survey.optical[slot])
+    np.testing.assert_array_equal(layout.optical, survey.optical)
+    np.testing.assert_array_equal(layout.hallway, survey.hallway)
 
 
 def test_rigid_graph_relocation_and_uncertainty() -> None:
@@ -83,7 +118,7 @@ def test_rigid_graph_relocation_and_uncertainty() -> None:
     np.testing.assert_allclose(first.matrix[:3, 0], [0, 0, 1], atol=1e-12)
     np.testing.assert_allclose(first.matrix[:3, 2], [0, 1, 0])
     assert room.candidates(first, 0.021, 0.05) == ["W0"]
-    second: Placement | None = room.place(mark | {"surface": "W1"}, "b")
+    second: Placement | None = room.place(mark | {"surface": "angled"}, "b")
     assert second
     np.testing.assert_allclose(
         second.matrix,
