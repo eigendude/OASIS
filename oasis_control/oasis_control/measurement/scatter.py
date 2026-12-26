@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from collections import deque
+from math import dist
 from math import isfinite
 from math import sqrt
 
@@ -45,9 +46,11 @@ class Scatter:
         if n < 2:
             return None
         result: list[float] = []
+        # Euclidean distance from the mean, scaled for sample SD
+        divisor: float = sqrt(n - 1)
         for data in zip(*self.rows, strict=True):
             center: float = sum(data) / n
-            result.append(sqrt(sum((x - center) ** 2 for x in data) / (n - 1)))
+            result.append(dist(data, (center,) * n) / divisor)
         return tuple(result)
 
 

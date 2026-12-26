@@ -107,6 +107,8 @@ class StationInput:
         # MCU configuration spins ROS callbacks before the watchdog is running
         self._ready: bool = False
         self._lease: str = ""
+        self._handoff_pad: str = ""
+        self._handoff_deadline: float = 0
 
         # Initialize input state
         self._controller_deadline = 0.0
@@ -280,6 +282,28 @@ class StationInput:
             self._interlock(time.time_ns())
             self._station_manager.set_motor_pwm(0.0, False, renew=True)
 
+    def hold_for_zero(self) -> None:
+        """Keep all motion interlocked across release and zero verification."""
+        self._handoff_pad = self._lease
+        self._handoff_deadline = self._neutral_deadlines[self._lease]
+
+    def check_handoff(self) -> None:
+        """Require live stop input even while neutral cannot arm motion."""
+        if (
+            self._estop
+            or self._handoff_pad not in self._devices
+            or time.monotonic() >= min(self._scan_deadline, self._handoff_deadline)
+            or self._peripheral_input_sub.get_publisher_count() != 1
+            or self._peripherals_sub.get_publisher_count() != 1
+        ):
+            raise RuntimeError("Lost stop input during withdrawal")
+
+    def finish_handoff(self) -> None:
+        """Discard even neutral reports produced during the zero recording."""
+        self.check_handoff()
+        self._interlock(time.time_ns())
+        self._handoff_pad = ""
+
     def _interlock(self, stamp_ns: int) -> None:
         self.interlock_generation += 1
         self._estop_release_stamp_ns = max(self._estop_release_stamp_ns, stamp_ns)
@@ -307,19 +331,30 @@ class StationInput:
     def protect(self) -> None:
         """Latch before attempting withdrawal, even without a surviving lease."""
         self._estop = True
+        self._handoff_pad = ""
         self._interlock(time.time_ns())
         self._magnitude = 0.0
+        failure: BaseException | None = None
         try:
             if self._lease:
                 self.release()
             elif self._ready:
                 self._station_manager.set_motor_pwm(0.0, self._reverse)
+        except BaseException as error:
+            failure = error
+            raise
         finally:
             self.stop_timing = {
                 "zero_attempted_ns": time.monotonic_ns(),
                 "withdraw_wall_ns": time.time_ns(),
             }
-            self._persist(True)
+            try:
+                self._persist(True)
+            except BaseException as exc:
+                if failure is None:
+                    raise
+                failure.add_note(f"Stop persistence: {exc!r}")
+                raise failure from exc
             self.stop_timing["persisted_ns"] = time.monotonic_ns()
 
     def check_lease(self, deadline: float) -> None:
@@ -495,7 +530,8 @@ class StationInput:
         fresh: bool = -COMMAND_TIMEOUT_SEC < age < COMMAND_TIMEOUT_SEC
         if not matches or not fresh or stamp_ns <= previous_stamp:
             self._clear_after.pop(address, None)
-            if b_down and fresh:
+            # Delayed B can only engage, never clear or grant control
+            if b_down:
                 self._press_stop(address, stamp_ns, False)
             return False
         self._report_stamps[address] = stamp_ns
@@ -543,6 +579,19 @@ class StationInput:
         if self._estop:
             if eligible and neutral and not self._b_held and mapped:
                 self._clear_after[address] = deadline
+            return False
+        if self._handoff_pad:
+            # B was handled above. Neither held controls nor a neutral sample
+            # can authorize a command until the owner has verified withdrawal
+            if (
+                address == self._handoff_pad
+                and mapped
+                and eligible
+                and now < self._handoff_deadline
+            ):
+                self._handoff_deadline = deadline
+            return False
+        if self._awaiting_neutral and not (eligible and mapped):
             return False
         if address == self._controller_owner:
             self._controller_deadline = deadline
@@ -896,6 +945,8 @@ class StationInput:
         }
         for address in list(self._joysticks):
             if address not in current or current[address] != self._devices.get(address):
+                if self._handoff_pad == address:
+                    self.protect()
                 if self._lease == address:
                     self.release()
                 self.interlock_generation += 1
