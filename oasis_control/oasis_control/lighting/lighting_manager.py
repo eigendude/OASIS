@@ -13,13 +13,19 @@
 #
 
 import colorsys
+import os
 from datetime import datetime
 from datetime import timedelta
+from pathlib import Path
 
 import rclpy.client
 import rclpy.node
+import rclpy.publisher
 import rclpy.qos
+import rclpy.service
 import rclpy.subscription
+from std_msgs.msg import String
+from std_srvs.srv import SetBool
 
 from oasis_msgs.msg import RGB as RGBMsg
 from oasis_msgs.srv import SetRGB as SetRGBSvc
@@ -90,6 +96,19 @@ class LightingManager:
         # Record when we started the rainbow cycle
         self._start_time: datetime = datetime.now()
 
+        # A controller restart should preserve the last requested mode
+        state: Path = Path(
+            os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+        )
+        self._lego_file: Path = state / "oasis/lighting/lego"
+        self._lego_mode: bool = self._lego_file.is_file()
+        self._lego_service: rclpy.service.Service = node.create_service(
+            SetBool, "~/set_lego_mode", self._set_lego_mode
+        )
+        self._lego_light: rclpy.publisher.Publisher = node.create_publisher(
+            String, "lego_light", 10
+        )
+
         # Service clients
         self._set_rgb_client: rclpy.client.Client[
             SetRGBSvc.Request, SetRGBSvc.Response
@@ -120,6 +139,28 @@ class LightingManager:
             RGB_UPDATE_INTERVAL_SECS,
             self._update_active_lights,
         )
+
+    def _set_lego_mode(
+        self, request: SetBool.Request, response: SetBool.Response
+    ) -> SetBool.Response:
+        """Persist the selection before changing the active lights."""
+        try:
+            if request.data:
+                self._lego_file.parent.mkdir(parents=True, exist_ok=True)
+                self._lego_file.touch(mode=0o600)
+            else:
+                self._lego_file.unlink(missing_ok=True)
+        except OSError as exc:
+            response.success = False
+            response.message = str(exc)
+            return response
+
+        self._lego_mode = request.data
+        self._update_active_lights()
+        response.success = True
+        response.message = "LEGO mode on" if request.data else "RGB cycling on"
+        self._logger.info(response.message)
+        return response
 
     def _on_rgb_status(self, msg: RGBMsg) -> None:
         """
@@ -197,6 +238,11 @@ class LightingManager:
 
             # Skip inactive lights
             if entity_id not in self._active_lights:
+                continue
+
+            # Preserve manual OFF and the normal restart cutoff in either mode
+            if self._lego_mode:
+                self._lego_light.publish(String(data=entity_id))
                 continue
 
             self._logger.debug(f"Sending ON to {entity_id} - Color: {rainbow_color}")

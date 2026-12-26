@@ -69,3 +69,35 @@
               - "{{ trigger.payload_json.g | int }}"
               - "{{ trigger.payload_json.b | int }}"
             transition: "{{ trigger.payload_json.transition | int(default=3) }}"
+
+# The rotator names individual, active RGB lamps. Check the latest HA state
+# again so a queued white request cannot wake a lamp that was switched off.
+- id: mqtt_lego_light
+  alias: MQTT -> LEGO building light
+  mode: queued
+  trigger:
+    platform: mqtt
+    topic: "homeassistant/lego/+/set"
+    payload: "ON"
+  variables:
+    lamp: "light.{{ trigger.topic.split('/')[-2] }}"
+  action:
+    - condition: template
+      value_template: >-
+        {{ is_state(lamp, 'on')
+           and 'color_temp' in (state_attr(lamp, 'supported_color_modes') or [])
+           and not state_attr(lamp, 'is_hue_group') }}
+    # Hue reports temperature in whole reciprocal megakelvin. Allow one
+    # step around 200 mired (5000 K) and avoid resending a settled scene.
+    - condition: template
+      value_template: >-
+        {{ state_attr(lamp, 'color_mode') != 'color_temp'
+           or state_attr(lamp, 'brightness') != 255
+           or (state_attr(lamp, 'color_temp_kelvin') | int(0) - 5000) | abs > 26 }}
+    - service: light.turn_on
+      target:
+        entity_id: "{{ lamp }}"
+      data:
+        color_temp_kelvin: 5000
+        brightness: 255
+        transition: 1
