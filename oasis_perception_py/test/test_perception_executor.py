@@ -39,7 +39,7 @@ def test_capture_container_is_idle_without_local_consumers() -> None:
     assert not ld.entities
 
 
-def test_opencv_pool_is_local_to_the_train_container() -> None:
+def test_opencv_pool_is_local_to_train_and_hallway() -> None:
     component: ComposableNode = ComposableNode(package="test", plugin="TestComponent")
     key: str = "OPENCV_FOR_THREADS_NUM"
     defaults: dict[str, str] = {
@@ -48,13 +48,13 @@ def test_opencv_pool_is_local_to_the_train_container() -> None:
         "OPENCV_THREAD_POOL_ACTIVE_WAIT_MAIN": "0",
     }
 
-    def environment(host: str) -> dict[str, str]:
+    def environment(host: str, kinect: bool = False) -> dict[str, str]:
         with patch(
             "oasis_perception.launch.perception_descriptions.ComposableNodeContainer",
             wraps=ComposableNodeContainer,
         ) as container:
             PerceptionDescriptions.add_perception_components(
-                LaunchDescription(), host, [component]
+                LaunchDescription(), host, [component], has_kinect=kinect
             )
         env: dict[str, str] = container.call_args.kwargs["additional_env"]
         return env
@@ -67,5 +67,7 @@ def test_opencv_pool_is_local_to_the_train_container() -> None:
         assert defaults.keys().isdisjoint(os.environ)
         assert defaults.keys().isdisjoint(environment("vision"))
         assert defaults.keys().isdisjoint(environment("nas"))
+        assert {**defaults, key: "8"}.items() <= environment("nas", True).items()
         os.environ[key] = "6"
         assert environment("oceanplatform")[key] == "6"
+        assert environment("nas", True)[key] == "6"
