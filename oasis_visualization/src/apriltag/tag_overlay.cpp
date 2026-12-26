@@ -101,17 +101,9 @@ cv::Rect PatternBounds(cv::Size frame, const std::array<cv::Point2d, 4>& corners
   return bounds & cv::Rect(cv::Point(), frame);
 }
 
-namespace
-{
-std::string Label(int id)
-{
-  return id ? std::to_string(id) : "0 WORLD";
-}
-} // namespace
-
 cv::Rect LabelBounds(cv::Size frame, int id, cv::Rect pattern)
 {
-  const auto size = cv::getTextSize(Label(id), cv::FONT_HERSHEY_SIMPLEX, .65, 5, nullptr);
+  const auto size = cv::getTextSize(std::to_string(id), cv::FONT_HERSHEY_SIMPLEX, .65, 5, nullptr);
   // Five pixels of padding on all sides and a five-pixel gap to the print
   const int width = size.width + 10, height = size.height + 10;
   if (width > frame.width || height > frame.height)
@@ -128,7 +120,7 @@ void DrawLabel(cv::Mat& image, int id, cv::Rect bounds)
   if (bounds.empty())
     return;
   const cv::Point origin(bounds.x + 5, bounds.br().y - 5);
-  const auto label = Label(id);
+  const auto label = std::to_string(id);
   cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {15, 20, 18}, 5, cv::LINE_AA);
   cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX, .65, {208, 224, 64}, 2, cv::LINE_AA);
 }

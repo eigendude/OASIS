@@ -11,7 +11,7 @@
 # Query by sensor exposure time on the shared ROS clock.
 std_msgs/Header exposure
 ---
-# All poses are in WORLD, except boxcar_j1. Distances are SI.
+# Poses use J1_base except boxcar_j1. J1 has the same axes and Z = +0.0096 m.
 std_msgs/Header header
 geometry_msgs/PoseWithCovariance j1
 geometry_msgs/PoseWithCovariance checkerboard

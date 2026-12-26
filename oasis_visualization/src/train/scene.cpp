@@ -24,10 +24,19 @@ Scene::Scene(const std::string& file)
   cv::FileStorage fs(file, cv::FileStorage::READ);
   if (!fs.isOpened())
     throw std::runtime_error("Cannot open train survey " + file);
+  if (fs["frame"].string() != BASE_FRAME)
+    throw std::runtime_error("Expected a J1_base train survey");
+  fs["survey_axes"] >> surveyAxes;
   fs["rails"] >> m_rails;
   fs["world_cov"] >> m_worldCov;
   fs["local_cov"] >> m_localCov;
   fs["world"] >> world.matrix;
+  // J1 rail contact is one brick (three 3.2 mm plates) above the base
+  const cv::Affine3d expected(cv::Matx33d::eye(), cv::Vec3d(0, 0, .0096));
+  if (!(cv::norm(world.matrix - expected.matrix) < 1e-12) ||
+      !(cv::norm(surveyAxes.t() * surveyAxes - cv::Matx33d::eye()) < 1e-6) ||
+      cv::determinant(surveyAxes) < 0)
+    throw std::runtime_error("Invalid J1 survey axes");
   fs["station"] >> station.matrix;
   fs["station_k"] >> stationK;
   fs["station_d"] >> stationD;

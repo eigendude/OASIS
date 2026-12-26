@@ -20,7 +20,7 @@ using Quad = std::array<cv::Point2d, 4>;
 // Rectified pixel centers indexed by decoded ID, in detector corner order
 using Corners = std::array<std::optional<Quad>, 10>;
 
-// WORLD pose covariance in metres and radians with positive marginal variances
+// J1_base pose covariance in metres and radians with positive marginal variances
 bool ValidCovariance(const cv::Matx<double, 6, 6>& covariance);
 
 // Evidence for an existing Falcon transform in one detector result
@@ -28,7 +28,7 @@ enum class ProjectionSupport
 {
   Conflict, // The prints contradict the projection
   Partial, // No conflict, but insufficient baseline to refresh the pose
-  Verified // WORLD and a distant print agree with the projection
+  Verified // Two widely spaced prints agree with the projection
 };
 
 // Evidence for the retained transform, without changing the measured pixels
@@ -40,10 +40,10 @@ struct FalconCheck
 
 FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const cv::Affine3d& pose);
 
-// Verify an established optical-from-WORLD pose without solving for motion
+// Verify an established optical-from-J1_base pose without solving for motion
 bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::Affine3d& pose);
 
-// Recover optical-from-WORLD (metres) using the surveyed room prints.
+// Recover optical-from-J1_base (metres) using the surveyed room prints.
 // The previous pose is only used to suppress subpixel jitter after a fit.
 std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
                                             const Corners& observations,

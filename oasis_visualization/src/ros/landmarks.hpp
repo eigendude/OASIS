@@ -127,15 +127,6 @@ inline TRAIN::Pose Message(const Estimate& e)
   return out;
 }
 
-inline Cov Axes(const cv::Matx33d& rotation)
-{
-  Cov out = Cov::zeros();
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j)
-      out(i, j) = out(i + 3, j + 3) = rotation(i, j);
-  return out;
-}
-
 inline Estimate Read(const TRAIN::Pose& pose)
 {
   return {TRAIN::Transform(pose), Cov(pose.covariance.data())};

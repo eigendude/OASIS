@@ -80,7 +80,7 @@ FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const c
     // The full-grid survey allows 5 px per corner on a whole print
     if (peak > 5.)
     {
-      if (id == 0 || outlier)
+      if (outlier)
         return {ProjectionSupport::Conflict};
       outlier = id;
       continue;
@@ -88,9 +88,11 @@ FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const c
     ++agreeing;
     worst = std::max(worst, peak);
     // Require the same one-eighth-frame baseline as the J1 camera fit
-    baseline |= observations[0] && cv::norm(quad[0] - observations[0]->front()) >= 240.;
+    for (size_t j = 0; j < id; ++j)
+      if (j != TV_TAG && j != outlier && observations[j])
+        baseline |= cv::norm(quad.front() - observations[j]->front()) >= 240.;
   }
-  // As in the observer's retry, only WORLD plus two more complete prints
+  // As in the observer's retry, only three or more complete prints
   // inside the 4 px corner fit can outweigh a single inconsistent print.
   if (outlier && (!baseline || agreeing < 3 || worst >= 4.))
     return {ProjectionSupport::Conflict};
@@ -160,7 +162,8 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
       // Reject entire inconsistent prints before refining the pose
       accepted.insert(accepted.end(), xyz.begin() + i, xyz.begin() + i + 4);
       pixels.insert(pixels.end(), uv.begin() + i, uv.begin() + i + 4);
-      span = std::max(span, cv::norm(pixels.front() - uv[i]));
+      for (size_t j = 0; j < pixels.size(); j += 4)
+        span = std::max(span, cv::norm(pixels[j] - uv[i]));
     }
   }
   // Require a useful baseline (about 1/8 frame) for a two-tag solve.

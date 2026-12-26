@@ -19,6 +19,8 @@ from typing import NamedTuple
 import cv2 as cv
 import numpy as np
 
+from .track import Track
+
 
 # The sheet below the swivel TV moves independently of the room
 _TV_TAG: int = 7
@@ -66,13 +68,11 @@ def _recover_print_fit(
     ids: list[int],
 ) -> _PrintFit | None:
     """Recover a unique fit with one inconsistent room print."""
-    # Removing a print must still leave WORLD and two independent landmarks
+    # Removing a print must still leave three independent landmarks
     if len(ids) < 4:
         return None
     result: _PrintFit | None = None
-    for index, tag_id in enumerate(ids):
-        if tag_id == 0:
-            continue
+    for index in range(len(ids)):
         keep: np.ndarray = np.arange(len(ids)) != index
         corners: np.ndarray = np.repeat(keep, 4)
         # OpenCV refines in place. Start each trial from the same RANSAC pose.
@@ -101,8 +101,7 @@ def camera_pose(
 ) -> np.ndarray | None:
     """Fit optical-from-world from distinct complete tag quads in one exposure."""
     ids: list[int] = [i for i in quads if 0 <= i < len(tags) and i != _TV_TAG]
-    # Require the nearby WORLD and two independent room landmarks
-    if 0 not in ids or len(ids) < 3:
+    if len(ids) < 3:
         return None
     xyz: np.ndarray = tags[ids].reshape(-1, 3)
     uv: np.ndarray = np.vstack([quads[i] for i in ids]).astype(float)
@@ -117,11 +116,14 @@ def camera_pose(
         return None
     fit: _PrintFit = _check_prints(xyz, uv, k, r, t)
     good: np.ndarray = fit.peak < _PRINT_PX
-    if good[ids.index(0)] and good.sum() >= 3:
+    if good.all():
         keep: np.ndarray = np.repeat(good, 4)
         r, t = cv.solvePnPRefineLM(xyz[keep], uv[keep], k, None, r, t)
+        fit = _check_prints(xyz, uv, k, r, t)
+        if not np.all(fit.peak < _PRINT_PX):
+            return None
     else:
-        # Corner RANSAC can keep part of a bad print and displace WORLD.
+        # Corner RANSAC can keep part of a bad print and displace another.
         # Retry only a failed registration, using this exposure alone.
         recovered: _PrintFit | None = _recover_print_fit(xyz, uv, k, r, t, ids)
         if recovered is None:
@@ -178,10 +180,9 @@ def _detail(image: np.ndarray) -> np.ndarray:
 class Registration:
     """Surveyed tag corners and two fixed appearance references at J1."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, track: Track) -> None:
         with np.load(path) as survey:
-            self.tags: np.ndarray = survey["world_tags"]
-            self.track: np.ndarray = survey["world_track"]
+            self.tags: np.ndarray = transform(track.from_survey, survey["world_tags"])
             self.side: np.ndarray = survey["side"]
             self.end: np.ndarray = survey["end"]
             self.station_k: np.ndarray = survey["station_k"]

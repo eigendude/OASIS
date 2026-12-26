@@ -8,6 +8,8 @@
 
 #include "metric.hpp"
 
+#include "localization/camera.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -164,8 +166,8 @@ MetricSurvey::MetricSurvey(const Scene& scene,
   {
     auto pose = scene.Pose(s);
     V center = pose * V(.079, 0, .073);
-    V lever = scene.world.rotation() * (center - lens.optical.inv().translation());
-    V tangent = scene.world.rotation() * pose.rotation() * V(1, 0, 0);
+    V lever = center - lens.optical.inv().translation();
+    V tangent = pose.rotation() * V(1, 0, 0);
     V omega = lever.cross(tangent);
     cv::Vec<double, 6> jac(tangent[0], tangent[1], tangent[2], omega[0], omega[1], omega[2]);
     double variance =
@@ -231,7 +233,10 @@ std::unique_ptr<MetricSurvey> MetricSurvey::Load(const Scene& scene, const std::
   lens.k = cv::Matx33d(row);
   std::copy_n(row + 9, 5, lens.d.val);
   lens.optical = cv::Affine3d(cv::Matx44d(row + 14));
-  lens.covariance = cv::Matx<double, 6, 6>(row + 30);
+  // Version 1 stored the optical transform in J1 but uncertainty in
+  // the archived survey axes. Rotate XYZ, angles and their cross terms.
+  const auto axes = LOCALIZATION::Axes(scene.surveyAxes);
+  lens.covariance = axes * LOCALIZATION::Cov(row + 30) * axes.t();
   const auto rotation = lens.optical.rotation();
   // Allow double serialization roundoff in a rigid optical transform
   if (lens.k(0, 0) < 100 || lens.k(1, 1) < 100 || lens.k(2, 2) != 1 || row[26] != 0 ||

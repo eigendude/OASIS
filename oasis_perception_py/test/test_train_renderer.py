@@ -33,7 +33,7 @@ from oasis_perception.train.track import View
 
 
 def rig() -> Registration:
-    return Registration(Path(__file__).parents[1] / "config/boxcar.npz")
+    return Registration(Path(__file__).parents[1] / "config/boxcar.npz", track())
 
 
 def track() -> Track:
@@ -51,7 +51,8 @@ def test_route_closes_and_preserves_supports_and_table_steps() -> None:
     np.testing.assert_allclose(rail.joints[56:68, 2], -9.6)
     np.testing.assert_allclose(rail.joints[68:78, 2], -6.4)
     np.testing.assert_allclose(rail.pose(0), rail.pose(rail.length))
-    np.testing.assert_allclose(rail.pose(128)[:3, 3], rail.world[:3, 3])
+    np.testing.assert_allclose(rail.pose(128)[:3, 3], [0, 0, 9.6])
+    np.testing.assert_array_equal(rail.world[:3, :3], np.eye(3))
     assert rail.pose(256)[2, 0] < rail.pose(128)[2, 0]
     assert np.all(np.linalg.eigvalsh(rail.covariance) > 0)
     np.testing.assert_allclose(rail.covariance[0], rail.covariance[-1])
@@ -62,7 +63,7 @@ def test_route_closes_and_preserves_supports_and_table_steps() -> None:
 def test_far_bend_registration_with_the_same_rear_contact() -> None:
     """December 19 pair, 13.3 ms apart, before any visual offset."""
     rail: Track = track()
-    # Falcon optical from WORLD in mm at exposure 1797741207211156568
+    # Falcon optical from the archived survey in mm at exposure 1797741207211156568
     falcon: np.ndarray = np.array(
         [
             [0.071739, -0.997402, 0.006563, 230.874],
@@ -86,7 +87,11 @@ def test_far_bend_registration_with_the_same_rear_contact() -> None:
     s: float = 4009.0
     contacts: np.ndarray = np.array([[0, 0, 0], [160, 0, 0]])
     roof: np.ndarray = np.array([[-1, -16, 120], [159, 16, 120]])
-    pixels: np.ndarray = project(falcon @ rail.pose(s), k, np.vstack((roof, contacts)))
+    pixels: np.ndarray = project(
+        falcon @ np.linalg.inv(rail.from_survey) @ rail.pose(s),
+        k,
+        np.vstack((roof, contacts)),
+    )
     np.testing.assert_allclose(
         pixels, [[1010, 519], [994, 519], [1010, 536], [995, 536]], atol=2
     )
@@ -206,7 +211,7 @@ def test_survey_recovers_camera_and_refuses_one_tag() -> None:
     k: np.ndarray = np.array([[690.0, 0, 960], [0, 689.0, 550], [0, 0, 1]])
     camera: np.ndarray = np.eye(4)
     camera[:3, :3] = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]])
-    camera[:3, 3] = [200, 30, 500]
+    camera[:3, 3] = [200, 30, 1500]
     points: dict[int, np.ndarray] = {
         i: project(camera, k, survey.tags[i]) for i in [0, 2, 3, 4, 7]
     }
@@ -214,7 +219,17 @@ def test_survey_recovers_camera_and_refuses_one_tag() -> None:
     assert estimated is not None
     np.testing.assert_allclose(camera, estimated, atol=1e-4)
     assert camera_pose(survey.tags, {0: points[0]}, k) is None
+    points[0] += 35
+    trace: dict = {}
+    estimated = camera_pose(survey.tags, points, k, trace)
+    assert estimated is not None
+    np.testing.assert_allclose(estimated, camera, atol=1e-4)
+    np.testing.assert_array_equal(trace["inliers"], [False, True, True, True])
     del points[0]
+    estimated = camera_pose(survey.tags, points, k)
+    assert estimated is not None
+    np.testing.assert_allclose(estimated, camera, atol=1e-4)
+    del points[2]
     assert camera_pose(survey.tags, points, k) is None
 
 
@@ -225,7 +240,7 @@ def test_falcon_registration_recovers_one_inconsistent_print() -> None:
         [[690.06562547, 0, 959.6446237], [0, 688.53412704, 550.78955965], [0, 0, 1]]
     )
     # Pixel centers in decoded corner order. Two corners of 7 pull one
-    # WORLD corner just outside the five-pixel gate in the initial fit.
+    # corner of tag 0 just outside the five-pixel gate in the initial fit.
     points: dict[int, np.ndarray] = {
         0: np.array(
             [[1271.48, 654.70], [1373.15, 740.56], [1402.41, 463.24], [1288.83, 451.84]]
@@ -246,10 +261,14 @@ def test_falcon_registration_recovers_one_inconsistent_print() -> None:
     assert trace["ids"] == [0, 3, 4]
     assert camera_pose(survey.tags, {i: points[i] for i in (0, 3, 7)}, k) is None
 
-    # Replay the same error on a fixed room print to exercise recovery
+    # As a fixed print this would admit both {0,3,4} and {3,4,6}.
+    # Neither solution gets priority, even when one contains tag 0.
     fixed: np.ndarray = survey.tags.copy()
     fixed[6] = fixed[7]
     points[6] = points.pop(7)
+    assert camera_pose(fixed, points, k) is None
+    # Displace one corner to leave a unique three-print solution
+    points[6][0, 0] += 25
     camera = camera_pose(fixed, points, k, trace)
     assert camera is not None
     np.testing.assert_array_equal(trace["inliers"], [True, True, True, False])
@@ -260,7 +279,7 @@ def test_falcon_registration_recovers_one_inconsistent_print() -> None:
     assert np.linalg.norm(errors[:3], axis=2).max() < 3
     assert np.linalg.norm(errors[3], axis=1).max() > 6
 
-    # A second bad print leaves only a pair. A bad WORLD is never optional.
+    # A second bad print leaves only a pair, regardless of ID.
     points[3][0, 0] += 25
     assert camera_pose(fixed, points, k) is None
     points[3][0, 0] -= 25
@@ -611,7 +630,7 @@ def test_attitude_noise_motion_loss_and_yaw_wrap() -> None:
 def test_tag_uses_only_data_cells_and_preserves_printed_frame() -> None:
     from oasis_perception.train.renderer import TURQUOISE
 
-    # WORLD, decoded bottom-left first. Check against the actual print.
+    # ID 0, decoded bottom-left first. Check against the actual print.
     quad: np.ndarray = np.array([[64, 144], [144, 144], [144, 64], [64, 64]], float)
     ink: np.ndarray = np.random.default_rng(17).integers(
         15, 52, (180, 180, 3), np.uint8

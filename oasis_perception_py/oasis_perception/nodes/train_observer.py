@@ -40,6 +40,7 @@ from oasis_perception.train.registration import camera_pose
 from oasis_perception.train.station import Station
 from oasis_perception.train.timing import VIEWS
 from oasis_perception.train.timing import Consensus
+from oasis_perception.train.track import BASE_FRAME
 from oasis_perception.train.track import Track
 from oasis_perception.train.track import View
 from oasis_perception.train.video import FIXED_CAMERAS
@@ -79,8 +80,8 @@ class TrainObserver(Node):
     def __init__(self) -> None:
         super().__init__("train_observer")
         share: Path = Path(get_package_share_directory("oasis_perception_py"))
-        self.rig: Registration = Registration(share / "config/boxcar.npz")
         self.track: Track = Track(share / "config/track.npz")
+        self.rig: Registration = Registration(share / "config/boxcar.npz", self.track)
         path: str = self.declare_parameter("evidence_path", "").value
         self.log: Sidecar | None = Sidecar(Path(path)) if path else None
         if self.log:
@@ -88,7 +89,8 @@ class TrainObserver(Node):
                 "calibration",
                 "all",
                 time_ns(),
-                schema=1,
+                schema=2,
+                frame=BASE_FRAME,
                 hashes={
                     f: sha256((share / "config" / f).read_bytes()).hexdigest()
                     for f in ("track.npz", "boxcar.npz")
@@ -238,7 +240,7 @@ class TrainObserver(Node):
         if isinstance(message, CameraInfo):
             remember(infos, message, self.log, name)
         elif isinstance(message, PoseWithCovarianceStamped):
-            if message.header.frame_id != "world":
+            if message.header.frame_id != BASE_FRAME:
                 if self.log:
                     self.log.emit("invalid pose frame", name, t)
                 return
@@ -512,7 +514,7 @@ class TrainObserver(Node):
     def camera_observation(self, header: Header, optical: np.ndarray) -> None:
         world: np.ndarray = np.linalg.inv(optical)
         obs: PoseWithCovarianceStamped = PoseWithCovarianceStamped(
-            header=Header(stamp=header.stamp, frame_id="world")
+            header=Header(stamp=header.stamp, frame_id=BASE_FRAME)
         )
         point = obs.pose.pose.position
         point.x, point.y, point.z = (world[:3, 3] * 0.001).tolist()
@@ -522,11 +524,11 @@ class TrainObserver(Node):
         q.x, q.y, q.z = (rv * np.sinc(half / np.pi) * 0.5).tolist()
         q.w = float(np.cos(half))
         # Approximate survey floors in m and radians shared across frames
-        obs.pose.covariance = (
-            np.diag(np.square([0.014, 0.028, 0.018, 0.015, 0.018, 0.015]))
-            .ravel()
-            .tolist()
+        axes: np.ndarray = np.kron(np.eye(2), self.track.from_survey[:3, :3])
+        floor: np.ndarray = np.diag(
+            np.square([0.014, 0.028, 0.018, 0.015, 0.018, 0.015])
         )
+        obs.pose.covariance = (axes @ floor @ axes.T).ravel().tolist()
         if self.log:
             self.log.emit(
                 "pose", "falcon", stamp(obs), pose=message_to_ordereddict(obs)

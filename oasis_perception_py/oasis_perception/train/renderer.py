@@ -105,7 +105,7 @@ def draw_tags(image: np.ndarray, detections: dict[int, np.ndarray]) -> None:
             flags=cv.INTER_NEAREST,
             borderMode=cv.BORDER_TRANSPARENT,
         )
-        label: str = str(tag) if tag else "0 WORLD"
+        label: str = str(tag)
         (width, height), base = cv.getTextSize(label, cv.FONT_HERSHEY_SIMPLEX, 0.65, 5)
         top: int = int(y) - base - 2
         pos: int = top if top >= height else int(b) + height + 3
