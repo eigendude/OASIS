@@ -8,6 +8,7 @@
 
 #include "cone_camera.hpp"
 
+#include "localization/exposure.hpp"
 #include "ros/guide_calibration.hpp"
 #include "ros/landmarks.hpp"
 #include "train/registration.hpp"
@@ -16,11 +17,13 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <thread>
 
 #include <opencv2/calib3d.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/string.hpp>
 
 namespace oasis_visualization
 {
@@ -48,17 +51,23 @@ struct ConeCamera::Impl
                         : id == "desk" ? "image_raw"
                                        : "image_rect_full");
     // Select one in three 15 Hz exposures, even with no HUD subscribers
-    images = node.create_subscription<Image>(topic, qos,
-                                             [this](Image::ConstSharedPtr m)
-                                             {
-                                               const auto ns =
-                                                   rclcpp::Time(m->header.stamp).nanoseconds();
-                                               if (ns - lastImage < 160000000)
-                                                 return;
-                                               lastImage = ns;
-                                               pending[ns].image = std::move(m);
-                                               Join(ns);
-                                             });
+    images = node.create_subscription<Image>(
+        topic, qos,
+        [this](Image::ConstSharedPtr m)
+        {
+          const auto ns = rclcpp::Time(m->header.stamp).nanoseconds();
+          if (ns > 0 && node.now().nanoseconds() < lastImage - 500000000)
+          {
+            lastImage = lastJob = 0;
+            pending.clear();
+            history = {};
+          }
+          if (ns - lastImage < 160000000)
+            return;
+          lastImage = ns;
+          pending[ns].image = std::move(m);
+          Join(ns);
+        });
     poses = node.create_subscription<Camera>(prefix + (hall ? "optical_pose" : "pose"), qos,
                                              [this](Camera::ConstSharedPtr m)
                                              {
@@ -67,6 +76,24 @@ struct ConeCamera::Impl
                                                pending[ns].camera = std::move(m);
                                                Join(ns);
                                              });
+    registration =
+        node.create_subscription<std_msgs::msg::String>(prefix + "registration", rclcpp::QoS(5),
+                                                        [this](const std_msgs::msg::String& msg)
+                                                        {
+                                                          const auto now = node.now().nanoseconds();
+                                                          if (!history.Add(msg.data, now))
+                                                            return;
+                                                          int64_t ns;
+                                                          if (!(std::istringstream(msg.data) >> ns))
+                                                            return;
+                                                          auto record = history.At(ns, now);
+                                                          if (record.id != name)
+                                                            return;
+                                                          traced = true;
+                                                          pending[ns].registration =
+                                                              std::move(record);
+                                                          Join(ns);
+                                                        });
     if (id == "desk")
       infos = node.create_subscription<Info>(prefix + "hd/camera_info", qos,
                                              [this](Info::ConstSharedPtr m)
@@ -94,6 +121,7 @@ struct ConeCamera::Impl
   {
     Image::ConstSharedPtr image;
     Camera::ConstSharedPtr camera;
+    std::optional<LOCALIZATION::ExposureEstimate> registration;
     Info::ConstSharedPtr info;
     LOCALIZATION::DeskPoses mounts;
   };
@@ -109,6 +137,10 @@ struct ConeCamera::Impl
       return;
     auto& f = it->second;
     if (!f.image || !f.camera || (name == "desk" && !f.info))
+      return;
+    // Once a versioned producer is active require a matching verdict.
+    // A missed trace must never promote conditional support to a fix.
+    if (traced && !f.registration && registration->get_publisher_count())
       return;
     f.mounts = *tables;
     {
@@ -162,6 +194,24 @@ struct ConeCamera::Impl
                *pose,
                Covariance(f.camera->pose.covariance.data()),
                k};
+    // Keep the existing optical solver for the conventional fallback.
+    // Hallway's optical_registration is a different diagnostic stream.
+    Exposure original = s;
+    if (f.registration)
+    {
+      const auto& r = *f.registration;
+      // The producer already marginalized the shared reference. Do not
+      // add it again or use a conditional estimate to renew persistence.
+      s.independent = r.camera && r.support == s.ns && !r.predicted;
+      if (s.independent)
+      {
+        s.pose = r.camera->pose;
+        s.covariance = r.camera->covariance;
+        s.unsettled = r.reset || r.moving;
+        s.generation = r.generation;
+        s.revision = r.revision;
+      }
+    }
     cv::Mat image(im.height, im.width, CV_8UC3, const_cast<uint8_t*>(im.data.data()), im.step);
     cv::Mat rect;
     if (f.info)
@@ -178,7 +228,8 @@ struct ConeCamera::Impl
     }
     if (!Valid(s))
       return;
-    sink(image, s, f.mounts, begin);
+    original.k = s.k;
+    sink(image, original, s, f.mounts, begin);
   }
   rclcpp::Node& node;
   std::string name;
@@ -186,6 +237,9 @@ struct ConeCamera::Impl
   rclcpp::Subscription<Image>::SharedPtr images;
   rclcpp::Subscription<Info>::SharedPtr infos;
   rclcpp::Subscription<Camera>::SharedPtr poses;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr registration;
+  LOCALIZATION::ExposureHistory history;
+  bool traced{};
   Sink sink;
   std::optional<LOCALIZATION::DeskPoses> tables;
   std::map<int64_t, Frame> pending;

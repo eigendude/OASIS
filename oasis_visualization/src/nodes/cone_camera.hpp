@@ -22,7 +22,9 @@ namespace oasis_visualization
 class ConeCamera
 {
 public:
+  // The exposures are the conventional and independent neural inputs.
   using Sink = std::function<void(const cv::Mat&,
+                                  const OASIS::CONES::Exposure&,
                                   const OASIS::CONES::Exposure&,
                                   std::span<const cv::Affine3d>,
                                   std::chrono::steady_clock::time_point)>;

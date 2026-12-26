@@ -52,6 +52,9 @@ rosidl_generate_interfaces(
     msg/CheckerboardDetection.msg
     msg/CombinedPose.msg
     msg/CombinedPoseArray.msg
+    msg/ConeFrame.msg
+    msg/ConeLandmark.msg
+    msg/ConeWorld.msg
     msg/ConeObservation.msg
     msg/ConductorState.msg
     msg/CPUFanSpeed.msg

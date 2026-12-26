@@ -96,6 +96,23 @@ bool Valid(const Exposure& s)
          cv::norm(r.t() * r - M::eye()) < 1e-6 && cv::determinant(r) > 0 && Positive(s.covariance);
 }
 
+std::optional<V> Intersection(const std::vector<Observation>& views)
+{
+  if (views.empty())
+    return {};
+  return Intersect(views);
+}
+
+std::vector<Observation> Map::Confirmed(int64_t now)
+{
+  std::erase_if(m_tracks, [&](const auto& t) { return now - t.last > TIMEOUT; });
+  std::vector<Observation> result;
+  for (const auto& t : m_tracks)
+    if (t.last <= now && t.hits >= 3)
+      result.push_back(t.sample);
+  return result;
+}
+
 std::optional<Fix> Locate(std::vector<Observation> views)
 {
   if (views.empty())

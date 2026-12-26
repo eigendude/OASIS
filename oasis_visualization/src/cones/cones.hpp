@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "world/lifecycle.hpp"
+
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -31,6 +33,8 @@ struct Exposure
   cv::Affine3d pose; // T0 from optical, metres
   Covariance covariance{}; // Camera XYZ and fixed-axis angles, SI
   cv::Matx33d k{}; // Intrinsics of the pinhole search image, px
+  bool independent{true}, unsettled{}; // Lease and motion of the camera
+  int64_t generation{}, revision{}; // Camera epoch and map publication ns
 };
 
 struct Observation
@@ -59,6 +63,7 @@ struct Fix
   cv::Matx33d covariance{}, pixel{}; // Total envelope and image part, m^2
   cv::Vec3d support{}; // Mono XYZ derivative per metre of support height
   std::vector<Observation> views; // One unaveraged observation per camera
+  WORLD::State state{WORLD::State::Confirmed}; // Display state at map publication
   Competition competition{}; // Worst pairwise ambiguity among the views
 };
 
@@ -66,6 +71,8 @@ bool Valid(const Exposure& source);
 std::vector<Observation> Detect(const cv::Mat& bgr,
                                 const Exposure& source,
                                 std::span<const cv::Affine3d> desks);
+// Fast ray solve for hypothesis testing before differentiating a selected fix
+std::optional<cv::Vec3d> Intersection(const std::vector<Observation>& views);
 std::optional<Fix> Locate(std::vector<Observation> views);
 
 // One per optical grid. Only confirmed direct detections train a patch.
@@ -94,6 +101,8 @@ public:
   // Use only distinct exposures. An empty update is negative evidence.
   void Update(const std::string& camera, int64_t ns, std::vector<Observation> observed);
   std::vector<Fix> At(int64_t now);
+  // Same source confirmation and expiry as At, before multi-eye association
+  std::vector<Observation> Confirmed(int64_t now);
 
 private:
   struct Track
