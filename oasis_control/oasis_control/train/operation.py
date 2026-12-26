@@ -21,8 +21,11 @@ from statistics import median
 from oasis_control.measurement.crossing import Crossing
 from oasis_control.measurement.crossing import crossing
 from oasis_control.measurement.support import Row
+from oasis_control.train import departure
+from oasis_control.train import positioning
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.protection import ElectricalWindow
+from oasis_control.train.regulation import CIRCUIT
 from oasis_control.train.regulation import Regulator
 from oasis_control.train.regulation import supported as speed_support
 from oasis_control.train.trajectory import Schedule
@@ -106,6 +109,18 @@ class Operation:
         self.regulator: Regulator | None = (
             Regulator(self.drive["speed_m_s"]) if "speed_m_s" in self.drive else None
         )
+        self.entry: Row = self.drive.get("entry", {})
+        self.positioner: Regulator | None = (
+            Regulator(self.entry["speed_mm_s"] / 1000)
+            if self.entry.get("travel_mm")
+            else None
+        )
+        self.travel: departure.Travel | None = (
+            departure.Travel(request["policy"])
+            if self.entry or self.drive.get("global_departure")
+            else None
+        )
+        self.speed_progress: departure.Progress | None = None
         self.route: list[int] = list(request["route"])
         self.visits: list[int] = request.get("visits", [])
         self.schedule: Schedule = Schedule()
@@ -129,7 +144,15 @@ class Operation:
             or self.legs[-1]["kind"] != "park"
             or any(
                 l["kind"]
-                not in ("hold", "cross", "flying", "cruise", "observe", "program")
+                not in (
+                    "hold",
+                    "cross",
+                    "flying",
+                    "cruise",
+                    "observe",
+                    "program",
+                    "position",
+                )
                 for l in self.legs[2:-1]
             )
         ):
@@ -223,7 +246,7 @@ class Operation:
                 self.event["decision_mono_ns"] = steady_ns
             self.update(state, now)
             if (
-                self.regulator
+                (self.regulator or self.positioner)
                 and not self.terminal
                 and self.index == 2
                 and state["index"] == 2
@@ -247,14 +270,20 @@ class Operation:
         return {"index": self.command_index(), **self.event}
 
     def regulate(self, state: Row, now: int, steady: int) -> None:
-        assert self.regulator is not None
+        controller: Regulator | None = self.regulator or self.positioner
+        assert controller is not None
         timer: list[int] = state["timer"]
         scan: int = timer[0] * NS + timer[1] * 1000
         # Ramp reference from the measured rolling region at 0.15 m/s²
-        reference: float = min(
-            self.regulator.target, 0.33 + 0.15 * (now - self.enter) / NS
-        )
-        advice: Row = self.regulator.update(
+        reference: float = min(controller.target, 0.33 + 0.15 * (now - self.enter) / NS)
+        if self.positioner and self.travel:
+            # Avoid a last boost in the final 0.3 m of a positioning coast
+            distance: float = (
+                self.entry["origin_mm"] + self.entry["travel_mm"]
+            ) / 1000 - self.travel.rear
+            if self.entry["cut"]:
+                reference = min(reference, 0.33 + max(0.0, distance) * 0.4)
+        advice: Row = controller.update(
             state.get("fused", {}),
             now,
             steady,
@@ -265,10 +294,31 @@ class Operation:
             scan,
             reference,
         )
+        if self.speed_progress:
+            self.event["forward_ns"] = self.speed_progress.check(advice, now)
         self.event["regulation"] = advice
+        if self.positioner and self.travel:
+            gate: Row = positioning.assess(
+                self.entry, self.event["travel"], advice, self.travel.start, now
+            )
+            self.event["gate"] = gate
+            if (
+                gate["action"] == "excite"
+                and state["pwm"] == self.route[self.index + 1]
+            ):
+                gate.update(action="skip", reason="no distinct excitation edge")
+            if gate["action"] != "approach":
+                advice.update(proposed=state["pwm"], state=gate["action"])
+                if gate["action"] == "excite":
+                    self.advance(now)
+                else:
+                    self.coast(now)
+                return
         if state.get("return_requested"):
             advice.update(state="park pending", proposed=state["pwm"])
         if advice["proposed"] != state["pwm"]:
+            if self.positioner:
+                self.changed = now
             self.route[self.index] = advice["proposed"]
             self.event["requested"] = advice["proposed"]
 
@@ -441,6 +491,8 @@ class Operation:
             raise ValueError(
                 f"Progress or exposure deadline, leg {kind}, progress {(now - self.progress) / NS:.4f}/{budget} s, session {(now - self.start) / NS:.4f}/{self.limit / NS} s, local deadline {self.local_deadline} ns"
             )
+        if self.travel and s.get("return_requested"):
+            raise ValueError("T0 experiment interrupted by return request")
         if s.get("return_requested") and kind == "origin":
             raise ValueError("Return requested before departure")
         self.last_time = now
@@ -514,6 +566,12 @@ class Operation:
             self.event["origin_expired_ns"] = now - s["view"]["ns"]
             return
 
+        if self.travel and i:
+            if not live(s, now):
+                raise ValueError("Lost Station observer during T0 operation")
+            self.event["travel"] = self.travel.update(
+                s, now, confirmed or now if i == 1 else self.power_start, i == 1
+            )
         for r in frames:
             t: int = r["ns"]
             if i and t < self.enter:
@@ -560,6 +618,7 @@ class Operation:
             elif t - self.motion[0] > p["stall_s"] * NS:
                 if (
                     kind == "depart"
+                    and not self.travel
                     and not self.acquiring
                     and confirmed
                     and stationary_departure(
@@ -570,6 +629,7 @@ class Operation:
                 raise ValueError("Visible stall or reversal")
             if (
                 kind == "depart"
+                and not self.travel
                 and confirmed
                 and t >= confirmed
                 and len(self.points) >= 3
@@ -594,7 +654,9 @@ class Operation:
             # A supported crossing is spatial. PWM changes must not erase
             # a bracket or restart the clock during velocity regulation
             if self.regulator and kind == "cruise":
-                if t >= self.enter + p["ignore_s"] * NS and supported(t, now, p):
+                if (
+                    self.first_partial() or t >= self.enter + p["ignore_s"] * NS
+                ) and supported(t, now, p):
                     if self.passage(t, x, now, leg, r) and not s.get(
                         "return_requested"
                     ):
@@ -613,6 +675,50 @@ class Operation:
                 self.advance(now)
                 return
 
+        if self.travel and kind == "depart":
+            measured: list[Row] = self.event["travel"].get("measured", [])
+            if confirmed and measured:
+                self.event["motion"] = [
+                    measured[0]["last"][0],
+                    measured[0]["advance_m"] * 1000,
+                ]
+                self.departed_ns = now
+                if self.regulator:
+                    # Three same-camera samples qualify motion. Retain a
+                    # separate fused progress clock throughout regulation.
+                    self.speed_progress = departure.Progress(self.travel.rear, now)
+                    self.travel = None
+                self.advance(now)
+            return
+        if self.travel and kind == "origin":
+            if (
+                not confirmed
+                or not self.enter < s["zero_ns"] <= now
+                or now - s["zero_ns"] >= LEASE_NS
+                or s.get("tap_v") != [0, 0]
+                or s.get("volts") != 0
+                or s.get("duty") != 0
+                or now - self.enter < leg["hold_s"] * NS
+            ):
+                return
+            # An occupied Station view must agree with a continuous local
+            # rest window. A clear view supplies no position
+            if s["view"].get("clear") is True:
+                if not contiguous(list(self.unlocated), p):
+                    return
+            elif rest(list(self.points), p) is None:
+                return
+            try:
+                proof: Row = departure.origin(
+                    s, now, self.entry.get("origin_mm"), self.enter
+                )
+            except ValueError as error:
+                self.event["waiting"] = str(error)
+                return
+            self.travel.begin(proof, now)
+            self.event["global_origin"] = proof
+            self.advance(now)
+            return
         if kind == "program":
             self.program_step(s, now, leg, confirmed)
             return
@@ -726,6 +832,19 @@ class Operation:
             return self.index >= 2
         return bool(self.drive and self.index >= self.route.index(self.drive["pwm"]))
 
+    def first_partial(self) -> bool:
+        """A forward T0 wrap can reach Station before a full circuit.
+
+        Limit this to the first direct bracket near J0 through J3 after
+        verified global departure. Never restore it after losing an anchor.
+        """
+        return bool(
+            self.speed_progress
+            and not self.last_passage
+            and not self.anchor
+            and CIRCUIT <= self.speed_progress.rear <= CIRCUIT + 0.384
+        )
+
     def passage(self, t: int, x: float, now: int, leg: Row, row: Row) -> bool:
         p: Row = self.policy
         plane: float = leg.get("plane") or p["plane_mm"]
@@ -769,7 +888,13 @@ class Operation:
             previous = self.anchor["bounds_ns"][1]
         minimum: float = p["min_lap_s"] * NS
         if earliest - previous < minimum:
-            raise ValueError("Ambiguous early passage")
+            if (
+                leg["kind"] != "cruise"
+                or earliest <= previous
+                or not self.first_partial()
+            ):
+                raise ValueError("Ambiguous early passage")
+            hit["partial"] = True
         if now - earliest >= minimum:
             self.anchor = None
             return False
