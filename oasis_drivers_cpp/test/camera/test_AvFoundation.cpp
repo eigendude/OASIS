@@ -11,6 +11,7 @@
 #include "nodes/AvFoundationCameraNode.hpp"
 
 #include <algorithm>
+#include <fstream>
 
 #include <gtest/gtest.h>
 
@@ -87,4 +88,46 @@ TEST(AvFoundation, IndependentHevcPictureWithoutSubsequentCapture)
     EXPECT_TRUE(
         std::any_of(types.begin(), types.end(), [](int type) { return type >= 16 && type <= 21; }));
   }
+}
+
+TEST(AvFoundation, TelemetrySaturationNeverOverwritesAnUnreadRow)
+{
+  Camera::TimingQueue<int64_t, 2> queue;
+  EXPECT_FALSE(queue.Pop());
+  ASSERT_TRUE(queue.Push(10));
+  ASSERT_TRUE(queue.Push(11));
+  EXPECT_FALSE(queue.Push(12));
+  EXPECT_EQ(queue.lost, 1u);
+  EXPECT_EQ(queue.Pop(), 10);
+  EXPECT_TRUE(queue.Push(13));
+  EXPECT_EQ(queue.Pop(), 11);
+  EXPECT_EQ(queue.Pop(), 13);
+  EXPECT_FALSE(queue.Pop());
+}
+
+TEST(AvFoundation, TelemetryIsOptInAndClosesOnDisable)
+{
+  Camera::Trace trace;
+  EXPECT_TRUE(trace.Poll(false).empty());
+  ASSERT_FALSE(trace.enabled);
+  const auto path = trace.Poll(true);
+  ASSERT_FALSE(path.empty());
+  EXPECT_TRUE(trace.enabled);
+  Camera::SampleTiming capture{};
+  capture.stamp = 123;
+  trace.samples.Push(capture);
+  Camera::PublicationTiming worker{};
+  worker.stamp = 123;
+  trace.publications.Push(worker);
+  EXPECT_TRUE(trace.Poll(true).empty());
+  trace.Poll(false);
+  EXPECT_FALSE(trace.enabled);
+  std::ifstream file(path);
+  std::string line;
+  ASSERT_TRUE(std::getline(file, line));
+  EXPECT_EQ(line.find("C,0,0,123,"), 0u);
+  ASSERT_TRUE(std::getline(file, line));
+  EXPECT_EQ(line.find("W,123,"), 0u);
+  EXPECT_EQ(std::remove(path.c_str()), 0);
+  EXPECT_EQ(trace.errors, 0u);
 }

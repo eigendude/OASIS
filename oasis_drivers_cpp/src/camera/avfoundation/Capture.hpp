@@ -10,6 +10,7 @@
 
 #include "camera/Frame.hpp"
 #include "camera/LatestFrame.hpp"
+#include "camera/avfoundation/Trace.hpp"
 
 #include <atomic>
 #include <functional>
@@ -23,6 +24,12 @@ struct CaptureStats
   std::atomic<uint64_t> captured{};
   // Late or otherwise dropped samples reported by AVFoundation
   std::atomic<uint64_t> dropped{};
+  // AVFoundation drop classifications, included in dropped
+  std::atomic<uint64_t> late{}, buffers{}, discontinuities{};
+  // Last callback arrival minus host-mapped PTS in ns, -1 if invalid
+  std::atomic<int64_t> ageNs{-1};
+  // Non-overlapping gaps above 1.5 nominal periods on the same clock
+  std::atomic<uint64_t> gaps{};
   // Unprocessed pending samples replaced by newer samples
   std::atomic<uint64_t> replaced{};
   // Samples rejected because CoreVideo geometry or FourCC changed
@@ -45,6 +52,7 @@ public:
   void Stop();
   LatestFrame<Frame> frames;
   CaptureStats stats;
+  Trace trace;
 
 private:
   class Session;

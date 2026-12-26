@@ -90,13 +90,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 
   add_library(avfoundation_capture STATIC
     src/camera/avfoundation/Capture.mm
+    src/camera/avfoundation/Trace.cpp
     src/camera/avfoundation/Sample.mm)
   set_target_properties(avfoundation_capture PROPERTIES
     OBJCXX_STANDARD ${CMAKE_CXX_STANDARD} OBJCXX_STANDARD_REQUIRED YES)
   target_compile_options(avfoundation_capture PRIVATE -fobjc-arc)
   target_link_libraries(avfoundation_capture PUBLIC camera_nv12
     "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
-    "-framework AppKit" "-framework Foundation")
+    "-framework AppKit" "-framework Foundation" "-framework IOSurface")
 
   set(camera_plist "${CMAKE_CURRENT_SOURCE_DIR}/src/camera/avfoundation/Info.plist")
   add_library(avfoundation_node SHARED src/nodes/AvFoundationCameraNode.cpp)
