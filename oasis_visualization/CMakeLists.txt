@@ -336,7 +336,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_depth_pose_renderer test/nodes/test_depth_pose_renderer.cpp)
   if(TARGET test_depth_pose_renderer)
     target_link_libraries(test_depth_pose_renderer
-      ament_index_cpp::ament_index_cpp
+      train_scene
       ${apriltag_msgs_TARGETS}
       ${oasis_msgs_TARGETS}
       rclcpp::rclcpp

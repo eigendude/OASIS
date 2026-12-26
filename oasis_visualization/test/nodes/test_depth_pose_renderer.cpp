@@ -6,6 +6,8 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "ros/landmarks.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -37,6 +39,7 @@ protected:
   static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
+  virtual bool Hallway() const { return false; }
   virtual bool Desk() const { return false; }
   virtual bool Annotate() const { return false; }
   virtual bool ConfirmNewPose() const { return false; }
@@ -60,7 +63,15 @@ protected:
       options.append_parameter_override("presentation_delay_ms", 100);
     }
     options.use_intra_process_comms(true);
-    if (Desk())
+    if (Hallway())
+    {
+      options.append_parameter_override("scene_view", std::string("hallway"));
+      options.append_parameter_override("presentation_delay_ms", 0);
+      options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
+                         "/oasis/hallway/optical_pose:=optical_pose", "-r",
+                         "/oasis/world/desks:=desks", "-r", "/oasis/scene_at:=scene_at"});
+    }
+    else if (Desk())
     {
       options.append_parameter_override("scene_view", std::string("desk"));
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
@@ -182,6 +193,116 @@ class ImageAnnotatorTest : public DepthPoseRendererTest
 {
   bool Annotate() const override { return true; }
 };
+
+class HallwayRendererTest : public ImageAnnotatorTest
+{
+  bool Hallway() const override { return true; }
+};
+
+TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheCar)
+{
+  using namespace OASIS::LOCALIZATION;
+  using namespace OASIS::TRAIN;
+  const Scene survey(SurveyPath());
+  auto desks = m_camera->create_publisher<DeskMap>("desks", MapQuality());
+  auto poses = m_camera->create_publisher<Stamped>("optical_pose", 5);
+  Stamped camera;
+  camera.header.frame_id = "world";
+  camera.pose = Distribution(survey.world * survey.hallway.inv(), cv::Matx33d::eye() * .003, .025);
+  bool valid = true, car = false, late = false;
+  auto service = m_camera->create_service<Query>(
+      "scene_at",
+      [&](Query::Request::SharedPtr request, Query::Response::SharedPtr reply)
+      {
+        if (late)
+          std::this_thread::sleep_for(60ms);
+        reply->header.stamp = request->exposure.stamp;
+        reply->hallway_valid = valid;
+        reply->hallway = camera.pose;
+        reply->boxcar_valid = car;
+        reply->boxcar = Distribution(survey.world * survey.Pose(.7), cv::Matx33d::zeros(), 0);
+      });
+  Connect();
+  ASSERT_TRUE(SpinUntil([&] { return desks->get_subscription_count() == 1; }));
+  desks->publish(DeskLandmarks(DESK_SURVEY));
+  m_executor.spin_all(1s);
+
+  auto render = [&](unsigned ms)
+  {
+    SCOPED_TRACE(ms);
+    auto image = MakeFrame(ms);
+    image->header.frame_id = "kinect2_rgb_optical_frame";
+    image->width = 1920;
+    image->height = 1080;
+    image->step = 5760;
+    image->data.assign(image->height * image->step, 0);
+    // A changing background pixel must survive every render
+    image->data.front() = static_cast<uint8_t>(ms);
+    const auto header = image->header;
+    m_rendered.reset();
+    m_images->publish(std::move(image));
+    ASSERT_TRUE(SpinUntil([&] { return m_rendered != nullptr; }));
+    EXPECT_EQ(m_rendered->header, header);
+    EXPECT_EQ(m_rendered->data.front(), static_cast<uint8_t>(ms));
+  };
+  const auto blank = [&]
+  {
+    return std::all_of(m_rendered->data.begin() + 1, m_rendered->data.end(),
+                       [](auto c) { return !c; });
+  };
+  auto observe = [&](unsigned ms)
+  {
+    camera.header.stamp.nanosec = ms * 1000000;
+    poses->publish(camera);
+    m_executor.spin_all(1s);
+  };
+
+  ASSERT_NO_FATAL_FAILURE(render(100));
+  ASSERT_FALSE(blank());
+  const auto registered = m_rendered;
+  const auto matches = [&]
+  {
+    return std::equal(registered->data.begin() + 1, registered->data.end(),
+                      m_rendered->data.begin() + 1, m_rendered->data.end());
+  };
+  car = true;
+  ASSERT_NO_FATAL_FAILURE(render(133));
+  ASSERT_FALSE(matches());
+
+  // Eight missed replies during a live pause, with fresh 15 Hz registration
+  late = true;
+  for (unsigned ms : {167, 234, 301, 368})
+  {
+    observe(ms - 12);
+    for (auto frame : {ms, ms + 33})
+    {
+      ASSERT_NO_FATAL_FAILURE(render(frame));
+      EXPECT_TRUE(matches()) << frame;
+    }
+  }
+  // The last registration was at 356 ms. Neither a query nor a future
+  // registration may renew it beyond the fixed camera's 135 ms limit.
+  observe(520);
+  ASSERT_NO_FATAL_FAILURE(render(491));
+  EXPECT_TRUE(matches());
+  ASSERT_NO_FATAL_FAILURE(render(492));
+  EXPECT_TRUE(blank());
+  const auto covariance = camera.pose.covariance;
+  camera.pose.covariance.fill(0.);
+  observe(525);
+  ASSERT_NO_FATAL_FAILURE(render(526));
+  EXPECT_TRUE(blank());
+  camera.pose.covariance = covariance;
+  observe(540);
+  late = false;
+  valid = false;
+  car = false;
+  ASSERT_NO_FATAL_FAILURE(render(550));
+  EXPECT_TRUE(blank()) << "Respect an explicit invalid registration";
+  valid = true;
+  ASSERT_NO_FATAL_FAILURE(render(583));
+  EXPECT_TRUE(matches());
+}
 
 class DeskRendererTest : public ImageAnnotatorTest
 {
