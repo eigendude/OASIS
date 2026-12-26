@@ -285,7 +285,13 @@ def test_precision_packet_relays(mode: str) -> None:
         "detections": "desk/hd/apriltags",
     }
     assert tags["parameters"][0]["pose_estimation_method"] == ""
-    assert tags["parameters"][0]["detector.decimate"] == 1.0
+    for detector_action in (tags, full):
+        registration: dict[str, Any] = detector_action["parameters"][0]
+        assert registration["detector.decimate"] == 1.0
+        assert registration["detector.refine"]
+        assert registration["detector.local_search"]
+        assert registration["family"] == "36h11"
+        assert "tag.ids" not in registration and "tag.sizes" not in registration
     hud: Any = next(r for r in requests if r.node_name == "train_renderer_desk")
     assert hud.node_namespace == "/oasis/desk/hd"
     assert hud.plugin_name == "oasis_visualization::ImageAnnotator"

@@ -198,7 +198,7 @@ def add_registration_detector(
     info_source = "falcon/hd/camera_info" if falcon else "camera_info"
     info = image + "/camera_info" if falcon else "desk/hd/camera_info"
     topic = "falcon/hd/apriltags_full" if falcon else "desk/hd/apriltags"
-    for suffix, output, params in detectors(nodes, name, topic):
+    for suffix, output, params in detectors(nodes, name, topic, publish_tf=False):
         ld.add_action(
             Node(
                 namespace="/oasis",
@@ -214,7 +214,7 @@ def add_registration_detector(
                         "pose_estimation_method": "",
                         "qos_profile": "sensor_data",
                         "detector.threads": 5 if falcon else 4,
-                        "detector.local_search": falcon,
+                        "detector.local_search": True,
                         "detector.decimate": 1.0,
                         "detector.refine": True,
                     }
