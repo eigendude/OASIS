@@ -22,6 +22,7 @@ from oasis_control.measurement.crossing import Crossing
 from oasis_control.measurement.crossing import crossing
 from oasis_control.measurement.support import Row
 from oasis_control.train.experiment import LEASE_NS
+from oasis_control.train.protection import ElectricalWindow
 from oasis_control.train.vision import live
 from oasis_control.train.vision import supported
 
@@ -136,7 +137,8 @@ class Operation:
         self.offscreen: bool = False
         self.local_deadline: int = 0
         self.points: deque[Point] = window(self.policy)
-        self.power: deque[tuple[int, float, float]] = deque()
+        self.guard: ElectricalWindow = ElectricalWindow(self.policy)
+        self.power: deque[tuple[int, float, float]] = self.guard.power
         self.departure: list[Row] = []
         self.motion: Point | None = None
         self.parking: bool = False
@@ -187,26 +189,7 @@ class Operation:
         return self.index - int(self.continuous and self.index >= 2)
 
     def electrical(self, stamp: int, values: list[float]) -> None:
-        # Use both channels of each raw pair once, across all transitions
-        p: Row = self.policy
-        if len(values) < 6 or not all(map(isfinite, values[2:6])):
-            raise ValueError("Invalid raw meter pair")
-        if self.power and stamp <= self.power[-1][0]:
-            raise ValueError("Meter order")
-        self.power.append((stamp, values[2] + values[3], values[4] + values[5]))
-        while self.power[0][0] < stamp - p["power_s"] * NS:
-            self.power.popleft()
-        n: int = p["current_pairs"]
-        if (
-            len(self.power) >= n
-            and sum(v[1] for v in list(self.power)[-n:]) / n >= p["sum_a"]
-        ):
-            raise ValueError("Sustained current")
-        if (
-            stamp - self.power[0][0] >= p["support_s"] * NS
-            and sum(v[2] for v in self.power) / len(self.power) < p["sum_w"]
-        ):
-            raise ValueError("Sustained signed power")
+        self.guard.observe(stamp, values)
 
     def break_support(self, now: int, *, outage: bool = True) -> None:
         """Discard correspondence without buying time or inferring a lap."""

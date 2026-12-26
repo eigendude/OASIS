@@ -24,6 +24,8 @@ eligible preview. Every launch checks again. A preview cannot request ownership 
 | Return and park | `train.sh park` |
 | Withdraw immediately on delivery | `train.sh stop` |
 | Read the current owner | `train.sh status` |
+| Check live optical reception on the Mac without driving | `train.sh optical-check` |
+| Read the latest closed request and any saved location | `train.sh last` |
 
 Omitting the speed selects the lowest enabled count. Use one speed
 selector and at most one goal. Seconds run from entry to the fixed count.
@@ -90,6 +92,84 @@ journal can contain gaps. Inspect diagnostic_loss and diagnostic_error.
 Closed results can remain visible. Use `train.sh doctor` for a passive
 check of ordinary 5 V admission, Aux, outstanding records and participating
 maintenance locks. This check grants no authority.
+
+### Electrical protection and load evidence
+
+The [feeder and window checks](../oasis_control/oasis_control/train/protection.py)
+accept the installed limits. Keep the original dual-feed Motor 01 screens
+in its [profile](../oasis_control/oasis_control/train/drive_profile.py).
+Each raw or filtered branch trips at 0.350 A. Independently, the arithmetic
+mean of 15 successive raw sums trips at 0.350 A across count changes
+within the one-second history. The signed-power screen checks the whole
+history with at least 0.9 s support against −0.15 W. These are empirical
+screens for concentrated load, distributed load and possible loss of
+pickup. They have different failure modes. See the Motor 01 fixed PWM
+study METHODS in Train, [traction wiring](station-traction.md) and
+[meter support](station-measurements.md). Absolute motor heating,
+contact capacity and stall current remain unresolved.
+
+The [load comparison](../oasis_control/oasis_control/train/load.py)
+requires declared motor identities, consist, load condition, calibration,
+direction, PWM, section, grade and curvature. Supply supported windows
+and speed and acceleration tolerances appropriate to the measurement.
+It excludes the query session and gives equal weight to each remaining
+session. Between-session scatter retains branch and signed-power
+covariance. Missing overlap yields no reference. Do not transfer a single
+boxcar baseline to other trains. Body motion cannot clear a motor fault.
+An unpowered or stalled motor can move with the train. Distinguishing
+slip from binding needs wheel or axle measurements. Protecting individual
+motors requires local sensing and independent interruption appropriate
+to each motor and contact path.
+
+Use motion_context only with distinct direct exposures, explicit identity,
+unwrapped position, delivery clocks and allowances including common
+errors. No observation, prediction, estimate or missing context can
+suppress an electrical trip. Neither model runs on the control path.
+
+A closed request with a failure prints electrical context on stderr
+during monitoring and on `train.sh last`. The reader checks identity and
+sequence in a bounded tail of the original journal. Replay stops at the
+first matching trigger in the earlier replies. A later batch at withdrawal
+can change the mean. Keep it in the before-cut summary separately.
+The first post-cut pairs can still integrate pre-cut current. Use the
+independent zero scan for withdrawal. Live console values are filtered
+indications alongside the last observed firmware count.
+
+### Optical context for a failed drive
+
+The installed Mac console starts a separate, optional ROS listener during
+resident monitoring. It reads the existing boxcar track, optical status
+and retained reliable survey from the tracker in `J1_base`. It never subscribes to images, issues commands
+or participates in admission, renewal, protection or release. The staged
+listener uses the checkout's OASIS environment. To select another installed
+ROS overlay, set `OASIS_TRAIN_ROS_SETUP` to its absolute setup.bash path
+before running the client. Check reception with `train.sh optical-check`.
+
+After a failure or protective stop, look for the rear contact estimate on
+stderr. The offset is relative to the recorded Station withdrawal command.
+A negative offset precedes withdrawal by the indicated host timestamps.
+This comparison has unresolved cross-host timing error. Withdrawal,
+electrical onset, first mechanical trouble and physical rest can all differ.
+
+The listener joins the track and its observation status at identical query
+stamps. The nearest supported query must be at most 100 ms before withdrawal,
+with visual support at most 250 ms old and no later conflicting or lost
+status. The console labels older supported estimates separately, up to
+two seconds back. A later estimate needs a new observation after withdrawal.
+The renderer can predict through gaps. This report never extrapolates a
+position through missing coverage. Survey labels use the current 78-piece
+layout. Camera names identify contributions to the estimate.
+
+On this Mac, `train.sh last` retains the Station JSON on stdout and adds
+matching optical context on stderr. When evidence exists, the file
+`~/.local/state/oasis/train-console/locations/<session>.json` includes
+two seconds of approach and up to one second after withdrawal, limited to
+the recorded session and available samples. It retains the source times,
+view mask, velocity and conditional position and velocity covariance. No video is collected.
+An earlier run without a listener cannot be reconstructed from a current
+pose. Lost SSH contact can also leave no terminal record for the listener.
+
+### Maintenance exclusion
 
 The Mac client coordinates maintenance exclusion on Station, MegaPegasus
 and Home Assistant from claim through verified closure. Other cameras,

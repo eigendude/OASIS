@@ -5,6 +5,10 @@
 from oasis_control.measurement.support import Row
 
 
+# Both 0.350 A values are retained screening settings for this installation.
+# Neither is a component rating or a universal motor stall current. See
+# docs/station-operation.md for provenance and the limits of these checks.
+#
 # Installed dual feeder and camera pins from the reviewed D configuration.
 # Only origin, departure and final braking parameters are shared. The
 # resident constructs its own ramp and return, independent of study files.

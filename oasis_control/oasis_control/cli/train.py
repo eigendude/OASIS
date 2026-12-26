@@ -797,7 +797,12 @@ def main() -> None:
         submit(root, key_drive, a.resident[0])
         return
     if a.action == "last":
-        print((root / "resident-last.json").read_text())
+        from oasis_control.train.withdrawal import failure_lines
+
+        saved: str = (root / "resident-last.json").read_text()
+        print(saved)
+        for line in failure_lines(root, json.loads(saved)):
+            print(line, file=sys.stderr)
         return
     if a.action == "attach":
         from oasis_control.cli.resident import follow
