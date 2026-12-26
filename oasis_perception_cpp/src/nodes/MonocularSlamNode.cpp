@@ -11,6 +11,7 @@
 #include "slam/MonocularSlam.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -127,14 +128,26 @@ bool MonocularSlamNode::Initialize()
   }
   RCLCPP_INFO(*m_logger, "ORB_SLAM3 settings file: %s", settingsFile.c_str());
 
-  *m_imgSubscriber = image_transport::create_subscription(
-      m_node, imageTopic,
-      [this](const sensor_msgs::msg::Image::ConstSharedPtr& imageMsg)
-      {
-        if (imageMsg)
-          OnImage(*imageMsg);
-      },
-      imageTransport, rclcpp::QoS{1});
+  m_imageTopic = imageTopic;
+  m_imageTransport = imageTransport;
+  if (m_node.declare_parameter("hud_visibility", false))
+  {
+    using namespace std::chrono_literals;
+    // Keep the vocabulary and map resident. Only the Train HUD opts in.
+    m_view = m_node.create_subscription<std_msgs::msg::String>(
+        "/oasis/train_hud/visible", 1,
+        [this](const std_msgs::msg::String& message)
+        {
+          if (message.data == "desk" || message.data == "falcon")
+            m_hiddenUntil = std::chrono::steady_clock::now() + 1s;
+          else
+          {
+            m_hiddenUntil = {};
+            UpdateInput();
+          }
+        });
+    m_demand = m_node.create_wall_timer(200ms, [this] { UpdateInput(); });
+  }
 
   m_monocularSlam = std::make_unique<SLAM::MonocularSlam>(m_node, pointCloudTopic, poseTopic);
   if (!m_monocularSlam->Initialize(vocabularyFile, settingsFile))
@@ -143,6 +156,7 @@ bool MonocularSlamNode::Initialize()
     return false;
   }
 
+  UpdateInput();
   RCLCPP_INFO(*m_logger, "Started monocular SLAM");
 
   return true;
@@ -150,9 +164,53 @@ bool MonocularSlamNode::Initialize()
 
 void MonocularSlamNode::Deinitialize()
 {
+  m_demand.reset();
+  m_view.reset();
   m_imgSubscriber->shutdown();
 
   m_monocularSlam.reset();
+}
+
+bool MonocularSlamNode::HasExternalReader() const
+{
+  // The HD alias relay and map renderer remain subscribed when hidden.
+  // Independent pose, cloud and map readers override the Kodi selection.
+  for (const auto& [topic, types] : m_node.get_topic_names_and_types())
+  {
+    const char* internal = nullptr;
+    if (topic == "/oasis/falcon/hd720/slam_pose" || topic == "/oasis/falcon/hd720/slam_point_cloud")
+      internal = "slam_resolution_relay_hd720_to_hd";
+    else if (topic == "/oasis/falcon/hd/slam_pose" || topic == "/oasis/falcon/hd/slam_point_cloud")
+      internal = "map_viz_falcon";
+    else if (topic == "/oasis/falcon/hd/slam_map_image" ||
+             topic.starts_with("/oasis/falcon/hd/slam_map_image/"))
+      internal = topic == "/oasis/falcon/hd/slam_map_image/h265" ? "kodi_megapegasus" : "";
+    if (!internal || topic.find("/_buf_") != std::string::npos)
+      continue;
+    for (const auto& reader : m_node.get_subscriptions_info_by_topic(topic))
+      if (reader.node_name() != internal)
+        return true;
+  }
+  return false;
+}
+
+void MonocularSlamNode::UpdateInput()
+{
+  if (std::chrono::steady_clock::now() < m_hiddenUntil && !HasExternalReader())
+  {
+    if (*m_imgSubscriber)
+      m_imgSubscriber->shutdown();
+    return;
+  }
+  if (!*m_imgSubscriber)
+    *m_imgSubscriber = image_transport::create_subscription(
+        m_node, m_imageTopic,
+        [this](const sensor_msgs::msg::Image::ConstSharedPtr& image)
+        {
+          if (image)
+            OnImage(*image);
+        },
+        m_imageTransport, rclcpp::QoS{1});
 }
 
 void MonocularSlamNode::OnImage(const sensor_msgs::msg::Image& imageMsg)

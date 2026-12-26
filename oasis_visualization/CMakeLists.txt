@@ -127,6 +127,7 @@ target_link_libraries(depth_pose_visualizer_component PRIVATE
   train_scene
   ${apriltag_msgs_TARGETS}
   image_transport::image_transport
+  ${std_msgs_TARGETS}
   ${std_srvs_TARGETS}
   ${oasis_msgs_TARGETS}
   ${OpenCV_LIBRARIES}
