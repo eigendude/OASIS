@@ -124,6 +124,10 @@ class Plan:
             after: float | None = plant.coast(near, self.coast_s)
             if after is None or self.goal - coast <= after - self.goal:
                 return 0
+            if after >= self.goal:
+                # Withdrawal would fall farther short, and even the minimum
+                # powered dwell reaches the goal. Do not return to cruise.
+                return self.actions[0]
         if not predictive:
             return base
         if self.goal is not None:
@@ -161,6 +165,7 @@ class Plan:
         high: int = self.actions[-1]
         # The second visit can use any allowed count. Test the shortest
         # tail first so the final dwell can still correct a prediction error
+        previous: float | None = None
         for tail in (None, low, high):
 
             def endpoint(pwm: int) -> float:
@@ -172,6 +177,11 @@ class Plan:
 
             left: float = endpoint(low)
             right: float = endpoint(high)
+            if previous is not None and previous < goal < left < math.inf:
+                # The goal falls in a gap between attainable stop ranges.
+                # Compare the longest previous visit with the shortest next.
+                return high if goal - previous <= left - goal else low
+            previous = right
             if left <= goal <= right < math.inf:
                 a: int = 0
                 b: int = len(self.actions) - 1
