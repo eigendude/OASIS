@@ -98,6 +98,7 @@ class DriverDescriptions:
             "width": camera.image_size[0],
             "height": camera.image_size[1],
             "fps": config.fps,
+            "capture_multiplier": config.capture_multiplier,
             "calibration_name": config.calibration_name,
             "calibration_url": config.calibration_url,
             "matrix_override": config.matrix_override,

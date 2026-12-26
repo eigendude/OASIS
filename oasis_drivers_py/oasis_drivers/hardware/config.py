@@ -70,8 +70,9 @@ class AvFoundationConfig:
     # Uncompressed CoreVideo output FourCC, or auto for the native range
     pixel_format: str = "auto"
 
-    # Requested integral frames per second within the selected mode's range
+    # Publication rate in Hz and camera samples per published image
     fps: int = 15
+    capture_multiplier: int = 1
 
     # Target bits/s on the FFmpeg encoder clock, or None for its default
     hevc_bit_rate: int | None = None

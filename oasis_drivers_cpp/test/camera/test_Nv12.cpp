@@ -94,6 +94,20 @@ TEST(CameraClock, MapsAcquisitionAndRejectsInvalidOrDiscontinuousBasis)
   EXPECT_EQ(clock.Map(40, 50, 999999999), 999999989);
 }
 
+TEST(CameraCadence, SelectsActualSamplesAndRecoversWithoutWaitingAfterDrops)
+{
+  FrameCadence cadence;
+  EXPECT_TRUE(cadence.Select(0, 30, 2));
+  EXPECT_FALSE(cadence.Select(33'340'000, 30, 2));
+  EXPECT_TRUE(cadence.Select(66'660'000, 30, 2));
+  EXPECT_TRUE(cadence.Select(133'330'000, 30, 2));
+  EXPECT_TRUE(cadence.Select(233'330'000, 30, 2));
+  EXPECT_FALSE(cadence.Select(266'666'667, 30, 2));
+  cadence = {};
+  EXPECT_TRUE(cadence.Select(1, 30, 2));
+  EXPECT_TRUE(cadence.Select(2, 15, 1));
+}
+
 TEST(CameraMailbox, ReplacesFlushesAndClosesWhileConsumerWaits)
 {
   LatestFrame<int> queue;

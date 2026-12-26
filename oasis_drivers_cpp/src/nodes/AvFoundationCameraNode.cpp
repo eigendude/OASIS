@@ -46,6 +46,10 @@ AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loa
                                declare_parameter("pixel_format", "auto", startup)};
   if (config.pixelFormat != "auto" && config.pixelFormat != "420v" && config.pixelFormat != "420f")
     throw std::invalid_argument("pixel_format must be auto, 420v or 420f");
+  config.publishStride = positive("capture_multiplier", 1);
+  if (config.fps > std::numeric_limits<int>::max() / config.publishStride)
+    throw std::invalid_argument("Capture rate exceeds 32-bit frame rate");
+  config.fps *= config.publishStride;
   Camera::PackedSize(config.width, config.height);
   Camera::BgrSize(config.width, config.height);
   m_publisher = std::make_unique<CameraPublisher>(*this, config, std::move(loader));
@@ -69,8 +73,9 @@ AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loa
         RCLCPP_INFO_STREAM(
             get_logger(),
             "state=" << m_state << " captured=" << s.captured << " av_drops=" << s.dropped
-                     << " replaced=" << s.replaced << " invalid_format=" << s.invalidFormat
-                     << " invalid_pts=" << s.invalidTime << " native=" << m_publisher->nativeCount
+                     << " skipped=" << s.skipped << " replaced=" << s.replaced
+                     << " invalid_format=" << s.invalidFormat << " invalid_pts=" << s.invalidTime
+                     << " native=" << m_publisher->nativeCount
                      << " metadata=" << m_publisher->metadataCount
                      << " info=" << m_publisher->infoCount << " bgr=" << m_publisher->bgrCount
                      << " conversions=" << m_publisher->conversions

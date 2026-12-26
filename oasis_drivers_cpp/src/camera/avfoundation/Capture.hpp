@@ -23,6 +23,8 @@ struct CaptureStats
   std::atomic<uint64_t> captured{};
   // Late or otherwise dropped samples reported by AVFoundation
   std::atomic<uint64_t> dropped{};
+  // Valid samples intentionally omitted before the mailbox
+  std::atomic<uint64_t> skipped{};
   // Unprocessed pending samples replaced by newer samples
   std::atomic<uint64_t> replaced{};
   // Samples rejected because CoreVideo geometry or FourCC changed
