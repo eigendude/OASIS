@@ -19,6 +19,7 @@ import os
 import secrets
 import select
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -284,11 +285,37 @@ def optical_monitor() -> Iterator[dict[str, Any]]:
                         observer.communicate(timeout=0.5)
 
 
+def recorder_ready(path: Path, identifier: str, digest: str, stage: str) -> None:
+    """A recorder may veto one launch. Its reply cannot supply any command."""
+    nonce: str = secrets.token_hex(16)
+    probe: bytes = f"v1 {stage} {identifier} {digest} {nonce}\n".encode("ascii")
+    expected: bytes = b"ready " + probe
+    # Initialization runs before submission. The last check must not
+    # consume the Station challenge window. Bound the entire read, even
+    # when a peer supplies only a partial response.
+    limit: float = 12.0 if stage == "prepare" else 0.25
+    end: float = time.monotonic() + limit
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(limit)
+        peer.connect(str(path))
+        peer.sendall(probe)
+        response: bytes = b""
+        while len(response) < len(expected):
+            peer.settimeout(max(0.0, end - time.monotonic()))
+            part: bytes = peer.recv(len(expected) - len(response))
+            if not part:
+                break
+            response += part
+        if time.monotonic() >= end or response != expected:
+            raise RuntimeError(f"Recorder did not confirm {stage}")
+
+
 def monitor(
     command: list[str],
     identifier: str,
     path: Path | None,
     preview: dict[str, object] | None = None,
+    recorder: Path | None = None,
 ) -> None:
     print(f"Station request {identifier}", file=sys.stderr, flush=True)
     start: float = time.monotonic()
@@ -318,6 +345,11 @@ def monitor(
                     for k in ("generation", "digest", "operation")
                 ):
                     raise RuntimeError("Cruise preview superseded")
+                if recorder is not None:
+                    assert preview
+                    recorder_ready(
+                        recorder, identifier, str(preview["digest"]), "confirm"
+                    )
                 committed = True
                 record["stamp_ns"] = time.time_ns()
                 proc.stdin.write(json.dumps(record).encode() + b"\n")
@@ -580,6 +612,7 @@ def main() -> None:
     requested_ns = time.time_ns()
     args: list[str] = sys.argv[1:]
     hold_claim: bool = False
+    recorder: Path | None = None
     if args and args[0] in ("program", "preview-program"):
         program: argparse.ArgumentParser = argparse.ArgumentParser(allow_abbrev=False)
         program.add_argument("profile", type=Path)
@@ -587,6 +620,7 @@ def main() -> None:
         if launch:
             program.add_argument("--attended", action="store_true", required=True)
             program.add_argument("--retain-claim", action="store_true")
+            program.add_argument("--recorder-socket", type=Path)
         options_profile: argparse.Namespace = program.parse_args(args[1:])
         with options_profile.profile.open("rb") as source:
             content: bytes = source.read(8193)
@@ -599,6 +633,9 @@ def main() -> None:
         if launch:
             args.append("--attended")
             hold_claim = options_profile.retain_claim
+            recorder = options_profile.recorder_socket
+            if hold_claim != (recorder is not None):
+                program.error("Use --retain-claim and --recorder-socket together")
     if args == ["optical-check"]:
         try:
             check: subprocess.CompletedProcess[bytes] = subprocess.run(
@@ -685,7 +722,16 @@ def main() -> None:
                 try:
                     coordinate("claim", identifier)
                     coordinate("check", identifier)
-                except subprocess.CalledProcessError as conflict:
+                    if recorder is not None:
+                        assert preview
+                        recorder_ready(
+                            recorder, identifier, str(preview["digest"]), "prepare"
+                        )
+                except (
+                    subprocess.CalledProcessError,
+                    OSError,
+                    RuntimeError,
+                ) as conflict:
                     # No launch has been sent. Station must independently
                     # verify idle zero and absence of a ticket before release.
                     try:
@@ -696,7 +742,9 @@ def main() -> None:
                         ) from None
                     retire(path, identifier)
                     print("Drive not sent. Fleet claims released.", file=sys.stderr)
-                    raise SystemExit(conflict.returncode) from None
+                    if isinstance(conflict, subprocess.CalledProcessError):
+                        raise SystemExit(conflict.returncode) from None
+                    raise SystemExit(f"Preflight failed. {conflict}") from None
             args = [*args, "--resident", identifier]
     elif args and args[0] == "attach":
         path = Path.home() / ".local/state/oasis/train-console/outstanding.json"
@@ -749,7 +797,9 @@ def main() -> None:
                     file=sys.stderr,
                     flush=True,
                 )
-            monitor(command, identifier, None if hold_claim else path, preview)
+                monitor(command, identifier, None, preview, recorder)
+            else:
+                monitor(command, identifier, path, preview)
         else:
             monitor(command, identifier, path)
         return

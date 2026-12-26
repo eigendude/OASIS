@@ -12,7 +12,8 @@ files=(train attend.py)
 # Keep ROS and DDS entirely outside the standalone control client
 base=$(cd "$(dirname "$src")/.." && pwd)
 for file in __init__.py train/__init__.py nodes/__init__.py \
-    train/stop_location.py nodes/drive_location.py; do
+    train/stop_location.py nodes/drive_location.py \
+    cli/record_v3.py nodes/v3_relay.py; do
   relative="observer/oasis_control/$file"
   mkdir -p "$1/$(dirname "$relative")"
   cp "$base/$file" "$1/$relative"
