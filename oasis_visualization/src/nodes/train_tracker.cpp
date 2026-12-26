@@ -117,7 +117,7 @@ public:
                                                    i == 3 ? std::move(background) : nullptr,
                                                    m_promoted || fast, m_promoted, bool(m_shadow));
     m_diagnostics = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/evidence", 30);
-    m_trace = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/v2",
+    m_trace = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/v3",
                                                       rclcpp::QoS(64).best_effort());
     m_status = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/status", 5);
     m_observations = create_publisher<Estimate>("/oasis/boxcar/observation", 10);
@@ -129,21 +129,21 @@ public:
                                             [this](Camera::ConstSharedPtr c)
                                             { ObserveCamera(m_hallwayHistory, c); });
     m_deskCar = create_publisher<Camera>("/oasis/desk/boxcar_pose", 5);
-    auto localCamera = [this, qos](const std::string& topic, size_t input)
+    auto inputCamera = [this, qos](const std::string& topic, size_t input)
     {
       return create_subscription<Camera>(topic, qos,
                                          [this, input](Camera::ConstSharedPtr c)
                                          {
                                            CheckClock(now().nanoseconds());
-                                           if (c->header.frame_id != "J1" || !ValidCamera(*c))
+                                           if (c->header.frame_id != BASE_FRAME || !ValidCamera(*c))
                                              return;
                                            m_inputs[input]->Pose(c);
                                            if (input == 4 && m_deskCar->get_subscription_count())
                                              DeskCar(c->header);
                                          });
     };
-    m_station = localCamera("/oasis/station/mount_pose", 0);
-    m_desk = localCamera("/oasis/desk/pose", 4);
+    m_station = inputCamera("/oasis/station/mount_pose", 0);
+    m_desk = inputCamera("/oasis/desk/pose", 4);
     m_service = SceneService("/oasis/scene_at", false);
     if (m_lag)
       m_historical = SceneService("/oasis/scene_at_lagged", true);
@@ -212,7 +212,7 @@ private:
         });
   }
 
-  // Send the causal J1 pose while the Desk image is still buffered.
+  // Send the causal T0 pose while the Desk image is still buffered.
   // Later corrections may improve the ordinary scene reply.
   void DeskCar(const std_msgs::msg::Header& exposure)
   {
@@ -221,7 +221,7 @@ private:
       return;
     Camera car;
     car.header = exposure;
-    car.pose = BodyPose(m_scene, *state, false);
+    car.pose = BodyPose(m_scene, *state, true);
     m_deskCar->publish(car);
   }
 
@@ -507,14 +507,14 @@ private:
     local.header.frame_id = "J1";
     local.pose = output.boxcar_j1;
     Imu imu;
-    imu.header = local.header;
+    imu.header = world.header;
     // Kodi expects the sensor body name here. The quaternion is the
-    // orientation of that body in J1, as in the explicit J1 pose.
+    // orientation of that body in T0, independent of local grade at J1.
     imu.header.frame_id = "base_link";
-    imu.orientation = local.pose.pose.orientation;
+    imu.orientation = world.pose.orientation;
     for (size_t r = 0; r < 3; ++r)
       for (size_t c = 0; c < 3; ++c)
-        imu.orientation_covariance[3 * r + c] = local.pose.covariance[6 * (r + 3) + c + 3];
+        imu.orientation_covariance[3 * r + c] = output.boxcar.covariance[6 * (r + 3) + c + 3];
     imu.angular_velocity_covariance[0] = -1;
     imu.linear_acceleration_covariance[0] = -1;
     Twist twist;

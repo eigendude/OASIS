@@ -8,6 +8,8 @@
 
 #include "messages.hpp"
 
+#include "localization/camera.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -18,6 +20,15 @@
 
 namespace OASIS::TRAIN
 {
+namespace
+{
+constexpr double SURVEY_ANGLE_SIGMA = .021;
+cv::Vec3d MountOffset(const Scene& scene, int i)
+{
+  return scene.Joint(i).translation() - scene.Contact(scene.Distance(i));
+}
+} // namespace
+
 std::string SurveyPath()
 {
   return (ament_index_cpp::get_package_share_path("oasis_visualization") / "config/train.yml.gz")
@@ -66,22 +77,43 @@ Query::Response StaticScene(const Scene& scene)
   Query::Response reply;
   reply.header.frame_id = BASE_FRAME;
   // Survey marginal floors. Fixed angular mounting error is in radians.
-  reply.j1 = Distribution(scene.world, scene.Covariance(scene.Distance(1), true), .021);
+  reply.j1 =
+      Distribution(scene.Joint(1), scene.Covariance(scene.Distance(1), true), SURVEY_ANGLE_SIGMA);
+  // The survey's angular floor was specified at the registered contact.
+  // Move the full distribution to the mounting center, retaining XYZ-angle
+  // cross terms for subsequent transport to each landmark.
+  const auto shared =
+      LOCALIZATION::Transport(LOCALIZATION::Cov(reply.j1.covariance.data()), MountOffset(scene, 1));
+  std::copy_n(shared.val, 36, reply.j1.covariance.begin());
   reply.checkerboard = Distribution(scene.board, cv::Matx33d::eye() * .0001, .02);
+  if (cv::norm(scene.boardCov) > 0.)
+    std::copy_n(scene.boardCov.ptr<double>(), 36, reply.checkerboard.covariance.begin());
   reply.station = Distribution(scene.station, cv::Matx33d::eye() * .0004, .03);
+  if (!scene.tagPoseCov.empty())
+    reply.tag_pose_covariance.assign(scene.tagPoseCov.ptr<double>(),
+                                     scene.tagPoseCov.ptr<double>() + scene.tagPoseCov.total());
   for (int i = 0; i < scene.tags.rows / 4; ++i)
   {
+    const auto& info = scene.prints[i];
+    auto& entry = reply.tags.emplace_back();
+    entry.family = info.family;
+    entry.id = info.id;
+    entry.surface = info.surface;
+    entry.size_m = info.size;
+    entry.reference = info.reference;
+    entry.initialized = info.valid;
+    entry.last_reprojection_error_px = std::numeric_limits<double>::quiet_NaN();
+    if (!info.valid)
+      continue;
     const auto row = [&](int n) { return cv::Vec3d(scene.tags.ptr<double>(i * 4 + n)); };
     const cv::Vec3d x = cv::normalize(row(1) - row(0));
     const cv::Vec3d z = cv::normalize(x.cross(row(3) - row(0)));
     const cv::Vec3d y = z.cross(x);
     const cv::Vec3d center = (row(0) + row(1) + row(2) + row(3)) * .25;
     const cv::Matx33d rot(x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]);
-    cv::Matx33d cov;
-    for (int r = 0; r < 3; r++)
-      for (int c = 0; c < 3; c++)
-        cov(r, c) = scene.tagCov.at<double>(3 * i + r, 3 * i + c);
-    reply.tags[i] = Distribution(cv::Affine3d(rot, center), cov, .025);
+    entry.pose = Distribution(cv::Affine3d(rot, center), cv::Matx33d::zeros(), 0.);
+    scene.tagPoseCov(cv::Rect(6 * i, 6 * i, 6, 6))
+        .copyTo(cv::Mat(6, 6, CV_64F, entry.pose.covariance.data()));
   }
   return reply;
 }
@@ -93,19 +125,37 @@ Survey RailSurvey(const Scene& scene)
   survey.j1 = StaticScene(scene).j1;
   if (static_cast<size_t>(scene.JointCount()) != survey.joints.size())
     throw std::runtime_error("Survey length does not match TrackSurvey");
+  // One common angular error moves all 79 mounting points. Preserve the
+  // resulting off-diagonal blocks, including the repeated seam.
+  const int size = 3 * scene.JointCount();
+  cv::Mat lever(size, 3, CV_64F);
+  for (int i = 0; i < scene.JointCount(); ++i)
+  {
+    const auto p = MountOffset(scene, i);
+    const cv::Matx33d shift(0, p[2], -p[1], -p[2], 0, p[0], p[1], -p[0], 0);
+    cv::Mat(shift * SURVEY_ANGLE_SIGMA).copyTo(lever.rowRange(3 * i, 3 * i + 3));
+  }
+  survey.center_covariance.resize(size * size);
+  cv::Mat centers(size, size, CV_64F, &survey.center_covariance.front());
+  centers = scene.contactCovariance + lever * lever.t();
   for (int i = 0; i < scene.JointCount(); ++i)
   {
     auto& joint = survey.joints[i];
     joint.distance_m = scene.Distance(i);
-    const auto center = scene.world * scene.Point(joint.distance_m);
+    const auto center = scene.Joint(i).translation();
+    const auto contact = scene.Contact(joint.distance_m);
+    joint.running_center.x = contact[0];
+    joint.running_center.y = contact[1];
+    joint.running_center.z = contact[2];
     joint.center.x = center[0];
     joint.center.y = center[1];
     joint.center.z = center[2];
-    const auto tangent = scene.world.rotation() * scene.Tangent(i);
+    joint.orientation = Distribution(scene.Joint(i), cv::Matx33d::zeros(), 0.).pose.orientation;
+    const auto tangent = scene.PlanDerivative(i);
     joint.planar_tangent.x = tangent[0];
     joint.planar_tangent.y = tangent[1];
     joint.planar_tangent.z = tangent[2];
-    const auto cov = scene.Covariance(joint.distance_m, true);
+    const cv::Matx33d cov(centers(cv::Rect(3 * i, 3 * i, 3, 3)));
     std::copy_n(cov.val, 9, joint.covariance.begin());
   }
   return survey;
@@ -114,9 +164,11 @@ Survey RailSurvey(const Scene& scene)
 Pose BodyPose(const Scene& scene, const State& state, bool world)
 {
   const double s = state.mean[0];
-  const auto pose = [&](double d)
-  { return (world ? scene.world : cv::Affine3d::Identity()) * scene.Pose(d); };
-  Pose result = Distribution(pose(s), scene.Covariance(s, world), world ? .021 : .006);
+  const auto parent = world ? cv::Affine3d::Identity() : scene.Joint(1).inv();
+  const auto pose = [&](double d) { return parent * scene.Pose(d); };
+  const auto axes = parent.rotation();
+  Pose result = Distribution(pose(s), axes * scene.Covariance(s, world) * axes.t(),
+                             world ? SURVEY_ANGLE_SIGMA : .006);
   // Propagate the scalar track covariance into XYZ and fixed-axis rotation
   // with a symmetric 2 mm difference. This also retains cross terms.
   const auto a = pose(s - .001);

@@ -17,7 +17,7 @@ namespace OASIS::TRAIN
 // Exposure-specific pinhole camera. Distortion follows OpenCV plumb_bob.
 struct Lens
 {
-  cv::Affine3d optical; // Optical from J1, translation in metres
+  cv::Affine3d optical; // Optical from T0, translation in metres
   cv::Matx33d k; // Pixel intrinsics
   cv::Vec<double, 5> d{}; // Radial and tangential coefficients
   cv::Matx<double, 6, 6> covariance{}; // XYZ and fixed axis angles, SI
@@ -50,8 +50,8 @@ private:
   struct Sample
   {
     double s; // Rear contact chainage in metres, periodic
-    cv::Affine3d pose; // J1 from body, metres
-    cv::Affine3d inverse; // Body from J1, metres
+    cv::Affine3d pose; // T0 from body, metres
+    cv::Affine3d inverse; // Body from T0, metres
   };
   Sample At(double s) const;
   Peak Rear(const Sample& sample,

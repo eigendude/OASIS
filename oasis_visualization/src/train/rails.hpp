@@ -49,7 +49,7 @@ public:
   explicit Rails(const Scene& scene);
   // Registered depth and optional visible girder depth are in optical mm
   void Draw(cv::Mat& image,
-            const cv::Affine3d& fromJ1,
+            const cv::Affine3d& fromT0,
             const Lens& lens,
             const cv::Mat& depthMm = {},
             HudDepth* capture = nullptr,
@@ -65,8 +65,9 @@ private:
 
   struct Section
   {
-    // Rail contact midpoint (m) and unit transverse direction in J1
+    // Rail contact midpoint (m) and unit transverse direction in T0
     cv::Vec3d center, across;
+    cv::Vec3d down; // Registered rail top to sleeper top
     // Offsets (m) to the two longitudinal edges of a tie top.
     // Zero between ties. Adjacent pieces can have different grades.
     cv::Vec3d back, front;

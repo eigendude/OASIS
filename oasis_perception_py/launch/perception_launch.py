@@ -21,6 +21,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
+from oasis_perception.launch.tag_detectors import detectors
 from oasis_perception.launch.train_video import hallway_encoder
 from oasis_perception.launch.train_video import observer_decoder
 from oasis_perception.train.video import FIXED_CAMERAS
@@ -200,36 +201,38 @@ def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
     # Desk needs corners from this exact frame before the HUD deadline.
     # Keep full-grid detection off the shared CUDA queue. Only this process
     # uses the CPU path, leaving the decoder and MediaPipe on the GPU.
-    ld.add_action(
-        Node(
-            namespace="/oasis",
-            package="apriltag_ros",
-            executable="apriltag_node",
-            name="apriltag_detector_desk",
-            additional_env={"CUDA_VISIBLE_DEVICES": "-1"},
-            parameters=[
-                {
-                    "image_transport": "raw",
-                    "family": "36h11",
-                    "size": 0.2,
-                    "max_hamming": 2,
-                    "pose_estimation_method": "",
-                    "qos_profile": "sensor_data",
-                    "detector.threads": 4,
-                    "detector.decimate": 1.0,
-                    "detector.refine": True,
-                }
-            ],
-            remappings=[
-                ("image_rect", "desk/hd/image_raw"),
-                ("camera_info", "desk/hd/camera_info"),
-                ("detections", "desk/hd/apriltags"),
-            ],
-            output="screen",
-            respawn=True,
-            respawn_delay=2.0,
+    for suffix, output, params in detectors(
+        nodes, "apriltag_detector_desk", "desk/hd/apriltags"
+    ):
+        ld.add_action(
+            Node(
+                namespace="/oasis",
+                package="apriltag_ros",
+                executable="apriltag_node",
+                name="apriltag_detector_desk" + suffix,
+                additional_env={"CUDA_VISIBLE_DEVICES": "-1"},
+                parameters=[
+                    {
+                        "image_transport": "raw",
+                        **params,
+                        "max_hamming": 2,
+                        "pose_estimation_method": "",
+                        "qos_profile": "sensor_data",
+                        "detector.threads": 4,
+                        "detector.decimate": 1.0,
+                        "detector.refine": True,
+                    }
+                ],
+                remappings=[
+                    ("image_rect", "desk/hd/image_raw"),
+                    ("camera_info", "desk/hd/camera_info"),
+                    ("detections", output),
+                ],
+                output="screen",
+                respawn=True,
+                respawn_delay=2.0,
+            )
         )
-    )
     for resolution, width, height in (("hd720", 1280, 720), ("sd", 640, 360)):
         PerceptionDescriptions.add_image_downscaler(
             nodes,

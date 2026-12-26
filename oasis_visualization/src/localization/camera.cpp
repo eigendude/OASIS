@@ -65,7 +65,7 @@ std::optional<Estimate> Fit(const std::vector<Print>& prints,
   if (d.empty())
   {
     // At the fitted optical center each rectified ray obeys a rotation
-    // homography H = K R between J1 directions and image pixels. Fit its
+    // homography H = K R between T0 directions and image pixels. Fit its
     // three orthogonal axes to the accepted corners. This handles prints
     // on different walls without treating them as a single flat board.
     const auto eye = camera.inv().translation();
@@ -480,7 +480,7 @@ Estimate StationMount::Update(const StationFit& fit,
     if (2 * outside <= predicted.size())
     {
       // Keep the shared reference uncertainty. Include the current fit's
-      // displacement about the held pose in J1, without accumulating it.
+      // displacement about the held pose in T0, without accumulating it.
       auto held = *m_reference;
       const auto dp = fit.camera.pose.translation() - held.pose.translation();
       const auto dr = cv::Affine3d(fit.camera.pose.rotation() * held.pose.rotation().t()).rvec();

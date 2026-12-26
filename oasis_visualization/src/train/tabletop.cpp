@@ -80,7 +80,7 @@ uint16_t NearestObject(const cv::Mat& samples, const cv::Mat& depth, int x, int 
 
 cv::Mat TabletopMask(const cv::Mat& viridis,
                      const cv::Mat& depthMm,
-                     const cv::Affine3d& fromJ1,
+                     const cv::Affine3d& fromT0,
                      const Lens& lens,
                      std::span<const cv::Affine3d> desks,
                      cv::Mat* objectMm)
@@ -88,10 +88,10 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
   if (desks.empty() || depthMm.type() != CV_16U || depthMm.size() != viridis.size())
     return {};
 
-  // Rotate the unit-Z pixel ray into J1 and scale millimetres to metres
-  const auto j1 = fromJ1.inv();
-  const cv::Matx33f rays = j1.rotation() * lens.k.inv() * .001;
-  const cv::Vec3f origin = j1.translation();
+  // Rotate the unit-Z pixel ray into T0 and scale millimetres to metres
+  const auto toWorld = fromT0.inv();
+  const cv::Matx33f rays = toWorld.rotation() * lens.k.inv() * .001;
+  const cv::Vec3f origin = toWorld.translation();
   std::vector<cv::Affine3f> local;
   for (const auto& desk : desks)
     local.emplace_back(desk.inv().matrix);

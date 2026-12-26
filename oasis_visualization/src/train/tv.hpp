@@ -10,6 +10,8 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
+#include <iosfwd>
 #include <optional>
 #include <span>
 
@@ -18,38 +20,46 @@
 
 namespace OASIS::TRAIN
 {
+// One measured pose persisted independently of the static room survey
+struct SavedDisplay
+{
+  int64_t stamp; // Original Falcon exposure in positive ROS nanoseconds
+  cv::Affine3d panel; // T0 from active rectangle centre, metres
+};
+
+// Only the explicit migration input may contain an untagged J1 record
+SavedDisplay ReadDisplay(std::istream& input, bool legacyJ1);
+void WriteDisplay(std::ostream& output, const SavedDisplay& value);
+
 // Active rectangle in metres for the nominal 50 inch, 16:9 panel
 constexpr double TV_WIDTH = 1.107;
 constexpr double TV_HEIGHT = TV_WIDTH * 9 / 16;
 
-// The sheet taped to the swivel TV moves independently of fixed prints
-inline constexpr int TV_TAG = 7;
-
-// Four measured ink corners in J1 metres, in detector order
+// Four measured ink corners in T0 metres, in detector order
 std::array<cv::Vec3d, 4> TvTagCorners(const cv::Affine3d& panel);
 
 // Coordinates at the display centre. X right, Y up, Z towards the viewer.
 struct Display
 {
-  std::optional<cv::Affine3d> inJ1; // Retained even when video stops
+  std::optional<cv::Affine3d> inT0; // Retained even when video stops
   cv::Mat bgr; // Latest decoded screen with row zero at the top
 };
 
 struct DisplayFix
 {
-  cv::Affine3d inJ1; // Centre and axes of the fitted active rectangle
+  cv::Affine3d inT0; // Centre and axes of the fitted active rectangle
   double rms; // Falcon grid RMS in pixels before the Hallway correction
   double edge; // Median front rim residual after correction in metres
   size_t samples; // Kinect side pixels on accepted scanlines
   cv::Vec3d shift; // Centre offset in Falcon panel axes, metres (X, 0, Z)
 };
 
-// Horizontal J1 displacement (metres) of the left bezel at matching
+// Horizontal T0 displacement (metres) of the left bezel at matching
 // heights. An obscured or poorly supported edge has no measurement.
 std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
                                     const cv::Mat& depthMm,
                                     const cv::Matx33d& hallwayK,
-                                    const cv::Affine3d& hallwayInJ1);
+                                    const cv::Affine3d& hallwayInT0);
 
 // Wait for a displaced edge to settle before requesting a fresh grid
 class DisplayMotion
@@ -67,17 +77,17 @@ private:
 // Fit the grid in Falcon and anchor the near front edge in Hallway.
 std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
                                         const cv::Matx33d& falconK,
-                                        const cv::Affine3d& falconInJ1,
+                                        const cv::Affine3d& falconInT0,
                                         const cv::Mat& depthMm,
                                         const cv::Matx33d& hallwayK,
-                                        const cv::Affine3d& hallwayInJ1);
+                                        const cv::Affine3d& hallwayInT0);
 
 // Project in the destination view. Depth is live optical mm or packed orbit
 // depth and colour, with the positive inverse metres in the upper 32 bits.
 void DrawDisplay(cv::Mat& image,
                  const Display& display,
                  const cv::Matx33d& k,
-                 const cv::Affine3d& fromJ1,
+                 const cv::Affine3d& fromT0,
                  const cv::Mat& depthMm,
                  std::span<uint64_t> orbit = {});
 } // namespace OASIS::TRAIN

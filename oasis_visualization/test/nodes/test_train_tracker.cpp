@@ -52,7 +52,7 @@ protected:
         cv::Affine3d(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(-.079, 0, 1.1)) *
         scene.Pose(1.).inv();
     pose.header.frame_id = BASE_FRAME;
-    pose.pose = Distribution(scene.world * lens.optical.inv(), cv::Matx33d::eye() * 1e-6, .001);
+    pose.pose = Distribution(lens.optical.inv(), cv::Matx33d::eye() * 1e-6, .001);
     info.header.frame_id = image.header.frame_id = "kinect2_rgb_optical_frame";
     info.width = 960;
     info.height = 540;
@@ -74,7 +74,8 @@ protected:
     cv::FileStorage out(path.string(), cv::FileStorage::WRITE | cv::FileStorage::BASE64);
     cv::Mat row(1, 66, CV_64F, cv::Scalar(0));
     std::copy_n(lens.k.val, 9, row.ptr<double>());
-    std::copy_n(lens.optical.matrix.val, 16, row.ptr<double>() + 14);
+    const auto archived = lens.optical * FromLegacyJ1();
+    std::copy_n(archived.matrix.val, 16, row.ptr<double>() + 14);
     std::copy_n(pose.pose.covariance.begin(), 36, row.ptr<double>() + 30);
     out << "format" << "oasis.optical.background/1" << "lens" << row << "mask"
         << cv::Mat(540, 960, CV_8U, cv::Scalar(0)) << "depth" << "[";
@@ -200,7 +201,7 @@ protected:
       "/oasis/boxcar/optical/lagged", 10, [this](Text::ConstSharedPtr m) { product = m->data; });
 };
 
-TEST_F(Production, StationLensFollowsOnlyTheExactJ1Registration)
+TEST_F(Production, StationLensFollowsOnlyTheExactT0Registration)
 {
   using Image = sensor_msgs::msg::Image;
   auto poses = node->create_publisher<Camera>("/oasis/station/mount_pose", 5);
@@ -208,7 +209,7 @@ TEST_F(Production, StationLensFollowsOnlyTheExactJ1Registration)
   auto cal = node->create_publisher<Info>("/oasis/station/image_raw/h264/camera_info", 5);
   std::vector<std::string> rows;
   auto trace = node->create_subscription<Text>(
-      "/oasis/boxcar/optical/v2", rclcpp::SensorDataQoS(),
+      "/oasis/boxcar/optical/v3", rclcpp::SensorDataQoS(),
       [&](const Text& msg)
       {
         std::istringstream row(msg.data);
@@ -239,10 +240,9 @@ TEST_F(Production, StationLensFollowsOnlyTheExactJ1Registration)
   for (int i = 1; i <= 3; ++i)
   {
     Tick(67 * i);
-    pose.header.frame_id = "J1";
+    pose.header.frame_id = "T0";
     pose.header.stamp = rclcpp::Time(now + (i == 1 ? 1 : 0));
-    const auto moved =
-        scene.world.inv() * scene.station * cv::Affine3d(cv::Vec3d(), cv::Vec3d(.01 * i, 0, 0));
+    const auto moved = scene.station * cv::Affine3d(cv::Vec3d(), cv::Vec3d(.01 * i, 0, 0));
     pose.pose = Distribution(moved, cv::Matx33d::eye() * .0001, .01);
     frame.header.stamp = info.header.stamp = rclcpp::Time(now);
     video->publish(frame);
@@ -267,6 +267,10 @@ TEST_F(Production, StationLensFollowsOnlyTheExactJ1Registration)
     for (auto& value : optical.val)
       ASSERT_TRUE(row >> value);
     EXPECT_LT(cv::norm(optical - moved.inv().matrix), 1e-8);
+    for (int j = 0; j < 36; ++j)
+      ASSERT_TRUE(row >> field);
+    ASSERT_TRUE(row >> field);
+    EXPECT_EQ(field, "T0");
   }
 }
 
@@ -319,13 +323,15 @@ TEST_F(Production, AcquisitionReplayAndClockReset)
   EXPECT_EQ(tf->transforms[0].child_frame_id, "boxcar/base_link");
   EXPECT_EQ(tf->transforms[0].transform.rotation, live.boxcar.pose.orientation);
   EXPECT_EQ(world->pose, live.boxcar.pose);
-  EXPECT_EQ(world->header.frame_id, "J1_base");
+  EXPECT_EQ(world->header.frame_id, "T0");
   EXPECT_NEAR(world->pose.position.z - local->pose.pose.position.z, .0096, 1e-12);
-  EXPECT_EQ(world->pose.orientation, local->pose.pose.orientation);
+  EXPECT_LT(
+      cv::norm(Transform(live.boxcar).matrix - (scene.Joint(1) * Transform(local->pose)).matrix),
+      1e-12);
   EXPECT_EQ(local->header.frame_id, "J1");
   EXPECT_EQ(local->pose, live.boxcar_j1);
-  EXPECT_EQ(imu->orientation, local->pose.pose.orientation);
-  EXPECT_EQ(imu->orientation_covariance[0], local->pose.covariance[21]);
+  EXPECT_EQ(imu->orientation, world->pose.orientation);
+  EXPECT_EQ(imu->orientation_covariance[0], live.boxcar.covariance[21]);
   EXPECT_DOUBLE_EQ(twist->twist.twist.linear.x, current->velocity_mps);
   EXPECT_DOUBLE_EQ(twist->twist.covariance[0], current->covariance[3]);
   EXPECT_DOUBLE_EQ(live.track.position_m, current->position_m);
@@ -359,7 +365,7 @@ TEST_F(Production, DeskSnapshotUsesTheCausalSceneAtRegistration)
     ASSERT_NO_FATAL_FAILURE(Feed(t));
   Tick(330);
   Camera frame = pose;
-  frame.header.frame_id = "J1";
+  frame.header.frame_id = "T0";
   // Before acquisition, then between two updates
   frame.header.stamp = rclcpp::Time(now - 290000000);
   desk->publish(frame);
@@ -370,7 +376,7 @@ TEST_F(Production, DeskSnapshotUsesTheCausalSceneAtRegistration)
   EXPECT_EQ(cars.front().header, frame.header);
   const auto sceneAtFrame = SceneAt(now - 230000000);
   ASSERT_TRUE(sceneAtFrame.boxcar_valid);
-  EXPECT_EQ(cars.front().pose, sceneAtFrame.boxcar_j1);
+  EXPECT_EQ(cars.front().pose, sceneAtFrame.boxcar);
 }
 
 TEST_F(Production, LegacyCannotAcquireFromChangedDepth)

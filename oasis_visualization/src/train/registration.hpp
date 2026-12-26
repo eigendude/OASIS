@@ -17,10 +17,10 @@
 namespace OASIS::TRAIN
 {
 using Quad = std::array<cv::Point2d, 4>;
-// Rectified pixel centers indexed by decoded ID, in detector corner order
-using Corners = std::array<std::optional<Quad>, 10>;
+// Rectified pixel centers in scene print order, in detector corner order
+using Corners = std::vector<std::optional<Quad>>;
 
-// J1_base pose covariance in metres and radians with positive marginal variances
+// T0 pose covariance in metres and radians with positive marginal variances
 bool ValidCovariance(const cv::Matx<double, 6, 6>& covariance);
 
 // Evidence for an existing Falcon transform in one detector result
@@ -35,15 +35,15 @@ enum class ProjectionSupport
 struct FalconCheck
 {
   ProjectionSupport support; // Whether to cancel, retain or renew the fix
-  std::optional<std::size_t> outlier{}; // Excluded room print ID, if any
+  std::optional<std::size_t> outlier{}; // Excluded room print slot, if any
 };
 
 FalconCheck CheckFalcon(const Scene& scene, const Corners& observations, const cv::Affine3d& pose);
 
-// Verify an established optical-from-J1_base pose without solving for motion
+// Verify an established optical-from-T0 pose without solving for motion
 bool ConfirmsHallway(const Scene& scene, const Corners& observations, const cv::Affine3d& pose);
 
-// Recover optical-from-J1_base (metres) using the surveyed room prints.
+// Recover optical-from-T0 (metres) using the surveyed room prints.
 // The previous pose is only used to suppress subpixel jitter after a fit.
 std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
                                             const Corners& observations,

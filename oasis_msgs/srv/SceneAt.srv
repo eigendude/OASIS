@@ -11,7 +11,7 @@
 # Query by sensor exposure time on the shared ROS clock.
 std_msgs/Header exposure
 ---
-# Poses use J1_base except boxcar_j1. J1 has the same axes and Z = +0.0096 m.
+# Poses in T0 at the exposure stamp. Only boxcar_j1 is relative to the J1 underside.
 std_msgs/Header header
 geometry_msgs/PoseWithCovariance j1
 geometry_msgs/PoseWithCovariance checkerboard
@@ -19,8 +19,10 @@ geometry_msgs/PoseWithCovariance station
 bool hallway_valid
 std_msgs/Header hallway_observation
 geometry_msgs/PoseWithCovariance hallway
-# Indexed by tag36h11 ID, +X right and +Y up the print.
-geometry_msgs/PoseWithCovariance[10] tags
+# Key by family and ID. Check initialized before using an object pose.
+oasis_msgs/AprilTagMapEntry[] tags
+# Conditional 6N by 6N pose covariance as in AprilTagMap, in tags order.
+float64[] tag_pose_covariance
 # Predicted dynamic objects are invalid outside the retained horizon.
 bool falcon_valid
 std_msgs/Header falcon_observation

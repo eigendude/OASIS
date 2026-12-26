@@ -230,9 +230,9 @@ V Shade(const Block& box, const V& hit, int axis, bool high, double scale)
 }
 } // namespace
 
-Kinect::Kinect(const cv::Affine3d& fromJ1, std::optional<double> downward)
+Kinect::Kinect(const cv::Affine3d& fromT0, std::optional<double> downward)
 {
-  const auto home = fromJ1.inv();
+  const auto home = fromT0.inv();
   const auto aim = home.rotation() * V(0, 0, 1);
   const V forward = cv::normalize(V(aim[0], aim[1], 0));
   const V right = forward.cross(V(0, 0, 1));

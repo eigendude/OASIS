@@ -23,7 +23,7 @@
 
 namespace OASIS::TRAIN
 {
-// A single revolution of the rectified optical camera around J1's vertical.
+// A single revolution of the rectified optical camera around T0's vertical.
 // Keep the path fixed while reprojecting the latest finished HUD each frame.
 class HallwayOrbit
 {
@@ -31,11 +31,11 @@ public:
   // Seconds per turn, including acceleration and braking
   static constexpr double DURATION = OrbitPlayback::DURATION;
 
-  HallwayOrbit(const cv::Affine3d& fromJ1,
+  HallwayOrbit(const cv::Affine3d& fromT0,
                std::span<const cv::Affine3d, 3> desks,
                const Lens& lens);
 
-  // Optical from J1 at elapsed seconds. Both endpoints are exactly home.
+  // Optical from T0 at elapsed seconds. Both endpoints are exactly home.
   cv::Affine3d View(double elapsed, const std::optional<OrbitFocus>& focus = {}) const;
 
   // Widen the field to frame the outer desks, easing back to the real lens
@@ -50,9 +50,9 @@ public:
   void Render(cv::Mat& image,
               const cv::Mat& depthMm,
               const HudDepth& paint,
-              const cv::Affine3d& fromJ1,
+              const cv::Affine3d& fromT0,
               double elapsed,
-              const cv::Affine3d& boardInJ1,
+              const cv::Affine3d& boardInT0,
               std::span<const POSE::Person> people = {},
               const Display& display = {},
               std::span<const TagCorners> tags = {},

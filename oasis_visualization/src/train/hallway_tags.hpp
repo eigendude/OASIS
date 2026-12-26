@@ -15,15 +15,21 @@
 
 namespace OASIS::TRAIN
 {
-// Surveyed corners in J1 metres, in detector order and indexed by tag36h11 ID
-using TagCorners = std::array<cv::Vec3d, 4>;
-using HallwayTags = std::array<TagCorners, 10>;
+struct TagCorners
+{
+  std::array<cv::Vec3d, 4> points{};
+  PrintInfo info;
+  cv::Vec3d& operator[](size_t i) { return points[i]; }
+  const cv::Vec3d& operator[](size_t i) const { return points[i]; }
+};
+using HallwayTags = std::vector<TagCorners>;
 
-// Upright label in pixels, avoiding occupied orbit tiles and the TV above ID 7
+// Upright label in pixels, avoiding occupied orbit tiles and the TV above its hanging sheet
 cv::Rect HallwayLabelBounds(cv::Size frame,
                             int id,
                             cv::Rect pattern,
-                            std::span<const cv::Rect> occupied = {});
+                            std::span<const cv::Rect> occupied = {},
+                            bool television = false);
 
 // Draw mapped prints independently of the source camera and wall. The upper
 // 32 bits of each destination sample contain inverse optical metres.

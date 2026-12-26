@@ -9,7 +9,7 @@
 ################################################################################
 
 #
-# One world-frame AprilTag landmark tracked by the EKF
+# One world-frame AprilTag landmark in the retained map
 #
 
 # AprilTag family string used with id as the landmark key
@@ -20,6 +20,12 @@ string family
 
 # AprilTag id within the tag family
 int32 id
+
+# Black edge in metres and optional named mounting surface
+float64 size_m
+string surface
+# An independently surveyed, stationary reference for localization
+bool reference
 
 # True when pose contains an initialized world-frame landmark estimate
 bool initialized

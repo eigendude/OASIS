@@ -220,7 +220,10 @@ bool MetricSurvey::Compatible(const Lens& l) const
 std::unique_ptr<MetricSurvey> MetricSurvey::Load(const Scene& scene, const std::string& file)
 {
   cv::FileStorage ref(file, cv::FileStorage::READ);
-  if (!ref.isOpened() || ref["format"].string() != "oasis.optical.background/1")
+  const bool legacy = ref.isOpened() && ref["format"].string() == "oasis.optical.background/1";
+  if (!ref.isOpened() || (legacy ? !ref["frame"].empty()
+                                 : (ref["format"].string() != "oasis.optical.background/2" ||
+                                    ref["frame"].string() != BASE_FRAME)))
     throw std::invalid_argument("Unknown optical background");
   Lens lens;
   cv::Mat mask, cal;
@@ -235,8 +238,13 @@ std::unique_ptr<MetricSurvey> MetricSurvey::Load(const Scene& scene, const std::
   lens.optical = cv::Affine3d(cv::Matx44d(row + 14));
   // Version 1 stored the optical transform in J1 but uncertainty in
   // the archived survey axes. Rotate XYZ, angles and their cross terms.
-  const auto axes = LOCALIZATION::Axes(scene.surveyAxes);
-  lens.covariance = axes * LOCALIZATION::Cov(row + 30) * axes.t();
+  lens.covariance = LOCALIZATION::Cov(row + 30);
+  if (legacy)
+  {
+    lens.optical = lens.optical * FromLegacyJ1().inv();
+    const auto axes = LOCALIZATION::Axes(scene.fromPrint.rotation());
+    lens.covariance = axes * lens.covariance * axes.t();
+  }
   const auto rotation = lens.optical.rotation();
   // Allow double serialization roundoff in a rigid optical transform
   if (lens.k(0, 0) < 100 || lens.k(1, 1) < 100 || lens.k(2, 2) != 1 || row[26] != 0 ||

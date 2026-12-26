@@ -120,7 +120,11 @@ public:
                             {offset, cameraSigma * cameraSigma + gravitySigma * gravitySigma});
             });
       m_mapSub = create_subscription<Map>("/oasis/world/apriltags", MapQuality(),
-                                          [this](Map::ConstSharedPtr msg) { m_map = msg; });
+                                          [this](Map::ConstSharedPtr msg)
+                                          {
+                                            m_factors = SurveyFactors(*msg);
+                                            m_map = m_factors.empty() ? nullptr : msg;
+                                          });
       if (m_desk)
       {
         // Both small metadata streams cross the network from Precision.
@@ -152,7 +156,7 @@ private:
   using Header = std_msgs::msg::Header;
   bool Ready(const Header& exposure, const Header& map)
   {
-    if (!m_origin || m_origin->header != map || map.frame_id != "J1")
+    if (!m_origin || m_origin->header != map || map.frame_id != OASIS::TRAIN::BASE_FRAME)
       return false;
     const int64_t t = rclcpp::Time(exposure.stamp).nanoseconds();
     if (t <= m_last)
@@ -169,10 +173,18 @@ private:
     return true;
   }
 
+  // The shared survey covariance lives at the physical J1 underside in T0.
+  // Changing the coordinate origin cannot change this lever arm.
+  Cov Alignment(const cv::Affine3d& pose) const
+  {
+    const auto anchor = Read(m_origin->pose);
+    return Transport(anchor.covariance, pose.translation() - anchor.pose.translation());
+  }
+
   Estimate Independent(const Pose& pose) const
   {
     auto landmark = Read(pose);
-    landmark.covariance -= Transport(Read(m_origin->pose).covariance, landmark.pose.translation());
+    landmark.covariance -= Alignment(landmark.pose);
     return landmark;
   }
 
@@ -190,27 +202,34 @@ private:
       std::set<int> seen;
       for (const auto& d : detections.detections)
       {
-        if ((d.family != "tag36h11" && d.family != "36h11") || d.hamming < 0 || d.hamming > 2 ||
-            d.id < 0 || d.id == OASIS::TRAIN::TV_TAG || size_t(d.id) >= m_nominal.tags.size() ||
-            !seen.insert(d.id).second)
+        const auto slot = m_scene.Find(d.family, d.id);
+        if (!slot || !m_scene.prints[*slot].reference || d.hamming < 0 || d.hamming > 2 ||
+            !seen.insert(int(*slot)).second)
           continue;
-        const auto it =
-            std::find_if(m_map->entries.begin(), m_map->entries.end(), [&](const auto& e)
-                         { return e.initialized && e.family == "tag36h11" && e.id == d.id; });
+        const auto it = std::find_if(m_map->entries.begin(), m_map->entries.end(),
+                                     [&](const auto& e)
+                                     {
+                                       return e.initialized && e.reference &&
+                                              e.family == m_scene.prints[*slot].family &&
+                                              e.id == d.id;
+                                     });
         if (it == m_map->entries.end())
           continue;
         Print p{Independent(it->pose), {}, {}};
+        const int start = 6 * int(it - m_map->entries.begin());
+        for (int column = 0; column < m_factors.cols; ++column)
+          p.landmark.shared.emplace_back(m_factors.ptr<double>(column) + start);
         // Apply the global change to each print's measured corner geometry.
         // Hallway's rail registration includes an optical residual per corner.
-        const auto fromSurvey = p.landmark.pose * Transform(m_nominal.tags[d.id]).inv();
-        const auto& corners = m_hallway ? m_scene.hallwayTags : m_scene.tags;
+        const auto fromSurvey = p.landmark.pose * Transform(m_nominal.tags[*slot].pose).inv();
+        const auto& corners = m_hallway ? m_scene.hallwayTags : m_scene.opticalTags;
         for (size_t i = 0; i < 4; ++i)
         {
           const double x = d.corners[i].x - .5, y = d.corners[i].y - .5;
           if (!(x >= 0 && x < 1920 && y >= 0 && y < 1080))
             break;
           p.uv.emplace_back(x, y);
-          p.xyz.emplace_back(fromSurvey * cv::Vec3d(corners.ptr<double>(4 * d.id + i)));
+          p.xyz.emplace_back(fromSurvey * cv::Vec3d(corners.ptr<double>(4 * *slot + i)));
         }
         if (p.uv.size() == 4)
           prints.push_back(std::move(p));
@@ -231,12 +250,8 @@ private:
 
       // Both estimates share the J1 datum. Condition the independent fit,
       // then add that common covariance once, as for Publish below.
-      const auto origin = Read(m_origin->pose).covariance;
       auto inclination = [&]()
-      {
-        return CameraTilt(
-            {camera->pose, camera->covariance + Transport(origin, camera->pose.translation())});
-      };
+      { return CameraTilt({camera->pose, camera->covariance + Alignment(camera->pose)}); };
       const auto visual = inclination();
       const auto sample = m_gravity.At(m_last);
       const bool fused = sample && FuseTilt(*camera, sample->angle, prints, k, limit);
@@ -278,7 +293,11 @@ private:
       return;
     try
     {
-      const auto board = Independent(m_board->pose);
+      auto board = Independent(m_board->pose);
+      const auto calibrated = m_scene.StationBoard(board.pose);
+      board.covariance =
+          Transport(board.covariance, calibrated.translation() - board.pose.translation());
+      board.pose = calibrated;
       std::optional<StationFit> fit;
       if (grid.found)
         fit = StationGrid(StationPixels(grid), m_scene.stationK, m_scene.stationD, board);
@@ -317,11 +336,10 @@ private:
 
   Stamped Registered(const Header& exposure, Estimate pose) const
   {
-    const auto origin = Read(m_origin->pose).covariance;
-    pose.covariance += Transport(origin, pose.pose.translation());
+    pose.covariance += Alignment(pose.pose);
     Stamped msg;
     msg.header = exposure;
-    msg.header.frame_id = "J1";
+    msg.header.frame_id = OASIS::TRAIN::BASE_FRAME;
     msg.pose = Message(pose);
     return msg;
   }
@@ -373,6 +391,7 @@ private:
   builtin_interfaces::msg::Time m_revision;
   Stamped::ConstSharedPtr m_origin, m_board;
   Map::ConstSharedPtr m_map;
+  cv::Mat m_factors;
   rclcpp::Subscription<Map>::SharedPtr m_mapSub;
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
   bool m_imageRecovery = false;

@@ -26,8 +26,8 @@ struct OrbitSample
 // Steering for one frame only. Never published as a boxcar estimate.
 struct OrbitFocus
 {
-  cv::Vec3d target; // Boxcar center on the surveyed chord, J1 metres
-  cv::Vec3d nearTurn; // Center of the car at the Station apex, J1 metres
+  cv::Vec3d target; // Boxcar center on the surveyed chord, T0 metres
+  cv::Vec3d nearTurn; // Center of the car at the Station apex, T0 metres
   double weight; // Unit framing gain, eased to zero at the live view
 };
 

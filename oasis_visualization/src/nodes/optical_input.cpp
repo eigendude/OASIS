@@ -256,12 +256,10 @@ bool OpticalInput::Ready(Job& job, Lens& lens)
   job.waiting = "invalid-pose";
   job.poseNs = it->first;
   const auto& pose = it->second->pose;
-  // Station and Desk are localized in J1. Other poses use J1_base.
+  if (it->second->header.frame_id != BASE_FRAME)
+    return false;
   lens.optical = Transform(pose).inv();
   lens.covariance = cv::Matx<double, 6, 6>(pose.covariance.data());
-  // The two frames share axes and covariance at the camera centre
-  if (m_source != 1 && m_source != 16)
-    lens.optical = lens.optical * m_scene.world;
   if (!cv::checkRange(lens.optical.matrix) || !cv::checkRange(lens.covariance))
     return false;
   for (int i = 0; i < 6; i++)

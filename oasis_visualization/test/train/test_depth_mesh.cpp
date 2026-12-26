@@ -102,11 +102,11 @@ TEST(TrainOverlay, ReprojectsThreeDesksWithTwoOpenBridgeSpans)
   for (double shift : {0., -.15})
   {
     const auto camera = scene.hallway.translate(cv::Vec3d(shift, 0, 0));
-    reply.hallway = Distribution(scene.world * camera.inv(), cv::Matx33d::zeros(), 0);
+    reply.hallway = Distribution(camera.inv(), cv::Matx33d::zeros(), 0);
     cv::Mat pixels = cv::Mat::zeros(1080, 1920, CV_8UC3);
     hallway.Draw(pixels, &reply, nullptr, 10. + shift, {}, {}, *desks);
     const auto pixel = [&](double x)
-    { return cv::Point(lens.Project(camera * cv::Vec3d(x, .23, -.0192))); };
+    { return cv::Point(lens.Project(camera * cv::Vec3d(x + .128, .41, 0.))); };
     // At the far gap's midpoint the far desk frame is visible below the
     // track. Aim closer to the middle desk to look through both spans.
     for (double x : {1., 2.68})
@@ -114,17 +114,17 @@ TEST(TrainOverlay, ReprojectsThreeDesksWithTwoOpenBridgeSpans)
     for (double x : {0., 1.78, 3.57, 3.94})
     {
       const cv::Point uv = pixel(x);
-      // Intersect the integer pixel's ray with the tabletop plane in J1
+      // Intersect the integer pixel's ray with the tabletop plane in T0
       const auto ray = lens.k.inv() * cv::Vec3d(uv.x, uv.y, 1);
       const auto fromCamera = camera.inv();
       const auto dz = (fromCamera.rotation() * ray)[2];
-      const double z = (-.0192 - fromCamera.translation()[2]) / dz;
+      const double z = -fromCamera.translation()[2] / dz;
       EXPECT_EQ(pixels.at<cv::Vec3b>(uv), KinectColor(cvRound(1000 * z))) << uv;
     }
   }
 }
 
-TEST(DeskMap, RequiresThreeCompletePosesInJ1)
+TEST(DeskMap, RequiresThreeCompletePosesInT0)
 {
   using namespace OASIS::LOCALIZATION;
   auto map = DeskLandmarks(DESK_SURVEY);
@@ -138,7 +138,7 @@ TEST(DeskMap, RequiresThreeCompletePosesInJ1)
   }
   map.header.frame_id = "world";
   EXPECT_FALSE(ReadDesks(map));
-  map.header.frame_id = "J1";
+  map.header.frame_id = "T0";
   map.poses[0].orientation.w = 0.;
   EXPECT_FALSE(ReadDesks(map));
   map.poses.pop_back();
@@ -155,8 +155,8 @@ TEST(TrainOverlay, FalconBlendsTheNearestDeskOnceBeforeDrawingRails)
   const auto desks = ReadDesks(DeskLandmarks(DESK_SURVEY));
   ASSERT_TRUE(desks);
   // Look straight down from 1 m above the first desktop
-  const cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, .2, .9808));
-  reply.falcon = Distribution(scene.world * down.inv(), cv::Matx33d::zeros(), 0);
+  const cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(-.128, .38, 1.));
+  reply.falcon = Distribution(down.inv(), cv::Matx33d::zeros(), 0);
   const cv::Vec3b color(50, 80, 110);
   cv::Mat image(1080, 1920, CV_8UC3, color);
   auto expected = image.clone();
@@ -166,24 +166,24 @@ TEST(TrainOverlay, FalconBlendsTheNearestDeskOnceBeforeDrawingRails)
   falcon.Draw(image, &reply, nullptr, 2., {}, {}, *desks);
   const cv::Vec3b blend = cv::Vec3d(color) * .67 + cv::Vec3d(KinectColor(1000)) * .33;
   const Lens lens{scene.falconK};
-  const cv::Point center = lens.Project(down * cv::Vec3d(0, .2, -.0192));
+  const cv::Point center = lens.Project(down * cv::Vec3d(.128, .38, 0.));
   EXPECT_EQ(image.at<cv::Vec3b>(center), blend);
 
   // In this patch the only surfaces are the flat desktop and the track
-  const cv::Point joint = lens.Project(down * cv::Vec3d(0, 0, 0));
+  const cv::Point joint = lens.Project(down * scene.Contact(.128));
   const cv::Rect patch(joint.x - 40, joint.y - 40, 80, 80);
   expected.setTo(blend);
   // Use the same round trip through the camera quaternion for subpixel
   // rail strokes. A small coordinate difference can change antialiasing.
-  Rails(scene).Draw(expected, Transform(reply.falcon).inv() * scene.world, lens);
+  Rails(scene).Draw(expected, Transform(reply.falcon).inv(), lens);
   EXPECT_EQ(cv::norm(image(patch), expected(patch), cv::NORM_INF), 0.);
 }
 
 TEST(Tabletop, HolesUseNearestMeasurementWithoutSpreadingAcrossBlack)
 {
   const Lens lens{{100., 0., 40., 0., 100., 20., 0., 0., 1.}};
-  const cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, 0, 1));
-  const std::array poses{cv::Affine3d::Identity()};
+  const cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, .18, 1));
+  const std::array poses{cv::Affine3d(cv::Matx33d::eye(), cv::Vec3d(0, .18, 0))};
   cv::Mat depth = cv::Mat::zeros(40, 80, CV_16U);
   cv::Mat viridis = cv::Mat::zeros(depth.size(), CV_8UC3);
   // A low object, a desktop sample, and a black pixel with a bad reading
@@ -212,9 +212,9 @@ TEST(Tabletop, HolesUseNearestMeasurementWithoutSpreadingAcrossBlack)
 TEST(Tabletop, IncludesObjectsAboveSilhouetteAndRejectsWallAndHangingDisplay)
 {
   const Lens lens{{1000., 0., 500., 0., 1000., 320., 0., 0., 1.}};
-  // Look along negative J1 Y from 2 m away at tabletop height
-  const cv::Affine3d side(cv::Matx33d(-1, 0, 0, 0, 0, -1, 0, -1, 0), cv::Vec3d(0, 0, 2));
-  const std::array poses{cv::Affine3d::Identity()};
+  // Look along negative T0 Y from 2 m away at tabletop height
+  const cv::Affine3d side(cv::Matx33d(-1, 0, 0, 0, 0, -1, 0, -1, 0), cv::Vec3d(0, 0, 2.18));
+  const std::array poses{cv::Affine3d(cv::Matx33d::eye(), cv::Vec3d(0, .18, 0))};
   cv::Mat mm = cv::Mat::zeros(400, 1000, CV_16U);
   mm.col(500).rowRange(10, 310).setTo(2000);
   mm.at<uint16_t>(40, 350) = 2000;
@@ -243,10 +243,10 @@ TEST(TrainOverlay, UsesOriginalColorIncludingBlackOnlyAboveMappedDesks)
   auto reply = StaticScene(scene);
   const auto desks = ReadDesks(DeskLandmarks(DESK_SURVEY));
   ASSERT_TRUE(desks);
-  const cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, .2, .9808));
-  reply.hallway = Distribution(scene.world * down.inv(), cv::Matx33d::zeros(), 0);
+  const cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(-.128, .38, 1.));
+  reply.hallway = Distribution(down.inv(), cv::Matx33d::zeros(), 0);
   reply.hallway_valid = true;
-  const cv::Point p = Lens{scene.hallwayK}.Project(down * cv::Vec3d(0, .2, -.0192));
+  const cv::Point p = Lens{scene.hallwayK}.Project(down * cv::Vec3d(.128, .38, 0.));
   const cv::Point right(1, 0);
   cv::Mat mm = cv::Mat::zeros(1080, 1920, CV_16U);
   mm.at<uint16_t>(p) = 810;

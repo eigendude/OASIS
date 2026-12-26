@@ -10,7 +10,10 @@
 
 # Fixed survey on /oasis/track/survey. The stamp is publication time.
 std_msgs/Header header
-# J1 is one brick (+0.0096 m) above J1_base, with shared alignment error.
+# Physical J1 underside in T0 with shared registration uncertainty.
 geometry_msgs/PoseWithCovariance j1
-# J1_base coordinates. Array index is joint ID. J78 closes the loop at J0.
+# T0 coordinates. Array index is joint ID. J78 closes the loop at J0.
 oasis_msgs/TrackJoint[79] joints
+# Mounting center XYZ covariance in T0 [m^2], row-major (237 by 237), J0 through J78.
+# Adjacent supports and the repeated seam are correlated.
+float64[<=56169] center_covariance

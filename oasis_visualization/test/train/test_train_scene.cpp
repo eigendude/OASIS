@@ -7,6 +7,7 @@
  */
 
 #include "apriltag/tag_overlay.hpp"
+#include "localization/camera.hpp"
 #include "train/messages.hpp"
 #include "train/overlay.hpp"
 
@@ -36,41 +37,67 @@ void DrawSurvey(Overlay& station,
                 const std::vector<cv::Point2f>& corners = {})
 {
   const auto& survey = station.Survey();
-  const auto fromJ1 = survey.station.inv() * survey.world;
-  station.DrawStation(image, fromJ1, fromJ1.inv() * survey.stationFromBoard, scene, corners);
+  const auto fromT0 = survey.station.inv();
+  station.DrawStation(image, fromT0, fromT0.inv() * survey.stationFromBoard, scene, corners);
 }
 } // namespace
+
+TEST(TrainScene, SurveyFactorsRetainTheFullPoseCovarianceInRecordOrder)
+{
+  const Scene scene(SurveyPath());
+  const auto reply = StaticScene(scene);
+  OASIS::LOCALIZATION::Map map;
+  map.header = reply.header;
+  map.entries = reply.tags;
+  map.pose_covariance = reply.tag_pose_covariance;
+  const auto root = OASIS::LOCALIZATION::SurveyFactors(map);
+  ASSERT_FALSE(root.empty());
+  EXPECT_LT(cv::norm(root * root.t() - scene.tagPoseCov, cv::NORM_INF), 1e-11);
+  for (size_t i = 0; i < map.entries.size(); ++i)
+  {
+    const auto& tag = map.entries[i];
+    if (!tag.initialized)
+      continue;
+    const auto block = scene.tagPoseCov(cv::Rect(6 * i, 6 * i, 6, 6));
+    EXPECT_LT(cv::norm(block - cv::Mat(tag.pose.covariance).reshape(1, 6)), 1e-12);
+  }
+  map.pose_covariance[0] = -1.;
+  EXPECT_TRUE(OASIS::LOCALIZATION::SurveyFactors(map).empty());
+  map.pose_covariance.clear();
+  EXPECT_TRUE(OASIS::LOCALIZATION::SurveyFactors(map).empty());
+}
 
 TEST(TrainScene, RouteAndPose)
 {
   Scene scene(SurveyPath());
   EXPECT_NEAR(scene.Length(), 9.909239, .000001);
-  EXPECT_LT(cv::norm(scene.Point(.128)), 1e-8);
-  EXPECT_LT(cv::norm(scene.Point(-.03) - scene.Point(scene.Length() - .03)), 1e-8);
-  EXPECT_NEAR(scene.Point(0)[2], -.0064, 1e-6);
+  EXPECT_LT(cv::norm(scene.Contact(.128) - cv::Vec3d(.128, .180, .0192)), 1e-8);
+  EXPECT_LT(cv::norm(scene.Contact(-.03) - scene.Contact(scene.Length() - .03)), 1e-8);
+  EXPECT_NEAR(scene.Contact(0)[2], .0128, 1e-6);
   auto out = StaticScene(scene);
   SetCar(out, scene, Observation(10, .128));
-  EXPECT_EQ(out.header.frame_id, "J1_base");
-  EXPECT_NEAR(out.boxcar.pose.position.x, 0, 1e-8);
-  EXPECT_NEAR(out.boxcar.pose.position.y, 0, 1e-8);
-  EXPECT_NEAR(out.boxcar.pose.position.z, .0096, 1e-8);
+  EXPECT_EQ(out.header.frame_id, "T0");
+  EXPECT_NEAR(out.boxcar.pose.position.x, .128, 1e-8);
+  EXPECT_NEAR(out.boxcar.pose.position.y, .180, 1e-8);
+  EXPECT_NEAR(out.boxcar.pose.position.z, .0192, 1e-8);
   EXPECT_NEAR(out.boxcar_j1.pose.position.x, 0, 1e-6);
   EXPECT_GT(out.boxcar.covariance[0], out.boxcar_j1.covariance[0]);
-  EXPECT_GT(cv::norm(Transform(out.tags[0]).translation()), .4);
-  EXPECT_GT(out.tags[0].covariance[0], 0.);
-  EXPECT_EQ(out.tags[0].covariance[35], out.tags[1].covariance[35]);
+  EXPECT_GT(cv::norm(Transform(out.tags[0].pose).translation()), .4);
+  EXPECT_GT(out.tags[0].pose.covariance[0], 0.);
+  EXPECT_EQ(out.tags[0].pose.covariance[35], out.tags[1].pose.covariance[35]);
   EXPECT_EQ(Transform(out.j1).rotation(), cv::Matx33d::eye());
-  EXPECT_LT(cv::norm(Transform(out.boxcar).translation() - scene.world.translation()), .00001);
+  EXPECT_LT(cv::norm(Transform(out.boxcar).translation() - scene.Contact(.128)), .00001);
+  EXPECT_NEAR(out.boxcar_j1.pose.position.z, RUNNING_HEIGHT, 1e-10);
 }
 
 TEST(TrainScene, SurveyClosesAndCarriesWorldUncertainty)
 {
   Scene scene(SurveyPath());
   const auto survey = RailSurvey(scene);
-  ASSERT_EQ(survey.header.frame_id, "J1_base");
-  EXPECT_DOUBLE_EQ(survey.joints[1].center.z, .0096);
-  EXPECT_NEAR(survey.joints[2].center.x, .128, 1e-8);
-  EXPECT_NEAR(survey.joints[2].center.y, 0., 1e-8);
+  ASSERT_EQ(survey.header.frame_id, "T0");
+  EXPECT_NEAR(survey.joints[1].center.z, BRICK_HEIGHT, 1e-12);
+  EXPECT_NEAR(survey.joints[2].center.x, .256, 1e-8);
+  EXPECT_NEAR(survey.joints[2].center.y, .180, 1e-8);
   EXPECT_NEAR(survey.joints[4].center.z, 0., 1e-8);
   EXPECT_EQ(survey.joints[1].center, survey.j1.pose.position);
   EXPECT_EQ(survey.joints.front().center, survey.joints.back().center);
@@ -86,6 +113,85 @@ TEST(TrainScene, SurveyClosesAndCarriesWorldUncertainty)
     const auto& v = joint.planar_tangent;
     EXPECT_NEAR(cv::norm(cv::Vec3d(v.x, v.y, v.z)), 1., .05);
   }
+}
+
+TEST(TrainScene, WallDatumAndPhysicalJointsHaveDistinctPoses)
+{
+  const Scene scene(SurveyPath());
+  const auto survey = RailSurvey(scene);
+  ASSERT_EQ(survey.center_covariance.size(), 237u * 237u);
+  EXPECT_EQ(scene.Tabletop(0).matrix, cv::Matx44d::eye());
+  EXPECT_EQ(scene.Tabletop(78).matrix, scene.Tabletop(0).matrix);
+  EXPECT_EQ(scene.Joint(78).matrix, scene.Joint(0).matrix);
+  EXPECT_NEAR(scene.Projection(0).translation()[1], .180, 1e-12);
+  EXPECT_NEAR(scene.Joint(0).rotation()(2, 0), .05 / std::hypot(1., .05), 1e-12);
+  EXPECT_NEAR(scene.Joint(1).rotation()(2, 0), 0., 1e-12);
+  EXPECT_LT(scene.Joint(2).rotation()(2, 0), 0.);
+  EXPECT_THROW(scene.Joint(-1), std::out_of_range);
+  EXPECT_THROW(scene.Tabletop(79), std::out_of_range);
+  for (int i = 0; i < scene.JointCount(); ++i)
+  {
+    const auto joint = scene.Joint(i);
+    const auto level = scene.Projection(i);
+    EXPECT_NEAR(cv::determinant(joint.rotation()), 1., 1e-12);
+    EXPECT_NEAR(level.rotation()(2, 2), 1., 1e-12);
+    EXPECT_EQ(level.translation()[2], 0.);
+    EXPECT_EQ(level.translation()[0], joint.translation()[0]);
+    EXPECT_EQ(level.translation()[1], joint.translation()[1]);
+    if (i <= 30)
+      EXPECT_NEAR(joint.translation()[1], .180, 1e-12);
+    const auto& entry = survey.joints[i];
+    EXPECT_EQ(entry.orientation, Distribution(joint, cv::Matx33d::zeros(), 0.).pose.orientation);
+    for (int j = 0; j < 9; ++j)
+      EXPECT_DOUBLE_EQ(entry.covariance[j],
+                       survey.center_covariance[(3 * i + j / 3) * 237 + 3 * i + j % 3]);
+    const auto pose = scene.Pose(entry.distance_m);
+    const auto front = pose * cv::Vec3d(.160, 0, 0);
+    EXPECT_NEAR(cv::norm(front - scene.Contact(entry.distance_m)), .160, 1e-12);
+  }
+  EXPECT_NEAR(survey.center_covariance[234], survey.center_covariance[0], 1e-14);
+}
+
+TEST(TrainScene, MountRailAndVehicleUseDistinctOrientations)
+{
+  const Scene scene(SurveyPath());
+  const auto survey = RailSurvey(scene);
+  const std::array<double, 6> heights{PLATE_HEIGHT, BRICK_HEIGHT, BRICK_HEIGHT, PLATE_HEIGHT, 0, 0};
+  const std::array<double, 6> grades{.05, 0, -.05, -.025, 0, 0};
+  for (int i = 0; i < scene.JointCount(); ++i)
+  {
+    const auto& entry = survey.joints[i];
+    const auto joint = scene.Joint(i);
+    const auto x = joint.rotation() * cv::Vec3d(1, 0, 0);
+    if (i < 30)
+      EXPECT_NEAR(x[1], 0., 1e-12);
+    if (i < 6)
+    {
+      EXPECT_NEAR(entry.center.z, heights[i], 1e-12);
+      EXPECT_NEAR(std::atan2(x[2], x[0]), std::atan(grades[i]), 1e-12);
+    }
+    const auto offset = scene.RunningSurface(i) - joint.translation();
+    for (const auto& frame : {joint, scene.Incoming(i)})
+      EXPECT_NEAR(offset.dot(frame.rotation() * cv::Vec3d(0, 0, 1)), RUNNING_HEIGHT, 1e-12);
+    const auto contact = scene.Contact(entry.distance_m);
+    EXPECT_NEAR(entry.running_center.z, entry.center.z + RUNNING_HEIGHT, 1e-12);
+    EXPECT_NEAR(entry.running_center.z, contact[2], 1e-12);
+    EXPECT_LT(cv::norm(contact - joint.translation() - cv::Vec3d(0, 0, RUNNING_HEIGHT)), 1e-12);
+    EXPECT_LT(cv::norm(scene.Pose(entry.distance_m).translation() - contact), 1e-12);
+  }
+  EXPECT_NEAR(scene.Incoming(0).rotation()(2, 0), 0., 1e-12);
+  EXPECT_NEAR(scene.Incoming(1).rotation()(2, 0), scene.Joint(0).rotation()(2, 0), 1e-12);
+  EXPECT_NEAR(scene.Joint(30).rotation()(1, 0), 0., 1e-12);
+  EXPECT_LT(scene.PlanDerivative(0)[1], -.05);
+  EXPECT_GT(scene.PlanDerivative(1)[1], .01);
+  EXPECT_LT(scene.Pose(.128).rotation()(2, 0), 0.);
+  // Returning to the old point cancels both transports, including XYZ-angle terms.
+  const auto mount = OASIS::LOCALIZATION::Cov(survey.j1.covariance.data());
+  const auto old = OASIS::LOCALIZATION::Transport(mount, cv::Vec3d(0, 0, RUNNING_HEIGHT));
+  EXPECT_GT(std::abs(mount(0, 4)), 1e-8);
+  EXPECT_NEAR(old(0, 4), 0., 1e-14);
+  EXPECT_NEAR(old(0, 0), scene.Covariance(.128, true)(0, 0), 1e-14);
+  EXPECT_NEAR(mount(0, 0), survey.joints[1].covariance[0], 1e-14);
 }
 
 TEST(TrainFilter, PredictionPreservesOriginalExposureToTheNanosecond)
@@ -263,7 +369,7 @@ TEST(TrainFilter, SlipAndStaleCommands)
 TEST(TrainScene, AnyConsistentPairVerifiesFalcon)
 {
   Scene scene(SurveyPath());
-  Corners tags;
+  Corners tags(scene.prints.size());
   // A front-facing camera sees synthetic square sheets 2 m away.
   const auto add = [&](int id, double x)
   {
@@ -271,7 +377,7 @@ TEST(TrainScene, AnyConsistentPairVerifiesFalcon)
     for (int i = 0; i < 4; ++i)
     {
       const cv::Vec3d point(x + (i == 1 || i == 2 ? .15 : 0.), i < 2 ? .15 : 0., 2.);
-      std::copy_n(point.val, 3, scene.tags.ptr<double>(4 * id + i));
+      std::copy_n(point.val, 3, scene.opticalTags.ptr<double>(4 * id + i));
       const auto uv = scene.falconK * point;
       pixels[i] = {uv[0] / uv[2], uv[1] / uv[2]};
     }
@@ -301,9 +407,9 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
   Overlay renderer(Overlay::View::Falcon);
   Query::Response reply;
   reply.falcon_valid = true;
-  // Recorded camera pose expressed on the J1 axes, in radians and metres
+  // Recorded camera pose expressed in T0, in radians and metres
   reply.falcon = Distribution(cv::Affine3d(cv::Vec3d(-1.30513603, 1.23429243, -1.08359062),
-                                           cv::Vec3d(-.91836023, .00977344, .39952604)),
+                                           cv::Vec3d(-.79036023, .18977344, .40912604)),
                               cv::Matx33d::zeros(), 0);
   reply.falcon_observation.stamp.sec = 10;
 
@@ -385,9 +491,9 @@ TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)
   // old, but the renderer has four prints from 267 ms before the image.
   Overlay renderer(Overlay::View::Falcon);
   Query::Response reply;
-  // Recorded camera pose expressed on the J1 axes, in radians and metres
+  // Recorded camera pose expressed in T0, in radians and metres
   reply.falcon = Distribution(cv::Affine3d(cv::Vec3d(-1.3066226, 1.23318521, -1.08048337),
-                                           cv::Vec3d(-.91749372, .00789897, .39997929)),
+                                           cv::Vec3d(-.78949372, .18789897, .40957929)),
                               cv::Matx33d::zeros(), 0);
   reply.falcon_valid = true;
   reply.header.stamp.sec = reply.falcon_observation.stamp.sec = 10;
@@ -529,7 +635,7 @@ TEST(TrainOverlay, HallwayRendersOnlyValidCarOverDepth)
   hallway.Draw(pixels, &reply, nullptr, 10.);
   EXPECT_EQ(cv::norm(pixels, original, cv::NORM_INF), 0.);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0);
   hallway.Draw(pixels, &reply, nullptr, 10.);
   EXPECT_GT(cv::norm(pixels, original, cv::NORM_INF), 0.);
   original = pixels.clone();
@@ -545,8 +651,8 @@ TEST(TrainOverlay, HallwayRendersOnlyValidCarOverDepth)
 TEST(TrainScene, HangingPrintCannotEstablishOrConfirmCameraRegistration)
 {
   Scene scene(SurveyPath());
-  const auto pose = scene.hallway * scene.world.inv();
-  Corners observed;
+  const auto pose = scene.hallway;
+  Corners observed(scene.prints.size());
   auto& paper = observed[7].emplace();
   for (int j = 0; j < 4; ++j)
     paper[j] =
@@ -564,10 +670,10 @@ TEST(TrainScene, HangingPrintCannotEstablishOrConfirmCameraRegistration)
 TEST(TrainScene, HallwayTracksARelocatedCameraWithoutTagZero)
 {
   Scene scene(SurveyPath());
-  const auto initial = scene.hallway * scene.world.inv();
+  const auto initial = scene.hallway;
   const cv::Affine3d motion(cv::Vec3d(.03, -.055, .04), cv::Vec3d(.125, -.04, .035));
   const auto moved = motion * initial;
-  Corners detections;
+  Corners detections(scene.prints.size());
   for (int id : {1, 5, 8, 9})
   {
     auto& quad = detections[id].emplace();
@@ -593,8 +699,8 @@ TEST(TrainScene, HallwayTracksARelocatedCameraWithoutTagZero)
 TEST(TrainScene, HallwayCanConfirmButNotRelocateFromOnePrint)
 {
   Scene scene(SurveyPath());
-  const auto optical = scene.hallway * scene.world.inv();
-  Corners seen;
+  const auto optical = scene.hallway;
+  Corners seen(scene.prints.size());
   for (int id : {1, 5, 8})
   {
     auto& quad = seen[id].emplace();
@@ -629,23 +735,23 @@ TEST(TrainOverlay, RailroadTieFootprintsAndJointSeparatorsFollowEveryPiece)
     SCOPED_TRACE(i);
     const double start = scene.Distance(i);
     const double length = scene.Distance(i + 1) - start;
-    const auto eye = scene.Point(start + length / 2) + cv::Vec3d(0, 0, 1);
+    const auto eye = scene.Contact(start + length / 2) + cv::Vec3d(0, 0, 1);
     const cv::Affine3d camera(down, -down * eye);
     cv::Mat image = cv::Mat::zeros(400, 400, CV_8UC3);
     rails.Draw(image, camera, lens);
     // Each running surface passes over the amber line at the joint
-    const auto tangent = scene.Tangent(i);
+    const auto tangent = scene.PlanDerivative(i);
     const auto across = cv::normalize(cv::Vec3d(-tangent[1], tangent[0], 0));
     for (const double offset : {-.020, .020})
     {
-      const auto contact = scene.Point(start) + across * offset;
+      const auto contact = scene.Contact(start) + across * offset;
       const auto pixel = cv::Point(lens.Project(camera * contact));
       EXPECT_GT(image.at<cv::Vec3b>(pixel)[0], 160);
     }
     auto sample = [&](double s)
     {
       // Tie tops sit two plates below the wheel contact
-      const auto top = scene.Point(s) - cv::Vec3d(0, 0, .0064);
+      const auto top = scene.Contact(s) - cv::Vec3d(0, 0, .0064);
       return image.at<cv::Vec3b>(cv::Point(lens.Project(camera * top)));
     };
     for (int j = 0; j < 4; ++j)
@@ -716,7 +822,7 @@ TEST(TrainOverlay, HallwayDepthClipsMeasuredAndReprojectedTagsIncludingLabels)
   Scene scene(SurveyPath());
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
   apriltag_msgs::msg::AprilTagDetectionArray tags;
   auto& tag = tags.detections.emplace_back();
   tag.id = 9;
@@ -764,7 +870,7 @@ TEST(TrainOverlay, ObliquePrintsKeepTheirWholeLabelsInFrontOfTheWall)
   Scene scene(SurveyPath());
   auto reply = StaticScene(scene);
   reply.hallway_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
   Overlay renderer(Overlay::View::Hallway);
   cv::Mat depth = cv::Mat::zeros(1080, 1920, CV_16U);
   auto render = [&]()
@@ -800,7 +906,7 @@ TEST(TrainOverlay, RegisteredForegroundOccludesRailsCarAndRim)
   Overlay renderer(Overlay::View::Hallway);
   auto sceneAt = StaticScene(scene);
   sceneAt.hallway_valid = true;
-  sceneAt.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  sceneAt.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
   const cv::Mat original(1080, 1920, CV_8UC3, cv::Scalar(25, 80, 131));
   cv::Mat depth = cv::Mat::zeros(original.size(), CV_16U);
   auto draw = [&]()
@@ -963,10 +1069,10 @@ TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)
   Scene scene(SurveyPath());
   auto reply = StaticScene(scene);
   reply.hallway_valid = reply.falcon_valid = true;
-  reply.hallway = Distribution(scene.world * scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
-  // December 18 side-on Falcon pose expressed in J1_base
+  reply.hallway = Distribution(scene.hallway.inv(), cv::Matx33d::zeros(), 0.);
+  // December 18 side-on Falcon pose expressed in T0
   const cv::Affine3d falcon(cv::Vec3d(-1.28267737725, 1.27137352326, -1.11807775444),
-                            cv::Vec3d(-0.92326492762, 0.01131555118, 0.39928808408));
+                            cv::Vec3d(-0.79526492762, 0.19131555118, 0.40888808408));
   reply.falcon = Distribution(falcon, cv::Matx33d::zeros(), 0.);
   const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
   std::vector<cv::Point2f> corners;

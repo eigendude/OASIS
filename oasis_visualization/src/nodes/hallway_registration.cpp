@@ -42,13 +42,15 @@ private:
     if (msg.header.frame_id != "kinect2_rgb_optical_frame" || stamp <= m_last)
       return;
     m_last = stamp;
-    Corners corners;
+    Corners corners(m_scene.prints.size());
     for (const auto& d : msg.detections)
     {
-      if ((d.family != "tag36h11" && d.family != "36h11") || d.hamming > 2 ||
-          static_cast<size_t>(d.id) >= corners.size())
+      const auto slot = m_scene.Find(d.family, d.id);
+      if (!slot || d.hamming < 0 || d.hamming > 2 || !m_scene.prints[*slot].reference)
         continue;
-      auto& quad = corners[d.id].emplace();
+      if (corners[*slot])
+        return;
+      auto& quad = corners[*slot].emplace();
       for (size_t i = 0; i < 4; ++i)
         quad[i] = {d.corners[i].x - .5, d.corners[i].y - .5};
     }
@@ -67,7 +69,7 @@ private:
       observation.header = msg.header;
       observation.header.frame_id = BASE_FRAME;
       const cv::Matx33d covariance(.0033, 0, 0, 0, .0027, 0, 0, 0, .0019);
-      const auto axes = m_scene.surveyAxes;
+      const auto axes = m_scene.fromPrint.rotation();
       observation.pose = Distribution(m_previous->inv(),
                                       axes * covariance * axes.t() * (scale * scale), .025 * scale);
       m_camera->publish(observation);

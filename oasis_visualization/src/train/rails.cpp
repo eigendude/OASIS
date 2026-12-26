@@ -47,12 +47,22 @@ Rails::Rails(const Scene& scene)
       const double s = start + step * j;
       // Use the surveyed tangent at joints and a symmetric chord at
       // interior samples. Keep the stud rows straight on curved pieces.
-      const auto before = scene.Point(s - halfWidth);
-      const auto after = scene.Point(s + halfWidth);
-      const auto direction = j == 0 ? scene.Tangent(i) : after - before;
-      const auto across = cv::normalize(cv::Vec3d(-direction[1], direction[0], 0));
-      const auto center = scene.Point(s);
-      Section section{center, across, {}, {}, Feature::Rail};
+      const auto before = scene.Contact(s - halfWidth);
+      const auto after = scene.Contact(s + halfWidth);
+      const auto direction = j == 0 ? scene.PlanDerivative(i) : after - before;
+      const auto level = cv::normalize(cv::Vec3d(-direction[1], direction[0], 0));
+      const auto roll = scene.Bank(s);
+      const auto across =
+          level * std::cos(roll) + cv::normalize(direction).cross(level) * std::sin(roll);
+      const auto center = scene.Contact(s);
+      // The tie top divides the registered mounting-to-contact offset in
+      // the ratio of the two construction heights, also on a banked piece.
+      const auto offset = [&](int n)
+      { return scene.Contact(scene.Distance(n)) - scene.Joint(n).translation(); };
+      const double fraction = double(j) / spans;
+      const auto down =
+          ((1 - fraction) * offset(i) + fraction * offset(i + 1)) * (-RAIL_HEIGHT / RUNNING_HEIGHT);
+      Section section{center, across, down, {}, {}, Feature::Rail};
       if (j % 2 == 0)
       {
         section.feature = j == 0 ? Feature::Joint : Feature::RailroadTie;
@@ -142,7 +152,7 @@ cv::Mat PrintForeground(const cv::Mat& depthMm,
 }
 
 void Rails::Draw(cv::Mat& image,
-                 const cv::Affine3d& fromJ1,
+                 const cv::Affine3d& fromT0,
                  const Lens& lens,
                  const cv::Mat& depthMm,
                  HudDepth* capture,
@@ -158,15 +168,13 @@ void Rails::Draw(cv::Mat& image,
     const Section* section;
   };
   std::vector<Span> visible;
-  const auto rotation = fromJ1.rotation();
-  // Tie tops sit two plates (6.4 mm) below the running surface
-  const auto down = rotation * cv::Vec3d(0, 0, -.0064);
+  const auto rotation = fromT0.rotation();
   for (size_t i = 0; i < m_sections.size(); ++i)
   {
     const auto& x = m_sections[i];
     const auto& y = m_sections[(i + 1) % m_sections.size()];
-    const auto center = fromJ1 * x.center;
-    const auto next = fromJ1 * y.center;
+    const auto center = fromT0 * x.center;
+    const auto next = fromT0 * y.center;
     // Cull before perspective division, especially behind Station
     if (std::min(center[2], next[2]) < .075 || std::abs(center[0]) > 2 * center[2] ||
         std::abs(center[1]) > 1.6 * center[2])
@@ -230,7 +238,7 @@ void Rails::Draw(cv::Mat& image,
     const auto& section = *span.section;
     if (section.feature == Feature::Rail)
       continue;
-    const auto top = span.center + down;
+    const auto top = span.center + rotation * span.section->down;
     const auto a = top - span.across * halfTieLength;
     const auto b = top + span.across * halfTieLength;
     const auto back = rotation * section.back;
@@ -272,7 +280,7 @@ void Rails::Draw(cv::Mat& image,
   {
     if (span.section->feature != Feature::Joint)
       continue;
-    const auto top = span.center + down;
+    const auto top = span.center + rotation * span.section->down;
     const auto a = top - span.across * halfTieLength;
     const auto b = top + span.across * halfTieLength;
     const cv::Point left = lens.Project(a), right = lens.Project(b);

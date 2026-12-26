@@ -31,7 +31,7 @@ struct BridgeFace
 // of plain end face toward the middle desk (+X). Detail follows scale.
 const std::vector<BridgeFace>& GirderModel(bool front, double pixelsPerStud);
 
-// Bridge-to-J1 poses in metres, back then front at each successive gap
+// Bridge-to-T0 poses in metres, back then front at each successive gap
 class Bridges
 {
 public:
@@ -43,7 +43,7 @@ public:
   // Return visible bridge depth in optical mm for the rail pass, or
   // an empty matrix when drawing directly into the orbit.
   cv::Mat Draw(cv::Mat& image,
-               const cv::Affine3d& fromJ1,
+               const cv::Affine3d& fromT0,
                const Lens& lens,
                const cv::Mat& depthMm = {},
                const cv::Mat& deskInverse = {},

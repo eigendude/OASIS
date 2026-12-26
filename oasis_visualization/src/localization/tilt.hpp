@@ -21,7 +21,7 @@ struct Tilt
   double variance; // Marginal variance in rad², including systematic errors
 };
 
-// Project a J1 camera pose and its fixed-axis covariance onto depression
+// Project a T0 camera pose and its fixed-axis covariance onto depression
 std::optional<Tilt> CameraTilt(const Estimate& camera);
 
 // A fixed camera uses only the direction of stationary specific force.

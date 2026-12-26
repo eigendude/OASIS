@@ -8,15 +8,45 @@
 
 #include "tv.hpp"
 
+#include "scene.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <iomanip>
+#include <stdexcept>
 
 #include <opencv2/calib3d.hpp>
+#include <opencv2/core/quaternion.hpp>
 #include <opencv2/imgproc.hpp>
 
 namespace OASIS::TRAIN
 {
+SavedDisplay ReadDisplay(std::istream& input, bool legacyJ1)
+{
+  std::string format, frame, extra;
+  if (!legacyJ1 && (!(input >> format >> frame) || format != "oasis.tv/2" || frame != BASE_FRAME))
+    throw std::invalid_argument("Expected oasis.tv/2 T0 state");
+  int64_t stamp;
+  cv::Vec3d center;
+  cv::Quatd q;
+  if (!(input >> stamp >> center[0] >> center[1] >> center[2] >> q.x >> q.y >> q.z >> q.w) ||
+      stamp <= 0 || (input >> extra) || !cv::checkRange(center) ||
+      !(std::abs(q.norm() - 1.) < 1e-6))
+    throw std::invalid_argument("Invalid TV pose");
+  const cv::Affine3d pose(q.toRotMat3x3(), center);
+  return {stamp, legacyJ1 ? FromLegacyJ1() * pose : pose};
+}
+
+void WriteDisplay(std::ostream& output, const SavedDisplay& value)
+{
+  const auto p = value.panel.translation();
+  const auto q = cv::Quatd::createFromRotMat(value.panel.rotation()).normalize();
+  output << "oasis.tv/2 " << BASE_FRAME << ' ' << std::setprecision(17) << value.stamp << ' '
+         << p[0] << ' ' << p[1] << ' ' << p[2] << ' ' << q.x << ' ' << q.y << ' ' << q.z << ' '
+         << q.w << '\n';
+}
+
 namespace
 {
 struct Rim
@@ -68,11 +98,11 @@ std::optional<Rim> FrontEdge(const uint16_t* row,
 std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
                                     const cv::Mat& depthMm,
                                     const cv::Matx33d& hallwayK,
-                                    const cv::Affine3d& hallwayInJ1)
+                                    const cv::Affine3d& hallwayInT0)
 {
   if (depthMm.type() != CV_16U || panel.rotation()(2, 1) < .95)
     return {};
-  const auto toPanel = panel.inv() * hallwayInJ1;
+  const auto toPanel = panel.inv() * hallwayInT0;
   const auto rays = toPanel.rotation() * hallwayK.inv();
   const auto origin = toPanel.translation() + cv::Vec3d(TV_WIDTH / 2, 0, 0);
   const auto rotation = panel.rotation();
@@ -88,7 +118,7 @@ std::optional<cv::Vec2d> BezelShift(const cv::Affine3d& panel,
     if (!rim)
       continue;
 
-    // Subtract the old leaning edge at this return's J1 height
+    // Subtract the old leaning edge at this return's T0 height
     const auto p = rotation * rim->front;
     const auto delta = p - up * (p[2] / up[2]);
     points.emplace_back(delta[0], delta[1], p[2]);
@@ -147,10 +177,10 @@ bool DisplayMotion::Update(std::chrono::nanoseconds stamp, std::optional<cv::Vec
 
 std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
                                         const cv::Matx33d& falconK,
-                                        const cv::Affine3d& falconInJ1,
+                                        const cv::Affine3d& falconInT0,
                                         const cv::Mat& depthMm,
                                         const cv::Matx33d& hallwayK,
-                                        const cv::Affine3d& hallwayInJ1)
+                                        const cv::Affine3d& hallwayInT0)
 {
   if (falcon.empty() || falcon.type() != CV_8UC3 || depthMm.type() != CV_16U)
     return {};
@@ -173,7 +203,7 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
   if (!cv::solvePnP(model, corners, falconK, {}, rotation, translation, false, cv::SOLVEPNP_IPPE))
     return {};
   cv::solvePnPRefineLM(model, corners, falconK, {}, rotation, translation);
-  const auto pose = falconInJ1 * cv::Affine3d(rotation, translation);
+  const auto pose = falconInT0 * cv::Affine3d(rotation, translation);
   // Require a forward projection and a vertical axis within 18 degrees of up
   if (!(translation[2] > TV_WIDTH / 2 && pose.rotation()(2, 1) > .95))
     return {};
@@ -191,7 +221,7 @@ std::optional<DisplayFix> LocateDisplay(const cv::Mat& falcon,
     return {};
 
   // Use coordinates at the predicted left edge, with +Z towards Falcon
-  const auto toEdge = pose.inv() * hallwayInJ1;
+  const auto toEdge = pose.inv() * hallwayInT0;
   const auto rays = toEdge.rotation() * hallwayK.inv();
   const auto origin = toEdge.translation() + cv::Vec3d(TV_WIDTH / 2, 0, 0);
   std::vector<Rim> rows;
@@ -264,16 +294,16 @@ std::array<cv::Vec3d, 4> TvTagCorners(const cv::Affine3d& panel)
 void DrawDisplay(cv::Mat& image,
                  const Display& display,
                  const cv::Matx33d& k,
-                 const cv::Affine3d& fromJ1,
+                 const cv::Affine3d& fromT0,
                  const cv::Mat& depthMm,
                  std::span<uint64_t> orbit)
 {
   const auto& texture = display.bgr;
-  if (!display.inJ1 || texture.empty() || texture.type() != CV_8UC3 ||
+  if (!display.inT0 || texture.empty() || texture.type() != CV_8UC3 ||
       (!orbit.empty() && orbit.size() != image.total()) ||
       (!depthMm.empty() && (depthMm.type() != CV_16U || depthMm.size() != image.size())))
     return;
-  const auto panel = fromJ1 * *display.inJ1;
+  const auto panel = fromT0 * *display.inT0;
   auto plane = panel.rotation();
   for (int i = 0; i < 3; ++i)
     plane(i, 2) = panel.translation()[i];
