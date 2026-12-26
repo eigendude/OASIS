@@ -273,3 +273,89 @@ def test_no_direct_trial(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     with pytest.raises(SystemExit, match="recorder"):
         attend.main()
+
+
+@pytest.mark.parametrize("moving", [True, False])
+def test_trial_departure(installation: Path, moving: bool) -> None:
+    from oasis_control.train.departure import Direct
+
+    from .test_global_program import sample
+    from .test_trajectory import tick
+
+    route(installation)
+    op = Operation(cruise.itinerary(installation, "drive-v1-450-15-0-trial"))
+    direct = Direct()
+    for i in range(11):
+        t = NS + i * 100_000_000
+        event = tick(op, t, **sample(direct, t, 0.92))
+    assert "global_origin" in event and op.index == 1
+    for j in range(1, 11):
+        at = t + j * 100_000_000
+        event = tick(
+            op,
+            at,
+            confirmed_ns=t + 1,
+            **sample(
+                direct,
+                at,
+                0.92 + (0.03 * j if moving else 0),
+                speed=0.3 if moving else 0,
+            ),
+        )
+        if "motion" in event or "withdraw" in event:
+            break
+    if moving:
+        assert op.index == 2 and event["travel"]["measured"] and op.speed_progress
+        assert (
+            op.speed_progress.check(
+                {"optical": {"observed_ns": at}, "rear_m": 1.4}, at + 1
+            )
+            == at
+        )
+        with pytest.raises(ValueError, match="progress"):
+            op.speed_progress.check({"optical": {}}, at + 750_000_000)
+    else:
+        assert op.terminal and "withdraw" in event and op.index == 1
+
+
+def test_first_partial_lap(installation: Path) -> None:
+    from oasis_control.train.departure import Progress
+    from oasis_control.train.regulation import CIRCUIT
+
+    op = Operation(route(installation))
+    op.speed_progress = Progress(CIRCUIT + 0.17, NOW)
+    op.enter = op.departed_ns = NOW - 5 * NS
+    leg: Row = {"kind": "cruise", "count": 1}
+    assert not op.passage(NOW, 60, NOW, leg, {})
+    assert not op.passage(NOW + 70_000_000, 20, NOW + 75_000_000, leg, {})
+    assert op.event["crossing"]["partial"] and not op.laps and not op.first_partial()
+    assert not op.passage(NOW + NS, 60, NOW + NS, leg, {})
+    with pytest.raises(ValueError, match="early"):
+        op.passage(NOW + NS + 70_000_000, 20, NOW + NS + 75_000_000, leg, {})
+    op.anchor = None
+    assert not op.first_partial()
+
+
+def test_exact_publisher_identity() -> None:
+    import time
+    from unittest.mock import Mock
+
+    from oasis_control.nodes.station_velocity import subscribe
+
+    from .test_global_program import event
+
+    join = Fusion()
+    node = Mock()
+    node.count_publishers.return_value = 1
+    subscribe(node, join)
+    now = time.time_ns()
+    join.direct.until = now + 10 * NS
+    node.create_timer.call_args.args[1]()
+    exact = node.create_subscription.call_args.args[2]
+    msg = Mock(data=event(now, 2, 0.92))
+    gid = {"implementation_identifier": "rmw_fastrtps_cpp", "data": b"a" * 16}
+    exact(msg, {"publisher_gid": gid, "publication_sequence_number": 41})
+    assert join.direct.snapshot(now)["publisher"] == (b"a" * 16).hex()
+    assert join.direct.rows[(2, now)].sequence == 41
+    exact(msg, {"publisher_gid": {**gid, "data": b"b" * 16}})
+    assert join.direct.snapshot(now)["fault"] == "Changed optical publisher"
