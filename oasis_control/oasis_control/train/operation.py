@@ -218,6 +218,13 @@ class Operation:
         except ValueError as error:
             self.terminal = True
             failure: Row = {"index": self.index, "withdraw": str(error)}
+            # Preserve the rejected fit and the actual decision clock.
+            # The owner gives withdrawal priority over all other fields.
+            if self.visits and steady_ns > 0:
+                failure["decision_mono_ns"] = steady_ns
+            prediction: Row | None = self.event.get("prediction")
+            if prediction and isfinite(prediction["remaining_mm"]):
+                failure["prediction"] = prediction
             if isinstance(error, NoMotion):
                 failure["failure_kind"] = NoMotion.code
             return failure
