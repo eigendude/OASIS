@@ -164,6 +164,16 @@ def test_legacy_axes_cross_covariance_and_lens_round_trip() -> None:
     result[:3, 3] *= 1000
     np.testing.assert_allclose(result, track.hallway, atol=1e-10)
     np.testing.assert_allclose(np.array(new.split()[38:-1], float), converted.ravel())
+    rounded: list[str] = row.split()
+    rounded[34:38] = ["8.33e-16", "5.2e-18", "-4.16e-16", "0.9999999999999982"]
+    assert lens_row(" ".join(rounded), "v2-print", track) == new
+    rounded[34] = "1e-8"
+    with pytest.raises(ValueError):
+        lens_row(" ".join(rounded), "v2-print", track)
+    invalid: list[str] = new.split()
+    invalid[34] = "8.33e-16"
+    with pytest.raises(ValueError):
+        lens_row(" ".join(invalid), "v3", track)
     level: str = lens_row(row, "v2-level", track)
     np.testing.assert_allclose(np.array(level.split()[38:-1], float), cov.ravel())
     with pytest.raises(ValueError):
