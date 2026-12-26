@@ -52,6 +52,31 @@ TEST(WorldCamera, TagFitRequiresDistinctSupportAndPropagatesMapError)
   ASSERT_TRUE(a);
   EXPECT_LT(cv::norm(a->pose.translation()), 1e-6);
   EXPECT_GT(a->covariance(0, 0), 0);
+  // A shared displacement must move the entire camera solution equally,
+  // even as the number of prints changes. Rotation also has a lever arm.
+  for (size_t count : {3, 4})
+  {
+    std::vector<Print> wall(prints.begin(), prints.begin() + count);
+    const Vector shift(.015, -.006, 0, 0, 0, 0);
+    for (auto& p : wall)
+    {
+      auto x = p.landmark.pose.translation();
+      Vector yaw(-.01 * x[1], .01 * x[0], 0, 0, 0, .01);
+      p.landmark.shared = {shift, yaw};
+      p.landmark.covariance = shift * shift.t() + yaw * yaw.t();
+    }
+    const auto common = Tags(wall, k, 3);
+    ASSERT_TRUE(common);
+    ASSERT_EQ(common->shared.size(), 2u);
+    EXPECT_LT(cv::norm(common->shared[0] - shift), 1e-8);
+    EXPECT_LT(cv::norm(common->shared[1] - Vector(0, 0, 0, 0, 0, .01)), 1e-8);
+    if (count == 4)
+      EXPECT_NEAR(common->covariance(0, 1) - a->covariance(0, 1), -.015 * .006, 1e-10);
+    wall[0].landmark.shared.pop_back();
+    EXPECT_FALSE(Tags(wall, k, 3));
+    wall[0].landmark.shared.push_back(shift);
+    EXPECT_FALSE(Tags(wall, k, 3));
+  }
   prints[0].landmark.covariance = Cov::eye() * .002;
   auto b = Tags(prints, k, 3);
   ASSERT_TRUE(b);
