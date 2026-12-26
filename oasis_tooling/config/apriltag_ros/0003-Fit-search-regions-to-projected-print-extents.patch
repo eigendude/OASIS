@@ -1,0 +1,77 @@
+diff --git a/src/LocalSearch.hpp b/src/LocalSearch.hpp
+--- a/src/LocalSearch.hpp
++++ b/src/LocalSearch.hpp
+@@ -147,16 +147,22 @@
+                 windows.clear();
+                 return hits;
+             }
+-            double radius = 0;
+-            for(const auto& p : d->p)
+-                radius = std::max(radius, std::max(std::abs(p[0] - d->c[0]), std::abs(p[1] - d->c[1])));
+-            // Expand by a half tag at minimum. Use the validated 48 px margin
+-            // for smaller prints on the full-resolution rectified grid
+-            double margin = std::max(48., radius);
+-            int x = std::max(0, int(d->c[0] - radius - margin));
+-            int y = std::max(0, int(d->c[1] - radius - margin));
+-            int right = std::min(width, int(std::ceil(d->c[0] + radius + margin)));
+-            int bottom = std::min(height, int(std::ceil(d->c[1] + radius + margin)));
++            // A foreshortened print can be several times taller than wide.
++            // Fit the axes separately and use the shorter projected half
++            // extent for motion in either direction. Keep the validated
++            // 48 px floor and the original window for small, faint prints.
++            double rx = 0, ry = 0;
++            for(const auto& p : d->p) {
++                rx = std::max(rx, std::abs(p[0] - d->c[0]));
++                ry = std::max(ry, std::abs(p[1] - d->c[1]));
++            }
++            const double margin = std::max(48., std::min(rx, ry));
++            if(std::max(rx, ry) <= margin)
++                rx = ry = std::max(rx, ry);
++            int x = std::max(0, int(d->c[0] - rx - margin));
++            int y = std::max(0, int(d->c[1] - ry - margin));
++            int right = std::min(width, int(std::ceil(d->c[0] + rx + margin)));
++            int bottom = std::min(height, int(std::ceil(d->c[1] + ry + margin)));
+             fresh[d->id] = {x, y, right - x, bottom - y, d->c[0], d->c[1], margin, ns};
+         }
+         for(const auto& it : fresh) windows[it.first] = it.second;
+diff --git a/test/test_search.cpp b/test/test_search.cpp
+--- a/test/test_search.cpp
++++ b/test/test_search.cpp
+@@ -65,6 +65,37 @@
+     auto* changed = search.detect(detector, smaller, t + dt, 0);
+     if(std::string(search.reason()) != "reset") throw std::runtime_error("shape");
+     apriltag_detections_destroy(changed);
++    // A tall print on a strided image, then a sparse ID outside the
++    // predicted region. The independent full scan must recover both.
++    LocalSearch tall;
++    auto draw = [&](int id, int left) {
++        auto* tag = apriltag_to_image(family, id);
++        for(int y = 0; y < tag->height * 30; ++y)
++            for(int x = 0; x < tag->width * 12; ++x)
++                pixels[(100 + y) * im.stride + left + x] =
++                    tag->buf[y / 30 * tag->stride + x / 12];
++        image_u8_destroy(tag);
++    };
++    std::fill(pixels.begin(), pixels.end(), 255);
++    draw(6, 80);
++    for(int i = 0; i < 4; ++i) {
++        if(i == 1) draw(81, 510);
++        auto* result = tall.detect(detector, im, t += dt, 0);
++        if(zarray_size(result) != (i == 3 ? 2 : 1))
++            throw std::runtime_error("sparse rediscovery");
++        std::set<int> ids;
++        for(int j = 0; j < zarray_size(result); ++j) {
++            apriltag_detection_t* tag;
++            zarray_get(result, j, &tag);
++            ids.insert(tag->id);
++            const double x = tag->id == 6 ? 140. : 570.;
++            if(std::abs(tag->c[0] - x) > 1 || std::abs(tag->c[1] - 250.) > 1)
++                throw std::runtime_error("tall print coordinates");
++        }
++        if(!ids.count(6) || (i == 3 && !ids.count(81)))
++            throw std::runtime_error("sparse IDs");
++        apriltag_detections_destroy(result);
++    }
+     apriltag_detector_destroy(detector);
+     tag36h11_destroy(family);
+ }
