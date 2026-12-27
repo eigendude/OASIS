@@ -431,7 +431,9 @@ def test_owner(installation: Path, cause: str) -> None:
                 "sent": now,
             }
             if acquiring:
-                command.update(index=1, leg="depart", acquiring=True, clear=True)
+                command.update(
+                    index=1, leg="depart", global_origin={"cameras": [{"camera": 16}]}
+                )
             if delayed:
                 # Session 1798099905362841295, tick 380, monotonic seconds.
                 # Receipt was 105.080 ms after send, at steady count 63.
@@ -492,6 +494,7 @@ def test_owner(installation: Path, cause: str) -> None:
     if continues:
         assert owner.active and owner.result["pwm"] == (63 if acquiring else count)
         if acquiring:
+            assert owner.result["departure_cameras"] == [16]
             assert not owner.depart and not owner.departure_rows
         pad.dispatch.assert_called_once()
         assert pad.dispatch.call_args.args[0] > 0
@@ -733,80 +736,17 @@ def test_ramp_interlocks(installation: Path, case: str) -> None:
             assert event["withdraw"] == "Ambiguous early passage"
 
 
-@pytest.mark.parametrize(
-    "x, clear", [(None, True), (None, False), (110, False), (5, False), (50, False)]
-)
-def test_anywhere(installation: Path, x: float | None, clear: bool) -> None:
-    d: Operation = start_drive(installation, x, clear)
-    now: int = d.enter
-    if clear or x == 5:
-        for _ in range(360):
-            now += NS // 10
-            assert step(d, [frame(now)], now) == {"index": 1}
+@pytest.mark.parametrize("origin", [50, 110])
+def test_local_departure(installation: Path, origin: int) -> None:
+    d: Operation = start_drive(installation, origin, False)
     for j in range(3):
-        now += NS // 10
-        pos: float = (50 if x == 50 else 110) - 16 * j
-        result: Row = step(d, [frame(now, pos)], now)
+        now: int = d.enter + (j + 1) * NS // 10
+        result: Row = step(d, [frame(now, origin - 16 * j)], now)
         if j < 2:
-            assert result == {"index": 1}
+            assert result["index"] == 1
     assert result["motion"][0] == now and result["requested"] == 68
-    assert not d.anchor and not d.laps and not d.last_passage
-
-
-@pytest.mark.parametrize(
-    "case",
-    ["absent", "occupied", "stall", "park", "stop", "timer", "electrical", "gap"],
-)
-def test_acquisition(installation: Path, case: str) -> None:
-    d: Operation = start_drive(installation, None, case != "occupied")
-    for i in range(1, 551):
-        t: int = d.enter + i * NS // (25 if case == "electrical" else 10)
-        row: Row = frame(t)
-        overrides: Row = {}
-        if case == "occupied":
-            row["clear"] = False
-        elif case == "stall":
-            row = frame(t, 90)
-        elif case == "park":
-            overrides["return_requested"] = True
-            if i > 30:
-                row = frame(t, 110 - 15 * (i - 31))
-        elif case == "stop":
-            overrides["estop"] = True
-        elif case == "timer":
-            overrides["programmed"] = 118
-        elif case == "electrical":
-            row = {"kind": "raw", "ns": t, "values": [0, 0, 0.2, 0.2, 0, 0]}
-        elif case == "gap":
-            row = frame(t, 110 - 12 * (i % 3))
-            if not i % 3:
-                row["pipeline_valid"] = False
-        event: Row = step(d, [row], t, **overrides)
-        if event != {"index": 1}:
-            break
-    if case == "park":
-        assert i == 33 and event["requested"] == 63
-        assert d.legs[d.index]["kind"] == "park"
-        return
-    reason: str = {
-        "stall": "Visible stall",
-        "stop": "Lost owner",
-        "timer": "Timer conflict",
-        "electrical": "Sustained current",
-    }.get(case, "Progress")
-    assert reason in event["withdraw"] and d.terminal
-    assert (
-        i
-        == {
-            "stall": 7,
-            "stop": 1,
-            "timer": 1,
-            "electrical": 15,
-            "absent": 550,
-            "occupied": 10,
-            "gap": 11,
-        }[case]
-    )
+    assert not d.anchor and not d.laps
+    assert bool(d.last_passage) == (origin == 50)
 
 
 @pytest.mark.parametrize(

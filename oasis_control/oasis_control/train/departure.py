@@ -41,9 +41,12 @@ class Fix:
     received_ns: int
     sequence: int
     correction_m: float
+    winding: bool
 
 
-def parse(message: str, receipt: int, sequence: int) -> Fix | None:
+def parse(
+    message: str, receipt: int, sequence: int, *, modulo: bool = False
+) -> Fix | None:
     """Only the final-only evidence stream has this wire format."""
     w: list[str] = message.split()
     if len(w) != 33:
@@ -69,7 +72,7 @@ def parse(message: str, receipt: int, sequence: int) -> Fix | None:
     # End fragments have unresolved body offset. Keep the raw stream for replay
     if (
         w[28] not in ("side", "stripe", "end")
-        or w[27] != "1"
+        or w[27] not in (("0", "1") if modulo else ("1",))
         or local > 0.032
         or shared + extra > MAX_SHARED
         or support <= 0
@@ -85,6 +88,7 @@ def parse(message: str, receipt: int, sequence: int) -> Fix | None:
         receipt,
         sequence,
         bias,
+        w[27] == "1",
     )
 
 
@@ -103,17 +107,28 @@ class Direct:
             if not gid or (self.publisher and self.publisher != gid):
                 raise ValueError("Changed optical publisher")
             self.publisher = gid
-            fix: Fix | None = parse(message, receipt, sequence)
+            # The exact log can lose its original winding after relocation.
+            # Retain modulo fixes for a new drive, never for a T0 program.
+            fix: Fix | None = parse(message, receipt, sequence, modulo=True)
             if not fix or receipt - fix.ns > WINDOW:
                 return
             key: tuple[int, int] = (fix.camera, fix.ns)
             if key in self.rows:
                 previous: Fix = self.rows[key]
-                if (fix.rear_m, fix.local_m, fix.shared_m, fix.emission_ns) != (
+                if (
+                    fix.rear_m,
+                    fix.local_m,
+                    fix.shared_m,
+                    fix.emission_ns,
+                    fix.correction_m,
+                    fix.winding,
+                ) != (
                     previous.rear_m,
                     previous.local_m,
                     previous.shared_m,
                     previous.emission_ns,
+                    previous.correction_m,
+                    previous.winding,
                 ):
                     raise ValueError("Conflicting exposure")
                 return
@@ -127,7 +142,7 @@ class Direct:
         except (ValueError, OverflowError) as error:
             self.fault = str(error)
 
-    def snapshot(self, now: int) -> Row:
+    def snapshot(self, now: int, *, modulo: bool = False) -> Row:
         """Carry provenance and local and shared scales without averaging."""
         if self.fault or not self.single or now >= self.until:
             return {"fault": self.fault or "Need one live exact optical publisher"}
@@ -137,19 +152,28 @@ class Direct:
                 (
                     v
                     for v in self.rows.values()
-                    if v.camera == bit and 0 <= now - v.ns <= WINDOW
+                    if v.camera == bit
+                    and (modulo or v.winding)
+                    and 0 <= now - v.ns <= WINDOW
                 ),
                 key=lambda v: v.ns,
             )
             if not group or now - group[-1].ns > FRESH:
                 continue
             last: Fix = group[-1]
+            if modulo:
+                # Do not bridge a loss of the original branch in a secant
+                for i in range(len(group) - 2, -1, -1):
+                    if group[i].winding != last.winding:
+                        group = group[i + 1 :]
+                        break
             values: list[float] = [
                 last.rear_m + remainder(v.rear_m - last.rear_m, CIRCUIT) for v in group
             ]
             row: Row = asdict(last)
             row["samples"] = [
                 [v.ns, v.rear_m, v.local_m, v.shared_m, v.sequence]
+                + ([v.correction_m] if modulo else [])
                 for v in group
                 if now - v.ns <= 750_000_000
             ]
@@ -161,6 +185,7 @@ class Direct:
                 ) / sum((t - mean) ** 2 for t in times)
                 spread: float = max(values) - min(values)
                 gap: int = max(b.ns - a.ns for a, b in zip(group, group[1:]))
+                stable: bool = abs(slope) < 0.012 and spread <= 0.025
                 row.update(
                     first_ns=group[0].ns,
                     n=len(group),
@@ -169,30 +194,63 @@ class Direct:
                     rate_m_s=slope,
                     median_m=median(values) % CIRCUIT,
                     allowance_m=max(v.shared_m + v.local_m for v in group),
-                    still=gap <= 200_000_000 and abs(slope) < 0.012 and spread <= 0.025,
+                    stable=stable,
+                    still=gap <= 200_000_000 and stable,
                 )
             views.append(row)
         return {"views": views, "publisher": self.publisher.hex()}
 
 
+class Waiting(ValueError):
+    """Transient absence of support within the original decision budget."""
+
+
 def current(state: Row, now: int) -> list[Row]:
     direct: Row = state.get("direct", {})
     if direct.get("fault"):
+        if direct["fault"] == "Need one live exact optical publisher":
+            raise Waiting(direct["fault"])
         raise ValueError(direct["fault"])
     if not supported(state.get("fused", {}), now):
-        raise ValueError("No fresh matched fused estimate")
+        raise Waiting("No fresh matched fused estimate")
     views: list[Row] = [
         v for v in direct.get("views", []) if 0 <= now - v["ns"] <= FRESH
     ]
     if not views or not direct.get("publisher"):
-        raise ValueError("No fresh exact color exposure")
+        raise Waiting("No fresh exact color exposure")
     return views
 
 
-def origin(state: Row, now: int, expected_mm: int | None = None, since: int = 0) -> Row:
+def location(state: Row, now: int) -> Row:
+    """Return only supported optical updates for passive console display."""
+    f: Row = state.get("fused", {})
+    try:
+        if supported(f, now):
+            return {
+                **f,
+                "joint": bisect_right(JOINTS, f["position_m"] * 1000) - 1,
+                "age_ns": now - f["observed_ns"],
+            }
+    except ValueError as error:
+        return {"fault": str(error)}
+    return {"fault": "No fresh optical position"}
+
+
+def origin(
+    state: Row,
+    now: int,
+    expected_mm: int | None = None,
+    since: int = 0,
+    *,
+    attended: bool = False,
+) -> Row:
     views: list[Row] = current(state, now)
     rest: list[Row] = [v for v in views if v.get("still") and v["first_ns"] >= since]
-    if len({v["camera"] for v in rest}) < 2:
+    # A fixed drive needs one continuous, stationary reference for
+    # relative travel. Trials also need independent absolute registration.
+    if attended and not rest:
+        raise Waiting("Need continuous exact color rest at verified zero")
+    if not attended and len({v["camera"] for v in rest}) < 2:
         raise ValueError("Need continuous rest in two independent color views")
     first: float = rest[0]["median_m"]
     positions: list[float] = [
@@ -204,7 +262,9 @@ def origin(state: Row, now: int, expected_mm: int | None = None, since: int = 0)
         max(positions) - min(positions) > AGREEMENT
         or any(
             abs(remainder(v["rear_m"] - x, CIRCUIT)) > AGREEMENT
-            or ("still" in v and not v["still"])
+            # A gap in a secondary view contributes no rest proof.
+            # Its spatial disagreement or measured drift still vetoes.
+            or not v.get("stable" if attended else "still", True)
             for v in views
         )
         or abs(remainder(f["position_m"] - x, CIRCUIT)) > AGREEMENT
@@ -235,7 +295,8 @@ def origin(state: Row, now: int, expected_mm: int | None = None, since: int = 0)
 class Travel:
     """Progress from same-camera secants. Handoffs never create displacement."""
 
-    def __init__(self, policy: Row) -> None:
+    def __init__(self, policy: Row, *, attended: bool = False) -> None:
+        self.attended: bool = attended
         self.policy: Row = policy
         self.start: Row = {}
         self.rear: float = 0
@@ -288,6 +349,13 @@ class Travel:
             ) * sqrt(f["covariance"][3]):
                 raise ValueError("Conflicting direct motion")
             rows: list[list[float]] = [r for r in v["samples"] if r[0] >= after]
+            if self.attended:
+                # Missing frames cannot contribute displacement. Allow a
+                # new continuous sequence inside the same departure second.
+                for j in range(len(rows) - 1, 0, -1):
+                    if rows[j][0] - rows[j - 1][0] > p["gap_s"] * NS:
+                        rows = rows[j:]
+                        break
             if len(rows) < 3:
                 continue
             # Never replenish the stall clock by repeatedly observing
@@ -303,10 +371,28 @@ class Travel:
             delta: float = remainder(b[1] - a[1], CIRCUIT)
             age: float = (now - b[0]) / (b[0] - a[0])
             radius: float = a[2] + b[2] + abs(b[3] - a[3])
-            if any(y[0] - x[0] > p["gap_s"] * NS for x, y in zip(rows, rows[1:])):
+            if not self.attended and any(
+                y[0] - x[0] > p["gap_s"] * NS for x, y in zip(rows, rows[1:])
+            ):
                 continue
             if delta < -max(radius, AGREEMENT):
                 raise ValueError("Observed reversal")
+            if self.attended:
+                # A single displaced endpoint or a changed registration
+                # correction must not move a stationary train. Require
+                # two resolved advances in the same camera's raw pixels
+                # mapped to chainage, as well as the corrected secant.
+                raw: list[float] = [
+                    remainder(r[1] + r[5] - a[1] - a[5], CIRCUIT) for r in rows
+                ]
+                advance: float = p["advance_mm"] / 1000
+                if (
+                    raw[-1] <= max(p["depart_mm"] / 1000, radius, radius * age)
+                    or not any(advance < d < raw[-1] - advance for d in raw[1:-1])
+                    or f["velocity_mps"] <= 0
+                    or f["observed_ns"] < a[0]
+                ):
+                    continue
             if (
                 delta > max(p["depart_mm"] / 1000, radius, radius * age)
                 and remainder(b[1] - rows[-3][1], CIRCUIT) > p["advance_mm"] / 1000

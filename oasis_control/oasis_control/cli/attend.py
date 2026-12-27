@@ -136,7 +136,65 @@ def finish_request(path: Path, identifier: str) -> bool:
     return False
 
 
-def drive_status(live: dict[str, Any]) -> str:
+def cameras(bits: list[int]) -> str:
+    labels: dict[int, str] = {1: "Station", 2: "Hallway", 4: "Falcon", 16: "Desk"}
+    return "+".join(labels.get(k, str(k)) for k in bits)
+
+
+def target(preview: dict[str, Any]) -> str:
+    volts: float | None = preview.get("requested_voltage_v")
+    selection: str = f"{volts:g} V → " if volts is not None else ""
+    return f"Target {selection}PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected)"
+
+
+def fixed_status(live: dict[str, Any], preview: dict[str, Any]) -> list[str]:
+    leg: str = live.get("leg") or ""
+    phase: str = {
+        "origin": "Establishing origin",
+        "depart": "Departing",
+        "hold": "Accelerating",
+        "cruise": "Cruising",
+        "cross": "Returning",
+        "park": "Parking",
+    }.get(leg, leg)
+    if live.get("phase") != "run":
+        phase = live["phase"]
+    elif live.get("return_requested") and leg in ("depart", "hold", "cruise"):
+        phase = "Returning · park requested"
+    count: int | None = live.get("pwm")
+    parts: list[str] = [phase, target(preview)]
+    if live.get("confirmed_ns") and live.get("programmed") == count:
+        parts.append(f"confirmed PWM {count}")
+    else:
+        parts.append(f"awaiting firmware PWM {count}")
+    if leg == "hold":
+        parts.append(
+            f"step {live['index'] - 1}/{preview['route'].index(preview['pwm']) - 1}"
+        )
+        if live.get("confirmed_ns"):
+            parts.append("300 ms confirmed dwell")
+    if live.get("waiting"):
+        parts.append(live["waiting"])
+    if live.get("departure_cameras"):
+        parts.append(f"origin {cameras(live['departure_cameras'])}")
+    measured: list[dict[str, Any]] = (live.get("travel") or {}).get("measured", [])
+    if live.get("motion"):
+        parts.append(
+            f"forward {measured[0]['advance_m'] * 1000:.0f} mm on {cameras([measured[0]['camera']])}"
+            if measured
+            else "Station forward travel verified"
+        )
+    optical: dict[str, Any] = live.get("optical") or {}
+    if "joint" in optical:
+        parts.append(
+            f"J{optical['joint']} · {optical['position_m']:.3f} m · {optical['state']} {optical['age_ns'] / 1e6:.0f} ms"
+        )
+    else:
+        parts.append(optical.get("fault", "Optical position unavailable"))
+    return parts
+
+
+def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) -> str:
     """Show measured progress and lost diagnostics from this reply alone."""
     count: int = live.get("lap_count") or 0
     intervals: list[dict[str, Any]] = live.get("laps") or []
@@ -147,6 +205,9 @@ def drive_status(live: dict[str, Any]) -> str:
         f"{volts:.3f} V" if volts is not None else "unknown V",
         f"{count} lap{'s' if count != 1 else ''}",
     ]
+    fixed: bool = bool(preview and "departure_s" in preview)
+    if preview and fixed:
+        parts = [*fixed_status(live, preview), *parts[2:]]
     advice: dict[str, Any] = live.get("regulation") or {}
     if advice:
         optical: dict[str, Any] = advice["optical"]
@@ -175,7 +236,7 @@ def drive_status(live: dict[str, Any]) -> str:
         if any(optical.get("losses", [])):
             parts.append(f"status/track loss {optical['losses']}")
     travel: dict[str, Any] = live.get("travel") or {}
-    if travel:
+    if travel and not fixed:
         parts.extend(
             [
                 f"J{travel['joint']} {travel['rear_m']:.3f} m",
@@ -206,7 +267,7 @@ def drive_status(live: dict[str, Any]) -> str:
         parts.append(f"last lap {intervals[-1]['duration_ns'] / 1e9:.3f} s")
         if live.get("speed_m_s") is not None:
             parts.append(f"{live['speed_m_s']:.3f} m/s lap average")
-    elif live.get("motion"):
+    elif live.get("motion") and not fixed:
         parts.append("movement confirmed")
     if live.get("camera_live") is False:
         parts.append("camera unavailable")
@@ -402,7 +463,7 @@ def monitor(
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
             elif record.get("live"):
-                print(drive_status(record["live"]), flush=True)
+                print(drive_status(record["live"], preview), flush=True)
             elif record.get("monitor"):
                 print(record["monitor"], file=sys.stderr, flush=True)
             if record.get("resident") != identifier:
@@ -806,7 +867,7 @@ def main() -> None:
                     f"Program {preview['digest']} through PWM {preview['peak']}, "
                     f"{preview['max_s']} s limit, finish {preview['finish']}."
                     if preview.get("program")
-                    else f"Attended drive at PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected)."
+                    else f"{target(preview)} · checking fleet and Station before verified zero"
                 ),
                 file=sys.stderr,
                 flush=True,

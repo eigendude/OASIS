@@ -179,6 +179,11 @@ def select(
     return f"drive-{pwm}-{seconds or 0}-{laps or 0}{suffix}"
 
 
+def fixed(key: str) -> bool:
+    """Identify ordinary drive previews before constructing the plan."""
+    return bool(re.fullmatch(r"drive-\d{3}-\d{1,4}-\d{1,3}(-ambient)?", key))
+
+
 def itinerary(root: Path, key: str) -> Row:
     """Station and worker independently reconstruct the same cruise controls."""
     if key.startswith("drive-v1-"):
@@ -239,9 +244,7 @@ def itinerary(root: Path, key: str) -> Row:
         route=ramp[: i + 1] + tail,
         legs=legs + [flight] + returning,
         drive={
-            # A clear Station may be up to one circuit away. Use the
-            # installed approach budget at the same count, once
-            "acquire_s": returning[-1]["budget_s"],
+            "departure_s": legs[1]["budget_s"],
             "pwm": pwm,
             "expected_rail_v": VOLTS[pwm],
             "seconds": seconds,
@@ -257,6 +260,12 @@ def itinerary(root: Path, key: str) -> Row:
         request["drive"]["ambient"] = True
     request["stops"]["rail_v"] = CEILING[pwm]
     return request
+
+
+def specialized(request: Row) -> None:
+    """Preserve the original speed and program budgets and digests."""
+    request["drive"].pop("departure_s")
+    request["drive"]["acquire_s"] = request["legs"][-1]["budget_s"]
 
 
 def velocity_route(root: Path, key: str) -> Row:
@@ -296,6 +305,7 @@ def velocity_route(root: Path, key: str) -> Row:
             ambient=ambient,
         ),
     )
+    specialized(request)
     if commissioning:
         # Pilot recorder covers 445 s, including at least 100 s for setup
         # and closure. Limit the actual resident session independently.
@@ -431,6 +441,7 @@ def program(root: Path, key: str) -> Row:
     if ("legacy" in q or "load" in q) and any(p not in q["pwm"] for p, _, _ in points):
         raise ValueError("Program outside installed duty settings")
     request: Row = itinerary(root, base)
+    specialized(request)
     if finish == "coast":
         # Direct Station rear fixes span the zero plane. A coast program
         # needs no parking clearance. Keep the full local rest and departure

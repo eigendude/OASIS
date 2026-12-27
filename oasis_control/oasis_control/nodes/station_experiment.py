@@ -630,6 +630,14 @@ class Experiment:
                     self.supervision(msg if renewal else {}, state, now)
                     if self.resident and renewal:
                         self.result["leg"] = msg["leg"]
+                        if "departure_s" in self.result.get("drive", {}):
+                            self.result["waiting"] = msg.get("waiting", "")
+                            if "global_origin" in msg:
+                                self.result["departure_cameras"] = [
+                                    v["camera"] for v in msg["global_origin"]["cameras"]
+                                ]
+                            elif "origin_mm" in msg:
+                                self.result["departure_cameras"] = [1]
                         if "travel" in msg:
                             self.result["travel"] = msg["travel"]
                         if "gate" in msg:
@@ -764,7 +772,13 @@ class Experiment:
                                 if (
                                     self.ordinary
                                     and self.active.index == 1
-                                    and not (drive and msg.get("acquiring"))
+                                    and not (
+                                        drive
+                                        and (
+                                            msg.get("acquiring")
+                                            or "global_origin" in msg
+                                        )
+                                    )
                                 ):
                                     self.depart = {
                                         **msg,

@@ -61,23 +61,45 @@ view over the normal rest window. A visible rear must be stationary.
 A clear or partly occupied image without a rear measurement establishes
 neither position nor rest. The operator supervises the whole circuit.
 
-With a rear at or above +15 mm, use the normal one-second departure
-check even beyond +100 mm. With no fix or too little exit room, keep
-PWM 63 until at least three direct fixes after timer confirmation
-resolve more than 10 mm of forward travel. The installed PWM 63 approach
-budget bounds this phase to 55 s from dispatch. The local one-second
-check applies to an occupied image. A partial exit can clear the camera
-once, with sustained direct support. The first occupied exposure after
-clearance starts the final one-second check. A lost stream cannot grant
-clearance, prove motion or extend a deadline. No approach to Station
-during startup earns a lap. A pending park skips acceleration once
-motion is verified and uses the normal parking approach.
+For fixed voltage and PWM, a stable Station rear at or above +15 mm
+uses the local departure test. For clear, occupied without a rear fix or
+exit views, the existing tracker supplies the origin. Preview arms its
+compact final evidence stream. A cold reader may still be warming up.
+Preview reports the current optical estimate and either a candidate
+origin or the outstanding optical check. Readiness covers preflight only.
+The worker establishes rest anew during the four-second origin leg.
+No positive setting is allowed until this succeeds.
 
-Station cannot detect a stall outside its view from camera data.
-Use B immediately if the train fails to move. Electrical measurements
-alone cannot prove movement. Missing motion at the deadline withdraws
-traction. Never retry automatically. The visible-origin rule for lap
-and study operations and the final parking window are unchanged.
+One exact registered color camera must supply continuous rest over at
+least 850 ms at verified zero. Check the same spread, drift, gap, fused
+support and agreement as for T0 origins. A second view can veto a bad
+position. A gap alone in that second view cannot supply or invalidate
+the first camera's rest. The drive needs no prior winding count,
+specified origin, experimental recorder or research files. Program and
+speed trial admission still require their original winding and two views.
+
+Start at PWM 63. Within the original one second from the departure
+decision, require three or more post-confirmation exposures from one
+camera and over 10 mm forward travel. For distributed evidence, require
+forward advance in the raw and corrected positions beyond the endpoint
+and delay allowances, with an intermediate advance and consistent
+forward tracking. Neither a handoff, prediction, registration adjustment
+nor a moving electrical signal can prove travel. Changes of writer,
+conflicting observations or reversal withdraw. Short gaps consume the
+same deadline. Failure to establish movement withdraws without a search
+lap or a retry. A pending park skips acceleration after verified travel.
+
+The exact reader is temporary. Only the existing compact position feed
+is needed for the ongoing display. The first partial Station crossing can
+occur before a full lap interval. A direct bracket through a ramp step
+or before cruise settling counts only for progress. The earliest bracket
+bound starts the next passage deadline and the latest bound limits how
+soon another circuit can arrive. Keep the 26 s budget at 118, including
+the ramp before the first passage. No step, gap or camera change restarts
+that budget. A complete counted interval needs two supported crossings
+at settled cruise. A visible stall or electrical trip still withdraws.
+Outside Station's view after departure, continuous visual stall detection
+is unavailable. Use B immediately if movement fails.
 
 The monotonic session clock starts at owner acquisition. Station's Aux
 helper bounds one lighting hold to 3,600 s. Keeping the existing 180 s
@@ -657,8 +679,11 @@ could already have occurred. No missing lap can be inferred.
 The passive drive monitor reports elapsed time, measured voltage,
 programmed count, timing and lap-average speed from the latest owner
 reply. A missing view and losses in optional journal or display output
-appear separately. A fifteen-second display interval uses the existing
-status polls and grants no control authority.
+appear separately. For fixed drives the existing half-second
+polls show phase changes, departure proof or blocker, confirmed PWM,
+measured volts, ramp progress and fresh optical chainage. The target
+line distinguishes requested voltage from the expected voltage at the
+selected count. These displays grant no control authority.
 
 The owner checks for queued results again before sealing each resident
 decision batch. It appends them in order to the measurements and journal.

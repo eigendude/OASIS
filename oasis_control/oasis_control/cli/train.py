@@ -421,6 +421,8 @@ def operate(
             if local:
                 if "delivery" in received:
                     decision["delivery"] = received["delivery"]
+                if drive.fixed and drive.waiting and "requested" not in decision:
+                    decision["waiting"] = drive.waiting
                 decision["leg"] = (
                     drive.legs[drive.index]["kind"]
                     if drive.index < len(drive.legs)
@@ -826,6 +828,8 @@ def main() -> None:
                 "operation": key_drive,
                 "ready": False,
             }
+            if cruise.fixed(key_drive):
+                preview_result.update(requested_voltage_v=a.voltage)
             try:
                 if "visits" in route:
                     preview_result["steps"] = [
@@ -842,6 +846,18 @@ def main() -> None:
                         "resident_preview": True,
                     },
                 )
+                if cruise.fixed(key_drive):
+                    preview_result.update(
+                        optical=departure.location(checked, time.time_ns()),
+                        departure_check="Station rest or exact color at verified zero",
+                    )
+                    try:
+                        preview_result["optical_origin"] = departure.origin(
+                            checked, time.time_ns(), attended=True
+                        )
+                    except ValueError as reason:
+                        # Cold previews can precede subscription discovery
+                        preview_result["optical_wait"] = str(reason)
                 idle(checked, None, time.time_ns())
                 checked_plan: Row = checked["plan"]
                 if (

@@ -28,6 +28,7 @@ from oasis_control.cli.resident import serve
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train import cruise
 from oasis_control.train.failures import Cleanup
 from oasis_control.train.fused import Fusion
 from oasis_control.train.production import configuration
@@ -423,16 +424,26 @@ class StationService:
         state: Row = {}
         try:
             key: str = str(msg.get("drive", ""))
-            direct: bool = "-p1-g" in key or (
-                key.startswith("drive-v1-") and "-trial" in key
+            fixed: bool = cruise.fixed(key)
+            direct: bool = (
+                fixed
+                or "-p1-g" in key
+                or (key.startswith("drive-v1-") and "-trial" in key)
             )
             global_preview: bool = msg.get("action") == "preview" and direct
             active_drive: Row = e.result.get("drive", {})
+            departing: bool = bool(
+                worker
+                and e.trace
+                and "departure_s" in active_drive
+                and e.result.get("leg") in ("origin", "depart")
+            )
             global_run: bool = bool(
                 worker
                 and e.trace
                 and (
-                    active_drive.get("entry")
+                    departing
+                    or active_drive.get("entry")
                     or (
                         active_drive.get("global_departure")
                         and e.result.get("leg") != "cruise"
@@ -440,11 +451,18 @@ class StationService:
                 )
             )
             global_start: bool = msg.get("action") == "run" and direct
-            if (global_preview and not e.trace) or global_run:
-                self.fusion.direct.until = time.time_ns() + 90_000_000_000
+            if (global_preview and not e.trace) or global_run or global_start:
+                # Graph polling is once per second. Keep two ticks of
+                # overlap during launch, then drop the ordinary reader.
+                seconds: int = 2 if departing or fixed else 90
+                self.fusion.direct.until = max(
+                    self.fusion.direct.until, time.time_ns() + seconds * 1_000_000_000
+                )
             state = self.status() if requests or e.trace or self.mirror else {}
             if global_run or global_start or global_preview:
-                state["direct"] = self.fusion.direct.snapshot(time.time_ns())
+                state["direct"] = self.fusion.direct.snapshot(
+                    time.time_ns(), modulo=departing or fixed
+                )
             updates: Row = self.fusion.drain()
             if worker and e.trace and e.result.get("drive", {}).get("speed_m_s"):
                 state["tracker_trace"] = updates

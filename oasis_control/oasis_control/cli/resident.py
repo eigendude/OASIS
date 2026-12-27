@@ -22,6 +22,7 @@ from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
 from oasis_control.train import booking
 from oasis_control.train import cruise
+from oasis_control.train import departure
 from oasis_control.train.experiment import AUX_MARGIN
 from oasis_control.train.failures import Cleanup
 from oasis_control.train.vision import live as camera_live
@@ -516,6 +517,8 @@ def query(root: Path, identifier: str | None) -> Row:
                 for k in (
                     "phase",
                     "confirmed_ns",
+                    "waiting",
+                    "departure_cameras",
                     "leg",
                     "index",
                     "pwm",
@@ -550,6 +553,8 @@ def query(root: Path, identifier: str | None) -> Row:
                     "diagnostics",
                 )
             }
+            if "departure_s" in (state.get("drive") or {}):
+                record["live"]["optical"] = departure.location(state, time.time_ns())
             record["live"]["camera_live"] = camera_live(state, time.time_ns())
         if not state.get("resident_available", True):
             record.update(
@@ -577,8 +582,11 @@ def follow(root: Path, identifier: str | None) -> None:
             live.get("estop"),
             bool(live.get("motion")),
             bool(live.get("diagnostic_error")),
-            # Show prolonged departure or outages without extra owner polls
-            int(live.get("elapsed_s") or 0) // 15,
+            live.get("waiting"),
+            live.get("return_requested"),
+            live.get("confirmed_ns"),
+            # Use the existing passive polls for live fixed-drive progress
+            int(live.get("elapsed_s") or 0) // (1 if "optical" in live else 15),
             result.get("monitor"),
             result.get("error"),
         )

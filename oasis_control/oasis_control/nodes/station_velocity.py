@@ -48,7 +48,7 @@ def subscribe(node: Node, join: Fusion) -> None:
             info["received_timestamp"],
         )
 
-    # Opt in only during a bounded T0 preview and its resident operation
+    # Opt in only during departure or a bounded T0 operation
     evidence: str = "/oasis/boxcar/optical/evidence"
     reader: Any = None
 
