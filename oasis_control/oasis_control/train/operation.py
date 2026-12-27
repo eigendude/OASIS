@@ -120,6 +120,9 @@ class Operation:
             if self.entry or self.drive.get("global_departure")
             else None
         )
+        self.fixed: bool = "departure_s" in self.drive
+        self.distributed: bool = False
+        self.waiting: str = ""
         self.speed_progress: departure.Progress | None = None
         self.route: list[int] = list(request["route"])
         self.visits: list[int] = request.get("visits", [])
@@ -197,6 +200,13 @@ class Operation:
         self.occupied_gap: int | None = None
         self.anchor: Row | None = None
         self.last_passage: int = 0
+        self.passage_end: int = 0
+        self.anchor_after: int = 0
+        self.flight_budget: int = (
+            next(l["budget_s"] for l in self.legs if l["kind"] == "cruise") * NS
+            if self.fixed
+            else 0
+        )
         self.last_plane: float = 0.0
         self.laps: int = 0
         self.terminal: bool = False
@@ -232,15 +242,19 @@ class Operation:
         if self.index == 1:
             self.power_start = now
         self.unlocated.clear()
-        self.points.clear()
-        self.before = None
-        self.occupied_gap = None
-        # Short steps must not repeatedly reset the visible stall timer
         kind: str = self.legs[self.index]["kind"] if self.index < len(self.legs) else ""
+        # A camera bracket can span two confirmed settings
+        if not self.fixed or kind not in ("hold", "cruise"):
+            self.points.clear()
+            self.before = None
+            self.occupied_gap = None
+        # Short steps must not repeatedly reset the visible stall timer
         if not self.drive or kind not in ("hold", "cruise"):
             self.motion = None
         if self.drive and kind == "cruise" and self.departed_ns:
             self.progress = self.departed_ns
+            if self.fixed and self.last_passage:
+                self.progress = self.last_passage
         self.anchor = None
         self.terminal = self.index == len(self.legs)
         self.event["requested"] = self.route[self.index]
@@ -495,16 +509,26 @@ class Operation:
         ):
             raise ValueError("Lost owner")
         budget: float = self.drive["acquire_s"] if self.acquiring else leg["budget_s"]
+        if self.fixed and kind in ("hold", "cruise") and self.departed_ns:
+            if now - (self.last_passage or self.departed_ns) >= self.flight_budget:
+                raise ValueError(
+                    "Progress or exposure deadline, no supported Station passage"
+                )
         if (
             now <= self.last_time
             or now - self.start >= self.limit
             or now - self.progress >= budget * NS
             or (self.acquiring and self.local_deadline and now >= self.local_deadline)
         ):
+            if self.fixed and self.waiting:
+                raise ValueError(f"{kind} deadline: {self.waiting}")
             raise ValueError(
                 f"Progress or exposure deadline, leg {kind}, progress {(now - self.progress) / NS:.4f}/{budget} s, session {(now - self.start) / NS:.4f}/{self.limit / NS} s, local deadline {self.local_deadline} ns"
             )
-        if self.travel and s.get("return_requested"):
+        self.waiting = ""
+        if self.fixed and not i:
+            self.waiting = "Need fresh Station origin frames"
+        if self.travel and not self.fixed and s.get("return_requested"):
             raise ValueError("T0 experiment interrupted by return request")
         if s.get("return_requested") and kind == "origin":
             raise ValueError("Return requested before departure")
@@ -524,6 +548,11 @@ class Operation:
             or not lower <= confirmed <= now
         ):
             raise ValueError("Timer conflict")
+        if self.fixed and kind == "cruise":
+            self.anchor_after = max(
+                self.enter + round(p["ignore_s"] * NS),
+                (confirmed or now) + round(p["settle_s"] * NS),
+            )
         # Electrical evidence always reaches its own protection checks
         for row in s["inputs"]:
             if row["kind"] == "raw" and i and row["ns"] > self.power_start:
@@ -579,7 +608,13 @@ class Operation:
             self.event["origin_expired_ns"] = now - s["view"]["ns"]
             return
 
-        if self.travel and i:
+        if self.fixed and kind == "depart":
+            self.waiting = (
+                "Need three post-confirmation Station fixes and >10 mm forward travel"
+                if confirmed
+                else "Awaiting firmware confirmation at PWM 63"
+            )
+        if self.travel and i and not self.fixed:
             if not live(s, now):
                 raise ValueError("Lost Station observer during T0 operation")
             self.event["travel"] = self.travel.update(
@@ -590,7 +625,10 @@ class Operation:
             )
         for r in frames:
             t: int = r["ns"]
-            if i and t < self.enter:
+            tracking: bool = self.fixed and kind in ("depart", "hold", "cruise")
+            if i and t < (self.power_start if tracking else self.enter):
+                continue
+            if self.fixed and i == 1 and (not confirmed or t < confirmed):
                 continue
             if self.points and t - self.points[-1][0] > p["gap_s"] * NS:
                 self.break_support(t)
@@ -602,7 +640,11 @@ class Operation:
                     and now >= self.local_deadline
                 ):
                     raise ValueError("Progress or exposure deadline")
-            if self.drive and kind in ("cruise", "program") and self.cruise_gap(r):
+            if (
+                self.drive
+                and (tracking or kind in ("cruise", "program"))
+                and self.cruise_gap(r)
+            ):
                 continue
             if r.get("rear_m") is None:
                 self.break_support(t, outage=False)
@@ -611,7 +653,7 @@ class Operation:
             if (
                 self.last_passage
                 and x > self.last_plane + p["spread_mm"]
-                and t - self.last_passage < p["min_lap_s"] * NS
+                and t - (self.passage_end or self.last_passage) < p["min_lap_s"] * NS
             ):
                 raise ValueError("Unexpected early return")
             if (
@@ -643,6 +685,10 @@ class Operation:
                 ):
                     raise NoMotion(NoMotion.reason)
                 raise ValueError("Visible stall or reversal")
+            if tracking and supported(t, now, p):
+                if self.passage(t, x, now, leg, r):
+                    self.advance(now)
+                    return
             if (
                 kind == "depart"
                 and not self.travel
@@ -661,6 +707,8 @@ class Operation:
                     self.index = len(self.legs) - 2
                 self.advance(now)
                 return
+            if tracking:
+                continue
             if kind == "program":
                 # An observed passage is independent of PWM settling. Reject
                 # old brackets as position triggers and never predict a hit.
@@ -691,6 +739,17 @@ class Operation:
                 self.advance(now)
                 return
 
+        if self.fixed and self.travel and kind == "depart":
+            if not confirmed:
+                return
+            try:
+                self.event["travel"] = self.travel.update(s, now, confirmed, True)
+            except departure.Waiting as error:
+                self.waiting = str(error)
+                return
+            self.waiting = (
+                "Need three same-camera fixes and forward travel beyond uncertainty"
+            )
         if self.travel and kind == "depart":
             measured: list[Row] = self.event["travel"].get("measured", [])
             if confirmed and measured and not self.departed_ns:
@@ -702,7 +761,11 @@ class Operation:
                 if self.breakaway:
                     self.breakaway_step(now, confirmed)
                     return
-                if self.regulator:
+                if self.fixed:
+                    self.travel = None
+                    if s.get("return_requested"):
+                        self.index = len(self.legs) - 2
+                elif self.regulator:
                     # Three same-camera samples qualify motion. Retain a
                     # separate fused progress clock throughout regulation.
                     self.speed_progress = departure.Progress(self.travel.rear, now)
@@ -750,7 +813,9 @@ class Operation:
         ):
             # Return from a resolved passage or while still accelerating.
             # During a passage avoid changing speed in the braking window.
-            if kind == "hold" or self.event.get("crossing"):
+            if kind == "hold" or (
+                self.event.get("crossing") and not self.event.get("progress_only")
+            ):
                 if not self.returning():
                     self.index = len(self.legs) - 2
                 self.advance(now)
@@ -776,6 +841,12 @@ class Operation:
                 and not self.visits
                 and contiguous(list(self.unlocated), p)
             )
+            if self.fixed:
+                self.waiting = (
+                    "Need continuous Station rest or consistent field"
+                    if not (located or unseen)
+                    else "Awaiting verified zero hold"
+                )
             if (
                 (located or unseen)
                 and confirmed
@@ -786,6 +857,30 @@ class Operation:
                     self.points[-1][0] if located else self.unlocated[-1], now, p
                 )
             ):
+                if self.fixed and (
+                    unseen or (origin is not None and origin < p["origin_mm"][0])
+                ):
+                    if (
+                        not self.enter < s["zero_ns"] <= now
+                        or now - s["zero_ns"] >= LEASE_NS
+                        or s.get("tap_v") != [0, 0]
+                        or s.get("volts") != 0
+                        or s.get("duty") != 0
+                    ):
+                        return
+                    try:
+                        start: Row = departure.origin(
+                            s, now, since=self.enter, attended=True
+                        )
+                    except ValueError as error:
+                        self.waiting = str(error)
+                        return
+                    self.travel = departure.Travel(p, attended=True)
+                    self.travel.begin(start, now)
+                    self.distributed = True
+                    self.event["global_origin"] = start
+                    self.advance(now)
+                    return
                 if origin is not None:
                     self.origin = origin
                     self.event["origin_mm"] = origin
@@ -928,9 +1023,16 @@ class Operation:
             previous = self.departed_ns
         if self.anchor:
             previous = self.anchor["bounds_ns"][1]
+        if self.fixed and self.passage_end:
+            previous = self.passage_end
         minimum: float = p["min_lap_s"] * NS
+        first: bool = (
+            self.fixed
+            and not self.last_passage
+            and (self.distributed or leg["kind"] in ("depart", "hold"))
+        )
         if earliest - previous < minimum:
-            if (
+            if not first and (
                 leg["kind"] != "cruise"
                 or earliest <= previous
                 or not self.first_partial()
@@ -943,6 +1045,16 @@ class Operation:
         self.last_passage = earliest
         self.last_plane = plane
         self.event["crossing"] = hit
+        if self.fixed:
+            self.passage_end = hit["bounds_ns"][1]
+            if leg["kind"] == "cruise":
+                self.progress = earliest
+            if leg["kind"] in ("depart", "hold") or (
+                leg["kind"] == "cruise" and a < self.anchor_after
+            ):
+                # This is observed progress, never a lap or a return gate
+                self.event["progress_only"] = True
+                return False
         if leg["kind"] == "cross":
             return True
         if leg["kind"] == "observe" and not leg["count"]:
