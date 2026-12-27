@@ -128,6 +128,14 @@ class Experiment:
         try:
             speed: float = request.get("drive", {}).get("speed_m_s", 0.0)
             entry: Row = request.get("drive", {}).get("entry", {})
+            # A persistent conflict is known before acquisition. Local
+            # rest can still authorize a visible fixed-voltage departure.
+            if cruise.fixed(request.get("operation", "")) and state.get(
+                "fused", {}
+            ).get("conflict"):
+                rear: float | None = state.get("view", {}).get("rear_m")
+                if rear is None or rear * 1000 < request["policy"]["origin_mm"][0]:
+                    regulation.supported(state["fused"], time.time_ns())
             if entry:
                 departure.origin(state, time.time_ns(), entry["origin_mm"])
             if speed:

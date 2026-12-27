@@ -215,6 +215,8 @@ def number(value: object) -> float:
 
 def idle(s: Row, session: int | None, now: int) -> None:
     """A new launch and a completed park both require a clear latch."""
+    if s["estop"] is True:
+        raise RuntimeError("Station E-stop latched")
     if s["estop"] is not False or (session is not None and s["reason"] != "completed"):
         raise RuntimeError("Cannot verify idle withdrawal")
     withdrawn(s, session, now)

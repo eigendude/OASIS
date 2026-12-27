@@ -119,7 +119,7 @@ class StationService:
         if os.environ.get("OASIS_TRAIN_ROUTES"):
             from oasis_control.nodes.station_velocity import subscribe
 
-            subscribe(manager._node, self.fusion)
+            subscribe(manager._node, self.fusion, self.optical_idle)
         self.stream: Progress = Progress()
         self.info: Progress = Progress()
         self.view: Row = {}
@@ -267,6 +267,20 @@ class StationService:
         state["camera_progress_ns"] = self.stream.caught_up
         state["camera_info_progress_ns"] = self.info.caught_up
 
+    def optical_idle(self) -> bool:
+        """Never repair optical history during a session or under power."""
+        return bool(
+            self.experiment.trace is None
+            and not self.station.leased
+            and not self.station.manual_owner
+            and self.manager.motor_duty_cycle == 0
+            and self.electrical_ready()
+            and self.manager.join
+            and self.manager.join.latest
+            and self.manager.join.latest.programmed == 0
+            and self.manager.join.latest.volts == 0
+        )
+
     def status(self) -> Row:
         m: StationManager = self.manager
         s: StationInput = self.station
@@ -294,6 +308,7 @@ class StationService:
             and advancing(self.info.caught_up, time.time_ns()),
             "phase": "idle",
             "fused": self.fusion.snapshot(),
+            "last_fusion_conflict": self.fusion.last_conflict,
             "manual_owner": s.manual_owner,
             "autonomous": s.leased,
             "supervisor": s.supervisor,
