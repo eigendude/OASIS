@@ -436,6 +436,9 @@ def test_replacement_preserves_stop_through_replacement(tmp_path: Path) -> None:
         _input_message([_button("a")], [_trigger("righttrigger", 0.1)])
     )
     assert replacement.estop and writer.pwm == 0
+    with pytest.raises(RuntimeError, match="Station E-stop latched"):
+        replacement.stop_path(0)
+    assert marker.exists() and replacement.estop and not replacement.leased
     replacement._on_peripheral_input(_input_message())
     replacement._on_peripheral_input(_input_message([_button("b")]))
     assert not marker.exists() and not replacement.estop and writer.pwm == 0
