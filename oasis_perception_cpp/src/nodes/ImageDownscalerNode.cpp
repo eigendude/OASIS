@@ -10,6 +10,7 @@
 
 #include "image/ImageDownscaler.h"
 
+#include <cinttypes>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -127,7 +128,7 @@ bool ImageDownscalerNode::Initialize()
 
     if (rawValue > std::numeric_limits<unsigned int>::max())
     {
-      RCLCPP_ERROR(m_node.get_logger(), "Parameter '%s' value %ld exceeds supported range",
+      RCLCPP_ERROR(m_node.get_logger(), "Parameter '%s' value %" PRId64 " exceeds supported range",
                    parameterName.data(), rawValue);
       return false;
     }

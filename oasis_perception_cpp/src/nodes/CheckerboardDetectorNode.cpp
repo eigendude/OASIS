@@ -11,6 +11,7 @@
 #include "calibration/CheckerboardDetector.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <cstddef>
 #include <exception>
 #include <string>
@@ -311,7 +312,7 @@ bool CheckerboardDetectorNode::Initialize()
   m_node.get_parameter(PROCESSING_INTERVAL_PARAMETER.data(), m_processingInterval);
   if (m_processingInterval <= 0)
   {
-    RCLCPP_WARN(m_node.get_logger(), "Invalid processing interval %ld. Using 1.",
+    RCLCPP_WARN(m_node.get_logger(), "Invalid processing interval %" PRId64 ". Using 1.",
                 m_processingInterval);
     m_processingInterval = DEFAULT_PROCESSING_INTERVAL;
   }
@@ -337,7 +338,7 @@ bool CheckerboardDetectorNode::Initialize()
               options.useSbDetector ? "true" : "false");
   RCLCPP_INFO(m_node.get_logger(), "Publishing debug image: %s",
               m_publishDebugImage ? "true" : "false");
-  RCLCPP_INFO(m_node.get_logger(), "Processing interval: %ld", m_processingInterval);
+  RCLCPP_INFO(m_node.get_logger(), "Processing interval: %" PRId64, m_processingInterval);
 
   m_statusPublisher = m_node.create_publisher<std_msgs::msg::Bool>(
       STATUS_TOPIC.data(), rclcpp::SensorDataQoS().keep_last(1));
