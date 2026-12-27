@@ -563,8 +563,10 @@ def query(root: Path, identifier: str | None) -> Row:
     return record
 
 
-def follow(root: Path, identifier: str | None) -> None:
-    """Passive monitoring, independent of the service and hardware lease."""
+def follow(root: Path, identifier: str | None, *, control: int | None = None) -> None:
+    """Observe one ticket. Only an explicit ETX can request withdrawal."""
+    stopping: bool = False
+    active: bool = False
     end: float = time.monotonic() + cruise.MAX_DRIVE_SECONDS + 220
     previous: object = None
     while time.monotonic() < end:
@@ -602,12 +604,61 @@ def follow(root: Path, identifier: str | None) -> None:
             if result["outcome"] != "completed":
                 raise SystemExit(1)
             return
-        time.sleep(0.5)
+        # A Ctrl-C wakes the monitor immediately, independently of the
+        # half-second display cadence. EOF is only loss of monitoring.
+        if live:
+            active = live.get("phase") == "run"
+        if control is not None:
+            if not select.select([control], [], [], 0.5)[0]:
+                continue
+            stopping = os.read(control, 1) == b"\x03"
+            control = None
+        if stopping and active:
+            stopping = False
+            try:
+                reply: Row = send(
+                    root, {"action": "stop", "session": result["session"]}
+                )
+                if reply.get("session") != result["session"] or reply.get(
+                    "phase"
+                ) not in ("withdrawal", "idle"):
+                    raise RuntimeError("Unmatched stop")
+            except (OSError, RuntimeError, ValueError):
+                print(
+                    "Stop unconfirmed. Use B immediately.", file=sys.stderr, flush=True
+                )
+            else:
+                print(
+                    "Station acknowledged stop. Checking zero.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            continue
+        # An interrupt just after acceptance can precede owner acquisition
+        time.sleep(0.05 if stopping else 0.5)
     raise TimeoutError("Monitor ended. Inspect Station")
 
 
+def commit_response(peer: socket.socket, control: int) -> None:
+    """Forward one launch response. An ETX vetoes even a coalesced commit."""
+    if not select.select([control], [], [], 0.2)[0]:
+        raise TimeoutError("No launch commit")
+    packet: bytes = os.read(control, 8192)
+    if b"\x03" in packet:
+        peer.shutdown(socket.SHUT_WR)
+        return
+    if not packet.endswith(b"\n"):
+        raise ConnectionError("Lost launch connection")
+    if select.select([control], [], [], 0)[0]:
+        if os.read(control, 1) == b"\x03":
+            peer.shutdown(socket.SHUT_WR)
+            return
+        raise ConnectionError("Lost launch connection")
+    peer.sendall(packet)
+
+
 def submit(root: Path, key: str, identifier: str) -> None:
-    """Bridge only the initial request. Refuse EOF before the commit."""
+    """Bridge a single launch, then follow the same ticket until closure."""
     ticket: Ticket = Ticket(root, identifier, key)
     if ticket.path.exists():
         if ticket.read()["operation"] != key:
@@ -631,12 +682,7 @@ def submit(root: Path, key: str, identifier: str) -> None:
             proposal: Row = read_line(peer, 1)
             if "challenge" in proposal:
                 print(json.dumps(proposal), flush=True)
-                if not select.select([0], [], [], 0.2)[0]:
-                    raise TimeoutError("No launch commit")
-                packet: bytes = os.read(0, 8192)
-                if not packet.endswith(b"\n") or select.select([0], [], [], 0)[0]:
-                    raise ConnectionError("Lost launch connection")
-                peer.sendall(packet)
+                commit_response(peer, 0)
                 # Lost acceptance is resolved exclusively by following this ID
                 try:
                     proposal = read_line(peer, 3)
@@ -644,4 +690,4 @@ def submit(root: Path, key: str, identifier: str) -> None:
                     proposal = ticket.read()
             if proposal.get("error"):
                 raise RuntimeError(proposal["error"])
-    follow(root, identifier)
+    follow(root, identifier, control=0)

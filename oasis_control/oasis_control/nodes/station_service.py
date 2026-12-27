@@ -56,7 +56,18 @@ def authorized(msg: Row, resident: bool, worker: int, pid: int) -> bool:
 def select_command(requests: list[Row], busy: bool, session: int = 0) -> Row:
     """Keep inspection off the writer queue, including during renewal."""
     commands: list[Row] = [
-        m for m in requests if m.get("action") not in ("status", "park", "preview")
+        m
+        for m in requests
+        if m.get("action") not in ("status", "park", "preview")
+        # Discard delayed console stops before checking for collisions
+        # with another session's renewal. Keep unscoped and protective
+        # stops on their original priority path.
+        and not (
+            m.get("action") == "stop"
+            and "session" in m
+            and not m.get("failed")
+            and (not busy or m["session"] != session)
+        )
     ]
     if len(commands) == 1:
         return commands[0]
