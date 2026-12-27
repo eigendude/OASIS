@@ -11,6 +11,7 @@
 #include "Ssd1305Framebuffer.hpp"
 #include "Ssd1305Transport.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -100,7 +101,8 @@ public:
 
 private:
   void ValidateConfig() const;
-  void WriteCommands(std::span<const std::uint8_t> commands);
+  template<std::size_t N>
+  void WriteCommands(const std::array<std::uint8_t, N>& commands);
   void WriteData(std::span<const std::uint8_t> data);
   void WriteTransaction(std::span<const std::uint8_t> transaction, const std::string& operation);
   void SelectPage(std::size_t page, std::size_t start_column, std::size_t end_column);
