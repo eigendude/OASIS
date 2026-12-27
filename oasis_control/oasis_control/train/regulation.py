@@ -66,7 +66,10 @@ def nominal(target: float) -> float:
 def supported(x: Row, now: int) -> bool:
     """Reject invalid estimates. A valid prediction can still be too old."""
     if x.get("conflict"):
-        raise ValueError("Conflicting fused estimate")
+        reason: str = x.get("last_conflict", {}).get("reason", "")
+        raise ValueError(
+            "Conflicting fused estimate" + (f" ({reason})" if reason else "")
+        )
     if not x or x.get("lost"):
         return False
     ns: int = x["ns"]

@@ -71,6 +71,16 @@ origin or the outstanding optical check. Readiness covers preflight only.
 The worker establishes rest anew during the four-second origin leg.
 No positive setting is allowed until this succeeds.
 
+If a drive needs distributed evidence, a known tracker conflict blocks
+preflight before ownership. Inspect `last_fusion_conflict` in
+`train.sh status` for the reason, callback time and any recovery time
+in Unix nanoseconds. The idle reader discards the conflicting history.
+Recovery needs two discovery checks of the same unique track and status
+writers, fresh matching queries spanning the 750 ms support-loss interval
+and new optical support. Any conflicting observation restarts that check.
+Recovery is disabled during a session. It never clears the E-stop,
+retries a request or supplies the next drive's rest or motion proof.
+
 One exact registered color camera must supply continuous rest over at
 least 850 ms at verified zero. Check the same spread, drift, gap, fused
 support and agreement as for T0 origins. A second view can veto a bad

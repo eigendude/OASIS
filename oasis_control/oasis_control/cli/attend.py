@@ -192,7 +192,7 @@ def fixed_status(live: dict[str, Any], preview: dict[str, Any]) -> list[str]:
         parts.append(
             f"J{optical['joint']} · {optical['position_m']:.3f} m · {optical['state']} {optical['age_ns'] / 1e6:.0f} ms"
         )
-    else:
+    elif not optical.get("fault") or optical["fault"] != live.get("waiting"):
         parts.append(optical.get("fault", "Optical position unavailable"))
     return parts
 
