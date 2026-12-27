@@ -116,6 +116,10 @@ fi
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+  # Homebrew's build sandbox can deny access to a checkout under $HOME
+  # Start outside it so tools like GMP's autoreconf can resolve $PWD
+  cd /
   "${SCRIPT_DIR}/install_python.sh"
 
   brew install --formula \

@@ -67,6 +67,16 @@ ROS2_OPT_PACKAGES=(
 
 ROS2_CMAKE_PREFIX_PATH="${AMENT_INSTALL_DIRECTORY};${ROS2_INSTALL_DIRECTORY}"
 
+if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # Keep qmake and CMake on the same Qt SDK when using prebuilt Qt
+  ROS2_QT_VERSION=6.8.2
+  ROS2_QT_PREFIX="${BUILD_DIRECTORY}/qt/${ROS2_QT_VERSION}/macos"
+  if [[ -x "${ROS2_QT_PREFIX}/bin/qmake" ]]; then
+    export PATH="${ROS2_QT_PREFIX}/bin:${PATH}"
+    ROS2_CMAKE_PREFIX_PATH="${ROS2_QT_PREFIX};${ROS2_CMAKE_PREFIX_PATH}"
+  fi
+fi
+
 for pkg in "${ROS2_OPT_PACKAGES[@]}"; do
   ROS2_CMAKE_PREFIX_PATH="${ROS2_INSTALL_DIRECTORY}/opt/${pkg};${ROS2_CMAKE_PREFIX_PATH}"
 done

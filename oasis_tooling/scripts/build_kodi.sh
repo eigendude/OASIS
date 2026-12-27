@@ -73,7 +73,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   exec 9>"${KODI_DIRECTORY}/build.lock"
   lockf -s 9
 
-  export JAVA_HOME="$(brew --prefix openjdk)/libexec/openjdk.jdk/Contents/Home"
+  export JAVA_HOME="${KODI_JAVA_HOME}"
   export PATH="$(brew --prefix m4)/bin:${JAVA_HOME}/bin:${PATH}"
   depends_args=(
     --host="${KODI_DEPENDS_HOST}"
