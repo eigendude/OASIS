@@ -252,11 +252,12 @@ class StationInput:
 
     def require_neutral(self) -> None:
         """Check writer availability without acquiring it or issuing a command."""
+        if self._estop:
+            raise RuntimeError("Station E-stop latched")
         if (
             not self._ready
             or self._lease
             or self._controller_owner
-            or self._estop
             or self._awaiting_neutral
             or self._kid_mode
             or self._person_cruise.active
