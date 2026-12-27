@@ -22,6 +22,8 @@ set -o nounset
 SCRIPT_DIR="$(cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd -P)"
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # Avoid sandbox denials when build tools inspect the checkout under $HOME
+  cd /
   brew update
   "${SCRIPT_DIR}/install_python.sh"
 fi
@@ -153,16 +155,38 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     orocos-kdl \
     pcre \
     poco \
-    pyqt \
-    qtbase \
     spdlog \
     tinyxml2 \
     yaml-cpp
 
-  # Let workspace Python load the bindings built against Homebrew's Qt
-  venv_site_packages="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
-  echo "$(brew --prefix pyqt)/lib/python${PYTHON_VERSION}/site-packages" \
-    > "${venv_site_packages}/homebrew-pyqt.pth"
+  # Homebrew PyQt pulls in qtmultimedia, which needs Xcode 15 to build.
+  # Keep an existing workspace SDK paired with the matching PyQt runtime.
+  xcode_major="$(xcodebuild -version 2>/dev/null | awk -F'[ .]' '/^Xcode / {print $2}' || true)"
+  if [[ -x "${ROS2_QT_PREFIX}/bin/qmake" || ( -n "${xcode_major}" && "${xcode_major}" -lt 15 ) ]]; then
+    if [[ ! -f "${ROS2_QT_PREFIX}/.oasis-installed" || ! -x "${ROS2_QT_PREFIX}/bin/qmake" ]]; then
+      (
+        cd "${BUILD_DIRECTORY}"
+        python3 -m venv aqt
+        aqt/bin/python3 -m pip install aqtinstall==3.3.0
+        aqt/bin/aqt install-qt mac desktop "${ROS2_QT_VERSION}" clang_64 \
+          -O "${PWD}/qt" --archives qtbase qtsvg qttools
+        touch "${ROS2_QT_PREFIX}/.oasis-installed"
+      )
+    fi
+    python3 -m pip install --only-binary=:all: PyQt6==6.8.1 "PyQt6-Qt6==${ROS2_QT_VERSION}"
+    qt_version="$("${ROS2_QT_PREFIX}/bin/qmake" -query QT_VERSION)"
+    if [[ "$(python3 -c 'from PyQt6.QtCore import qVersion; print(qVersion())')" != "${qt_version}" ]]; then
+      echo "PyQt6 and qmake must use the same Qt version" >&2
+      exit 1
+    fi
+  else
+    brew install --formula pyqt qtbase
+
+    # Let workspace Python load the bindings built against Homebrew's Qt
+    venv_site_packages="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+    echo "$(brew --prefix pyqt)/lib/python${PYTHON_VERSION}/site-packages" \
+      > "${venv_site_packages}/homebrew-pyqt.pth"
+  fi
 
   # Graphviz headers and libraries are needed when pygraphviz builds from source
   CFLAGS="-I$(brew --prefix graphviz)/include ${CFLAGS:-}" \
@@ -178,8 +202,23 @@ fi
 # Directory setup
 #
 
-# Ensure a clean slate for source code without deleting directories
+# Fetch the manifest before resetting any previously patched checkouts
 mkdir -p "${ROS2_SOURCE_DIRECTORY}"
+(
+  cd "${ROS2_SOURCE_DIRECTORY}"
+  manifest="$(mktemp .ros2.repos.XXXXXXXX)"
+  trap 'rm -f -- "${manifest}"' EXIT
+
+  # The raw content host can return 503 while the GitHub API still serves
+  # the same file from the requested branch
+  wget --tries=3 --retry-on-http-error=429,500,502,503,504 -O "${manifest}" \
+    "https://raw.githubusercontent.com/ros2/ros2/${ROS2_DISTRO}/ros2.repos" ||
+    wget --tries=3 --header="Accept: application/vnd.github.raw+json" -O "${manifest}" \
+      "https://api.github.com/repos/ros2/ros2/contents/ros2.repos?ref=${ROS2_DISTRO}"
+  mv "${manifest}" ros2.repos
+)
+
+# Ensure a clean slate for source code without deleting directories
 if [[ -d "${ROS2_SOURCE_DIRECTORY}" ]]; then
   find "${ROS2_SOURCE_DIRECTORY}" -name .git -type d | while read -r git_dir; do
     repo_dir="$(dirname "${git_dir}")"
@@ -205,9 +244,6 @@ fi
 echo "Downloading ROS 2 source code..."
 (
   cd "${ROS2_SOURCE_DIRECTORY}"
-
-  # Get ROS 2 source definitions
-  wget --timestamping "https://raw.githubusercontent.com/ros2/ros2/${ROS2_DISTRO}/ros2.repos"
 
   # Override only image_common while keeping the downloaded manifest as-is
   python3 - "${IMAGE_COMMON_BRANCH}" <<'PY' | \
@@ -240,8 +276,6 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
 
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" \
     < "${CONFIG_DIRECTORY}/fastdds/0001-Use-bundled-Boost-headers-for-all-macOS-targets.patch"
-  git -C "${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" apply \
-    "${CONFIG_DIRECTORY}/fastdds/0002-PR-6672-Keep-SCHED_OTHER-thread-priority-on-macOS.patch"
 
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/ros/class_loader" \
     < "${CONFIG_DIRECTORY}/class_loader/0001-Keep-console-bridge-alive-through-loader-teardown.patch"

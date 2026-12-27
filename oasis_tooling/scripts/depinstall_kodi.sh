@@ -166,6 +166,7 @@ else
   if [[ ! -x "${KODI_JAVA_HOME}/bin/javac" ]]; then
     brew install --formula "${KODI_JDK_FORMULA}"
   fi
+  "${KODI_JAVA_HOME}/bin/javac" -version
 
   if [[ -n "${OASIS_LLVM_FORMULA:-}" ]]; then
     brew install --formula "${OASIS_LLVM_FORMULA}"
