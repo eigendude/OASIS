@@ -245,13 +245,13 @@ void Ssd1305Device::ValidateConfig() const
     throw std::invalid_argument("SSD1305 column offset exceeds 132-column GDDRAM");
 }
 
-void Ssd1305Device::WriteCommands(std::span<const std::uint8_t> commands)
+template<std::size_t N>
+void Ssd1305Device::WriteCommands(const std::array<std::uint8_t, N>& commands)
 {
   Open();
-  std::vector<std::uint8_t> transfer;
-  transfer.reserve(commands.size() + 1U);
-  transfer.push_back(CONTROL_COMMAND_STREAM);
-  transfer.insert(transfer.end(), commands.begin(), commands.end());
+  std::array<std::uint8_t, N + 1U> transfer{};
+  transfer.front() = CONTROL_COMMAND_STREAM;
+  std::copy(commands.begin(), commands.end(), transfer.begin() + 1);
   WriteTransaction(transfer, "write SSD1305 commands");
 }
 
