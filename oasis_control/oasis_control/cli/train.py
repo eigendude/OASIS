@@ -920,7 +920,7 @@ def main() -> None:
     if a.action == "attach":
         from oasis_control.cli.resident import follow
 
-        follow(root, a.identifier)
+        follow(root, a.identifier, control=0 if a.identifier else None)
         return
     if a.action in ("status", "stop"):
         reply: Row = send(root, {"action": a.action})

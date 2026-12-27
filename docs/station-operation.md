@@ -30,7 +30,8 @@ eligible preview. Every launch checks again. A preview cannot request ownership 
 | Drive for five minutes | `train.sh drive --seconds 300 --attended` |
 | Drive ten laps at 118 | `train.sh drive --pwm 118 --laps 10 --attended` |
 | Return and park | `train.sh park` |
-| Withdraw immediately on delivery | `train.sh stop` |
+| Stop the drive in this terminal | Press Ctrl+C once and watch for verified zero |
+| Withdraw immediately from another terminal | `train.sh stop` |
 | Read the current owner | `train.sh status` |
 | Check live optical reception on the Mac without driving | `train.sh optical-check` |
 | Read the latest closed request and any saved location | `train.sh last` |
@@ -220,7 +221,8 @@ verifies no ticket or active session, and releases matching claims only.
 A ticket requires `train.sh attach` instead. Never remove an unresolved claim.
 If a passive status request times out, the monitor reports live state
 unknown and continues following the same ticket. It never reuses old
-readings or dispatches a command. The Mac supplies no renewals.
+measurements. Only explicit Ctrl+C requests cancellation on this channel.
+The Mac supplies no renewals.
 Stop, park and status remain independent.
 Use DualSense B for emergencies. Chat delivery has no latency guarantee.
 
@@ -500,9 +502,18 @@ laps, verified zero, recording closure and direct parked position.
 Start on the pad retains the independent **reverse checkerboard** mode.
 
 Use B immediately for unexpected motion, loss of drive, obstruction or
-danger. Use independent source control if needed. For resident operations,
-Ctrl-C and lost SSH end monitoring only after acceptance. In foreground
-mode either event ends authority. A takeover, missed renewal, fault or
+danger. Use independent source control if needed. In the Mac resident
+console press Ctrl+C once to request a normal stop. The existing SSH
+connection carries one interrupt byte to Station. Before launch this
+withholds confirmation. During a run it wakes the monitor and requests
+withdrawal for that session only, including from an identified attach.
+Power drops on delivery without waiting for a crossing. Allow for coasting.
+Keep the terminal open through verified zero, Aux and fleet cleanup.
+Use B immediately if motion continues or delivery is uncertain.
+
+SSH loss after acceptance only ends monitoring. A plain EOF cannot request
+a stop. In foreground research mode either event ends authority.
+A takeover, missed renewal, fault or
 lost sensing ends traction. Check Station after a communication loss. Never
 treat a transport result or a timer count alone as evidence of rest.
 

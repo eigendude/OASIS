@@ -19,6 +19,7 @@ import os
 import secrets
 import select
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextlib import suppress
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 
@@ -100,6 +102,7 @@ def coordinate(action: str, identifier: str) -> None:
         ],
         check=True,
         stdout=sys.stderr,
+        start_new_session=True,
     )
 
 
@@ -441,6 +444,53 @@ def recorder_ready(path: Path, identifier: str, digest: str, stage: str) -> None
             raise RuntimeError(f"Recorder did not confirm {stage}")
 
 
+class StopKey:
+    """Send one ETX on the launch pipe, including a forwarded terminal SIGINT."""
+
+    def __init__(self) -> None:
+        self.requested: bool = False
+        self.finished: bool = False
+        self.channel: int | None = None
+        self.sent: bool = False
+
+    def interrupt(self, signum: int, frame: FrameType | None) -> None:
+        if self.finished or self.requested:
+            return
+        self.requested = True
+        if self.channel is None:
+            with suppress(OSError):
+                os.write(
+                    2,
+                    b"\nInterrupt received. Cancelling before launch or stopping the attached train.\n",
+                )
+        self.notify()
+
+    def notify(self) -> None:
+        # No buffered I/O or subprocess cleanup in the signal handler.
+        # The only other input on this pipe is the single launch response.
+        if not self.requested or self.sent or self.channel is None:
+            return
+        self.sent = True
+        try:
+            os.write(self.channel, b"\x03")
+        except OSError:
+            message: bytes = b"\nStop delivery unconfirmed. Use B immediately.\n"
+        else:
+            message = b"\nStopping train. Use B immediately if motion continues.\n"
+        with suppress(OSError):
+            os.write(2, message)
+
+
+@contextmanager
+def stop_key() -> Iterator[StopKey]:
+    key: StopKey = StopKey()
+    previous = signal.signal(signal.SIGINT, key.interrupt)
+    try:
+        yield key
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 def monitor(
     command: list[str],
     identifier: str,
@@ -448,17 +498,24 @@ def monitor(
     preview: dict[str, object] | None = None,
     recorder: Path | None = None,
 ) -> None:
-    print(f"Station request {identifier}", file=sys.stderr, flush=True)
     start: float = time.monotonic()
-    with optical_monitor() as optical, subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    with stop_key() as key, optical_monitor() as optical, subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True
     ) as proc:
         assert proc.stdin and proc.stdout
+        print(f"Station request {identifier}", file=sys.stderr, flush=True)
         committed: bool = False
         terminal: bool = False
         unverified: bool = False
         for line in proc.stdout:
             record = json.loads(line)
+            if record.get("resident") != identifier:
+                raise RuntimeError("Station request identity changed")
+            if "closed_ns" in record:
+                key.finished = True
+            elif key.channel is None:
+                key.channel = proc.stdin.fileno()
+                key.notify()
             if not preview:
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
@@ -466,9 +523,9 @@ def monitor(
                 print(drive_status(record["live"], preview), flush=True)
             elif record.get("monitor"):
                 print(record["monitor"], file=sys.stderr, flush=True)
-            if record.get("resident") != identifier:
-                raise RuntimeError("Station request identity changed")
             if "challenge" in record:
+                if key.requested:
+                    continue
                 if committed or time.monotonic() - start > 100:
                     raise RuntimeError("Expired or duplicate launch challenge")
                 if preview and any(
@@ -483,6 +540,8 @@ def monitor(
                     )
                 if preview and recorder:
                     campaign_check(identifier, str(preview["digest"]))
+                if key.requested:
+                    continue
                 committed = True
                 record["stamp_ns"] = time.time_ns()
                 proc.stdin.write(json.dumps(record).encode() + b"\n")
@@ -565,6 +624,7 @@ def monitor(
                         file=sys.stderr,
                         flush=True,
                     )
+        key.finished = True
         code: int = proc.wait()
         if terminal and path and not unverified:
             finish_request(path, identifier)
@@ -579,6 +639,10 @@ def monitor(
                     file=sys.stderr,
                 )
         if not terminal:
+            if key.requested:
+                raise SystemExit(
+                    f"Stop unverified. Use B immediately. Check train.sh status and train.sh attach {identifier}."
+                )
             raise RuntimeError(
                 f"SSH monitor ended. Dispatch, owner, power and zero unconfirmed. Keep {identifier}. Use train.sh attach or train.sh cancel-unsubmitted for a missing ticket."
             )
@@ -889,8 +953,11 @@ def main() -> None:
             identifier, path = identify(args)
             if drive:
                 try:
-                    coordinate("claim", identifier)
-                    coordinate("check", identifier)
+                    with stop_key() as pending_stop:
+                        for action in ("claim", "check"):
+                            coordinate(action, identifier)
+                            if pending_stop.requested:
+                                raise KeyboardInterrupt
                     if recorder is not None:
                         assert preview
                         recorder_ready(
@@ -901,6 +968,7 @@ def main() -> None:
                     subprocess.CalledProcessError,
                     OSError,
                     RuntimeError,
+                    KeyboardInterrupt,
                 ) as conflict:
                     # No launch has been sent. Station must independently
                     # verify idle zero and absence of a ticket before release.
@@ -912,6 +980,8 @@ def main() -> None:
                         ) from None
                     retire(path, identifier)
                     print("Drive not sent. Fleet claims released.", file=sys.stderr)
+                    if isinstance(conflict, KeyboardInterrupt):
+                        raise SystemExit(130) from None
                     if isinstance(conflict, subprocess.CalledProcessError):
                         raise SystemExit(conflict.returncode) from None
                     raise SystemExit(f"Preflight failed. {conflict}") from None
@@ -960,6 +1030,8 @@ def main() -> None:
                 )
         raise SystemExit(last.returncode)
     if identifier:
+        # Bound detection of a dead SSH link without treating it as a stop
+        command[1:1] = ["-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=2"]
         if preview:
             if hold_claim:
                 print(
@@ -1040,4 +1112,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
