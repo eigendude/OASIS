@@ -13,12 +13,11 @@
 
   <exec_depend>builtin_interfaces</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
-  <!-- We don't want Colcon to block building this package for runtime dependencies -->
-  <!--<exec_depend>oasis_home</exec_depend>-->
-  <!--<exec_depend>oasis_msgs</exec_depend>-->
-  <!--<exec_depend>oasis_visualization</exec_depend>-->
+  <exec_depend condition="$OASIS_RUNTIME_DEPS == 'ON'">oasis_home</exec_depend>
+  <exec_depend condition="$OASIS_RUNTIME_DEPS == 'ON'">oasis_msgs</exec_depend>
+  <exec_depend condition="$OASIS_RUNTIME_DEPS == 'ON'">oasis_visualization</exec_depend>
   <exec_depend>rclpy</exec_depend>
-  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend condition="$OASIS_MANAGED_DEPS != 'ON'">python3-numpy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>std_srvs</exec_depend>
@@ -27,9 +26,6 @@
   <test_depend>ament_flake8</test_depend>
   <test_depend>ament_pep257</test_depend>
   <test_depend>python3-pytest</test_depend>
-  <!-- TODO: Tox depends
-  <test_depend></test_depend>
-  -->
 
   <export>
     <build_type>ament_python</build_type>

@@ -13,7 +13,7 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
-  <depend>apriltag</depend>
+  <depend condition="$OASIS_MANAGED_DEPS != 'ON'">apriltag</depend>
   <depend>apriltag_msgs</depend>
   <depend>message_filters</depend>
   <depend>image_transport</depend>
@@ -22,7 +22,7 @@
   <build_depend>pkg-config</build_depend>
   <exec_depend>ffmpeg_image_transport</exec_depend>
   <depend>oasis_msgs</depend>
-  <depend>libopencv-dev</depend>
+  <depend condition="$OASIS_MANAGED_DEPS != 'ON'">libopencv-dev</depend>
   <depend>libzstd-dev</depend>
   <depend>zlib</depend>
   <depend>assimp</depend>

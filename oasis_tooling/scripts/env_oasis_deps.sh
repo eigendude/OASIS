@@ -37,6 +37,10 @@ OASIS_DEPENDS_SOURCE_DIRECTORY="${OASIS_DEPENDS_DIRECTORY}/src"
 # Directory for OASIS dependency installed files
 OASIS_DEPENDS_INSTALL_DIRECTORY="${OASIS_DEPENDS_DIRECTORY}/install"
 
+# Match CMAKE_SYSTEM_NAME when evaluating platform dependencies in package.xml
+OASIS_PLATFORM="$(uname -s)"
+export OASIS_PLATFORM
+
 export OASIS_ENABLE_PCL=ON
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   # Homebrew's PCL dependency chain builds Qt Multimedia with Xcode 15 or newer

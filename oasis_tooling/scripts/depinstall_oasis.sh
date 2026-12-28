@@ -24,15 +24,6 @@ SCRIPT_DIR="$(cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd -P)"
 # Import OASIS paths and config
 source "${SCRIPT_DIR}/env_oasis.sh"
 
-# rosdep keys to ignore
-ROSDEP_IGNORE_KEYS=" \
-  apriltag \
-  libopencv-dev \
-  python3-matplotlib \
-  python3-numpy \
-  python3-opencv \
-"
-
 #
 # Load OASIS dependency environment
 #
@@ -113,29 +104,9 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     )
   fi
 
-  if package_enabled oasis_drivers_cpp; then
-    APT_PACKAGES+=(liblttng-ust-dev)
-  fi
-
-  if package_enabled oasis_msgs; then
-    # Needed for ROS message generation
-    APT_PACKAGES+=(
-      python3-lark
-      # python3-numpy # Installed by pip
-    )
-  fi
-
   if package_enabled oasis_perception_cpp; then
-    APT_PACKAGES+=(
-      # Needed by Pangolin headers when built with libepoxy
-      libepoxy-dev
-
-      # Needed to link MediaPipe, as its Bazel build system doesn't export
-      # dependencies
-      libegl-dev
-      libgles-dev
-      libgoogle-glog-dev
-    )
+    # MediaPipe needs EGL headers, which have no Ubuntu rosdep key
+    APT_PACKAGES+=(libegl-dev)
   fi
 
   sudo apt install -y --no-install-recommends "${APT_PACKAGES[@]}"
@@ -162,16 +133,21 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
   # Update rosdep
   rosdep update
 
-  # Install OASIS rosdeps
-  rosdep install \
-    --os=ubuntu:${CODENAME} \
-    --from-paths "${STACK_DIRECTORY}" \
-    --ignore-src \
-    --rosdistro ${ROS2_DISTRO} \
-    --as-root=pip:false \
-    --default-yes \
-    --skip-keys="${ROSDEP_IGNORE_KEYS}" \
-; fi
+  # Include runtime links only during resolution. Colcon would otherwise
+  # order builds by them, including a cycle between the perception packages.
+  # The workspace supplies AprilTag, OpenCV and NumPy. Include cached OASIS
+  # packages in the ament index for --ignore-src when CI hides their sources.
+  OASIS_RUNTIME_DEPS=ON \
+  OASIS_MANAGED_DEPS=ON \
+  AMENT_PREFIX_PATH="${OASIS_INSTALL_DIRECTORY}${AMENT_PREFIX_PATH:+:${AMENT_PREFIX_PATH}}" \
+    rosdep install \
+      --os=ubuntu:${CODENAME} \
+      --from-paths "${STACK_DIRECTORY}" \
+      --ignore-src \
+      --rosdistro "${ROS2_DISTRO}" \
+      --as-root=pip:false \
+      --default-yes
+fi
 
 # Bootstrap the Arduino toolchain
 if [[ ! -f "${STACK_DIRECTORY}/oasis_mcu/COLCON_IGNORE" ]]; then

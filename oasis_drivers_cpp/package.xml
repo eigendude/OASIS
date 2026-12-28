@@ -13,6 +13,8 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
+  <build_depend condition="$OASIS_PLATFORM != 'Darwin'">liblttng-ust-dev</build_depend>
+
   <depend>camera_info_manager</depend>
   <depend>ffmpeg_image_transport_msgs</depend>
   <depend>image_transport</depend>
@@ -21,8 +23,9 @@
   <exec_depend>compressed_image_transport</exec_depend>
   <depend>eigen</depend>
   <depend>geometry_msgs</depend>
-  <depend>libcec</depend>
-  <depend>libudev-dev</depend>
+  <depend condition="$OASIS_PLATFORM != 'Darwin'">i2cdevlib</depend>
+  <depend condition="$OASIS_PLATFORM != 'Darwin'">libcec</depend>
+  <depend condition="$OASIS_PLATFORM != 'Darwin'">libudev-dev</depend>
   <depend>nav_msgs</depend>
   <depend>oasis_msgs</depend>
   <depend>rcl_interfaces</depend>

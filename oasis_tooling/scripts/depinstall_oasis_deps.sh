@@ -120,11 +120,6 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     libusb-1.0-0-dev
     ocl-icd-opencl-dev
 
-    # libcec dependencies
-    libudev-dev
-    libxrandr-dev
-    swig
-
     # Pinned libcamera, its PiSP pipeline, cam, Python and GStreamer bindings
     libatomic1
     libevent-dev
@@ -398,14 +393,4 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
     --as-root=pip:false \
     --default-yes \
     --skip-keys="${ROSDEP_IGNORE_KEYS}"
-else
-  # These backends require Linux I2C, libcamera, or V4L2 kernel interfaces
-  for unsupported_backend in \
-    depends/i2cdevlib \
-    ros-perception/camera_ros \
-    ros-perception/ros2_v4l2_camera
-  do
-    echo "Disabling ${unsupported_backend} on macOS"
-    touch "${OASIS_DEPENDS_SOURCE_DIRECTORY}/${unsupported_backend}/COLCON_IGNORE"
-  done
 fi

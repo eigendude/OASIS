@@ -15,21 +15,24 @@
 
   <build_depend>eigen</build_depend>
   <build_depend>libboost-serialization-dev</build_depend>
+  <build_depend>libepoxy-dev</build_depend>
+  <build_depend condition="$OASIS_PLATFORM != 'Darwin'">libgles-dev</build_depend>
+  <build_depend>libgoogle-glog-dev</build_depend>
   <build_depend condition="$OASIS_ENABLE_PCL != 'OFF'">libpcl-all-dev</build_depend>
 
   <build_export_depend condition="$OASIS_ENABLE_PCL != 'OFF'">libpcl-all-dev</build_export_depend>
 
   <depend>ament_index_cpp</depend>
-  <exec_depend>oasis_perception_py</exec_depend>
-  <depend>apriltag</depend>
+  <exec_depend condition="$OASIS_RUNTIME_DEPS == 'ON'">oasis_perception_py</exec_depend>
+  <depend condition="$OASIS_MANAGED_DEPS != 'ON'">apriltag</depend>
   <depend>apriltag_msgs</depend>
   <depend>cv_bridge</depend>
   <depend>geometry_msgs</depend>
   <depend>image_geometry</depend>
   <depend>image_transport</depend>
   <exec_depend>ffmpeg_image_transport</exec_depend>
-  <depend>liblttng-ust-dev</depend>
-  <depend>libopencv-dev</depend>
+  <depend condition="$OASIS_PLATFORM != 'Darwin'">liblttng-ust-dev</depend>
+  <depend condition="$OASIS_MANAGED_DEPS != 'ON'">libopencv-dev</depend>
   <depend>oasis_msgs</depend>
   <depend condition="$OASIS_ENABLE_PCL != 'OFF'">pcl_conversions</depend>
   <depend>rclcpp_components</depend>
@@ -46,7 +49,7 @@
   <test_depend>ament_cmake_xmllint</test_depend>
   <test_depend>ament_index_python</test_depend>
   <test_depend>composition_interfaces</test_depend>
-  <test_depend>python3-opencv</test_depend>
+  <test_depend condition="$OASIS_MANAGED_DEPS != 'ON'">python3-opencv</test_depend>
   <test_depend>rclpy</test_depend>
 
   <export>
