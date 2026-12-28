@@ -481,6 +481,107 @@ TEST(Optical, StationUnderUnevenLightNeedsTheWholeSideAndDoorDetail)
   EXPECT_EQ(measure(shaded).count, 0);
 }
 
+TEST(Optical, OccludedStripeKeepsItsAppearanceButCannotLocateTheAxleAlone)
+{
+  Scene scene(SurveyPath());
+  Vision vision(scene, {});
+  Lens lens;
+  constexpr double s = .120;
+  lens.k = {1000., 0., 320., 0., 1000., 240., 0., 0., 1.};
+  lens.optical =
+      cv::Affine3d(cv::Matx33d(1, 0, 0, 0, 0, -1, 0, 1, 0), cv::Vec3d(-.079, .081, 2.016)) *
+      scene.Pose(s).inv();
+  auto observe = [&](int open, bool slits = false)
+  {
+    // 80 px side seen through an opening. Vertical obstructions keep
+    // yellow chroma and a narrow edge, but hide the upper wall.
+    cv::Mat nv12(720, 640, CV_8U, cv::Scalar(145));
+    cv::Mat uv(240, 320, CV_8UC2, nv12.ptr(480));
+    uv.setTo(cv::Scalar(128, 128));
+    uv(cv::Rect(140, 110, 40, 20)).setTo(cv::Scalar(72, 145));
+    nv12(cv::Rect(280, 238, 80, 5)).setTo(65);
+    if (open < 80)
+      for (int x : {280, 320 + open / 2})
+        nv12(cv::Rect(x, 220, (80 - open) / 2, 10)).setTo(65);
+    if (slits)
+      for (int x : {280, 350})
+        nv12(cv::Rect(x, 220, 10, 10)).setTo(145);
+    auto e = Image(0, s, 16);
+    e.count = 0;
+    vision.Measure(e, lens, nv12);
+    return e;
+  };
+
+  const auto clear = observe(80);
+  ASSERT_GE(clear.count, 1);
+  EXPECT_GE(clear.peaks[0].support, FULL_PANEL);
+  EXPECT_EQ(clear.peaks[0].shared, 0.);
+  // A glimpse through either side of a post cannot widen the middle
+  const auto gaps = observe(40, true);
+  ASSERT_GE(gaps.count, 1);
+  EXPECT_LT(gaps.peaks[0].support, FULL_PANEL);
+  for (int width : {40, 52})
+  {
+    const auto covered = observe(width);
+    ASSERT_EQ(covered.count, clear.count);
+    const auto& p = covered.peaks[0];
+    SCOPED_TRACE(width);
+    EXPECT_EQ(p.score, clear.peaks[0].score);
+    EXPECT_EQ(p.s, clear.peaks[0].s);
+    EXPECT_LT(p.support, FULL_PANEL);
+    EXPECT_NEAR(p.shared, .160 * (1. - p.support) / std::sqrt(12.), 1e-12);
+    OpticalHistory h(length, {}, {}, true, true);
+    ASSERT_TRUE(h.Insert(covered));
+    EXPECT_FALSE(h.At(start));
+  }
+}
+
+TEST(Optical, HiddenEndsCannotSpendTheReferenceOrRenewTheirOwnAnchor)
+{
+  OpticalHistory h(length, {}, {}, true, true);
+  auto side = Image(0, -.036, 1);
+  side.peaks[0] = {-.036, .00314, .87, .03187, .406};
+  ASSERT_TRUE(h.Insert(side));
+  auto partial = Image(1, .024, 16);
+  partial.peaks[0] = {.024, .013, .81, .037, .5};
+  // Even before a second close match, alignment cannot become a
+  // displacement. Neither fragment can refresh the close measurement.
+  for (int i = 0; i < 30; ++i)
+  {
+    side.ns = start + i * 67000000LL;
+    if (i)
+      ASSERT_TRUE(h.Insert(side));
+    for (int offset : {1, 24})
+    {
+      partial.ns = side.ns + offset * 1000000LL;
+      ASSERT_TRUE(h.Insert(partial));
+      const auto* r = h.Find(partial.ns, 16);
+      ASSERT_TRUE(r);
+      EXPECT_STREQ(r->reason, "partial-reference");
+      EXPECT_EQ(r->selected, -1);
+      EXPECT_EQ(r->anchorNs, side.ns);
+      const auto x = h.At(partial.ns);
+      ASSERT_TRUE(x);
+      EXPECT_EQ(x->observedNs, side.ns);
+      EXPECT_NEAR(x->mean[0], -.036, 1e-12);
+      EXPECT_GE(x->cov(0, 0), .03187 * .03187);
+      EXPECT_GT(cv::determinant(x->cov), 0.);
+    }
+  }
+  // The same evidence can bridge a real gap with the shared scale
+  partial.ns = side.ns + 135000000;
+  ASSERT_TRUE(h.Insert(partial));
+  const auto* bridged = h.Find(partial.ns, 16);
+  ASSERT_TRUE(bridged);
+  EXPECT_STREQ(bridged->reason, "partial-panel");
+  EXPECT_NEAR(bridged->measurementVariance, .013 * .013 + .037 * .037, 1e-12);
+  EXPECT_EQ(bridged->anchorNs, side.ns);
+  partial.ns = side.ns + 501000000;
+  ASSERT_TRUE(h.Insert(partial));
+  ASSERT_EQ(h.Find(partial.ns, 16)->selected, -1);
+  EXPECT_FALSE(h.At(side.ns + 135000000 + 750000001));
+}
+
 TEST(Optical, WarmBackgroundNeedsBothPanelEndsRoofAndStripe)
 {
   Scene scene(SurveyPath());

@@ -17,14 +17,17 @@
 
 namespace OASIS::TRAIN
 {
+// Minimum resolved fraction for an independent stripe (eight of twelve columns)
+inline constexpr double FULL_PANEL = 8. / 12.;
+
 // One independent image hypothesis, rear contact in metres on the survey
 struct Peak
 {
   double s{}; // Chainage, wrapped at the seam
   double scale{}; // Conditional local search scale in metres
   double score{}; // Appearance support, higher is better
-  double shared{}; // Non-averaging registration allowance in metres
-  double support{}; // Visible panel fraction or depth point count
+  double shared{}; // Shared projection and hidden-body allowance in metres
+  double support{}; // Resolved panel fraction or depth point count
 };
 
 // Projected rail volume at 12 mm intervals from J0, fractions in [0,1]

@@ -71,7 +71,7 @@ selected peak have a meaningful weight. Join baseline lens diagnostics
 by exposure and source. Capture the background hash and split archives
 at clock resets, changed calibration, handling or lost trace messages.
 
-### Partial Falcon panels
+### Partial color panels
 
 Set `shadow_partial_panels` with a valid `shadow_background` to test
 partial color panel support in the second history. It can run with exact
@@ -80,8 +80,20 @@ service, controller and HUD remain on the production path.
 
 An accepted full observation anchors at most 500 ms of partial support.
 A fragment needs five of twelve columns, score at least 0.64, a preceding
-observation within 300 ms and a residual within 64 mm. Add the unresolved
-fraction of the 160 mm chassis span as a uniform offset uncertainty.
+observation within 300 ms and a residual within 64 mm. The detector adds
+`0.160 m × (1 − support) / √12` to the peak's shared allowance below
+eight columns. This models a uniform offset over the unresolved length.
+It is a scale assumption, with no calibrated coverage guarantee. Repeated
+images through the same opening share that uncertainty. Recompute from
+pixels to evaluate older tapes that predate the visibility test.
+
+Even the first full color observation takes precedence for 100 ms over
+a fragment with both larger conditional and larger total variance.
+A `partial-reference` decision leaves the position, velocity, observation
+time and anchor unchanged. When a fragment can bridge a gap, the gain
+includes both alignment scales even on consecutive same-camera hits.
+The fragment cannot reset the reference or renew its anchor.
+
 All cameras screen jumps within 250 ms of a fix that exceed both 80 mm
 and 2.5 conditional standard deviations before ranking alternatives.
 The evidence reasons include `partial-panel` and `panel-jump`. Historical
