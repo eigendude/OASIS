@@ -458,7 +458,8 @@ private:
           if (m_imageRecovery)
             fit = StationInnerGrid(gray, m_scene.stationK, m_scene.stationD, board);
           if (!fit)
-            fit = StationUpperGrid(gray, m_scene.stationK, m_scene.stationD, board);
+            fit =
+                StationUpperGrid(gray, m_scene.stationK, m_scene.stationD, board, m_imageRecovery);
         }
       }
       if (!fit)

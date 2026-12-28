@@ -15,6 +15,7 @@
 #include "train/registration.hpp"
 
 #include <algorithm>
+#include <array>
 
 #include <gtest/gtest.h>
 #include <opencv2/calib3d.hpp>
@@ -396,6 +397,55 @@ TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
   EXPECT_LT(cv::norm(found->camera.pose.translation() - (board * moved.inv()).translation()), .02);
 }
 
+TEST(WorldCamera, PartialStationRechecksRigidSupportAfterPlaneConsensus)
+{
+  // 25 mm squares at 400 mm range project to 30 px. Put the true
+  // intersections halfway between pixel centers for an exact raster.
+  const cv::Matx33d k(480, 0, 319.5, 0, 480, 239.5, 0, 0, 1);
+  const cv::Mat d = cv::Mat::zeros(1, 5, CV_64F);
+  const Estimate board{cv::Affine3d::Identity(), Cov::zeros()};
+  const cv::Affine3d seed(cv::Vec3d(CV_PI, 0, 0), cv::Vec3d(0, 0, .4));
+  const auto solve = [&](std::array<int, 5> offsets, cv::Point last, int columns)
+  {
+    // Row offsets in pixels approximate a shear. A displaced last
+    // intersection can still disagree with a rigid camera pose.
+    cv::Mat gray(480, 640, CV_8U, cv::Scalar(90));
+    for (int y = 0; y < 5; ++y)
+      for (int x = 0; x < 8; ++x)
+      {
+        const bool end = x == 7 && y == 4;
+        if (!end && x >= columns)
+          continue;
+        cv::Point center(215 + x * 30 + offsets[y], 165 + y * 30);
+        if (end)
+          center += last;
+        for (int j = -9; j < 9; ++j)
+          for (int i = -9; i < 9; ++i)
+          {
+            const bool dark = ((i < 0) == (j < 0)) == ((x + y) % 2 == 0);
+            gray.at<uchar>(center + cv::Point(i, j)) = dark ? 20 : 180;
+          }
+      }
+    return Station(gray, k, d, board, seed, true);
+  };
+
+  auto clean = solve({}, {}, 8);
+  ASSERT_TRUE(clean);
+  EXPECT_EQ(clean->support.uv.size(), 40u);
+  auto fit = solve({-1, 0, 0, 1, 1}, {2, 0}, 8);
+  ASSERT_TRUE(fit);
+  EXPECT_FALSE(fit->full);
+  ASSERT_EQ(fit->support.xyz.size(), 39u);
+  EXPECT_EQ(fit->support.uv.size(), 39u);
+  EXPECT_NEAR(fit->support.xyz.back().x, .0625, 1e-9);
+  EXPECT_GT(cv::trace(cv::Mat(fit->camera.covariance))[0],
+            cv::trace(cv::Mat(clean->camera.covariance))[0]);
+  // Two incompatible intersections must not start iterative trimming
+  EXPECT_FALSE(solve({-2, -1, 0, 1, 2}, {-1, 1}, 8));
+  // A lone distant outlier cannot supply the required span
+  EXPECT_FALSE(solve({}, {4, 0}, 4));
+}
+
 TEST(WorldCamera, StationAcquiresShiftedUpperGridOnlyWithTopMargin)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
@@ -404,8 +454,8 @@ TEST(WorldCamera, StationAcquiresShiftedUpperGridOnlyWithTopMargin)
   cv::Mat gray(480, 640, CV_8U, cv::Scalar(72));
   auto solve = [&] { return StationUpperGrid(gray, s.stationK, s.stationD, board); };
   EXPECT_FALSE(solve());
-  // Five visible rows of squares with the bottom two behind the car
-  for (int y = 0; y < 5; ++y)
+  auto paintRow = [&](int y)
+  {
     for (int x = 0; x < 9; ++x)
     {
       if ((x + y) % 2)
@@ -418,6 +468,10 @@ TEST(WorldCamera, StationAcquiresShiftedUpperGridOnlyWithTopMargin)
       std::vector<cv::Point> cell(projected.begin(), projected.end());
       cv::fillConvexPoly(gray, cell, cv::Scalar(8));
     }
+  };
+  // Five visible rows of squares with the bottom two behind the car
+  for (int y = 0; y < 5; ++y)
+    paintRow(y);
   EXPECT_FALSE(Station(gray, s.stationK, s.stationD, board, s.stationFromBoard));
   auto fit = solve();
   ASSERT_TRUE(fit);
@@ -425,9 +479,21 @@ TEST(WorldCamera, StationAcquiresShiftedUpperGridOnlyWithTopMargin)
   EXPECT_GE(fit->support.uv.size(), 12u);
   EXPECT_LT(cv::norm(fit->camera.pose.translation() - (board.pose * moved.inv()).translation()),
             .02);
-  // Another black cell above row one invalidates the absolute row index
-  cv::rectangle(gray, {230, 27, 15, 14}, cv::Scalar(8), cv::FILLED);
+  // A dark cell above the first row invalidates the absolute row index
+  const cv::Rect margin(230, 27, 15, 14);
+  gray(margin).setTo(8);
   EXPECT_FALSE(solve());
+  gray(margin).setTo(72);
+
+  // Expose a fifth row of intersections without uncovering the sixth.
+  // The full-width search must still verify the absolute top margin.
+  paintRow(5);
+  auto five = StationUpperGrid(gray, s.stationK, s.stationD, board, true);
+  ASSERT_TRUE(five);
+  EXPECT_FALSE(five->full);
+  EXPECT_GT(five->support.uv.size(), 32u);
+  gray(margin).setTo(8);
+  EXPECT_FALSE(StationUpperGrid(gray, s.stationK, s.stationD, board, true));
 }
 
 TEST(WorldCamera, EmptyRejectionCanOnlyRequestIndependentPixels)

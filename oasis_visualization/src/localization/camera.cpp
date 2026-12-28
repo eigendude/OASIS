@@ -354,11 +354,48 @@ std::optional<StationFit> Station(const cv::Mat& gray,
     good.uv.push_back(grid.uv[i]);
     cells.emplace_back(ids[i] % 8, ids[i] / 8);
   }
-  // Require support across at least five columns and three rows
-  auto box = cv::boundingRect(cells);
-  if (cells.size() < 12 || box.width < 5 || box.height < 3)
+  // Require support across at least five columns and three rows,
+  // including after excluding a suspect intersection
+  const auto supported = [&]
+  {
+    const auto box = cv::boundingRect(cells);
+    return cells.size() >= 12 && box.width >= 5 && box.height >= 3;
+  };
+  if (!supported())
     return {};
   auto result = Fit({good}, k, distortion, r, t, STATION_LIMIT);
+  if (!result && boardConsensus)
+  {
+    // A homography can absorb a displaced corner on the boxcar roof
+    // that the rigid pose cannot. Isolate a single residual violation
+    // in the original distorted pixels, never peel away a cluster.
+    cv::solvePnPRefineLM(good.xyz, good.uv, k, distortion, r, t);
+    std::vector<cv::Point2d> projected;
+    cv::projectPoints(good.xyz, r, t, k, distortion, projected);
+    std::optional<size_t> rejected;
+    for (size_t i = 0; i < projected.size(); ++i)
+    {
+      const double error = cv::norm(projected[i] - good.uv[i]);
+      if (!std::isfinite(error))
+        return {};
+      if (error > STATION_LIMIT)
+      {
+        if (rejected)
+          return {};
+        rejected = i;
+      }
+    }
+    if (!rejected)
+      return {};
+    cells.erase(cells.begin() + *rejected);
+    if (!supported())
+      return {};
+    good.xyz.erase(good.xyz.begin() + *rejected);
+    good.uv.erase(good.uv.begin() + *rejected);
+    result = Fit({good}, k, distortion, r, t, STATION_LIMIT);
+    if (result)
+      result->covariance += Displacement(*result, Estimate{cv::Affine3d(r, t).inv()});
+  }
   if (!result)
     return {};
   // Reject an alternative planar solution over 5 cm or about 9 degrees
@@ -396,21 +433,23 @@ std::optional<StationFit> StationInnerGrid(const cv::Mat& gray,
   return fit;
 }
 
-std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
-                                           const cv::Matx33d& k,
-                                           const cv::Mat& distortion,
-                                           const Estimate& board)
+namespace
 {
-  if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
-    return {};
+std::optional<StationFit> UpperRows(const cv::Mat& gray,
+                                    const cv::Matx33d& k,
+                                    const cv::Mat& distortion,
+                                    const Estimate& board,
+                                    int rows,
+                                    bool boardConsensus)
+{
   // A full-width detection fixes the column indices, even when the
   // mount moved by more than a cell since the last complete detection.
   std::vector<cv::Point2f> corners;
-  if (!cv::findChessboardCornersSB(gray, {8, 4}, corners, cv::CALIB_CB_NORMALIZE_IMAGE))
+  if (!cv::findChessboardCornersSB(gray, {8, rows}, corners, cv::CALIB_CB_NORMALIZE_IMAGE))
     return {};
   if (corners[7].x < corners[0].x)
     std::reverse(corners.begin(), corners.end());
-  if (corners[24].y <= corners[0].y)
+  if (corners[corners.size() - 8].y <= corners[0].y)
     return {};
   auto local = StationCorners();
   local.resize(corners.size());
@@ -439,7 +478,24 @@ std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
   }
   // The upper grid only supplies a search seed. Apply the usual phase,
   // inlier and reprojection checks to this exposure before publishing.
-  return Station(gray, k, distortion, board, cv::Affine3d(r, t));
+  return Station(gray, k, distortion, board, cv::Affine3d(r, t), boardConsensus);
+}
+} // namespace
+
+std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
+                                           const cv::Matx33d& k,
+                                           const cv::Mat& distortion,
+                                           const Estimate& board,
+                                           bool boardConsensus)
+{
+  if (gray.type() != CV_8UC1 || gray.size() != cv::Size(640, 480))
+    return {};
+  // The detector can miss a four-row subpattern when a fifth row
+  // is visible but the sixth is behind the car
+  if (boardConsensus)
+    if (auto fit = UpperRows(gray, k, distortion, board, 5, true))
+      return fit;
+  return UpperRows(gray, k, distortion, board, 4, boardConsensus);
 }
 
 Estimate StationMount::Update(const StationFit& fit,
