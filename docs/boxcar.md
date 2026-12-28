@@ -212,10 +212,10 @@ The calibrated contact curve uses the geometric rail height plus
 `contact_residual`. Vehicle RPY follows the 160 mm axle chord in T0.
 
 Use 3.2 mm per plate and 9.6 mm from sleeper underside to rail top.
-J0 through J4 have 1, 3, 3, 1 and 0 plates of support. The tabletop is
-9.6 mm below the J1 mounting surface. S2 at J52 raises the following
-section a plate, S3 at J56 lowers it, and S4 at J68 raises it through
-J77. The one-plate J0 support joins the raised return at the seam.
+For the [Station bridge](coordinates.md#station-bridge-t0-20261228-bridge-1)
+J77 and J0 through J4 sit on one brick. J5 and J76 sit on one plate.
+S2 at J52 raises the following section a plate, S3 at J56 lowers it
+and S4 at J68 raises it through J76. The final curve is level.
 Depth cannot resolve the individual steps. Their heights come from
 the supplied construction details.
 

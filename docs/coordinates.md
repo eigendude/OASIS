@@ -25,13 +25,40 @@ from the current J0, a print, or a camera.
 | Frame | X mm | Y mm | Mount Z mm | Registered rail Z mm | Outgoing inclination |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | T0 | 0 | 0 | 0 | — | level |
-| J0 = J78 | 0 | 180 | 3.2 | 12.8 | +2.8624° |
+| J0 = J78 | 0 | 180 | 9.6 | 19.2 | 0° |
 | J1 | 128 | 180 | 9.6 | 19.2 | 0° |
-| J2 | 256 | 180 | 9.6 | 19.2 | −2.8624° |
-| J3 | 384 | 180 | 3.2 | 12.8 | −1.4321° |
-| J4 | 512 | 180 | 0 | 9.6 | 0° |
-| J5 | 640 | 180 | 0 | 9.6 | 0° |
+| J2 | 256 | 180 | 9.6 | 19.2 | 0° |
+| J3 | 384 | 180 | 9.6 | 19.2 | 0° |
+| J4 | 512 | 180 | 9.6 | 19.2 | −2.8624° |
+| J5 | 640 | 180 | 3.2 | 12.7940 | −1.4321° |
+| J6 | 768 | 180 | 0 | 9.6 | 0° |
 | J30 | 3840 | 180 | 0 | 9.6 | 0° |
+
+### Station bridge, T0-20261228-bridge-1
+
+Garrett supplied underside heights at J77, J0 through J4 (one brick)
+and J5 (one plate). J76 and J6 retain their previous heights. The
+closing seam aliases J0. J77 to J0 is a level curve. The level straight
+ends at J4. Mount inclination uses the rigid piece. Contact grade uses
+running rise per nominal chainage, including the intersection of the two
+rail planes. J76, J4 and J5 give +5.09296%, −5.00468% and −2.49532%.
+The Station supports are independent of the four girder structures.
+
+Regenerate with `python -m oasis_perception.train.bridge PARENT TRACK RAIL`,
+then `python -m oasis_perception.train.export_scene CONFIG STATE OUTPUT
+--reference PARENT_SCENE`. Use a separate output tree. CONFIG must contain
+TRACK as `track.npz`. RAIL becomes `oasis_control/train/rail.json`. Repin
+the registry and verify scene and actuator agreement in
+`oasis_control/test/test_station_grade.py`. The previous archive and
+generator inputs are in `~/Datasets/Train/Geometry/20261228T214724Z/`.
+Historical acquisition partitions must select their own survey digest.
+
+The parent XY, bank and registration uncertainty remain conditional.
+Disturbed contact residuals from J76 through J6 are zero by construction.
+The added covariance tests independent 0.8 mm support bedding and a
+shared 0.06 mm per changed plate, both one-sigma sensitivity assumptions.
+Reuse a single J0/J78 draw. Neither the checkerboard nor the visible
+rail ridges establish a bound on lateral shift, twist or deflection.
 
 The [room model](room.md) defines all surface mounts.
 The nominal checkerboard wall plane is X–Z with the face normal along +Y.

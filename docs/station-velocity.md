@@ -162,9 +162,10 @@ from tracker covariance and the assumed common acceleration scale.
 Unmeasured registration bias, cross-covariance, pickup and temperature
 cannot be removed by repeating an observation.
 
-The common powered profile evaluates grade and turn loading at both
-contacts on the registered path. The 160 mm chord belongs to the yellow
-vehicle. The effective powered damping cannot predict passive motion.
+The yellow bridge profile uses four equal nominal loads for grade and
+turn. Preserve the two-contact profile in its historical partition.
+The 160 mm chord determines tracking pitch.
+The effective powered damping cannot predict passive motion.
 The force controller uses the upcoming load and a bounded PI trim.
 Saturation freezes outward integration and the external slew limit
 freezes trim. A change in the loaded controller, gains, timing scheme or
