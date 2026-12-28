@@ -173,9 +173,16 @@ class StationService:
             self.state_time = time.monotonic()
 
     def electrical_ready(self) -> bool:
-        # Match the native reader's 215 ms source liveness budget
-        now: float = time.monotonic()
-        return 0 <= now - self.state_time < 0.215 and self.manager.direct_ready()
+        return self.electrical_issue() is None
+
+    def electrical_issue(self) -> str | None:
+        """Report the same evidence that decided the 215 ms liveness gate."""
+        age: float = time.monotonic() - self.state_time
+        if not 0 <= age < 0.215:
+            if not self.state_time:
+                return "No qualified conductor state publication"
+            return f"Qualified conductor state age {age * 1000:.3f} ms outside [0, 215)"
+        return self.manager.direct_issue()
 
     def views(self, *, late: bool = False) -> list[Row]:
         rows: list[Row] = []
@@ -304,7 +311,8 @@ class StationService:
         r = m.join.latest if m.join else None
         support: Row = (m.join.support if m.join else None) or {}
         feed = m.feeder_sample
-        electrical: bool = self.electrical_ready()
+        issue: str | None = self.electrical_issue()
+        electrical: bool = issue is None
         return {
             "operation_version": 1,
             "diagnostics": {
@@ -322,6 +330,7 @@ class StationService:
             ),
             "sources_ready": electrical
             and advancing(self.info.caught_up, time.time_ns()),
+            "electrical_issue": issue,
             "phase": "idle",
             "fused": self.fusion.snapshot(),
             "last_fusion_conflict": self.fusion.last_conflict,

@@ -157,6 +157,24 @@ def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
     return _preview(root, key, lookup(root, key), resident)
 
 
+def source_failure(state: Row) -> str:
+    """Explain a refused sample using only its own readiness evidence."""
+    if state.get("sources_ready") is True:
+        return ""
+    if state.get("electrical_ready") is False:
+        reason: str = (
+            state.get("electrical_issue") or "Electrical readiness unavailable"
+        )
+    elif state.get("electrical_ready") is True and state.get("sources_ready") is False:
+        reason = "CameraInfo progress unavailable or expired"
+    else:
+        reason = "Source readiness unknown"
+    return (
+        f" · {reason}, info_progress_ns={state.get('camera_info_progress_ns')}, "
+        f"adc_age_s={state.get('adc_age')}, feed_age_s={state.get('feed_age')}"
+    )
+
+
 def _preview(root: Path, key: str, digest: str, resident: bool) -> Row:
     preview: Row = {"action": "preview", "digest": digest}
     if key.startswith("drive-"):
@@ -186,6 +204,7 @@ def _preview(root: Path, key: str, digest: str, resident: bool) -> Row:
             f"digest_match={plan['digest'] == digest}, key={r['operation']}, "
             f"sources={s.get('sources_ready')}, observer={s['observer']}, "
             f"camera_age={s['camera_age']}, rear_m={s['view'].get('rear_m')}"
+            f"{source_failure(s)}"
         )
     if r.get("drive"):
         departure_view(s["view"], r["policy"])
@@ -995,7 +1014,9 @@ def main() -> None:
                         checked["view"]["ns"], time.time_ns(), route["policy"]
                     )
                 ):
-                    raise RuntimeError("Cruise preview unavailable")
+                    raise RuntimeError(
+                        "Cruise preview unavailable" + source_failure(checked)
+                    )
                 Operation(route)
                 preview_result.update(
                     stop_path=checked["stop_path"],
