@@ -251,3 +251,26 @@ def test_owner_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     finally:
         timer.close()
     assert len(gc.callbacks) == before
+
+
+def test_survey_wire_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import socket
+
+    from oasis_control.cli import station_electrical
+    from oasis_control.nodes.station_service import select_command
+    from oasis_control.nodes.station_service import survey_request
+
+    wire: Mock = Mock()
+    wire.recv.return_value = b"{}"
+    channel: Mock = Mock()
+    channel.__enter__ = Mock(return_value=wire)
+    channel.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(socket, "socket", Mock(return_value=channel))
+    station_electrical.send(tmp_path, {"action": "status", "pulse_preview": True})
+    request: Row = json.loads(wire.send.call_args.args[0])
+    assert request["sent"] > 0 and survey_request(request)
+    assert not survey_request(dict(request, action="renew"))
+    assert not survey_request(dict(request, pulse_preview=1))
+    assert select_command([request], False) == {}
+    assert select_command([request, {"action": "stop"}], True) == {"action": "stop"}

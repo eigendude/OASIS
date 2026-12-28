@@ -91,6 +91,15 @@ def select_command(requests: list[Row], busy: bool, session: int = 0) -> Row:
     return {}
 
 
+def survey_request(q: Row) -> bool:
+    """Recognize the passive query including the transport's send epoch."""
+    return (
+        q.get("action") == "status"
+        and q.get("pulse_preview") is True
+        and q.keys() <= {"action", "pulse_preview", "sent"}
+    )
+
+
 class StationService:
     def __init__(
         self, station: StationInput, manager: StationManager, root: Path
@@ -467,12 +476,7 @@ class StationService:
             # Status packets never enter select_command. A passive
             # acquisition request can opt into the bounded history only.
             collecting: bool = (
-                not msg
-                and not e.trace
-                and any(
-                    q == {"action": "status", "pulse_preview": True}
-                    for q, _ in requests
-                )
+                not msg and not e.trace and any(survey_request(q) for q, _ in requests)
             )
             pulse_preview: bool = collecting or key.startswith("drive-j1-")
             direct: bool = (
