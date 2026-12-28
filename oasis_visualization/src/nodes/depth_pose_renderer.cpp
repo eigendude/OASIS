@@ -715,6 +715,51 @@ private:
     return closest;
   }
 
+  // A successful body result can still lack the detailed face crop. Bridge
+  // brief losses only for a single, nearby head. Never feed a carried face
+  // back into history or alter the published measurements.
+  std::shared_ptr<const Overlay> DisplayPose(const std_msgs::msg::Header& header) const
+  {
+    auto current = Closest(m_overlays, header, m_maxAge, m_satellite ? 0ms : MAX_COLOR_LEAD);
+    if (!m_satellite || !current || current->people.size() != 1)
+      return current;
+    const auto& person = current->people.front();
+    if (!person.face.empty() || person.body.size() != 33)
+      return current;
+    const auto stamp = CaptureTime(header.stamp);
+    for (const auto& old : m_overlays)
+    {
+      const auto age = stamp - CaptureTime(old->header.stamp);
+      if (age < 0ms || age > std::min(m_maxAge, 200ms))
+        continue;
+      if (old->header.frame_id != header.frame_id || old->people.size() != 1)
+        break;
+      const auto& prior = old->people.front();
+      if (prior.body.size() != 33)
+        break;
+      const auto delta = person.body.front() - prior.body.front();
+      // Gate by displacement of the nose and both shoulders on the 720p grid.
+      for (const int i : {0, 11, 12})
+      {
+        const auto d = person.body[i] - prior.body[i];
+        if (!(std::hypot(d.x * 1280, d.y * 720) <= 36))
+          return current;
+      }
+      if (prior.face.size() != 478)
+        continue;
+      auto display = std::make_shared<Overlay>(*current);
+      auto& face = display->people.front().face;
+      face = prior.face;
+      for (auto& point : face)
+      {
+        point.x += delta.x;
+        point.y += delta.y;
+      }
+      return display;
+    }
+    return current;
+  }
+
   Query::Response::SharedPtr SampleScene(const std_msgs::msg::Header& header,
                                          bool* timedOut = nullptr)
   {
@@ -974,7 +1019,7 @@ private:
           mappedTags.swap(m_pendingTags);
         }
         desks = m_deskPoses;
-        overlay = Closest(m_overlays, image->header, m_maxAge);
+        overlay = DisplayPose(image->header);
         // Falcon can verify a projection with a late observation, but
         // never use a future detection or skip over an explicit miss.
         if (m_laptop || m_station)

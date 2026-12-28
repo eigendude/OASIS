@@ -259,7 +259,11 @@ def assert_mac_camera(
         p.name: p.value.integer_value for p in renderer.parameters
     }
     assert timing["presentation_delay_ms"] == 100
-    assert timing["max_pose_age_ms"] == 300
+    assert timing["max_pose_age_ms"] == (400 if camera == "satellite" else 300)
+    assert any(
+        p.name == "confirm_new_pose" and p.value.bool_value == (camera == "satellite")
+        for p in renderer.parameters
+    )
     assert any(
         p.name == f"{output}.enable_pub_plugins"
         and "image_transport/h265" in p.value.string_array_value

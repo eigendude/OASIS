@@ -64,6 +64,15 @@ corners. Satellite's own camera pose registers the surveyed rails and
 available train scene to the image. A missing pose must never fall back
 to Desk's camera history.
 
+Satellite keeps 16 cone maps at 10 Hz to cover transport and rendering
+delay. Each map must still precede or match the exposure by less than
+500 ms. For display, confirm a new skeleton on two detections and let the
+latest measured pose expire after 400 ms. When the body is detected but
+the face crop disappears, a single nearby subject can use the last face
+for up to 200 ms, translated by nose displacement. A change of more than
+36 px at the nose or either shoulder disables this fallback. The renderer
+never publishes a carried pose as a measurement.
+
 On the MacBook Demo HUD, Down selects the original HD packets from the
 relay. Right and Satellite's fullscreen Kodi view both select
 `/oasis/satellite/hd/annotated/h265`. Up shows the Hallway HUD and Falcon
