@@ -49,28 +49,10 @@ bool StationPhase(const cv::Mat& gray, cv::Point c, size_t i)
   return std::min(b, e) - std::max(a, d) >= 7;
 }
 
-// A single detector intersection can jump between subpixel solutions.
+// A detector intersection can jump between subpixel solutions.
 // Start refinement at the reported pixel, never at the model prediction.
-bool RefineStationCorner(const cv::Mat& bgr,
-                         const std::vector<cv::Point2d>& predicted,
-                         std::vector<cv::Point2d>& pixels)
+bool RefineStationCorner(const cv::Mat& gray, size_t index, std::vector<cv::Point2d>& pixels)
 {
-  if (bgr.type() != CV_8UC3 || bgr.size() != cv::Size(640, 480))
-    return false;
-  size_t index = pixels.size();
-  for (size_t i = 0; i < pixels.size(); ++i)
-  {
-    if (cv::norm(pixels[i] - predicted[i]) <= STATION_LIMIT)
-      continue;
-    if (index != pixels.size())
-      return false;
-    index = i;
-  }
-  if (index == pixels.size())
-    return false;
-
-  cv::Mat gray;
-  cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
   std::vector<cv::Point2f> corner{cv::Point2f(pixels[index])};
   // Same six-pixel neighborhood and convergence as the partial grid
   cv::cornerSubPix(gray, corner, {6, 6}, {-1, -1},
@@ -259,18 +241,41 @@ std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
   const auto camera = cv::Affine3d(r, t) * board.pose.inv();
   auto result = Fit({grid}, k, distortion, camera.rvec(), camera.translation(), STATION_LIMIT);
   const bool full = result.has_value();
-  if (!result && !bgr.empty())
+  if (!result && bgr.type() == CV_8UC3 && bgr.size() == cv::Size(640, 480))
   {
-    std::vector<cv::Point2d> predicted;
-    cv::projectPoints(local, r, t, k, distortion, predicted);
-    if (RefineStationCorner(bgr, predicted, grid.uv))
+    cv::Mat gray;
+    cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+    // Recheck the worst corner first. Its correction can reveal a second
+    // outlier just inside the original gate. Keep at least 46 unmodified
+    // detections and never move the same observation twice.
+    size_t previous = grid.uv.size();
+    for (int attempt = 0; attempt < 2 && !result; ++attempt)
     {
-      result = Fit({grid}, k, distortion, camera.rvec(), camera.translation(), STATION_LIMIT);
-      // Retain disagreement with the original solution as a shared
-      // allowance. The two fits use the same exposure and landmark.
-      if (result)
-        result->covariance += Displacement(*result, Estimate{camera.inv()});
+      std::vector<cv::Point2d> predicted;
+      cv::projectPoints(local, r, t, k, distortion, predicted);
+      size_t index = grid.uv.size();
+      double worst = STATION_LIMIT;
+      for (size_t i = 0; i < grid.uv.size(); ++i)
+      {
+        const double error = cv::norm(grid.uv[i] - predicted[i]);
+        if (error > worst)
+        {
+          worst = error;
+          index = i;
+        }
+      }
+      if (index == grid.uv.size() || index == previous ||
+          !RefineStationCorner(gray, index, grid.uv))
+        return {};
+      previous = index;
+      cv::solvePnPRefineLM(local, grid.uv, k, distortion, r, t);
+      const auto refined = cv::Affine3d(r, t) * board.pose.inv();
+      result = Fit({grid}, k, distortion, refined.rvec(), refined.translation(), STATION_LIMIT);
     }
+    // Retain disagreement with the original solution as a shared
+    // allowance. The two fits use the same exposure and landmark.
+    if (result)
+      result->covariance += Displacement(*result, Estimate{camera.inv()});
   }
   // Only the printed face is visible
   if (!result || (board.pose.inv() * result->pose).translation()[2] <= 0)

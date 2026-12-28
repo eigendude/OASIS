@@ -86,8 +86,8 @@ private:
 
 // Full 8 by 6 detection, row-major in either OpenCV orientation. The
 // surveyed board supplies T0 coordinates, never a camera position prior.
-// Optional matching raw BGR pixels permit remeasuring one rejected
-// corner. Recovered support is always partial for mount selection.
+// Optional matching raw BGR pixels permit remeasuring up to two rejected
+// corners. Recovered support is always partial for mount selection.
 std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
                                       const cv::Matx33d& k,
                                       const cv::Mat& distortion,
