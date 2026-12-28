@@ -494,6 +494,15 @@ TEST(Optical, StationRecoveryRequiresStripeAndDoorDetail)
     EXPECT_EQ(measure(tilted).count, 0);
   }
 
+  // Crop ten columns from the left and translate the principal
+  // point by the same 220 pixels. Keep the original physical pose.
+  lens.k(0, 2) -= 220;
+  const auto cropped = measure(render(1., true, 16, -12).colRange(220, 640));
+  ASSERT_EQ(cropped.count, 1);
+  EXPECT_NEAR(cropped.peaks[0].s, s, 1e-9);
+  EXPECT_DOUBLE_EQ(cropped.peaks[0].support, 42. / 52.);
+  EXPECT_DOUBLE_EQ(cropped.peaks[0].shared, .008);
+  lens.k(0, 2) += 220;
   lens.k(1, 1) = 2000.;
 
   // A stripe alone, an occluded side or a blank exposure cannot recover
@@ -539,6 +548,14 @@ TEST(Optical, OccludedStripeKeepsItsAppearanceButCannotLocateTheAxleAlone)
   ASSERT_GE(clear.count, 1);
   EXPECT_GE(clear.peaks[0].support, FULL_PANEL);
   EXPECT_EQ(clear.peaks[0].shared, 0.);
+  // A stripe can clear the identity threshold with both ends hidden.
+  // Preserve its unknown longitudinal offset across that threshold.
+  const auto bounded = observe(64);
+  ASSERT_GE(bounded.count, 1);
+  const auto& stripe = bounded.peaks[0];
+  EXPECT_GE(stripe.support, FULL_PANEL);
+  EXPECT_LT(stripe.support, 1.);
+  EXPECT_NEAR(stripe.shared, .160 * (1. - stripe.support) / std::sqrt(12.), 1e-12);
   // A glimpse through either side of a post cannot widen the middle
   const auto gaps = observe(40, true);
   ASSERT_GE(gaps.count, 1);

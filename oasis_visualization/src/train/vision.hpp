@@ -70,7 +70,7 @@ private:
   // Each pair holds chainage in metres and vertical alignment in pixels.
   using Alignments = std::vector<std::pair<double, int>>;
   Peak Station(double s, const cv::Mat& image, Alignments& shaded, Alignments& tilted) const;
-  // Check one common stripe slope across a nearly complete side
+  // Check one common stripe slope across visible full-height columns
   Peak TiltedSide(double s, int offset, const cv::Mat& image) const;
   void RecoverStation(const cv::Mat& image,
                       const Alignments& shaded,
