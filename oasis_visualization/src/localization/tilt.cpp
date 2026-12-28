@@ -23,6 +23,8 @@ Vector Derivative(const cv::Matx33d& rotation)
   return {0., 0., 0., -y / length, x / length, 0.};
 }
 
+} // namespace
+
 std::optional<Tilt> Inclination(const cv::Vec3d& a, const cv::Matx33d& cov)
 {
   const double g = cv::norm(a), horizontal = std::hypot(a[0], a[1]);
@@ -37,7 +39,6 @@ std::optional<Tilt> Inclination(const cv::Vec3d& a, const cv::Matx33d& cov)
       cv::Vec3d(a[0] * a[2] / horizontal, a[1] * a[2] / horizontal, -horizontal) / (g * g);
   return Tilt{std::atan2(-a[2], horizontal), j.dot(cov * j)};
 }
-} // namespace
 
 std::optional<Tilt> CameraTilt(const Estimate& camera)
 {

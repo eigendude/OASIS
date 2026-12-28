@@ -70,6 +70,15 @@ void OrbitPlayback::SetHudOpen(bool open)
   m_resume = Time::min();
 }
 
+void OrbitPlayback::Live(Time now)
+{
+  const bool open = m_open;
+  *this = {};
+  m_open = open;
+  // Use the same live pause as the end of a turn
+  m_resume = now + 3s;
+}
+
 void OrbitPlayback::Start(Time now)
 {
   m_manual = true;

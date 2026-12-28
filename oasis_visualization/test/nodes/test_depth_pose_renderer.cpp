@@ -18,6 +18,7 @@
 
 #include <ament_index_cpp/has_resource.hpp>
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <gtest/gtest.h>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
@@ -29,6 +30,7 @@
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 
 namespace
 {
@@ -73,8 +75,8 @@ protected:
       options.append_parameter_override("presentation_delay_ms", 0);
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
                          "/oasis/hallway/optical_pose:=optical_pose", "-r",
-                         "/oasis/falcon/pose:=falcon_pose", "-r", "/oasis/world/desks:=desks", "-r",
-                         "/oasis/scene_at:=scene_at"});
+                         "/oasis/hallway/imu:=imu", "-r", "/oasis/falcon/pose:=falcon_pose", "-r",
+                         "/oasis/world/desks:=desks", "-r", "/oasis/scene_at:=scene_at"});
     }
     else if (Station())
     {
@@ -247,6 +249,104 @@ class HallwayRendererTest : public ImageAnnotatorTest
 {
   bool Hallway() const override { return true; }
 };
+
+TEST_F(HallwayRendererTest, RendersTheFirstHandMoveAndHoldsThroughBlankFrames)
+{
+  using namespace OASIS::TRAIN;
+  using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
+  using Imu = sensor_msgs::msg::Imu;
+  using View = geometry_msgs::msg::PoseStamped;
+  const Scene scene(SurveyPath());
+  const auto qos = rclcpp::SensorDataQoS();
+  const auto imu = m_camera->create_publisher<Imu>("imu", qos);
+  const auto tags = m_camera->create_publisher<Tags>("apriltags", qos);
+  View::ConstSharedPtr eye;
+  auto views = m_camera->create_subscription<View>("image_annotator/view/pose", qos,
+                                                   [&](View::ConstSharedPtr msg) { eye = msg; });
+  Connect();
+  ASSERT_TRUE(SpinUntil(
+      [&]
+      {
+        return imu->get_intra_process_subscription_count() == 1 &&
+               tags->get_intra_process_subscription_count() == 1 &&
+               views->get_publisher_count() == 1;
+      }));
+  const auto header = [](int ms)
+  {
+    std_msgs::msg::Header h;
+    h.frame_id = "kinect2_rgb_optical_frame";
+    h.stamp = rclcpp::Time(int64_t(ms) * 1000000);
+    return h;
+  };
+  auto force = [&](int ms, double x)
+  {
+    Imu m;
+    m.header = header(ms);
+    m.linear_acceleration.x = x;
+    m.linear_acceleration.y = -9.8;
+    m.linear_acceleration_covariance[0] = m.linear_acceleration_covariance[4] =
+        m.linear_acceleration_covariance[8] = 1.;
+    imu->publish(m);
+    m_executor.spin_all(1s);
+  };
+  auto render = [&](int ms, const cv::Affine3d* detected, const cv::Affine3d* expected)
+  {
+    SCOPED_TRACE(ms);
+    Tags msg;
+    msg.header = header(ms);
+    if (detected)
+    {
+      auto& d = msg.detections.emplace_back();
+      d.family = "tag36h11";
+      d.id = 5;
+      const auto slot = scene.Find(d.family, d.id).value();
+      for (size_t i = 0; i < 4; ++i)
+      {
+        const auto p =
+            scene.hallwayK * (*detected * cv::Vec3d(scene.hallwayTags.ptr<double>(4 * slot + i)));
+        d.corners[i].x = p[0] / p[2] + .5;
+        d.corners[i].y = p[1] / p[2] + .5;
+      }
+    }
+    tags->publish(msg);
+    m_executor.spin_all(1s);
+    auto frame = MakeFrame(0);
+    frame->header = msg.header;
+    frame->width = 1920;
+    frame->height = 1080;
+    frame->step = 5760;
+    frame->data.assign(frame->height * frame->step, 0);
+    eye.reset();
+    m_rendered.reset();
+    m_images->publish(std::move(frame));
+    ASSERT_TRUE(SpinUntil([&] { return m_rendered && (!expected || eye); }));
+    ASSERT_EQ(m_rendered->header, msg.header);
+    const auto ink = std::count_if(m_rendered->data.begin(), m_rendered->data.end(),
+                                   [](auto x) { return x != 0; });
+    if (!expected)
+    {
+      EXPECT_FALSE(eye);
+      EXPECT_EQ(ink, 0);
+      return;
+    }
+    EXPECT_GT(ink, 12000);
+    ASSERT_EQ(eye->header.stamp, msg.header.stamp);
+    const auto pose = OASIS::LOCALIZATION::ReadPose(eye->pose);
+    ASSERT_TRUE(pose);
+    EXPECT_LT(cv::norm(pose->inv().matrix - expected->matrix), 1e-4);
+  };
+  force(100, 0.);
+  force(200, 0.);
+  render(210, &scene.hallway, &scene.hallway);
+  const auto moved = cv::Affine3d(cv::Vec3d(0, .02, 0), cv::Vec3d()) * scene.hallway;
+  render(277, &moved, &moved);
+  for (int ms = 300; ms <= 1300; ms += 100)
+    force(ms, 0.);
+  render(1310, nullptr, &moved);
+  force(1400, .8);
+  render(1410, nullptr, nullptr);
+  render(1477, &scene.hallway, &scene.hallway);
+}
 
 TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheCar)
 {
