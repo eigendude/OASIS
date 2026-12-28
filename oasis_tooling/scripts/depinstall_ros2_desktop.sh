@@ -148,6 +148,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     freetype \
     graphviz \
     libyaml \
+    nlohmann-json \
     openssl \
     orocos-kdl \
     pcre \
@@ -155,7 +156,8 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     pyqt \
     qtbase \
     spdlog \
-    tinyxml2
+    tinyxml2 \
+    yaml-cpp
 
   # Let workspace Python load the bindings built against Homebrew's Qt
   venv_site_packages="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
@@ -233,6 +235,9 @@ git -C "${IMAGE_COMMON_SOURCE_DIRECTORY}" apply \
   "${CONFIG_DIRECTORY}/image_common/0001-PR-480-Allow-camera-supplied-JPEG-frames.patch"
 
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  git -C "${IMAGE_COMMON_SOURCE_DIRECTORY}" apply \
+    "${CONFIG_DIRECTORY}/image_common/0002-Use-std-equal-on-macOS.patch"
+
   patch -p1 --directory="${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" \
     < "${CONFIG_DIRECTORY}/fastdds/0001-Use-bundled-Boost-headers-for-all-macOS-targets.patch"
   git -C "${ROS2_SOURCE_DIRECTORY}/eProsima/Fast-DDS" apply \

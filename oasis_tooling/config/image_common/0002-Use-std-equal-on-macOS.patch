@@ -1,0 +1,20 @@
+Subject: [PATCH] Compare camera URL prefixes with std::equal on macOS
+
+Xcode 14.1 lacks std::ranges::equal. The preceding size check guarantees
+that the URL contains at least as many bytes as the prefix.
+
+diff --git a/camera_info_manager/src/camera_info_manager.cpp b/camera_info_manager/src/camera_info_manager.cpp
+index 53ca69f..abeee05 100644
+--- a/camera_info_manager/src/camera_info_manager.cpp
++++ b/camera_info_manager/src/camera_info_manager.cpp
+@@ -403,7 +403,5 @@ CameraInfoManager::url_type_t CameraInfoManager::parseURL(const std::string & ur
+       }
+-      return std::ranges::equal(
+-        s.substr(0, prefix.size()), prefix,
+-        [](unsigned char a, unsigned char b) {
+-          return std::tolower(a) == std::tolower(b);
+-        });
++      return std::equal(prefix.begin(), prefix.end(), s.begin(),
++                        [](unsigned char a, unsigned char b)
++                        { return std::tolower(a) == std::tolower(b); });
+     };

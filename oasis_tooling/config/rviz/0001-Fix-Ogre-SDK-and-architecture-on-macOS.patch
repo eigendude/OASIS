@@ -18,16 +18,34 @@ Replace Ogre's shell pipeline inside execute_process with xcrun. CMake
 does not interpret the pipe, so xcodebuild receives the head arguments
 and its usage output becomes the SDK path.
 
+Keep -Wno-format-truncation out of Clang builds. Apple Clang 14 warns
+about this option during CMake's visibility checks, leaving OgreMain
+without public exports. Refresh the cached checks on reconfiguration.
+
 diff --git a/rviz_ogre_vendor/CMakeLists.txt b/rviz_ogre_vendor/CMakeLists.txt
-index 2fa32541..4512b141 100644
+index b7e87321..ea02ca43 100644
 --- a/rviz_ogre_vendor/CMakeLists.txt
 +++ b/rviz_ogre_vendor/CMakeLists.txt
-@@ -34,13 +34,37 @@ else()
+@@ -20,11 +20,11 @@ else()
+   set(OGRE_CXX_FLAGS "-Wno-range-loop-construct ${OGRE_CXX_FLAGS}")
+   set(OGRE_CXX_FLAGS "-Wno-undef ${OGRE_CXX_FLAGS}")
+   set(OGRE_CXX_FLAGS "-Wno-misleading-indentation ${OGRE_CXX_FLAGS}")
+-  set(OGRE_CXX_FLAGS "-Wno-format-truncation ${OGRE_CXX_FLAGS}")
+
+   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+     set(OGRE_CXX_FLAGS "-Wno-implicit-const-int-float-conversion ${OGRE_CXX_FLAGS}")
+   else()
++    set(OGRE_CXX_FLAGS "-Wno-format-truncation ${OGRE_CXX_FLAGS}")
+     set(OGRE_CXX_FLAGS "-Wno-maybe-uninitialized ${OGRE_CXX_FLAGS}")
+     set(OGRE_CXX_FLAGS "-Wno-format-overflow ${OGRE_CXX_FLAGS}")
+     set(OGRE_CXX_FLAGS "-Wno-dangling-pointer ${OGRE_CXX_FLAGS}")
+@@ -34,13 +34,38 @@ else()
  endif()
  
  set(OGRE_CMAKE_ARGS)
 -if(NOT WIN32)
 +if(APPLE)
++  list(APPEND OGRE_CMAKE_ARGS -UCOMPILER_HAS_HIDDEN*)
 +  list(APPEND OGRE_CMAKE_ARGS -DCMAKE_SKIP_INSTALL_RPATH:BOOL=OFF)
 +elseif(NOT WIN32)
    list(APPEND OGRE_CMAKE_ARGS -DCMAKE_SKIP_INSTALL_RPATH:BOOL=ON)
@@ -62,7 +80,7 @@ index 2fa32541..4512b141 100644
  endif()
  
  ament_vendor(ogre_vendor
-@@ -75,6 +99,10 @@ ament_vendor(ogre_vendor
+@@ -75,6 +100,10 @@ ament_vendor(ogre_vendor
    PATCHES patches
  )
  
