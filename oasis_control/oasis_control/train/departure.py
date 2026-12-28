@@ -205,14 +205,26 @@ class Waiting(ValueError):
     """Transient absence of support within the original decision budget."""
 
 
-def current(state: Row, now: int) -> list[Row]:
+def current(state: Row, now: int, *, at_origin: bool = False) -> list[Row]:
     direct: Row = state.get("direct", {})
     if direct.get("fault"):
         if direct["fault"] == "Need one live exact optical publisher":
             raise Waiting(direct["fault"])
         raise ValueError(direct["fault"])
-    if not supported(state.get("fused", {}), now):
+    f: Row = state.get("fused", {})
+    if not supported(f, now):
         raise Waiting("No fresh matched fused estimate")
+    # A gap between color exposures must not mask a failed rest check
+    if at_origin:
+        if f["covariance"][0] > AGREEMENT**2:
+            raise ValueError(
+                f"Fused position σ {1000 * sqrt(f['covariance'][0]):.1f} mm "
+                f"exceeds {1000 * AGREEMENT:g} mm"
+            )
+        if abs(f["velocity_mps"]) > 0.06:
+            raise ValueError(
+                f"Fused speed {abs(f['velocity_mps']):.3f} m/s exceeds rest limit"
+            )
     views: list[Row] = [
         v for v in direct.get("views", []) if 0 <= now - v["ns"] <= FRESH
     ]
@@ -244,7 +256,7 @@ def origin(
     *,
     attended: bool = False,
 ) -> Row:
-    views: list[Row] = current(state, now)
+    views: list[Row] = current(state, now, at_origin=True)
     rest: list[Row] = [v for v in views if v.get("still") and v["first_ns"] >= since]
     # A fixed drive needs one continuous, stationary reference for
     # relative travel. Trials also need independent absolute registration.
@@ -268,8 +280,6 @@ def origin(
             for v in views
         )
         or abs(remainder(f["position_m"] - x, CIRCUIT)) > AGREEMENT
-        or abs(f["velocity_mps"]) > 0.06
-        or f["covariance"][0] > AGREEMENT**2
         or (
             expected_mm is not None
             and abs(remainder(expected_mm / 1000 - x, CIRCUIT)) > AGREEMENT

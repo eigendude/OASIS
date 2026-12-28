@@ -425,3 +425,63 @@ def test_display(route: Row) -> None:
         "30 mm on Desk",
     ):
         assert field in text
+
+
+def test_uncertain_origin_between_desk_exposures(route: Row) -> None:
+    op: Operation = Operation(route)
+    d: departure.Direct = departure.Direct()
+    d.single = True
+    d.until = 10 * NS
+    for i in range(41):
+        t: int = NS + 100 * i * MS
+        d.receive(exposure(t, 16, 1.356), t, i, b"exact")
+        data: Row = state(d, t, 1.322, -0.047)
+        data["fused"]["covariance"][0] = 0.055**2
+        if i % 2:
+            data["direct"]["views"] = []
+        result: Row = step(
+            op,
+            [frame(t)],
+            t,
+            zero_ns=t,
+            confirmed_ns=NS,
+            tap_v=[0, 0],
+            volts=0,
+            duty=0,
+            **data,
+        )
+        assert not result.get("requested")
+    assert "position σ 55.0 mm exceeds 45 mm" in result["withdraw"]
+    assert op.index == 0 and op.terminal
+    data["fused"]["covariance"][0] = departure.AGREEMENT**2
+    assert departure.origin(data, t, attended=True)["joint"] == 10
+    data["fused"]["velocity_mps"] = -0.061
+    with pytest.raises(ValueError, match="speed"):
+        departure.origin(data, t, attended=True)
+
+
+@pytest.mark.parametrize("phase", ["withdrawal", "idle"])
+@pytest.mark.parametrize("timer", [118, 0, None])
+def test_stop_display(route: Row, phase: str, timer: int | None) -> None:
+    preview: Row = dict(route["drive"], route=route["route"], requested_voltage_v=5.5)
+    live: Row = {
+        "phase": phase,
+        "leg": "hold",
+        "index": 14,
+        "pwm": 0,
+        "programmed": timer,
+        "zero_ns": 2 * NS if phase == "idle" else 0,
+        "confirmed_ns": NS,
+        "observed_pwm": 118,
+        "waiting": "Awaiting firmware confirmation at PWM 63",
+        "motion": [NS, 28],
+    }
+    for line in (drive_status(live, preview), drive_status(live)):
+        assert "timer PWM 118" not in line or timer == 118
+        assert "confirmed PWM" not in line and "300 ms" not in line
+        assert "step " not in line and "Awaiting firmware" not in line
+        assert "forward" not in line and "movement confirmed" not in line
+        assert "PWM None" not in line
+    assert (
+        f"timer PWM {timer}" if timer is not None else "timer unavailable"
+    ) in drive_status(live, preview)
