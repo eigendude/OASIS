@@ -20,6 +20,7 @@ import pytest
 from std_msgs.msg import UInt32MultiArray
 
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
+from oasis_control.nodes.station_service import StationService
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
 from oasis_msgs.msg import AnalogReadings as AnalogReadingsMsg
 
@@ -76,3 +77,45 @@ def test_passive_conductor(monkeypatch: pytest.MonkeyPatch) -> None:
     ConductorManagerNode._update_input_state(conductor)
     assert len(batches) == 1
     assert manager.motor_duty_cycle == 0
+
+
+def test_electrical_source_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report the first failed source without reading its graph count twice."""
+    manager, _ = _make_initialized_station_manager()
+    manager.enable_snapshots()
+    service: StationService = StationService.__new__(StationService)
+    service.manager = manager
+    subs: list[Any] = [MagicMock() for _ in range(6)]
+    (
+        manager._analog_readings_sub,
+        manager._snapshot_sub,
+        manager._power_meter_0_sub,
+        manager._power_meter_1_sub,
+    ) = subs[:4]
+    manager._raw_subs = tuple(subs[4:])
+    for i, sub in enumerate(subs):
+        sub.topic_name = f"/test/{i}"
+        sub.get_publisher_count.return_value = 1
+    clock: MagicMock = MagicMock()
+    monkeypatch.setattr("oasis_control.nodes.station_service.time", clock)
+    service.state_time = 0.0
+    clock.monotonic.return_value = 12.0
+    assert service.electrical_issue() == "No qualified conductor state publication"
+    service.state_time = 1.0
+    for now in [0.999, 1.215001]:
+        clock.monotonic.return_value = now
+        assert not service.electrical_ready()
+        assert "conductor state age" in str(service.electrical_issue())
+    assert all(not sub.get_publisher_count.called for sub in subs)
+    clock.monotonic.return_value = 1.214999
+    assert service.electrical_ready()
+    for i, sub in enumerate(subs):
+        for count in [0, 2]:
+            sub.get_publisher_count.reset_mock()
+            sub.get_publisher_count.side_effect = [count, 1]
+            assert service.electrical_issue() == (
+                f"/test/{i} has {count} publishers, need exactly one"
+            )
+            sub.get_publisher_count.assert_called_once_with()
+            sub.get_publisher_count.side_effect = None
+    assert service.electrical_ready()

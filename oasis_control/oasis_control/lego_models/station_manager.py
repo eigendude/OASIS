@@ -815,16 +815,21 @@ class StationManager:
 
     def direct_ready(self) -> bool:
         """Only the six original electrical subscriptions can grant authority."""
-        return all(
-            sub.get_publisher_count() == 1
-            for sub in (
-                self._analog_readings_sub,
-                self._snapshot_sub,
-                self._power_meter_0_sub,
-                self._power_meter_1_sub,
-                *self._raw_subs,
-            )
-        )
+        return self.direct_issue() is None
+
+    def direct_issue(self) -> str | None:
+        """Retain the first failed count without querying the graph again."""
+        for sub in (
+            self._analog_readings_sub,
+            self._snapshot_sub,
+            self._power_meter_0_sub,
+            self._power_meter_1_sub,
+            *self._raw_subs,
+        ):
+            count: int = sub.get_publisher_count()
+            if count != 1:
+                return f"{sub.topic_name} has {count} publishers, need exactly one"
+        return None
 
     def sources_ready(self, now: float) -> bool:
         """Recording also needs both derived publications."""

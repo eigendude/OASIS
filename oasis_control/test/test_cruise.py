@@ -1428,3 +1428,64 @@ def test_blocked_pulse_keeps_survey(
     assert result["feasibility"]["exposure_ns"] == state["view"]["ns"]
     assert result["observation_source"] == "passive survey"
     assert [c.args[1]["action"] for c in send.call_args_list] == ["status", "preview"]
+
+
+@pytest.mark.parametrize(
+    "electrical,issue,reason",
+    [
+        (True, None, "CameraInfo progress"),
+        (False, "Qualified conductor state age 222 ms", "state age 222"),
+        (False, "/test has 2 publishers", "/test has 2 publishers"),
+        (False, None, "Electrical readiness unavailable"),
+        (None, None, "Source readiness unknown"),
+    ],
+)
+def test_refused_pulse_sources(
+    installation: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    electrical: bool | None,
+    issue: str | None,
+    reason: str,
+) -> None:
+    monkeypatch.setenv("OASIS_STATION_DIR", str(installation))
+    (installation / "cruise.json").unlink()
+    key: str = "drive-j1-reverse-59-150-trial"
+    request: Row = cruise.itinerary(installation, key)
+    stamp: int = time.time_ns()
+    state: Row = {
+        "operation_version": 1,
+        "generation": 1,
+        "sources_ready": False,
+        "electrical_ready": electrical,
+        "electrical_issue": issue,
+        "resident_available": True,
+        "stop_path": {"session": 0},
+        "observer": True,
+        "camera_progress_ns": stamp,
+        "camera_info_progress_ns": 0,
+        "camera_age": 0.178215581,
+        "adc_age": 0.04,
+        "feed_age": 0.03,
+        "view": frame(stamp, -21.46),
+        "plan": dict(preview(request, EQUIPMENT), digest=cruise.digest(request)),
+    }
+    send: Mock = Mock(return_value=state)
+    monkeypatch.setattr(train, "send", send)
+    monkeypatch.setattr(train, "idle", Mock())
+    with pytest.raises(RuntimeError, match=reason) as refusal:
+        train.prepare(installation, key, resident=True)
+    send.assert_called_once()
+    assert "adc_age_s=0.04" in str(refusal.value)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        "train preview-drive --reverse --pwm 59 --pulse-ms 150 --commissioning".split(),
+    )
+    train.main()
+    out: Row = json.loads(capsys.readouterr().out)
+    assert not out["ready"] and reason in out["blocked"]
+    assert all(
+        c.args[1]["action"] in ("status", "preview") for c in send.call_args_list
+    )
+    assert train.source_failure({"sources_ready": True}) == ""
