@@ -33,6 +33,56 @@ std::vector<cv::Point3d> StationCorners()
 // Maximum corner residual in raw pixels after joint refinement
 constexpr double STATION_LIMIT = 2.;
 
+// Verify both diagonals against the known phase, sampling away
+// from the edge. The dim Station view has ~20 levels of contrast.
+bool StationPhase(const cv::Mat& gray, cv::Point c, size_t i)
+{
+  if (!cv::Rect(6, 6, 628, 468).contains(c))
+    return false;
+  auto at = [&](int x, int y) { return int(gray.at<uint8_t>(c.y + y, c.x + x)); };
+  int a = at(-5, -5), b = at(5, -5), d = at(5, 5), e = at(-5, 5);
+  if ((i % 8 + i / 8) % 2)
+  {
+    std::swap(a, b);
+    std::swap(d, e);
+  }
+  return std::min(b, e) - std::max(a, d) >= 7;
+}
+
+// A single detector intersection can jump between subpixel solutions.
+// Start refinement at the reported pixel, never at the model prediction.
+bool RefineStationCorner(const cv::Mat& bgr,
+                         const std::vector<cv::Point2d>& predicted,
+                         std::vector<cv::Point2d>& pixels)
+{
+  if (bgr.type() != CV_8UC3 || bgr.size() != cv::Size(640, 480))
+    return false;
+  size_t index = pixels.size();
+  for (size_t i = 0; i < pixels.size(); ++i)
+  {
+    if (cv::norm(pixels[i] - predicted[i]) <= STATION_LIMIT)
+      continue;
+    if (index != pixels.size())
+      return false;
+    index = i;
+  }
+  if (index == pixels.size())
+    return false;
+
+  cv::Mat gray;
+  cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+  std::vector<cv::Point2f> corner{cv::Point2f(pixels[index])};
+  // Same six-pixel neighborhood and convergence as the partial grid
+  cv::cornerSubPix(gray, corner, {6, 6}, {-1, -1},
+                   {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 25, .01});
+  // Limit the change itself to the normal residual budget as well
+  if (cv::norm(cv::Point2d(corner.front()) - pixels[index]) > STATION_LIMIT ||
+      !StationPhase(gray, corner.front(), index))
+    return false;
+  pixels[index] = corner.front();
+  return true;
+}
+
 // A small fixed-axis rotation moves a displaced point by angle cross offset
 Cov Shift(cv::Vec3d p)
 {
@@ -181,7 +231,8 @@ Cov Transport(const Cov& covariance, cv::Vec3d offset)
 std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
                                       const cv::Matx33d& k,
                                       const cv::Mat& distortion,
-                                      const Estimate& board)
+                                      const Estimate& board,
+                                      const cv::Mat& bgr)
 {
   if (corners.size() != 8 * 6)
     return {};
@@ -207,10 +258,24 @@ std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
     return {};
   const auto camera = cv::Affine3d(r, t) * board.pose.inv();
   auto result = Fit({grid}, k, distortion, camera.rvec(), camera.translation(), STATION_LIMIT);
+  const bool full = result.has_value();
+  if (!result && !bgr.empty())
+  {
+    std::vector<cv::Point2d> predicted;
+    cv::projectPoints(local, r, t, k, distortion, predicted);
+    if (RefineStationCorner(bgr, predicted, grid.uv))
+    {
+      result = Fit({grid}, k, distortion, camera.rvec(), camera.translation(), STATION_LIMIT);
+      // Retain disagreement with the original solution as a shared
+      // allowance. The two fits use the same exposure and landmark.
+      if (result)
+        result->covariance += Displacement(*result, Estimate{camera.inv()});
+    }
+  }
   // Only the printed face is visible
   if (!result || (board.pose.inv() * result->pose).translation()[2] <= 0)
     return {};
-  return StationFit{*result, std::move(grid), true};
+  return StationFit{*result, std::move(grid), full};
 }
 
 std::optional<StationFit> Station(const cv::Mat& gray,
@@ -241,20 +306,7 @@ std::optional<StationFit> Station(const cv::Mat& gray,
     // Stay inside half a nominal cell to preserve the absolute grid index
     if (!bounds.contains(cv::Point2f(predicted[i])))
       continue;
-    const cv::Point c(refined[i]);
-    if (cv::norm(cv::Point2d(refined[i]) - predicted[i]) > 8 ||
-        !cv::Rect(6, 6, 628, 468).contains(c))
-      continue;
-    // Verify both diagonals against the known phase, sampling away
-    // from the edge. The dim Station view has ~20 levels of contrast.
-    auto at = [&](int x, int y) { return int(gray.at<uint8_t>(c.y + y, c.x + x)); };
-    int a = at(-5, -5), b = at(5, -5), d = at(5, 5), e = at(-5, 5);
-    if ((i % 8 + i / 8) % 2)
-    {
-      std::swap(a, b);
-      std::swap(d, e);
-    }
-    if (std::min(b, e) - std::max(a, d) < 7)
+    if (cv::norm(cv::Point2d(refined[i]) - predicted[i]) > 8 || !StationPhase(gray, refined[i], i))
       continue;
     ids.push_back(i);
     grid.xyz.emplace_back(board.pose * cv::Vec3d(local[i]));

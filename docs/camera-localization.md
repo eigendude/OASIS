@@ -211,6 +211,15 @@ squares. The solver resolves reversed corner order and checks the visible
 face and a maximum reprojection error of 2 pixels. The print stays fixed
 in T0. Moving the print relative to the track requires updating the map.
 
+When a complete detection fails the fit and only one intersection is
+outside the 2 px limit, image recovery can remeasure that intersection
+on the matching raw exposure. Start at the reported pixel, check the
+checkerboard phase and allow at most 2 px of adjustment. Refit all 48
+corners with the same residual and visibility checks. Include the outer
+product of the pose change in the covariance. The recovered pose is
+partial for mount selection and registration diagnostics. The original
+detection and the controller's clearance checks remain unchanged.
+
 On a valid full-board miss, the current mount seeds a search in the current
 pixels. Before acquisition the seed comes from the direct survey. This
 local search checks the colour phase and requires at least 12 corners
