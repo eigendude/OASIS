@@ -88,6 +88,7 @@ class Experiment:
         self.pairs: dict[int, dict[str, Row]] = {}
         self.withdrawn: int = 0
         self.timing: Row = {}
+        self.interval: Row = {}
 
     def describe(self, msg: Row, state: Row) -> Row:
         digest: str = msg["digest"]
@@ -574,7 +575,8 @@ class Experiment:
         start: float,
         collect: Callable[[Row, Row], None] | None = None,
     ) -> Row:
-        self.timing = {"after_poll": counters()} if self.trace else {}
+        self.timing = {**self.interval, "after_poll": counters()} if self.trace else {}
+        self.interval = {}
         m: StationManager = self.manager
         rows: list[Row] = batch["rows"]
         receipt: Row = {

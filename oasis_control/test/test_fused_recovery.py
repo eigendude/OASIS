@@ -200,3 +200,54 @@ def test_block_before_claim(installation: Path, rear: float | None) -> None:
         "optical": departure.location(state, START),
     }
     assert attend.drive_status(live, route["drive"]).count(error) == 1
+
+
+def test_exact_reader_lives_across_origin_and_idle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node: Mock = Mock()
+    f: Fusion = Fusion()
+    node.count_publishers.return_value = 1
+    station_velocity.subscribe(node, f)
+    assert node.create_subscription.call_count == 3
+    graph = node.create_timer.call_args.args[1]
+    receive = node.create_subscription.call_args.args[2]
+    monkeypatch.setattr(station_velocity.time, "time_ns", lambda: START)
+    receive(Mock(data="not an exposure"), {})
+    assert not f.direct.fault
+    f.direct.until = START + MS
+    graph()
+    assert f.direct.single
+    node.count_publishers.return_value = 2
+    graph()
+    assert f.direct.fault
+    f.direct.until = START
+    graph()
+    assert not f.direct.fault and not f.direct.single and not f.direct.rows
+    assert node.create_subscription.call_count == 3
+    node.destroy_subscription.assert_not_called()
+
+
+def test_owner_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    import gc
+
+    from oasis_control.train.timing import OwnerTiming
+    from oasis_control.train.timing import counters
+
+    # Exercise the hooks without freezing the pytest process.
+    monkeypatch.setattr(gc, "get_freeze_count", lambda: 1)
+    before: int = len(gc.callbacks)
+    timer: OwnerTiming = OwnerTiming()
+    try:
+        timer.returned = counters()
+        for _ in range(10):
+            gc.collect(0)
+        sample = timer.interval(counters())
+        assert sample["previous_return"] == timer.returned
+        assert len(timer.events) == 0
+        events = sample["collections"]
+        assert isinstance(events, list) and len(events) == 8
+        assert all(t0 <= t1 and c0 <= c1 for _, t0, c0, t1, c1 in events)
+    finally:
+        timer.close()
+    assert len(gc.callbacks) == before
