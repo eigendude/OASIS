@@ -28,7 +28,6 @@ from oasis_perception.train.video import DESK
 from oasis_perception.train.video import FALCON
 from oasis_perception.train.video import FIXED_CAMERAS
 from oasis_perception.train.video import STATION
-from oasis_perception.train.video import EncodedCamera
 
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.config import CameraImplementation
@@ -80,7 +79,7 @@ def world_camera(camera: str) -> ComposableNode:
     )
 
 
-def optical_relay(camera: str, source: EncodedCamera, destination: str) -> Node:
+def optical_relay(camera: str, source: str, destination: str) -> Node:
     """Share one wireless uplink between local and wired consumers."""
     return Node(
         namespace="/oasis/vision",
@@ -88,7 +87,7 @@ def optical_relay(camera: str, source: EncodedCamera, destination: str) -> Node:
         executable="packet_relay",
         name=f"{camera}_packet_relay",
         remappings=[
-            ("input", f"/oasis/{source.packets}"),
+            ("input", f"/oasis/{source}"),
             ("output", f"/oasis/{destination}"),
         ],
         output="screen",
@@ -231,31 +230,42 @@ def add_registration_detector(
         )
 
 
-def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
+def add_mac_camera(
+    ld: LaunchDescription,
+    nodes: list[ComposableNode],
+    camera: str,
+    source: str,
+    width: int,
+    height: int,
+) -> None:
     """Decode the native HD packets once and share the original HEVC stream."""
-    packets: str = "desk/hd/image_raw/h265"
-    ld.add_action(optical_relay("desk", DESK, packets))
+    packets: str = f"{camera}/hd/image_raw/h265"
+    ld.add_action(optical_relay(camera, source, packets))
     PerceptionDescriptions.add_image_downscaler(
         nodes,
-        ["desk"],
+        [camera],
         input_topic="image_raw",
         input_resolution="",
         output_resolution="hd",
         image_transport="h265",
-        max_width=1920,
-        max_height=1080,
+        max_width=width,
+        max_height=height,
         output_transports=("raw", "compressed"),
         transport_parameters={
-            # Decode Desk HEVC with native NVDEC to avoid CUVID's display queue
-            "desk.image_raw.h265.decoders.hevc": "hevc",
-            "desk.image_raw.h265.output_encoding": "bgr8",
-            "desk.image_raw.h265.decoder_av_options": (
+            # Decode HEVC with native NVDEC to avoid CUVID's display queue
+            f"{camera}.image_raw.h265.decoders.hevc": "hevc",
+            f"{camera}.image_raw.h265.output_encoding": "bgr8",
+            f"{camera}.image_raw.h265.decoder_av_options": (
                 "hwaccel:cuda,threads:1,flags:+low_delay"
             ),
         },
-        transport_remappings=[(DESK.packets, packets)],
+        transport_remappings=[(source, packets)],
         intra_process=True,
     )
+
+
+def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
+    add_mac_camera(ld, nodes, "desk", DESK.packets, 1920, 1080)
     add_registration_detector(ld, nodes, "desk")
     for resolution, width, height in (("hd720", 1280, 720), ("sd", 640, 360)):
         PerceptionDescriptions.add_image_downscaler(
@@ -422,10 +432,13 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     add_desk_camera(ld, nodes)
     add_gpu_pose(nodes, "desk", "hd", "heavy", hevc_options)
     add_train_renderer(nodes, "desk", hevc_options)
+    # Satellite has no measured intrinsics. Use the native image for body pose.
+    add_mac_camera(ld, nodes, "satellite", "satellite/image_raw/h265", 1280, 720)
+    add_gpu_pose(nodes, "satellite", "hd", "heavy", hevc_options)
     if relay:
         if stream != "h264":
             raise ValueError("Falcon optical tracking requires the original H.264 feed")
-        ld.add_action(optical_relay("falcon", FALCON, hd_packets))
+        ld.add_action(optical_relay("falcon", FALCON.packets, hd_packets))
     if not optical:
         for camera, feed in FIXED_CAMERAS.items():
             nodes.append(observer_decoder(camera, feed))
@@ -445,6 +458,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
                         "falcon/hd/train_image",
                         "falcon/sd/image_raw",
                         "falcon/sd/pose_image",
+                        "satellite/hd/pose_image",
                     ],
                     "enable_video": True,
                     "max_height": 128,

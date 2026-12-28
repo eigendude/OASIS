@@ -93,7 +93,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
                 == f"{codec}_cuvid"
             )
 
-    assert len(requests) == 31
+    assert len(requests) == 34
     assert_precision_cameras(requests)
     for camera, topic, decoded, transport, codec in (
         (
@@ -202,6 +202,57 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
     assert "output/point_cloud:=hd/slam_point_cloud" in relay.remap_rules
 
 
+def assert_mac_camera(
+    requests: list[Any], camera: str, width: int, height: int
+) -> None:
+    decoder: Any = next(
+        r for r in requests if r.node_name == f"image_downscaler_{camera}_hd"
+    )
+    settings: dict[str, Any] = {p.name: p.value for p in decoder.parameters}
+    assert settings["max_width"].integer_value == width
+    assert settings["max_height"].integer_value == height
+    assert settings["image_transport"].string_value == "h265"
+    assert settings[f"{camera}.image_raw.h265.decoders.hevc"].string_value == "hevc"
+    assert settings[f"{camera}.image_raw.h265.decoder_av_options"].string_value == (
+        "hwaccel:cuda,threads:1,flags:+low_delay"
+    )
+    assert f"{camera}/image_raw/h265:={camera}/hd/image_raw/h265" in decoder.remap_rules
+    assert list(
+        settings[f"{camera}.hd.image_raw.enable_pub_plugins"].string_array_value
+    ) == ["image_transport/raw", "image_transport/compressed"]
+    detector: Any = next(
+        r for r in requests if r.node_name == f"pose_landmarker_{camera}"
+    )
+    renderer: Any = next(
+        r for r in requests if r.node_name == f"pose_renderer_{camera}"
+    )
+    assert detector.plugin_name == "oasis_perception::PoseLandmarkerComponent"
+    assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
+    for request in (detector, renderer):
+        assert request.node_namespace == f"/oasis/{camera}/hd"
+        assert request.remap_rules == ["image:=image_raw"]
+        assert any(
+            p.name == "use_intra_process_comms" and p.value.bool_value
+            for p in request.extra_arguments
+        )
+    params: dict[str, bool] = {p.name: p.value.bool_value for p in detector.parameters}
+    assert params["lazy_input"] and params["use_gpu"]
+    assert any(
+        p.name == "pose_model" and p.value.string_value == "heavy"
+        for p in detector.parameters
+    )
+    timing: dict[str, int] = {
+        p.name: p.value.integer_value for p in renderer.parameters
+    }
+    assert timing["presentation_delay_ms"] == 100
+    assert timing["max_pose_age_ms"] == 300
+    assert any(
+        p.name == "pose_image.enable_pub_plugins"
+        and "image_transport/h265" in p.value.string_array_value
+        for p in renderer.parameters
+    )
+
+
 @pytest.mark.parametrize("mode", ["1", "shadow"])
 def test_precision_packet_relays(mode: str) -> None:
     path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
@@ -233,6 +284,10 @@ def test_precision_packet_relays(mode: str) -> None:
         if call.kwargs["executable"] == "packet_relay"
     }
     assert relays == {
+        "satellite_packet_relay": {
+            "input": "/oasis/satellite/image_raw/h265",
+            "output": "/oasis/satellite/hd/image_raw/h265",
+        },
         "desk_packet_relay": {
             "input": "/oasis/desk/image_raw/h265",
             "output": "/oasis/desk/hd/image_raw/h265",
@@ -260,18 +315,10 @@ def test_precision_packet_relays(mode: str) -> None:
         "falcon/hd/train_image",
         "falcon/sd/image_raw",
         "falcon/sd/pose_image",
+        "satellite/hd/pose_image",
     ]
-    desk: Any = next(r for r in requests if r.node_name == "image_downscaler_desk_hd")
-    settings: dict[str, Any] = {p.name: p.value for p in desk.parameters}
-    assert settings["image_transport"].string_value == "h265"
-    assert settings["desk.image_raw.h265.decoders.hevc"].string_value == "hevc"
-    assert settings["desk.image_raw.h265.decoder_av_options"].string_value == (
-        "hwaccel:cuda,threads:1,flags:+low_delay"
-    )
-    assert "desk/image_raw/h265:=desk/hd/image_raw/h265" in desk.remap_rules
-    assert list(
-        settings["desk.hd.image_raw.enable_pub_plugins"].string_array_value
-    ) == ["image_transport/raw", "image_transport/compressed"]
+    assert_mac_camera(requests, "desk", 1920, 1080)
+    assert_mac_camera(requests, "satellite", 1280, 720)
     assert all(r.node_name != "apriltag_detector_desk" for r in requests)
     (full,) = [
         call.kwargs
@@ -326,33 +373,6 @@ def test_precision_packet_relays(mode: str) -> None:
     assert any(
         p.name == "use_intra_process_comms" and p.value.bool_value
         for p in hud.extra_arguments
-    )
-    detector: Any = next(r for r in requests if r.node_name == "pose_landmarker_desk")
-    renderer: Any = next(r for r in requests if r.node_name == "pose_renderer_desk")
-    assert detector.plugin_name == "oasis_perception::PoseLandmarkerComponent"
-    assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
-    for request in (detector, renderer):
-        assert request.node_namespace == "/oasis/desk/hd"
-        assert request.remap_rules == ["image:=image_raw"]
-        assert any(
-            p.name == "use_intra_process_comms" and p.value.bool_value
-            for p in request.extra_arguments
-        )
-    params: dict[str, bool] = {p.name: p.value.bool_value for p in detector.parameters}
-    assert params["lazy_input"] and params["use_gpu"]
-    assert any(
-        p.name == "pose_model" and p.value.string_value == "heavy"
-        for p in detector.parameters
-    )
-    timing: dict[str, int] = {
-        p.name: p.value.integer_value for p in renderer.parameters
-    }
-    assert timing["presentation_delay_ms"] == 100
-    assert timing["max_pose_age_ms"] == 300
-    assert any(
-        p.name == "pose_image.enable_pub_plugins"
-        and "image_transport/h265" in p.value.string_array_value
-        for p in renderer.parameters
     )
     scaler: Any = requests[0]
     assert "falcon/image_raw/h264:=falcon/hd/image_raw/h264" in scaler.remap_rules

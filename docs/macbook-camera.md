@@ -42,10 +42,21 @@ their native orientation. Satellite captures its FaceTime HD camera at
 the calibration name `satellite` and frame `satellite_camera_optical_frame`.
 Leave it uncalibrated until measured on this device.
 
-The driver hosts `satellite_preview` in `/oasis/perception_container_satellite`.
-Spaceship reads `/oasis/preview/satellite/image_raw/h265` at 200×128 and
-5 fps. Grant Terminal camera access in the logged-in session. The
-Satellite assignment leaves the microphone off.
+Grant Terminal camera access in the logged-in session. The Satellite
+assignment leaves the microphone off. The driver hosts the optional raw
+preview in `/oasis/perception_container_satellite`.
+
+Precision's `satellite_packet_relay` forwards `/oasis/satellite/image_raw/h265`
+unchanged to `/oasis/satellite/hd/image_raw/h265`. The HD scaler decodes
+that stream once with NVDEC. MediaPipe Heavy and the pose renderer share
+the decoded image. Satellite supplies body landmarks without a train
+registration or a world pose.
+
+On the MacBook Demo HUD, Down selects the original HD packets from the
+relay and Right selects `/oasis/satellite/hd/pose_image/h265`. Up shows
+Desk and Falcon above Satellite and Station. Left returns to video.
+Spaceship reads Precision's `/oasis/preview/satellite/hd/pose_image/h265`
+at 200×128 and 5 fps.
 
 ## Desk image quality
 
