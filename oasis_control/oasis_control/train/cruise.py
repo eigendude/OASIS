@@ -292,6 +292,8 @@ def station_route(root: Path, key: str) -> Row:
         raise ValueError("Review installed return duty")
     r: Row = deepcopy(PROFILE)
     check_files(root, r)
+    dock: home.Registration = home.registration()
+    r["policy"].update(park_mm=dock.window_mm, station_installation=e.installation)
     route: list[int] = (
         [0]
         + ([e.run_pwm] if match[2] == "run" else [])
@@ -319,6 +321,9 @@ def station_route(root: Path, key: str) -> Row:
             "assembly_revision": production.ASSEMBLY,
             "geometry_sha256": regulation.GEOMETRY,
             "envelope": e.revision,
+            "station_installation": e.installation,
+            "window_mm": dock.window_mm,
+            "target_m": dock.target,
             "profiles": digest({"entries": [asdict(p) for p in home.REVIEWED]}),
         },
     )

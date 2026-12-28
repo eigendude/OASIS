@@ -870,8 +870,12 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
 
 def station_summary(report: dict[str, Any]) -> None:
     """Explain both windings, preserving the scope of legacy comparisons."""
+    target: str = "registration withheld · historical comparisons only"
+    if report.get("target_m") is not None and report.get("window_mm"):
+        low, high = report["window_mm"]
+        target = f"target {1000 * report['target_m']:+.1f} mm [{low:+.1f}, {high:+.1f}]"
     print(
-        f"Station · {report['phase']} · {report.get('motion', 'unresolved')} · target +40 mm [+15, +65]"
+        f"Station · {report['phase']} · {report.get('motion', 'unresolved')} · {target}"
     )
     if origin := report.get("origin"):
         stripe: float | None = origin.get("stripe_m")

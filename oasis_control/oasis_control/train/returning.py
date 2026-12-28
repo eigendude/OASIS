@@ -12,7 +12,6 @@ from oasis_control.measurement.support import Row
 from oasis_control.train import departure
 from oasis_control.train import home
 from oasis_control.train.experiment import LEASE_NS
-from oasis_control.train.feasibility import SCALE
 from oasis_control.train.home import NS
 from oasis_control.train.protection import ElectricalWindow
 from oasis_control.train.vision import live
@@ -24,10 +23,12 @@ def key(choice: Row) -> str:
 
 
 def select(state: Row, now: int, expected: str, *, correction: bool = False) -> Row:
+    dock: home.Registration = home.registration()
+    dock.require(state["view"])
     origin: Row = home.pose(state, now)
     if (
         origin.get("stripe_m") is not None
-        and abs(origin["stripe_m"] - home.TARGET) <= home.HALF
+        and abs(origin["stripe_m"] - dock.target) <= dock.half
     ):
         raise ValueError("Inside parking interval. Verify at zero")
     choice: Row | None = home.plan(origin, home.REVIEWED, correction=correction)[
@@ -61,6 +62,7 @@ class Return:
         self.profile: home.Envelope = home.profile(
             self.drive["direction"], home.REVIEWED
         )
+        self.dock: home.Registration = home.registration()
         self.limit: int = (request["seconds"] - 1) * NS
         self.start: int = 0
         self.last: int = 0
@@ -101,8 +103,7 @@ class Return:
             ):
                 raise ValueError("Station exposure gap")
             self.last_frame = t
-            if row.get("pipeline_valid") is not True:
-                raise ValueError("Invalid camera pipeline")
+            self.dock.require(row)
             if row.get("rear_m") is None:
                 if self.samples and not self.local:
                     raise ValueError("Interrupted stripe handoff")
@@ -126,10 +127,13 @@ class Return:
         if not at_zero(s, now) or s["firmware_direction"] != e.direction:
             raise ValueError("Direction selection or zero missing")
         choice: Row = select(s, now, self.key, correction=self.correcting)
+        if steady - self.start + choice["seconds"] * NS >= self.limit:
+            raise ValueError("Insufficient remaining return time")
         self.origin = choice["origin"]
         self.goal = choice["end_m"]
         self.local = self.origin["stripe_m"] is not None
         self.motion = {}
+        self.history.clear()
         self.report.pop("movement", None)
         self.travel = None
         if not self.local:
@@ -141,6 +145,12 @@ class Return:
         self.samples.clear()
         self.advance(self.index + 1, steady)
         self.report.update(
+            installation=e.installation,
+            target_m=self.dock.target,
+            window_mm=self.dock.window_mm,
+            goal_rear_m=self.dock.goal,
+            registration_m=self.dock.shared,
+            terminal_rms_m=choice["terminal_rms_m"],
             phase="correcting position" if self.correcting else "departing",
             direction=e.direction,
             remaining_m=choice["distance_m"],
@@ -158,8 +168,8 @@ class Return:
         delta: float = e.sign * (y - x)
         if delta < -(r + b):
             raise ValueError("Wrong stripe direction")
-        speed: float = SCALE * delta / dt if dt else 0.0
-        spread: float = SCALE * (r + b) / dt if dt else e.ceiling_m_s
+        speed: float = self.dock.scale * delta / dt if dt else 0.0
+        spread: float = self.dock.scale * (r + b) / dt if dt else e.ceiling_m_s
         if not self.motion:
             start: float = self.origin["stripe_m"]
             progress: float = e.sign * (start - x)
@@ -167,22 +177,31 @@ class Return:
                 raise ValueError("Wrong departure")
             if (
                 self.confirmed
-                and progress > max(self.policy["depart_mm"] / 1000, r + b)
+                and progress
+                > max(
+                    self.policy["depart_mm"] / 1000, r + self.origin["stripe_radius_m"]
+                )
                 and any(
-                    self.confirmed <= k < t and b < e.sign * (start - z) < progress - r
-                    for k, z, _ in self.samples
+                    self.confirmed <= k < t
+                    and max(self.origin["stripe_radius_m"], u)
+                    < e.sign * (start - z)
+                    < progress - max(r, u)
+                    for k, z, u in self.samples
                 )
             ):
-                self.motion = {"ns": t, "displacement_m": e.sign * progress * SCALE}
+                self.motion = {
+                    "ns": t,
+                    "displacement_m": e.sign * progress * self.dock.scale,
+                }
         if delta > max(r + b, self.policy["advance_mm"] / 1000):
             self.last_progress = t
         if self.motion and now - self.last_progress >= self.policy["stall_s"] * NS:
             raise ValueError("Stalled local approach")
         return (
-            e.sign * SCALE * (x - home.TARGET),
+            e.sign * self.dock.scale * (x - self.dock.target),
             max(0.0, speed),
             (now - t) / NS,
-            SCALE * r,
+            self.dock.scale * r,
             spread,
         )
 
@@ -210,22 +229,44 @@ class Return:
         radius: float = (
             2 * math.sqrt(max(0.0, ss + 2 * h * sv + h * h * vv)) + proof["shared_m"]
         )
-        if self.samples:
-            t, x, r = self.samples[-1]
-            aligned: float = rear + v * (t - proof["ns"]) / NS
-            residual: float = math.remainder(home.axle(x) - aligned, home.LENGTH)
-            if abs(residual) > radius + e.registration_m + r * SCALE:
-                raise ValueError("Conflicting stripe handoff")
-            self.report.update(handoff_m=residual)
-            if self.motion and len(self.samples) >= 2 and self.samples[0][0] < t:
-                self.local = True
-                self.last_progress = t
-                return self.local_state(now)
         self.report.update(
             cameras=proof["cameras"],
             query_ns=proof["ns"],
             observed_ns=s["fused"]["observed_ns"],
+            covariance=proof["covariance"],
+            shared_m=proof["shared_m"],
         )
+        if self.samples:
+            # Verify each delivered observation, even when the owner drains
+            # a batch with a good last frame and a contradictory first one
+            for t, x, r in self.samples:
+                skew: float = (t - proof["ns"]) / NS
+                if abs(skew) > self.policy["gap_s"]:
+                    raise ValueError("Stale stripe handoff")
+                aligned: float = rear + v * skew
+                residual: float = math.remainder(
+                    self.dock.rear(x) - aligned, home.LENGTH
+                )
+                aligned_radius: float = (
+                    2 * math.sqrt(max(0.0, ss + 2 * skew * sv + skew * skew * vv))
+                    + proof["shared_m"]
+                )
+                if (
+                    abs(residual)
+                    > min(radius, aligned_radius)
+                    + e.registration_m
+                    + r * self.dock.scale
+                ):
+                    raise ValueError("Conflicting stripe handoff")
+                self.report.update(handoff_m=residual, handoff_ns=t)
+            if (
+                self.motion
+                and len(self.samples) >= 2
+                and self.samples[0][0] < self.samples[-1][0]
+            ):
+                self.local = True
+                self.last_progress = self.samples[-1][0]
+                return self.local_state(now)
         return (
             e.sign * (self.goal - rear),
             max(0.0, e.sign * v),
@@ -282,6 +323,12 @@ class Return:
         )
         if forecast["margin_m"] < 0:
             raise ValueError("Insufficient stopping margin")
+        if self.samples:
+            self.report.update(exposure_ns=self.samples[-1][0])
+        if pwm == e.run_pwm and (
+            forecast["cut"] or (forecast["slow"] and not self.motion)
+        ):
+            raise ValueError("Missed approach before docking evidence")
         if not self.motion:
             if forecast["cut"]:
                 raise ValueError("Cutoff before verified motion")
@@ -326,21 +373,32 @@ class Return:
         ):
             return
         x: float = median(xs)
-        error: float = x - home.TARGET
+        error: float = x - self.dock.target
+        if now - times[-1] > self.policy["gap_s"] * NS:
+            raise ValueError("Stale correction origin")
         self.report.update(rest_m=x, rest_ns=times[-1], off_ns=self.zero, error_m=error)
-        if abs(error) <= home.HALF:
-            if any(abs(v - home.TARGET) > home.HALF for v in xs):
+        if abs(error) <= self.dock.half:
+            if any(
+                not self.dock.inside(v, r) for t, v, r in self.samples if t > self.zero
+            ):
                 raise ValueError("Unresolved parking boundary")
             self.endpoint = x
             self.finished = True
             self.advance(len(self.route) - 1, steady)
             return
+        if any(
+            abs(v - self.dock.target) * self.dock.scale
+            <= self.dock.tolerance + self.dock.shared + r * self.dock.scale
+            for t, v, r in self.samples
+            if t > self.zero
+        ):
+            raise ValueError("Unresolved correction boundary")
         choice: Row | None = home.plan(
             home.pose(s, now), home.REVIEWED, correction=True
         )["selected"]
         if (
             not choice
-            or abs(error) * SCALE
+            or abs(error) * self.dock.scale
             >= abs(self.goal - self.origin["rear_m"]) - self.profile.error_m
         ):
             raise ValueError("Unsupported or ineffective correction")
@@ -351,6 +409,12 @@ class Return:
             or choice["distance_m"] > self.profile.correction_m
         ):
             raise ValueError("Outside approved correction envelope")
+        self.report.update(
+            first_rest_m=x,
+            first_rest_ns=times[-1],
+            hold_lower_m=choice["hold_lower_m"],
+            move_upper_rms_m=choice["move_upper_rms_m"],
+        )
         self.correcting = True
         self.profile = e
         self.key = key(choice)
@@ -377,7 +441,15 @@ class Return:
         ):
             raise ValueError("Lost Station return admission")
         self.last = steady
+        self.dock.require(s["view"])
         self.frames(s, now)
+        self.report.update(
+            decision_ns=now,
+            decision_mono_ns=steady,
+            firmware_ns=s.get("confirmed_ns"),
+            electrical_ns=s.get("polarity_ns"),
+            camera_timing=s.get("camera_timing"),
+        )
         event: Row = {"decision_mono_ns": steady}
         before: int = self.index
         if not self.index:
