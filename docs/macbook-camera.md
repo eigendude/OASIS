@@ -54,7 +54,7 @@ registration or a world pose.
 
 On the MacBook Demo HUD, Down selects the original HD packets from the
 relay and Right selects `/oasis/satellite/hd/pose_image/h265`. Up shows
-Desk and Falcon above Satellite and Station. Left returns to video.
+the Hallway HUD and Falcon above Desk and Satellite. Left returns to video.
 Spaceship reads Precision's `/oasis/preview/satellite/hd/pose_image/h265`
 at 200×128 and 5 fps.
 

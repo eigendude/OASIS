@@ -44,4 +44,10 @@ if [[ ! -x "${kodi_executable}" ]]; then
   exit 1
 fi
 
+# Let macOS apply Local Network permission to the selected Kodi app
+if [[ "${OSTYPE}" == darwin* && "${kodi_executable}" == *.app/Contents/MacOS/Kodi ]]; then
+  exec python3 -m oasis_drivers.launch.fastdds /bin/bash \
+    "${SCRIPT_DIR}/open_kodi_macos.sh" "${kodi_executable%/Contents/MacOS/Kodi}" "$@"
+fi
+
 exec python3 -m oasis_drivers.launch.fastdds "${kodi_executable}" "$@"
