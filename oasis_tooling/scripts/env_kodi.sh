@@ -46,14 +46,23 @@ KODI_URL="https://github.com/garbear/xbmc"
 
 # Target architecture and build config
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # Homebrew's unversioned OpenJDK is ARM-only on macOS
+  KODI_JDK_FORMULA=openjdk
   case "$(uname -m)" in
     arm64) KODI_DEPENDS_HOST="aarch64-apple-darwin" ;;
-    x86_64) KODI_DEPENDS_HOST="x86_64-apple-darwin" ;;
+    x86_64)
+      KODI_DEPENDS_HOST="x86_64-apple-darwin"
+      KODI_JDK_FORMULA=openjdk@17
+      ;;
     *)
       echo "Unsupported macOS architecture: $(uname -m)" >&2
       return 1
       ;;
   esac
+  KODI_JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home -F 2>/dev/null || true)}"
+  if [[ ! -x "${KODI_JAVA_HOME}/bin/javac" ]]; then
+    KODI_JAVA_HOME="$(brew --prefix "${KODI_JDK_FORMULA}")/libexec/openjdk.jdk/Contents/Home"
+  fi
 else
   KODI_DEPENDS_TARGET=${PLATFORM_ARCH}-linux-gnu-release
 fi

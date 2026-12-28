@@ -71,9 +71,10 @@ fi
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   # Serialize changes to the checkout, build products, and installed bundle
   exec 9>"${KODI_DIRECTORY}/build.lock"
-  lockf -s 9
+  # The shell keeps the locked descriptor open until the build exits
+  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 
-  export JAVA_HOME="$(brew --prefix openjdk)/libexec/openjdk.jdk/Contents/Home"
+  export JAVA_HOME="${KODI_JAVA_HOME}"
   export PATH="$(brew --prefix m4)/bin:${JAVA_HOME}/bin:${PATH}"
   depends_args=(
     --host="${KODI_DEPENDS_HOST}"

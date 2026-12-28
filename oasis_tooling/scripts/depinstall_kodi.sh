@@ -159,9 +159,12 @@ else
     libtool \
     m4 \
     nasm \
-    openjdk \
     pkgconf \
     wget
+
+  if [[ ! -x "${KODI_JAVA_HOME}/bin/javac" ]]; then
+    brew install --formula "${KODI_JDK_FORMULA}"
+  fi
 
   # The full Xcode SDK is required by the native Apple dependency toolchain
   xcodebuild -version
