@@ -183,6 +183,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
 
   brew install \
     boost \
+    fmt \
     glew \
     glfw \
     googletest \

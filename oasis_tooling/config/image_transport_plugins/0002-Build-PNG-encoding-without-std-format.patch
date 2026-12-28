@@ -1,0 +1,23 @@
+From: Garrett Brown <eigendebugger@gmail.com>
+Date: Sun, 27 Dec 2026 21:39:38 -0800
+Subject: [PATCH] Build PNG encoding names without std::format on Xcode 14
+
+diff --git a/compressed_image_transport/src/compressed_publisher.cpp b/compressed_image_transport/src/compressed_publisher.cpp
+index 10671b8..814121e 100644
+--- a/compressed_image_transport/src/compressed_publisher.cpp
++++ b/compressed_image_transport/src/compressed_publisher.cpp
+@@ -30,5 +30,4 @@
+ #include "compressed_image_transport/compressed_publisher.hpp"
+
+-#include <format>
+ #include <string>
+ #include <vector>
+@@ -292,6 +291,6 @@ void CompressedPublisher::publish(
+           if (enc::isColor(message.encoding)) {
+             // convert color images to the RGB domain
+-            targetFormat = std::format(
+-              "bgr{}{}", enc::hasAlpha(message.encoding) ? "a" : "", bitDepth);
++            targetFormat = enc::hasAlpha(message.encoding) ? "bgra" : "bgr";
++            targetFormat += std::to_string(bitDepth);
+             compressed->format += targetFormat;
+           }

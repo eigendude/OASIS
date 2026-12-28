@@ -1,0 +1,49 @@
+From: Garrett Brown <eigendebugger@gmail.com>
+Date: Sun, 27 Dec 2026 21:46:26 -0800
+Subject: [PATCH] Use fmt for runtime image filenames on macOS
+
+diff --git a/image_view/CMakeLists.txt b/image_view/CMakeLists.txt
+index 2d00e80..6789da0 100644
+--- a/image_view/CMakeLists.txt
++++ b/image_view/CMakeLists.txt
+@@ -17,4 +17,5 @@ find_package(ament_cmake_auto REQUIRED)
+ ament_auto_find_build_dependencies()
+
++find_package(fmt REQUIRED)
+ find_package(OpenCV REQUIRED)
+
+@@ -33,4 +34,5 @@ ament_auto_add_library(${PROJECT_NAME}_nodes SHARED
+ )
+ target_link_libraries(${PROJECT_NAME}_nodes
++  fmt::fmt
+   ${OpenCV_LIBRARIES}
+ )
+diff --git a/image_view/src/utils.hpp b/image_view/src/utils.hpp
+index 05a3343..0ae70e1 100644
+--- a/image_view/src/utils.hpp
++++ b/image_view/src/utils.hpp
+@@ -16,5 +16,5 @@
+ #define UTILS_HPP_
+
+-#include <format>
++#include <fmt/format.h>
+ #include <string>
+ #include <string_view>
+@@ -22,15 +22,9 @@
+ namespace image_view
+ {
+-// Thin wrapper around std::vformat. The format string is a runtime ROS
+-// parameter (the "filename_format" parameter), so std::format -- which
+-// requires a compile-time-checked format string -- cannot be used directly;
+-// std::vformat is the runtime-format-string entry point.
+-//
+-// NOTE: format strings now use std::format's "{}" replacement-field syntax,
+-// not printf's "%" conversion specifiers. e.g. "left%04i.%s" -> "left{:04}.{}".
++// The filename pattern comes from a runtime ROS parameter
+ template<typename ... Args>
+ std::string string_format(std::string_view format, Args && ... args)
+ {
+-  return std::vformat(format, std::make_format_args(args ...));
++  return fmt::vformat(format, fmt::make_format_args(args...));
+ }
+ }  // namespace image_view
