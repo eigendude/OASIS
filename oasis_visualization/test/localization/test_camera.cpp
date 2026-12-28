@@ -310,7 +310,7 @@ TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)
   EXPECT_FALSE(solve(shared));
 }
 
-TEST(WorldCamera, StationRechecksOneCornerOnlyOnIndependentPixelSupport)
+TEST(WorldCamera, StationRechecksOutliersOnlyOnIndependentPixelSupport)
 {
   // Head-on print at 25 pixels per cell. The reported intersection
   // jumps 2.5 px with a real image edge 1.5 px from that report.
@@ -345,6 +345,19 @@ TEST(WorldCamera, StationRechecksOneCornerOnlyOnIndependentPixelSupport)
   EXPECT_EQ(mount.Update(*fit, k, d).pose.matrix, fixed.pose.matrix);
   EXPECT_TRUE(cv::checkRange(cv::Mat(fit->camera.covariance)));
   EXPECT_GT(fit->camera.covariance(0, 0), 0.);
+  // Correcting corner 5 moves corner 1 from 1.975 to 2.013 px
+  // residual. It needs its own correctly phased saddle to recover.
+  pixels[1].y += 2.23f;
+  EXPECT_FALSE(solve(bgr));
+  const int other = x - 100;
+  bgr(cv::Rect(other - 10, y - 10, 10, 10)).setTo(cv::Scalar::all(200));
+  bgr(cv::Rect(other, y, 10, 10)).setTo(cv::Scalar::all(200));
+  const auto pair = solve(bgr);
+  ASSERT_TRUE(pair);
+  EXPECT_FALSE(pair->full);
+  EXPECT_NEAR(pair->support.uv[1].y, measured.y + 1., .05);
+  EXPECT_NEAR(pair->support.uv[5].y, measured.y + 1., .05);
+  pixels[1].y = measured.y;
   std::reverse(pixels.begin(), pixels.end());
   ASSERT_TRUE(solve(bgr));
   cv::Mat reversed;
