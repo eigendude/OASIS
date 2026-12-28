@@ -88,21 +88,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   target_link_libraries(camera_publication PUBLIC ${ffmpeg_image_transport_msgs_TARGETS}
     "-framework VideoToolbox" "-framework Foundation" "-framework CoreMedia" "-framework CoreVideo")
 
-  # Capture uses macOS 14 device discovery and video rotation APIs
+  # Built-in camera selection uses the macOS 13 Continuity Camera flag
   include(CheckSourceCompiles)
   check_source_compiles(OBJCXX [[
     #include <Availability.h>
-    #if __MAC_OS_X_VERSION_MAX_ALLOWED < 140000
-    #error AVFoundation capture requires the macOS 14 SDK
+    #if __MAC_OS_X_VERSION_MAX_ALLOWED < 130000
+    #error AVFoundation capture requires the macOS 13 SDK
     #endif
     int main() { return 0; }
-  ]] HAVE_AVFOUNDATION_CAPTURE)
-  if(NOT HAVE_AVFOUNDATION_CAPTURE)
-    message(STATUS "Skipping AVFoundation capture (requires macOS 14 SDK or newer)")
+  ]] HAVE_AVFOUNDATION_CAPTURE_SDK)
+  if(NOT HAVE_AVFOUNDATION_CAPTURE_SDK)
+    message(STATUS "Skipping AVFoundation capture (requires macOS 13 SDK or newer)")
   endif()
 endif()
 
-if(HAVE_AVFOUNDATION_CAPTURE)
+if(HAVE_AVFOUNDATION_CAPTURE_SDK)
   add_library(avfoundation_capture STATIC
     src/camera/avfoundation/Capture.mm
     src/camera/avfoundation/Trace.cpp

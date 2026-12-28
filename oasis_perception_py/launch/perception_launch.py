@@ -489,6 +489,23 @@ def generate_launch_description() -> LaunchDescription:
 
     composable_nodes: list[ComposableNode] = []
 
+    if HOST_ID == "satellite":
+        composable_nodes.append(
+            ComposableNode(
+                namespace="/oasis",
+                package="oasis_perception_cpp",
+                plugin="oasis_perception::ImagePreviewPublisher",
+                name="satellite_preview",
+                parameters=[
+                    {
+                        "topics": ["satellite/image_raw"],
+                        "enable_video": True,
+                        "max_height": 128,
+                    }
+                ],
+            )
+        )
+
     if HOST_ID == "macbook":
         # Keep the separate Hallway relay for remote video consumers
         ld.add_action(

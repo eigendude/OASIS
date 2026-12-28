@@ -251,6 +251,27 @@ def test_hosts_without_driver_hardware_are_empty(host_id: str) -> None:
     assert hardware.power_meter is None
 
 
+def test_satellite_uses_its_own_camera_without_desk_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(SmarthomeConfig, "HOSTNAME", "satellite")
+    config: SmarthomeConfig = SmarthomeConfig()
+    assert config.ZONE_ID == "satellite"
+    assert config.ZONE_ID in config.CAMERA_ZONES
+    assert config.get_camera_driver(config.HOST_ID) == "avfoundation"
+    hardware: HostHardwareConfig = get_host_hardware_config(
+        config.HOST_ID, config.ZONE_ID
+    )
+    assert hardware.microphone_card is None
+    assert len(hardware.cameras) == 1
+    camera: CameraConfig = hardware.cameras[0]
+    assert camera.implementation is CameraImplementation.AVFOUNDATION
+    assert camera.image_size == (1280, 720)
+    assert camera.camera_frame_id == "satellite_camera_optical_frame"
+    assert camera.avfoundation is not None
+    assert camera.avfoundation.calibration_name == "satellite"
+
+
 def test_macbook_alias_hosts_one_camera_in_perception_container(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

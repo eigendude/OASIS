@@ -34,6 +34,19 @@ image stamp. Body landmarks use two detections to appear and expire after
 300 ms without another match. Camera registration still requires the
 exact exposure, including after desk height changes.
 
+## LEGO Satellite
+
+On Ventura the driver discovers built-in wide-angle cameras and uses
+their native orientation. Satellite captures its FaceTime HD camera at
+1280×720 and 15 fps under `/oasis/satellite/image_raw`. The camera uses
+the calibration name `satellite` and frame `satellite_camera_optical_frame`.
+Leave it uncalibrated until measured on this device.
+
+The driver hosts `satellite_preview` in `/oasis/perception_container_satellite`.
+Spaceship reads `/oasis/preview/satellite/image_raw/h265` at 200×128 and
+5 fps. Grant Terminal camera access in the logged-in session. The
+Satellite assignment leaves the microphone off.
+
 ## Desk image quality
 
 Use 1920×1080 for the widest native landscape image and the matching
