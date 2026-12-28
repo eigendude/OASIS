@@ -41,7 +41,8 @@ std::string Topic(const std::string& id)
 
 struct ConePipeline::Impl
 {
-  Impl(rclcpp::Node& n, const std::string& id, const cv::Matx33d& rectified) : node(n)
+  Impl(rclcpp::Node& n, const std::string& id, const cv::Matx33d& rectified)
+    : node(n), historyLimit(id == "satellite" ? 16 : 6)
   {
     const auto qos = rclcpp::SensorDataQoS();
     output = node.create_subscription<Batch>(
@@ -58,8 +59,7 @@ struct ConePipeline::Impl
               rclcpp::Time(b->header.stamp) <= rclcpp::Time(history.back()->header.stamp))
             return;
           history.push_back(std::move(b));
-          // Cover the longest HUD presentation delay at ten maps per second
-          if (history.size() > 6)
+          if (history.size() > historyLimit)
             history.pop_front();
         });
     // The conventional pipeline stays warm for automatic failover.
@@ -79,7 +79,7 @@ struct ConePipeline::Impl
               rclcpp::Time(m->header.stamp) <= rclcpp::Time(recent.back()->header.stamp))
             return;
           recent.push_back(std::move(m));
-          if (recent.size() > 6)
+          if (recent.size() > historyLimit)
             recent.pop_front();
         });
     // These views consume the shared map without becoming detector sources
@@ -163,6 +163,9 @@ struct ConePipeline::Impl
   rclcpp::TimerBase::SharedPtr timer;
   Detector detector;
   CONES::Map map;
+  // Satellite frames can arrive over 600 ms after capture. Retain enough
+  // 10 Hz maps to look up the exposure without relaxing At's freshness cut.
+  const size_t historyLimit;
   std::mutex historyMutex;
   std::deque<Batch::ConstSharedPtr> history;
   rclcpp::Subscription<WorldBatch>::SharedPtr persistent;

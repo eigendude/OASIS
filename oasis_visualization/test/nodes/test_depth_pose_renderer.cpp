@@ -46,6 +46,7 @@ protected:
 
   virtual bool Hallway() const { return false; }
   virtual bool Desk() const { return false; }
+  virtual bool Satellite() const { return false; }
   virtual bool Station() const { return false; }
   virtual bool Annotate() const { return false; }
   virtual bool ConfirmNewPose() const { return false; }
@@ -87,6 +88,15 @@ protected:
                          "/oasis/scene_at:=scene_at", "-r",
                          "/oasis/station/checkerboard_detection:=grid", "-r",
                          "/oasis/world/checkerboard:=board"});
+    }
+    else if (Satellite())
+    {
+      options.append_parameter_override("scene_view", std::string("satellite"));
+      options.append_parameter_override("confirm_new_pose", true);
+      options.append_parameter_override("max_pose_age_ms", 400);
+      options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
+                         "/oasis/satellite/pose:=satellite_pose", "-r",
+                         "/oasis/scene_at:=scene_at"});
     }
     else if (Desk())
     {
@@ -659,6 +669,72 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   ASSERT_NO_FATAL_FAILURE(frame(502, survey.stationFromBoard, 0, 85ms, originalMount.get()));
   EXPECT_TRUE(m_rendered->data == first->data)
       << "Keep exact-exposure corner marks when the mount arrives first";
+}
+
+class SatelliteRendererTest : public ImageAnnotatorTest
+{
+  bool Satellite() const override { return true; }
+};
+
+TEST_F(SatelliteRendererTest, BridgesShortFaceAndBodyLossesWithoutRenewingOrSwappingFaces)
+{
+  using Combined = oasis_msgs::msg::CombinedPoseArray;
+  auto full = m_camera->create_publisher<Combined>("combined_pose", 1);
+  m_output = m_camera->create_subscription<Image>(
+      "annotated", 1, [this](Image::ConstSharedPtr image) { m_rendered = std::move(image); });
+  ASSERT_TRUE(SpinUntil(
+      [&]
+      {
+        return full->get_intra_process_subscription_count() == 1 &&
+               m_images->get_intra_process_subscription_count() == 1;
+      }));
+  auto draw =
+      [&](unsigned ms, bool body, bool face, bool expectBody, bool expectFace, float x = .5f)
+  {
+    SCOPED_TRACE(ms);
+    auto frame = MakeFrame(ms);
+    Combined msg;
+    msg.header = frame->header;
+    if (body)
+    {
+      auto& person = msg.poses.emplace_back();
+      for (auto& point : person.body)
+      {
+        point.x = x;
+        point.y = .75f;
+      }
+      if (face)
+      {
+        person.face.resize(478);
+        for (auto& point : person.face)
+        {
+          point.x = x;
+          point.y = .25f;
+        }
+      }
+    }
+    full->publish(msg);
+    m_executor.spin_all(1s);
+    m_rendered.reset();
+    m_images->publish(std::move(frame));
+    ASSERT_TRUE(SpinUntil([&] { return m_rendered != nullptr; }));
+    const auto changed = [&](int row)
+    {
+      const auto first = m_rendered->data.begin() + row * m_rendered->step;
+      return std::any_of(first, first + m_rendered->step, [](auto v) { return v != 23; });
+    };
+    EXPECT_EQ(changed(24), expectBody);
+    EXPECT_EQ(changed(8), expectFace);
+  };
+  draw(10, true, true, false, false);
+  draw(77, true, true, true, true);
+  draw(144, true, false, true, true);
+  draw(211, true, false, true, true);
+  draw(278, true, false, true, false);
+  draw(345, true, true, true, true);
+  draw(412, true, false, true, false, .8f);
+  draw(745, false, false, true, false);
+  draw(813, false, false, false, false);
 }
 
 class DeskRendererTest : public ImageAnnotatorTest

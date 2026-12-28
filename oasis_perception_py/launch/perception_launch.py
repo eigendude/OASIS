@@ -129,7 +129,9 @@ def add_gpu_pose(
                     {
                         **({"scene_view": camera} if scene else {}),
                         "presentation_delay_ms": 100,
-                        "max_pose_age_ms": 300,
+                        # Confirm arrivals and bridge brief misses at 15 Hz.
+                        "confirm_new_pose": scene,
+                        "max_pose_age_ms": 400 if scene else 300,
                         f"{output}.enable_pub_plugins": [
                             "image_transport/raw",
                             "image_transport/compressed",
