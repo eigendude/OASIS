@@ -127,17 +127,25 @@ class Consist(Plant):
                 + body.vehicle.curve * r.curvature
                 + r.seam_n
             )
+        loss += sum(d.drag * x.v for d in self.drives)
+        return self.rail(x.s, x.v, u, loss)
+
+    def rail(self, s: float, speed: float, u: Input, loss: float = 0.0) -> Balance:
+        """Solve in the applied polarity frame, retaining physical offsets.
+
+        s is fixed-orientation rear chainage in m. Signed speed in m/s can
+        oppose the input. The caller supplies any resistance in N separately.
+        """
         factors: list[float] = []
         speeds: list[float] = []
         for d in self.drives:
-            pos: float = (x.s + d.offset) % self.road.length_m
+            pos: float = (s + d.offset) % self.road.length_m
             contact: bool = (
                 d.connected and bool(u.pwm) and not any(a <= pos < b for a, b in d.gaps)
             )
             ratio: float = math.prod(f for a, b, f in self.drops if a <= pos < b)
             factors.append(ratio * u.pickup * d.motor.pickup if contact else 0.0)
-            speeds.append(x.v * d.speed_factor * d.sign)
-            loss += d.drag * x.v
+            speeds.append(speed * d.speed_factor * d.sign)
 
         def loads(v: float) -> tuple[float, ...]:
             return tuple(

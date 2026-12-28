@@ -220,3 +220,19 @@ def test_effective_profile() -> None:
     assert plant.car.mass == 0.75
     assert plant.car.reflected == 0.25
     assert plant.acceleration(State(0.0, 1.0), Input(255)) == pytest.approx(3.7)
+
+
+def test_signed_rail() -> None:
+    """Compare both polarities and keep every physical pickup at its site."""
+    from oasis_control.train.bidirectional import Dynamics
+    from oasis_control.train.bidirectional import Segment
+    from oasis_control.train.bidirectional import State as Signed
+
+    a: Dynamics = Dynamics(rig(fixture(), 0.0), 1.0)
+    b: Dynamics = Dynamics(rig(fixture(2), 0.0), 1.0)
+    x: Signed = Signed(0.15, 0.0)
+    u: Segment = Segment(0.1, 0.0, "drive", 95)
+    y: float = b.acceleration(x, u)
+    assert y == pytest.approx(-b.acceleration(x, Segment(0.1, 0.0, "drive", -95)))
+    assert a.acceleration(x, u) < y
+    assert b.plant.car.reflected > a.plant.car.reflected
