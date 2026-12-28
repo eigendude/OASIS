@@ -24,6 +24,7 @@ from oasis_control.measurement.crossing import crossing
 from oasis_control.measurement.support import Row
 from oasis_control.train import departure
 from oasis_control.train import positioning
+from oasis_control.train import returning
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.protection import ElectricalWindow
 from oasis_control.train.regulation import CIRCUIT
@@ -142,29 +143,36 @@ class Operation:
         self.legs: list[Row] = request["legs"]
         self.limit: int = (request["seconds"] - 1) * NS
         self.local_rest: float | None = None
+        self.mission: returning.Return | None = (
+            returning.Return(request) if self.drive.get("station") else None
+        )
         self.local: bool = "pulse_ms" in self.drive
         if self.local and (
             self.route != [0, self.drive["pwm"], 0]
             or [leg["kind"] for leg in self.legs] != ["origin", "pulse"]
         ):
             raise ValueError("Invalid local itinerary")
-        if not self.local and (
-            len(self.legs) != len(self.route) - 1
-            or self.legs[0]["kind"] != "origin"
-            or self.legs[1]["kind"] != "depart"
-            or self.legs[-1]["kind"] != "park"
-            or any(
-                l["kind"]
-                not in (
-                    "hold",
-                    "cross",
-                    "flying",
-                    "cruise",
-                    "observe",
-                    "program",
-                    "position",
+        if (
+            not self.local
+            and not self.mission
+            and (
+                len(self.legs) != len(self.route) - 1
+                or self.legs[0]["kind"] != "origin"
+                or self.legs[1]["kind"] != "depart"
+                or self.legs[-1]["kind"] != "park"
+                or any(
+                    l["kind"]
+                    not in (
+                        "hold",
+                        "cross",
+                        "flying",
+                        "cruise",
+                        "observe",
+                        "program",
+                        "position",
+                    )
+                    for l in self.legs[2:-1]
                 )
-                for l in self.legs[2:-1]
             )
         ):
             raise ValueError("Invalid forward itinerary")
@@ -279,7 +287,12 @@ class Operation:
                 self.event["decision_mono_ns"] = steady_ns
             if self.regulator:
                 self.event["decision_mono_ns"] = steady_ns
-            if self.local:
+            if self.mission:
+                self.event = self.mission.step(state, now, steady_ns)
+                self.index = self.mission.index
+                self.start = self.mission.start
+                self.terminal = self.mission.finished
+            elif self.local:
                 self.local_step(state, now, steady_ns or time.monotonic_ns())
             else:
                 self.update(state, now)
@@ -293,6 +306,13 @@ class Operation:
         except ValueError as error:
             self.terminal = True
             failure: Row = {"index": self.index, "withdraw": str(error)}
+            if self.mission:
+                failure.update(
+                    mission=dict(
+                        self.mission.report, phase="withdrawn", reason=str(error)
+                    ),
+                    decision_mono_ns=steady_ns,
+                )
             # Preserve the rejected fit and the actual decision clock.
             # The owner gives withdrawal priority over all other fields.
             if self.regulator:

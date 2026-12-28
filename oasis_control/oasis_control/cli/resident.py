@@ -311,7 +311,9 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                 )
             }
             durable(ticket.path, record)
-        pulse: bool = "pulse_ms" in record.get("drive", {})
+        pulse: bool = "pulse_ms" in record.get("drive", {}) or bool(
+            record.get("drive", {}).get("station")
+        )
         if pulse:
             audit.update(
                 resident=ticket.identifier,
@@ -321,6 +323,10 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
         with lighting(record) as check:
             if pulse:
                 audit["aux_ready_ns"] = time.time_ns()
+                if record["drive"].get("station"):
+                    from oasis_control.cli.train import survey
+
+                    survey(root)
                 preflight(root, initial, check, audit, route["stops"])
                 state: Row = _preview(root, key, digest, True, audit=audit)
             else:
@@ -419,6 +425,7 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                                 "observed_pwm",
                                 "owner_accepted",
                                 "motion",
+                                "mission",
                                 "direction",
                                 "transition",
                                 "selected_ns",
@@ -574,6 +581,7 @@ def query(root: Path, identifier: str | None) -> Row:
                     "index",
                     "pwm",
                     "programmed",
+                    "mission",
                     "direction",
                     "transition",
                     "pulse_timing",

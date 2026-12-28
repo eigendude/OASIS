@@ -140,7 +140,9 @@ def terminal(root: Path, ticket: Row, state: Row) -> None:
         or not all(0 <= tap <= ZERO for tap in scan["tap_v"])
     ):
         raise ValueError("Mismatched drive withdrawal")
-    if ticket.get("drive", {}).get("pulse_ms"):
+    if ticket.get("drive", {}).get("pulse_ms") or ticket.get("drive", {}).get(
+        "station"
+    ):
         if (
             state.get("journal_error")
             or state.get("diagnostic_loss")
@@ -167,6 +169,8 @@ def terminal(root: Path, ticket: Row, state: Row) -> None:
             "zero_scan",
         )
     }
+    if ticket.get("drive", {}).get("station"):
+        proof["mission"] = state.get("mission")
     if state.get("transition"):
         proof.update(
             {

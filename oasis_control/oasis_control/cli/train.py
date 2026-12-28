@@ -881,6 +881,19 @@ def execute(
                     > request["policy"]["spread_mm"]
                 ):
                     raise RuntimeError("Independent rest does not match the local stop")
+                if drive.mission:
+                    endpoint: float | None = drive.mission.endpoint
+                    if (
+                        endpoint is not None
+                        and abs(result["parked_mm"] - endpoint * 1000)
+                        > request["policy"]["spread_mm"]
+                    ):
+                        raise RuntimeError("Independent Station endpoint disagreement")
+                    result.update(
+                        error_m=result["parked_mm"] / 1000
+                        - sum(request["policy"]["park_mm"]) / 2000,
+                        corrections=int(drive.mission.correcting),
+                    )
                 (owner / "park.json").write_text(json.dumps(result))
         if rich:
             folder: Path = Path(os.environ["OASIS_CAPTURE_DIR"]) / str(msg["session"])
@@ -916,6 +929,10 @@ def execute(
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
+    subs.add_parser("preview-station", allow_abbrev=False)
+    mission = subs.add_parser("station", allow_abbrev=False)
+    mission.add_argument("--route", required=True)
+    mission.add_argument("--resident", required=True, action="append")
     subs.add_parser("last", allow_abbrev=False)
     monitor = subs.add_parser("attach", allow_abbrev=False)
     monitor.add_argument("identifier", nargs="?")
@@ -967,6 +984,19 @@ def main() -> None:
             sub.add_argument("--attended", action="store_true", required=True)
     a: argparse.Namespace = parser.parse_args()
     root: Path = Path(os.environ["OASIS_STATION_DIR"])
+    if a.action == "preview-station":
+        from oasis_control.cli.return_station import inspect
+
+        print(json.dumps(inspect(root), allow_nan=False))
+        return
+    if a.action == "station":
+        from oasis_control.cli.resident import submit
+
+        if len(a.resident) != 1 or not a.resident[0]:
+            parser.error("One resident ID required")
+        cruise.station_route(root, a.route)
+        submit(root, a.route, a.resident[0])
+        return
     if a.action == "configuration":
         config: Row = production.configuration()
         if send(root, {"action": "status"}).get("configuration") != config:

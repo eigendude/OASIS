@@ -113,9 +113,9 @@ drift across D4 selection. Always reacquire after zero. A prior stop alone
 cannot grant motion. Signed T0 progress and rest can be replayed through
 J0 in either direction. Distributed reverse and offsite pulses require
 separate loaded, grade, observation and coast validation. Other routes
-require prior forward
-selection. No reverse orbit, J50–55 traversal or autonomous return is
-enabled.
+require prior forward selection. Reverse orbits and J50–55 traversal
+remain excluded. The [Station return](station-return.md) checks both
+directions but currently has no commissioned moving profile.
 
 ### Diagnosing a refused local preview
 
@@ -194,6 +194,8 @@ eligible preview. Every launch checks again. A preview cannot request ownership 
 | Drive at PWM 118 until stopped or expired | `train.sh drive --pwm 118 --attended` |
 | Drive for five minutes | `train.sh drive --seconds 300 --attended` |
 | Drive ten laps at 118 | `train.sh drive --pwm 118 --laps 10 --attended` |
+| Inspect a stationary return | `train.sh preview-station` |
+| Autonomous return from rest | `train.sh station` (requires reviewed profiles for movement) |
 | Return and park | `train.sh park` |
 | Stop the drive in this terminal | Press Ctrl+C once and watch for verified zero |
 | Withdraw immediately from another terminal | `train.sh stop` |
