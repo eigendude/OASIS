@@ -85,12 +85,95 @@ from measurements, references for qualification and expiry.
 | [Contacts](media/station-traction/PXL_20261219_011256303.jpg) | Removable blocks, clips and **exposed strands beside the upper red clip** | Inspect isolated before energizing. Check both sets for loose strands, shorts, jaw grip, insulation and strain relief. Reterminate as needed. |
 | [Driver](media/station-traction/PXL_20261219_011228818.jpg) | PCB, screw terminals and large axial capacitor | Exact part marking, capacitance, discharge time, fault wiring and any independent interrupt |
 
+### Routine LEGO feed connectors
+
+Station stays up for routine handling of the intact, low-voltage LEGO
+bricks. Garrett handles the plastic bodies and the mechanical fit. Keep
+the common supply, logic, Uno descriptor, driver, terminals, clips and
+instrumentation untouched. The bricks have no established load-break
+rating. Never make or break a connection under drive or use a connector
+as a stopping device.
+
+1. Secure the stationary car. Keep B latched on the HUD, in Station
+   status and on disk. Inhibit starts throughout. Require idle with no
+   active or pending operation, lease, manual owner or automatic mode.
+   Verify fresh neutral DualSense reports directly while stopped. A blank
+   supervisor field is insufficient. Do not start a test, change
+   direction, reset, replace services or queue a restart during handling.
+2. Monitor fresh, advancing evidence before, during and after the change.
+   Require zero demand, digital zero from the Uno D5 timer and port
+   flags, both individual A3/A4 taps at zero in the same scans, normal
+   FF1/FF2, valid meters and no alarms or faults. Check rest independently.
+   An old compare count can remain at digital zero. Loss of evidence,
+   motion or a changed latch stops the procedure. These checks establish
+   the control state. They cannot certify the voltage at an open contact.
+3. Identify the open bricks. Garrett assesses the accessible connectors
+   and decides whether to restore them. Under his standing instruction,
+   his act of seating both feeds is his acceptance of their condition.
+   Notify him in Codex and monitor the transition. Do not ask for a
+   confirmation phrase, a routine meter test or a shutdown. If he has
+   already restored the pair, leave it in place for the checks below.
+4. Garrett handles only intact bricks in their original orientation,
+   one at a time under the same stop. Avoid disturbing clips and leads.
+   Either injection can reach the other via the rails as soon as one is
+   made. Monitor both. Stop for damage, exposed strands in the handling
+   area, heat, a spark, unexpected motion or signs of actual backfeed.
+5. Keep B latched. Check both raw and filtered channels over fresh paired
+   scans after the three-read average has turned over. Require return to
+   connected idle, stable zero and rest. A voltage change cannot prove
+   both bricks are seated. Keep the operator's physical assessment and
+   the observed transition together. Leave any conflict or missing
+   evidence interlocked. Only the operator can resolve B. A fresh attended
+   admission is required for motion. Never restart or retry automatically.
+
+If asked to establish actual voltage at separated contacts, no installed
+sensor can do so independently. Resolve unexplained voltage before
+recommending reconnection. An independent DC and AC measurement across
+each accessible pair would require a suitable working meter on voltage
+inputs, safe access and consideration of bandwidth and other sources.
+Do not probe awkward contacts, bridge poles, use a load as a test or
+suggest a connection to diagnose voltage. If the operator has seated
+the bricks independently, do not reopen them to reconstruct a past
+reading. Treat a persistent connected discrepancy as a fault.
+
+### Interpreting open feeder readings
+
+The two LEGO breaks are **before** the meter assemblies. With both
+open, A3/A4 still sample the bottom brick. The separately powered
+[ACS37800 channels](../oasis_drivers_cpp/ACS37800.md) remain on the
+other side. With the driver reference removed, pickup or input bias can
+affect their high-impedance voltage paths. Real backfeed must also be
+considered. RMS has no polarity. Low indicated active power, zero
+demand and clipped low tap codes cannot settle this question.
+
+December 2026 raw idle means in V RMS, ordered Station / Far, illustrate
+the distinction. The December 21 reference audit identifies B2 as
+physical C and B5 as physical B.
+
+| Configuration | Station | Far |
+|---|---:|---:|
+| Both feeds connected, A4 | 0.200 | 0.166 |
+| Both LEGO inputs open, B2 | 7.709 | 7.753 |
+| Both inputs connected, railway outputs open, B5 | 0.182 | 0.148 |
+| Both feeds restored, D2 | 0.170 | 0.136 |
+| December 27, both LEGO pairs reported open | 9.080 | 9.124 |
+| December 27, operator restored both bricks | 0.178 | 0.145 |
+
+The joint fall to connected idle, with B latched, neutral input, D5 and
+both taps zero, corroborates the expected restoration. The feeds share
+rails, so this signature alone cannot count seated bricks, identify an
+operator or issue a command. It gives no retrospective contact-voltage
+bound or calibration offset. Preserve the [drive limits](../oasis_control/oasis_control/train/drive_profile.py)
+and [raw and filtered idle check](../oasis_control/oasis_control/train/experiment.py).
+The 0.774597 V limit per channel is a motion protection. It is neither a
+connector rating nor a substitute for independent measurement.
+
 ### Maintenance boundaries
 
 * For ordinary warm software replacement use [descriptor retention](motor-pwm.md#station-software-replacement).
   Keep the existing isolation state. No plug handling, firmware or reset.
-* For cold USB recovery, firmware verification or testing the logic without
-  traction, stop, secure the train, switch off and disconnect the adapter
+* For cold USB recovery, firmware work or electrical bench testing with
+  logic power only, stop, secure the train, switch off and disconnect the adapter
   from its source. Separate the **common DC barrel** and disconnect **all**
   traction LEGO pairs under no load. Secure against reconnection. Verify
   discharge with a suitable independent meter at V+, across the outputs
@@ -98,8 +181,9 @@ from measurements, references for qualification and expiry.
   for alternate paths via USB, instrumentation, auxiliaries or another
   connection. Verify again if the configuration changes. Restore only the
   logic power required for that test while traction remains separated.
-* For clip, divider, meter, rail or board work remove affected auxiliary
-  power too. Isolate both ends of the section under test. A disconnected
+* For work on the supply, barrel, wiring, terminals, clips, driver,
+  divider, meter, rails or other circuitry, isolate the affected supply
+  and auxiliary power. Isolate both ends of the section under test. A disconnected
   branch can be live from the other injection through the rails. A rolling
   motor can generate voltage. Account for stored charge and prevent motion.
   Verify absence of energy before contact and never use resistance mode
@@ -145,8 +229,9 @@ The installed controller uses B (🚫 when latched) and the Uno watchdog.
 No run mode assumes a separate traction switch or a timed human response.
 The measured command-loss interval applies while the control hardware
 can still stop drive. It cannot bound a stuck output stage. Switching off
-the shared adapter also removes power from Station and the Uno. The
-connectors support de-energized separation only.
+the shared adapter also removes power from Station and the Uno. Use
+[the routine procedure](#routine-lego-feed-connectors) for intact LEGO
+bricks with traction disabled. Keep full isolation for electrical work.
 
 ## Supply investigation
 
@@ -210,8 +295,9 @@ Check common ground/reference integrity and loaded gain before relying on
 them. A1's ACS712 tap lacks calibration.
 
 1. With power removed map terminals, polarities and contacts. Use a known
-   protected load at one injection and then the other. Change connections
-   only de-energized. Compare each branch alone and both together. Confirm
+   protected load at one injection and then the other. Change the test load and test wiring
+   only with the affected circuits de-energized. Compare each branch
+   alone and both together. Confirm
    channel assignment, idle offset, load scale and sign. Trace any shared
    returns. A near-zero unloaded drop says little about a joint.
 2. Measure across the **pair** at the H-bridge, after the LEGO and clips,

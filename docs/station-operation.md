@@ -25,6 +25,12 @@ The applied duration remains unknown without the electrical edges.
 The serial age gate and the 250 ms MCU expiry from the last accepted frame
 are separate protections. None bounds stopping distance. Before a trial,
 establish attendance and test B independently with traction isolated.
+For the intact LEGO breaks use the [traction-disabled procedure](station-traction.md#routine-lego-feed-connectors)
+with Station running. Leave B latched through restoration and monitor
+the actual controller reports and both feeders. Prompt for one physical
+step at a time in Codex. Verify observable changes directly. Garrett accepts the
+physical connection by seating the bricks. Ask only about unresolved
+conditions outside the available observations.
 Resolve any stop, incident or unknown clearance with the operator.
 Validate both axle positions and the entire powered and stopping envelope
 in the calibrated Station view. An eligible preview alone cannot do this.

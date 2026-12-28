@@ -24,14 +24,17 @@ Legacy messages and old trace fields retain their original meaning.
 The underlying AnalogReadings, rail_scan, RailUncertainty, both PowerMeter
 streams and original camera exposures remain necessary for reconstruction.
 No ROS type changed. Raw and filtered PowerMeter variance fields of zero
-mean unknown. The existing rail topic retains typical and observed terms.
+mean unknown. On Station the [ACS37800](../oasis_drivers_cpp/ACS37800.md)
+supplies RMS voltage and current and signed active power. Neither RMS
+field reports polarity. Preserve the [wiring configuration](station-traction.md#interpreting-open-feeder-readings)
+with each comparison. The existing rail topic retains typical and observed terms.
 The Motor HUD shows sample SD as ±1σ. Repeated codes give `±0 mV`.
 Absolute accuracy remains unknown.
 
 | Kind | Values, in order | Sample covariance pairs |
 |---|---|---|
 | uno | blue V, green V, unsuppressed green minus blue V, supply V, ratio V/V, bandgap code | blue and green, rail and supply, supply and bandgap |
-| raw, filtered | Station and far V, Station and far A RMS, Station and far signed W, sum W, sum A RMS | corresponding voltage, current and power pairs |
+| raw, filtered | Station and far V RMS, Station and far A RMS, Station and far signed W, sum W, sum A RMS | corresponding voltage, current and power pairs |
 | station | fitted rear m to the right, its derivative m/s, second derivative m/s² | full 3 by 3 row-major covariance conditional on the quadratic fit |
 
 For electrical rows, sample_sd follows that order. n and since_ns describe
