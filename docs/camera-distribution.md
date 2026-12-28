@@ -38,10 +38,10 @@ Precision forwards both compressed streams before local decoding. On the
 Dell Precision 5820, the Quadro RTX 6000 decodes Desk HEVC with NVDEC.
 The Xeon W-2295 decodes Falcon H.264 on one CPU thread. Separate CPU
 workers detect AprilTags on Desk's native image and Falcon's Full
-rectification. MegaPegasus solves the Desk camera pose. Precision solves
-the Falcon camera pose. The Quadro encodes both HD overlays and their
-previews with NVENC. MegaPegasus independently decodes the original
-forwarded images with VAAPI for the boxcar tracker.
+rectification. Precision solves both camera poses against the landmark
+map from MegaPegasus. The Quadro encodes both HD overlays and their
+previews with NVENC. MegaPegasus decodes the forwarded images with VAAPI
+and matches each image to its camera pose by exposure stamp for tracking.
 
 Check the running HD scaler parameters and the decoder startup logs for
 each codec. GPU utilization alone cannot identify which camera uses

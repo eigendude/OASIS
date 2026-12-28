@@ -168,11 +168,11 @@ Deploy one compatible revision across the following dependencies.
   room file, native scene, meshes and any overlay. Keep camera
   intrinsics and raw recordings unchanged.
 * MegaPegasus runs the oceanplatform container, LandmarkMap, TrainTracker,
-  Station and Desk WorldCamera and Station HUD. Convert any historical
+  Station WorldCamera and Station HUD. Convert any historical
   desk XYZ by (0.128,0.180,0.0192) m, leave Rodrigues angles unchanged
   and use `t0.desks`. Migrate print overrides to the room configuration.
-* Precision runs Falcon observer and WorldCamera, the Falcon and Desk
-  detector pipelines and renderers. Include the detector join component,
+* Precision runs the Falcon and Desk detectors, WorldCamera components
+  and renderers. Include the Falcon observer, detector join component,
   launch descriptions and matching optical archives.
 * Cinder runs Kinect/Hallway registration, WorldCamera, detector,
   renderer, orbit and TV locator. Pair the agents service template

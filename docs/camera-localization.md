@@ -184,8 +184,8 @@ so its children move with it.
 
 ## Camera topics
 
-The prefix is `/oasis/hallway` on Cinder, `/oasis/falcon` on Precision,
-and `/oasis/station` and `/oasis/desk` on MegaPegasus. Each view has a
+The prefix is `/oasis/hallway` on Cinder, `/oasis/falcon` and
+`/oasis/desk` on Precision, and `/oasis/station` on MegaPegasus. Each view has a
 `world_camera` component. The exposure clock drives all fits.
 
 | Suffix | Message | Meaning |
@@ -251,9 +251,9 @@ frame. The common origin enters once. Repeated uses of a mount share its
 uncertainty. The 2 px decision threshold is neither a standard deviation
 nor a bound on rail error.
 
-Desk joins native `hd/apriltags` and `hd/camera_info` in
-`desk_camera_optical_frame` by exact stamp. Both metadata publishers on
-Precision must offer reliable delivery. The solver on MegaPegasus uses
+On Precision, the Desk solver joins native `hd/apriltags` and
+`hd/camera_info` in `desk_camera_optical_frame` by exact stamp. Both
+metadata publishers must offer reliable delivery. The solver uses
 reliable readers with the same depth of ten as the exact join. There is
 no hold across missing pairs. It undistorts the corners with
 the 1080p five-coefficient plumb-bob calibration and fits the mapped prints
@@ -410,7 +410,7 @@ The tracker reads `/oasis/hallway/optical_pose` and `/oasis/falcon/pose` in
 
 The `world_camera` nodes on Cinder and Precision publish
 [`oasis_msgs/CameraTilt`](../oasis_msgs/msg/CameraTilt.msg) at
-`/oasis/hallway/tilt` and `/oasis/falcon/tilt`. Pair the optical header
+`/oasis/hallway/tilt`, `/oasis/desk/tilt` and `/oasis/falcon/tilt`. Pair the optical header
 stamp with the T0 `pose` stamp. Positive `downward_rad` points below
 horizontal. For degrees and a one-sigma error, multiply the angle and
 `sqrt(variance_rad2)` by 180/π. A camera without enough fixed prints
