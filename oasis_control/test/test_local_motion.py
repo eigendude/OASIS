@@ -26,6 +26,7 @@ from oasis_control.train.operation import Operation
 from oasis_control.train.regulation import CIRCUIT
 from oasis_control.train.supervision import Channel
 
+from .test_experiment import STOPS
 from .test_experiment import batch
 from .test_fixed_departure import exposure
 from .test_fixed_departure import state
@@ -412,3 +413,208 @@ def test_pulse_clock(monkeypatch: pytest.MonkeyPatch, shift: int) -> None:
     assert g.due()
     clock += 260 * MS
     assert g.due()
+
+
+def idle_sample(t: int) -> Row:
+    def source(i: int) -> Row:
+        return {"source": t, "gid": f"{i + 1:032x}", "count": 1, "age_ns": 0}
+
+    return {
+        "phase": "idle",
+        "estop": False,
+        "pending": False,
+        "autonomous": False,
+        "cruise": False,
+        "park": False,
+        "manual_owner": "",
+        "child": False,
+        "supervisor": "pad",
+        "generation": 7,
+        "firmware_direction": "forward",
+        "fault": "",
+        "ff": [0, 0],
+        "duty": 0,
+        "programmed": 0,
+        "endpoint": True,
+        "volts": 0,
+        "tap_v": [0, 0],
+        "feed": {"alarm": False},
+        "adc_age": 0,
+        "feed_age": 0,
+        "observer": True,
+        "resident_available": True,
+        "sources_ready": True,
+        "camera_progress_ns": t,
+        "camera_info_progress_ns": t,
+        "view": frame(t, -20),
+        "operation_version": 1,
+        "source_evidence": {
+            "electrical": {str(i): source(i) for i in range(6)},
+            "publication": source(6),
+            "image": source(7),
+            "info": dict(source(8), counts=[1, 1]),
+            "before": {"counts": {str(i): ["topic", 1] for i in range(6)}},
+            "qualified_mono": t / NS,
+            "period_s": 0.05,
+            "latest": batch(t),
+            "checks": [],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "progress",
+        "latched",
+        "owner",
+        "direction",
+        "generation",
+        "duplicate",
+        "writer",
+        "stale",
+        "trip",
+        "frozen",
+        "deadline",
+        "starved",
+    ],
+)
+def test_passive_barrier(
+    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oasis_control.cli import train
+
+    n: int = 0
+
+    def query(root: Path, request: Row) -> Row:
+        nonlocal n
+        assert request == {"action": "status", "pulse_preview": True}
+        n += 1
+        state: Row = idle_sample(NS + n * 50 * MS)
+        a: Row = state["source_evidence"]
+        if case == "deadline":
+            state["sources_ready"] = False
+        if case == "starved":
+            a["period_s"] = 0.101
+        if case == "frozen":
+            a["info"]["source"] = NS
+        if n == 3:
+            if case == "progress":
+                state["sources_ready"] = False
+            if case == "owner":
+                state["manual_owner"] = "pad"
+            if case == "latched":
+                state["estop"] = True
+            if case == "direction":
+                state["firmware_direction"] = "reverse"
+            if case == "generation":
+                state["generation"] += 1
+            if case == "duplicate":
+                a["electrical"]["2"]["count"] = 2
+            if case == "writer":
+                a["electrical"]["3"]["gid"] = "a" * 32
+            if case == "stale":
+                a["electrical"]["4"]["age_ns"] = 250 * MS
+            if case == "trip":
+                a["checks"] = [(4, [0.1, 0.18, 0, True])]
+        return state
+
+    timer: Mock = Mock()
+    timer.time_ns.side_effect = lambda: NS + n * 50 * MS
+    timer.monotonic.side_effect = lambda: 1 + n * 0.05
+    monkeypatch.setattr(train, "time", timer)
+    monkeypatch.setattr(train, "send", query)
+    log: Row = {}
+    if case == "progress":
+        train.preflight(tmp_path, idle_sample(NS), Mock(), log, STOPS)
+        assert n == 14 and len(log["samples"]) == n
+    elif case in ("deadline", "frozen", "starved"):
+        with pytest.raises(TimeoutError):
+            train.preflight(tmp_path, idle_sample(NS), Mock(), log, STOPS)
+        assert n == 60
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            train.preflight(tmp_path, idle_sample(NS), Mock(), log, STOPS)
+        assert n == 3
+
+
+@pytest.mark.parametrize("loss", ["conductor", "info", "identity"])
+def test_final_refusal(
+    installation: Path, monkeypatch: pytest.MonkeyPatch, loss: str
+) -> None:
+    """Full resident sequence with an inert transport and no possible launch."""
+    from contextlib import nullcontext
+
+    from oasis_control.cli import resident
+    from oasis_control.cli import train
+    from oasis_control.train.experiment import preview
+
+    key: str = "drive-j1-reverse-59-150-trial"
+    route: Row = cruise.itinerary(installation, key)
+    plan: Row = preview(route, {"equipment": PROFILE["equipment"]})
+    plan["digest"] = cruise.digest(route)
+    clock: Mock = Mock()
+    t: int = NS
+    clock.time_ns.side_effect = lambda: t
+    clock.monotonic.side_effect = lambda: t / NS
+    calls: list[str] = []
+
+    def query(root: Path, q: Row) -> Row:
+        nonlocal t
+        action: str = q["action"]
+        assert action in ("status", "preview")
+        calls.append(action)
+        t += 50 * MS
+        s: Row = idle_sample(t)
+        if action == "preview":
+            s.update(
+                plan=plan,
+                stop_path={
+                    "address": "pad",
+                    "input_gid": "a",
+                    "scan_gid": "b",
+                    "connections": 1,
+                    "source_ns": t,
+                    "session": 0,
+                    "deadline": t / NS + 0.2,
+                },
+            )
+            if (root / "operation.pending").exists():
+                if loss == "identity":
+                    s["source_evidence"]["image"]["gid"] = "a" * 32
+                else:
+                    s.update(
+                        sources_ready=False,
+                        electrical_ready=loss == "info",
+                        camera_age=0.178,
+                    )
+                    s["source_evidence"]["sources_ready"] = False
+        return s
+
+    monkeypatch.setattr(train, "time", clock)
+    monkeypatch.setattr(resident, "time", clock)
+    monkeypatch.setattr(resident, "send", query)
+    monkeypatch.setattr(train, "send", query)
+    monkeypatch.setattr(train, "check_files", Mock())
+    monkeypatch.setattr(resident, "lighting", lambda rec: nullcontext(Mock()))
+    confirm: Mock = Mock()
+    monkeypatch.setattr(resident, "confirm", confirm)
+    launch: Mock = Mock(side_effect=AssertionError("launch forbidden"))
+    monkeypatch.setattr(train, "operate", launch)
+    peer: Mock = Mock()
+    peer.fileno.return_value = -1
+    request: Row = {
+        "resident": "fixture",
+        "operation": key,
+        "sent": 1.0,
+        "attended": True,
+    }
+    resident.run_request(installation, peer, request)
+    result: Row = resident.Ticket(installation, "fixture", key).read()
+    assert result.get("booking") == "not_started", result.get("failure")
+    assert result["launch"] == "not_sent" and result["dispatch_attempted"] is False
+    proof: Row = json.loads((installation / result["admission"]).read_bytes())
+    assert proof["prepared"]["image"]["source"] < proof["final"]["image"]["source"]
+    assert calls.count("preview") == 2 and calls[-1] == "preview"
+    confirm.assert_called_once()
+    launch.assert_not_called()

@@ -38,6 +38,8 @@ from oasis_control.train import production
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import ZERO
+from oasis_control.train.experiment import Evidence
+from oasis_control.train.experiment import check_branch
 from oasis_control.train.failures import Cleanup
 from oasis_control.train.operation import Operation
 from oasis_control.train.operation import Point
@@ -157,6 +159,98 @@ def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
     return _preview(root, key, lookup(root, key), resident)
 
 
+def pin_sources(state: Row, audit: Row) -> None:
+    """Pin samples to existing writers. Counts and live progress still apply."""
+    data: Row = state["source_evidence"]
+    readers: list[Row] = [data["electrical"][str(i)] for i in range(6)]
+    publication: Row = data["publication"]
+    if (
+        any(r["count"] != 1 for r in readers)
+        or publication["count"] != 1
+        or data["info"]["counts"] != [1, 1]
+        or any(v[1] != 1 for v in data["before"]["counts"].values())
+    ):
+        raise RuntimeError("Publisher count changed during preflight")
+    identities: list[str] = [
+        r.get("gid", "") for r in (*readers, publication, data["info"], data["image"])
+    ]
+    if len(set(identities)) != 9 or any(
+        len(g) != 32 or g == "0" * 32 for g in identities
+    ):
+        raise RuntimeError("Missing or ambiguous admission publisher identity")
+    if audit.setdefault("writers", identities) != identities:
+        raise RuntimeError("Admission publisher changed")
+    if any(not 0 <= r["age_ns"] < LEASE * 1e9 for r in readers):
+        raise RuntimeError("Stale electrical reader during admission")
+
+
+def preflight(
+    root: Path, initial: Row, check: Callable[[], None], audit: Row, stops: Row
+) -> None:
+    """Observe only. Never book, challenge, repeat a preview or wait past a stop."""
+    idle(initial, None, time.time_ns())
+    start: float = time.monotonic()
+    first: Row = {}
+    state: Row = initial
+    audit.update(start_mono=start, samples=[])
+    while time.monotonic() - start < 3:
+        check()
+        state = send(root, {"action": "status", "pulse_preview": True})
+        now: float = time.monotonic()
+        wall: int = time.time_ns()
+        sample: Row = state["source_evidence"]
+        audit["samples"].append(sample)
+        idle(state, None, wall)
+        if (
+            not state["supervisor"]
+            or state.get("child") is not False
+            or any(
+                state[k] != initial[k]
+                for k in ("supervisor", "generation", "firmware_direction")
+            )
+            or state.get("resident_available") is not True
+        ):
+            raise RuntimeError("Preflight superseded or control unavailable")
+        pin_sources(state, audit)
+        proof: Evidence = Evidence(stops)
+        if state["firmware_direction"] == "reverse":
+            proof.direction = -1
+        elif state["firmware_direction"] != "forward":
+            raise RuntimeError("Unknown unpowered direction")
+        for index, reading in sample["checks"]:
+            check_branch(index, reading, stops)
+        proof.check(sample["latest"], wall)
+        proof.fresh(wall)
+        if not proof.zero_ns:
+            raise RuntimeError("Missing measured zero during preflight")
+        if not 0 <= now - start < 3:
+            break
+        if (
+            state["sources_ready"] is not True
+            or not live(state, wall)
+            or not 0 < sample["period_s"] < DISPATCH
+            or not 0 <= wall - state["view"]["ns"] <= 200_000_000
+        ):
+            first = {}
+            continue
+        if not first:
+            first = sample
+        elif (
+            sample["image"]["source"] - first["image"]["source"] >= 500_000_000
+            and sample["info"]["source"] > first["info"]["source"]
+            and sample["qualified_mono"] > first["qualified_mono"]
+            and all(
+                r["source"] > first["electrical"][key]["source"]
+                for key, r in sample["electrical"].items()
+            )
+        ):
+            audit["end_mono"] = now
+            return
+    raise TimeoutError(
+        "No consistent fresh idle source window within 3 s" + source_failure(state)
+    )
+
+
 def source_failure(state: Row) -> str:
     """Explain a refused sample using only its own readiness evidence."""
     if state.get("sources_ready") is True:
@@ -175,13 +269,25 @@ def source_failure(state: Row) -> str:
     )
 
 
-def _preview(root: Path, key: str, digest: str, resident: bool) -> Row:
+def _preview(
+    root: Path,
+    key: str,
+    digest: str,
+    resident: bool,
+    *,
+    audit: Row | None = None,
+    stage: str = "prepared",
+) -> Row:
     preview: Row = {"action": "preview", "digest": digest}
     if key.startswith("drive-"):
         preview["drive"] = key
     if resident:
         preview["resident_preview"] = True
     s: Row = send(root, preview)
+    if audit is not None:
+        audit[stage] = s["source_evidence"]
+        audit[stage]["client_receipt_ns"] = time.time_ns()
+        pin_sources(s, audit)
     if resident and (not s.get("resident_available") or not s.get("stop_path")):
         raise RuntimeError("Resident worker or stop channel unavailable")
     if "plan" not in s:
@@ -535,7 +641,12 @@ def operate(
 
 
 def check_reserved_drive(
-    root: Path, original: Row, reservation: Row, accepted: float
+    root: Path,
+    original: Row,
+    reservation: Row,
+    accepted: float,
+    *,
+    audit: Row | None = None,
 ) -> float:
     """Recheck the exact accepted request after durable storage, before run."""
     # No durable writes or directory creation after the fresh challenge
@@ -547,7 +658,9 @@ def check_reserved_drive(
     cruise.guard(root, reservation["resident"])
     start: float = time.monotonic()
     key: str = original["plan"]["request"]["operation"]
-    current: Row = _preview(root, key, reservation["digest"], True)
+    current: Row = _preview(
+        root, key, reservation["digest"], True, audit=audit, stage="final"
+    )
     idle(current, None, time.time_ns())
     path: Row = current["stop_path"]
     previous: Row = original["stop_path"]
@@ -576,6 +689,7 @@ def execute(
     *,
     resident: Row | None = None,
     commit: Callable[[Row], None] | None = None,
+    audit: Row | None = None,
     local: Callable[[], None] | None = None,
 ) -> Row:
     if (
@@ -707,7 +821,7 @@ def execute(
             local()
             commit(reservation)
             deadline: float = check_reserved_drive(
-                root, s, reservation, resident["accepted"]
+                root, s, reservation, resident["accepted"], audit=audit
             )
             local()
             if time.monotonic() >= deadline:
@@ -948,6 +1062,10 @@ def main() -> None:
                     ]
                 if "pulse_ms" in route["drive"]:
                     passive = survey(root)
+                    if passive.get("source_evidence") and passive.get("supervisor"):
+                        progress: Row = {}
+                        preflight(root, passive, lambda: None, progress, route["stops"])
+                        preview_result["preflight_samples"] = len(progress["samples"])
                 checked: Row = send(
                     root,
                     {
@@ -957,6 +1075,20 @@ def main() -> None:
                         "resident_preview": True,
                     },
                 )
+                if "source_evidence" in checked:
+                    preview_result["source_evidence"] = checked["source_evidence"]
+                    if (
+                        "pulse_ms" in route["drive"]
+                        and passive
+                        and passive.get("source_evidence")
+                        and passive.get("supervisor")
+                    ):
+                        pin_sources(checked, progress)
+                        if (
+                            checked["generation"] != passive["generation"]
+                            or checked["supervisor"] != passive["supervisor"]
+                        ):
+                            raise RuntimeError("Preview superseded")
                 if "pulse_ms" in route["drive"]:
                     preview_result.update(
                         rear_m=checked.get("view", {}).get("rear_m"),

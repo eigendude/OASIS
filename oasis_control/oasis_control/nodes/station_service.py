@@ -17,6 +17,7 @@ import json
 import os
 import socket
 import struct
+import sys
 import time
 from dataclasses import asdict
 from multiprocessing import get_context
@@ -29,13 +30,17 @@ from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
 from oasis_control.train import cruise
+from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.failures import Cleanup
 from oasis_control.train.fused import Fusion
+from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.production import configuration
 from oasis_control.train.timing import OwnerTiming
 from oasis_control.train.timing import counters
+from oasis_control.train.vision import STALL_NS
 from oasis_control.train.vision import Progress
 from oasis_control.train.vision import advancing
+from oasis_drivers.telemetrix.motor_window import writer_id
 
 
 if TYPE_CHECKING:
@@ -100,6 +105,9 @@ def survey_request(q: Row) -> bool:
     )
 
 
+PUBLICATION_LIMIT: float = 0.215
+
+
 class StationService:
     def __init__(
         self, station: StationInput, manager: StationManager, root: Path
@@ -144,6 +152,10 @@ class StationService:
         self.restart: float = time.monotonic() + 10
         self.receipts: list[Row] = []
         self.state_time: float = 0
+        self.publication: Row = {}
+        self.info_timing: Row = {}
+        self.state_gid: str = ""
+        self.last_tick: float = 0
         self.mirror: bytes | None = None
         self.remaining: int = 0
         if os.environ.get("OASIS_TRAIN_ROUTES"):
@@ -168,21 +180,55 @@ class StationService:
         child.start()
         return child
 
-    def published(self, topic: str) -> None:
-        if self.manager._node.count_publishers(topic) == 1:
-            self.state_time = time.monotonic()
+    def published(self, topic: str, source: int) -> None:
+        # A graph query can block during discovery. Timestamp the actual
+        # publish return before it, never grant the query time as fresh life.
+        returned: float = time.monotonic()
+        wall: int = time.time_ns()
+        node = self.manager._node
+        count: int = node.count_publishers(topic)
+        if count == 1:
+            self.state_time = returned
+            # This local publisher lives for the node lifetime. Only resolve
+            # its diagnostic label once, outside any drive.
+            if not self.state_gid and not self.experiment.trace:
+                endpoints = node.get_publishers_info_by_topic(topic)
+                if len(endpoints) == 1:
+                    self.state_gid = bytes(endpoints[0].endpoint_gid).hex()
+        self.publication = {
+            "topic": topic,
+            "source": source,
+            "publish_return": wall,
+            "returned_mono": returned,
+            "checked_mono": time.monotonic(),
+            "count": count,
+            "gid": self.state_gid,
+        }
 
     def electrical_ready(self) -> bool:
         return self.electrical_issue() is None
 
-    def electrical_issue(self) -> str | None:
-        """Report the same evidence that decided the 215 ms liveness gate."""
-        age: float = time.monotonic() - self.state_time
-        if not 0 <= age < 0.215:
+    def electrical_issue(self, audit: Row | None = None) -> str | None:
+        """Use the very counts that decided readiness, never resample them."""
+        counts: Row | None = {} if audit is not None else None
+        issue: str | None = None
+        if counts is not None:
+            issue = self.manager.direct_issue(counts)
+        now: float = time.monotonic()
+        age: float = now - self.state_time
+        if audit is not None:
+            audit.update(
+                counts=counts,
+                checked_mono=now,
+                qualified_mono=self.state_time,
+                age_s=age if self.state_time else None,
+                limit_s=PUBLICATION_LIMIT,
+            )
+        if not 0 <= age < PUBLICATION_LIMIT:
             if not self.state_time:
                 return "No qualified conductor state publication"
             return f"Qualified conductor state age {age * 1000:.3f} ms outside [0, 215)"
-        return self.manager.direct_issue()
+        return issue if counts is not None else self.manager.direct_issue()
 
     def views(self, *, late: bool = False) -> list[Row]:
         rows: list[Row] = []
@@ -222,6 +268,7 @@ class StationService:
         if type(msg["source"]) is not int:
             raise ValueError("Invalid exposure clock")
         if msg["kind"] == "info":
+            self.info_timing = dict(msg, owner=received)
             if msg["value"] != [True] or not self.info.observe(msg["source"], received):
                 self.info.caught_up = 0
                 return {
@@ -241,6 +288,8 @@ class StationService:
                 "receipt",
                 "entry",
                 "done",
+                "gid",
+                "counts",
                 "sequence",
                 "callback",
             )
@@ -304,15 +353,67 @@ class StationService:
             and self.manager.join.latest.volts == 0
         )
 
-    def status(self) -> Row:
+    def evidence(self, audit: Row, state: Row) -> None:
+        """Expand idle admission evidence only, never in a drive journal."""
+        now: int = audit["checked_ns"]
+        audit.update(
+            publication=self.publication,
+            latest=list(self.experiment.latest.values()),
+            checks=self.experiment.checks,
+            info=self.info_timing,
+            image=self.camera_timing,
+            progress_limit_ns=STALL_NS,
+            catch_up_limit_ns=round(FRAME_GAP * 1e9),
+            lease_limit_ns=LEASE_NS,
+            stripe_limit_ns=200_000_000,
+            electrical={},
+            required_publishers=1,
+            adc_age_s=state["adc_age"],
+            feed_age_s=state["feed_age"],
+            sources_ready=state["sources_ready"],
+            electrical_issue=state["electrical_issue"],
+        )
+        for name in ("camera_progress_ns", "camera_info_progress_ns"):
+            stamp: int = state[name]
+            audit[name] = stamp
+            audit[name + "_age"] = now - stamp if stamp else None
+        for name in ("info", "image"):
+            t: Row = audit[name]
+            audit[name + "_age_ns"] = now - t["source"] if t else None
+            audit[name + "_receipt_age_ns"] = now - t["receipt"] if t else None
+        for key, (topic, count) in audit["counts"].items():
+            row: Row = {"topic": topic, "count": count}
+            item = self.manager.received.get(int(key))
+            if item:
+                source, owner, meta = item
+                row.update(
+                    source=source,
+                    publish=meta["source_timestamp"],
+                    receipt=meta.get("received_timestamp"),
+                    owner=owner,
+                    age_ns=now - source,
+                    receipt_age_ns=(
+                        now - meta["received_timestamp"]
+                        if meta.get("received_timestamp")
+                        else None
+                    ),
+                    gid=writer_id(meta.get("publisher_gid")).hex(),
+                    sequence=meta.get("publication_sequence_number"),
+                )
+            audit["electrical"][key] = row
+
+    def status(self, audit: Row | None = None) -> Row:
         m: StationManager = self.manager
         s: StationInput = self.station
         now: float = time.time()
         r = m.join.latest if m.join else None
         support: Row = (m.join.support if m.join else None) or {}
         feed = m.feeder_sample
-        issue: str | None = self.electrical_issue()
+        issue: str | None = self.electrical_issue(audit)
         electrical: bool = issue is None
+        checked: int = time.time_ns()
+        if audit is not None:
+            audit["checked_ns"] = checked
         return {
             "operation_version": 1,
             "diagnostics": {
@@ -328,8 +429,7 @@ class StationService:
                 if self.experiment.trace and not self.experiment.ordinary
                 else None
             ),
-            "sources_ready": electrical
-            and advancing(self.info.caught_up, time.time_ns()),
+            "sources_ready": electrical and advancing(self.info.caught_up, checked),
             "electrical_issue": issue,
             "phase": "idle",
             "fused": self.fusion.snapshot(),
@@ -390,7 +490,11 @@ class StationService:
 
     def update(self) -> None:
         start: float = time.monotonic()
-        entry: tuple[int, ...] = counters() if self.experiment.trace else ()
+        previous_tick: float = self.last_tick
+        self.last_tick = start
+        entry: tuple[int, ...] = (
+            counters() if self.timing or self.experiment.trace else ()
+        )
         self.manager.poll_measurements()
         batch: Row = self.manager.measurements(self.views())
         if (
@@ -401,6 +505,7 @@ class StationService:
             self.observer.join()
             self.stream = Progress()
             self.info = Progress()
+            self.info_timing = {}
             self.view = {}
             self.camera_timing = {}
             self.observer = self.start_camera()
@@ -479,6 +584,7 @@ class StationService:
         error: str = ""
         reply: Row = {}
         state: Row = {}
+        audit: Row | None = None
         try:
             key: str = str(msg.get("drive", ""))
             fixed: bool = cruise.fixed(key)
@@ -524,7 +630,19 @@ class StationService:
                 self.fusion.direct.until = max(
                     self.fusion.direct.until, time.time_ns() + seconds * 1_000_000_000
                 )
-            state = self.status() if requests or e.trace or self.mirror else {}
+            if not e.trace and (collecting or msg.get("action") == "preview"):
+                audit = {
+                    "entry": entry,
+                    "period_s": start - previous_tick,
+                    "after_poll": counters(),
+                    "blocks": sys.getallocatedblocks(),
+                    "before": {},
+                }
+            state = (
+                self.status(audit["before"] if audit else None)
+                if requests or e.trace or self.mirror
+                else {}
+            )
             if global_run or global_start or global_preview:
                 state["direct"] = self.fusion.direct.snapshot(
                     time.time_ns(), modulo=departing or fixed or pulse_preview
@@ -545,7 +663,7 @@ class StationService:
                     self.mirror = None
                 else:
                     self.sample(state, batch, start)
-            if entry and self.timing:
+            if e.trace and entry and self.timing:
                 e.interval = self.timing.interval(entry)
             reply = e.tick(
                 msg,
@@ -580,7 +698,18 @@ class StationService:
                     error = str(exc)
             if "direct" in state:
                 reply["direct"] = state["direct"]
-            reply.update(self.status())
+            if audit and collecting:
+                self.collect(state, batch)
+            reply.update(self.status(audit))
+            if audit:
+                self.evidence(audit, reply)
+                audit.update(
+                    after_preview=counters(),
+                    blocks_after=sys.getallocatedblocks(),
+                    collections=list(self.timing.events) if self.timing else [],
+                    decision_ns=state.get("screen_ns"),
+                )
+                reply["source_evidence"] = audit
             reply.update(e.result)
             if any(r.get("action") == "status" for r, _ in requests):
                 try:

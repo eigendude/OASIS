@@ -46,6 +46,7 @@ def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
 def observe(pipe: socket.socket, calibration: Path) -> None:
     """Decode only complete self-contained pictures outside the writer."""
     from oasis_drivers.ros.discovery import use_local_discovery
+    from oasis_drivers.telemetrix.motor_window import writer_id
 
     # Stay below the writer, bridge and meter, ahead of background builds.
     priority: int = os.nice(0)
@@ -84,6 +85,8 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
             pipe,
             {
                 "kind": kind,
+                "gid": writer_id(info.get("publisher_gid")).hex(),
+                "counts": counts,
                 "sequence": info.get("publication_sequence_number"),
                 "callback": callbacks,
                 "source": stamp,
@@ -115,11 +118,13 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     info: dict[str, Any] = detector.info
     last: int = 0
     matched: bool = False
+    counts: tuple[int, int] = (0, 0)
 
     previous: tuple[Any, ...] | None = None
 
     def camera(msg: Any, meta: dict[str, Any]) -> None:
-        nonlocal matched, previous
+        nonlocal matched, previous, counts
+        entry: int = time.time_ns()
         # Recheck every message byte-for-byte. Only repeat the floating
         # point calibration comparison if any coefficient changes
         fields: tuple[str, ...] = ("k", "p", "d", "r")
@@ -133,15 +138,14 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
             )
             previous = current
 
-        unique: bool = (
-            image_sub.get_publisher_count() == 1 and info_sub.get_publisher_count() == 1
-        )
+        counts = (image_sub.get_publisher_count(), info_sub.get_publisher_count())
+        unique: bool = counts == (1, 1)
         stamp: Any = msg.header.stamp
         emit(
             "info",
             stamp.sec * 10**9 + stamp.nanosec,
             meta,
-            time.time_ns(),
+            entry,
             [matched and unique],
         )
 
