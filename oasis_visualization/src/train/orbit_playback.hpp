@@ -45,6 +45,8 @@ public:
   void SetHudOpen(bool open);
   bool Running() const { return m_start || m_shot || m_return; }
   void Start(Time now);
+  // Cancel a virtual turn when the physical viewpoint changes
+  void Live(Time now);
 
   // Equivalent orbit seconds, or no value for the live Kinect view
   std::optional<double> Update(Time now, bool registered);

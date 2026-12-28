@@ -369,15 +369,48 @@ early during a live pause, run this in Cinder's perception environment.
 ros2 service call /oasis/hallway/hd/image_annotator/orbit std_srvs/srv/Trigger '{}'
 ```
 
-If the scene reply misses the 40 ms deadline, Cinder can still draw the
-desks and rails during the live pause. It uses the latest local
-`/oasis/hallway/optical_pose` at or before the depth exposure, up to
-135 ms old. This covers one missed 15 Hz registration. A reply that
-explicitly marks the camera invalid takes precedence. Only a valid
-boxcar estimate for the requested exposure can draw the car.
+The live view uses the Hallway camera in the scene reply. When that
+reply misses the 40 ms deadline, the latest local
+`/oasis/hallway/optical_pose` at or before the depth exposure can
+supply the camera for 135 ms. An explicit negative still rules out that
+ordinary fallback. Only a valid boxcar estimate for the requested
+exposure can draw the car.
 
-The renderer requires three desk poses and a recent camera fix. Timed
-turns use a steady clock and ease into and out of 24 degrees per second.
+### Moving and covering the Kinect
+
+The Hallway HUD assumes the Kinect rests between hand moves. It can
+retain its view for as long as the accelerometer stays quiet, even
+without any visible tags. It keeps rendering new depth frames. A slow
+horizontal swivel or a smooth slide can escape the accelerometer.
+This installation assumes there is no such motion while blind.
+
+The annotator checks every causal `/oasis/hallway/imu` sample against
+the starting specific force vector in the optical frame. Two consistent
+samples establish quiet. Invalid data, a gap over 200 ms or a change
+over 0.203 m/s² cancels the hold and interrupts an orbit. Quiet alone
+cannot restore a lost view. Point the Kinect at a fixed room print to
+reacquire it. The swivel TV's ID 7 cannot supply a camera pose.
+
+A visible fixed tag can update the display on the first displaced
+exposure, even before the next 10 Hz accelerometer sample. Each corner
+has a 0.5 px allowance against the original image to reject jitter.
+The single-print fit uses the rectified survey and both planar solutions.
+It can draw a less precise view than the tracker accepts. On a tie,
+the last orientation may select a nearby branch for two RGB intervals
+after motion. Unresolved fits withdraw the view. Fixed corner offsets
+from the last joint observation reduce jumps when switching to one
+print. The corrected fit must still agree with the raw corners.
+
+This projection exists only in the annotator. It retains the original
+visual time and expands the camera uncertainty with age. No estimate
+from this path enters registration, scene service history, or train
+tracking. The `image_annotator/view/pose` diagnostic follows the rendered
+eye, including virtual motion.
+
+### Orbit playback
+
+The renderer requires three desk poses and a usable camera view.
+Timed turns use a steady clock and ease into and out of 24 degrees per second.
 The eye circles the mean of the three tabletop centers at constant
 height. Timed turns also keep a constant radius. The lens widens during
 the pass and eases back to the real framing at both ends.

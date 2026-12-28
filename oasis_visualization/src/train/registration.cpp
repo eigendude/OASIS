@@ -197,7 +197,8 @@ std::optional<cv::Affine3d> RegisterHallway(const Scene& scene,
         }
       }
   }
-  LOCALIZATION::TagReport report;
+  LOCALIZATION::TagReport scratch;
+  auto& report = trace ? trace->independent : scratch;
   std::vector<cv::Vec4d> boundaries{{0, 1, 0, 0}};
   if (cv::norm(scene.w1Plane) > 0)
     boundaries.push_back(scene.w1Plane);

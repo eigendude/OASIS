@@ -153,6 +153,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/desk_camera.cpp
   src/train/guide_shadows.cpp
   src/train/hallway_orbit.cpp
+  src/train/hallway_view.cpp
   src/train/tv_cabinet.cpp
   src/train/orbit_playback.cpp
   src/train/kinect.cpp
@@ -390,6 +391,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_train_scene test/train/test_cone_world.cpp test/train/test_cones.cpp test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
     test/train/test_raster_bands.cpp
     test/train/test_camera_layer.cpp test/train/test_falcon_model.cpp test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
+    test/train/test_hallway_view.cpp
     test/train/test_orbit_playback.cpp
     test/train/test_train_scene.cpp test/train/test_optical.cpp test/train/test_relaxation.cpp
     test/train/test_route_motion.cpp

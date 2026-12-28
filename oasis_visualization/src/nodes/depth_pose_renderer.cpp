@@ -11,6 +11,7 @@
 #include "pose/pose_overlay.hpp"
 #include "render/render_stage.hpp"
 #include "ros/guide_calibration.hpp"
+#include "ros/hallway_view.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
 #include "train/desk_camera.hpp"
@@ -142,6 +143,7 @@ protected:
               if (msg.header.stamp != m_tagRevision)
               {
                 m_lidPoses.Reset(CaptureTime(msg.header.stamp));
+                m_hallwayDisplay = {};
                 m_shipSamples.clear();
                 m_shipFix.reset();
               }
@@ -380,8 +382,10 @@ private:
         m_depth.reset();
         m_color.reset();
         m_tilt.reset();
+        m_accel.reset();
         std::lock_guard lock(m_mutex);
         m_playback = {};
+        m_hallwayDisplay = {};
         m_lastFix = {};
         m_imagesByDeadline.clear();
         m_overlays.clear();
@@ -444,8 +448,13 @@ private:
       }
       if (m_hallway)
       {
-        // Same optical fixes as TrainTracker. Keep these only to bridge a
-        // short SceneAt deadline miss while the registered view is active.
+        m_accel = create_subscription<sensor_msgs::msg::Imu>(
+            "/oasis/hallway/imu", rclcpp::SensorDataQoS(),
+            [this](sensor_msgs::msg::Imu::ConstSharedPtr msg)
+            {
+              std::lock_guard lock(m_mutex);
+              m_hallwayDisplay.Add(std::move(msg));
+            });
         m_shipPose = create_subscription<Camera>(
             "/oasis/falcon/pose", rclcpp::SensorDataQoS(),
             [this](Camera::ConstSharedPtr pose)
@@ -556,18 +565,23 @@ private:
       }
       if (!m_station && m_includeTags)
       {
-        m_tags =
-            create_subscription<Tags>("apriltags", m_deskView ? rclcpp::QoS(10) : qos,
-                                      [this](Tags::ConstSharedPtr msg)
-                                      {
-                                        if (msg->header.frame_id.empty() ||
-                                            (!m_falcon && !m_deskView && msg->detections.empty()))
-                                          return;
-                                        std::lock_guard lock(m_mutex);
-                                        m_detections.push_front(std::move(msg));
-                                        if (m_detections.size() > OVERLAY_HISTORY)
-                                          m_detections.pop_back();
-                                      });
+        m_tags = create_subscription<Tags>(
+            "apriltags",
+            m_deskView  ? rclcpp::QoS(10)
+            : m_hallway ? rclcpp::SensorDataQoS()
+                        : qos,
+            [this](Tags::ConstSharedPtr msg)
+            {
+              std::lock_guard lock(m_mutex);
+              if (m_hallway)
+                m_hallwayDisplay.Add(msg);
+              if (msg->header.frame_id.empty() ||
+                  (!m_hallway && !m_falcon && !m_deskView && msg->detections.empty()))
+                return;
+              m_detections.push_front(std::move(msg));
+              if (m_detections.size() > OVERLAY_HISTORY)
+                m_detections.pop_back();
+            });
       }
       if (!m_station)
         m_combined = create_subscription<Combined>(
@@ -965,7 +979,8 @@ private:
         }
         else
           tags = m_falcon ? Closest(m_detections, image->header, OASIS::TRAIN::FALCON_TAG_AGE, 0ms)
-                          : Closest(m_detections, image->header, MAX_TAG_AGE);
+                 : m_hallway ? Closest(m_detections, image->header, MAX_TAG_AGE, 0ms)
+                             : Closest(m_detections, image->header, MAX_TAG_AGE);
         if (m_station)
         {
           board = Closest(m_boards, image->header, 0ms, 0ms);
@@ -1134,6 +1149,11 @@ private:
               display.bgr = cv::Mat(screen->height, screen->width, CV_8UC3,
                                     const_cast<uint8_t*>(screen->data.data()), screen->step);
             }
+            if (m_hallwayDisplay.Apply(m_scene->Survey(), image->header, m_cameras, scene))
+            {
+              m_playback.Live(now);
+              m_lastFix = {};
+            }
             if (scene && scene->hallway_valid)
               m_lastFix = now;
             std::optional<OASIS::TRAIN::OrbitSample> train;
@@ -1223,6 +1243,8 @@ private:
   std::optional<ConePipeline> m_cones;
   rclcpp::Service<Trigger>::SharedPtr m_turn;
   OASIS::TRAIN::OrbitPlayback m_playback;
+  OASIS::TRAIN::HallwayDisplay m_hallwayDisplay;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr m_accel;
   Clock::time_point m_lastFix{};
   rclcpp::Client<Query>::SharedPtr m_query;
   rclcpp::Subscription<OASIS::LOCALIZATION::DeskMap>::SharedPtr m_desks;

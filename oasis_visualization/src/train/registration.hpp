@@ -51,6 +51,7 @@ struct HallwayFit
   std::string_view stage = "input"; // Last stage entered, including early exits
   std::vector<size_t> slots; // Survey indices admitted to the solver
   std::vector<std::array<double, 4>> prior; // Errors against leased prior, px
+  LOCALIZATION::TagReport independent; // Unfiltered trials when no mount is supplied
   double gate = NAN; // Maximum admissible inlier corner norm, px
 };
 

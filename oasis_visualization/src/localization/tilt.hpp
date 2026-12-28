@@ -117,6 +117,9 @@ private:
 };
 using FalconMount = CameraMount;
 
+// Validated inclination from optical specific force (m/s²) and its covariance
+std::optional<Tilt> Inclination(const cv::Vec3d& up, const cv::Matx33d& covariance);
+
 // Project a T0 camera pose and its fixed-axis covariance onto depression
 std::optional<Tilt> CameraTilt(const Estimate& camera);
 
