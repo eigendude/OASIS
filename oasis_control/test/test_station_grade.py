@@ -107,3 +107,15 @@ def test_stripe_sweep() -> None:
             assert Movement(d).station(x, 59, 75)["required_mm"] == pytest.approx(
                 r["required_mm"]
             )
+
+
+def test_obsolete_registration_cannot_create_a_position() -> None:
+    from oasis_control.nodes.station_capture import PANEL_SURVEY
+    from oasis_control.nodes.station_capture import registered_value
+
+    raw: list = [20.0, False, 456]
+    value, info = registered_value(raw, g.SURVEY)
+    assert value == [None, False, None] and not info["registration_valid"]
+    assert info["legacy_rear_m"] == 0.020 and info["legacy_exit_px"] == 456
+    assert registered_value(raw, PANEL_SURVEY)[0] == raw
+    assert registered_value([None, None, None], g.SURVEY)[0] == [None, None, None]

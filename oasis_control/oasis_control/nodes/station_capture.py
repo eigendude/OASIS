@@ -25,6 +25,7 @@ from threading import Thread
 from typing import Any
 
 from oasis_control.train.observations import View
+from oasis_control.train.station_grade import SURVEY
 
 
 LEASE: float = 0.25
@@ -41,6 +42,31 @@ def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
         if row.get("kind") == "shared":
             raise BufferError("Station camera result queue unavailable") from exc
         return False
+
+
+# The installed partial-board calibration predates the bridge. The passive
+# full-board refit exceeds SideView.registered bounds. Keep this historical
+# pairing until a new calibration has independent endpoint verification.
+PANEL_SURVEY: str = "bb1c92f5d2411e35483aaaef3dfbe7ede386767ee49f06edb1416b1c3c04a326"
+
+
+def registered_value(value: list[Any], survey: str) -> tuple[list[Any], dict[str, Any]]:
+    """Preserve legacy stripe and raw exit measurements outside the live fit."""
+    valid: bool = survey == PANEL_SURVEY
+    diagnostic: dict[str, Any] = {
+        "registration_valid": valid,
+        "panel_survey": PANEL_SURVEY,
+        "track_survey": survey,
+    }
+    if valid:
+        return value, diagnostic
+    rear, clear, column = value
+    diagnostic.update(
+        legacy_rear_m=None if rear is None else rear / 1000, legacy_exit_px=column
+    )
+    # Occupancy is a separate checkerboard observation. A covered print
+    # without a registered position must never become an empty image.
+    return [None, clear, None], diagnostic
 
 
 def observe(pipe: socket.socket, calibration: Path) -> None:
@@ -77,10 +103,12 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         # run on the serialized DualSense and command executor
         fit: dict[str, Any] | None = None
         if kind == "shared":
+            value, registration = registered_value(value, SURVEY)
             rear: float | None = value[0]
             fit = optical.observe(
                 stamp, rear / 1000 if rear is not None else None, time.time_ns()
             )
+            fit.update(registration)
         send(
             pipe,
             {
