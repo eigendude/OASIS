@@ -112,11 +112,13 @@ std::optional<StationFit> StationInnerGrid(const cv::Mat& gray,
                                            const Estimate& board);
 
 // Acquire a shifted Station mount when the boxcar hides the lower rows.
+// With board consensus, try five rows before four.
 // The complete width and white top margin establish absolute indices.
 std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
                                            const cv::Matx33d& k,
                                            const cv::Mat& distortion,
-                                           const Estimate& board);
+                                           const Estimate& board,
+                                           bool boardConsensus = false);
 
 // Least-squares slope over recent exposures, expressed in T0
 struct Motion

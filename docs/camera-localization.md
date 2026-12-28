@@ -240,7 +240,17 @@ the upper rows, under the same one-second retry limit. The measured
 intersections must pass the local fit. With recovery enabled, the seed
 and inner-lattice search test consensus on undistorted pixels in the
 print plane. This keeps changes in map coordinates out of pixel selection.
-Refinement and the final residual gate use the distorted raw pixels.
+If just the bottom row of intersections is hidden, the detector can
+miss a four-row pattern within the five visible rows. With recovery
+enabled, try five full-width rows before four. Both require the same
+white margin and independent corner checks.
+
+A planar fit can admit a displaced corner near the boxcar roof.
+If exactly one intersection misses the rigid pose by more than 2 px,
+the print-plane path can exclude that pair and refit once. The remaining
+measurements must still meet the count and span requirements and pass
+the original 2 px limit in distorted pixels. Include the outer product
+of the change from the untrimmed pose in the fit covariance.
 This always produces partial pose support. It cannot supply a complete
 board or clearance to train control.
 
