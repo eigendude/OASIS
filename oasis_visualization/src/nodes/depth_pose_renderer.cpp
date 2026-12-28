@@ -98,15 +98,15 @@ protected:
     const std::string view = declare_parameter<std::string>("scene_view", "");
     if (!view.empty())
     {
-      m_deskView = view == "desk";
-      if (!includeTags ||
-          (!m_deskView && view != "hallway" && view != "falcon" && view != "station"))
+      m_satellite = view == "satellite";
+      m_laptop = view == "desk" || m_satellite;
+      if (!includeTags || (!m_laptop && view != "hallway" && view != "falcon" && view != "station"))
         throw std::invalid_argument("Unknown scene view");
       m_hallway = view == "hallway";
       m_falcon = view == "falcon";
       m_station = view == "station";
       using View = OASIS::TRAIN::Overlay::View;
-      m_scene.emplace(m_deskView  ? View::Desk
+      m_scene.emplace(m_laptop    ? View::Desk
                       : m_station ? View::Station
                       : m_hallway ? View::Hallway
                                   : View::Falcon);
@@ -127,7 +127,7 @@ protected:
               // Never project a buffered fix against a replacement landmark
               m_cameras.clear();
             });
-      if (!m_deskView)
+      if (!m_laptop)
       {
         m_tagMap = create_subscription<OASIS::LOCALIZATION::Map>(
             "/oasis/world/apriltags", OASIS::LOCALIZATION::MapQuality(),
@@ -224,11 +224,11 @@ protected:
             m_deskRevision = msg.header.stamp;
           });
     }
-    const std::string output = (m_falcon || m_station || m_deskView) ? "train_image"
-                               : includeTags                         ? "annotated"
-                                                                     : "pose_image";
+    const std::string output = (m_falcon || m_station || view == "desk") ? "train_image"
+                               : includeTags                             ? "annotated"
+                                                                         : "pose_image";
     m_output = image_transport::create_publisher(*this, output, rclcpp::QoS(1));
-    if ((m_deskView || m_falcon) && declare_parameter("hud_visibility", false))
+    if ((view == "desk" || m_falcon) && declare_parameter("hud_visibility", false))
     {
       m_visible = create_subscription<std_msgs::msg::String>(
           "/oasis/train_hud/visible", 1,
@@ -427,7 +427,7 @@ private:
         m_rgbInfo = subscribe("/oasis/hallway/hd/camera_info", m_rgbCalibrations);
         if (!m_falcon)
           m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations);
-        if (!m_deskView)
+        if (!m_laptop)
         {
           m_lidInfo = subscribe("/oasis/desk/hd/camera_info", m_lidCalibrations);
           m_lidPose = create_subscription<Camera>(
@@ -509,11 +509,12 @@ private:
                 m_ranges.pop_back();
             });
       }
-      if (m_deskView || m_hallway || m_station)
+      if (m_laptop || m_hallway || m_station)
       {
-        const auto topic = m_hallway   ? "/oasis/hallway/optical_pose"
-                           : m_station ? "/oasis/station/mount_pose"
-                                       : "/oasis/desk/pose";
+        const auto topic = m_hallway     ? "/oasis/hallway/optical_pose"
+                           : m_station   ? "/oasis/station/mount_pose"
+                           : m_satellite ? "/oasis/satellite/pose"
+                                         : "/oasis/desk/pose";
         m_camera =
             create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),
                                         [this](Camera::ConstSharedPtr pose)
@@ -528,16 +529,18 @@ private:
                                             m_ready.notify_one();
                                         });
       }
-      if (m_deskView)
+      if (m_laptop)
       {
-        m_deskCar = create_subscription<Camera>("/oasis/desk/boxcar_pose", rclcpp::SensorDataQoS(),
-                                                [this](Camera::ConstSharedPtr car)
-                                                {
-                                                  std::lock_guard lock(m_mutex);
-                                                  m_deskCars.push_front(std::move(car));
-                                                  if (m_deskCars.size() > OVERLAY_HISTORY)
-                                                    m_deskCars.pop_back();
-                                                });
+        if (!m_satellite)
+          m_deskCar =
+              create_subscription<Camera>("/oasis/desk/boxcar_pose", rclcpp::SensorDataQoS(),
+                                          [this](Camera::ConstSharedPtr car)
+                                          {
+                                            std::lock_guard lock(m_mutex);
+                                            m_deskCars.push_front(std::move(car));
+                                            if (m_deskCars.size() > OVERLAY_HISTORY)
+                                              m_deskCars.pop_back();
+                                          });
         m_info = create_subscription<Info>("camera_info", rclcpp::QoS(10),
                                            [this](Info::ConstSharedPtr info)
                                            {
@@ -567,7 +570,7 @@ private:
       {
         m_tags = create_subscription<Tags>(
             "apriltags",
-            m_deskView  ? rclcpp::QoS(10)
+            m_laptop    ? rclcpp::QoS(10)
             : m_hallway ? rclcpp::SensorDataQoS()
                         : qos,
             [this](Tags::ConstSharedPtr msg)
@@ -576,7 +579,7 @@ private:
               if (m_hallway)
                 m_hallwayDisplay.Add(msg);
               if (msg->header.frame_id.empty() ||
-                  (!m_hallway && !m_falcon && !m_deskView && msg->detections.empty()))
+                  (!m_hallway && !m_falcon && !m_laptop && msg->detections.empty()))
                 return;
               m_detections.push_front(std::move(msg));
               if (m_detections.size() > OVERLAY_HISTORY)
@@ -631,7 +634,7 @@ private:
     if (message.header.frame_id.empty())
       return;
 
-    if (m_deskView)
+    if (m_laptop)
     {
       std::lock_guard lock(m_mutex);
       m_poseResults.push_front(message.header);
@@ -805,16 +808,17 @@ private:
     return scene->hallway_valid || scene->falcon_valid ? scene : nullptr;
   }
 
-  void DrawDesk(cv::Mat& pixels,
-                const std_msgs::msg::Header& header,
-                const Camera::ConstSharedPtr& pose,
-                const Info::ConstSharedPtr& info,
-                const Tags::ConstSharedPtr& tags,
-                std::span<const cv::Affine3d> desks)
+  void DrawLaptop(cv::Mat& pixels,
+                  const std_msgs::msg::Header& header,
+                  const Camera::ConstSharedPtr& pose,
+                  const Info::ConstSharedPtr& info,
+                  const Tags::ConstSharedPtr& tags,
+                  std::span<const cv::Affine3d> desks)
   {
-    if (!info || info->header != header || pixels.size() != cv::Size(1920, 1080))
+    if (!info || info->header != header || pixels.cols != static_cast<int>(info->width) ||
+        pixels.rows != static_cast<int>(info->height))
       return;
-    const auto calibration = OASIS::TRAIN::ReadDeskLens(*info);
+    const auto calibration = OASIS::TRAIN::ReadLaptopLens(*info, m_satellite);
     if (!calibration || calibration->k(0, 0) < 100 || calibration->k(1, 1) < 100)
       return;
     const auto& lens = *calibration;
@@ -825,6 +829,14 @@ private:
       if (!camera)
         return;
       optical = camera->inv();
+    }
+    // Satellite has no independent train observation or Desk projection history.
+    // Use only its own exact-exposure fix and the shared scene at that stamp.
+    if (m_satellite)
+    {
+      if (optical)
+        m_scene->DrawTrack(pixels, *optical, lens, SampleScene(header).get(), desks);
+      return;
     }
     const auto& survey = m_scene->Survey();
     OASIS::TRAIN::Corners corners;
@@ -916,7 +928,7 @@ private:
         if (now < due)
         {
           const auto early = due - m_delay + 75ms;
-          if (!m_visible || !m_deskView || early >= due)
+          if (!m_visible || !m_laptop || early >= due)
           {
             m_ready.wait_until(lock, due);
             continue;
@@ -965,10 +977,10 @@ private:
         overlay = Closest(m_overlays, image->header, m_maxAge);
         // Falcon can verify a projection with a late observation, but
         // never use a future detection or skip over an explicit miss.
-        if (m_deskView || m_station)
+        if (m_laptop || m_station)
         {
           // Either camera can move between consecutive exposures
-          if (m_deskView)
+          if (m_laptop)
           {
             tags = Closest(m_detections, image->header, 0ms, 0ms);
             info = Closest(m_calibrations, image->header, 0ms, 0ms);
@@ -1091,8 +1103,8 @@ private:
           drawPeople();
         const auto poses =
             desks ? std::span<const cv::Affine3d>(*desks) : std::span<const cv::Affine3d>{};
-        if (m_deskView)
-          DrawDesk(pixels, image->header, camera, info, tags, poses);
+        if (m_laptop)
+          DrawLaptop(pixels, image->header, camera, info, tags, poses);
         else if (m_station)
         {
           if (image->header.frame_id == "camera" && boardInT0 && camera &&
@@ -1192,14 +1204,14 @@ private:
             continue;
           }
         }
-        if (tags && (!m_scene || m_deskView))
+        if (tags && (!m_scene || m_laptop))
         {
           for (const auto& tag : tags->detections)
           {
-            if (m_deskView && (tag.hamming < 0 || tag.hamming > 2))
+            if (m_laptop && (tag.hamming < 0 || tag.hamming > 2))
               continue;
             // Native detections use pixel edges, OpenCV uses pixel centers
-            const double offset = m_deskView ? .5 : 0.;
+            const double offset = m_laptop ? .5 : 0.;
             std::array<cv::Point2d, 4> corners;
             for (size_t i = 0; i < corners.size(); ++i)
               corners[i] = {tag.corners[i].x - offset, tag.corners[i].y - offset};
@@ -1207,7 +1219,7 @@ private:
           }
         }
         // Keep pose strokes visible on top of the modeled surfaces
-        if (m_falcon || m_deskView)
+        if (m_falcon || m_laptop)
           drawPeople();
         const auto exposure = CaptureTime(image->header.stamp);
         const auto drawn = Clock::now();
@@ -1256,7 +1268,8 @@ private:
   bool m_hallway{false};
   bool m_falcon{false};
   bool m_station{false};
-  bool m_deskView{false};
+  bool m_laptop{false};
+  bool m_satellite{false};
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
   rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo, m_lidInfo;

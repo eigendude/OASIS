@@ -62,8 +62,10 @@ public:
     const auto camera = declare_parameter<std::string>("camera", "");
     m_id = camera;
     m_hallway = camera == "hallway";
-    m_desk = camera == "desk";
-    if (!m_hallway && !m_desk && camera != "falcon" && camera != "station")
+    m_laptop = camera == "desk" || camera == "satellite";
+    if (camera == "satellite")
+      m_grid = {1280, 720};
+    if (!m_hallway && !m_laptop && camera != "falcon" && camera != "station")
       throw std::invalid_argument("Unknown camera survey");
     const auto prefix = "/oasis/" + camera + "/";
     m_pose = create_publisher<Stamped>(prefix + "pose", 5);
@@ -104,7 +106,7 @@ public:
               m_gravity.Add(rclcpp::Time(msg.header.stamp).nanoseconds(), {a.x, a.y, a.z},
                             cv::Matx33d(msg.linear_acceleration_covariance.data()));
             });
-      else if (!m_desk)
+      else if (!m_laptop)
         m_down = create_subscription<Gravity>(
             prefix + "gravity", rclcpp::SensorDataQoS(),
             [this](const Gravity& msg)
@@ -141,23 +143,25 @@ public:
       else
       {
         // Pair both reliable metadata writers by exposure. Falcon uses
-        // rectified pixels, Desk uses its native distorted grid.
+        // rectified pixels, the laptops use native distorted grids.
         constexpr size_t depth = 10;
         const auto metadata = rclcpp::QoS(depth).reliable();
-        m_native.subscribe(this, prefix + (m_desk ? "hd/apriltags" : "hd/apriltags_full"),
+        m_native.subscribe(this, prefix + (m_laptop ? "hd/apriltags" : "hd/apriltags_full"),
                            metadata);
         m_info.subscribe(this,
-                         prefix + (m_desk ? "hd/camera_info" : "hd/image_rect_full/camera_info"),
+                         prefix + (m_laptop ? "hd/camera_info" : "hd/image_rect_full/camera_info"),
                          metadata);
         m_pair.emplace(depth, m_native, m_info);
         m_pair->registerCallback(
             [this](const Detections::ConstSharedPtr& tags, const Info::ConstSharedPtr& info)
             {
-              if (tags->header != info->header || info->width != 1920 || info->height != 1080 ||
+              if (tags->header != info->header ||
+                  info->width != static_cast<unsigned>(m_grid.width) ||
+                  info->height != static_cast<unsigned>(m_grid.height) ||
                   info->distortion_model != "plumb_bob" || info->d.size() != 5 ||
                   !cv::checkRange(cv::Mat(info->k)) || !cv::checkRange(cv::Mat(info->d)) ||
                   info->k[0] < 100 || info->k[4] < 100 || info->k[8] != 1 ||
-                  (!m_desk && cv::norm(info->d) != 0))
+                  (!m_laptop && cv::norm(info->d) != 0))
                 return;
               Detect(*tags, info.get());
             });
@@ -218,7 +222,7 @@ private:
     snapshot.generation = m_generation;
     snapshot.innovation = m_cameraMount.InnovationPixels();
     snapshot.seen = keys.size();
-    snapshot.movable = m_desk;
+    snapshot.movable = m_laptop;
     snapshot.predicted = prediction;
     snapshot.reset = m_generation == m_last;
     if (ambiguous)
@@ -276,10 +280,10 @@ private:
         const auto& corners = m_hallway ? m_scene.hallwayTags : m_scene.opticalTags;
         for (int j = 0; j < 4; ++j)
           p.xyz.emplace_back(transform * cv::Vec3d(corners.ptr<double>(4 * *slot + j)));
-        auto region = ProjectRegion(*camera, p, m_k, m_distortion, m_desk);
+        auto region = ProjectRegion(*camera, p, m_k, m_distortion, m_laptop);
         if (!region)
           continue;
-        const auto r = region->bounds & cv::Rect(0, 0, 1920, 1080);
+        const auto r = region->bounds & cv::Rect(cv::Point{}, m_grid);
         if (r.empty())
           continue;
         boxes << ' ' << entry.family << ' ' << entry.id << ' ' << r.x << ' ' << r.y << ' '
@@ -288,8 +292,8 @@ private:
         ++count;
       }
     std::ostringstream row;
-    row << m_last << ' ' << snapshot.support << ' ' << m_generation << " 1920 1080 " << count
-        << boxes.str();
+    row << m_last << ' ' << snapshot.support << ' ' << m_generation << ' ' << m_grid.width << ' '
+        << m_grid.height << ' ' << count << boxes.str();
     std_msgs::msg::String msg;
     msg.data = row.str();
     m_regions->publish(msg);
@@ -298,7 +302,7 @@ private:
   void Detect(const Detections& detections, const Info* info = nullptr)
   {
     if (!m_map ||
-        detections.header.frame_id != (m_desk      ? "desk_camera_optical_frame"
+        detections.header.frame_id != (m_laptop    ? m_id + "_camera_optical_frame"
                                        : m_hallway ? "kinect2_rgb_optical_frame"
                                                    : "camera_link") ||
         !Ready(detections.header, m_map->header))
@@ -339,7 +343,7 @@ private:
         for (size_t i = 0; i < 4; ++i)
         {
           const double x = d.corners[i].x - .5, y = d.corners[i].y - .5;
-          if (!(x >= 0 && x < 1920 && y >= 0 && y < 1080))
+          if (!(x >= 0 && x < m_grid.width && y >= 0 && y < m_grid.height))
             break;
           p.uv.emplace_back(x, y);
           p.xyz.emplace_back(fromSurvey * cv::Vec3d(corners.ptr<double>(4 * *slot + i)));
@@ -350,7 +354,7 @@ private:
           prints.push_back(std::move(p));
         }
       }
-      // Keep the native pixel grid for Desk. Remove distortion only
+      // Keep the native laptop pixel grid. Remove distortion only
       // at observed corners and keep the corresponding focal lengths.
       const auto k = info ? cv::Matx33d(info->k.data()) : m_scene.hallwayK;
       // K alone cannot identify a native lens calibration
@@ -363,11 +367,11 @@ private:
         if (info)
           m_distortion = info->d;
       }
-      if (m_desk)
+      if (m_laptop)
         for (auto& print : prints)
           cv::undistortPoints(print.uv, print.uv, k, info->d, cv::noArray(), k);
       // Keep the existing 3 px pinhole gate and 5 px full Falcon gate
-      const double limit = m_hallway || m_desk ? 3. : 5.;
+      const double limit = m_hallway || m_laptop ? 3. : 5.;
       const auto sample = m_gravity.At(m_last);
       const auto gravity = sample ? std::optional{sample->angle} : std::nullopt;
       // Visible faces need not be on the same surface. Test the camera
@@ -375,9 +379,9 @@ private:
       std::vector<cv::Vec4d> walls{{0, 1, 0, 0}};
       if (cv::norm(m_scene.w1Plane) > 0)
         walls.push_back(m_scene.w1Plane);
-      auto camera = m_cameraMount.Observe(prints, k, limit, gravity, m_last, m_desk, walls);
+      auto camera = m_cameraMount.Observe(prints, k, limit, gravity, m_last, m_laptop, walls);
       const auto prediction =
-          prints.empty() ? m_cameraMount.Predict(m_last, m_desk, gravity) : std::nullopt;
+          prints.empty() ? m_cameraMount.Predict(m_last, m_laptop, gravity) : std::nullopt;
       if (!camera)
       {
         PublishStatus(prediction, keys, prediction.has_value(), m_cameraMount.Report().ambiguous);
@@ -533,7 +537,8 @@ private:
 
   const Scene m_scene{SurveyPath()};
   const Query::Response m_nominal = StaticScene(m_scene);
-  bool m_hallway = false, m_desk = false;
+  cv::Size m_grid{1920, 1080};
+  bool m_hallway = false, m_laptop = false;
   message_filters::Subscriber<Detections> m_native;
   message_filters::Subscriber<Info> m_info;
   std::optional<message_filters::TimeSynchronizer<Detections, Info>> m_pair;

@@ -1,0 +1,31 @@
+# Intel MacBook Pro (MacBookPro14,1), FaceTime HD, unmirrored 720p
+# Provisional field fit on 2026-12-28. Square pixels, centered principal
+# point and zero distortion assumed. See docs/macbook-camera.md#lego-satellite.
+image_width: 1280
+image_height: 720
+camera_name: satellite
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [1164.37, 0, 639.5, 0, 1164.37, 359.5, 0, 0, 1]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0, 0, 0, 0, 0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [1164.37, 0, 639.5, 0, 0, 1164.37, 359.5, 0, 0, 0, 1, 0]
+binning_x: 0
+binning_y: 0
+roi:
+  x_offset: 0
+  y_offset: 0
+  height: 0
+  width: 0
+  do_rectify: false
