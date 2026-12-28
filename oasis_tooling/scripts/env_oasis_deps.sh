@@ -37,7 +37,14 @@ OASIS_DEPENDS_SOURCE_DIRECTORY="${OASIS_DEPENDS_DIRECTORY}/src"
 # Directory for OASIS dependency installed files
 OASIS_DEPENDS_INSTALL_DIRECTORY="${OASIS_DEPENDS_DIRECTORY}/install"
 
+export OASIS_ENABLE_PCL=ON
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # Homebrew's PCL dependency chain builds Qt Multimedia with Xcode 15 or newer
+  xcode_major="$(xcodebuild -version 2>/dev/null | awk -F'[ .]' '/^Xcode / {print $2}' || true)"
+  if [[ -n "${xcode_major}" && "${xcode_major}" -lt 15 ]]; then
+    export OASIS_ENABLE_PCL=OFF
+  fi
+
   OPENCL_HPP_PREFIX="$(brew --prefix opencl-clhpp-headers)"
   export CMAKE_PREFIX_PATH="${OPENCL_HPP_PREFIX}${CMAKE_PREFIX_PATH:+:${CMAKE_PREFIX_PATH}}"
 fi

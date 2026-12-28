@@ -59,9 +59,13 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     glog \
     googletest \
     libepoxy \
-    libomp \
-    pcl \
     yaml-cpp
+
+  if [[ "${OASIS_ENABLE_PCL}" == ON ]]; then
+    brew install --formula \
+      libomp \
+      pcl
+  fi
 fi
 
 #

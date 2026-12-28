@@ -197,12 +197,17 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     meson \
     opencl-clhpp-headers \
     openssl@3 \
-    pcl \
     pkgconf \
     swig \
     theora \
     yaml-cpp \
     zstd
+
+  if [[ "${OASIS_ENABLE_PCL}" == ON ]]; then
+    brew install --formula pcl
+  else
+    echo "Disabling PCL and the mesh viewer on Xcode ${xcode_major}"
+  fi
 
   "${PYTHON_VENV_DIRECTORY}/bin/python3" -m pip install "nanobind==${NANOBIND_VERSION}"
 fi

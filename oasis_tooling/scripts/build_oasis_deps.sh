@@ -108,6 +108,9 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
 
   # Report independent package failures in the same build pass
   COLCON_FLAGS+=" --continue-on-error"
+  if [[ "${OASIS_ENABLE_PCL}" == OFF ]]; then
+    COLCON_FLAGS+=" --packages-ignore pcl_msgs pcl_conversions pcl_ros perception_pcl"
+  fi
 else
   # nanobind uses FindPython; ament uses FindPython3 for its install path
   nanobind_cmake_dir=$(PYTHONPATH="${NANOBIND_DIRECTORY}" \
