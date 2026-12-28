@@ -25,6 +25,27 @@ namespace OASIS::TRAIN
 {
 namespace
 {
+// Clip a convex face in optical space. Distortion well beyond the sensor
+// otherwise changes the slope of a straight raster edge inside the image.
+void ClipSide(std::span<const cv::Vec3d> face, const cv::Vec3d& normal, std::vector<cv::Vec3d>& out)
+{
+  out.clear();
+  if (face.empty())
+    return;
+  auto a = face.back();
+  double u = a.dot(normal);
+  for (const auto& b : face)
+  {
+    const double v = b.dot(normal);
+    if ((u < 0) != (v < 0))
+      out.push_back((u * b - v * a) / (u - v));
+    if (v >= 0)
+      out.push_back(b);
+    a = b;
+    u = v;
+  }
+}
+
 double Distance(const Quad& a, const Quad& b)
 {
   double distance = 0;
@@ -747,14 +768,14 @@ void Overlay::Mesh(cv::Mat& image,
   cv::Mat samples;
   cv::resize(roi, samples, {}, 2, 2, cv::INTER_NEAREST);
   cv::Mat depth = cv::Mat::zeros(samples.size(), CV_32F);
+  // The Station lens bends the left and right boundaries outward. Clip
+  // at the pinhole limits with a rim of padding for tangential distortion.
+  const double fx = lens.k(0, 0), cx = lens.k(0, 2);
+  const cv::Vec3d left(fx, 0, cx + RIM_RADIUS);
+  const cv::Vec3d right(-fx, 0, image.cols + RIM_RADIUS - cx);
+  const bool clip = m_view == View::Station && (bounds.x == 0 || bounds.br().x == image.cols);
+  std::vector<cv::Vec3d> first, second;
   std::vector<cv::Vec3f> projected;
-  projected.reserve(uv.size());
-  for (size_t i = 0; i < uv.size(); ++i)
-  {
-    // Sample centres straddle each integer camera pixel by a quarter pixel
-    projected.emplace_back(2 * (uv[i].x - bounds.x) + .5f, 2 * (uv[i].y - bounds.y) + .5f,
-                           static_cast<float>(1. / xyz[i][2]));
-  }
   const cv::Vec3d light(-.27, -.15, -.20);
   int start = 0;
   for (int i = 0; i < m_scene.faces.rows; ++i)
@@ -766,7 +787,24 @@ void Overlay::Mesh(cv::Mat& image,
     {
       const double shade = std::clamp(.91 + .8 * n.dot(light), .68, 1.22);
       const cv::Vec3b color = cv::Vec3d(f[1], f[2], f[3]) * shade;
-      RasterFace(depth, projected.data() + start, f[0], &samples, color);
+      std::span<const cv::Vec3d> face(xyz.data() + start, f[0]);
+      if (clip)
+      {
+        ClipSide(face, left, first);
+        ClipSide(first, right, second);
+        face = second;
+      }
+      projected.clear();
+      for (size_t j = 0; j < face.size(); ++j)
+      {
+        const auto& point = face[j];
+        const cv::Point2f pixel = clip ? cv::Point2f(lens.Project(point)) : uv[start + j];
+        // Sample centers straddle each integer camera pixel by a quarter pixel
+        projected.emplace_back(2 * (pixel.x - bounds.x) + .5f, 2 * (pixel.y - bounds.y) + .5f,
+                               static_cast<float>(1. / point[2]));
+      }
+      if (projected.size() >= 3)
+        RasterFace(depth, projected.data(), projected.size(), &samples, color);
     }
     start += f[0];
   }

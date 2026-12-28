@@ -40,6 +40,13 @@ void DrawSurvey(Overlay& station,
   const auto fromT0 = survey.station.inv();
   station.DrawStation(image, fromT0, fromT0.inv() * survey.stationFromBoard, scene, corners);
 }
+cv::Affine3d MovedStation()
+{
+  // Moved Station camera above the extended bridge, optical from T0
+  return cv::Affine3d(cv::Matx33d(-.999977, .005299, .004182, -.001422, .440277, -.897861, -.006599,
+                                  -.897846, -.440260),
+                      {.240372, .058478, .442986});
+}
 } // namespace
 
 TEST(TrainScene, StationRollRequiresBothRailsInTheCurrentExposure)
@@ -47,10 +54,7 @@ TEST(TrainScene, StationRollRequiresBothRailsInTheCurrentExposure)
   const Scene scene(SurveyPath());
   const Rails rails(scene);
   const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
-  // Moved Station camera above the extended bridge, optical from T0
-  const cv::Affine3d pose(cv::Matx33d(-.999977, .005299, .004182, -.001422, .440277, -.897861,
-                                      -.006599, -.897846, -.440260),
-                          {.240372, .058478, .442986});
+  const auto pose = MovedStation();
   cv::Mat image = cv::Mat::zeros(480, 640, CV_8UC3);
   auto paint = [&](double side, double slope, double offset)
   {
@@ -95,6 +99,36 @@ TEST(TrainScene, StationRollRequiresBothRailsInTheCurrentExposure)
   paint(-.020, .015, -2);
   image.colRange(180, 640).setTo(0);
   unchanged();
+}
+
+TEST(TrainScene, OffscreenVerticesDoNotTiltTheVisibleStationStripe)
+{
+  Overlay station(Overlay::View::Station);
+  const auto& scene = station.Survey();
+  const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  const auto pose = MovedStation();
+  auto reply = StaticScene(scene);
+  SetCar(reply, scene, Observation(1, .320));
+  cv::Mat image(480, 640, CV_8UC3, cv::Scalar::all(90));
+  station.DrawStation(image, pose, scene.StationBoard(scene.board), &reply, {});
+
+  // Check the center of the two-plate black course in the actual raster,
+  // at the cropped edge and near the other end of the visible panel
+  for (double x : {.067, .012})
+  {
+    const auto p = lens.Project(pose * Transform(reply.boxcar) * cv::Vec3d(x, .016, .0848));
+    const cv::Point center(p);
+    ASSERT_TRUE(cv::Rect(0, 10, image.cols, image.rows - 20).contains(center));
+    // Scan from inside the dark course to the yellow shoulder on each side
+    const auto dark = [&](int y) { return image.at<cv::Vec3b>(y, center.x)[2] < 60; };
+    ASSERT_TRUE(dark(center.y));
+    int top = center.y, bottom = center.y;
+    while (top > center.y - 9 && dark(top - 1))
+      --top;
+    while (bottom < center.y + 9 && dark(bottom + 1))
+      ++bottom;
+    EXPECT_NEAR(.5 * (top + bottom), p.y, .8);
+  }
 }
 
 TEST(TrainScene, DeskProjectionNeedsFreshWidePrintsAndNeverRenewsItself)
