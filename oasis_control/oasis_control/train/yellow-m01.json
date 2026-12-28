@@ -266,7 +266,7 @@
         "motors/01": "943f8065a4dbf432172f38ea22a9934c38230a19a4c4687905589d52540deb15",
         "sensors/current": "b710c697e168592fe3e23667fd1178e2fb0e93dfed3dfb13466e3eb73c070110",
         "timing/current": "31f13dbb5b5c79512fb425aff6dc1c2eb66ad9b48ad42649f24e45959bb2b7a6",
-        "tracks/current": "ec8462b8b9a98defd9adf5bca2918caca5fb7dae4e5979b33665891833baf40f",
+        "tracks/current": "f5c477cc36812cf0167dc77130d3235860fd93fa3cbcf01f4b6e37c04b0f859c",
         "vehicles/yellow-boxcar": "4b9ecc04a68f484d84cb4831cb78c94348d7b63b6edba8bf7bb4133e9dd11cbe"
       },
       "domain": {
@@ -280,8 +280,8 @@
       },
       "id": "effective/yellow-m01",
       "kind": "effective",
-      "provenance": "/Users/garrett/Datasets/Train/Dynamics/20261226T163540Z/models/1db210b82e301a49/profile.json",
-      "revision": "8df24eff3b22a06807f463539545b2683ae5e9014608c23aa0b6f5b9e26636eb",
+      "provenance": "/Users/garrett/Datasets/Train/Dynamics/20261226T163540Z/models/1db210b82e301a49/profile.json Historical powered fit retained as a prior across the bridge change. Uncommissioned.",
+      "revision": "4469e8a9decb40f16b417181cff5192add9f21e67573cb1f0ef903e13c5ade41",
       "schema": "oasis.train.component/1",
       "status": "provisional"
     },
@@ -392,12 +392,19 @@
     },
     {
       "data": {
-        "axle_model": "rail_load.axle_load",
+        "axle_model": "rail_load.four_contact",
         "bank": "geometry only",
+        "controller_sha256": "7ccb80d77d3ceed50bd70359ca15c86c3ae2cf5085e93ca80befe6eef8d0e238",
         "frame": "T0",
         "seams": "unidentified",
+        "shares": [
+          0.25,
+          0.25,
+          0.25,
+          0.25
+        ],
         "survey_sha256": "29f2cdaee0ef2a2fec3c0eb435e82f66d8d2453be4d634fd763f575d22676772",
-        "track_sha256": "bb1c92f5d2411e35483aaaef3dfbe7ede386767ee49f06edb1416b1c3c04a326",
+        "track_sha256": "bc58b82c8e9774ce307a1dc05cc27ff60be8e9322cbf3983f01f351e251dbdc5",
         "winding": "increasing unwrapped"
       },
       "dependencies": {},
@@ -406,8 +413,8 @@
       },
       "id": "tracks/current",
       "kind": "track",
-      "provenance": "T0 survey and registered contact model",
-      "revision": "ec8462b8b9a98defd9adf5bca2918caca5fb7dae4e5979b33665891833baf40f",
+      "provenance": "T0-20261228-bridge-1. Construction with inherited XY and bank. Unmeasured seam errors.",
+      "revision": "f5c477cc36812cf0167dc77130d3235860fd93fa3cbcf01f4b6e37c04b0f859c",
       "schema": "oasis.train.component/1",
       "status": "provisional"
     },
@@ -441,6 +448,6 @@
     }
   ],
   "id": "yellow-m01",
-  "revision": "8ae77bb053e682428bddbbca458f4f74df3e035dcf5fb92b55311691966a9b62",
+  "revision": "77efe8e3cca85e880d0a882f6b1d6e68626d8a450aa211457eb90fbfddab689c",
   "schema": "oasis.train.assembly/1"
 }

@@ -27,6 +27,9 @@ class Track:
 
     def __init__(self, path: Path) -> None:
         data: dict[str, np.ndarray] = calibration(path, "track")
+        self.extra_z: np.ndarray = data.get(
+            "construction_z_cov_mm2", np.zeros((79, 79))
+        )
         self.joints: np.ndarray = data["joints"]
         self.contact_residual: np.ndarray = data["contact_residual"]
         self.along: np.ndarray = data["along"]
@@ -122,7 +125,7 @@ class Track:
         return result
 
     def poses(self, s: np.ndarray) -> np.ndarray:
-        """T0-from-car, with the two outer axle contacts 160 mm apart."""
+        """T0-from-car, using a 160 mm effective tracking chord."""
         rear: np.ndarray = self.contacts(s)
         distance: np.ndarray = np.full(len(s), 160.0)
         # Adjust arc distance for the shorter chord on R40 bends

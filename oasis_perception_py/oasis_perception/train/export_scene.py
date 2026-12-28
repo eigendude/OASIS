@@ -64,7 +64,9 @@ def hallway_landmarks(
     return xyz.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3], world @ optical
 
 
-def export(config: Path, surveys: Path, target: Path) -> None:
+def export(
+    config: Path, surveys: Path, target: Path, reference: Path | None = None
+) -> None:
     """Convert the December 18 survey bundle into SI, retaining correlations."""
     tags: Path = surveys / "falcon-tag-survey/20261218-201145/survey.json"
     registration: Path = surveys / "boxcar-20261218/registration.json"
@@ -98,6 +100,15 @@ def export(config: Path, surveys: Path, target: Path) -> None:
             joint_cov: np.ndarray = rotate_covariance(
                 cov["world"], archive["world"][:3, :3].T
             )
+            joint_cov[2::3, 2::3] += track.extra_z
+            # Local heights share the J1 reference in each construction draw
+            local: np.ndarray = cov["J1"].copy()
+            relative: np.ndarray = np.eye(len(track.along))
+            relative[:, 1] -= 1
+            local[2::3, 2::3] += relative @ track.extra_z @ relative.T
+            fs.write(
+                "track_sha256", sha256((config / "track.npz").read_bytes()).hexdigest()
+            )
             blocks: np.ndarray = np.stack(
                 [joint_cov[i : i + 3, i : i + 3] for i in range(0, 237, 3)]
             )
@@ -122,7 +133,7 @@ def export(config: Path, surveys: Path, target: Path) -> None:
             fs.write(
                 "local_cov",
                 np.stack(
-                    [cov["J1"][i : i + 3, i : i + 3] for i in range(0, 237, 3)]
+                    [local[i : i + 3, i : i + 3] for i in range(0, 237, 3)]
                 ).reshape(-1, 9)
                 * 1e-6,
             )
@@ -161,9 +172,27 @@ def export(config: Path, surveys: Path, target: Path) -> None:
                 config, track, rig["optical_tags"], indices
             )
             observed.hallway = landmarks.reshape(-1, 4, 3) * 0.001
-            resolve(config_data, observed).write(fs)
             hallway_board: np.ndarray = alignment @ fixed
             hallway_board[:3, 3] *= 0.001
+            # Avoid solver-version drift in a rail-only rebuild
+            if reference is not None:
+                previous: cv.FileStorage = cv.FileStorage(
+                    str(reference), cv.FILE_STORAGE_READ
+                )
+                try:
+                    points: np.ndarray = (
+                        previous.getNode("hallway_tags").mat().reshape(-1, 4, 3)
+                    )
+                    panel: np.ndarray = previous.getNode("hallway_board").mat()
+                    if not np.allclose(
+                        points, observed.hallway, rtol=0, atol=1e-7
+                    ) or not np.allclose(panel, hallway_board, rtol=0, atol=1e-7):
+                        raise ValueError("Hallway reference changed")
+                    observed.hallway = points
+                    hallway_board = panel
+                finally:
+                    previous.release()
+            resolve(config_data, observed).write(fs)
             fs.write("hallway_board", hallway_board)
             fs.write("falcon_k", np.array(reg["rectified_falcon_intrinsics"]))
         fixed[:3, 3] *= 0.001
@@ -185,8 +214,9 @@ def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     for name in ("config", "surveys", "target"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--reference", type=Path)
     args: argparse.Namespace = parser.parse_args()
-    export(args.config, args.surveys, args.target)
+    export(args.config, args.surveys, args.target, args.reference)
 
 
 if __name__ == "__main__":

@@ -29,15 +29,15 @@ POSE: float = 20.97854597604745
 def test_operator_position() -> None:
     reverse: feasibility.Movement = feasibility.Movement("reverse")
     r: Row = reverse.station(POSE, 59, 150)
-    assert r["status"] == "blocked"
+    assert r["status"] == "conditional"
     rear: float = r["rear_model_mm"]
     assert r["axle_model_mm"] == [rear, rear + 48, rear + 124, rear + 148]
     assert r["observation_mm"] == pytest.approx(84.021454)
-    assert r["available_mm"] == pytest.approx(32.717, abs=0.001)
-    assert r["margin_mm"] == pytest.approx(-30.707, abs=0.002)
-    assert r["limiting"] == "rear entering J1 descent"
+    assert r["available_mm"] == pytest.approx(84.021454, abs=0.001)
+    assert r["margin_mm"] == pytest.approx(20.597646, abs=0.002)
+    assert r["limiting"] == "stripe coverage"
     assert r["measured_loaded_bound_mm"] is None
-    assert r["nearest_conditional_mm"] == pytest.approx(-9.728, abs=0.002)
+    assert r["nearest_conditional_mm"] == pytest.approx(POSE)
     short: Row = reverse.station(POSE, 59, 80)
     assert short["status"] == "uncommissioned" and short["powered_mm"] < r["powered_mm"]
     assert short["required_mm"] == pytest.approx(r["required_mm"])
@@ -75,7 +75,9 @@ def test_field(direction: str, monkeypatch: pytest.MonkeyPatch) -> None:
             g.start_mono_ns = t - NS
             e.direction = g.sign
             with pytest.raises(ValueError):
-                g.admit(e, dict(s, view=frame(t, POSE)), t)
+                g.admit(
+                    e, dict(s, view=frame(t, 0 if direction == "forward" else 95)), t
+                )
             g.admit(e, s, t)
             assert g.issued == t
         else:

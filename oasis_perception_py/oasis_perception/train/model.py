@@ -35,6 +35,7 @@ GREY: Color = (152, 132, 119)
 WHITE: Color = (211, 228, 232)
 
 # The 20 x 4 stud body begins 1 mm behind the surveyed rear contact.
+WHEELS_MM: tuple[int, ...] = (0, 48, 124, 148)
 PITCH: float = 8.0
 PLATE: float = PLATE_MM
 REAR: float = -1.0
@@ -326,7 +327,7 @@ def _running_gear(m: Mesh) -> None:
     # Only the rear wheel contact is surveyed. Spacings follow the side views.
     m.box((24, 0, 14.6), (79, 35, 13), BLACK)
     m.box((136, 0, 15), (48, 35, 12), BLACK)
-    for x in (0, 48, 124, 148):
+    for x in WHEELS_MM:
         m.tube((x, -20, 10), (x, 20, 10), 2, IRON)
         for s in (-1, 1):
             m.tube((x, s * 16.6, 10), (x, s * 18, 10), 11.6, IRON, sides=28)

@@ -41,8 +41,8 @@ def test_physical_joint_and_level_heading() -> None:
     np.testing.assert_allclose(track.joint(0), track.joint(78))
     np.testing.assert_allclose(track.joint(1)[:3, 3], [128, 180, BRICK_MM])
     np.testing.assert_allclose(track.projection(0)[:3, 3], [0, 180, 0])
-    assert track.joint(0)[2, 0] > 0
-    assert track.joint(2)[2, 0] < 0
+    assert track.joint(76)[2, 0] > 0
+    assert track.joint(4)[2, 0] < 0
     for index in range(79):
         joint: np.ndarray = rigid(track.joint(index))
         foot: np.ndarray = rigid(track.projection(index))
@@ -57,20 +57,18 @@ def test_physical_joint_and_level_heading() -> None:
 
 def test_outgoing_mount_spline_and_axle_chord() -> None:
     track: Track = Track(CONFIG / "track.npz")
-    np.testing.assert_allclose(
-        track.joints[:6, 2], [PLATE_MM, BRICK_MM, BRICK_MM, PLATE_MM, 0, 0]
-    )
+    np.testing.assert_allclose(track.joints[:6, 2], [BRICK_MM] * 5 + [PLATE_MM])
     np.testing.assert_allclose(track.joints[30], [3840, 180, 0])
-    np.testing.assert_allclose(track.joints[4:31, 2], 0)
+    np.testing.assert_allclose(track.joints[6:31, 2], 0)
     axes: np.ndarray = np.array([track.joint(i)[:3, 0] for i in range(79)])
     np.testing.assert_allclose(axes[:30, 1], 0, atol=1e-12)
     np.testing.assert_allclose(
         np.arctan2(axes[:6, 2], axes[:6, 0]),
-        np.arctan([0.05, 0, -0.05, -0.025, 0, 0]),
+        np.arctan([0, 0, 0, 0, -0.05, -0.025]),
         atol=1e-12,
     )
     # Positive inclination rotates the forward direction toward +Z.
-    assert track.joint(0)[0, 2] < 0
+    assert track.joint(76)[0, 2] < 0
     np.testing.assert_allclose(
         track.joint(1, incoming=True)[:3, :3], track.joint(0)[:3, :3]
     )
@@ -84,10 +82,10 @@ def test_outgoing_mount_spline_and_axle_chord() -> None:
     np.testing.assert_allclose(
         np.degrees(yaw[:3]), [-3.1816, 0.8533, -0.2287], atol=0.0001
     )
-    assert track.pose(128)[2, 0] < 0
+    assert track.pose(128)[2, 0] == pytest.approx(0)
     np.testing.assert_allclose(
         track.contacts(track.along),
-        track.joints + [0, 0, RUNNING_HEIGHT_MM],
+        track.running_surface + track.contact_residual,
         atol=1e-10,
     )
     for i in range(79):
@@ -111,11 +109,11 @@ def test_bridge_and_lateral_shift_do_not_reanchor_room(tmp_path: Path) -> None:
     assert raised.joint(0)[2, 0] < 0
     assert raised.joint(0)[2, 1] > 0
     assert raised.joint(0)[1, 0] > 0
-    np.testing.assert_allclose(raised.joint(0)[:3, 3], [0, 176, 35.2])
+    np.testing.assert_allclose(raised.joint(0)[:3, 3], [0, 176, 41.6])
     displacement: np.ndarray = raised.contacts(np.array([0.0]))[0] - raised.joints[0]
-    # The incoming rise is steeper than the outgoing descent. Both
+    # The approach follows the closing curve. Both
     # planes constrain the seam, including the new bank.
-    assert np.linalg.norm(displacement[:2]) > 0.2
+    np.testing.assert_allclose(displacement[:2], [0.01358907, 0.11181971], atol=1e-7)
     for incoming in (True, False):
         normal: np.ndarray = raised.joint(0, incoming=incoming)[:3, 2]
         assert normal @ displacement == pytest.approx(RUNNING_HEIGHT_MM)

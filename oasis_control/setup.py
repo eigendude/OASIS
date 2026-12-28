@@ -48,7 +48,7 @@ setuptools.setup(
         "Topic :: Scientific/Engineering :: Physics",
     ],
     packages=setuptools.find_packages(exclude=["test"]),
-    package_data={"oasis_control.train": ["yellow-m01.json"]},
+    package_data={"oasis_control.train": ["yellow-m01.json", "rail.json"]},
     data_files=[
         # Ament resources
         (os.path.join("share", PACKAGE_NAME), ["package.xml"]),

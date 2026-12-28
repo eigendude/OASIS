@@ -27,9 +27,9 @@ PRINT: float = 202.10976065
 # oasis_perception.train.model has contact offsets 0, 48, 124, 148 mm
 # and couplers spanning -34 to +192 mm. Use the next whole stud beyond
 # both ends of that model. Actual clearance still needs inspection.
-CHORD: float = 160.0
+CHORD: float = 1000 * station_grade.CHORD
 PAD: float = 40.0
-AXLES: tuple[int, ...] = (0, 48, 124, 148)
+AXLES: tuple[float, ...] = tuple(o * 1000 for o in station_grade.CONTACTS)
 
 
 @dataclass(frozen=True)
@@ -155,10 +155,12 @@ class Movement:
         mechanical: float = speed * timeout * (factor - 1) + coast * (factor**2 - 1)
         endpoint: float = max(NOISE_MM, 3 * (sigma or 0.0))
         required: float = powered + timing + coast + mechanical + 2 * endpoint
-        # The first rightward trial excludes the rear entering the J1–J0
-        # descent. The nominal straight is J0–J4. Check the other end too.
-        leading: float = low - PAD if rev else JOINTS[4] - high - CHORD - PAD
-        trailing: float = JOINTS[4] - high - CHORD - PAD if rev else low - PAD
+        # Both registrations must keep the entire padded vehicle on the
+        # same level straight. Its ends can be a curve or a grade break.
+        start, finish = (m * 1000 for m in station_grade.level_straight(1))
+        behind: float = low - PAD - start
+        ahead: float = finish - high - CHORD - PAD
+        leading, trailing = (behind, ahead) if rev else (ahead, behind)
         limits: dict[str, float] = {
             "stripe coverage": observation - required,
             "starting stripe uncertainty": (x - BAND[0] if rev else BAND[1] - x)
@@ -166,15 +168,11 @@ class Movement:
             "leading vehicle end": leading / SCALE - required,
             "trailing vehicle end": trailing / SCALE - endpoint,
         }
-        if rev:
-            limits["rear entering J1 descent"] = (low - JOINTS[1]) / SCALE - required
         limiting: str = min(limits, key=lambda k: limits[k])
         # Invert both constructions. Return the nearest point of this
         # request's conditional set, never a substitute live observation.
-        rmin: float = max(PAD, JOINTS[1] if rev else 0.0) + SCALE * (
-            required if rev else endpoint
-        )
-        rmax: float = JOINTS[4] - CHORD - PAD - SCALE * (endpoint if rev else required)
+        rmin: float = start + PAD + SCALE * (required if rev else endpoint)
+        rmax: float = finish - CHORD - PAD - SCALE * (endpoint if rev else required)
         left: float = max(
             BAND[0] + (endpoint if rev else required),
             (INTERCEPT - rmax) / SCALE,
@@ -200,10 +198,15 @@ class Movement:
                 min(
                     observation,
                     leading / SCALE,
-                    (low - JOINTS[1]) / SCALE if rev else observation,
                 ),
             ),
             swept_track_mm=sweep,
+            level_straight_mm=[start, finish],
+            sweep_clearance_mm=[sweep[0] - start, finish - sweep[1]],
+            gravity_along_motion_m_s2=[
+                self.sign * station_grade.geometry(x / 1000)["gravity_m_s2"]
+                for x in (rear, projection)
+            ],
             required_mm=required,
             position_reserve_each_mm=endpoint,
             powered_mm=powered,
