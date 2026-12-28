@@ -52,7 +52,7 @@ def identify(args: list[str]) -> tuple[str, Path]:
             raise RuntimeError(
                 f"Inspect prior request with train attach {previous['key']}"
             )
-        if args[0] == "drive":
+        if args[0] in ("drive", "station"):
             raise SystemExit("Outstanding request. Use train.sh attach")
         key = previous["key"]
     return key, path
@@ -119,7 +119,7 @@ def finish_request(path: Path, identifier: str) -> bool:
             return False
         if pending["key"] != identifier:
             return False
-        if pending["args"][0] == "drive":
+        if pending["args"][0] in ("drive", "station"):
             try:
                 coordinate("close", identifier)
             except subprocess.CalledProcessError as conflict:
@@ -311,6 +311,22 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
         parts.append(
             f"display totals {diagnostics.get('dropped')} dropped, {diagnostics.get('failed')} failed"
         )
+    m: dict[str, Any] = live.get("mission") or {}
+    if m:
+        parts = [
+            m["phase"],
+            m.get("direction", ""),
+            f"PWM {live.get('pwm')}",
+            "? V" if volts is None else f"{volts:.2f} V",
+        ]
+        for name, unit in (
+            ("rear_m", "m T0"),
+            ("remaining_m", "m remaining"),
+            ("velocity_m_s", "m/s"),
+            ("predicted_error_m", "m stripe error"),
+        ):
+            if m.get(name) is not None:
+                parts.append(f"{m[name]:+.3f} {unit}")
     return " · ".join(parts)
 
 
@@ -578,6 +594,14 @@ def monitor(
                 proc.stdin.flush()
             if "closed_ns" in record:
                 optical.update(record)
+                if (
+                    record.get("drive", {}).get("station")
+                    and record.get("outcome") == "completed"
+                    and record.get("parked_mm") is not None
+                ):
+                    print(
+                        f"Parked · stripe {record['parked_mm']:+.1f} mm · error {1000 * record['error_m']:+.1f} mm · {record['corrections']} corrections"
+                    )
                 terminal = True
                 unverified = record.get("booking") == "unresolved" and (
                     not record.get("withdrawn")
@@ -796,7 +820,11 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
     try:
         saved = json.loads(path.read_bytes())
         key = saved["key"]
-        if saved["args"][0] != "drive" or not isinstance(key, str) or not key:
+        if (
+            saved["args"][0] not in ("drive", "station")
+            or not isinstance(key, str)
+            or not key
+        ):
             raise ValueError("Prior request is not a drive")
         last = station_read("last")
         owner = last["owner"]
@@ -838,6 +866,35 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
     if not finish_request(path, key):
         raise SystemExit("Request changed during closure. Check train.sh doctor.")
     print(f"Verified previous stop and released {key}.", file=sys.stderr, flush=True)
+
+
+def station_summary(report: dict[str, Any]) -> None:
+    """Explain both windings, preserving the scope of legacy comparisons."""
+    print(
+        f"Station · {report['phase']} · {report.get('motion', 'unresolved')} · target +40 mm [+15, +65]"
+    )
+    if origin := report.get("origin"):
+        stripe: float | None = origin.get("stripe_m")
+        local: str = f" · stripe {stripe * 1000:+.1f} mm" if stripe is not None else ""
+        print(
+            f"{origin['source']} · rear {origin['rear_m']:.3f} m T0 · allowance {origin['allowance_m'] * 1000:.1f} mm{local}"
+        )
+    for q in report.get("candidates", []):
+        details: str
+        if h := q.get("historical"):
+            details = (
+                f"legacy sensitivity only · final view {h['approach_m']:.3f} m · "
+                f"{1000 * h['stop_m']:.1f} mm {h['interval']} · running time {h['travel_s']:.1f} s"
+            )
+        else:
+            details = f"approach {q['approach_m']:.3f} m · stop {q['stop_m'] * 1000:.1f} mm · total {q['seconds']:.1f} s"
+        print(f"{q['direction']} · {q['distance_m']:.3f} m · {details}")
+        if q["reasons"]:
+            print("  " + " · ".join(q["reasons"]))
+    if report.get("candidates"):
+        print(" → ".join(report["candidates"][0]["primitives"]))
+    choice: str = (report.get("selected") or {}).get("direction", "no movement")
+    print(f"{choice} · {report.get('blocked') or report['rationale']}")
 
 
 def main() -> None:
@@ -898,7 +955,7 @@ def main() -> None:
         if not outstanding.exists():
             return
         saved: dict[str, Any] = json.loads(outstanding.read_bytes())
-        if saved["args"][0] != "drive":
+        if saved["args"][0] not in ("drive", "station"):
             raise SystemExit("Outstanding request is not a drive")
         try:
             coordinate("cancel", saved["key"])
@@ -913,7 +970,24 @@ def main() -> None:
     if any(arg.partition("=")[0] == "--foreground" for arg in args):
         raise SystemExit("The --foreground lap mode has been retired")
     preview: dict[str, object] | None = None
-    drive: bool = bool(args and args[0] == "drive")
+    mission: bool = bool(args and args[0] == "station")
+    if args and args[0] in ("station", "preview-station") and len(args) != 1:
+        raise SystemExit("Station return takes no overrides")
+    if args == ["preview-station"]:
+        try:
+            station_summary(station_read("preview-station"))
+        except (
+            KeyError,
+            OSError,
+            TypeError,
+            ValueError,
+            subprocess.SubprocessError,
+        ) as read_error:
+            raise SystemExit(f"Station preview unavailable. {read_error}") from None
+        return
+    if mission:
+        args.append("--attended")
+    drive: bool = mission or bool(args and args[0] == "drive")
     if drive:
         socket_path: str = os.environ.get("OASIS_TRAIN_SPEED_RECORDER", "")
         local_pulse: bool = any(x.partition("=")[0] == "--pulse-ms" for x in args)
@@ -936,7 +1010,8 @@ def main() -> None:
             reconcile_drive(pending, requested_ns)
         try:
             preview = station_read(
-                "preview-drive", *[x for x in args[1:] if x != "--attended"]
+                "preview-station" if mission else "preview-drive",
+                *[x for x in args[1:] if x != "--attended"],
             )
         except (OSError, ValueError, subprocess.SubprocessError) as preview_error:
             raise SystemExit(
@@ -945,6 +1020,35 @@ def main() -> None:
         if preview.get("ready") is not True:
             raise SystemExit(
                 f"Station admission failed. {preview.get('blocked') or 'Cruise unavailable'}. No dispatch, owner, power or new claim. Run train.sh doctor."
+            )
+        if mission:
+            if preview.get("station") is not True:
+                raise SystemExit("Incompatible Station return preview")
+            if preview.get("phase") == "already parked":
+                print(
+                    f"Already parked · stripe {float(str(preview['parked_mm'])):+.1f} mm · verified zero and rest · no traction"
+                )
+                return
+            selected = preview.get("selected")
+            if (
+                not isinstance(selected, dict)
+                or selected.get("eligible") is not True
+                or selected.get("direction") not in ("forward", "reverse")
+            ):
+                raise SystemExit("No commissioned Station route")
+            route: str = (
+                f"drive-station-{selected['direction']}-{'dock' if selected['slow'] else 'run'}"
+            )
+            if (
+                preview.get("operation") != route
+                or preview.get("envelope") != selected.get("revision")
+                or not preview.get("stop_path")
+            ):
+                raise SystemExit("Station direction or envelope mismatch")
+            args = ["station", "--route", route]
+            print(
+                f"Station · {selected['direction']} {selected['distance_m']:.3f} m · {preview['rationale']}",
+                flush=True,
             )
         if local_pulse or "--reverse" in args:
             direction: str = "reverse" if "--reverse" in args else "forward"
@@ -976,7 +1080,7 @@ def main() -> None:
                 file=sys.stderr,
                 flush=True,
             )
-        else:
+        elif not mission:
             print(
                 (
                     f"Program {preview['digest']} through PWM {preview['peak']}, "
@@ -987,7 +1091,9 @@ def main() -> None:
                 file=sys.stderr,
                 flush=True,
             )
-    if args and args[0] in ("lap", "laps", "drive") and "--attended" in args:
+    if mission or (
+        args and args[0] in ("lap", "laps", "drive") and "--attended" in args
+    ):
         # The standalone Mac installation has no Station package imports
         parser: argparse.ArgumentParser = argparse.ArgumentParser(
             add_help=False, allow_abbrev=False

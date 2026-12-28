@@ -196,6 +196,9 @@ def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
     """A bounded route of unsigned magnitudes. Only the final approach and stop may skip ahead."""
     route: list[int] = request["route"]
     seconds: int = request["seconds"]
+    # Only the canonical resident mission may include an intermediate
+    # zero. All other event routes still have exactly one powered segment.
+    mission: bool = request.get("drive", {}).get("station") is True
     maximum: int = MAX_DRIVE_SECONDS if request.get("drive") else MAX_SECONDS
     if (
         "steps" in request
@@ -203,7 +206,15 @@ def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
         or not 1 <= seconds <= maximum
         or not isinstance(route, list)
         or not 3 <= len(route) <= 60
-        or any(type(p) is not int or not 0 < p < 255 for p in route[1:-1])
+        or (
+            mission
+            and (len(route) not in (5, 6) or route[-3] != 0 or route[-2] != route[-4])
+        )
+        or any(
+            type(p) is not int
+            or not (0 < p < 255 or (mission and i == len(route) - 3 and p == 0))
+            for i, p in enumerate(route[1:-1], 1)
+        )
         or type(route[0]) is not int
         or type(route[-1]) is not int
         or route[0]
@@ -225,7 +236,11 @@ def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
         "limits": {
             **LIMITS,
             **({"drive_renewal_s": DRIVE_RENEWAL} if request.get("drive") else {}),
-            "protocol": "Event route, one start, ordered transitions or early return, terminal zero",
+            "protocol": (
+                "Station, one approach, verified zero and at most one correction"
+                if mission
+                else "Event route, one start, ordered transitions or early return, terminal zero"
+            ),
         },
         "rail_ceiling_v": request["stops"]["rail_v"],
     }
@@ -474,6 +489,7 @@ class Sequence:
         if (
             event is not None
             and self.plan["request"].get("drive")
+            and not self.plan["request"]["drive"].get("station")
             and self.previous
             and self.issued
             and event.get("action") == "renew"
@@ -514,6 +530,26 @@ class Sequence:
         steps: list[Row] = self.plan["commands"]
         if type(index) is not int or not self.index <= index < len(steps):
             raise ValueError("Invalid event index")
+        if self.plan["request"].get("drive", {}).get("station"):
+            if index == len(steps) - 1:
+                if (
+                    self.index not in (len(steps) - 3, len(steps) - 2)
+                    or msg.get("requested") != 0
+                    or not evidence.confirmed
+                    or (self.count() and not evidence.polarity_ns)
+                    or (not self.count() and not evidence.zero_ns)
+                    or msg.get("mission", {}).get("phase") != "verifying rest"
+                    or msg.get("mission", {}).get("local") is not True
+                ):
+                    raise ValueError("Incomplete Station return")
+            elif index != self.index and (
+                index != self.index + 1
+                or msg.get("requested") != steps[index]["pwm"]
+                or not evidence.confirmed
+                or (not self.count() and not evidence.zero_ns)
+                or (self.count() and not evidence.polarity_ns)
+            ):
+                raise ValueError("Unconfirmed Station transition")
         if index == len(steps) - 1:
             return None
         # Evaluate before advancing so a transition cannot qualify as a hold

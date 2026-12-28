@@ -593,7 +593,9 @@ class StationService:
             collecting: bool = (
                 not msg and not e.trace and any(survey_request(q) for q, _ in requests)
             )
-            pulse_preview: bool = collecting or key.startswith("drive-j1-")
+            pulse_preview: bool = collecting or key.startswith(
+                ("drive-j1-", "drive-station-")
+            )
             direct: bool = (
                 pulse_preview
                 or fixed
@@ -615,6 +617,7 @@ class StationService:
                 and e.trace
                 and (
                     departing
+                    or active_drive.get("station")
                     or active_drive.get("entry")
                     or (
                         active_drive.get("global_departure")
@@ -626,7 +629,14 @@ class StationService:
             if (global_preview and not e.trace) or global_run or global_start:
                 # Keep two graph ticks of overlap during launch. The
                 # subscription persists, the direct history expires.
-                seconds: int = 2 if departing or fixed or pulse_preview else 90
+                seconds: int = (
+                    2
+                    if departing
+                    or fixed
+                    or pulse_preview
+                    or active_drive.get("station")
+                    else 90
+                )
                 self.fusion.direct.until = max(
                     self.fusion.direct.until, time.time_ns() + seconds * 1_000_000_000
                 )
@@ -645,7 +655,11 @@ class StationService:
             )
             if global_run or global_start or global_preview:
                 state["direct"] = self.fusion.direct.snapshot(
-                    time.time_ns(), modulo=departing or fixed or pulse_preview
+                    time.time_ns(),
+                    modulo=departing
+                    or fixed
+                    or pulse_preview
+                    or bool(active_drive.get("station")),
                 )
             updates: Row = self.fusion.drain()
             if worker and e.trace and e.result.get("drive", {}).get("speed_m_s"):

@@ -1,0 +1,144 @@
+# Returning to Station
+
+The Mac console recognizes two zero-argument commands. Use a matched
+console, agents guard and Station release. The shipped return table is
+empty. Both commands can recognize a train already parked. Every start
+requiring power is blocked until separate attended commissioning.
+
+```sh
+train.sh preview-station
+train.sh station
+```
+
+Preview reports location, rest, direct support, projected uncertainty,
+the two winding distances and the proposed operation or refusal. When a
+profile is unavailable it labels the historical count 59 comparison. Its
+running time assumes immediate constant speed and its approach figure is
+the length inside the final camera branch. Forward travel to rest starts
+at dispatch. The legacy reverse interval starts at electrical zero.
+Neither gives a completion or safety bound. The Station-side passive
+command also exposes the source observations in JSON.
+
+A passive check collects existing status at idle. It cannot light Aux,
+reserve a drive, bind the controller, select polarity or energize a rail.
+A fresh stable window in the accepted interval, valid idle zero, live
+sources and a clear latch give a no-motion success. No claim is needed.
+An absent rear requires recent exact color rest and a compatible fused
+estimate. Unresolved orientation, conflicts or an unsupported corridor
+block the request. The configured Motor 01 yellow registration fixes the
+physical orientation. Turning the vehicle around requires registration
+review. The D4 state only describes electrical selection.
+
+## Data and control path
+
+1. The existing Station camera supplies registered stripe exposures.
+   Exact optical fixes reach the existing conductor through its direct
+   history. The same fused state, source time, covariance and common
+   uncertainty feed the resident worker. No additional camera reader
+   is required. The fixed identity follows the physical rear through
+   reversal. No endpoint is inferred from the front stripe or a crossing.
+2. The resident planner builds both windings using the 78 T0 segments.
+   Rear chainage s increases forward over 9.909238597 m. Unwrap around
+   the observed rear. The calibrated stripe x increases in reverse.
+   Within −25 through +105 mm the local model in metres is
+   `s = 0.1965008529131505 - 1.2757253764476009 x`.
+   The print construction `0.20210976065 - x` remains a separate
+   sensitivity. Their separation expands the swept corridor. Neither
+   changes the +40 mm stripe objective or the accepted +15 through +65 mm.
+   The fit scale is conditional. Unresolved shared registration error
+   survives repeated observations.
+3. Check all four contacts at 0, 48, 124 and 148 mm and the padded
+   longitudinal body from −40 to +200 mm over the entire move, both
+   endpoint constructions, uncertainty, watchdog and coast. Exclude
+   J50–55. Require explicit reviewed pieces and consecutive optical
+   coverage, including curved and graded sections. A profile must bound
+   braking and acceleration across that entire terrain. The scalar bound
+   deliberately covers the worst permitted section. Swept lateral
+   clearance and continuous visibility require physical review.
+4. Rank eligible routes by elapsed time with reserves for observation,
+   uncertainty and stopping. Break ties by distance. A rejected start
+   cannot initiate a search. The Mac creates one request and checks the
+   fleet claim and resident challenge against the preview generation,
+   operation and digest. Changed limits or selection fail closed.
+   The worker and owner re-evaluate the route before dispatch.
+5. The resident holds the sole lease. It borrows and restores Aux under
+   the existing lighting procedure. D4 selection uses the signed jog
+   interlock, zero, new independent rest, firmware confirmation and
+   measured polarity. Departure requires observed signed progress.
+   A distributed return uses exact optical progress and a fused
+   unwrapped state. Reduce to the docking command upstream of camera
+   entry, allowing for missed frames, command delay and deceleration.
+   Check local exposures against time-aligned T0 before switching.
+   Require continued direct support through docking.
+6. Predict on every decision. Distributed age starts at the fused query.
+   Local age starts at exposure. The projected position variance uses
+   position-speed covariance and a separate common allowance. A recent
+   confirmed running command still contributes during deceleration.
+   Nominal travel is speed times age plus future delay, followed by
+   squared speed divided by twice the coast deceleration. The safety
+   screen uses bounded speed, acceleration, delay and fit allowance.
+   Never add receipt, filter age or confirmation delay a second time.
+   Cut to zero when the next observation might be too late. Negative
+   margin, lost evidence or a missed transition withdraws.
+7. After a normal movement the worker requires electrical zero and a
+   new direct rest window. An in-window result ends the mission.
+   A resolved outside error can receive one smaller approved local
+   correction. Replan, check the complete sweep, require both profiles
+   to support the correction and the common docking count, then repeat
+   the direction interlock and departure proof. There is no recursion.
+   The final independent idle verification follows withdrawal, including
+   after correction. Archive the park, owner journal, firmware zero,
+   reservation and ticket before releasing the fleet claim.
+
+## Stops and recovery
+
+Supervise with the DualSense. B retains priority. The independent Uno
+timeout, send-age checks, leases, feeder limits and emergency withdrawal
+remain active. Never brake with opposite traction. A missed start, stall,
+lost support, cancellation, protective withdrawal or interruption ends
+the attempt. No automatic retry, reset or resumption is available.
+Use `train.sh stop` for withdrawal. Use `train.sh attach` to recover the
+existing request after a lost console. Inspect `train.sh last` and
+`train.sh status`. Preserve unresolved claims and the latch. Follow
+[Station operations](station-operation.md) for evidence closure. A lost
+SSH monitor alone does not establish withdrawal. Existing park, cruise,
+pulse and independent joystick checkerboard operations keep their roles.
+
+## Commissioning and release
+
+A reviewed entry in `oasis_control.train.home.REVIEWED` must pin the
+installed equipment, geometry, assembly, timing, direction-specific
+PWM limits, measured start range, minimum reliable displacement,
+contact and visibility corridor, velocity and coast bounds, slowdown,
+remaining time and any optional correction. Record evidence and a
+revision for each direction. Update and test the signed table only
+after explicit commissioning review. The installation and all entries
+are part of the challenge digest. No research folder is read in
+production. A short pulse cannot establish a continuous return.
+
+Use the guarded staging and rollback procedure in the agents Station
+reference. Pin both repository revisions and verify source hashes.
+Stage a private overlay from that source using the active calibration
+and PyAV directory. Stage the paired console with `install-client.sh`
+and the matching agents scripts. Check later release layers before
+any switch. Only the maintenance owner may activate a matched pair.
+Preserve the Uno file descriptor and independently managed bridge,
+meters, camera and conductor roles. Verify versions, source identities,
+idle zero, passive refusal and existing commands. Restore the previous
+matched links and affected unit configuration if these checks fail.
+Preserve operator stops and pending evidence throughout. No reboot is
+needed. Physical returns require a separate explicit attended handoff.
+
+Run the following on the Mac under its activity marker in a private
+checkout, outside physical timing windows.
+
+```sh
+tox -e py315
+python3 -m pytest oasis_control/test/test_station_return.py
+```
+
+The focused tests use synthetic profile entries, mock time and isolated
+devices. They include distributed and local origins in both directions,
+a seam crossing, one verified correction and protected failures. The
+precision targets of median below 10 mm, p95 below 25 mm and stretch
+median below 5 mm remain engineering goals.

@@ -25,8 +25,10 @@ from oasis_control.measurement.support import Row
 from oasis_control.train import cruise
 from oasis_control.train import departure
 from oasis_control.train import feasibility
+from oasis_control.train import home
 from oasis_control.train import jog
 from oasis_control.train import regulation
+from oasis_control.train import returning
 from oasis_control.train.experiment import CLOCK_SHIFT
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -162,8 +164,11 @@ class Experiment:
             self.station.require_neutral()
             e: Evidence = Evidence(plan["request"]["stops"])
             local: bool = "pulse_ms" in request.get("drive", {})
+            mission: bool = request.get("drive", {}).get("station") is True
+            if mission:
+                returning.select(state, time.time_ns(), request["operation"])
             if state.get("firmware_direction") == "reverse":
-                if not (local or cruise.fixed(request.get("operation", ""))):
+                if not (mission or local or cruise.fixed(request.get("operation", ""))):
                     raise ValueError("Require resident direction transition")
                 e.direction = -1
                 if not local and state["view"].get("rear_m") is None:
@@ -300,7 +305,11 @@ class Experiment:
                 check_files(self.root, plan["request"])
             self.evidence = Evidence(plan["request"]["stops"])
             drive: Row = plan["request"].get("drive", {})
-            if "pulse_ms" in drive or state.get("firmware_direction") == "reverse":
+            if (
+                drive.get("station")
+                or "pulse_ms" in drive
+                or state.get("firmware_direction") == "reverse"
+            ):
                 if not self.resident:
                     raise ValueError("Direction requires resident admission")
                 self.evidence.direction = (
@@ -484,6 +493,37 @@ class Experiment:
             or self.result.get("protected", False),
         )
 
+    def correction(self, msg: Row, state: Row) -> None:
+        """A correction never reopens a withdrawn lease or a failed visit."""
+        assert self.active
+        route: Row = self.active.plan["request"]
+        drive: Row = route["drive"]
+        direction: str = msg["correction"]
+        now: int = time.time_ns()
+        spec: home.Envelope = home.profile(direction, home.REVIEWED)
+        initial: home.Envelope = home.profile(drive["direction"], home.REVIEWED)
+        selected: Row = returning.select(
+            state, now, f"drive-station-{direction}-dock", correction=True
+        )
+        if (
+            not drive.get("station")
+            or self.transition
+            or self.result.get("corrected")
+            or not self.result.get("motion")
+            or not self.evidence.zero_ns
+            or msg["index"] != self.active.index
+            or self.active.index != len(route["route"]) - 3
+            or self.active.count()
+            or spec.dock_pwm != route["route"][-2]
+            or selected["distance_m"] > initial.correction_m
+        ):
+            raise ValueError("Unverified correction")
+        self.transition = jog.Interlock(
+            dict(drive, direction=direction), route["policy"], now
+        )
+        self.result.pop("motion", None)
+        self.result.update(corrected=True, transition="zero", direction=direction)
+
     def direction_check(
         self, rows: list[Row], state: Row, renewal: bool, deadline: float
     ) -> bool:
@@ -539,7 +579,10 @@ class Experiment:
         try:
             self.trace.offer(receipt)
         except (BufferError, RuntimeError, OSError) as error:
-            if (self.transition and self.transition.pulse) or (
+            if (
+                self.result.get("drive", {}).get("station")
+                or (self.transition and self.transition.pulse)
+            ) or (
                 not self.result.get("drive") and "diagnostic_loss" not in self.result
             ):
                 raise
@@ -559,14 +602,14 @@ class Experiment:
                 except (BufferError, RuntimeError, OSError) as error:
                     self.result.setdefault("diagnostic_error", repr(error))
                 if (
-                    self.transition
-                    and self.transition.pulse
-                    and (
-                        self.result.get("diagnostic_error")
-                        or trace.written != self.seq + 1
-                    )
+                    self.result.get("drive", {}).get("station")
+                    or (self.transition and self.transition.pulse)
+                ) and (
+                    self.result.get("diagnostic_error") or trace.written != self.seq + 1
                 ):
-                    self.result.update(journal_error="Incomplete local pulse journal")
+                    self.result.update(
+                        journal_error="Incomplete resident motion journal"
+                    )
                 # Include all unconfirmed writes, including the header
                 self.result["diagnostic_loss"] = self.seq + 1 - trace.written
                 cleanup.finish()
@@ -745,14 +788,22 @@ class Experiment:
                     raise ValueError("Lost exclusive Station authority")
                 if abs(time.time() - now - self.offset) > CLOCK_SHIFT:
                     raise ValueError("Clock discontinuity")
-                if not self.result.get("drive") or (
-                    self.transition and self.transition.pulse
+                if (
+                    not self.result.get("drive")
+                    or self.result["drive"].get("station")
+                    or (self.transition and self.transition.pulse)
                 ):
                     self.trace.check()
                 if self.ordinary:
                     self.supervision(msg if renewal else {}, state, now)
                     if self.resident and renewal:
                         self.result["leg"] = msg["leg"]
+                        if self.result.get("drive", {}).get("station"):
+                            self.result["mission"] = msg["mission"]
+                            # Keep the last visit even when this renewal also
+                            # ends the lease before the ordinary status copy.
+                            if "motion" in msg and not self.transition:
+                                self.result["motion"] = msg["motion"]
                         if "departure_s" in self.result.get("drive", {}):
                             self.result["waiting"] = msg.get("waiting", "")
                             if "global_origin" in msg:
@@ -811,6 +862,16 @@ class Experiment:
                 else:
                     self.evidence.fresh(time.time_ns())
                     prior: int = self.active.index
+                    mission: bool = self.result.get("drive", {}).get("station") is True
+                    if mission and renewal:
+                        if "correction" in msg:
+                            self.correction(msg, state)
+                        if (
+                            self.active.index == len(self.active.plan["commands"]) - 3
+                            and msg["index"] == self.active.index + 1
+                            and not self.transition
+                        ):
+                            raise ValueError("Correction requires a new interlock")
                     guard: jog.Interlock | None = self.transition
                     selecting: bool = self.direction_check(
                         rows,
@@ -922,7 +983,7 @@ class Experiment:
                             receipt.update(check_only=True, deadline=deadline)
                         else:
                             if guard and p:
-                                if guard.pulse and (
+                                if (guard.pulse or mission) and (
                                     msg.get("selected_ns") != guard.selected
                                     or msg.get("direction") != guard.direction
                                     or msg.get("requested") != p
@@ -931,9 +992,25 @@ class Experiment:
                                     <= time.time_ns()
                                 ):
                                     raise ValueError("Stale or mismatched pulse")
+                                if mission:
+                                    correcting: bool = bool(
+                                        self.result.get("corrected")
+                                    )
+                                    returning.select(
+                                        state,
+                                        time.time_ns(),
+                                        (
+                                            f"drive-station-{guard.direction}-dock"
+                                            if correcting
+                                            else self.result["operation"]
+                                        ),
+                                        correction=correcting,
+                                    )
                                 guard.admit(self.evidence, state, time.time_ns())
                                 self.result.update(
-                                    transition="pulse" if guard.pulse else "forward",
+                                    transition=(
+                                        "pulse" if guard.pulse else guard.direction
+                                    ),
                                     issued_ns=guard.issued,
                                 )
                                 if guard.pulse:
@@ -955,6 +1032,7 @@ class Experiment:
                                 if (
                                     self.ordinary
                                     and not self.transition
+                                    and not mission
                                     and self.active.index == 1
                                     and not (
                                         drive
@@ -1096,6 +1174,8 @@ class Experiment:
             self.result.update(
                 confirmed_ns=self.evidence.confirmed, zero_ns=self.evidence.zero_ns
             )
+            if self.result.get("drive", {}).get("station"):
+                self.result["polarity_ns"] = self.evidence.polarity_ns
             # A detector result may arrive while polling, checking the
             # feedback or writing. Take it before sealing this reply. Never
             # overwrite earlier negative evidence or feed a row twice

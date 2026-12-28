@@ -10,9 +10,11 @@ import math
 import os
 import re
 from copy import deepcopy
+from dataclasses import asdict
 from pathlib import Path
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import home
 from oasis_control.train import jog
 from oasis_control.train import positioning
 from oasis_control.train import production
@@ -197,6 +199,8 @@ def fixed(key: str) -> bool:
 
 def itinerary(root: Path, key: str) -> Row:
     """Station and worker independently reconstruct the same cruise controls."""
+    if key.startswith("drive-station-"):
+        return station_route(root, key)
     if key.startswith("drive-j1-"):
         return local_route(root, key)
     if key.startswith("drive-v1-"):
@@ -273,6 +277,52 @@ def itinerary(root: Path, key: str) -> Row:
         request["drive"]["ambient"] = True
     request["stops"]["rail_v"] = CEILING[pwm]
     return request
+
+
+def station_route(root: Path, key: str) -> Row:
+    """Bind all permitted movement and correction choices into the digest."""
+    match: re.Match[str] | None = re.fullmatch(
+        r"drive-station-(forward|reverse)-(run|dock)", key
+    )
+    if not match:
+        raise ValueError("Invalid return key")
+    e: home.Envelope = home.profile(match[1], home.REVIEWED)
+    q: Row = limits(root)
+    if "load" in q or "legacy" in q or e.budget_s > q["max_s"]:
+        raise ValueError("Review installed return duty")
+    r: Row = deepcopy(PROFILE)
+    check_files(root, r)
+    route: list[int] = (
+        [0]
+        + ([e.run_pwm] if match[2] == "run" else [])
+        + [e.dock_pwm, 0, e.dock_pwm, 0]
+    )
+    legs: list[Row] = [r["legs"][0]] + [
+        {"kind": k, "budget_s": e.budget_s}
+        for k in (
+            (["return"] if match[2] == "run" else []) + ["dock", "rest", "correct"]
+        )
+    ]
+    r.update(
+        operation=key,
+        basis="Attended Station return",
+        seconds=e.budget_s,
+        legs=legs,
+        route=route,
+        drive={
+            "station": True,
+            "direction": e.direction,
+            "pwm": route[1],
+            "continuous_s": None,
+            "limits": digest(q),
+            "endurance": q["endurance"],
+            "assembly_revision": production.ASSEMBLY,
+            "geometry_sha256": regulation.GEOMETRY,
+            "envelope": e.revision,
+            "profiles": digest({"entries": [asdict(p) for p in home.REVIEWED]}),
+        },
+    )
+    return r
 
 
 def local_route(root: Path, key: str) -> Row:
