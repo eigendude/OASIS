@@ -131,6 +131,110 @@ TEST(Optical, RegistrationDominatesSmallDetailAdvantage)
   EXPECT_EQ(a->cov, b->cov);
 }
 
+TEST(Optical, BetterRegisteredStripeSurvivesDelayedDeliveryAndRangeOffset)
+{
+  // J10. Full stripe at 15 Hz, depth at 30 Hz, approximately 200 ms
+  // to final registration. Include a second camera and reversed offset.
+  for (uint8_t camera : {2, 16})
+  {
+    OpticalHistory chronological(length, {}, {}, true, true);
+    OpticalHistory delayed(length, {}, {}, true, true);
+    std::vector<OpticalEvent> stripes;
+    for (int i = 0; i <= 90; ++i)
+    {
+      auto range = Image(i * 33, camera == 2 ? 1.390 : 1.320, 8);
+      range.peaks[0] = {range.peaks[0].s, .031, .33, .073, 21};
+      ASSERT_TRUE(chronological.Insert(range));
+      ASSERT_TRUE(delayed.Insert(range));
+      if (i % 2 == 0)
+      {
+        auto stripe = Image(i * 33 + 2, 1.356, camera);
+        stripe.peaks[0] = {1.356, .032, .85, .030, 1.};
+        ASSERT_TRUE(chronological.Insert(stripe));
+        stripes.push_back(stripe);
+      }
+      if (i >= 6 && i % 2 == 0)
+        ASSERT_TRUE(delayed.Insert(stripes[i / 2 - 3]));
+    }
+    const auto t = delayed.Latest();
+    const auto x = delayed.At(t);
+    ASSERT_TRUE(x);
+    EXPECT_EQ(x->observedNs, stripes[stripes.size() - 4].ns);
+    EXPECT_NEAR(x->mean[0], 1.356, .002);
+    EXPECT_NEAR(x->mean[1], 0., .005);
+    EXPECT_GE(x->cov(0, 0), .030 * .030);
+    EXPECT_LT(x->cov(0, 0), .045 * .045);
+    EXPECT_GT(cv::determinant(x->cov), 0.);
+    EXPECT_GT(delayed.At(t + 150000000)->cov(0, 0), x->cov(0, 0));
+    EXPECT_FALSE(delayed.At(t + 750000000));
+    for (auto it = stripes.end() - 3; it != stripes.end(); ++it)
+      ASSERT_TRUE(delayed.Insert(*it));
+    ASSERT_TRUE(delayed.At(delayed.Latest()));
+    ASSERT_TRUE(chronological.At(delayed.Latest()));
+    EXPECT_EQ(delayed.At(delayed.Latest())->mean, chronological.At(delayed.Latest())->mean);
+    EXPECT_EQ(delayed.At(delayed.Latest())->cov, chronological.At(delayed.Latest())->cov);
+  }
+}
+
+TEST(Optical, DominatedRangeCannotRenewRestOrHideAChange)
+{
+  OpticalHistory reference(length, {}, {}, true, true);
+  for (int i = 0; i < 30; ++i)
+  {
+    auto stripe = Image(i * 66, 1.356, 16);
+    stripe.peaks[0] = {1.356, .032, .85, .030, 1.};
+    ASSERT_TRUE(reference.Insert(stripe));
+  }
+  const auto last = reference.Latest();
+  auto range = Image(29 * 66 + 50, 1.32, 8);
+  range.peaks[0] = {1.32, .031, .33, .073, 21};
+  for (int scenario = 0; scenario < 5; ++scenario)
+  {
+    OpticalHistory h = reference;
+    auto e = range;
+    if (scenario == 1)
+      e.peaks[0].s = 1.45; // Outside the shared allowance
+    if (scenario == 2)
+      e.peaks[0].shared = .012; // A better registration
+    if (scenario == 3)
+    {
+      auto miss = Image(29 * 66 + 20, 0, 16);
+      miss.count = 0;
+      ASSERT_TRUE(h.Insert(miss));
+    }
+    if (scenario == 4)
+      e.ns = last + 251000000; // No recent color reference
+    ASSERT_TRUE(h.Insert(e));
+    const auto* r = h.Find(e.ns, 8);
+    ASSERT_TRUE(r && r->state);
+    if (!scenario)
+    {
+      EXPECT_STREQ(r->reason, "range-registration");
+      EXPECT_EQ(r->selected, -1);
+      EXPECT_EQ(r->state->observedNs, last);
+      EXPECT_EQ(h.At(e.ns)->mean, reference.At(e.ns)->mean);
+      EXPECT_EQ(h.At(e.ns)->cov, reference.At(e.ns)->cov);
+    }
+    else if (scenario == 4)
+      EXPECT_STRNE(r->reason, "range-registration");
+    else
+      EXPECT_EQ(r->selected, 0);
+  }
+  // Start moving in the same depth view. A stale color reference
+  // cannot keep the car at its former position.
+  for (int i = 1; i <= 36; ++i)
+  {
+    range.ns = last + i * 33000000LL;
+    range.peaks[0].s = 1.32 + .010 * i;
+    ASSERT_TRUE(reference.Insert(range));
+  }
+  const auto moving = reference.At(reference.Latest());
+  ASSERT_TRUE(moving);
+  EXPECT_EQ(moving->views, 8);
+  EXPECT_NEAR(moving->mean[0], 1.68, .025);
+  EXPECT_NEAR(moving->mean[1], .010 / .033, .03);
+}
+
 TEST(Optical, IntermittentContactDoesNotSpendTheReferenceAlignmentOnReentry)
 {
   // Same parked rear contact, 2 mm detail with 20 mm registration

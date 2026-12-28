@@ -348,6 +348,30 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     // with relative registration noise and retain the shared envelope.
     const double detail = Square(p.scale);
     const double marginal = detail + Square(p.shared);
+
+    // Depth and color have different registration errors. For positive
+    // position gain k, the worst-aligned shared term is S + k(D-S).
+    // The derivative of the total variance at zero is 2(S(D-S)-Pss).
+    // When nonnegative, no positive gain improves that bound. While
+    // motion is unresolved and the innovation lies inside the depth
+    // allowance, keep a repeated full color reference. This decision
+    // neither supplies a fresh observation nor constrains speed to zero.
+    if (e.source == 8 && m_independentDepth && Square(x.mean[1]) <= x.cov(1, 1) &&
+        std::abs(d) <= p.shared && r.shared * (p.shared - r.shared) >= x.cov(0, 0))
+    {
+      for (size_t i = 0; i < r.last.size(); ++i)
+      {
+        const auto& match = r.matches[i];
+        // Same 250 ms interval used for recent identity at range acquisition
+        if (r.last[i] && e.ns - r.last[i] <= 250000000 && match.repeated &&
+            match.marginal + std::max(match.detail, detail) < marginal)
+        {
+          r.reason = "range-registration";
+          return r;
+        }
+      }
+    }
+
     bool relative = false;
     for (size_t i = 0; i < r.last.size(); ++i)
     {
