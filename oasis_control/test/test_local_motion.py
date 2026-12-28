@@ -1,0 +1,375 @@
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+"""Replay the resident and owner with inert publishers and independent clocks."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from oasis_control.input.station_input import StationInput
+from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.measurement.crossing import crossing
+from oasis_control.measurement.support import Row
+from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
+from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train import cruise
+from oasis_control.train import departure
+from oasis_control.train import jog
+from oasis_control.train.drive_profile import PROFILE
+from oasis_control.train.operation import NS
+from oasis_control.train.operation import Operation
+from oasis_control.train.regulation import CIRCUIT
+from oasis_control.train.supervision import Channel
+
+from .test_experiment import batch
+from .test_fixed_departure import exposure
+from .test_fixed_departure import state
+from .test_station_delivery import frame
+
+
+MS: int = 1000000
+
+
+@pytest.fixture
+def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / "equipment.json").write_text(
+        json.dumps({"equipment": PROFILE["equipment"]})
+    )
+    monkeypatch.setattr(cruise, "check_files", Mock())
+    monkeypatch.setattr("oasis_control.nodes.station_experiment.check_files", Mock())
+    monkeypatch.setattr(cruise, "guard", Mock())
+    return tmp_path
+
+
+def test_routes(installation: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for count, v, duration in [
+        (59, None, 151),
+        (-59, None, 150),
+        (True, None, 150),
+        (59, 2.6, 150),
+        (None, float("nan"), 150),
+        (59, None, None),
+        (118, None, 150),
+    ]:
+        with pytest.raises(ValueError):
+            cruise.select(
+                installation,
+                count,
+                v,
+                None,
+                None,
+                reverse=True,
+                commissioning=True,
+                pulse_ms=duration,
+            )
+    for override in (
+        {"seconds": 2},
+        {"laps": 1},
+        {"speed": 0.5},
+        {"ambient": True},
+        {"commissioning": False},
+    ):
+        opts: Row = {
+            "seconds": None,
+            "laps": None,
+            "reverse": True,
+            "commissioning": True,
+            "pulse_ms": 150,
+        }
+        opts.update(override)
+        with pytest.raises(ValueError):
+            cruise.select(installation, 59, None, **opts)
+    with pytest.raises(ValueError):
+        cruise.itinerary(installation, "drive-j1-reverse-59-150")
+    monkeypatch.setitem(jog.CALIBRATED, ("reverse", 59, 150), -2.65)
+    key: str = cruise.select(
+        installation, None, 2.65, None, None, reverse=True, pulse_ms=150
+    )
+    assert key == "drive-j1-reverse-59-150"
+    assert cruise.itinerary(installation, key)["drive"]["expected_rail_v"] == -2.65
+    assert cruise.select(installation, None, 5.5, None, None) == "drive-118-0-0"
+    assert cruise.select(installation, None, 5, None, None) == "drive-106-0-0"
+
+
+def scans(t: int, count: int, reverse: bool) -> list[Row]:
+    rows: list[Row] = batch(t, count)
+    r: Row = rows[0]
+    if reverse:
+        raw: list[int] = list(r["snapshot"])
+        raw[9] |= 0x1000
+        raw[11:15], raw[15:19] = raw[15:19], raw[11:15]
+        r.update(snapshot=tuple(raw), pwm=-count, v=-r["v"], tap_v=r["tap_v"][::-1])
+    return rows
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "reverse",
+        "reverse edge",
+        "forward",
+        "withdrawal trip",
+        "zero drift",
+        "moved",
+        "delayed",
+        "stationary",
+        "lost",
+        "reordered",
+        "stale",
+        "B",
+        "stop",
+        "drop",
+        "wrong",
+        "rollback",
+        "pickup",
+        "wrong pin",
+        "polarity",
+        "timer",
+        "hot",
+        "late",
+        "stop selection",
+        "expiry",
+        "missing",
+        "jump",
+        "cancel",
+        "power",
+        "trip",
+    ],
+)
+def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    now: int = 100 * NS
+    root: Path = installation
+    reverse: bool = fault != "forward"
+    origin: float = 85 if not reverse else (0 if fault == "reverse edge" else -10)
+    monkeypatch.setattr(time, "time_ns", lambda: now)
+    monkeypatch.setattr(time, "time", lambda: now / NS)
+    monkeypatch.setattr(time, "monotonic", lambda: now / NS)
+    monkeypatch.setenv("OASIS_STATION_DIR", str(root))
+    monkeypatch.setattr(StationInput, "supervisor", property(lambda s: "pad"))
+    monkeypatch.setattr(StationManager, "single_writer", property(lambda s: True))
+    node: ConductorManagerNode = ConductorManagerNode()
+    pad: StationInput = node._station_input
+    m: StationManager = node._station_manager
+    pad.initialize()
+    m.enable_snapshots()
+    ch: Channel = Channel(101, "pad", b"x", b"y", (), now, 100, 100.2)
+    monkeypatch.setattr(pad, "stop_path", lambda sid: ch)
+    monkeypatch.setattr(pad, "_channel_live", lambda: ch.alive(now / NS, now))
+    owner: Experiment = Experiment(root, pad, m)
+    key: str = cruise.select(
+        root, 59, None, None, None, reverse=reverse, pulse_ms=150, commissioning=True
+    )
+    r: Row = cruise.itinerary(root, key)
+    worker: Operation = Operation(r)
+    plan_id: str = cruise.digest(r)
+    rid: str = "a" * 32
+    (root / "101").mkdir()
+    msg: Row = {"action": "preview", "drive": key, "digest": plan_id}
+    selected: int = 0
+    issued: int = 0
+    writes: list[tuple[int, float]] = []
+    publish = m.set_motor_pwm
+
+    def send(v: float, rev: bool, *, renew: bool = False) -> None:
+        if v:
+            assert rev == reverse
+            writes.append((now, v))
+        publish(v, rev, renew=renew)
+
+    monkeypatch.setattr(m, "set_motor_pwm", send)
+    for i in range(130):
+        now += 40 * MS
+        if not (fault == "expiry" and selected):
+            assert ch.advance(now / NS, now, now)
+        pin: bool = reverse if selected and fault != "missing" else not reverse
+        count: int = (
+            round(abs(m.motor_duty_cycle) * 1023 - 0.5) if m.motor_duty_cycle else 0
+        )
+        if count:
+            assert count == 59 and selected and now - selected > 333 * MS
+            if fault == "B":
+                pad.protect()
+            if fault == "drop":
+                pad.release()
+                pad.channel_fault = True
+            if fault == "stop":
+                msg = {"action": "stop"}
+            if fault == "wrong pin":
+                pin = not reverse
+            if fault == "timer":
+                count = 63
+            if fault == "delayed":
+                count = 0
+        rows: list[Row] = scans(now, count, pin)
+        if count and fault == "polarity":
+            rows[0]["v"] = 2.6
+        if count and fault == "pickup":
+            rows[0].update(v=0, tap_v=[0, 0])
+        if (count and fault == "trip") or (
+            issued and not count and fault == "withdrawal trip"
+        ):
+            rows[1]["values"][2] = 0.36
+        if fault == "power" and issued:
+            rows[1]["values"][4] = -1
+        if fault == "hot" and selected:
+            rows[0]["tap_v"] = [1, 1]
+        if fault == "stop selection" and selected:
+            msg = {"action": "stop"}
+        if fault == "cancel" and selected:
+            owner.result["return_requested"] = True
+        stamp: int = now - (100 + i % 2 * 40) * MS
+        dx: float = 0
+        if fault == "zero drift" and i > 5 or fault == "moved" and selected:
+            dx = 6
+        if issued and stamp > issued and fault != "stationary":
+            dx = min(20, (stamp - issued) / MS * 0.09)
+            if fault == "wrong":
+                dx = -dx
+            if fault == "rollback" and dx >= 20:
+                dx = 8
+            if fault == "jump":
+                dx = 20
+        x: float = origin + (dx if reverse else -dx)
+        view: Row = frame(stamp, None if fault == "lost" and issued else x)
+        if not i % 2:
+            rows.append(view)
+        if fault == "reordered" and selected:
+            rows.append(view)
+        if fault == "late" and count:
+            rows[0]["ns"] -= 80 * MS
+        s: Row = {
+            "phase": "idle",
+            "observer": True,
+            "supervisor": "pad",
+            "manual_owner": "",
+            "estop": pad.estop,
+            "endpoint": True,
+            "fault": "",
+            "ff": [0, 0],
+            "programmed": rows[0]["pwm"],
+            "volts": rows[0]["v"],
+            "tap_v": rows[0]["tap_v"],
+            "firmware_direction": "reverse" if pin else "forward",
+            "missed_batches": 0,
+            "duty": m.motor_duty_cycle,
+            "autonomous": pad.leased,
+            "view": view,
+            "camera_progress_ns": now,
+            "electrical_ready": True,
+        }
+        msg["sent"] = now / NS
+        reply: Row = owner.tick(msg, s, {"overflow": False, "rows": rows}, [], now / NS)
+        if not i:
+            plan: Row = reply["plan"]
+            assert not plan["issues"]
+            (root / "operation.pending").write_text(
+                json.dumps(
+                    {
+                        "session": 101,
+                        "resident": rid,
+                        "supervision": "dualsense",
+                        "digest": plan_id,
+                        "reserved_s": 8,
+                        "recording": "operational",
+                    }
+                )
+            )
+            msg.update(
+                action="run",
+                session=101,
+                resident=rid,
+                supervisor="pad",
+                generation=reply["generation"],
+                plan=plan,
+                mode="event",
+                clear=r["topology"],
+                recording="operational",
+                pre_roll_s=0,
+            )
+            continue
+        result: Row = owner.result
+        selected = result.get("selected_ns", 0)
+        issued = result.get("issued_ns", 0)
+        if not owner.trace:
+            break
+        if result["phase"] == "withdrawal":
+            msg = {"action": "status", "session": 101}
+            continue
+        decision: Row = worker.step({**s, **reply, **result}, now + 1)
+        if fault == "stale" and decision["index"]:
+            decision["selected_ns"] = 1
+        msg = dict(
+            decision,
+            action="renew",
+            leg="pulse" if decision["index"] else "origin",
+            decision_ns=now + 1,
+            session=101,
+        )
+    assert not pad.leased and not m.motor_duty_cycle and not owner.trace
+    assert len(writes) <= 1
+    if fault in ("reverse", "reverse edge", "forward"):
+        assert result["reason"] == "completed", result
+        assert (
+            result["transition"] == "rest verified"
+            and result["zero_ns"] > result["stop_ns"]
+        )
+        assert (
+            result["issued_ns"]
+            < result["powered_ns"]
+            <= result["polarity_ns"]
+            <= result["stop_ns"]
+        )
+        assert result["rest_ns"] > result["off_ns"] > result["stop_ns"]
+        assert result["observed_pwm"] == (-59 if reverse else 59)
+        assert result["motion"]["displacement_m"] == pytest.approx(
+            -0.02 if reverse else 0.02, abs=0.004
+        )
+        assert len(writes) == 1 and 150 * MS <= result["stop_ns"] - issued < 190 * MS
+    else:
+        assert result["reason"] != "completed", result
+        if fault in (
+            "stop selection",
+            "cancel",
+            "missing",
+            "reordered",
+            "zero drift",
+            "stale",
+            "hot",
+            "expiry",
+            "moved",
+        ):
+            assert not writes
+        if fault not in ("stop", "stop selection"):
+            assert pad.estop
+
+
+def test_reverse_wrap_handoff() -> None:
+    d: departure.Direct = departure.Direct()
+    d.single = True
+    d.until = 10 * NS
+    travel: departure.Travel = departure.Travel(
+        PROFILE["policy"], attended=True, reverse=True
+    )
+    for i in range(11):
+        t: int = NS + i * 100 * MS
+        d.receive(exposure(t, 2, 0.03), t, i, b"exact")
+    travel.begin(departure.origin(state(d, t, 0.03), t, attended=True), t)
+    for j in range(1, 4):
+        t += 100 * MS
+        x: float = 0.03 - 0.02 * j
+        d.receive(exposure(t, 2, x), t, 10 + j, b"exact")
+        report: Row = travel.update(state(d, t, x, -0.2), t, 2 * NS + 1, True)
+    assert report["rear_m"] == pytest.approx(-0.03)
+    assert report["measured"][0]["displacement_m"] == pytest.approx(-0.04)
+    t += 100 * MS
+    d.receive(exposure(t, 4, CIRCUIT - 0.05), t, 14, b"exact")
+    assert "measured" not in travel.update(
+        state(d, t, -0.05, -0.2), t, 2 * NS + 1, False
+    )
+    assert crossing((0, -5), (0.1, 7)) is None
+    assert crossing((0, -5), (0.1, 7), reverse=True)

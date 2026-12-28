@@ -402,6 +402,18 @@ def operate(
                 ):
                     reason: str = received.get("reason") or "Withdrawal unverified"
                     raise RuntimeError(f"Operation or withdrawal failed: {reason}")
+                if drive.local is True:
+                    withdrawn(received, sid, time.time_ns())
+                    if (
+                        not received.get("motion")
+                        or not received.get("polarity_ns")
+                        or received.get("rest_mm") is None
+                        or received.get("diagnostic_loss")
+                    ):
+                        raise RuntimeError("Incomplete local evidence")
+                    drive.local_rest = number(received["rest_mm"])
+                    drive.terminal = True
+                    drive.index = len(drive.legs)
                 if drive.coasting is True:
                     withdrawn(received, sid, time.time_ns())
                     drive.stopped = (
@@ -707,6 +719,12 @@ def execute(
                     ),
                     "parked_mm": verify(root, request["policy"], msg["session"]),
                 }
+                if drive.local is True and (
+                    drive.local_rest is None
+                    or abs(result["parked_mm"] - drive.local_rest)
+                    > request["policy"]["spread_mm"]
+                ):
+                    raise RuntimeError("Independent rest does not match the local stop")
                 (owner / "park.json").write_text(json.dumps(result))
         if rich:
             folder: Path = Path(os.environ["OASIS_CAPTURE_DIR"]) / str(msg["session"])
@@ -754,7 +772,13 @@ def main() -> None:
         sub.add_argument(
             "--commissioning",
             action="store_true",
-            help="Select a supervised speed trial",
+            help="Select a supervised speed trial or local pulse",
+        )
+        sub.add_argument(
+            "--reverse", action="store_true", help="Explicit Station-local reverse only"
+        )
+        sub.add_argument(
+            "--pulse-ms", type=int, help="One non-renewable local movement"
         )
         speed = sub.add_mutually_exclusive_group()
         speed.add_argument("--pwm", type=int)
@@ -794,6 +818,19 @@ def main() -> None:
         print(json.dumps(config))
         return
     if a.action in ("drive", "preview-drive"):
+        flags: list[str] = [arg.partition("=")[0] for arg in sys.argv[2:]]
+        if any(
+            flags.count(flag) > 1
+            for flag in (
+                "--reverse",
+                "--pulse-ms",
+                "--pwm",
+                "--voltage",
+                "--speed",
+                "--commissioning",
+            )
+        ):
+            parser.error("Duplicate direction or magnitude")
         if a.configuration is not None:
             if a.speed is None:
                 raise ValueError("Configuration requires speed")
@@ -807,21 +844,41 @@ def main() -> None:
                 or a.seconds is not None
                 or a.laps is not None
                 or a.commissioning
+                or a.reverse
+                or a.pulse_ms is not None
                 or len(a.program) > 8192
             ):
                 parser.error("Expected one bounded program with no overrides")
             key_drive = cruise.program_key(root, json.loads(a.program))
         else:
-            key_drive = cruise.select(
-                root,
-                a.pwm,
-                a.voltage,
-                a.seconds,
-                a.laps,
-                ambient=a.ambient,
-                speed=a.speed,
-                commissioning=a.commissioning,
-            )
+            try:
+                key_drive = cruise.select(
+                    root,
+                    a.pwm,
+                    a.voltage,
+                    a.seconds,
+                    a.laps,
+                    ambient=a.ambient,
+                    speed=a.speed,
+                    commissioning=a.commissioning,
+                    reverse=a.reverse,
+                    pulse_ms=a.pulse_ms,
+                )
+            except ValueError as error:
+                if a.action == "preview-drive" and (
+                    a.reverse or a.pulse_ms is not None
+                ):
+                    print(
+                        json.dumps(
+                            {
+                                "ready": False,
+                                "blocked": str(error),
+                                "direction": "reverse" if a.reverse else "forward",
+                            }
+                        )
+                    )
+                    return
+                parser.error(str(error))
         route: Row = cruise.itinerary(root, key_drive)
         if a.action == "preview-drive":
             preview_result: Row = {
@@ -830,7 +887,7 @@ def main() -> None:
                 "operation": key_drive,
                 "ready": False,
             }
-            if cruise.fixed(key_drive):
+            if cruise.fixed(key_drive) or "pulse_ms" in route["drive"]:
                 preview_result.update(requested_voltage_v=a.voltage)
             try:
                 if "visits" in route:

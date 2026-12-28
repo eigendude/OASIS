@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""One forward operation. The installed request owns the itinerary and policy."""
+"""One resident operation. The installed request owns the itinerary and policy."""
 
 from __future__ import annotations
 
@@ -140,7 +140,14 @@ class Operation:
         self.policy: Row = request["policy"]
         self.legs: list[Row] = request["legs"]
         self.limit: int = (request["seconds"] - 1) * NS
-        if (
+        self.local_rest: float | None = None
+        self.local: bool = "pulse_ms" in self.drive
+        if self.local and (
+            self.route != [0, self.drive["pwm"], 0]
+            or [leg["kind"] for leg in self.legs] != ["origin", "pulse"]
+        ):
+            raise ValueError("Invalid local itinerary")
+        if not self.local and (
             len(self.legs) != len(self.route) - 1
             or self.legs[0]["kind"] != "origin"
             or self.legs[1]["kind"] != "depart"
@@ -271,7 +278,10 @@ class Operation:
                 self.event["decision_mono_ns"] = steady_ns
             if self.regulator:
                 self.event["decision_mono_ns"] = steady_ns
-            self.update(state, now)
+            if self.local:
+                self.local_step(state, now)
+            else:
+                self.update(state, now)
             if (
                 (self.regulator or self.positioner)
                 and not self.terminal
@@ -295,6 +305,43 @@ class Operation:
                 failure["failure_kind"] = NoMotion.code
             return failure
         return {"index": self.command_index(), **self.event}
+
+    def local_step(self, s: Row, now: int) -> None:
+        self.start = self.start or now
+        if (
+            s["phase"] != "run"
+            or s["index"] != self.index
+            or s["pwm"] != self.route[self.index]
+            or s["estop"]
+            or s["fault"]
+            or s.get("return_requested")
+            or s["drive"] != self.drive
+            or not self.last_time < now < self.start + 4 * NS
+            or not live(s, now)
+        ):
+            raise ValueError("Lost local admission")
+        self.last_time = now
+        if not self.index and s.get("transition") == "ready":
+            if not (
+                s["confirmed_ns"]
+                and s["programmed"] == 0
+                and s["volts"] == 0
+                and s["tap_v"] == [0, 0]
+                and not s["duty"]
+                and 0 <= now - s["zero_ns"] < LEASE_NS
+                and s["firmware_direction"] == self.drive["direction"]
+            ):
+                raise ValueError("No fresh local zero")
+            self.index = 1
+            self.event.update(
+                requested=self.route[1],
+                direction=self.drive["direction"],
+                selected_ns=s["selected_ns"],
+            )
+        elif self.index and s["confirmed_ns"]:
+            sign: int = -1 if self.drive["direction"] == "reverse" else 1
+            if s["programmed"] != sign * self.route[1]:
+                raise ValueError("Local timer conflict")
 
     def regulate(self, state: Row, now: int, steady: int) -> None:
         controller: Regulator | None = self.regulator or self.positioner
@@ -831,6 +878,8 @@ class Operation:
                 self.advance(now)
             return
         if kind == "origin":
+            if s.get("transition", "ready") != "ready":
+                return
             origin: float | None = rest(list(self.points), p)
             located: bool = origin is not None and (
                 (bool(self.drive) and not self.visits)

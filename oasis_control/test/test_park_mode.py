@@ -50,7 +50,7 @@ class _StationManager:
         self.direction = reverse
         self.events.append(("direction", reverse))
 
-    def set_motor_pwm(self, pwm: float, reverse: bool) -> None:
+    def set_motor_pwm(self, pwm: float, reverse: bool, *, renew: bool = False) -> None:
         self.pwm = pwm
         self.pwm_reverse = reverse
         self.events.append(("pwm", pwm))
@@ -300,6 +300,7 @@ def test_b_button_stops_and_requires_new_park_request() -> None:
     station_input._on_peripheral_input(_input_message([]))
     station_input._on_peripheral_input(_input_message([_button("b", True)]))
     assert not station_input.estop
+    assert station_manager.direction  # Clearing the latch must not move D4
     station_input._on_peripheral_input(_input_message([]))
     station_input.update_autonomous_train_control()
     assert not park_mode.active

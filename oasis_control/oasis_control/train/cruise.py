@@ -13,6 +13,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import jog
 from oasis_control.train import positioning
 from oasis_control.train import production
 from oasis_control.train import regulation
@@ -137,7 +138,17 @@ def select(
     ambient: bool = False,
     speed: float | None = None,
     commissioning: bool = False,
+    reverse: bool = False,
+    pulse_ms: int | None = None,
 ) -> str:
+    if type(reverse) is not bool or type(commissioning) is not bool:
+        raise ValueError("Invalid direction or commissioning flag")
+    if reverse or pulse_ms is not None:
+        if any(x is not None for x in (speed, seconds, laps)) or ambient:
+            raise ValueError("Unsupported local motion combination")
+        return jog.key(
+            "reverse" if reverse else "forward", pwm, voltage, pulse_ms, commissioning
+        )
     choices: list[int] = limits(root)["pwm"]
     if commissioning and (speed is None or speed * 1000 not in regulation.PILOTS):
         raise ValueError("Supervised commissioning requires a pilot target")
@@ -186,6 +197,8 @@ def fixed(key: str) -> bool:
 
 def itinerary(root: Path, key: str) -> Row:
     """Station and worker independently reconstruct the same cruise controls."""
+    if key.startswith("drive-j1-"):
+        return local_route(root, key)
     if key.startswith("drive-v1-"):
         return velocity_route(root, key)
     if "-p1-" in key:
@@ -260,6 +273,55 @@ def itinerary(root: Path, key: str) -> Row:
         request["drive"]["ambient"] = True
     request["stops"]["rail_v"] = CEILING[pwm]
     return request
+
+
+def local_route(root: Path, key: str) -> Row:
+    match: re.Match[str] | None = re.fullmatch(
+        r"drive-j1-(reverse|forward)-([1-9][0-9]{0,2})-([1-9][0-9]{0,2})(-trial)?", key
+    )
+    if not match:
+        raise ValueError("Invalid local drive key")
+    direction: str = match[1]
+    count: int = int(match[2])
+    pulse: int = int(match[3])
+    trial: bool = bool(match[4])
+    q: Row = limits(root)
+    if (
+        key != jog.key(direction, count, None, pulse, trial)
+        or "legacy" in q
+        or "load" in q
+        or pulse >= LEASE * 1000
+    ):
+        raise ValueError("Review local motion limits")
+    r: Row = deepcopy(PROFILE)
+    check_files(root, r)
+    # Four seconds to qualify, one lease for motion and a one-second
+    # withdrawal trace. Reserve the existing expiry margin as well.
+    r.update(
+        operation=key,
+        basis="Attended local Motor 01 pulse",
+        seconds=7,
+        legs=[r["legs"][0], {"kind": "pulse", "budget_s": LEASE}],
+        route=[0, count, 0],
+        drive={
+            "direction": direction,
+            "pulse_ms": pulse,
+            "trial": trial,
+            "pwm": count,
+            "origin_mm": list(jog.START[direction]),
+            "band_mm": list(jog.BAND),
+            "expected_rail_v": jog.CALIBRATED.get((direction, count, pulse)),
+            "continuous_s": None,
+            "limits": digest(q),
+            "endurance": q["endurance"],
+        },
+    )
+    # Stricter than the normal rail guard. Count 59 at 13.2 V is
+    # 3.094 V ideal mean, leaving 0.41 V of measurement headroom.
+    r["stops"]["rail_v"] = 3.5
+    r["policy"]["origin_mm"] = list(jog.START[direction])
+    r["policy"]["park_mm"] = list(jog.BAND)
+    return r
 
 
 def specialized(request: Row) -> None:

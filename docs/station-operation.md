@@ -5,6 +5,70 @@ the active control release and its installed route index before using it.
 An unpacked overlay, a successful preview or an old recording grants no
 permission to move. Installation is a separate maintenance operation.
 
+## Attended local direction commissioning
+
+Motor 01 uses the resident owner and the same controller, equipment,
+lighting, stop channel, independent limits and fleet claim as a drive.
+Forward remains the default. Neither a negative magnitude nor reversing
+a positive voltage lookup selects reverse. There is no commissioned
+loaded reverse voltage, count or continuous range. Ordinary reverse,
+ambiguous flags, programs, speed, laps, ambient mode and duration overrides
+are ineligible. Keep the forward speed models and partitions unchanged.
+
+The only experimental pair uses a single PWM publication at D5 count 59
+and a 150 ms withdrawal target. The target is checked on owner ticks.
+The serial age gate and the 250 ms MCU expiry from the last accepted frame
+are separate protections. None bounds stopping distance. Before a trial,
+establish attendance and test B independently with traction isolated.
+Resolve any stop, incident or unknown clearance with the operator.
+Validate both axle positions and the entire powered and stopping envelope
+in the calibrated Station view. An eligible preview alone cannot do this.
+Inspect without moving using
+
+```
+train.sh preview-drive --reverse --pwm 59 --pulse-ms 150 --commissioning
+train.sh preview-drive --pwm 59 --pulse-ms 150 --commissioning
+```
+
+Only for an authorized, physically bounded and attended trial, replace
+`preview-drive` with `drive` and append `--attended`. Never use an
+automatic stepping or retry loop. To inspect normal eligibility use
+`train.sh preview-drive --reverse --voltage 2.6 --pulse-ms 150`.
+An unsupported point must stay blocked. A future calibrated entry in
+`train/jog.py` also requires corresponding Mac identity and evidence
+validation before enabling it. The trial flag never promotes a point.
+
+The rear stripe coordinate x increases right. Local signed motion uses
+x_start − x, in the panel plane. Positive is forward. The same physical
+rear stays the reference. T0 progress uses unwrapped chainage with reverse
+decreasing through J0. Do not substitute local x for axle chainage.
+The local stripe screen is −25 through +105 mm. Start windows in mm are
+−15 through 0 reverse and +80 through +95 forward. These are screens for
+observation, with no claim of measured braking performance.
+
+The owner acquires at zero, verifies fresh D5, tap and direct rest
+evidence, selects D4, checks a later full aperture and re-establishes rest.
+A new decision bound to this selection can request one nonzero write.
+Reverse requires D4 high and signed negative Timer0 interpretation, A3
+blue active, A4 green inactive and green minus blue negative. Forward
+requires the opposite. Raw and filtered branch RMS and signed power
+limits retain their wiring conventions. A pulse cannot establish a full
+sustained-power window by itself. The owner keeps checking during the
+one-second withdrawal tail. Direct exposures must resolve intermediate
+motion and over 10 mm net progress, followed by electrical zero and a
+stable endpoint. The worker independently confirms rest. The legacy
+park.json field records that local endpoint only. No return is attempted.
+
+The owner journal is mandatory for a local pulse. Preserve its original
+source stamps, paired readings, validity and calibration alongside the
+request, reservation, terminal zero and outcome. Keep the claim through
+verified withdrawal and evidence closure, then use `train.sh attach`.
+Retain ambiguous outcomes and inspect the latch. Never clear B remotely.
+After reverse, returning to a fixed forward drive also requires a visible
+rest and selection transition. Other routes require prior forward
+selection. No reverse orbit, J50–55 traversal or autonomous return is
+enabled.
+
 ## Speed regulation
 
 See [attended velocity regulation](station-velocity.md) for selection,

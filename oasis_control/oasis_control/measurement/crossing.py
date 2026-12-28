@@ -72,8 +72,10 @@ def crossing(
     before: tuple[float, float],
     after: tuple[float, float],
     curvature: float = CURVATURE,
+    *,
+    reverse: bool = False,
 ) -> Crossing | None:
-    """Interpolate a leftward crossing between two direct, signed fixes.
+    """Interpolate a directional crossing between two direct, signed fixes.
 
     Supply source seconds on one clock and offsets in mm from the same
     plane. A partial feature without a rear fix cannot form a bracket.
@@ -82,6 +84,8 @@ def crossing(
     t, x = after
     if not all(map(isfinite, (u, y, t, x, curvature))) or curvature <= 0:
         return None
+    if reverse:
+        x, y = -x, -y
     if y <= NOISE_MM or x >= -NOISE_MM or not 0 < t - u <= SPAN:
         return None
     radius: float = uncertainty(t - u, y - x, curvature)

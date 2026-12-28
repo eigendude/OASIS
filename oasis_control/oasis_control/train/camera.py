@@ -69,7 +69,11 @@ def follow_exit(
     template: np.ndarray | None = None,
 ) -> int | None:
     """Use exposure spacing to bound a search, never to report a position."""
-    if gap <= 0.08 or previous > 320:
+    # The extrapolated partial exit below is forward-only. On rightward
+    # travel require the original local stripe and end checks instead
+    if step < 0 and gap > FRAME_GAP:
+        return None
+    if gap <= 0.08 or previous > 320 or step < 0:
         return locate(strip, previous, verify_end=True)
     if gap > FRAME_GAP or not 12 <= step <= 50:
         return None

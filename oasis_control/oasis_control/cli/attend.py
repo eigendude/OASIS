@@ -145,6 +145,8 @@ def cameras(bits: list[int]) -> str:
 
 
 def target(preview: dict[str, Any]) -> str:
+    if "pulse_ms" in preview:
+        return f"{preview['direction']} PWM {preview['pwm']} · one {preview['pulse_ms']} ms pulse · Station rest required"
     volts: float | None = preview.get("requested_voltage_v")
     selection: str = f"{volts:g} V → " if volts is not None else ""
     return f"Target {selection}PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected)"
@@ -201,6 +203,12 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
         f"{volts:.3f} V" if volts is not None else "unknown V",
         f"{count} lap{'s' if count != 1 else ''}",
     ]
+    if live.get("transition"):
+        parts = [
+            live["transition"],
+            f"requested {live.get('direction')} · D4 {live.get('firmware_direction')}",
+            *parts[1:3],
+        ]
     fixed: bool = bool(preview and "departure_s" in preview)
     # observed_pwm is the last positive sample. It and confirmed_ns
     # can describe the previous leg after Station has released power.
@@ -269,7 +277,10 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
         and live.get("observed_pwm") is not None
         and (not fixed or live["observed_pwm"] != live.get("programmed"))
     ):
-        parts.append(f"last positive timer PWM {live['observed_pwm']}")
+        label: str = (
+            "last reverse timer" if live["observed_pwm"] < 0 else "last positive timer"
+        )
+        parts.append(f"{label} PWM {live['observed_pwm']}")
     if all(
         isinstance(feed.get(k), (int, float))
         for k in ("station", "far", "station_w", "far_w")
@@ -598,7 +609,11 @@ def monitor(
                     record.get("dispatch_attempted", False if never else "unknown"),
                     "· owner accepted",
                     owner.get("owner_accepted", False if never else "unknown"),
-                    "· positive PWM",
+                    (
+                        "· nonzero PWM"
+                        if record.get("drive", {}).get("pulse_ms")
+                        else "· positive PWM"
+                    ),
                     owner.get("positive_pwm", False if never else "unknown"),
                     "· zero verified",
                     record.get("withdrawn", "pending fleet check"),
@@ -790,6 +805,7 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
             last["resident"] == key
             and last["operation"].startswith("drive-")
             and "-p1-" not in last["operation"]
+            and "-j1-" not in last["operation"]
             and last["stage"] == "closed"
             and last["outcome"] == last["operation_outcome"] == "completed"
             and 0 < last["closed_ns"] < requested_ns
@@ -895,7 +911,10 @@ def main() -> None:
     drive: bool = bool(args and args[0] == "drive")
     if drive:
         socket_path: str = os.environ.get("OASIS_TRAIN_SPEED_RECORDER", "")
-        if any(x.partition("=")[0] == "--commissioning" for x in args):
+        local_pulse: bool = any(x.partition("=")[0] == "--pulse-ms" for x in args)
+        if not local_pulse and any(
+            x.partition("=")[0] == "--commissioning" for x in args
+        ):
             raise SystemExit("The matched recorder selects commissioning")
         if socket_path and any(x.partition("=")[0] == "--speed" for x in args):
             args.append("--commissioning")
@@ -922,6 +941,15 @@ def main() -> None:
             raise SystemExit(
                 f"Station admission failed. {preview.get('blocked') or 'Cruise unavailable'}. No dispatch, owner, power or new claim. Run train.sh doctor."
             )
+        if local_pulse or "--reverse" in args:
+            direction: str = "reverse" if "--reverse" in args else "forward"
+            if (
+                preview.get("direction") != direction
+                or not preview.get("pulse_ms")
+                or bool(preview.get("trial")) != ("--commissioning" in args)
+            ):
+                raise SystemExit("Incompatible direction or pulse preview")
+            hold_claim = bool(preview.get("trial"))
         if preview.get("entry") and not (recorder and hold_claim):
             raise SystemExit(
                 "T0 programs require a matched recorder and retained claim"
