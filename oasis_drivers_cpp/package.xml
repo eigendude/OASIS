@@ -2,21 +2,21 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>oasis_drivers_cpp</name>
-  <description>C++ drivers for OASIS</description>
   <version>1.0.0</version>
-  <author email="eigendebugger@gmail.com">Garrett Brown</author>
+  <description>C++ drivers for OASIS</description>
   <maintainer email="eigendebugger@gmail.com">Garrett Brown</maintainer>
   <license>Apache-2.0</license>
   <url type="website">https://github.com/eigendude/OASIS</url>
   <url type="bugtracker">https://github.com/eigendude/OASIS/issues</url>
   <url type="repository">https://github.com/eigendude/OASIS.git</url>
+  <author email="eigendebugger@gmail.com">Garrett Brown</author>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <build_depend condition="$OASIS_PLATFORM != 'Darwin'">liblttng-ust-dev</build_depend>
 
   <depend>camera_info_manager</depend>
-  <depend>ffmpeg_image_transport_msgs</depend>
+  <depend condition="$OASIS_PLATFORM == 'Darwin'">ffmpeg_image_transport_msgs</depend>
   <depend>image_transport</depend>
   <depend>pluginlib</depend>
   <depend>libswscale-dev</depend>
