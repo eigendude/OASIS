@@ -10,19 +10,16 @@ from math import isfinite
 from statistics import median
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import departure
+from oasis_control.train import feasibility
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.experiment import Evidence
+from oasis_control.train.feasibility import BAND as BAND
 from oasis_control.train.protection import ElectricalWindow
 from oasis_control.train.vision import live
 
 
 NS: int = 10**9
-
-# Reviewed local stripe branch, mm right of the print. Keep 10 mm inside
-# its entry edge and reserve >=100 mm along the requested travel direction.
-# These are admission screens, not measured braking distances.
-BAND: tuple[int, int] = (-25, 105)
-START: dict[str, tuple[int, int]] = {"reverse": (-15, 0), "forward": (80, 95)}
 
 # The installation has no validated loaded reverse transfer yet. An entry
 # binds direction, PWM magnitude and pulse ms to a measured signed voltage.
@@ -37,7 +34,7 @@ def key(
     trial: bool,
 ) -> str:
     if (
-        direction not in START
+        direction not in ("forward", "reverse")
         or type(pulse) is not int
         or pulse <= 0
         or (pwm is None) == (voltage is None)
@@ -90,7 +87,13 @@ class Interlock:
 
     def __init__(self, drive: Row, policy: Row, now: int) -> None:
         self.direction: str = drive.get("direction", "forward")
-        self.sign: int = -1 if self.direction == "reverse" else 1
+        self.drive: Row = drive
+        self.move: feasibility.Movement = feasibility.Movement(self.direction)
+        self.sign: int = self.move.sign
+        self.distributed: bool | None = None
+        self.proof: Row = {}
+        self.screen: Row = {}
+        self.since: int = 0
         self.pulse: int = drive.get("pulse_ms", 0) * 1_000_000
         self.policy: Row = policy
         self.stage: str = "zero"
@@ -136,6 +139,13 @@ class Interlock:
             ):
                 raise ValueError("Station exposure gap or reordering")
             self.last = t
+            if self.distributed:
+                if (
+                    row.get("rear_m") is not None
+                    or row.get("pipeline_valid") is not True
+                ):
+                    raise ValueError("Changed observation during direction selection")
+                continue
             x: float = position(row)
             spread: float = p["spread_mm"]
             if not self.issued or t <= self.issued:
@@ -151,6 +161,8 @@ class Interlock:
             if self.origin is None:
                 raise ValueError("Missing Station origin")
             dx: float = self.sign * (self.origin - x)
+            if dx > self.screen["required_mm"]:
+                raise ValueError("Exceeded trial travel reserve")
             if dx < max([0.0] + [v for _, v in self.travel]) - 2 * spread:
                 raise ValueError("Wrong direction or rollback")
             if self.powered and t >= self.powered:
@@ -182,9 +194,48 @@ class Interlock:
             or now - state["view"]["ns"] > self.policy["gap_s"] * NS
         ):
             raise ValueError("Stale Station observation")
-        position(state["view"])
+        if self.distributed is None:
+            self.distributed = not self.pulse and state["view"].get("rear_m") is None
+        if self.distributed:
+            if state["view"].get("rear_m") is not None:
+                raise ValueError("Lost distributed origin")
+        else:
+            position(state["view"])
         if self.last and now - self.last > self.policy["gap_s"] * NS:
             raise ValueError("Expired direct position")
+
+    def stationary(self, state: Row, now: int) -> bool:
+        if self.distributed:
+            try:
+                proof: Row = departure.origin(
+                    state, now, since=self.since, attended=True
+                )
+            except departure.Waiting:
+                return False
+            if self.proof:
+                departure.same_rest(self.proof, proof)
+            else:
+                self.proof = proof
+            return True
+        x: float | None = self.rest()
+        if x is None:
+            return False
+        if self.origin is None:
+            self.origin = x
+        if abs(position(state["view"]) - self.origin) > self.policy["spread_mm"]:
+            raise ValueError("Changed Station rest")
+        if self.pulse:
+            self.screen = feasibility.evaluate(state, self.drive, now)
+            feasibility.require(self.screen)
+            feasibility.require(
+                self.move.station(
+                    self.origin,
+                    self.drive["pwm"],
+                    self.drive["pulse_ms"],
+                    self.screen["fit_sigma_mm"],
+                )
+            )
+        return True
 
     def prepare(self, e: Evidence, state: Row, now: int) -> bool:
         """True requests exactly one unpowered D4 selection."""
@@ -200,17 +251,11 @@ class Interlock:
             return False
         if self.stage == "zero":
             self.stage = "rest"
+            self.since = e.zero_ns
             self.points.clear()
         if self.stage == "rest":
-            x: float | None = self.rest()
-            if x is None:
+            if not self.stationary(state, now):
                 return False
-            if (
-                self.pulse
-                and not START[self.direction][0] <= x <= START[self.direction][1]
-            ):
-                raise ValueError("Insufficient local travel reserve")
-            self.origin = x
             self.stage = "select"
             return True
         if (
@@ -219,9 +264,9 @@ class Interlock:
             and e.direction == self.sign
         ):
             self.stage = "recheck"
-            self.verified = e.zero_ns
+            self.verified = self.since = e.zero_ns
             self.points.clear()
-        if self.stage == "recheck" and self.rest() is not None and elapsed >= NS:
+        if self.stage == "recheck" and self.stationary(state, now) and elapsed >= NS:
             self.stage = "ready"
         return False
 
@@ -233,10 +278,8 @@ class Interlock:
             or e.direction != self.sign
             or not 0 < self.selected < self.verified <= e.zero_ns <= now
             or now - e.zero_ns >= LEASE_NS
-            or self.rest() is None
             or not self.last
-            or self.origin is None
-            or abs(position(state["view"]) - self.origin) > self.policy["spread_mm"]
+            or not self.stationary(state, now)
         ):
             raise ValueError("Direction or physical rest unverified")
         self.issued_mono_ns = time.monotonic_ns()

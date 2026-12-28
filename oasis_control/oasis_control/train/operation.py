@@ -920,16 +920,20 @@ class Operation:
                     ):
                         return
                     try:
-                        start: Row = departure.origin(
-                            s, now, since=self.enter, attended=True
+                        travel: departure.Travel = departure.Travel.from_rest(
+                            p,
+                            self.drive.get("direction", "forward"),
+                            s,
+                            now,
+                            self.enter,
+                            s.get("selection_origin"),
                         )
                     except ValueError as error:
                         self.waiting = str(error)
                         return
-                    self.travel = departure.Travel(p, attended=True)
-                    self.travel.begin(start, now)
+                    self.travel = travel
                     self.distributed = True
-                    self.event["global_origin"] = start
+                    self.event["global_origin"] = travel.start
                     self.advance(now)
                     return
                 if origin is not None:

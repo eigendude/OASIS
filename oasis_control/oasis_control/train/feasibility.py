@@ -1,0 +1,310 @@
+# Copyright (C) 2026 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+"""Directed swept distances. Trial sensitivities never authorize a route."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+from math import sqrt
+
+from oasis_control.measurement.support import Row
+from oasis_control.train import departure
+from oasis_control.train.experiment import DISPATCH
+from oasis_control.train.experiment import LEASE
+from oasis_control.train.observations import NOISE_MM
+from oasis_control.train.track import JOINTS
+from oasis_control.train.track import LENGTH
+
+
+# Registered stripe branch and the two *different* survey constructions
+# in Datasets/Train/Track/README.md. The stripe is not the axle.
+BAND: tuple[int, int] = (-25, 105)
+INTERCEPT: float = 196.5008529131505
+SCALE: float = 1.2757253764476009
+PRINT: float = 202.10976065
+# 160 mm tracking chord covers the 148 mm visual wheel model. Pad both
+# ends by four studs. Physical couplers and clear track still need inspection.
+CHORD: float = 160.0
+PAD: float = 32.0
+
+
+@dataclass(frozen=True)
+class Movement:
+    direction: str
+
+    def __post_init__(self) -> None:
+        """Reject implicit changes of direction."""
+        if self.direction not in ("forward", "reverse"):
+            raise ValueError("Unknown direction")
+
+    @property
+    def sign(self) -> int:
+        return -1 if self.direction == "reverse" else 1
+
+    def footprint(
+        self, rear: float, travel: float, allowance: float
+    ) -> tuple[float, float]:
+        """Unwrapped T0 millimetres, including the entire starting vehicle."""
+        if (
+            not all(isfinite(x) for x in (rear, travel, allowance))
+            or min(travel, allowance) < 0
+        ):
+            raise ValueError("Invalid swept distance")
+        end: float = rear + self.sign * travel
+        return (
+            min(rear, end) - allowance - PAD,
+            max(rear, end) + allowance + CHORD + PAD,
+        )
+
+    def circuit(self, proof: Row, travel: float | None = None) -> Row:
+        rear: float = 1000 * proof["rear_m"] % LENGTH
+        error: float = 1000 * proof["allowance_m"]
+        lo, hi = self.footprint(rear, 0, error)
+        # Pieces 50 through 55 inclusive. Compute the first contact along
+        # the requested winding, including a rear on the far side of J0.
+        excluded: bool = lo <= JOINTS[56] and hi >= JOINTS[50]
+        distance: float = (
+            0.0
+            if excluded
+            else ((JOINTS[50] - hi) if self.sign > 0 else (lo - JOINTS[56])) % LENGTH
+        )
+        sweep: tuple[float, float] | None = (
+            self.footprint(rear, travel, error) if travel is not None else None
+        )
+        blocked: bool = excluded or (travel is not None and travel >= distance)
+        return {
+            "direction": self.direction,
+            "source": "exact color",
+            "physical_clearance_mm": None,
+            "coverage_mm": None,
+            "measured_loaded_bound_mm": None,
+            "cameras": [r["camera"] for r in proof["cameras"]],
+            "rear_chainage_mm": rear,
+            "front_model_mm": (rear + CHORD) % LENGTH,
+            "allowance_mm": error,
+            "covariance": proof["covariance"],
+            "available_to_exclusion_mm": distance,
+            "swept_mm": sweep,
+            "margin_mm": distance - travel if travel is not None else None,
+            "status": "blocked" if blocked else "uncommissioned",
+            "limiting": (
+                "J50–55 intersects vehicle or sweep"
+                if blocked
+                else "No validated distributed pulse, coast or continuous observation corridor"
+            ),
+        }
+
+    def station(
+        self, x: float, pwm: int | None, pulse: int | None, sigma: float | None = None
+    ) -> Row:
+        if not isfinite(x) or (
+            sigma is not None and (not isfinite(sigma) or sigma < 0)
+        ):
+            raise ValueError("Invalid Station position or covariance")
+        rev: bool = self.sign < 0
+        observation: float = BAND[1] - x if rev else x - BAND[0]
+        result: Row = {
+            "source": "Station stripe",
+            "direction": self.direction,
+            "rear_mm": x,
+            "fit_sigma_mm": sigma,
+            "systematic_mm": None,
+            "observation_mm": observation,
+            "status": "blocked",
+            "limiting": "Stripe outside calibrated branch",
+            "powered_mm": None,
+            "stopping_mm": None,
+            "margin_mm": None,
+            "required_mm": None,
+            "measured_loaded_bound_mm": None,
+            "physical_clearance_mm": None,
+        }
+        if not BAND[0] <= x <= BAND[1]:
+            return result
+        rear: float = INTERCEPT - SCALE * x
+        projection: float = PRINT - x
+        low, high = sorted((rear, projection))
+        result.update(
+            rear_model_mm=rear,
+            alternative_projection_mm=projection,
+            front_model_mm=rear + CHORD,
+            overhang_each_mm=PAD,
+        )
+        if pwm != 59 or type(pulse) is not int or not 0 < pulse < LEASE * 1000:
+            return dict(
+                result,
+                status="uncommissioned",
+                limiting="No direction-specific model for this magnitude and duration",
+            )
+        # Motor 01 historical sensitivities in panel mm. Right/rear stops
+        # use zero-to-rest. Left count 59 uses the larger dispatch-to-rest.
+        # Stress speed and scale coast quadratically at equal deceleration.
+        speed, coast, factor = (121.124, 5.981, 1.5) if rev else (183.591, 23.586, 1.25)
+        powered: float = speed * pulse / 1000
+        # Only one nonzero frame. Host ticks and late withdrawal are inside
+        # the full watchdog case. Include three ms for AVR timer granularity.
+        timeout: float = LEASE + 0.003
+        timing: float = speed * timeout - powered
+        mechanical: float = speed * timeout * (factor - 1) + coast * (factor**2 - 1)
+        endpoint: float = max(NOISE_MM, 3 * (sigma or 0.0))
+        required: float = powered + timing + coast + mechanical + 2 * endpoint
+        # The first rightward trial excludes the rear entering the J1–J0
+        # descent. The nominal straight is J0–J4. Check the other end too.
+        leading: float = low - PAD if rev else JOINTS[4] - high - CHORD - PAD
+        trailing: float = JOINTS[4] - high - CHORD - PAD if rev else low - PAD
+        limits: dict[str, float] = {
+            "stripe coverage": observation - required,
+            "starting stripe uncertainty": (x - BAND[0] if rev else BAND[1] - x)
+            - endpoint,
+            "leading vehicle end": leading / SCALE - required,
+            "trailing vehicle end": trailing / SCALE - endpoint,
+        }
+        if rev:
+            limits["rear entering J1 descent"] = (low - JOINTS[1]) / SCALE - required
+        limiting: str = min(limits, key=lambda k: limits[k])
+        # Invert both constructions. Return the nearest point of this
+        # request's conditional set, never a substitute live observation.
+        rmin: float = max(PAD, JOINTS[1] if rev else 0.0) + SCALE * (
+            required if rev else endpoint
+        )
+        rmax: float = JOINTS[4] - CHORD - PAD - SCALE * (endpoint if rev else required)
+        left: float = max(
+            BAND[0] + (endpoint if rev else required),
+            (INTERCEPT - rmax) / SCALE,
+            PRINT - rmax,
+        )
+        right: float = min(
+            BAND[1] - (required if rev else endpoint),
+            (INTERCEPT - rmin) / SCALE,
+            PRINT - rmin,
+        )
+        sweep: tuple[float, float] = self.footprint(
+            (high + low) / 2,
+            SCALE * (required - endpoint),
+            (high - low) / 2 + endpoint * SCALE,
+        )
+        result.update(
+            status="blocked" if limits[limiting] < 0 else "conditional",
+            limiting=limiting,
+            margin_mm=limits[limiting],
+            margins_mm=limits,
+            available_mm=max(
+                0.0,
+                min(
+                    observation,
+                    leading / SCALE,
+                    (low - JOINTS[1]) / SCALE if rev else observation,
+                ),
+            ),
+            swept_track_mm=sweep,
+            required_mm=required,
+            position_reserve_each_mm=endpoint,
+            powered_mm=powered,
+            stopping_mm=coast,
+            timing_reserve_mm=timing,
+            mechanical_reserve_mm=mechanical,
+            speed_sensitivity_mm_s=speed,
+            speed_factor=factor,
+            dispatch_deadline_ms=1000 * DISPATCH,
+            withdrawal_target_ms=pulse,
+            owner_period_ms=50,
+            firmware_timeout_ms=1000 * LEASE,
+            timer_allowance_ms=3,
+            applied_ms=None,
+            evidence=(
+                "legacy right rear zero to rest"
+                if rev
+                else "historical forward 59 dispatch to rest"
+            ),
+            qualification="Sensitivity only. Check actual axles, overhang, clear straight, isolated stop test and attendance.",
+            nearest_conditional_mm=min(right, max(left, x)) if left <= right else None,
+        )
+        if pulse != 150:
+            result.update(
+                status="uncommissioned",
+                limiting="Unsupported withdrawal target. Shortening it leaves the same watchdog case",
+                nearest_conditional_mm=None,
+            )
+        return result
+
+
+def evaluate(state: Row, drive: Row, now: int) -> Row:
+    move: Movement = Movement(drive["direction"])
+    view: Row = state.get("view", {})
+    rear: float | None = view.get("rear_m")
+    result: Row = {
+        "status": "blocked",
+        "direction": move.direction,
+        "source": None,
+        "limiting": "Need fresh direct position",
+        "margin_mm": None,
+        "powered_mm": None,
+        "stopping_mm": None,
+    }
+    if rear is not None:
+        cov: list[float] | None = view.get("cov")
+        sigma: float | None = 1000 * sqrt(cov[0]) if cov else None
+        result = move.station(
+            1000 * rear, drive.get("pwm"), drive.get("pulse_ms"), sigma
+        )
+        if (
+            view.get("kind") != "station"
+            or view.get("pipeline_valid") is not True
+            or view.get("clear") is not False
+            or not 0 < view.get("ns", 0) <= now <= view["ns"] + 200_000_000
+        ):
+            result.update(status="blocked", limiting="Invalid or stale Station stripe")
+        result.update(
+            exposure_ns=view.get("ns"),
+            observation_age_ms=(now - view["ns"]) / 1e6 if view.get("ns") else None,
+        )
+    else:
+        try:
+            result.update(move.circuit(departure.origin(state, now, attended=True)))
+        except ValueError as error:
+            result["limiting"] = str(error)
+            result["posterior_only"] = (
+                departure.location(state, now) if state.get("fused") else None
+            )
+            result["direct_samples"] = [
+                {k: v[k] for k in ("camera", "ns", "rear_m", "local_m", "shared_m")}
+                for v in state.get("direct", {}).get("views", [])
+                if 0 <= now - v["ns"] <= departure.FRESH
+            ]
+    result["alternatives"] = []
+    result.update(requested_pwm=drive.get("pwm"), requested_ms=drive.get("pulse_ms"))
+    if rear is not None and result.get("limiting") != "Invalid or stale Station stripe":
+        for direction in ("forward", "reverse"):
+            if (
+                direction == move.direction
+                and drive.get("pwm") == 59
+                and drive.get("pulse_ms") == 150
+                and drive.get("trial")
+            ):
+                continue
+            option: Row = Movement(direction).station(
+                1000 * rear, 59, 150, result.get("fit_sigma_mm")
+            )
+            if option["status"] == "conditional":
+                result["alternatives"].append(
+                    {
+                        "direction": direction,
+                        "pwm": 59,
+                        "target_ms": 150,
+                        "margin_mm": option["margin_mm"],
+                        "status": "conditional trial only",
+                    }
+                )
+    if result["status"] == "conditional" and not drive.get("trial"):
+        result.update(
+            status="uncommissioned", limiting="Loaded profile not commissioned"
+        )
+    return result
+
+
+def require(result: Row) -> None:
+    if result["status"] != "conditional":
+        margin: float | None = result["margin_mm"]
+        detail: str = f" ({margin:+.2f} mm)" if margin is not None else ""
+        raise ValueError(result["limiting"] + detail)

@@ -179,6 +179,7 @@ def terminal(root: Path, ticket: Row, state: Row) -> None:
                     "rest_ns",
                     "polarity_ns",
                     "issued_ns",
+                    "feasibility",
                     "pulse_timing",
                     "selected_ns",
                     "verified_ns",

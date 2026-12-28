@@ -396,6 +396,7 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                                 "selected_ns",
                                 "verified_ns",
                                 "issued_ns",
+                                "feasibility",
                                 "pulse_timing",
                                 "powered_ns",
                                 "polarity_ns",

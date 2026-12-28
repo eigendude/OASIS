@@ -308,7 +308,7 @@ def local_route(root: Path, key: str) -> Row:
             "pulse_ms": pulse,
             "trial": trial,
             "pwm": count,
-            "origin_mm": list(jog.START[direction]),
+            "withdraw_clock": "monotonic_ns",
             "band_mm": list(jog.BAND),
             "expected_rail_v": jog.CALIBRATED.get((direction, count, pulse)),
             "continuous_s": None,
@@ -319,7 +319,7 @@ def local_route(root: Path, key: str) -> Row:
     # Stricter than the normal rail guard. Count 59 at 13.2 V is
     # 3.094 V ideal mean, leaving 0.41 V of measurement headroom.
     r["stops"]["rail_v"] = 3.5
-    r["policy"]["origin_mm"] = list(jog.START[direction])
+    r["policy"].pop("origin_mm")
     r["policy"]["park_mm"] = list(jog.BAND)
     return r
 

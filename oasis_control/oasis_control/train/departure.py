@@ -302,6 +302,31 @@ def origin(
     }
 
 
+def same_rest(previous: Row, proof: Row) -> None:
+    """Compare independent windows, including same-camera uncorrected drift."""
+    earlier: dict[int, Row] = {v["camera"]: v for v in previous["cameras"]}
+    common: list[Row] = [v for v in proof["cameras"] if v["camera"] in earlier]
+    if (
+        not common
+        or previous["publisher"] != proof["publisher"]
+        or abs(remainder(proof["rear_m"] - previous["rear_m"], CIRCUIT)) > 0.025
+        or any(
+            abs(
+                remainder(
+                    v["rear_m"]
+                    + v["correction_m"]
+                    - earlier[v["camera"]]["rear_m"]
+                    - earlier[v["camera"]]["correction_m"],
+                    CIRCUIT,
+                )
+            )
+            > 0.025
+            for v in common
+        )
+    ):
+        raise ValueError("Changed direct rest during selection")
+
+
 class Travel:
     """Progress from same-camera secants. Handoffs never create displacement."""
 
@@ -322,6 +347,43 @@ class Travel:
         self.start = proof
         self.rear = proof["rear_m"]
         self.progress = self.epoch = now
+
+    @classmethod
+    def from_rest(
+        cls,
+        policy: Row,
+        direction: str,
+        state: Row,
+        now: int,
+        since: int,
+        previous: Row | None = None,
+    ) -> Travel:
+        """Acquire a new exact anchor after zero, including on a new winding."""
+        if direction not in ("forward", "reverse") or not 0 < since <= now:
+            raise ValueError("Need direction and verified zero epoch")
+        pose: Row = origin(state, now, since=since, attended=True)
+        if previous is not None:
+            same_rest(previous, pose)
+        travel: Travel = cls(policy, attended=True, reverse=direction == "reverse")
+        travel.begin(pose, now)
+        return travel
+
+    def stopped(self, state: Row, now: int, zero_ns: int) -> Row:
+        """Require direct progress and independent rest after measured zero."""
+        if not self.anchors or not self.progress < zero_ns <= now:
+            raise ValueError("No direct movement before zero")
+        pose: Row = origin(state, now, since=zero_ns, attended=True)
+        if pose["publisher"] != self.start["publisher"]:
+            raise ValueError("Changed exact optical source")
+        x: float = self.rear + remainder(pose["rear_m"] - self.rear, CIRCUIT)
+        if abs(x - self.rear) > AGREEMENT or self.sign * (
+            x - self.start["rear_m"]
+        ) <= max(
+            self.policy["depart_mm"] / 1000,
+            self.start["allowance_m"] + pose["allowance_m"],
+        ):
+            raise ValueError("Unresolved final displacement or rollback")
+        return dict(pose, unwrapped_m=x)
 
     def update(self, state: Row, now: int, after: int, departing: bool) -> Row:
         views: list[Row] = current(state, now)

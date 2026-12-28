@@ -146,7 +146,7 @@ def cameras(bits: list[int]) -> str:
 
 def target(preview: dict[str, Any]) -> str:
     if "pulse_ms" in preview:
-        return f"{preview['direction']} PWM {preview['pwm']} · one {preview['pulse_ms']} ms pulse · Station rest required"
+        return f"{preview['direction']} PWM {preview['pwm']} · one {preview['pulse_ms']} ms withdrawal target · actual electrical duration unknown · direct rest required"
     volts: float | None = preview.get("requested_voltage_v")
     selection: str = f"{volts:g} V → " if volts is not None else ""
     return f"Target {selection}PWM {preview.get('pwm')} ({preview.get('expected_rail_v')} V expected)"
@@ -948,9 +948,13 @@ def main() -> None:
             )
         if local_pulse or "--reverse" in args:
             direction: str = "reverse" if "--reverse" in args else "forward"
+            screen = preview.get("feasibility")
             if (
                 preview.get("direction") != direction
                 or not preview.get("pulse_ms")
+                or preview.get("withdraw_clock") != "monotonic_ns"
+                or not isinstance(screen, dict)
+                or screen.get("status") != "conditional"
                 or bool(preview.get("trial")) != ("--commissioning" in args)
             ):
                 raise SystemExit("Incompatible direction or pulse preview")
