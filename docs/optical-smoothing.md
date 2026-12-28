@@ -349,3 +349,22 @@ it arrives. Keep previous outputs immutable. Use a zero-rate row for an
 explicitly unsupported drive mode or leave a gap to reject prediction.
 Keep latest direct exposure, state time, model version and deadline separate.
 The model supplies no optical observation or operational authority.
+
+## Auditing dual v3 recordings
+
+Keep the seven-column Mac optical JSONL and the producer-side relay in
+original delivery order. Preserve each callback's clock brackets, publisher
+identity and DDS sequence separately. For a single verified producer
+lifetime, feed the Mac v3 payloads and relay lines to
+`oasis_control.measurement.optical_tape.reconcile`. Save the returned
+sequence and path support alongside both inputs. A missing direct copy
+has no Mac callback time. A relay copy cannot supply that time.
+
+Use `spans` to locate holes and reset boundaries. Use `covers` only
+with a window expressed on the producer's emission clock, expanded for
+clock uncertainty and late results. Inspect reported drops and losses
+upstream of publication separately. Retain invalid attempts, unresolved
+associations, late revisions and exact misses. Require direct evidence
+for rest and split histories at handling or calibration changes. Keep
+the Station five-frame fit and delayed estimates separate from their
+underlying measurements.
