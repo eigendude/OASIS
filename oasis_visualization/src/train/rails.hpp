@@ -47,6 +47,12 @@ class Rails
 {
 public:
   explicit Rails(const Scene& scene);
+  // Render-only optical pose for rails and rolling stock. Fall back to
+  // fromT0 unless both rail heads agree on this raw Station exposure.
+  cv::Affine3d StationProjection(const cv::Mat& bgr,
+                                 const cv::Affine3d& fromT0,
+                                 const Lens& lens) const;
+
   // Registered depth and optional visible girder depth are in optical mm
   void Draw(cv::Mat& image,
             const cv::Affine3d& fromT0,
@@ -63,6 +69,8 @@ private:
     Joint
   };
 
+  // Five studs between rail centers, in metres
+  static constexpr double halfGauge = .020;
   struct Section
   {
     // Rail contact midpoint (m) and unit transverse direction in T0

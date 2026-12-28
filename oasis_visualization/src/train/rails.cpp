@@ -162,8 +162,8 @@ void Rails::Draw(cv::Mat& image,
                  HudDepth* capture,
                  const cv::Mat& bridgeMm) const
 {
-  // Five studs between rail centers, eight across a tie (metres)
-  constexpr double halfGauge = .020, halfTieLength = .032;
+  // Eight studs across a tie (metres)
+  constexpr double halfTieLength = .032;
   struct Span
   {
     cv::Vec3d center, across;
