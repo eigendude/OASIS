@@ -69,7 +69,7 @@ struct StationFit
 {
   Estimate camera; // Optical pose in T0 from this exposure alone
   Print support; // Actual inlier pixels paired with mapped corners
-  bool full; // True for a complete detection with absolute grid indexing
+  bool full; // True only when the complete detection passes without recovery
 };
 
 // Hold a fixed mount while the visible corners agree with its projection
@@ -86,10 +86,13 @@ private:
 
 // Full 8 by 6 detection, row-major in either OpenCV orientation. The
 // surveyed board supplies T0 coordinates, never a camera position prior.
+// Optional matching raw BGR pixels permit remeasuring one rejected
+// corner. Recovered support is always partial for mount selection.
 std::optional<StationFit> StationGrid(std::span<const cv::Point2f> corners,
                                       const cv::Matx33d& k,
                                       const cv::Mat& distortion,
-                                      const Estimate& board);
+                                      const Estimate& board,
+                                      const cv::Mat& bgr = {});
 
 // Register visible corners near a predicted optical-from-board transform.
 // Board consensus isolates robust inlier selection from map placement.

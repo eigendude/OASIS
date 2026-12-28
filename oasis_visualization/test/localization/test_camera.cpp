@@ -310,6 +310,53 @@ TEST(WorldCamera, StationReacquiresAcrossCellsWithoutUsingTheMountAsAPrior)
   EXPECT_FALSE(solve(shared));
 }
 
+TEST(WorldCamera, StationRechecksOneCornerOnlyOnIndependentPixelSupport)
+{
+  // Head-on print at 25 pixels per cell. The reported intersection
+  // jumps 2.5 px with a real image edge 1.5 px from that report.
+  const cv::Matx33d k(500, 0, 320, 0, 500, 240, 0, 0, 1);
+  const cv::Mat d = cv::Mat::zeros(1, 5, CV_64F);
+  const Estimate board{cv::Affine3d::Identity(), Cov::eye() * .0001};
+  std::vector<cv::Point2f> pixels;
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      pixels.emplace_back(320 + 25 * (x - 3.5), 240 + 25 * (y - 2.5));
+  auto solve = [&](const cv::Mat& image) { return StationGrid(pixels, k, d, board, image); };
+  const auto first = solve({});
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(first->full);
+  StationMount mount;
+  const auto fixed = mount.Update(*first, k, d);
+  const auto measured = pixels[5];
+  pixels[5].y += 2.5f;
+  EXPECT_FALSE(solve({}));
+  cv::Mat bgr(480, 640, CV_8UC3, cv::Scalar::all(40));
+  EXPECT_FALSE(solve(bgr));
+  // Bright NW and SE quadrants on the odd column
+  const int x = cvFloor(measured.x) + 1, y = cvFloor(measured.y) + 2;
+  bgr(cv::Rect(x - 10, y - 10, 10, 10)).setTo(cv::Scalar::all(200));
+  bgr(cv::Rect(x, y, 10, 10)).setTo(cv::Scalar::all(200));
+  const auto fit = solve(bgr);
+  ASSERT_TRUE(fit);
+  EXPECT_FALSE(fit->full);
+  ASSERT_EQ(fit->support.uv.size(), 48u);
+  EXPECT_NEAR(fit->support.uv[5].y, measured.y + 1., .05);
+  EXPECT_FLOAT_EQ(pixels[5].y, measured.y + 2.5f);
+  EXPECT_EQ(mount.Update(*fit, k, d).pose.matrix, fixed.pose.matrix);
+  EXPECT_TRUE(cv::checkRange(cv::Mat(fit->camera.covariance)));
+  EXPECT_GT(fit->camera.covariance(0, 0), 0.);
+  std::reverse(pixels.begin(), pixels.end());
+  ASSERT_TRUE(solve(bgr));
+  cv::Mat reversed;
+  cv::bitwise_not(bgr, reversed);
+  EXPECT_FALSE(solve(reversed));
+  pixels[17].x += 4.f;
+  EXPECT_FALSE(solve(bgr));
+  pixels[17].x -= 4.f;
+  pixels[42].y += 6.f;
+  EXPECT_FALSE(solve(bgr));
+}
+
 TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());

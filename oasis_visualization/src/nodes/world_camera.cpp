@@ -438,14 +438,14 @@ private:
           Transport(board.covariance, calibrated.translation() - board.pose.translation());
       board.pose = calibrated;
       std::optional<StationFit> fit;
+      cv::Mat bgr(msg.height, msg.width, CV_8UC3, const_cast<uint8_t*>(msg.data.data()), msg.step);
       if (grid.found)
-        fit = StationGrid(StationPixels(grid), m_scene.stationK, m_scene.stationD, board);
+        fit = StationGrid(StationPixels(grid), m_scene.stationK, m_scene.stationD, board,
+                          m_imageRecovery ? bgr : cv::Mat{});
       else
       {
         // No detector pixels enter this fit. Search for visible corners
         // near the current mount projection.
-        cv::Mat bgr(msg.height, msg.width, CV_8UC3, const_cast<uint8_t*>(msg.data.data()),
-                    msg.step);
         cv::Mat gray;
         cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
         fit = Station(gray, m_scene.stationK, m_scene.stationD, board, m_stationSeed,
