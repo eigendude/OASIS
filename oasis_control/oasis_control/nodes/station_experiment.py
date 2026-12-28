@@ -17,6 +17,7 @@ import json
 import sys
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -92,7 +93,9 @@ class Experiment:
         self.timing: Row = {}
         self.interval: Row = {}
 
-    def describe(self, msg: Row, state: Row) -> Row:
+    def describe(
+        self, msg: Row, state: Row, intake: Callable[[], None] | None = None
+    ) -> Row:
         digest: str = msg["digest"]
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise ValueError("Invalid plan digest")
@@ -166,8 +169,17 @@ class Experiment:
                 if not local and state["view"].get("rear_m") is None:
                     departure.origin(state, time.time_ns(), attended=True)
             if local:
+                if intake:
+                    # Plan and file checks may span a frame. Take any newer
+                    # observation before the single passive screen.
+                    intake()
+                    state["screen_ns"] = time.time_ns()
                 feasibility.require(
-                    feasibility.evaluate(state, request["drive"], time.time_ns())
+                    feasibility.evaluate(
+                        state,
+                        request["drive"],
+                        state.get("screen_ns") or time.time_ns(),
+                    )
                 )
             now: int = time.time_ns()
             for index, reading in self.checks:
@@ -640,7 +652,15 @@ class Experiment:
             else:
                 self.end("operator cancellation")
         elif action == "preview":
-            reply["plan"] = self.describe(msg, state)
+            take: Callable[[], None] | None = None
+            if (
+                collect
+                and not self.trace
+                and not state.get("duty")
+                and state.get("programmed") == 0
+            ):
+                take = partial(collect, state, batch)
+            reply["plan"] = self.describe(msg, state, take)
         elif action in ("run", "observe"):
             self.begin(msg, state)
             # Inspect the acquisition queue too. A meter pair can straddle

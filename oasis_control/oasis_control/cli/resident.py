@@ -265,8 +265,10 @@ def lighting(record: Row) -> Iterator[Callable[[], None]]:
 
 
 def run_request(root: Path, peer: socket.socket, request: Row) -> None:
+    from oasis_control.cli.train import _preview
     from oasis_control.cli.train import execute
     from oasis_control.cli.train import lookup
+    from oasis_control.cli.train import preflight
     from oasis_control.cli.train import prepare
     from oasis_control.cli.train import withdrawn
 
@@ -277,6 +279,7 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
     if not ticket.create():
         write_line(peer, ticket.read())
         return
+    audit: Row = {}
     record: Row = ticket.read()
     record.update(aux={"result": "not_started"}, operation_outcome="refused")
     try:
@@ -308,11 +311,30 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
                 )
             }
             durable(ticket.path, record)
+        pulse: bool = "pulse_ms" in record.get("drive", {})
+        if pulse:
+            audit.update(
+                resident=ticket.identifier,
+                session=record["session"],
+                before_aux_ns=time.time_ns(),
+            )
         with lighting(record) as check:
-            state: Row = prepare(root, key, resident=True)
+            if pulse:
+                audit["aux_ready_ns"] = time.time_ns()
+                preflight(root, initial, check, audit, route["stops"])
+                state: Row = _preview(root, key, digest, True, audit=audit)
+            else:
+                state = prepare(root, key, resident=True)
             if (
                 state["plan"]["digest"] != digest
                 or state["generation"] != initial["generation"]
+                or (
+                    pulse
+                    and any(
+                        state[k] != initial[k]
+                        for k in ("supervisor", "firmware_direction")
+                    )
+                )
             ):
                 raise RuntimeError("Admission superseded")
 
@@ -365,7 +387,13 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
 
             try:
                 result: Row = execute(
-                    root, state, False, resident=record, commit=commit, local=check
+                    root,
+                    state,
+                    False,
+                    resident=record,
+                    commit=commit,
+                    local=check,
+                    **({"audit": audit} if pulse else {}),
                 )
                 record.update(result)
             finally:
@@ -458,6 +486,15 @@ def run_request(root: Path, peer: socket.socket, request: Row) -> None:
             except Exception as problem:
                 record.update(booking="unresolved", booking_error=repr(problem))
     finally:
+        # Keep diagnostics out of the console challenge and launch deadline.
+        # Never let a diagnostic write prevent closure of the actual ticket.
+        if audit:
+            path: Path = root / f"admission-{ticket.identifier}.json"
+            try:
+                durable(path, audit, exclusive=True)
+                record["admission"] = path.name
+            except (OSError, TypeError, ValueError) as problem:
+                record["admission_error"] = repr(problem)
         ticket.finish(record)
     if peer.fileno() >= 0:
         write_line(peer, record)

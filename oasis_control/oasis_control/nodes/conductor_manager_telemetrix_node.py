@@ -324,7 +324,10 @@ class ConductorManagerNode(rclpy.node.Node):
 
         self._conductor_state_pub.publish(msg)
         if self._service:
-            self._service.published(self._conductor_state_pub.topic_name)
+            self._service.published(
+                self._conductor_state_pub.topic_name,
+                header.stamp.sec * 10**9 + header.stamp.nanosec,
+            )
 
         kid_mode: BoolMsg = BoolMsg()
         kid_mode.data = self._station_input.kid_mode

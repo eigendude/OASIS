@@ -226,6 +226,8 @@ class StationManager:
         self._selected_ns: int = 0
         self._manual_rearm: bool = False
         # Bound raw callback telemetry and the evidence between decisions
+        # Preserve the last sample per existing reader. No extra subscriptions.
+        self.received: dict[int, tuple[int, int, rclpy.subscription.MessageInfo]] = {}
         self.meters: deque[tuple[int, int, int, int, float, float, bool, int]] = deque(
             maxlen=96
         )
@@ -666,8 +668,10 @@ class StationManager:
         self, msg: AnalogReadingsMsg, info: rclpy.subscription.MessageInfo, polled: bool
     ) -> None:
         begin: float = time.monotonic()
+        receipt: int = time.time_ns()
         self._on_analog_readings(msg)
         stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        self.received[2] = stamp, receipt, info
         self.meters.append(
             (
                 2,
@@ -759,9 +763,11 @@ class StationManager:
         self, msg: UInt32MultiArray, info: rclpy.subscription.MessageInfo, polled: bool
     ) -> None:
         begin: float = time.monotonic()
+        receipt: int = time.time_ns()
         self._snapshot(msg)
         if len(msg.data) >= 2:
             stamp: int = msg.data[0] * 10**9 + msg.data[1] * 1000
+            self.received[3] = stamp, receipt, info
             self.meters.append(
                 (
                     3,
@@ -817,19 +823,28 @@ class StationManager:
         """Only the six original electrical subscriptions can grant authority."""
         return self.direct_issue() is None
 
-    def direct_issue(self) -> str | None:
-        """Retain the first failed count without querying the graph again."""
-        for sub in (
-            self._analog_readings_sub,
-            self._snapshot_sub,
-            self._power_meter_0_sub,
-            self._power_meter_1_sub,
-            *self._raw_subs,
+    def direct_issue(self, counts: Row | None = None) -> str | None:
+        """Read every count for diagnostics, fail fast during traction."""
+        issue: str | None = None
+        for index, sub in zip(
+            (2, 3, 0, 1, 4, 5),
+            (
+                self._analog_readings_sub,
+                self._snapshot_sub,
+                self._power_meter_0_sub,
+                self._power_meter_1_sub,
+                *self._raw_subs,
+            ),
+            strict=True,
         ):
             count: int = sub.get_publisher_count()
-            if count != 1:
-                return f"{sub.topic_name} has {count} publishers, need exactly one"
-        return None
+            if counts is not None:
+                counts[str(index)] = (sub.topic_name, count)
+            if count != 1 and issue is None:
+                issue = f"{sub.topic_name} has {count} publishers, need exactly one"
+                if counts is None:
+                    break
+        return issue
 
     def sources_ready(self, now: float) -> bool:
         """Recording also needs both derived publications."""
@@ -883,6 +898,7 @@ class StationManager:
         begin: float = time.monotonic()
         if self.join:
             ns: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+            self.received[channel] = ns, time.time_ns(), info
             pwm: int | None = self.join.preceding(ns)
             index: int = channel % 4
             reading: Reading = Reading(

@@ -128,6 +128,48 @@ This requires a new full edge search, the original stripe and matching
 side detail with a separated score against competing reflections. No
 sample is inserted between exposures. The age and gap limits still apply.
 
+### Readiness for a local pulse
+
+After lighting setup and before booking, the resident passively samples
+the existing owner for up to three seconds. Each sample requires idle
+neutral control, the same owner generation, controller and unpowered
+direction, fresh taps, firmware zero and checked meter pairs. Both
+camera streams, the conductor and all six electrical readers must
+advance across a window spanning at least 500 ms of exposures. A stale
+image, missing progress or slow tick breaks that window. An interlock,
+lost zero, changed writer or invalid electrical sample ends admission.
+A local preview can perform the same passive wait.
+
+The owner timestamps conductor publication on return from publish,
+before counting publishers. Preview takes a bounded second intake of
+the same optical queue before screening the start. Neither step
+changes exposure time. Each stationary pulse preview checks the 200 ms
+stripe limit. The 215 ms conductor limit and independent CameraInfo
+progress and single-publisher checks still apply. Only the fresh plan
+and fresh stop channel after storage and console acceptance can pass
+the final challenge. That challenge runs once within 100 ms. The owner
+then separately checks the launch, rest and live interlocks.
+
+Inspect `source_evidence` on preview and the ticket's
+`admission-<request>.json` on Station after closure. The latter records
+the passive samples, preparation and final check when reached. The
+worker keeps them outside the challenge and writes them only after
+the experiment exits. Loss of that diagnostic file cannot establish
+dispatch or withdrawal. Use the authoritative ticket and owner journal.
+Each electrical GID identifies the last received sample. Counts come
+from the original readers. Camera counts are image then CameraInfo at
+the metadata callback. Conductor publication is local with no
+subscriber receipt. Keep its qualified monotonic time separate from
+its latest attempted publication. Source, publish, receipt and owner
+timestamps are Unix ns. Periods and `*_mono` values use Station
+monotonic seconds. Owner counters are monotonic ns, thread CPU ns,
+voluntary and involuntary switches, block input and output, and major
+faults where available. Collection intervals are a bounded history
+and can overlap across replies. Block counts describe live Python
+allocations. An active diagnostic subscriber or even participant
+discovery can perturb timing. Do not create a new ROS reader while
+launching or repeat a refused request.
+
 ## Speed regulation
 
 See [attended velocity regulation](station-velocity.md) for selection,
