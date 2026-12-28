@@ -423,7 +423,7 @@ TEST(Optical, EveryCameraRejectsOneFrameJumps)
   }
 }
 
-TEST(Optical, StationUnderUnevenLightNeedsTheWholeSideAndDoorDetail)
+TEST(Optical, StationRecoveryRequiresStripeAndDoorDetail)
 {
   Scene scene(SurveyPath());
   const auto path = std::filesystem::path(SurveyPath()).parent_path() / "side.pgm";
@@ -447,17 +447,22 @@ TEST(Optical, StationUnderUnevenLightNeedsTheWholeSideAndDoorDetail)
     vision.Measure(e, lens, frame);
     return e;
   };
-  auto render = [&](double right, bool detail)
+  auto render = [&](double right, bool detail, int rise = 0, int shift = 0)
   {
     cv::Mat frame(480, 640, CV_8U, cv::Scalar(3));
+    // Foreshorten the tilted side to five pixels per 3 mm row, as
+    // seen from above. The first sample is 38 mm above the center.
+    const int height = rise ? 5 : 6;
+    const int top = cvRound(240 - 38 * height / 3.) - height / 2;
     for (int y = 0; y < side.rows; ++y)
       for (int x = 0; x < side.cols; ++x)
       {
         // Start at 40% brightness and fade linearly across the side
         const double gain = .4 * (1. - (1. - right) * x / (side.cols - 1));
         const double value = detail ? side.at<uchar>(y, x) : cv::mean(side.row(y))[0];
-        // The first 3 mm cell is centered at pixel (164, 164)
-        frame(cv::Rect(161 + 6 * x, 161 + 6 * y, 6, 6)).setTo(gain * value);
+        // Offset in px at this column, relative to the panel center
+        const int dy = shift + cvRound(rise * (double(x) / (side.cols - 1) - .5));
+        frame(cv::Rect(161 + 6 * x, top + height * y + dy, 6, height)).setTo(gain * value);
       }
     return frame;
   };
@@ -472,6 +477,24 @@ TEST(Optical, StationUnderUnevenLightNeedsTheWholeSideAndDoorDetail)
   EXPECT_NEAR(recovered.peaks[0].s, s, 1e-9);
   EXPECT_DOUBLE_EQ(recovered.peaks[0].support, 1.);
   EXPECT_DOUBLE_EQ(recovered.peaks[0].shared, .004);
+
+  // Project 3 mm to five pixels vertically for this oblique view
+  lens.k(1, 1) = 5. / .003;
+  // Opposite slopes with one end at the edge of the vertical search
+  for (int sign : {-1, 1})
+  {
+    auto tilted = render(1., true, sign * 16, -12);
+    const auto corrected = measure(tilted);
+    ASSERT_EQ(corrected.count, 1);
+    EXPECT_NEAR(corrected.peaks[0].s, s, 1e-9);
+    EXPECT_DOUBLE_EQ(corrected.peaks[0].shared, .008);
+    EXPECT_EQ(measure(render(1., false, sign * 16, -12)).count, 0);
+    EXPECT_EQ(measure(render(1., true, sign * 16, -36)).count, 0);
+    tilted(cv::Rect(161, 140, 150, 180)).setTo(3);
+    EXPECT_EQ(measure(tilted).count, 0);
+  }
+
+  lens.k(1, 1) = 2000.;
 
   // A stripe alone, an occluded side or a blank exposure cannot recover
   EXPECT_EQ(measure(render(.2, false)).count, 0);

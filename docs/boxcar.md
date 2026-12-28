@@ -296,6 +296,19 @@ observed under changing light at rest. This is an empirical allowance,
 not a bound on position error. Each exposure needs its own registration
 and image evidence.
 
+If both passes miss, Station checks whether the stripe slopes relative to
+the projected side. Require at least 90% of the samples in bounds and
+raw correlations of 0.50 for the panel and 0.25 for door detail. Try
+linear rises of ±8 and ±16 pixels across the 52 columns. Refine the
+center in two-pixel steps by at most half the rise. Neither end may
+leave the original ±20 pixel search. This pass requires 0.80 panel and
+0.70 detail correlations at the same alignment. The higher thresholds
+limit accidental matches from the extra search. The 16 pixel span
+corresponds approximately to a 5% grade across a 320 pixel panel.
+Allow 6 mm for the resulting horizontal displacement at 120 mm height
+in addition to the usual 2 mm shared scale. This allowance is a model
+estimate. A fitted slope does not update the camera or the rail survey.
+
 The calibration assets are the side and end arrays in
 `oasis_perception_py/config/boxcar.npz` sampled every sixth and fourth
 pixel respectively and stored as 8-bit PGM. The rear wall sits 1 mm
