@@ -464,18 +464,26 @@ class StationService:
         try:
             key: str = str(msg.get("drive", ""))
             fixed: bool = cruise.fixed(key)
-            pulse_preview: bool = key.startswith("drive-j1-") or (
-                msg.get("action") == "status"
-                and msg.get("pulse_preview") is True
+            # Status packets never enter select_command. A passive
+            # acquisition request can opt into the bounded history only.
+            collecting: bool = (
+                not msg
                 and not e.trace
+                and any(
+                    q == {"action": "status", "pulse_preview": True}
+                    for q, _ in requests
+                )
             )
+            pulse_preview: bool = collecting or key.startswith("drive-j1-")
             direct: bool = (
                 pulse_preview
                 or fixed
                 or "-p1-g" in key
                 or (key.startswith("drive-v1-") and "-trial" in key)
             )
-            global_preview: bool = msg.get("action") in ("preview", "status") and direct
+            global_preview: bool = collecting or (
+                msg.get("action") == "preview" and direct
+            )
             active_drive: Row = e.result.get("drive", {})
             departing: bool = bool(
                 worker

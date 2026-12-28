@@ -1384,3 +1384,22 @@ def test_pulse_preview(
         assert out["feasibility"]["required_mm"] > 60
     if duration != 150:
         assert out["feasibility"]["alternatives"][0]["target_ms"] == 150
+
+
+@pytest.mark.parametrize("busy,visible", [(True, False), (False, True), (False, False)])
+def test_passive_survey(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy: bool, visible: bool
+) -> None:
+    status: Row = {
+        "phase": "run" if busy else "idle",
+        "view": frame(100, 10 if visible else None),
+    }
+    contact: Mock = Mock(return_value=status)
+    delay: Mock = Mock()
+    monkeypatch.setattr(train, "send", contact)
+    monkeypatch.setattr(time, "sleep", delay)
+    assert train.survey(tmp_path) == status
+    assert contact.call_count == (1 if busy or visible else 2)
+    assert delay.call_count == contact.call_count - 1
+    for c in contact.call_args_list:
+        assert c.args == (tmp_path, {"action": "status", "pulse_preview": True})

@@ -263,7 +263,11 @@ def evaluate(state: Row, drive: Row, now: int) -> Row:
         try:
             result.update(move.circuit(departure.origin(state, now, attended=True)))
         except ValueError as error:
-            result["limiting"] = str(error)
+            result["limiting"] = f"Distributed pulse uncommissioned. {error}"
+            result["status"] = "uncommissioned"
+            result["physical_clearance_mm"] = None
+            result["available_mm"] = None
+            result["required_mm"] = None
             result["posterior_only"] = (
                 departure.location(state, now) if state.get("fused") else None
             )
@@ -272,6 +276,15 @@ def evaluate(state: Row, drive: Row, now: int) -> Row:
                 for v in state.get("direct", {}).get("views", [])
                 if 0 <= now - v["ns"] <= departure.FRESH
             ]
+    if rear is None:
+        result.update(
+            firmware_timeout_ms=1000 * LEASE,
+            dispatch_deadline_ms=1000 * DISPATCH,
+            withdrawal_target_ms=drive.get("pulse_ms"),
+            applied_ms=None,
+            mechanical_reserve_mm=None,
+            timing_reserve_mm=None,
+        )
     result["alternatives"] = []
     result.update(requested_pwm=drive.get("pwm"), requested_ms=drive.get("pulse_ms"))
     if rear is not None and result.get("limiting") != "Invalid or stale Station stripe":

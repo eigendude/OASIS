@@ -135,6 +135,24 @@ def lookup(root: Path, key: str) -> str:
     return digest
 
 
+def survey(root: Path) -> Row:
+    """Collect one passive rest window off the owner and outside any lease."""
+    query: Row = {"action": "status", "pulse_preview": True}
+    s: Row = send(root, query)
+    if (
+        s.get("phase") == "idle"
+        and not s.get("manual_owner")
+        and not s.get("autonomous")
+        and not s.get("estop")
+        and s.get("view", {}).get("rear_m") is None
+    ):
+        # The direct graph runs at 1 Hz. Require 850 ms of exposures
+        # independently, leaving room for receipt and the final snapshot.
+        time.sleep(1.35)
+        s = send(root, query)
+    return s
+
+
 def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
     return _preview(root, key, lookup(root, key), resident)
 
@@ -882,9 +900,7 @@ def main() -> None:
                         "trial": a.commissioning,
                     }
                     try:
-                        snapshot: Row = send(
-                            root, {"action": "status", "pulse_preview": True}
-                        )
+                        snapshot: Row = survey(root)
                         diagnostic["feasibility"] = feasibility.evaluate(
                             snapshot, diagnostic, time.time_ns()
                         )
@@ -910,6 +926,8 @@ def main() -> None:
                         for i, leg in zip(route["visits"], route["legs"])
                         if leg["kind"] == "program"
                     ]
+                if "pulse_ms" in route["drive"]:
+                    survey(root)
                 checked: Row = send(
                     root,
                     {
