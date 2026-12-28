@@ -4,15 +4,22 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from bisect import bisect_right
+from dataclasses import asdict
 from dataclasses import dataclass
 
 from oasis_control.measurement.support import Row
 from oasis_control.train import departure
 from oasis_control.train import feasibility as geo
 from oasis_control.train import jog
+from oasis_control.train import production
 from oasis_control.train import regulation
+from oasis_control.train.docking import Outcome
+from oasis_control.train.docking import Registration
+from oasis_control.train.docking import error_rms
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.station_grade import grade
@@ -21,10 +28,17 @@ from oasis_control.train.track import PIECES
 
 
 POLICY: Row = PROFILE["policy"]
-# The parking objective is the centre of the accepted stripe interval.
-# Keep it independent of the similarly numbered crossing plane.
+# Historical diagnostic only when the new registration is unavailable
 TARGET: float = sum(POLICY["park_mm"]) / 2000
-HALF: float = TARGET - POLICY["park_mm"][0] / 1000
+DOCK: Registration | None = None
+
+
+def registration() -> Registration:
+    if DOCK is None:
+        raise ValueError("Station return registration withheld")
+    return DOCK
+
+
 LENGTH: float = regulation.CIRCUIT
 DIRECTIONS: tuple[str, str] = ("forward", "reverse")
 NS: int = 10**9
@@ -88,7 +102,16 @@ class Envelope:
     registration_m: float
     observation_s: float
     budget_s: int
-    correction_m: float = 0.0
+    correction_m: float
+    # Approved electrical pickup pieces, paired whole-run scenarios and
+    # separate review for a distributed origin and camera handoff
+    pickup: tuple[int, ...]
+    outcomes: tuple[Outcome, ...]
+    distributed: bool
+    # Distance to establish direct signed progress before a cut is needed
+    proof_m: float
+    # Digest of the reviewed installation, registration and timing
+    installation: str
 
     def __post_init__(self) -> None:
         """Reject incomplete, out-of-range or incoherent movement limits."""
@@ -112,9 +135,16 @@ class Envelope:
             and set(self.revision) <= set("0123456789abcdef")
             and self.direction in DIRECTIONS
             and all(math.isfinite(x) and x > 0 for x in values)
+            and type(self.distributed) is bool
+            and self.pickup
+            and self.outcomes
+            and all(o.valid(self.delay_bound_s, self.coast_m_s2) for o in self.outcomes)
+            and 0 < self.proof_m <= self.maximum_m
+            and len(self.installation) == 64
+            and set(self.installation) <= set("0123456789abcdef")
             and self.pieces
             and self.visible
-            and set(self.pieces + self.visible) <= set(range(len(PIECES)))
+            and set(self.pieces + self.visible + self.pickup) <= set(range(len(PIECES)))
             and type(self.run_pwm) is type(self.dock_pwm) is int
             and 0 < self.dock_pwm < self.run_pwm < 255
             and self.dock_m_s < self.run_m_s <= self.ceiling_m_s
@@ -138,14 +168,26 @@ class Envelope:
     def approach(self, v: float) -> float:
         """Reduce before stripe entry even if the next exposure is missed."""
         decel: float = max(0.0, v * v - self.dock_m_s**2) / (2 * self.slowdown_m_s2)
-        entry: float = geo.SCALE * (
-            geo.BAND[1] / 1000 - TARGET
-            if self.sign > 0
-            else TARGET - geo.BAND[0] / 1000
+        dock: Registration = registration()
+        entry: float = dock.scale * (
+            dock.high - dock.target if self.sign > 0 else dock.target - dock.low
         )
-        return (
-            entry + decel + v * (self.delay_bound_s + self.observation_s) + self.error_m
+        # Need three new direct exposures to cut. Reserve a full gap
+        # before each, even when the first useful fix is late
+        acquisition: float = 3 * self.dock_m_s * self.observation_s
+        stop: float = self.braking(self.dock_m_s, self.delay_bound_s)
+        handoff: float = (
+            max(entry, acquisition + stop)
+            + decel
+            + v * (self.delay_bound_s + self.observation_s)
         )
+        # Deceleration must begin before the fast command can exhaust
+        # next-step stopping authority. Reserve one age, one missed
+        # observation and one more tick to change the command, at ceiling.
+        fast: float = self.braking(
+            self.ceiling_m_s, self.delay_bound_s + 3 * self.observation_s
+        )
+        return max(handoff, fast) + self.error_m + dock.shared
 
 
 # Reviewed production entries only. No distributed stop corridor or loaded
@@ -153,16 +195,35 @@ class Envelope:
 REVIEWED: tuple[Envelope, ...] = ()
 
 
+def installation() -> str:
+    pins: Row = {
+        "registration": asdict(registration()),
+        "equipment": PROFILE["equipment_sha256"],
+        "calibration": PROFILE["calibration"],
+        "assembly": production.ASSEMBLY,
+        "timing": production.TIMING_REVISION,
+        "track": regulation.GEOMETRY,
+    }
+    return hashlib.sha256(
+        json.dumps(pins, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
 def profile(direction: str, profiles: tuple[Envelope, ...]) -> Envelope:
     matches: list[Envelope] = [e for e in profiles if e.direction == direction]
     if len(matches) != 1:
         raise ValueError(f"No unique commissioned {direction} return")
+    if matches[0].installation != installation():
+        raise ValueError("Changed Station return installation")
     return matches[0]
 
 
 def stripe(view: Row, now: int) -> tuple[float, float]:
     """Position and conditional screen in panel metres, separate systematic."""
+    dock: Registration = registration()
+    dock.require(view)
     x: float = jog.position(view) / 1000
+    dock.rear(x)
     if (
         type(view.get("ns")) is not int
         or not 0 < view["ns"] <= now <= view["ns"] + POLICY["gap_s"] * NS
@@ -188,8 +249,8 @@ def pose(state: Row, now: int) -> Row:
             stripe_m=None,
         )
     x, r = stripe(view, now)
-    rear: float = axle(x)
-    alt: float = geo.PRINT / 1000 - x
+    dock: Registration = registration()
+    rear: float = dock.rear(x)
     fused: Row = state.get("fused", {})
     if regulation.supported(fused, now) and (
         abs(math.remainder(fused["position_m"] - rear, LENGTH)) > departure.AGREEMENT
@@ -200,10 +261,9 @@ def pose(state: Row, now: int) -> Row:
         "source": "Station",
         "rear_m": rear,
         "stripe_m": x,
-        "projection_m": alt,
-        "allowance_m": geo.SCALE * r + abs(alt - rear),
+        "allowance_m": dock.scale * r + dock.shared,
         "stripe_radius_m": r,
-        "systematic_m": None,
+        "systematic_m": dock.shared,
         "exposure_ns": view["ns"],
         "covariance": view.get("cov"),
         "joint": joint(rear),
@@ -218,11 +278,16 @@ def candidate(
     radius: float = pose["allowance_m"]
     if not math.isfinite(start) or not 0 <= radius < LENGTH:
         raise ValueError("Invalid rear position or allowance")
-    distance: float = (move.sign * (DEST - start)) % LENGTH
+    dest: float = DOCK.goal if DOCK else DEST
+    distance: float = (move.sign * (dest - start)) % LENGTH
     end: float = start + move.sign * distance
-    # Cover both local constructions at the target and the whole accepted
-    # interval. Reserve watchdog travel even if withdrawal is requested now.
-    terminal: float = abs(geo.PRINT / 1000 - TARGET - DEST) + HALF * geo.SCALE
+    # Preserve the two historical constructions for diagnostics only
+    terminal: float = (
+        DOCK.tolerance + DOCK.shared
+        if DOCK
+        else abs(geo.PRINT / 1000 - TARGET - DEST)
+        + (TARGET - POLICY["park_mm"][0] / 1000) * geo.SCALE
+    )
     reserve: float = terminal
     if e:
         reserve += (
@@ -236,11 +301,14 @@ def candidate(
     reasons: list[str] = []
     if set(pieces).intersection(range(50, 56)):
         reasons.append("J50–55 intersects vehicle or stopping sweep")
-    if distance > LENGTH / 2 and abs(math.remainder(DEST - start, LENGTH)) <= max(
+    if distance > LENGTH / 2 and abs(math.remainder(dest - start, LENGTH)) <= max(
         terminal, radius
     ):
         reasons.append("No search lap")
     geometric: bool = not reasons
+    if not DOCK:
+        reasons.append("Station return registration withheld")
+        e = None
     result: Row = {
         "direction": direction,
         "distance_m": distance,
@@ -285,6 +353,9 @@ def candidate(
             f"{direction} loaded approach, coast and visibility corridor uncommissioned"
         )
         return result
+    dock: Registration = registration()
+    if e.installation != installation():
+        reasons.append("Changed Station return installation")
     if e.direction != direction:
         raise ValueError("Mismatched direction")
     if not set(pieces) <= set(e.pieces):
@@ -292,7 +363,47 @@ def candidate(
     if not set(rear_pieces) <= set(e.visible):
         reasons.append("Gap in commissioned optical coverage")
     local: bool = pose.get("stripe_m") is not None
-    uncertainty: float = pose["stripe_radius_m"] * geo.SCALE if local else radius
+    uncertainty: float = pose["stripe_radius_m"] * dock.scale if local else radius
+    if not local and not e.distributed:
+        reasons.append("Distributed start or handoff uncommissioned")
+    if dock.shared > e.registration_m:
+        reasons.append("Unsupported Station registration")
+    contacts: list[tuple[int, ...]] = [
+        range_of_pieces(
+            min(start, end)
+            + offset / 1000
+            - radius
+            - (reserve if move.sign < 0 else 0),
+            max(start, end)
+            + offset / 1000
+            + radius
+            + (reserve if move.sign > 0 else 0),
+        )
+        for offset in geo.AXLES
+    ]
+    result.update(
+        contact_pieces=contacts,
+        missing_pickup=sorted(set().union(*contacts) - set(e.pickup)),
+        missing_visibility=sorted(set(rear_pieces) - set(e.visible)),
+        missing_sweep=sorted(set(pieces) - set(e.pieces)),
+    )
+    if result["missing_pickup"]:
+        reasons.append("Gap in reviewed pickup support")
+    errors: tuple[float, ...] = tuple(o.residual_m for o in e.outcomes)
+    bound: float = uncertainty + dock.shared
+    risk: float = error_rms(errors) + bound
+    result.update(
+        endpoint_m=[end + move.sign * err for err in errors],
+        terminal_rms_m=error_rms(errors),
+        hold_lower_m=max(0.0, distance - bound),
+        move_upper_rms_m=risk,
+    )
+    if max(map(abs, errors)) + bound > dock.tolerance:
+        reasons.append("Unsupported terminal dispersion")
+    if correction and risk >= distance - bound:
+        reasons.append("No resolved correction benefit")
+    if local and distance <= dock.tolerance + bound:
+        reasons.append("Inside or straddling docking interval")
     if uncertainty > e.error_m or (local and radius - uncertainty > e.registration_m):
         reasons.append("Origin or registration uncertainty")
     if distance - uncertainty < e.minimum_m or distance + uncertainty > e.maximum_m:
@@ -301,9 +412,28 @@ def candidate(
         reasons.append("Unsupported correction")
     approach: float = e.approach(e.ceiling_m_s)
     stop: float = e.braking(e.dock_m_s, e.delay_bound_s)
-    if stop + e.error_m + e.dock_m_s * e.observation_s >= HALF * geo.SCALE + distance:
+    if (
+        stop + e.error_m + dock.shared + e.dock_m_s * e.observation_s + e.proof_m
+        >= dock.tolerance + distance
+    ):
         reasons.append("Insufficient stopping margin")
-    slow: bool = correction or distance <= approach + e.minimum_m
+    if (
+        not local
+        and stop + 3 * e.dock_m_s * e.observation_s + e.error_m + dock.shared
+        >= (
+            dock.scale
+            * (dock.high - dock.target if move.sign > 0 else dock.target - dock.low)
+            + dock.tolerance
+        )
+    ):
+        reasons.append("Insufficient direct handoff distance")
+    slow: bool = local or distance <= approach + e.proof_m
+    # Before signed motion is established, the first frame carries no
+    # speed secant. A bounded initial move must still leave room to cut
+    # from that observation, even at the full command ceiling.
+    first_cut: float = e.braking(e.ceiling_m_s, e.delay_bound_s + 2 * e.observation_s)
+    if local and first_cut + bound + e.proof_m >= distance + dock.tolerance:
+        reasons.append("Insufficient travel to verify departure before cutoff")
     approach = min(distance, approach) if not slow else distance
     # Two zero qualifications, travel, and terminal rest. Risk is charged
     # in seconds of low-speed travel, never as a probability of success.
@@ -323,7 +453,7 @@ def candidate(
         slow=slow,
         revision=e.revision,
         score_s=seconds
-        + (uncertainty + stop) / e.dock_m_s
+        + (risk + stop) / e.dock_m_s
         + e.observation_s * result["curved"],
         eligible=not reasons,
         stop_reserve_m=reserve,
@@ -338,7 +468,7 @@ def plan(
         candidate(
             origin,
             d,
-            next((e for e in profiles if e.direction == d), None),
+            profile(d, profiles) if any(e.direction == d for e in profiles) else None,
             correction=correction,
         )
         for d in DIRECTIONS
@@ -349,9 +479,9 @@ def plan(
     )
     return {
         "origin": origin,
-        "target_m": TARGET,
-        "window_mm": POLICY["park_mm"],
-        "target_axle_model_m": DEST,
+        "target_m": DOCK.target if DOCK else None,
+        "window_mm": DOCK.window_mm if DOCK else None,
+        "target_axle_model_m": DOCK.goal if DOCK else None,
         "candidates": options,
         "selected": best,
         "shortest": min(options, key=lambda q: q["distance_m"])["direction"],
@@ -379,6 +509,7 @@ def predict(
         0 <= age <= e.observation_s
         and 0 <= radius <= e.error_m
         and spread >= 0
+        and 0 <= previous <= e.ceiling_m_s
         and 0 <= speed <= e.ceiling_m_s
     ):
         raise ValueError("Outside prediction support")
@@ -389,17 +520,44 @@ def predict(
     upper: float = min(
         e.ceiling_m_s, max(previous, speed + spread) + e.acceleration_m_s2 * horizon
     )
-    limit: float = radius + e.braking(upper, horizon)
-    nominal: float = e.braking(speed, age + e.delay_s)
-    margin: float = remaining + HALF * geo.SCALE - limit
+    dock: Registration = registration()
+    limit: float = radius + dock.shared + e.braking(upper, horizon)
+    # Compare zero now with waiting one more observation using the same
+    # paired outcomes. Residuals describe terminal policy dispersion, not
+    # an extra delay to add to a confirmed actuator edge.
+    stops: tuple[float, ...] = tuple(o.stopping(speed, age) for o in e.outcomes)
+    nominal: float = sum(stops) / len(stops)
+    cut_loss: float = error_rms(tuple(remaining - z for z in stops))
+    wait_loss: float = error_rms(
+        tuple(remaining - z - speed * e.observation_s for z in stops)
+    )
+    margin: float = remaining + dock.tolerance - limit
+    # The next opportunity can be later and faster, including during
+    # deceleration. A nominal loss preference cannot override this screen.
+    next_h: float = horizon + e.observation_s
+    next_speed: float = min(
+        e.ceiling_m_s, upper + e.acceleration_m_s2 * e.observation_s
+    )
+    next_margin: float = (
+        remaining
+        + dock.tolerance
+        - radius
+        - dock.shared
+        - e.braking(next_speed, next_h)
+    )
     return {
         "remaining_m": remaining,
         "stop_m": nominal,
         "upper_m": limit,
         "margin_m": margin,
-        "predicted_error_m": e.sign * (remaining - nominal) / geo.SCALE,
+        "next_margin_m": next_margin,
+        "predicted_error_m": e.sign * (remaining - nominal) / dock.scale,
+        "rear_error_m": e.sign * (nominal - remaining),
+        "cut_rms_m": cut_loss,
+        "wait_rms_m": wait_loss,
         "age_s": age,
         "slow": remaining <= e.approach(upper) + radius + upper * age,
-        "cut": remaining <= nominal + speed * POLICY["half_frame_s"]
-        or margin <= upper * e.observation_s,
+        "cut": next_margin <= 0
+        or (speed > 0 and cut_loss <= wait_loss)
+        or remaining <= nominal + speed * POLICY["half_frame_s"],
     }

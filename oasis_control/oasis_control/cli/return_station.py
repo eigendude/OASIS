@@ -32,8 +32,8 @@ def inspect(root: Path) -> Row:
         "station": True,
         "ready": False,
         "phase": "establishing position",
-        "target_m": home.TARGET,
-        "window_mm": home.POLICY["park_mm"],
+        "target_m": home.DOCK.target if home.DOCK else None,
+        "window_mm": home.DOCK.window_mm if home.DOCK else None,
         "motion": "unresolved",
         "orientation": "Motor 01 yellow, physical rear fixed, forward toward increasing s",
     }
@@ -49,8 +49,12 @@ def inspect(root: Path) -> Row:
             volts=s.get("volts"),
             programmed=s.get("programmed"),
         )
+        if home.DOCK is None and not view.get("registration_valid"):
+            out["registration"] = "Station return registration withheld"
         origin: Row = home.pose(s, now)
         out.update(home.plan(origin, home.REVIEWED), phase="planning route")
+        dock: home.Registration = home.registration()
+        dock.require(view)
         check_files(root, PROFILE)
         idle(s, None, now)
         if not s["sources_ready"] or not live(s, now):
@@ -62,7 +66,9 @@ def inspect(root: Path) -> Row:
                 idle(s, None, now)
                 if not s["sources_ready"] or not live(s, now):
                     raise ValueError("Lost source at zero" + source_failure(s))
-                x, _ = home.stripe(s["view"], now)
+                x, radius = home.stripe(s["view"], now)
+                if abs(x - dock.target) <= dock.half and not dock.inside(x, radius):
+                    raise ValueError("Unresolved parking boundary")
                 t: int = s["view"]["ns"]
                 if not samples or samples[-1] != (t, x * 1000):
                     if (
@@ -85,7 +91,9 @@ def inspect(root: Path) -> Row:
                         samples=list(samples),
                         view=s["view"],
                     )
-                    low, high = home.POLICY["park_mm"]
+                    low, high = dock.window_mm
+                    if time.monotonic() >= end:
+                        raise ValueError("Expired Station rest window")
                     if low <= parked <= high and all(
                         low <= v <= high for _, v in samples
                     ):
@@ -94,7 +102,7 @@ def inspect(root: Path) -> Row:
                             phase="already parked",
                             selected=None,
                             parked_mm=parked,
-                            error_m=parked / 1000 - home.TARGET,
+                            error_m=parked / 1000 - dock.target,
                             rationale="Verified idle zero and fresh stripe rest. No traction.",
                         )
                         return out
@@ -135,5 +143,5 @@ def inspect(root: Path) -> Row:
         OSError,
         OverflowError,
     ) as error:
-        out.update(phase="blocked", blocked=str(error), ready=False)
+        out.update(phase="blocked", blocked=str(error), ready=False, selected=None)
     return out

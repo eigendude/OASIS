@@ -6,8 +6,8 @@ empty. Parking recognition requires a registered stripe. That registration
 is withheld on the [Station bridge](station-operation.md). Treat the
 +40 mm objective and both stripe transforms as historical sensitivities.
 Revalidate the handoff, coast and every signed correction before use.
-Every start
-requiring power is blocked until separate attended commissioning.
+Both moving returns and no-motion recognition remain unavailable
+until their respective reviews.
 
 ```sh
 train.sh preview-station
@@ -25,8 +25,8 @@ command also exposes the source observations in JSON.
 
 A passive check collects existing status at idle. It cannot light Aux,
 reserve a drive, bind the controller, select polarity or energize a rail.
-A fresh stable window in the accepted interval, valid idle zero, live
-sources and a clear latch give a no-motion success. No claim is needed.
+With a reviewed registration, a fresh stable window inside the goal,
+valid idle zero, live sources and a clear latch give a no-motion success. No claim is needed.
 An absent rear requires recent exact color rest and a compatible fused
 estimate. Unresolved orientation, conflicts or an unsupported corridor
 block the request. The configured Motor 01 yellow registration fixes the
@@ -43,17 +43,18 @@ review. The D4 state only describes electrical selection.
    reversal. No endpoint is inferred from the front stripe or a crossing.
 2. The resident planner builds both windings using the 78 T0 segments.
    Rear chainage s increases forward over 9.909238597 m. Unwrap around
-   the observed rear. The calibrated stripe x increases in reverse.
-   Within −25 through +105 mm the local model in metres is
-   `s = 0.1965008529131505 - 1.2757253764476009 x`.
-   The print construction `0.20210976065 - x` remains a separate
-   sensitivity. Their separation expands the swept corridor. Neither
-   changes the +40 mm stripe objective or the accepted +15 through +65 mm.
-   The fit scale is conditional. Unresolved shared registration error
-   survives repeated observations.
+   the observed rear. Stripe x increases against chainage. The reviewed
+   branch maps x to rear chainage using intercept minus scale times x,
+   with a shared absolute registration allowance. Only the direct
+   registered branch can certify docking. The previous +40 mm stripe
+   projects to 145.47 or 162.11 mm under two historical constructions.
+   Neither is an installed goal. Without registration, a distributed
+   preview can still compare historical windings. A local preview with
+   an unregistered stripe cannot infer rear chainage.
 3. Check all four contacts at 0, 48, 124 and 148 mm and the padded
    longitudinal body from −40 to +200 mm over the entire move, both
-   endpoint constructions, uncertainty, watchdog and coast. Exclude
+   directions, uncertainty, watchdog and coast. Check the individual
+   swept wheel intervals against the signed pickup corridor. Exclude
    J50–55. Require explicit reviewed pieces and consecutive optical
    coverage, including curved and graded sections. A profile must bound
    braking and acceleration across that entire terrain. The scalar bound
@@ -69,29 +70,40 @@ review. The D4 state only describes electrical selection.
    the existing lighting procedure. D4 selection uses the signed jog
    interlock, zero, new independent rest, firmware confirmation and
    measured polarity. Departure requires observed signed progress.
-   A distributed return uses exact optical progress and a fused
+   A local start always uses the docking count. A distributed return
+   needs separate approval. It uses exact optical progress and a fused
    unwrapped state. Reduce to the docking command upstream of camera
    entry, allowing for missed frames, command delay and deceleration.
-   Check local exposures against time-aligned T0 before switching.
+   Check every received handoff exposure against time-aligned T0 before
+   switching. Reject provisional, withdrawn or contradictory fixes.
    Require continued direct support through docking.
 6. Predict on every decision. Distributed age starts at the fused query.
    Local age starts at exposure. The projected position variance uses
    position-speed covariance and a separate common allowance. A recent
    confirmed running command still contributes during deceleration.
-   Nominal travel is speed times age plus future delay, followed by
-   squared speed divided by twice the coast deceleration. The safety
-   screen uses bounded speed, acceleration, delay and fit allowance.
-   Never add receipt, filter age or confirmation delay a second time.
-   Cut to zero when the next observation might be too late. Negative
-   margin, lost evidence or a missed transition withdraws.
+   For each paired whole-run scenario, travel to terminal rest
+   includes speed times age plus future delay and squared speed
+   divided by twice the scenario deceleration. Compare the RMS
+   residual of zero now with waiting one observation. Use a separate
+   ceiling, acceleration, future delay bound and minimum deceleration
+   for protective margins. Anticipate the earliest fast-command cut
+   even if nominal speed reduction needs less distance. Preserve
+   room to prove signed progress before cutoff. A negative margin,
+   lost evidence or a missed transition withdraws.
 7. After a normal movement the worker requires electrical zero and a
    new direct rest window. An in-window result ends the mission.
    A resolved outside error can receive one smaller approved local
-   correction. Replan, check the complete sweep, require both profiles
+   correction. Each exposure must resolve the same outside interval.
+   Require predicted terminal RMS error plus the retained allowance
+   to beat the lower bound on the current error. Include bias and
+   the full observed residual range. Replan, check the complete sweep
+   and remaining mission time, require both profiles
    to support the correction and the common docking count, then repeat
    the direction interlock and departure proof. There is no recursion.
    The final independent idle verification follows withdrawal, including
-   after correction. Archive the park, owner journal, firmware zero,
+   after correction. Every accepted final exposure must follow verified
+   zero and fit the goal with its own uncertainty and the common term.
+   Archive the park, owner journal, firmware zero,
    reservation and ticket before releasing the fleet claim.
 
 ## Stops and recovery
@@ -110,12 +122,27 @@ pulse and independent joystick checkerboard operations keep their roles.
 
 ## Commissioning and release
 
+First review a physical rear mapping and endpoint independent of the
+motion model. Bind the survey, panel file, supported branch, shared
+allowance, target and tolerance in `oasis_control.train.home.DOCK`.
+The deployed observer must report matching survey metadata on every
+observation. A review of the panel alone cannot enable a powered start.
+The ordinary parking window and crossing remain independent.
+
 A reviewed entry in `oasis_control.train.home.REVIEWED` must pin the
 installed equipment, geometry, assembly, timing, direction-specific
 PWM limits, measured start range, minimum reliable displacement,
 contact and visibility corridor, velocity and coast bounds, slowdown,
 remaining time and any optional correction. Record evidence and a
-revision for each direction. Update and test the signed table only
+revision for each direction. Keep paired decision-to-zero delays,
+effective coast and signed terminal residuals for the entire envelope.
+Represent stalls, dead pickup and unresolved breakaway as unsupported
+operating regions. Verify each profile against `home.installation()`,
+which includes the reviewed mapping, calibration, equipment, timing,
+track and assembly. For the matching agents release review the identical
+installation digest, stripe window, physical goal, scale and shared
+allowance in the fleet receipt verifier. Its bridge table ships empty.
+Update and test the signed table only
 after explicit commissioning review. The installation and all entries
 are part of the challenge digest. No research folder is read in
 production. A short pulse cannot establish a continuous return.

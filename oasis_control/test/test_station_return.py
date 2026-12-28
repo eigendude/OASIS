@@ -34,7 +34,36 @@ from oasis_control.train.track import JOINTS
 from .test_fixed_departure import exposure
 from .test_fixed_departure import state as remote_state
 from .test_local_motion import scans
-from .test_station_delivery import frame
+from .test_station_delivery import frame as image
+
+
+@pytest.fixture(autouse=True)
+def synthetic_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Preserve the old fixture transform only in the isolated test device
+    monkeypatch.setattr(
+        home,
+        "DOCK",
+        home.Registration(
+            home.regulation.GEOMETRY,
+            home.PROFILE["calibration"]["registration.json"],
+            -0.025,
+            0.105,
+            home.geo.INTERCEPT / 1000,
+            home.geo.SCALE,
+            0.001,
+            home.DEST,
+            0.025 * home.geo.SCALE,
+        ),
+    )
+
+
+def frame(t: int, x: float | None = None) -> Row:
+    return dict(
+        image(t, x),
+        registration_valid=True,
+        panel_survey=home.regulation.GEOMETRY,
+        track_survey=home.regulation.GEOMETRY,
+    )
 
 
 @pytest.fixture
@@ -73,6 +102,11 @@ def lab(d: str) -> home.Envelope:
         0.10,
         70,
         0.08,
+        pieces,
+        (home.Outcome(0.05, 1.8, 0.002), home.Outcome(0.05, 1.8, -0.002)),
+        True,
+        0.014,
+        home.installation(),
     )
 
 
@@ -124,7 +158,7 @@ def test_no_authority(installation: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "x,ready", [(40, True), (15, True), (65, True), (-20, False), (90, False)]
+    "x,ready", [(40, True), (18, True), (62, True), (-20, False), (90, False)]
 )
 def test_passive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, x: int, ready: bool
@@ -404,7 +438,7 @@ def test_distributed_return(
         "docking",
         "verifying rest",
     } <= phases
-    assert abs(op.mission.endpoint - home.TARGET) <= home.HALF
+    assert abs(op.mission.endpoint - home.TARGET) <= home.registration().half
 
 
 def test_attended_console(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -445,3 +479,151 @@ def test_attended_console(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert preview == record and json.loads(path.read_bytes())["key"] == key
     assert f"station --route drive-station-reverse-run --resident {key}" in command[-1]
     assert f"--train-owner {key}" in command[-1]
+
+
+def test_withheld_and_mismatched_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    e: home.Envelope = lab("forward")
+    view: Row = frame(NS, 40)
+    for changed in (
+        {"track_survey": "x"},
+        {"panel_survey": "x"},
+        {"registration_valid": False},
+        {"withdrawn": True},
+        {"provisional": True},
+        {"clear": True},
+    ):
+        with pytest.raises(ValueError):
+            home.stripe(dict(view, **changed), NS)
+    with pytest.raises(ValueError):
+        home.stripe(image(NS, 40), NS)
+    monkeypatch.setattr(home, "DOCK", None)
+    with pytest.raises(ValueError, match="withheld"):
+        home.pose({"view": view}, NS)
+    with pytest.raises(ValueError, match="withheld"):
+        home.profile("forward", (e,))
+    assert home.plan({"rear_m": 0.1, "allowance_m": 0.002}, ())["target_m"] is None
+
+
+def test_registration_binding_and_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    e: home.Envelope = lab("reverse")
+    first: home.Registration = home.registration()
+    new: home.Registration = replace(first, goal=0.176, tolerance=0.025)
+    monkeypatch.setattr(home, "DOCK", new)
+    assert new.target != first.target
+    assert new.rear(new.target) == pytest.approx(0.176)
+    assert not new.inside(new.target + new.half, 0.002)
+    with pytest.raises(ValueError, match="installation"):
+        home.profile("reverse", (e,))
+    with pytest.raises(ValueError):
+        replace(new, shared=new.tolerance)
+    with pytest.raises(ValueError):
+        replace(new, survey="x")
+    with pytest.raises(ValueError):
+        replace(new, scale=0)
+    assert home.pose({"view": frame(NS, new.target * 1000)}, NS)[
+        "rear_m"
+    ] == pytest.approx(0.176)
+
+
+def test_correction_and_pickup() -> None:
+    e: home.Envelope = lab("forward")
+    origin: Row = home.pose({"view": frame(NS, 72)}, NS)
+    assert home.candidate(origin, "forward", e, correction=True)["eligible"]
+    bad: home.Envelope = replace(e, outcomes=(home.Outcome(0.05, 1.8, 0.048),))
+    plan: Row = home.candidate(origin, "forward", bad, correction=True)
+    assert "No resolved correction benefit" in plan["reasons"]
+    assert not plan["eligible"] and plan["move_upper_rms_m"] > plan["hold_lower_m"]
+    assert not home.candidate(origin, "forward", replace(e, pickup=(0,)))["eligible"]
+    for x in (40, 65, 66):
+        assert not home.plan(
+            home.pose({"view": frame(NS, x)}, NS), (e,), correction=True
+        )["selected"]
+    with pytest.raises(ValueError):
+        home.plan(origin, (e, e))
+    with pytest.raises(ValueError):
+        replace(e, outcomes=())
+    with pytest.raises(ValueError):
+        replace(e, outcomes=(home.Outcome(0.1, 1.8, 0),))
+
+
+def test_handoff_and_timing() -> None:
+    for d in home.DIRECTIONS:
+        e: home.Envelope = lab(d)
+        pos: Row = {"rear_m": home.DEST - e.sign * 0.8, "allowance_m": 0.004}
+        path: Row = home.candidate(pos, d, e)
+        assert path["eligible"]
+        assert len(path["contact_pieces"]) == 4
+        assert (77 if e.sign > 0 else 4) in path["pieces"]
+        assert not home.candidate(pos, d, replace(e, distributed=False))["eligible"]
+        assert not home.candidate(pos, d, replace(e, visible=(1,)))["eligible"]
+        paired: home.Envelope = replace(
+            e,
+            outcomes=(home.Outcome(0.03, 2.0, 0.001), home.Outcome(0.07, 3.0, -0.001)),
+        )
+        result: Row = home.predict(paired, 0.1, 0.09, 0.04, 0.005, 0.001, 0.1)
+        assert result["stop_m"] == pytest.approx(
+            0.09 * (0.04 + 0.05) + 0.09**2 * (1 / 4 + 1 / 6) / 2
+        )
+        assert result["next_margin_m"] < result["margin_m"]
+        assert result["slow"]
+        assert home.predict(e, 0.005, 0.09, 0.04, 0.005, 0.001, 0.1)["cut"]
+
+
+def test_final_rest_uses_every_exposure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now: int = NS
+    bad: int = 2
+
+    def status(root: Path, msg: Row) -> Row:
+        nonlocal now, bad
+        now += 70_000_000
+        bad -= 1
+        return {
+            "view": frame(now, 63 if bad == 0 else 61),
+            "observer": True,
+            "camera_progress_ns": now,
+            "zero_ns": 1,
+            "stop_ns": 0,
+        }
+
+    monkeypatch.setattr(train, "idle", Mock())
+    monkeypatch.setattr(train, "send", status)
+    monkeypatch.setattr(time, "time_ns", lambda: now)
+    policy: Row = dict(home.POLICY, station_installation=home.installation())
+    with pytest.raises(RuntimeError, match="Invalid rest"):
+        train.verify(tmp_path, policy, 101)
+
+
+def test_slow_before_loss_of_stopping_authority() -> None:
+    e: home.Envelope = replace(
+        lab("forward"),
+        ceiling_m_s=0.40,
+        run_m_s=0.265,
+        dock_m_s=0.095,
+        delay_bound_s=0.095,
+        observation_s=0.20,
+        slowdown_m_s2=0.32,
+        acceleration_m_s2=0.45,
+        coast_m_s2=0.26,
+    )
+    # With high acceleration and slow coast the next cutoff may arrive
+    # before the nominal run-to-dock speed reduction distance
+    early: Row = home.predict(e, 0.602, 0.24, 0.031, 0.005, 0.02, 0.265)
+    late: Row = home.predict(e, 0.414, 0.249, 0.036, 0.005, 0.02, 0.265)
+    assert early["slow"] and not early["cut"]
+    assert late["slow"] and late["cut"] and late["next_margin_m"] < 0
+    local: Row = home.candidate(home.pose({"view": frame(NS, 100)}, NS), "forward", e)
+    assert not local["eligible"]
+    assert any("before cutoff" in reason for reason in local["reasons"])
+
+
+def test_invalid_registration_never_reaches_prepare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(home, "DOCK", None)
+    monkeypatch.setattr(train, "prepare", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(train, "survey", lambda root: {"view": frame(NS, 40)})
+    result: Row = return_station.inspect(tmp_path)
+    assert result["ready"] is False and result["target_m"] is None
+    assert "withheld" in result["blocked"]

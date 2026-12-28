@@ -34,6 +34,7 @@ from oasis_control.train import booking
 from oasis_control.train import cruise
 from oasis_control.train import departure
 from oasis_control.train import feasibility
+from oasis_control.train import home
 from oasis_control.train import production
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -428,6 +429,15 @@ def verify(root: Path, policy: Row, session: int | None = None) -> float:
                 or (session is not None and stamp <= s["stop_ns"])
             ):
                 raise RuntimeError("No fresh direct rear at rest")
+            if "station_installation" in policy:
+                if (
+                    policy["station_installation"] != home.installation()
+                    or stamp <= s["zero_ns"]
+                ):
+                    raise ValueError("Changed installation or pre-zero rest")
+                stripe, radius = home.stripe(v, now)
+                if not home.registration().inside(stripe, radius):
+                    raise ValueError("Unresolved Station endpoint")
             point: Point = (stamp, 1000 * number(v["rear_m"]))
         except (KeyError, ValueError, TypeError, OverflowError) as exc:
             raise RuntimeError("Invalid rest evidence") from exc
@@ -893,6 +903,11 @@ def execute(
                         error_m=result["parked_mm"] / 1000
                         - sum(request["policy"]["park_mm"]) / 2000,
                         corrections=int(drive.mission.correcting),
+                        station_installation=request["policy"]["station_installation"],
+                        rear_m=drive.mission.dock.rear(result["parked_mm"] / 1000),
+                        rear_error_m=drive.mission.dock.rear(result["parked_mm"] / 1000)
+                        - drive.mission.dock.goal,
+                        shared_m=drive.mission.dock.shared,
                     )
                 (owner / "park.json").write_text(json.dumps(result))
         if rich:
