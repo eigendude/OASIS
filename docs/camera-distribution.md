@@ -8,7 +8,7 @@ has its own DDS sequence and publication time.
 |---|---|---|---|
 | Station | station/image_raw/h264 | station/image_raw/h264/camera_info | Wired to MegaPegasus, one VAAPI decode |
 | Desk | desk/image_raw/h265 | desk/camera_info | Wi-Fi to Precision, NVDEC, unchanged packets on desk/hd/image_raw/h265 |
-| Falcon | falcon/image_raw/h264 | falcon/image_raw/h264/camera_info | Wi-Fi to Precision, NVDEC, unchanged packets on falcon/hd/image_raw/h264 |
+| Falcon | falcon/image_raw/h264 | falcon/image_raw/h264/camera_info | Wi-Fi to Precision, CPU H.264 decode, unchanged packets on falcon/hd/image_raw/h264 |
 | Hallway | hallway/hd/image_color/h265 | hallway/hd/camera_info | Kinect on Cinder, VAAPI to MegaPegasus |
 | Hallway registered depth | hallway/qhd/image_depth_rect/metric_qhd_v1 | hallway/qhd/depth_camera_info | Independent 16UC1 millimeters, zero invalid |
 | Hallway depth recorder | hallway/qhd/image_depth_rect/compressedDepth | hallway/qhd/depth_camera_info | Lossless PNG, 16UC1 millimeters, zero invalid |
@@ -31,6 +31,24 @@ Keep local images, rectifications, renderings,
 inference and submission times separate from the source. Preserve the
 native fisheye model on Falcon. Its rectified grid has a different
 projection. Never use a colorized depth preview as a measurement.
+
+## Precision and MegaPegasus
+
+Precision forwards both compressed streams before local decoding. On the
+Dell Precision 5820, the Quadro RTX 6000 decodes Desk HEVC with NVDEC.
+The Xeon W-2295 decodes Falcon H.264 on one CPU thread. Separate CPU
+workers detect AprilTags on Desk's native image and Falcon's Full
+rectification. MegaPegasus solves the Desk camera pose. Precision solves
+the Falcon camera pose. The Quadro encodes both HD overlays and their
+previews with NVENC. MegaPegasus independently decodes the original
+forwarded images with VAAPI for the boxcar tracker.
+
+Check the running HD scaler parameters and the decoder startup logs for
+each codec. GPU utilization alone cannot identify which camera uses
+NVDEC. When evaluating a decoder change, check the negotiated PCIe width
+at both ends and time the full path to host BGR pixels. On Precision's
+Gen3 ×1 link the transfer cost outweighed the faster H.264 decode on
+the GPU. Recheck both codecs after changing the link or pixel format.
 
 ## Wireless fan-out
 

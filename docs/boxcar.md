@@ -108,8 +108,9 @@ contacts. Its local +X points toward J2, +Y toward Station, and +Z above the rai
 The [Desk webcam](macbook-camera.md) sends 1920 × 1080 HEVC to Precision
 on `/oasis/desk/image_raw/h265`. Precision forwards each serialized packet
 on `/oasis/desk/hd/image_raw/h265`. Only the relay publishes that suffix.
-The HD scaler decodes the relay, joins the native `desk/camera_info` by
-stamp and publishes the HD image and calibration for local processing.
+Precision's HD scaler uses NVDEC for HEVC, joins the native
+`desk/camera_info` by stamp and publishes the HD image and calibration
+for local processing. A separate CPU process detects the native tags.
 The 720p and SD branches share that decode.
 
 MegaPegasus uses a separate VAAPI input for Desk (source bit 16).
@@ -134,14 +135,16 @@ Use the [camera distribution guide](camera-distribution.md) for live
 packet topics, recorder migration and transport checks.
 
 Precision relays `/oasis/falcon/image_raw/h264` unchanged to
-`/oasis/falcon/hd/image_raw/h264`. Its local NVDEC scaler and the MegaPegasus
-tracker share that feed. In relay mode the scaler disables its H.264 publisher
+`/oasis/falcon/hd/image_raw/h264`. Precision's HD scaler decodes H.264
+on one CPU thread. The MegaPegasus tracker independently decodes the
+same packets with VAAPI. In relay mode the scaler disables its H.264 publisher
 so it cannot feed its own decoder. The scaler takes calibration from
 `/oasis/falcon/image_raw/h264/camera_info` and publishes the matching
-`/oasis/falcon/hd/camera_info` for the tracker. Falcon uses software H.264.
-The returned HD overlay uses NVENC HEVC. Kinect color and Falcon each use a
-low-delay VAAPI decoder with one NV12 download and a packed host copy on
-MegaPegasus.
+`/oasis/falcon/hd/camera_info` for the tracker. The Pi encodes H.264
+with libx264. On Precision a CPU worker detects tags on the Full
+rectification and NVENC encodes the returned HEVC overlay. On MegaPegasus
+the low-delay VAAPI paths for Kinect color and Falcon each use one NV12
+download and a packed host copy.
 The metric Kinect input is lossless 960 by 540 16UC1 in millimetres.
 [Registered depth](camera-distribution.md#registered-depth) uses
 `/oasis/hallway/qhd/image_depth_rect/metric_qhd_v1` in production and
