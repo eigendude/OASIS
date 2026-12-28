@@ -66,10 +66,12 @@ private:
                      const cv::Affine3d& camera,
                      const Lens& lens,
                      const cv::Mat& depth) const;
-  // Full-side hypotheses with enough raw contrast to check for shading.
+  // Raw hypotheses for shading or slope recovery.
   // Each pair holds chainage in metres and vertical alignment in pixels.
   using Alignments = std::vector<std::pair<double, int>>;
-  Peak Station(double s, const cv::Mat& image, Alignments& shaded) const;
+  Peak Station(double s, const cv::Mat& image, Alignments& shaded, Alignments& tilted) const;
+  // Check one common stripe slope across a nearly complete side
+  Peak TiltedSide(double s, int offset, const cv::Mat& image) const;
   void RecoverStation(const cv::Mat& image,
                       const Alignments& shaded,
                       std::vector<Peak>& candidates) const;

@@ -85,6 +85,29 @@ Column Reflectance(Column samples)
     value = Unit(value * gain);
   return samples;
 }
+// Correlate at a common vertical shift and a linear end-to-end rise
+std::array<double, 3> SideScores(
+    const auto& uv, const cv::Mat& image, const cv::Mat& reference, int dy, int step, int halfRise)
+{
+  // Interpolate once per sampled column between the two end offsets
+  std::array<int, 52> offsets;
+  for (int x = 0; x < 52; x += step)
+    offsets[x] = dy + cvRound(halfRise * (2. * x / 51. - 1.));
+  Moments panel, detail;
+  for (int y = 0; y < 26; y++)
+  {
+    Moments row;
+    for (int x = 0; x < 52; x += step)
+    {
+      auto p = uv[y][x];
+      if (p.x >= 0 && p.x < image.cols && p.y >= 20 && p.y < image.rows - 20)
+        row.Add(image.at<uchar>(p.y + offsets[x], p.x), reference.at<uchar>(y, x));
+    }
+    panel.Merge(row, false);
+    detail.Merge(row, true);
+  }
+  return std::array<double, 3>{panel.Score(), detail.Score(true), panel.n / (26 * 52)};
+}
 } // namespace
 P Lens::Pixel(V p) const
 {
@@ -125,28 +148,12 @@ Vision::Sample Vision::At(double s) const
   return {s, pose, pose.inv()};
 }
 
-Peak Vision::Station(double s, const cv::Mat& image, Alignments& shaded) const
+Peak Vision::Station(double s, const cv::Mat& image, Alignments& shaded, Alignments& tilted) const
 {
   // Same 3 mm panel samples and +/-20 px stripe search as the registered
   // NoIR detector. Score detail separately after removing each row mean.
   const auto& uv = m_station.at(s);
-  auto sample = [&](int dy, int step)
-  {
-    Moments panel, detail;
-    for (int y = 0; y < 26; y++)
-    {
-      Moments row;
-      for (int x = 0; x < 52; x += step)
-      {
-        auto p = uv[y][x];
-        if (p.x >= 0 && p.x < image.cols && p.y >= 20 && p.y < image.rows - 20)
-          row.Add(image.at<uchar>(p.y + dy, p.x), m_reference.at<uchar>(y, x));
-      }
-      panel.Merge(row, false);
-      detail.Merge(row, true);
-    }
-    return std::array<double, 3>{panel.Score(), detail.Score(true), panel.n / (26 * 52)};
-  };
+  auto sample = [&](int dy, int step) { return SideScores(uv, image, m_reference, dy, step, 0); };
   double best = -1;
   int offset = 0;
   for (int d = -20; d <= 20; d += 2)
@@ -166,7 +173,35 @@ Peak Vision::Station(double s, const cv::Mat& image, Alignments& shaded) const
   // the detail threshold on the raw whole side before compensating.
   if (area == 1 && panel >= detailMinimum)
     shaded.emplace_back(s, offset);
+  // Require most of the panel, raw stripe contrast and at least half
+  // the usual detail correlation before searching another dimension.
+  if (area >= .90 && panel >= detailMinimum && detail >= .5 * detailMinimum)
+    tilted.emplace_back(s, offset);
   return {};
+}
+
+Peak Vision::TiltedSide(double s, int offset, const cv::Mat& image) const
+{
+  const auto& uv = m_station.at(s);
+  Peak best{};
+  // Up to one grade (6.4 mm per 128 mm) across a roughly 320 px
+  // panel. Keep both ends inside the original +/-20 px search.
+  for (int halfRise : {-8, -4, 4, 8})
+  {
+    const int limit = 20 - std::abs(halfRise);
+    // Refine the center within half the rise of the original match
+    for (int dy = std::max(-limit, offset - std::abs(halfRise));
+         dy <= std::min(limit, offset + std::abs(halfRise)); dy += 2)
+    {
+      const auto [panel, detail, area] = SideScores(uv, image, m_reference, dy, 1, halfRise);
+      // Stronger correlations for the extra search freedom. Carry a
+      // shared 6 mm allowance for pitch at the 120 mm roof (0.05 rad)
+      // in addition to the usual 2 mm alignment step.
+      if (panel >= .80 && detail >= .70 && .5 * (panel + detail) > best.score)
+        best = {s, .002 / std::sqrt(area), .5 * (panel + detail), .008, area};
+    }
+  }
+  return best;
 }
 
 void Vision::RecoverStation(const cv::Mat& image,
@@ -538,16 +573,23 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bo
   // previous predictions. Refine the strongest two disjoint route modes.
   if (station)
   {
-    Alignments shaded;
+    Alignments shaded, tilted;
     for (const auto& entry : m_station)
     {
-      auto p = Station(entry.first, gray, shaded);
+      auto p = Station(entry.first, gray, shaded, tilted);
       if (p.score > 0)
         candidates.push_back(p);
     }
     // Preserve all ordinary peaks and their ordering, including partials
     if (candidates.empty() && !shaded.empty())
       RecoverStation(gray, shaded, candidates);
+    if (candidates.empty())
+      for (const auto& [s, offset] : tilted)
+      {
+        auto p = TiltedSide(s, offset, gray);
+        if (p.score > 0)
+          candidates.push_back(p);
+      }
   }
   else
   {
