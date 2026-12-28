@@ -12,6 +12,7 @@ import os
 import runpy
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -227,7 +228,13 @@ def assert_mac_camera(
         r for r in requests if r.node_name == f"pose_renderer_{camera}"
     )
     assert detector.plugin_name == "oasis_perception::PoseLandmarkerComponent"
-    assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
+    if camera == "satellite":
+        assert renderer.plugin_name == "oasis_visualization::ImageAnnotator"
+        assert all(p.name != "scene_view" for p in renderer.parameters)
+        output: str = "annotated"
+    else:
+        assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"
+        output = "pose_image"
     for request in (detector, renderer):
         assert request.node_namespace == f"/oasis/{camera}/hd"
         assert request.remap_rules == ["image:=image_raw"]
@@ -247,7 +254,7 @@ def assert_mac_camera(
     assert timing["presentation_delay_ms"] == 100
     assert timing["max_pose_age_ms"] == 300
     assert any(
-        p.name == "pose_image.enable_pub_plugins"
+        p.name == f"{output}.enable_pub_plugins"
         and "image_transport/h265" in p.value.string_array_value
         for p in renderer.parameters
     )
@@ -315,7 +322,7 @@ def test_precision_packet_relays(mode: str) -> None:
         "falcon/hd/train_image",
         "falcon/sd/image_raw",
         "falcon/sd/pose_image",
-        "satellite/hd/pose_image",
+        "satellite/hd/annotated",
     ]
     assert_mac_camera(requests, "desk", 1920, 1080)
     assert_mac_camera(requests, "satellite", 1280, 720)
@@ -334,21 +341,24 @@ def test_precision_packet_relays(mode: str) -> None:
         "falcon/hd/camera_info": "falcon/hd/image_rect_full/camera_info",
         "detections": "falcon/hd/apriltags_full",
     }
-    (tags,) = [
-        call.kwargs
-        for call in actions.call_args_list
-        if call.kwargs.get("name") == "apriltag_detector_desk"
-    ]
-    assert tags["executable"] == "apriltag_node"
-    assert tags["namespace"] == "/oasis"
-    assert tags["additional_env"] == {"CUDA_VISIBLE_DEVICES": "-1"}
-    assert dict(tags["remappings"]) == {
-        "image_rect": "desk/hd/image_raw",
-        "camera_info": "desk/hd/camera_info",
-        "detections": "desk/hd/apriltags",
-    }
-    assert tags["parameters"][0]["pose_estimation_method"] == ""
-    for detector_action in (tags, full):
+    tag_actions: list[Mapping[str, Any]] = [full]
+    for camera in ("desk", "satellite"):
+        (tags,) = [
+            call.kwargs
+            for call in actions.call_args_list
+            if call.kwargs.get("name") == f"apriltag_detector_{camera}"
+        ]
+        assert tags["executable"] == "apriltag_node"
+        assert tags["namespace"] == "/oasis"
+        assert tags["additional_env"] == {"CUDA_VISIBLE_DEVICES": "-1"}
+        assert dict(tags["remappings"]) == {
+            "image_rect": f"{camera}/hd/image_raw",
+            "camera_info": f"{camera}/hd/camera_info",
+            "detections": f"{camera}/hd/apriltags",
+        }
+        assert tags["parameters"][0]["pose_estimation_method"] == ""
+        tag_actions.append(tags)
+    for detector_action in tag_actions:
         registration: dict[str, Any] = detector_action["parameters"][0]
         assert registration["detector.decimate"] == 1.0
         assert registration["detector.refine"]

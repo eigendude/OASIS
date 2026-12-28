@@ -102,9 +102,13 @@ def add_gpu_pose(
     resolution: str,
     model: str,
     hevc_options: str,
+    *,
+    include_tags: bool = False,
 ) -> None:
     """Share Precision's decoded frames with MediaPipe and its overlay."""
     namespace: str = f"/oasis/{camera}/{resolution}"
+    output: str = "annotated" if include_tags else "pose_image"
+    renderer: str = "ImageAnnotator" if include_tags else "DepthPoseRenderer"
     nodes.extend(
         [
             ComposableNode(
@@ -119,19 +123,19 @@ def add_gpu_pose(
             ComposableNode(
                 namespace=namespace,
                 package="oasis_visualization",
-                plugin="oasis_visualization::DepthPoseRenderer",
+                plugin=f"oasis_visualization::{renderer}",
                 name=f"pose_renderer_{camera}",
                 parameters=[
                     {
                         "presentation_delay_ms": 100,
                         "max_pose_age_ms": 300,
-                        "pose_image.enable_pub_plugins": [
+                        f"{output}.enable_pub_plugins": [
                             "image_transport/raw",
                             "image_transport/compressed",
                             "image_transport/h265",
                         ],
-                        "pose_image.h265.encoder_av_options": hevc_options,
-                        "pose_image.h265.cv_bridge_target_format": "bgr8",
+                        f"{output}.h265.encoder_av_options": hevc_options,
+                        f"{output}.h265.cv_bridge_target_format": "bgr8",
                     }
                 ],
                 remappings=[("image", "image_raw")],
@@ -190,13 +194,13 @@ def add_registration_detector(
     name = (
         "apriltag_detector_falcon_apriltags_full"
         if falcon
-        else "apriltag_detector_desk"
+        else f"apriltag_detector_{camera}"
     )
-    image = "falcon/hd/image_rect_full" if falcon else "desk/hd/image_raw"
+    image = "falcon/hd/image_rect_full" if falcon else f"{camera}/hd/image_raw"
     # CameraSubscriber resolves the camera_info name from the remapped image.
     info_source = "falcon/hd/camera_info" if falcon else "camera_info"
-    info = image + "/camera_info" if falcon else "desk/hd/camera_info"
-    topic = "falcon/hd/apriltags_full" if falcon else "desk/hd/apriltags"
+    info = image + "/camera_info" if falcon else f"{camera}/hd/camera_info"
+    topic = "falcon/hd/apriltags_full" if falcon else f"{camera}/hd/apriltags"
     for suffix, output, params in detectors(nodes, name, topic, publish_tf=False):
         ld.add_action(
             Node(
@@ -432,9 +436,10 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     add_desk_camera(ld, nodes)
     add_gpu_pose(nodes, "desk", "hd", "heavy", hevc_options)
     add_train_renderer(nodes, "desk", hevc_options)
-    # Satellite has no measured intrinsics. Use the native image for body pose.
+    # Satellite has no measured intrinsics. Draw pixel corners and body pose.
     add_mac_camera(ld, nodes, "satellite", "satellite/image_raw/h265", 1280, 720)
-    add_gpu_pose(nodes, "satellite", "hd", "heavy", hevc_options)
+    add_registration_detector(ld, nodes, "satellite")
+    add_gpu_pose(nodes, "satellite", "hd", "heavy", hevc_options, include_tags=True)
     if relay:
         if stream != "h264":
             raise ValueError("Falcon optical tracking requires the original H.264 feed")
@@ -458,7 +463,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
                         "falcon/hd/train_image",
                         "falcon/sd/image_raw",
                         "falcon/sd/pose_image",
-                        "satellite/hd/pose_image",
+                        "satellite/hd/annotated",
                     ],
                     "enable_video": True,
                     "max_height": 128,
