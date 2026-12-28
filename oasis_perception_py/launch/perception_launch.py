@@ -453,6 +453,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
         )
     )
     nodes.append(world_camera("falcon"))
+    nodes.append(world_camera("desk"))
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
     if not optical:
         # Legacy boxcar comparisons consume the same WorldCamera pose.
@@ -678,7 +679,6 @@ def generate_launch_description() -> LaunchDescription:
             )
         )
         composable_nodes.append(world_camera("station"))
-        composable_nodes.append(world_camera("desk"))
 
     # Hallway pipeline
     kinect: CameraConfig | None = None

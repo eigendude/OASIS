@@ -29,6 +29,24 @@ from oasis_perception.utils.perception_paths import PerceptionPaths
 from oasis_drivers.launch import fastdds
 
 
+def assert_precision_cameras(requests: list[Any]) -> None:
+    cameras: list[Any] = [
+        r for r in requests if r.plugin_name == "oasis_visualization::WorldCamera"
+    ]
+    assert sorted(r.node_namespace for r in cameras) == ["/oasis/desk", "/oasis/falcon"]
+    for camera in cameras:
+        assert camera.node_name == "world_camera"
+        assert any(
+            p.name == "camera"
+            and camera.node_namespace == f"/oasis/{p.value.string_value}"
+            for p in camera.parameters
+        )
+        assert any(
+            arg.name == "use_intra_process_comms" and arg.value.bool_value
+            for arg in camera.extra_arguments
+        )
+
+
 @pytest.mark.parametrize("stream", ["compressed", "h264", "h265"])
 def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) -> None:
     # Legacy rollout, with the previous MegaPegasus install.
@@ -75,11 +93,8 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
                 == f"{codec}_cuvid"
             )
 
-    assert len(requests) == 30
-    tracker: Any = requests[-1]
-    assert tracker.plugin_name == "oasis_visualization::WorldCamera"
-    assert tracker.node_namespace == "/oasis/falcon"
-    assert tracker.parameters[0].value.string_value == "falcon"
+    assert len(requests) == 31
+    assert_precision_cameras(requests)
     for camera, topic, decoded, transport, codec in (
         (
             "station",
@@ -231,6 +246,7 @@ def test_precision_packet_relays(mode: str) -> None:
     requests: list[Any] = [
         get_composable_node_load_request(node, context) for node in nodes
     ]
+    assert_precision_cameras(requests)
     preview: Any = next(r for r in requests if r.node_name == "vision_preview")
     assert preview.plugin_name == "oasis_perception::ImagePreviewPublisher"
     assert preview.node_namespace == "/oasis"
@@ -380,12 +396,10 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
     scaler: Any
     rectifier: Any
     detector: Any
-    scaler, rectifier, detector, tracker, station, preview, landmarks, camera, desk = [
+    scaler, rectifier, detector, tracker, station, preview, landmarks, camera = [
         get_composable_node_load_request(node, LaunchContext()) for node in nodes
     ]
     params: dict[str, str] = {p.name: p.value.string_value for p in scaler.parameters}
-    assert desk.node_namespace == "/oasis/desk"
-    assert desk.parameters[0].value.string_value == "desk"
     assert landmarks.plugin_name == "oasis_visualization::LandmarkMap"
     assert camera.node_namespace == "/oasis/station"
     assert camera.plugin_name == "oasis_visualization::WorldCamera"

@@ -14,9 +14,10 @@ vision. The AprilTag detector and GPU MediaPipe Heavy pipeline share
 `/oasis/desk/hd/image_raw`. A separate CPU process detects full-resolution
 tags so GPU contention cannot queue tag searches behind other vision work.
 The pose pipeline runs on demand. Kodi reads `/oasis/desk/hd/pose_image/h265`.
-MegaPegasus pairs `hd/apriltags` with matching `hd/camera_info` to estimate
-[optical motion](camera-localization.md) and joins the T0 pose to the
-original HD packets for train localization. Check for nonzero focal lengths
+Precision pairs `hd/apriltags` with matching `hd/camera_info` to solve the
+T0 camera pose and estimate [optical motion](camera-localization.md).
+MegaPegasus joins `/oasis/desk/pose` to the original HD packets by
+exposure stamp for train localization. Check for nonzero focal lengths
 if tags arrive without `/oasis/desk/forward_speed`. This topic measures
 camera motion along optical Z in m/s. Train velocity is the
 `velocity_mps` field of `/oasis/boxcar/track`.
@@ -125,7 +126,9 @@ show the AVFoundation camera. On Precision, check
 `ros2 node info /oasis/apriltag_detector_desk` for the raw HD image and
 camera info subscriptions. Check
 `ros2 component list /oasis/perception_container_vision` for
-`pose_landmarker_desk`, `pose_renderer_desk` and `train_renderer_desk`.
+`/oasis/desk/world_camera`, `pose_landmarker_desk`, `pose_renderer_desk`
+and `train_renderer_desk`. Verify a single `/oasis/desk/pose` publisher
+and match its stamps against the native detections and calibration.
 
 For camera-only diagnostics, `ros2 launch oasis_drivers_py drivers_launch.py`
 starts the same container with just the webcam. CPU and memory measurements

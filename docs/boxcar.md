@@ -111,7 +111,9 @@ on `/oasis/desk/hd/image_raw/h265`. Only the relay publishes that suffix.
 Precision's HD scaler uses NVDEC for HEVC, joins the native
 `desk/camera_info` by stamp and publishes the HD image and calibration
 for local processing. A separate CPU process detects the native tags.
-The 720p and SD branches share that decode.
+Precision matches these tags to HD calibration by exposure stamp and
+solves the Desk camera pose in T0. The 720p and SD branches share that
+decode.
 
 MegaPegasus uses a separate VAAPI input for Desk (source bit 16).
 A valid HD calibration and a T0 pose at the exact image stamp let Desk
