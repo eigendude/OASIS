@@ -246,7 +246,7 @@ def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
         max_height=1080,
         output_transports=("raw", "compressed"),
         transport_parameters={
-            # Use native NVDEC without CUVID's display queue, as on Falcon.
+            # Decode Desk HEVC with native NVDEC to avoid CUVID's display queue
             "desk.image_raw.h265.decoders.hevc": "hevc",
             "desk.image_raw.h265.output_encoding": "bgr8",
             "desk.image_raw.h265.decoder_av_options": (
