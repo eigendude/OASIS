@@ -30,6 +30,8 @@ def test_operator_position() -> None:
     reverse: feasibility.Movement = feasibility.Movement("reverse")
     r: Row = reverse.station(POSE, 59, 150)
     assert r["status"] == "blocked"
+    rear: float = r["rear_model_mm"]
+    assert r["axle_model_mm"] == [rear, rear + 48, rear + 124, rear + 148]
     assert r["observation_mm"] == pytest.approx(84.021454)
     assert r["available_mm"] == pytest.approx(32.717, abs=0.001)
     assert r["margin_mm"] == pytest.approx(-30.707, abs=0.002)
@@ -104,6 +106,8 @@ def test_circuit(direction: str) -> None:
             PROFILE["policy"], direction, s, t, NS
         )
         screen: Row = move.circuit(travel.start, 100)
+        assert all(0 <= a < JOINTS[-1] for a in screen["axle_model_mm"])
+        assert len(screen["axle_model_mm"]) == 4
         if 50 <= joint <= 56:
             assert screen["status"] == "blocked"
         assert screen["status"] in ("blocked", "uncommissioned")
@@ -160,3 +164,17 @@ def test_selection_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
             g.admit(e, s, t)
             break
     assert g.issued and g.selected < g.verified < g.issued
+
+
+def test_sweep_contains_couplers() -> None:
+    """Keep the complete Motor 01 model inside each signed sweep."""
+    from oasis_perception.train.model import boxcar
+
+    xs: list[float] = [float(x) for face, _ in boxcar() for x in face[:, 0]]
+    assert (min(xs), max(xs)) == pytest.approx((-34, 192))
+    for direction in ("forward", "reverse"):
+        move: feasibility.Movement = feasibility.Movement(direction)
+        lo, hi = move.footprint(15, 100, 5)
+        for rear in (15, 15 + move.sign * 100):
+            assert lo < rear + min(xs) - 5
+            assert hi > rear + max(xs) + 5
