@@ -144,6 +144,12 @@ fi
 
 # macOS flags
 if [[ "${OSTYPE}" == "darwin"* ]]; then
+  # Keep the OASIS compiler selection local to this build. Kodi also sources
+  # env_oasis.sh and uses its own toolchain.
+  if [[ -n "${OASIS_LLVM_FORMULA:-}" ]]; then
+    export CXX="$(brew --prefix "${OASIS_LLVM_FORMULA}")/bin/clang++"
+  fi
+
   # CMake 3.31 runs install_name_tool even when matching timestamps skip the
   # copy. Recopy files so each RPATH edit starts from the build artifact.
   export CMAKE_INSTALL_ALWAYS=ON

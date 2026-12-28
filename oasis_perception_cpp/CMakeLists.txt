@@ -82,7 +82,7 @@ find_package(std_msgs REQUIRED)
 
 if(ORB_SLAM_OASIS_FOUND)
   find_package(DBoW2 REQUIRED)
-  find_package(Eigen3 REQUIRED)
+  find_package(Eigen3 CONFIG REQUIRED)
   find_package(g2o REQUIRED)
   find_package(OpenGL REQUIRED)
   find_package(Pangolin REQUIRED)

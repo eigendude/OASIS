@@ -51,5 +51,4 @@ fi
 # Visualization needs std::bit_cast and ranges algorithms missing in Xcode 14
 if [[ "${xcode_major:-}" == 14 && -z "${CXX:-}" ]]; then
   OASIS_LLVM_FORMULA=llvm@21
-  export CXX="$(brew --prefix "${OASIS_LLVM_FORMULA}")/bin/clang++"
 fi
