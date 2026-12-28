@@ -153,6 +153,18 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   // Stop using a winding after one second blind.
   const bool live = r.state && e.ns - r.state->observedNs <= 1000000000;
   const bool panel = e.source == 2 || e.source == 4 || e.source == 16;
+  // With no anchor, discarding the strongest occluded stripe can promote
+  // a weaker projection on the far bend. At exactly eight of twelve probes
+  // the hidden extent remains ambiguous when another route also fits.
+  if (!live && panel && e.count == 2)
+  {
+    const auto& top = e.peaks[e.peaks[1].score > e.peaks[0].score ? 1 : 0];
+    if (top.support < FULL_PANEL || (top.support == FULL_PANEL && top.shared > 0.))
+    {
+      r.reason = "ambiguous";
+      return r;
+    }
+  }
   State x =
       live ? Motion().Step(*r.state, r.state->observedNs, e.ns).Advance(*r.state, e.ns) : State{};
   r.reason = "geometry";

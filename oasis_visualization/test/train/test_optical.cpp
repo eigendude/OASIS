@@ -568,7 +568,10 @@ TEST(Optical, OccludedStripeKeepsItsAppearanceButCannotLocateTheAxleAlone)
     SCOPED_TRACE(width);
     EXPECT_EQ(p.score, clear.peaks[0].score);
     EXPECT_EQ(p.s, clear.peaks[0].s);
-    EXPECT_LT(p.support, FULL_PANEL);
+    // On the flat bridge the wider gap can cover exactly eight probes.
+    // It still hides both ends and admits a remote competing peak.
+    EXPECT_LE(p.support, FULL_PANEL);
+    EXPECT_GT(p.shared, 0.);
     EXPECT_NEAR(p.shared, .160 * (1. - p.support) / std::sqrt(12.), 1e-12);
     OpticalHistory h(length, {}, {}, true, true);
     ASSERT_TRUE(h.Insert(covered));

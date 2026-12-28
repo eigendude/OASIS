@@ -72,6 +72,8 @@ private:
     // Zero between ties. Adjacent pieces can have different grades.
     cv::Vec3d back, front;
     Feature feature;
+    // Vertical support depth below a joint tie, metres above the table
+    double support{0};
   };
   std::vector<Section> m_sections;
 };
