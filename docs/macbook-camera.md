@@ -48,15 +48,16 @@ preview in `/oasis/perception_container_satellite`.
 
 Precision's `satellite_packet_relay` forwards `/oasis/satellite/image_raw/h265`
 unchanged to `/oasis/satellite/hd/image_raw/h265`. The HD scaler decodes
-that stream once with NVDEC. MediaPipe Heavy and the pose renderer share
-the decoded image. Satellite supplies body landmarks without a train
-registration or a world pose.
+that stream once with NVDEC. MediaPipe Heavy and the AprilTag detector
+share that image on Precision. The annotator draws body landmarks and tag
+corners without estimating a world pose from the uncalibrated camera.
 
 On the MacBook Demo HUD, Down selects the original HD packets from the
-relay and Right selects `/oasis/satellite/hd/pose_image/h265`. Up shows
-the Hallway HUD and Falcon above Desk and Satellite. Left returns to video.
-Spaceship reads Precision's `/oasis/preview/satellite/hd/pose_image/h265`
-at 200×128 and 5 fps.
+relay. Right and Satellite's fullscreen Kodi view both select
+`/oasis/satellite/hd/annotated/h265`. Up shows the Hallway HUD and Falcon
+above Desk and Satellite. The Desk tile uses `/oasis/desk/hd/train_image/h265`
+for both AprilTags and body landmarks. Left returns to video. Spaceship
+reads `/oasis/preview/satellite/hd/annotated/h265` at 200×128 and 5 fps.
 
 ## Desk image quality
 
