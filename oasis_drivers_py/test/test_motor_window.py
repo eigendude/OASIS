@@ -131,3 +131,52 @@ def test_bridge_motor_command_and_shutdown() -> None:
     writes.assert_called_with(5, 0.0)
     writes.return_value.result.assert_called_once_with(timeout=0.1)
     node._bridge.deinitialize.assert_called_once()
+
+
+def test_direction_barrier() -> None:
+    window: MotorWindow = MotorWindow()
+    window.restored(100)
+    window.admit(0, WRITER, 101, 102, 1)
+    assert window.select(104, 110)
+    # Neither a queued positive nor a newer one may use the earlier zero
+    for stamp in (103, 109, 112):
+        assert window.admit(0.1, WRITER, stamp, 113, 2) is None
+    window.admit(0, WRITER, 114, 115, 3)
+    assert window.admit(0.1, WRITER, 116, 117, 4)
+    assert not window.select(115, 118)
+    assert window.admit(0.1, WRITER, 119, 120, 5) is None
+    window.restored(200)
+    assert not window.select(199, 201)
+    assert not window.select(203, 100000203)
+    assert not window.select(200000000, 100000204)
+
+
+def test_d4_zero_and_rearm() -> None:
+    from oasis_drivers.nodes.telemetrix_bridge_node import TelemetrixBridgeNode
+
+    node: Any = Mock()
+    node._initialized = True
+    node._reset_pwm_pin = 5
+    node._motor_window = MotorWindow()
+    node._motor_window.restored(10)
+    info: Any = {
+        "publisher_gid": {
+            "implementation_identifier": "rmw_fastrtps_cpp",
+            "data": WRITER,
+        },
+        "source_timestamp": 12,
+    }
+    with patch("time.time_ns", return_value=14):
+        for reverse in (True, False):
+            TelemetrixBridgeNode._execute_digital_write_cmd(
+                node, Mock(digital_pin=4, digital_value=reverse), info
+            )
+    assert [v[0] for v in node._bridge.mock_calls] == [
+        "revoke_motor",
+        "pwm_write",
+        "digital_write",
+        "revoke_motor",
+        "pwm_write",
+    ]
+    node._bridge.pwm_write.assert_called_with(5, 0.0)
+    node._bridge.digital_write.assert_called_once_with(4, True)
