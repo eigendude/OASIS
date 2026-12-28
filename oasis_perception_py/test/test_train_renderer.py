@@ -45,17 +45,19 @@ def test_route_closes_and_preserves_supports_and_table_steps() -> None:
     assert len(rail.along) == 79
     np.testing.assert_allclose(rail.joints[0], rail.joints[-1])
     np.testing.assert_allclose(
-        rail.contacts(rail.along), rail.joints + [0, 0, 9.6], atol=1e-8
+        rail.contacts(rail.along),
+        rail.running_surface + rail.contact_residual,
+        atol=1e-8,
     )
     np.testing.assert_allclose(rail.joints[1], [128, 180, 9.6])
-    np.testing.assert_allclose(rail.joints[:5, 2], [3.2, 9.6, 9.6, 3.2, 0.0])
+    np.testing.assert_allclose(rail.joints[:6, 2], [9.6] * 5 + [3.2])
     np.testing.assert_allclose(rail.joints[52:56, 2], 3.2)
     np.testing.assert_allclose(rail.joints[56:68, 2], 0.0)
-    np.testing.assert_allclose(rail.joints[68:78, 2], 3.2)
+    np.testing.assert_allclose(rail.joints[68:77, 2], 3.2)
     np.testing.assert_allclose(rail.pose(0), rail.pose(rail.length))
     np.testing.assert_allclose(rail.pose(128)[:3, 3], [128, 180, 19.2])
     np.testing.assert_array_equal(rail.tabletop(0), np.eye(4))
-    assert rail.pose(256)[2, 0] < rail.pose(128)[2, 0]
+    assert rail.pose(384)[2, 0] < rail.pose(256)[2, 0] == rail.pose(128)[2, 0]
     assert np.all(np.linalg.eigvalsh(rail.covariance) > 0)
     np.testing.assert_allclose(rail.covariance[0], rail.covariance[-1])
     r: np.ndarray = rail.poses(rail.along)[:, :3, :3]
@@ -415,7 +417,11 @@ def test_station_clipped_side_at_either_edge() -> None:
         assert found is not None
         assert 0 <= found.s < rail.length
         assert abs(rail.delta(found.s, rail.along[1] + travel)) <= 2
-        assert found.sigma > 0.7
+        # A level body at +44 now fits the complete central template
+        if travel == 44:
+            assert found.sigma == 0.7
+        else:
+            assert found.sigma > 0.7
     full: Fix | None = station.locate(station_frame(survey, rail, 0, survey.side))
     assert full is not None and full.sigma == 0.7
     assert abs(full.s - rail.along[1]) <= 1

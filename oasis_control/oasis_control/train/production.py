@@ -10,11 +10,12 @@ from pathlib import Path
 
 from oasis_control.measurement.support import Row
 from oasis_control.train import regulation
+from oasis_control.train import station_grade
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.registry import resolve
 
 
-ASSEMBLY: str = "8ae77bb053e682428bddbbca458f4f74df3e035dcf5fb92b55311691966a9b62"
+ASSEMBLY: str = "77efe8e3cca85e880d0a882f6b1d6e68626d8a450aa211457eb90fbfddab689c"
 TIMING_REVISION: str = (
     "b84d6b6434bfd9891e1b7d84530379f114d63a28d14d4d5130c1132fe7abbbfd"
 )
@@ -33,6 +34,7 @@ def validate(doc: Row) -> dict[str, Row]:
         and parts["electrical/station"]["data"]["equipment_sha256"]
         == PROFILE["equipment_sha256"]
         and parts["sensors/current"]["data"]["calibration"] == PROFILE["calibration"]
+        and parts["tracks/current"]["data"]["controller_sha256"] == station_grade.DIGEST
         and parts["tracks/current"]["data"]["track_sha256"] == regulation.GEOMETRY
         and parts["timing/current"]["data"]["revision"]
         == p["timing_revision"]

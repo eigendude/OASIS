@@ -1330,7 +1330,8 @@ def test_delayed_publication() -> None:
 @pytest.mark.parametrize(
     "x,duration,ok",
     [
-        (20.978545976, 150, False),
+        (20.978545976, 150, True),
+        (55, 150, False),
         (-16, 150, True),
         (-16, 80, False),
         (None, 150, False),

@@ -84,8 +84,9 @@ def test_t0_loads() -> None:
     )
     r: Road = axle_load(t.along, t.turn, t.contacts, spacing_mm=0.5)
     assert r.length_m == pytest.approx(9.909238596594932)
-    assert r.at(0.001).slope == pytest.approx(0.5 * 6.4 / math.hypot(128, 6.4))
-    assert r.at(0.131).slope == pytest.approx(-r.at(0.001).slope)
+    assert r.at(0.001).slope == pytest.approx(0.0)
+    assert r.at(0.131).slope == pytest.approx(0.0)
+    assert r.at(0.380).slope < 0
     assert r.at(0.01).curvature == 0
     assert r.at(3.75).curvature == pytest.approx(0.5 / 0.32)
     assert r.at(3.95).curvature == pytest.approx(1 / 0.32)

@@ -12,10 +12,13 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+
+from oasis_control.train import station_grade as rail
 
 
 @dataclass(frozen=True)
@@ -33,11 +36,22 @@ class Road:
 
     length_m: float
     sections: tuple[Section, ...]
+    # Exact starts in m for piecewise loads. Empty for legacy uniform tables
+    knots: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate track length, sampled loads and section geometry."""
         if not (
             self.sections
+            and (
+                not self.knots
+                or (
+                    len(self.knots) == len(self.sections)
+                    and self.knots[0] == 0
+                    and self.knots[-1] < self.length_m
+                    and all(a < b for a, b in zip(self.knots, self.knots[1:]))
+                )
+            )
             and np.isfinite(self.length_m)
             and self.length_m > 0
             and all(
@@ -51,10 +65,43 @@ class Road:
 
     def at(self, rear_m: float) -> Section:
         """Piecewise constant quadrature cells with periodic winding."""
+        if self.knots:
+            u: float = rear_m % self.length_m
+            return self.sections[
+                (
+                    0
+                    if u >= self.length_m - 1e-12
+                    else bisect_right(self.knots, u + 1e-12) - 1
+                )
+            ]
         count: int = len(self.sections)
         return self.sections[
             int((rear_m % self.length_m) * count / self.length_m) % count
         ]
+
+
+def four_contact(shares: tuple[float, ...] = rail.EQUAL) -> Road:
+    """Exact piecewise Motor 01 gravity and bend table, including J0.
+
+    Nominal wheel offsets follow the side view. Neither load distribution
+    nor a seam force was measured. No tracking chord enters the force law.
+    """
+    rail.geometry(0.0, shares)
+    length: float = rail.S[-1]
+    knots: tuple[float, ...] = tuple(
+        sorted({(s - o) % length for s in rail.S[:-1] for o in rail.CONTACTS})
+    )
+    rows: list[Section] = []
+    for s in knots:
+        slope: float = 0.0
+        bend: float = 0.0
+        for o, w in zip(rail.CONTACTS, shares):
+            i: int = rail.piece(s + o)
+            g: float = rail.grade(i)
+            slope += w * g / np.hypot(1.0, g)
+            bend += w * abs(rail.TURN[i]) / (rail.S[i + 1] - rail.S[i])
+        rows.append(Section(float(slope), bend, 0.0))
+    return Road(length, tuple(rows), knots)
 
 
 def axle_load(

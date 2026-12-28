@@ -143,7 +143,7 @@ TEST(TrainScene, RouteAndPose)
   EXPECT_NEAR(scene.Length(), 9.909239, .000001);
   EXPECT_LT(cv::norm(scene.Contact(.128) - cv::Vec3d(.128, .180, .0192)), 1e-8);
   EXPECT_LT(cv::norm(scene.Contact(-.03) - scene.Contact(scene.Length() - .03)), 1e-8);
-  EXPECT_NEAR(scene.Contact(0)[2], .0128, 1e-6);
+  EXPECT_NEAR(scene.Contact(0)[2], .0192, 1e-6);
   auto out = StaticScene(scene);
   SetCar(out, scene, Observation(10, .128));
   EXPECT_EQ(out.header.frame_id, "T0");
@@ -168,7 +168,7 @@ TEST(TrainScene, SurveyClosesAndCarriesWorldUncertainty)
   EXPECT_NEAR(survey.joints[1].center.z, BRICK_HEIGHT, 1e-12);
   EXPECT_NEAR(survey.joints[2].center.x, .256, 1e-8);
   EXPECT_NEAR(survey.joints[2].center.y, .180, 1e-8);
-  EXPECT_NEAR(survey.joints[4].center.z, 0., 1e-8);
+  EXPECT_NEAR(survey.joints[4].center.z, BRICK_HEIGHT, 1e-8);
   EXPECT_EQ(survey.joints[1].center, survey.j1.pose.position);
   EXPECT_EQ(survey.joints.front().center, survey.joints.back().center);
   EXPECT_NEAR(survey.joints.back().distance_m, scene.Length(), 1e-8);
@@ -194,9 +194,9 @@ TEST(TrainScene, WallDatumAndPhysicalJointsHaveDistinctPoses)
   EXPECT_EQ(scene.Tabletop(78).matrix, scene.Tabletop(0).matrix);
   EXPECT_EQ(scene.Joint(78).matrix, scene.Joint(0).matrix);
   EXPECT_NEAR(scene.Projection(0).translation()[1], .180, 1e-12);
-  EXPECT_NEAR(scene.Joint(0).rotation()(2, 0), .05 / std::hypot(1., .05), 1e-12);
+  EXPECT_NEAR(scene.Joint(0).rotation()(2, 0), 0., 1e-12);
   EXPECT_NEAR(scene.Joint(1).rotation()(2, 0), 0., 1e-12);
-  EXPECT_LT(scene.Joint(2).rotation()(2, 0), 0.);
+  EXPECT_LT(scene.Joint(4).rotation()(2, 0), 0.);
   EXPECT_THROW(scene.Joint(-1), std::out_of_range);
   EXPECT_THROW(scene.Tabletop(79), std::out_of_range);
   for (int i = 0; i < scene.JointCount(); ++i)
@@ -226,8 +226,9 @@ TEST(TrainScene, MountRailAndVehicleUseDistinctOrientations)
 {
   const Scene scene(SurveyPath());
   const auto survey = RailSurvey(scene);
-  const std::array<double, 6> heights{PLATE_HEIGHT, BRICK_HEIGHT, BRICK_HEIGHT, PLATE_HEIGHT, 0, 0};
-  const std::array<double, 6> grades{.05, 0, -.05, -.025, 0, 0};
+  const std::array<double, 6> heights{BRICK_HEIGHT, BRICK_HEIGHT, BRICK_HEIGHT,
+                                      BRICK_HEIGHT, BRICK_HEIGHT, PLATE_HEIGHT};
+  const std::array<double, 6> grades{0, 0, 0, 0, -.05, -.025};
   for (int i = 0; i < scene.JointCount(); ++i)
   {
     const auto& entry = survey.joints[i];
@@ -244,9 +245,12 @@ TEST(TrainScene, MountRailAndVehicleUseDistinctOrientations)
     for (const auto& frame : {joint, scene.Incoming(i)})
       EXPECT_NEAR(offset.dot(frame.rotation() * cv::Vec3d(0, 0, 1)), RUNNING_HEIGHT, 1e-12);
     const auto contact = scene.Contact(entry.distance_m);
-    EXPECT_NEAR(entry.running_center.z, entry.center.z + RUNNING_HEIGHT, 1e-12);
+
     EXPECT_NEAR(entry.running_center.z, contact[2], 1e-12);
-    EXPECT_LT(cv::norm(contact - joint.translation() - cv::Vec3d(0, 0, RUNNING_HEIGHT)), 1e-12);
+    if (i <= 6 || i >= 76)
+      EXPECT_LT(cv::norm(contact - scene.RunningSurface(i)), 1e-12);
+    else
+      EXPECT_LT(cv::norm(contact - joint.translation() - cv::Vec3d(0, 0, RUNNING_HEIGHT)), 1e-12);
     EXPECT_LT(cv::norm(scene.Pose(entry.distance_m).translation() - contact), 1e-12);
   }
   EXPECT_NEAR(scene.Incoming(0).rotation()(2, 0), 0., 1e-12);
@@ -254,7 +258,7 @@ TEST(TrainScene, MountRailAndVehicleUseDistinctOrientations)
   EXPECT_NEAR(scene.Joint(30).rotation()(1, 0), 0., 1e-12);
   EXPECT_LT(scene.PlanDerivative(0)[1], -.05);
   EXPECT_GT(scene.PlanDerivative(1)[1], .01);
-  EXPECT_LT(scene.Pose(.128).rotation()(2, 0), 0.);
+  EXPECT_NEAR(scene.Pose(.128).rotation()(2, 0), 0., 1e-12);
   // Returning to the old point cancels both transports, including XYZ-angle terms.
   const auto mount = OASIS::LOCALIZATION::Cov(survey.j1.covariance.data());
   const auto old = OASIS::LOCALIZATION::Transport(mount, cv::Vec3d(0, 0, RUNNING_HEIGHT));

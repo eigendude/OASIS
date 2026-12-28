@@ -15,6 +15,7 @@ from oasis_control.train import jog
 from oasis_control.train import regulation
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.experiment import LEASE
+from oasis_control.train.station_grade import grade
 from oasis_control.train.track import JOINTS
 from oasis_control.train.track import PIECES
 
@@ -27,15 +28,6 @@ HALF: float = TARGET - POLICY["park_mm"][0] / 1000
 LENGTH: float = regulation.CIRCUIT
 DIRECTIONS: tuple[str, str] = ("forward", "reverse")
 NS: int = 10**9
-# Surveyed changes in running surface, metres. All other pieces are level
-RISE: dict[int, float] = {
-    0: 0.0064,
-    2: -0.0064,
-    3: -0.0032,
-    51: 0.0032,
-    55: -0.0032,
-    67: 0.0032,
-}
 
 
 def axle(stripe_m: float) -> float:
@@ -50,10 +42,6 @@ DEST: float = axle(TARGET)
 
 def joint(s: float) -> int:
     return min(len(PIECES) - 1, bisect_right(JOINTS, (s % LENGTH) * 1000) - 1)
-
-
-def grade(j: int) -> float:
-    return RISE.get(j, 0.0) * 1000 / (JOINTS[j + 1] - JOINTS[j])
 
 
 def range_of_pieces(lo: float, hi: float) -> tuple[int, ...]:

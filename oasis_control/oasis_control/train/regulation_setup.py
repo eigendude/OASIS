@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Initialize the shared controller outside the resident lease."""
 
+from hashlib import sha256
 from pathlib import Path
 
-from oasis_perception.train.track import Track
-
 from oasis_control.measurement.support import Row
+from oasis_control.train import station_grade
 from oasis_control.train.longitudinal import Plant
 from oasis_control.train.production import installed
 from oasis_control.train.rail_load import Road
-from oasis_control.train.rail_load import axle_load
+from oasis_control.train.rail_load import four_contact
 from oasis_control.train.regulation import KNOTS
 from oasis_control.train.regulation import MAXIMUM
 from oasis_control.train.regulation import MINIMUM
@@ -23,12 +23,10 @@ from oasis_control.train.velocity.model import Profile
 
 def build(path: Path, mode: str) -> tuple[Adapter, Profile]:
     """Create a private controller. No runtime profile reads or fitting."""
-    t: Track = Track(path)
     parts: dict[str, Row] = installed()
-    chord: float = parts["vehicles/yellow-boxcar"]["data"]["chord_m"]
-    road: Road = axle_load(
-        t.along, t.turn, t.contacts, spacing_mm=0.5, chord_mm=chord * 1000
-    )
+    if sha256(path.read_bytes()).hexdigest() != station_grade.SURVEY:
+        raise ValueError("Changed T0 survey")
+    road: Road = four_contact(tuple(parts["tracks/current"]["data"]["shares"]))
     profile: Profile = Profile.parse(parts["effective/yellow-m01"]["data"]["profile"])
     plant: Plant = profile.plant(road, 0.01)
     # 2J.6 pilot. 400 ms nominal change interval including confirmation,

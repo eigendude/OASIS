@@ -14,6 +14,7 @@ from statistics import median
 from typing import TYPE_CHECKING
 
 from oasis_control.measurement.support import Row
+from oasis_control.train.station_grade import SURVEY
 from oasis_control.train.track import JOINTS
 from oasis_control.train.track import LENGTH
 
@@ -27,7 +28,7 @@ MODEL: str = "12501ec50ef1baf854475dc8674f542b2bea338ca44adcda28bb76d1c09a27bc"
 CONTROLLER: str = "motor01-t0-force/2"
 ADAPTER: str = "69b1cf26dc4fee88b728c4f9998862f1708f948c"
 TIMING: str = "4e92927ccd15df4cc1671fc356ff6afd9fdd03a8c797e558b34a977a4f3f89de"
-GEOMETRY: str = "bb1c92f5d2411e35483aaaef3dfbe7ede386767ee49f06edb1416b1c3c04a326"
+GEOMETRY: str = SURVEY
 CIRCUIT: float = LENGTH / 1000
 MINIMUM: int = 63
 MAXIMUM: int = 102
