@@ -704,7 +704,12 @@ appear separately. For fixed drives the existing half-second
 polls show phase changes, departure proof or blocker, confirmed PWM,
 measured volts, ramp progress and fresh optical chainage. The target
 line distinguishes requested voltage from the expected voltage at the
-selected count. These displays grant no control authority.
+selected count. If a matched position exceeds the 45 mm uncertainty
+limit at rest, the monitor reports that condition even between color
+exposures. During withdrawal and idle it shows the current firmware
+count separately from the terminal zero verification. The last positive
+timer count remains in the ticket. These displays grant no control
+authority.
 
 The owner checks for queued results again before sealing each resident
 decision batch. It appends them in order to the measurements and journal.

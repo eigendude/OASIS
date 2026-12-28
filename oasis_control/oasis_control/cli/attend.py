@@ -187,13 +187,6 @@ def fixed_status(live: dict[str, Any], preview: dict[str, Any]) -> list[str]:
             if measured
             else "Station forward travel verified"
         )
-    optical: dict[str, Any] = live.get("optical") or {}
-    if "joint" in optical:
-        parts.append(
-            f"J{optical['joint']} · {optical['position_m']:.3f} m · {optical['state']} {optical['age_ns'] / 1e6:.0f} ms"
-        )
-    elif not optical.get("fault") or optical["fault"] != live.get("waiting"):
-        parts.append(optical.get("fault", "Optical position unavailable"))
     return parts
 
 
@@ -209,11 +202,28 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
         f"{count} lap{'s' if count != 1 else ''}",
     ]
     fixed: bool = bool(preview and "departure_s" in preview)
-    if preview and fixed:
+    # observed_pwm is the last positive sample. It and confirmed_ns
+    # can describe the previous leg after Station has released power.
+    stopped: bool = live.get("phase") in ("withdrawal", "idle")
+    if stopped:
+        timer: int | None = live.get("programmed")
+        parts[:2] = [
+            live["phase"],
+            f"timer PWM {timer}" if timer is not None else "timer unavailable",
+        ]
+    elif preview and fixed:
         parts = [*fixed_status(live, preview), *parts[2:]]
+    if fixed:
+        optical: dict[str, Any] = live.get("optical") or {}
+        if "joint" in optical:
+            parts.append(
+                f"J{optical['joint']} · {optical['position_m']:.3f} m · {optical['state']} {optical['age_ns'] / 1e6:.0f} ms"
+            )
+        elif not optical.get("fault") or optical["fault"] != live.get("waiting"):
+            parts.append(optical.get("fault", "Optical position unavailable"))
     advice: dict[str, Any] = live.get("regulation") or {}
-    if advice:
-        optical: dict[str, Any] = advice["optical"]
+    if advice and not stopped:
+        optical = advice["optical"]
         parts = [f"target {advice['target']:.3f} m/s", *parts, advice["state"]]
         if "error" in advice:
             j: int = advice["joint"]
@@ -239,7 +249,7 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
         if any(optical.get("losses", [])):
             parts.append(f"status/track loss {optical['losses']}")
     travel: dict[str, Any] = live.get("travel") or {}
-    if travel and not fixed:
+    if travel and not fixed and not stopped:
         parts.extend(
             [
                 f"J{travel['joint']} {travel['rear_m']:.3f} m",
@@ -254,8 +264,12 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
         if live.get("gate"):
             parts.append(str(live["gate"]["action"]))
     feed: dict[str, Any] = live.get("feed") or {}
-    if live.get("observed_pwm") is not None:
-        parts.append(f"timer PWM {live['observed_pwm']}")
+    if (
+        not stopped
+        and live.get("observed_pwm") is not None
+        and (not fixed or live["observed_pwm"] != live.get("programmed"))
+    ):
+        parts.append(f"last positive timer PWM {live['observed_pwm']}")
     if all(
         isinstance(feed.get(k), (int, float))
         for k in ("station", "far", "station_w", "far_w")
@@ -270,7 +284,7 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
         parts.append(f"last lap {intervals[-1]['duration_ns'] / 1e9:.3f} s")
         if live.get("speed_m_s") is not None:
             parts.append(f"{live['speed_m_s']:.3f} m/s lap average")
-    elif live.get("motion") and not fixed:
+    elif live.get("motion") and not fixed and not stopped:
         parts.append("movement confirmed")
     if live.get("camera_live") is False:
         parts.append("camera unavailable")
