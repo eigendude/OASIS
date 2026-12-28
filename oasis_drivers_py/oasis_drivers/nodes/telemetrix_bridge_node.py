@@ -637,10 +637,23 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         )
         super().destroy_node()
 
-    def _on_digital_write_cmd(self, msg: DigitalWriteCommandMsg) -> None:
-        self._submit_topic_command(lambda: self._execute_digital_write_cmd(msg))
+    def _on_digital_write_cmd(
+        self, msg: DigitalWriteCommandMsg, info: rclpy.subscription.MessageInfo
+    ) -> None:
+        if self._reset_pwm_pin == 5 and msg.digital_pin == 4:
+            self._command_gate.submit(
+                lambda: self._execute_digital_write_cmd(msg, info),
+                wait=False,
+                defer=False,
+            )
+        else:
+            self._submit_topic_command(lambda: self._execute_digital_write_cmd(msg))
 
-    def _execute_digital_write_cmd(self, msg: DigitalWriteCommandMsg) -> None:
+    def _execute_digital_write_cmd(
+        self,
+        msg: DigitalWriteCommandMsg,
+        info: Optional[rclpy.subscription.MessageInfo] = None,
+    ) -> None:
         digital_pin: int = msg.digital_pin
         if digital_pin == self._reset_pwm_pin:
             return
@@ -648,6 +661,19 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
         if self._reset_pwm_pin == 5 and digital_pin == 4:
             self._bridge.revoke_motor()
+            # Order a real zero on the sole serial stream before D4. A stale
+            # selector can withdraw, never select or rearm the other topic.
+            if not self._initialized:
+                return
+            self._bridge.pwm_write(5, 0.0)
+            if (
+                not self._motor_window.select(
+                    info.get("source_timestamp", 0) if info else 0, time.time_ns()
+                )
+                or not info
+                or not writer_id(info.get("publisher_gid"))
+            ):
+                return
         self._config_cache.record_digital_write(digital_pin, digital_value)
 
         if not self._initialized:
@@ -1064,7 +1090,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         )
 
         if self._reset_pwm_pin == 5 and digital_pin == 4:
-            self._bridge.revoke_motor()
+            # The service has no ordered source timestamp
+            return response
         self._config_cache.record_digital_write(digital_pin, digital_value)
 
         # Perform service

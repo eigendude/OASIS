@@ -56,6 +56,16 @@ class MotorWindow:
         self._stamp = wall
         self._writer = b""
 
+    def select(self, stamp: int, wall: int) -> bool:
+        """Order D4 against D5 and require a new zero after every selection."""
+        valid: bool = (
+            type(stamp) is int
+            and 0 < self._stamp < stamp <= wall
+            and wall - stamp < MAX_AGE_NS
+        )
+        self.restored(max(wall, self._stamp))
+        return valid
+
     def admit(
         self, duty: float, writer: bytes, stamp: int, wall: int, now: int
     ) -> int | None:
