@@ -55,6 +55,7 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   mediapipe_patches+=(
     "${MEDIAPIPE_CONFIG_DIR}/0003-Include-Abseil-cleanup-for-Metal.patch"
     "${MEDIAPIPE_CONFIG_DIR}/0004-Upload-macOS-images-directly-to-Metal.patch"
+    "${MEDIAPIPE_CONFIG_DIR}/0005-Support-older-macOS-SDKs-in-LiteRT.patch"
   )
 fi
 
@@ -127,6 +128,17 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     --macos_minimum_os="${MACOSX_DEPLOYMENT_TARGET}"
     --copt=-DMEDIAPIPE_GPU_BUFFER_USE_CV_PIXEL_BUFFER
   )
+  if [[ "$(xcodebuild -version)" == "Xcode 14."* ]]; then
+    # Abseil evaluates C++20 constraints before Protobuf's recursive
+    # UntypedMessage type is complete with this compiler
+    bazel_args+=(
+      '--per_file_copt=src/google/protobuf/json/.*\.cc$@-std=c++17'
+      '--host_per_file_copt=src/google/protobuf/json/.*\.cc$@-std=c++17'
+    )
+
+    # Apple Clang 14 does not recognize XNNPACK's -mavxvnniint8 flag
+    bazel_args+=(--define=xnn_enable_avxvnniint8=false)
+  fi
 else
   bazel_args+=(--override_repository="linux_opencv=${MEDIAPIPE_OPENCV_DIR}")
 fi

@@ -1,0 +1,107 @@
+Subject: [PATCH] Support older macOS SDKs in LiteRT
+
+Apple Clang 14 can enable C++20 with a libc++ that lacks std::bit_cast.
+Use the compiler builtin fallback and guard newer Metal APIs at build
+time as well as at runtime.
+
+diff --git a/WORKSPACE b/WORKSPACE
+--- a/WORKSPACE
++++ b/WORKSPACE
+@@ -875,5 +875,6 @@ http_archive(
+         "@//third_party:litert_rules_python_and_strict_deps.diff",
+         "@//third_party:litert_custom_ops.diff",
+         "@//third_party:litert_internal_fbs_fix.diff",
++        "@//third_party:litert_macos.diff",
+     ],
+     sha256 = "46fdf6dd79025a8b28e68f9c1610b1d08003e32b806aed55c0bb1b01db727757",
+@@ -950,4 +951,5 @@ http_archive(
+     patches = [
+         "@//third_party:litert_lm.diff",
++        "@//third_party:litert_lm_macos.diff",
+     ],
+     repo_mapping = {
+diff --git a/third_party/litert_macos.diff b/third_party/litert_macos.diff
+new file mode 100644
+--- /dev/null
++++ b/third_party/litert_macos.diff
+@@ -0,0 +1,40 @@
++diff --git a/tensor/internal/fp16.h b/tensor/internal/fp16.h
++--- a/tensor/internal/fp16.h
+++++ b/tensor/internal/fp16.h
++@@ -24,5 +24,7 @@
++ #if __cplusplus >= 202002L
++ #include <bit>
+++#endif
+++#if defined(__cpp_lib_bit_cast)
++ namespace litert::tensor {
++ using std::bit_cast;
++ }
++diff --git a/tflite/delegates/gpu/metal/common.mm b/tflite/delegates/gpu/metal/common.mm
++--- a/tflite/delegates/gpu/metal/common.mm
+++++ b/tflite/delegates/gpu/metal/common.mm
++@@ -128,7 +128,13 @@
++   // Runtime checks for the iOS version independently of minimum target iOS.
+++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
++   if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) {
++     [options setLanguageVersion:MTLLanguageVersion3_2];
++-  } else if (@available(macOS 14.0, iOS 17.0, tvOS 17.0, *)) {
+++  } else
+++#endif
+++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+++  if (@available(macOS 14.0, iOS 17.0, tvOS 17.0, *)) {
++     [options setLanguageVersion:MTLLanguageVersion3_1];
++-  } else if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
+++  } else
+++#endif
+++  if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
++     [options setLanguageVersion:MTLLanguageVersion3_0];
++@@ -180,5 +186,8 @@
+++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
++   if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) {
++     [options setMathMode:MTLMathModeFast];
++     [options setMathFloatingPointFunctions:MTLMathFloatingPointFunctionsFast];
++-  } else {
+++  } else
+++#endif
+++  {
++     [options setFastMathEnabled:YES];
+diff --git a/third_party/litert_lm_macos.diff b/third_party/litert_lm_macos.diff
+new file mode 100644
+--- /dev/null
++++ b/third_party/litert_lm_macos.diff
+@@ -0,0 +1,27 @@
++--- a/runtime/executor/executor_stats.cc
+++++ b/runtime/executor/executor_stats.cc
++@@ -61,3 +61,3 @@
++         std::visit(
++-            [&val](auto&& v) {
+++            [&val = val](auto&& v) {
++               using T = std::decay_t<decltype(v)>;
++@@ -159,3 +159,3 @@
++   for (const auto& [label, val] : stats.metrics) {
++-    std::visit([&](auto&& v) { os << "\n" << label << ": " << v; }, val);
+++    std::visit([&os, &label = label](auto&& v) { os << "\n" << label << ": " << v; }, val);
++   }
++--- a/runtime/conversation/model_data_processor/multimodal_processor_helper.cc
+++++ b/runtime/conversation/model_data_processor/multimodal_processor_helper.cc
++@@ -116,3 +116,3 @@
++   while (RE2::FindAndConsume(&prompt_view, re_delimiter, &part)) {
++-    absl::string_view text_part(start, prompt_view.data() - part.size());
+++    absl::string_view text_part(start, prompt_view.data() - start - part.size());
++     start = prompt_view.data();
++--- a/c/engine.cc
+++++ b/c/engine.cc
++@@ -1176,3 +1176,4 @@
++   }
++-  auto c_responses = std::make_unique<LiteRtLmResponses>(std::move(*responses));
+++  auto c_responses = std::make_unique<LiteRtLmResponses>(
+++      LiteRtLmResponses{std::move(*responses)});
++   if (c_responses->responses.GetTexts().empty()) {
+diff --git a/mediapipe/tasks/c/audio/audio_classifier/audio_classifier.cc b/mediapipe/tasks/c/audio/audio_classifier/audio_classifier.cc
+--- a/mediapipe/tasks/c/audio/audio_classifier/audio_classifier.cc
++++ b/mediapipe/tasks/c/audio/audio_classifier/audio_classifier.cc
+@@ -131,3 +131,3 @@
+   }
+-  *classifier_out = new MpAudioClassifierInternal(std::move(*classifier));
++  *classifier_out = new MpAudioClassifierInternal{std::move(*classifier)};
+   return absl::OkStatus();
