@@ -368,3 +368,27 @@ associations, late revisions and exact misses. Require direct evidence
 for rest and split histories at handling or calibration changes. Keep
 the Station five-frame fit and delayed estimates separate from their
 underlying measurements.
+
+## Joint offline statistics
+
+For scalar observations under a fixed association the Python
+[Gaussian replay](../oasis_control/oasis_control/measurement/gaussian.py)
+accepts a time-varying affine transition for every adjacent pair of
+knots. Supply one continuous identity and calibration epoch per call.
+The caller resolves replacement, retraction, receipt deadlines and
+shared effects. Split motion propagation at the actuator edges before
+constructing the transitions. Keep predictions at unobserved knots by
+passing a missing value. Supply independent simultaneous observations
+on adjacent knots with an identity step and zero process covariance.
+
+Use `filter_scalar` followed by `Transitions.smooth` on the same steps.
+For native-equivalent backward replay, supply the original filtered
+means and covariances directly as a `Posterior`. Both implementations
+store the later state in the rows of the adjacent cross covariance.
+`second` and `adjacent` add the outer products of the corresponding
+means. `expected_error` includes the conditional marginal and adjacent
+covariance terms under a candidate affine transition. It omits the
+process density and normalization, which depend on the specified model.
+For locally linear transitions the moments are approximate. Keep this
+retrospective estimate separate from issued predictions and withhold
+independent evaluation observations from the smoother.
