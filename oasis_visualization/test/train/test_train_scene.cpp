@@ -42,6 +42,61 @@ void DrawSurvey(Overlay& station,
 }
 } // namespace
 
+TEST(TrainScene, StationRollRequiresBothRailsInTheCurrentExposure)
+{
+  const Scene scene(SurveyPath());
+  const Rails rails(scene);
+  const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  // Moved Station camera above the extended bridge, optical from T0
+  const cv::Affine3d pose(cv::Matx33d(-.999977, .005299, .004182, -.001422, .440277, -.897861,
+                                      -.006599, -.897846, -.440260),
+                          {.240372, .058478, .442986});
+  cv::Mat image = cv::Mat::zeros(480, 640, CV_8UC3);
+  auto paint = [&](double side, double slope, double offset)
+  {
+    std::vector<cv::Point> points;
+    for (double s = 0; s < scene.Distance(4); s += .004)
+    {
+      auto p = lens.Project(pose * (scene.Contact(s) + cv::Vec3d(0, side, 0)));
+      p.y += offset + slope * (p.x - lens.k(0, 2));
+      points.emplace_back(p);
+    }
+    cv::polylines(image, points, false, cv::Scalar::all(90), 3);
+  };
+  const auto unchanged = [&]()
+  { EXPECT_EQ(rails.StationProjection(image, pose, lens).matrix, pose.matrix); };
+  for (const double slope : {-.018, .018})
+  {
+    image.setTo(0);
+    paint(.020, slope, -2);
+    unchanged();
+    paint(-.020, slope, -2);
+    // The moving car can hide much of the far rail
+    image(cv::Rect(0, 350, 300, 48)).setTo(0);
+    const auto aligned = rails.StationProjection(image, pose, lens);
+    for (const double s : {.1, .36})
+    {
+      const auto stripe = scene.Contact(s) + cv::Vec3d(0, .016, .0848);
+      const auto p = lens.Project(pose * stripe);
+      EXPECT_NEAR(lens.Project(aligned * stripe).y, p.y - 2 + slope * (p.x - lens.k(0, 2)), 1.);
+    }
+    image.setTo(0);
+    unchanged();
+  }
+  paint(.020, .015, -6);
+  paint(-.020, .015, 6);
+  unchanged();
+  image.setTo(0);
+  paint(.020, .018, -2);
+  paint(-.020, -.018, -2);
+  unchanged();
+  image.setTo(0);
+  paint(.020, .015, -2);
+  paint(-.020, .015, -2);
+  image.colRange(180, 640).setTo(0);
+  unchanged();
+}
+
 TEST(TrainScene, DeskProjectionNeedsFreshWidePrintsAndNeverRenewsItself)
 {
   // Recorded Desk solutions 15 frames apart. Both passed registration.

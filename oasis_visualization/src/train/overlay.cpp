@@ -356,8 +356,9 @@ void Overlay::DrawStation(cv::Mat& image,
   if (image.cols != 640 || image.rows != 480)
     return;
   const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
+  const auto track = m_rails.StationProjection(image, fromT0, lens);
   DrawStationBoard(image, fromT0 * boardInT0, lens, corners);
-  DrawTrack(image, fromT0, lens, reply, desks);
+  DrawTrack(image, fromT0, lens, reply, desks, &track);
   CONES::Plan(image, m_scene, m_cones);
 }
 
@@ -365,7 +366,8 @@ void Overlay::DrawTrack(cv::Mat& image,
                         const cv::Affine3d& fromT0,
                         const Lens& lens,
                         const Query::Response* reply,
-                        std::span<const cv::Affine3d> desks)
+                        std::span<const cv::Affine3d> desks,
+                        const cv::Affine3d* track)
 {
   const auto cameras =
       Cameras(reply, reply ? rclcpp::Time(reply->header.stamp).seconds() : 0., desks);
@@ -373,9 +375,10 @@ void Overlay::DrawTrack(cv::Mat& image,
   if (!cameras.Empty())
     paint.emplace(image.size());
   auto* capture = paint ? &*paint : nullptr;
-  m_rails.Draw(image, fromT0, lens, {}, capture);
+  const auto& projection = track ? *track : fromT0;
+  m_rails.Draw(image, projection, lens, {}, capture);
   if (reply && reply->boxcar_valid)
-    Mesh(image, fromT0 * Transform(reply->boxcar), lens, {}, capture);
+    Mesh(image, projection * Transform(reply->boxcar), lens, {}, capture);
   if (paint)
     m_raw.Draw(cameras, image, *paint, fromT0, lens);
   CONES::Draw(image, fromT0, lens, m_cones);

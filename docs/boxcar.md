@@ -599,6 +599,19 @@ updates on a checkerboard shift. If the mount pose is missing at the
 usual 67 ms draw time, the renderer waits up to 34 ms longer for that
 exposure's fit. The wait ends as soon as the fit arrives or the next
 frame is due. An unregistered exposure shows the camera image alone.
+
+For the Station inset only, measure residual tilt before painting the
+board. Sample the projected running surfaces from J0 to J4 in this
+exposure. Look for a bright ridge with two dark shoulders within 14
+pixels of each projection. Both rails must support compatible slopes
+and offsets, spanning at least half the image for the near rail and a
+quarter for the far rail. Use the mean of the two median slopes for
+optical roll and the mean vertical residual for translation at J2 depth.
+Rotate the rails and car together about J2. This visual correction
+expires with the exposure. Weak, clipped or conflicting evidence leaves
+the original projection in place. The board, other landmarks, published
+camera pose, tracker and control measurements remain unchanged.
+
 The nominal Station pose in the static scene describes the original survey.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station
 inset to toggle Kodi's `OasisStationMono` and view the original

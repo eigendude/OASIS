@@ -84,12 +84,13 @@ public:
                    const Query::Response* scene,
                    const std::vector<cv::Point2f>& corners,
                    std::span<const cv::Affine3d> desks = {});
-  // Project the rails and car with this exposure's optical-from-T0 transform
+  // Optional Station rail alignment applies only to rails and rolling stock
   void DrawTrack(cv::Mat& pixels,
                  const cv::Affine3d& fromT0,
                  const Lens& lens,
                  const Query::Response* scene,
-                 std::span<const cv::Affine3d> desks = {});
+                 std::span<const cv::Affine3d> desks = {},
+                 const cv::Affine3d* track = nullptr);
   // A Hallway producer can hand the destination pass to one ordered
   // consumer. Keep this overlay and borrowed pixel / person storage alive
   // through completion. The result describes that exposure's virtual eye.

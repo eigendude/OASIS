@@ -160,6 +160,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/tabletop.cpp
   src/train/overlay.cpp
   src/train/rails.cpp
+  src/train/station_rails.cpp
 )
 # Scalar splats store the column product before adding the row term.
 # Keep that rounding in AVX2 too, or a fused operation can move a pixel.
