@@ -112,6 +112,8 @@ def scans(t: int, count: int, reverse: bool) -> list[Row]:
     [
         "reverse",
         "reverse edge",
+        "dispatch delay",
+        "firmware expiry",
         "forward",
         "withdrawal trip",
         "zero drift",
@@ -149,6 +151,7 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
     monkeypatch.setattr(time, "time_ns", lambda: now)
     monkeypatch.setattr(time, "time", lambda: now / NS)
     monkeypatch.setattr(time, "monotonic", lambda: now / NS)
+    monkeypatch.setattr(time, "monotonic_ns", lambda: now)
     monkeypatch.setenv("OASIS_STATION_DIR", str(root))
     monkeypatch.setattr(StationInput, "supervisor", property(lambda s: "pad"))
     monkeypatch.setattr(StationManager, "single_writer", property(lambda s: True))
@@ -176,15 +179,25 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
     publish = m.set_motor_pwm
 
     def send(v: float, rev: bool, *, renew: bool = False) -> None:
+        nonlocal now
         if v:
             assert rev == reverse
             writes.append((now, v))
         publish(v, rev, renew=renew)
+        if v and fault == "dispatch delay":
+            now += 160 * MS
 
     monkeypatch.setattr(m, "set_motor_pwm", send)
     for i in range(130):
         now += 40 * MS
-        if not (fault == "expiry" and selected):
+        if fault == "firmware expiry" and issued and not owner.stopped:
+            now += 251 * MS
+        if not (
+            fault in ("expiry", "dispatch delay", "firmware expiry")
+            and issued
+            or fault == "expiry"
+            and selected
+        ):
             assert ch.advance(now / NS, now, now)
         pin: bool = reverse if selected and fault != "missing" else not reverse
         count: int = (
@@ -203,7 +216,7 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
                 pin = not reverse
             if fault == "timer":
                 count = 63
-            if fault == "delayed":
+            if fault in ("delayed", "firmware expiry"):
                 count = 0
         rows: list[Row] = scans(now, count, pin)
         if count and fault == "polarity":
@@ -329,6 +342,14 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
         assert result["motion"]["displacement_m"] == pytest.approx(
             -0.02 if reverse else 0.02, abs=0.004
         )
+        timing: Row = result["pulse_timing"]
+        assert timing["target_ns"] == 150 * MS and timing["offset_ns"] == 10 * MS
+        assert (
+            timing["first_signed_rail_ns"]
+            <= timing["last_signed_rail_ns"]
+            < timing["first_zero_ns"]
+        )
+        assert timing["applied_duration_ns"] is None
         assert len(writes) == 1 and 150 * MS <= result["stop_ns"] - issued < 190 * MS
     else:
         assert result["reason"] != "completed", result
@@ -373,3 +394,21 @@ def test_reverse_wrap_handoff() -> None:
     )
     assert crossing((0, -5), (0.1, 7)) is None
     assert crossing((0, -5), (0.1, 7), reverse=True)
+
+
+@pytest.mark.parametrize("shift", [-3600, -1, 1, 3600])
+def test_pulse_clock(monkeypatch: pytest.MonkeyPatch, shift: int) -> None:
+    wall: int = 10000 * NS
+    clock: int = 5 * NS
+    monkeypatch.setattr(time, "monotonic_ns", lambda: clock)
+    g: jog.Interlock = jog.Interlock({"pulse_ms": 150}, PROFILE["policy"], wall)
+    g.issued, g.issued_mono_ns = wall, clock
+    monkeypatch.setattr(time, "time_ns", lambda: wall + shift * NS)
+    clock += 80 * MS
+    g.dispatched(5.1)
+    clock += 70 * MS - 1
+    assert not g.due()
+    clock += 1
+    assert g.due()
+    clock += 260 * MS
+    assert g.due()

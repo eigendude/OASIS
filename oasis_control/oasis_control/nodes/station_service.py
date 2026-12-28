@@ -562,7 +562,7 @@ class StationService:
                     reply["configuration"] = {"unavailable": str(exc)}
             if e.resident and "drive_start" in e.result:
                 finish: float = (
-                    e.stopped / 1e9 - e.offset if e.stopped else time.monotonic()
+                    e.stopped_mono_ns / 1e9 if e.stopped else time.monotonic()
                 )
                 reply.update(elapsed_s=max(0.0, finish - e.result["drive_start"]))
             if e.resident and "route_deadline" in e.result:

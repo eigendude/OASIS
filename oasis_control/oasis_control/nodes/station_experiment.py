@@ -69,6 +69,7 @@ class Experiment:
         self.session: int = 0
         self.until: float = 0
         self.stopped: int = 0
+        self.stopped_mono_ns: int = 0
         self.reader: float = 0
         self.missed: int = 0
         self.result: Row = {}
@@ -253,7 +254,7 @@ class Experiment:
         self.generation += 1
         self.session = sid
         self.result = {"phase": "observe", "session": sid}
-        self.seq = self.stopped = self.withdrawn = 0
+        self.seq = self.stopped = self.stopped_mono_ns = self.withdrawn = 0
         self.overflow = False
         self.offset = time.time() - now
         self.until = now + msg.get("seconds", 0)
@@ -431,6 +432,7 @@ class Experiment:
         powered: bool = self.active is not None or self.station.leased
         self.active = None
         self.timing["withdraw_start"] = counters()
+        self.stopped_mono_ns = self.timing["withdraw_start"][0]
         original: BaseException | None = sys.exception()
         try:
             if protect and powered:
@@ -801,11 +803,7 @@ class Experiment:
                             self.result.update(
                                 polarity_ns=guard.polarity, powered_ns=guard.powered
                             )
-                    due: bool = bool(
-                        guard
-                        and guard.issued
-                        and time.time_ns() - guard.issued >= guard.pulse
-                    )
+                    due: bool = bool(guard and guard.due())
                     if self.result.get("drive") and cruise.expiring(self.result, now):
                         self.station.check_lease(now + DISPATCH)
                         self.end("cruise expired")
@@ -917,6 +915,8 @@ class Experiment:
                             self.active.previous = self.station.dispatch(
                                 value, deadline
                             )
+                            if guard and guard.pulse and p:
+                                guard.dispatched(deadline)
                             sent: int = time.time_ns()
                             if prior != self.active.index or p != self.evidence.target:
                                 self.evidence.request(p, sent)
@@ -997,6 +997,22 @@ class Experiment:
             if self.active and renewal and not self.transition and "motion" in msg:
                 self.result["motion"] = msg["motion"]
         if self.stopped:
+            if self.transition and self.transition.pulse and self.transition.issued:
+                if "withdraw_end" in self.timing:
+                    self.result["pulse_timing"] = self.transition.timing(
+                        self.evidence,
+                        self.stopped_mono_ns,
+                        self.timing["withdraw_end"][0],
+                    )
+                elif (
+                    self.evidence.first_zero_ns
+                    and "pulse_timing" in self.result
+                    and not self.evidence.target
+                ):
+                    self.result["pulse_timing"] = dict(
+                        self.result["pulse_timing"],
+                        first_zero_ns=self.evidence.first_zero_ns,
+                    )
             if (
                 self.resident
                 and self.station.estop

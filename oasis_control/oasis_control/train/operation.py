@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from collections import deque
 from math import isfinite
 from pathlib import Path
@@ -279,7 +280,7 @@ class Operation:
             if self.regulator:
                 self.event["decision_mono_ns"] = steady_ns
             if self.local:
-                self.local_step(state, now)
+                self.local_step(state, now, steady_ns or time.monotonic_ns())
             else:
                 self.update(state, now)
             if (
@@ -306,8 +307,9 @@ class Operation:
             return failure
         return {"index": self.command_index(), **self.event}
 
-    def local_step(self, s: Row, now: int) -> None:
-        self.start = self.start or now
+    def local_step(self, s: Row, now: int, steady: int) -> None:
+        self.start = self.start or steady
+        self.event["decision_mono_ns"] = steady
         if (
             s["phase"] != "run"
             or s["index"] != self.index
@@ -316,11 +318,11 @@ class Operation:
             or s["fault"]
             or s.get("return_requested")
             or s["drive"] != self.drive
-            or not self.last_time < now < self.start + 4 * NS
+            or not self.last_time < steady < self.start + 4 * NS
             or not live(s, now)
         ):
             raise ValueError("Lost local admission")
-        self.last_time = now
+        self.last_time = steady
         if not self.index and s.get("transition") == "ready":
             if not (
                 s["confirmed_ns"]

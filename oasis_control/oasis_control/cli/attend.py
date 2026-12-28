@@ -209,6 +209,11 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
             f"requested {live.get('direction')} · D4 {live.get('firmware_direction')}",
             *parts[1:3],
         ]
+    timing: dict[str, Any] = live.get("pulse_timing") or {}
+    if timing:
+        parts.append(
+            f"withdraw target {timing['target_ns'] / 1e6:g} ms, offset {timing['offset_ns'] / 1e6:+.1f} ms, electrical duration unknown"
+        )
     fixed: bool = bool(preview and "departure_s" in preview)
     # observed_pwm is the last positive sample. It and confirmed_ns
     # can describe the previous leg after Station has released power.
