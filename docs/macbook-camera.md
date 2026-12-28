@@ -40,7 +40,17 @@ On Ventura the driver discovers built-in wide-angle cameras and uses
 their native orientation. Satellite captures its FaceTime HD camera at
 1280×720 and 15 fps under `/oasis/satellite/image_raw`. The camera uses
 the calibration name `satellite` and frame `satellite_camera_optical_frame`.
-Leave it uncalibrated until measured on this device.
+The installer seeds an absent calibration only on the Satellite MacBookPro14,1.
+Keep the original orientation and capture mode.
+
+The provisional field fit on 2026-12-28 used 17 exposures of surveyed tags
+0, 1, 8 and 9. With square pixels, the principal point fixed at (639.5,
+359.5) px and zero distortion assumed, the focal length was 1164.37 px
+and the reprojection RMS was 1.49 px. On 182 later frames with pose
+refitted per exposure, RMS was 2.08 px and the largest residual was 3.05 px.
+These are observed residuals. The tags span a narrow band and repeated
+views share survey and lens errors. Pose covariance is conditional on the
+lens model. Use this fit for display only, pending independent calibration.
 
 Grant Terminal camera access in the logged-in session. The Satellite
 assignment leaves the microphone off. The driver hosts the optional raw
@@ -50,13 +60,15 @@ Precision's `satellite_packet_relay` forwards `/oasis/satellite/image_raw/h265`
 unchanged to `/oasis/satellite/hd/image_raw/h265`. The HD scaler decodes
 that stream once with NVDEC. MediaPipe Heavy and the AprilTag detector
 share that image on Precision. The annotator draws body landmarks and tag
-corners without estimating a world pose from the uncalibrated camera.
+corners. Satellite's own camera pose registers the surveyed rails and
+available train scene to the image. A missing pose must never fall back
+to Desk's camera history.
 
 On the MacBook Demo HUD, Down selects the original HD packets from the
 relay. Right and Satellite's fullscreen Kodi view both select
 `/oasis/satellite/hd/annotated/h265`. Up shows the Hallway HUD and Falcon
-above Desk and Satellite. The Desk tile uses `/oasis/desk/hd/train_image/h265`
-for both AprilTags and body landmarks. Left returns to video. Spaceship
+above Desk and Satellite. Desk and Falcon use their respective
+`hd/train_image/h265` streams, including mapped cones on Falcon. Left returns to video. Spaceship
 reads `/oasis/preview/satellite/hd/annotated/h265` at 200×128 and 5 fps.
 
 ## Desk image quality

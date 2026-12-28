@@ -103,12 +103,12 @@ def add_gpu_pose(
     model: str,
     hevc_options: str,
     *,
-    include_tags: bool = False,
+    scene: bool = False,
 ) -> None:
     """Share Precision's decoded frames with MediaPipe and its overlay."""
     namespace: str = f"/oasis/{camera}/{resolution}"
-    output: str = "annotated" if include_tags else "pose_image"
-    renderer: str = "ImageAnnotator" if include_tags else "DepthPoseRenderer"
+    output: str = "annotated" if scene else "pose_image"
+    renderer: str = "ImageAnnotator" if scene else "DepthPoseRenderer"
     nodes.extend(
         [
             ComposableNode(
@@ -127,6 +127,7 @@ def add_gpu_pose(
                 name=f"pose_renderer_{camera}",
                 parameters=[
                     {
+                        **({"scene_view": camera} if scene else {}),
                         "presentation_delay_ms": 100,
                         "max_pose_age_ms": 300,
                         f"{output}.enable_pub_plugins": [
@@ -436,10 +437,10 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     add_desk_camera(ld, nodes)
     add_gpu_pose(nodes, "desk", "hd", "heavy", hevc_options)
     add_train_renderer(nodes, "desk", hevc_options)
-    # Satellite has no measured intrinsics. Draw pixel corners and body pose.
+    # Use the original 720p grid for Satellite registration and rendering.
     add_mac_camera(ld, nodes, "satellite", "satellite/image_raw/h265", 1280, 720)
     add_registration_detector(ld, nodes, "satellite")
-    add_gpu_pose(nodes, "satellite", "hd", "heavy", hevc_options, include_tags=True)
+    add_gpu_pose(nodes, "satellite", "hd", "heavy", hevc_options, scene=True)
     if relay:
         if stream != "h264":
             raise ValueError("Falcon optical tracking requires the original H.264 feed")
@@ -473,6 +474,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     )
     nodes.append(world_camera("falcon"))
     nodes.append(world_camera("desk"))
+    nodes.append(world_camera("satellite"))
     PerceptionDescriptions.add_perception_components(ld, "vision", nodes)
     if not optical:
         # Legacy boxcar comparisons consume the same WorldCamera pose.

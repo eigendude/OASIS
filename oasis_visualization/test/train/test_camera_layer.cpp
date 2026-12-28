@@ -98,6 +98,25 @@ TEST(DeskCamera, ExposureHistoryKeepsRealCalibrationStampAndExpires)
   EXPECT_TRUE(history.At(120ms));
 }
 
+TEST(SatelliteCamera, RequiresNativeSatelliteGridAndFrame)
+{
+  sensor_msgs::msg::CameraInfo info;
+  info.header.frame_id = "satellite_camera_optical_frame";
+  info.width = 1280;
+  info.height = 720;
+  info.distortion_model = "plumb_bob";
+  info.d.resize(5);
+  info.k = {1164., 0., 639.5, 0., 1164., 359.5, 0., 0., 1.};
+  ASSERT_TRUE(ReadLaptopLens(info, true));
+  EXPECT_FALSE(ReadDeskLens(info));
+  info.header.frame_id = "desk_camera_optical_frame";
+  EXPECT_FALSE(ReadLaptopLens(info, true));
+  info.header.frame_id = "satellite_camera_optical_frame";
+  info.width = 1920;
+  info.height = 1080;
+  EXPECT_FALSE(ReadLaptopLens(info, true));
+}
+
 TEST(DeskCamera, RejectMismatchedNativeModes)
 {
   sensor_msgs::msg::CameraInfo info;

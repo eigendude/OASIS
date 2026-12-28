@@ -34,7 +34,11 @@ def assert_precision_cameras(requests: list[Any]) -> None:
     cameras: list[Any] = [
         r for r in requests if r.plugin_name == "oasis_visualization::WorldCamera"
     ]
-    assert sorted(r.node_namespace for r in cameras) == ["/oasis/desk", "/oasis/falcon"]
+    assert sorted(r.node_namespace for r in cameras) == [
+        "/oasis/desk",
+        "/oasis/falcon",
+        "/oasis/satellite",
+    ]
     for camera in cameras:
         assert camera.node_name == "world_camera"
         assert any(
@@ -94,7 +98,7 @@ def test_falcon_video_transport(stream: str, monkeypatch: pytest.MonkeyPatch) ->
                 == f"{codec}_cuvid"
             )
 
-    assert len(requests) == 34
+    assert len(requests) == 35
     assert_precision_cameras(requests)
     for camera, topic, decoded, transport, codec in (
         (
@@ -230,7 +234,10 @@ def assert_mac_camera(
     assert detector.plugin_name == "oasis_perception::PoseLandmarkerComponent"
     if camera == "satellite":
         assert renderer.plugin_name == "oasis_visualization::ImageAnnotator"
-        assert all(p.name != "scene_view" for p in renderer.parameters)
+        assert any(
+            p.name == "scene_view" and p.value.string_value == "satellite"
+            for p in renderer.parameters
+        )
         output: str = "annotated"
     else:
         assert renderer.plugin_name == "oasis_visualization::DepthPoseRenderer"

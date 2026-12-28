@@ -82,7 +82,8 @@ struct ConePipeline::Impl
           if (recent.size() > 6)
             recent.pop_front();
         });
-    if (id == "station")
+    // These views consume the shared map without becoming detector sources
+    if (id == "station" || id == "satellite")
       return;
     if (id == "desk")
     {
