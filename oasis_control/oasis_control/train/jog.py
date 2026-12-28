@@ -188,7 +188,8 @@ class Interlock:
             if self.off and t > self.off:
                 self.points.append((t, x))
 
-    def check_view(self, state: Row, now: int) -> None:
+    def begin_view(self, state: Row, now: int) -> None:
+        """Validate the current stream and fix the observation mode before intake."""
         if (
             not live(state, now)
             or now - state["view"]["ns"] > self.policy["gap_s"] * NS
@@ -201,6 +202,9 @@ class Interlock:
                 raise ValueError("Lost distributed origin")
         else:
             position(state["view"])
+
+    def check_view(self, state: Row, now: int) -> None:
+        self.begin_view(state, now)
         if self.last and now - self.last > self.policy["gap_s"] * NS:
             raise ValueError("Expired direct position")
 

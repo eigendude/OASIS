@@ -10,6 +10,7 @@ from math import sqrt
 
 from oasis_control.measurement.support import Row
 from oasis_control.train import departure
+from oasis_control.train import station_grade
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.observations import NOISE_MM
@@ -261,6 +262,14 @@ def evaluate(state: Row, drive: Row, now: int) -> Row:
         ):
             result.update(status="blocked", limiting="Invalid or stale Station stripe")
         result.update(
+            terrain=(
+                station_grade.preview(
+                    result["rear_model_mm"] / 1000,
+                    result["alternative_projection_mm"] / 1000,
+                )
+                if "rear_model_mm" in result
+                else None
+            ),
             exposure_ns=view.get("ns"),
             observation_age_ms=(now - view["ns"]) / 1e6 if view.get("ns") else None,
         )

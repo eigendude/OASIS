@@ -113,6 +113,8 @@ def scans(t: int, count: int, reverse: bool) -> list[Row]:
     [
         "reverse",
         "reverse edge",
+        "late camera",
+        "late overflow",
         "dispatch delay",
         "firmware expiry",
         "forward",
@@ -277,7 +279,26 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
             "electrical_ready": True,
         }
         msg["sent"] = now / NS
-        reply: Row = owner.tick(msg, s, {"overflow": False, "rows": rows}, [], now / NS)
+        s.update(camera_age=(now - stamp) / NS, camera_timing={})
+        delayed: list[Row] = []
+        if fault in ("late camera", "late overflow") and owner.transition and not i % 2:
+            delayed.append(rows.pop())
+            s["view"] = frame(now - 201 * MS, origin)
+
+        def collect(state: Row, packet: Row) -> None:
+            if delayed:
+                state["view"] = delayed.pop()
+                packet["rows"].append(state["view"])
+                packet["overflow"] |= fault == "late overflow"
+
+        reply: Row = owner.tick(
+            msg,
+            s,
+            {"overflow": False, "rows": rows},
+            [],
+            now / NS,
+            collect if fault.startswith("late ") else None,
+        )
         if not i:
             plan: Row = reply["plan"]
             assert not plan["issues"]
@@ -326,7 +347,7 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
         )
     assert not pad.leased and not m.motor_duty_cycle and not owner.trace
     assert len(writes) <= 1
-    if fault in ("reverse", "reverse edge", "forward"):
+    if fault in ("reverse", "reverse edge", "forward", "late camera"):
         assert result["reason"] == "completed", result
         assert (
             result["transition"] == "rest verified"
@@ -618,3 +639,40 @@ def test_final_refusal(
     assert calls.count("preview") == 2 and calls[-1] == "preview"
     confirm.assert_called_once()
     launch.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["", "missing", "reorder", "gap", "fault", "age"])
+@pytest.mark.parametrize("renew", [False, True])
+def test_r01_intake(monkeypatch: pytest.MonkeyPatch, fault: str, renew: bool) -> None:
+    """R01 seq 7. A prior 216 ms sample and a fresh 149 ms replacement."""
+    wall = 1798440415510542897
+    old = 1798440415294557553
+    stamp = 1798440415361207960
+    x = -21.46298051604
+    monkeypatch.setattr(time, "time_ns", lambda: wall)
+    owner = Experiment.__new__(Experiment)
+    guard = jog.Interlock(
+        {"direction": "reverse", "pulse_ms": 150}, PROFILE["policy"], old - 1
+    )
+    owner.transition = guard
+    owner.evidence = Mock(zero_ns=0)
+    owner.result = {}
+    guard.observe([frame(old, x)], old)
+    if fault == "age":
+        stamp = wall - 200 * MS - 1
+    if fault == "gap":
+        stamp = old + 200 * MS + 1
+    view = frame(stamp, x)
+    s: Row = {"view": view, "camera_progress_ns": wall, "observer": True}
+    rows = [] if fault == "missing" else [view]
+    if fault == "reorder":
+        rows.append(frame(old, x))
+    if fault == "fault":
+        rows.insert(0, {"kind": "camera_fault", "ns": stamp - 1})
+    if fault:
+        with pytest.raises(ValueError):
+            owner.direction_check(rows, s, renew, 0)
+    else:
+        assert not owner.direction_check(rows, s, renew, 0)
+        assert guard.last == stamp
+        assert not guard.selected and not guard.issued

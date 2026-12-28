@@ -532,7 +532,9 @@ class Experiment:
             return False
         now: int = time.time_ns()
         e: Evidence = self.evidence
-        guard.check_view(state, now)
+        # Check the sample age *after* consuming this batch. observe still
+        # rejects gaps between exposures, faults and reordered samples.
+        guard.begin_view(state, now)
         if guard.issued:
             guard.powered = e.confirmed
             guard.polarity = e.polarity_ns
@@ -642,6 +644,12 @@ class Experiment:
         self.timing = {**self.interval, "after_poll": counters()} if self.trace else {}
         self.interval = {}
         m: StationManager = self.manager
+        if collect and self.transition and msg.get("action") != "stop":
+            # A detector packet can land between the service poll and this
+            # tick. One nonblocking intake, before *all* evidence checks.
+            self.timing["pre_intake_age_s"] = state.get("camera_age")
+            collect(state, batch)
+            self.timing["intake_ns"] = time.time_ns()
         rows: list[Row] = batch["rows"]
         receipt: Row = {
             "clock": start,
