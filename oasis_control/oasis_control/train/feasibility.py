@@ -23,10 +23,12 @@ BAND: tuple[int, int] = (-25, 105)
 INTERCEPT: float = 196.5008529131505
 SCALE: float = 1.2757253764476009
 PRINT: float = 202.10976065
-# 160 mm tracking chord covers the 148 mm visual wheel model. Pad both
-# ends by four studs. Physical couplers and clear track still need inspection.
+# oasis_perception.train.model has contact offsets 0, 48, 124, 148 mm
+# and couplers spanning -34 to +192 mm. Use the next whole stud beyond
+# both ends of that model. Actual clearance still needs inspection.
 CHORD: float = 160.0
-PAD: float = 32.0
+PAD: float = 40.0
+AXLES: tuple[int, ...] = (0, 48, 124, 148)
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,8 @@ class Movement:
             "cameras": [r["camera"] for r in proof["cameras"]],
             "rear_chainage_mm": rear,
             "front_model_mm": (rear + CHORD) % LENGTH,
+            "axle_model_mm": [(rear + offset) % LENGTH for offset in AXLES],
+            "overhang_each_mm": PAD,
             "allowance_mm": error,
             "covariance": proof["covariance"],
             "available_to_exclusion_mm": distance,
@@ -129,6 +133,7 @@ class Movement:
             rear_model_mm=rear,
             alternative_projection_mm=projection,
             front_model_mm=rear + CHORD,
+            axle_model_mm=[rear + offset for offset in AXLES],
             overhang_each_mm=PAD,
         )
         if pwm != 59 or type(pulse) is not int or not 0 < pulse < LEASE * 1000:

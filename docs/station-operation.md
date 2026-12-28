@@ -59,8 +59,11 @@ For the 59 trial, charge each endpoint the larger of 2 mm and three
 conditional fit standard deviations. Keep shared registration error
 unresolved. Carry both the legacy stripe fit and the independent print
 projection as sensitivity cases. Use the T0 survey from
-`Datasets/Train/Track` and the 160 mm tracking chord plus four studs
-at each end. Inspect the real axle positions, couplers and full sweep.
+`Datasets/Train/Track` and the 160 mm tracking chord plus five studs
+(40 mm) at each end. The exterior model spans −34 to +192 mm relative
+to the rear contact, including couplers. The four `axle_model_mm` entries
+use offsets of 0, 48, 124 and 148 mm, distinct from the tracking chord.
+Inspect the actual axle positions, couplers and complete sweep.
 Require the J0 to J4 straight clear. Keep the rear above J1 for the
 first reverse pulse because downhill coast into J0 lacks validation.
 
