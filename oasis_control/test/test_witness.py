@@ -111,3 +111,39 @@ def test_elapsed_time_search_rejects_competing_panels(
         assert camera.follow_exit(strip, 251, gap, 38) is None
     candidates[:] = [258]
     assert camera.follow_exit(strip, 251, 0.13, 38) is None
+
+
+def test_stationary_gap_requires_new_unique_direct_edge() -> None:
+    pytest.importorskip("cv2")
+    from oasis_perception.motion.edge import EDGE_ROW
+
+    from oasis_control.train.camera import follow_exit
+
+    strip: np.ndarray = np.zeros((480, 640, 3), np.uint8)
+    x: int = 285
+    strip[275:383, :x, 1:] = 120
+    strip[EDGE_ROW + 12 : EDGE_ROW + 25, :x] = 0
+    patch: np.ndarray = strip[275:383, x - 30 : x + 24].copy()
+    assert follow_exit(strip, x, 0.133, 0, patch) == x
+    assert follow_exit(strip, x, 0.201, 0, patch) is None
+    assert follow_exit(strip, x, 0.133, 0) is None
+    assert follow_exit(strip, x, 0.133, 0, 255 - patch) is None
+    for shift in (-18, -1, 1, 18):
+        assert follow_exit(np.roll(strip, shift, axis=1), x, 0.133, 0, patch) is None
+    assert follow_exit(strip * 0, x, 0.133, 0, patch) is None
+
+
+def test_static_competing_patch(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("cv2")
+    from oasis_control.train import camera
+
+    def measured(
+        image: np.ndarray, previous: int, *, verify_end: bool = False, radius: int = 50
+    ) -> int | None:
+        return next((x for x in [282, 292] if abs(previous - x) <= radius), None)
+
+    monkeypatch.setattr(camera, "locate", measured)
+    strip: np.ndarray = np.zeros((480, 640, 3), np.uint8)
+    strip[275:310, :, 1] = 145
+    patch: np.ndarray = strip[275:383, 252:306].copy()
+    assert camera.follow_exit(strip, 282, 0.133, 0, patch) is None

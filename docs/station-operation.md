@@ -111,6 +111,17 @@ require prior forward
 selection. No reverse orbit, J50–55 traversal or autonomous return is
 enabled.
 
+### Diagnosing a refused local preview
+
+If Station refuses the plan before returning its view, the client can
+still report geometry from the earlier passive survey. The result keeps
+the refusal and stays ineligible. Inspect the exposure time and age.
+Do not release a stop for a preview. While the car is at rest a longer
+exposure interval can still give a direct measurement at the same pixel.
+This requires a new full edge search, the original stripe and matching
+side detail with a separated score against competing reflections. No
+sample is inserted between exposures. The age and gap limits still apply.
+
 ## Speed regulation
 
 See [attended velocity regulation](station-velocity.md) for selection,

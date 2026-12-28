@@ -919,6 +919,7 @@ def main() -> None:
             }
             if cruise.fixed(key_drive) or "pulse_ms" in route["drive"]:
                 preview_result.update(requested_voltage_v=a.voltage)
+            passive: Row | None = None
             try:
                 if "visits" in route:
                     preview_result["steps"] = [
@@ -927,7 +928,7 @@ def main() -> None:
                         if leg["kind"] == "program"
                     ]
                 if "pulse_ms" in route["drive"]:
-                    survey(root)
+                    passive = survey(root)
                 checked: Row = send(
                     root,
                     {
@@ -1028,6 +1029,19 @@ def main() -> None:
                 preview_result.update(ready=True, max_s=route["seconds"])
             except (RuntimeError, ValueError, OSError, KeyError) as error:
                 preview_result["blocked"] = str(error)
+                # An early owner refusal (e.g. latched B) can omit its view.
+                # Use the original passive exposure only for diagnosis.
+                if passive is not None and "feasibility" not in preview_result:
+                    try:
+                        preview_result.update(
+                            rear_m=passive.get("view", {}).get("rear_m"),
+                            observation_source="passive survey",
+                            feasibility=feasibility.evaluate(
+                                passive, route["drive"], time.time_ns()
+                            ),
+                        )
+                    except (KeyError, TypeError, ValueError) as issue:
+                        preview_result["observation_error"] = str(issue)
                 if cruise.fixed(key_drive) and "feasibility" in preview_result:
                     preview_result["feasibility"].update(
                         status="blocked", limiting=str(error)
