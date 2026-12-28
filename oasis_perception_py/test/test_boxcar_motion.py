@@ -186,3 +186,33 @@ def test_top_border_resolves_absolute_rows_after_translation() -> None:
         SideView.calibrate(camera, top, top_border=True)
     with pytest.raises(ValueError):
         SideView.calibrate(camera, 255 - top, top_border=True)
+
+
+def test_passive_print_audit() -> None:
+    from oasis_perception.motion.board_audit import BoardAudit
+    from oasis_perception.motion.board_audit import audit_board
+
+    camera, board = calibration()
+    result: BoardAudit = audit_board(camera, board)
+    assert result.state == "full"
+    assert result.transform is not None
+    assert result.transform[2, 3] == pytest.approx(500, abs=2)
+    assert result.errors.shape == (48,)
+    assert result.withheld.shape == (16,)
+    assert np.max(result.withheld) < 1
+    # Cover the last square row, leaving five corner rows visible
+    covered: np.ndarray = board.copy()
+    covered[303:] = 160
+    partial: BoardAudit = audit_board(camera, covered)
+    assert partial.state == "partial"
+    assert partial.transform is not None
+    assert partial.withheld.shape == (8,)
+    np.testing.assert_allclose(partial.transform, result.transform, atol=1)
+    # A clear grid without paper above it cannot identify its own phase
+    covered[:153] = 0
+    assert audit_board(camera, covered).transform is None
+    assert audit_board(camera, np.zeros_like(board)).state == "missing"
+    with pytest.raises(ValueError):
+        audit_board(camera, board[:, :-1])
+    with pytest.raises(ValueError):
+        audit_board(dict(camera, d=[float("nan")] * 5), board)
