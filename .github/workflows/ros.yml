@@ -169,7 +169,6 @@ jobs:
             restore-opencv-\
             ${{ matrix.os }}-\
             ${{ env.OPENCV_HASH }}-\
-            ${{ env.CMAKE_HASH }}
 
       - name: Restore ROS 2 Desktop
         id: restore-ros2-desktop
@@ -182,7 +181,6 @@ jobs:
             ${{ matrix.os }}-\
             ${{ matrix.ros2_distro }}-\
             ${{ env.ROS2_DESKTOP_HASH }}-\
-            ${{ env.CMAKE_HASH }}
 
       - name: Restore OASIS dependencies
         id: restore-oasis-depends
@@ -194,10 +192,8 @@ jobs:
             restore-oasis-depends-v2-\
             ${{ matrix.os }}-\
             ${{ matrix.ros2_distro }}-\
-            ${{ env.OASIS_DEPENDS_HASH }}-\
-            ${{ env.ROS2_DESKTOP_HASH }}-\
             ${{ env.OPENCV_HASH }}-\
-            ${{ env.CMAKE_HASH }}
+            ${{ env.OASIS_DEPENDS_HASH }}-\
 
       - name: Restore MediaPipe
         id: restore-mediapipe
@@ -209,8 +205,8 @@ jobs:
           key: >
             restore-mediapipe-\
             ${{ matrix.os }}-\
-            ${{ env.MEDIAPIPE_HASH }}-\
             ${{ env.OPENCV_HASH }}
+            ${{ env.MEDIAPIPE_HASH }}-\
 
       - name: Restore OASIS MCU
         id: restore-oasis-mcu
@@ -222,7 +218,6 @@ jobs:
             restore-oasis-mcu-\
             ${{ matrix.os }}-\
             ${{ matrix.ros2_distro }}-\
-            ${{ env.CMAKE_HASH }}-\
             ${{ env.ARDUINO_BOOTSTRAP_HASH }}-\
             ${{ env.OASIS_MCU_HASH }}
 
@@ -252,8 +247,6 @@ jobs:
             restore-oasis-drivers-cpp-\
             ${{ matrix.os }}-\
             ${{ matrix.ros2_distro }}-\
-            ${{ env.CMAKE_HASH }}-\
-            ${{ env.ROS2_DESKTOP_HASH }}-\
             ${{ env.OASIS_DEPENDS_HASH }}-\
             ${{ env.OASIS_MESSAGES_HASH }}-\
             ${{ env.OASIS_DRIVERS_CPP_HASH }}
@@ -270,8 +263,6 @@ jobs:
             restore-oasis-msgs-\
             ${{ matrix.os }}-\
             ${{ matrix.ros2_distro }}-\
-            ${{ env.CMAKE_HASH }}-\
-            ${{ env.ROS2_DESKTOP_HASH }}-\
             ${{ env.OASIS_MESSAGES_HASH }}
 
       - name: Restore OASIS perception_cpp
@@ -286,10 +277,8 @@ jobs:
             restore-oasis-perception-cpp-\
             ${{ matrix.os }}-\
             ${{ matrix.ros2_distro }}-\
-            ${{ env.CMAKE_HASH }}-\
             ${{ env.OPENCV_HASH }}-\
             ${{ env.MEDIAPIPE_HASH }}-\
-            ${{ env.ROS2_DESKTOP_HASH }}-\
             ${{ env.OASIS_DEPENDS_HASH }}-\
             ${{ env.OASIS_PERCEPTION_CPP_HASH }}
 
@@ -305,9 +294,7 @@ jobs:
             restore-oasis-visualization-\
             ${{ matrix.os }}-\
             ${{ matrix.ros2_distro }}-\
-            ${{ env.CMAKE_HASH }}-\
             ${{ env.OPENCV_HASH }}-\
-            ${{ env.ROS2_DESKTOP_HASH }}-\
             ${{ env.OASIS_DEPENDS_HASH }}-\
             ${{ env.OASIS_VISUALIZATION_HASH }}
 
