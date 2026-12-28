@@ -1403,3 +1403,28 @@ def test_passive_survey(
     assert delay.call_count == contact.call_count - 1
     for c in contact.call_args_list:
         assert c.args == (tmp_path, {"action": "status", "pulse_preview": True})
+
+
+def test_blocked_pulse_keeps_survey(
+    installation: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("OASIS_STATION_DIR", str(installation))
+    (installation / "cruise.json").unlink()
+    state: Row = {"estop": True, "view": frame(time.time_ns(), -19)}
+    send: Mock = Mock(side_effect=[state, RuntimeError("Station E-stop latched")])
+    monkeypatch.setattr(train, "send", send)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        "train preview-drive --reverse --pwm 59 --pulse-ms 150 --commissioning".split(),
+    )
+    train.main()
+    result: Row = json.loads(capsys.readouterr().out)
+    assert not result["ready"] and result["blocked"] == "Station E-stop latched"
+    assert result["rear_m"] == pytest.approx(-0.019)
+    assert result["feasibility"]["margin_mm"] == pytest.approx(4)
+    assert result["feasibility"]["exposure_ns"] == state["view"]["ns"]
+    assert result["observation_source"] == "passive survey"
+    assert [c.args[1]["action"] for c in send.call_args_list] == ["status", "preview"]

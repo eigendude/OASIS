@@ -61,6 +61,11 @@ def right_continues(strip: np.ndarray, edge: int) -> bool:
     return min(left, right) >= 16 and left - right < 16
 
 
+def _match(strip: np.ndarray, template: np.ndarray, edge: int) -> float:
+    face: np.ndarray = strip[275:383, edge - 30 : edge + 24]
+    return float(cv2.matchTemplate(face, template, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+
 def follow_exit(
     strip: np.ndarray,
     previous: int,
@@ -75,6 +80,28 @@ def follow_exit(
         return None
     if gap <= 0.08 or previous > 320 or step < 0:
         return locate(strip, previous, verify_end=True)
+    if (
+        step == 0
+        and template is not None
+        and 68 <= previous <= 320
+        and gap <= FRAME_GAP
+    ):
+        # Re-measure after a gap at rest. Require a fresh full search,
+        # the exact same pixel and an unambiguous side detail match.
+        # The caller only retains a static patch after two direct fixes.
+        hit: int | None = locate(strip, 320, radius=320, verify_end=True)
+        if hit != previous or locate(strip, previous, radius=0) != previous:
+            return None
+        quality: float = _match(strip, template, previous)
+        if not quality >= 0.95:
+            return None
+        # Like the exit check, distinguish a reflection on the end face
+        # from a second plausible wall by comparing the entire patch.
+        for offset in (-12, 12):
+            alt: int | None = locate(strip, previous + offset, radius=8)
+            if alt is not None and not quality - _match(strip, template, alt) >= 0.20:
+                return None
+        return hit
     if gap > FRAME_GAP or not 12 <= step <= 50:
         return None
     # Rate and tolerance in pixels per nominal exposure. Cap the
@@ -100,12 +127,8 @@ def follow_exit(
         if template is None:
             return None
 
-        def match(edge: int) -> float:
-            face = strip[275:383, edge - 30 : edge + 24]
-            return float(cv2.matchTemplate(face, template, cv2.TM_CCOEFF_NORMED)[0, 0])
-
-        score = match(hit)
-        if not (score >= 0.70 and score - match(other) >= 0.20):
+        score: float = _match(strip, template, hit)
+        if not (score >= 0.70 and score - _match(strip, template, other) >= 0.20):
             return None
     return hit
 
@@ -278,7 +301,10 @@ class Camera:
         constrained: bool = self.edge is not None and self.edge <= 320 and gap > 0.08
         if self.edge is not None:
             previous: int = self.edge
-            self.edge = follow_exit(registered, previous, gap, last_step, self.face)
+            template: np.ndarray | None = (
+                None if clear and last_step == 0 else self.face
+            )
+            self.edge = follow_exit(registered, previous, gap, last_step, template)
         if self.edge is None and not clear and not constrained:
             half: int = bgr.shape[1] // 2
             self.edge = locate(registered, half, radius=half, verify_end=True)
@@ -301,7 +327,12 @@ class Camera:
             self.step = (last_edge - self.edge) / (15 * gap)
         self.face = (
             registered[275:383, self.edge - 30 : self.edge + 24].copy()
-            if self.edge is not None and self.edge <= 320 and self.step > 0
+            if self.edge is not None
+            and self.edge <= 320
+            and (
+                self.step > 0
+                or (not clear and last_edge == self.edge and 0.05 <= gap <= FRAME_GAP)
+            )
             else None
         )
         column = self.exit_patch.observe(
