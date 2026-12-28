@@ -66,6 +66,7 @@ std::string FourCC(OSType code)
 
 NSArray<AVCaptureDevice*>* Devices()
 {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
   if (@available(macOS 14.0, *))
     return [AVCaptureDeviceDiscoverySession
                discoverySessionWithDeviceTypes:@[
@@ -75,7 +76,12 @@ NSArray<AVCaptureDevice*>* Devices()
                                      mediaType:AVMediaTypeVideo
                                       position:AVCaptureDevicePositionUnspecified]
         .devices;
-  throw std::runtime_error("AVFoundation camera discovery requires macOS 14 or newer");
+#endif
+  return [AVCaptureDeviceDiscoverySession
+             discoverySessionWithDeviceTypes:@[ AVCaptureDeviceTypeBuiltInWideAngleCamera ]
+                                   mediaType:AVMediaTypeVideo
+                                    position:AVCaptureDevicePositionUnspecified]
+      .devices;
 }
 
 AVCaptureDevice* Find(const std::string& uid)
@@ -409,9 +415,17 @@ private:
       connection.automaticallyAdjustsVideoMirroring = NO;
       connection.videoMirrored = NO;
     }
-    if ([connection isVideoRotationAngleSupported:0])
-      connection.videoRotationAngle = 0;
-    if (connection.videoMirrored || connection.videoRotationAngle != 0)
+    // Ventura delivers the built-in camera in its native sensor orientation
+    bool rotated = false;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    if (@available(macOS 14.0, *))
+    {
+      if ([connection isVideoRotationAngleSupported:0])
+        connection.videoRotationAngle = 0;
+      rotated = connection.videoRotationAngle != 0;
+    }
+#endif
+    if (connection.videoMirrored || rotated)
       throw std::invalid_argument("Unable to select unmirrored sensor orientation");
 
     auto flags = events;

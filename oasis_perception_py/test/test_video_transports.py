@@ -459,6 +459,36 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
         assert f"{topic}:=station/{topic}" in detector.remap_rules
 
 
+def test_satellite_loads_preview_into_camera_container() -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
+    with (
+        patch.dict(launch.__globals__, HOST_ID="satellite", ZONE_ID="satellite"),
+        patch(
+            "oasis_perception.launch.perception_descriptions.LoadComposableNodes"
+        ) as load,
+        patch(
+            "oasis_perception.launch.perception_descriptions.ComposableNodeContainer"
+        ) as container,
+    ):
+        launch()
+    container.assert_not_called()
+    load.assert_called_once()
+    assert (
+        load.call_args.kwargs["target_container"]
+        == "/oasis/perception_container_satellite"
+    )
+    nodes: list[ComposableNode] = load.call_args.kwargs["composable_node_descriptions"]
+    assert len(nodes) == 1
+    preview: Any = get_composable_node_load_request(nodes[0], LaunchContext())
+    assert preview.plugin_name == "oasis_perception::ImagePreviewPublisher"
+    assert preview.node_namespace == "/oasis"
+    options: dict[str, Any] = {p.name: p.value for p in preview.parameters}
+    assert list(options["topics"].string_array_value) == ["satellite/image_raw"]
+    assert options["enable_video"].bool_value
+    assert options["max_height"].integer_value == 128
+
+
 def test_macbook_leaves_desk_processing_to_precision() -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]

@@ -112,7 +112,7 @@ class PerceptionDescriptions:
             target_container=f"/{ROS_NAMESPACE}/{name}",
             composable_node_descriptions=composable_nodes,
         )
-        if container_id == "macbook":
+        if container_id in ("macbook", "satellite"):
             # The AVFoundation driver hosts the container. The load action
             # waits for its service even when perception launches first.
             ld.add_action(load)

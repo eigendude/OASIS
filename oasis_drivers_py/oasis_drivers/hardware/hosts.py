@@ -197,6 +197,18 @@ def get_host_hardware_config(
                 enable_partial_updates=True,
             ),
         )
+    if host_id == "satellite":
+        return HostHardwareConfig(
+            cameras=(
+                CameraConfig(
+                    implementation=CameraImplementation.AVFOUNDATION,
+                    image_size=(1280, 720),
+                    camera_frame_id="satellite_camera_optical_frame",
+                    avfoundation=AvFoundationConfig(calibration_name="satellite"),
+                ),
+            ),
+        )
+
     if host_id == "macbook":
         return HostHardwareConfig(
             microphone_card=MACBOOK_MIC,

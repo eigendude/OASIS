@@ -88,6 +88,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   target_link_libraries(camera_publication PUBLIC ${ffmpeg_image_transport_msgs_TARGETS}
     "-framework VideoToolbox" "-framework Foundation" "-framework CoreMedia" "-framework CoreVideo")
 
+  # Built-in camera selection uses the macOS 13 Continuity Camera flag
+  include(CheckSourceCompiles)
+  check_source_compiles(OBJCXX [[
+    #include <Availability.h>
+    #if __MAC_OS_X_VERSION_MAX_ALLOWED < 130000
+    #error AVFoundation capture requires the macOS 13 SDK
+    #endif
+    int main() { return 0; }
+  ]] HAVE_AVFOUNDATION_CAPTURE_SDK)
+  if(NOT HAVE_AVFOUNDATION_CAPTURE_SDK)
+    message(STATUS "Skipping AVFoundation capture (requires macOS 13 SDK or newer)")
+  endif()
+endif()
+
+if(HAVE_AVFOUNDATION_CAPTURE_SDK)
   add_library(avfoundation_capture STATIC
     src/camera/avfoundation/Capture.mm
     src/camera/avfoundation/Trace.cpp
@@ -633,7 +648,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_camera_nv12 camera_nv12)
   ament_add_gtest(test_camera_publication test/camera/test_CameraPublication.cpp)
   target_link_libraries(test_camera_publication camera_publication)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  if(TARGET avfoundation_node)
     ament_add_gtest(test_avfoundation test/camera/test_AvFoundation.cpp)
     target_link_libraries(test_avfoundation avfoundation_node)
   endif()
