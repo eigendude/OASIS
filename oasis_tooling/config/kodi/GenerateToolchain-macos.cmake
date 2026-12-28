@@ -7,6 +7,11 @@
 file(CONFIGURE OUTPUT "${OASIS_KODI_OUTPUT}" CONTENT [=[
 include([==[@OASIS_KODI_TOOLCHAIN@]==])
 
+if(NOT "@OASIS_KODI_CXX@" STREQUAL "")
+  set(CMAKE_CXX_COMPILER [==[@OASIS_KODI_CXX@]==])
+  set(CMAKE_OBJCXX_COMPILER [==[@OASIS_KODI_CXX@]==])
+endif()
+
 # Kodi restricts library/header searches to its dependency prefix and Apple SDK
 # The native ROS/OpenCV prefixes must also be roots for find_library/find_path
 list(APPEND CMAKE_FIND_ROOT_PATH [==[@OASIS_KODI_PREFIX_PATH@]==])

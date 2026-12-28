@@ -158,12 +158,17 @@ else
     gettext \
     libtool \
     m4 \
+    make \
     nasm \
     pkgconf \
     wget
 
   if [[ ! -x "${KODI_JAVA_HOME}/bin/javac" ]]; then
     brew install --formula "${KODI_JDK_FORMULA}"
+  fi
+
+  if [[ -n "${OASIS_LLVM_FORMULA:-}" ]]; then
+    brew install --formula "${OASIS_LLVM_FORMULA}"
   fi
 
   # The full Xcode SDK is required by the native Apple dependency toolchain

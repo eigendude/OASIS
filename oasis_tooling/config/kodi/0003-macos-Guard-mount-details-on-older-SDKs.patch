@@ -1,0 +1,53 @@
+Subject: [PATCH] Guard macOS 13.3 volume keys and initialize the run loop context
+
+diff --git a/xbmc/platform/darwin/osx/storage/OSXStorageProvider.mm b/xbmc/platform/darwin/osx/storage/OSXStorageProvider.mm
+index 6ce2f6c..f8e163a 100644
+--- a/xbmc/platform/darwin/osx/storage/OSXStorageProvider.mm
++++ b/xbmc/platform/darwin/osx/storage/OSXStorageProvider.mm
+@@ -179,4 +179,5 @@
+     NSURLVolumeIsInternalKey,
+   ] mutableCopy];
++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 130300
+   if (@available(macOS 13.3, *))
+   {
+@@ -184,4 +185,5 @@
+     [resourceKeys addObject:NSURLVolumeTypeNameKey];
+   }
++#endif
+
+   auto mountedVolumeUrls = [NSFileManager.defaultManager
+@@ -203,4 +205,5 @@
+       }
+       line1.append(StringUtils::Format(" @ {}", volumeURL.path.UTF8String));
++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 130300
+       if (@available(macOS 13.3, *))
+       {
+@@ -210,4 +213,5 @@
+           line1.append(StringUtils::Format(" @ {}", from.UTF8String));
+       }
++#endif
+       result.push_back(std::move(line1));
+
+@@ -216,4 +220,5 @@
+       std::vector<std::string> properties;
+       properties.reserve(2);
++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 130300
+       if (@available(macOS 13.3, *))
+       {
+@@ -223,4 +228,5 @@
+           properties.push_back(type.UTF8String);
+       }
++#endif
+
+       {
+@@ -276,5 +282,9 @@
+
+   static void RunloopPerformCallback(void* info) {}
+-  CFRunLoopSourceContext m_runLoopSourceContext = {.perform = RunloopPerformCallback};
++  CFRunLoopSourceContext m_runLoopSourceContext = [] {
++    CFRunLoopSourceContext context{};
++    context.perform = RunloopPerformCallback;
++    return context;
++  }();
+
+   bool m_success{true};

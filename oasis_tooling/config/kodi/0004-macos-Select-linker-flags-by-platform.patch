@@ -1,0 +1,20 @@
+Subject: [PATCH] Select Darwin archive flags for both Clang and AppleClang
+
+diff --git a/cmake/scripts/common/ProjectMacros.cmake b/cmake/scripts/common/ProjectMacros.cmake
+--- a/cmake/scripts/common/ProjectMacros.cmake
++++ b/cmake/scripts/common/ProjectMacros.cmake
+@@ -97,11 +97,11 @@
+ function(whole_archive output)
+-  if(CMAKE_CXX_COMPILER_ID STREQUAL GNU OR CMAKE_CXX_COMPILER_ID STREQUAL Clang)
+-    set(${output} -Wl,--whole-archive ${ARGN} -Wl,--no-whole-archive PARENT_SCOPE)
+-  elseif(CMAKE_CXX_COMPILER_ID STREQUAL AppleClang)
++  if(APPLE)
+     foreach(library ${ARGN})
+       list(APPEND ${output} -Wl,-force_load ${library})
+       set(${output} ${${output}} PARENT_SCOPE)
+     endforeach()
++  elseif(CMAKE_CXX_COMPILER_ID STREQUAL GNU OR CMAKE_CXX_COMPILER_ID STREQUAL Clang)
++    set(${output} -Wl,--whole-archive ${ARGN} -Wl,--no-whole-archive PARENT_SCOPE)
+   else()
+     set(${output} ${ARGN} PARENT_SCOPE)
+   endif()

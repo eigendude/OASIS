@@ -75,6 +75,13 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 
   export JAVA_HOME="${KODI_JAVA_HOME}"
+  # Kodi invokes ccache directly. Its compiler symlinks make Samba detect
+  # MinGW cross-compilers even when none are installed.
+  PATH="$(printf '%s' "${PATH}" | awk -v RS=: -v wrappers="$(brew --prefix ccache)/libexec" \
+    '$0 != wrappers {printf "%s%s", sep, $0; sep = ":"}')"
+
+  # Use the same GNU Make jobserver as CMake's nested gmake builds
+  export PATH="$(brew --prefix make)/libexec/gnubin:${PATH}"
   export PATH="$(brew --prefix m4)/bin:${JAVA_HOME}/bin:${PATH}"
   depends_args=(
     --host="${KODI_DEPENDS_HOST}"
@@ -130,6 +137,11 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     # Checkout updates only changed files, preserving mtimes and in-tree stamps
     git -C "${KODI_SOURCE_DIR}" checkout --quiet --detach "${KODI_VERSION}"
   fi
+  # App-only patches leave the native dependency workspace reusable
+  patches+=(
+    0003-macos-Guard-mount-details-on-older-SDKs.patch
+    0004-macos-Select-linker-flags-by-platform.patch
+  )
   for patch_name in "${patches[@]}"; do
     patch_path="${CONFIG_DIRECTORY}/kodi/${patch_name}"
     if patch -p1 --dry-run --forward --directory="${KODI_SOURCE_DIR}" \
@@ -222,7 +234,13 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
   test -f "${KODI_TOOLCHAIN}"
   KODI_PREFIX_PATH="${CMAKE_PREFIX_PATH//:/;}"
   KODI_APP_TOOLCHAIN="${KODI_BUILD_DIR}/Toolchain-oasis.cmake"
+  # Only the app needs C++20 ranges unavailable in Xcode 14's libc++
+  KODI_APP_CXX=""
+  if [[ -n "${OASIS_LLVM_FORMULA:-}" ]]; then
+    KODI_APP_CXX="$(brew --prefix "${OASIS_LLVM_FORMULA}")/bin/clang++"
+  fi
   "${KODI_CMAKE}" \
+    -DOASIS_KODI_CXX="${KODI_APP_CXX}" \
     -DOASIS_KODI_TOOLCHAIN="${KODI_TOOLCHAIN}" \
     -DOASIS_KODI_PREFIX_PATH="${KODI_PREFIX_PATH}" \
     -DOASIS_KODI_OUTPUT="${KODI_APP_TOOLCHAIN}" \
