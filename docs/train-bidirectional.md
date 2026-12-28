@@ -60,6 +60,24 @@ Resolve ambiguous cases as separate scenarios. Braking here is an
 aggregate incremental rate. An open-circuit passive coefficient fixed at
 zero in a powered-only fit is an unidentified placeholder.
 
+### Exposure support and replay
+
+For one confirmed on/off pair, construct
+`pulse_timing.PulseBrackets(start, stop)` from the two `Edge` records.
+Use `support(first_ns, last_ns)` to distinguish definite from possible
+interior exposures. Include exposure duration, row timing and clock
+uncertainty where available. A timestamp alone only tests a point.
+`corners()` enumerates unique firmware timing cases. They need not
+bound the motion. Preserve the joint clock assumptions separately.
+
+Each `AppliedPulse.replay` takes zero-length before, during and after
+`Segment` templates and clips their intervals at the state and query
+epochs. Split again for pickup changes. For a hypothetical future
+request only, use `AppliedPulse.future(issue_ns, delay_ns, applied_ns)`.
+The last argument is assumed energized time in ns. An issue-to-cutoff
+target, tap response and first direct rest are separate observations.
+See `oasis_control/test/test_pulse_timing.py` for both signs.
+
 ## Model compatibility and uncertainty
 
 The loader accepts an original `oasis.offline.longitudinal/1` profile or
