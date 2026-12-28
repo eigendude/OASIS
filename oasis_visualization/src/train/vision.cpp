@@ -609,13 +609,21 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bo
     // Preserve all ordinary peaks and their ordering, including partials
     if (candidates.empty() && !shaded.empty())
       RecoverStation(gray, shaded, candidates);
-    if (candidates.empty())
+    // A clipped edge can mimic a short match even with the true panel
+    // in view. Keep the ordinary path for any independently usable fix.
+    if (std::none_of(candidates.begin(), candidates.end(),
+                     [](const Peak& p) { return p.support >= FULL_PANEL; }))
+    {
+      std::vector<Peak> recovered;
       for (const auto& [s, offset] : tilted)
       {
         auto p = TiltedSide(s, offset, gray);
         if (p.score > 0)
-          candidates.push_back(p);
+          recovered.push_back(p);
       }
+      if (!recovered.empty())
+        candidates.swap(recovered);
+    }
   }
   else
   {

@@ -65,6 +65,10 @@ Rails::Rails(const Scene& scene)
       Section section{center, across, down, {}, {}, Feature::Rail};
       if (j % 2 == 0)
       {
+        // Only these supports are known relative to the tabletop.
+        // The four structural girder spans are separate models.
+        if (j == 0 && (i == scene.JointCount() - 2 || i <= 5))
+          section.support = scene.Joint(i).translation()[2];
         section.feature = j == 0 ? Feature::Joint : Feature::RailroadTie;
         const cv::Vec3d along(across[1], -across[0], 0);
         section.back = -halfWidth * along;
@@ -247,6 +251,26 @@ void Rails::Draw(cv::Mat& image,
     // the tie without rounding its ends or filling the next gap.
     const std::array<cv::Point, 4> corners{lens.Project(a + back), lens.Project(b + back),
                                            lens.Project(b + front), lens.Project(a + front)};
+    if (section.support > 0)
+    {
+      // Represent the stack by its envelope under the tie. No brick pattern.
+      const auto base = rotation * (section.down * (RUNNING_HEIGHT / RAIL_HEIGHT - 1));
+      const auto drop = rotation * cv::Vec3d(0, 0, section.support);
+      const std::array<cv::Vec3d, 4> rim{a + back + base, b + back + base, b + front + base,
+                                         a + front + base};
+      for (size_t i = 0; i < rim.size(); ++i)
+      {
+        const auto& u = rim[i];
+        const auto& v = rim[(i + 1) % rim.size()];
+        if (std::min(u[2], v[2]) <= std::max(0., drop[2]))
+          continue;
+        const std::array<cv::Point, 4> side{lens.Project(u), lens.Project(v),
+                                            lens.Project(v - drop), lens.Project(u - drop)};
+        cv::fillConvexPoly(layer, side, {61, 132, 186}, cv::LINE_AA);
+        if (!z.empty())
+          raster(side[0], side[1], u[2], v[2], 2 * cvCeil(cv::norm(side[0] - side[3])) + 2);
+      }
+    }
     cv::fillConvexPoly(layer, corners, {109, 100, 91}, cv::LINE_AA);
     cv::polylines(layer, corners, true, {28, 26, 24}, 1, cv::LINE_AA);
     if (!z.empty())
