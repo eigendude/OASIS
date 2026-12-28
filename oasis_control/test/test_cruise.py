@@ -1325,3 +1325,62 @@ def test_delayed_publication() -> None:
         release.set()
         d.close()
     assert d.failed == 1
+
+
+@pytest.mark.parametrize(
+    "x,duration,ok",
+    [
+        (20.978545976, 150, False),
+        (-16, 150, True),
+        (-16, 80, False),
+        (None, 150, False),
+    ],
+)
+def test_pulse_preview(
+    installation: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    x: float | None,
+    duration: int,
+    ok: bool,
+) -> None:
+    monkeypatch.setenv("OASIS_STATION_DIR", str(installation))
+    (installation / "cruise.json").unlink()
+    request: Row = cruise.itinerary(installation, "drive-j1-reverse-59-150-trial")
+    stamp: int = time.time_ns()
+    state: Row = {
+        "operation_version": 1,
+        "generation": 1,
+        "sources_ready": True,
+        "resident_available": True,
+        "stop_path": {"session": 0},
+        "observer": True,
+        "camera_progress_ns": stamp,
+        "view": frame(stamp, x),
+        "plan": dict(preview(request, EQUIPMENT), digest=cruise.digest(request)),
+    }
+    monkeypatch.setattr(train, "send", Mock(return_value=state))
+    monkeypatch.setattr(train, "idle", Mock())
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train",
+            "preview-drive",
+            "--reverse",
+            "--pwm",
+            "59",
+            "--pulse-ms",
+            str(duration),
+            "--commissioning",
+        ],
+    )
+    train.main()
+    out: Row = json.loads(capsys.readouterr().out)
+    assert out["ready"] is ok
+    assert "origin_mm" not in out and out["feasibility"]["direction"] == "reverse"
+    if x is not None:
+        assert out["feasibility"]["rear_mm"] == pytest.approx(x)
+        assert out["feasibility"]["required_mm"] > 60
+    if duration != 150:
+        assert out["feasibility"]["alternatives"][0]["target_ms"] == 150

@@ -147,7 +147,7 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
     now: int = 100 * NS
     root: Path = installation
     reverse: bool = fault != "forward"
-    origin: float = 85 if not reverse else (0 if fault == "reverse edge" else -10)
+    origin: float = 85 if not reverse else (-20 if fault == "reverse edge" else -15)
     monkeypatch.setattr(time, "time_ns", lambda: now)
     monkeypatch.setattr(time, "time", lambda: now / NS)
     monkeypatch.setattr(time, "monotonic", lambda: now / NS)

@@ -464,12 +464,18 @@ class StationService:
         try:
             key: str = str(msg.get("drive", ""))
             fixed: bool = cruise.fixed(key)
+            pulse_preview: bool = key.startswith("drive-j1-") or (
+                msg.get("action") == "status"
+                and msg.get("pulse_preview") is True
+                and not e.trace
+            )
             direct: bool = (
-                fixed
+                pulse_preview
+                or fixed
                 or "-p1-g" in key
                 or (key.startswith("drive-v1-") and "-trial" in key)
             )
-            global_preview: bool = msg.get("action") == "preview" and direct
+            global_preview: bool = msg.get("action") in ("preview", "status") and direct
             active_drive: Row = e.result.get("drive", {})
             departing: bool = bool(
                 worker
@@ -493,14 +499,14 @@ class StationService:
             if (global_preview and not e.trace) or global_run or global_start:
                 # Keep two graph ticks of overlap during launch. The
                 # subscription persists, the direct history expires.
-                seconds: int = 2 if departing or fixed else 90
+                seconds: int = 2 if departing or fixed or pulse_preview else 90
                 self.fusion.direct.until = max(
                     self.fusion.direct.until, time.time_ns() + seconds * 1_000_000_000
                 )
             state = self.status() if requests or e.trace or self.mirror else {}
             if global_run or global_start or global_preview:
                 state["direct"] = self.fusion.direct.snapshot(
-                    time.time_ns(), modulo=departing or fixed
+                    time.time_ns(), modulo=departing or fixed or pulse_preview
                 )
             updates: Row = self.fusion.drain()
             if worker and e.trace and e.result.get("drive", {}).get("speed_m_s"):

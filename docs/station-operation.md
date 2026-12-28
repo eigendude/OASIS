@@ -16,7 +16,12 @@ ambiguous flags, programs, speed, laps, ambient mode and duration overrides
 are ineligible. Keep the forward speed models and partitions unchanged.
 
 The only experimental pair uses a single PWM publication at D5 count 59
-and a 150 ms withdrawal target. The target is checked on owner ticks.
+and a 150 ms withdrawal target. Station starts its monotonic timer before
+dispatch and checks on owner ticks. A delayed return cannot restart it.
+Keep the UTC issue, D4, Timer0, tap, exposure and zero epochs for alignment.
+Read `pulse_timing` for issue, return, cutoff and withdrawal in Station
+monotonic ns. Its signed rail samples and first confirmed zero are UTC ns.
+The applied duration remains unknown without the electrical edges.
 The serial age gate and the 250 ms MCU expiry from the last accepted frame
 are separate protections. None bounds stopping distance. Before a trial,
 establish attendance and test B independently with traction isolated.
@@ -42,9 +47,37 @@ The rear stripe coordinate x increases right. Local signed motion uses
 x_start − x, in the panel plane. Positive is forward. The same physical
 rear stays the reference. T0 progress uses unwrapped chainage with reverse
 decreasing through J0. Do not substitute local x for axle chainage.
-The local stripe screen is −25 through +105 mm. Start windows in mm are
-−15 through 0 reverse and +80 through +95 forward. These are screens for
-observation, with no claim of measured braking performance.
+The local stripe is calibrated from −25 through +105 mm. The experiment
+adapts to a fresh observed position. Inspect `feasibility` for the measured
+stripe, conditional fit sigma, directional distance and limiting margin.
+Distances in the Station calculation use panel mm unless marked track,
+chainage, axle, projection, overhang or model. Negative margin refuses.
+Unknown clearance or a null bound needs review even with positive margin.
+Alternatives only describe geometry. They never dispatch a second request.
+
+For the 59 trial, charge each endpoint the larger of 2 mm and three
+conditional fit standard deviations. Keep shared registration error
+unresolved. Carry both the legacy stripe fit and the independent print
+projection as sensitivity cases. Use the T0 survey from
+`Datasets/Train/Track` and the 160 mm tracking chord plus four studs
+at each end. Inspect the real axle positions, couplers and full sweep.
+Require the J0 to J4 straight clear. Keep the rear above J1 for the
+first reverse pulse because downhill coast into J0 lacks validation.
+
+The rightward sensitivity uses the ten historical Motor 01 right rear
+stops, up to 121.124 mm/s and 5.981 mm zero to rest. Forward uses
+eleven count-59 observations up to 183.591 mm/s and 23.586 mm dispatch
+to rest. The calculations stress speed by 1.50 and 1.25 respectively,
+with squared coast factors at constant deceleration. These are engineering
+scenarios, with greater stress for the unmatched reverse startup. They
+are neither confidence intervals nor loaded limits. Inputs are under
+`RollingStock/01/historical` in `legacy-stops.csv` and `braking.csv`.
+Use the entire 250 ms firmware case plus 3 ms timer sensitivity even
+for a shorter target. Before the frame starts there must be verified
+rest. A camera delay up to 200 ms may hide the pulse. No optical
+intervention or timed operator response is credited against the reserve.
+An electrical fault can invalidate this model. Keep the independent
+protections and the physical stop authority in place.
 
 The owner acquires at zero, verifies fresh D5, tap and direct rest
 evidence, selects D4, checks a later full aperture and re-establishes rest.
@@ -64,8 +97,14 @@ source stamps, paired readings, validity and calibration alongside the
 request, reservation, terminal zero and outcome. Keep the claim through
 verified withdrawal and evidence closure, then use `train.sh attach`.
 Retain ambiguous outcomes and inspect the latch. Never clear B remotely.
-After reverse, returning to a fixed forward drive also requires a visible
-rest and selection transition. Other routes require prior forward
+After reverse a fixed forward drive also requires a new direction
+transition. Away from the stripe two independent exact color rest
+windows must share a publisher and overlapping camera with no resolved
+drift across D4 selection. Always reacquire after zero. A prior stop alone
+cannot grant motion. Signed T0 progress and rest can be replayed through
+J0 in either direction. Distributed reverse and offsite pulses require
+separate loaded, grade, observation and coast validation. Other routes
+require prior forward
 selection. No reverse orbit, J50–55 traversal or autonomous return is
 enabled.
 

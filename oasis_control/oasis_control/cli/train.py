@@ -33,6 +33,7 @@ from oasis_control.measurement.support import Row
 from oasis_control.train import booking
 from oasis_control.train import cruise
 from oasis_control.train import departure
+from oasis_control.train import feasibility
 from oasis_control.train import production
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -199,7 +200,11 @@ def departure_view(view: Row, policy: Row) -> str:
     if view.get("rear_m") is None:
         return "clear" if clear else "occupied"
     position: float = number(view["rear_m"]) * 1000
-    return "exit" if position < policy["origin_mm"][0] else "visible"
+    return (
+        "exit"
+        if "origin_mm" in policy and position < policy["origin_mm"][0]
+        else "visible"
+    )
 
 
 def number(value: object) -> float:
@@ -868,15 +873,24 @@ def main() -> None:
                 if a.action == "preview-drive" and (
                     a.reverse or a.pulse_ms is not None
                 ):
-                    print(
-                        json.dumps(
-                            {
-                                "ready": False,
-                                "blocked": str(error),
-                                "direction": "reverse" if a.reverse else "forward",
-                            }
+                    diagnostic: Row = {
+                        "ready": False,
+                        "blocked": str(error),
+                        "direction": "reverse" if a.reverse else "forward",
+                        "pwm": a.pwm,
+                        "pulse_ms": a.pulse_ms,
+                        "trial": a.commissioning,
+                    }
+                    try:
+                        snapshot: Row = send(
+                            root, {"action": "status", "pulse_preview": True}
                         )
-                    )
+                        diagnostic["feasibility"] = feasibility.evaluate(
+                            snapshot, diagnostic, time.time_ns()
+                        )
+                    except (ValueError, RuntimeError, OSError) as issue:
+                        diagnostic["observation_error"] = str(issue)
+                    print(json.dumps(diagnostic))
                     return
                 parser.error(str(error))
         route: Row = cruise.itinerary(root, key_drive)
@@ -905,8 +919,16 @@ def main() -> None:
                         "resident_preview": True,
                     },
                 )
+                if "pulse_ms" in route["drive"]:
+                    preview_result.update(
+                        rear_m=checked.get("view", {}).get("rear_m"),
+                        feasibility=feasibility.evaluate(
+                            checked, route["drive"], time.time_ns()
+                        ),
+                    )
                 if cruise.fixed(key_drive):
                     preview_result.update(
+                        direction="forward",
                         optical=departure.location(checked, time.time_ns()),
                         departure_check="Station rest or exact color at verified zero",
                     )
@@ -917,6 +939,30 @@ def main() -> None:
                     except ValueError as reason:
                         # Cold previews can precede subscription discovery
                         preview_result["optical_wait"] = str(reason)
+                    pose: Row = preview_result.get("optical_origin", {})
+                    local_rear: float | None = checked.get("view", {}).get("rear_m")
+                    preview_result["feasibility"] = {
+                        "direction": "forward",
+                        "source": (
+                            "Station stripe"
+                            if local_rear is not None
+                            else ("exact color" if pose else None)
+                        ),
+                        "rear_mm": (
+                            1000 * local_rear if local_rear is not None else None
+                        ),
+                        "rear_chainage_m": pose.get("rear_m"),
+                        "allowance_m": pose.get("allowance_m"),
+                        "covariance": pose.get("covariance"),
+                        "available_mm": None,
+                        "powered_mm": None,
+                        "stopping_mm": None,
+                        "margin_mm": None,
+                        "dispatch_deadline_ms": DISPATCH * 1000,
+                        "firmware_timeout_ms": 250,
+                        "status": "conditional",
+                        "limiting": "Cruise requires fresh direct rest at zero and continuous supervision. No fixed displacement or coast bound.",
+                    }
                 idle(checked, None, time.time_ns())
                 checked_plan: Row = checked["plan"]
                 if (
@@ -959,9 +1005,15 @@ def main() -> None:
                             time.time_ns(),
                             route["drive"]["entry"]["origin_mm"],
                         )
+                if "pulse_ms" in route["drive"]:
+                    feasibility.require(preview_result["feasibility"])
                 preview_result.update(ready=True, max_s=route["seconds"])
             except (RuntimeError, ValueError, OSError, KeyError) as error:
                 preview_result["blocked"] = str(error)
+                if cruise.fixed(key_drive) and "feasibility" in preview_result:
+                    preview_result["feasibility"].update(
+                        status="blocked", limiting=str(error)
+                    )
             print(json.dumps(preview_result))
             return
         if len(a.resident) != 1 or not a.resident[0]:

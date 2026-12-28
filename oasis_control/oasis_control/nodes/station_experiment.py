@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 from oasis_control.measurement.support import Row
 from oasis_control.train import cruise
 from oasis_control.train import departure
+from oasis_control.train import feasibility
 from oasis_control.train import jog
 from oasis_control.train import regulation
 from oasis_control.train.experiment import CLOCK_SHIFT
@@ -162,9 +163,12 @@ class Experiment:
                 if not (local or cruise.fixed(request.get("operation", ""))):
                     raise ValueError("Require resident direction transition")
                 e.direction = -1
-                jog.position(state["view"])
+                if not local and state["view"].get("rear_m") is None:
+                    departure.origin(state, time.time_ns(), attended=True)
             if local:
-                jog.position(state["view"], jog.START[request["drive"]["direction"]])
+                feasibility.require(
+                    feasibility.evaluate(state, request["drive"], time.time_ns())
+                )
             now: int = time.time_ns()
             for index, reading in self.checks:
                 check_branch(index, reading, e.stops)
@@ -476,6 +480,7 @@ class Experiment:
             return False
         now: int = time.time_ns()
         e: Evidence = self.evidence
+        guard.check_view(state, now)
         if guard.issued:
             guard.powered = e.confirmed
             guard.polarity = e.polarity_ns
@@ -490,6 +495,8 @@ class Experiment:
             guard.selected = time.time_ns()
             e.select(guard.sign, guard.selected)
             self.result.update(selected_ns=guard.selected, origin_mm=guard.origin)
+            if guard.distributed:
+                self.result["selection_origin"] = guard.proof
             return True
         return False
 
@@ -909,7 +916,9 @@ class Experiment:
                                     transition="pulse" if guard.pulse else "forward",
                                     issued_ns=guard.issued,
                                 )
-                                if not guard.pulse:
+                                if guard.pulse:
+                                    self.result["feasibility"] = guard.screen
+                                else:
                                     self.transition = None
                             receipt.update(issue_ns=time.time_ns(), deadline=deadline)
                             self.active.previous = self.station.dispatch(
