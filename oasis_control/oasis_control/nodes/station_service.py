@@ -32,6 +32,8 @@ from oasis_control.train import cruise
 from oasis_control.train.failures import Cleanup
 from oasis_control.train.fused import Fusion
 from oasis_control.train.production import configuration
+from oasis_control.train.timing import OwnerTiming
+from oasis_control.train.timing import counters
 from oasis_control.train.vision import Progress
 from oasis_control.train.vision import advancing
 
@@ -144,6 +146,11 @@ class StationService:
                 target=serve, args=(root,), daemon=True
             )
             self.worker.start()
+        self.timing: OwnerTiming | None = None
+        if self.worker:
+            # This process owns one Station. Complete cold setup before spin.
+            configuration()
+            self.timing = OwnerTiming()
 
     def start_camera(self) -> BaseProcess:
         child: BaseProcess = get_context("spawn").Process(
@@ -365,6 +372,7 @@ class StationService:
 
     def update(self) -> None:
         start: float = time.monotonic()
+        entry: tuple[int, ...] = counters() if self.experiment.trace else ()
         self.manager.poll_measurements()
         batch: Row = self.manager.measurements(self.views())
         if (
@@ -483,8 +491,8 @@ class StationService:
             )
             global_start: bool = msg.get("action") == "run" and direct
             if (global_preview and not e.trace) or global_run or global_start:
-                # Graph polling is once per second. Keep two ticks of
-                # overlap during launch, then drop the ordinary reader.
+                # Keep two graph ticks of overlap during launch. The
+                # subscription persists, the direct history expires.
                 seconds: int = 2 if departing or fixed else 90
                 self.fusion.direct.until = max(
                     self.fusion.direct.until, time.time_ns() + seconds * 1_000_000_000
@@ -510,6 +518,8 @@ class StationService:
                     self.mirror = None
                 else:
                     self.sample(state, batch, start)
+            if entry and self.timing:
+                e.interval = self.timing.interval(entry)
             reply = e.tick(
                 msg,
                 state,
@@ -577,6 +587,9 @@ class StationService:
                 except (OSError, ValueError, TypeError):
                     pass
 
+        if self.timing and e.trace:
+            self.timing.returned = counters()
+
     def sample(self, state: Row, batch: Row, start: float) -> None:
         """Copy an idle tick before its queues are consumed. Never wait."""
         assert self.mirror
@@ -620,6 +633,8 @@ class StationService:
         if self.worker:
             self.worker.terminate()
             self.worker.join(2)
+        if self.timing:
+            self.timing.close()
         self.diagnostics.close()
         self.camera.close()
         self.images.close()

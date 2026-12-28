@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import Any
 
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
@@ -53,9 +52,10 @@ def subscribe(node: Node, join: Fusion, idle: Callable[[], bool] | None = None) 
 
     # Opt in only during departure or a bounded T0 operation
     evidence: str = "/oasis/boxcar/optical/evidence"
-    reader: Any = None
 
     def exact(msg: String, info: MessageInfo) -> None:
+        if time.time_ns() >= join.direct.until:
+            return
         join.direct.receive(
             msg.data,
             time.time_ns(),
@@ -70,21 +70,12 @@ def subscribe(node: Node, join: Fusion, idle: Callable[[], bool] | None = None) 
         return bytes(peers[0].endpoint_gid).hex()
 
     def graph() -> None:
-        nonlocal reader
         if join.direct.until > time.time_ns():
-            if reader is None:
-                reader = node.create_subscription(
-                    String,
-                    evidence,
-                    exact,
-                    QoSProfile(depth=64, reliability=ReliabilityPolicy.BEST_EFFORT),
-                )
-            join.direct.single = node.count_publishers(evidence) == 1
-            if node.count_publishers(evidence) > 1:
+            publishers: int = node.count_publishers(evidence)
+            join.direct.single = publishers == 1
+            if publishers > 1:
                 join.direct.fault = "Multiple exact publishers"
-        elif reader is not None:
-            node.destroy_subscription(reader)
-            reader = None
+        elif join.direct.until:
             join.direct = Direct()
         if node.count_publishers(track) > 1 or node.count_publishers(status) > 1:
             join.reject("Multiple tracker publishers", time.time_ns())
@@ -97,4 +88,13 @@ def subscribe(node: Node, join: Fusion, idle: Callable[[], bool] | None = None) 
 
     node.create_subscription(BoxcarEstimate, track, estimate, live)
     node.create_subscription(String, status, support, live)
+    # Creating/destroying a DDS reader in the graph timer can consume a
+    # renewal budget. Keep discovery at startup. Decode and retain only
+    # while requested, with the same publisher and freshness checks.
+    node.create_subscription(
+        String,
+        evidence,
+        exact,
+        QoSProfile(depth=64, reliability=ReliabilityPolicy.BEST_EFFORT),
+    )
     node.create_timer(1.0, graph)
