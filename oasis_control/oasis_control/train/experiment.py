@@ -252,6 +252,8 @@ class Evidence:
     direction: int = 1
     selecting: bool = False
     polarity_ns: int = 0
+    first_signed_ns: int = 0
+    first_zero_ns: int = 0
 
     def select(self, direction: int, ns: int) -> None:
         if direction not in (-1, 1) or self.target or not self.zero_ns:
@@ -264,7 +266,8 @@ class Evidence:
         self.prior, self.target = self.target, pwm
         self.changed = ns
         if pwm:
-            self.polarity_ns = 0
+            self.polarity_ns = self.first_signed_ns = 0
+        self.first_zero_ns = 0
         self.confirmed = self.zero_ns = 0
 
     def check(self, rows: list[Row], now: int) -> None:
@@ -406,6 +409,7 @@ class Evidence:
                 and active > ZERO
                 and abs(active - inactive - v) <= ZERO
             ):
+                self.first_signed_ns = self.first_signed_ns or ns
                 self.polarity_ns = ns
             elif self.polarity_ns:
                 raise ValueError("Lost signed rail response")
@@ -414,6 +418,7 @@ class Evidence:
             if self.polarity_ns != ns:
                 raise ValueError("Signed output or inactive tap")
         if p == 0 and abs(r["v"]) <= ZERO and max(r["tap_v"]) <= ZERO:
+            self.first_zero_ns = self.first_zero_ns or ns
             self.zero_ns = ns
         elif ns - self.changed >= LEASE_NS and (not p or v <= ZERO):
             raise ValueError("Missing signed response or withdrawal")

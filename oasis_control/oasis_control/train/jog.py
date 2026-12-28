@@ -1,9 +1,10 @@
 # Copyright (C) 2026 Garrett Brown
 # SPDX-License-Identifier: Apache-2.0
-"""Station-local one-shot motion. All clocks are source or owner wall ns."""
+"""Station-local one-shot motion. Monotonic deadlines, original wall ns for observations."""
 
 from __future__ import annotations
 
+import time
 from collections import deque
 from math import isfinite
 from statistics import median
@@ -94,6 +95,9 @@ class Interlock:
         self.policy: Row = policy
         self.stage: str = "zero"
         self.start: int = now
+        self.start_mono_ns: int = time.monotonic_ns()
+        self.issued_mono_ns: int = 0
+        self.dispatch_return_ns: int = 0
         self.selected: int = 0
         self.verified: int = 0
         self.issued: int = 0
@@ -187,7 +191,8 @@ class Interlock:
         self.check_view(state, now)
         if self.issued:
             return False
-        if now - self.start >= 4 * NS or state.get("return_requested"):
+        elapsed: int = time.monotonic_ns() - self.start_mono_ns
+        if not 0 <= elapsed < 4 * NS or state.get("return_requested"):
             raise ValueError("Interrupted selection or origin deadline")
         if not e.zero_ns or not e.confirmed or not 0 <= now - e.zero_ns < LEASE_NS:
             if self.verified:
@@ -216,11 +221,7 @@ class Interlock:
             self.stage = "recheck"
             self.verified = e.zero_ns
             self.points.clear()
-        if (
-            self.stage == "recheck"
-            and self.rest() is not None
-            and now - self.start >= NS
-        ):
+        if self.stage == "recheck" and self.rest() is not None and elapsed >= NS:
             self.stage = "ready"
         return False
 
@@ -238,9 +239,45 @@ class Interlock:
             or abs(position(state["view"]) - self.origin) > self.policy["spread_mm"]
         ):
             raise ValueError("Direction or physical rest unverified")
+        self.issued_mono_ns = time.monotonic_ns()
+        if not NS <= self.issued_mono_ns - self.start_mono_ns < 4 * NS:
+            raise ValueError("Expired selection")
         self.issued = now
         self.points.clear()
         self.stage = "pulse"
+
+    def due(self) -> bool:
+        return bool(
+            self.issued
+            and self.pulse
+            and time.monotonic_ns() >= self.issued_mono_ns + self.pulse
+        )
+
+    def dispatched(self, deadline: float) -> None:
+        self.dispatch_return_ns = time.monotonic_ns()
+        if self.due() or self.dispatch_return_ns / NS >= deadline:
+            raise TimeoutError("Late pulse dispatch")
+
+    def timing(self, e: Evidence, withdrawal: int, returned: int) -> Row:
+        # Neither a publish nor a scan supplies both electrical edges.
+        due: int = self.issued_mono_ns + self.pulse
+        return {
+            "target_ns": self.pulse,
+            "issued_mono_ns": self.issued_mono_ns,
+            "due_mono_ns": due,
+            "dispatch_return_mono_ns": self.dispatch_return_ns or None,
+            "withdraw_mono_ns": withdrawal,
+            "withdraw_return_mono_ns": returned,
+            "offset_ns": withdrawal - due,
+            "first_signed_rail_ns": e.first_signed_ns or None,
+            "last_signed_rail_ns": e.polarity_ns or None,
+            "first_zero_ns": (
+                e.first_zero_ns
+                if e.changed >= self.issued and not e.target and e.first_zero_ns
+                else None
+            ),
+            "applied_duration_ns": None,
+        }
 
     def finish(self, now: int) -> float:
         x: float | None = self.rest()
