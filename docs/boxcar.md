@@ -297,12 +297,14 @@ not a bound on position error. Each exposure needs its own registration
 and image evidence.
 
 If both passes miss, Station checks whether the stripe slopes relative to
-the projected side. Require at least 90% of the samples in bounds and
+the projected side. Require at least a third of the side and
 raw correlations of 0.50 for the panel and 0.25 for door detail. Try
 linear rises of ±8 and ±16 pixels across the 52 columns. Refine the
 center in two-pixel steps by at most half the rise. Neither end may
-leave the original ±20 pixel search. This pass requires 0.80 panel and
-0.70 detail correlations at the same alignment. The higher thresholds
+leave the original ±20 pixel search. This pass uses only columns visible over
+the entire height, enough to span a handle and adjacent panel. It needs
+at least a third of all columns, with 0.85 panel and 0.55 detail
+correlations at the same alignment. The higher thresholds
 limit accidental matches from the extra search. The 16 pixel span
 corresponds approximately to a 5% grade across a 320 pixel panel.
 Allow 6 mm for the resulting horizontal displacement at 120 mm height
@@ -653,7 +655,9 @@ to 4–12 levels. If neither end sample belongs to the run, count only the
 intervals between its sample centers. This prevents isolated edges on
 foreground objects from making a central glimpse look like a full side.
 Retain the appearance score and location independently of this cap.
-Station uses its own calibrated side template and door features.
+Each missing column still contributes to [shared position uncertainty](optical-smoothing.md)
+when eight or more columns support the identity. Station uses its own
+calibrated side template and door features.
 
 The Session 2E sensitivity study compared six through ten columns on
 two development laps, three stationary windows and a Station holdout.

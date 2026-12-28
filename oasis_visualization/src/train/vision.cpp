@@ -85,9 +85,22 @@ Column Reflectance(Column samples)
     value = Unit(value * gain);
   return samples;
 }
+// One third of the side spans a handle and its neighboring panel
+constexpr double tiltCoverage = 1. / 3.;
+
+bool InSearch(const cv::Point& p, const cv::Mat& image)
+{
+  return p.x >= 0 && p.x < image.cols && p.y >= 20 && p.y < image.rows - 20;
+}
+
 // Correlate at a common vertical shift and a linear end-to-end rise
-std::array<double, 3> SideScores(
-    const auto& uv, const cv::Mat& image, const cv::Mat& reference, int dy, int step, int halfRise)
+std::array<double, 3> SideScores(const auto& uv,
+                                 const cv::Mat& image,
+                                 const cv::Mat& reference,
+                                 int dy,
+                                 int step,
+                                 int halfRise,
+                                 const std::array<bool, 52>* columns = nullptr)
 {
   // Interpolate once per sampled column between the two end offsets
   std::array<int, 52> offsets;
@@ -100,7 +113,7 @@ std::array<double, 3> SideScores(
     for (int x = 0; x < 52; x += step)
     {
       auto p = uv[y][x];
-      if (p.x >= 0 && p.x < image.cols && p.y >= 20 && p.y < image.rows - 20)
+      if (columns ? (*columns)[x] : InSearch(p, image))
         row.Add(image.at<uchar>(p.y + offsets[x], p.x), reference.at<uchar>(y, x));
     }
     panel.Merge(row, false);
@@ -173,9 +186,9 @@ Peak Vision::Station(double s, const cv::Mat& image, Alignments& shaded, Alignme
   // the detail threshold on the raw whole side before compensating.
   if (area == 1 && panel >= detailMinimum)
     shaded.emplace_back(s, offset);
-  // Require most of the panel, raw stripe contrast and at least half
+  // Require handle coverage, raw stripe contrast and at least half
   // the usual detail correlation before searching another dimension.
-  if (area >= .90 && panel >= detailMinimum && detail >= .5 * detailMinimum)
+  if (area >= tiltCoverage && panel >= detailMinimum && detail >= .5 * detailMinimum)
     tilted.emplace_back(s, offset);
   return {};
 }
@@ -183,6 +196,15 @@ Peak Vision::Station(double s, const cv::Mat& image, Alignments& shaded, Alignme
 Peak Vision::TiltedSide(double s, int offset, const cv::Mat& image) const
 {
   const auto& uv = m_station.at(s);
+  // A clipped side can show different columns in each row. Use the
+  // same full-height columns throughout so a crop cannot mimic relief.
+  std::array<bool, 52> columns{};
+  for (size_t x = 0; x < columns.size(); ++x)
+    columns[x] =
+        std::all_of(uv.begin(), uv.end(), [&](const auto& row) { return InSearch(row[x], image); });
+  if (std::count(columns.begin(), columns.end(), true) < tiltCoverage * columns.size())
+    return {};
+
   Peak best{};
   // Up to one grade (6.4 mm per 128 mm) across a roughly 320 px
   // panel. Keep both ends inside the original +/-20 px search.
@@ -193,11 +215,12 @@ Peak Vision::TiltedSide(double s, int offset, const cv::Mat& image) const
     for (int dy = std::max(-limit, offset - std::abs(halfRise));
          dy <= std::min(limit, offset + std::abs(halfRise)); dy += 2)
     {
-      const auto [panel, detail, area] = SideScores(uv, image, m_reference, dy, 1, halfRise);
+      const auto [panel, detail, area] =
+          SideScores(uv, image, m_reference, dy, 1, halfRise, &columns);
       // Stronger correlations for the extra search freedom. Carry a
       // shared 6 mm allowance for pitch at the 120 mm roof (0.05 rad)
       // in addition to the usual 2 mm alignment step.
-      if (panel >= .80 && detail >= .70 && .5 * (panel + detail) > best.score)
+      if (panel >= .85 && detail >= .55 && .5 * (panel + detail) > best.score)
         best = {s, .002 / std::sqrt(area), .5 * (panel + detail), .008, area};
     }
   }
@@ -428,7 +451,10 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
       // An unknown offset along the hidden length of a 160 mm body
       // persists across exposures. Use the uniform interval scale
       // and combine with projection allowances in Measure.
-      const double hidden = support < FULL_PANEL ? .160 * (1. - support) / std::sqrt(12.) : 0.;
+      // Crossing the identity threshold does not reveal the missing
+      // ends of a resolved stripe. Coarse probes lack a span estimate.
+      const double hidden =
+          resolved || support < FULL_PANEL ? .160 * (1. - support) / std::sqrt(12.) : 0.;
       return Peak{s, resolved ? .013 : .032, quality, hidden, support};
     };
     // Warm room light can saturate the normalized color score on the

@@ -82,7 +82,9 @@ An accepted full observation anchors at most 500 ms of partial support.
 A fragment needs five of twelve columns, score at least 0.64, a preceding
 observation within 300 ms and a residual within 64 mm. The detector adds
 `0.160 m × (1 − support) / √12` to the peak's shared allowance below
-eight columns. This models a uniform offset over the unresolved length.
+eight columns. For a resolved yellow stripe wider than 65 px, keep that
+allowance even above the identity threshold until all twelve columns
+are supported. This models a uniform offset over the unresolved length.
 It is a scale assumption, with no calibrated coverage guarantee. Repeated
 images through the same opening share that uncertainty. Recompute from
 pixels to evaluate older tapes that predate the visibility test.
