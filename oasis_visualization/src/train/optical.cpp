@@ -158,7 +158,6 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   r.reason = "geometry";
   double best = -1e30, second = best;
   int choice = 0;
-  constexpr double panelSupport = 8. / 12.;
   for (int i = 0; i < e.count; ++i)
   {
     const auto& p = e.peaks[i];
@@ -170,7 +169,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
       continue;
     // The same projected panel test applies to every color camera.
     // A half-visible side can track the wrong end of the moving body.
-    if (panel && p.support < panelSupport)
+    if (panel && p.support < FULL_PANEL)
     {
       // Partial panels can briefly extend a full observation. Fragments
       // cannot renew their own anchor or establish a new branch.
@@ -286,14 +285,11 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
     }
   };
   registerPeak(live ? x.mean[1] : 0.);
-  const bool fragment = m_partialPanels && panel && p.support < panelSupport;
-  // Allow a uniform unknown offset over the unresolved part of the body.
-  if (fragment)
-    p.scale = std::hypot(p.scale, .160 * (1. - p.support) / std::sqrt(12.));
+  const bool fragment = m_partialPanels && panel && p.support < FULL_PANEL;
   const double d = live ? Delta(p.s, x.mean[0], m_length) : 0;
-  // Keep the shared term out of the repeated per-view likelihood.
-  // Between views use relative registration spread for the association.
-  const bool crossView = live && !(x.views & e.source);
+  // A fragment can sample a different part of the body on every
+  // exposure. Include relative alignment even on consecutive hits.
+  const bool crossView = live && (fragment || !(x.views & e.source));
   const double v = Square(p.scale) + (crossView ? Square(p.shared) + Square(r.shared) : 0.);
   r.residual = d;
   r.variance = h.dot(x.cov * h) + v;
@@ -372,11 +368,23 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
       }
     }
 
-    bool relative = false;
+    // A fragment can correct predicted motion, but it cannot spend
+    // the reference's alignment uncertainty on a change of origin.
+    bool relative = fragment;
     for (size_t i = 0; i < r.last.size(); ++i)
     {
       const auto& match = r.matches[i];
-      if (r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated &&
+      // Prefer a fresh full color fix with finer detail and lower
+      // total variance over a fragment with unknown alignment.
+      // Even before the second full fix, do not turn the unknown
+      // offset into velocity or extend freshness on that basis.
+      if (fragment && (1U << i) != 8 && r.last[i] && e.ns - r.last[i] <= RECENT &&
+          match.detail > 0 && match.detail < detail && match.marginal < marginal)
+      {
+        r.reason = "partial-reference";
+        return r;
+      }
+      if (!relative && r.last[i] && e.ns - r.last[i] <= RECENT && match.repeated &&
           ((match.detail < detail && match.marginal <= marginal + detail) ||
            match.marginal + std::max(match.detail, detail) < marginal))
       {
@@ -438,7 +446,7 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
   else
     r.reason = "partial-panel";
   const auto& measured = e.peaks[choice];
-  r.measurementVariance = Square(fragment ? p.scale : measured.scale) + Square(measured.shared);
+  r.measurementVariance = Square(measured.scale) + Square(measured.shared);
   r.selected = choice;
   return r;
 }

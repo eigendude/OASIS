@@ -270,6 +270,11 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
   {
     double upper = 0, lower = 0, stripe = 0, outside = 0, ends = 0;
     int supported = 0;
+    // Above the existing fine-search width, distinguish a stripe from
+    // isolated edges on foreground objects. Keep the appearance score
+    // independent so an occlusion cannot move the best pixel match.
+    const bool resolved = width > 65;
+    int run = 0, span = 0;
     std::array<double, 12> yellowPanel{};
     double yellowEnds = 0;
     // On a resolved near wall each probe spans at least eight pixels.
@@ -327,7 +332,8 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
         continue;
       }
       double bottom = (color[0] + color[1] + color[2]) / 3;
-      double edge = std::min(light[2], light[6]) - std::min({light[3], light[4], light[5]});
+      const double dark = std::min({light[3], light[4], light[5]});
+      const double edge = std::min(light[2], light[6]) - dark;
       // Require three green samples and triple the ordinary edge step,
       // with both lower samples clear of the dark stripe.
       if (near && green >= 3 && edge > 12 && light[7] > 35 && light[0] > 25 && light[1] > 25)
@@ -337,7 +343,22 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
       lower += bottom;
       stripe += edge;
       outside += color[8];
-      if (edge > 4 && top > .35 && bottom > .15)
+      // A blurred stripe can be weak at the inner samples while
+      // remaining distinct at 68 and 108 mm. Require both flanks
+      // to clear the dark band, up to the strong 12-level step.
+      const bool colored = top > .35 && bottom > .15;
+      if (resolved && colored && edge > 0 &&
+          std::min(light[1], light[7]) - dark >= std::clamp(edge, 4., 12.))
+      {
+        // Isolated edges cannot extend a stripe through an obstruction.
+        // A run touching neither end loses both outer half bins.
+        ++run;
+        const bool interiorRun = run < i + 1 && i < 11;
+        span = std::max(span, interiorRun ? run - 1 : run);
+      }
+      else
+        run = 0;
+      if (edge > 4 && colored)
       {
         supported++;
         if (edge > 12)
@@ -363,6 +384,18 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
       return {};
     double score = (.6 * upper + .4 * lower - .34 * outside) / 12 + .24 * Unit(stripe / (12 * 38)) -
                    .18 * ends;
+    auto stripePeak = [&](double quality, int columns)
+    {
+      // Cap appearance support by the longest resolved stripe
+      if (resolved)
+        columns = std::min(span, columns);
+      const double support = columns / 12.;
+      // An unknown offset along the hidden length of a 160 mm body
+      // persists across exposures. Use the uniform interval scale
+      // and combine with projection allowances in Measure.
+      const double hidden = support < FULL_PANEL ? .160 * (1. - support) / std::sqrt(12.) : 0.;
+      return Peak{s, resolved ? .013 : .032, quality, hidden, support};
+    };
     // Warm room light can saturate the normalized color score on the
     // background. On a resolved wall, require a full color ramp (27 levels)
     // above both ends and the roof, plus a strong band in 9 of 12 columns.
@@ -371,13 +404,12 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
       const auto columns = std::count_if(yellowPanel.begin(), yellowPanel.end(),
                                          [&](double y) { return y - yellowEnds >= 27; });
       if (columns >= 9)
-        return {s, width > 65 ? .013 : .032, .66 + .016 * columns - .01 * std::abs(dy), 0.,
-                columns / 12.};
+        return stripePeak(.66 + .016 * columns - .01 * std::abs(dy), columns);
     }
     // A stripe with yellow extending past both ends is not a bounded body
     if (score < (lens.fisheye ? .59 : .62) || ends > 1.25)
       return {};
-    return {s, width > 65 ? .013 : .032, score - .01 * std::abs(dy), 0., supported / 12.};
+    return stripePeak(score - .01 * std::abs(dy), supported);
   };
   auto best = probe(0);
   if (best.score < .8)
@@ -569,7 +601,7 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bo
         // Steep views of the far straight have large shared survey
         // leverage even on a wide, fully resolved stripe. Preserve it.
         if (p.shared < .36 &&
-            (p.shared < .18 || (!station && !depth && p.score > .84 && p.support >= 8. / 12.)))
+            (p.shared < .18 || (!station && !depth && p.score > .84 && p.support >= FULL_PANEL)))
           e.peaks[e.count++] = p;
       }
     }

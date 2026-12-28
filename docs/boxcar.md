@@ -624,8 +624,19 @@ Desk, Hallway and Falcon use the same panel checks in `OpticalHistory::Step`.
 An isolated stripe needs a score of at least 0.72 and eight of twelve
 projected columns. Weaker matches need nearby recent evidence or measured
 occupancy. Only a full match can anchor [partial panels](optical-smoothing.md).
-At least two columns must contribute from each half for a full match. A roughly half-visible
+Eight columns require at least two in each half. A roughly half-visible
 panel can otherwise follow the motion of a different part of the car.
+
+Above 65 px projected width, cap ordinary and warm yellow support by
+the longest continuous run with both yellow bands and a dark stripe.
+Check the green channel at 68 and 108 mm above the rail against the
+stripe minimum. The step must reach the positive inner contrast clipped
+to 4–12 levels. If neither end sample belongs to the run, count only the
+intervals between its sample centers. This prevents isolated edges on
+foreground objects from making a central glimpse look like a full side.
+Retain the appearance score and location independently of this cap.
+Station uses its own calibrated side template and door features.
+
 The Session 2E sensitivity study compared six through ten columns on
 two development laps, three stationary windows and a Station holdout.
 Nine and ten discarded useful oblique views. Keep all scored candidates
