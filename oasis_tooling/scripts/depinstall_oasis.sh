@@ -52,6 +52,10 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
     libepoxy \
     yaml-cpp
 
+  if [[ -n "${OASIS_LLVM_FORMULA:-}" ]]; then
+    brew install --formula "${OASIS_LLVM_FORMULA}"
+  fi
+
   if [[ "${OASIS_ENABLE_PCL}" == ON ]]; then
     brew install --formula \
       libomp \

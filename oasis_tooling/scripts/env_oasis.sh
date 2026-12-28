@@ -47,3 +47,9 @@ if [[ "${OSTYPE}" == "darwin"* && "${OASIS_ENABLE_PCL}" == ON ]]; then
   # PCL uses Homebrew's keg-only OpenMP headers and runtime with Apple Clang
   export OpenMP_ROOT="${OpenMP_ROOT:-$(brew --prefix libomp)}"
 fi
+
+# Visualization needs std::bit_cast and ranges algorithms missing in Xcode 14
+if [[ "${xcode_major:-}" == 14 && -z "${CXX:-}" ]]; then
+  OASIS_LLVM_FORMULA=llvm@21
+  export CXX="$(brew --prefix "${OASIS_LLVM_FORMULA}")/bin/clang++"
+fi
