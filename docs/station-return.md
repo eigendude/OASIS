@@ -2,7 +2,11 @@
 
 The Mac console recognizes two zero-argument commands. Use a matched
 console, agents guard and Station release. The shipped return table is
-empty. Both commands can recognize a train already parked. Every start
+empty. Parking recognition requires a registered stripe. That registration
+is withheld on the [Station bridge](station-operation.md). Treat the
++40 mm objective and both stripe transforms as historical sensitivities.
+Revalidate the handoff, coast and every signed correction before use.
+Every start
 requiring power is blocked until separate attended commissioning.
 
 ```sh

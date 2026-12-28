@@ -44,15 +44,13 @@ shares, wheel diameters, coupler offsets, spacing and marker registration.
 This version models rigid offsets, one forward speed and one rail bus.
 Additional longitudinal states would replace the rigid constraint.
 
-For simulation build a Road per vehicle ID with rail_load.axle_load from
-registered T0 along, turn and contacts, its own chord and front share.
-Map the resulting roads by vehicle ID into
-`consist.assemble(document, roads)`. Preserve the track calibration pin
-alongside the generated roads. Use the original 0.5 mm quadrature for the
-yellow reference. Rebuild roads when the track or axle geometry changes.
-The road lookup uses the signed rear offset for each vehicle, evaluating
-both contacts through the precomputed table. Grade and bend are axle
-averages within a vehicle. Seam load is per vehicle. A bridge requires
+For the current yellow consist use `rail_load.four_contact()` and the
+generated T0 contact knots. Its four nominal static shares are equal.
+Map the road by vehicle ID into `consist.assemble(document, roads)`.
+Keep the previous two-contact `rail_load.axle_load` and its 0.5 mm
+quadrature for matching historical partitions. Rebuild roads when
+track or axle geometry changes. Keep motor and timing pins separate.
+Seam load is per vehicle. A bridge requires
 new registered contacts and elevation, pickup, visibility and operating
 checks. Bank is retained in geometry without a fitted dynamic term.
 

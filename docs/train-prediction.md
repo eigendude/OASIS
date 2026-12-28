@@ -15,10 +15,13 @@ each actuation bracket. Use the exposure epoch for the state, the receipt
 epoch for availability and the expected application epoch for prediction.
 Subtract integer stamps before converting intervals to seconds.
 
-`rail_load.axle_load(track.along, track.turn, track.contacts, spacing_mm=...)`
-builds a periodic load table from a registered [T0 survey](coordinates.md).
-Use a cell spacing smaller than the shortest relevant feature. The contact
-curve locates the front axle at a 160 mm Euclidean chord by default.
+For Motor 01 on the [Station bridge](coordinates.md), use
+`rail_load.four_contact()`. Evaluate sine of grade and absolute
+curvature at 0, 48, 124 and 148 mm ahead of the rear on nominal
+chainage. Recompute at all 312 periodic wheel crossings. Equal static
+shares assume no load transfer. The 160 mm chord determines tracking
+pitch. Use `rail_load.axle_load` with the original chord and quadrature
+when reproducing historical two-contact assemblies.
 Each axle samples its own rigid piece. Nominal piece length and surveyed
 rail rise give grade. The absolute signed turn divided by the nominal span
 gives bend magnitude. Keep seam losses zero unless independently supported.

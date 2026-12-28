@@ -29,8 +29,9 @@ def compare(raw: bytes, sha256: str):
     return end, candidates(model, start, -.008, [(-3., .1), (-3., .125)])
 ```
 
-For route prediction replace the tangent with the matching surveyed
-`rail_load.axle_load` table. Keep nominal J0 rear chainage unwrapped.
+Use `rail_load.four_contact()` on the bridge. Preserve the paired
+`rail_load.axle_load` and survey for older two-contact partitions.
+Keep nominal J0 rear chainage unwrapped.
 Station stripe x increases in reverse. Map a pair of exposures with the
 same registration draw. Keep competing transforms separate. Direction
 changes leave offsets and axle identity fixed. Simulate a verified stop

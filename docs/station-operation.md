@@ -64,14 +64,23 @@ Alternatives only describe geometry. They never dispatch a second request.
 For the 59 trial, charge each endpoint the larger of 2 mm and three
 conditional fit standard deviations. Keep shared registration error
 unresolved. Carry both the legacy stripe fit and the independent print
-projection as sensitivity cases. Use the T0 survey from
-`Datasets/Train/Track` and the 160 mm tracking chord plus five studs
+projection as sensitivity cases. Use the [active survey](coordinates.md)
+and the 160 mm tracking chord plus five studs
 (40 mm) at each end. The exterior model spans −34 to +192 mm relative
 to the rear contact, including couplers. The four `axle_model_mm` entries
 use offsets of 0, 48, 124 and 148 mm, distinct from the tracking chord.
 Inspect the actual axle positions, couplers and complete sweep.
-Require the J0 to J4 straight clear. Keep the rear above J1 for the
-first reverse pulse because downhill coast into J0 lacks validation.
+Require the whole sweep inside the contiguous level straight through J1.
+The closing curve and the J4 descent still limit travel. Keep J50–55
+excluded. The old J1 downhill exclusion is obsolete.
+
+On the December bridge the installed panel map fails the full-board
+registration check. Require fresh independent endpoint and ambiguity
+validation, fit the current map and update its survey pairing before
+using a local pulse or parking measurement. Keep legacy rear and exit
+diagnostics separate from direct authority. Board visibility alone
+cannot establish a stripe position. A native side observation in T0
+cannot substitute for a missing local stripe.
 
 The rightward sensitivity uses the ten historical Motor 01 right rear
 stops, up to 121.124 mm/s and 5.981 mm zero to rest. Forward uses
