@@ -411,13 +411,18 @@ def withdrawn(s: Row, session: int | None, now: int) -> None:
         raise RuntimeError("Cannot verify idle withdrawal")
 
 
-def verify(root: Path, policy: Row, session: int | None = None) -> float:
+def verify(
+    root: Path, policy: Row, session: int | None = None, *, evidence: Row | None = None
+) -> float:
     """Require independent fresh parked evidence. Never search under power."""
     samples: deque[Point] = window(policy)
+    proof: deque[Row] = deque(maxlen=samples.maxlen)
+    zero: int | None = None
     end: float = time.monotonic() + 2
     while time.monotonic() < end:
         s: Row = send(root, {"action": "status"})
         now: int = time.time_ns()
+        row: Row | None = None
         try:
             idle(s, session, now)
             v: Row = s["view"]
@@ -433,20 +438,28 @@ def verify(root: Path, policy: Row, session: int | None = None) -> float:
                 if (
                     policy["station_installation"] != home.installation()
                     or stamp <= s["zero_ns"]
+                    or (zero is not None and zero != s["zero_ns"])
                 ):
                     raise ValueError("Changed installation or pre-zero rest")
                 stripe, radius = home.stripe(v, now)
+                zero = s["zero_ns"]
+                row = home.observation(v, now, stripe, radius)
                 if not home.registration().inside(stripe, radius):
                     raise ValueError("Unresolved Station endpoint")
             point: Point = (stamp, 1000 * number(v["rear_m"]))
         except (KeyError, ValueError, TypeError, OverflowError) as exc:
             raise RuntimeError("Invalid rest evidence") from exc
         if samples and stamp <= samples[-1][0]:
-            if point != samples[-1]:
+            if point != samples[-1] or (
+                row is not None and home.conflicting(proof[-1], row)
+            ):
                 raise RuntimeError("Reordered or conflicting rear")
             continue
         if samples and stamp - samples[-1][0] > policy["gap_s"] * 1e9:
             samples.clear()
+            proof.clear()
+        if row is not None:
+            proof.append(row)
         samples.append(point)
         position: float | None = rest(list(samples), policy)
         if (
@@ -455,6 +468,8 @@ def verify(root: Path, policy: Row, session: int | None = None) -> float:
             and policy["park_mm"][0] <= position <= policy["park_mm"][1]
             and time.monotonic() < end
         ):
+            if evidence is not None and proof:
+                evidence.update(zero_ns=zero, rest_exposures=list(proof))
             return position
     raise RuntimeError("No verified park. Use manual Start under supervision")
 
@@ -876,6 +891,7 @@ def execute(
         closure: Cleanup = Cleanup()
         if not drive.stopped and drive.terminal and drive.index == len(drive.legs):
             with closure.attempt("terminal verification"):
+                proof: Row = {}
                 result = {
                     "session": msg["session"],
                     "timed_laps": (
@@ -883,7 +899,11 @@ def execute(
                         if any(l["kind"] in ("flying", "cruise") for l in drive.legs)
                         else 0
                     ),
-                    "parked_mm": verify(root, request["policy"], msg["session"]),
+                    "parked_mm": (
+                        verify(root, request["policy"], msg["session"], evidence=proof)
+                        if drive.mission
+                        else verify(root, request["policy"], msg["session"])
+                    ),
                 }
                 if drive.local is True and (
                     drive.local_rest is None
@@ -908,6 +928,7 @@ def execute(
                         rear_error_m=drive.mission.dock.rear(result["parked_mm"] / 1000)
                         - drive.mission.dock.goal,
                         shared_m=drive.mission.dock.shared,
+                        **proof,
                     )
                 (owner / "park.json").write_text(json.dumps(result))
         if rich:

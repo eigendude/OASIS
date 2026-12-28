@@ -22,6 +22,7 @@ from oasis_control.train.docking import Registration
 from oasis_control.train.docking import error_rms
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.experiment import LEASE
+from oasis_control.train.reachability import Interval
 from oasis_control.train.station_grade import grade
 from oasis_control.train.track import JOINTS
 from oasis_control.train.track import PIECES
@@ -232,11 +233,29 @@ def stripe(view: Row, now: int) -> tuple[float, float]:
     cov: list[float] = view.get("cov") or []
     # Unresolved conditional fit retains the policy sensitivity floor.
     # The original missing covariance remains explicit on the wire.
-    if not cov:
-        return x, POLICY["spread_mm"] / 1000
-    if not 0 <= cov[0] < math.inf:
-        raise ValueError("Missing Station fit uncertainty")
-    return x, max(POLICY["spread_mm"] / 1000, 3 * math.sqrt(cov[0]))
+    radius: float = POLICY["spread_mm"] / 1000
+    if cov:
+        if type(cov[0]) not in (int, float) or not 0 <= cov[0] < math.inf:
+            raise ValueError("Missing Station fit uncertainty")
+        radius = max(radius, 3 * math.sqrt(cov[0]))
+    if not Interval(dock.low, dock.high).covers(Interval(x - radius, x + radius)):
+        raise ValueError("Station uncertainty leaves reviewed branch")
+    return x, radius
+
+
+def observation(view: Row, now: int, x: float, radius: float) -> Row:
+    """Preserve the raw direct fit and distinguish poll time from exposure."""
+    return {
+        "view": dict(view),
+        "checked_ns": now,
+        "stripe_m": x,
+        "stripe_radius_m": radius,
+    }
+
+
+def conflicting(a: Row, b: Row) -> bool:
+    """Only poll time can change when reading the same exposure again."""
+    return any(a[k] != b[k] for k in ("view", "stripe_m", "stripe_radius_m"))
 
 
 def pose(state: Row, now: int) -> Row:

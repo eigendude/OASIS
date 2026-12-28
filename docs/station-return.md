@@ -173,3 +173,27 @@ devices. They include distributed and local origins in both directions,
 a seam crossing, one verified correction and protected failures. The
 precision targets of median below 10 mm, p95 below 25 mm and stretch
 median below 5 mm remain engineering goals.
+
+### Independent rest and repeat moves
+
+At preview and again after a moving return, retain the direct observations
+in `rest_exposures`. Each entry preserves its Station view, exposure clock,
+check clock, stripe coordinate and conditional radius. A repeated poll
+adds no sample. A conflicting fit at the same epoch invalidates the
+window. The full conditional interval must remain on the reviewed
+branch. Preserve missing covariance and the 2 mm policy floor. The
+larger of that floor and three conditional standard deviations is a
+screen with no calibrated tail probability. Apply shared registration
+once to each physical comparison.
+
+A moving return binds `park.json` to the terminal zero. Check the
+installation, survey, exposure times, conditional radii and median
+against the paired fleet verifier. Never use an aggregate coordinate to
+repair a missing window.
+
+Use `train.reachability.sequence` offline on a single unwrapped branch.
+Supply body clearance and validated optical support separately. Each
+leg needs the full failure sweep and a distinct interval for successful
+stops. A contained stall cannot start another move. Recompute the next
+leg from a fresh measured rest. A nonempty interval alone cannot
+authorize a start.

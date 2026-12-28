@@ -199,6 +199,9 @@ def test_passive(
     monkeypatch.setattr(return_station, "check_files", Mock())
     result: Row = return_station.inspect(tmp_path)
     assert result["ready"] is ready and result["motion"] == "Station rest"
+    assert len(result["rest_exposures"]) == 6
+    if ready:
+        assert result["rear_m"] == pytest.approx(home.registration().rear(x / 1000))
     assert len(result["candidates"]) == 2
     monkeypatch.setattr(attend, "station_read", lambda name: result)
     monkeypatch.setattr(attend, "identify", Mock(side_effect=AssertionError))
@@ -627,3 +630,52 @@ def test_invalid_registration_never_reaches_prepare(
     result: Row = return_station.inspect(tmp_path)
     assert result["ready"] is False and result["target_m"] is None
     assert "withheld" in result["blocked"]
+
+
+def test_rest_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Count exposures once, bind one zero, retain missing and measured fits."""
+    now: int = NS
+    mode: str = "valid"
+    i: int = 0
+
+    def status(root: Path, msg: Row) -> Row:
+        nonlocal now, i
+        i += 1
+        if i != 2:
+            now += 70_000_000
+        v: Row = frame(now, 40)
+        if i >= 3 or mode == "conflict" and i == 2:
+            v["cov"] = [1e-6]
+        return {
+            "view": v,
+            "observer": True,
+            "camera_progress_ns": now,
+            "zero_ns": 2 if mode == "zero" and i >= 3 else 1,
+            "stop_ns": 0,
+        }
+
+    monkeypatch.setattr(train, "idle", Mock())
+    monkeypatch.setattr(train, "send", status)
+    monkeypatch.setattr(time, "time_ns", lambda: now)
+    policy: Row = dict(home.POLICY, station_installation=home.installation())
+    proof: Row = {}
+    assert train.verify(tmp_path, policy, 101, evidence=proof) == 40
+    assert proof["zero_ns"] == 1 and i == 7
+    rows: list[Row] = proof["rest_exposures"]
+    assert len(rows) == 6 and "cov" not in rows[0]["view"]
+    assert rows[0]["stripe_radius_m"] == 0.002
+    assert rows[-1]["stripe_radius_m"] == 0.003
+    assert rows[-1]["view"]["ns"] == now
+    for mode in ("conflict", "zero"):
+        i = 0
+        proof.clear()
+        with pytest.raises(RuntimeError):
+            train.verify(tmp_path, policy, 101, evidence=proof)
+        assert not proof
+
+
+def test_full_stripe_support() -> None:
+    """An in-band center cannot establish a direct fit outside the branch."""
+    for x in (-24, 104):
+        with pytest.raises(ValueError, match="reviewed branch"):
+            home.stripe(frame(NS, x), NS)

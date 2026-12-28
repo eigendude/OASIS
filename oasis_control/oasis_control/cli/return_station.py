@@ -61,6 +61,7 @@ def inspect(root: Path) -> Row:
             raise ValueError("Station sources unavailable" + source_failure(s))
         if origin["stripe_m"] is not None:
             samples: deque[Point] = window(home.POLICY)
+            proof: deque[Row] = deque(maxlen=samples.maxlen)
             end: float = time.monotonic() + 2
             while time.monotonic() < end:
                 idle(s, None, now)
@@ -70,13 +71,18 @@ def inspect(root: Path) -> Row:
                 if abs(x - dock.target) <= dock.half and not dock.inside(x, radius):
                     raise ValueError("Unresolved parking boundary")
                 t: int = s["view"]["ns"]
-                if not samples or samples[-1] != (t, x * 1000):
+                row: Row = home.observation(s["view"], now, x, radius)
+                if samples and samples[-1][0] == t:
+                    if home.conflicting(proof[-1], row):
+                        raise ValueError("Conflicting Station exposure")
+                else:
                     if (
                         samples
                         and not 0 < t - samples[-1][0] <= home.POLICY["gap_s"] * home.NS
                     ):
                         raise ValueError("Inconsistent rest exposures")
                     samples.append((t, x * 1000))
+                    proof.append(row)
                 if (
                     max(y for _, y in samples) - min(y for _, y in samples)
                     > home.POLICY["spread_mm"]
@@ -89,6 +95,8 @@ def inspect(root: Path) -> Row:
                         home.plan(origin, home.REVIEWED),
                         motion="Station rest",
                         samples=list(samples),
+                        rest_exposures=list(proof),
+                        shared_m=dock.shared,
                         view=s["view"],
                     )
                     low, high = dock.window_mm
@@ -103,6 +111,8 @@ def inspect(root: Path) -> Row:
                             selected=None,
                             parked_mm=parked,
                             error_m=parked / 1000 - dock.target,
+                            rear_m=dock.rear(parked / 1000),
+                            rear_error_m=dock.rear(parked / 1000) - dock.goal,
                             rationale="Verified idle zero and fresh stripe rest. No traction.",
                         )
                         return out
