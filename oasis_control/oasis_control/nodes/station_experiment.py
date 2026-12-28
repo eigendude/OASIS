@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 from oasis_control.measurement.support import Row
 from oasis_control.train import cruise
 from oasis_control.train import departure
+from oasis_control.train import jog
 from oasis_control.train import regulation
 from oasis_control.train.experiment import CLOCK_SHIFT
 from oasis_control.train.experiment import DISPATCH
@@ -51,6 +52,8 @@ if TYPE_CHECKING:
 
 
 class Experiment:
+    transition: jog.Interlock | None = None
+
     def __init__(
         self, root: Path, station: StationInput, manager: StationManager
     ) -> None:
@@ -152,6 +155,14 @@ class Experiment:
                     issues.append("No fresh matched fused velocity")
             self.station.require_neutral()
             e: Evidence = Evidence(plan["request"]["stops"])
+            local: bool = "pulse_ms" in request.get("drive", {})
+            if state.get("firmware_direction") == "reverse":
+                if not (local or cruise.fixed(request.get("operation", ""))):
+                    raise ValueError("Require resident direction transition")
+                e.direction = -1
+                jog.position(state["view"])
+            if local:
+                jog.position(state["view"], jog.START[request["drive"]["direction"]])
             now: int = time.time_ns()
             for index, reading in self.checks:
                 check_branch(index, reading, e.stops)
@@ -199,6 +210,7 @@ class Experiment:
         self.resident = "resident" in msg
         if self.resident and not self.ordinary:
             raise ValueError("Resident mode requires ordinary recording")
+        self.transition = None
         self.inputs.clear()
         self.depart = {}
         self.departure_rows.clear()
@@ -269,6 +281,19 @@ class Experiment:
             if plan["request"].get("operation"):
                 check_files(self.root, plan["request"])
             self.evidence = Evidence(plan["request"]["stops"])
+            drive: Row = plan["request"].get("drive", {})
+            if "pulse_ms" in drive or state.get("firmware_direction") == "reverse":
+                if not self.resident:
+                    raise ValueError("Direction requires resident admission")
+                self.evidence.direction = (
+                    -1 if state.get("firmware_direction") == "reverse" else 1
+                )
+                self.transition = jog.Interlock(
+                    drive, plan["request"]["policy"], time.time_ns()
+                )
+                self.result.update(
+                    transition="zero", direction=self.transition.direction
+                )
             self.missed = state["missed_batches"]
             if not 0 <= time.monotonic() - msg["sent"] < DISPATCH:
                 raise ValueError("Expired while opening journal")
@@ -440,13 +465,61 @@ class Experiment:
             or self.result.get("protected", False),
         )
 
+    def direction_check(
+        self, rows: list[Row], state: Row, renewal: bool, deadline: float
+    ) -> bool:
+        guard: jog.Interlock | None = self.transition
+        if not guard:
+            return False
+        now: int = time.time_ns()
+        e: Evidence = self.evidence
+        if guard.issued:
+            guard.powered = e.confirmed
+            guard.polarity = e.polarity_ns
+        guard.observe(rows, now)
+        if self.result.get("return_requested"):
+            raise ValueError("Interrupted direction transition")
+        if not renewal:
+            guard.check_view(state, now)
+            return False
+        if guard.prepare(e, state, now):
+            self.station.select_direction(guard.sign < 0, deadline)
+            guard.selected = time.time_ns()
+            e.select(guard.sign, guard.selected)
+            self.result.update(selected_ns=guard.selected, origin_mm=guard.origin)
+            return True
+        return False
+
+    def local_tail(self, rows: list[Row], state: Row, now: float) -> None:
+        guard: jog.Interlock | None = self.transition
+        if guard and guard.pulse:
+            if guard.off and not self.evidence.zero_ns:
+                raise ValueError("Lost zero during rest check")
+            if self.evidence.zero_ns and not guard.off:
+                guard.off = self.evidence.zero_ns
+                guard.points.clear()
+            wall: int = time.time_ns()
+            guard.observe(rows, wall)
+            guard.check_view(state, wall)
+            self.result.update(
+                transition="rest check", motion=guard.motion, off_ns=guard.off
+            )
+            if now >= self.until:
+                self.result.update(
+                    rest_mm=guard.finish(wall),
+                    rest_ns=guard.last,
+                    transition="rest verified",
+                )
+
     def offer(self, receipt: Row) -> None:
         """A failed optional writer loses diagnostics, never the control state."""
         assert self.trace
         try:
             self.trace.offer(receipt)
         except (BufferError, RuntimeError, OSError) as error:
-            if not self.result.get("drive") and "diagnostic_loss" not in self.result:
+            if (self.transition and self.transition.pulse) or (
+                not self.result.get("drive") and "diagnostic_loss" not in self.result
+            ):
                 raise
             self.result.setdefault("diagnostic_error", repr(error))
             self.result["diagnostic_loss"] = self.result.get("diagnostic_loss", 0) + 1
@@ -463,6 +536,15 @@ class Experiment:
                     trace.close()
                 except (BufferError, RuntimeError, OSError) as error:
                     self.result.setdefault("diagnostic_error", repr(error))
+                if (
+                    self.transition
+                    and self.transition.pulse
+                    and (
+                        self.result.get("diagnostic_error")
+                        or trace.written != self.seq + 1
+                    )
+                ):
+                    self.result.update(journal_error="Incomplete local pulse journal")
                 # Include all unconfirmed writes, including the header
                 self.result["diagnostic_loss"] = self.seq + 1 - trace.written
                 cleanup.finish()
@@ -632,7 +714,9 @@ class Experiment:
                     raise ValueError("Lost exclusive Station authority")
                 if abs(time.time() - now - self.offset) > CLOCK_SHIFT:
                     raise ValueError("Clock discontinuity")
-                if not self.result.get("drive"):
+                if not self.result.get("drive") or (
+                    self.transition and self.transition.pulse
+                ):
                     self.trace.check()
                 if self.ordinary:
                     self.supervision(msg if renewal else {}, state, now)
@@ -667,7 +751,12 @@ class Experiment:
                     raise ValueError(f"Decision age {now - start} s")
                 for index, reading in self.checks:
                     check_branch(index, reading, self.evidence.stops)
-                if any(not -ZERO <= v <= self.evidence.stops["rail_v"] for v in volts):
+                if any(
+                    not -ZERO
+                    <= self.evidence.direction * v
+                    <= self.evidence.stops["rail_v"]
+                    for v in volts
+                ):
                     raise ValueError("Unpaired rail limit")
                 self.evidence.check(rows, time.time_ns())
                 # A continuous route may keep index 1 after departure
@@ -691,10 +780,36 @@ class Experiment:
                 else:
                     self.evidence.fresh(time.time_ns())
                     prior: int = self.active.index
+                    guard: jog.Interlock | None = self.transition
+                    selecting: bool = self.direction_check(
+                        rows,
+                        state,
+                        renewal,
+                        min(
+                            start + DISPATCH,
+                            self.active.issued + DISPATCH,
+                            self.attendance + 0.2,
+                        ),
+                    )
+                    if guard:
+                        self.result.update(
+                            transition=guard.stage, verified_ns=guard.verified
+                        )
+                        if guard.issued:
+                            self.result.update(
+                                polarity_ns=guard.polarity, powered_ns=guard.powered
+                            )
+                    due: bool = bool(
+                        guard
+                        and guard.issued
+                        and time.time_ns() - guard.issued >= guard.pulse
+                    )
                     if self.result.get("drive") and cruise.expiring(self.result, now):
                         self.station.check_lease(now + DISPATCH)
                         self.end("cruise expired")
                         self.evidence.request(0, self.stopped)
+                        command = None
+                    elif due:
                         command = None
                     elif events:
                         command = self.active.event(
@@ -719,6 +834,12 @@ class Experiment:
                         if not cruising:
                             self.result.pop("cruise_deadline", None)
                     if command is None:
+                        if guard and (
+                            not due or not guard.powered or not guard.polarity
+                        ):
+                            raise ValueError(
+                                "Missing pulse or signed electrical confirmation"
+                            )
                         if not self.stopped:
                             self.end("completed")
                             self.evidence.request(0, self.stopped)
@@ -755,6 +876,12 @@ class Experiment:
                             if not self.station.channel:
                                 raise ValueError("Lost DualSense channel")
                             deadline = min(deadline, self.station.channel.deadline)
+                        if guard and guard.issued:
+                            # A pulse has one positive publication. Even an
+                            # unchanged renewal may only check authority
+                            value = None
+                        if selecting:
+                            value = None
                         if no_motion:
                             self.check_departure(msg, state)
                             self.station.check_lease(deadline)
@@ -767,6 +894,23 @@ class Experiment:
                             self.station.check_lease(deadline)
                             receipt.update(check_only=True, deadline=deadline)
                         else:
+                            if guard and p:
+                                if guard.pulse and (
+                                    msg.get("selected_ns") != guard.selected
+                                    or msg.get("direction") != guard.direction
+                                    or msg.get("requested") != p
+                                    or not guard.verified
+                                    < msg["decision_ns"]
+                                    <= time.time_ns()
+                                ):
+                                    raise ValueError("Stale or mismatched pulse")
+                                guard.admit(self.evidence, state, time.time_ns())
+                                self.result.update(
+                                    transition="pulse" if guard.pulse else "forward",
+                                    issued_ns=guard.issued,
+                                )
+                                if not guard.pulse:
+                                    self.transition = None
                             receipt.update(issue_ns=time.time_ns(), deadline=deadline)
                             self.active.previous = self.station.dispatch(
                                 value, deadline
@@ -779,6 +923,7 @@ class Experiment:
                                 # of samples or grant that exception while seeking
                                 if (
                                     self.ordinary
+                                    and not self.transition
                                     and self.active.index == 1
                                     and not (
                                         drive
@@ -820,8 +965,16 @@ class Experiment:
                     raise ValueError("Lost feedback during withdrawal")
                 for index, reading in self.checks:
                     check_branch(index, reading, self.evidence.stops)
+                if any(
+                    not -ZERO
+                    <= self.evidence.direction * v
+                    <= self.evidence.stops["rail_v"]
+                    for v in volts
+                ):
+                    raise ValueError("Unpaired rail limit during withdrawal")
                 self.evidence.check(rows, time.time_ns())
                 self.evidence.fresh(time.time_ns())
+                self.local_tail(rows, state, now)
             except (ValueError, RuntimeError) as error:
                 if self.handoff:
                     self.fail_handoff(str(error))
@@ -835,11 +988,11 @@ class Experiment:
                 if (
                     sample["kind"] == "uno"
                     and sample.get("firmware_reported")
-                    and sample["pwm"] > 0
+                    and sample["pwm"] != 0
                 ):
                     self.result["positive_pwm"] = True
                     self.result["observed_pwm"] = sample["pwm"]
-            if self.active and renewal and "motion" in msg:
+            if self.active and renewal and not self.transition and "motion" in msg:
                 self.result["motion"] = msg["motion"]
         if self.stopped:
             if (
@@ -907,6 +1060,8 @@ class Experiment:
                 extra: list[Row] = batch["rows"][offset:]
                 if rows is not batch["rows"]:
                     rows.extend(extra)
+                if self.transition:
+                    self.transition.observe(extra, time.time_ns())
                 if self.depart:
                     self.departure_rows.extend(extra)
                     if len(self.departure_rows) > 256:

@@ -8,7 +8,7 @@
 #
 ################################################################################
 
-"""Finite forward commands and electrical evidence for the Station writer."""
+"""Finite motor commands and electrical evidence for the Station writer."""
 
 from __future__ import annotations
 
@@ -193,7 +193,7 @@ MAX_DRIVE_SECONDS: int = 3600 - AUX_MARGIN
 
 
 def event_plan(request: Row, equipment: Row, issues: list[str]) -> Row:
-    """A bounded forward route. Only the final approach and stop may skip ahead."""
+    """A bounded route of unsigned magnitudes. Only the final approach and stop may skip ahead."""
     route: list[int] = request["route"]
     seconds: int = request["seconds"]
     maximum: int = MAX_DRIVE_SECONDS if request.get("drive") else MAX_SECONDS
@@ -247,9 +247,24 @@ class Evidence:
     target: int = 0
     changed: int = 0
 
+    # D4 survives a zero count. During selection accept the old pin at
+    # verified zero only until the first matching post-command aperture
+    direction: int = 1
+    selecting: bool = False
+    polarity_ns: int = 0
+
+    def select(self, direction: int, ns: int) -> None:
+        if direction not in (-1, 1) or self.target or not self.zero_ns:
+            raise ValueError("Selection requires verified zero")
+        self.request(0, ns)
+        self.direction = direction
+        self.selecting = True
+
     def request(self, pwm: int, ns: int) -> None:
         self.prior, self.target = self.target, pwm
         self.changed = ns
+        if pwm:
+            self.polarity_ns = 0
         self.confirmed = self.zero_ns = 0
 
     def check(self, rows: list[Row], now: int) -> None:
@@ -352,27 +367,55 @@ class Evidence:
             raise ValueError(
                 f"Bandgap scale {raw[8]} from {self.initial_bandgap} at {ns}"
             )
-        if not -ZERO <= r["v"] <= min(MAX_MOTOR_VOLTAGE, self.stops["rail_v"]):
+        v: float = self.direction * r["v"]
+        if len(r["tap_v"]) != 2 or not -ZERO <= v <= min(
+            MAX_MOTOR_VOLTAGE, self.stops["rail_v"]
+        ):
             raise ValueError(f"Rail limit {r['v']} V at {ns}")
-        p: int = programmed(raw[9], raw[10])
-        if raw[9] & 0x1000 or p != r["pwm"]:
+        actual: int = programmed(raw[9], raw[10])
+        if actual != r["pwm"]:
             raise ValueError("Direction or timer disagreement")
-        self.observed = p
+        if bool(raw[9] & 0x1000) != (self.direction < 0):
+            if (
+                self.selecting
+                and not actual
+                and abs(v) <= ZERO
+                and max(r["tap_v"]) <= ZERO
+            ):
+                return
+            raise ValueError("Direction or timer disagreement")
+        p: int = actual * self.direction
+        self.observed = actual
         if p != self.target:
             if p == self.prior and not self.confirmed and ns - self.changed < LEASE_NS:
                 return
             raise ValueError(f"Unexpected Timer0 {p}, requested {self.target}")
         if ns - (raw[5] // 2 + 588) * 1000 <= self.changed:
             return
+        self.selecting = False
         if not self.confirmed:
             self.confirmed = ns
+        if p:
+            active, inactive = (
+                r["tap_v"] if self.direction < 0 else reversed(r["tap_v"])
+            )
+            if inactive > ZERO:
+                raise ValueError("Signed output or inactive tap")
+            if (
+                ZERO < v <= supply
+                and active > ZERO
+                and abs(active - inactive - v) <= ZERO
+            ):
+                self.polarity_ns = ns
+            elif self.polarity_ns:
+                raise ValueError("Lost signed rail response")
         if p and ns - self.changed >= LEASE_NS:
             # Unipolar mean and peak are bounded by the observed supply
-            if not ZERO < r["v"] <= r["supply_v"] or r["tap_v"][0] > ZERO:
+            if self.polarity_ns != ns:
                 raise ValueError("Signed output or inactive tap")
         if p == 0 and abs(r["v"]) <= ZERO and max(r["tap_v"]) <= ZERO:
             self.zero_ns = ns
-        elif ns - self.changed >= LEASE_NS and (not p or r["v"] <= ZERO):
+        elif ns - self.changed >= LEASE_NS and (not p or v <= ZERO):
             raise ValueError("Missing signed response or withdrawal")
         else:
             self.zero_ns = 0

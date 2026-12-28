@@ -33,6 +33,7 @@ from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
 from oasis_control.nodes.station_experiment import Experiment
+from oasis_control.train.observations import Rail
 from oasis_control.train.operation import Operation
 from oasis_msgs.msg import PeripheralInfo
 from oasis_msgs.msg import PeripheralInput
@@ -530,6 +531,12 @@ def test_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> 
     report()
     assert not pad.manual_owner and not motor.motor_duty_cycle
     now += 20000000
+    # A manual handoff also needs a fresh independent pin readback
+    assert motor.join
+    motor.join.last = now
+    motor.join.latest = Rail(
+        None, 0.0, programmed=0, snapshot=batch(now)[0]["snapshot"]
+    )
     report("drive")
     assert pad.manual_owner == device.address and motor.motor_duty_cycle > 0
     now += 20000000

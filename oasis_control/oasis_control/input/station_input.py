@@ -118,6 +118,7 @@ class StationInput:
         self._last_pad: tuple[int, float, float] = (0, 0, 0)
         self._pad_source: tuple[str, bytes] = ("", b"")
         self._lease: str = ""
+        self._lease_reverse: bool = False
         self._handoff_pad: str = ""
         self._handoff_deadline: float = 0
 
@@ -199,9 +200,9 @@ class StationInput:
         return self._reverse
 
     def initialize(self) -> bool:
-        # A restarted producer can inherit the bridge's cached reverse pin.
+        # A restarted producer can inherit either D4 state. Do not select
+        # a direction while the prior movement's rest is unresolved
         self._station_manager.set_motor_pwm(0.0, False)
-        self._station_manager.set_motor_direction(False)
         self._ready = True
         return True
 
@@ -489,9 +490,17 @@ class StationInput:
         pad: str = self.supervisor
         if not pad or not self._station_manager.single_writer:
             raise RuntimeError("Missing neutral pad or sole writer")
-        self._station_manager.set_motor_direction(False)
+        self._lease_reverse = False
         self._station_manager.set_motor_pwm(0.0, False, renew=True)
         self._lease = pad
+
+    def select_direction(self, reverse: bool, deadline: float) -> None:
+        """Owner has verified physical rest and fresh unpowered feedback."""
+        self.check_lease(deadline)
+        if not self.channel or self._station_manager.motor_duty_cycle:
+            raise RuntimeError("Need resident authority and zero demand")
+        self._station_manager.set_motor_direction(reverse)
+        self._lease_reverse = reverse
 
     def release(self) -> None:
         """Withdraw even if a previous publish failed after reaching DDS."""
@@ -501,7 +510,7 @@ class StationInput:
             self._lease = ""
             # A queued pre-release report cannot rearm or start a latched mode
             self._interlock(time.time_ns())
-            self._station_manager.set_motor_pwm(0.0, False, renew=True)
+            self._station_manager.set_motor_pwm(0.0, self._lease_reverse, renew=True)
 
     def hold_for_zero(self) -> None:
         """Keep all motion interlocked across release and zero verification."""
@@ -612,7 +621,7 @@ class StationInput:
             if not 0 <= duty <= MAX_MOTOR_VOLTAGE * MOTOR_DUTY_CYCLE_PER_VOLT:
                 raise RuntimeError("Invalid Station duty")
             self.check_lease(deadline)
-            self._station_manager.set_motor_pwm(duty, False, renew=True)
+            self._station_manager.set_motor_pwm(duty, self._lease_reverse, renew=True)
             return time.monotonic()
         except BaseException:
             self.release()
@@ -1181,8 +1190,8 @@ class StationInput:
         self._reverse = False
         self._last_logged_motor_duty_command = None
 
-        self._station_manager.set_motor_direction(False)
-        self._station_manager.set_motor_pwm(0.0, False)
+        # Stop and operator latch reset must never select a direction
+        self._station_manager.set_motor_pwm(0.0, False, renew=True)
 
     def _enable_person_cruise(self) -> None:
         self._hold_speed = True

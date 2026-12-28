@@ -7,11 +7,17 @@ Motor topic writes received during replay are discarded. The persisted
 value is always zero. Servo, fan, digital, effect and nonzero service
 commands cannot substitute for a live motor publisher.
 
-The producer initializes zero and forward and refreshes idle zero from
-the existing input timer. The timer never repeats active duty. A live
+The producer initializes and refreshes zero without changing D4. Clearing
+the operator latch also leaves the selected direction alone. The timer never repeats active duty. A live
 direction change requests zero first. D4 and D5 remain separate topics.
 The firmware inhibits a direction change under load until another zero.
-A command publication cannot verify pin state.
+A command publication cannot verify pin state. D4 topic delivery must be
+fresh, identifiable and ordered with respect to D5. The bridge revokes
+pending PWM, writes zero on the same serial stream and invalidates the
+previous writer window. D4 services and deferred selections during
+restore are disallowed. Re-arming requires a subsequent live D5 zero.
+See [resident direction commissioning](station-operation.md#attended-local-direction-commissioning)
+for physical rest, direction readback and signed output checks.
 
 A fresh zero newer than bridge restoration identifies the live Fast DDS
 writer. Each nonzero command must advance source time, have the same

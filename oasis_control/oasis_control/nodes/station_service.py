@@ -319,6 +319,11 @@ class StationService:
             "duty": m.motor_duty_cycle,
             "endpoint": m.single_writer,
             "programmed": r.programmed if r else None,
+            "firmware_direction": (
+                ("reverse" if r.snapshot[9] & 0x1000 else "forward")
+                if r and r.snapshot
+                else None
+            ),
             "volts": r.volts if r else None,
             "supply_v": r.supply_v if r else None,
             "timer": r.snapshot if r else None,

@@ -223,6 +223,8 @@ class StationManager:
         self._motor_ff2_count: int = 0
         self._last_motor_pwm_cmd: Optional[tuple[int, float]] = None
         self._last_motor_pwm_time: float = 0.0
+        self._selected_ns: int = 0
+        self._manual_rearm: bool = False
         # Bound raw callback telemetry and the evidence between decisions
         self.meters: deque[tuple[int, int, int, int, float, float, bool, int]] = deque(
             maxlen=96
@@ -468,6 +470,8 @@ class StationManager:
         dir_cmd.digital_value = reverse
 
         self._motor_dir_cmd_pub.publish(dir_cmd)
+        self._selected_ns = time.time_ns()
+        self._manual_rearm = True
         self._last_motor_pwm_cmd = None
 
     def refresh_idle(self, reverse: bool) -> None:
@@ -484,6 +488,35 @@ class StationManager:
     ) -> None:
         """Allow explicit renewal even just before the idle interval."""
 
+        if target_magnitude and self.join and not renew:
+            # The pad can take over after a reverse lease or process
+            # restart. Never infer the physical pin from its cached sign.
+            current: Rail | None = self.join.latest
+            now_ns: int = time.time_ns()
+            if (
+                not current
+                or not current.snapshot
+                or not 0 <= now_ns - self.join.last < 100_000_000
+                or self.join.last <= self._selected_ns
+                or bool(current.snapshot[9] & 0x1000) != reverse
+            ):
+                self.set_motor_pwm(0.0, reverse, renew=True)
+                if (
+                    current
+                    and current.snapshot
+                    and current.programmed == 0
+                    and current.volts == 0
+                    and now_ns - self._selected_ns > 250_000_000
+                    and 0 <= now_ns - self.join.last < 100_000_000
+                    and bool(current.snapshot[9] & 0x1000) != reverse
+                ):
+                    self.set_motor_direction(reverse)
+                return
+            if self._manual_rearm:
+                self.set_motor_pwm(0.0, reverse, renew=True)
+                if current.programmed == 0 and current.volts == 0:
+                    self._manual_rearm = False
+                return
         motor_duty_cycle: float = -target_magnitude if reverse else target_magnitude
         motor_pwm_cmd: tuple[int, float] = (self._motor_pwm_pin, motor_duty_cycle)
         now: float = time.monotonic()

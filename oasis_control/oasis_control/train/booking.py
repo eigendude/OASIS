@@ -140,6 +140,15 @@ def terminal(root: Path, ticket: Row, state: Row) -> None:
         or not all(0 <= tap <= ZERO for tap in scan["tap_v"])
     ):
         raise ValueError("Mismatched drive withdrawal")
+    if ticket.get("drive", {}).get("pulse_ms"):
+        if (
+            state.get("journal_error")
+            or state.get("diagnostic_loss")
+            or state.get("diagnostic_error")
+        ):
+            raise ValueError("Local evidence incomplete")
+        with (root / str(ticket["session"]) / "owner.jsonl").open("rb") as stream:
+            os.fsync(stream.fileno())
     proof: Row = {
         k: state[k]
         for k in (
@@ -158,6 +167,27 @@ def terminal(root: Path, ticket: Row, state: Row) -> None:
             "zero_scan",
         )
     }
+    if state.get("transition"):
+        proof.update(
+            {
+                k: state.get(k)
+                for k in (
+                    "transition",
+                    "direction",
+                    "motion",
+                    "rest_mm",
+                    "rest_ns",
+                    "polarity_ns",
+                    "issued_ns",
+                    "selected_ns",
+                    "verified_ns",
+                    "powered_ns",
+                    "off_ns",
+                    "origin_mm",
+                    "observed_pwm",
+                )
+            }
+        )
     durable(root / str(ticket["session"]) / "terminal.json", proof, exclusive=True)
 
 

@@ -305,7 +305,10 @@ def origin(
 class Travel:
     """Progress from same-camera secants. Handoffs never create displacement."""
 
-    def __init__(self, policy: Row, *, attended: bool = False) -> None:
+    def __init__(
+        self, policy: Row, *, attended: bool = False, reverse: bool = False
+    ) -> None:
+        self.sign: int = -1 if reverse else 1
         self.attended: bool = attended
         self.policy: Row = policy
         self.start: Row = {}
@@ -331,8 +334,8 @@ class Travel:
         if (
             dt < -0.1
             or abs(s - self.rear) > 0.16 + 2 * max(0.0, dt)
-            or s < self.start["rear_m"] - AGREEMENT
-            or f["velocity_mps"] < -0.06
+            or self.sign * (s - self.start["rear_m"]) < -AGREEMENT
+            or self.sign * f["velocity_mps"] < -0.06
             or f["covariance"][0] > MAX_SHARED**2
         ):
             raise ValueError("Discontinuous or reverse progress")
@@ -374,11 +377,11 @@ class Travel:
             a, b = rows[0], rows[-1]
             if anchor and (
                 b[0] <= anchor[0]
-                or remainder(b[1] - anchor[1], CIRCUIT)
+                or self.sign * remainder(b[1] - anchor[1], CIRCUIT)
                 <= max(p["advance_mm"] / 1000, b[2] + anchor[2])
             ):
                 continue
-            delta: float = remainder(b[1] - a[1], CIRCUIT)
+            delta: float = self.sign * remainder(b[1] - a[1], CIRCUIT)
             age: float = (now - b[0]) / (b[0] - a[0])
             radius: float = a[2] + b[2] + abs(b[3] - a[3])
             if not self.attended and any(
@@ -393,22 +396,24 @@ class Travel:
                 # two resolved advances in the same camera's raw pixels
                 # mapped to chainage, as well as the corrected secant.
                 raw: list[float] = [
-                    remainder(r[1] + r[5] - a[1] - a[5], CIRCUIT) for r in rows
+                    self.sign * remainder(r[1] + r[5] - a[1] - a[5], CIRCUIT)
+                    for r in rows
                 ]
                 advance: float = p["advance_mm"] / 1000
                 if (
                     raw[-1] <= max(p["depart_mm"] / 1000, radius, radius * age)
                     or not any(advance < d < raw[-1] - advance for d in raw[1:-1])
-                    or f["velocity_mps"] <= 0
+                    or self.sign * f["velocity_mps"] <= 0
                     or f["observed_ns"] < a[0]
                 ):
                     continue
             if (
                 delta > max(p["depart_mm"] / 1000, radius, radius * age)
-                and remainder(b[1] - rows[-3][1], CIRCUIT) > p["advance_mm"] / 1000
+                and self.sign * remainder(b[1] - rows[-3][1], CIRCUIT)
+                > p["advance_mm"] / 1000
                 and (
                     not departing
-                    or remainder(b[1] - self.start["rear_m"], CIRCUIT)
+                    or self.sign * remainder(b[1] - self.start["rear_m"], CIRCUIT)
                     > p["depart_mm"] / 1000
                 )
             ):
@@ -419,6 +424,7 @@ class Travel:
                         "first": a,
                         "last": b,
                         "advance_m": delta,
+                        "displacement_m": self.sign * delta,
                         "radius_m": radius,
                     }
                 )
@@ -438,7 +444,8 @@ class Progress:
     and the tracker support watchdog. Keep the high-water mark on holds.
     """
 
-    def __init__(self, rear: float, now: int) -> None:
+    def __init__(self, rear: float, now: int, *, reverse: bool = False) -> None:
+        self.sign: int = -1 if reverse else 1
         self.rear: float = rear
         self.advanced: int = now
 
@@ -448,9 +455,9 @@ class Progress:
         x: Row = advice["optical"]
         if "rear_m" in advice and x["observed_ns"] > self.advanced:
             dx: float = remainder(advice["rear_m"] - self.rear, CIRCUIT)
-            if dx < -AGREEMENT:
+            if self.sign * dx < -AGREEMENT:
                 raise ValueError("Reverse progress")
-            if dx > AGREEMENT and x["velocity_mps"] > 0.06:
+            if self.sign * dx > AGREEMENT and self.sign * x["velocity_mps"] > 0.06:
                 self.rear += dx
                 self.advanced = x["observed_ns"]
         return self.advanced
