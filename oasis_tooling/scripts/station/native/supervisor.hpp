@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "planes.hpp"
+#include "withdrawal.hpp"
 namespace station
 {
 // Private, inherited message-preserving descriptors only. No device handles,
@@ -53,9 +54,22 @@ struct Supervisor
           latest = 0, seq = -1;
   int64_t adc = 0, conductor = 0, firmware = 0, optical = 0, adcSeq = 0;
   // Reports retain the original clocks. Delayed checks may only withdraw.
+  Withdrawal withdrawal;
+  bool predict(const Prediction& p, int64_t now);
   int64_t deadline() const;
   void step(const Event& e, int64_t now);
   void check(int64_t now);
 };
 extern "C" int station_serve(int control, int stop, int optical);
+} // namespace station
+
+namespace station
+{
+namespace electric
+{
+struct Intake;
+}
+// Read-only inquiries on private descriptors. This entry point rejects
+// Open and Renew regardless of the reported state.
+int observe(int control, int stop, int optical, electric::Intake& intake);
 } // namespace station

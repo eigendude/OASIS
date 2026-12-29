@@ -64,3 +64,44 @@ timeout can only withdraw. No autonomous renewal is generated. This
 conservative prototype does not implement mission admission, signed
 sensor verification or commanded motion. It does not change the resident
 225 ms admission, 200 ms operational optical limits or firmware watchdog.
+
+## Passive electrical and timing qualification
+
+Set `STATION_ELECTRICAL_ROS=ON` in a sourced ROS overlay. The extra
+`station-electrical` process accepts inherited local descriptors for
+inquiries, cancellation and original optical observations and a new output
+directory. It creates eight passive DDS subscriptions. No activation,
+renewal or command is possible in this mode. Only the installed resident
+can own the actuator. A separate single-writer join processes the original
+scans, both meters in both domains, conductor and uncertainty. The reader
+requires the Station little-endian CDR layout and the current A2 acquisition
+profile. The comparison uses the campaign's unpowered limits. A different
+profile needs independent policy and calibration review.
+
+Each source retains publisher identity, sequence, source, receipt,
+notification and take times. A notification may cover multiple takes.
+A four-channel meter join and a two-channel ADC join require exact original
+stamps. Only samples preceding a partner's first discovery can fall outside
+common coverage. Preserve those rows. Every subsequent discontinuity,
+invalid packet, generation change, inconsistency, excursion or overflow
+latches a fault. Only a new process starts a new session. A separate worker
+writes the complete original serialized packet and decision traces.
+`input.bin` holds fixed-size Record values. `decisions.bin` holds eleven
+signed 64-bit integers per inquiry in host order, giving ID, sent, wake,
+receipt, begin, snapshot, decision, CPU, issues, version and verdict.
+All local instants use monotonic ns. Source and DDS times use Unix ns.
+A full trace queue or incomplete closure invalidates the comparison.
+
+The supervisor drains at most 32 immutable versions per inspection and
+refuses a remaining backlog. It checks original ages again at decision.
+The independent stop descriptor has priority over intake and predictions.
+The local prediction API accepts only earlier monotonic cuts for the same
+owner, reservation, generation and latest optical timestamp. It cannot
+renew a lease. The separate station-timing executable measures that clock
+and decision path with no command output. Use one fresh process per trial.
+
+The replay command reads fixed Packet records on stdin. Use idle to flag
+nonzero readback and history to retain historical transitions. The bridge,
+the resident's individual interlocks, the signed transition and terminal
+verification, and the independent recorder remain necessary. Acquisition
+and timing evidence alone cannot replace any of those checks.
