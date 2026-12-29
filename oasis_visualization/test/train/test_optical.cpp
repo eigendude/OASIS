@@ -7,6 +7,7 @@
  */
 
 #include "train/messages.hpp"
+#include "train/native_history.hpp"
 #include "train/optical.hpp"
 #include "train/optical_trace.hpp"
 #include "train/smoother.hpp"
@@ -1271,4 +1272,95 @@ TEST(Optical, UnresolvedPreviewMustNotSurviveHistoryEviction)
   EXPECT_FALSE(history.At(fragment.ns));
   EXPECT_FALSE(history.Find(first.ns, 16));
   EXPECT_TRUE(history.Find(start + 3010000000LL, 4)->winding);
+}
+
+TEST(Optical, NativeReplacementReplaysOtherCamerasExactlyOnce)
+{
+  const NativeEpoch epoch{42, std::string(64, 'a'), "publisher"};
+  NativeHistory h{OpticalHistory(length)};
+  h.Enable(16, epoch);
+  const auto desk = Image(10, .12, 16);
+  const auto hall = Image(24, .122, 2);
+  const auto station = Image(33, .123, 1);
+  auto preview = desk;
+  preview.provisional = true;
+  NativeUpdate row{epoch, 11, 27, 1, {}, std::string(64, 'b'), false, preview};
+  EXPECT_STREQ(h.Native(row), "provisional");
+  EXPECT_FALSE(h.Legacy(preview));
+  ASSERT_TRUE(h.Legacy(hall));
+  ASSERT_TRUE(h.Legacy(station));
+  EXPECT_STREQ(h.Native(row), "duplicate");
+  row.revision++;
+  EXPECT_STREQ(h.Native(row), "parent");
+  row.parent = row.digest;
+  row.digest = std::string(64, 'c');
+  row.event = desk;
+  row.event.peaks[0].s = .118;
+  EXPECT_STREQ(h.Native(row), "exact");
+  EXPECT_FALSE(h.Legacy(desk));
+  EXPECT_FALSE(h.Retract(desk.ns, 16));
+  OpticalHistory clean(length);
+  ASSERT_TRUE(clean.Insert(row.event));
+  ASSERT_TRUE(clean.Insert(hall));
+  ASSERT_TRUE(clean.Insert(station));
+  ASSERT_EQ(h.History().Size(), 3u);
+  ASSERT_TRUE(h.History().At(station.ns));
+  EXPECT_EQ(h.History().At(station.ns)->mean, clean.At(station.ns)->mean);
+  EXPECT_EQ(h.History().At(station.ns)->cov, clean.At(station.ns)->cov);
+  ++row.revision;
+  row.parent = row.digest;
+  row.digest = std::string(64, 'd');
+  row.event.peaks[0].scale = -1;
+  EXPECT_STREQ(h.Native(row), "invalid");
+  EXPECT_EQ(h.History().At(station.ns)->mean, clean.At(station.ns)->mean);
+  row.withdrawn = true;
+  EXPECT_STREQ(h.Native(row), "withdrawn");
+  EXPECT_FALSE(h.Legacy(desk));
+  EXPECT_EQ(h.History().Size(), 2u);
+  row.epoch.generation++;
+  EXPECT_STREQ(h.Native(row), "epoch");
+}
+
+TEST(Optical, NativeAfterLegacyAndExactMiss)
+{
+  const NativeEpoch epoch{1, std::string(64, 'b'), "station"};
+  NativeHistory h{OpticalHistory(length)};
+  h.Enable(1, epoch);
+  auto e = Image(0, .12, 1);
+  ASSERT_TRUE(h.Legacy(e));
+  NativeUpdate row{epoch, 1, 1, 1, {}, std::string(64, 'a'), false, e};
+  row.event.count = 0;
+  EXPECT_STREQ(h.Native(row), "exact");
+  EXPECT_EQ(h.History().Size(), 1u);
+  EXPECT_FALSE(h.History().At(start));
+  row.event.ns++;
+  EXPECT_STREQ(h.Native(row), "identity");
+  ASSERT_TRUE(h.Legacy(Image(4000, .12, 2)));
+  row.event.ns = start;
+  EXPECT_STREQ(h.Native(row), "invalid");
+}
+
+TEST(Optical, UnknownVarianceRetainsParentAndDecodedFallback)
+{
+  NativeHistory branch{OpticalHistory(length)};
+  const NativeEpoch epoch{42, std::string(64, 'a'), "desk"};
+  branch.Enable(16, epoch);
+  auto e = Image(0, .12, 16);
+  NativeUpdate n{epoch, 12, 13, 1, {}, std::string(64, 'b'), false, e};
+  n.withheld = true;
+  EXPECT_STREQ(branch.Native(n), "withheld");
+  ASSERT_TRUE(branch.Legacy(e));
+  ASSERT_TRUE(branch.History().At(e.ns));
+  n.parent = n.digest;
+  n.digest = std::string(64, 'c');
+  n.revision++;
+  n.withheld = false;
+  EXPECT_STREQ(branch.Native(n), "exact");
+  EXPECT_EQ(branch.History().Size(), 1u);
+  n.parent = n.digest;
+  n.digest = std::string(64, 'd');
+  n.revision++;
+  n.withheld = true;
+  EXPECT_STREQ(branch.Native(n), "withheld");
+  EXPECT_FALSE(branch.History().At(e.ns));
 }

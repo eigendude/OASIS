@@ -81,6 +81,8 @@ rosidl_generate_interfaces(
     msg/NetworkAddress.msg
     msg/NetworkInterface.msg
     msg/Nv12Metadata.msg
+    msg/OpticalMeasurement.msg
+    msg/OpticalPeak.msg
     msg/PeripheralConstants.msg
     msg/PeripheralInfo.msg
     msg/PeripheralInput.msg

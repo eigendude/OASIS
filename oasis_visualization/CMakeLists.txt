@@ -46,7 +46,7 @@ find_package(std_srvs REQUIRED)
 find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
-add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/metric.cpp src/train/mount.cpp src/train/camera_epoch.cpp src/train/optical.cpp src/train/smoother.cpp src/train/registration.cpp
+add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/metric.cpp src/train/mount.cpp src/train/camera_epoch.cpp src/train/optical.cpp src/train/native_history.cpp src/train/smoother.cpp src/train/registration.cpp
   src/localization/camera.cpp src/localization/tilt.cpp src/localization/tag_fit.cpp
   src/localization/mount.cpp src/localization/region.cpp)
 set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -98,7 +98,7 @@ rclcpp_components_register_nodes(metric_publisher_component "oasis_visualization
 install(TARGETS metric_publisher_component LIBRARY DESTINATION lib)
 
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp
-  src/nodes/optical_input.cpp src/train/decoder.cpp)
+  src/nodes/optical_input.cpp src/nodes/native_shadow.cpp src/train/decoder.cpp)
 target_link_libraries(train_tracker_component PRIVATE
   train_scene metric_depth rclcpp_components::component ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS}
   ${ffmpeg_image_transport_msgs_TARGETS} ${std_msgs_TARGETS} Threads::Threads PkgConfig::VIDEO)

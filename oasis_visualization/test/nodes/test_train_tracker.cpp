@@ -19,6 +19,7 @@
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
 #include <gtest/gtest.h>
+#include <oasis_msgs/msg/optical_measurement.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/component_manager.hpp>
@@ -107,7 +108,7 @@ protected:
     return false;
   }
 
-  bool metric{};
+  bool metric{}, native{};
   void Start(bool promoted, bool missing = false)
   {
     rclcpp::NodeOptions options;
@@ -115,6 +116,13 @@ protected:
     {
       options.append_parameter_override("depth_transport", std::string("metric_qhd_v1"));
       depth = node->create_publisher<Depth>("/oasis/hallway/qhd/image_depth_rect/metric_qhd_v1", 5);
+    }
+    if (native)
+    {
+      options.append_parameter_override(
+          "native_shadow_sources",
+          std::vector<std::string>{"2 42 " + std::string(64, 'a') + " fixture"});
+      options.append_parameter_override("native_shadow_survey", std::string(64, 'b'));
     }
     if (!promoted)
       options.append_parameter_override("optical_estimator", std::string("legacy"));
@@ -141,6 +149,7 @@ protected:
          {"/oasis/desk/hd/image_raw/h265", "/oasis/desk/hd/camera_info", "/oasis/desk/pose"})
       EXPECT_EQ(node->count_subscribers(topic), 1u);
     EXPECT_EQ(track->get_publisher_count(), 1u);
+    EXPECT_EQ(node->count_subscribers("/oasis/boxcar/optical/native"), native ? 1u : 0u);
     EXPECT_EQ(observation->get_publisher_count(), 1u);
     EXPECT_EQ(lagged->get_publisher_count(), promoted ? 1u : 0u);
     EXPECT_EQ(node->count_publishers("/oasis/boxcar/optical/shadow"),
@@ -483,5 +492,58 @@ TEST_F(Production, MovedMountCannotSeed)
   for (int t : {120, 160, 200})
     ASSERT_NO_FATAL_FAILURE(Feed(t));
   EXPECT_TRUE(SceneAt(now).boxcar_valid);
+}
+TEST_F(Production, NativeShadowLeavesLiveStateUntouched)
+{
+  using Packet = oasis_msgs::msg::OpticalMeasurement;
+  native = true;
+  ASSERT_NO_FATAL_FAILURE(Start(true));
+  auto qos = rclcpp::SensorDataQoS();
+  auto pub = node->create_publisher<Packet>("/oasis/boxcar/optical/native", qos);
+  std::vector<std::string> results;
+  auto sub = node->create_subscription<Text>("/oasis/boxcar/optical/native_shadow", qos,
+                                             [&](const Text& m)
+                                             {
+                                               if (m.data.starts_with("native "))
+                                                 results.push_back(m.data);
+                                             });
+  ASSERT_TRUE(Spin([&] { return sub->get_publisher_count() && pub->get_subscription_count(); }));
+  Tick(100);
+  Packet p;
+  p.version = p.VERSION;
+  p.source_bit = p.HALLWAY;
+  p.generation = 42;
+  p.native = p.registered = p.supported = true;
+  p.status = p.OBSERVED;
+  p.track_sha256 = std::string(64, 'b');
+  p.calibration = std::string(64, 'a');
+  p.publisher_id = p.detector = p.registration_id = "fixture";
+  p.clock_id = "test";
+  p.exposure_ns = p.sensor_ns = now - 50000000;
+  p.done_ns = p.received_ns = now;
+  p.revision = 1;
+  p.digest = std::string(64, 'c');
+  p.candidates.resize(1);
+  auto& c = p.candidates.front();
+  c.s_m = .164;
+  c.shared_m = .012;
+  c.support = 1.;
+  c.score = .9;
+  c.scale_m = .02;
+  c.variance_m2 = .0004;
+  pub->publish(p);
+  ASSERT_TRUE(Spin([&] { return results.size() == 1; }));
+  EXPECT_NE(results.back().find(" exact "), std::string::npos);
+  pub->publish(p);
+  ASSERT_TRUE(Spin([&] { return results.size() == 2; }));
+  EXPECT_NE(results.back().find(" duplicate "), std::string::npos);
+  p.status = p.RETRACT;
+  p.parent = p.digest;
+  p.digest = std::string(64, 'd');
+  ++p.revision;
+  pub->publish(p);
+  ASSERT_TRUE(Spin([&] { return results.size() == 3; }));
+  EXPECT_TRUE(results.back().ends_with("withdrawn"));
+  EXPECT_FALSE(SceneAt(now).boxcar_valid);
 }
 } // namespace

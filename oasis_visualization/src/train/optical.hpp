@@ -118,6 +118,7 @@ public:
 
 private:
   friend class OpticalSmoother;
+  friend class NativeHistory;
   struct Entry
   {
     OpticalEvent event;

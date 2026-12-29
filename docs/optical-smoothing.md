@@ -437,3 +437,66 @@ A controller replay may extend the matching scenario tape strictly after
 that watermark. A stale or incompatible remote estimate cannot replace
 newer local evidence. A predicted position cannot establish direct
 travel, optical freshness, pickup, departure or physical rest.
+
+## Distributed optical shadow
+
+The [v1 receiver](../oasis_tooling/scripts/optical/receiver.py) archives each
+producer's original UTF-8 JSON with its DDS publisher GID, sequence,
+transport stamps and local callback time. Choose one or more `--topic`
+arguments, an exclusive output path and a bounded duration in `--seconds`.
+It defaults to recording only. During admitted shadow work, `--bridge`
+also forwards [bounded measurements](../oasis_msgs/msg/OpticalMeasurement.msg)
+to `/oasis/boxcar/optical/native`. Use the same oasis_msgs revision on
+both ends. Producers can retain their existing String transport while
+migrating. Use volatile best effort, eight samples per producer and
+32 samples on the combined diagnostic stream.
+
+| Topic | Source bit | Physical channel |
+| --- | --- | --- |
+| `/station/optical/contact` | 1 | Station local contact |
+| `/nas/optical/hallway` | 2 | Hallway color |
+| `/nas/optical/hallway` | 8 | Registered Hallway metric depth |
+| `/macbook/optical/desk` | 16 | Desk color |
+| `/falcon/optical/contact` | 4 | Reserved for Falcon |
+
+The JSON schema is `oasis.<camera>.optical/1` for station, hallway, desk
+or falcon. Preserve integer timestamps, source_id, camera generation,
+sensor_ns, original sequence, exposure_ns, publisher, detector and
+calibration digest. A noninitial revision must carry the SHA-256 of its
+parent payload. Unknown versions, wrong source bits and oversized input
+are excluded from the bridge. Archive the original bytes even on
+rejection. A missing correction parent requires replay from an intact
+recording. A receipt on another machine cannot fill that gap.
+
+Each [candidate](../oasis_msgs/msg/OpticalPeak.msg) is a mutually
+exclusive association of the same physical vehicle. Local scale, score,
+support, conditional variance, common registration allowance and raw
+pixel or depth support have different meanings. Keep the source
+registration covariance, image geometry, clock mapping and aperture
+evidence in the original archive. No independence follows from adjacent
+frames, separate transports, or matching Hallway color and depth.
+The depth corridor is optionally packed as base64 `corridor_u8` in
+match, blocked, coverage order with values rounded after scaling by 255.
+A quantized shadow cannot establish full-precision equivalence.
+
+The tracker defaults to an empty `native_shadow_sources` string array.
+To compare an admitted recording, set `native_shadow_survey` to its
+exact track SHA-256 and supply one space-separated string per channel
+with bit, camera generation, calibration SHA-256 and publisher identifier.
+The registration must be valid. A changed camera lifetime requires a
+new profile and replay. The optional branch shares the tracker motion
+model and sees the original decoded events. An unresolved likelihood
+cannot add a vote. Qualified replacements rewind only the private history.
+The existing exact ledger, delayed output, track, HUD and control remain
+independent of this branch. Disable the bridge and remove the two
+startup overrides to return to the default configuration.
+
+The topic `/oasis/boxcar/optical/native_shadow` carries diagnostic text.
+A native row records channel, exposure, digest, bridge receipt, tracker
+receipt, completion and outcome. The optional history suffix identifies
+the current association, peak index, residual in m, variance in m² and
+shared allowance in m. After a rejection the suffix can describe the
+retained decoded result. A query row gives the matching production query
+time and v3 state fields. Receipt, completion, posterior epoch and the
+latest accepted optical time are distinct. No measurement from this
+branch can authorize motion or refresh an operational observation.

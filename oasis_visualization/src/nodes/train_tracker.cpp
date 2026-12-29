@@ -6,6 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "native_shadow.hpp"
 #include "optical_input.hpp"
 #include "train/live_motion.hpp"
 #include "train/optical_trace.hpp"
@@ -67,6 +68,12 @@ public:
       m_exact(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted)
   {
     const auto qos = rclcpp::SensorDataQoS();
+    const auto sources = declare_parameter<std::vector<std::string>>(
+        "native_shadow_sources", std::vector<std::string>{}, Startup());
+    if (!sources.empty())
+      m_native = std::make_unique<NativeShadow>(
+          *this, m_filter, sources,
+          declare_parameter<std::string>("native_shadow_survey", "", Startup()));
     m_motionStatus = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/motion", 5);
     if (m_motion)
     {
@@ -423,6 +430,8 @@ private:
         m_motion->Clear();
       m_filter = OpticalHistory(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted);
       m_exact = m_filter;
+      if (m_native)
+        m_native->Reset(m_filter);
       m_previews.clear();
       m_snapshots.clear();
       if (m_shadow)
@@ -446,6 +455,8 @@ private:
   Previews::iterator RemovePreview(Previews::iterator it, const char* reason)
   {
     const auto [ns, source] = *it;
+    if (m_native)
+      m_native->Retract(ns, source);
     if (m_filter.Retract(ns, source) && m_trace->get_subscription_count())
       Trace("retract " + std::to_string(ns) + " " + std::to_string(source) + " " + reason);
     return m_previews.erase(it);
@@ -481,6 +492,8 @@ private:
         const bool stale = current - e.ns > (e.provisional ? 250000000 : 3000000000LL);
         const bool revision = m_filter.Find(e.ns, e.source) != nullptr;
         const bool inserted = !stale && m_filter.Insert(e);
+        if (inserted && m_native)
+          m_native->Legacy(e);
         const auto* result = inserted ? m_filter.Find(e.ns, e.source) : nullptr;
         if (tracing)
           Trace(TraceEvent(e,
@@ -602,6 +615,8 @@ private:
     m_published = ns;
     const char* decision{};
     const auto state = m_filter.At(ns, &decision);
+    if (m_native)
+      m_native->Query(ns);
     if (m_trace->get_subscription_count())
     {
       std::ostringstream row;
@@ -689,6 +704,7 @@ private:
   std::array<rclcpp::Subscription<Power>::SharedPtr, 2> m_power;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_motionStatus;
   OpticalHistory m_filter, m_exact;
+  std::unique_ptr<NativeShadow> m_native;
   Previews m_previews;
   std::array<rclcpp::Subscription<std_msgs::msg::String>::SharedPtr, 5> m_registrations;
   std::map<int64_t, State> m_snapshots;
