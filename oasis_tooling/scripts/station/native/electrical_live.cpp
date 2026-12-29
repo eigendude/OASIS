@@ -44,6 +44,7 @@ struct Worker
   e::Pipe<Record, 2048> evidence;
   std::atomic<bool> done{false}, closing{false};
   int code = 0;
+  bool monitor = false;
   uint64_t records = 0, queries = 0;
   void drain(std::ofstream& output, std::ofstream& trace)
   {
@@ -54,13 +55,15 @@ struct Worker
       bool found = false;
       if (evidence.pop(r))
       {
-        output.write(reinterpret_cast<const char*>(&r), sizeof r);
+        if (!monitor || records < 300000)
+          output.write(reinterpret_cast<const char*>(&r), sizeof r);
         ++records;
         found = true;
       }
       if (bus.queries.pop(q))
       {
-        trace.write(reinterpret_cast<const char*>(&q), sizeof q);
+        if (!monitor || queries < 45000)
+          trace.write(reinterpret_cast<const char*>(&q), sizeof q);
         ++queries;
         found = true;
       }
@@ -84,7 +87,9 @@ struct Worker
     }
     rclcpp::SerializedMessage data(e::max_payload);
     rclcpp::MessageInfo info;
-    e::Join join;
+    // In continuous read-only observation a nonzero sample is evidence,
+    // not an idle assertion. The existing unpowered check stays strict.
+    e::Join join(!monitor);
     int64_t graph = 0;
     bool ready = false;
     while (!done && rclcpp::ok())
@@ -166,7 +171,8 @@ struct Worker
 } // namespace
 int main(int argc, char** argv)
 {
-  if (argc != 5)
+  bool monitor = argc == 6 && std::string(argv[5]) == "--monitor";
+  if (!monitor && argc != 5)
     return 64;
   int fd[3]{};
   for (int i = 0; i < 3; ++i)
@@ -177,11 +183,12 @@ int main(int argc, char** argv)
     if (result.ec != std::errc{} || result.ptr != end || fd[i] < 3)
       return 64;
   }
-  if (!std::filesystem::create_directory(argv[4]))
+  bool discard = monitor && std::string(argv[4]) == "-";
+  if (!discard && !std::filesystem::create_directory(argv[4]))
     return 65;
   auto dir = std::filesystem::path(argv[4]);
-  std::ofstream data(dir / "input.bin", std::ios::binary),
-      trace(dir / "decisions.bin", std::ios::binary);
+  std::ofstream data(discard ? "/dev/null" : dir / "input.bin", std::ios::binary),
+      trace(discard ? "/dev/null" : dir / "decisions.bin", std::ios::binary);
   if (!data || !trace)
     return 66;
   rclcpp::init(0, nullptr);
@@ -191,6 +198,7 @@ int main(int argc, char** argv)
                                                  .start_parameter_services(false)
                                                  .start_parameter_event_publisher(false));
   auto w = std::make_unique<Worker>();
+  w->monitor = monitor;
   std::thread archive([&] { w->drain(data, trace); });
   std::thread control(
       [&]

@@ -132,6 +132,10 @@ def observe(
     priority: int = os.nice(0)
     if priority < -4:
         os.nice(-4 - priority)
+    from oasis_control.nodes.station_direct import Direct
+
+    script: str | None = os.environ.get("OASIS_STATION_STREAM")
+    direct: Direct | None = Direct(Path(script)) if script else None
     use_local_discovery()
     import rclpy
     from rclpy.experimental.events_executor import EventsExecutor
@@ -346,9 +350,19 @@ def observe(
                     # historical fallback needs a packed RGB buffer.
                     rgb: np.ndarray
                     if panel is not None:
-                        bgr: np.ndarray = image.to_ndarray(format="bgr24")
-                        stages["pixels_ns"] = time.time_ns()
-                        measured = panel.observe(bgr)
+                        # Retain all header, graph, calibration and decode
+                        # checks. Only substitute the matching original
+                        # pixels, never a nearby frame or a remote result.
+                        bgr: np.ndarray
+                        if (
+                            direct
+                            and info.get("camera_calibration") == BINNED_CALIBRATION
+                        ):
+                            measured = direct.match(stamp)
+                        if measured is None:
+                            bgr = image.to_ndarray(format="bgr24")
+                            stages["pixels_ns"] = time.time_ns()
+                            measured = panel.observe(bgr)
                         if info.get("camera_calibration") == BINNED_CALIBRATION:
                             measured.update(
                                 camera_frame=frame,
@@ -394,6 +408,8 @@ def observe(
                     pass
                 executor.spin_once(timeout_sec=0.2)
     finally:
+        if direct:
+            direct.close()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

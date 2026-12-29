@@ -607,14 +607,14 @@ class StationManager:
         self._motor_voltage_base_var = max(self._motor_voltage_base_var, 0.0)
 
         self._motor_voltage_stddev = math.sqrt(self._motor_voltage_base_var)
-        self._traction_voltage_pub.publish(Float32Msg(data=self._motor_voltage))
+        self._display(self._traction_voltage_pub.publish, self._motor_voltage)
 
         current: float | None = self._proxy_current()
         if current is not None:
             traction_power: float = abs(self._motor_voltage) * current
             if traction_power == 0.0:
                 traction_power = 0.0
-            self._traction_power_pub.publish(Float32Msg(data=traction_power))
+            self._display(self._traction_power_pub.publish, traction_power)
 
     def _proxy_current(self) -> float | None:
         if self._power_meter_0_current is None or self._power_meter_1_current is None:
@@ -685,6 +685,7 @@ class StationManager:
             )
         )
 
+    diagnostics: Diagnostics | None = None
     join: RailJoin | None = None
 
     def enable_snapshots(self) -> None:
@@ -703,7 +704,7 @@ class StationManager:
             qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
             event_callbacks=publisher_event_callbacks(),
         )
-        self.diagnostics: Diagnostics | None = None
+        self.diagnostics = None
         self.last_uncertainty: float = 0
         self.last_joint: float = 0
         self._uncertainty_pub = self._node.create_publisher(
@@ -741,6 +742,11 @@ class StationManager:
             copy: Row = dict(batch, rows=list(batch["rows"]))
             self._diagnostic(lambda: self._publish_batch(copy))
         return batch
+
+    def _display(self, publish: Callable[[Float32Msg], None], value: float) -> None:
+        # Capture the scalar at acquisition. Keep HUD serialization and
+        # DDS fan-out off the sole owner, like the joint support records.
+        self._diagnostic(lambda: publish(Float32Msg(data=value)))
 
     def _diagnostic(self, publish: Callable[[], None]) -> None:
         if self.diagnostics is None:
@@ -1176,7 +1182,7 @@ class StationManager:
             if not 0 <= analog_value < 1 or not 0 < reference_voltage < math.inf:
                 self._supply_voltage_initialized = False
                 self._supply_voltage = self._supply_voltage_stddev = math.nan
-                self._supply_voltage_pub.publish(Float32Msg(data=math.nan))
+                self._display(self._supply_voltage_pub.publish, math.nan)
                 return
             # Apply voltage divider formula
             supply_voltage: float = analog_voltage * (VSS_R1 + VSS_R2) / VSS_R2
@@ -1186,7 +1192,7 @@ class StationManager:
 
             # Record state
             self._supply_voltage = supply_voltage
-            self._supply_voltage_pub.publish(Float32Msg(data=self._supply_voltage))
+            self._display(self._supply_voltage_pub.publish, self._supply_voltage)
 
             # Update EWMA statistics
             if not self._supply_voltage_initialized:

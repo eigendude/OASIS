@@ -16,6 +16,7 @@
 #ifdef __linux__
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -37,6 +38,7 @@ struct Queue
   std::array<Record, 256> rows;
   std::atomic<uint64_t> written{0}, received{0}, stored{0}, saved{0};
   std::atomic<bool> finish{false};
+  bool live = false;
   // Only this thread can wait on a filesystem. Missing rows or failed
   // writes invalidate evidence closure, never delay detector or acquisition.
   void drain(std::ofstream& events, std::ofstream& raw)
@@ -46,7 +48,8 @@ struct Queue
       if (written < received)
       {
         auto& row = rows[written % rows.size()];
-        events.write(reinterpret_cast<const char*>(&row), sizeof row);
+        if (!live || written < 45000)
+          events.write(reinterpret_cast<const char*>(&row), sizeof row);
         ++written;
       }
       else if (saved < stored)
@@ -64,6 +67,7 @@ struct Worker
 {
   Queue& q;
   int supervisor, telemetry;
+  int observer = -1;
   int64_t count = 0, missing = 0, remote_drop = 0, local_drop = 0, archive_drop = 0,
           archive_requested = 0, last = -1, stamp = 0;
   int64_t raw_start = 0, raw_end = 0;
@@ -105,6 +109,10 @@ struct Worker
       r.send_error = 1;
     }
     r.submitted = ns();
+    // The owner has a separate datagram queue. A stalled ROS relay
+    // cannot block it. Only exact matches can replace duplicate work.
+    if (observer >= 0)
+      send(observer, &r, sizeof r, MSG_DONTWAIT | MSG_NOSIGNAL);
     if (telemetry >= 0 && send(telemetry, &r, sizeof r, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof r)
       ++remote_drop;
     r.archive = -1;
@@ -161,8 +169,13 @@ int run(Worker& w, const char* path, int64_t end)
     return 4;
   auto start = ns();
   int64_t initial = ring.ordinal, drop = ring.dropped, bad = ring.failed, skipped = 0;
+  auto parent = getppid();
+  pollfd link{w.observer, POLLIN, 0};
   while (!ring.closed && ns() < end)
   {
+    // A parent crash must release the single-reader slot.
+    if (w.observer >= 0 && (getppid() != parent || poll(&link, 1, 0) != 0))
+      break;
     int wake = ring.wake;
     int64_t wait_ns = 50000000;
     if (auto* slot = ring.take(w.last, ns(), wait_ns))
@@ -194,10 +207,10 @@ int run(Worker& w, const char* path, int64_t end)
 int main(int argc, char** argv)
 {
   using namespace station;
-  if (argc != 9)
+  if (argc != 9 && argc != 10)
   {
     std::cerr << "ring|replay:file supervisor_fd telemetry_fd duration_s raw_offset_s raw_seconds "
-                 "event_file raw_file\n";
+                 "event_file raw_file [observer_fd]\n";
     return 64;
   }
   cv::setNumThreads(1);
@@ -206,7 +219,10 @@ int main(int argc, char** argv)
   if (!events || !raw)
     return 6;
   auto start = ns();
+  q->live = argc == 10;
   Worker w{*q, atoi(argv[2]), atoi(argv[3])};
+  if (argc == 10)
+    w.observer = atoi(argv[9]);
   w.raw_start = start + atoll(argv[5]) * 1000000000LL;
   w.raw_end = w.raw_start + atoll(argv[6]) * 1000000000LL;
   int rc = 7;
