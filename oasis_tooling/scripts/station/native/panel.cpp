@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "panel.hpp"
 
+#include "sycc.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -63,6 +65,16 @@ struct Frame
     {
       auto* dest = strip.ptr<Vec3b>(y - band);
       float* val = rg.ptr<float>(y - band);
+#ifdef __aarch64__
+      if (format == Format::Bt601Full)
+      {
+        auto* chroma = data + area + (y / 2) * (width / 2);
+        for (int x = 0; x < width; x += 16)
+          sycc16(data + y * width + x, chroma + x / 2, chroma + area / 4 + x / 2,
+                 strip.ptr<uint8_t>(y - band) + 3 * x, val + x);
+        continue;
+      }
+#endif
       for (int x = 0; x < width; x++)
       {
         auto p = pixel(y, x);

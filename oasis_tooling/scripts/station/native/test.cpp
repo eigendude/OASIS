@@ -4,7 +4,9 @@
 #undef NDEBUG
 #endif
 #include "supervisor.hpp"
+#include "sycc.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <memory>
 #include <thread>
@@ -13,6 +15,30 @@ using namespace station;
 
 int main()
 {
+#ifdef __aarch64__
+  uint8_t luma[16]{}, cb[8]{}, cr[8]{}, rgb[48]{};
+  float rg[16]{};
+  for (int u = -128; u < 128; u++)
+    for (int v = -128; v < 128; v += 8)
+    {
+      for (int i = 0; i < 8; i++)
+      {
+        cb[i] = u + 128;
+        cr[i] = v + i + 128;
+        luma[i * 2] = uint8_t(17 * u + v + i);
+        luma[i * 2 + 1] = uint8_t(11 * v - u - i);
+      }
+      sycc16(luma, cb, cr, rgb, rg);
+      for (int i = 0; i < 16; i++)
+      {
+        int w = v + i / 2;
+        auto ch = [&](int c) { return std::clamp(((256 * luma[i] + 128 + c) >> 8), 0, 255); };
+        assert(rgb[3 * i] == ch(454 * u) && rgb[3 * i + 1] == ch(-88 * u - 183 * w) &&
+               rgb[3 * i + 2] == ch(359 * w));
+        assert(rg[i] == 0.5f * (rgb[3 * i + 1] + rgb[3 * i + 2]));
+      }
+    }
+#endif
   auto image = std::make_unique<Image>();
   auto& h = image->e;
   h.cols = 640;
