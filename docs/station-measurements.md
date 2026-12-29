@@ -93,3 +93,40 @@ and the empirical curvature allowance at the measured secant speed.
 It is not a standard deviation. A partial exit feature can corroborate
 travel but cannot substitute for a direct fix. Timing requirements and
 lap eligibility belong to the consumer.
+
+## Direct camera recording
+
+Keep the original uncompressed detector input separate from the video
+and the estimates derived from either path. Existing H.264 and CameraInfo
+records can support decoded replay only. A legacy stream retains its own
+identity even when a second stream has an identical exposure stamp.
+
+Use the [offline tape checks](../oasis_control/oasis_control/measurement/direct_tape.py)
+on an independently closed recording. Supply the declared endpoints,
+loss count, camera generation, sensor sequence, sensor time, original
+mapped header, calibration, effective configuration and detector identity.
+Keep raw producer metadata and the file index under the acquisition
+manifest. Verify that manifest before adapting the original rows. Follow
+the producer's plane offsets and strides, including padding. For I420
+retain original Y, U and V with their colour matrix and range. Luma alone
+supports reproduction only if every required stage uses luma alone.
+If a recorder repacks rows, keep the original layout and the packing map.
+
+Stream the exact stored frame bytes and their independently sealed SHA-256
+receipts through Closure.verify. Hash and replay offline. Keep the original
+sensor times, exposure support, clock mapping and its error separately
+from monotonic buffer availability, detection, supervisor receipt and
+consumption. Associate actual uses with the corresponding decision,
+electrical history and command. Receipt alone establishes no use.
+Keep unused, rejected, ambiguous and missed observations, original
+candidate identities and pixels, reasons, T0 contact, conditional
+uncertainty and common calibration terms. Retain interrupted and
+incomplete records with their losses even when verification fails.
+
+Pair video only through a producer-supplied exposure mapping. Sequence
+numbers on an encoded topic identify publications. The sensor sequence
+can differ. Report unmatched frames on each path. Compare signed
+differences only on matched direct contacts in the same coordinate frame.
+Keep estimator revisions, predictions and retrospective fits separate.
+The archive checks do not evaluate detector accuracy, prove rest or
+authorize any command.
