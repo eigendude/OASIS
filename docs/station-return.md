@@ -197,3 +197,22 @@ leg needs the full failure sweep and a distinct interval for successful
 stops. A contained stall cannot start another move. Recompute the next
 leg from a fresh measured rest. A nonempty interval alone cannot
 authorize a start.
+
+### Joint terminal comparisons
+
+The planner compares paired terminal errors in travel coordinates. The
+same camera and goal perturbation enters each alternative. For a single
+common displacement bounded by b metres, the lowest mean square benefit
+of changing from h to m is mean((h−m)(h+m)) − 2b |mean(h−m)|. A wait
+requires positive benefit over immediate withdrawal. The timing,
+speed, support and next opportunity limits can force earlier withdrawal.
+The conditional 95th percentile uses nearest rank across reviewed
+scenarios. It has no physical coverage guarantee.
+
+For rest correction the previous worst case and RMS gates still apply.
+The reported deadband covers the parking tolerance with uncertainty,
+minimum travel with uncertainty and the distance needed to separate
+moving and holding risks. The same unknown offset cannot be redrawn
+at each exposure. With statistical evidence use the rear and goal
+variances minus twice their covariance for the error variance. Leave
+unknown systematic terms separate. No physical profile is supplied.

@@ -568,6 +568,14 @@ def test_handoff_and_timing() -> None:
             0.09 * (0.04 + 0.05) + 0.09**2 * (1 / 4 + 1 / 6) / 2
         )
         assert result["next_margin_m"] < result["margin_m"]
+        assert result["wait_minimum_mean_square_gain_m2"] > 0
+        assert result["cut_minimum_mean_square_gain_m2"] < 0
+        # Wait wins nominally by a small amount inside the shared error.
+        near: float = result["stop_m"] + 0.09 * e.observation_s / 2 + 0.001
+        ambiguous: Row = home.predict(paired, near, 0.09, 0.04, 0.005, 0.001, 0.1)
+        assert ambiguous["cut_rms_m"] > ambiguous["wait_rms_m"]
+        assert ambiguous["wait_minimum_mean_square_gain_m2"] < 0
+        assert ambiguous["cut"]
         assert result["slow"]
         assert home.predict(e, 0.005, 0.09, 0.04, 0.005, 0.001, 0.1)["cut"]
 
