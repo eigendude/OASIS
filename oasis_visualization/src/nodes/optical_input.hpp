@@ -7,6 +7,7 @@
  */
 
 #pragma once
+
 #include "train/camera_epoch.hpp"
 #include "train/decoder.hpp"
 #include "train/messages.hpp"
@@ -16,6 +17,7 @@
 
 #include <condition_variable>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
@@ -79,10 +81,13 @@ public:
   void Pose(Camera::ConstSharedPtr message, bool expectRegistration = false);
   std::deque<Measurement> Drain();
   void Clear();
+  void Covered(int64_t ns);
+  bool Registered(const Event& e, int64_t support, int64_t now);
   // Disabled between drains without subscribers
   std::deque<std::string> Diagnostics(bool enabled);
 
 private:
+  std::set<int64_t> m_covered;
   void Push(const std_msgs::msg::Header& header, std::function<cv::Mat()> read);
   void Run();
   void Note(std::string text);

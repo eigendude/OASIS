@@ -45,6 +45,9 @@ class NativeHistory
 public:
   explicit NativeHistory(OpticalHistory initial);
   void Enable(uint8_t source, NativeEpoch epoch);
+  // Change one producer without clearing committed history from any camera.
+  void Retire(uint8_t source);
+  void Expire(uint8_t source, int64_t from, int64_t through);
   const char* Native(const NativeUpdate& row);
   bool Legacy(const OpticalEvent& event);
   bool Retract(int64_t ns, uint8_t source);

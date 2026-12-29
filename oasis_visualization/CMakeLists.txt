@@ -95,6 +95,8 @@ target_link_libraries(metric_depth PUBLIC ZLIB::ZLIB PkgConfig::ZSTD)
 # The native Kinect workers can be loaded and withdrawn independently
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(nlohmann_json REQUIRED)
+target_sources(train_scene PRIVATE src/train/native_wire.cpp)
+target_link_libraries(train_scene PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto)
 add_library(hallway_measurement STATIC src/train/hallway_measurement.cpp src/train/hallway_wire.cpp)
 set_target_properties(hallway_measurement PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(hallway_measurement PUBLIC train_scene nlohmann_json::nlohmann_json OpenSSL::Crypto)
@@ -111,7 +113,14 @@ rclcpp_components_register_nodes(metric_publisher_component "oasis_visualization
 install(TARGETS metric_publisher_component LIBRARY DESTINATION lib)
 
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp
-  src/nodes/optical_input.cpp src/nodes/native_shadow.cpp src/train/decoder.cpp)
+  src/nodes/optical_input.cpp src/nodes/native_feed.cpp src/train/decoder.cpp)
+# A tracker-only retrofit can use the producer wire directly on hosts
+# which still have the earlier oasis_msgs ABI loaded in the container.
+option(OASIS_BOUNDED_SHADOW "Build the optional bounded ROS comparison input" ON)
+if(OASIS_BOUNDED_SHADOW)
+  target_sources(train_tracker_component PRIVATE src/nodes/native_shadow.cpp)
+  target_compile_definitions(train_tracker_component PRIVATE OASIS_BOUNDED_SHADOW=1)
+endif()
 target_link_libraries(train_tracker_component PRIVATE
   train_scene metric_depth rclcpp_components::component ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS}
   ${ffmpeg_image_transport_msgs_TARGETS} ${std_msgs_TARGETS} Threads::Threads PkgConfig::VIDEO)
@@ -427,6 +436,10 @@ if(BUILD_TESTING)
   ament_add_gtest(test_train_tracker test/nodes/test_train_tracker.cpp
     ENV "ROS_AUTOMATIC_DISCOVERY_RANGE=OFF" "ROS_STATIC_PEERS=" "ROS_DOMAIN_ID=108")
   if(TARGET test_train_tracker)
+    if(OASIS_BOUNDED_SHADOW)
+      target_compile_definitions(test_train_tracker PRIVATE OASIS_BOUNDED_SHADOW=1)
+    endif()
+    target_link_libraries(test_train_tracker nlohmann_json::nlohmann_json)
     target_link_libraries(test_train_tracker train_scene metric_depth
       rclcpp_components::component_manager ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${tf2_msgs_TARGETS})
   endif()

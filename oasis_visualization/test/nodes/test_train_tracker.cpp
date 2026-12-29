@@ -9,6 +9,7 @@
 #include "depth/metric.hpp"
 #include "train/messages.hpp"
 #include "train/metric.hpp"
+#include "train/native_wire.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -19,7 +20,10 @@
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+#ifdef OASIS_BOUNDED_SHADOW
 #include <oasis_msgs/msg/optical_measurement.hpp>
+#endif
 #include <opencv2/imgcodecs.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/component_manager.hpp>
@@ -108,7 +112,7 @@ protected:
     return false;
   }
 
-  bool metric{}, native{};
+  bool metric{}, native{}, live{};
   void Start(bool promoted, bool missing = false)
   {
     rclcpp::NodeOptions options;
@@ -116,6 +120,13 @@ protected:
     {
       options.append_parameter_override("depth_transport", std::string("metric_qhd_v1"));
       depth = node->create_publisher<Depth>("/oasis/hallway/qhd/image_depth_rect/metric_qhd_v1", 5);
+    }
+    if (live)
+    {
+      options.append_parameter_override("native_color", std::string("primary"));
+      options.append_parameter_override("native_color_calibration", std::string(64, 'a'));
+      options.append_parameter_override("native_track", std::string(64, 'b'));
+      options.append_parameter_override("native_geometry", std::string(64, 'c'));
     }
     if (native)
     {
@@ -493,6 +504,7 @@ TEST_F(Production, MovedMountCannotSeed)
     ASSERT_NO_FATAL_FAILURE(Feed(t));
   EXPECT_TRUE(SceneAt(now).boxcar_valid);
 }
+#ifdef OASIS_BOUNDED_SHADOW
 TEST_F(Production, NativeShadowLeavesLiveStateUntouched)
 {
   using Packet = oasis_msgs::msg::OpticalMeasurement;
@@ -545,5 +557,130 @@ TEST_F(Production, NativeShadowLeavesLiveStateUntouched)
   ASSERT_TRUE(Spin([&] { return results.size() == 3; }));
   EXPECT_TRUE(results.back().ends_with("withdrawn"));
   EXPECT_FALSE(SceneAt(now).boxcar_valid);
+}
+#endif
+
+nlohmann::json Contact(int64_t ns)
+{
+  using J = nlohmann::json;
+  J peak = {{"s_m", .164},      {"scale_m", .032}, {"variance_m2", .001024}, {"score", .95},
+            {"shared_m", .012}, {"support", 1.},   {"common_id", "pose"}};
+  return {{"schema", "oasis.hallway.optical/1"},
+          {"camera", "hallway"},
+          {"sensor", "color"},
+          {"source", "native"},
+          {"source_id", 2},
+          {"clock", "ROS Unix SDK acquisition"},
+          {"generation", 41},
+          {"publisher", "color"},
+          {"detector", "2i2-hallway-1"},
+          {"frame", "T0"},
+          {"calibration", std::string(64, 'a')},
+          {"track_sha256", std::string(64, 'b')},
+          {"geometry_sha256", std::string(64, 'c')},
+          {"status", "observed"},
+          {"support", true},
+          {"exposure_ns", ns},
+          {"sensor_ns", ns},
+          {"sequence", 9},
+          {"revision", 1},
+          {"parent", nullptr},
+          {"done_ns", ns + 2000000},
+          {"candidates", J::array({peak})},
+          {"registration",
+           {{"valid", true},
+            {"provenance", "measured"},
+            {"mount_state", 2},
+            {"outcome", "published"},
+            {"support_ns", ns},
+            {"age_ns", 0},
+            {"id", "pose"}}}};
+}
+
+TEST_F(Production, NativeColorArrivesBeforeVideoAndCannotDuplicate)
+{
+  live = true;
+  ASSERT_NO_FATAL_FAILURE(Start(true));
+  auto qos = rclcpp::SensorDataQoS();
+  auto pub = node->create_publisher<Text>("/nas/optical/hallway", qos);
+  std::vector<std::string> rows;
+  auto sub = node->create_subscription<Text>("/oasis/boxcar/optical/native_delivery", qos,
+                                             [&](const Text& m)
+                                             {
+                                               if (m.data.starts_with("contact "))
+                                                 rows.push_back(m.data);
+                                             });
+  ASSERT_TRUE(Spin([&] { return pub->get_subscription_count() && sub->get_publisher_count(); }));
+  Tick(100);
+  const auto ns = now - 30000000;
+  auto send = [&](nlohmann::json j)
+  {
+    Text msg;
+    msg.data = j.dump();
+    pub->publish(msg);
+  };
+  send(Contact(ns));
+  ASSERT_TRUE(Spin([&] { return rows.size() == 1 && events && direct; }));
+  EXPECT_EQ(rclcpp::Time(direct->header.stamp).nanoseconds(), ns);
+  EXPECT_EQ(direct->cameras, 2);
+  EXPECT_NE(rows.back().find(" exact 1 "), std::string::npos);
+  EXPECT_TRUE(SceneAt(now).boxcar_valid);
+  send(Contact(ns));
+  ASSERT_TRUE(Spin([&] { return rows.size() == 2; }));
+  EXPECT_NE(rows.back().find(" duplicate 0 "), std::string::npos);
+  auto stale = Contact(ns + 1000000);
+  stale["calibration"] = std::string(64, 'd');
+  send(stale);
+  ASSERT_TRUE(Spin([&] { return rows.size() == 3; }));
+  EXPECT_NE(rows.back().find(" binding 0 "), std::string::npos);
+  ASSERT_TRUE(tracker->set_parameter(rclcpp::Parameter("native_color", "shadow")).successful);
+  auto restarted = Contact(ns + 2000000);
+  restarted["generation"] = 42;
+  send(restarted);
+  ASSERT_TRUE(Spin([&] { return rows.size() == 4; }));
+  EXPECT_NE(rows.back().find(" exact 0 "), std::string::npos);
+  EXPECT_EQ(events, 1);
+}
+
+TEST(NativeContactWire, ClockIdentityAndBackground)
+{
+  const int64_t ns = 1798524701000000123;
+  auto j = Contact(ns);
+  auto parse = [&] { return ReadContact(j.dump(), 10, "writer", ns + 30000000); };
+  EXPECT_EQ(parse().update.event.ns, ns);
+  EXPECT_THROW(ReadContact(j.dump(), 16, "writer", ns + 30000000), std::invalid_argument);
+  EXPECT_THROW(ReadContact("{\"source_id\":8," + j.dump().substr(1), 10, "w", ns + 30000000),
+               std::invalid_argument);
+  j["exposure_ns"] = double(ns);
+  EXPECT_THROW(parse(), std::invalid_argument);
+  j = Contact(ns);
+  j["sensor"] = "depth";
+  j["source_id"] = 8;
+  j["background_sha256"] = std::string(64, 'd');
+  j["changed_available"] = false;
+  j["background_pose_ns"] = 0;
+  j["corridor_u8"] = "AAAA";
+  auto missing = parse();
+  EXPECT_TRUE(missing.update.withheld);
+  EXPECT_FALSE(missing.update.withdrawn);
+  EXPECT_EQ(missing.update.event.count, 0);
+  j["corridor_u8"] = "A!";
+  EXPECT_THROW(parse(), std::invalid_argument);
+}
+
+TEST(NativeContactWire, RestartRequiresNewerGenerationAndExposure)
+{
+  NativeLifetime history;
+  auto u = ReadContact(Contact(1000).dump(), 2, "a", 5000000).update;
+  EXPECT_TRUE(history.Admit(u));
+  u.epoch.publisher = "b";
+  EXPECT_FALSE(history.Admit(u));
+  ++u.epoch.generation;
+  EXPECT_FALSE(history.Admit(u));
+  ++u.event.ns;
+  EXPECT_TRUE(history.Admit(u));
+  --u.epoch.generation;
+  ++u.event.ns;
+  EXPECT_FALSE(history.Admit(u));
 }
 } // namespace

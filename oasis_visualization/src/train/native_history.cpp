@@ -24,6 +24,24 @@ void NativeHistory::Enable(uint8_t source, NativeEpoch epoch)
     throw std::invalid_argument("Expected one explicit lifetime per channel");
 }
 
+void NativeHistory::Expire(uint8_t source, int64_t from, int64_t through)
+{
+  for (auto& [key, last] : m_native)
+    if ((!source || key.second == source) && key.first >= from && key.first <= through &&
+        last.event.provisional && !last.withheld)
+    {
+      m_history.Retract(key.first, key.second);
+      last.withheld = true;
+    }
+}
+
+void NativeHistory::Retire(uint8_t source)
+{
+  Expire(source, 0, INT64_MAX);
+  m_epochs.erase(source);
+  std::erase_if(m_native, [=](const auto& item) { return item.first.second == source; });
+}
+
 bool NativeHistory::Owns(const Key& key) const
 {
   const auto it = m_native.find(key);

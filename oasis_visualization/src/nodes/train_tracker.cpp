@@ -6,7 +6,10 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "native_feed.hpp"
+#ifdef OASIS_BOUNDED_SHADOW
 #include "native_shadow.hpp"
+#endif
 #include "optical_input.hpp"
 #include "train/live_motion.hpp"
 #include "train/optical_trace.hpp"
@@ -14,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -68,12 +72,36 @@ public:
       m_exact(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted)
   {
     const auto qos = rclcpp::SensorDataQoS();
+#ifdef OASIS_BOUNDED_SHADOW
     const auto sources = declare_parameter<std::vector<std::string>>(
         "native_shadow_sources", std::vector<std::string>{}, Startup());
     if (!sources.empty())
       m_native = std::make_unique<NativeShadow>(
           *this, m_filter, sources,
           declare_parameter<std::string>("native_shadow_survey", "", Startup()));
+#endif
+    if (m_promoted)
+      m_feed = std::make_unique<NativeFeed>(
+          *this, m_filter,
+          [this](const OpticalEvent& e, bool primary, int64_t support)
+          {
+            const auto nowNs = now().nanoseconds();
+            if (nowNs < m_epoch)
+              return false;
+            CheckClock(nowNs);
+            if (e.source == 16 && !m_inputs[4]->Registered(e, support, nowNs))
+            {
+              if (!e.provisional)
+                Withdraw(16, e.ns, "native-registration");
+              return false;
+            }
+            const bool used = Incorporate(e, nowNs, m_trace->get_subscription_count() > 0);
+            if (used && primary && !e.provisional && (e.source == 2 || e.source == 8))
+              m_inputs[std::countr_zero(e.source)]->Covered(e.ns);
+            return used;
+          },
+          [this](uint8_t source, int64_t from, const char* reason)
+          { Withdraw(source, from, reason); });
     m_motionStatus = create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/motion", 5);
     if (m_motion)
     {
@@ -430,8 +458,12 @@ private:
         m_motion->Clear();
       m_filter = OpticalHistory(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted);
       m_exact = m_filter;
+      if (m_feed)
+        m_feed->Reset(m_filter);
+#ifdef OASIS_BOUNDED_SHADOW
       if (m_native)
         m_native->Reset(m_filter);
+#endif
       m_previews.clear();
       m_snapshots.clear();
       if (m_shadow)
@@ -455,8 +487,12 @@ private:
   Previews::iterator RemovePreview(Previews::iterator it, const char* reason)
   {
     const auto [ns, source] = *it;
+    if (m_feed)
+      m_feed->Withdraw(source, ns, ns);
+#ifdef OASIS_BOUNDED_SHADOW
     if (m_native)
       m_native->Retract(ns, source);
+#endif
     if (m_filter.Retract(ns, source) && m_trace->get_subscription_count())
       Trace("retract " + std::to_string(ns) + " " + std::to_string(source) + " " + reason);
     return m_previews.erase(it);
@@ -464,6 +500,8 @@ private:
 
   void Withdraw(uint8_t source, int64_t from, const char* reason)
   {
+    if (m_feed)
+      m_feed->Withdraw(source, from, INT64_MAX);
     for (auto it = m_previews.lower_bound({from, 0}); it != m_previews.end();)
       if (it->second == source)
         it = RemovePreview(it, reason);
@@ -488,78 +526,89 @@ private:
           Compare(measurement.alternate ? *measurement.alternate : e, current);
         if (e.provisional && !m_promoted)
           continue;
-        const auto rewind = std::max<int64_t>(0, m_filter.Latest() - e.ns);
-        const bool stale = current - e.ns > (e.provisional ? 250000000 : 3000000000LL);
-        const bool revision = m_filter.Find(e.ns, e.source) != nullptr;
-        const bool inserted = !stale && m_filter.Insert(e);
-        if (inserted && m_native)
-          m_native->Legacy(e);
-        const auto* result = inserted ? m_filter.Find(e.ns, e.source) : nullptr;
-        if (tracing)
-          Trace(TraceEvent(e,
-                           stale                           ? "late"
-                           : inserted && e.provisional     ? "provisional"
-                           : inserted && revision          ? "replace"
-                           : inserted                      ? "insert"
-                           : m_filter.Find(e.ns, e.source) ? "duplicate"
-                                                           : "invalid-or-cut",
-                           rewind, result));
-        if (!result)
-        {
-          if (!e.provisional)
-          {
-            const auto preview = m_previews.find({e.ns, e.source});
-            if (preview != m_previews.end())
-              RemovePreview(preview, "invalid");
-          }
-          continue;
-        }
-        if (e.provisional)
-        {
-          m_previews.emplace(e.ns, e.source);
-          continue;
-        }
-        m_previews.erase({e.ns, e.source});
-        // An earlier preview could resolve a rival or anchor a fragment.
-        // Associate irreversible outputs in an independent exact-only log.
-        if (!m_exact.Insert(e) || !(result = m_exact.Find(e.ns, e.source)))
-          continue;
-        // A direct observation cannot be retracted. Only exact registrations
-        // can publish here, even when a preview updated the causal history.
-        if (result->selected >= 0 && result->selected < e.count)
-        {
-          const auto& p = e.peaks[result->selected];
-          Estimate obs;
-          obs.header.frame_id = "track";
-          obs.header.stamp = rclcpp::Time(e.ns);
-          obs.position_m = std::fmod(p.s + m_scene.Length(), m_scene.Length());
-          obs.velocity_mps = result->flowStart ? e.speed : 0;
-          obs.cameras = e.source;
-          obs.covariance = {result->measurementVariance, 0, 0,
-                            result->flowStart ? e.speedScale * e.speedScale : -1.};
-          m_observations->publish(obs);
-        }
-        // The original evidence format has no replacement flag. Reserve it
-        // for final registrations and carry both revisions on v3.
-        if (m_diagnostics->get_subscription_count())
-        {
-          std::ostringstream out;
-          out.precision(15);
-          out << e.ns << ' ' << int(e.source) << ' ' << e.receipt << ' ' << e.decoded << ' '
-              << e.done << ' ' << now().nanoseconds() << ' ' << e.count;
-          for (auto& p : e.peaks)
-            out << ' ' << p.s << ' ' << p.scale << ' ' << p.score << ' ' << p.shared << ' '
-                << p.support;
-          out << ' ' << e.from << ' ' << e.speed << ' ' << e.speedScale << ' ' << e.support << ' '
-              << result->selected << ' ' << result->residual << ' ' << result->variance << ' '
-              << result->depthNs << ' ' << result->occupancy << ' ' << result->flowStart << ' '
-              << result->winding << ' ' << result->reason << ' ' << e.ready << ' ' << e.backlog
-              << ' ' << result->adjustment << ' ' << result->sensitivity;
-          std_msgs::msg::String row;
-          row.data = out.str();
-          m_diagnostics->publish(row);
-        }
+        if (m_feed && current - e.ns <= (e.provisional ? 250000000 : 3000000000LL))
+          m_feed->Legacy(e);
+        Incorporate(e, current, tracing);
       }
+  }
+
+  // Both transports share one key, one association and one exact ledger.
+  bool Incorporate(const OpticalEvent& e, int64_t current, bool tracing)
+  {
+    const auto rewind = std::max<int64_t>(0, m_filter.Latest() - e.ns);
+    const bool stale = current - e.ns > (e.provisional ? 250000000 : 3000000000LL);
+    const bool revision = m_filter.Find(e.ns, e.source) != nullptr;
+    const bool inserted = !stale && m_filter.Insert(e);
+#ifdef OASIS_BOUNDED_SHADOW
+    if (inserted && m_native)
+      m_native->Legacy(e);
+#endif
+    const auto* result = inserted ? m_filter.Find(e.ns, e.source) : nullptr;
+    if (tracing)
+      Trace(TraceEvent(e,
+                       stale                           ? "late"
+                       : inserted && e.provisional     ? "provisional"
+                       : inserted && revision          ? "replace"
+                       : inserted                      ? "insert"
+                       : m_filter.Find(e.ns, e.source) ? "duplicate"
+                                                       : "invalid-or-cut",
+                       rewind, result));
+    if (!result)
+    {
+      if (!e.provisional)
+      {
+        const auto preview = m_previews.find({e.ns, e.source});
+        if (preview != m_previews.end())
+          RemovePreview(preview, "invalid");
+      }
+      return false;
+    }
+    if (e.provisional)
+    {
+      m_previews.emplace(e.ns, e.source);
+      return true;
+    }
+    m_previews.erase({e.ns, e.source});
+    // An earlier preview could resolve a rival or anchor a fragment.
+    // Associate irreversible outputs in an independent exact-only log.
+    if (!m_exact.Insert(e) || !(result = m_exact.Find(e.ns, e.source)))
+      return true;
+    // A direct observation cannot be retracted. Only exact registrations
+    // can publish here, even when a preview updated the causal history.
+    if (result->selected >= 0 && result->selected < e.count)
+    {
+      const auto& p = e.peaks[result->selected];
+      Estimate obs;
+      obs.header.frame_id = "track";
+      obs.header.stamp = rclcpp::Time(e.ns);
+      obs.position_m = std::fmod(p.s + m_scene.Length(), m_scene.Length());
+      obs.velocity_mps = result->flowStart ? e.speed : 0;
+      obs.cameras = e.source;
+      obs.covariance = {result->measurementVariance, 0, 0,
+                        result->flowStart ? e.speedScale * e.speedScale : -1.};
+      m_observations->publish(obs);
+    }
+    // The original evidence format has no replacement flag. Reserve it
+    // for final registrations and carry both revisions on v3.
+    if (m_diagnostics->get_subscription_count())
+    {
+      std::ostringstream out;
+      out.precision(15);
+      out << e.ns << ' ' << int(e.source) << ' ' << e.receipt << ' ' << e.decoded << ' ' << e.done
+          << ' ' << now().nanoseconds() << ' ' << e.count;
+      for (auto& p : e.peaks)
+        out << ' ' << p.s << ' ' << p.scale << ' ' << p.score << ' ' << p.shared << ' '
+            << p.support;
+      out << ' ' << e.from << ' ' << e.speed << ' ' << e.speedScale << ' ' << e.support << ' '
+          << result->selected << ' ' << result->residual << ' ' << result->variance << ' '
+          << result->depthNs << ' ' << result->occupancy << ' ' << result->flowStart << ' '
+          << result->winding << ' ' << result->reason << ' ' << e.ready << ' ' << e.backlog << ' '
+          << result->adjustment << ' ' << result->sensitivity;
+      std_msgs::msg::String row;
+      row.data = out.str();
+      m_diagnostics->publish(row);
+    }
+    return true;
   }
   // Timer callbacks and Collect use the same mutually exclusive group.
   // Each record is a snapshot. No delayed result feeds control or TF.
@@ -615,8 +664,12 @@ private:
     m_published = ns;
     const char* decision{};
     const auto state = m_filter.At(ns, &decision);
+    if (m_feed)
+      m_feed->Query(ns);
+#ifdef OASIS_BOUNDED_SHADOW
     if (m_native)
       m_native->Query(ns);
+#endif
     if (m_trace->get_subscription_count())
     {
       std::ostringstream row;
@@ -704,7 +757,10 @@ private:
   std::array<rclcpp::Subscription<Power>::SharedPtr, 2> m_power;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_motionStatus;
   OpticalHistory m_filter, m_exact;
+  std::unique_ptr<NativeFeed> m_feed;
+#ifdef OASIS_BOUNDED_SHADOW
   std::unique_ptr<NativeShadow> m_native;
+#endif
   Previews m_previews;
   std::array<rclcpp::Subscription<std_msgs::msg::String>::SharedPtr, 5> m_registrations;
   std::map<int64_t, State> m_snapshots;

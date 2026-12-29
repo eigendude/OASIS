@@ -180,9 +180,32 @@ void OpticalInput::Reject(const OpticalEvent& e, const char* reason)
       << reason;
   Note(out.str());
 }
+bool OpticalInput::Registered(const Event& e, int64_t support, int64_t now)
+{
+  std::lock_guard lock(m_mutex);
+  if (!m_registration.Active())
+    return false;
+  const auto pose = m_pose.find(e.ns);
+  if (pose != m_pose.end() && !pose->second)
+    return false;
+  return e.provisional ? m_registration.Preview(e.ns, support, now)
+                       : m_registration.Exact(e.ns, now);
+}
+
+// HEVC and metric predictors still need the packet chain for fallback.
+// Skip only detector work for an exact, already incorporated native frame.
+void OpticalInput::Covered(int64_t ns)
+{
+  std::lock_guard lock(m_mutex);
+  m_pending.erase(ns);
+  m_covered.insert(ns);
+  while (m_covered.size() > 128)
+    m_covered.erase(m_covered.begin());
+}
 void OpticalInput::Clear()
 {
   std::lock_guard lock(m_mutex);
+  m_covered.clear();
   ++m_generation;
   m_info.clear();
   m_pose.clear();
@@ -387,7 +410,7 @@ void OpticalInput::Run()
       job.event.decoded = m_node.now().nanoseconds();
       job.read = {};
       lock.lock();
-      if (job.generation != m_generation)
+      if (job.generation != m_generation || m_covered.erase(job.event.ns))
         continue;
       if (job.pixels.empty())
         Reject(job.event, "decode");
