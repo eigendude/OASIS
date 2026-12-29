@@ -60,7 +60,8 @@ target_link_libraries(train_scene PUBLIC
   rclcpp::rclcpp
 )
 install(FILES config/motor01.json config/registered.yml.gz config/end.pgm config/side.pgm config/train.yml.gz DESTINATION share/${PROJECT_NAME}/config)
-install(FILES models/Desk-Mac14-9.glb models/Station-CM2.glb models/Falcon-CM3-Wide.glb
+install(FILES models/Satellite-MacBookPro14-1.glb
+  models/Desk-Mac14-9.glb models/Station-CM2.glb models/Falcon-CM3-Wide.glb
   models/Vizio-M501d-A2R.glb models/fredrik_desk.obj DESTINATION share/${PROJECT_NAME}/models)
 install(FILES models/falcon/falcon.yml.gz models/falcon/Credits.txt
   models/falcon/CAreadme.txt models/falcon/CAlicense.txt models/falcon/CAlicense4.txt
@@ -402,6 +403,7 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_train_scene test/train/test_cone_world.cpp test/train/test_cones.cpp test/train/test_bridges.cpp test/train/test_depth_mesh.cpp
     test/train/test_raster_bands.cpp
+    test/train/test_satellite_model.cpp
     test/train/test_camera_layer.cpp test/train/test_falcon_model.cpp test/train/test_hallway_orbit.cpp test/train/test_kinect.cpp
     test/train/test_hallway_view.cpp
     test/train/test_orbit_playback.cpp

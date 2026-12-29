@@ -49,6 +49,13 @@ std::string MacBookPath()
       .string();
 }
 
+std::string SatellitePath()
+{
+  return (ament_index_cpp::get_package_share_path("oasis_visualization") /
+          "models/Satellite-MacBookPro14-1.glb")
+      .string();
+}
+
 std::string TvCabinetPath()
 {
   return (ament_index_cpp::get_package_share_path("oasis_visualization") /

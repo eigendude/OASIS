@@ -74,10 +74,27 @@ protected:
     {
       options.append_parameter_override("scene_view", std::string("hallway"));
       options.append_parameter_override("presentation_delay_ms", 0);
-      options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
-                         "/oasis/hallway/optical_pose:=optical_pose", "-r",
-                         "/oasis/hallway/imu:=imu", "-r", "/oasis/falcon/pose:=falcon_pose", "-r",
-                         "/oasis/world/desks:=desks", "-r", "/oasis/scene_at:=scene_at"});
+      options.arguments({"--ros-args",
+                         "-r",
+                         "__ns:=/depth_pose_test",
+                         "-r",
+                         "/oasis/hallway/optical_pose:=optical_pose",
+                         "-r",
+                         "/oasis/hallway/imu:=imu",
+                         "-r",
+                         "/oasis/falcon/pose:=falcon_pose",
+                         "-r",
+                         "/oasis/world/desks:=desks",
+                         "-r",
+                         "/oasis/scene_at:=scene_at",
+                         "-r",
+                         "/oasis/desk/pose:=desk_pose",
+                         "-r",
+                         "/oasis/desk/hd/camera_info:=desk_info",
+                         "-r",
+                         "/oasis/satellite/pose:=satellite_pose",
+                         "-r",
+                         "/oasis/satellite/hd/camera_info:=satellite_info"});
     }
     else if (Station())
     {
@@ -356,6 +373,128 @@ TEST_F(HallwayRendererTest, RendersTheFirstHandMoveAndHoldsThroughBlankFrames)
   force(1400, .8);
   render(1410, nullptr, nullptr);
   render(1477, &scene.hallway, &scene.hallway);
+}
+
+TEST_F(HallwayRendererTest, JoinsEachLaptopToItsOwnSourceExposure)
+{
+  using namespace OASIS::TRAIN;
+  using OASIS::LOCALIZATION::Stamped;
+  using Info = sensor_msgs::msg::CameraInfo;
+  using V = cv::Vec3d;
+
+  const Scene survey(SurveyPath());
+  auto eye = m_camera->create_publisher<Stamped>("optical_pose", 5);
+  auto desk = m_camera->create_publisher<Stamped>("desk_pose", 5);
+  auto satellite = m_camera->create_publisher<Stamped>("satellite_pose", 5);
+  auto deskInfo = m_camera->create_publisher<Info>("desk_info", 1);
+  auto satelliteInfo = m_camera->create_publisher<Info>("satellite_info", 1);
+  Connect();
+  ASSERT_TRUE(SpinUntil(
+      [&]
+      {
+        return eye->get_subscription_count() && desk->get_subscription_count() &&
+               satellite->get_subscription_count() && deskInfo->get_subscription_count() &&
+               satelliteInfo->get_subscription_count();
+      }));
+
+  auto observe = [&](unsigned ms, const cv::Affine3d& pose)
+  {
+    Stamped msg;
+    msg.header.frame_id = BASE_FRAME;
+    msg.header.stamp.nanosec = ms * 1000000;
+    msg.pose = Distribution(pose, cv::Matx33d::eye() * .001, .01);
+    return msg;
+  };
+  auto render = [&](unsigned ms, cv::Mat& result)
+  {
+    SCOPED_TRACE(ms);
+    eye->publish(observe(ms, survey.hallway.inv()));
+    m_executor.spin_all(1s);
+    auto image = MakeFrame(ms);
+    image->header.frame_id = "kinect2_rgb_optical_frame";
+    image->width = 1920;
+    image->height = 1080;
+    image->step = 5760;
+    image->data.assign(image->height * image->step, 0);
+    m_rendered.reset();
+    m_images->publish(std::move(image));
+    ASSERT_TRUE(SpinUntil([&] { return m_rendered != nullptr; }));
+    ASSERT_EQ(m_rendered->header.stamp.nanosec, ms * 1000000);
+    ASSERT_EQ(m_rendered->data.size(), 1080u * 5760u);
+    result.create(1080, 1920, CV_8UC3);
+    std::copy(m_rendered->data.begin(), m_rendered->data.end(), result.data);
+  };
+
+  cv::Mat empty, deskOnly, body, both, frame;
+  ASSERT_NO_FATAL_FAILURE(render(10, empty));
+  // Separate halves of the registered HD image, looking back at the Kinect
+  const auto left = survey.hallway.inv() * cv::Affine3d(V(0, 3., .2), V(-.6, -.2, 1.9));
+  const auto right = survey.hallway.inv() * cv::Affine3d(V(0, 3.2, -.1), V(.6, -.2, 1.9));
+  desk->publish(observe(20, left));
+  Info info;
+  info.header.frame_id = "desk_camera_optical_frame";
+  info.header.stamp.nanosec = 20000000;
+  info.width = 1920;
+  info.height = 1080;
+  info.distortion_model = "plumb_bob";
+  info.d.resize(5);
+  info.k = {1367.71, 0, 959.5, 0, 1367.71, 539.5, 0, 0, 1};
+  auto deskLens = info;
+  deskInfo->publish(deskLens);
+  ASSERT_NO_FATAL_FAILURE(render(20, deskOnly));
+  EXPECT_GT(cv::norm(empty, deskOnly, cv::NORM_INF), 0);
+
+  satellite->publish(observe(100, right));
+  info.header.frame_id = "satellite_camera_optical_frame";
+  info.header.stamp.nanosec = 99000000;
+  info.width = 1280;
+  info.height = 720;
+  info.k = {1164.37, 0, 639.5, 0, 1164.37, 359.5, 0, 0, 1};
+  satelliteInfo->publish(info);
+  ASSERT_NO_FATAL_FAILURE(render(100, body));
+  EXPECT_GT(cv::norm(body, deskOnly, cv::NORM_INF), 0);
+  info.header.stamp.nanosec = 100000000;
+  satelliteInfo->publish(info);
+  ASSERT_NO_FATAL_FAILURE(render(110, both));
+  EXPECT_GT(cv::norm(body, both, cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(deskOnly.colRange(0, 960), both.colRange(0, 960), cv::NORM_INF), 0);
+
+  // The interpolated pose still uses the earlier valid calibration.
+  // At the next real sample the wrong optical frame hides only the guide.
+  satellite->publish(observe(200, right));
+  info.header.stamp.nanosec = 200000000;
+  info.header.frame_id = "desk_camera_optical_frame";
+  satelliteInfo->publish(info);
+  ASSERT_NO_FATAL_FAILURE(render(150, frame));
+  EXPECT_EQ(cv::norm(frame, both, cv::NORM_INF), 0);
+  ASSERT_NO_FATAL_FAILURE(render(200, frame));
+  EXPECT_EQ(cv::norm(frame, body, cv::NORM_INF), 0);
+
+  info.header.frame_id = "satellite_camera_optical_frame";
+  satelliteInfo->publish(info);
+  // Invalid covariance cannot extend the 750 ms hold
+  auto bad = observe(700, left);
+  bad.pose.covariance[0] = -1;
+  satellite->publish(bad);
+  ASSERT_NO_FATAL_FAILURE(render(771, frame));
+  EXPECT_EQ(cv::norm(frame.colRange(0, 960), empty.colRange(0, 960), cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(frame.colRange(960, 1920), both.colRange(960, 1920), cv::NORM_INF), 0);
+
+  // Reacquire Desk at a new pose while Satellite reaches its own deadline
+  desk->publish(observe(800, left * cv::Affine3d(V(.2, .1, .1), V(.08, 0, 0))));
+  deskLens.header.stamp.nanosec = 800000000;
+  deskInfo->publish(deskLens);
+  cv::Mat moved;
+  ASSERT_NO_FATAL_FAILURE(render(950, moved));
+  EXPECT_GT(cv::norm(moved.colRange(0, 960), both.colRange(0, 960), cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(moved.colRange(960, 1920), both.colRange(960, 1920), cv::NORM_INF), 0);
+  ASSERT_NO_FATAL_FAILURE(render(951, frame));
+  EXPECT_EQ(cv::norm(frame.colRange(0, 960), moved.colRange(0, 960), cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(frame.colRange(960, 1920), empty.colRange(960, 1920), cv::NORM_INF), 0);
+
+  // Rewinding the clock must not revive either original observation
+  ASSERT_NO_FATAL_FAILURE(render(110, frame));
+  EXPECT_EQ(cv::norm(frame, empty, cv::NORM_INF), 0);
 }
 
 TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheCar)

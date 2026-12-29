@@ -29,6 +29,7 @@ std::string FalconCameraPath();
 std::string StationPath();
 std::string TvCabinetPath();
 std::string MacBookPath();
+std::string SatellitePath();
 cv::Affine3d Transform(const Pose& pose);
 Pose Distribution(const cv::Affine3d& transform, const cv::Matx33d& xyz, double angleSigma);
 Query::Response StaticScene(const Scene& scene);

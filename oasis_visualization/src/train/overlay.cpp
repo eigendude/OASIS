@@ -217,7 +217,7 @@ Overlay::Overlay(View view)
     }
   };
   if (view != View::Desk)
-    load(m_laptop, MacBookPath());
+    load(m_deskLaptop.model, MacBookPath());
   if (view != View::Falcon)
   {
     load(m_ship, FalconPath());
@@ -234,6 +234,7 @@ Overlay::Overlay(View view)
   }
   if (view == View::Hallway)
   {
+    load(m_satelliteLaptop.model, SatellitePath());
     load(m_tvCabinet, TvCabinetPath());
     for (size_t i = 0; i < m_hallwayTags.size(); ++i)
     {
@@ -267,14 +268,41 @@ void Overlay::SetFalconLens(const std::optional<FisheyeLens>& lens)
   m_falconGuide = guide ? std::make_shared<CameraGuide>(std::move(*guide)) : nullptr;
 }
 
+void Overlay::Laptop::Update(const std::optional<cv::Affine3d>& pose,
+                             const Lens& native,
+                             cv::Size grid,
+                             cv::Vec4d w1Plane)
+{
+  optical = pose;
+  if (!optical || (lens.k == native.k && lens.d == native.d))
+    return;
+  lens = native;
+  auto next = CameraGuide::Raw(grid, lens, w1Plane);
+  guide = next ? std::make_shared<CameraGuide>(std::move(*next)) : nullptr;
+}
+
+void Overlay::Laptop::Append(CameraLayer& layer, cv::Vec3d tint) const
+{
+  if (!optical || !model)
+    return;
+  if (const auto fit = DeskPlacement::Solve(*optical, model->anchor))
+  {
+    // The panel follows the level hinge. Only the guide carries optical roll.
+    auto& lid = layer.cameras.emplace_back(&model->panel, *optical, guide.get(), tint);
+    lid.inT0 = fit->panel;
+    lid.part = &model->base;
+    lid.partInT0 = fit->base;
+  }
+}
+
 void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens)
 {
-  m_deskOptical = optical;
-  if (!optical || (m_deskLens.k == lens.k && m_deskLens.d == lens.d))
-    return;
-  m_deskLens = lens;
-  auto guide = CameraGuide::Raw({1920, 1080}, lens, m_scene.w1Plane);
-  m_deskGuide = guide ? std::make_shared<CameraGuide>(std::move(*guide)) : nullptr;
+  m_deskLaptop.Update(optical, lens, {1920, 1080}, m_scene.w1Plane);
+}
+
+void Overlay::SetSatelliteCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens)
+{
+  m_satelliteLaptop.Update(optical, lens, {1280, 720}, m_scene.w1Plane);
 }
 
 CameraLayer Overlay::Cameras(const Query::Response* reply,
@@ -285,17 +313,8 @@ CameraLayer Overlay::Cameras(const Query::Response* reply,
   // The deferred orbit pass can outlive the map snapshot from this frame
   if (!desks.empty())
     layer.desks = {&m_desk, {desks.begin(), desks.end()}};
-  if (m_deskOptical && m_laptop)
-  {
-    if (const auto fit = DeskPlacement::Solve(*m_deskOptical, m_laptop->anchor))
-    {
-      auto& lid = layer.cameras.emplace_back(&m_laptop->panel, *m_deskOptical, m_deskGuide.get(),
-                                             cv::Vec3d(178, 255, 78));
-      lid.inT0 = fit->panel;
-      lid.part = &m_laptop->base;
-      lid.partInT0 = fit->base;
-    }
-  }
+  m_deskLaptop.Append(layer, {178, 255, 78});
+  m_satelliteLaptop.Append(layer, {201, 171, 10});
   if (reply &&
       (reply->header.frame_id != BASE_FRAME || rclcpp::Time(reply->header.stamp).seconds() != time))
     return layer;
@@ -701,11 +720,11 @@ void Overlay::Draw(cv::Mat& image,
 
   // The producer owns the exposure history. Only the destination pass
   // writes the path's scratch buffer, even as a new turn starts.
-  auto finish = [this, image, depthMm, camera, k, orbit, path = m_orbit, orbitSeconds, people,
-                 display, prints = std::move(prints), focus, cameras = std::move(cameras),
-                 paint = std::move(paint),
-                 guides = std::array{m_rgbGuide, m_falconGuide, m_deskGuide}, hallway,
-                 cones = m_cones, aligned]() mutable -> std::optional<HudView>
+  auto finish =
+      [this, image, depthMm, camera, k, orbit, path = m_orbit, orbitSeconds, people, display,
+       prints = std::move(prints), focus, cameras = std::move(cameras), paint = std::move(paint),
+       guides = std::array{m_rgbGuide, m_falconGuide, m_deskLaptop.guide, m_satelliteLaptop.guide},
+       hallway, cones = m_cones, aligned]() mutable -> std::optional<HudView>
   {
     (void)guides; // CameraView and Kinect borrow their physical guides
     auto* ink = paint ? &*paint : nullptr;

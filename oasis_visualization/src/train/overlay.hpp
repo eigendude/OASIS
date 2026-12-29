@@ -69,8 +69,9 @@ public:
   // Physical lens updates are independent of the viewing camera
   void SetHallwayDistortion(const PlumbBob& distortion);
   void SetFalconLens(const std::optional<FisheyeLens>& lens);
-  // Replace or clear the current exposure's independent Desk observation
+  // Replace or clear each laptop independently for the current exposure
   void SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens);
+  void SetSatelliteCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens);
   CameraLayer Cameras(const Query::Response* reply,
                       double time,
                       std::span<const cv::Affine3d> desks = {}) const;
@@ -114,6 +115,19 @@ public:
   bool Orbiting() const { return bool(m_orbit); }
 
 private:
+  struct Laptop
+  {
+    std::optional<DeskModel> model;
+    std::optional<cv::Affine3d> optical;
+    Lens lens{};
+    std::shared_ptr<const CameraGuide> guide;
+
+    void Update(const std::optional<cv::Affine3d>& pose,
+                const Lens& native,
+                cv::Size grid,
+                cv::Vec4d w1Plane);
+    void Append(CameraLayer& layer, cv::Vec3d tint) const;
+  };
   struct Landmark
   {
     bool visible{};
@@ -141,12 +155,10 @@ private:
   std::optional<FalconModel> m_ship;
   std::optional<CameraModule> m_module, m_falconCamera;
   std::optional<TvCabinet> m_tvCabinet;
-  std::optional<DeskModel> m_laptop;
-  std::shared_ptr<const CameraGuide> m_rgbGuide, m_falconGuide, m_deskGuide;
+  Laptop m_deskLaptop, m_satelliteLaptop;
+  std::shared_ptr<const CameraGuide> m_rgbGuide, m_falconGuide;
   std::optional<CameraGuide> m_stationGuide;
   std::optional<FisheyeLens> m_falconLens;
-  Lens m_deskLens{};
-  std::optional<cv::Affine3d> m_deskOptical;
   RawCameraLayer m_raw;
   std::string m_assetWarnings;
   std::shared_ptr<HallwayOrbit> m_orbit;

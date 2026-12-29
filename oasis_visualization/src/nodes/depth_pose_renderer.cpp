@@ -32,7 +32,9 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
@@ -142,7 +144,8 @@ protected:
               std::lock_guard lock(m_mutex);
               if (msg.header.stamp != m_tagRevision)
               {
-                m_lidPoses.Reset(CaptureTime(msg.header.stamp));
+                m_deskInput.Reset(CaptureTime(msg.header.stamp));
+                m_satelliteInput.Reset(CaptureTime(msg.header.stamp));
                 m_hallwayDisplay = {};
                 m_shipSamples.clear();
                 m_shipFix.reset();
@@ -333,6 +336,32 @@ private:
   using Clock = std::chrono::steady_clock;
   using Trigger = std_srvs::srv::Trigger;
 
+  struct LaptopInput
+  {
+    using History = OASIS::TRAIN::DeskHistory;
+    rclcpp::Subscription<Camera>::SharedPtr pose;
+    rclcpp::Subscription<Info>::SharedPtr info;
+    History poses;
+    std::deque<Info::ConstSharedPtr> calibrations;
+
+    void Reset(History::Time revision = {})
+    {
+      poses.Reset(revision);
+      calibrations.clear();
+    }
+
+    std::pair<std::optional<History::Sample>, Info::ConstSharedPtr> At(History::Time now) const
+    {
+      // Even an interpolated pose uses the earlier real exposure's lens
+      auto sample = poses.At(now);
+      if (sample)
+        for (const auto& cal : calibrations)
+          if (CaptureTime(cal->header.stamp) == sample->source)
+            return {sample, cal};
+      return {sample, nullptr};
+    }
+  };
+
   struct BufferedImage
   {
     Clock::time_point due;
@@ -372,9 +401,11 @@ private:
         m_tags.reset();
         m_camera.reset();
         m_info.reset();
-        m_lidPose.reset();
+        m_deskInput.pose.reset();
+        m_deskInput.info.reset();
+        m_satelliteInput.pose.reset();
+        m_satelliteInput.info.reset();
         m_shipPose.reset();
-        m_lidInfo.reset();
         m_rgbInfo.reset();
         m_falconInfo.reset();
         m_deskCar.reset();
@@ -392,11 +423,11 @@ private:
         m_detections.clear();
         m_cameras.clear();
         m_calibrations.clear();
-        m_lidPoses.Reset();
+        m_deskInput.Reset(CaptureTime(m_tagRevision));
+        m_satelliteInput.Reset(CaptureTime(m_tagRevision));
         m_shipSamples.clear();
         m_shipFix.reset();
         m_lastImage = {};
-        m_lidCalibrations.clear();
         m_rgbCalibrations.clear();
         m_falconCalibrations.clear();
         m_deskCars.clear();
@@ -427,12 +458,13 @@ private:
         m_rgbInfo = subscribe("/oasis/hallway/hd/camera_info", m_rgbCalibrations);
         if (!m_falcon)
           m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations);
-        if (!m_laptop)
+        auto laptop =
+            [this, &subscribe](LaptopInput& input, const char* poseTopic, const char* infoTopic)
         {
-          m_lidInfo = subscribe("/oasis/desk/hd/camera_info", m_lidCalibrations);
-          m_lidPose = create_subscription<Camera>(
-              "/oasis/desk/pose", rclcpp::SensorDataQoS(),
-              [this](Camera::ConstSharedPtr pose)
+          input.info = subscribe(infoTopic, input.calibrations);
+          input.pose = create_subscription<Camera>(
+              poseTopic, rclcpp::SensorDataQoS(),
+              [this, &input](Camera::ConstSharedPtr pose)
               {
                 if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME ||
                     !OASIS::TRAIN::ValidCovariance(
@@ -441,10 +473,14 @@ private:
                 if (auto optical = OASIS::LOCALIZATION::ReadPose(pose->pose.pose))
                 {
                   std::lock_guard lock(m_mutex);
-                  m_lidPoses.Add(CaptureTime(pose->header.stamp), *optical);
+                  input.poses.Add(CaptureTime(pose->header.stamp), *optical);
                 }
               });
-        }
+        };
+        if (!m_laptop)
+          laptop(m_deskInput, "/oasis/desk/pose", "/oasis/desk/hd/camera_info");
+        if (m_hallway)
+          laptop(m_satelliteInput, "/oasis/satellite/pose", "/oasis/satellite/hd/camera_info");
       }
       if (m_hallway)
       {
@@ -955,8 +991,8 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Camera::ConstSharedPtr camera;
-      Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo;
-      std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose;
+      Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo, satelliteInfo;
+      std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose, satellitePose;
       Board::ConstSharedPtr board;
       std::optional<cv::Affine3d> boardInT0;
       Image::ConstSharedPtr depth, color;
@@ -1073,20 +1109,15 @@ private:
           // Reset after a new clock epoch, tolerating ordinary reordering
           if (now + OASIS::TRAIN::FALCON_TAG_AGE < m_lastImage)
           {
-            m_lidPoses.Reset();
-            m_lidCalibrations.clear();
+            m_deskInput.Reset();
+            m_satelliteInput.Reset();
             m_shipSamples.clear();
             m_shipFix.reset();
           }
           m_lastImage = now;
-          lidPose = m_lidPoses.At(now);
-          if (lidPose)
-            for (const auto& cal : m_lidCalibrations)
-              if (CaptureTime(cal->header.stamp) == lidPose->source)
-              {
-                lidInfo = cal;
-                break;
-              }
+          std::tie(lidPose, lidInfo) = m_deskInput.At(now);
+          if (m_hallway)
+            std::tie(satellitePose, satelliteInfo) = m_satelliteInput.At(now);
         }
         if (m_hallway)
         {
@@ -1140,6 +1171,14 @@ private:
               m_scene->SetHallwayDistortion(*d);
           if (falconInfo)
             m_scene->SetFalconLens(OASIS::TRAIN::ReadFalconLens(*falconInfo));
+          if (m_hallway)
+          {
+            const auto calibration =
+                satelliteInfo ? OASIS::TRAIN::ReadLaptopLens(*satelliteInfo, true) : std::nullopt;
+            m_scene->SetSatelliteCamera(satellitePose ? std::optional(satellitePose->optical)
+                                                      : std::nullopt,
+                                        calibration.value_or(OASIS::TRAIN::Lens{}));
+          }
           const auto lens = lidInfo ? OASIS::TRAIN::ReadDeskLens(*lidInfo) : std::nullopt;
           m_scene->SetDeskCamera(lidPose ? std::optional(lidPose->optical) : std::nullopt,
                                  lens.value_or(OASIS::TRAIN::Lens{}));
@@ -1317,13 +1356,12 @@ private:
   bool m_satellite{false};
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera;
-  rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo, m_lidInfo;
-  rclcpp::Subscription<Camera>::SharedPtr m_lidPose, m_shipPose;
+  rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo;
+  rclcpp::Subscription<Camera>::SharedPtr m_shipPose;
   std::optional<std::chrono::nanoseconds> m_shipFix;
   std::deque<Camera::ConstSharedPtr> m_shipSamples;
-  OASIS::TRAIN::DeskHistory m_lidPoses;
+  LaptopInput m_deskInput, m_satelliteInput;
   std::chrono::nanoseconds m_lastImage{};
-  std::deque<Info::ConstSharedPtr> m_lidCalibrations;
   std::deque<Info::ConstSharedPtr> m_rgbCalibrations, m_falconCalibrations;
   rclcpp::Subscription<Camera>::SharedPtr m_deskCar;
   std::deque<Camera::ConstSharedPtr> m_cameras, m_deskCars;

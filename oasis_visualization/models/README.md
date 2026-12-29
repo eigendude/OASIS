@@ -102,6 +102,30 @@ and expires support after 750 ms. A missing calibration hides the guide.
 The current full-frame 1920 × 1080 stream reports zero distortion so
 its cap is flat. The laptop is independent of the three rail tables.
 
+### LEGO Satellite
+
+Hallway loads [Satellite-MacBookPro14-1.glb](Satellite-MacBookPro14-1.glb)
+as a second articulated laptop for the 2017 Intel MacBook Pro. Its 4,138
+triangles model a 304.1 × 212.4 mm footprint. The GLB marker estimates
+the lens centre at 201.8 mm above the hinge and 0.08 mm forward in the
+upright panel. The solver anchors this point to the observed optical
+origin. Both the live and orbit views keep the hinge and base level
+in T0 while the lid follows the camera's forward axis.
+
+Hallway reads only `/oasis/satellite/pose` and
+`/oasis/satellite/hd/camera_info` for this laptop. Precision's
+[HD scaler](../../docs/macbook-camera.md#lego-satellite) preserves the
+native 1280 × 720 grid and exposure stamp. The cyan guide uses the
+unmirrored pixel centres, plumb-bob distortion and full optical rotation
+including roll. Its rim lies at optical Z of 0.50 m before clipping.
+The current calibration is provisional and for display only.
+
+Each laptop has its own pose history and calibration. Interpolation
+uses the earlier source exposure's exact CameraInfo. Missing or invalid
+calibration hides that guide alone. After 750 ms without pose support
+both the laptop and its guide disappear. A queued orbit draw retains
+the guides for its exposure across later calibration changes.
+
 ### Station Camera Module 2
 
 [Station-CM2.glb](Station-CM2.glb) contains 2,480 triangles. Use the
