@@ -26,6 +26,7 @@ from typing import Any
 
 from oasis_control.train import contact
 from oasis_control.train.observations import View
+from oasis_control.train.scheduling import bind
 from oasis_control.train.station_grade import SURVEY
 from oasis_drivers.hardware.station_camera import BINNED_FRAME
 
@@ -118,12 +119,16 @@ def registered_value(value: list[Any], survey: str) -> tuple[list[Any], dict[str
     return [None, clear, None], diagnostic
 
 
-def observe(pipe: socket.socket, calibration: Path) -> None:
+def observe(
+    pipe: socket.socket, calibration: Path, allowed: set[int] | None = None
+) -> None:
     """Decode only complete self-contained pictures outside the writer."""
     from oasis_drivers.ros.discovery import use_local_discovery
     from oasis_drivers.telemetrix.motor_window import writer_id
 
     # Stay below the writer, bridge and meter, ahead of background builds.
+    if allowed:
+        bind(allowed, observer=True)
     priority: int = os.nice(0)
     if priority < -4:
         os.nice(-4 - priority)
@@ -143,6 +148,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     qos: Any = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
     callbacks: int = 0
     last_sent: tuple[int, int] | None = None
+    packet_cpu: int = 0
 
     def emit(
         kind: str,
@@ -174,6 +180,8 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                     stamp, sample["s_m"], time.time_ns()
                 )
                 fit["contact"] = contact.measurement(sample, stamp, trend)
+        if kind == "shared":
+            stages = dict(stages or {}, cpu_ns=time.thread_time_ns() - packet_cpu)
         send(
             pipe,
             {
@@ -293,7 +301,8 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     decoder.thread_count = 1
 
     def packet(msg: Any, meta: dict[str, Any]) -> None:
-        nonlocal last, callbacks
+        nonlocal last, callbacks, packet_cpu
+        packet_cpu = time.thread_time_ns()
         entry: int = time.time_ns()
         stages: dict[str, int] = {"entry_mono_ns": time.monotonic_ns()}
         callbacks += 1

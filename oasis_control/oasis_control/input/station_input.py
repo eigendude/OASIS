@@ -33,6 +33,7 @@ from oasis_control.input.person_cruise import PersonCruise
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.measurement.support import Row
+from oasis_control.ros.publishers import identities
 from oasis_control.train.supervision import FRESH_NS
 from oasis_control.train.supervision import Channel
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
@@ -349,23 +350,16 @@ class StationInput:
             ("input", self._pad_source[1]),
             ("peripherals", self._scan_source),
         ):
-            nodes = self._node.get_publishers_info_by_topic(
-                "/oasis/megapegasus/" + topic
-            )
-            if (
-                len(nodes) != 1
-                or nodes[0].node_name != "kodi_megapegasus"
-                or nodes[0].node_namespace != "/oasis"
-                or bytes(nodes[0].endpoint_gid) != gid
-            ):
+            nodes = identities(self._node, "/oasis/megapegasus/" + topic)
+            if nodes != [("kodi_megapegasus", "/oasis", gid)]:
                 return ()
         return tuple(
             sorted(
-                bytes(p.endpoint_gid).hex()
-                for p in self._node.get_publishers_info_by_topic(
-                    "/oasis/megapegasus/input/imu"
+                endpoint.hex()
+                for name, namespace, endpoint in identities(
+                    self._node, "/oasis/megapegasus/input/imu"
                 )
-                if p.node_name == "kodi_megapegasus" and p.node_namespace == "/oasis"
+                if name == "kodi_megapegasus" and namespace == "/oasis"
             )
         )
 

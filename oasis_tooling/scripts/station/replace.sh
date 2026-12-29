@@ -109,6 +109,16 @@ if [[ $scope == camera ]]; then
         exit 75
       }
 fi
+# Use the same predecessor check for a control-only switch in either
+# direction. Check the manager and on-disk file under station.lock.
+if [[ $scope == control ]]; then
+  cmp "$prior/90-motor01.conf" "$etc/$control.d/90-motor01.conf" &&
+    systemctl show "$control" -p Environment --value |
+      tr ' ' '\n' | grep -Fxq "OASIS_ENV=$prior/overlay.bash" || {
+        echo "Control predecessor changed. Leaving installation intact." >&2
+        exit 75
+      }
+fi
 # Check the new network policy before any stop. Keep the health probe on
 # this profile even when rolling back to a release without the helper.
 if [[ -z ${FASTRTPS_DEFAULT_PROFILES_FILE:-} ]]; then

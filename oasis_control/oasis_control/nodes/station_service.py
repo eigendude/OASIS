@@ -37,6 +37,8 @@ from oasis_control.train.fused import Fusion
 from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.production import configuration
+from oasis_control.train.scheduling import Schedule
+from oasis_control.train.scheduling import bind
 from oasis_control.train.timing import OwnerTiming
 from oasis_control.train.timing import counters
 from oasis_control.train.vision import STALL_NS
@@ -150,6 +152,11 @@ class StationService:
         self.camera, self.images = socket.socketpair(type=socket.SOCK_DGRAM)
         self.camera.setblocking(False)
         self.images.setblocking(False)
+        # Save the original mask for a replacement worker spawned by a
+        # pinned owner. Leave DDS, the recorder and operator inputs intact.
+        self.allowed: set[int] = set()
+        if sys.platform == "linux" and "OASIS_STATION_OWNER_CPU" in os.environ:
+            self.allowed = os.sched_getaffinity(0)
         self.observer: BaseProcess = self.start_camera()
         self.restart: float = time.monotonic() + 10
         self.receipts: list[Row] = []
@@ -171,16 +178,23 @@ class StationService:
                 target=serve, args=(root,), daemon=True
             )
             self.worker.start()
+        self.schedule: Schedule | None = None
         self.timing: OwnerTiming | None = None
         if self.worker:
             # This process owns one Station. Complete cold setup before spin.
             configuration()
             self.timing = OwnerTiming()
             self.frames = station_frame.FramePreview(self)
+            if self.allowed:
+                bind(self.allowed, observer=False)
+            if os.environ.get("OASIS_STATION_TIMING") == "1":
+                self.schedule = Schedule()
 
     def start_camera(self) -> BaseProcess:
         child: BaseProcess = get_context("spawn").Process(
-            target=observe, args=(self.images, self.root / "cal"), daemon=True
+            target=observe,
+            args=(self.images, self.root / "cal", self.allowed),
+            daemon=True,
         )
         child.start()
         return child
@@ -299,6 +313,7 @@ class StationService:
                 "decoded_ns",
                 "pixels_ns",
                 "detected_ns",
+                "cpu_ns",
                 "entry_mono_ns",
                 "done_mono_ns",
                 "done",
@@ -335,6 +350,12 @@ class StationService:
             clear=clear if valid else None,
             pipeline_valid=valid,
         )
+        if getattr(self, "schedule", None) and self.schedule and self.station.estop:
+            self.schedule.frame(
+                timing,
+                valid,
+                bool((self.view.get("contact") or {}).get("s_m") is not None),
+            )
         self.camera_timing = timing
         self.receipts.append(msg)
         return self.view
@@ -511,8 +532,13 @@ class StationService:
         entry: tuple[int, ...] = (
             counters() if self.timing or self.experiment.trace else ()
         )
+        trace: Schedule | None = getattr(self, "schedule", None)
+        if trace and (not self.station.estop or self.experiment.trace):
+            trace = None
         self.manager.poll_measurements()
+        polled: tuple[int, ...] = counters() if trace else ()
         batch: Row = self.manager.measurements(self.views())
+        viewed: tuple[int, ...] = counters() if trace else ()
         if (
             not self.observer.is_alive()
             and time.monotonic() > self.restart
@@ -781,6 +807,16 @@ class StationService:
                     reply["configuration"] = configuration()
                 except (KeyError, OSError, TypeError, ValueError) as exc:
                     reply["configuration"] = {"unavailable": str(exc)}
+            if (
+                trace
+                and not e.trace
+                and self.station.estop
+                and len(requests) == 1
+                and requests[0][0].get("action") == "status"
+                and requests[0][0].get("schedule") is True
+                and requests[0][0].keys() == {"action", "schedule", "sent"}
+            ):
+                reply["schedule"] = trace.snapshot()
             if e.resident and "drive_start" in e.result:
                 finish: float = (
                     e.stopped_mono_ns / 1e9 if e.stopped else time.monotonic()
@@ -812,6 +848,10 @@ class StationService:
                 except (OSError, ValueError, TypeError):
                     pass
 
+        if trace and not e.trace:
+            trace.cycle(
+                entry_ns, entry, polled, viewed, counters(), self.view.get("ns", 0)
+            )
         if self.timing and e.trace:
             self.timing.returned = counters()
 
