@@ -95,14 +95,48 @@ class Experiment:
         self.timing: Row = {}
         self.interval: Row = {}
 
+    def prepare_preview(self, key: str, digest: str) -> Row:
+        """Only immutable plan work. Never prepare a decision or a run."""
+        request: Row = cruise.itinerary(self.root, key)
+        actual: str = cruise.digest(request)
+        if digest != actual:
+            raise ValueError("Cruise digest mismatch")
+        plan: Row = preview(
+            request, json.loads((self.root / "equipment.json").read_bytes())
+        )
+        plan["digest"] = actual
+        return plan
+
+    def verify_zero(self, e: Evidence) -> None:
+        now: int = time.time_ns()
+        for index, reading in self.checks:
+            check_branch(index, reading, e.stops)
+        e.check(list(self.latest.values()), now)
+        e.fresh(now)
+        if not e.zero_ns:
+            raise ValueError("Missing measured zero")
+
     def describe(
         self, msg: Row, state: Row, intake: Callable[[], None] | None = None
     ) -> Row:
         digest: str = msg["digest"]
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise ValueError("Invalid plan digest")
-        if "drive" in msg:
-            request: Row = cruise.itinerary(self.root, msg["drive"])
+        prepared: Row | None = state.pop("_prepared_preview", None)
+        if prepared is not None:
+            request: Row = prepared["request"]
+            if (
+                msg["action"] != "preview"
+                or msg["drive"] != request["operation"]
+                or digest != prepared["digest"]
+                or digest != cruise.digest(request)
+            ):
+                raise ValueError("Mismatched passive preview")
+            check_files(self.root, request)
+            if cruise.digest(cruise.limits(self.root)) != request["drive"]["limits"]:
+                raise ValueError("Changed preview limits")
+        elif "drive" in msg:
+            request = cruise.itinerary(self.root, msg["drive"])
             if cruise.digest(request) != digest:
                 raise ValueError("Cruise digest mismatch")
             if msg["action"] == "run":
@@ -117,9 +151,13 @@ class Experiment:
             request = json.loads(data)
             if "drive" in request:
                 raise ValueError("Use resident drive admission")
-        plan: Row = preview(
-            request,
-            json.loads((self.root / "equipment.json").read_text()),
+        plan: Row = (
+            prepared
+            if prepared is not None
+            else preview(
+                request,
+                json.loads((self.root / "equipment.json").read_text()),
+            )
         )
         plan["digest"] = digest
         issues: list[str] = plan["issues"]
@@ -186,13 +224,7 @@ class Experiment:
                         state.get("screen_ns") or time.time_ns(),
                     )
                 )
-            now: int = time.time_ns()
-            for index, reading in self.checks:
-                check_branch(index, reading, e.stops)
-            e.check(list(self.latest.values()), now)
-            e.fresh(now)
-            if not e.zero_ns:
-                raise ValueError("Missing measured zero")
+            self.verify_zero(e)
         except (ValueError, RuntimeError) as error:
             issues.append(str(error))
         return plan

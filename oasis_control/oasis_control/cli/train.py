@@ -285,6 +285,10 @@ def _preview(
         preview["drive"] = key
     if resident:
         preview["resident_preview"] = True
+        if stage != "final" and (
+            key.startswith(("drive-j1-", "drive-station-")) or cruise.fixed(key)
+        ):
+            preview["next_frame"] = True
     s: Row = send(root, preview)
     if audit is not None:
         audit[stage] = s["source_evidence"]
@@ -322,6 +326,10 @@ def _preview(
         check_program(s, r)
     check_files(root, r)
     Operation(r)
+    if "pulse_ms" in r.get("drive", {}) and "contact" in s["view"]:
+        feasibility.require(feasibility.evaluate(s, r["drive"], time.time_ns()))
+    if audit is not None:
+        audit[stage]["client_validation_ns"] = time.time_ns()
     return s
 
 
@@ -741,6 +749,16 @@ def check_reserved_drive(
     deadline: float = min(accepted + 1, start + DISPATCH, number(path["deadline"]))
     if not start <= time.monotonic() < deadline:
         raise TimeoutError("Expired drive admission")
+    now_ns: int = time.time_ns()
+    if (
+        "pulse_ms" in current["plan"]["request"].get("drive", {})
+        and "contact" in current["view"]
+    ):
+        if not 0 <= now_ns - current["view"]["ns"] <= 200_000_000:
+            raise ValueError("Expired Station T0 observation before dispatch")
+    if audit is not None:
+        audit["final"]["dispatch_eligible_ns"] = now_ns
+        audit["final"]["dispatch_deadline_mono"] = deadline
     # A preview and run are serviced on separate 50 ms ticks. Bound the
     # run independently, without extending authority or the original B path.
     return min(accepted + 1, time.monotonic() + DISPATCH, number(path["deadline"]))
@@ -1198,6 +1216,12 @@ def main() -> None:
                         "drive": key_drive,
                         "digest": cruise.digest(route),
                         "resident_preview": True,
+                        **(
+                            {"next_frame": True}
+                            if key_drive.startswith(("drive-j1-", "drive-station-"))
+                            or cruise.fixed(key_drive)
+                            else {}
+                        ),
                     },
                 )
                 if "source_evidence" in checked:
@@ -1215,10 +1239,13 @@ def main() -> None:
                         ):
                             raise RuntimeError("Preview superseded")
                 if "pulse_ms" in route["drive"]:
+                    screen_ns: int = time.time_ns()
+                    if "source_evidence" in checked:
+                        checked["source_evidence"]["client_screen_ns"] = screen_ns
                     preview_result.update(
                         rear_m=checked.get("view", {}).get("rear_m"),
                         feasibility=feasibility.evaluate(
-                            checked, route["drive"], time.time_ns()
+                            checked, route["drive"], screen_ns
                         ),
                     )
                 if cruise.fixed(key_drive):
@@ -1304,6 +1331,15 @@ def main() -> None:
                         )
                 if "pulse_ms" in route["drive"]:
                     feasibility.require(preview_result["feasibility"])
+                    if (
+                        "contact" in checked["view"]
+                        and not 0
+                        <= time.time_ns() - checked["view"]["ns"]
+                        <= 200_000_000
+                    ):
+                        raise ValueError(
+                            "Stale Station T0 observation at final validation"
+                        )
                 preview_result.update(ready=True, max_s=route["seconds"])
             except (RuntimeError, ValueError, OSError, KeyError) as error:
                 preview_result["blocked"] = str(error)
@@ -1324,6 +1360,10 @@ def main() -> None:
                     preview_result["feasibility"].update(
                         status="blocked", limiting=str(error)
                     )
+            if "source_evidence" in preview_result:
+                preview_result["source_evidence"][
+                    "client_validation_ns"
+                ] = time.time_ns()
             print(json.dumps(preview_result))
             return
         if len(a.resident) != 1 or not a.resident[0]:

@@ -79,6 +79,13 @@ def send(
         data: bytes = s.recv(65536)
         received_ns: int = time.time_ns()
         result: Row = json.loads(data)
+        if "preview_wire" in result and "source_evidence" in result:
+            result["source_evidence"].update(
+                result.pop("preview_wire"),
+                socket_receipt_ns=received_ns,
+                client_decoded_ns=time.time_ns(),
+                client_mono_ns=time.monotonic_ns(),
+            )
         if "delivery" in result:
             result["delivery"].update(receive_ns=received_ns, decoded_ns=time.time_ns())
         if result.get("error"):

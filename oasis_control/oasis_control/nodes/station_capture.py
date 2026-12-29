@@ -103,6 +103,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         entry: int,
         value: list[Any],
         measured: dict[str, Any] | None = None,
+        stages: dict[str, int] | None = None,
     ) -> None:
         nonlocal last_sent
         # Fit in the observer process. A slow numerical library must never
@@ -137,7 +138,9 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                 "publish": info["source_timestamp"],
                 "receipt": info["received_timestamp"] or entry,
                 "entry": entry,
+                **(stages or {}),
                 "done": time.time_ns(),
+                "done_mono_ns": time.monotonic_ns(),
                 "value": value,
                 "fit": fit,
                 "previous_sent": last_sent,
@@ -229,6 +232,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     def packet(msg: Any, meta: dict[str, Any]) -> None:
         nonlocal last, callbacks
         entry: int = time.time_ns()
+        stages: dict[str, int] = {"entry_mono_ns": time.monotonic_ns()}
         callbacks += 1
         stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
         if not matched or stamp <= last:
@@ -248,6 +252,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
             encoded.pts = stamp
             try:
                 images: list[Any] = decoder.decode(encoded)
+                stages["decoded_ns"] = time.time_ns()
             except av.error.FFmpegError:
                 images = []
                 decoder.flush_buffers()
@@ -265,7 +270,9 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                     rgb: np.ndarray
                     if panel is not None:
                         bgr: np.ndarray = image.to_ndarray(format="bgr24")
+                        stages["pixels_ns"] = time.time_ns()
                         measured = panel.observe(bgr)
+                        stages["detected_ns"] = time.time_ns()
                     else:
                         rgb = image.to_ndarray(format="rgb24")
                     if measured is None or (
@@ -285,6 +292,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
             entry,
             [result.rear, result.clear, result.exit_px],
             measured,
+            stages,
         )
 
     topic: str = BASE + "image_raw/h264"

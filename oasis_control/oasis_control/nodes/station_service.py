@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 from oasis_control.cli.resident import serve
 from oasis_control.measurement.support import Row
+from oasis_control.nodes import station_frame
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
 from oasis_control.train import cruise
@@ -156,6 +157,8 @@ class StationService:
         self.info_timing: Row = {}
         self.state_gid: str = ""
         self.last_tick: float = 0
+        self.last_period: float = 0
+        self.frames: station_frame.FramePreview | None = None
         self.mirror: bytes | None = None
         self.remaining: int = 0
         if os.environ.get("OASIS_TRAIN_ROUTES"):
@@ -172,6 +175,7 @@ class StationService:
             # This process owns one Station. Complete cold setup before spin.
             configuration()
             self.timing = OwnerTiming()
+            self.frames = station_frame.FramePreview(self)
 
     def start_camera(self) -> BaseProcess:
         child: BaseProcess = get_context("spawn").Process(
@@ -291,6 +295,11 @@ class StationService:
                 "publish",
                 "receipt",
                 "entry",
+                "decoded_ns",
+                "pixels_ns",
+                "detected_ns",
+                "entry_mono_ns",
+                "done_mono_ns",
                 "done",
                 "gid",
                 "counts",
@@ -298,7 +307,7 @@ class StationService:
                 "callback",
             )
         }
-        timing["owner"] = now
+        timing.update(owner=now, owner_rx_ns=received)
         ns: int = msg["source"]
         mm, clear, _ = msg["value"]
         # A decoded clear track, an occupied image without a localizable
@@ -493,6 +502,8 @@ class StationService:
             raise
 
     def update(self) -> None:
+        cpu: int = time.thread_time_ns()
+        entry_ns: int = time.time_ns()
         start: float = time.monotonic()
         previous_tick: float = self.last_tick
         self.last_tick = start
@@ -575,6 +586,23 @@ class StationService:
                 self.mirror = address
                 self.remaining = 600
         msg: Row = select_command([m for m, _ in requests], bool(e.trace), e.session)
+        frames: station_frame.FramePreview | None = getattr(self, "frames", None)
+        waiting: tuple[Row, str] | None = None
+        if frames is not None:
+            if frames.pending and (
+                msg or e.trace or any(q.get("action") != "status" for q, _ in requests)
+            ):
+                frames.cancel("Another operation superseded frame preview")
+            if not e.trace:
+                for q, address in requests:
+                    if station_frame.mode(q) and (
+                        q is msg or (not msg and q.get("action") == "status")
+                    ):
+                        waiting = q, address
+                        requests.remove(waiting)
+                        if q is msg:
+                            msg = {}
+                        break
         # A matching foreground status carries attendance during the
         # interlocked tail. It can never renew a drive
         if e.handoff and not msg:
@@ -708,10 +736,27 @@ class StationService:
             if cleanup.errors:
                 raise
             error = " | ".join([error, *getattr(exc, "__notes__", [])])
+        if frames is not None and not e.trace:
+            self.last_period = start - previous_tick
+            if error:
+                frames.cancel(error)
+            if waiting:
+                if error:
+                    frames.refuse(waiting[1], error)
+                else:
+                    frames.offer(*waiting, cpu, entry_ns)
+            if frames.pending and (
+                not waiting or frames.pending.audit["mode"] in ("prepared", "poll")
+            ):
+                frames.advance(cpu, entry_ns, "timer", batch)
         if requests:
             if msg.get("action") == "preview" and msg.get("resident_preview"):
                 try:
+                    if audit:
+                        audit["graph_start_ns"] = time.time_ns()
                     reply["stop_path"] = self.station.stop_path(0).status()
+                    if audit:
+                        audit["graph_end_ns"] = time.time_ns()
                 except RuntimeError as exc:
                     error = str(exc)
             if "direct" in state:
@@ -720,6 +765,7 @@ class StationService:
                 self.collect(state, batch)
             reply.update(self.status(audit))
             if audit:
+                audit["second_status_ns"] = time.time_ns()
                 self.evidence(audit, reply)
                 audit.update(
                     after_preview=counters(),
@@ -752,7 +798,11 @@ class StationService:
             if e.resident and "inputs" in reply:
                 reply["delivery"] = {"encode_ns": time.time_ns()}
             try:
-                data_out: bytes = json.dumps(reply, allow_nan=False).encode()
+                data_out: bytes = (
+                    station_frame.encode(reply, audit, cpu)
+                    if audit
+                    else json.dumps(reply, allow_nan=False).encode()
+                )
             except (TypeError, ValueError):
                 data_out = b'{"error":"Invalid owner evidence"}'
             for _, peer in requests:
@@ -793,6 +843,9 @@ class StationService:
 
     def close(self) -> None:
         cleanup: Cleanup = Cleanup()
+        if self.frames:
+            self.frames.cancel("Owner closing")
+            self.frames.notify.close()
         with cleanup.attempt("owner closure"):
             self.experiment.close()
         with cleanup.attempt("local release"):
