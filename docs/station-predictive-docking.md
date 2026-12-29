@@ -78,3 +78,23 @@ Run only on the original readbacks available at each causal deadline.
 Treat later scans as diagnostic evidence. Electrical zero, a zero
 code, and independently verified rest are three different observations.
 The offline replay leaves every protective threshold in effect.
+
+## Stationary pulse comparison
+
+`oasis_control.train.pulse_choice.compare` compares offline forecasts
+against holding at the current position. Every option must contain the
+same joint start and goal draws keyed by history and sample. Propagate
+the same motor, calibration and electrical uncertainties across actions.
+Record actual signed powered and coast travel separately. Include zero
+displacement for a failed pickup. An unobserved outcome remains unresolved
+and cannot be silently removed or scored as zero.
+
+A caller selects the upper tail fraction, its weight relative to mean
+absolute error, and a minimum improvement in metres. Evaluate each
+possible history separately when the preceding loaded direction is
+unknown. The smallest paired improvement controls selection. A caller
+must establish support for the entire motion and recovery independently
+before an option can be selected. These decisions and input distributions
+remain external to the routine. A simulated selection confers no authority
+to issue a command. Every correction needs a new verified resting state,
+new forecasts and all normal admission checks.
