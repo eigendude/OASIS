@@ -1,0 +1,133 @@
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -68,4 +68,7 @@
+ #include <sys/mman.h>
+ #include <thread>
++#ifdef OASIS_NATIVE_PLANES
++#include "tap.hpp"
++#endif
+ #include <unordered_map>
+ #include <utility>
+@@ -97,4 +100,8 @@
+   std::vector<std::thread> request_threads;
+   std::unordered_map<const libcamera::Request *, std::mutex> request_mutexes;
++#ifdef OASIS_NATIVE_PLANES
++  station::Tap tap;
++  std::unordered_map<const libcamera::Request *, int64_t> completed;
++#endif
+   std::unordered_map<const libcamera::Request *, std::condition_variable> request_condvars;
+   std::atomic<bool> running;
+@@ -827,8 +834,14 @@
+
+   // create a processing thread per request
++#ifdef OASIS_NATIVE_PLANES
++  tap.openRing();
++#endif
+   running = true;
+   for (const std::unique_ptr<libcamera::Request> &request : requests) {
+     // create mutexes in-place
+     request_mutexes[request.get()];
++#ifdef OASIS_NATIVE_PLANES
++    completed[request.get()] = 0;
++#endif
+     request_condvars[request.get()];
+     request_threads.emplace_back(&CameraNode::process, this, request.get());
+@@ -881,4 +894,7 @@
+     thread.join();
+   request_threads.clear();
++#ifdef OASIS_NATIVE_PLANES
++  tap.closeRing();
++#endif
+   for (auto &video : video_streams) {
+     video.encoder.reset();
+@@ -901,4 +917,7 @@
+   allocator.reset();
+   request_mutexes.clear();
++#ifdef OASIS_NATIVE_PLANES
++  completed.clear();
++#endif
+   request_condvars.clear();
+   if (!camera_disconnected) {
+@@ -998,4 +1017,7 @@
+ {
+   std::unique_lock lk(request_mutexes.at(request));
++#ifdef OASIS_NATIVE_PLANES
++  completed.at(request) = station::ns();
++#endif
+   request_condvars.at(request).notify_one();
+ }
+@@ -1071,4 +1093,7 @@
+       packet->height = cfg.size.height;
+       packet->pts = video.pts++;
++#ifdef OASIS_NATIVE_PLANES
++      const auto begin = station::ns();
++#endif
+       if (video.hardware_encoder) {
+         packet->flags = video.hardware_encoder->encodeH264(buffer, packet->data);
+@@ -1084,6 +1109,12 @@
+                                                                     << " at " << video_bitrate << " bit/s");
+       }
++#ifdef OASIS_NATIVE_PLANES
++      const auto encoded = station::ns();
++#endif
+       video.publisher->publish(std::move(packet));
+       video.info_publisher->publish(info);
++#ifdef OASIS_NATIVE_PLANES
++      tap.video(sequence, begin, encoded);
++#endif
+     }
+     catch (const std::exception &e) {
+@@ -1234,4 +1265,7 @@
+       continue;
+
++#ifdef OASIS_NATIVE_PLANES
++    const auto available = station::ns();
++#endif
+     // prepare message header
+     std_msgs::msg::Header hdr;
+@@ -1269,4 +1303,44 @@
+     if (request->status() == libcamera::Request::RequestComplete) {
+       assert(request->buffers().size() == 1);
++#ifdef OASIS_NATIVE_PLANES
++      if (tap.active()) {
++        const auto &cfg = stream->configuration();
++        const auto *frame = request->findBuffer(stream);
++        const auto &mapped = buffer_info.at(frame);
++        const auto &meta = request->metadata();
++        station::Exposure e {};
++        e.complete_ns = completed.at(request);
++        completed.at(request) = 0;
++        e.available_ns = available;
++        e.request = request->sequence();
++        e.sequence = frame->metadata().sequence;
++        e.frame_ns = frame->metadata().timestamp;
++        e.sensor_ns = meta.get(libcamera::controls::SensorTimestamp).value_or(0);
++        e.header_ns = rclcpp::Time(hdr.stamp).nanoseconds();
++        e.exposure_us = meta.get(libcamera::controls::ExposureTime).value_or(0);
++        e.frame_us = meta.get(libcamera::controls::FrameDuration).value_or(0);
++        e.gain_micro = meta.get(libcamera::controls::AnalogueGain).value_or(0) * 1000000;
++        if (const auto crop = meta.get(libcamera::controls::ScalerCrop)) {
++          e.crop_x = crop->x;
++          e.crop_y = crop->y;
++          e.crop_w = crop->width;
++          e.crop_h = crop->height;
++        }
++        if (!use_node_time && frame->metadata().status == libcamera::FrameMetadata::FrameSuccess &&
++            cfg.pixelFormat == libcamera::formats::YUV420 && cfg.colorSpace == libcamera::ColorSpace::Sycc)
++          e.format = static_cast<int>(station::Format::Bt601Full);
++        e.cols = cfg.size.width;
++        e.rows = cfg.size.height;
++        e.stride = cfg.stride;
++        e.planes = frame->planes().size();
++        e.offset_y = frame->planes()[0].offset;
++        e.offset_u = e.planes == 3 ? frame->planes()[1].offset : e.rows * e.stride;
++        e.offset_v = e.planes == 3 ? frame->planes()[2].offset : e.rows * e.stride * 5 / 4;
++        for (const auto &plane : frame->metadata().planes())
++          e.used += plane.bytesused;
++        e.length = mapped.size;
++        tap.copy(e, frame->planes()[0].fd.get(), mapped.data);
++      }
++#endif
+
+       diagnostic_status.level = diagnostic_msgs::msg::DiagnosticStatus::OK;
