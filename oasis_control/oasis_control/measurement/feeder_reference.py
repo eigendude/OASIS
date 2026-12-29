@@ -20,6 +20,7 @@ class Span:
     high: float
 
     def __post_init__(self) -> None:
+        """Require finite ordered endpoints."""
         if not isfinite(self.low) or not isfinite(self.high) or self.low > self.high:
             raise ValueError("Invalid interval")
 
@@ -62,6 +63,7 @@ class Plateau:
     square: Span
 
     def __post_init__(self) -> None:
+        """Require a realizable nonnegative squared indication."""
         if self.square.low < 0:
             raise ValueError("Negative second moment")
 
