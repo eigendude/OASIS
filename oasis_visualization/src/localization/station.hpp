@@ -15,6 +15,14 @@
 
 namespace OASIS::LOCALIZATION
 {
+// Check the measured mount on a raw exposure skipped by the detector.
+// The optical transform maps T0 into the camera, with translations in m.
+// Used only for the inset. No measured or predicted state is updated.
+bool VerifyStationProjection(const TRAIN::Scene& scene,
+                             const cv::Mat& bgr,
+                             const cv::Affine3d& boardInT0,
+                             const cv::Affine3d& optical);
+
 // One stationary interval on a single map and calibrated camera.
 // Every measured output requires independent board support on this exposure.
 class StationCalibration

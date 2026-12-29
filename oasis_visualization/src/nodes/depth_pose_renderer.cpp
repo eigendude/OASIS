@@ -8,6 +8,7 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "cone_pipeline.hpp"
+#include "localization/station.hpp"
 #include "pose/pose_overlay.hpp"
 #include "render/render_stage.hpp"
 #include "ros/guide_calibration.hpp"
@@ -128,6 +129,7 @@ protected:
                                 : std::nullopt;
               // Never project a buffered fix against a replacement landmark
               m_cameras.clear();
+              m_stationPredictions.clear();
             });
       if (!m_laptop)
       {
@@ -423,6 +425,7 @@ private:
         m_overlays.clear();
         m_detections.clear();
         m_cameras.clear();
+        m_stationPredictions.clear();
         m_calibrations.clear();
         m_deskInput.Reset(CaptureTime(m_tagRevision));
         m_satelliteInput.Reset(CaptureTime(m_tagRevision));
@@ -552,23 +555,26 @@ private:
                            : m_station   ? "/oasis/station/mount_pose"
                            : m_satellite ? "/oasis/satellite/pose"
                                          : "/oasis/desk/pose";
-        const auto receive = [this](Camera::ConstSharedPtr pose)
+        const auto receive = [this](bool predicted)
         {
-          if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME)
-            return;
-          std::lock_guard lock(m_mutex);
-          m_cameras.push_front(std::move(pose));
-          if (m_cameras.size() > OVERLAY_HISTORY)
-            m_cameras.pop_back();
-          if (m_station)
-            m_ready.notify_one();
+          return [this, predicted](Camera::ConstSharedPtr pose)
+          {
+            if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME)
+              return;
+            std::lock_guard lock(m_mutex);
+            auto& history = predicted ? m_stationPredictions : m_cameras;
+            history.push_front(std::move(pose));
+            if (history.size() > OVERLAY_HISTORY)
+              history.pop_back();
+            if (m_station)
+              m_ready.notify_one();
+          };
         };
-        m_camera = create_subscription<Camera>(topic, rclcpp::SensorDataQoS(), receive);
-        // Mutually exclusive with a mount on the same exposure. The
-        // tracker subscribes only to independently registered mounts.
+        m_camera = create_subscription<Camera>(topic, rclcpp::SensorDataQoS(), receive(false));
+        // A prediction can only be used on its own exposure
         if (m_station)
           m_stationPrediction = create_subscription<Camera>("/oasis/station/predicted_pose",
-                                                            rclcpp::SensorDataQoS(), receive);
+                                                            rclcpp::SensorDataQoS(), receive(true));
       }
       if (m_laptop)
       {
@@ -995,7 +1001,7 @@ private:
       size_t pending = 0;
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
-      Camera::ConstSharedPtr camera;
+      Camera::ConstSharedPtr camera, candidate;
       Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo, satelliteInfo;
       std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose, satellitePose;
       Board::ConstSharedPtr board;
@@ -1035,8 +1041,9 @@ private:
           const auto& exposure = m_imagesByDeadline.front().image->header;
           auto world = exposure;
           world.frame_id = OASIS::TRAIN::BASE_FRAME;
-          if (now < until &&
-              (!Closest(m_cameras, world, 0ms, 0ms) || !Closest(m_boards, exposure, 0ms, 0ms)))
+          if (now < until && ((!Closest(m_cameras, world, 0ms, 0ms) &&
+                               !Closest(m_stationPredictions, world, 0ms, 0ms)) ||
+                              !Closest(m_boards, exposure, 0ms, 0ms)))
           {
             m_ready.wait_until(lock, until);
             continue;
@@ -1083,6 +1090,17 @@ private:
         {
           board = Closest(m_boards, image->header, 0ms, 0ms);
           boardInT0 = m_boardInT0;
+          if (!camera)
+          {
+            auto world = image->header;
+            world.frame_id = OASIS::TRAIN::BASE_FRAME;
+            camera = Closest(m_stationPredictions, world, 0ms, 0ms);
+            // The detector keeps only its newest waiting image. If it
+            // skipped this exposure entirely, try one measured mount
+            // within a single 15 Hz period. Respect any explicit result.
+            if (!camera && !board)
+              candidate = Closest(m_cameras, world, 67ms, 0ms);
+          }
         }
         else
         {
@@ -1154,6 +1172,13 @@ private:
         {
           cv::cvtColor(pixels, pixels, cv::COLOR_RGB2BGR);
           image->encoding = sensor_msgs::image_encodings::BGR8;
+        }
+        if (candidate && boardInT0 && image->header.frame_id == "camera")
+        {
+          const auto pose = OASIS::LOCALIZATION::ReadPose(candidate->pose.pose);
+          if (pose && OASIS::LOCALIZATION::VerifyStationProjection(m_scene->Survey(), pixels,
+                                                                   *boardInT0, pose->inv()))
+            camera = candidate;
         }
         // Recover depth, if needed, before the skeleton modifies Viridis
         cv::Mat ranges;
@@ -1369,7 +1394,7 @@ private:
   std::chrono::nanoseconds m_lastImage{};
   std::deque<Info::ConstSharedPtr> m_rgbCalibrations, m_falconCalibrations;
   rclcpp::Subscription<Camera>::SharedPtr m_deskCar;
-  std::deque<Camera::ConstSharedPtr> m_cameras, m_deskCars;
+  std::deque<Camera::ConstSharedPtr> m_cameras, m_stationPredictions, m_deskCars;
   std::deque<Info::ConstSharedPtr> m_calibrations;
   rclcpp::Subscription<Image>::SharedPtr m_depth;
   std::deque<Image::ConstSharedPtr> m_ranges;

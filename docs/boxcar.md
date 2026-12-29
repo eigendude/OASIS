@@ -611,8 +611,16 @@ If the board drops out, a compatible rail can support a display-only
 hold for up to 135 ms from the last independent fit. The optical tracker
 requires a measured mount. At the usual 67 ms draw time the renderer
 can wait up to 34 ms longer for this exposure's pose and detector result.
-The wait ends when they arrive or the next frame is due. Without a
-matching pose the inset shows the unannotated camera image.
+The wait ends when they arrive or the next frame is due.
+
+If both packets are missing, the detector may have skipped this image
+during a burst. The renderer can check a measured mount up to 67 ms
+old against the partial print in the current raw pixels. It requires
+the usual corner count, span, phase, rigid fit and majority agreement
+within 2 px. This check uses no predicted pose or future sample, adds
+no corner marks and never updates the camera or tracker. An explicit
+detector result always takes precedence. Without verified support the
+inset shows the unannotated camera image.
 
 The nominal Station pose in the static scene describes the original survey.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station

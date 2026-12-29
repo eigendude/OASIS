@@ -12,6 +12,7 @@
 #include <cmath>
 
 #include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
 
 namespace OASIS::LOCALIZATION
 {
@@ -114,6 +115,23 @@ std::optional<cv::Affine3d> Joint(const std::vector<Print>& boards,
   return optical.inv();
 }
 } // namespace
+
+bool VerifyStationProjection(const TRAIN::Scene& scene,
+                             const cv::Mat& bgr,
+                             const cv::Affine3d& boardInT0,
+                             const cv::Affine3d& optical)
+{
+  if (bgr.type() != CV_8UC3 || bgr.size() != cv::Size(640, 480))
+    return false;
+  cv::Mat gray;
+  cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+  // Run the same independent partial print search as the world camera.
+  // Use only its current inlier pixels to verify the recent projection.
+  const auto board = scene.StationBoard(boardInT0);
+  const auto fit = Station(gray, scene.stationK, scene.stationD, {board}, optical * board, true);
+  const TRAIN::Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  return fit && Compatible(fit->support, optical, lens);
+}
 
 StationCalibration::StationCalibration(const TRAIN::Scene& scene)
   : m_rails(scene), m_lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())}

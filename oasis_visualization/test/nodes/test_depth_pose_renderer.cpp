@@ -847,6 +847,46 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   EXPECT_EQ(prediction->header.stamp.nanosec, 569000000u);
   EXPECT_EQ(raw->header.stamp.nanosec, 502000000u);
   EXPECT_EQ(mount->header.stamp.nanosec, 502000000u);
+
+  // A slow detector can skip a frame while the renderer still has
+  // fresh, independently verifiable pixels on the upper wall print.
+  auto skipped = [&](unsigned ms, const cv::Affine3d& pose, bool visible)
+  {
+    auto image = MakeFrame(ms);
+    image->header.frame_id = "camera";
+    image->width = 640;
+    image->height = 480;
+    image->step = 1920;
+    image->data.assign(image->height * image->step, 23);
+    cv::Mat pixels(480, 640, CV_8UC3, image->data.data());
+    for (int y = 0; y < 5; ++y)
+      for (int x = 0; x < 9; ++x)
+      {
+        std::vector<cv::Point> cell;
+        for (const auto& c : std::array<cv::Point, 4>{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}})
+          cell.emplace_back(project(pose, .025 * (x + c.x - 4.5), .025 * (3.5 - y - c.y)));
+        cv::fillConvexPoly(pixels, cell, cv::Scalar::all((x + y) % 2 ? 200 : 20));
+      }
+    const auto unpainted = image->data;
+    const auto header = image->header;
+    m_rendered.reset();
+    m_images->publish(std::move(image));
+    ASSERT_TRUE(SpinUntil([&] { return m_rendered != nullptr; }));
+    EXPECT_EQ(m_rendered->header, header);
+    if (visible)
+      EXPECT_TRUE(std::equal(first->data.begin() + 350 * first->step, first->data.end(),
+                             m_rendered->data.begin() + 350 * m_rendered->step));
+    else
+      EXPECT_EQ(m_rendered->data, unpainted);
+  };
+  railOnly = false;
+  ASSERT_NO_FATAL_FAILURE(frame(680, survey.stationFromBoard, 0));
+  ASSERT_NO_FATAL_FAILURE(skipped(713, survey.stationFromBoard, true));
+  ASSERT_NO_FATAL_FAILURE(skipped(746, shifted, false));
+  ASSERT_NO_FATAL_FAILURE(skipped(780, survey.stationFromBoard, false));
+  EXPECT_EQ(raw->header.stamp.nanosec, 680000000u);
+  EXPECT_EQ(mount->header.stamp.nanosec, 680000000u);
+  EXPECT_EQ(prediction->header.stamp.nanosec, 569000000u);
 }
 
 class SatelliteRendererTest : public ImageAnnotatorTest
