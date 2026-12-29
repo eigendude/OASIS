@@ -8,8 +8,6 @@
 
 #include "rails.hpp"
 
-#include "localization/camera.hpp"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -513,6 +511,57 @@ void DrawHallwayCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners)
   }
 }
 
+// The HUD receives only corner pixels. Map the measured rays directly
+// onto the flat print so a rigid pose fit needing image refinement
+// cannot suppress a consistent grid.
+std::vector<cv::Point2f> PrintCorners(const Scene& scene, std::vector<cv::Point2f> pixels, int cell)
+{
+  constexpr int width = cols - 1;
+  if (pixels.size() != width * (rows - 1))
+    return {};
+  for (const auto& p : pixels)
+    if (!(p.x >= 0 && p.x < 640 && p.y >= 0 && p.y < 480))
+      return {};
+
+  // Station is upright. Normalize the two possible detector orders.
+  if (pixels[width - 1].x < pixels.front().x)
+    std::reverse(pixels.begin(), pixels.end());
+  const auto across = pixels[width - 1] - pixels.front();
+  const auto down = pixels[pixels.size() - width] - pixels.front();
+  if (across.x <= 0 || down.y <= 0 || across.cross(down) <= 0)
+    return {};
+
+  std::vector<cv::Point2f> grid, rays;
+  for (int y = 1; y < rows; ++y)
+    for (int x = 1; x < cols; ++x)
+      grid.emplace_back(x, y);
+  cv::undistortPoints(pixels, rays, scene.stationK, scene.stationD);
+  const auto plane = cv::findHomography(grid, rays);
+  cv::Mat inverse;
+  if (plane.empty() || !cv::invert(plane, inverse))
+    return {};
+
+  // Fit all 48 intersections. Check the same 2 px residual budget in
+  // the original distorted image, without discarding any observation.
+  constexpr double limit = 2.;
+  const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  const cv::Matx33d toRay(plane);
+  std::vector<cv::Point2f> measured;
+  cv::perspectiveTransform(rays, measured, inverse);
+  for (size_t i = 0; i < grid.size(); ++i)
+  {
+    const auto ray = toRay * cv::Vec3d(grid[i].x, grid[i].y, 1.);
+    if (!(ray[2] > 0 && cv::norm(lens.Project(ray) - cv::Point2d(pixels[i])) <= limit))
+      return {};
+    // Stay within half a square of the assigned intersection, then
+    // convert actual measurements to texture pixel centres.
+    if (!(cv::norm(measured[i] - grid[i]) < .5))
+      return {};
+    measured[i] = measured[i] * cell - cv::Point2f(.5f, .5f);
+  }
+  return measured;
+}
+
 // Draw opaque strokes with a dark edge over both black and white cells.
 void DrawTrainCorners(cv::Mat& image, const std::vector<cv::Point2f>& corners, CornerStyle style)
 {
@@ -631,29 +680,11 @@ void DrawProjectedBoard(cv::Mat& image,
     return texture;
   }();
   cv::Mat texture = print;
-  std::vector<cv::Point2f> projected;
-  // Recover the Station eye in print coordinates from these very rays.
-  // The destination camera has its own registration and exposure time.
-  if (const auto station = LOCALIZATION::StationGrid(corners, scene.stationK, scene.stationD, {}))
+  auto projected = PrintCorners(scene, corners, cell);
+  if (style == BoardStyle::Hallway && !projected.empty())
   {
-    // Intersect measured Station rays with z=0 in the board frame
-    std::vector<cv::Point2f> measured;
-    cv::undistortPoints(corners, measured, scene.stationK, scene.stationD);
-    const auto& toBoard = station->camera.pose;
-    const auto eye = toBoard.translation();
-    for (auto& point : measured)
-    {
-      const auto direction = toBoard.rotation() * cv::Vec3d(point.x, point.y, 1.);
-      const auto hit = eye - direction * (eye[2] / direction[2]);
-      point = cv::Point2f((hit[0] / pitch + cols * .5) * cell - .5,
-                          (rows * .5 - hit[1] / pitch) * cell - .5);
-    }
-    if (style == BoardStyle::Hallway)
-    {
-      texture = print.clone();
-      DrawHallwayCorners(texture, measured);
-    }
-    projected = std::move(measured);
+    texture = print.clone();
+    DrawHallwayCorners(texture, projected);
   }
   // Supersample just the visible tile at small projected sizes.
   const int scale = bounds.area() < 40000 ? 3 : 1;
