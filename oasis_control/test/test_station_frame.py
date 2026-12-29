@@ -220,3 +220,47 @@ def test_frame_executor() -> None:
             finally:
                 observer.notify.close()
                 node.destroy_node()
+
+
+@pytest.mark.parametrize("overflow", [True, False])
+def test_wake_with_queued_support(installation: Path, overflow: bool) -> None:
+    from collections import deque
+
+    f, s, q = fixture(installation, True)
+    rail = {"kind": "uno", "ns": 125}
+    meter = {"kind": "raw", "ns": 128}
+    half = {"kind": "filtered", "ns": 128}
+    s.experiment.observe_sources([half])
+    s.manager.support = deque([meter, rail])
+    check = (2, (1.0, 0.0, 0.0, True))
+    s.manager.branch_checks = deque([check], maxlen=64)
+
+    def collect(state: Row, batch: Row) -> None:
+        if not s.manager.support:
+            return
+        s.view = physical(time.time_ns() - 100000000, 143.4)
+        s.camera_timing = {"done": time.time_ns()}
+        batch["rows"].extend([*s.manager.support, s.view])
+        batch["overflow"] = overflow
+        s.manager.support.clear()
+
+    s.collect.side_effect = collect
+    rx, tx = socket.socketpair(type=socket.SOCK_DGRAM)
+    with rx, tx:
+        s.commands.fileno.return_value = rx.fileno()
+        f.offer(q, "reader", time.thread_time_ns(), time.time_ns())
+        tx.send(b"pending")
+        f.wake()
+        assert f.pending and s.manager.support and rx.recv(10) == b"pending"
+        f.wake()
+        assert f.pending is None
+    s.commands.sendto.assert_called_once()
+    answer = json.loads(s.commands.sendto.call_args.args[0])
+    assert s.experiment.latest == {"raw": meter, "filtered": half, "uno": rail}
+    assert list(s.manager.branch_checks) == [check]
+    if overflow:
+        assert "overflow" in answer["error"]
+    else:
+        assert answer["shadow"] and not answer["ready"]
+        assert s.experiment.checks == [check]
+    assert not s.experiment.trace and not s.experiment.active

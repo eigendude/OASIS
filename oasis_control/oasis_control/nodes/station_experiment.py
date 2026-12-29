@@ -107,6 +107,20 @@ class Experiment:
         plan["digest"] = actual
         return plan
 
+    def observe_sources(self, rows: list[Row]) -> None:
+        """Join each delivered measurement once, including idle camera wakes."""
+        for row in rows:
+            key: str = row["kind"]
+            if key == "uno":
+                self.latest[key] = row
+            elif key in ("raw", "filtered"):
+                ns: int = row["ns"]
+                self.pairs.setdefault(ns, {})[key] = row
+                if len(self.pairs[ns]) == 2:
+                    self.latest.update(self.pairs[ns])
+                if len(self.pairs) > 8:
+                    del self.pairs[min(self.pairs)]
+
     def verify_zero(self, e: Evidence) -> None:
         now: int = time.time_ns()
         for index, reading in self.checks:
@@ -710,17 +724,7 @@ class Experiment:
         m.branch_checks.clear()
         m.raw_volts.clear()
         self.checks = receipt["checks"]
-        for row in rows:
-            key: str = row["kind"]
-            if key == "uno":
-                self.latest[key] = row
-            elif key in ("raw", "filtered"):
-                ns: int = row["ns"]
-                self.pairs.setdefault(ns, {})[key] = row
-                if len(self.pairs[ns]) == 2:
-                    self.latest.update(self.pairs[ns])
-                if len(self.pairs) > 8:
-                    del self.pairs[min(self.pairs)]
+        self.observe_sources(rows)
         interlock: int = getattr(self.station, "interlock_generation", 0)
         if self.interlock != interlock:
             self.interlock = interlock

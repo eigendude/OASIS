@@ -236,14 +236,25 @@ class FramePreview:
         ):
             self.cancel("Frame preview interrupted")
             return
-        if service.manager.support or select.select([service.commands], [], [], 0)[0]:
-            # Leave outstanding electrical measurements and all commands to the input timer.
+        if select.select([service.commands], [], [], 0)[0]:
+            # Commands, including a queued stop, belong to the input timer.
             return
         cpu = time.thread_time_ns()
         wall = time.time_ns()
         batch: Row = {"rows": [], "overflow": False}
         try:
+            # collect publishes the same bounded measurement batch as the
+            # timer. Join all delivered electrical rows before inspecting
+            # the picture. Do not clear pending branch checks or raw queues.
             service.collect({}, batch)
+            service.experiment.observe_sources(batch["rows"])
+            checks = service.manager.branch_checks
+            if batch["overflow"] or len(checks) == checks.maxlen:
+                raise ValueError("Frame preview measurement overflow")
+            if checks and service.view.get("ns", 0) != p.source:
+                service.experiment.checks.extend(checks)
+            p.audit["queued_measurements"] = len(batch["rows"])
+            p.audit["branch_checks"] = len(checks)
             self.advance(cpu, wall, "task", batch)
         except (
             RuntimeError,
