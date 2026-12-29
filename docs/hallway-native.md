@@ -87,7 +87,57 @@ the callback ordinal is consecutive. No continuous hardware claim is made.
   suppresses the hold. Conditional misses remain local until closure.
   Preserve rejected rows separately from exact misses.
 
-## Deployment and rollback
+## Persistent Cinder services
+
+The [service template](../oasis_visualization/scripts/oasis_hallway_native@.service.in)
+and [loader](../oasis_visualization/scripts/hallway-native.sh) start an
+independent instance for each qualified channel. The enabled perception
+unit wants each enabled instance. Each waits for the existing camera
+manager and its codecs. Stopping perception also stops these instances.
+Starting an instance alone cannot start perception or open a camera.
+Both instances serialize inventory changes with the same lock.
+
+Keep the following in a private, persistent release directory owned by
+the perception account. Use the coordinated guard for staging, enabling,
+recovery and verification on the executing host.
+
+- Store the full commit in `revision` and the approved T0 digest in
+  `track`. Retain the matching `src/oasis_visualization/config` inputs.
+  Build in isolation into `install`. Use a reviewed SHA-256 manifest
+  named `verified` for `install/lib/libhallway_native_component.so`.
+  Verify linkage against the running manager's environment.
+- Set the package key to `oasis_hallway_` followed by the first ten
+  characters of the commit. The `component.index` file contains
+  `oasis_visualization::HallwayNative;lib/<key>.so`. In the active
+  visualization prefix link `lib/<key>.so` to the absolute plugin
+  path and `share/ament_index/resource_index/rclcpp_components/<key>`
+  to the absolute index. Never replace a different target. Recheck these
+  links and both calibration files when moving the runtime overlay.
+- Install the script in the release directory. Substitute the service
+  account and absolute directory for `@USER@` and `@RELEASE@` in the
+  template. Verify and install the rendered unit under
+  `/etc/systemd/system/oasis_hallway_native@.service` and reload the unit
+  definitions. Enable the qualified instance with
+  `systemctl enable --now oasis_hallway_native@color.service` or
+  `systemctl enable --now oasis_hallway_native@depth.service`.
+  Check both the boot dependency and the live component. A completed
+  oneshot alone cannot establish continuing delivery.
+- Match the service invocation, manager PID and component ID against
+  `color.owner` or `depth.owner`. Verify the mapped inode and digest,
+  one GID per source, fresh registration and the actual receiver policy.
+  Reconcile startup drops before evaluating gaps. Loading the frozen
+  field can take several seconds. Keep changed evidence disabled after
+  an incompatible epoch. Missing identity never vetoes color.
+- For recovery, coordinate per-source legacy fallback at the tracker.
+  Disable just the affected instance with `systemctl disable --now`.
+  The stop action checks ownership and unloads its exact ID. It cannot
+  adopt a different perception lifetime. Confirm the other source and
+  original services are healthy. Restore with the matching enable
+  command and verify the new publisher lifetime at the receiver.
+  Retain the release and both registry links while either instance
+  depends on them.
+
+## Isolated qualification without installed instances
 
 Use the existing maintenance handoff and host guard. Check the installed
 geometry, component index, original service invocation and sibling IDs.
@@ -116,7 +166,7 @@ Slow publication can lose a row. Never infer a confirmed position from a
 broken revision chain. A new component lifetime requires a new receiver
 profile.
 
-For rollback stop forwarding the corresponding channel and unload only
+For manual qualification rollback stop forwarding the corresponding channel and unload only
 the matching component ID with `ros2 component unload`. Re-read the
 component inventory and confirm original image, metric codec, camera
 diagnostics, recording, tracker decisions and Kodi submission stamps.

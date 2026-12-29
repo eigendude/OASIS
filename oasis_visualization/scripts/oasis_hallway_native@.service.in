@@ -1,0 +1,28 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See the file LICENSE.txt for more information.
+#
+################################################################################
+
+[Unit]
+Description=OASIS native Hallway %i measurements
+After=oasis_perception.service
+PartOf=oasis_perception.service
+Requisite=oasis_perception.service
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@RELEASE@
+ExecStart=/bin/bash @RELEASE@/hallway-native.sh start %i
+ExecStop=/bin/bash @RELEASE@/hallway-native.sh stop %i
+RemainAfterExit=yes
+TimeoutStartSec=300
+TimeoutStopSec=60
+
+[Install]
+WantedBy=oasis_perception.service
