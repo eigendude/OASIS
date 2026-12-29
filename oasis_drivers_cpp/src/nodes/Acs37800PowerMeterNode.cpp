@@ -12,8 +12,10 @@
 #include "power_meter/RaspberryPiI2cConfig.hpp"
 #include "power_meter/ScanSchedule.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <iomanip>
 #include <limits>
 #include <memory>
@@ -116,6 +118,11 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
     throw std::invalid_argument("ACS37800 device factory must not be empty");
 
   ReadConfig();
+  if (const char* path = std::getenv("OASIS_METER_SIGNED_SOCKET"))
+  {
+    m_signed.Configure(path);
+    m_deviceConfig.verify_only = true;
+  }
   DiscoverPowerMeters();
 
   const auto measurement_period = std::chrono::duration<double>(1.0 / m_publishRateHz);
@@ -130,15 +137,17 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
   m_acquisition = std::jthread(
       [this, measurement_period_ns](std::stop_token stop)
       {
-        OASIS::PowerMeter::ScanSchedule::Run(
+        OASIS::PowerMeter::ScanSchedule::RunTimed(
             stop, measurement_period_ns,
-            [this]()
+            [this](auto next)
             {
               if (!rclcpp::ok(get_node_base_interface()->get_context()))
                 return false;
               try
               {
-                PublishMeasurements();
+                const auto stamp = PublishMeasurements();
+                if (m_signed.Enabled())
+                  ObserveSigned(stamp, next);
                 return true;
               }
               catch (const std::exception& error)
@@ -326,7 +335,7 @@ void Acs37800PowerMeterNode::CreatePublishers()
   }
 }
 
-void Acs37800PowerMeterNode::PublishMeasurements()
+std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
 {
   using Message = oasis_msgs::msg::PowerMeter;
   std::vector<std::pair<Message, Message>> scan;
@@ -416,6 +425,11 @@ void Acs37800PowerMeterNode::PublishMeasurements()
     message.power_variance = sample.power_variance;
     message.overcurrent = sample.overcurrent;
     message.status = ToMessageStatus(sample.status);
+    if (m_signed.Enabled())
+    {
+      meter.diagnostic_raw = raw_sample;
+      meter.diagnostic_filtered = sample;
+    }
     auto& raw = scan.emplace_back(message, message).second;
     if (sample.status == OASIS::PowerMeter::Status::Ok)
     {
@@ -446,6 +460,32 @@ void Acs37800PowerMeterNode::PublishMeasurements()
           }
         }
       });
+  return timestamp.nanoseconds();
+}
+
+void Acs37800PowerMeterNode::ObserveSigned(std::int64_t stamp,
+                                           std::chrono::steady_clock::time_point next)
+{
+  using Clock = std::chrono::steady_clock;
+  using namespace std::chrono_literals;
+  const unsigned slots = m_signed.Slots();
+  if (!slots)
+    return;
+  // Reserve the tail for scheduling jitter and an in-flight transaction.
+  // Never catch up missed reads or issue after the cutoff.
+  const auto cutoff = next - 5ms;
+  const auto start = Clock::now();
+  const auto spacing = std::max(Clock::duration::zero(), cutoff - start) / slots;
+  for (unsigned slot = 0; slot < slots; ++slot)
+  {
+    const auto due = start + slot * spacing;
+    if (Clock::now() < due)
+      std::this_thread::sleep_until(due);
+    const auto end = std::min(cutoff, due + spacing);
+    for (auto& m : m_powerMeters)
+      m_signed.Capture(*m.device, m_deviceConfig, m.mux_channel, stamp, slot, slots, end,
+                       m.diagnostic_raw, m.diagnostic_filtered);
+  }
 }
 
 RCLCPP_COMPONENTS_REGISTER_NODE(OASIS::ROS::Acs37800PowerMeterNode)

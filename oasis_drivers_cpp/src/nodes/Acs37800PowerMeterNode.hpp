@@ -13,6 +13,7 @@
 #include "power_meter/I2cMuxResolver.hpp"
 #include "power_meter/SampleMovingAverage.hpp"
 #include "power_meter/ScanPublisher.hpp"
+#include "power_meter/SignedStream.hpp"
 
 #include <filesystem>
 #include <functional>
@@ -56,13 +57,16 @@ private:
     bool was_disconnected{false};
     OASIS::PowerMeter::SampleMovingAverage filter;
     OASIS::PowerMeter::ActivePowerInvariantMonitor invariant_monitor;
+    OASIS::PowerMeter::Sample diagnostic_raw{};
+    OASIS::PowerMeter::Sample diagnostic_filtered{};
   };
 
   void ReadConfig();
   void DiscoverPowerMeters();
   void ValidatePowerMeterIds(std::size_t discovered_meter_count) const;
   void CreatePublishers();
-  void PublishMeasurements();
+  std::int64_t PublishMeasurements();
+  void ObserveSigned(std::int64_t stamp, std::chrono::steady_clock::time_point next);
 
   double m_publishRateHz{0.0};
   int m_muxAddress{0};
@@ -78,6 +82,7 @@ private:
   std::vector<PowerMeterInstance> m_powerMeters;
   // Join acquisition first and drain the writer before its publishers
   OASIS::PowerMeter::ScanPublisher m_writer;
+  OASIS::PowerMeter::SignedStream m_signed;
   std::jthread m_acquisition;
 };
 } // namespace OASIS::ROS

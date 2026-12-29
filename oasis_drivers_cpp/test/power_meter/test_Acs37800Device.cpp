@@ -7,6 +7,7 @@
  */
 
 #include "power_meter/Acs37800Device.hpp"
+#include "power_meter/CurrentCalibration.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -342,4 +343,91 @@ TEST(Acs37800Device, MatchesThirtyAmpRegisterScales)
   EXPECT_NEAR(DecodeRmsCurrent(179U << 16U, config) / 3, 0.065005493164, 1e-12);
   config.current_sense_range_amps = 15;
   EXPECT_NEAR(DecodeActivePower(2, config), 0.079596282215, 1e-12);
+}
+
+TEST(Acs37800Device, PassiveStartupAndSignedBurst)
+{
+  auto cfg = Config();
+  cfg.verify_only = true;
+  auto bus = std::make_unique<FakeRegisterDevice>();
+  auto* p = bus.get();
+  p->registers = {{0x1B, 0x0023e01f}, {0x0B, 0x0023e01f}, {0x1F, 0x01ffc1ff}, {0x2A, 0xff9c0002}};
+  Acs37800Device device(std::move(bus), cfg, NoSleep);
+  EXPECT_EQ(device.GetInfo().stored_trim, 0x0023e01fU);
+  const auto x = OASIS::PowerMeter::DecodeInstantaneous(device.ReadInstantaneous().value(), cfg);
+  EXPECT_EQ(p->reads.back(), 0x2A);
+  EXPECT_TRUE(p->writes.empty());
+  EXPECT_EQ(x.word, 0xff9c0002U);
+  EXPECT_EQ(x.icodes, -100);
+  EXPECT_EQ(x.vcodes, 2);
+  EXPECT_TRUE(x.current_valid && x.voltage_valid);
+  EXPECT_NEAR(x.amperes, -100 * 1.19 * 30 / 32768, 1e-12);
+  EXPECT_NEAR(x.volts, 4 * DecodeRmsVoltage(1, cfg), 1e-12);
+  auto y = OASIS::PowerMeter::DecodeInstantaneous(0x7fff8000, cfg);
+  EXPECT_FALSE(y.current_valid);
+  EXPECT_FALSE(y.voltage_valid);
+  EXPECT_LT(y.volts, 0);
+  EXPECT_GT(y.amperes, 0);
+}
+
+TEST(Acs37800Device, PassiveStartupRejectsWrongWindow)
+{
+  auto cfg = Config();
+  cfg.verify_only = true;
+  auto bus = std::make_unique<FakeRegisterDevice>();
+  bus->registers = {{0x1B, 0x00245015}, {0x0B, 0x00245015}, {0x1F, 0}};
+  EXPECT_THROW(Acs37800Device(std::move(bus), cfg, NoSleep), std::runtime_error);
+}
+
+TEST(Acs37800Device, SeparatesSharedCalibrationErrorAndChecksApplicability)
+{
+  using namespace OASIS::PowerMeter;
+  CurrentCalibration f;
+  f.revision = "fixture";
+  f.sensor = "a";
+  f.configuration = std::string(64, 'a');
+  f.source = std::string(64, 'b');
+  f.holdout = std::string(64, 'c');
+  f.start_ns = 1;
+  f.end_ns = 20;
+  f.polarity = -1;
+  f.current = {-0.45, 0.45};
+  f.temperature = {290, 310};
+  f.supply = {3.2, 3.4};
+  f.reference_k = 300;
+  f.reference_v = 3.3;
+  f.coefficients = {0.1, 1.1, 0.002, 0.01};
+  f.covariance[0][0] = 1e-6;
+  auto raw = DecodeInstantaneous(0x00a00000, Config());
+  CurrentObservation o{f.sensor, f.configuration, 5, 301, 3.35, raw};
+  o.covariance[0][0] = 4e-6;
+  auto x = CorrectCurrent(f, o);
+  ASSERT_EQ(x.status, CalibrationStatus::Valid);
+  EXPECT_NEAR(x.amperes, -(raw.amperes - 0.1025) / 1.1, 1e-12);
+  EXPECT_NEAR(x.shared, 1e-6 / 1.21, 1e-16);
+  EXPECT_NEAR(x.measurement, 4e-6 / 1.21, 1e-16);
+  f.polarity = 1;
+  auto y = CorrectCurrent(f, o);
+  EXPECT_DOUBLE_EQ(y.amperes, -x.amperes);
+  EXPECT_NEAR(*SampleRms(std::array{x, y}), y.amperes, 1e-12);
+  f.covariance[0][1] = f.covariance[1][0] = 2e-6;
+  EXPECT_EQ(CorrectCurrent(f, o).status, CalibrationStatus::Invalid);
+  f.covariance = {};
+  o.temperature_k = 312;
+  EXPECT_EQ(CorrectCurrent(f, o).status, CalibrationStatus::Outside);
+  o.temperature_k = 299;
+  o.supply_v = 3.7;
+  EXPECT_EQ(CorrectCurrent(f, o).status, CalibrationStatus::Outside);
+  o.supply_v = 3.3;
+  o.utc_ns = 20;
+  EXPECT_EQ(CorrectCurrent(f, o).status, CalibrationStatus::Stale);
+  o.utc_ns = 19;
+  o.sensor = "b";
+  EXPECT_EQ(CorrectCurrent(f, o).status, CalibrationStatus::Stale);
+  o.sensor = "a";
+  o.sample = DecodeInstantaneous(0x80000000, Config());
+  EXPECT_EQ(CorrectCurrent(f, o).status, CalibrationStatus::Saturated);
+  o.sample.reset();
+  EXPECT_EQ(CorrectCurrent(f, o).status, CalibrationStatus::Missing);
+  EXPECT_FALSE(SampleRms(std::array{x, CorrectCurrent(f, o)}));
 }

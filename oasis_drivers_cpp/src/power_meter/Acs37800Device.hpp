@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace OASIS::PowerMeter
@@ -45,6 +46,9 @@ struct Acs37800Config
 
   //! Fixed RMS sample count in [4, 1023] at the 32 kHz metrology rate
   unsigned rms_sample_count{1023};
+
+  //! Verify existing window without enabling customer mode or writing
+  bool verify_only{false};
 };
 
 /** \brief Cumulative sampling diagnostics for one device instance */
@@ -66,6 +70,8 @@ struct Acs37800Diagnostics
 /** \brief Read-only device configuration observed during startup */
 struct Acs37800DeviceInfo
 {
+  //! EEPROM trim 0x0B, present only in verify-only mode
+  std::optional<std::uint32_t> stored_trim{};
   //! Raw register 0x1B shadow configuration value
   std::uint32_t current_config_register;
 
@@ -94,6 +100,8 @@ class IAcs37800Device
 {
 public:
   virtual ~IAcs37800Device() = default;
+  //! One register burst on the scan thread. Absent for unsupported devices
+  virtual std::optional<std::uint32_t> ReadInstantaneous() { return std::nullopt; }
   virtual Sample ReadSample() = 0;
   virtual const Acs37800DeviceInfo& GetInfo() const = 0;
   virtual const Acs37800Diagnostics& GetDiagnostics() const = 0;
@@ -115,6 +123,10 @@ public:
                  SleepFunction sleep);
 
   Sample ReadSample() override;
+  std::optional<std::uint32_t> ReadInstantaneous() override
+  {
+    return m_transport->ReadRegister(ACS37800_INSTANTANEOUS_VOLTAGE_CURRENT_REGISTER);
+  }
   const Acs37800DeviceInfo& GetInfo() const override { return m_info; }
   const Acs37800Diagnostics& GetDiagnostics() const override { return m_diagnostics; }
 
@@ -130,6 +142,21 @@ std::int32_t SignExtend(std::uint32_t value, unsigned width);
 
 /** \brief Validate physical ACS37800 scaling configuration */
 void ValidateAcs37800Config(const Acs37800Config& config);
+
+//! One 0x2A burst. SI values include factory trim but no field correction
+struct Instantaneous
+{
+  //! Unmodified register, ICODES in high half and VCODES in low half
+  std::uint32_t word;
+  //! Signed Q15 current and voltage codes
+  std::int32_t icodes, vcodes;
+  //! Sensor-positive current in A and divided line indication in V
+  double amperes, volts;
+  //! Inside the specified ±0.84 normalized range, separately per channel
+  bool current_valid, voltage_valid;
+};
+
+Instantaneous DecodeInstantaneous(std::uint32_t raw, const Acs37800Config& config);
 
 /** \brief Decode unsigned Q0.16 vrms to RMS line volts */
 double DecodeRmsVoltage(std::uint32_t raw, const Acs37800Config& config);

@@ -34,6 +34,12 @@ public:
   template<typename Acquire>
   static void Run(std::stop_token stop, Clock::duration period, Acquire acquire)
   {
+    RunTimed(stop, period, [&](Clock::time_point) { return acquire(); });
+  }
+
+  template<typename Acquire>
+  static void RunTimed(std::stop_token stop, Clock::duration period, Acquire acquire)
+  {
     std::mutex mutex;
     std::condition_variable_any wake;
     std::unique_lock lock(mutex);
@@ -41,7 +47,7 @@ public:
     while (!stop.stop_requested())
     {
       wake.wait_until(lock, stop, due, [] { return false; });
-      if (stop.stop_requested() || !acquire())
+      if (stop.stop_requested() || !acquire(due + period))
         return;
       due = Next(due, Clock::now(), period);
     }

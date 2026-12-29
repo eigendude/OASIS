@@ -159,6 +159,7 @@ endif()
 
 add_library(power_meter_core
   src/power_meter/Acs37800Device.cpp
+  src/power_meter/CurrentCalibration.cpp
   src/power_meter/I2cMuxResolver.cpp
   src/power_meter/PowerMeterCore.cpp
   src/power_meter/RaspberryPiI2cConfig.cpp
@@ -181,6 +182,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
 
   add_library(acs37800_power_meter_component SHARED
+    src/power_meter/SignedStream.cpp
     src/nodes/Acs37800PowerMeterNode.cpp
   )
   target_link_libraries(acs37800_power_meter_component PUBLIC
@@ -709,6 +711,7 @@ if(BUILD_TESTING)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ament_add_gtest(test_acs37800_power_meter_node
       test/power_meter/test_Acs37800PowerMeterNode.cpp
+      test/power_meter/test_SignedStream.cpp
     )
     target_link_libraries(test_acs37800_power_meter_node
       acs37800_power_meter_component

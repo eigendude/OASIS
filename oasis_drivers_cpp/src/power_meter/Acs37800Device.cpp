@@ -98,6 +98,24 @@ double OASIS::PowerMeter::Acs37800VoltageMultiplier(const Acs37800Config& config
   return VoltageMultiplier(config);
 }
 
+OASIS::PowerMeter::Instantaneous OASIS::PowerMeter::DecodeInstantaneous(
+    std::uint32_t raw, const Acs37800Config& config)
+{
+  ValidateAcs37800Config(config);
+  // Tables 25 and 26. Both channels are signed Q15, unlike VRMS
+  const auto i = SignExtend(raw >> 16, 16);
+  const auto v = SignExtend(raw, 16);
+  constexpr double limit = 0.84 * Q15_SCALE;
+  return {raw,
+          i,
+          v,
+          i / Q15_SCALE * config.current_sense_range_amps * RMS_PHYSICAL_SCALE,
+          v / Q15_SCALE * VOLTAGE_INPUT_FULL_SCALE_VOLTS * RMS_PHYSICAL_SCALE *
+              VoltageMultiplier(config),
+          std::abs(i) <= limit,
+          std::abs(v) <= limit};
+}
+
 double OASIS::PowerMeter::DecodeRmsVoltage(std::uint32_t raw, const Acs37800Config& config)
 {
   ValidateAcs37800Config(config);
@@ -163,13 +181,20 @@ Acs37800Device::Acs37800Device(std::unique_ptr<II2cRegisterDevice> transport,
   m_info.rms_before = rms_config;
   rms_config &= ~(RMS_N_MASK << RMS_N_SHIFT);
   rms_config |= (m_config.rms_sample_count << RMS_N_SHIFT) | BYPASS_N_EN_MASK;
-  m_transport->WriteRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER, rms_config);
+  if (config.verify_only)
+  {
+    m_info.stored_trim = m_transport->ReadRegister(0x0B);
+    if (rms_config != m_info.rms_before)
+      throw std::runtime_error("Read-only ACS37800 window mismatch");
+  }
+  else
+    m_transport->WriteRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER, rms_config);
   std::uint32_t readback = m_transport->ReadRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER);
   // A matching factory setting can hide a write-protected shadow register.
   // Retry only an ignored change. SparkFun Example3 documents that the
   // customer mode bit stays set until a power cycle, even after clearing
   // the access code. Never write an EEPROM address.
-  if (readback == m_info.rms_before && readback != rms_config)
+  if (!config.verify_only && readback == m_info.rms_before && readback != rms_config)
   {
     constexpr std::uint8_t accessCode = 0x2F;
     constexpr std::uint8_t customerMode = 0x30;
