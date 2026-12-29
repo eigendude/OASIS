@@ -48,6 +48,36 @@ class ExposureSequence:
             raise ValueError("expected even or odd parity")
         return tuple(i for i, n in enumerate(self.sequence) if n % 2 == parity)
 
+    def inferred_slots(self, period_ns: int, interval_error_ns: int) -> tuple[int, ...]:
+        """Return nominal slot numbers for an offline timing sensitivity.
+
+        Anchor slot zero at the first recorded exposure, before any crop.
+        Keep source IDs and actual exposure times for all other purposes.
+        Each successive gap advances by its nearest whole number of periods.
+        Supply the positive period in ns and a nonnegative deterministic
+        error allowance in ns for each complete gap, including period drift.
+        Reject ambiguous rounding. A false edge or clock discontinuity can
+        change every later parity even when rounding is unambiguous.
+        """
+        if (
+            type(period_ns) is not int
+            or period_ns <= 0
+            or type(interval_error_ns) is not int
+            or interval_error_ns < 0
+        ):
+            raise ValueError("invalid cadence or interval error")
+
+        slots: list[int] = [0]
+        for left, right in zip(self.ns, self.ns[1:]):
+            gap: int = right - left
+            step: int = (gap + period_ns // 2) // period_ns
+            residual: int = abs(gap - step * period_ns)
+            # A half-period tie can change the parity of every later mask
+            if step == 0 or 2 * (residual + interval_error_ns) >= period_ns:
+                raise ValueError("ambiguous slot count")
+            slots.append(slots[-1] + step)
+        return tuple(slots)
+
     def elapsed(self, origin_ns: int) -> np.ndarray:
         """Preserve exact ns until subtraction, including at Unix epochs."""
         if type(origin_ns) is not int:

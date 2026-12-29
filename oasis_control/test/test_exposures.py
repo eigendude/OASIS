@@ -81,3 +81,41 @@ def test_controller_and_smoother_share_source_masks() -> None:
             "even": track.subset(0),
             "odd": track.subset(1),
         }
+
+
+def test_slot_sensitivity_retains_original_parity() -> None:
+    t: int = 1798512305327686478
+    a: ExposureSequence = ExposureSequence(
+        "A", (t, t + 11, t + 31, t + 40), (6, 7, 8, 9)
+    )
+    slots: tuple[int, ...] = a.inferred_slots(10, 3)
+    assert slots == (0, 1, 3, 4)
+    assert a.subset(0) == (0, 2)
+    assert ExposureSequence(a.epoch, a.ns, slots).subset(0) == (0, 3)
+    assert a.sequence == (6, 7, 8, 9)
+    assert a.ns[-1] == t + 40
+    with pytest.raises(ValueError):
+        a.inferred_slots(10, 4)
+
+
+@pytest.mark.parametrize(
+    "gap,period,error",
+    [
+        (5, 10, 0),
+        (15, 10, 0),
+        (4, 10, 1),
+        (14, 10, 1),
+        (16, 10, 1),
+        (10, 0, 0),
+        (10, 10, -1),
+    ],
+)
+def test_slot_ambiguity(gap: int, period: int, error: int) -> None:
+    a: ExposureSequence = ExposureSequence("A", (0, gap), (1, 2))
+    with pytest.raises(ValueError):
+        a.inferred_slots(period, error)
+
+
+def test_odd_period_rounding() -> None:
+    a: ExposureSequence = ExposureSequence("A", (0, 16, 33), (42, 43, 45))
+    assert a.inferred_slots(11, 0) == (0, 1, 3)
