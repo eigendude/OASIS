@@ -123,8 +123,15 @@ class FramePreview:
     def __init__(self, service: StationService) -> None:
         self.service = service
         self.pending: Pending | None = None
-        self.guard = service.manager._node.create_guard_condition(self.wake)
-        self.notify = Wake(service.camera, self.guard.trigger)
+        self.notify = Wake(service.camera, self.schedule)
+
+    def schedule(self) -> None:
+        # Station's single-threaded EventsExecutor rejects guard conditions.
+        # The node is attached after construction. Never spin or evaluate
+        # on the socket thread. The normal timer covers shutdown races.
+        executor = self.service.manager._node.executor
+        if executor is not None:
+            executor.create_task(self.wake)
 
     def refuse(self, address: str, reason: str) -> None:
         try:
@@ -216,7 +223,7 @@ class FramePreview:
             self.refuse(address, str(exc) or repr(exc))
 
     def wake(self) -> None:
-        # Default callback group serializes this guard with the input timer.
+        # spin_station serializes this task with the input timer.
         # Never take commands, poll actuators or advance an experiment here.
         p = self.pending
         if p is None:
@@ -237,7 +244,7 @@ class FramePreview:
         batch: Row = {"rows": [], "overflow": False}
         try:
             service.collect({}, batch)
-            self.advance(cpu, wall, "guard", batch)
+            self.advance(cpu, wall, "task", batch)
         except (
             RuntimeError,
             ValueError,

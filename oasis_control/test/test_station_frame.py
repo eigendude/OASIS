@@ -137,7 +137,7 @@ def test_one_frame(installation: Path, failure: str) -> None:
     f, s, q = fixture(installation, failure == "shadow")
     f.offer(q, "reader", time.thread_time_ns(), time.time_ns())
     assert f.pending is not None
-    f.advance(time.thread_time_ns(), time.time_ns(), "guard", {"rows": []})
+    f.advance(time.thread_time_ns(), time.time_ns(), "task", {"rows": []})
     assert not s.commands.sendto.called
     view = physical(time.time_ns() - 120000000, 143.5)
     if failure == "stop":
@@ -164,7 +164,7 @@ def test_one_frame(installation: Path, failure: str) -> None:
     s.view = view
     s.camera_timing = {"done": time.time_ns()}
     for _ in range(2):
-        f.advance(time.thread_time_ns(), time.time_ns(), "guard", {"rows": [view]})
+        f.advance(time.thread_time_ns(), time.time_ns(), "task", {"rows": [view]})
     assert f.pending is None
     s.commands.sendto.assert_called_once()
     answer = json.loads(s.commands.sendto.call_args.args[0])
@@ -184,3 +184,39 @@ def test_one_frame(installation: Path, failure: str) -> None:
         assert answer["error"]
     assert not s.experiment.trace and not s.experiment.active
     assert not (installation / "operation.pending").exists()
+
+
+def test_frame_executor() -> None:
+    """Run the installed Station callback loop without a bridge or ROS traffic."""
+    rclpy = pytest.importorskip("rclpy")
+    events = pytest.importorskip("rclpy.experimental.events_executor")
+    with rclpy.init():
+        node = rclpy.create_node(
+            "offline_frame_test", enable_rosout=False, start_parameter_services=False
+        )
+        camera, sender = socket.socketpair(type=socket.SOCK_DGRAM)
+        service: Any = Mock()
+        service.manager._node = node
+        service.camera = camera
+        seen: list[int] = []
+
+        class Probe(FramePreview):
+            def wake(self) -> None:
+                seen.append(threading.get_ident())
+
+        with camera, sender:
+            observer = Probe(service)
+            try:
+                with events.EventsExecutor() as executor:
+                    executor.add_node(node)
+                    observer.notify.request.set()
+                    sender.send(b"direct")
+                    deadline = time.monotonic() + 1
+                    while not seen and time.monotonic() < deadline:
+                        executor.spin_once(timeout_sec=0.05)
+                    assert seen == [threading.get_ident()]
+                    assert camera.recv(20) == b"direct"
+                    executor.remove_node(node)
+            finally:
+                observer.notify.close()
+                node.destroy_node()
