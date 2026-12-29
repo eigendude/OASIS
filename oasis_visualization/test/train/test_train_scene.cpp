@@ -48,26 +48,35 @@ cv::Affine3d MovedStation()
                                   -.897846, -.440260),
                       {.240372, .058478, .442986});
 }
+
+void PaintRail(cv::Mat& image,
+               const Scene& scene,
+               const cv::Affine3d& pose,
+               const Lens& lens,
+               double side,
+               double slope,
+               double offset)
+{
+  std::vector<cv::Point> points;
+  for (double s = 0; s < scene.Distance(4); s += .004)
+  {
+    auto p = lens.Project(pose * (scene.Contact(s) + cv::Vec3d(0, side, 0)));
+    p.y += offset + slope * (p.x - lens.k(0, 2));
+    points.emplace_back(p);
+  }
+  cv::polylines(image, points, false, cv::Scalar::all(90), 3);
+}
 } // namespace
 
 TEST(TrainScene, StationRollRequiresBothRailsInTheCurrentExposure)
 {
   const Scene scene(SurveyPath());
-  const Rails rails(scene);
+  Rails rails(scene);
   const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
   const auto pose = MovedStation();
   cv::Mat image = cv::Mat::zeros(480, 640, CV_8UC3);
   auto paint = [&](double side, double slope, double offset)
-  {
-    std::vector<cv::Point> points;
-    for (double s = 0; s < scene.Distance(4); s += .004)
-    {
-      auto p = lens.Project(pose * (scene.Contact(s) + cv::Vec3d(0, side, 0)));
-      p.y += offset + slope * (p.x - lens.k(0, 2));
-      points.emplace_back(p);
-    }
-    cv::polylines(image, points, false, cv::Scalar::all(90), 3);
-  };
+  { PaintRail(image, scene, pose, lens, side, slope, offset); };
   const auto unchanged = [&]()
   { EXPECT_EQ(rails.StationProjection(image, pose, lens).matrix, pose.matrix); };
   for (const double slope : {-.018, .018})
@@ -100,6 +109,47 @@ TEST(TrainScene, StationRollRequiresBothRailsInTheCurrentExposure)
   paint(-.020, .015, -2);
   image.colRange(180, 640).setTo(0);
   unchanged();
+}
+
+TEST(TrainScene, StationRechecksBothRidgesWhenANewFitCrossesTheSearchLimit)
+{
+  const Scene scene(SurveyPath());
+  Rails rails(scene);
+  const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  const auto pose = MovedStation();
+  auto exposure = [&](double offset, bool both = true)
+  {
+    cv::Mat image = cv::Mat::zeros(480, 640, CV_8UC3);
+    // About 5 px of rise from the principal point to either edge
+    PaintRail(image, scene, pose, lens, .020, .015, offset);
+    if (both)
+      PaintRail(image, scene, pose, lens, -.020, .015, offset);
+    return image;
+  };
+  // A two-pixel change takes a new fit past the 14 px search bound
+  const auto inside = exposure(-8);
+  const auto outside = exposure(-10);
+  ASSERT_EQ(rails.StationProjection(outside, pose, lens).matrix, pose.matrix);
+  const auto aligned = rails.StationProjection(inside, pose, lens);
+  ASSERT_NE(aligned.matrix, pose.matrix);
+  for (const auto& image : {outside, inside, exposure(-9), outside})
+    EXPECT_EQ(rails.StationProjection(image, pose, lens).matrix, aligned.matrix);
+
+  // Losing one rail drops the reference. Reacquisition needs both.
+  EXPECT_EQ(rails.StationProjection(exposure(-8, false), pose, lens).matrix, pose.matrix);
+  EXPECT_EQ(rails.StationProjection(outside, pose, lens).matrix, pose.matrix);
+  ASSERT_EQ(rails.StationProjection(inside, pose, lens).matrix, aligned.matrix);
+  auto moved = pose;
+  moved.matrix(0, 3) += .0001;
+  EXPECT_EQ(rails.StationProjection(outside, moved, lens).matrix, moved.matrix);
+  ASSERT_EQ(rails.StationProjection(inside, pose, lens).matrix, aligned.matrix);
+  auto changed = lens;
+  changed.k(0, 2) += .1;
+  EXPECT_EQ(rails.StationProjection(outside, pose, changed).matrix, pose.matrix);
+  ASSERT_EQ(rails.StationProjection(inside, pose, lens).matrix, aligned.matrix);
+  const auto shifted = rails.StationProjection(exposure(3), pose, lens);
+  EXPECT_NE(shifted.matrix, pose.matrix);
+  EXPECT_EQ(shifted.matrix, Rails(scene).StationProjection(exposure(3), pose, lens).matrix);
 }
 
 TEST(TrainScene, OffscreenVerticesDoNotTiltTheVisibleStationStripe)

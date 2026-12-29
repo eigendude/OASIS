@@ -607,10 +607,17 @@ pixels of each projection. Both rails must support compatible slopes
 and offsets, spanning at least half the image for the near rail and a
 quarter for the far rail. Use the mean of the two median slopes for
 optical roll and the mean vertical residual for translation at J2 depth.
-Rotate the rails and car together about J2. This visual correction
-expires with the exposure. Weak, clipped or conflicting evidence leaves
-the original projection in place. The board, other landmarks, published
-camera pose, tracker and control measurements remain unchanged.
+Rotate the rails and car together about J2.
+
+With the same mount and lens, test the accepted lines against fresh
+ridge pixels before fitting again. Each rail must still meet its count
+and span requirements within 2.5 px of its own line. This keeps noisy
+fits near the search boundary from switching the correction on and off.
+If either rail loses support or the mount or lens changes, discard the
+alignment and fit from scratch on that exposure. A failed fit leaves
+the original projection in place. Only the display alignment carries
+over. The car uses the current scene, and the board, other landmarks,
+published camera pose, tracker and control measurements remain unchanged.
 
 The nominal Station pose in the static scene describes the original survey.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station

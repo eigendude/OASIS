@@ -12,6 +12,7 @@
 #include "scene.hpp"
 
 #include <array>
+#include <optional>
 #include <vector>
 
 namespace OASIS::TRAIN
@@ -47,11 +48,10 @@ class Rails
 {
 public:
   explicit Rails(const Scene& scene);
-  // Render-only optical pose for rails and rolling stock. Fall back to
-  // fromT0 unless both rail heads agree on this raw Station exposure.
-  cv::Affine3d StationProjection(const cv::Mat& bgr,
-                                 const cv::Affine3d& fromT0,
-                                 const Lens& lens) const;
+  // Render-only optical pose for rails and rolling stock. Recheck a
+  // fixed alignment against both rail heads on each raw Station exposure.
+  // Fall back to fromT0 without two-rail support.
+  cv::Affine3d StationProjection(const cv::Mat& bgr, const cv::Affine3d& fromT0, const Lens& lens);
 
   // Registered depth and optional visible girder depth are in optical mm
   void Draw(cv::Mat& image,
@@ -83,6 +83,15 @@ private:
     // Vertical support depth below a joint tie, metres above the table
     double support{0};
   };
+  struct StationAlignment
+  {
+    // Original and corrected optical-from-T0 transforms (metres)
+    cv::Affine3d mount, projection;
+    Lens lens;
+    // Common slope (px/px) and vertical shifts at cx (px, positive down)
+    double slope, front, back;
+  };
+  std::optional<StationAlignment> m_station;
   std::vector<Section> m_sections;
 };
 

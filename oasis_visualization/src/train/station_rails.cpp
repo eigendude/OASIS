@@ -98,11 +98,14 @@ struct Rail
 
 cv::Affine3d Rails::StationProjection(const cv::Mat& bgr,
                                       const cv::Affine3d& fromT0,
-                                      const Lens& lens) const
+                                      const Lens& lens)
 {
   if (bgr.size() != cv::Size(640, 480) || bgr.type() != CV_8UC3 ||
       !(lens.k(0, 0) > 0 && lens.k(1, 1) > 0))
+  {
+    m_station.reset();
     return fromT0;
+  }
   cv::Mat gray;
   cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
   // Average over a patch smaller than a projected rail head
@@ -137,9 +140,25 @@ cv::Affine3d Rails::StationProjection(const cv::Mat& bgr,
     }
   }
 
+  // Require a majority on the near rail and a quarter-view check on
+  // the far rail, with at least one inlier per 10 px of required span
+  const double width = bgr.cols;
+  const auto supported = [&](double slope, double front, double back)
+  {
+    return near.Supports(slope, front, width / 2, std::max(32, near.visible / 2 + 1)) &&
+           far.Supports(slope, back, width / 4, std::max(16, far.visible / 4));
+  };
+
+  // Noise in a fresh fit can cross the search boundary while the same
+  // ridges still support the original lines. Validate those lines directly
+  // on this exposure. Never accumulate shifts or carry them to a new mount.
+  if (m_station && m_station->mount.matrix == fromT0.matrix && m_station->lens.k == lens.k &&
+      m_station->lens.d == lens.d && supported(m_station->slope, m_station->front, m_station->back))
+    return m_station->projection;
+  m_station.reset();
+
   // Use independent median slopes so the brighter or longer rail cannot
   // dominate. A quarter-frame baseline limits row quantization error.
-  const double width = bgr.cols;
   auto estimate = [&](const Rail& rail)
   {
     std::vector<double> slopes;
@@ -158,12 +177,8 @@ cv::Affine3d Rails::StationProjection(const cv::Mat& bgr,
   const double slope = .5 * (frontSlope + backSlope);
   const double front = near.Offset(slope);
   const double back = far.Offset(slope);
-  // Require a majority on the near rail and a quarter-view check on
-  // the far rail. Require at least one inlier per 10 px on average over
-  // each span. Allow one shoulder of differential perspective.
-  if (!near.Supports(slope, front, width / 2, std::max(32, near.visible / 2 + 1)) ||
-      !far.Supports(slope, back, width / 4, std::max(16, far.visible / 4)) ||
-      std::abs(front - back) > shoulder)
+  // Allow one shoulder of differential perspective
+  if (!supported(slope, front, back) || std::abs(front - back) > shoulder)
     return fromT0;
   const double offset = (front + back) / 2;
   if (std::abs(offset) + std::abs(slope) * std::max(cx, width - cx) > search)
@@ -178,6 +193,8 @@ cv::Affine3d Rails::StationProjection(const cv::Mat& bgr,
   const double angle = std::atan(slope * lens.k(0, 0) / fy);
   const cv::Affine3d roll(cv::Vec3d(0, 0, angle));
   const cv::Vec3d shift(0, (offset + slope * (lens.Project(pivot).x - cx)) * pivot[2] / fy, 0);
-  return cv::Affine3d(roll.rotation(), pivot + shift - roll * pivot) * fromT0;
+  const auto projection = cv::Affine3d(roll.rotation(), pivot + shift - roll * pivot) * fromT0;
+  m_station = StationAlignment{fromT0, projection, lens, slope, front, back};
+  return projection;
 }
 } // namespace OASIS::TRAIN
