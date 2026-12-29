@@ -157,3 +157,30 @@ Build the standalone test with a C++17 compiler and assertions enabled.
 It exercises consumption, mismatched epochs, duplicate exposures and
 bounded counts. It also reads resolved transitions on standard input for
 comparison with `train.motor_replay`. No C++ service or device is started.
+
+### Multiple cameras at one return deadline
+
+The offline `train.multicamera_return` adapter accepts the estimator's
+`Contact` with the original payload digest and a Station consumption stamp.
+Use distinct channel names for Hallway color and registered depth. Pair
+native and encoded copies by the original channel, generation, sensor
+stamp and sequence. Never infer that join from the nearest timestamps.
+Pin the calibration and registration applicable to each exposure as known
+at this deadline. Rebuild the window on every revision. Missing parents,
+forks, retractions and unsupported contacts suppress that exposure. Compare
+early and exact windows separately. Keep original rejected records too.
+
+Start each replay from a common earlier joint state. A centralized state
+must have arrived, been consumed, and identify its assimilated revisions
+and electrical watermark. Rewind if any of those revisions change. Project
+the same electrical scenarios at each selected exposure, then condition
+current state, withdrawal and rest together. Pass correlated errors already
+represented in those scenarios as paired unit draws. Marginalize other
+common effects once by signed loading, including T0, lens, registration
+and any projected timing error. An unresolved systematic stays unresolved.
+The joint Gaussian comparison assumes independent residuals after these
+terms. Check innovations and effective support before interpreting it.
+
+This is a replay calculation outside supervision. Camera silence, clock
+gaps and association loss confer no permission to move. Preserve independent
+local evidence, admission, heartbeat and withdrawal on their existing paths.
