@@ -1,0 +1,137 @@
+// Copyright (C) 2026 Garrett Brown
+// SPDX-License-Identifier: Apache-2.0
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include "supervisor.hpp"
+
+#include <cassert>
+#include <memory>
+#include <thread>
+#include <vector>
+using namespace station;
+
+int main()
+{
+  auto image = std::make_unique<Image>();
+  auto& h = image->e;
+  h.cols = 640;
+  h.rows = 480;
+  h.stride = 672;
+  h.planes = 3;
+  h.format = 2;
+  h.offset_u = 672 * 480;
+  h.offset_v = h.offset_u * 5 / 4;
+  h.length = h.used = h.offset_u * 3 / 2;
+  std::vector<uint8_t> data(h.length);
+  data[672] = 55;
+  data[h.offset_u] = 88;
+  data[h.offset_v] = 99;
+  assert(pack(*image, data.data()));
+  assert(image->pixels[640] == 55 && image->pixels[area] == 88 &&
+         image->pixels[area * 5 / 4] == 99);
+  --h.used;
+  assert(!pack(*image, data.data()));
+  Observation o{};
+  assert(!station_detect(data.data(), bytes - 1, Format::Bt601Full, &o));
+  assert(station_detect(data.data(), bytes, Format::Bt601Full, &o) && o.reason == Reason::Grid);
+  auto ring = std::make_unique<Ring>();
+  for (int i = 0; i < 4; i++)
+  {
+    auto p = ring->reserve();
+    assert(p);
+    p->image.e.ordinal = i;
+    p->state = 2;
+  }
+  assert(!ring->reserve() && ring->dropped == 1);
+  for (int i = 0; i < 4; i++)
+  {
+    auto p = ring->take();
+    assert(p && p->image.e.ordinal == i);
+    p->state = 0;
+  }
+  std::thread producer(
+      [&]
+      {
+        for (int i = 0; i < 20000; i++)
+        {
+          Slot* p;
+          while (!(p = ring->reserve()))
+            std::this_thread::yield();
+          p->image.e.ordinal = i;
+          p->image.pixels[0] = i % 256;
+          p->state = 2;
+        }
+      });
+  std::vector<bool> seen(20000);
+  for (int i = 0; i < 20000; i++)
+  {
+    Slot* p;
+    while (!(p = ring->take()))
+      std::this_thread::yield();
+    auto id = p->image.e.ordinal;
+    assert(id >= 0 && id < 20000 && !seen[id] && p->image.pixels[0] == id % 256);
+    seen[id] = true;
+    p->state = 0;
+  }
+  producer.join();
+  constexpr auto t = 1000 * ms;
+  assert(station_renew(0, t, t + 100 * ms - 1) && !station_renew(0, t, t + 100 * ms));
+  assert(!station_renew(t, t + 240 * ms, t + 250 * ms) && !station_renew(t, t, t));
+  Event e{1, Open, 1, t, 2, 3, 4, t + 1000 * ms, t, t, t, t, 1, 1, 0, 0};
+  Supervisor ok;
+  ok.step(e, t);
+  assert(ok.state == Tracking);
+  e.kind = Renew;
+  e.sent += 30 * ms;
+  auto test = [&](Event x, int64_t expected)
+  {
+    auto s = ok;
+    s.step(x, t + 31 * ms);
+    assert(s.state == expected);
+    x = e;
+    s.step(x, t + 32 * ms);
+    if (expected != Tracking)
+      assert(s.state == expected);
+  };
+  test(e, Tracking);
+  auto a = e;
+  a.owner++;
+  test(a, Identity);
+  a = e;
+  a.reservation++;
+  test(a, Identity);
+  a = e;
+  a.generation++;
+  test(a, Identity);
+  a = e;
+  a.verified = 0;
+  test(a, Source);
+  a = e;
+  a.flags = 1;
+  test(a, Source);
+  a = e;
+  a.sequence = 3;
+  test(a, Gap);
+  a = e;
+  a.sent = t;
+  test(a, Late);
+  a = e;
+  a.kind = Stop;
+  test(a, Operator);
+  a.kind = Withdraw;
+  test(a, Cancelled);
+  a = e;
+  a.adc--;
+  test(a, Stale);
+  a = e;
+  a.kind = Optical;
+  a.position_nm = 150000000;
+  test(a, Tracking);
+  a.verified = 0;
+  test(a, Missing);
+  a.verified = 1;
+  ok.step(a, t + 31 * ms);
+  ok.step(a, t + 32 * ms);
+  assert(ok.state == Gap);
+}

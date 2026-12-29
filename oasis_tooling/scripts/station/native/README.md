@@ -1,0 +1,66 @@
+# Station direct contact shadow
+
+This build has no motor publisher, serial port, command socket or code to
+clear a stop. The resident remains the sole authority for signed readback,
+origin, independent rest and travel, electrical protection and zero closure.
+Never use the shadow as a watchdog writer. Its checked-event inputs
+summarize those prerequisites, so even exact optical or lease replay cannot
+qualify it to replace the resident.
+
+Build with CMake, C++17 and the same OpenCV as the installed camera.
+Run CTest. For a private Station overlay, compile camera_ros patches
+through 0011 with this directory on the include path and
+`-DOASIS_NATIVE_PLANES`. Set OASIS_STATION_PLANES to a private, writable
+runtime directory in the camera service. Leave it unset to disable the tap.
+Never reuse a mapping across restarts. Build both endpoints from one
+revision. Only one reader can acquire a live ring. Restart through the
+maintenance coordinator after a reader crash.
+
+The libcamera completion signal timestamps the request. Its per-request
+worker validates metadata, synchronizes a read of the existing mapped
+DMA-BUF, copies the active full-range Y, U and V rows, then ends that read
+before encoding. Contiguous I420 with one or three planes sharing one fd
+is required by camera_ros. No worker owns the request after return.
+Four slots bound held copies. A full ring drops the incoming copy and
+increments a counter. Ordinals count offers, including failed copies.
+Request workers can finish out of order. Always inspect sensor sequence,
+generation, sensor timestamp, exposure and continuity separately.
+
+The independent detector checks the full calibrated search and grid on
+every image. It uses Y on the grid and colour in the 130-row strip and
+projected grip windows. The compiled calibration is digest pinned. A
+placement estimate is not a standard deviation. Absolute covariance and
+sensor row timing remain unknown. Consumers must verify installed
+intrinsics, crop, survey, registration and camera generation separately.
+
+Run relay.py with the binary directory, live ring pathname, new output
+directory, duration, archival offset and archival duration in seconds.
+REVISION must be next to the binary directory. For disconnected replay use
+`replay:/path/to/raw.i420` in place of the ring in an isolated ROS domain.
+Never publish replay to production. The optical child sends compact fixes
+directly to station-shadow on a private message socket. A second socket
+feeds best effort ROS diagnostics on /station/optical/contact. A bounded
+writer retains raw frames and timing independently. Loss invalidates
+completeness. A status of 12 after the optical worker closes is the
+expected terminal disconnect. B and the authority remain independent.
+
+The version 1 archival format is little endian. Each raw.i420 record is
+256 bytes of Exposure fields in declaration order followed by 460800
+packed bytes. events.bin contains 512-byte records decoded by relay.py,
+including original clocks, quality, archive index and delayed video timing
+for the explicitly identified earlier frame. A negative index means no
+raw bytes. delivery.jsonl retains distributed messages and local supervisor
+replies. Check independent counts and SHA-256 before archival closure.
+Map video by the exact original header timestamp in the same epoch. Never
+count native and decoded views twice. Keep rejections and unmatched rows.
+
+The supervisor accepts only inherited descriptors for commands, stop and
+optical events. All messages have fixed lengths. An active trial uses
+validated event envelopes, original monotonic ns and a fixed reservation.
+It withdraws on stop, changed identity, stale or missing inputs, invalid
+flags, queue failure, disconnection or expiry. Idle optical monitoring can
+report a rejection and reacquire. Active faults are terminal. A poll
+timeout can only withdraw. No autonomous renewal is generated. This
+conservative prototype does not implement mission admission, signed
+sensor verification or commanded motion. It does not change the resident
+225 ms admission, 200 ms operational optical limits or firmware watchdog.
