@@ -92,6 +92,18 @@ for prefix in "$next" "$prior"; do
   (source "$prefix/bridge.bash"
    [[ $AMENT_PREFIX_PATH == "$prefix/install:$ws/oasis-lyrical/install:$ws/oasis-depends-lyrical/install:$ws/ros2-desktop-lyrical/install" ]])
 done
+# Bind both camera activation and manual rollback to the release still
+# installed under this lock. A later deployment owns its own fallback.
+if [[ $scope == camera ]]; then
+  previous="$prior/90-camera.conf"
+  if [[ ! -f $previous ]]; then previous="$prior/90-station.conf"; fi
+  cmp "$previous" "$etc/$camera.d/90-station.conf" &&
+    systemctl show "$camera" -p Environment --value |
+      tr ' ' '\n' | grep -Fxq "OASIS_ENV=$prior/bridge.bash" || {
+        echo "Camera predecessor changed. Leaving installation intact." >&2
+        exit 75
+      }
+fi
 # Check the new network policy before any stop. Keep the health probe on
 # this profile even when rolling back to a release without the helper.
 if [[ -z ${FASTRTPS_DEFAULT_PROFILES_FILE:-} ]]; then

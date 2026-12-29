@@ -20,7 +20,14 @@ from oasis_drivers.launch.driver_descriptions import DriverDescriptions
 @pytest.mark.parametrize("zone", ["falcon", "station"])
 def test_planar_camera_has_one_h264_source(zone: str) -> None:
     with patch("oasis_drivers.launch.driver_descriptions.ComposableNode") as node:
-        DriverDescriptions.add_ros2_camera([], zone, "YUV420", [640, 480], "")
+        DriverDescriptions.add_ros2_camera(
+            [],
+            zone,
+            "YUV420",
+            [640, 480],
+            "3280:2464" if zone == "station" else "2304:1296",
+            libcamera_params={"FrameDurationLimits": [66667, 66667]},
+        )
     params: dict[str, Any] = node.call_args.kwargs["parameters"][0]
     assert params["planar_video"]
     assert params[f"{zone}.image_raw.enable_pub_plugins"] == [

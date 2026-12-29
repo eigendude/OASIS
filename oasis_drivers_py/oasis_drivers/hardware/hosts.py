@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 
 from oasis_drivers.audio.core_audio import CARD as MACBOOK_MIC
+from oasis_drivers.hardware import station_camera as optics
 from oasis_drivers.hardware.config import AhrsConfig
 from oasis_drivers.hardware.config import AhrsMountingConfig
 from oasis_drivers.hardware.config import AvFoundationConfig
@@ -32,6 +33,28 @@ DEFAULT_IMAGE_SIZE: tuple[int, int] = (640, 480)
 # White wire from Station conductor D5 to the traction motor driver
 STATION_MOTOR_PWM_PIN: int = 5
 STATION_METER_HZ: int = 30
+
+
+def station_camera(fps: int) -> CameraConfig:
+    """Request a physical IMX219 mode, never resample an encoded stream."""
+    if fps not in optics.MODES:
+        raise ValueError("Unsupported Station camera rate")
+    # The binned mode covers the full array. Cropped video modes do not.
+    binned: bool = optics.MODES[fps] == optics.BINNED
+    period_us: int = round(1_000_000 / fps)
+    return CameraConfig(
+        implementation=CameraImplementation.LIBCAMERA,
+        image_format="YUV420",
+        image_size=DEFAULT_IMAGE_SIZE,
+        sensor_mode=optics.MODES[fps],
+        camera_frame_id=optics.BINNED_FRAME if binned else None,
+        jpeg_backend="v4l2",
+        libcamera=LibcameraConfig(
+            exposure_time_usec=8000,
+            exposure_time_mode=1,
+            frame_duration_limits_usec=(period_us, period_us),
+        ),
+    )
 
 
 def get_host_hardware_config(
@@ -324,21 +347,8 @@ def get_host_hardware_config(
                 rms_sample_count=1023,
             ),
             cameras=(
-                CameraConfig(
-                    implementation=CameraImplementation.LIBCAMERA,
-                    image_format="YUV420",
-                    image_size=DEFAULT_IMAGE_SIZE,
-                    # Raspberry Pi Camera Module V2 full sensor resolution
-                    sensor_mode="3280:2464",
-                    jpeg_backend="v4l2",
-                    libcamera=LibcameraConfig(
-                        # 8 ms exposure time, approximately 1/125 second
-                        exposure_time_usec=8000,
-                        # Manual exposure mode, available since libcamera 0.5
-                        exposure_time_mode=1,
-                        # Equal 66.667 ms limits produce exactly 15.000 fps
-                        frame_duration_limits_usec=(66667, 66667),
-                    ),
+                station_camera(
+                    int(os.getenv("OASIS_STATION_CAMERA_FPS", str(optics.DEFAULT_FPS)))
                 ),
             ),
             mcu=MCUConfig(

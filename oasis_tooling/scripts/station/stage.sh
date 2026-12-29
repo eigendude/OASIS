@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Build a private Station control overlay. No upload, unit edits or restarts.
 set -eo pipefail
-if [[ $# != 3 || $(hostname -s) != station ]]; then
-    echo "On Station use $0 NEW_DIRECTORY CAMERA_CALIBRATION PYAV_DIRECTORY" >&2
+if [[ ( $# != 3 && $# != 4 ) || $(hostname -s) != station ]]; then
+    echo "On Station use $0 NEW_DIRECTORY CAMERA_CALIBRATION PYAV_DIRECTORY [CAMERA_FPS]" >&2
     exit 2
 fi
 scripts=$(cd "$(dirname "$0")" && pwd)
@@ -111,6 +111,14 @@ WatchdogSignal=SIGINT
 TimeoutAbortSec=10s
 EOF
 source "$dest/overlay.bash"
+# Only the camera drop-in selects acquisition. The observer and replay
+# always use exposure clocks, even across releases with different rates.
+if [[ $# == 4 ]]; then
+  python3 -sBP -c 'from oasis_drivers.hardware.hosts import station_camera
+import sys
+station_camera(int(sys.argv[1]))' "$4"
+  printf 'Environment=OASIS_STATION_CAMERA_FPS=%d\n' "$4" >>90-camera.conf
+fi
 test "$(ros2 pkg prefix oasis_control)" = "$dest/install"
 test "$(ros2 pkg prefix oasis_drivers_py)" = "$dest/install"
 python3 -B - "$cv_python" <<'PY'

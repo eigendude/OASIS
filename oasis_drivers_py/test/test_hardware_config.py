@@ -164,6 +164,32 @@ def test_station_requests_v4l2_jpeg_for_the_imx219() -> None:
     assert camera.sensor_mode == "3280:2464"
 
 
+@pytest.mark.parametrize("fps", [15, 20, 30])
+def test_station_camera_launch(fps: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OASIS_STATION_CAMERA_FPS", str(fps))
+    camera: CameraConfig = get_host_hardware_config("station", "station").cameras[0]
+    with patch("oasis_drivers.launch.driver_descriptions.ComposableNode") as node:
+        DriverNodes.add_camera(LaunchDescription(), [], camera, "station", "hallway")
+    params: dict[str, Any] = node.call_args.kwargs["parameters"][0]
+    assert params["sensor_mode"] == ("1640:1232" if fps == 30 else "3280:2464")
+    assert params["FrameDurationLimits"] == [round(1_000_000 / fps)] * 2
+    assert params["video_fps"] == fps
+    assert params["video_bitrate"] == fps * 400_000
+    assert params["v4l2_h264_gop_size"] == 1
+    assert params["h264_backend"] == "v4l2" and params["planar_video"]
+    assert (params["width"], params["height"], params["format"]) == (640, 480, "YUV420")
+    assert params["ExposureTimeMode"] == 1 and params["ExposureTime"] == 8000
+    if fps == 30:
+        assert "${NAME}" in params["camera_info_url"]
+        assert params["frame_id"] == "station_imx219_1640x1232_optical_frame"
+
+
+def test_unknown_station_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OASIS_STATION_CAMERA_FPS", "60")
+    with pytest.raises(ValueError, match="Unsupported Station"):
+        get_host_hardware_config("station", "station")
+
+
 def test_station_power_meter_parameters_preserve_driver_values() -> None:
     hardware: HostHardwareConfig = get_host_hardware_config("airlab", "airlab_zone")
 

@@ -21,6 +21,7 @@ from launch_ros.actions import ComposableNodeContainer
 from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 
+from oasis_drivers.hardware import station_camera as optics
 from oasis_drivers.hardware.config import AvFoundationConfig
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.kinect import kinect_opencl_device
@@ -622,14 +623,26 @@ class DriverDescriptions:
                 "image_transport/h265",
             ]
 
-        if zone_id == "station":
-            # Independent hardware-encoded frames keep the checkerboard intact
-            camera_parameters["h264_backend"] = "v4l2"
-            camera_parameters["v4l2_h264_gop_size"] = 1
-
-        # Merge explicit libcamera params from top-level; explicit wins
         if libcamera_params:
             camera_parameters.update(libcamera_params)
+
+        if zone_id == "station":
+            # Match the physical cadence to the V4L2 time base. Preserve
+            # the existing 6 Mbit/s at 15 Hz budget per intra picture.
+            limits: list[int] = camera_parameters.get("FrameDurationLimits", [])
+            fps: int = optics.fixed_fps(limits, sensor_mode)
+            camera_parameters.update(
+                h264_backend="v4l2",
+                v4l2_h264_gop_size=1,
+                video_fps=fps,
+                video_bitrate=optics.BITS_PER_FRAME * fps,
+            )
+            if sensor_mode == optics.BINNED:
+                # camera_ros includes the negotiated sensor and raw format
+                # in NAME. A new sensor mode needs its own CameraInfo.
+                camera_parameters["camera_info_url"] = (
+                    "file://${ROS_HOME}/camera_info/${NAME}.yaml"
+                )
 
         composable_nodes.append(
             ComposableNode(
