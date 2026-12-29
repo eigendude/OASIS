@@ -48,10 +48,26 @@ class Rails
 {
 public:
   explicit Rails(const Scene& scene);
-  // Render-only optical pose for rails and rolling stock. Recheck a
-  // fixed alignment against both rail heads on each raw Station exposure.
-  // Fall back to fromT0 without two-rail support.
-  cv::Affine3d StationProjection(const cv::Mat& bgr, const cv::Affine3d& fromT0, const Lens& lens);
+  // One supported ridge, expressed as two normal constraints. Along-track
+  // motion is unobservable from a straight rail.
+  struct Line
+  {
+    std::array<cv::Point3d, 2> xyz; // Inlier span ends in T0, m
+    std::array<cv::Point2d, 2> uv; // Ridge centres in raw distorted pixels
+    double slope, offset; // Residual px/px and px down at the principal point
+  };
+  struct Lines
+  {
+    std::optional<Line> near, far; // Individually visible running surfaces
+    bool conflict{}; // Observed slopes or separation disagree
+    int Count() const { return int(near.has_value()) + int(far.has_value()); }
+  };
+
+  // Measure before painting. Recheck prior lines only for the same projection.
+  Lines StationLines(const cv::Mat& bgr,
+                     const cv::Affine3d& fromT0,
+                     const Lens& lens,
+                     const Lines& previous) const;
 
   // Registered depth and optional visible girder depth are in optical mm
   void Draw(cv::Mat& image,
@@ -83,15 +99,6 @@ private:
     // Vertical support depth below a joint tie, metres above the table
     double support{0};
   };
-  struct StationAlignment
-  {
-    // Original and corrected optical-from-T0 transforms (metres)
-    cv::Affine3d mount, projection;
-    Lens lens;
-    // Common slope (px/px) and vertical shifts at cx (px, positive down)
-    double slope, front, back;
-  };
-  std::optional<StationAlignment> m_station;
   std::vector<Section> m_sections;
 };
 

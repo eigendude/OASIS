@@ -400,6 +400,7 @@ private:
         m_combined.reset();
         m_tags.reset();
         m_camera.reset();
+        m_stationPrediction.reset();
         m_info.reset();
         m_deskInput.pose.reset();
         m_deskInput.info.reset();
@@ -551,19 +552,23 @@ private:
                            : m_station   ? "/oasis/station/mount_pose"
                            : m_satellite ? "/oasis/satellite/pose"
                                          : "/oasis/desk/pose";
-        m_camera =
-            create_subscription<Camera>(topic, rclcpp::SensorDataQoS(),
-                                        [this](Camera::ConstSharedPtr pose)
-                                        {
-                                          if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME)
-                                            return;
-                                          std::lock_guard lock(m_mutex);
-                                          m_cameras.push_front(std::move(pose));
-                                          if (m_cameras.size() > OVERLAY_HISTORY)
-                                            m_cameras.pop_back();
-                                          if (m_station)
-                                            m_ready.notify_one();
-                                        });
+        const auto receive = [this](Camera::ConstSharedPtr pose)
+        {
+          if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME)
+            return;
+          std::lock_guard lock(m_mutex);
+          m_cameras.push_front(std::move(pose));
+          if (m_cameras.size() > OVERLAY_HISTORY)
+            m_cameras.pop_back();
+          if (m_station)
+            m_ready.notify_one();
+        };
+        m_camera = create_subscription<Camera>(topic, rclcpp::SensorDataQoS(), receive);
+        // Mutually exclusive with a mount on the same exposure. The
+        // tracker subscribes only to independently registered mounts.
+        if (m_station)
+          m_stationPrediction = create_subscription<Camera>("/oasis/station/predicted_pose",
+                                                            rclcpp::SensorDataQoS(), receive);
       }
       if (m_laptop)
       {
@@ -1355,7 +1360,7 @@ private:
   bool m_laptop{false};
   bool m_satellite{false};
   OASIS::TRAIN::DeskProjection m_deskProjection;
-  rclcpp::Subscription<Camera>::SharedPtr m_camera;
+  rclcpp::Subscription<Camera>::SharedPtr m_camera, m_stationPrediction;
   rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo;
   rclcpp::Subscription<Camera>::SharedPtr m_shipPose;
   std::optional<std::chrono::nanoseconds> m_shipFix;

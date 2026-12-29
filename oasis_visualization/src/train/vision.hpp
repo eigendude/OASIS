@@ -10,6 +10,7 @@
 #include "optical.hpp"
 #include "scene.hpp"
 
+#include <span>
 #include <utility>
 #include <vector>
 namespace OASIS::TRAIN
@@ -34,6 +35,10 @@ struct Corridor
   double coverage{}; // Fraction of rays with a metric return
   double score{}; // Occupancy times connected support
 };
+// Interpolate supported local maxima on the 2 mm side grid. Vertical
+// offsets are in raw pixels in the same order as accepted candidates.
+void RefineStationPeaks(std::span<Peak> candidates, std::span<const int> offsets);
+
 class Vision
 {
 public:
@@ -73,7 +78,8 @@ private:
   // Raw hypotheses for shading or slope recovery.
   // Each pair holds chainage in metres and vertical alignment in pixels.
   using Alignments = std::vector<std::pair<double, int>>;
-  Peak Station(double s, const cv::Mat& image, Alignments& shaded, Alignments& tilted) const;
+  Peak Station(
+      double s, const cv::Mat& image, Alignments& shaded, Alignments& tilted, int& offset) const;
   // Check one common stripe slope across visible full-height columns
   Peak TiltedSide(double s, int offset, const cv::Mat& image) const;
   void RecoverStation(const cv::Mat& image,

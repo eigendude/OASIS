@@ -25,6 +25,7 @@
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
 #include <oasis_msgs/srv/scene_at.hpp>
 #include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/component_manager.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
@@ -102,6 +103,7 @@ protected:
       options.append_parameter_override("presentation_delay_ms", 67);
       options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
                          "/oasis/station/mount_pose:=station_pose", "-r",
+                         "/oasis/station/predicted_pose:=station_prediction", "-r",
                          "/oasis/scene_at:=scene_at", "-r",
                          "/oasis/station/checkerboard_detection:=grid", "-r",
                          "/oasis/world/checkerboard:=board"});
@@ -667,6 +669,9 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   auto boards = m_camera->create_publisher<Stamped>("board", MapQuality());
   auto origins = m_camera->create_publisher<Stamped>("origin", MapQuality());
   auto extra = m_camera->create_publisher<Stamped>("station_pose", 5);
+  Stamped::ConstSharedPtr prediction;
+  auto predictions = m_camera->create_subscription<Stamped>(
+      "station_prediction", 5, [&](Stamped::ConstSharedPtr msg) { prediction = msg; });
   Stamped::ConstSharedPtr raw;
   auto rawPoses = m_camera->create_subscription<Stamped>(
       "raw_pose", 5, [&](Stamped::ConstSharedPtr msg) { raw = msg; });
@@ -681,6 +686,7 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   options.append_parameter_override("camera", std::string("station"));
   options.arguments({"--ros-args", "-r", "__ns:=/depth_pose_test", "-r",
                      "/oasis/station/mount_pose:=station_pose", "-r",
+                     "/oasis/station/predicted_pose:=station_prediction", "-r",
                      "/oasis/station/pose:=raw_pose", "-r", "/oasis/station/sd/image_raw:=image",
                      "-r", "/oasis/station/checkerboard_detection:=grid", "-r",
                      "/oasis/world/checkerboard:=board", "-r", "/oasis/world/j1:=origin"});
@@ -696,7 +702,7 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
         return grids->get_subscription_count() == 2 && boards->get_subscription_count() == 2 &&
                origins->get_subscription_count() && m_images->get_subscription_count() == 2 &&
                extra->get_subscription_count() == 2 && mounts->get_publisher_count() == 2 &&
-               rawPoses->get_publisher_count();
+               rawPoses->get_publisher_count() && predictions->get_publisher_count();
       }));
 
   const auto board = survey.station * survey.stationFromBoard;
@@ -708,6 +714,7 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   boards->publish(map);
   m_executor.spin_all(1s);
 
+  bool railOnly = false;
   auto frame = [&](unsigned ms, const cv::Affine3d& fromBoard, int offset,
                    std::chrono::milliseconds lag = 0ms, const Stamped* earlyMount = nullptr)
   {
@@ -732,6 +739,23 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
         grid.corners_xy.push_back(uv.x);
         grid.corners_xy.push_back(uv.y);
       }
+    if (railOnly)
+    {
+      grid.found = false;
+      grid.corners_xy.clear();
+      const auto optical = fromBoard * board.inv();
+      cv::Mat pixels(480, 640, CV_8UC3, image->data.data());
+      std::vector<cv::Point> ridge;
+      for (double s = 0; s < survey.Distance(4); s += .004)
+      {
+        const auto xyz = survey.Contact(s) + cv::Vec3d(0, .020, 0);
+        std::vector<cv::Point2d> uv;
+        cv::projectPoints(std::vector<cv::Point3d>{xyz}, optical.rvec(), optical.translation(),
+                          survey.stationK, survey.stationD, uv);
+        ridge.emplace_back(uv.front());
+      }
+      cv::polylines(pixels, ridge, false, cv::Scalar::all(90), 3);
+    }
     const auto header = image->header;
     if (offset)
     {
@@ -808,6 +832,21 @@ TEST_F(StationRendererTest, MovesPrintAndRailsOnConsecutiveExposuresAndDropsMiss
   ASSERT_NO_FATAL_FAILURE(frame(502, survey.stationFromBoard, 0, 85ms, originalMount.get()));
   EXPECT_TRUE(m_rendered->data == first->data)
       << "Keep exact-exposure corner marks when the mount arrives first";
+
+  // A visible rail can verify a short display hold. It cannot provide
+  // a new measured camera pose or extend its own lifetime.
+  railOnly = true;
+  ASSERT_NO_FATAL_FAILURE(frame(569, survey.stationFromBoard, 0));
+  ASSERT_TRUE(prediction);
+  EXPECT_EQ(prediction->header.stamp, m_rendered->header.stamp);
+  EXPECT_TRUE(changed(survey.stationFromBoard));
+  EXPECT_EQ(raw->header.stamp.nanosec, 502000000u);
+  EXPECT_EQ(mount->header.stamp.nanosec, 502000000u);
+  ASSERT_NO_FATAL_FAILURE(frame(638, survey.stationFromBoard, 0));
+  EXPECT_FALSE(changed(survey.stationFromBoard));
+  EXPECT_EQ(prediction->header.stamp.nanosec, 569000000u);
+  EXPECT_EQ(raw->header.stamp.nanosec, 502000000u);
+  EXPECT_EQ(mount->header.stamp.nanosec, 502000000u);
 }
 
 class SatelliteRendererTest : public ImageAnnotatorTest

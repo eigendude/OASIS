@@ -424,6 +424,52 @@ TEST(Optical, EveryCameraRejectsOneFrameJumps)
   }
 }
 
+TEST(Optical, StationRefinesThePeakAcrossACellBoundaryWithoutMemory)
+{
+  // Sweep a parabolic match in 0.1 mm steps across a 2 mm grid,
+  // including exact ties. Reverse playback must give the same positions.
+  for (int sign : {-1, 1})
+    for (int step = -19; step <= 19; ++step)
+    {
+      const double truePosition = .216 + sign * step * .0001;
+      std::vector<Peak> candidates;
+      for (int i = -2; i <= 2; ++i)
+      {
+        const double s = .216 + i * .002;
+        const double d = (s - truePosition) / .02;
+        candidates.push_back({s, .002, .9 - d * d, .019, 1.});
+      }
+      const std::array<int, 5> offsets{-14, -14, -14, -14, -14};
+      const auto raw = candidates;
+      RefineStationPeaks(candidates, offsets);
+      const auto best =
+          std::max_element(candidates.begin(), candidates.end(),
+                           [](const auto& a, const auto& b) { return a.score < b.score; });
+      EXPECT_NEAR(best->s, truePosition, 1e-12);
+      EXPECT_EQ(best->score, raw[best - candidates.begin()].score);
+      EXPECT_EQ(best->scale, .002);
+      EXPECT_EQ(best->shared, .019);
+    }
+  const std::array<Peak, 3> peaks{
+      {{.214, .002, .72, .01, 1.}, {.216, .002, .75, .01, 1.}, {.218, .002, .749, .01, 1.}}};
+  const std::array<int, 3> offsets{};
+  for (int i = 0; i < 4; ++i)
+  {
+    auto set = peaks;
+    auto shifts = offsets;
+    if (i == 0)
+      shifts[1] = 2;
+    if (i == 1)
+      set[0].s -= .002;
+    if (i == 2)
+      set[2].support = .5;
+    if (i == 3)
+      set[0].score = set[2].score = set[1].score;
+    RefineStationPeaks(set, shifts);
+    EXPECT_EQ(set[1].s, peaks[1].s);
+  }
+}
+
 TEST(Optical, StationRecoveryRequiresStripeAndDoorDetail)
 {
   Scene scene(SurveyPath());
@@ -470,7 +516,9 @@ TEST(Optical, StationRecoveryRequiresStripeAndDoorDetail)
 
   const auto uniform = measure(render(1., true));
   ASSERT_GT(uniform.count, 0);
-  EXPECT_NEAR(uniform.peaks[0].s, s, 1e-9);
+  // The rasterized even-width tiles have half-pixel centres. The
+  // continuous estimate must remain in the original 2 mm cell.
+  EXPECT_NEAR(uniform.peaks[0].s, s, .001);
   EXPECT_DOUBLE_EQ(uniform.peaks[0].shared, .002);
   auto shaded = render(.2, true);
   const auto recovered = measure(shaded);

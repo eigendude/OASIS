@@ -122,6 +122,31 @@ std::array<double, 3> SideScores(const auto& uv,
   return std::array<double, 3>{panel.Score(), detail.Score(true), panel.n / (26 * 52)};
 }
 } // namespace
+
+void RefineStationPeaks(std::span<Peak> candidates, std::span<const int> offsets)
+{
+  // The vertex of the parabola through three equally spaced scores lies
+  // within half a cell of the discrete maximum. Keep the measured score,
+  // scale and shared allowance. Never interpolate across a failed cell,
+  // a vertical alignment change or a change of the visible panel.
+  constexpr double spacing = .002;
+  if (candidates.size() != offsets.size())
+    return;
+  for (size_t i = 1; i + 1 < candidates.size(); ++i)
+  {
+    const auto& a = candidates[i - 1];
+    auto& b = candidates[i];
+    const auto& c = candidates[i + 1];
+    if (b.score < a.score || b.score < c.score || b.score <= std::min(a.score, c.score) ||
+        b.support < FULL_PANEL || a.support != b.support || c.support != b.support ||
+        offsets[i - 1] != offsets[i] || offsets[i] != offsets[i + 1] ||
+        std::abs(b.s - a.s - spacing) > 1e-12 || std::abs(c.s - b.s - spacing) > 1e-12)
+      continue;
+    const double left = b.score - a.score, right = b.score - c.score;
+    b.s += .5 * spacing * (left - right) / (left + right);
+  }
+}
+
 P Lens::Pixel(V p) const
 {
   const auto q = optical * p;
@@ -161,14 +186,15 @@ Vision::Sample Vision::At(double s) const
   return {s, pose, pose.inv()};
 }
 
-Peak Vision::Station(double s, const cv::Mat& image, Alignments& shaded, Alignments& tilted) const
+Peak Vision::Station(
+    double s, const cv::Mat& image, Alignments& shaded, Alignments& tilted, int& offset) const
 {
   // Same 3 mm panel samples and +/-20 px stripe search as the registered
   // NoIR detector. Score detail separately after removing each row mean.
   const auto& uv = m_station.at(s);
   auto sample = [&](int dy, int step) { return SideScores(uv, image, m_reference, dy, step, 0); };
   double best = -1;
-  int offset = 0;
+  offset = 0;
   for (int d = -20; d <= 20; d += 2)
   {
     double score = sample(d, 8)[0];
@@ -637,12 +663,18 @@ void Vision::Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bo
   if (station)
   {
     Alignments shaded, tilted;
+    std::vector<int> offsets;
     for (const auto& entry : m_station)
     {
-      auto p = Station(entry.first, gray, shaded, tilted);
+      int dy;
+      auto p = Station(entry.first, gray, shaded, tilted, dy);
       if (p.score > 0)
+      {
         candidates.push_back(p);
+        offsets.push_back(dy);
+      }
     }
+    RefineStationPeaks(candidates, offsets);
     // Preserve all ordinary peaks and their ordering, including partials
     if (candidates.empty() && !shaded.empty())
       RecoverStation(gray, shaded, candidates);

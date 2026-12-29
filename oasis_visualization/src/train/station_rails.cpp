@@ -36,6 +36,8 @@ struct Ridge
   // Horizontal pixel relative to the principal point and vertical
   // displacement from the surveyed rail, positive down in raw pixels
   double x, dy;
+  cv::Point2d pixel; // Survey projection in the unpainted image
+  cv::Point3d point; // Running surface in T0, m
 };
 
 struct Rail
@@ -43,7 +45,7 @@ struct Rail
   int visible{};
   std::vector<Ridge> peaks;
 
-  void Sample(const cv::Mat& gray, const cv::Point2d& p, double cx)
+  void Sample(const cv::Mat& gray, const cv::Point2d& p, double cx, const cv::Point3d& xyz)
   {
     constexpr int margin = search + shoulder;
     if (!(p.x >= 2 && p.x < gray.cols - 2 && p.y >= margin && p.y < gray.rows - margin - 1))
@@ -68,44 +70,73 @@ struct Rail
         last = y;
     }
     if (row >= 0)
-      peaks.push_back({p.x - cx, .5 * (row + last) - p.y});
+      peaks.push_back({p.x - cx, .5 * (row + last) - p.y, p, xyz});
   }
 
   // Demand distributed support within half a shoulder of one line
-  bool Supports(double slope, double offset, double span, int minimum) const
+  std::optional<Rails::Line> Support(double slope, double offset, double span, int minimum) const
   {
-    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+    const Ridge *lo = nullptr, *hi = nullptr;
     int count = 0;
     for (const auto& p : peaks)
-      if (std::abs(p.dy - slope * p.x - offset) <= shoulder / 2.)
+      if (std::abs(slope * p.x + offset) <= search &&
+          std::abs(p.dy - slope * p.x - offset) <= shoulder / 2.)
       {
-        lo = std::min(lo, p.x);
-        hi = std::max(hi, p.x);
+        if (!lo || p.x < lo->x)
+          lo = &p;
+        if (!hi || p.x > hi->x)
+          hi = &p;
         ++count;
       }
-    return count >= minimum && hi - lo >= span;
+    if (count < minimum || !lo || !hi || hi->x - lo->x < span)
+      return {};
+    auto centre = [&](const Ridge& p) { return p.pixel + cv::Point2d(0, offset + slope * p.x); };
+    return Rails::Line{{lo->point, hi->point}, {centre(*lo), centre(*hi)}, slope, offset};
   }
 
-  double Offset(double slope) const
+  std::optional<Rails::Line> Fit(double width,
+                                 double cx,
+                                 bool near,
+                                 const std::optional<Rails::Line>& prior) const
   {
+    // The car often covers most of the far rail. Require at least
+    // one inlier per 10 px and distributed support on either head.
+    const double span = width / (near ? 2 : 4);
+    const int minimum = near ? std::max(32, visible / 2 + 1) : std::max(16, visible / 4);
+    if (prior)
+      if (auto held = Support(prior->slope, prior->offset, span, minimum))
+        return held;
+    // A quarter-frame baseline limits row quantization error.
+    std::vector<double> slopes;
+    for (const auto& a : peaks)
+      for (const auto& b : peaks)
+        if (b.x - a.x >= width / 4)
+          slopes.push_back((b.dy - a.dy) / (b.x - a.x));
+    if (slopes.empty())
+      return {};
+    const double slope = Median(slopes);
     std::vector<double> offsets;
     for (const auto& p : peaks)
       offsets.push_back(p.dy - slope * p.x);
-    return Median(offsets);
+    const double offset = Median(offsets);
+    // Limit roll to the range measurable over a full frame, but
+    // constrain only the observed span. A far head visible on the
+    // right need not extrapolate into the search on the left.
+    if (std::abs(offset) > search || std::abs(slope) * std::max(cx, width - cx) > search)
+      return {};
+    return Support(slope, offset, span, minimum);
   }
 };
 } // namespace
 
-cv::Affine3d Rails::StationProjection(const cv::Mat& bgr,
-                                      const cv::Affine3d& fromT0,
-                                      const Lens& lens)
+Rails::Lines Rails::StationLines(const cv::Mat& bgr,
+                                 const cv::Affine3d& fromT0,
+                                 const Lens& lens,
+                                 const Lines& previous) const
 {
   if (bgr.size() != cv::Size(640, 480) || bgr.type() != CV_8UC3 ||
       !(lens.k(0, 0) > 0 && lens.k(1, 1) > 0))
-  {
-    m_station.reset();
-    return fromT0;
-  }
+    return {};
   cv::Mat gray;
   cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
   // Average over a patch smaller than a projected rail head
@@ -115,7 +146,6 @@ cv::Affine3d Rails::StationProjection(const cv::Mat& bgr,
   // The Station straight extends from J0 through J4. Interpolate the
   // rendered 16 mm rail segments at one rail width (4 mm) per sample.
   // Use the same 75 mm near plane as the rail rasterizer.
-  cv::Vec3d pivot{};
   int joints = 0;
   for (size_t i = 0; i + 1 < m_sections.size(); ++i)
   {
@@ -123,78 +153,29 @@ cv::Affine3d Rails::StationProjection(const cv::Mat& bgr,
     const auto& b = m_sections[i + 1];
     if (a.feature == Feature::Joint)
     {
-      if (joints == 2)
-        pivot = fromT0 * a.center;
       if (++joints > 4)
         break;
     }
     for (int j = 0; j < 4; ++j)
     {
       const double t = j / 4.;
-      const auto center = fromT0 * ((1 - t) * a.center + t * b.center);
-      const auto side = fromT0.rotation() * ((1 - t) * a.across + t * b.across) * halfGauge;
-      if (center[2] - std::abs(side[2]) < .075)
+      const auto center = (1 - t) * a.center + t * b.center;
+      const auto side = ((1 - t) * a.across + t * b.across) * halfGauge;
+      const auto front = fromT0 * (center + side);
+      const auto back = fromT0 * (center - side);
+      if (std::min(front[2], back[2]) < .075)
         continue;
-      near.Sample(gray, lens.Project(center + side), cx);
-      far.Sample(gray, lens.Project(center - side), cx);
+      near.Sample(gray, lens.Project(front), cx, center + side);
+      far.Sample(gray, lens.Project(back), cx, center - side);
     }
   }
-
-  // Require a majority on the near rail and a quarter-view check on
-  // the far rail, with at least one inlier per 10 px of required span
-  const double width = bgr.cols;
-  const auto supported = [&](double slope, double front, double back)
-  {
-    return near.Supports(slope, front, width / 2, std::max(32, near.visible / 2 + 1)) &&
-           far.Supports(slope, back, width / 4, std::max(16, far.visible / 4));
-  };
-
-  // Noise in a fresh fit can cross the search boundary while the same
-  // ridges still support the original lines. Validate those lines directly
-  // on this exposure. Never accumulate shifts or carry them to a new mount.
-  if (m_station && m_station->mount.matrix == fromT0.matrix && m_station->lens.k == lens.k &&
-      m_station->lens.d == lens.d && supported(m_station->slope, m_station->front, m_station->back))
-    return m_station->projection;
-  m_station.reset();
-
-  // Use independent median slopes so the brighter or longer rail cannot
-  // dominate. A quarter-frame baseline limits row quantization error.
-  auto estimate = [&](const Rail& rail)
-  {
-    std::vector<double> slopes;
-    for (const auto& a : rail.peaks)
-      for (const auto& b : rail.peaks)
-        if (b.x - a.x >= width / 4)
-          slopes.push_back((b.dy - a.dy) / (b.x - a.x));
-    return slopes.empty() ? std::numeric_limits<double>::quiet_NaN() : Median(slopes);
-  };
-  const double frontSlope = estimate(near);
-  const double backSlope = estimate(far);
-  // Reject conflicting tilts exceeding one shoulder over half a frame
-  if (!std::isfinite(frontSlope + backSlope) ||
-      std::abs(frontSlope - backSlope) * width / 2 > shoulder)
-    return fromT0;
-  const double slope = .5 * (frontSlope + backSlope);
-  const double front = near.Offset(slope);
-  const double back = far.Offset(slope);
-  // Allow one shoulder of differential perspective
-  if (!supported(slope, front, back) || std::abs(front - back) > shoulder)
-    return fromT0;
-  const double offset = (front + back) / 2;
-  if (std::abs(offset) + std::abs(slope) * std::max(cx, width - cx) > search)
-    return fromT0;
-
-  // Apply a single rigid correction about the middle of the surveyed
-  // straight. Convert pixel slope to optical roll and the center shift
-  // to metres at rail depth. Never feed this back into localization.
-  if (pivot[2] < .075)
-    return fromT0;
-  const double fy = lens.k(1, 1);
-  const double angle = std::atan(slope * lens.k(0, 0) / fy);
-  const cv::Affine3d roll(cv::Vec3d(0, 0, angle));
-  const cv::Vec3d shift(0, (offset + slope * (lens.Project(pivot).x - cx)) * pivot[2] / fy, 0);
-  const auto projection = cv::Affine3d(roll.rotation(), pivot + shift - roll * pivot) * fromT0;
-  m_station = StationAlignment{fromT0, projection, lens, slope, front, back};
-  return projection;
+  Lines out{near.Fit(bgr.cols, cx, true, previous.near),
+            far.Fit(bgr.cols, cx, false, previous.far)};
+  // Do not promote one side of a conflicting pair as a lone rail.
+  if (out.near && out.far &&
+      (std::abs(out.near->slope - out.far->slope) * bgr.cols / 2 > shoulder ||
+       std::abs(out.near->offset - out.far->offset) > shoulder))
+    return {{}, {}, true};
+  return out;
 }
 } // namespace OASIS::TRAIN

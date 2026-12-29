@@ -1,0 +1,53 @@
+/*
+ *  Copyright (C) 2026 Garrett Brown
+ *  This file is part of OASIS - https://github.com/eigendude/OASIS
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  See the file LICENSE.txt for more information.
+ */
+
+#pragma once
+
+#include "camera.hpp"
+#include "train/rails.hpp"
+
+#include <cstdint>
+
+namespace OASIS::LOCALIZATION
+{
+// One stationary interval on a single map and calibrated camera.
+// Every measured output requires independent board support on this exposure.
+class StationCalibration
+{
+public:
+  explicit StationCalibration(const TRAIN::Scene& scene);
+
+  // ROS exposure time in ns, raw BGR at the surveyed lens. Missing fits
+  // can only yield a short display prediction, never a measurement.
+  std::optional<Estimate> Update(int64_t ns,
+                                 const cv::Mat& bgr,
+                                 const std::optional<StationFit>& fit);
+  // Current distributed ridge support, zero through two
+  int RailCount() const { return m_visible.Count(); }
+  // Fresh support before updating the projection, including disagreement
+  const TRAIN::Rails::Lines& Visible() const { return m_visible; }
+  // Last refinement in ns, zero before convergence
+  int64_t Refined() const { return m_refined; }
+  // Number of rails used in that refinement, -1 before convergence
+  int Quality() const { return m_quality; }
+  // Last independent board exposure in ns, zero without a reference
+  int64_t Observed() const { return m_observed; }
+
+private:
+  using Lines = TRAIN::Rails::Lines;
+  TRAIN::Rails m_rails;
+  TRAIN::Lens m_lens;
+  StationMount m_mount;
+  std::optional<Estimate> m_anchor, m_aligned;
+  Estimate m_lastMeasurement;
+  Lines m_lines, m_visible;
+  int64_t m_last{}, m_observed{}, m_refined{};
+  int m_quality{-1};
+  std::vector<Print> m_window;
+};
+} // namespace OASIS::LOCALIZATION

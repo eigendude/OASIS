@@ -47,6 +47,7 @@ find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
 add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/metric.cpp src/train/mount.cpp src/train/camera_epoch.cpp src/train/optical.cpp src/train/native_history.cpp src/train/smoother.cpp src/train/registration.cpp
+  src/train/rail_geometry.cpp src/train/station_rails.cpp src/localization/station.cpp
   src/localization/camera.cpp src/localization/tilt.cpp src/localization/tag_fit.cpp
   src/localization/mount.cpp src/localization/region.cpp)
 set_target_properties(train_scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -183,7 +184,6 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/tabletop.cpp
   src/train/overlay.cpp
   src/train/rails.cpp
-  src/train/station_rails.cpp
 )
 # Scalar splats store the column product before adding the row term.
 # Keep that rounding in AVX2 too, or a fused operation can move a pixel.

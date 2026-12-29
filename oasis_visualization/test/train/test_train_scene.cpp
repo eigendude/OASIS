@@ -8,6 +8,7 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "localization/camera.hpp"
+#include "localization/station.hpp"
 #include "train/messages.hpp"
 #include "train/overlay.hpp"
 
@@ -68,7 +69,7 @@ void PaintRail(cv::Mat& image,
 }
 } // namespace
 
-TEST(TrainScene, StationRollRequiresBothRailsInTheCurrentExposure)
+TEST(TrainScene, StationRidgesRequireSpanAndRejectDisagreement)
 {
   const Scene scene(SurveyPath());
   Rails rails(scene);
@@ -77,41 +78,40 @@ TEST(TrainScene, StationRollRequiresBothRailsInTheCurrentExposure)
   cv::Mat image = cv::Mat::zeros(480, 640, CV_8UC3);
   auto paint = [&](double side, double slope, double offset)
   { PaintRail(image, scene, pose, lens, side, slope, offset); };
-  const auto unchanged = [&]()
-  { EXPECT_EQ(rails.StationProjection(image, pose, lens).matrix, pose.matrix); };
+  auto observe = [&] { return rails.StationLines(image, pose, lens, {}); };
   for (const double slope : {-.018, .018})
   {
     image.setTo(0);
     paint(.020, slope, -2);
-    unchanged();
+    auto single = observe();
+    ASSERT_TRUE(single.near);
+    EXPECT_FALSE(single.far);
+    EXPECT_NEAR(single.near->slope, slope, .002);
+    EXPECT_NEAR(single.near->offset, -2, 1.);
     paint(-.020, slope, -2);
-    // The moving car can hide much of the far rail
     image(cv::Rect(0, 350, 300, 48)).setTo(0);
-    const auto aligned = rails.StationProjection(image, pose, lens);
-    for (const double s : {.1, .36})
-    {
-      const auto stripe = scene.Contact(s) + cv::Vec3d(0, .016, .0848);
-      const auto p = lens.Project(pose * stripe);
-      EXPECT_NEAR(lens.Project(aligned * stripe).y, p.y - 2 + slope * (p.x - lens.k(0, 2)), 1.);
-    }
+    const auto pair = observe();
+    ASSERT_TRUE(pair.near && pair.far);
+    EXPECT_NEAR(pair.far->slope, slope, .003);
+    EXPECT_NEAR(pair.far->offset, -2, 1.);
     image.setTo(0);
-    unchanged();
+    EXPECT_EQ(observe().Count(), 0);
   }
   paint(.020, .015, -6);
   paint(-.020, .015, 6);
-  unchanged();
+  EXPECT_TRUE(observe().conflict);
   image.setTo(0);
   paint(.020, .018, -2);
   paint(-.020, -.018, -2);
-  unchanged();
+  EXPECT_TRUE(observe().conflict);
   image.setTo(0);
   paint(.020, .015, -2);
   paint(-.020, .015, -2);
   image.colRange(180, 640).setTo(0);
-  unchanged();
+  EXPECT_FALSE(observe().near);
 }
 
-TEST(TrainScene, StationRechecksBothRidgesWhenANewFitCrossesTheSearchLimit)
+TEST(TrainScene, StationRechecksEachRidgeAtTheSearchLimit)
 {
   const Scene scene(SurveyPath());
   Rails rails(scene);
@@ -120,36 +120,133 @@ TEST(TrainScene, StationRechecksBothRidgesWhenANewFitCrossesTheSearchLimit)
   auto exposure = [&](double offset, bool both = true)
   {
     cv::Mat image = cv::Mat::zeros(480, 640, CV_8UC3);
-    // About 5 px of rise from the principal point to either edge
     PaintRail(image, scene, pose, lens, .020, .015, offset);
     if (both)
       PaintRail(image, scene, pose, lens, -.020, .015, offset);
     return image;
   };
-  // A two-pixel change takes a new fit past the 14 px search bound
   const auto inside = exposure(-8);
   const auto outside = exposure(-10);
-  ASSERT_EQ(rails.StationProjection(outside, pose, lens).matrix, pose.matrix);
-  const auto aligned = rails.StationProjection(inside, pose, lens);
-  ASSERT_NE(aligned.matrix, pose.matrix);
+  // The hidden end can extrapolate past 14 px. Only support within
+  // the search contributes constraints. A full miss still fails.
+  EXPECT_EQ(rails.StationLines(exposure(-25), pose, lens, {}).Count(), 0);
+  const auto aligned = rails.StationLines(inside, pose, lens, {});
+  ASSERT_EQ(aligned.Count(), 2);
   for (const auto& image : {outside, inside, exposure(-9), outside})
-    EXPECT_EQ(rails.StationProjection(image, pose, lens).matrix, aligned.matrix);
+  {
+    const auto next = rails.StationLines(image, pose, lens, aligned);
+    ASSERT_EQ(next.Count(), 2);
+    EXPECT_EQ(next.near->offset, aligned.near->offset);
+    EXPECT_EQ(next.far->slope, aligned.far->slope);
+  }
+  const auto single = rails.StationLines(exposure(-8, false), pose, lens, aligned);
+  EXPECT_TRUE(single.near);
+  EXPECT_FALSE(single.far);
+  const auto changed = rails.StationLines(exposure(3), pose, lens, aligned);
+  ASSERT_EQ(changed.Count(), 2);
+  EXPECT_NEAR(changed.near->offset, 3, 1.);
+}
 
-  // Losing one rail drops the reference. Reacquisition needs both.
-  EXPECT_EQ(rails.StationProjection(exposure(-8, false), pose, lens).matrix, pose.matrix);
-  EXPECT_EQ(rails.StationProjection(outside, pose, lens).matrix, pose.matrix);
-  ASSERT_EQ(rails.StationProjection(inside, pose, lens).matrix, aligned.matrix);
-  auto moved = pose;
-  moved.matrix(0, 3) += .0001;
-  EXPECT_EQ(rails.StationProjection(outside, moved, lens).matrix, moved.matrix);
-  ASSERT_EQ(rails.StationProjection(inside, pose, lens).matrix, aligned.matrix);
-  auto changed = lens;
-  changed.k(0, 2) += .1;
-  EXPECT_EQ(rails.StationProjection(outside, pose, changed).matrix, pose.matrix);
-  ASSERT_EQ(rails.StationProjection(inside, pose, lens).matrix, aligned.matrix);
-  const auto shifted = rails.StationProjection(exposure(3), pose, lens);
-  EXPECT_NE(shifted.matrix, pose.matrix);
-  EXPECT_EQ(shifted.matrix, Rails(scene).StationProjection(exposure(3), pose, lens).matrix);
+TEST(TrainScene, StationCombinesPartialBoardWithOptionalRailsAndExpiresPredictions)
+{
+  using namespace OASIS::LOCALIZATION;
+  const Scene scene(SurveyPath());
+  const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  auto pose = MovedStation();
+  // Remove truncation from the measured rotation before projecting.
+  pose = cv::Affine3d(pose.rvec(), pose.translation());
+  const auto board = scene.StationBoard(scene.board);
+  auto observe = [&](const cv::Affine3d& optical, bool full)
+  {
+    StationFit fit{{optical.inv(), Cov::eye() * .0001}, {}, full};
+    for (int y = 0; y < (full ? 6 : 4); ++y)
+      for (int x = 0; x < 8; ++x)
+      {
+        const auto p = board * cv::Vec3d(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+        fit.support.xyz.emplace_back(p);
+        fit.support.uv.emplace_back(lens.Project(optical * p));
+      }
+    return fit;
+  };
+  cv::Mat blank = cv::Mat::zeros(480, 640, CV_8UC3);
+  const auto partial = observe(pose, false);
+  // Reveal the track in stages. A single appearance cannot change
+  // the solution. Losing the far rail cannot undo a verified upgrade.
+  StationCalibration staged(scene);
+  int64_t ns = 0;
+  auto next = [&](const cv::Mat& pixels) { return staged.Update(ns += 33000000, pixels, partial); };
+  auto one = blank.clone();
+  PaintRail(one, scene, pose, lens, .020, .002, -5);
+  auto both = one.clone();
+  PaintRail(both, scene, pose, lens, -.020, .002, -5);
+  for (int i = 0; i < 3; ++i)
+    ASSERT_TRUE(next(blank));
+  ASSERT_EQ(staged.Quality(), 0);
+  ASSERT_TRUE(next(both));
+  ASSERT_TRUE(next(blank));
+  EXPECT_EQ(staged.Quality(), 0);
+  for (int i = 0; i < 3; ++i)
+    ASSERT_TRUE(next(one));
+  ASSERT_EQ(staged.Quality(), 1);
+  for (int i = 0; i < 3; ++i)
+    ASSERT_TRUE(next(both));
+  ASSERT_EQ(staged.Quality(), 2);
+  const auto settled = staged.Refined();
+  const auto fixed = next(both);
+  ASSERT_TRUE(fixed);
+  for (const auto& image : {one, blank, both, blank})
+  {
+    const auto value = next(image);
+    ASSERT_TRUE(value);
+    EXPECT_EQ(value->pose.matrix, fixed->pose.matrix);
+    EXPECT_EQ(staged.Refined(), settled);
+  }
+
+  for (int mask : {0, 1, 2, 3})
+  {
+    SCOPED_TRACE(mask);
+    StationCalibration mount(scene);
+    cv::Mat image = blank.clone();
+    if (mask & 1)
+      PaintRail(image, scene, pose, lens, .020, .002, -5);
+    if (mask & 2)
+      PaintRail(image, scene, pose, lens, -.020, .002, -5);
+    EXPECT_FALSE(mount.Update(1, image, {}));
+    for (int i = 1; i <= 3; ++i)
+      ASSERT_TRUE(mount.Update(i * 33000000LL, image, partial));
+    EXPECT_EQ(mount.RailCount(), (mask & 1) + (mask >> 1));
+    const auto locked = mount.Update(132000000, blank, partial);
+    ASSERT_TRUE(locked);
+    const auto aligned = locked->pose.inv();
+    const auto centre = scene.Contact(.2);
+    const auto delta = lens.Project(aligned * centre) - lens.Project(pose * centre);
+    if (mask)
+      EXPECT_NEAR(delta.y, -5, 1.5);
+    else
+      EXPECT_NEAR(delta.y, 0, .01);
+    EXPECT_GE(locked->covariance(1, 1), partial.camera.covariance(1, 1));
+    const auto restored = mount.Update(165000000, image, partial);
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->pose.matrix, locked->pose.matrix);
+    EXPECT_FALSE(mount.Update(165000000, blank, partial));
+    EXPECT_FALSE(mount.Update(166000000, blank, {}));
+    cv::Mat rail = blank.clone();
+    PaintRail(rail, scene, aligned, lens, .020, 0, 0);
+    const auto predicted = mount.Update(198000000, rail, {});
+    ASSERT_TRUE(predicted);
+    EXPECT_EQ(mount.Observed(), 165000000);
+    EXPECT_GT(predicted->covariance(3, 3), restored->covariance(3, 3));
+    EXPECT_FALSE(mount.Update(300000001, rail, {}));
+    EXPECT_FALSE(mount.Update(333000000, rail, {}));
+    ASSERT_TRUE(mount.Update(366000000, image, partial));
+    const auto bumped = cv::Affine3d(cv::Vec3d(0, .02, 0), cv::Vec3d(.01, 0, 0)) * pose;
+    const auto shifted = observe(bumped, false);
+    const auto fresh = mount.Update(399000000, blank, shifted);
+    ASSERT_TRUE(fresh);
+    EXPECT_EQ(fresh->pose.matrix, shifted.camera.pose.matrix);
+    const auto complete = observe(pose, true);
+    EXPECT_EQ(mount.Update(432000000, blank, complete)->pose.matrix, complete.camera.pose.matrix);
+  }
 }
 
 TEST(TrainScene, OffscreenVerticesDoNotTiltTheVisibleStationStripe)

@@ -283,7 +283,14 @@ Each stream has its own worker, up to eight queued inputs and 48 decoded
 frames waiting for metadata. A compressed queue overflow resets the
 decoder to wait for a keyframe. Metadata caches retain up to 96 stamps.
 Station matches a smoothed side template and door detail every 2 mm in
-J1 ±256 mm. If the entire sweep misses, only fully projected sides
+J1 ±256 mm. At an ordinary local maximum, fit a parabola through the
+two immediate neighbors and the winning score. The vertex can move
+the estimate by at most 1 mm. All three scores must pass, cover the
+same usable fraction of the panel and use the same vertical shift.
+Keep the measured score and uncertainty. The fit uses one exposure,
+so a reversal has no hysteresis.
+
+If the entire sweep misses, only fully projected sides
 with raw whole-panel correlation at least 0.50 qualify for a second look.
 For each vertical column, divide by its upper quartile (at least one code
 value) and clip highlights at one. Do this separately on the image and
@@ -592,32 +599,20 @@ detections for its fisheye view.
 
 ### Station inset
 
-Station projects the wall print, rails and boxcar with its calibrated
-lens and the [mount pose](camera-localization.md#camera-topics) verified
-at that exact exposure. The mount stays fixed through corner jitter and
-updates on a checkerboard shift. If the mount pose is missing at the
-usual 67 ms draw time, the renderer waits up to 34 ms longer for that
-exposure's fit. The wait ends as soon as the fit arrives or the next
-frame is due. An unregistered exposure shows the camera image alone.
+Station projects the wall print, rails and boxcar through the same
+[calibrated mount](camera-localization.md#camera-topics) at the exact
+exposure. A partial board can establish the mount on its own. A visible
+rail adds a constraint at train depth. The camera solver uses both
+running surfaces when they agree. There is no second correction during
+drawing. A stationary mount keeps its alignment when the car covers
+one or both rails and the board still agrees.
 
-For the Station inset only, measure residual tilt before painting the
-board. Sample the projected running surfaces from J0 to J4 in this
-exposure. Look for a bright ridge with two dark shoulders within 14
-pixels of each projection. Both rails must support compatible slopes
-and offsets, spanning at least half the image for the near rail and a
-quarter for the far rail. Use the mean of the two median slopes for
-optical roll and the mean vertical residual for translation at J2 depth.
-Rotate the rails and car together about J2.
-
-With the same mount and lens, test the accepted lines against fresh
-ridge pixels before fitting again. Each rail must still meet its count
-and span requirements within 2.5 px of its own line. This keeps noisy
-fits near the search boundary from switching the correction on and off.
-If either rail loses support or the mount or lens changes, discard the
-alignment and fit from scratch on that exposure. A failed fit leaves
-the original projection in place. Only the display alignment carries
-over. The car uses the current scene, and the board, other landmarks,
-published camera pose, tracker and control measurements remain unchanged.
+If the board drops out, a compatible rail can support a display-only
+hold for up to 135 ms from the last independent fit. The optical tracker
+requires a measured mount. At the usual 67 ms draw time the renderer
+can wait up to 34 ms longer for this exposure's pose and detector result.
+The wait ends when they arrive or the next frame is due. Without a
+matching pose the inset shows the unannotated camera image.
 
 The nominal Station pose in the static scene describes the original survey.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station

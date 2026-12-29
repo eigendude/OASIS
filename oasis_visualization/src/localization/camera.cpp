@@ -193,6 +193,8 @@ std::optional<Estimate> Fit(const std::vector<Print>& prints,
   result.covariance = Cov(cov);
   return result;
 }
+} // namespace
+
 // Preserve uncertainty about an alternative transform in the same T0
 // tangent axes. The two fits share pixels and survey errors.
 Cov Displacement(const Estimate& from, const Estimate& to)
@@ -202,7 +204,6 @@ Cov Displacement(const Estimate& from, const Estimate& to)
   const Vector delta(dp[0], dp[1], dp[2], dr[0], dr[1], dr[2]);
   return delta * delta.t();
 }
-} // namespace
 
 Cov Transport(const Cov& covariance, cv::Vec3d offset)
 {
@@ -515,7 +516,40 @@ Estimate StationMount::Update(const StationFit& fit,
     for (size_t i = 0; i < predicted.size(); ++i)
       if (cv::norm(predicted[i] - fit.support.uv[i]) > STATION_LIMIT)
         ++outside;
-    if (2 * outside <= predicted.size())
+    // A small bump can stay below the absolute reprojection tolerance.
+    // Compare like intersections to cancel fixed survey residuals. Only
+    // promote a coherent half-pixel shift after three consistent frames.
+    // The existing majority test still responds to a large bump at once.
+    cv::Point2d motion{};
+    std::vector<cv::Point2d> shifts;
+    for (size_t i = 0; i < fit.support.xyz.size(); ++i)
+    {
+      const auto& points = m_pixels.xyz;
+      auto it = std::find(points.begin(), points.end(), fit.support.xyz[i]);
+      if (it != points.end())
+      {
+        shifts.push_back(fit.support.uv[i] - m_pixels.uv[it - points.begin()]);
+        motion += shifts.back();
+      }
+    }
+    // At least the minimum partial-grid support must overlap. Require
+    // a strict majority within half a pixel of the same displacement.
+    constexpr double halfPixel = STATION_LIMIT / 4;
+    if (shifts.size() >= 12)
+      motion *= 1. / shifts.size();
+    else
+      motion = {};
+    if (cv::norm(motion) < halfPixel ||
+        2 * std::count_if(shifts.begin(), shifts.end(), [&](const auto& shift)
+                          { return cv::norm(shift - motion) <= halfPixel; }) <=
+            static_cast<int>(shifts.size()))
+      m_steps = 0;
+    else
+    {
+      m_steps = cv::norm(motion - m_shift) <= halfPixel ? m_steps + 1 : 1;
+      m_shift = motion;
+    }
+    if (2 * outside <= predicted.size() && m_steps < 3)
     {
       // Keep the shared reference uncertainty. Include the current fit's
       // displacement about the held pose in T0, without accumulating it.
@@ -526,6 +560,8 @@ Estimate StationMount::Update(const StationFit& fit,
   }
   // Prefer the first complete board to a partial acquisition, even when
   // the two projections agree on the visible rows
+  m_pixels = fit.support;
+  m_steps = 0;
   m_reference = fit.camera;
   m_full = fit.full;
   return fit.camera;

@@ -596,6 +596,29 @@ TEST(WorldCamera, StationMountTestsVisibleCornersAgainstTheFixedReference)
   EXPECT_EQ(mount.Update(moved, k, {}).pose.matrix, complete.camera.pose.matrix);
 }
 
+TEST(WorldCamera, StationSeparatesSmallSustainedBumpsFromCornerNoise)
+{
+  StationMount mount;
+  const cv::Matx33d k(600, 0, 320, 0, 600, 240, 0, 0, 1);
+  auto read = [&](double pixels)
+  {
+    const cv::Affine3d optical(cv::Vec3d(CV_PI, 0, 0), cv::Vec3d(pixels * .001, 0, .6));
+    StationFit fit{{optical.inv(), Cov::eye() * .0001}, {}, false};
+    for (int y = 0; y < 3; ++y)
+      for (int x = 0; x < 5; ++x)
+        fit.support.xyz.emplace_back(.025 * (x - 2), .025 * (y - 1), 0);
+    cv::projectPoints(fit.support.xyz, optical.rvec(), optical.translation(), k, cv::Mat(),
+                      fit.support.uv);
+    return mount.Update(fit, k, {});
+  };
+  const auto first = read(0);
+  for (double shift : {.8, -.8, .8, 0., .65, .7})
+    EXPECT_EQ(read(shift).pose.matrix, first.pose.matrix);
+  const auto moved = read(.65);
+  EXPECT_NE(moved.pose.matrix, first.pose.matrix);
+  EXPECT_EQ(read(.75).pose.matrix, moved.pose.matrix);
+}
+
 TEST(WorldCamera, TwistUsesExposureTimesAndResetsAcrossDropouts)
 {
   Velocity velocity;

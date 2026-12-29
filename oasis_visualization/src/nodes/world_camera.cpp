@@ -8,6 +8,7 @@
 
 #include "localization/exposure.hpp"
 #include "localization/region.hpp"
+#include "localization/station.hpp"
 #include "localization/tilt.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
@@ -78,6 +79,9 @@ public:
     if (camera == "station")
     {
       m_imageRecovery = declare_parameter<bool>("station_image_recovery", true);
+      m_station.emplace(m_scene);
+      m_alignment = create_publisher<std_msgs::msg::String>(prefix + "alignment", 5);
+      m_prediction = create_publisher<Stamped>(prefix + "predicted_pose", 5);
       m_mountPose = create_publisher<Stamped>(prefix + "mount_pose", 5);
       m_boardSub =
           create_subscription<Stamped>("/oasis/world/checkerboard", MapQuality(),
@@ -183,7 +187,8 @@ private:
     {
       m_velocity = {};
       m_cameraMount = {};
-      m_mount = {};
+      if (m_station)
+        m_station.emplace(m_scene);
       m_stationSeed = m_scene.stationFromBoard;
       m_nextGridSearch = 0;
       m_revision = map.stamp;
@@ -466,11 +471,41 @@ private:
                 StationUpperGrid(gray, m_scene.stationK, m_scene.stationD, board, m_imageRecovery);
         }
       }
-      if (!fit)
+      // A rejected full grid is evidence against a stale mount. Only a
+      // valid detector miss may use rail-only display support.
+      if (!fit && (grid.found || !grid.valid))
         return;
-      const auto mount = m_mount.Update(*fit, m_scene.stationK, m_scene.stationD);
-      m_stationSeed = mount.pose.inv() * board.pose;
-      m_mountPose->publish(Registered(msg.header, mount));
+      const auto mount = m_station->Update(m_last, bgr, fit);
+      if (m_alignment->get_subscription_count())
+      {
+        // Keep the independent board registration and its schema intact.
+        const auto& lines = m_station->Visible();
+        std::ostringstream row;
+        row << m_last << ' '
+            << (!mount      ? "missing"
+                : !fit      ? "predicted"
+                : fit->full ? "full"
+                            : "partial")
+            << ' ' << m_station->Observed() << ' ' << m_station->Refined() << ' '
+            << m_station->Quality() << ' ' << lines.conflict;
+        for (const auto* line : {&lines.near, &lines.far})
+          if (*line)
+            row << ' ' << (*line)->offset << ' ' << (*line)->slope;
+          else
+            row << " nan nan";
+        std_msgs::msg::String diagnostics;
+        diagnostics.data = row.str();
+        m_alignment->publish(diagnostics);
+      }
+      if (!mount)
+        return;
+      if (!fit)
+      {
+        m_prediction->publish(Registered(msg.header, *mount));
+        return;
+      }
+      m_stationSeed = mount->pose.inv() * board.pose;
+      m_mountPose->publish(Registered(msg.header, *mount));
       Publish(msg.header, fit->camera);
       if (m_registration->get_subscription_count())
       {
@@ -555,7 +590,7 @@ private:
   rclcpp::Subscription<Map>::SharedPtr m_mapSub;
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
   bool m_imageRecovery = false;
-  StationMount m_mount;
+  std::optional<StationCalibration> m_station;
   std::string m_id;
   int64_t m_generation = 0;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_regions;
@@ -568,7 +603,7 @@ private:
   message_filters::Subscriber<Grid> m_grids;
   std::optional<message_filters::TimeSynchronizer<Image, Grid>> m_stationPair;
   rclcpp::Subscription<Detections>::SharedPtr m_quads;
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_registration;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_registration, m_alignment;
   rclcpp::Publisher<Stamped>::SharedPtr m_pose, m_mountPose, m_prediction;
   rclcpp::Publisher<Twist>::SharedPtr m_twist, m_body;
   rclcpp::Publisher<Speed>::SharedPtr m_forward;

@@ -40,6 +40,9 @@ struct Estimate
   std::vector<Vector> shared{};
 };
 
+// Outer product of the separation in T0 tangent axes (metres and radians)
+Cov Displacement(const Estimate& from, const Estimate& to);
+
 // Transfer shared uncertainty from a reference origin to a point at offset m
 Cov Transport(const Cov& covariance, cv::Vec3d offset);
 
@@ -82,6 +85,9 @@ public:
 private:
   std::optional<Estimate> m_reference;
   bool m_full = false;
+  Print m_pixels;
+  cv::Point2d m_shift{};
+  int m_steps{};
 };
 
 // Full 8 by 6 detection, row-major in either OpenCV orientation. The

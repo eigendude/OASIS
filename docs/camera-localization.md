@@ -191,6 +191,7 @@ The prefix is `/oasis/hallway` on Cinder, `/oasis/falcon` and
 | Suffix | Message | Meaning |
 | --- | --- | --- |
 | `pose` | `geometry_msgs/PoseWithCovarianceStamped` | T0 from the optical frame |
+| `predicted_pose` | `geometry_msgs/PoseWithCovarianceStamped` | Display prediction with a bounded age since the last measurement |
 | `mount_pose` | `geometry_msgs/PoseWithCovarianceStamped` | Station only, T0 from the optical frame with the mount held between detected shifts |
 | `twist` | `geometry_msgs/TwistWithCovarianceStamped` | Linear m/s and angular rad/s on T0 axes |
 | `optical_twist` | `geometry_msgs/TwistWithCovarianceStamped` | Same motion on optical axes, X right, Y down, Z forward |
@@ -260,16 +261,48 @@ stamp. A partial view can fit the wall closely while small changes in
 the fitted tilt move the projected rails substantially. Each accepted
 exposure tests the fixed mount against the measured inlier corners in
 distorted pixels. If more than half miss by over 2 px, that exposure's
-fit becomes the new mount immediately. Small steps accumulate against
-the same reference. A complete detection always replaces a partial
-reference. Changing the map clears the reference.
+fit becomes the new mount immediately. Smaller bumps can also shift
+the car between adjacent search cells. Compare at least 12 common
+intersections to the same reference. Replace the mount after three
+consistent observations of at least 0.5 px motion with a majority of
+displacements within 0.5 px of their mean. A complete detection replaces
+a partial reference. Changing the map or losing independent support for
+more than 135 ms clears the mount.
 
-The mount retains the reference covariance and adds the outer product of
-the current fit's displacement from the reference in T0 (metres and
-fixed-axis radians). This allowance for disagreement is recomputed each
-frame. The common origin enters once. Repeated uses of a mount share its
-uncertainty. The 2 px decision threshold is neither a standard deviation
-nor a bound on rail error.
+Measure bright ridges with dark shoulders within 14 px of the projected
+J0 to J4 running surfaces on the unpainted image. The near and far lines
+need support spanning half and a quarter of the frame respectively.
+Recheck the supported span within 2.5 px on each exposure. Discard a
+conflicting pair. After three consistent exposures, fit a single rigid
+mount to the measured corners and zero, one or two rails. Each line adds
+two normal distances at the ends of its visible span. A straight rail
+cannot identify position along the track. Weight each rail like one row
+of corners with the ratio of the 2 px and 2.5 px tolerances. Verify the
+result against a majority of the corners in each exposure. Within the
+same fixed interval, repeat the fit only with more supported rails.
+
+Keep the reference covariance. Include the outer products of the
+refinement and the current independent fit's displacement from the
+aligned pose in T0 (metres and fixed-axis radians). Recompute the latter
+each frame. The common origin enters once. Repeated uses of a mount
+share its uncertainty. Pixel thresholds and fit weights are heuristic.
+Residual survey and image bias can remain even with a steady estimate.
+
+On a valid detector miss with no independent fit, require at least one
+compatible rail within 2.5 px to publish a display-only `predicted_pose`
+for up to 135 ms from the last measurement. Keep the last covariance and
+add the squared angular equivalent of 2.5 px to each angular variance,
+doubling the angular allowance by expiry. This is a drift scenario.
+The predictor cannot publish `pose`, `mount_pose` or twist.
+
+Station also publishes `alignment` as a space-separated `std_msgs/String`
+on demand. Fields are exposure ns, result (`full`, `partial`, `predicted`
+or `missing`), last measured ns, last refinement ns (zero if absent),
+number of rails used in that refinement (−1 before convergence), conflict
+flag, then near and far residual pairs before updating the projection.
+Each pair gives offset at the principal point in pixels down and slope
+in px/px. Unsupported lines use `nan nan`. The separate `registration`
+stream describes only independent checkerboard fits.
 
 On Precision, the Desk solver joins native `hd/apriltags` and
 `hd/camera_info` in `desk_camera_optical_frame` by exact stamp. Both
@@ -317,7 +350,7 @@ conditional covariance in metres and radians. Shared columns include
 lens modes and follow the tilt update. Uncharacterized model bias,
 including wall measurement precision, remains separate.
 
-A blank detection packet can produce a separate `predicted_pose` for
+For tag cameras a blank detection packet can produce `predicted_pose` for
 250 ms on fixed mounts or 135 ms on Desk. Expand position and rotation
 uncertainty at 0.1 m/s and 0.2 rad/s on fixed cameras and five times
 those allowances on Desk. These are motion scenarios. An inconsistent
