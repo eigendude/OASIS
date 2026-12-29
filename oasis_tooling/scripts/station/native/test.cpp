@@ -11,10 +11,31 @@
 #include <memory>
 #include <thread>
 #include <vector>
+
+#include <sys/socket.h>
+#include <unistd.h>
 using namespace station;
 
 int main()
 {
+  {
+    int stop[2], commands[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, stop));
+    assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, commands));
+    assert(station_request(-1, commands[0]) == -1);
+    auto start = ns();
+    assert(send(commands[1], "x", 1, 0) == 1);
+    assert(station_request(stop[0], commands[0]) >= start);
+    assert(send(stop[1], "s", 1, 0) == 1);
+    assert(station_request(stop[0], commands[0]) == 0);
+    char c = 0;
+    assert(recv(commands[0], &c, 1, MSG_DONTWAIT) == 1 && c == 'x');
+    for (int i = 0; i < 2; ++i)
+    {
+      close(stop[i]);
+      close(commands[i]);
+    }
+  }
 #ifdef __aarch64__
   uint8_t luma[16]{}, cb[8]{}, cr[8]{}, rgb[48]{};
   float rg[16]{};

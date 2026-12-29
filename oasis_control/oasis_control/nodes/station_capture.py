@@ -329,6 +329,31 @@ def observe(
             and msg.encoding.split(";")[0] == "h264"
             and (msg.width, msg.height) == (640, 480)
         ):
+            # A validated original is independent of the codec. Keep
+            # the transport and camera identity checks above. Only a
+            # decoded fallback can use video pixels, with all integrity
+            # checks below. A native fix can never report clear track.
+            if (
+                direct
+                and panel is not None
+                and info.get("camera_calibration") == BINNED_CALIBRATION
+            ):
+                measured = direct.match(stamp)
+                if measured is not None:
+                    measured.update(
+                        camera_frame=frame, camera_calibration=BINNED_CALIBRATION
+                    )
+                    stages["detected_ns"] = time.time_ns()
+                    emit(
+                        "shared",
+                        stamp,
+                        meta,
+                        entry,
+                        [None, False, None],
+                        measured,
+                        stages,
+                    )
+                    return
             encoded: Any = av.Packet(msg.data)
             encoded.pts = stamp
             try:
@@ -350,19 +375,9 @@ def observe(
                     # historical fallback needs a packed RGB buffer.
                     rgb: np.ndarray
                     if panel is not None:
-                        # Retain all header, graph, calibration and decode
-                        # checks. Only substitute the matching original
-                        # pixels, never a nearby frame or a remote result.
-                        bgr: np.ndarray
-                        if (
-                            direct
-                            and info.get("camera_calibration") == BINNED_CALIBRATION
-                        ):
-                            measured = direct.match(stamp)
-                        if measured is None:
-                            bgr = image.to_ndarray(format="bgr24")
-                            stages["pixels_ns"] = time.time_ns()
-                            measured = panel.observe(bgr)
+                        bgr: np.ndarray = image.to_ndarray(format="bgr24")
+                        stages["pixels_ns"] = time.time_ns()
+                        measured = panel.observe(bgr)
                         if info.get("camera_calibration") == BINNED_CALIBRATION:
                             measured.update(
                                 camera_frame=frame,

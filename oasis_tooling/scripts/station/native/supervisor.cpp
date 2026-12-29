@@ -55,6 +55,15 @@ int wait_ready(int* descriptors, int count, int64_t deadline)
     return mask;
   }
 }
+// Wait outside the interpreter. Only report readiness. Credentials, payload,
+// original sent time, lease validation and withdrawal stay with the sole
+// writer. Shutdown wins even when both descriptors are ready.
+extern "C" int64_t station_request(int shutdown, int commands)
+{
+  int descriptors[] = {shutdown, commands};
+  int ready = wait_ready(descriptors, 2, 0);
+  return ready < 0 ? -1 : ready == 2 ? ns() : 0;
+}
 bool Supervisor::predict(const Prediction& p, int64_t now)
 {
   check(now);

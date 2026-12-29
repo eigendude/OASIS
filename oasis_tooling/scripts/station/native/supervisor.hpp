@@ -47,6 +47,7 @@ struct Reply
 };
 static_assert(sizeof(Event) == 128 && sizeof(Reply) == 96);
 constexpr int64_t ms = 1000000;
+extern "C" int64_t station_request(int shutdown, int commands);
 extern "C" bool station_renew(int64_t issued, int64_t sent, int64_t now);
 struct Supervisor
 {

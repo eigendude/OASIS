@@ -198,3 +198,11 @@ def test_conductor_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
         "_due_input",
         "_publish_state",
     ]
+
+
+def test_early_turn() -> None:
+    from oasis_control.train.readiness import opportunity
+
+    assert opportunity(2, 1, 50000001) == 25000001
+    assert opportunity(26000001, 1, 50000001) == 26000001
+    assert opportunity(30000001, 26000001, 50000001) == 50000001

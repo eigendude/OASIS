@@ -37,6 +37,7 @@ from oasis_control.train.fused import Fusion
 from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.production import configuration
+from oasis_control.train.readiness import Readiness
 from oasis_control.train.scheduling import Schedule
 from oasis_control.train.scheduling import bind
 from oasis_control.train.timing import OwnerTiming
@@ -178,6 +179,7 @@ class StationService:
                 target=serve, args=(root,), daemon=True
             )
             self.worker.start()
+        self.readiness: Readiness | None = None
         self.schedule: Schedule | None = None
         self.timing: OwnerTiming | None = None
         if self.worker:
@@ -185,10 +187,23 @@ class StationService:
             configuration()
             self.timing = OwnerTiming()
             self.frames = station_frame.FramePreview(self)
+            library: str | None = os.getenv("OASIS_STATION_SUPERVISOR")
+            if library:
+                self.readiness = Readiness(
+                    Path(library), self.commands, self.wake_owner
+                )
             if self.allowed:
                 bind(self.allowed, observer=False)
             if os.environ.get("OASIS_STATION_TIMING") == "1":
                 self.schedule = Schedule()
+
+    def wake_owner(self) -> None:
+        # EventsExecutor has no guard conditions. Wake a sleeping executor
+        # once. before_wait examines the pending signal between callbacks
+        # even if this task is queued behind ordinary subscriptions.
+        executor = self.manager._node.executor
+        if executor is not None:
+            executor.create_task(lambda: None)
 
     def start_camera(self) -> BaseProcess:
         child: BaseProcess = get_context("spawn").Process(
@@ -588,6 +603,8 @@ class StationService:
                     requests.append((body, address))
             except ValueError:
                 continue
+        watcher: Readiness | None = getattr(self, "readiness", None)
+        notice: tuple[int, int] | None = watcher.drained() if watcher else None
         # A return request can only shorten the current routine operation.
         # Never replace its fresh decision or change an unrelated session.
         for request, _ in requests:
@@ -749,6 +766,7 @@ class StationService:
                     rail_and_meter=polled,
                     camera_batch=viewed,
                     recvmsg_ns=arrivals,
+                    socket_notice_ns=notice,
                     status_begin_ns=status_start,
                     status_end_ns=status_end,
                 )
@@ -848,6 +866,7 @@ class StationService:
                     "electrical": polled,
                     "camera": viewed,
                     "recvmsg_ns": arrivals,
+                    "socket_notice_ns": notice,
                     "status_begin_ns": status_start,
                     "status_end_ns": status_end,
                     "evaluated_ns": evaluated,
@@ -942,6 +961,8 @@ class StationService:
         self.diagnostics.close()
         self.camera.close()
         self.images.close()
+        if self.readiness:
+            self.readiness.close()
         self.commands.close()
         os.close(self.lock)
         cleanup.finish()

@@ -38,6 +38,7 @@ from oasis_control.managers.wol_manager import WolManager
 from oasis_control.mcu.mcu_memory_manager import McuMemoryManager
 from oasis_control.nodes.station_service import StationService
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
+from oasis_control.train.readiness import opportunity
 from oasis_control.train.scheduling import Cadence
 from oasis_drivers.hardware.hosts import STATION_MOTOR_PWM_PIN
 from oasis_drivers.network.hosts import MEGAPEGASUS
@@ -352,10 +353,25 @@ class ConductorManagerNode(rclpy.node.Node):
     def before_wait(self) -> float:
         """Run one due input pass on the sole executor thread."""
         self._cadence.wait(time.monotonic_ns, self._due_input)
+        service = self._service
+        due: int = self._cadence.due_ns
+        if (
+            isinstance(service, StationService)
+            and service.readiness
+            and service.readiness.pending
+        ):
+            now: int = time.monotonic_ns()
+            available: int = opportunity(now, round(service.last_tick * 1e9), due)
+            if available <= now < due:
+                # Exactly the normal stop-first pass. Never call a command
+                # callback from the notifier or alter the sender's deadline.
+                self._due_input()
+            else:
+                due = available
         # This qualified publication itself supplies electrical readiness.
         # Keep it out of the subscription backlog. Stop and input go first.
         self._publication.wait(time.monotonic_ns, self._publish_state)
-        due: int = min(self._cadence.due_ns, self._publication.due_ns)
+        due = min(due, self._publication.due_ns)
         return max(0, due - time.monotonic_ns()) / 1_000_000_000
 
     def _due_input(self) -> None:

@@ -14,6 +14,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <cerrno>
+#include <csignal>
+#include <limits>
+
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <poll.h>
@@ -164,9 +168,25 @@ int run(Worker& w, const char* path, int64_t end)
   if (p == MAP_FAILED)
     return 3;
   auto& ring = *static_cast<Ring*>(p);
-  int64_t vacant = 0;
-  if (ring.version != Ring::magic || !ring.reader.compare_exchange_strong(vacant, getpid()))
+  // A control-group SIGINT can kill the former reader while capture
+  // continues. Reclaim only a demonstrably dead PID with a successful
+  // CAS. An inaccessible or reused PID is still busy.
+  auto owner = ring.reader.load();
+  if (ring.version != Ring::magic || owner < 0 || owner > std::numeric_limits<pid_t>::max() ||
+      (owner && (kill(static_cast<pid_t>(owner), 0) == 0 || errno != ESRCH)) ||
+      !ring.reader.compare_exchange_strong(owner, getpid()))
+  {
+    munmap(p, sizeof(Ring));
     return 4;
+  }
+  if (owner)
+  {
+    for (auto& slot : ring.slots)
+    {
+      int abandoned = 3;
+      slot.state.compare_exchange_strong(abandoned, 0);
+    }
+  }
   auto start = ns();
   int64_t initial = ring.ordinal, drop = ring.dropped, bad = ring.failed, skipped = 0;
   auto parent = getppid();
