@@ -52,3 +52,29 @@ These routines grant no motion permission. A correction still requires
 an independent admission, whole-vehicle clearance, visibility, verified
 post-zero rest and evidence for the new direction. Retain failed
 commissioning and unverified endpoints outside fit and validation.
+
+## Actuator replay and tap timing
+
+Use `train.rail_replay.decode` on a complete joined Station rail snapshot.
+It checks the ADC packet and uses the installed D4, D5 and Timer0
+decoder, including digital endpoints with a retained compare value.
+Preserve the command, the last old and first new readbacks and their
+clock uncertainty. Keep bridge receipt distinct from availability at
+the controller. A readback confirms a programmed setting at a scan.
+It does not locate the exact electrical transition between scans.
+
+For each possible transition history, `Step.average` supplies an ideal
+signed bridge average or a specified transfer sensitivity. Use signed
+counts from readback and a compatible supply observation. Model the
+mechanics separately. Use `predict_taps` to compare the average with
+the [voltage acquisition](station-traction.md#paired-voltage-scans).
+Pass per-tap effective poles from the applicable experiment, with the
+calibrated volts per code already including divider gain. Preserve
+the original supplies, tap sums, clipping and floor flags, scatter,
+apertures and calibration together. Vary common gain once per history.
+The average envelope omits PWM ripple and unknown ground offsets.
+
+Run only on the original readbacks available at each causal deadline.
+Treat later scans as diagnostic evidence. Electrical zero, a zero
+code, and independently verified rest are three different observations.
+The offline replay leaves every protective threshold in effect.
