@@ -1,4 +1,4 @@
-# Station direct contact shadow
+# Station native contact and request scheduling
 
 This build has no motor publisher, serial port, command socket or code to
 clear a stop. The resident remains the sole authority for signed readback,
@@ -12,8 +12,8 @@ Run CTest. For a private Station overlay, compile camera_ros patches
 through 0011 with this directory on the include path and
 `-DOASIS_NATIVE_PLANES`. Set OASIS_STATION_PLANES to a private, writable
 runtime directory in the camera service. Leave it unset to disable the tap.
-Never reuse a mapping across restarts. Build both endpoints from one
-revision. Only one reader can acquire a live ring. Restart through the
+Never reuse a mapping across restarts. Match the ring layout and protocol
+across both releases. Only one reader can acquire a live ring. Restart through the
 maintenance coordinator after a reader crash.
 
 The libcamera completion signal timestamps the request. Its per-request
@@ -32,6 +32,56 @@ projected grip windows. The compiled calibration is digest pinned. A
 placement estimate is not a standard deviation. Absolute covariance and
 sensor row timing remain unknown. Consumers must verify installed
 intrinsics, crop, survey, registration and camera generation separately.
+
+## Installed path
+
+The 30BR split installation pairs camera edb8ac0c5 and control 614faa12b.
+The reader gained a bounded reorder wait without changing the slot layout.
+The 30 Hz IMX219 path keeps full-range 640 by 480 I420 and the existing
+8 Mbit/s V4L2 H.264 feed. OASIS_STATION_PLANES points to the camera's
+private /run/oasis-station-planes. The control environment sets
+
+    OASIS_STATION_OWNER_CPU=3
+    OASIS_STATION_TIMING=1
+    OASIS_STATION_SUPERVISOR=$release/native/libstation_supervisor.so
+    OASIS_STATION_STREAM=$release/native/stream.py
+
+Expand release paths when generating the service environment. An optional
+OASIS_STATION_CAPTURE_ONCE names a new directory for bounded first-run
+tracing. A restart skips an existing directory. Independent recording
+remains necessary. Check the actual units, maps, affinity and child
+processes after any guarded replacement.
+
+The resident starts stream.py through its camera observer. The C++ optical
+worker reads the original planes. The relay passes local observations and
+publishes compact best-effort /station/optical/contact messages. A match
+uses the exact camera header, camera identity and calibration with the
+registration and grid checks. Accepted original observations avoid a
+second decode. Retain the checked video fallback and distinguish absent
+observations from valid negative evidence. No remote acknowledgement
+participates in the lease.
+
+The resident readiness thread waits in station_request with the GIL
+released. It coalesces notifications until the owner drains the socket.
+The owner checks deadlines between executor callbacks and can take one
+extra opportunity between ordinary 50 ms turns, spaced by at least 25 ms
+from the preceding turn. Keep the original client stamp before serialization.
+Measure through evaluation, including intervening source checks. The
+existing resident still checks electrical evidence and owns all actuator
+decisions. The native monitor and predictive timing tests have no command
+authority. Independent operator stop, ownership, the 100 ms dispatch
+deadline and the 250 ms firmware watchdog still apply.
+
+In the 604 s unpowered 30BR comparison, 18,100 unique exposures gave
+29.973 Hz. All compact payloads arrived at the downstream probe. The
+406 settled resident status decisions reached 33.542 ms at p99 and
+48.516 ms maximum. Five settled passive turns exceeded 100 ms. The
+independent monitor refused ten lagged inputs. Neither status timing
+nor mock renewals certify powered operation. Keep startup failures,
+stale observations and monitor refusals visible. Recheck admission
+for each attended movement.
+
+## Isolated recording and replay
 
 Run relay.py with the binary directory, live ring pathname, new output
 directory, duration, archival offset and archival duration in seconds.
@@ -92,8 +142,11 @@ receipt, begin, snapshot, decision, CPU, issues, version and verdict.
 All local instants use monotonic ns. Source and DDS times use Unix ns.
 A full trace queue or incomplete closure invalidates the comparison.
 
-The supervisor drains at most 32 immutable versions per inspection and
-refuses a remaining backlog. It checks original ages again at decision.
+At initial discovery prioritize lagging members of each stamp join.
+Eight DDS histories of 64 plus 128 further versions bound the intake.
+No common stamp means no complete evidence. Preserve expiry and loss
+checks through startup. The supervisor drains at most 32 immutable
+versions per inspection and refuses a remaining backlog. It checks original ages again at decision.
 The independent stop descriptor has priority over intake and predictions.
 The local prediction API accepts only earlier monotonic cuts for the same
 owner, reservation, generation and latest optical timestamp. It cannot
