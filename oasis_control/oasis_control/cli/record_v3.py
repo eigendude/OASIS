@@ -59,8 +59,10 @@ def relay_command(key: str, seconds: int, source: str) -> list[str]:
 class Trace:
     """Require fresh flushed copies of a common sequence on both paths."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, pulse: bool = False) -> None:
         self.root = root
+        self.pulse = pulse
+        self.first_rx: int | None = None
         self.rows: deque[tuple[int, int, str]] = deque(maxlen=512)
         self.lock = threading.Lock()
         self.count = 0
@@ -85,6 +87,8 @@ class Trace:
                         if self.rows and number != self.rows[-1][0] + 1:
                             self.gaps += 1
                             self.rows.clear()
+                        if self.first_rx is None:
+                            self.first_rx = now
                         self.count += 1
                         self.rows.append(
                             (number, now, hashlib.sha256(line.strip()).hexdigest())
@@ -123,10 +127,31 @@ class Trace:
             return None
         if any(not 0 <= now - r["steady"].get(k, 0) <= 800_000_000 for k in topics):
             return None
+        if self.pulse and (
+            # Mac best-effort v3 skips are retained. The independent relay
+            # must stay consecutive and agree with the Mac at both checks.
+            # A reset, publisher change or other stream loss is different.
+            r.get("issues") != r.get("relay_check_required", 0)
+            or any(
+                not 0 < r.get("first", {}).get(k, 0) <= r["steady"][k] - 2_000_000_000
+                for k in topics
+            )
+        ):
+            return None
         seq, digest = r["v3"]
         with self.lock:
             if len(self.rows) < 32 or now - self.rows[-1][1] > 250_000_000:
                 return None
+            # Bound the pre-launch interval on the Mac recorder clock.
+            # This cannot certify physical rest or exposure completeness.
+            if self.pulse:
+                if self.gaps:
+                    raise RuntimeError("Discontinuous pulse relay")
+                if (
+                    self.first_rx is None
+                    or self.rows[-1][1] - self.first_rx < 2_000_000_000
+                ):
+                    return None
             common = next((x for x in self.rows if x[0] == seq), None)
             if (
                 common is None
@@ -146,6 +171,7 @@ class Trace:
                 "latest": self.rows[-1][0],
                 "consecutive": len(self.rows),
                 "gaps": self.gaps,
+                "mac_gaps_to_check": r.get("relay_check_required", 0),
             }
 
 
@@ -169,9 +195,15 @@ def request(peer: socket.socket, stage: str, digest: str) -> tuple[bytes, str]:
 
 
 def witness(
-    listener: socket.socket, root: Path, digest: str, seconds: int, source: str
+    listener: socket.socket,
+    root: Path,
+    digest: str,
+    seconds: int,
+    source: str,
+    *,
+    pulse: bool = False,
 ) -> None:
-    trace = Trace(root)
+    trace = Trace(root, pulse=pulse)
     listener.settimeout(0.2)
     end = time.monotonic() + 100
     while not (root / "STOP").exists():
@@ -273,7 +305,14 @@ def main() -> None:
         listener.bind(str(sock))
         try:
             listener.listen(1)
-            witness(listener, root, preview["digest"], seconds, source)
+            witness(
+                listener,
+                root,
+                preview["digest"],
+                seconds,
+                source,
+                pulse="pulse_ms" in preview,
+            )
         finally:
             sock.unlink(missing_ok=True)
 

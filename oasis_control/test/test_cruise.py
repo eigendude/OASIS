@@ -1380,6 +1380,8 @@ def test_pulse_preview(
     out: Row = json.loads(capsys.readouterr().out)
     assert out["ready"] is ok
     assert "origin_mm" not in out and out["feasibility"]["direction"] == "reverse"
+    if duration == 150:
+        assert out["max_s"] == 7
     if x is not None:
         assert out["feasibility"]["rear_mm"] == pytest.approx(x)
         assert out["feasibility"]["required_mm"] > 60
