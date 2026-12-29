@@ -27,11 +27,33 @@ paths start there. Station publishes the signed differential through
 stack contacts, clips, meters and rails. The upper bricks take the
 same switched pair through the stack. The meter branches are parallel.
 The LEGO connectors are quick breakaways. The ACS37800 boards sit
-between two runs of clips before the feeder connections. The photographs
-do not show which side of each board the voltage divider senses. Treat
-these readings as feeder RMS indications, with wiring drop and PWM
-waveform sensitivity. They cannot independently establish the mean at
-the motor.
+between two runs of clips before the feeder connections.
+
+### Feeder polarity
+
+On 29 December 2026 the operator traced the controller and rail ends
+of both meter leads. With the two large pads nearest the viewer and
+the red LED at upper left, the [SparkFun PCB design](https://github.com/sparkfun/SparkFun_Qwiic_Power_Meter_ACS37800/blob/e61b9a3db69babaefc348e3197b1f4b8354bc63c/Hardware/Qwiic_Power_Meter-ACS37800.kicad_pcb)
+places J8 (IP+) on the left and J9 (IP−) on the right.
+
+| Board | PCA9548A channel | IP+ from controller | IP− to rail |
+|---|---:|---|---|
+| Station, left, power_meter_0 | 1 | Red | Yellow |
+| Far, right, power_meter_1 | 6 | Red | Green |
+
+Both boards read at 0x60 behind mux 0x70. Positive current enters red.
+Both black leads return through the stack to the **other switched motor
+output**. That leg can switch high in reverse. Never treat black as a
+fixed ground reference. The lead trace establishes orientation. Check
+electrical sign and gain with an independent reference.
+
+The [default jumpers](https://docs.sparkfun.com/SparkFun_Qwiic_Power_Meter_ACS37800/hardware_overview/)
+sense IP+ relative to board ground. The installed jumper states remain
+unverified. The recorded reverse response is consistent with both red
+nodes on the A4 side. A4 near ground can give low voltage and power
+codes while A3 drives the motor. Use the conditioned A4 minus A3 for
+the signed bridge differential. Neither feeder independently measures
+motor terminal voltage or power.
 
 ### Supply and return paths
 
@@ -138,13 +160,22 @@ reading. Treat a persistent connected discrepancy as a fault.
 
 ### Interpreting open feeder readings
 
-The two LEGO breaks are **before** the meter assemblies. With both
+The two stacked LEGO feed breaks are **before** the meter assemblies. With both
 open, A3/A4 still sample the bottom brick. The separately powered
 [ACS37800 channels](../oasis_drivers_cpp/ACS37800.md) remain on the
 other side. With the driver reference removed, pickup or input bias can
 affect their high-impedance voltage paths. Real backfeed must also be
 considered. RMS has no polarity. Low indicated active power, zero
 demand and clipped low tap codes cannot settle this question.
+
+The separate insulated rail-end plugs are **after** the meters.
+With both rail ends open and the stack intact, each IP− lead ends at
+its own open plug. Under the traced wiring this removes sustained rail
+load current while the IP+ voltage dividers and bridge remain connected.
+Record operator evidence for both breaks. Connected idle and this
+open-load condition can look alike. Neither verifies de-energization
+or permits touching exposed contacts. Keep signed offset observations
+separate from [validated calibration](../oasis_drivers_cpp/ACS37800.md#offline-calibration).
 
 December 2026 raw idle means in V RMS, ordered Station / Far, illustrate
 the distinction. The December 21 reference audit identifies B2 as
