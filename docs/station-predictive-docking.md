@@ -127,3 +127,33 @@ The constant-rate tangent model starts from rest or a compatible moving
 state. Split at a change in command or contact. A post-zero anchor leaves
 the original cut state unavailable and forecasts the remaining coast only.
 A new correction requires direct rest and fresh qualification.
+
+## Direct optical delivery
+
+For a comparison with native luminance, preserve both raw measurement
+reports. Join them on restart generation, sensor timestamp, sensor
+sequence and calibration digest. Supply aligned exposure, buffer,
+processing start and completion, supervisor and consumption timestamps
+to `train.optical_arrival.innovations`. Historical decoded frames may
+lack intermediate processing times. A missing consumption timestamp
+cannot be replaced with detector completion. Use the first valid
+consumed representation once. Pass the set of already assimilated
+identities from the distributed estimate. Rebuild from an earlier anchor
+when necessary. Keep shared calibration out of independent sensor noise.
+
+The C++17 shadow interface in `oasis_control/native/predictive_return.hpp`
+evaluates up to 64 joint scenarios, eight resolved edges per scenario and
+eight ordered corrections. Each input snapshot belongs to one camera,
+registration and clock epoch. Resolve PWM, pre-sensor voltage, application
+and electrical withdrawal in the caller, including alternate pickup and
+contact hypotheses. Use absolute readiness times even across a split.
+The last edge must be electrical zero. Form posteriors with the same
+conditional likelihood as the Python controller. Numerical output is a
+research estimate only. The caller owns deadline checks, raw evidence,
+joint support and calibration. Run off the supervisor path and ignore
+late or invalid results. Withdrawal never waits for a prediction.
+
+Build the standalone test with a C++17 compiler and assertions enabled.
+It exercises consumption, mismatched epochs, duplicate exposures and
+bounded counts. It also reads resolved transitions on standard input for
+comparison with `train.motor_replay`. No C++ service or device is started.
