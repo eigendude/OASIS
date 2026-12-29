@@ -392,3 +392,48 @@ process density and normalization, which depend on the specified model.
 For locally linear transitions the moments are approximate. Keep this
 retrospective estimate separate from issued predictions and withhold
 independent evaluation observations from the smoother.
+
+## Replaying direct Station contacts in shadow
+
+The optional [receiver](../oasis_control/oasis_control/nodes/contact_shadow.py)
+accepts `oasis.station.optical/1` JSON on `/station/optical/contact`.
+It records the original wire payload, local Unix callback time and
+classification. No launch or production topic changes are required.
+The callback time belongs to this subscriber. Do not substitute detector
+completion, a different host's receipt, or a camera monotonic timestamp.
+
+Use one [ContactStream](../oasis_control/oasis_control/measurement/contact_stream.py)
+per camera generation and calibration SHA-256. Join the decoded path to
+the original sensor sequence and timestamp through the exact header
+exposure. ROS publication sequence is a different counter. Keep the
+image, calibration, support, aperture, timing and both results for audit.
+Wire revisions start at one with a null parent. A successor names the
+SHA-256 of the preceding payload bytes from that path, before stamping
+receipt. Reject unrelated revisions. A same-revision conflict withdraws
+support. With native selection enabled, a native result replaces the
+decoded contribution for that exposure. A miss or unresolved variance
+withdraws it. Use a separate decoded stream for the baseline.
+
+Use `segment()` for the current uninterrupted exposure sequence. Rebuild
+earlier decisions from the original arrivals. Reset stream and prior on
+camera restart, registration change or clock discontinuity. Preserve late
+rows outside retention in the audit log. The optional `Optical(span_ns=...,
+capacity=...)` selects a bracket by elapsed exposure time for independent
+quadratic fits. Adjacent fits reuse observations.
+
+For each decision call [replay](../oasis_control/oasis_control/measurement/hypotheses.py)
+with an independent prior, the retained delivery log and an affine
+transition conditioned only on the electrical tape received by then.
+Split at actuator edges. For each scenario propagate the nominal motion,
+its Jacobian and conditional process covariance. Carry shared model
+draws across transitions. Keep common registration errors separate.
+Add between-scenario covariance once. Revisions correct the state at
+exposure, then replay the subsequent evidence. Never count a distributed
+posterior as another measurement of those same pixels.
+
+Retain the state epoch, actual publication and local receipt, consumed
+exposure identities, input revision and inclusive application watermark.
+A controller replay may extend the matching scenario tape strictly after
+that watermark. A stale or incompatible remote estimate cannot replace
+newer local evidence. A predicted position cannot establish direct
+travel, optical freshness, pickup, departure or physical rest.

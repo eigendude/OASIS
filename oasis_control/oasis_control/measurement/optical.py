@@ -27,8 +27,18 @@ from oasis_control.train.observations import View
 class Optical:
     """Rolling rear coordinate in metres. A gap breaks the entire fit."""
 
-    def __init__(self) -> None:
-        self.frames: deque[tuple[int, float]] = deque(maxlen=5)
+    def __init__(self, *, span_ns: int = 0, capacity: int = 5) -> None:
+        """Select support on the source clock, independent of callback rate.
+
+        Zero span reproduces the original last five fixes. For a positive
+        span retain the closest bracketing exposure and at least five fixes.
+        Pass a capacity adequate for the highest expected frame rate. An
+        incomplete window may report a direct fix, never a fitted state.
+        """
+        if span_ns < 0 or capacity < 5:
+            raise ValueError("Expected nonnegative span and at least five slots")
+        self.span_ns: int = span_ns
+        self.frames: deque[tuple[int, float]] = deque(maxlen=capacity if span_ns else 5)
 
     def observe(self, ns: int, rear_m: float | None, now_ns: int) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -45,8 +55,10 @@ class Optical:
         if self.frames and ns - self.frames[-1][0] > FRAME_GAP * 1e9:
             self.frames.clear()
         self.frames.append((ns, rear_m))
+        while len(self.frames) > 5 and ns - self.frames[1][0] >= self.span_ns:
+            self.frames.popleft()
         result.update(rear_m=rear_m, n=len(self.frames), since_ns=self.frames[0][0])
-        if len(self.frames) < 5:
+        if len(self.frames) < 5 or ns - self.frames[0][0] < self.span_ns:
             return dict(result, quality="startup")
         t: np.ndarray = np.array([(stamp - ns) / 1e9 for stamp, _ in self.frames])
         y: np.ndarray = np.array([x for _, x in self.frames])
@@ -61,9 +73,9 @@ class Optical:
             return dict(result, quality="singular")
         fit: np.ndarray = transform @ y
         residual: np.ndarray = y - design @ fit
-        # Five independent localization errors conditional on the model,
+        # Independent localization errors conditional on the model,
         # three coefficients. Registration and clock bias stay unknown.
-        variance: float = float(residual @ residual) / 2
+        variance: float = float(residual @ residual) / (len(self.frames) - 3)
         cov: np.ndarray = variance * (transform @ transform.T)
         return dict(
             result,
