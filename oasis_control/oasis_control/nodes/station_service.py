@@ -350,8 +350,9 @@ class StationService:
             clear=clear if valid else None,
             pipeline_valid=valid,
         )
-        if getattr(self, "schedule", None) and self.schedule and self.station.estop:
-            self.schedule.frame(
+        trace: Schedule | None = getattr(self, "schedule", None)
+        if trace and self.station.estop:
+            trace.frame(
                 timing,
                 valid,
                 bool((self.view.get("contact") or {}).get("s_m") is not None),
@@ -536,9 +537,10 @@ class StationService:
         if trace and (not self.station.estop or self.experiment.trace):
             trace = None
         self.manager.poll_measurements()
-        polled: tuple[int, ...] = counters() if trace else ()
+        measuring: bool = bool(trace or self.experiment.trace)
+        polled: tuple[int, ...] = counters() if measuring else ()
         batch: Row = self.manager.measurements(self.views())
-        viewed: tuple[int, ...] = counters() if trace else ()
+        viewed: tuple[int, ...] = counters() if measuring else ()
         if (
             not self.observer.is_alive()
             and time.monotonic() > self.restart
@@ -558,6 +560,7 @@ class StationService:
         )
         if e.resident and e.trace and not worker:
             e.end("Resident worker exited", True)
+        arrivals: list[int] = []
         requests: list[tuple[Row, str]] = []
         for _ in range(16):
             try:
@@ -566,6 +569,8 @@ class StationService:
                     data, control, _, address = self.commands.recvmsg(
                         16384, socket.CMSG_SPACE(12)
                     )
+                    if measuring:
+                        arrivals.append(time.monotonic_ns())
                     for level, kind, credentials in control:
                         if level == socket.SOL_SOCKET and kind == getattr(
                             socket, "SCM_CREDENTIALS"
@@ -707,11 +712,13 @@ class StationService:
                     "blocks": sys.getallocatedblocks(),
                     "before": {},
                 }
+            status_start: int = time.monotonic_ns() if measuring else 0
             state = (
                 self.status(audit["before"] if audit else None)
                 if requests or e.trace or self.mirror
                 else {}
             )
+            status_end: int = time.monotonic_ns() if measuring else 0
             if global_run or global_start or global_preview:
                 state["direct"] = self.fusion.direct.snapshot(
                     time.time_ns(),
@@ -738,6 +745,13 @@ class StationService:
                     self.sample(state, batch, start)
             if e.trace and entry and self.timing:
                 e.interval = self.timing.interval(entry)
+                e.interval.update(
+                    rail_and_meter=polled,
+                    camera_batch=viewed,
+                    recvmsg_ns=arrivals,
+                    status_begin_ns=status_start,
+                    status_end_ns=status_end,
+                )
             reply = e.tick(
                 msg,
                 state,
@@ -763,6 +777,7 @@ class StationService:
             if cleanup.errors:
                 raise
             error = " | ".join([error, *getattr(exc, "__notes__", [])])
+        evaluated: int = time.monotonic_ns() if trace else 0
         if frames is not None and not e.trace:
             self.last_period = start - previous_tick
             if error:
@@ -817,6 +832,27 @@ class StationService:
                 and requests[0][0].keys() == {"action", "schedule", "sent"}
             ):
                 reply["schedule"] = trace.snapshot()
+            if (
+                trace
+                and not e.trace
+                and self.station.estop
+                and len(requests) == 1
+                and requests[0][0].get("action") == "status"
+                and requests[0][0].get("dispatch_timing") is True
+                and requests[0][0].keys() == {"action", "dispatch_timing", "sent"}
+            ):
+                # Observe this inert request through the idle evidence pass.
+                # No Sequence, lease, permissions or output path here.
+                reply["dispatch_timing"] = {
+                    "entry": entry,
+                    "electrical": polled,
+                    "camera": viewed,
+                    "recvmsg_ns": arrivals,
+                    "status_begin_ns": status_start,
+                    "status_end_ns": status_end,
+                    "evaluated_ns": evaluated,
+                    "done": counters(),
+                }
             if e.resident and "drive_start" in e.result:
                 finish: float = (
                     e.stopped_mono_ns / 1e9 if e.stopped else time.monotonic()

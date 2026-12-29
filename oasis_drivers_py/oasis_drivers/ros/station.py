@@ -19,7 +19,7 @@ from rclpy.experimental.events_executor import EventsExecutor
 from rclpy.node import Node
 
 
-def spin_station(node: Node) -> None:
+def spin_station(node: Node, before_wait: Callable[[], float] | None = None) -> None:
     """Dispatch serially without rebuilding a Python wait set per callback."""
     stopping: bool = False
 
@@ -36,6 +36,10 @@ def spin_station(node: Node) -> None:
         with EventsExecutor() as executor:
             executor.add_node(node)
             while not stopping and rclpy.ok():
-                executor.spin_once(timeout_sec=0.05)
+                # Check the owner's monotonic deadline between callbacks.
+                # Do not enqueue another timer behind ordinary telemetry.
+                timeout: float = before_wait() if before_wait else 0.05
+                if not stopping:
+                    executor.spin_once(timeout_sec=timeout)
     finally:
         signal.signal(signal.SIGINT, previous)

@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import sys
 from collections import deque
+from collections.abc import Callable
 
 from oasis_control.measurement.support import Row
 
@@ -26,6 +27,32 @@ def bind(allowed: set[int], *, observer: bool) -> None:
         os.sched_setaffinity(0, mask)
         if os.sched_getaffinity(0) != mask:
             raise RuntimeError("Station CPU placement changed")
+
+
+class Cadence:
+    """One monotonic deadline, no queued expirations or catch-up calls."""
+
+    def __init__(self, period_s: float) -> None:
+        self.period_ns: int = round(period_s * 1_000_000_000)
+        if self.period_ns <= 0:
+            raise ValueError("Need a positive input period")
+        self.due_ns: int = 0
+
+    def wait(self, clock: Callable[[], int], run: Callable[[], None]) -> float:
+        now: int = clock()
+        if not self.due_ns:
+            self.due_ns = now + self.period_ns
+        elif now >= self.due_ns:
+            self.due_ns = now + self.period_ns
+            run()
+            now = clock()
+            # Skip elapsed deadlines. Always allow pending input and fault
+            # callbacks to run before another turn.
+            if now >= self.due_ns:
+                self.due_ns += (
+                    1 + (now - self.due_ns) // self.period_ns
+                ) * self.period_ns
+        return (self.due_ns - now) / 1_000_000_000
 
 
 class Schedule:

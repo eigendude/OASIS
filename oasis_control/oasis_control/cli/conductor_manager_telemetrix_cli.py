@@ -45,7 +45,7 @@ def main(args: Optional[list[str]] = None) -> None:
             if local:
                 from oasis_drivers.ros.station import spin_station
 
-                spin_station(node)
+                spin_station(node, node.before_wait)
             else:
                 rclpy.spin(node)
     except KeyboardInterrupt:

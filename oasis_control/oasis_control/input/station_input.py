@@ -410,6 +410,21 @@ class StationInput:
             )
         self._on_peripheral_scan(msg)
 
+    def poll_inputs(self) -> None:
+        """Take pending reports on their original readers before a due pass."""
+        # Bound an input burst by the same per-turn work limit as commands.
+        # Excess samples stay on their original subscriptions.
+        for sub, message, callback in (
+            (self._peripheral_input_sub, PeripheralInputMsg, self._read_input),
+            (self._peripherals_sub, PeripheralScanMsg, self._read_scan),
+        ):
+            with sub.handle:
+                for _ in range(16):
+                    pair = sub.handle.take_message(message, False)
+                    if pair is None:
+                        break
+                    callback(*pair)
+
     def _read_input(
         self, msg: PeripheralInputMsg, info: rclpy.subscription.MessageInfo
     ) -> None:

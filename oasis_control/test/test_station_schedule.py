@@ -96,3 +96,81 @@ def test_native_publishers() -> None:
             assert publishers.identities(node, "absent") == []
         finally:
             node.destroy_node()
+
+
+def test_cadence_and_overrun() -> None:
+    from oasis_control.train.scheduling import Cadence
+
+    cadence: Cadence = Cadence(0.05)
+    clock: Any = MagicMock(
+        side_effect=[
+            1,
+            49_000_001,
+            50_000_001,
+            53_000_001,
+            145_000_001,
+            312_000_001,
+            313_000_001,
+        ]
+    )
+    run: Any = MagicMock()
+    assert cadence.wait(clock, run) == 0.05
+    assert cadence.wait(clock, run) == 0.001
+    assert not run.called
+    assert cadence.wait(clock, run) == 0.047
+    assert cadence.wait(clock, run) == 0.033
+    assert cadence.wait(clock, run) == 0.032
+    assert run.call_count == 2
+
+
+def test_operator_before_owner() -> None:
+    from oasis_control.input.station_input import StationInput
+    from oasis_control.nodes.conductor_manager_telemetrix_node import (
+        ConductorManagerNode,
+    )
+
+    node: Any = MagicMock()
+    pad: Any = node._station_input
+    pad.poll_inputs.side_effect = lambda: StationInput.poll_inputs(pad)
+    pad._peripheral_input_sub.handle.take_message.side_effect = [
+        ("B", 1),
+        ("neutral", 2),
+        None,
+    ]
+    pad._peripherals_sub.handle.take_message.side_effect = [("scan", 3), None]
+    ConductorManagerNode._due_input(node)
+    assert [tuple(c.args) for c in pad._read_input.call_args_list] == [
+        ("B", 1),
+        ("neutral", 2),
+    ]
+    pad._read_scan.assert_called_once_with("scan", 3)
+    assert node.mock_calls[-1][0] == "_update_input_state"
+
+
+def test_native_owner_deadline() -> None:
+    import time
+
+    rclpy: Any = pytest.importorskip("rclpy")
+    pytest.importorskip("rclpy.experimental.events_executor")
+    from oasis_control.train.scheduling import Cadence
+    from oasis_drivers.ros.station import spin_station
+
+    with rclpy.init():
+        node: Any = rclpy.create_node("deadline_probe")
+        timer: Cadence = Cadence(0.01)
+        calls: list[int] = []
+        due: list[int] = []
+
+        def run() -> None:
+            due.append(time.monotonic_ns())
+            if len(due) == 4:
+                raise StopIteration
+
+        try:
+            node.create_timer(0.001, lambda: calls.append(time.monotonic_ns()))
+            with pytest.raises(StopIteration):
+                spin_station(node, lambda: timer.wait(time.monotonic_ns, run))
+            assert calls and len(due) == 4
+            assert all(b - a >= 9_000_000 for a, b in zip(due, due[1:]))
+        finally:
+            node.destroy_node()

@@ -13,6 +13,7 @@
 #
 
 import os
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -37,6 +38,7 @@ from oasis_control.managers.wol_manager import WolManager
 from oasis_control.mcu.mcu_memory_manager import McuMemoryManager
 from oasis_control.nodes.station_service import StationService
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
+from oasis_control.train.scheduling import Cadence
 from oasis_drivers.hardware.hosts import STATION_MOTOR_PWM_PIN
 from oasis_drivers.network.hosts import MEGAPEGASUS
 from oasis_drivers.network.hosts import PRECISION
@@ -277,9 +279,13 @@ class ConductorManagerNode(rclpy.node.Node):
         self._publish_timer = self.create_timer(
             timer_period_sec=PUBLISH_STATE_PERIOD_SECS, callback=self._publish_state
         )
-        self._input_state_timer = self.create_timer(
-            timer_period_sec=INPUT_STATE_PERIOD_SECS, callback=self._update_input_state
-        )
+        if self._station_root is None:
+            self._input_state_timer = self.create_timer(
+                timer_period_sec=INPUT_STATE_PERIOD_SECS,
+                callback=self._update_input_state,
+            )
+        else:
+            self._cadence = Cadence(INPUT_STATE_PERIOD_SECS)
 
         # Accept traction commands once the hardware and watchdog are ready
         if not self._station_input.initialize():
@@ -341,6 +347,16 @@ class ConductorManagerNode(rclpy.node.Node):
         if self._service:
             self._service.close()
             self._service = None
+
+    def before_wait(self) -> float:
+        """Run one due input pass on the sole executor thread."""
+        return self._cadence.wait(time.monotonic_ns, self._due_input)
+
+    def _due_input(self) -> None:
+        # Give queued controller reports priority over a resident tick.
+        # The same subscription callbacks also run normally between ticks.
+        self._station_input.poll_inputs()
+        self._update_input_state()
 
     def _update_input_state(self) -> None:
         self._station_input.check_command_timeout()
