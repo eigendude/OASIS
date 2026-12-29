@@ -6,6 +6,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from oasis_control.measurement.async_contacts import Exposure
 from oasis_control.measurement.contact_stream import Contact
 from oasis_control.train.multicamera_return import Delivery
 from oasis_control.train.multicamera_return import covariance
@@ -120,3 +121,25 @@ def test_expired_parent_and_untouched_other_camera() -> None:
     bad = replace(X, contact=replace(C, parent="wrong", revision=2))
     assert select([X, Y, bad], T + 5, E).rows == (Y,)
     assert select([X, Y, replace(bad, consumed_ns=T + 6)], T + 5, E).rows == (X, Y)
+
+
+def test_joint_aperture_and_clock() -> None:
+    e = Exposure(
+        "color", "boot", 5, 8, 8, T, 0, -0.005, 0, 0, 0.01, 0, clock=(("hall", 0.004),)
+    )
+
+    def apply(timing: Exposure | None) -> np.ndarray:
+        x = replace(X, timing=timing, contact=replace(C, aperture_ns=10000000))
+        return replay(A, P, T + 3, select([x], T + 3, E)).weights
+
+    assert not np.allclose(apply(e), apply(None))
+    assert not np.allclose(apply(e), apply(replace(e, clock=())))
+    assert not np.allclose(apply(e), apply(replace(e, jitter_s=0.02)))
+    for bad in (
+        replace(e, stamp_ns=9),
+        replace(e, width_s=0.02),
+        replace(e, center_s=0),
+        replace(e, center_s=-0.1),
+    ):
+        with pytest.raises(ValueError):
+            apply(bad)

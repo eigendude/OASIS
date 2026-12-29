@@ -12,6 +12,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from oasis_control.measurement import async_contacts
 from oasis_control.measurement.contact_stream import Contact
 from oasis_control.train.predictive_return import Anchor
 from oasis_control.train.predictive_return import Forecast
@@ -34,12 +35,15 @@ class Delivery:
     timestamp excludes it from measured replay. Factors are signed metres
     per unit normal for each named common error. None means unresolved.
     Registration identifies the pose used to project this particular fix.
+    Timing, if characterized, maps the original sensor clock to the aperture.
+    Otherwise use point sampling only as a separate timing sensitivity.
     """
 
     contact: Contact
     consumed_ns: int | None
     registration: str
     factors: Mapping[str, float] | None
+    timing: async_contacts.Exposure | None = None
 
     @property
     def key(self) -> Key:
@@ -72,6 +76,7 @@ def _revision(items: list[Delivery]) -> Delivery | None:
                 replace(c, received_ns=head.contact.received_ns) != head.contact
                 or x.registration != head.registration
                 or x.factors != head.factors
+                or x.timing != head.timing
             ):
                 return None
             continue
@@ -191,6 +196,47 @@ def covariance(
     return result
 
 
+def _project(
+    a: Anchor, p: Pulse, x: Delivery, w: np.ndarray
+) -> tuple[np.ndarray, Delivery]:
+    c: Contact = x.contact
+    e: async_contacts.Exposure | None = x.timing
+    if e is None:
+        return _path(a, p, (c.exposure_ns - p.issue_ns) * 1e-9)[:, 0], x
+    if (
+        (e.channel, e.epoch, e.stamp_ns) != x.key
+        or e.sequence != c.sequence
+        or c.s_m is None
+        or c.variance_m2 is None
+        or x.factors is None
+        or (c.aperture_ns is not None and round(e.width_s * 1e9) != c.aperture_ns)
+    ):
+        raise ValueError("Mismatched optical timing")
+    center: float = e.center(p.issue_ns)
+    half: float = e.width_s / 2
+    if (
+        center - half < (a.epoch_ns - p.issue_ns) * 1e-9
+        or center + half > (c.done_ns - p.issue_ns) * 1e-9
+    ):
+        raise ValueError("Aperture outside replay history")
+    # Simpson quadrature over a uniform exposure. The derivative with
+    # respect to the center is the endpoint difference over the width.
+    paths: np.ndarray = _path(
+        a, p, np.array([center - half, center, center + half])[:, None]
+    )[:, :, 0]
+    mean: np.ndarray = (paths[0] + 4 * paths[1] + paths[2]) / 6
+    velocity: float = float(w @ (paths[2] - paths[0]) / e.width_s)
+    row: async_contacts.Contact = async_contacts.Contact(
+        e, c.s_m, c.variance_m2, velocity, tuple(x.factors.items())
+    )
+    model: async_contacts.Likelihood = async_contacts.assemble([row], p.issue_ns)
+    return mean, replace(
+        x,
+        contact=replace(c, variance_m2=float(model.independent_m2[0])),
+        factors=dict(zip(model.names, model.loading_m[0], strict=True)),
+    )
+
+
 def replay(
     anchor: Anchor,
     pulse: Pulse,
@@ -211,7 +257,7 @@ def replay(
     if not rows:
         return base
     factors: Mapping[str, np.ndarray] = paired or {}
-    noise: np.ndarray = covariance(rows, frozenset(factors))
+    projected: list[Delivery] = []
     errors: np.ndarray = np.empty((len(rows), len(base.weights)))
     seen: set[Key] = set()
     for i, x in enumerate(rows):
@@ -229,14 +275,15 @@ def replay(
         ):
             raise ValueError("Overlapping or unavailable optical evidence")
         seen.add(x.key)
-        errors[i] = (
-            _path(anchor, pulse, (c.exposure_ns - pulse.issue_ns) * 1e-9)[:, 0] - c.s_m
-        )
-        for name, scale in (x.factors or {}).items():
+        prediction, observation = _project(anchor, pulse, x, base.weights)
+        projected.append(observation)
+        errors[i] = prediction - c.s_m
+        for name, scale in (observation.factors or {}).items():
             if name in factors:
                 if factors[name].shape != base.weights.shape:
                     raise ValueError("Unpaired factor")
                 errors[i] += scale * factors[name]
+    noise: np.ndarray = covariance(tuple(projected), frozenset(factors))
     w: np.ndarray = base.weights
     mean: np.ndarray = errors @ w
     variance: np.ndarray = np.diag(noise) + ((errors - mean[:, None]) ** 2) @ w

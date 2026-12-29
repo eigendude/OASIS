@@ -184,3 +184,12 @@ terms. Check innovations and effective support before interpreting it.
 This is a replay calculation outside supervision. Camera silence, clock
 gaps and association loss confer no permission to move. Preserve independent
 local evidence, admission, heartbeat and withdrawal on their existing paths.
+
+For characterized timing use the matching `measurement.async_contacts`
+exposure, including clock pivot, row, drift, independent jitter and shared
+clock factors. The replay averages position over the integration window
+with Simpson quadrature. The mean endpoint difference divided by exposure
+duration linearizes a timing shift about the prior. Repeated factor names
+combine with their signs before marginalization. Keep unresolved aperture
+and clock corrections outside the point-sampled comparison. A window
+crossing the anchor or detector completion has no supported prediction.
