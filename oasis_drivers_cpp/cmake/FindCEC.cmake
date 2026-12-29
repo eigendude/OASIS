@@ -19,7 +19,7 @@ if(PKG_CONFIG_FOUND)
 endif()
 
 find_path(CEC_INCLUDE_DIR NAMES libcec/cec.h libCEC/CEC.h
-                          PATHS ${PC_CEC_INCLUDEDIR})
+  PATHS ${PC_CEC_INCLUDEDIR})
 
 if(PC_CEC_VERSION)
   set(CEC_VERSION ${PC_CEC_VERSION})
@@ -34,7 +34,7 @@ if(NOT CEC_FIND_VERSION)
 endif()
 
 find_library(CEC_LIBRARY NAMES cec
-                         PATHS ${PC_CEC_LIBDIR})
+  PATHS ${PC_CEC_LIBDIR})
 
 include(FindPackageHandleStandardArgs)
 find_package_handle_standard_args(CEC
@@ -50,11 +50,11 @@ if(CEC_FOUND)
     add_library(CEC::CEC UNKNOWN IMPORTED)
     if(CEC_LIBRARY)
       set_target_properties(CEC::CEC PROPERTIES
-                                     IMPORTED_LOCATION "${CEC_LIBRARY}")
+        IMPORTED_LOCATION "${CEC_LIBRARY}")
     endif()
     set_target_properties(CEC::CEC PROPERTIES
-                                   INTERFACE_INCLUDE_DIRECTORIES "${CEC_INCLUDE_DIR}"
-                                   INTERFACE_COMPILE_DEFINITIONS HAVE_LIBCEC=1)
+      INTERFACE_INCLUDE_DIRECTORIES "${CEC_INCLUDE_DIR}"
+      INTERFACE_COMPILE_DEFINITIONS HAVE_LIBCEC=1)
   endif()
 endif()
 

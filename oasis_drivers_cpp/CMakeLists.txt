@@ -647,16 +647,10 @@ if(BUILD_TESTING)
   find_package(tf2_msgs REQUIRED)
 
   find_package(ament_cmake_gtest REQUIRED)
-  find_package(ament_lint_auto REQUIRED)
-  # Copyright and license must be present in all source files
-  set(ament_cmake_copyright_FOUND TRUE)
-
-  # Skip clang-format lint tests in colcon test
-  set(ament_cmake_clang_format_FOUND TRUE)
-
-  # The following line skips cpplint (only works in a git repo)
-  # Uncomment the line when this package is not in a git repo
-  #set(ament_cmake_cpplint_FOUND TRUE)
+  find_package(ament_cmake_clang_format REQUIRED)
+  find_package(ament_cmake_cppcheck REQUIRED)
+  find_package(ament_cmake_lint_cmake REQUIRED)
+  find_package(ament_cmake_xmllint REQUIRED)
 
   ament_add_gtest(test_camera_nv12 test/camera/test_Nv12.cpp)
   target_link_libraries(test_camera_nv12 camera_nv12)
@@ -902,7 +896,11 @@ if(BUILD_TESTING)
     )
   endif()
 
-  ament_lint_auto_find_test_dependencies()
+  # Match the repository C++ style and the perception package's lint suite
+  ament_clang_format(CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../.clang-format")
+  ament_cppcheck(LANGUAGE c++ LIBRARIES googletest)
+  ament_lint_cmake()
+  ament_xmllint()
 endif()
 
 ################################################################################

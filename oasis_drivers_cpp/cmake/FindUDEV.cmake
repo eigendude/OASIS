@@ -19,9 +19,9 @@ if(PKG_CONFIG_FOUND)
 endif()
 
 find_path(UDEV_INCLUDE_DIR NAMES libudev.h
-                           PATHS ${PC_UDEV_INCLUDEDIR})
+  PATHS ${PC_UDEV_INCLUDEDIR})
 find_library(UDEV_LIBRARY NAMES udev
-                          PATHS ${PC_UDEV_LIBDIR})
+  PATHS ${PC_UDEV_LIBDIR})
 
 set(UDEV_VERSION ${PC_UDEV_VERSION})
 
@@ -38,9 +38,9 @@ if(UDEV_FOUND)
   if(NOT TARGET UDEV::UDEV)
     add_library(UDEV::UDEV UNKNOWN IMPORTED)
     set_target_properties(UDEV::UDEV PROPERTIES
-                                   IMPORTED_LOCATION "${UDEV_LIBRARY}"
-                                   INTERFACE_INCLUDE_DIRECTORIES "${UDEV_INCLUDE_DIR}"
-                                   INTERFACE_COMPILE_DEFINITIONS HAVE_LIBUDEV=1)
+      IMPORTED_LOCATION "${UDEV_LIBRARY}"
+      INTERFACE_INCLUDE_DIRECTORIES "${UDEV_INCLUDE_DIR}"
+      INTERFACE_COMPILE_DEFINITIONS HAVE_LIBUDEV=1)
   endif()
 endif()
 
