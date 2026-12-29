@@ -15,6 +15,7 @@ from oasis_control.train import feasibility
 from oasis_control.train import home
 from oasis_control.train import returning
 from oasis_control.train.drive_profile import PROFILE
+from oasis_control.train.observations import retain
 from oasis_control.train.operation import Point
 from oasis_control.train.operation import check_files
 from oasis_control.train.operation import rest
@@ -117,6 +118,7 @@ def inspect(root: Path) -> Row:
                     ):
                         raise ValueError("Inconsistent rest exposures")
                     samples.append((t, x * 1000))
+                    retain(samples, home.POLICY)
                     proof.append(row)
                 if (
                     max(y for _, y in samples) - min(y for _, y in samples)
@@ -130,7 +132,7 @@ def inspect(root: Path) -> Row:
                         home.plan(origin, home.REVIEWED),
                         motion="Station rest",
                         samples=list(samples),
-                        rest_exposures=list(proof),
+                        rest_exposures=list(proof)[-len(samples) :],
                         shared_m=dock.shared,
                         view=s["view"],
                     )

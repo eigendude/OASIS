@@ -45,6 +45,7 @@ from oasis_control.train.experiment import check_branch
 from oasis_control.train.failures import Cleanup
 from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.observations import admission_age
+from oasis_control.train.observations import retain
 from oasis_control.train.operation import Operation
 from oasis_control.train.operation import Point
 from oasis_control.train.operation import check_files
@@ -523,6 +524,7 @@ def verify(
         if row is not None:
             proof.append(row)
         samples.append(point)
+        retain(samples, policy)
         position: float | None = rest(list(samples), policy)
         if (
             position is not None
@@ -531,7 +533,9 @@ def verify(
             and time.monotonic() < end
         ):
             if evidence is not None and proof:
-                evidence.update(zero_ns=zero, rest_exposures=list(proof))
+                evidence.update(
+                    zero_ns=zero, rest_exposures=list(proof)[-len(samples) :]
+                )
             return position
     raise RuntimeError("No verified park. Use manual Start under supervision")
 

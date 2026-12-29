@@ -13,6 +13,7 @@ from oasis_control.train import departure
 from oasis_control.train import home
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.home import NS
+from oasis_control.train.observations import retain
 from oasis_control.train.protection import ElectricalWindow
 from oasis_control.train.vision import live
 
@@ -113,6 +114,7 @@ class Return:
             x, r = home.stripe(row, now)
             if self.issued and t > max(self.issued, self.zero):
                 self.samples.append((t, x, r))
+                retain(self.samples, self.policy)
 
     def advance(self, i: int, steady: int) -> None:
         self.index = i

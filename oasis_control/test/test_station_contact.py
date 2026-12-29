@@ -143,6 +143,7 @@ def test_no_replay() -> None:
     "case",
     [
         "ordinary",
+        "fast_prezero",
         "stale",
         "prezero",
         "regress",
@@ -163,7 +164,7 @@ def test_worker_rest(
 
     def poll(*args: object) -> Row:
         nonlocal now
-        now += 70_000_000
+        now += 33_333_333 if case == "fast_prezero" else 70_000_000
         stamp: int = now - (201 if case == "stale" else 120) * 1_000_000
         zero = NOW - 200_000_000 if case in ("ordinary", "stale") else NOW
         if case == "regress" and now == NOW + 140_000_000:
@@ -217,7 +218,7 @@ def test_worker_rest(
     if case == "timeout":
         times = iter([0.0, 0.01, 0.02, 2.01])
         monkeypatch.setattr(train.time, "monotonic", lambda: next(times))
-    if case not in ("ordinary", "prezero"):
+    if case not in ("ordinary", "prezero", "fast_prezero"):
         reason = {"latched": "E-stop", "timeout": "No verified park"}.get(
             case, "Invalid rest"
         )
@@ -229,6 +230,8 @@ def test_worker_rest(
             tmp_path, policy, 7, registration=contact.DIGEST, evidence=proof
         ) == pytest.approx(196.0)
         assert len(proof["rest_exposures"]) >= policy["rest_frames"]
+        if case == "fast_prezero":
+            assert len(proof["rest_exposures"]) == 12
         assert all(a["ns"] > proof["zero_ns"] for a in proof["rest_exposures"])
 
 

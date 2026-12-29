@@ -29,6 +29,21 @@ from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.observations import View
 
 
+# Original validated tracker bounds converted to pixels per second.
+# A forward partial exit moves 12 to 50 px in 66.67 ms. Expand the
+# search by 8 px over that duration, below half a handle separation.
+MIN_EXIT_PX_S: float = 180.0
+MAX_EXIT_PX_S: float = 750.0
+SEARCH_PX_S: float = 120.0
+
+
+def edge_speed(previous: int, current: int, gap: float) -> float:
+    """Leftward pixels per second between distinct, contiguous exposures."""
+    if not 0 < gap <= FRAME_GAP:
+        return 0.0
+    return (previous - current) / gap
+
+
 def panel_end(strip: np.ndarray, edge: int) -> int:
     """Disambiguate a handle from the end at the registered Station plane."""
     if not 320 <= edge <= 540:
@@ -70,18 +85,18 @@ def follow_exit(
     strip: np.ndarray,
     previous: int,
     gap: float,
-    step: float,
+    speed_px_s: float,
     template: np.ndarray | None = None,
 ) -> int | None:
     """Use exposure spacing to bound a search, never to report a position."""
     # The extrapolated partial exit below is forward-only. On rightward
     # travel require the original local stripe and end checks instead
-    if step < 0 and gap > FRAME_GAP:
+    if speed_px_s < 0 and gap > FRAME_GAP:
         return None
-    if gap <= 0.08 or previous > 320 or step < 0:
+    if gap <= 0.08 or previous > 320 or speed_px_s < 0:
         return locate(strip, previous, verify_end=True)
     if (
-        step == 0
+        speed_px_s == 0
         and template is not None
         and 68 <= previous <= 320
         and gap <= FRAME_GAP
@@ -102,17 +117,14 @@ def follow_exit(
             if alt is not None and not quality - _match(strip, template, alt) >= 0.20:
                 return None
         return hit
-    if gap > FRAME_GAP or not 12 <= step <= 50:
+    if gap > FRAME_GAP or not MIN_EXIT_PX_S <= speed_px_s <= MAX_EXIT_PX_S:
         return None
-    # Rate and tolerance in pixels per nominal exposure. Cap the
-    # uncertainty below half the observed 37 px handle separation
-    periods: float = 15 * gap
-    center: int = round(previous - periods * step)
-    radius: int = min(17, round(2 + 8 * periods))
+    center: int = round(previous - gap * speed_px_s)
+    radius: int = min(17, round(2 + SEARCH_PX_S * gap))
     if center < 35:
         return None
     hit = locate(strip, center, verify_end=True, radius=radius)
-    if hit is None or not 12 <= (previous - hit) / periods <= 50:
+    if hit is None or not MIN_EXIT_PX_S <= (previous - hit) / gap <= MAX_EXIT_PX_S:
         return None
     # Reject a dim-only match. If two stripe peaks compete, require
     # the previous panel face to match the winner unambiguously
@@ -220,7 +232,7 @@ class Camera:
         self.edge: int | None = None
         self.exit_patch = ExitPatch()
         self.last_ns: int = 0
-        self.step: float = 0
+        self.speed_px_s: float = 0
         self.face: np.ndarray | None = None
         # Project all cell centers through the actual optics into raw pixels
         w, h = CORNERS
@@ -264,9 +276,9 @@ class Camera:
             raise ValueError("Expected a calibrated Station image")
         gap: float = (source_ns - self.last_ns) * 1e-9 if self.last_ns else 0
         self.last_ns = source_ns
-        last_step: float = self.step
+        last_speed: float = self.speed_px_s
         last_edge: int | None = self.edge
-        self.step = 0
+        self.speed_px_s = 0
         cells: np.ndarray = (
             cv2.remap(bgr, self.grid, None, cv2.INTER_LINEAR).max(axis=2).mean(axis=1)
         )
@@ -302,9 +314,9 @@ class Camera:
         if self.edge is not None:
             previous: int = self.edge
             template: np.ndarray | None = (
-                None if clear and last_step == 0 else self.face
+                None if clear and last_speed == 0 else self.face
             )
-            self.edge = follow_exit(registered, previous, gap, last_step, template)
+            self.edge = follow_exit(registered, previous, gap, last_speed, template)
         if self.edge is None and not clear and not constrained:
             half: int = bgr.shape[1] // 2
             self.edge = locate(registered, half, radius=half, verify_end=True)
@@ -323,15 +335,15 @@ class Camera:
                     break
         if self.edge is None and not clear:
             self.exit_patch.remaining = 0
-        if self.edge is not None and last_edge is not None and 0.05 <= gap <= FRAME_GAP:
-            self.step = (last_edge - self.edge) / (15 * gap)
+        if self.edge is not None and last_edge is not None and 0 < gap <= FRAME_GAP:
+            self.speed_px_s = edge_speed(last_edge, self.edge, gap)
         self.face = (
             registered[275:383, self.edge - 30 : self.edge + 24].copy()
             if self.edge is not None
             and self.edge <= 320
             and (
-                self.step > 0
-                or (not clear and last_edge == self.edge and 0.05 <= gap <= FRAME_GAP)
+                self.speed_px_s > 0
+                or (not clear and last_edge == self.edge and 0 < gap <= FRAME_GAP)
             )
             else None
         )

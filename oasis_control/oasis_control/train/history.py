@@ -24,8 +24,8 @@ TRACK_GAP: float = 0.5
 # Wider brackets are useful only for crossing interpolation. Thinning the
 # archived approaches to 800 ms kept edge error under one 50 ms tick
 CROSSING_GAP: float = 0.8
-# Rest must span five nominal exposures, within the registered noise band
-REST: float = 5 / 15
+# Preserve the original one-third second physical rest interval
+REST: float = 1 / 3
 
 
 @dataclass(frozen=True)

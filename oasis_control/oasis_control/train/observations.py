@@ -12,17 +12,40 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
+from typing import Any
 from typing import Generic
 from typing import TypeVar
 
+from oasis_control.measurement.support import Row
 from oasis_control.measurement.uno import RailUncertainty
 
 
 T = TypeVar("T")
 
-# At 15 Hz allow two missing exposures before breaking correspondence
-FRAME_GAP: float = 3 / 15
+# Physical correspondence limit in seconds, independent of frame rate
+FRAME_GAP: float = 0.2
+
+
+def retain(history: deque[Any], policy: Row) -> None:
+    """After append, limit the lookback without losing slow or gapped fixes.
+
+    Direct observations have an integer source ns or a tuple starting
+    with that stamp. Older policies keep their original deque semantics.
+    """
+    if "history_s" not in policy:
+        return
+
+    def source(item: Any) -> int:
+        return item if isinstance(item, int) else int(item[0])
+
+    # Never drop any of the eight previously required history slots.
+    # Keep the first exposure bracketing the requested physical span.
+    span: int = round(policy["history_s"] * 1e9)
+    while len(history) > 8 and source(history[-1]) - source(history[1]) >= span:
+        history.popleft()
+
 
 # Stationary admission only. Never use this as a stream gap, stop
 # deadline, in-motion limit, or post-withdrawal rest allowance.

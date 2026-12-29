@@ -26,6 +26,7 @@ from oasis_control.train import departure
 from oasis_control.train import positioning
 from oasis_control.train import returning
 from oasis_control.train.experiment import LEASE_NS
+from oasis_control.train.observations import retain
 from oasis_control.train.protection import ElectricalWindow
 from oasis_control.train.regulation import CIRCUIT
 from oasis_control.train.regulation import Regulator
@@ -535,6 +536,7 @@ class Operation:
         self.clear = clear
         if row.get("rear_m") is None:
             self.unlocated.append(t)
+            retain(self.unlocated, self.policy)
         if not powered:
             return
         if (
@@ -739,6 +741,7 @@ class Operation:
             if self.acquiring and (not confirmed or t < confirmed):
                 continue
             self.points.append((t, x))
+            retain(self.points, self.policy)
             if not i:
                 continue
             if self.motion is None or x < self.motion[1] - p["advance_mm"]:

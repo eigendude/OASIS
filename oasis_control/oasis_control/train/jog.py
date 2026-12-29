@@ -17,6 +17,7 @@ from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.experiment import Evidence
 from oasis_control.train.feasibility import BAND as BAND
 from oasis_control.train.observations import ADMISSION_NS
+from oasis_control.train.observations import retain
 from oasis_control.train.protection import ElectricalWindow
 from oasis_control.train.vision import live
 
@@ -173,6 +174,7 @@ class Interlock:
                     raise ValueError("Unexpected motion at zero")
                 if not self.issued and t > self.verified:
                     self.points.append((t, x))
+                    retain(self.points, self.policy)
                 continue
             if self.origin is None:
                 raise ValueError("Missing Station origin")
@@ -203,6 +205,7 @@ class Interlock:
                         }
             if self.off and t > self.off:
                 self.points.append((t, x))
+                retain(self.points, self.policy)
 
     def view_limit_ns(self) -> int:
         # Only a stationary local pulse before issue. Observation cadence

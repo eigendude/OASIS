@@ -27,6 +27,7 @@ from typing import Any
 from oasis_control.train import contact
 from oasis_control.train.observations import View
 from oasis_control.train.station_grade import SURVEY
+from oasis_drivers.hardware.station_camera import BINNED_FRAME
 
 
 LEASE: float = 0.25
@@ -49,6 +50,14 @@ def send(pipe: socket.socket, row: dict[str, Any]) -> bool:
 # full-board refit exceeds SideView.registered bounds. Keep this historical
 # pairing until a new calibration has independent endpoint verification.
 PANEL_SURVEY: str = "bb1c92f5d2411e35483aaaef3dfbe7ede386767ee49f06edb1416b1c3c04a326"
+
+
+def paired_frame(frame: str, info: dict[str, Any]) -> bool:
+    """Never let equal coefficients alone authorize another sensor mode."""
+    expected: str | None = info.get("frame_id")
+    if BINNED_FRAME in (frame, expected):
+        return frame == expected
+    return True
 
 
 def registered_value(value: list[Any], survey: str) -> tuple[list[Any], dict[str, Any]]:
@@ -183,6 +192,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         # point calibration comparison if any coefficient changes
         fields: tuple[str, ...] = ("k", "p", "d", "r")
         current: tuple[Any, ...] = (
+            msg.header.frame_id,
             msg.distortion_model,
             msg.width,
             msg.height,
@@ -195,8 +205,10 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
             *(tuple(getattr(msg, k)) for k in fields),
         )
         if current != previous:
-            matched = msg.distortion_model == info["model"] and all(
-                np.allclose(getattr(msg, k), info[k]) for k in fields
+            matched = (
+                paired_frame(msg.header.frame_id, info)
+                and msg.distortion_model == info["model"]
+                and all(np.allclose(getattr(msg, k), info[k]) for k in fields)
             )
             if panel is not None:
                 matched = bool(
@@ -235,7 +247,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         stages: dict[str, int] = {"entry_mono_ns": time.monotonic_ns()}
         callbacks += 1
         stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        if not matched or stamp <= last:
+        if not matched or stamp <= last or not paired_frame(msg.header.frame_id, info):
             emit("shared", stamp, meta, entry, [None, None, None])
             return
         last = stamp

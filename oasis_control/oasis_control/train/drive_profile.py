@@ -2,7 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ordinary Yellow Motor 01 startup, protection and parking settings."""
 
+from math import ceil
+
 from oasis_control.measurement.support import Row
+from oasis_control.train.observations import FRAME_GAP
+from oasis_drivers.hardware.station_camera import MODES
+
+
+REST_S: float = 1 / 3
+# Include both endpoints plus three spare slots for timing variation
+HISTORY_CAPACITY: int = ceil(max(MODES) * (REST_S + FRAME_GAP)) + 4
 
 
 # Both 0.350 A values are retained screening settings for this installation.
@@ -41,8 +50,13 @@ PROFILE: Row = {
         "dispatch_s": 0.04,
         "entry_mm": 80,
         "fit": 5,
-        "frames": 8,
-        "gap_s": 0.2,
+        "frames": HISTORY_CAPACITY,
+        # Keep the original eight samples or at least 450 ms of
+        # history (seven intervals at 15 Hz, fourteen at 30 Hz)
+        "history_s": 0.45,
+        "gap_s": FRAME_GAP,
+        # Retain the reviewed time lead for stopping at both rates.
+        # A faster camera does not establish a shorter stopping margin.
         "half_frame_s": 0.03333333333333333,
         "ignore_s": 5,
         "late_s": 0.05,
@@ -52,7 +66,7 @@ PROFILE: Row = {
         "plane_mm": 40,
         "power_s": 1,
         "rest_frames": 6,
-        "rest_s": 0.3333333333333333,
+        "rest_s": REST_S,
         "settle_s": 1,
         "spread_mm": 2,
         "stall_s": 0.5,

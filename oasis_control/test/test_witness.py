@@ -76,15 +76,15 @@ def test_panel_search_uses_exposure_spacing(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(camera, "locate", measured)
     follow = camera.follow_exit
-    assert follow(strip, 251, 0.13331, 37) == 170
-    for gap, step in (
-        (0.067, 37),
-        (0.2, 37),
+    assert follow(strip, 251, 0.13331, 555) == 170
+    for gap, speed_px_s in (
+        (0.067, 555),
+        (0.2, 555),
         (0.13331, 0),
-        (0.13331, -37),
-        (0.13331, 16),
+        (0.13331, -555),
+        (0.13331, 240),
     ):
-        assert follow(strip, 251, gap, step) is None
+        assert follow(strip, 251, gap, speed_px_s) is None
 
 
 def test_elapsed_time_search_rejects_competing_panels(
@@ -102,15 +102,15 @@ def test_elapsed_time_search_rejects_competing_panels(
         return next((x for x in candidates if abs(previous - x) <= radius), None)
 
     monkeypatch.setattr(camera, "locate", measured)
-    assert camera.follow_exit(strip, 251, 0.108, 38) == 190
+    assert camera.follow_exit(strip, 251, 0.108, 570) == 190
     candidates.append(203)
-    assert camera.follow_exit(strip, 251, 0.108, 38) is None
+    assert camera.follow_exit(strip, 251, 0.108, 570) is None
     candidates[:] = [142]
-    assert camera.follow_exit(strip, 251, 0.19, 38) == 142
+    assert camera.follow_exit(strip, 251, 0.19, 570) == 142
     for gap in (0.201, 0.25, -0.19):
-        assert camera.follow_exit(strip, 251, gap, 38) is None
+        assert camera.follow_exit(strip, 251, gap, 570) is None
     candidates[:] = [258]
-    assert camera.follow_exit(strip, 251, 0.13, 38) is None
+    assert camera.follow_exit(strip, 251, 0.13, 570) is None
 
 
 def test_stationary_gap_requires_new_unique_direct_edge() -> None:
