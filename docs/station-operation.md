@@ -184,8 +184,14 @@ A local preview can perform the same passive wait.
 The owner timestamps conductor publication on return from publish,
 before counting publishers. Preview takes a bounded second intake of
 the same optical queue before screening the start. Neither step
-changes exposure time. Each stationary pulse preview checks the 200 ms
-stripe limit. The 215 ms conductor limit and independent CameraInfo
+changes exposure time. Stationary motion admission accepts an original exposure
+age from zero through 225 ms inclusive. This includes the local preview,
+passive preflight, final reservation check, dispatch validation and
+unpowered local direction rechecks through the decision to issue. Compare
+the integer exposure and assessment stamps on Station. A new frame must
+advance the source clock. A subsequent check of an existing frame uses
+its original stamp. The 200 ms inter-exposure gap, in-motion age and
+withdrawal and terminal rest protections remain independent. The 215 ms conductor limit and independent CameraInfo
 progress and single-publisher checks still apply. Only the fresh plan
 and fresh stop channel after storage and console acceptance can pass
 the final challenge. That challenge runs once within 100 ms. The owner

@@ -43,6 +43,8 @@ from oasis_control.train.experiment import ZERO
 from oasis_control.train.experiment import Evidence
 from oasis_control.train.experiment import check_branch
 from oasis_control.train.failures import Cleanup
+from oasis_control.train.observations import ADMISSION_NS
+from oasis_control.train.observations import admission_age
 from oasis_control.train.operation import Operation
 from oasis_control.train.operation import Point
 from oasis_control.train.operation import check_files
@@ -164,6 +166,8 @@ def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
 def pin_sources(state: Row, audit: Row) -> None:
     """Pin samples to existing writers. Counts and live progress still apply."""
     data: Row = state["source_evidence"]
+    if data.get("stripe_limit_ns", ADMISSION_NS) != ADMISSION_NS:
+        raise RuntimeError("Station admission limit mismatch")
     readers: list[Row] = [data["electrical"][str(i)] for i in range(6)]
     publication: Row = data["publication"]
     if (
@@ -231,7 +235,7 @@ def preflight(
             state["sources_ready"] is not True
             or not live(state, wall)
             or not 0 < sample["period_s"] < DISPATCH
-            or not 0 <= wall - state["view"]["ns"] <= 200_000_000
+            or not admission_age(state["view"].get("ns"), wall)
         ):
             first = {}
             continue
@@ -754,7 +758,7 @@ def check_reserved_drive(
         "pulse_ms" in current["plan"]["request"].get("drive", {})
         and "contact" in current["view"]
     ):
-        if not 0 <= now_ns - current["view"]["ns"] <= 200_000_000:
+        if not admission_age(current["view"].get("ns"), now_ns):
             raise ValueError("Expired Station T0 observation before dispatch")
     if audit is not None:
         audit["final"]["dispatch_eligible_ns"] = now_ns
@@ -1331,11 +1335,8 @@ def main() -> None:
                         )
                 if "pulse_ms" in route["drive"]:
                     feasibility.require(preview_result["feasibility"])
-                    if (
-                        "contact" in checked["view"]
-                        and not 0
-                        <= time.time_ns() - checked["view"]["ns"]
-                        <= 200_000_000
+                    if "contact" in checked["view"] and not admission_age(
+                        checked["view"].get("ns"), time.time_ns()
                     ):
                         raise ValueError(
                             "Stale Station T0 observation at final validation"

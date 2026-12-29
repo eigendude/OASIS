@@ -671,7 +671,7 @@ def test_r01_intake(monkeypatch: pytest.MonkeyPatch, fault: str, renew: bool) ->
     owner.result = {}
     guard.observe([frame(old, x)], old)
     if fault == "age":
-        stamp = wall - 200 * MS - 1
+        stamp = wall - 225 * MS - 1
     if fault == "gap":
         stamp = old + 200 * MS + 1
     view = frame(stamp, x)

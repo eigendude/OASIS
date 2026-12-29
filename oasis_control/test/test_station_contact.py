@@ -71,6 +71,10 @@ def test_checked_profile(
     path: Path = tmp_path / "observer/oasis_control/train/contact.json"
     path.parent.mkdir(parents=True)
     path.write_bytes(Path(contact.__file__).with_name("contact.json").read_bytes())
+    drive.update(
+        admission_ns=225000000,
+        source_evidence={"stripe_limit_ns": 225000000, "image": {"source": NOW}},
+    )
     attend.check_contact(drive, json.loads(json.dumps(screen)))
     with pytest.raises(SystemExit):
         attend.check_contact(drive, dict(screen, rear_mm=0))
@@ -121,7 +125,7 @@ def test_no_substitute(changed: Row) -> None:
 def test_no_replay() -> None:
     state: Row = {"view": physical(NOW, 144.0)}
     drive: Row = trial("forward")
-    assert feasibility.evaluate(state, drive, NOW + 200_000_001)["status"] == "blocked"
+    assert feasibility.evaluate(state, drive, NOW + 225_000_001)["status"] == "blocked"
     assert (
         feasibility.evaluate(state, dict(drive, trial=False), NOW)["status"]
         == "uncommissioned"
@@ -243,3 +247,78 @@ def test_panel_rivals() -> None:
     image[240:370, 125:230, 0] = 240
     remaining: list[Row] = Panel.peaks(image)
     assert remaining and all(abs(edge["u"] - 501) <= 1 for edge in remaining)
+
+
+@pytest.mark.parametrize(
+    "age",
+    [
+        199000000,
+        200000000,
+        200775000,
+        201463000,
+        224000000,
+        225000000,
+        225000001,
+        226000000,
+    ],
+)
+def test_admission_only(age: int) -> None:
+    from oasis_control.train.drive_profile import PROFILE
+    from oasis_control.train.observations import ADMISSION_NS
+    from oasis_control.train.observations import admission_age
+    from oasis_control.train.vision import Progress
+
+    source = NOW - age
+    view = physical(source, 144)
+    state: Row = {"view": view, "observer": True, "camera_progress_ns": source}
+    drive = trial("forward")
+    allowed = age <= 225000000
+    assert admission_age(source, NOW) is allowed
+    screen = feasibility.evaluate(state, drive, NOW)
+    assert (screen["status"] == "conditional") is allowed
+    if allowed:
+        p: Row = {
+            "admission_ns": ADMISSION_NS,
+            "source_evidence": {
+                "stripe_limit_ns": ADMISSION_NS,
+                "image": {"source": source},
+            },
+        }
+        assert attend.admission_clock(p, screen)
+        assert not attend.admission_clock(p, dict(screen, assessed_ns=NOW + 1))
+        assert not attend.admission_clock(dict(p, admission_ns=200000000), screen)
+    guard = jog.Interlock(drive, PROFILE["policy"], source - 1)
+    guard.begin_view(state, NOW if allowed else source + 1)
+    guard.observe([view], NOW)
+    for stage in ("admission", "issued", "off"):
+        if stage == "issued":
+            guard.issued = NOW - 1
+        if stage == "off":
+            guard.off = NOW
+        valid = allowed if stage == "admission" else age <= 200000000
+        if valid:
+            guard.check_view(state, NOW)
+        else:
+            with pytest.raises(ValueError):
+                guard.check_view(state, NOW)
+    stream = Progress()
+    assert stream.observe(source, NOW)
+    assert not stream.observe(source, NOW + 1)
+    assert not stream.observe(source - 1, NOW + 2)
+
+
+@pytest.mark.parametrize("source", [None, "100", 0, False, -1, NOW + 1])
+def test_invalid_admission_clock(source: object) -> None:
+    from oasis_control.train.observations import admission_age
+
+    assert not admission_age(source, NOW)
+    assert not admission_age(NOW, 0)
+    view = physical(NOW, 144)
+    if source is None:
+        view.pop("ns")
+    else:
+        view["ns"] = source
+    assert (
+        feasibility.evaluate({"view": view}, trial("forward"), NOW)["status"]
+        == "blocked"
+    )

@@ -331,6 +331,24 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
     return " · ".join(parts)
 
 
+def admission_clock(preview: dict[str, Any], screen: dict[str, Any]) -> bool:
+    # Standalone console. Verify Station clocks, never Mac minus Station.
+    audit = preview.get("source_evidence") or {}
+    source = screen.get("exposure_ns")
+    checked = screen.get("assessed_ns")
+    return bool(
+        preview.get("admission_ns")
+        == screen.get("admission_ns")
+        == audit.get("stripe_limit_ns")
+        == 225_000_000
+        and type(source) is int
+        and type(checked) is int
+        and (audit.get("image") or {}).get("source") == source
+        and 0 < source <= checked <= source + 225_000_000
+        and screen.get("observation_age_ms") == (checked - source) / 1e6
+    )
+
+
 def check_contact(preview: dict[str, Any], screen: dict[str, Any]) -> None:
     """Bind a T0 trial to the Mac copy of the same surveyed mapping."""
     path: Path = (
@@ -348,7 +366,8 @@ def check_contact(preview: dict[str, Any], screen: dict[str, Any]) -> None:
     sample: dict[str, Any] = screen.get("contact") or {}
     s: float | None = sample.get("s_m")
     if not (
-        key
+        admission_clock(preview, screen)
+        and key
         == preview.get("contact_registration")
         == screen.get("registration")
         == sample.get("registration")

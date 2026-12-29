@@ -14,7 +14,9 @@ from oasis_control.train import departure
 from oasis_control.train import station_grade
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
+from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.observations import NOISE_MM
+from oasis_control.train.observations import admission_age
 from oasis_control.train.track import JOINTS
 from oasis_control.train.track import LENGTH
 
@@ -354,10 +356,19 @@ def evaluate(state: Row, drive: Row, now: int) -> Row:
         "powered_mm": None,
         "stopping_mm": None,
     }
+    if drive.get("admission_ns", ADMISSION_NS) != ADMISSION_NS:
+        return dict(result, limiting="Changed Station admission limit")
     if "contact" in view:
+        if type(view.get("ns")) is int:
+            result.update(
+                exposure_ns=view["ns"],
+                assessed_ns=now,
+                admission_ns=ADMISSION_NS,
+                observation_age_ms=(now - view["ns"]) / 1e6,
+            )
         try:
             s: float = contact.position(view)
-            if not 0 < view["ns"] <= now <= view["ns"] + 200_000_000:
+            if not admission_age(view.get("ns"), now):
                 raise ValueError("Stale Station T0 observation")
             if drive.get("contact_registration", contact.DIGEST) != contact.DIGEST:
                 raise ValueError("Changed Station contact registration")
@@ -372,6 +383,8 @@ def evaluate(state: Row, drive: Row, now: int) -> Row:
             result = move.bridge(s, drive.get("pwm"), drive.get("pulse_ms"), spread)
             result.update(
                 exposure_ns=view["ns"],
+                assessed_ns=now,
+                admission_ns=ADMISSION_NS,
                 observation_age_ms=(now - view["ns"]) / 1e6,
                 contact=view["contact"],
                 requested_pwm=drive.get("pwm"),
@@ -395,7 +408,7 @@ def evaluate(state: Row, drive: Row, now: int) -> Row:
             view.get("kind") != "station"
             or view.get("pipeline_valid") is not True
             or view.get("clear") is not False
-            or not 0 < view.get("ns", 0) <= now <= view["ns"] + 200_000_000
+            or not admission_age(view.get("ns"), now)
         ):
             result.update(status="blocked", limiting="Invalid or stale Station stripe")
         result.update(
@@ -408,7 +421,11 @@ def evaluate(state: Row, drive: Row, now: int) -> Row:
                 else None
             ),
             exposure_ns=view.get("ns"),
-            observation_age_ms=(now - view["ns"]) / 1e6 if view.get("ns") else None,
+            assessed_ns=now,
+            admission_ns=ADMISSION_NS,
+            observation_age_ms=(
+                (now - view["ns"]) / 1e6 if type(view.get("ns")) is int else None
+            ),
         )
     else:
         try:

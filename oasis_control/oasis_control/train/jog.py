@@ -16,6 +16,7 @@ from oasis_control.train import feasibility
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.experiment import Evidence
 from oasis_control.train.feasibility import BAND as BAND
+from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.protection import ElectricalWindow
 from oasis_control.train.vision import live
 
@@ -203,12 +204,16 @@ class Interlock:
             if self.off and t > self.off:
                 self.points.append((t, x))
 
+    def view_limit_ns(self) -> int:
+        # Only a stationary local pulse before issue. Observation cadence
+        # and the independent terminal proof retain their original limits.
+        if self.pulse and not self.issued and not self.off:
+            return ADMISSION_NS
+        return round(self.policy["gap_s"] * NS)
+
     def begin_view(self, state: Row, now: int) -> None:
         """Validate the current stream and fix the observation mode before intake."""
-        if (
-            not live(state, now)
-            or now - state["view"]["ns"] > self.policy["gap_s"] * NS
-        ):
+        if not live(state, now) or now - state["view"]["ns"] > self.view_limit_ns():
             raise ValueError("Stale Station observation")
         if self.distributed is None:
             self.bridge = bool(self.pulse and "contact" in state["view"])
@@ -221,7 +226,10 @@ class Interlock:
 
     def check_view(self, state: Row, now: int) -> None:
         self.begin_view(state, now)
-        if self.last and now - self.last > self.policy["gap_s"] * NS:
+        if self.last and (
+            now - self.last > self.view_limit_ns()
+            or (self.pulse and not self.issued and state["view"]["ns"] != self.last)
+        ):
             raise ValueError("Expired direct position")
 
     def stationary(self, state: Row, now: int) -> bool:

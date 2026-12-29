@@ -23,6 +23,20 @@ T = TypeVar("T")
 
 # At 15 Hz allow two missing exposures before breaking correspondence
 FRAME_GAP: float = 3 / 15
+
+# Stationary admission only. Never use this as a stream gap, stop
+# deadline, in-motion limit, or post-withdrawal rest allowance.
+ADMISSION_NS: int = 225_000_000
+
+
+def admission_age(source: object, now: int) -> bool:
+    return (
+        type(source) is int
+        and type(now) is int
+        and 0 < source <= now <= source + ADMISSION_NS
+    )
+
+
 NOISE_MM: float = 2.0
 
 

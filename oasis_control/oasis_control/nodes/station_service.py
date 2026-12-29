@@ -34,6 +34,7 @@ from oasis_control.train import cruise
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.failures import Cleanup
 from oasis_control.train.fused import Fusion
+from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.production import configuration
 from oasis_control.train.timing import OwnerTiming
@@ -378,7 +379,7 @@ class StationService:
             progress_limit_ns=STALL_NS,
             catch_up_limit_ns=round(FRAME_GAP * 1e9),
             lease_limit_ns=LEASE_NS,
-            stripe_limit_ns=200_000_000,
+            stripe_limit_ns=ADMISSION_NS,
             electrical={},
             required_publishers=1,
             adc_age_s=state["adc_age"],

@@ -55,6 +55,12 @@ def inspect(root: Path) -> Row:
         # screens without allowing a return or interpreting a single frame
         # as rest. Reuse the resident commissioning point without a trial.
         if "contact" in view:
+            # A passive location display is outside motion admission.
+            if (
+                type(view.get("ns")) is not int
+                or not 0 <= now - view["ns"] <= 200_000_000
+            ):
+                raise ValueError("Stale Station T0 observation")
             screens: list[Row] = [
                 feasibility.evaluate(
                     s, {"direction": d, "pwm": 59, "pulse_ms": 150}, now

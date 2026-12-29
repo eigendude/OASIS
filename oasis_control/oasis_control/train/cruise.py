@@ -25,6 +25,7 @@ from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import MAX_DRIVE_SECONDS
+from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.operation import check_files
 
 
@@ -368,6 +369,7 @@ def local_route(root: Path, key: str) -> Row:
             "band_mm": list(jog.BAND),
             "contact_registration": contact.DIGEST,
             "contact_span_m": list(contact.SPAN),
+            "admission_ns": ADMISSION_NS,
             "expected_rail_v": jog.CALIBRATED.get((direction, count, pulse)),
             "continuous_s": None,
             "limits": digest(q),

@@ -160,7 +160,7 @@ def test_one_frame(installation: Path, failure: str) -> None:
         f.cancel("operator")
     if failure == "stale":
         f.pending.source = time.time_ns() - 300000000
-        view = physical(time.time_ns() - 210000000, 143.5)
+        view = physical(time.time_ns() - 226000000, 143.5)
     s.view = view
     s.camera_timing = {"done": time.time_ns()}
     for _ in range(2):
