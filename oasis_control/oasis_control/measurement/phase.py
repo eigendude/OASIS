@@ -28,13 +28,31 @@ class Interval:
         if type(self.lo) is not int or type(self.hi) is not int or self.hi < self.lo:
             raise ValueError("invalid integer interval")
 
-    def relative(self, origin: Interval) -> Interval:
+    def relative(self, origin: Interval, relative_error_ns: int = 0) -> Interval:
         """Bound a difference, retaining any unshared timing uncertainty.
 
         Cancel a known shared clock offset before forming the two intervals.
-        This enclosure makes no distributional assumption.
+        Add any remaining differential clock bound once. An unbounded
+        residual cannot be represented by this interval.
         """
-        return Interval(self.lo - origin.hi, self.hi - origin.lo)
+        if type(relative_error_ns) is not int or relative_error_ns < 0:
+            raise ValueError("expected a nonnegative clock allowance")
+        return Interval(
+            self.lo - origin.hi - relative_error_ns,
+            self.hi - origin.lo + relative_error_ns,
+        )
+
+    def arcs(self, period_ns: int) -> tuple[Interval, ...]:
+        """Split support crossing phase zero without losing negative samples."""
+        if type(period_ns) is not int or period_ns < 1:
+            raise ValueError("expected a positive integer period")
+        if self.hi - self.lo >= period_ns - 1:
+            return (Interval(0, period_ns - 1),)
+        a: int = self.lo % period_ns
+        b: int = self.hi % period_ns
+        if a <= b:
+            return (Interval(a, b),)
+        return (Interval(0, b), Interval(a, period_ns - 1))
 
 
 @dataclass(frozen=True)
@@ -88,3 +106,16 @@ def coverage(intervals: Sequence[Interval], period_ns: int, bins: int) -> PhaseC
         tuple(definite),
         gap,
     )
+
+
+def upper_gap_ns(intervals: Sequence[Interval], period_ns: int) -> int:
+    """Bound the largest gap under any selection from the intervals.
+
+    If an arc is empty, shrinking both edges by the largest interval
+    radius leaves an arc containing no midpoint. This argument also
+    covers changes in the order of triggers and wrapping at zero.
+    Exposure integration and response variability still limit resolution.
+    """
+    nominal: int = coverage(intervals, period_ns, 1).largest_gap_ns
+    radius: int = max(((v.hi - v.lo + 1) // 2 for v in intervals), default=0)
+    return min(period_ns, nominal + 2 * radius)
