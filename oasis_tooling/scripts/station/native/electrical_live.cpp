@@ -81,7 +81,8 @@ struct Worker
     for (size_t k = 0; k < readers.size(); ++k)
     {
       readers[k] = node->create_generic_subscription(
-          std::string("/oasis/") + topics[k].name, topics[k].type, rclcpp::QoS(64).best_effort(),
+          std::string("/oasis/") + topics[k].name, topics[k].type,
+          rclcpp::QoS(e::reader_depth).best_effort(),
           [](std::shared_ptr<const rclcpp::SerializedMessage>) {});
       wait.add_subscription(readers[k]);
     }

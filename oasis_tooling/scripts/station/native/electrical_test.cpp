@@ -96,10 +96,23 @@ int main()
   x->offer(s);
   assert(!x->inspect(1065 * ms - 1));
   assert(x->inspect(1065 * ms) & Lag);
-  for (int i = 0; i < 129; ++i)
+  // A full discovery burst may not be treated as a usable snapshot
+  // until every earlier sample has been checked and consumed.
+  for (std::size_t i = 1; i <= Channels * reader_depth; ++i)
+  {
+    s.version = i;
+    x->offer(s);
+  }
+  assert(x->inspect(1000 * ms) == Lag);
+  assert(x->current.version == 32);
+  for (std::size_t i = 32; i < Channels * reader_depth; i += 32)
+    x->inspect(1000 * ms);
+  assert(!x->inspect(1000 * ms));
+  assert(x->current.version == Channels * reader_depth);
+  for (std::size_t i = 0; i <= Intake::capacity; ++i)
     x->offer(s);
   assert(x->inspect(1000 * ms) & Overflow);
-  for (int i = 0; i < 5; ++i)
+  for (std::size_t i = 0; i < Intake::capacity; i += 32)
     x->inspect(1000 * ms);
   assert(x->inspect(1000 * ms) & Overflow);
   Pipe<Snapshot, 8> pipe;

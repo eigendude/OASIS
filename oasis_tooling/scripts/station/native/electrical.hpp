@@ -22,6 +22,7 @@ enum Channel : uint32_t
   Uncertainty,
   Channels
 };
+constexpr std::size_t reader_depth = 64;
 enum Issue : uint32_t
 {
   Invalid = 1,
@@ -147,7 +148,11 @@ public:
 };
 struct Intake
 {
-  Pipe<Snapshot, 128> queue;
+  // Discovery can release a full history from each DDS reader in one
+  // burst. Reserve that prefix plus the normal queue. The per-call work
+  // limit and rejection of undrained, late or faulted inputs still apply.
+  static constexpr std::size_t capacity = Channels * reader_depth + 128;
+  Pipe<Snapshot, capacity> queue;
   std::atomic<uint32_t> fault{0};
   Snapshot current{};
   Pipe<std::array<int64_t, 11>, 4096> queries;
