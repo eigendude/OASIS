@@ -68,6 +68,11 @@ verify() {
       if [[ -n ${4:-} ]]; then
         # procfs shows the resolved target of the current install symlink
         local library="$ws/$4"
+        if [[ $process == camera && -f $release/install/lib/libcamera_component.so ]]; then
+          # Confirm the exact release-local component was loaded. A base
+          # workspace fallback would silently omit the encoder fix.
+          library="$release/install/lib/libcamera_component.so"
+        fi
         if [[ $process == meter && -f $release/meter.bash ]]; then
           library="$release/install/lib/${4##*/}"
           sudo -n cat "/proc/$pid/maps" | grep -F " $release/install/lib/libpower_meter_core.so" | sed -n 1p

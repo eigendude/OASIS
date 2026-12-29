@@ -9,8 +9,8 @@ BINNED_FRAME: str = "station_imx219_1640x1232_optical_frame"
 MODES: dict[int, str] = {15: FULL, 20: FULL, 30: BINNED}
 DEFAULT_FPS: int = 15
 
-# Preserve the original nominal encoder budget per independent frame
-BITS_PER_FRAME: int = 400_000
+# Keep the 15 Hz budget and bound all-intra decoding and network traffic.
+VIDEO_BITRATE: dict[int, int] = {15: 6_000_000, 20: 8_000_000, 30: 8_000_000}
 
 
 def fixed_fps(limits: list[int], mode: str) -> int:

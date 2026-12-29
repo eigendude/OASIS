@@ -174,7 +174,7 @@ def test_station_camera_launch(fps: int, monkeypatch: pytest.MonkeyPatch) -> Non
     assert params["sensor_mode"] == ("1640:1232" if fps == 30 else "3280:2464")
     assert params["FrameDurationLimits"] == [round(1_000_000 / fps)] * 2
     assert params["video_fps"] == fps
-    assert params["video_bitrate"] == fps * 400_000
+    assert params["video_bitrate"] == (6_000_000 if fps == 15 else 8_000_000)
     assert params["v4l2_h264_gop_size"] == 1
     assert params["h264_backend"] == "v4l2" and params["planar_video"]
     assert (params["width"], params["height"], params["format"]) == (640, 480, "YUV420")

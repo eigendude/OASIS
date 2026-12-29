@@ -627,15 +627,14 @@ class DriverDescriptions:
             camera_parameters.update(libcamera_params)
 
         if zone_id == "station":
-            # Match the physical cadence to the V4L2 time base. Preserve
-            # the existing 6 Mbit/s at 15 Hz budget per intra picture.
+            # Match the physical cadence to the V4L2 time base.
             limits: list[int] = camera_parameters.get("FrameDurationLimits", [])
             fps: int = optics.fixed_fps(limits, sensor_mode)
             camera_parameters.update(
                 h264_backend="v4l2",
                 v4l2_h264_gop_size=1,
                 video_fps=fps,
-                video_bitrate=optics.BITS_PER_FRAME * fps,
+                video_bitrate=optics.VIDEO_BITRATE[fps],
             )
             if sensor_mode == optics.BINNED:
                 # camera_ros includes the negotiated sensor and raw format
