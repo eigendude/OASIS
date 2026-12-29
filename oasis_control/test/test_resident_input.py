@@ -45,6 +45,7 @@ from oasis_msgs.msg import PeripheralScan
         "stalled_camera_B",
         "wall_back",
         "ordinary_handoff",
+        "successive_leases",
         "foreground",
         "boost_takeover",
         "simultaneous",
@@ -138,6 +139,34 @@ def test_resident_supervision(
     pad.acquire()
     pad.dispatch(0.1, time.monotonic() + 0.08)
     assert pad.leased and motor.pwm
+    if fault == "successive_leases":
+        # Only the input layer is under test. The campaign independently
+        # checks authority, verified zero, rest and evidence closure.
+        generation: int = pad.interlock_generation
+        pad.release()
+        assert pad.interlock_generation == generation + 1
+        assert not pad.leased and not pad.channel and not motor.pwm
+        assert not path.exists() and not pad.estop and not pad.supervisor
+        with pytest.raises(RuntimeError):
+            pad.bind_stop(18)
+        scan()
+        report()
+        assert not pad.supervisor
+        for _ in range(8):
+            report()
+        assert pad.supervisor == device.address
+        assert not pad.leased and not pad.estop and not path.exists()
+        pad.bind_stop(18)
+        pad.acquire()
+        pad.dispatch(0.1, time.monotonic() + 0.08)
+        assert pad.leased and motor.pwm
+        report("b")
+        for _ in range(9):
+            report()
+        assert pad.estop and path.exists() and not pad.leased and not motor.pwm
+        with pytest.raises(RuntimeError):
+            pad.bind_stop(19)
+        return
     if fault == "inactive":
         for i in range(420):
             if i % 20 == 0:
