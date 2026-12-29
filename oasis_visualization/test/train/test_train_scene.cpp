@@ -249,6 +249,75 @@ TEST(TrainScene, StationCombinesPartialBoardWithOptionalRailsAndExpiresPredictio
   }
 }
 
+TEST(TrainScene, StationRevalidatesTheRefinedMountAfterFrameGaps)
+{
+  using namespace OASIS::LOCALIZATION;
+  const Scene scene(SurveyPath());
+  const Lens lens{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  const auto seed = MovedStation();
+  const cv::Affine3d pose(seed.rvec(), seed.translation());
+  const auto board = scene.StationBoard(scene.board);
+  auto observe = [&](double shift)
+  {
+    const auto optical = cv::Affine3d(cv::Vec3d(), cv::Vec3d(shift, 0, 0)) * pose;
+    StationFit fit{{optical.inv(), Cov::eye() * .0001}, {}, false};
+    for (int y = 0; y < 5; ++y)
+      for (int x = 0; x < 8; ++x)
+      {
+        const auto p = board * cv::Vec3d(.025 * (x - 3.5), .025 * (2.5 - y), 0);
+        fit.support.xyz.emplace_back(p);
+        fit.support.uv.emplace_back(lens.Project(optical * p));
+      }
+    return fit;
+  };
+  const auto partial = observe(0.);
+  cv::Mat blank = cv::Mat::zeros(480, 640, CV_8UC3);
+  auto rails = blank.clone();
+  for (double side : {-.020, .020})
+    PaintRail(rails, scene, pose, lens, side, .002, -5);
+
+  StationCalibration mount(scene);
+  int64_t ms = 0;
+  auto frame = [&](int dt, const cv::Mat& image, const std::optional<StationFit>& fit)
+  {
+    ms += dt;
+    return mount.Update(ms * 1000000, image, fit);
+  };
+  ASSERT_TRUE(frame(33, rails, partial));
+  ASSERT_TRUE(frame(33, rails, partial));
+  const auto fixed = frame(33, rails, partial);
+  ASSERT_TRUE(fixed);
+  ASSERT_EQ(mount.Quality(), 2);
+  ASSERT_NE(fixed->pose.matrix, partial.camera.pose.matrix);
+  const auto refined = mount.Refined();
+  // A late packet used to draw the provisional angle for two frames
+  for (int dt : {300, 33, 33, 367, 33, 33, 233})
+  {
+    const auto registered = frame(dt, rails, partial);
+    ASSERT_TRUE(registered);
+    EXPECT_EQ(registered->pose.matrix, fixed->pose.matrix);
+    EXPECT_EQ(mount.Refined(), refined);
+    EXPECT_EQ(mount.Observed(), ms * 1000000);
+  }
+
+  // Confirm the prediction expires even when the old rails agree
+  auto ridge = blank.clone();
+  PaintRail(ridge, scene, fixed->pose.inv(), lens, .020, 0, 0);
+  ASSERT_TRUE(frame(135, ridge, {}));
+  EXPECT_FALSE(frame(1, ridge, {}));
+  EXPECT_FALSE(frame(300, ridge, {}));
+  const auto resumed = frame(33, blank, partial);
+  ASSERT_TRUE(resumed);
+  EXPECT_EQ(resumed->pose.matrix, fixed->pose.matrix);
+
+  // A displacement while frames are missing still invalidates the mount
+  const auto moved = observe(.015);
+  const auto fresh = frame(300, blank, moved);
+  ASSERT_TRUE(fresh);
+  EXPECT_EQ(fresh->pose.matrix, moved.camera.pose.matrix);
+  EXPECT_EQ(mount.Refined(), 0);
+}
+
 TEST(TrainScene, OffscreenVerticesDoNotTiltTheVisibleStationStripe)
 {
   Overlay station(Overlay::View::Station);

@@ -81,6 +81,8 @@ class StationMount
 public:
   // Start a new instance on a map revision
   Estimate Update(const StationFit& fit, const cv::Matx33d& k, const cv::Mat& distortion);
+  // A gap breaks a run of small shifts without moving the reference
+  void Interrupt() { m_steps = 0; }
 
 private:
   std::optional<Estimate> m_reference;

@@ -128,20 +128,20 @@ std::optional<Estimate> StationCalibration::Update(int64_t ns,
     return {};
   m_last = ns;
   m_visible = {};
-  if (ns - m_observed > horizon)
+  if (m_observed && ns - m_observed > horizon)
   {
-    m_mount = {};
-    m_observed = m_refined = 0;
-    m_anchor.reset();
-    m_aligned.reset();
+    // Expire predictions and unfinished fits. A camera stream gap says
+    // nothing about the mounting angle. Keep the calibration as a
+    // candidate for the next independent corner and movement checks.
+    m_observed = 0;
+    m_mount.Interrupt();
     m_window.clear();
     m_lines = {};
-    m_quality = -1;
   }
   if (!fit)
   {
     m_window.clear();
-    if (!m_aligned)
+    if (!m_observed)
       return {};
     // A missing print cannot renew the last independent solution. Only
     // bridge compatible visible rails. A blank view retains the seed

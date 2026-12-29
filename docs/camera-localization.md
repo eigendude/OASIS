@@ -266,8 +266,14 @@ the car between adjacent search cells. Compare at least 12 common
 intersections to the same reference. Replace the mount after three
 consistent observations of at least 0.5 px motion with a majority of
 displacements within 0.5 px of their mean. A complete detection replaces
-a partial reference. Changing the map or losing independent support for
-more than 135 ms clears the mount.
+a partial reference. Changing the map clears the mount.
+
+After more than 135 ms without independent support, stop predicting
+and discard unfinished fits and pending motion checks. Keep the last
+calibration as a candidate. On the next measured board, test the
+reference and the refined projection against the fresh corners before
+using them. This avoids briefly drawing the board-only angle after a
+stream gap. A displaced board still triggers reacquisition.
 
 Measure bright ridges with dark shoulders within 14 px of the projected
 J0 to J4 running surfaces on the unpainted image. The near and far lines
