@@ -188,3 +188,38 @@ def test_worker_rest(
         ) == pytest.approx(196.0)
         assert len(proof["rest_exposures"]) >= policy["rest_frames"]
         assert all(a["ns"] > proof["zero_ns"] for a in proof["rest_exposures"])
+
+
+def test_return_screen_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from oasis_control.cli import return_station
+    from oasis_control.cli import train
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Passive observation attempted to prepare or bind")
+
+    view: Row = physical(NOW, 176)
+    monkeypatch.setattr(train, "survey", lambda root: {"view": view})
+    monkeypatch.setattr(train, "prepare", forbidden)
+    monkeypatch.setattr(return_station, "send", forbidden)
+    monkeypatch.setattr(return_station.time, "time_ns", lambda: NOW)
+    result: Row = return_station.inspect(tmp_path)
+    assert not result["ready"] and result["selected"] is None
+    assert result["contact_error_m"] == pytest.approx(0)
+    assert result["target_m"] is None and "parked_mm" not in result
+    forward, reverse = result["bridge_screens"]
+    assert forward["conditional_mm"][1] < 176 < reverse["conditional_mm"][0]
+    assert forward["margin_mm"] < 0 and reverse["margin_mm"] < 0
+    assert forward["contact"] == view["contact"]
+    attend.station_summary(result)
+    output: str = capsys.readouterr().out
+    assert "T0 rear 176.00 mm" in output and "no movement" in output
+    assert "forward" in output and "reverse" in output
+    for t, x in ((NOW, None), (NOW - 200_000_001, 176), (NOW + 1, 160)):
+        view = physical(t, x)
+        result = return_station.inspect(tmp_path)
+        assert not result["ready"] and "reference_m" not in result
+        attend.station_summary(result)
