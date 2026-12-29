@@ -19,11 +19,12 @@ from oasis_control.train import production
 from oasis_control.train import regulation
 from oasis_control.train.docking import Outcome
 from oasis_control.train.docking import Registration
-from oasis_control.train.docking import error_rms
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.reachability import Interval
 from oasis_control.train.station_grade import grade
+from oasis_control.train.terminal import Comparison
+from oasis_control.train.terminal import compare
 from oasis_control.train.track import JOINTS
 from oasis_control.train.track import PIECES
 
@@ -410,16 +411,24 @@ def candidate(
         reasons.append("Gap in reviewed pickup support")
     errors: tuple[float, ...] = tuple(o.residual_m for o in e.outcomes)
     bound: float = uncertainty + dock.shared
-    risk: float = error_rms(errors) + bound
+    # Travel coordinates. Holding leaves a negative distance to the goal.
+    # Each residual already includes this policy's complete terminal error.
+    benefit: Comparison = compare((-distance,) * len(errors), errors, bound)
+    risk: float = benefit.rms_m + bound
     result.update(
         endpoint_m=[end + move.sign * err for err in errors],
-        terminal_rms_m=error_rms(errors),
+        terminal_rms_m=benefit.rms_m,
+        scenario_p95_abs_m=benefit.tail_m,
+        minimum_mean_square_gain_m2=benefit.gain_m2,
+        correction_deadband_m=max(
+            dock.tolerance + bound, risk + bound, e.minimum_m + uncertainty
+        ),
         hold_lower_m=max(0.0, distance - bound),
         move_upper_rms_m=risk,
     )
     if max(map(abs, errors)) + bound > dock.tolerance:
         reasons.append("Unsupported terminal dispersion")
-    if correction and risk >= distance - bound:
+    if correction and (risk >= distance - bound or benefit.gain_m2 <= 0):
         reasons.append("No resolved correction benefit")
     if local and distance <= dock.tolerance + bound:
         reasons.append("Inside or straddling docking interval")
@@ -546,10 +555,16 @@ def predict(
     # an extra delay to add to a confirmed actuator edge.
     stops: tuple[float, ...] = tuple(o.stopping(speed, age) for o in e.outcomes)
     nominal: float = sum(stops) / len(stops)
-    cut_loss: float = error_rms(tuple(remaining - z for z in stops))
-    wait_loss: float = error_rms(
-        tuple(remaining - z - speed * e.observation_s for z in stops)
+    cut_errors: tuple[float, ...] = tuple(z - remaining for z in stops)
+    wait_errors: tuple[float, ...] = tuple(
+        x + speed * e.observation_s for x in cut_errors
     )
+    decision: Comparison = compare(wait_errors, cut_errors, radius + dock.shared)
+    cut_loss: float = decision.rms_m
+    # Delay only when its benefit survives one common absolute error.
+    # Lost support and the existing physical limits still take precedence.
+    wait: Comparison = compare(cut_errors, wait_errors, radius + dock.shared)
+    wait_loss: float = wait.rms_m
     margin: float = remaining + dock.tolerance - limit
     # The next opportunity can be later and faster, including during
     # deceleration. A nominal loss preference cannot override this screen.
@@ -573,10 +588,13 @@ def predict(
         "predicted_error_m": e.sign * (remaining - nominal) / dock.scale,
         "rear_error_m": e.sign * (nominal - remaining),
         "cut_rms_m": cut_loss,
+        "cut_scenario_p95_abs_m": decision.tail_m,
+        "cut_minimum_mean_square_gain_m2": decision.gain_m2,
         "wait_rms_m": wait_loss,
+        "wait_minimum_mean_square_gain_m2": wait.gain_m2,
         "age_s": age,
         "slow": remaining <= e.approach(upper) + radius + upper * age,
         "cut": next_margin <= 0
-        or (speed > 0 and cut_loss <= wait_loss)
+        or (speed > 0 and wait.gain_m2 <= 0)
         or remaining <= nominal + speed * POLICY["half_frame_s"],
     }
