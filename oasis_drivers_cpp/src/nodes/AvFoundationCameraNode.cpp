@@ -8,6 +8,8 @@
 
 #include "nodes/AvFoundationCameraNode.hpp"
 
+#include "camera/ros/DeskPublisher.hpp"
+
 namespace OASIS::ROS
 {
 using namespace std::chrono_literals;
@@ -56,6 +58,24 @@ AvFoundationCameraNode::AvFoundationCameraNode(image_transport::PubLoaderPtr loa
         m_state = state;
         RCLCPP_INFO(get_logger(), "%s", state.c_str());
       });
+  const auto survey = declare_parameter("desk_survey", "", startup);
+  if (!survey.empty())
+  {
+    try
+    {
+      if (std::string(get_namespace()) != "/oasis/desk" || config.width != 1920 ||
+          config.height != 1080 || !config.uid.empty())
+        throw std::invalid_argument("Expected the built-in HD Desk camera");
+      m_desk = std::make_unique<DeskPublisher>(*this, survey, m_capture->stats);
+      m_publisher->SetTap([this](auto frame, const auto& info)
+                          { m_desk->Offer(std::move(frame), info); });
+      RCLCPP_INFO(get_logger(), "Native Desk optical shadow enabled with %s", survey.c_str());
+    }
+    catch (const std::exception& e)
+    {
+      RCLCPP_ERROR(get_logger(), "Native Desk optical shadow disabled: %s", e.what());
+    }
+  }
   declare_parameter("trace_frames", false);
   m_poll = create_wall_timer(100ms,
                              [this]
@@ -124,6 +144,7 @@ AvFoundationCameraNode::~AvFoundationCameraNode()
 {
   m_capture->Stop();
   m_worker.join();
+  m_desk.reset();
   m_capture.reset();
 }
 } // namespace OASIS::ROS

@@ -15,6 +15,10 @@
 namespace OASIS::Camera
 {
 // Internal Apple boundary. The returned frame retains the supplied sample
-std::shared_ptr<const Frame> RetainFrame(
-    CMSampleBufferRef sample, int64_t stamp, int width, int height, OSType format);
+std::shared_ptr<const Frame> RetainFrame(CMSampleBufferRef sample,
+                                         int64_t stamp,
+                                         int width,
+                                         int height,
+                                         OSType format,
+                                         FrameClock clock = {});
 } // namespace OASIS::Camera

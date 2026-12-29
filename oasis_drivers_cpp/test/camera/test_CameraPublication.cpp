@@ -113,6 +113,26 @@ protected:
 };
 } // namespace
 
+TEST_F(CameraPublication, PreEncodeTapNeedsNoVideoReaderAndSharesExposure)
+{
+  int calls = 0;
+  publisher->SetTap(
+      [&](auto sample, const Info& info)
+      {
+        EXPECT_EQ(sample, frame);
+        EXPECT_EQ(frame->stamp, rclcpp::Time(info.header.stamp).nanoseconds());
+        EXPECT_EQ(frame->reads, 0u);
+        ++calls;
+        throw std::runtime_error("simulated failure of optional worker");
+      });
+  EXPECT_NO_THROW(publisher->Publish(frame));
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(frame->reads, 0u);
+  publisher->SetTap({});
+  publisher->Publish(frame);
+  EXPECT_EQ(calls, 1);
+}
+
 TEST_F(CameraPublication, RawAndCompressedTransportRoundTripsAreLazy)
 {
   publisher->Publish(frame);

@@ -15,6 +15,7 @@
 
 namespace OASIS::ROS
 {
+class DeskPublisher;
 class AvFoundationCameraNode final : public rclcpp::Node
 {
 public:
@@ -30,6 +31,7 @@ private:
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr m_parameters;
   rclcpp::TimerBase::SharedPtr m_poll;
   rclcpp::TimerBase::SharedPtr m_status;
+  std::unique_ptr<DeskPublisher> m_desk;
   std::thread m_worker;
   std::string m_state;
 };

@@ -1,5 +1,8 @@
 # MacBook camera
 
+See [native Desk optical measurements](desk-optical.md) for the optional
+pre-encode shadow producer and its registration and fallback contract.
+
 On macOS 14 or newer, the MacBook drivers launch starts
 `avfoundation_camera --container` as `/oasis/perception_container_macbook`.
 The host keeps the capture session and macOS event loop on the main

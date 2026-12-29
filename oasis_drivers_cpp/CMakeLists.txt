@@ -115,7 +115,21 @@ if(HAVE_AVFOUNDATION_CAPTURE_SDK)
     "-framework AppKit" "-framework Foundation" "-framework IOSurface")
 
   set(camera_plist "${CMAKE_CURRENT_SOURCE_DIR}/src/camera/avfoundation/Info.plist")
-  add_library(avfoundation_node SHARED src/nodes/AvFoundationCameraNode.cpp)
+  # Compile the same ROS-free survey, panel detector and registration guard
+  # as the central tracker without linking the rendering or fusion stack
+  find_package(OpenCV REQUIRED COMPONENTS core imgproc video)
+  set(vision_root "${CMAKE_CURRENT_SOURCE_DIR}/../oasis_visualization/src")
+  add_library(desk_measurement STATIC
+    src/camera/desk/Measurement.cpp
+    "${vision_root}/train/scene.cpp"
+    "${vision_root}/train/vision.cpp"
+    "${vision_root}/train/camera_epoch.cpp"
+    "${vision_root}/train/mount.cpp")
+  target_include_directories(desk_measurement PUBLIC "${vision_root}")
+  target_link_libraries(desk_measurement PUBLIC camera_nv12 ${OpenCV_LIBRARIES})
+  add_library(avfoundation_node SHARED src/nodes/AvFoundationCameraNode.cpp
+    src/camera/ros/DeskPublisher.cpp)
+  target_link_libraries(avfoundation_node PRIVATE desk_measurement ${std_msgs_TARGETS})
   target_link_libraries(avfoundation_node PUBLIC camera_publication avfoundation_capture)
   add_library(avfoundation_camera_component SHARED src/nodes/AvFoundationCameraComponent.cpp)
   target_link_libraries(avfoundation_camera_component PRIVATE
@@ -649,6 +663,14 @@ if(BUILD_TESTING)
   ament_add_gtest(test_camera_publication test/camera/test_CameraPublication.cpp)
   target_link_libraries(test_camera_publication camera_publication)
   if(TARGET avfoundation_node)
+    ament_add_gtest(test_desk_measurement test/camera/test_DeskMeasurement.cpp)
+    target_link_libraries(test_desk_measurement desk_measurement)
+    target_compile_definitions(test_desk_measurement PRIVATE
+      DESK_TEST_SURVEY="${vision_root}/../config/train.yml.gz")
+    ament_add_gtest(test_desk_publisher test/camera/test_DeskPublisher.cpp)
+    target_link_libraries(test_desk_publisher avfoundation_node desk_measurement)
+    target_compile_definitions(test_desk_publisher PRIVATE
+      DESK_TEST_SURVEY="${vision_root}/../config/train.yml.gz")
     ament_add_gtest(test_avfoundation test/camera/test_AvFoundation.cpp)
     target_link_libraries(test_avfoundation avfoundation_node)
   endif()

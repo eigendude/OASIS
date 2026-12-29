@@ -24,11 +24,23 @@ struct CaptureConfig
   std::string pixelFormat{"auto"};
 };
 
+struct FrameClock
+{
+  // Camera callback count, capture clock epoch and converted host PTS in ns
+  int64_t sequence{}, generation{}, sensor{};
+  // Steady entry, host arrival, paired host bracket and Unix read in ns
+  int64_t entry{}, arrival{}, before{}, after{}, wall{};
+  // CoreMedia PTS ticks, ticks per second and nominal sample duration in ns
+  int64_t value{}, scale{}, duration{};
+};
+
 // Owns one capture sample and its attachments until the last reference drops
 class Frame
 {
 public:
   virtual ~Frame() = default;
+  // EXIF integration time in ns, zero when unknown
+  virtual int64_t ExposureNs() const { return 0; }
   virtual Color GetColor() const = 0;
   // Empty destinations skip that branch, leaving pixel memory unlocked if idle
   virtual void Write(std::span<uint8_t> nv12,
@@ -37,9 +49,10 @@ public:
                      const Interpretation& color) const = 0;
   // Presentation time mapped to nonnegative system/ROS nanoseconds
   const int64_t stamp;
+  const FrameClock clock;
 
 protected:
-  explicit Frame(int64_t ns) : stamp(ns) {}
+  explicit Frame(int64_t ns, FrameClock timing = {}) : stamp(ns), clock(timing) {}
 };
 
 } // namespace OASIS::Camera

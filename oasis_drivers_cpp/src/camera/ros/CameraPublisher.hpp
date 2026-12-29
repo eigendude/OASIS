@@ -35,6 +35,10 @@ public:
   CameraPublisher(rclcpp::Node& node,
                   Camera::CaptureConfig config,
                   image_transport::PubLoaderPtr loader);
+  // Optional nonblocking handoff before conversion, with the same calibration
+  using Tap = std::function<void(std::shared_ptr<const Camera::Frame>,
+                                 const sensor_msgs::msg::CameraInfo&)>;
+  void SetTap(Tap tap) { m_tap = std::move(tap); }
   // Pass ownership to release the camera sample immediately after conversion
   void Publish(std::shared_ptr<const Camera::Frame> frame,
                Camera::PublicationTiming* timing = nullptr);
@@ -43,6 +47,7 @@ public:
   std::atomic<double> ageMs{};
 
 private:
+  Tap m_tap;
   rclcpp::Node& m_node;
   Camera::CaptureConfig m_config;
   std::string m_frameId;

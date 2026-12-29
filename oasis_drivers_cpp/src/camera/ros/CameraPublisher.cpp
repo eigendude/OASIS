@@ -117,6 +117,22 @@ void CameraPublisher::Publish(std::shared_ptr<const Camera::Frame> frame,
   const bool encode = readers > 0;
   compatible |= encode;
 #endif
+  Info snapshot;
+  if (m_tap)
+  {
+    snapshot = m_manager->getCameraInfo();
+    snapshot.header.frame_id = m_frameId;
+    snapshot.header.stamp = rclcpp::Time(frame->stamp);
+    try
+    {
+      m_tap(frame, snapshot);
+    }
+    catch (const std::exception& e)
+    {
+      RCLCPP_WARN_THROTTLE(m_node.get_logger(), *m_node.get_clock(), 5000, "Camera tap: %s",
+                           e.what());
+    }
+  }
   if (!(native || meta || info || compatible))
   {
     frame.reset();
@@ -198,7 +214,7 @@ void CameraPublisher::Publish(std::shared_ptr<const Camera::Frame> frame,
   }
   if (info)
   {
-    Info message = m_manager->getCameraInfo();
+    Info message = m_tap ? std::move(snapshot) : m_manager->getCameraInfo();
     const auto finite = [](const auto& coefficients)
     {
       return std::all_of(coefficients.begin(), coefficients.end(),

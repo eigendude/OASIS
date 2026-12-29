@@ -17,6 +17,7 @@
 
   <depend>camera_info_manager</depend>
   <depend condition="$OASIS_PLATFORM == 'Darwin'">ffmpeg_image_transport_msgs</depend>
+  <depend condition="$OASIS_PLATFORM == 'Darwin' and $OASIS_MANAGED_DEPS != 'ON'">libopencv-dev</depend>
   <depend>image_transport</depend>
   <depend>pluginlib</depend>
   <depend>libswscale-dev</depend>

@@ -586,7 +586,19 @@ private:
     row.stamp = *stamp;
     try
     {
-      auto frame = RetainFrame(buffer, *stamp, config.width, config.height, format);
+      const auto pts = CMSampleBufferGetPresentationTimeStamp(buffer);
+      const FrameClock clock{row.sequence,
+                             generation,
+                             row.converted,
+                             row.entry,
+                             row.arrival,
+                             row.before,
+                             row.after,
+                             row.wall,
+                             pts.value,
+                             pts.timescale,
+                             Nanoseconds(CMSampleBufferGetDuration(buffer))};
+      auto frame = RetainFrame(buffer, *stamp, config.width, config.height, format, clock);
       ++accepted;
       invalidStreak = 0;
       row.put = Tick();

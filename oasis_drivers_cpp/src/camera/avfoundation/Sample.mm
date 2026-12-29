@@ -8,6 +8,7 @@
 
 #include "camera/avfoundation/Sample.hpp"
 
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -53,11 +54,32 @@ id Attachment(CMSampleBufferRef sample, CFStringRef key)
 class Sample final : public Frame
 {
 public:
-  Sample(CMSampleBufferRef sample, int64_t stamp) : Frame(stamp), m_sample(sample)
+  Sample(CMSampleBufferRef sample, int64_t stamp, FrameClock clock)
+    : Frame(stamp, clock), m_sample(sample)
   {
     CFRetain(sample);
   }
   ~Sample() override { CFRelease(m_sample); }
+
+  int64_t ExposureNs() const override
+  {
+    @autoreleasepool
+    {
+      NSDictionary* exif =
+          (__bridge NSDictionary*)CMGetAttachment(m_sample, CFSTR("{Exif}"), nullptr);
+      if ([exif isKindOfClass:NSDictionary.class])
+      {
+        id seconds = exif[@"ExposureTime"];
+        if ([seconds isKindOfClass:NSNumber.class])
+        {
+          const auto ns = [seconds doubleValue] * 1e9;
+          if (ns > 0 && ns < static_cast<double>(INT64_MAX))
+            return std::llround(ns);
+        }
+      }
+      return 0;
+    }
+  }
 
   Color GetColor() const override
   {
@@ -105,7 +127,7 @@ private:
 };
 } // namespace
 std::shared_ptr<const Frame> RetainFrame(
-    CMSampleBufferRef sample, int64_t stamp, int width, int height, OSType format)
+    CMSampleBufferRef sample, int64_t stamp, int width, int height, OSType format, FrameClock clock)
 {
   auto buffer = CMSampleBufferGetImageBuffer(sample);
   if (!buffer || !CMSampleBufferGetFormatDescription(sample) ||
@@ -120,6 +142,6 @@ std::shared_ptr<const Frame> RetainFrame(
   if ([transfer isEqual:(__bridge id)kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ] ||
       [transfer isEqual:(__bridge id)kCVImageBufferTransferFunction_ITU_R_2100_HLG])
     throw std::runtime_error("Received HDR transfer on SDR camera output");
-  return std::make_shared<Sample>(sample, stamp);
+  return std::make_shared<Sample>(sample, stamp, clock);
 }
 } // namespace OASIS::Camera
