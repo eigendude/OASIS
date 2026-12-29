@@ -62,17 +62,45 @@ int main()
   assert(!station_detect(data.data(), bytes - 1, Format::Bt601Full, &o));
   assert(station_detect(data.data(), bytes, Format::Bt601Full, &o) && o.reason == Reason::Grid);
   auto ring = std::make_unique<Ring>();
+  int64_t delay = 0;
+  // Reproduce the four inversions in the recorded run. The earlier
+  // image is still copying when its successor becomes visible.
+  for (auto lag : {13713425, 4046574, 860518, 1690019})
+  {
+    auto first = ring->reserve(), second = ring->reserve();
+    assert(first && second);
+    first->image.e.sequence = 6329;
+    second->image.e.sequence = 6330;
+    second->image.e.ready_ns = 1000000;
+    second->state = 2;
+    assert(!ring->take(6328, 1000000 + lag, delay));
+    assert(delay == Ring::reorder_ns - lag && second->state == 2);
+    first->state = 2;
+    auto x = ring->take(6328, 1000000 + lag, delay);
+    assert(x == first);
+    first->state = 0;
+    auto y = ring->take(6329, 1000000 + lag, delay);
+    assert(y == second);
+    second->state = 0;
+  }
+  auto gap = ring->reserve();
+  gap->image.e.sequence = 6331;
+  gap->image.e.ready_ns = 1000000;
+  gap->state = 2;
+  auto late = ring->take(6329, 1000000 + Ring::reorder_ns, delay);
+  assert(late == gap);
+  gap->state = 0;
   for (int i = 0; i < 4; i++)
   {
     auto p = ring->reserve();
     assert(p);
-    p->image.e.ordinal = i;
+    p->image.e.sequence = p->image.e.ordinal = i;
     p->state = 2;
   }
   assert(!ring->reserve() && ring->dropped == 1);
   for (int i = 0; i < 4; i++)
   {
-    auto p = ring->take();
+    auto p = ring->take(i - 1, ns(), delay);
     assert(p && p->image.e.ordinal == i);
     p->state = 0;
   }
@@ -84,7 +112,7 @@ int main()
           Slot* p;
           while (!(p = ring->reserve()))
             std::this_thread::yield();
-          p->image.e.ordinal = i;
+          p->image.e.sequence = p->image.e.ordinal = i;
           p->image.pixels[0] = i % 256;
           p->state = 2;
         }
@@ -93,7 +121,7 @@ int main()
   for (int i = 0; i < 20000; i++)
   {
     Slot* p;
-    while (!(p = ring->take()))
+    while (!(p = ring->take(i - 1, ns(), delay)))
       std::this_thread::yield();
     auto id = p->image.e.ordinal;
     assert(id >= 0 && id < 20000 && !seen[id] && p->image.pixels[0] == id % 256);

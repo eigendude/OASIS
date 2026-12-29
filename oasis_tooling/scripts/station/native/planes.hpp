@@ -81,14 +81,30 @@ struct Ring
     dropped++;
     return nullptr;
   }
-  Slot* take()
+  // One reader. Concurrent callbacks can finish a later copy first.
+  // Only the reader can defer consumption. Keep the older slot writable,
+  // never spin, and surface an unresolved gap with its original timestamps.
+  static constexpr int64_t reorder_ns = 16000000;
+  Slot* take(int64_t previous, int64_t now, int64_t& wait_ns)
   {
     Slot* pick = nullptr;
     for (auto& s : slots)
-      if (s.state.load() == 2 && (!pick || s.image.e.ordinal < pick->image.e.ordinal))
+      if (s.state.load() == 2 && (!pick || s.image.e.sequence < pick->image.e.sequence))
         pick = &s;
     if (pick)
+    {
+      const auto& e = pick->image.e;
+      if (previous >= 0 && e.sequence > previous && e.sequence - previous > 1)
+      {
+        auto elapsed = now > e.ready_ns ? now - e.ready_ns : 0;
+        if (elapsed < reorder_ns)
+        {
+          wait_ns = reorder_ns - elapsed;
+          return nullptr;
+        }
+      }
       pick->state.store(3);
+    }
     return pick;
   }
 };

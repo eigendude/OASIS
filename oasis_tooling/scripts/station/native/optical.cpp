@@ -164,7 +164,8 @@ int run(Worker& w, const char* path, int64_t end)
   while (!ring.closed && ns() < end)
   {
     int wake = ring.wake;
-    if (auto* slot = ring.take())
+    int64_t wait_ns = 50000000;
+    if (auto* slot = ring.take(w.last, ns(), wait_ns))
     {
       auto notice = ns();
       if (slot->image.e.ready_ns < start)
@@ -175,7 +176,7 @@ int run(Worker& w, const char* path, int64_t end)
     }
     else
     {
-      timespec limit{0, 50000000};
+      timespec limit{0, static_cast<long>(wait_ns)};
       syscall(SYS_futex, &ring.wake, FUTEX_WAIT, wake, &limit, nullptr, 0);
     }
   }
