@@ -56,7 +56,12 @@ the callback ordinal is consecutive. No continuous hardware claim is made.
   emerging, side, roof and end evidence and the supported absolute Z
   residual in metres. The independent current-pose `volume` modes and
   12 mm `corridor` survive an incompatible or absent frozen background.
-  They have unresolved identity. Never promote volume modes to changed
+  The component records the first compatible pose in `background_pose_ns`.
+  A displacement, registration restart, malformed trace or incompatible
+  pose ends that binding for this instance. A measured moving pose cannot
+  be held to a later depth exposure. Recheck the field against the new
+  registration epoch before loading a fresh depth component.
+  Volume modes have unresolved identity. Never promote volume modes to changed
   votes. A missing strip cannot veto color. Zero coverage is unknown.
   Low matching support with high coverage and little obstruction is
   evidence against occupancy. Examine the three fractions together.
@@ -93,7 +98,7 @@ for color, from the management shell on Cinder with the overlay sourced
 and the verified digest in TRACK_SHA256, inside the guard
 
 ```sh
-ros2 component load /oasis/perception_container_nas oasis_visualization \
+ros2 component load /oasis/vision_container_nas oasis_visualization \
   oasis_visualization::HallwayNative --node-name hallway_color_native \
   --node-namespace /oasis/hallway -e use_intra_process_comms:=true \
   -p source_id:=2 -p track_sha256:="$TRACK_SHA256"

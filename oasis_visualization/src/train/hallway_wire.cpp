@@ -212,6 +212,7 @@ std::string HallwayPayload(const Scene& scene,
     if (stream.depth)
     {
       j["background_sha256"] = stream.background;
+      j["background_pose_ns"] = row.backgroundPose;
       j["changed_available"] = result.changed;
       j["volume"] = Json::array();
       for (int i = 0; i < result.count; ++i)

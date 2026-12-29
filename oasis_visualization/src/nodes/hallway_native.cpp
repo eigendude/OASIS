@@ -271,6 +271,8 @@ private:
       row.closing = next->second.ns;
     if (row.valid && prior.ns == row.fix.ns)
     {
+      if (row.sample.changed && !m_background.Admit(prior.ns))
+        return reject("background-epoch-ended");
       if (join == HallwayJoin::Preview && !closed)
         return false;
       row.provisional = false;
@@ -325,7 +327,12 @@ private:
     {
       const cv::Mat pixels(image.height, image.width, depth ? CV_16UC1 : CV_8UC3,
                            const_cast<unsigned char*>(image.data.data()), image.step);
-      row.sample = detector.Measure(ns, row.lens, pixels, depth);
+      row.sample =
+          detector.Measure(ns, row.lens, pixels, depth, !depth || m_background.Admit(prior.ns));
+      if (row.sample.reason == "incompatible-background")
+        m_background.Invalidate();
+      if (row.sample.changed)
+        row.backgroundPose = m_background.Bound();
       row.valid = true;
     }
     catch (const std::exception& ex)
@@ -379,6 +386,7 @@ private:
         try
         {
           auto f = HallwayTrace(msg->data);
+          m_background.Observe(f);
           if (!m_fixes.emplace(f.ns, f).second)
             m_fixes.at(f.ns).outcome = "duplicate";
           if (m_fixes.size() > 64)
@@ -387,6 +395,7 @@ private:
         catch (const std::exception&)
         {
           m_fixes.clear();
+          m_background.Invalidate();
           ++m_dropped;
         }
       // Eight frames cover 250 ms at 30 Hz. Expire previews explicitly.
@@ -407,6 +416,7 @@ private:
 
   Scene m_scene;
   HallwayStream m_stream;
+  HallwayBackground m_background;
   std::mutex m_mutex, m_sendMutex;
   std::condition_variable_any m_wake, m_publish;
   std::atomic<uint64_t> m_dropped{};

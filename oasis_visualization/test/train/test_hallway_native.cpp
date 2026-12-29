@@ -45,6 +45,32 @@ TEST(HallwayNative, CausalDepthAndNegativeEvidence)
   EXPECT_EQ(JoinHallway(t, false, prior, nullptr), J::Reject);
 }
 
+TEST(HallwayNative, FrozenFieldCannotCrossMotionOrRegistrationRestart)
+{
+  HallwayBackground background;
+  HallwayFix prior{t, t, 50, t - 67000000, 2, false, "published"};
+  EXPECT_FALSE(background.Admit(t));
+  background.Observe(prior);
+  EXPECT_TRUE(background.Admit(t));
+  HallwayFix next{t + 67000000, t + 67000000, 51, t, 2, false, "published"};
+  background.Observe(next);
+  EXPECT_TRUE(background.Admit(next.ns));
+  EXPECT_EQ(background.Bound(), t);
+  auto reset = background;
+  auto moving = background;
+  next.callback = 1;
+  next.ns += 67000000;
+  reset.Observe(next);
+  EXPECT_FALSE(reset.Admit(next.ns));
+  next.callback = 52;
+  next.state = 4;
+  moving.Observe(next);
+  EXPECT_FALSE(moving.Admit(t));
+  EXPECT_EQ(JoinHallway(next.ns + 1, true, next, nullptr), J::Reject);
+  background.Invalidate();
+  EXPECT_FALSE(background.Admit(t));
+}
+
 TEST(HallwayNative, CorrectionPreservesOriginalKey)
 {
   Scene scene(SurveyPath());
@@ -98,6 +124,10 @@ TEST(HallwayNative, NonContiguousOriginalColorAndDepthReplay)
   cv::Mat image(540, 960, CV_16UC1, cv::Scalar(0));
   const auto missing = detector.Measure(t, lens, image, true);
   ASSERT_TRUE(missing.event.corridor);
+  const auto ended = detector.Measure(t, lens, image, true, false);
+  EXPECT_TRUE(ended.event.corridor);
+  EXPECT_EQ(ended.event.count, 0);
+  EXPECT_EQ(ended.reason, "background-epoch-ended");
   EXPECT_FALSE(missing.changed);
   for (auto& s : *missing.event.corridor)
     EXPECT_EQ(s.coverage, 0);

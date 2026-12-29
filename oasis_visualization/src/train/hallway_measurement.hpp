@@ -24,6 +24,22 @@ struct HallwayFix
   int64_t entry{}, finished{}; // Producer callback timestamps, ROS ns
 };
 
+// The frozen field has no hardware lifetime ID. Bind one loaded instance
+// to a continuous registration epoch and compatible measured pose.
+class HallwayBackground
+{
+public:
+  void Observe(const HallwayFix& fix);
+  void Invalidate();
+  bool Admit(int64_t pose);
+  int64_t Bound() const { return m_bound; }
+
+private:
+  int64_t m_bound{}, m_last{}, m_first{};
+  uint64_t m_callback{};
+  bool m_invalid{};
+};
+
 // A provisional decision must be replaced or withdrawn on its original key
 enum class HallwayJoin
 {
@@ -53,7 +69,8 @@ class HallwayDetector
 {
 public:
   explicit HallwayDetector(const Scene& scene, std::unique_ptr<MetricSurvey> survey = {});
-  HallwaySample Measure(int64_t ns, const Lens& lens, const cv::Mat& pixels, bool depth);
+  HallwaySample Measure(
+      int64_t ns, const Lens& lens, const cv::Mat& pixels, bool depth, bool epochValid = true);
 
 private:
   Vision m_vision;

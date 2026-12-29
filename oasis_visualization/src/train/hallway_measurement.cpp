@@ -10,6 +10,31 @@
 
 namespace OASIS::TRAIN
 {
+void HallwayBackground::Observe(const HallwayFix& fix)
+{
+  if (fix.state == int(LOCALIZATION::Registration::Moving) ||
+      (m_last && (fix.callback <= m_callback || fix.ns <= m_last || fix.previous == 0)))
+    Invalidate();
+  if (!m_first)
+    m_first = fix.ns;
+  m_last = fix.ns;
+  m_callback = fix.callback;
+}
+
+void HallwayBackground::Invalidate()
+{
+  m_invalid = true;
+}
+
+bool HallwayBackground::Admit(int64_t pose)
+{
+  if (m_invalid || m_first <= 0 || pose < m_first || pose > m_last)
+    return false;
+  if (!m_bound)
+    m_bound = pose;
+  return true;
+}
+
 HallwayJoin JoinHallway(int64_t ns, bool depth, const HallwayFix& prior, const HallwayFix* next)
 {
   using J = HallwayJoin;
@@ -26,6 +51,8 @@ HallwayJoin JoinHallway(int64_t ns, bool depth, const HallwayFix& prior, const H
     return J::Reject;
   if (!depth || prior.ns == ns)
     return J::Final;
+  if (prior.state == int(LOCALIZATION::Registration::Moving))
+    return J::Reject;
   if (!next)
     return J::Preview;
   if (next->ns <= ns || next->previous != prior.ns || next->callback != prior.callback + 1)
@@ -42,10 +69,8 @@ HallwayDetector::HallwayDetector(const Scene& scene, std::unique_ptr<MetricSurve
 {
 }
 
-HallwaySample HallwayDetector::Measure(int64_t ns,
-                                       const Lens& lens,
-                                       const cv::Mat& pixels,
-                                       bool depth)
+HallwaySample HallwayDetector::Measure(
+    int64_t ns, const Lens& lens, const cv::Mat& pixels, bool depth, bool epochValid)
 {
   if (ns <= 0 || lens.fisheye || !cv::checkRange(lens.k) || !cv::checkRange(lens.d) ||
       lens.k(0, 0) < 100 || lens.k(1, 1) < 100 || !cv::checkRange(lens.optical.matrix) ||
@@ -73,7 +98,9 @@ HallwaySample HallwayDetector::Measure(int64_t ns,
     result.count = event.count;
     event.count = 0;
     event.peaks = {};
-    if (!m_survey || !m_survey->Compatible(lens))
+    if (!epochValid)
+      result.reason = "background-epoch-ended";
+    else if (!m_survey || !m_survey->Compatible(lens))
       result.reason = m_survey ? "incompatible-background" : "missing-background";
     else
     {

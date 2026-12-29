@@ -17,6 +17,7 @@ struct HallwayRow
   uint64_t sequence{}, dropped{}; // Source callback ordinal, cumulative overload
   int64_t ns{}, receipt{}, done{}; // ROS ns, SDK acquisition through measurement
   int64_t available{}, start{}, end{}, cpu{}; // Local steady ns, thread CPU ns
+  int64_t backgroundPose{}; // First compatible pose for this frozen field, zero if unbound
   int64_t closing{}; // Next trace stamp in ROS ns, zero before closure
   HallwayFix fix; // Pose evidence at or before this exposure
   Lens lens; // Optical from T0 and fixed-axis marginal covariance
