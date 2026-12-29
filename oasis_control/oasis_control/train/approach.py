@@ -163,3 +163,22 @@ def estimate(
     if not np.isfinite(state).all() or not np.isfinite(cov).all():
         raise ValueError("Nonfinite estimate")
     return Estimate(stamps, decision_ns, at_ns, state, cov)
+
+
+def source_masks(sequence: tuple[int, ...]) -> dict[str, tuple[int, ...]]:
+    """Indices into a sealed stream in original sensor order, before fitting.
+
+    Require original source sequence identities, including the gaps.
+    Split at resets or wraparound outside this routine. Missing or
+    invalid measurements remain missing on their original parity.
+    Arrival order and new indices after filtering cannot supply parity.
+    """
+    if not sequence or any(type(n) is not int or n < 0 for n in sequence):
+        raise ValueError("Missing source frame identity")
+    if any(a >= b for a, b in zip(sequence, sequence[1:])):
+        raise ValueError("Ambiguous source order")
+    return {
+        "full": tuple(range(len(sequence))),
+        "even": tuple(i for i, n in enumerate(sequence) if n % 2 == 0),
+        "odd": tuple(i for i, n in enumerate(sequence) if n % 2 == 1),
+    }

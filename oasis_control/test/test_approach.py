@@ -82,3 +82,13 @@ def test_irregular() -> None:
             residual_covariance=-np.eye(3),
         )
     assert estimate(rows[:4], np.zeros(4), now, now, 0.0001) is None
+
+
+def test_source_parity_survives_loss() -> None:
+    from oasis_control.train.approach import source_masks
+
+    result = source_masks((101, 102, 104, 107, 110, 111))
+    assert result == {"full": (0, 1, 2, 3, 4, 5), "even": (1, 2, 4), "odd": (0, 3, 5)}
+    for ids in [(), (1, 1), (4, 2), (1, -2), (True, 3)]:
+        with pytest.raises(ValueError):
+            source_masks(ids)
