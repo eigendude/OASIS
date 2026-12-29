@@ -39,15 +39,14 @@ def station_camera(fps: int) -> CameraConfig:
     """Request a physical IMX219 mode, never resample an encoded stream."""
     if fps not in optics.MODES:
         raise ValueError("Unsupported Station camera rate")
-    # The binned mode covers the full array. Cropped video modes do not.
-    binned: bool = optics.MODES[fps] == optics.BINNED
     period_us: int = round(1_000_000 / fps)
     return CameraConfig(
         implementation=CameraImplementation.LIBCAMERA,
         image_format="YUV420",
         image_size=DEFAULT_IMAGE_SIZE,
         sensor_mode=optics.MODES[fps],
-        camera_frame_id=optics.BINNED_FRAME if binned else None,
+        # The physical frame is shared with StationGridLayout and OpticalInput.
+        camera_frame_id="camera",
         jpeg_backend="v4l2",
         libcamera=LibcameraConfig(
             exposure_time_usec=8000,

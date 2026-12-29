@@ -180,8 +180,8 @@ def test_station_camera_launch(fps: int, monkeypatch: pytest.MonkeyPatch) -> Non
     assert (params["width"], params["height"], params["format"]) == (640, 480, "YUV420")
     assert params["ExposureTimeMode"] == 1 and params["ExposureTime"] == 8000
     if fps == 30:
-        assert "${NAME}" in params["camera_info_url"]
-        assert params["frame_id"] == "station_imx219_1640x1232_optical_frame"
+        assert "${NAME}_t0.yaml" in params["camera_info_url"]
+        assert params["frame_id"] == "camera"
 
 
 def test_unknown_station_mode(monkeypatch: pytest.MonkeyPatch) -> None:

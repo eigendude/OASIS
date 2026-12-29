@@ -641,7 +641,7 @@ class DriverDescriptions:
                 # camera_ros includes the negotiated sensor and raw format
                 # in NAME. A new sensor mode needs its own CameraInfo.
                 camera_parameters["camera_info_url"] = (
-                    "file://${ROS_HOME}/camera_info/${NAME}.yaml"
+                    "file://${ROS_HOME}/camera_info/${NAME}_t0.yaml"
                 )
 
         composable_nodes.append(

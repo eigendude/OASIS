@@ -60,25 +60,42 @@ def paired_frame(frame: str, info: dict[str, Any]) -> bool:
     return True
 
 
-# Identity transfer qualified for exactly one full-area readout, calibration
-# and survey. The raw T0 model remains common, the optical epoch is separate.
+# Both readouts use the same optical frame and verified raw pixel mapping.
+# Preserve the separate rectified projection and asset identity of 2L.12.
 BINNED_CALIBRATION: str = (
-    "c1400f2c8f3a054d3ed9bd4627df39cfd040b256e76298214dea3c927194f74f"
+    "15424280070ca34dc3e6f324fcd563ae788ca4f89ca11aef95b120e255b06ab9"
+)
+BINNED_PROJECTION: tuple[float, ...] = (
+    454.5288844579618,
+    0.0,
+    309.58803036841607,
+    0.0,
+    0.0,
+    460.81828080237585,
+    202.63620379798633,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
 )
 
 
 def camera_model(
-    frame: str, info: dict[str, Any], registration: str | None
+    frame: str,
+    info: dict[str, Any],
+    registration: str | None,
+    projection: tuple[float, ...],
 ) -> dict[str, Any]:
-    """Select the tested transfer only after contact.paired verified both pins."""
+    """Match the surveyed readout before the exact K, D, R and P checks."""
     if (
-        frame == BINNED_FRAME
+        frame == "camera"
         and registration
         == "1b3de3274a7213a18c7c600af73e1a53e9ffd1eff0831cc140261bdb16f73512"
-        and info.get("frame") == "camera"
-        and "frame_id" not in info
+        and projection == BINNED_PROJECTION
+        and info.get("frame") == frame
     ):
-        return dict(info, frame_id=BINNED_FRAME)
+        return dict(info, p=projection, camera_calibration=BINNED_CALIBRATION)
     return info
 
 
@@ -233,6 +250,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                 msg.header.frame_id,
                 detector.info,
                 contact.DIGEST if panel is not None else None,
+                tuple(msg.p),
             )
             matched = (
                 paired_frame(msg.header.frame_id, info)
@@ -322,7 +340,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                         bgr: np.ndarray = image.to_ndarray(format="bgr24")
                         stages["pixels_ns"] = time.time_ns()
                         measured = panel.observe(bgr)
-                        if frame == BINNED_FRAME:
+                        if info.get("camera_calibration") == BINNED_CALIBRATION:
                             measured.update(
                                 camera_frame=frame,
                                 camera_calibration=BINNED_CALIBRATION,

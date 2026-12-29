@@ -11,6 +11,7 @@ import pytest
 from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_capture import BINNED_CALIBRATION
+from oasis_control.nodes.station_capture import BINNED_PROJECTION
 from oasis_control.nodes.station_capture import camera_model
 from oasis_control.nodes.station_capture import paired_frame
 from oasis_control.train import contact
@@ -125,15 +126,13 @@ def test_search_edge_speed() -> None:
 
 def test_transfer_requires_exact_registration() -> None:
     prior: Row = {"frame": "camera"}
-    assert camera_model(BINNED_FRAME, prior, None) is prior
-    assert camera_model(BINNED_FRAME, prior, "other") is prior
-    assert camera_model("camera", prior, contact.DIGEST) is prior
-    assert not paired_frame(
-        BINNED_FRAME, camera_model(BINNED_FRAME, {}, contact.DIGEST)
-    )
-    current: Row = camera_model(BINNED_FRAME, prior, contact.DIGEST)
-    assert current is not prior and paired_frame(BINNED_FRAME, current)
-    assert not paired_frame("camera", current)
+    for key in (None, "other"):
+        assert camera_model("camera", prior, key, BINNED_PROJECTION) is prior
+    assert camera_model("camera", prior, contact.DIGEST, ()) is prior
+    assert camera_model(BINNED_FRAME, prior, contact.DIGEST, BINNED_PROJECTION) is prior
+    current: Row = camera_model("camera", prior, contact.DIGEST, BINNED_PROJECTION)
+    assert current is not prior and current["p"] == BINNED_PROJECTION
+    assert current["camera_calibration"] == BINNED_CALIBRATION
     assets: Path = Path(__file__).resolve().parents[2] / "oasis_tooling/scripts/station"
     if assets.is_dir():
         asset: Path = next(assets.glob("imx219*1640x1232*.yaml"))
