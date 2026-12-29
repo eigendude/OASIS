@@ -193,3 +193,34 @@ duration linearizes a timing shift about the prior. Repeated factor names
 combine with their signs before marginalization. Keep unresolved aperture
 and clock corrections outside the point-sampled comparison. A window
 crossing the anchor or detector completion has no supported prediction.
+
+### Price the next observation before deciding to wait
+
+The offline `train.optimal_return` solver accepts an already screened
+matrix of alternatives. Each row keeps an entire joint realization of
+the vehicle, observations and command path together. Column zero requests
+withdrawal now. Later columns are the remaining permitted opportunities.
+Callers precompute a new terminal trajectory for each changed release.
+Use loss in the desired units and normalize positive sample masses.
+
+For a single future report, give the channel probabilities conditional on
+each world. Include an explicit missing-report column. Weight each future
+loss by the joint probability of that world and outcome, minimize over
+future actions separately per outcome and sum. Compare this continuation
+risk with the risk of withdrawing now. The best fixed future action less
+the continuation risk gives sample information value after deferral.
+Perfect information at the current decision can also change whether to
+wait. With a single remaining future action the next observation can
+reduce uncertainty without changing the action. Charge the loss of giving
+up the current option separately. Never add marginal values for dependent
+sensors.
+
+For a finite horizon, use `solve` with a nested partition built solely
+from observations consumed by each deadline. Child labels must represent
+the full observed history. Use disjoint draws for policy evaluation.
+`Schedule` is an inert monotonic deadline model. A proposed earlier
+deadline can be accepted only once available. Independent protection
+always preempts it, and a fired schedule remains terminal. This module
+has no timer thread, ROS dependencies, authority, or path to traction.
+Existing admission, dispatch, heartbeat, in-motion evidence, protection,
+operator stops and firmware watchdog remain independent.
