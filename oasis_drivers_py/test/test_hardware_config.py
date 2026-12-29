@@ -29,6 +29,7 @@ from oasis_drivers.hardware.config import CameraImplementation
 from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.config import MCUImplementation
 from oasis_drivers.hardware.hosts import get_host_hardware_config
+from oasis_drivers.launch.driver_descriptions import DriverDescriptions
 from oasis_drivers.launch.driver_nodes import DriverNodes
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 from oasis_home.utils.smarthome_config import normalize_hostname
@@ -296,10 +297,24 @@ def test_satellite_uses_its_own_camera_without_desk_audio(
     assert camera.camera_frame_id == "satellite_camera_optical_frame"
     assert camera.avfoundation is not None
     assert camera.avfoundation.calibration_name == "satellite"
+    prefix: str = "oasis_drivers.launch.driver_descriptions"
+    with (
+        patch(f"{prefix}.HOST_ID", config.HOST_ID),
+        patch(f"{prefix}.get_package_share_directory") as find_share,
+        patch(f"{prefix}.ComposableNode") as component,
+        patch(f"{prefix}.ComposableNodeContainer"),
+    ):
+        DriverDescriptions.add_avfoundation_camera(
+            LaunchDescription(), config.ZONE_ID, camera
+        )
+    find_share.assert_not_called()
+    assert "desk_survey" not in component.call_args.kwargs["parameters"][0]
 
 
+@pytest.mark.parametrize("has_survey", [True, False])
 def test_macbook_alias_hosts_one_camera_in_perception_container(
     monkeypatch: pytest.MonkeyPatch,
+    has_survey: bool,
 ) -> None:
     monkeypatch.setattr(
         SmarthomeConfig, "HOSTNAME", normalize_hostname("Office-MacBook-Pro.local")
@@ -316,6 +331,11 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
     ]
     prefix: str = "oasis_drivers.launch.driver_descriptions"
     with (
+        patch(
+            f"{prefix}.get_package_share_directory",
+            return_value="/install/share/oasis_visualization",
+            side_effect=(None if has_survey else KeyError("oasis_visualization")),
+        ) as find_share,
         patch(f"{prefix}.HOST_ID", config.HOST_ID),
         patch(f"{prefix}.Node") as standalone,
         patch(f"{prefix}.ComposableNode") as component,
@@ -356,6 +376,14 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
     assert params["device_uid"] == ""
     assert params["frame_id"] == "desk_camera_optical_frame"
     assert params["image_raw.compressed.jpeg_quality"] == 80
+    find_share.assert_called_once_with("oasis_visualization")
+    if has_survey:
+        assert (
+            params["desk_survey"]
+            == "/install/share/oasis_visualization/config/train.yml.gz"
+        )
+    else:
+        assert "desk_survey" not in params
     assert params["native_hevc_bit_rate"] == 150_000_000
     assert params["image_raw.enable_pub_plugins"] == [
         "image_transport/raw",

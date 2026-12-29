@@ -1,14 +1,20 @@
 # Native Desk optical measurements
 
-The [Desk camera](macbook-camera.md) can feed the train panel detector
-before BGR conversion and HEVC encoding. Set the read-only ROS parameter
-`desk_survey` on the AVFoundation component to the installed
-`oasis_visualization/config/train.yml.gz` absolute path. The empty default
-disables this branch. Start only in the `/oasis/desk` namespace with the
-built-in unmirrored 1920 × 1080 camera and matching CameraInfo. A failure
-to load the optical survey leaves ordinary camera publication available.
-Check for the native shadow startup message and the actual topic writer.
-Restore the empty parameter at the next component load to withdraw it.
+The [Desk camera](macbook-camera.md) feeds the train panel detector
+before BGR conversion and HEVC encoding. The MacBook Desk launch resolves
+the installed `oasis_visualization/config/train.yml.gz` through the ament
+index and passes its absolute path as the read-only `desk_survey` string.
+The component default is empty. No other AVFoundation host is opted in.
+A missing package or unusable survey leaves video available. The built-in
+camera uses its unmirrored 1920 × 1080 view with matching CameraInfo.
+
+Verify the effective parameter, the mapped component and camera executable,
+and a single writer at the optical topic. The startup log calls the
+branch “shadow” even when a production receiver subscribes. Check the
+receiver’s accepted source, exposure, writer lifetime and revision before
+claiming estimator use. Preserve the camera, HEVC settings and Precision
+relay when withdrawing the optical branch. Omit the survey or pass an
+empty string at the next approved component load. Respect operator stops.
 
 ## Pipeline and limits
 
@@ -54,7 +60,7 @@ calibration changes and expiry invalidate outstanding provisional evidence.
 
 ## Receiver contract
 
-The shadow topic `/macbook/optical/desk` uses std_msgs/String, volatile
+The producer topic `/macbook/optical/desk` uses std_msgs/String, volatile
 best effort with depth eight. Schema `oasis.desk.optical/1` carries
 source `native`, camera `desk` and source_id 16. Retain original UTF-8,
 DDS writer GID, publication sequence, local receipt and incorporation

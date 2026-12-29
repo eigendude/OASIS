@@ -1,7 +1,8 @@
 # MacBook camera
 
-See [native Desk optical measurements](desk-optical.md) for the optional
-pre-encode shadow producer and its registration and fallback contract.
+See [native Desk optical measurements](desk-optical.md) for the MacBook
+pre-encode producer, registration and fallback contract. The Desk launch
+uses the installed train survey. Satellite remains video-only.
 
 On macOS 14 or newer, the MacBook drivers launch starts
 `avfoundation_camera --container` as `/oasis/perception_container_macbook`.
