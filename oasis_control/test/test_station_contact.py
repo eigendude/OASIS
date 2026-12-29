@@ -139,9 +139,22 @@ def test_no_replay() -> None:
     assert not contact.paired(station_grade.SURVEY, b"incorrect")
 
 
-@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ordinary",
+        "stale",
+        "prezero",
+        "regress",
+        "changed",
+        "invalid",
+        "latched",
+        "conflict",
+        "timeout",
+    ],
+)
 def test_worker_rest(
-    stale: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    case: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from oasis_control.cli import train
     from oasis_control.train.drive_profile import PROFILE
@@ -151,14 +164,26 @@ def test_worker_rest(
     def poll(*args: object) -> Row:
         nonlocal now
         now += 70_000_000
-        stamp: int = now - (201 if stale else 120) * 1_000_000
+        stamp: int = now - (201 if case == "stale" else 120) * 1_000_000
+        zero = NOW - 200_000_000 if case in ("ordinary", "stale") else NOW
+        if case == "regress" and now == NOW + 140_000_000:
+            stamp = NOW
+        if case == "regress" and now == NOW + 70_000_000:
+            stamp = NOW + 1
+        if case == "changed" and now > NOW + 70_000_000:
+            zero += 1
+        if case == "conflict" and now == NOW + 140_000_000:
+            stamp = NOW - 50_000_000
+        if case == "timeout":
+            stamp = NOW
+            now = NOW + 70_000_000
         return {
             "phase": "idle",
             "session": 7,
             "reason": "completed",
-            "estop": False,
+            "estop": case == "latched",
             "stop_ns": NOW - 300_000_000,
-            "zero_ns": NOW - 200_000_000,
+            "zero_ns": zero,
             "tap_v": [0, 0],
             "programmed": 0,
             "duty": 0,
@@ -176,14 +201,27 @@ def test_worker_rest(
             "ff": [0, 0],
             "observer": True,
             "camera_progress_ns": now,
-            "view": physical(stamp, 196),
+            "view": physical(
+                stamp,
+                (
+                    None
+                    if case == "invalid"
+                    else 197 if case == "conflict" and now > NOW + 70_000_000 else 196
+                ),
+            ),
         }
 
     monkeypatch.setattr(train, "send", poll)
     monkeypatch.setattr(train.time, "time_ns", lambda: now)
     policy: Row = dict(PROFILE["policy"], contact_registration=contact.DIGEST)
-    if stale:
-        with pytest.raises(RuntimeError, match="Invalid rest"):
+    if case == "timeout":
+        times = iter([0.0, 0.01, 0.02, 2.01])
+        monkeypatch.setattr(train.time, "monotonic", lambda: next(times))
+    if case not in ("ordinary", "prezero"):
+        reason = {"latched": "E-stop", "timeout": "No verified park"}.get(
+            case, "Invalid rest"
+        )
+        with pytest.raises(RuntimeError, match=reason):
             train.verify(tmp_path, policy, 7, registration=contact.DIGEST)
     else:
         proof: Row = {}

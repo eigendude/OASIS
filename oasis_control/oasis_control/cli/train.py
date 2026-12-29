@@ -445,6 +445,7 @@ def verify(
     samples: deque[Point] = window(policy)
     proof: deque[Row] = deque(maxlen=samples.maxlen)
     zero: int | None = None
+    before: tuple[int, Row] | None = None
     end: float = time.monotonic() + 2
     while time.monotonic() < end:
         s: Row = send(root, {"action": "status"})
@@ -474,14 +475,27 @@ def verify(
                 if not home.registration().inside(stripe, radius):
                     raise ValueError("Unresolved Station endpoint")
             if registration is not None:
-                if (
-                    stamp <= s["zero_ns"]
-                    or (zero is not None and zero != s["zero_ns"])
-                    or now - stamp > policy["gap_s"] * 1e9
-                ):
-                    raise ValueError("Need fresh post-zero contact")
+                if zero is not None and zero != s["zero_ns"]:
+                    raise ValueError("Changed zero during T0 rest")
+                if now - stamp > policy["gap_s"] * 1e9:
+                    raise ValueError("Stale T0 rest contact")
                 row = v["contact"]
                 zero = s["zero_ns"]
+                # The final firmware scan can precede delivery of the first
+                # post-zero image. Validate the current image, but never
+                # count a frame exposed at or before zero as rest.
+                if stamp <= s["zero_ns"]:
+                    contact.position(v)
+                    if samples or (
+                        before is not None
+                        and (
+                            stamp < before[0]
+                            or (stamp == before[0] and row != before[1])
+                        )
+                    ):
+                        raise ValueError("Reordered or conflicting T0 exposure")
+                    before = stamp, row
+                    continue
             point: Point = (
                 stamp,
                 (

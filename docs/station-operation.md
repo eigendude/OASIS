@@ -79,7 +79,12 @@ projection only. Review the actual start, exposure ages and complete
 vehicle envelope. A successful trial carries its registration, T0 origin
 and rest in millimetres, signed T0 displacement and independent fresh
 post-zero rest exposures. Never interpret a T0 endpoint as a parking
-stripe. An unresolved result ends the attempt.
+stripe. The last firmware zero may be newer than the latest image.
+Within the existing two-second terminal check, validate each T0 contact
+and wait for the first strictly post-zero exposure before collecting
+rest evidence. Keep the same zero epoch, 200 ms age and gap limits,
+continuous rest and independent position check. An unresolved result
+ends the attempt.
 
 For historical replay the rear stripe coordinate x increases right. Local signed motion uses
 x_start − x, in the panel plane. Positive is forward. The same physical
