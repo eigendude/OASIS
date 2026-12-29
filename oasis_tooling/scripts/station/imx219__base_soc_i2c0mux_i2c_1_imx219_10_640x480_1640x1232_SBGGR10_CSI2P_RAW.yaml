@@ -1,0 +1,36 @@
+# Station 2L.12, IMX219 full-area 2x2, 640x480, fixed mount only.
+# Identity transfer from 3280x2464, same [8,8,3280,2464] sensor crop.
+# 24 withheld saddles: maximum displacement 0.078 px. Same rear: +0.025 mm.
+# Keep common T0 calibration error. No independent new metric fit.
+# Study Train/Vision/20261229T024728Z-2L12-Station
+# A.json a7897ba552af0c751518eac8e3ef8043d79155d335791ebff33edf0301995feb
+# C.json 5a4e63f0294665a9c91de3da5f87d4925eb57895ab3a9623247daef501eb8eec
+# C-transfer.json b6ad2bc76ffb19ea987f9e57ec3af20d1d296abbf5282e79f65a47b2666de828
+image_width: 640
+image_height: 480
+camera_name: imx219__base_soc_i2c0mux_i2c_1_imx219_10_640x480_1640x1232_SBGGR10_CSI2P_RAW
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [448.22661854888543, 0, 310.4634164237695, 0, 454.60180900131832, 203.77006277125278, 0, 0, 1]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0, 0, -0.0036074918885616752, -0.001821560277856008, 0.030086274261881887]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [454.64536015750866, 0, 309.60472671549462, 0, 0, 460.99406615459418, 202.65750236484988, 0, 0, 0, 1, 0]
+binning_x: 0
+binning_y: 0
+roi:
+  x_offset: 0
+  y_offset: 0
+  height: 0
+  width: 0
+  do_rectify: false

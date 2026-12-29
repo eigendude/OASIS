@@ -60,6 +60,28 @@ def paired_frame(frame: str, info: dict[str, Any]) -> bool:
     return True
 
 
+# Identity transfer qualified for exactly one full-area readout, calibration
+# and survey. The raw T0 model remains common, the optical epoch is separate.
+BINNED_CALIBRATION: str = (
+    "c1400f2c8f3a054d3ed9bd4627df39cfd040b256e76298214dea3c927194f74f"
+)
+
+
+def camera_model(
+    frame: str, info: dict[str, Any], registration: str | None
+) -> dict[str, Any]:
+    """Select the tested transfer only after contact.paired verified both pins."""
+    if (
+        frame == BINNED_FRAME
+        and registration
+        == "1b3de3274a7213a18c7c600af73e1a53e9ffd1eff0831cc140261bdb16f73512"
+        and info.get("frame") == "camera"
+        and "frame_id" not in info
+    ):
+        return dict(info, frame_id=BINNED_FRAME)
+    return info
+
+
 def registered_value(value: list[Any], survey: str) -> tuple[list[Any], dict[str, Any]]:
     """Preserve legacy stripe and raw exit measurements outside the live fit."""
     valid: bool = survey == PANEL_SURVEY
@@ -179,6 +201,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         else None
     )
     info: dict[str, Any] = detector.info
+    frame: str | None = None
     last: int = 0
     matched: bool = False
     counts: tuple[int, int] = (0, 0)
@@ -186,7 +209,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     previous: tuple[Any, ...] | None = None
 
     def camera(msg: Any, meta: dict[str, Any]) -> None:
-        nonlocal matched, previous, counts
+        nonlocal matched, previous, counts, frame, info
         entry: int = time.time_ns()
         # Recheck every message byte-for-byte. Only repeat the floating
         # point calibration comparison if any coefficient changes
@@ -205,10 +228,20 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
             *(tuple(getattr(msg, k)) for k in fields),
         )
         if current != previous:
+            frame = msg.header.frame_id
+            info = camera_model(
+                msg.header.frame_id,
+                detector.info,
+                contact.DIGEST if panel is not None else None,
+            )
             matched = (
                 paired_frame(msg.header.frame_id, info)
                 and msg.distortion_model == info["model"]
-                and all(np.allclose(getattr(msg, k), info[k]) for k in fields)
+                and all(
+                    len(getattr(msg, k)) == len(info[k])
+                    and np.allclose(getattr(msg, k), info[k])
+                    for k in fields
+                )
             )
             if panel is not None:
                 matched = bool(
@@ -247,7 +280,12 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         stages: dict[str, int] = {"entry_mono_ns": time.monotonic_ns()}
         callbacks += 1
         stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        if not matched or stamp <= last or not paired_frame(msg.header.frame_id, info):
+        if (
+            not matched
+            or stamp <= last
+            or msg.header.frame_id != frame
+            or not paired_frame(msg.header.frame_id, info)
+        ):
             emit("shared", stamp, meta, entry, [None, None, None])
             return
         last = stamp
@@ -284,6 +322,11 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                         bgr: np.ndarray = image.to_ndarray(format="bgr24")
                         stages["pixels_ns"] = time.time_ns()
                         measured = panel.observe(bgr)
+                        if frame == BINNED_FRAME:
+                            measured.update(
+                                camera_frame=frame,
+                                camera_calibration=BINNED_CALIBRATION,
+                            )
                         stages["detected_ns"] = time.time_ns()
                     else:
                         rgb = image.to_ndarray(format="rgb24")

@@ -3,12 +3,17 @@
 """Replay Station exposure clocks without a camera or motor."""
 
 from collections import deque
+from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
 from oasis_control.measurement.optical import Optical
 from oasis_control.measurement.support import Row
+from oasis_control.nodes.station_capture import BINNED_CALIBRATION
+from oasis_control.nodes.station_capture import camera_model
 from oasis_control.nodes.station_capture import paired_frame
+from oasis_control.train import contact
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.jog import Interlock
 from oasis_control.train.observations import retain
@@ -116,3 +121,20 @@ def test_search_edge_speed() -> None:
     assert edge_speed(190, 200, 1 / 30) == pytest.approx(-300)
     for dt in (0, -1, 0.201):
         assert edge_speed(200, 190, dt) == 0
+
+
+def test_transfer_requires_exact_registration() -> None:
+    prior: Row = {"frame": "camera"}
+    assert camera_model(BINNED_FRAME, prior, None) is prior
+    assert camera_model(BINNED_FRAME, prior, "other") is prior
+    assert camera_model("camera", prior, contact.DIGEST) is prior
+    assert not paired_frame(
+        BINNED_FRAME, camera_model(BINNED_FRAME, {}, contact.DIGEST)
+    )
+    current: Row = camera_model(BINNED_FRAME, prior, contact.DIGEST)
+    assert current is not prior and paired_frame(BINNED_FRAME, current)
+    assert not paired_frame("camera", current)
+    assets: Path = Path(__file__).resolve().parents[2] / "oasis_tooling/scripts/station"
+    if assets.is_dir():
+        asset: Path = next(assets.glob("imx219*1640x1232*.yaml"))
+        assert sha256(asset.read_bytes()).hexdigest() == BINNED_CALIBRATION
