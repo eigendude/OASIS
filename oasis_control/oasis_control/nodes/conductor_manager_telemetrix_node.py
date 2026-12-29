@@ -276,16 +276,17 @@ class ConductorManagerNode(rclpy.node.Node):
             return False
 
         # Now that the station manager is initialized, start the publishing timer
-        self._publish_timer = self.create_timer(
-            timer_period_sec=PUBLISH_STATE_PERIOD_SECS, callback=self._publish_state
-        )
         if self._station_root is None:
+            self._publish_timer = self.create_timer(
+                timer_period_sec=PUBLISH_STATE_PERIOD_SECS, callback=self._publish_state
+            )
             self._input_state_timer = self.create_timer(
                 timer_period_sec=INPUT_STATE_PERIOD_SECS,
                 callback=self._update_input_state,
             )
         else:
             self._cadence = Cadence(INPUT_STATE_PERIOD_SECS)
+            self._publication = Cadence(PUBLISH_STATE_PERIOD_SECS)
 
         # Accept traction commands once the hardware and watchdog are ready
         if not self._station_input.initialize():
@@ -350,7 +351,12 @@ class ConductorManagerNode(rclpy.node.Node):
 
     def before_wait(self) -> float:
         """Run one due input pass on the sole executor thread."""
-        return self._cadence.wait(time.monotonic_ns, self._due_input)
+        self._cadence.wait(time.monotonic_ns, self._due_input)
+        # This qualified publication itself supplies electrical readiness.
+        # Keep it out of the subscription backlog. Stop and input go first.
+        self._publication.wait(time.monotonic_ns, self._publish_state)
+        due: int = min(self._cadence.due_ns, self._publication.due_ns)
+        return max(0, due - time.monotonic_ns()) / 1_000_000_000
 
     def _due_input(self) -> None:
         # Give queued controller reports priority over a resident tick.

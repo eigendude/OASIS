@@ -174,3 +174,27 @@ def test_native_owner_deadline() -> None:
             assert all(b - a >= 9_000_000 for a, b in zip(due, due[1:]))
         finally:
             node.destroy_node()
+
+
+def test_conductor_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import oasis_control.nodes.conductor_manager_telemetrix_node as conductor
+    from oasis_control.train.scheduling import Cadence
+
+    node: Any = MagicMock()
+    node._cadence = Cadence(0.05)
+    node._publication = Cadence(0.1)
+    current: int = 1
+    clock: Any = MagicMock()
+    clock.monotonic_ns.side_effect = lambda: current
+    monkeypatch.setattr(conductor, "time", clock)
+    tick = conductor.ConductorManagerNode.before_wait
+    assert tick(node) == 0.05
+    current += 60_000_000
+    assert tick(node) == 0.04
+    current += 100_000_000
+    assert tick(node) == 0.05
+    assert [x[0] for x in node.mock_calls] == [
+        "_due_input",
+        "_due_input",
+        "_publish_state",
+    ]
