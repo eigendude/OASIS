@@ -308,13 +308,31 @@ Peak Vision::Rear(const Sample& sample, const V& eye, const Lens& lens, const cv
   return {s, .006, score + .25, 0., 1.};
 }
 
-Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const cv::Mat& nv12) const
+Vision::Probes Vision::Stripe(double s, const Lens& lens, const cv::Mat& image) const
+{
+  Probes probes;
+  if (image.type() == CV_8UC3)
+  {
+    const auto sample = At(s);
+    Panel(sample, sample.inverse * lens.optical.inv().translation(), lens, image, &probes);
+  }
+  return probes;
+}
+
+Peak Vision::Panel(const Sample& sample,
+                   const V& eye,
+                   const Lens& lens,
+                   const cv::Mat& image,
+                   Probes* probes) const
 {
   const double s = sample.s;
   const auto& pose = sample.pose;
   // Interpolate along both visible faces, including end-on views
   const double y = eye[1] > 0 ? .016 : -.016, x = eye[0] > .079 ? .159 : -.001;
-  const int rows = nv12.rows * 2 / 3;
+  // The mirrored Kinect raster is already BGR. Sample the surveyed pixels
+  // directly, without another range conversion or chroma subsampling
+  const bool bgr = image.type() == CV_8UC3;
+  const int rows = bgr ? image.rows : image.rows * 2 / 3;
   auto pixel = [&](double a, double b, double z) { return lens.Pixel(pose * V(a, b, z)); };
   const P left = pixel(.158 - x, y, .041), corner = pixel(x, y, .041), right = pixel(x, -y, .041);
   const double width = cv::norm(left - corner) + cv::norm(right - corner);
@@ -324,7 +342,7 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
   const P upL = pixel(.158 - x, y, .120), upC = pixel(x, y, .120), upR = pixel(x, -y, .120);
   // Search a bounded vertical registration residual. Keep the survey
   // and the reported camera transform unchanged.
-  auto probe = [&](int dy) -> Peak
+  auto probe = [&](int dy, Probes* capture = nullptr) -> Peak
   {
     double upper = 0, lower = 0, stripe = 0, outside = 0, ends = 0;
     int supported = 0;
@@ -361,16 +379,29 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
       for (int z : {56, 68, 74, 79, 83, 87, 93, 108, 144})
       {
         const cv::Point p = lo + (hi - lo) * ((z - 41) / 79.) + P(0, dy);
-        if (p.x < 0 || p.x >= nv12.cols || p.y < 0 || p.y >= rows)
+        if (p.x < 0 || p.x >= image.cols || p.y < 0 || p.y >= rows)
           return {};
-        auto uv = nv12.ptr<uchar>(rows + p.y / 2) + (p.x & ~1);
-        // Full range Falcon, studio range Hallway. Evaluate only the
-        // projected samples. A green cast is common under room light.
-        const double u = uv[0] - 128., v = uv[1] - 128., luma = nv12.at<uchar>(p);
-        const double y0 = lens.fisheye ? luma : 1.164 * (luma - 16);
-        const double r = y0 + (lens.fisheye ? 1.402 : 1.793) * v;
-        const double g = y0 - (lens.fisheye ? .344 : .213) * u - (lens.fisheye ? .714 : .533) * v;
-        const double blue = y0 + (lens.fisheye ? 1.772 : 2.112) * u;
+        double r, g, blue;
+        if (bgr)
+        {
+          const auto pixel = image.at<cv::Vec3b>(p);
+          if (capture)
+            capture->push_back({p.x, p.y, pixel[0], pixel[1], pixel[2]});
+          blue = pixel[0];
+          g = pixel[1];
+          r = pixel[2];
+        }
+        else
+        {
+          auto uv = image.ptr<uchar>(rows + p.y / 2) + (p.x & ~1);
+          // Full range Falcon, studio range Hallway. Evaluate only the
+          // projected samples. A green cast is common under room light.
+          const double u = uv[0] - 128., v = uv[1] - 128., luma = image.at<uchar>(p);
+          const double y0 = lens.fisheye ? luma : 1.164 * (luma - 16);
+          r = y0 + (lens.fisheye ? 1.402 : 1.793) * v;
+          g = y0 - (lens.fisheye ? .344 : .213) * u - (lens.fisheye ? .714 : .533) * v;
+          blue = y0 + (lens.fisheye ? 1.772 : 2.112) * u;
+        }
         const double gain = width < 25 ? std::clamp(48 / std::max(g, 1.), 1., 1.5) : 1.;
         // Empirical channel separation on the illuminated wall. Ignore
         // clipped red and shadows below the stripe contrast range.
@@ -472,14 +503,20 @@ Peak Vision::Panel(const Sample& sample, const V& eye, const Lens& lens, const c
       return {};
     return stripePeak(score - .01 * std::abs(dy), supported);
   };
+  int shift = 0;
   auto best = probe(0);
   if (best.score < .8)
     for (int dy : {-6, -3, 3, 6})
     {
       const auto p = probe(dy);
       if (p.score > std::max(.66, best.score))
+      {
         best = p;
+        shift = dy;
+      }
     }
+  if (probes && best.score > 0)
+    probe(shift, probes);
   return best;
 }
 

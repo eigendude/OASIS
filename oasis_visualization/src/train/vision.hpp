@@ -38,9 +38,12 @@ class Vision
 {
 public:
   Vision(const Scene& scene, const cv::Mat& reference);
-  // Mono or NV12 at color resolution, registered optical Z in mm for depth
+  // Mono, NV12 or Hallway BGR8 at color resolution, optical Z in mm for depth
   // With volume disabled, depth supplies only the shared RGB veto strip
   void Measure(OpticalEvent& e, const Lens& lens, const cv::Mat& image, bool volume = true);
+  // Original BGR stripe probes at a retained mode, [x px, y px, B, G, R]
+  using Probes = std::vector<std::array<int, 5>>;
+  Probes Stripe(double s, const Lens& lens, const cv::Mat& image) const;
   Corridor Occupancy(double s, const Lens& lens, const cv::Mat& depth) const;
 
 private:
@@ -61,7 +64,8 @@ private:
   Peak Panel(const Sample& sample,
              const cv::Vec3d& eye,
              const Lens& lens,
-             const cv::Mat& image) const;
+             const cv::Mat& image,
+             Probes* probes = nullptr) const;
   Corridor Occupancy(const Sample& sample,
                      const cv::Affine3d& camera,
                      const Lens& lens,

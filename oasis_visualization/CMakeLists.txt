@@ -91,6 +91,18 @@ target_compile_features(metric_depth PUBLIC cxx_std_20)
 target_include_directories(metric_depth PUBLIC src)
 target_link_libraries(metric_depth PUBLIC ZLIB::ZLIB PkgConfig::ZSTD)
 
+# The native Kinect workers can be loaded and withdrawn independently
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(nlohmann_json REQUIRED)
+add_library(hallway_measurement STATIC src/train/hallway_measurement.cpp src/train/hallway_wire.cpp)
+set_target_properties(hallway_measurement PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(hallway_measurement PUBLIC train_scene nlohmann_json::nlohmann_json OpenSSL::Crypto)
+add_library(hallway_native_component SHARED src/nodes/hallway_native.cpp)
+target_link_libraries(hallway_native_component PRIVATE hallway_measurement
+  rclcpp_components::component ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} Threads::Threads)
+rclcpp_components_register_nodes(hallway_native_component "oasis_visualization::HallwayNative")
+install(TARGETS hallway_native_component LIBRARY DESTINATION lib)
+
 add_library(metric_publisher_component SHARED src/nodes/metric_publisher.cpp)
 target_link_libraries(metric_publisher_component PRIVATE metric_depth
   rclcpp::rclcpp rclcpp_components::component ${sensor_msgs_TARGETS})
@@ -400,6 +412,12 @@ if(BUILD_TESTING)
     target_compile_definitions(test_train_scene PRIVATE CONE_MATCH_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/cones/match.txt" CONE_MODEL_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/cones/cones.txt")
     target_link_libraries(test_train_scene cone_network depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()
+
+  ament_add_gtest(test_hallway_native test/train/test_hallway_native.cpp
+    test/nodes/test_hallway_component.cpp
+    ENV "ROS_AUTOMATIC_DISCOVERY_RANGE=OFF" "ROS_STATIC_PEERS=" "ROS_DOMAIN_ID=184")
+  target_link_libraries(test_hallway_native hallway_measurement metric_depth
+    rclcpp_components::component_manager ${sensor_msgs_TARGETS} ${std_msgs_TARGETS})
 
   ament_add_gtest(test_metric_depth test/depth/test_metric.cpp)
   target_link_libraries(test_metric_depth metric_depth)
