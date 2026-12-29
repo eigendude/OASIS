@@ -54,6 +54,19 @@ int main()
   auto invalid = meter(Filter1, 2);
   invalid.size = 15;
   assert(j.accept(invalid).fault & Invalid);
+  // Staggered raw and filtered discovery on Station. Channel 2
+  // catches up after channel 5 already superseded the second row.
+  Join stagger;
+  for (int i = 1; i <= 4; ++i)
+  {
+    assert(!stagger.accept(meter(Raw0, i)).fault);
+    assert(!stagger.accept(meter(Raw1, i)).fault);
+    assert(!stagger.accept(meter(Filter0, i + 1)).fault);
+    auto result = stagger.accept(meter(Filter1, i + 2));
+    assert(!result.snapshot.flags);
+    assert(result.snapshot.power_ns == (i < 3 ? 0 : 1000000000 + i * 33 * ms));
+  }
+  assert(stagger.accept(meter(Filter1, 8)).fault & Sequence);
   Join pair;
   pair.accept(meter(Filter0, 1));
   pair.accept(meter(Raw0, 1));

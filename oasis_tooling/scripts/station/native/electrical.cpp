@@ -230,6 +230,16 @@ uint32_t Join::merge(Pending& x, int64_t t, uint32_t ch)
   }
   auto& rows = ch <= Timer ? rail : power;
   uint32_t want = ch <= Timer ? 3u : 60u;
+  // The initial DDS histories can start on different stamps. A later
+  // branch may otherwise recreate a partial row already discarded when
+  // another reader joined. Check each message and its own sequence in
+  // accept(), but only require pairs within the shared source interval.
+  int64_t common = 0;
+  for (uint32_t k = 0; k < Channels; ++k)
+    if ((want & (1u << k)) && first[k] > common)
+      common = first[k];
+  if (t < common)
+    return 0;
   uint32_t issue = 0;
   Pending *match = nullptr, *empty = nullptr;
   for (auto& line : rows)
@@ -245,7 +255,7 @@ uint32_t Join::merge(Pending& x, int64_t t, uint32_t ch)
     {
       // First samples can precede discovery on another channel. Keep
       // those rows in the evidence, but never invent a complete pair.
-      if (line.stamp >= first[ch])
+      if (line.stamp >= common)
         issue |= Pairing;
       line.mask = 0;
       empty = &line;
