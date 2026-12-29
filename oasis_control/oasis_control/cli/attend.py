@@ -995,6 +995,14 @@ def main() -> None:
     if drive:
         socket_path: str = os.environ.get("OASIS_TRAIN_SPEED_RECORDER", "")
         local_pulse: bool = any(x.partition("=")[0] == "--pulse-ms" for x in args)
+        pulse_socket: str | None = os.environ.get("OASIS_TRAIN_PULSE_RECORDER")
+        if pulse_socket is not None and (
+            not pulse_socket
+            or not local_pulse
+            or socket_path
+            or "--commissioning" not in args
+        ):
+            raise SystemExit("Expected one commissioning pulse recorder")
         if not local_pulse and any(
             x.partition("=")[0] == "--commissioning" for x in args
         ):
@@ -1067,6 +1075,12 @@ def main() -> None:
             ):
                 raise SystemExit("Incompatible direction or pulse preview")
             hold_claim = bool(preview.get("trial"))
+            if pulse_socket:
+                # Reuse the same two veto points as a recorded program.
+                # Never translate this request into a speed trial.
+                if not preview.get("digest") or not hold_claim:
+                    raise SystemExit("Missing recorded pulse identity")
+                recorder = Path(pulse_socket)
         if preview.get("entry") and not (recorder and hold_claim):
             raise SystemExit(
                 "T0 programs require a matched recorder and retained claim"

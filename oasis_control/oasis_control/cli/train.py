@@ -1127,6 +1127,9 @@ def main() -> None:
                         if leg["kind"] == "program"
                     ]
                 if "pulse_ms" in route["drive"]:
+                    # Size the external recorder from the whole resident
+                    # budget. Keep the approved request and digest intact.
+                    preview_result["max_s"] = route["seconds"]
                     passive = survey(root)
                     if passive.get("source_evidence") and passive.get("supervisor"):
                         progress: Row = {}

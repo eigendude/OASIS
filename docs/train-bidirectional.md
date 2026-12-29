@@ -108,3 +108,31 @@ history and per-motor asymmetry need independent measurements.
 Run `python -m pytest oasis_control/test/test_bidirectional.py
 oasis_control/test/test_consist.py` for synthetic recovery, polarity,
 timing, assembly, inverse and convergence cases.
+
+## Matched recording of an attended local pulse
+
+For an approved single commissioning pulse the Mac client can take an
+absolute Unix socket path in `OASIS_TRAIN_PULSE_RECORDER`. Use an isolated
+socket per trial. The preview supplies `max_s` from the complete route
+budget for sizing the recorder. Keep the original digest, preview,
+direction, generation and independent resident checks. Never infer applied
+duration from this budget or the withdrawal target.
+
+Start the Mac receiver before the console and run the installed
+`record_v3` witness with that preview. It needs the per-topic first and
+latest monotonic receipt times in `progress.json`, a unique survey,
+publisher counts and an issue count. For pulses, require at least two
+seconds of coverage on each live topic and on the relay. Both checks
+require an advancing, flushed common payload. A missing or failed witness
+can veto before submission or before the challenge reply. There is no
+fallback to an unrecorded request.
+
+Preserve all Mac gaps for causal replay. Only strictly increasing sequence
+skips in the best-effort Mac v3 stream or its producer counter can be
+included in `relay_check_required`, a subset of the issue count. Preserve
+publisher changes, resets and other topic losses as separate issues.
+Require consecutive relay events and reconcile every common payload and
+the entire required window offline. The local socket cannot prove physical
+rest, native coverage or electrical withdrawal. Keep both recorders and
+the retained claim through terminal evidence and late deliveries. Check
+the ticket and seal before releasing claims. Never automatically retry.
