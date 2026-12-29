@@ -216,3 +216,11 @@ moving and holding risks. The same unknown offset cannot be redrawn
 at each exposure. With statistical evidence use the rear and goal
 variances minus twice their covariance for the error variance. Leave
 unknown systematic terms separate. No physical profile is supplied.
+
+The direct bridge contact in a current Station preview is a single
+observation. The console compares it with the 176 mm study reference
+and shows the conditional starting intervals from the resident 59 PWM,
+150 ms screen. It retains the original view and fit and refuses stale
+or unsupported evidence. A zero difference cannot certify rest. This
+path neither opens an owner nor recognizes parking. Commissioned
+targets, receipt verification and the old panel have separate contracts.

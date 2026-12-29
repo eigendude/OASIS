@@ -905,12 +905,30 @@ def reconcile_drive(path: Path, requested_ns: int) -> None:
 def station_summary(report: dict[str, Any]) -> None:
     """Explain both windings, preserving the scope of legacy comparisons."""
     target: str = "registration withheld · historical comparisons only"
+    if report.get("bridge_screens"):
+        target = "direct contact screen only · return withheld"
     if report.get("target_m") is not None and report.get("window_mm"):
         low, high = report["window_mm"]
         target = f"target {1000 * report['target_m']:+.1f} mm [{low:+.1f}, {high:+.1f}]"
     print(
         f"Station · {report['phase']} · {report.get('motion', 'unresolved')} · {target}"
     )
+    if "contact_error_m" in report:
+        print(
+            f"T0 rear {report['view']['contact']['s_m'] * 1000:.2f} mm · "
+            f"study goal {report['reference_m'] * 1000:.1f} mm · "
+            f"offset {report['contact_error_m'] * 1000:+.2f} mm · absolute uncertainty unresolved"
+        )
+        for screen in report["bridge_screens"]:
+            interval: list[float] = screen["conditional_mm"]
+            support: str = (
+                f"{interval[0]:.2f}–{interval[1]:.2f} mm" if interval else "none"
+            )
+            print(
+                f"{screen['direction']} · {screen['requested_pwm']} PWM · "
+                f"{screen['requested_ms']} ms sensitivity · conditional starts {support} · "
+                f"margin {screen['margin_mm']:+.2f} mm · {screen['limiting']}"
+            )
     if origin := report.get("origin"):
         stripe: float | None = origin.get("stripe_m")
         local: str = f" · stripe {stripe * 1000:+.1f} mm" if stripe is not None else ""

@@ -11,6 +11,7 @@ from pathlib import Path
 from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
 from oasis_control.train import departure
+from oasis_control.train import feasibility
 from oasis_control.train import home
 from oasis_control.train import returning
 from oasis_control.train.drive_profile import PROFILE
@@ -49,6 +50,34 @@ def inspect(root: Path) -> Row:
             volts=s.get("volts"),
             programmed=s.get("programmed"),
         )
+        # A local bridge contact has a different axis, calibration and
+        # support contract from the historical panel. Report both swept
+        # screens without allowing a return or interpreting a single frame
+        # as rest. Reuse the resident commissioning point without a trial.
+        if "contact" in view:
+            screens: list[Row] = [
+                feasibility.evaluate(
+                    s, {"direction": d, "pwm": 59, "pulse_ms": 150}, now
+                )
+                for d in home.DIRECTIONS
+            ]
+            out.update(
+                bridge_screens=screens,
+                registration="Station return registration withheld",
+            )
+            if not all("contact" in item for item in screens):
+                raise ValueError(screens[0]["limiting"])
+            # The physical study target is 22 nominal eight-mm pitches
+            # from J0. It is never exposed as a commissioned destination.
+            study: float = 22 * 0.008
+            out.update(
+                reference_m=study,
+                contact_error_m=view["contact"]["s_m"] - study,
+                motion="single contact, rest unverified",
+            )
+            raise ValueError(
+                "Direct contact only. Return and parked recognition withheld"
+            )
         if home.DOCK is None and not view.get("registration_valid"):
             out["registration"] = "Station return registration withheld"
         origin: Row = home.pose(s, now)
