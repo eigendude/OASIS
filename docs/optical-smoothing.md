@@ -500,3 +500,46 @@ retained decoded result. A query row gives the matching production query
 time and v3 state fields. Receipt, completion, posterior epoch and the
 latest accepted optical time are distinct. No measurement from this
 branch can authorize motion or refresh an operational observation.
+
+## Direct production contacts
+
+The 2i2 component also accepts compact producer v1 records directly.
+This path is independent of the optional bounded comparison bridge.
+An empty mode or `off` at startup creates no receiver for that channel.
+Initialize a channel in `shadow` to allow later parameter changes.
+Set the startup defaults with `OASIS_NATIVE_<CHANNEL>` and pin
+`OASIS_NATIVE_<CHANNEL>_CALIBRATION`, `OASIS_NATIVE_GEOMETRY`,
+`OASIS_NATIVE_TRACK` and, for depth, `OASIS_NATIVE_DEPTH_BACKGROUND`.
+Use the corresponding lowercase ROS parameters without the `oasis_`
+prefix. Bindings are read-only for the lifetime of the node.
+
+| Parameter | Bit | Input | Conditions |
+| --- | ---: | --- | --- |
+| native_station | 1 | /station/optical/contact | v1 has no full uncertainty or geometry binding. Comparison only |
+| native_color | 2 | /nas/optical/hallway | T0 color with registration at exposure |
+| native_depth | 8 | /nas/optical/hallway | Metric registration, valid reference and changed support |
+| native_desk | 16 | /macbook/optical/desk | Local registration check, preview or exact at original PTS |
+
+In `shadow`, only the private history receives these contacts. In
+`compare`, eligible contacts also compete with the decoded detector in
+the serving history. The first exact version wins per source and
+exposure. A final result can replace a preview, including with a miss.
+`primary` additionally skips pending Hallway searches for exposures
+already incorporated from that channel. It keeps video decoding warm
+for fallback. Desk still needs local camera registration. Revert one
+channel to `shadow` or `off` to stop new contributions from it. This
+does not erase past measurements. Preserve successor settings when
+changing startup defaults. Never promote all four channels as a group.
+
+On `/oasis/boxcar/optical/native_delivery`, a contact row carries source,
+exposure, original payload SHA-256, revision, generation, DDS and producer
+identity, sequence, producer completion, callback and processing end ns,
+mode, binding, clock order, variance availability, private outcome, serving
+insertion and cumulative receipt and incorporation counts. The optional
+suffix describes the private history. Join serving v3 events by source,
+exposure and receipt to distinguish insertion from association and direct
+publication. Preserve the original wire separately. Null Desk variances
+retain the conditional Vision.Panel search scale and shared allowance.
+Producer completion and callback are on different clocks. Only the local
+callback and computation determine availability. Neither a missing depth
+reference nor missing support constitutes a negative vehicle detection.
