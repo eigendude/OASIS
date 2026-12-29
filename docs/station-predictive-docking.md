@@ -98,3 +98,32 @@ before an option can be selected. These decisions and input distributions
 remain external to the routine. A simulated selection confers no authority
 to issue a command. Every correction needs a new verified resting state,
 new forecasts and all normal admission checks.
+
+## Prediction at the Station decision epoch
+
+In offline replay, call `train.predictive_return.shadow` on a copy of the
+return worker at its original first constant command. It uses the worker's
+signed route, unwrapped rear goal and dock tolerance. The resident policy
+and direct verification gates are unchanged. No model is commissioned.
+
+One row represents one realization throughout. Keep the state, weight,
+calibration, pickup mode, onset, physical rates, application and electrical
+zero paired under one immutable lineage. Convert all clocks to aligned
+integer ns before subtraction. For pending commands draw a possible
+application from prior evidence. Tighten only after firmware delivery.
+Project candidate withdrawal to electrical zero with the execution delay
+included once. Never lengthen a pulse to resolve a missing observation.
+
+An informed anchor covers the history through its state epoch. Carry the
+active mode, absolute onset and parameter draws across that boundary.
+Apply only the remaining interval. For delayed independent optical fixes,
+evaluate the likelihood at exposure and carry the resulting weights forward.
+Roll back for older fixes or revised input history. Retain the earlier
+decision. Never supply overlapping estimates as independent fixes. Keep
+process and registration uncertainty shared within each draw. Review
+innovation, effective sample count, direction and support separately.
+
+The constant-rate tangent model starts from rest or a compatible moving
+state. Split at a change in command or contact. A post-zero anchor leaves
+the original cut state unavailable and forecasts the remaining coast only.
+A new correction requires direct rest and fresh qualification.
