@@ -10,6 +10,12 @@ import numpy as np
 from oasis_control.measurement.support import Row
 
 
+# Keep the same reduction axes and rounding as each individual window.
+_CAPS: np.ndarray = np.arange(14, 30)[:, None] + np.arange(6)
+_INSIDE: np.ndarray = np.arange(-55, -27)
+_OUTSIDE: np.ndarray = np.arange(28, 44)
+
+
 class Panel:
     """A single optical geometry, with no predicted or carried observations."""
 
@@ -65,10 +71,8 @@ class Panel:
     @staticmethod
     def peaks(im: np.ndarray) -> list[Row]:
         """Screen falling edges in two yellow bands and the red end grille."""
-        red: np.ndarray = im[240:370, :, 2].astype(np.float32)
-        green: np.ndarray = im[240:370, :, 1].astype(np.float32)
-        blue: np.ndarray = im[240:370, :, 0].astype(np.float32)
-        gray: np.ndarray = (red + green) * 0.5
+        blue, green, red = cv.split(im[240:370])
+        gray: np.ndarray = cv.addWeighted(red, 0.5, green, 0.5, 0.0, dtype=cv.CV_32F)
 
         def profile(lo: int, hi: int) -> np.ndarray:
             return cv.GaussianBlur(
@@ -82,23 +86,36 @@ class Panel:
         cand: list[Row] = []
         # Differences span ten pixels. Leave space for the full grip and
         # background checks. Both branches need at least 15 counts
-        for j in np.flatnonzero(
+        edges: np.ndarray = 5 + np.flatnonzero(
             (d == cv.dilate(d[None, :], np.ones((1, 15), "uint8"))[0]) & (d > 15)
-        ):
-            c: int = int(j) + 5
-            if not 76 <= c <= 590:
-                continue
+        )
+        edges = edges[(edges >= 76) & (edges <= 590)]
+        if not edges.size:
+            return cand
+        # Evaluate all candidates, including possible rivals. Half-integer
+        # intensities sum exactly over these windows in float32. Preserve
+        # the per-row mean before averaging across rows.
+        inside: np.ndarray = edges[:, None] + _INSIDE
+        exterior: np.ndarray = edges[:, None] + _OUTSIDE
+        bands: np.ndarray = gray[16:123, inside].mean(2)
+        floors: np.ndarray = bands[45:62].min(0)
+        upper: np.ndarray = bands[29:41].mean(0)
+        lower: np.ndarray = bands[76:88].mean(0)
+        chroma: np.ndarray = np.subtract(
+            red[47:56, inside], blue[47:56, inside], dtype=np.float32
+        ).mean((0, 2))
+        background: np.ndarray = gray[47:58, exterior].mean((0, 2))
+        for index, edge in enumerate(edges):
+            c: int = int(edge)
+            j: int = c - 5
             # Perspective shifts the upper edge away from the principal ray
             v: int = round(c + (c - 310) * 0.033) - 5
             match: int = int(np.argmax(td[v - 6 : v + 7])) + v - 6
-            band: np.ndarray = gray[16:123, c - 55 : c - 27].mean(1)
-            floor: float = float(band[45:62].min())
-            hi: float = float(band[29:41].mean())
-            low: float = float(band[76:88].mean())
-            yellow: float = float(
-                (red[47:56, c - 55 : c - 27] - blue[47:56, c - 55 : c - 27]).mean()
-            )
-            outside: float = float(gray[47:58, c + 28 : c + 44].mean())
+            floor: float = float(floors[index])
+            hi: float = float(upper[index])
+            low: float = float(lower[index])
+            yellow: float = float(chroma[index])
+            outside: float = float(background[index])
             detail: list[float] = [
                 float(d[j]),
                 float(td[match]),
@@ -152,7 +169,14 @@ class Panel:
 
     def corner(self, im: np.ndarray, c: int) -> Row | None:
         """Intersect the end edge with the side plane inferred on this frame."""
-        y: np.ndarray = im[280:344, c - 65 : c + 34, 1:].astype(np.float32).mean(2)
+        y: np.ndarray = cv.addWeighted(
+            im[280:344, c - 65 : c + 34, 1],
+            0.5,
+            im[280:344, c - 65 : c + 34, 2],
+            0.5,
+            0.0,
+            dtype=cv.CV_32F,
+        )
         bar: np.ndarray = y[:, 0:38].mean(1)
         contrast: np.ndarray = bar[:-3] - bar[3:]
         # Two-plate dark band, yellow separator and single-plate stripe.
@@ -214,7 +238,7 @@ class Panel:
                 .mean(axis=(0, 2))
             )
             # Bright yellow cap between the dark grip and the panel
-            cap: float = max(p[j : j + 6].mean() for j in range(14, 30))
+            cap: float = p[_CAPS].mean(1).max()
             grip: float = (p[0:7] if i == 0 else p[43:50]).mean()
             base: float = (p[40:47] if i == 0 else p[3:10]).mean()
             guards.append([round(float(z), 2) for z in (cap, grip, base)])

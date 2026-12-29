@@ -259,12 +259,20 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                     and not image.is_corrupt
                     and (image.width, image.height) == (640, 480)
                 ):
-                    rgb: np.ndarray = image.to_ndarray(format="rgb24")
+                    # A reversed RGB view forces copies on each OpenCV
+                    # call. Decode in native panel order once. Only the
+                    # historical fallback needs a packed RGB buffer.
+                    rgb: np.ndarray
                     if panel is not None:
-                        measured = panel.observe(rgb[:, :, ::-1])
+                        bgr: np.ndarray = image.to_ndarray(format="bgr24")
+                        measured = panel.observe(bgr)
+                    else:
+                        rgb = image.to_ndarray(format="rgb24")
                     if measured is None or (
                         measured["status"] == "missing" and not measured["candidates"]
                     ):
+                        if panel is not None:
+                            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
                         result = detector.observe(rgb, native_rgb=True, source_ns=stamp)
                     elif measured["status"] != "grid":
                         # Never report an empty track from the old print grid

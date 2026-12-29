@@ -223,3 +223,23 @@ def test_return_screen_only(
         result = return_station.inspect(tmp_path)
         assert not result["ready"] and "reference_m" not in result
         attend.station_summary(result)
+
+
+def test_panel_rivals() -> None:
+    """Keep both distant edges and reject a blue rival without unsigned wrap."""
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    from oasis_control.measurement.panel import Panel
+
+    image = np.zeros((480, 640, 3), dtype="uint8")
+    assert Panel.peaks(image) == []
+    for start, stop in ((125, 230), (387, 501)):
+        image[240:370, start:stop, 1:] = 170
+    image[300:320] = 0
+    candidates: list[Row] = Panel.peaks(image)
+    for end in (230, 501):
+        assert any(abs(edge["u"] - end) <= 1 for edge in candidates)
+    assert all(edge["check"][2:] == [170.0] * 3 for edge in candidates)
+    image[240:370, 125:230, 0] = 240
+    remaining: list[Row] = Panel.peaks(image)
+    assert remaining and all(abs(edge["u"] - 501) <= 1 for edge in remaining)
