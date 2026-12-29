@@ -67,11 +67,16 @@ def _call(iokit: ctypes.CDLL, connection: int, request: _KeyData) -> _KeyData | 
     return response
 
 
-class _M2CoreSensors:
-    _keys: tuple[bytes, ...] = _M2_CORE_KEYS
+class _SMCSensors:
+    _keys: tuple[bytes, ...]
+    _service: bytes
+    _type: bytes
+    _format: struct.Struct
+    _scale: float
 
-    def __init__(self, keys: tuple[bytes, ...] = _M2_CORE_KEYS) -> None:
-        self._keys: tuple[bytes, ...] = keys
+    def __init__(self, keys: tuple[bytes, ...] | None = None) -> None:
+        if keys is not None:
+            self._keys = keys
         self._iokit: ctypes.CDLL = ctypes.CDLL(
             "/System/Library/Frameworks/IOKit.framework/IOKit"
         )
@@ -104,14 +109,14 @@ class _M2CoreSensors:
             )
             if (
                 info
-                and info.size == 4
-                and info.data_type == int.from_bytes(b"flt ", "big")
+                and info.size == self._format.size
+                and info.data_type == int.from_bytes(self._type, "big")
             ):
                 requests.append(_KeyData(key=code, size=info.size, command=5))
         return requests
 
     def readings(self) -> dict[str, float]:
-        match: int | None = self._iokit.IOServiceNameMatching(b"AppleSMCKeysEndpoint")
+        match: int | None = self._iokit.IOServiceNameMatching(self._service)
         if not match:
             return {}
         service: int = self._iokit.IOServiceGetMatchingService(0, match)
@@ -134,7 +139,9 @@ class _M2CoreSensors:
             for request in self._requests:
                 reading: _KeyData | None = _call(self._iokit, connection.value, request)
                 if reading:
-                    value: float = struct.unpack_from("<f", reading.payload)[0]
+                    value: float = (
+                        self._format.unpack_from(reading.payload)[0] * self._scale
+                    )
                     if math.isfinite(value):
                         values[request.key.to_bytes(4, "big").decode("ascii")] = value
             return values
@@ -143,6 +150,24 @@ class _M2CoreSensors:
 
     def read(self) -> float | None:
         return max((v for v in self.readings().values() if v > 0), default=None)
+
+
+class _M2CoreSensors(_SMCSensors):
+    _keys = _M2_CORE_KEYS
+    _service = b"AppleSMCKeysEndpoint"
+    _type = b"flt "
+    _format = struct.Struct("<f")
+    _scale = 1.0
+
+
+class _IntelCoreSensors(_SMCSensors):
+    # Only numbered CPU cores. TC0P is proximity and TCGC is the GPU.
+    # Satellite (MacBookPro14,1) exposes TC1C and TC2C as signed 8.8 values.
+    _keys = tuple(f"TC{index}C".encode("ascii") for index in range(1, 10))
+    _service = b"AppleSMC"
+    _type = b"sp78"
+    _format = struct.Struct(">h")
+    _scale = 1.0 / 256
 
 
 @cache
@@ -156,7 +181,7 @@ def read_fan_rpm() -> dict[str, float]:
 
 
 @cache
-def _m2_sensors() -> _M2CoreSensors | None:
+def _cpu_sensors() -> _SMCSensors | None:
     try:
         chip: bytes = subprocess.check_output(
             ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
@@ -165,6 +190,8 @@ def _m2_sensors() -> _M2CoreSensors | None:
         )
         if chip.split()[:2] == [b"Apple", b"M2"]:
             return _M2CoreSensors()
+        if chip.startswith(b"Intel(R)"):
+            return _IntelCoreSensors()
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         pass
     return None
@@ -172,5 +199,5 @@ def _m2_sensors() -> _M2CoreSensors | None:
 
 def read_cpu_temperature() -> float | None:
     """Read the hottest mapped CPU core in Celsius when the SMC exposes one."""
-    sensors: _M2CoreSensors | None = _m2_sensors()
+    sensors: _SMCSensors | None = _cpu_sensors()
     return sensors.read() if sensors else None

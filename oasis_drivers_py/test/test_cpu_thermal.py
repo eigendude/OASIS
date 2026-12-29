@@ -222,16 +222,68 @@ def test_m2_smc_core_selection(
     assert iokit.IOObjectRelease.call_count == iokit.IOServiceOpen.call_count
 
 
+def test_intel_smc_core_temperatures(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe: Mock = Mock(return_value=b"Intel(R) Core(TM) i5-7360U CPU @ 2.30GHz\n")
+    monkeypatch.setattr(apple_smc.subprocess, "check_output", probe)
+    iokit: Mock = Mock()
+    iokit.IOServiceOpen.return_value = 0
+    reader: apple_smc._IntelCoreSensors = object.__new__(apple_smc._IntelCoreSensors)
+    reader._task = 1
+    reader._iokit = iokit
+    reader._requests = []
+    monkeypatch.setattr(apple_smc, "_IntelCoreSensors", lambda: reader)
+    samples: dict[bytes, bytes] = {b"TC1C": b"\x5a\x00", b"TC2C": b"\x54\x80"}
+
+    def read_key(
+        library: object, connection: int, request: apple_smc._KeyData
+    ) -> apple_smc._KeyData | None:
+        key: bytes = request.key.to_bytes(4, "big")
+        if request.command == 9:
+            if key in samples or key in (b"TC0P", b"TCGC"):
+                return apple_smc._KeyData(
+                    size=2, data_type=int.from_bytes(b"sp78", "big")
+                )
+            if key == b"TC3C":
+                return apple_smc._KeyData(
+                    size=4, data_type=int.from_bytes(b"sp78", "big")
+                )
+            if key == b"TC4C":
+                return apple_smc._KeyData(
+                    size=2, data_type=int.from_bytes(b"fpe2", "big")
+                )
+            return None
+        assert request.command == 5 and request.size == 2
+        assert key in (b"TC1C", b"TC2C")
+        if key not in samples:
+            return None
+        data: apple_smc._KeyData = apple_smc._KeyData()
+        data.payload[:2] = samples[key]
+        return data
+
+    monkeypatch.setattr(apple_smc, "_call", read_key)
+    apple_smc._cpu_sensors.cache_clear()
+    try:
+        assert apple_smc.read_cpu_temperature() == 90.0
+        iokit.IOServiceNameMatching.assert_called_once_with(b"AppleSMC")
+        samples[b"TC1C"] = b"\xff\x80"
+        assert apple_smc.read_cpu_temperature() == 84.5
+        samples.clear()
+        assert apple_smc.read_cpu_temperature() is None
+        probe.assert_called_once()
+    finally:
+        apple_smc._cpu_sensors.cache_clear()
+
+
 def test_unknown_mac_chip(monkeypatch: pytest.MonkeyPatch) -> None:
     probe: Mock = Mock(return_value=b"Apple M20\n")
     monkeypatch.setattr(apple_smc.subprocess, "check_output", probe)
-    apple_smc._m2_sensors.cache_clear()
+    apple_smc._cpu_sensors.cache_clear()
     try:
         assert apple_smc.read_cpu_temperature() is None
         assert apple_smc.read_cpu_temperature() is None
         probe.assert_called_once()
     finally:
-        apple_smc._m2_sensors.cache_clear()
+        apple_smc._cpu_sensors.cache_clear()
 
 
 def test_package_pressure_across_cpus_and_resets(tmp_path: Path) -> None:
