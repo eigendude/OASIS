@@ -1,0 +1,33 @@
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -142,7 +142,7 @@
+     std::chrono::steady_clock::time_point retry_after {};
+   };
+   std::vector<VideoStream> video_streams;
+-  std::mutex video_mutex;
++  std::timed_mutex video_mutex;
+   std::optional<uint32_t> last_video_sequence;
+   int video_fps = 15;
+   int video_bitrate = 6000000;
+@@ -1028,10 +1028,17 @@
+ void
+ CameraNode::publishVideo(const libcamera::FrameBuffer &buffer, const sensor_msgs::msg::CameraInfo &info)
+ {
+-  // Recycle this request if the previous frame is still being encoded
+-  std::unique_lock lock(video_mutex, std::try_to_lock);
+-  if (!lock.owns_lock())
++  // The V4L2 worker retains the original DMA-BUF until publication.
++  // Absorb short encode and DDS overlap within one acquisition period.
++  // No extra queue. Preserve immediate shedding on other transports.
++  std::unique_lock lock(video_mutex, std::defer_lock);
++  if (v4l2_h264_gop_size == 1 && video_fps >= 30) {
++    if (!lock.try_lock_for(std::chrono::microseconds(1000000 / video_fps)))
++      return;
++  }
++  else if (!lock.try_lock()) {
+     return;
++  }
+   const uint32_t sequence = buffer.metadata().sequence;
+   // A request worker can wake after the next request has already published
+   if (last_video_sequence && int32_t(sequence - *last_video_sequence) <= 0)
