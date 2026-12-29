@@ -11,6 +11,7 @@
 #include "train/messages.hpp"
 #include "train/overlay.hpp"
 
+#include <algorithm>
 #include <array>
 
 #include <gtest/gtest.h>
@@ -1226,6 +1227,47 @@ TEST(TrainOverlay, ProjectedCheckerboardRowsStaySeparate)
         EXPECT_EQ(cv::norm(marked.row(y + 20), plain.row(y + 20), cv::NORM_INF), 0.);
     }
   }
+}
+
+TEST(TrainOverlay, ProjectedRowsRequireAConsistentPlaneButNoRigidCameraFit)
+{
+  const Scene scene(SurveyPath());
+  const Lens station{scene.stationK, cv::Vec<double, 5>(scene.stationD.ptr<double>())};
+  std::vector<cv::Point2f> corners;
+  // A 3% horizontal stretch and a 1.6 px shift at the sixth corner put
+  // just that corner outside the rigid fit while the grid remains planar.
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      corners.emplace_back(station.Project(
+          scene.stationFromBoard * cv::Vec3d((x - 3.5) * .025 * 1.03, (2.5 - y) * .025, 0)));
+  corners[5].y += 1.6f;
+  ASSERT_FALSE(OASIS::LOCALIZATION::StationGrid(corners, scene.stationK, scene.stationD, {}));
+
+  // The six rows of the frontal print run from y=140 to 340 in 40 px steps
+  const Lens lens{cv::Matx33d(800, 0, 320, 0, 800, 240, 0, 0, 1)};
+  const cv::Affine3d camera(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, 0, .5));
+  auto render = [&](const std::vector<cv::Point2f>& points)
+  {
+    cv::Mat image(480, 640, CV_8UC3, cv::Scalar::all(50));
+    DrawProjectedBoard(image, camera, lens, scene, BoardStyle::Train, points);
+    return image;
+  };
+  const auto plain = render({});
+  const auto marked = render(corners);
+  for (int y = 140; y <= 340; y += 40)
+    EXPECT_GT(cv::norm(marked.at<cv::Vec3b>(y, 320), plain.at<cv::Vec3b>(y, 320), cv::NORM_INF),
+              80.);
+  std::reverse(corners.begin(), corners.end());
+  EXPECT_EQ(cv::norm(render(corners), marked, cv::NORM_INF), 0.);
+  std::reverse(corners.begin(), corners.end());
+
+  // Never fill in or retain an inconsistent observation
+  corners[5].y += 2.f;
+  EXPECT_EQ(cv::norm(render(corners), plain, cv::NORM_INF), 0.);
+  std::fill(corners.begin(), corners.end(), cv::Point2f(300, 200));
+  EXPECT_EQ(cv::norm(render(corners), plain, cv::NORM_INF), 0.);
+  corners.pop_back();
+  EXPECT_EQ(cv::norm(render(corners), plain, cv::NORM_INF), 0.);
 }
 
 TEST(TrainOverlay, StationCornersReprojectAtBothLiveWallLocations)

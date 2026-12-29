@@ -628,8 +628,11 @@ in the Station RGB inset, the checker has a 7 px radius. A 4 px ring of
 row color extends to an 11 px outer radius. The smallest projections use
 a 2 by 2 checker so that each square still has one pixel.
 The other views take the latest Station result at or before their exposure.
-They recover the Station camera position from that detection, intersect its
-rays with the print plane and reproject the marks. Falcon
+For display, they undistort all 48 Station corners and fit a homography
+from the printed grid to those rays. Each intersection must reproject
+within 2 px of its original distorted pixel. The inverse mapping places
+the measured corners on the print for projection into the viewing camera.
+This uses no rigid Station pose or raw-image refinement. Falcon
 accepts results up to 150 ms old. Hallway holds a result for up to two
 seconds across transport gaps because its depth frames often arrive before
 Station video decodes. A newer miss clears the colors immediately in both
