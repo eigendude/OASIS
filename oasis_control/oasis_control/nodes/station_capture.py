@@ -24,6 +24,7 @@ from threading import Event
 from threading import Thread
 from typing import Any
 
+from oasis_control.train import contact
 from oasis_control.train.observations import View
 from oasis_control.train.station_grade import SURVEY
 
@@ -96,7 +97,12 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     last_sent: tuple[int, int] | None = None
 
     def emit(
-        kind: str, stamp: int, info: dict[str, Any], entry: int, value: list[Any]
+        kind: str,
+        stamp: int,
+        info: dict[str, Any],
+        entry: int,
+        value: list[Any],
+        measured: dict[str, Any] | None = None,
     ) -> None:
         nonlocal last_sent
         # Fit in the observer process. A slow numerical library must never
@@ -109,6 +115,16 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                 stamp, rear / 1000 if rear is not None else None, time.time_ns()
             )
             fit.update(registration)
+            if panel is not None:
+                sample: dict[str, Any] = (
+                    measured
+                    if measured is not None
+                    else {"s_m": None, "status": "invalid"}
+                )
+                trend: dict[str, Any] = physical.observe(
+                    stamp, sample["s_m"], time.time_ns()
+                )
+                fit["contact"] = contact.measurement(sample, stamp, trend)
         send(
             pipe,
             {
@@ -138,11 +154,18 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
     from sensor_msgs.msg import CameraInfo
 
     from oasis_control.measurement.optical import Optical
+    from oasis_control.measurement.panel import Panel
     from oasis_control.train.camera import Camera
 
     cv2.setNumThreads(1)
     detector: Camera = Camera(calibration)
     optical: Optical = Optical()
+    physical: Optical = Optical()
+    panel: Panel | None = (
+        Panel(contact.SPEC)
+        if contact.paired(SURVEY, (calibration / "intrinsics.json").read_bytes())
+        else None
+    )
     info: dict[str, Any] = detector.info
     last: int = 0
     matched: bool = False
@@ -158,12 +181,29 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
         fields: tuple[str, ...] = ("k", "p", "d", "r")
         current: tuple[Any, ...] = (
             msg.distortion_model,
+            msg.width,
+            msg.height,
+            msg.binning_x,
+            msg.binning_y,
+            msg.roi.x_offset,
+            msg.roi.y_offset,
+            msg.roi.width,
+            msg.roi.height,
             *(tuple(getattr(msg, k)) for k in fields),
         )
         if current != previous:
             matched = msg.distortion_model == info["model"] and all(
                 np.allclose(getattr(msg, k), info[k]) for k in fields
             )
+            if panel is not None:
+                matched = bool(
+                    matched
+                    and (msg.width, msg.height) == (640, 480)
+                    and max(msg.binning_x, msg.binning_y) <= 1
+                    and not (msg.roi.x_offset or msg.roi.y_offset)
+                    and (msg.roi.width, msg.roi.height) in ((0, 0), (640, 480))
+                    and all(np.array_equal(getattr(msg, k), info[k]) for k in fields)
+                )
             previous = current
 
         counts = (image_sub.get_publisher_count(), info_sub.get_publisher_count())
@@ -196,6 +236,7 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
             return
         last = stamp
         result: View = View(None, None)
+        measured: dict[str, Any] | None = None
         # This source is intra-only. Never assign a delayed, damaged
         # or reference-dependent picture the current packet's stamp
         if (
@@ -218,17 +259,24 @@ def observe(pipe: socket.socket, calibration: Path) -> None:
                     and not image.is_corrupt
                     and (image.width, image.height) == (640, 480)
                 ):
-                    result = detector.observe(
-                        image.to_ndarray(format="rgb24"),
-                        native_rgb=True,
-                        source_ns=stamp,
-                    )
+                    rgb: np.ndarray = image.to_ndarray(format="rgb24")
+                    if panel is not None:
+                        measured = panel.observe(rgb[:, :, ::-1])
+                    if measured is None or (
+                        measured["status"] == "missing" and not measured["candidates"]
+                    ):
+                        result = detector.observe(rgb, native_rgb=True, source_ns=stamp)
+                    elif measured["status"] != "grid":
+                        # Never report an empty track from the old print grid
+                        # when a partial end or competing edge is present
+                        result = View(None, False)
         emit(
             "shared",
             stamp,
             meta,
             entry,
             [result.rear, result.clear, result.exit_px],
+            measured,
         )
 
     topic: str = BASE + "image_raw/h264"

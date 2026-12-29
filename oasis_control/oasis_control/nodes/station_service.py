@@ -236,7 +236,11 @@ class StationService:
             self.receipts = []
         for _ in range(16):
             try:
-                packet: bytes = self.camera.recv(4096)
+                # Include per-edge optical evidence and the common registration
+                # key. Truncating a candidate list would invalidate the frame
+                packet: bytes = self.camera.recv(65537)
+                if len(packet) > 65536:
+                    raise ValueError("Oversized Station observation")
                 received: int = time.time_ns()
                 row: Row | None = self.decode(packet, received, late)
             except BlockingIOError:

@@ -30,6 +30,7 @@ from .test_experiment import STOPS
 from .test_experiment import batch
 from .test_fixed_departure import exposure
 from .test_fixed_departure import state
+from .test_station_contact import physical
 from .test_station_delivery import frame
 
 
@@ -146,7 +147,10 @@ def scans(t: int, count: int, reverse: bool) -> list[Row]:
         "trip",
     ],
 )
-def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+@pytest.mark.parametrize("bridge", [False, True])
+def test_owner(
+    installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str, bridge: bool
+) -> None:
     now: int = 100 * NS
     root: Path = installation
     reverse: bool = fault != "forward"
@@ -252,6 +256,11 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
                 dx = 20
         x: float = origin + (dx if reverse else -dx)
         view: Row = frame(stamp, None if fault == "lost" and issued else x)
+        if bridge:
+            initial: float = 240 if reverse else 144
+            view = physical(
+                stamp, None if fault == "lost" and issued else initial + (origin - x)
+            )
         if not i % 2:
             rows.append(view)
         if fault == "reordered" and selected:
@@ -349,6 +358,9 @@ def test_owner(installation: Path, monkeypatch: pytest.MonkeyPatch, fault: str) 
     assert len(writes) <= 1
     if fault in ("reverse", "reverse edge", "forward", "late camera"):
         assert result["reason"] == "completed", result
+        if bridge:
+            assert result["feasibility"]["source"] == "Station T0 rear contact"
+            assert result["rest_mm"] == pytest.approx(220 if reverse else 164)
         assert (
             result["transition"] == "rest verified"
             and result["zero_ns"] > result["stop_ns"]

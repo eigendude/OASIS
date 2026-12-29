@@ -49,7 +49,39 @@ An unsupported point must stay blocked. A future calibrated entry in
 `train/jog.py` also requires corresponding Mac identity and evidence
 validation before enabling it. The trial flag never promotes a point.
 
-The rear stripe coordinate x increases right. Local signed motion uses
+On the flat bridge use `view.contact.s_m` for local commissioning. Its
+origin is the J0 joint sleeper center. Positive chainage points left.
+The measurement is the rail contact below the rightmost wheel, in metres.
+The near metal seam at J1 is 4 mm to the right of the sleeper center.
+The full Station grid, raw intrinsics and surveyed T0 transform are paired
+in `train/contact.json`. The console checks the same file by digest.
+Historical parking and return programs retain their separate calibration.
+A missing or ambiguous direct contact cannot be replaced by a prediction.
+
+The observer checks 24 upper corners and the signed brightness transitions
+of each corner. It locates the two stripe boundaries, a falling panel end,
+the two grab bar caps and the recessed grip. The upper stripe gives side
+depth. An oblique red grille can corroborate a weak upper edge. Competing
+striped ends veto a fix. See Train/Dynamics/20261228T233733Z for the
+native frames, withheld contacts, artificial occlusions and placement
+uncertainty. The position is direct. The five-frame conditional fit only
+contributes uncertainty. Its shared calibration is identified by the
+registration digest. Absolute covariance remains unresolved.
+
+The supported contact interval is 112 to 304 mm. At both ends charge
+the historical noise floor converted by the larger 1.275725 scale or
+three conditional fit standard deviations, whichever is greater. Add
+the hand placement estimate and the larger of the worst omitted-stop
+and validation deviations. Keep the archival motion scenarios below
+at that same larger scale as a stress test. This conversion has no
+authority as a physical maximum. The direct contact uses the new
+projection only. Review the actual start, exposure ages and complete
+vehicle envelope. A successful trial carries its registration, T0 origin
+and rest in millimetres, signed T0 displacement and independent fresh
+post-zero rest exposures. Never interpret a T0 endpoint as a parking
+stripe. An unresolved result ends the attempt.
+
+For historical replay the rear stripe coordinate x increases right. Local signed motion uses
 x_start − x, in the panel plane. Positive is forward. The same physical
 rear stays the reference. T0 progress uses unwrapped chainage with reverse
 decreasing through J0. Do not substitute local x for axle chainage.
@@ -74,7 +106,7 @@ Require the whole sweep inside the contiguous level straight through J1.
 The closing curve and the J4 descent still limit travel. Keep J50–55
 excluded. The old J1 downhill exclusion is obsolete.
 
-On the December bridge the installed panel map fails the full-board
+On the December bridge the previous panel map fails the full-board
 registration check. Require fresh independent endpoint and ambiguity
 validation, fit the current map and update its survey pairing before
 using a local pulse or parking measurement. Keep legacy rear and exit

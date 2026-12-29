@@ -10,6 +10,7 @@ from math import isfinite
 from statistics import median
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import contact
 from oasis_control.train import departure
 from oasis_control.train import feasibility
 from oasis_control.train.experiment import LEASE_NS
@@ -91,6 +92,7 @@ class Interlock:
         self.move: feasibility.Movement = feasibility.Movement(self.direction)
         self.sign: int = self.move.sign
         self.distributed: bool | None = None
+        self.bridge: bool = False
         self.proof: Row = {}
         self.screen: Row = {}
         self.since: int = 0
@@ -113,6 +115,19 @@ class Interlock:
         self.travel: list[tuple[int, float]] = []
         self.motion: Row = {}
         self.guard: ElectricalWindow = ElectricalWindow(policy)
+
+    def sample(self, view: Row) -> float:
+        """Freeze the coordinate system before the first rest window."""
+        if self.bridge:
+            return contact.position(view)
+        if self.pulse and "contact" in view:
+            raise ValueError("Changed Station registration")
+        return position(view)
+
+    def progress(self, x: float) -> float:
+        if self.origin is None:
+            raise ValueError("Missing Station origin")
+        return self.sign * ((x - self.origin) if self.bridge else (self.origin - x))
 
     def rest(self) -> float | None:
         p: Row = self.policy
@@ -146,7 +161,7 @@ class Interlock:
                 ):
                     raise ValueError("Changed observation during direction selection")
                 continue
-            x: float = position(row)
+            x: float = self.sample(row)
             spread: float = p["spread_mm"]
             if not self.issued or t <= self.issued:
                 if (
@@ -160,7 +175,7 @@ class Interlock:
                 continue
             if self.origin is None:
                 raise ValueError("Missing Station origin")
-            dx: float = self.sign * (self.origin - x)
+            dx: float = self.progress(x)
             if dx > self.screen["required_mm"]:
                 raise ValueError("Exceeded trial travel reserve")
             if dx < max([0.0] + [v for _, v in self.travel]) - 2 * spread:
@@ -196,12 +211,13 @@ class Interlock:
         ):
             raise ValueError("Stale Station observation")
         if self.distributed is None:
+            self.bridge = bool(self.pulse and "contact" in state["view"])
             self.distributed = not self.pulse and state["view"].get("rear_m") is None
         if self.distributed:
             if state["view"].get("rear_m") is not None:
                 raise ValueError("Lost distributed origin")
         else:
-            position(state["view"])
+            self.sample(state["view"])
 
     def check_view(self, state: Row, now: int) -> None:
         self.begin_view(state, now)
@@ -226,13 +242,13 @@ class Interlock:
             return False
         if self.origin is None:
             self.origin = x
-        if abs(position(state["view"]) - self.origin) > self.policy["spread_mm"]:
+        if abs(self.sample(state["view"]) - self.origin) > self.policy["spread_mm"]:
             raise ValueError("Changed Station rest")
         if self.pulse:
             self.screen = feasibility.evaluate(state, self.drive, now)
             feasibility.require(self.screen)
             feasibility.require(
-                self.move.station(
+                (self.move.bridge if self.bridge else self.move.station)(
                     self.origin,
                     self.drive["pwm"],
                     self.drive["pulse_ms"],
@@ -334,7 +350,7 @@ class Interlock:
             or not self.off
             or x is None
             or self.origin is None
-            or self.sign * (self.origin - x) <= self.policy["depart_mm"]
+            or self.progress(x) <= self.policy["depart_mm"]
             or not 0 <= now - self.last < self.policy["gap_s"] * NS
         ):
             raise ValueError("Unverified polarity, motion or final physical rest")

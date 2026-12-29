@@ -31,6 +31,7 @@ from oasis_control.cli.station_electrical import capture
 from oasis_control.cli.station_electrical import send
 from oasis_control.measurement.support import Row
 from oasis_control.train import booking
+from oasis_control.train import contact
 from oasis_control.train import cruise
 from oasis_control.train import departure
 from oasis_control.train import feasibility
@@ -412,9 +413,23 @@ def withdrawn(s: Row, session: int | None, now: int) -> None:
 
 
 def verify(
-    root: Path, policy: Row, session: int | None = None, *, evidence: Row | None = None
+    root: Path,
+    policy: Row,
+    session: int | None = None,
+    *,
+    evidence: Row | None = None,
+    registration: str | None = None,
 ) -> float:
     """Require independent fresh parked evidence. Never search under power."""
+    limits: list[float] = policy["park_mm"]
+    if registration is not None:
+        if (
+            registration != contact.DIGEST
+            or policy.get("contact_registration") != registration
+            or "station_installation" in policy
+        ):
+            raise RuntimeError("Unpaired T0 rest")
+        limits = [x * 1000 for x in contact.SPAN]
     samples: deque[Point] = window(policy)
     proof: deque[Row] = deque(maxlen=samples.maxlen)
     zero: int | None = None
@@ -446,12 +461,33 @@ def verify(
                 row = home.observation(v, now, stripe, radius)
                 if not home.registration().inside(stripe, radius):
                     raise ValueError("Unresolved Station endpoint")
-            point: Point = (stamp, 1000 * number(v["rear_m"]))
+            if registration is not None:
+                if (
+                    stamp <= s["zero_ns"]
+                    or (zero is not None and zero != s["zero_ns"])
+                    or now - stamp > policy["gap_s"] * 1e9
+                ):
+                    raise ValueError("Need fresh post-zero contact")
+                row = v["contact"]
+                zero = s["zero_ns"]
+            point: Point = (
+                stamp,
+                (
+                    contact.position(v)
+                    if registration is not None
+                    else 1000 * number(v["rear_m"])
+                ),
+            )
         except (KeyError, ValueError, TypeError, OverflowError) as exc:
             raise RuntimeError("Invalid rest evidence") from exc
         if samples and stamp <= samples[-1][0]:
             if point != samples[-1] or (
-                row is not None and home.conflicting(proof[-1], row)
+                row is not None
+                and (
+                    proof[-1] != row
+                    if registration is not None
+                    else home.conflicting(proof[-1], row)
+                )
             ):
                 raise RuntimeError("Reordered or conflicting rear")
             continue
@@ -465,7 +501,7 @@ def verify(
         if (
             position is not None
             and supported(stamp, now, policy)
-            and policy["park_mm"][0] <= position <= policy["park_mm"][1]
+            and limits[0] <= position <= limits[1]
             and time.monotonic() < end
         ):
             if evidence is not None and proof:
@@ -584,6 +620,9 @@ def operate(
                         or received.get("diagnostic_loss")
                     ):
                         raise RuntimeError("Incomplete local evidence")
+                    drive.local_registration = (received.get("feasibility") or {}).get(
+                        "registration"
+                    )
                     drive.local_rest = number(received["rest_mm"])
                     drive.terminal = True
                     drive.index = len(drive.legs)
@@ -902,9 +941,26 @@ def execute(
                     "parked_mm": (
                         verify(root, request["policy"], msg["session"], evidence=proof)
                         if drive.mission
-                        else verify(root, request["policy"], msg["session"])
+                        else (
+                            verify(
+                                root,
+                                request["policy"],
+                                msg["session"],
+                                evidence=proof,
+                                registration=drive.local_registration,
+                            )
+                            if drive.local is True
+                            and drive.local_registration is not None
+                            else verify(root, request["policy"], msg["session"])
+                        )
                     ),
                 }
+                if drive.local is True and drive.local_registration is not None:
+                    result.update(
+                        registration=drive.local_registration,
+                        rest_proof=proof,
+                        rear_contact_m=result["parked_mm"] * 0.001,
+                    )
                 if drive.local is True and (
                     drive.local_rest is None
                     or abs(result["parked_mm"] - drive.local_rest)

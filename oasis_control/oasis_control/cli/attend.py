@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -328,6 +329,39 @@ def drive_status(live: dict[str, Any], preview: dict[str, Any] | None = None) ->
             if m.get(name) is not None:
                 parts.append(f"{m[name]:+.3f} {unit}")
     return " · ".join(parts)
+
+
+def check_contact(preview: dict[str, Any], screen: dict[str, Any]) -> None:
+    """Bind a T0 trial to the Mac copy of the same surveyed mapping."""
+    path: Path = (
+        Path(__file__).resolve().parent / "observer/oasis_control/train/contact.json"
+    )
+    if (
+        not path.exists()
+        and "contact_registration" not in preview
+        and "registration" not in screen
+    ):
+        return
+    raw: bytes = path.read_bytes()
+    key: str = hashlib.sha256(raw).hexdigest()
+    mapping: dict[str, Any] = json.loads(raw)
+    sample: dict[str, Any] = screen.get("contact") or {}
+    s: float | None = sample.get("s_m")
+    if not (
+        key
+        == preview.get("contact_registration")
+        == screen.get("registration")
+        == sample.get("registration")
+        and mapping["survey"] == screen.get("track_survey") == sample.get("survey")
+        and mapping["observed_span_m"] == preview.get("contact_span_m")
+        and sample.get("status") == "observed"
+        and sample.get("supported") is True
+        and sample.get("ns") == screen.get("exposure_ns")
+        and type(s) is float
+        and mapping["observed_span_m"][0] <= s <= mapping["observed_span_m"][1]
+        and s * 1000 == screen.get("rear_mm")
+    ):
+        raise SystemExit("Incompatible Station T0 contact preview")
 
 
 def optical_program() -> Path:
@@ -1074,6 +1108,7 @@ def main() -> None:
                 or bool(preview.get("trial")) != ("--commissioning" in args)
             ):
                 raise SystemExit("Incompatible direction or pulse preview")
+            check_contact(preview, screen)
             hold_claim = bool(preview.get("trial"))
             if pulse_socket:
                 # Reuse the same two veto points as a recorded program.

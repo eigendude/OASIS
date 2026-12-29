@@ -14,6 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from oasis_control.measurement.support import Row
+from oasis_control.train import contact
 from oasis_control.train import home
 from oasis_control.train import jog
 from oasis_control.train import positioning
@@ -365,6 +366,8 @@ def local_route(root: Path, key: str) -> Row:
             "pwm": count,
             "withdraw_clock": "monotonic_ns",
             "band_mm": list(jog.BAND),
+            "contact_registration": contact.DIGEST,
+            "contact_span_m": list(contact.SPAN),
             "expected_rail_v": jog.CALIBRATED.get((direction, count, pulse)),
             "continuous_s": None,
             "limits": digest(q),
@@ -376,6 +379,7 @@ def local_route(root: Path, key: str) -> Row:
     r["stops"]["rail_v"] = 3.5
     r["policy"].pop("origin_mm")
     r["policy"]["park_mm"] = list(jog.BAND)
+    r["policy"]["contact_registration"] = contact.DIGEST
     return r
 
 
