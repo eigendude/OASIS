@@ -143,6 +143,7 @@ class Operation:
         self.legs: list[Row] = request["legs"]
         self.limit: int = (request["seconds"] - 1) * NS
         self.local_rest: float | None = None
+        self.local_registration: str | None = None
         self.mission: returning.Return | None = (
             returning.Return(request) if self.drive.get("station") else None
         )
