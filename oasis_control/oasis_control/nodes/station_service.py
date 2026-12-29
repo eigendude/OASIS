@@ -354,6 +354,16 @@ class StationService:
             and fit["quality"] != "timing"
             and self.stream.observe(ns, received)
         )
+        # Keep rejected grid evidence out of the usable view. Preserve its
+        # source identity and residuals in the same exposure's diagnostics.
+        sample: Row = fit.get("contact") or {}
+        if (
+            not valid
+            and isinstance(sample, dict)
+            and sample.get("status") == "grid"
+            and sample.get("native")
+        ):
+            timing["native_grid"] = dict(sample["grid"], **sample["native"])
         self.view = fit if valid else {"kind": "station", "ns": ns}
         self.view["age_s"] = (now - ns) / 1e9
         # Join the observer callback and publisher counters with the

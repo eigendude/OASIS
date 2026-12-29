@@ -18,7 +18,7 @@ WIRE = struct.Struct("<32q8d4i72s13q")
 
 
 def observation(data: bytes, stamp: int) -> Row | None:
-    """Only a unique native contact can replace duplicate stripe processing."""
+    """Reuse a unique contact or an unequivocal grid rejection on this exposure."""
     if len(data) != WIRE.size:
         raise ValueError("Invalid Station observation size")
     r = WIRE.unpack(data)
@@ -35,8 +35,50 @@ def observation(data: bytes, stamp: int) -> Row | None:
         and stamp <= r[48]
     ):
         raise ValueError("Unmatched Station observation")
-    if r[40] != 3 or r[42] != 1 or r[41] != 1 or not r[53]:
+    if r[53] != 1:
         return None
+    # Reason::Grid invalidates position even if a stripe is present. Require
+    # both a corner outside the detector's 2 px limit and opposite polarity
+    # by at least its 20-count contrast margin. Leave marginal results,
+    # incomplete records and all other misses to the video fallback.
+    rejected: bool = (
+        r[40] == 1
+        and all(map(math.isnan, r[32:36]))
+        and all(map(math.isfinite, r[36:39]))
+        and 0 <= r[36] <= r[37]
+        and r[37] > 2
+        and -255 <= r[38] <= -20
+        and r[39] == contact.SPEC["placement_estimate_m"]
+        and 0 <= r[42] <= r[41]
+    )
+    if not rejected and (r[40] != 3 or r[42] != 1 or r[41] != 1):
+        return None
+    native: Row = {
+        "sensor_ns": r[3],
+        "header_ns": stamp,
+        "generation": r[1],
+        "sequence": r[2],
+        "ordinal": r[31],
+        "dropped": r[24],
+        "failed": r[25],
+        "done_ns": r[48],
+        "done_mono_ns": r[47],
+        "exposure_us": r[8],
+        "format": "I420 BT.601 full",
+    }
+    if rejected:
+        native.update(candidates=r[41], stripes=r[42])
+        return {
+            "status": "grid",
+            "s_m": None,
+            "grid": {
+                "aligned": False,
+                "median_px": r[36],
+                "max_px": r[37],
+                "contrast": r[38],
+            },
+            "native": native,
+        }
     if not (
         all(map(math.isfinite, r[32:40]))
         and contact.SPAN[0] <= r[35] <= contact.SPAN[1]
@@ -62,19 +104,7 @@ def observation(data: bytes, stamp: int) -> Row | None:
                 "valid": True,
             }
         ],
-        "native": {
-            "sensor_ns": r[3],
-            "header_ns": stamp,
-            "generation": r[1],
-            "sequence": r[2],
-            "ordinal": r[31],
-            "dropped": r[24],
-            "failed": r[25],
-            "done_ns": r[48],
-            "done_mono_ns": r[47],
-            "exposure_us": r[8],
-            "format": "I420 BT.601 full",
-        },
+        "native": native,
     }
 
 

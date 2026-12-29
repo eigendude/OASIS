@@ -61,6 +61,16 @@ second decode. Retain the checked video fallback and distinguish absent
 observations from valid negative evidence. No remote acknowledgement
 participates in the lease.
 
+The control observer can also use an exact, continuous native Grid
+rejection when the worst corner exceeds 2 px and the minimum signed
+contrast is at most −20 counts. This uses the alignment tolerance and
+the reverse of the required print contrast. The original must carry
+no position. The observer emits an invalid view with unknown occupancy
+for that exposure and retains the residuals in camera_timing.native_grid.
+This cannot advance camera progress. A gap, absent result or borderline
+grid still takes the checked video path. Re-evaluate every exposure.
+The compact ROS stream, recorder and native detector remain independent.
+
 The resident readiness thread waits in station_request with the GIL
 released. It coalesces notifications until the owner drains the socket.
 The owner checks deadlines between executor callbacks and can take one

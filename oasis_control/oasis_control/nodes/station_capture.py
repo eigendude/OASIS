@@ -119,6 +119,11 @@ def registered_value(value: list[Any], survey: str) -> tuple[list[Any], dict[str
     return [None, clear, None], diagnostic
 
 
+def native_value(measured: dict[str, Any]) -> list[Any]:
+    """Only a positive contact establishes occupancy. Grid failure is unknown."""
+    return [None, False if measured["status"] == "observed" else None, None]
+
+
 def observe(
     pipe: socket.socket, calibration: Path, allowed: set[int] | None = None
 ) -> None:
@@ -349,7 +354,7 @@ def observe(
                         stamp,
                         meta,
                         entry,
-                        [None, False, None],
+                        native_value(measured),
                         measured,
                         stages,
                     )
