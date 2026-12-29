@@ -67,6 +67,31 @@ int main()
     assert(result.snapshot.power_ns == (i < 3 ? 0 : 1000000000 + i * 33 * ms));
   }
   assert(stagger.accept(meter(Filter1, 8)).fault & Sequence);
+  // Stagger from one startup with 467 ms of history between the
+  // earliest raw and last filtered reader. All four have stamp 15.
+  Join discovery;
+  int next[] = {1, 5, 9, 15};
+  for (int round = 0; round < 16; ++round)
+  {
+    auto backlog = discovery.initial_backlog();
+    for (uint32_t c = Raw0; c <= Filter1; ++c)
+    {
+      if (backlog && !(backlog & (1u << c)))
+        continue;
+      auto p = meter(c, next[c - Raw0]++);
+      p.wall = p.taken = 3000 * ms;
+      auto r = discovery.accept(p);
+      assert(!r.snapshot.flags);
+      if (round < 14)
+        assert(!r.snapshot.power_ns);
+      else
+      {
+        assert(r.snapshot.power_ns >= 1000000000 + 15 * 33 * ms);
+        assert(r.snapshot.check(p.wall) & Lag);
+      }
+    }
+  }
+  assert(!discovery.initial_backlog());
   Join pair;
   pair.accept(meter(Filter0, 1));
   pair.accept(meter(Raw0, 1));

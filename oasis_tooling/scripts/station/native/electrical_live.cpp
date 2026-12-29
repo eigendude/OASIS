@@ -93,6 +93,7 @@ struct Worker
     e::Join join(!monitor);
     int64_t graph = 0;
     bool ready = false;
+    bool drain_all = false;
     while (!done && rclcpp::ok())
     {
       if (ns() - graph >= 50 * e::ms)
@@ -117,9 +118,15 @@ struct Worker
         continue;
       for (int round = 0; round < 8 && !done; ++round)
       {
+        // At most one priority sweep before a full read if the lagging
+        // branches have no queued data. Never spin or wait for a pair.
+        auto backlog = drain_all ? 0u : join.initial_backlog();
+        drain_all = false;
         bool any = false;
         for (size_t i = 0; i < readers.size(); ++i)
         {
+          if (backlog && !(backlog & (1u << i)))
+            continue;
           Record rec{};
           auto& p = rec.packet;
           p.begin = ns();
@@ -164,7 +171,11 @@ struct Worker
           bus.offer(s);
         }
         if (!any)
-          break;
+        {
+          if (!backlog)
+            break;
+          drain_all = true;
+        }
       }
     }
   }

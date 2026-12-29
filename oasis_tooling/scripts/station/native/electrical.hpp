@@ -114,6 +114,33 @@ public:
   // Nonzero readback is always anomalous in a live, unpowered session.
   explicit Join(bool verify_zero = true) : idle(verify_zero) {}
   Result accept(const Packet&);
+  // At discovery a fast branch may start hundreds of ms ahead of the
+  // other readers. Drain queued histories up to the first common stamp
+  // before taking more from that branch. This changes only read order.
+  // No incomplete pair is usable, even during discovery.
+  uint32_t initial_backlog() const
+  {
+    uint32_t mask = 0;
+    auto group = [&](uint32_t begin, uint32_t end)
+    {
+      int64_t start = 0;
+      for (auto i = begin; i < end; ++i)
+      {
+        if (!first[i])
+          return;
+        if (first[i] > start)
+          start = first[i];
+      }
+      for (auto i = begin; i < end; ++i)
+        if (state.source[i] < start)
+          mask |= 1u << i;
+    };
+    if (!state.rail_ns)
+      group(Analog, Timer + 1);
+    if (!state.power_ns)
+      group(Raw0, Filter1 + 1);
+    return mask;
+  }
 };
 template<class T, size_t Capacity>
 class Pipe
