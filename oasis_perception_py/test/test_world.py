@@ -579,10 +579,10 @@ def test_expiry_and_restart_boundary(tmp_path: Path) -> None:
 
 
 def test_wall_observability() -> None:
-    from oasis_perception.world.plane import condition
     from oasis_perception.world.plane import innovation
     from oasis_perception.world.plane import predict
     from oasis_perception.world.plane import transfer
+    from oasis_perception.world.update import condition
 
     m: np.ndarray = transform(np.array([0.2, 1.4, 0.8]), np.array([0.7, 0.2, -0.3]))
     camera: Estimate = Estimate(m, {"test": np.eye(6) * 0.01})
@@ -1013,3 +1013,62 @@ def test_ros_archive_without_graph(tmp_path: Path) -> None:
             == 210
         )
         assert replay(db)[0] == owner.revision
+
+
+def test_shared_update_and_epoch_anchor(tmp_path: Path) -> None:
+    from oasis_perception.world.runtime import authority
+    from oasis_perception.world.update import residual
+
+    world, m = fixture()
+    m["limits"] = {"translation_m": 0.01, "angle_rad": 0.02, "max_age_ns": 50}
+
+    def shot(t: int, x: float) -> Record:
+        n: Record = deepcopy(m)
+        key: str = f"sample/{t}"
+        n.update(exposure_ns=t, observed_ns=t, receipt_ns=t + 1, support=key)
+        n["sources"][key] = {"columns": 6, "kind": "measurement", "evidence": key}
+        n["pose"]["mean"][0][3] = x
+        n["pose"]["factors"][key] = (np.eye(6) * 0.002).tolist()
+        return n
+
+    db: Path = tmp_path / "archive.db"
+    first: str = accept_mount(db, accept_survey(db, None, world), "a", shot(100, 0))
+    decision: Record = {
+        "schema": "oasis.accept/1",
+        "action": "refine",
+        "combine": True,
+        "clock": "sim",
+        "stamp_ns": 116,
+        "evidence": "review",
+        "reviewer": "test",
+        "camera": "a",
+        "parent": first,
+        "mount": shot(105, 0.006),
+    }
+    with authority(db, world) as owner:
+        second: str = owner.accept(decision)
+        result: Record = owner.snapshot["mounts"]["a"]
+        assert result["pose"]["mean"][0][3] == 0.006
+        estimate: Estimate = Estimate.read(result["posterior"])
+        assert estimate.mean[0, 3] == pytest.approx(0.003)
+        np.testing.assert_allclose(
+            estimate.cross(estimate), np.eye(6) * (0.01**2 + 0.002**2 / 2)
+        )
+    with authority(db, world) as owner:
+        # Each individual step fits, but the cumulative motion leaves the epoch
+        with pytest.raises(ValueError, match="Relocation"):
+            owner.accept(decision | {"parent": second, "mount": shot(110, 0.012)})
+    rng: np.random.Generator = np.random.default_rng(71)
+    a, b = [
+        Estimate(
+            transform(rng.normal(size=3), rng.normal(size=3) * 0.12),
+            {"test": rng.normal(size=(6, 1))},
+        )
+        for _ in range(2)
+    ]
+    h: float = 1e-6
+    d: np.ndarray = (
+        residual(moved(a, h), moved(b, h)).mean
+        - residual(moved(a, -h), moved(b, -h)).mean
+    ) / (2 * h)
+    np.testing.assert_allclose(residual(a, b).factors["test"][:, 0], d, atol=1.0e-9)

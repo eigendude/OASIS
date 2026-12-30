@@ -66,7 +66,15 @@ class Session:
     @property
     def prior(self) -> Estimate | None:
         """Historical search seed only, even after a successful comparison."""
-        return None if self._quarantined else Estimate.read(self._saved["pose"])
+        return (
+            None
+            if self._quarantined
+            else Estimate.read(
+                self._saved["posterior"]
+                if "posterior" in self._saved
+                else self._saved["pose"]
+            )
+        )
 
     def observe(
         self,

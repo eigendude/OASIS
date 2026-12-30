@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import cv2 as cv
 import numpy as np
 from oasis_perception.spatial import skew
 
@@ -107,37 +106,6 @@ def innovation(camera: Estimate, measured: Estimate) -> Estimate:
     j[2, 3] = 1
     residual: Estimate = difference(model, measured)
     return propagate(j @ residual.mean, (residual, j))
-
-
-def condition(target: Estimate, residual: Estimate) -> Estimate:
-    """One joint linearized update, for replay. Reuse the SAME innovation
-    on every correlated state, once. Do not update the physical datum.
-    """
-    c: np.ndarray = residual.cross(residual)
-    if np.linalg.matrix_rank(c) != residual.size:
-        raise ValueError("Unidentified innovation dispersion")
-    gain: np.ndarray = -np.linalg.solve(c, residual.cross(target)).T
-    if not np.any(gain):
-        return target
-    delta: np.ndarray = gain @ residual.mean
-    if target.mean.ndim == 2:
-        mean: np.ndarray = target.mean.copy()
-        mean[:3, 3] += delta[:3]
-        # Convert the additive correction to fixed-axis errors at the new mean.
-        rot, derivative = cv.Rodrigues(delta[3:])
-        mean[:3, :3] = rot @ mean[:3, :3]
-        j: np.ndarray = np.eye(6)
-        j[3:, 3:] = rot
-        gain[3:] = (
-            np.column_stack(
-                [(v.reshape(3, 3) @ rot.T)[[2, 0, 1], [1, 2, 0]] for v in derivative]
-            )
-            @ gain[3:]
-        )
-    else:
-        mean = target.mean + delta
-        j = np.eye(target.size)
-    return propagate(mean, (target, j), (residual, gain))
 
 
 def transfer(target_from_source: Estimate, plane: Estimate) -> Estimate:

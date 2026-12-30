@@ -32,11 +32,13 @@ from .archive import strings
 from .archive import validate_mount
 from .archive import writer
 from .factors import Estimate
+from .update import condition
+from .update import residual
 
 
 def compatible(old: Record, new: Record, limits: Record) -> bool:
     """Consumer-defined stationarity envelope. Never pool across a step."""
-    a, b = (Estimate.read(x["pose"]).mean for x in (old, new))
+    a, b = (np.asarray(x["pose"]["mean"], float) for x in (old, new))
     r: np.ndarray = b[:3, :3] @ a[:3, :3].T
     angle: float = float(
         np.arctan2(np.linalg.norm((r - r.T)[[2, 0, 1], [1, 2, 0]]), np.trace(r) - 1)
@@ -67,7 +69,8 @@ class World:
         self.installation: str = installed["calibration"]
         self.survey: str = installed["survey"]
         self._accepted: set[tuple[str, str]] = set()
-        self._epochs: set[tuple[str, str]] = set()
+        self._epochs: dict[tuple[str, str], Record] = {}
+        self._rail: bool = "rail" in installed
         self._last: dict[tuple[str, str], int] = {}
         self._observed: dict[tuple[str, str], int] = {}
         head: tuple[str, Record] | None = (
@@ -86,7 +89,9 @@ class World:
     def _remember(self, snapshot: Record) -> None:
         for camera, mount in snapshot["mounts"].items():
             self._accepted.add((camera, mount["support"]))
-            self._epochs.add((camera, mount["epoch"]))
+            self._epochs.setdefault(
+                (camera, mount["epoch"]), {"pose": {"mean": mount["pose"]["mean"]}}
+            )
             stream: tuple[str, str] = (camera, digest(mount["stream"]))
             self._last[stream] = max(self._last.get(stream, 0), mount["exposure_ns"])
 
@@ -101,7 +106,7 @@ class World:
         )
         self.quarantined: set[str] = set()
         self._streams: dict[str, Record] = {}
-        self._support: dict[str, str] = {}
+        self._support: dict[str, dict[str, int]] = {}
         self._remember(snapshot)
 
     def status(self) -> Record:
@@ -143,7 +148,9 @@ class World:
             del mounts[decision["camera"]]
         elif action in ("mount", "refine"):
             camera: str = decision["camera"]
-            m: Record = decision["mount"]
+            m: Record = deepcopy(decision["mount"])
+            if "posterior" in m:
+                raise ValueError("Expected an independent fit")
             validate_mount(world, camera, m, world_id=self.world_id)
             key: tuple[str, str] = (camera, digest(m["stream"]))
             if (camera, m["support"]) in self._accepted or m[
@@ -159,14 +166,34 @@ class World:
                         for k in ("identity", "epoch", "parent", "stream", "limits")
                     )
                     or not compatible(old, m, old["limits"])
+                    or not compatible(
+                        self._epochs[camera, m["epoch"]], m, old["limits"]
+                    )
                 ):
                     raise ValueError("Relocation or recalibration requires a new epoch")
+                if decision.get("combine") is True:
+                    prior: Estimate = Estimate.read(
+                        old["posterior"] if "posterior" in old else old["pose"]
+                    )
+                    fit: Estimate = Estimate.read(m["pose"])
+                    if prior.unresolved or fit.unresolved:
+                        raise ValueError("Cannot pool unresolved systematics")
+                    for name, definition in old["sources"].items():
+                        if m["sources"].setdefault(name, definition) != definition:
+                            raise ValueError("Redefined shared error")
+                    posterior: Estimate = condition(prior, residual(prior, fit))
+                    m["posterior"] = posterior.record()
+                    anchor: Record = self._epochs[camera, m["epoch"]]
+                    if not compatible(anchor, {"pose": m["posterior"]}, old["limits"]):
+                        raise ValueError("Posterior outside original epoch")
             elif (camera, m["epoch"]) in self._epochs:
                 raise ValueError("Reused mount epoch")
             compatible(m, m, m["limits"])
             mounts[camera] = m
         else:
             raise ValueError("Unknown acceptance")
+        if self._rail and ("rail" not in world or "legacy" not in world):
+            raise ValueError("Missing installation geometry")
         if world["calibration"] != self.installation or world["survey"] != self.survey:
             raise ValueError("Install the matching survey before acceptance")
         audit: Record = {
@@ -224,6 +251,7 @@ class World:
                 old[k] != m[k]
                 for k in ("epoch", "identity", "parent", "world", "survey")
             )
+            or m["limits"] != limits
             or stream != self._streams.get(camera, stream)
             or m["state"] in ("moving", "settling")
         ):
@@ -234,14 +262,20 @@ class World:
             for name, definition in m["sources"].items():
                 if prior["sources"].get(name, definition) != definition:
                     raise ValueError("Contradictory shared factors")
-        if (camera, m["support"]) in self._accepted or self._support.get(camera) == m[
-            "support"
-        ]:
+        recent: dict[str, int] = {
+            k: t
+            for k, t in self._support.get(camera, {}).items()
+            if now_ns - t <= limits["max_age_ns"]
+        }
+        if (camera, m["support"]) in self._accepted or m["support"] in recent:
             raise ValueError("Repeated support")
-        if not compatible(old, m, limits):
+        if not compatible(
+            {"pose": old["posterior"] if "posterior" in old else old["pose"]}, m, limits
+        ) or not compatible(self._epochs[camera, m["epoch"]], m, limits):
             self.quarantined.add(camera)
             raise ValueError("Displaced camera")
         self._streams[camera] = deepcopy(stream)
         self._observed[key] = stamp
-        self._support[camera] = m["support"]
+        recent[m["support"]] = stamp
+        self._support[camera] = recent
         return resolve(self.world, m["parent"]).compose(Estimate.read(m["pose"]))

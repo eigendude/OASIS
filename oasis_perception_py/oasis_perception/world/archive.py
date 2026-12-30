@@ -149,6 +149,8 @@ def validate_mount(
     if any(sources[k] != v for k, v in world["sources"].items()):
         raise ValueError("Changed shared factor definition")
     validate_estimate(mount["pose"], 6, sources)
+    if "posterior" in mount:
+        validate_estimate(mount["posterior"], 6, sources)
     lens: Estimate = Estimate.read(identity["intrinsics"])
     if lens.size not in (4, 8, 9) or min(lens.mean[:2]) <= 0:
         raise ValueError("Invalid optical model")
