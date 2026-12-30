@@ -196,6 +196,7 @@ Acs37800Device::Acs37800Device(std::unique_ptr<II2cRegisterDevice> transport,
     for (unsigned i = 0; i < m_info.bank.size(); ++i)
       Check(base + i);
   Check(0x30);
+  m_info.transfers = 0;
 
   // ACS37800-DS Rev. 4 requires 2*n samples before the first fixed-n result is
   // usable. Wait locally so the node cannot publish startup pipeline contents
@@ -220,13 +221,38 @@ std::uint32_t Acs37800Device::Read(std::uint8_t address)
   }
 }
 
+std::uint32_t Acs37800Device::Trace(std::uint8_t address, MeterTransfer& transfer)
+{
+  const auto now = []
+  {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  };
+  transfer = {address, 0, now()};
+  try
+  {
+    transfer.word = Read(address);
+    transfer.success = true;
+  }
+  catch (...)
+  {
+    transfer.end_ns = now();
+    throw;
+  }
+  transfer.end_ns = now();
+  return transfer.word;
+}
+
 void Acs37800Device::Check(std::uint8_t address)
 {
   const auto expected = address == 0x30 ? 0U : m_info.bank[(address & 15U) - 11U];
   std::uint32_t value;
   try
   {
-    value = Read(address);
+    auto& transfer =
+        m_info.valid ? m_info.scan.at(m_info.transfers++) : m_info.startup.at(m_info.transfers++);
+    value = Trace(address, transfer);
   }
   catch (const std::exception& error)
   {
@@ -274,7 +300,10 @@ std::optional<std::uint32_t> Acs37800Device::ReadInstantaneous()
 
 OASIS::PowerMeter::Sample Acs37800Device::ReadSample()
 {
+  m_info.transfers = 0;
   VerifyNext();
+  const auto read = [this](std::uint8_t address)
+  { return Trace(address, m_info.scan.at(m_info.transfers++)); };
   // No result-ready flag, window counter, or multi-register snapshot is
   // documented. Bracketing pactive with RMS reads reduces the chance of
   // combining visibly different windows, but equal quantized RMS values do
@@ -285,9 +314,9 @@ OASIS::PowerMeter::Sample Acs37800Device::ReadSample()
   for (unsigned attempt = 0; attempt < MAX_COHERENCE_ATTEMPTS; ++attempt)
   {
     ++m_diagnostics.coherent_read_attempts;
-    const std::uint32_t before = Read(ACS37800_RMS_VOLTAGE_CURRENT_REGISTER);
-    power = Read(ACS37800_ACTIVE_POWER_REGISTER);
-    const std::uint32_t after = Read(ACS37800_RMS_VOLTAGE_CURRENT_REGISTER);
+    const std::uint32_t before = read(ACS37800_RMS_VOLTAGE_CURRENT_REGISTER);
+    power = read(ACS37800_ACTIVE_POWER_REGISTER);
+    const std::uint32_t after = read(ACS37800_RMS_VOLTAGE_CURRENT_REGISTER);
     if (before == after)
     {
       voltage_current = after;
@@ -303,7 +332,7 @@ OASIS::PowerMeter::Sample Acs37800Device::ReadSample()
     ++m_diagnostics.coherence_retry_exhaustions;
     throw std::runtime_error("ACS37800 coherence retries exhausted");
   }
-  const std::uint32_t fault = Read(ACS37800_FAULT_STATUS_REGISTER);
+  const std::uint32_t fault = read(ACS37800_FAULT_STATUS_REGISTER);
 
   Sample sample;
   sample.raw_voltage_current_register = voltage_current;

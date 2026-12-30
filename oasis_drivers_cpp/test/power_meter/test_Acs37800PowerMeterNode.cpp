@@ -622,3 +622,28 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
   (void)direct;
   (void)subscription;
 }
+
+TEST(MeterPacket, KeepsEveryAttemptInTheLocalTrace)
+{
+  using namespace OASIS::PowerMeter;
+  Acs37800DeviceInfo info{};
+  info.valid = true;
+  info.verified_scan = 12;
+  info.transfers = 11;
+  info.startup[0] = {48, 0, 3, 4, true};
+  info.scan[10] = {45, 20, 333, 334, true};
+  Acs37800Config config{30, 2000000, 8200, 4, 1023, std::nullopt};
+  const MeterSlot slot{22, 1003, 6, 345, 1042, 347, 0, 0xFFFF0002, Status::Ok, 350};
+  const MeterLink link{101, 15, 3, 1, 9, 112, 96};
+  const auto packet = EncodeMeter(info, config, link, slot);
+  EXPECT_EQ(packet.size, 139U);
+  const std::array<std::uint64_t, 29> header{
+      4,   22, 1003,       6, 101, 15, 3,       12,   1,   1,  9, 112, 96, 345, 1042,
+      347, 0,  0xFFFF0002, 0, 11,  30, 2000000, 8200, 350, 48, 0, 3,   4,  1};
+  EXPECT_TRUE(std::equal(header.begin(), header.end(), packet.words.begin()));
+  EXPECT_EQ(packet.words[134], 45U);
+  EXPECT_EQ(packet.words[135], 20U);
+  EXPECT_EQ(packet.words[138], 1U);
+  config.voltage_sense_resistance_ohms += 0.25;
+  EXPECT_EQ(EncodeMeter(info, config, link, slot).size, 0U);
+}

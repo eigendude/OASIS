@@ -22,6 +22,60 @@ namespace OASIS::PowerMeter
 {
 using namespace std::chrono_literals;
 
+MeterPacket EncodeMeter(const Acs37800DeviceInfo& info,
+                        const Acs37800Config& config,
+                        const MeterLink& link,
+                        const MeterSlot& slot) noexcept
+{
+  MeterPacket packet{};
+  // V4 is specific to this installation. Never truncate a different
+  // divider or fractional range to a value that looks commissioned.
+  if (info.transfers > info.scan.size() || config.current_sense_range_amps != 30 ||
+      config.voltage_divider_resistance_ohms != 2000000 ||
+      config.voltage_sense_resistance_ohms != 8200)
+    return packet;
+  std::size_t n = 0;
+  auto add = [&](auto x) { packet.words[n++] = static_cast<std::uint64_t>(x); };
+  add(4);
+  add(slot.serial);
+  add(slot.stamp);
+  add(slot.channel);
+  add(link.epoch);
+  add(link.scan);
+  add(link.count);
+  add(info.verified_scan);
+  add(info.valid);
+  add(link.parent);
+  add(link.adapter);
+  add(link.mux);
+  add(link.address);
+  add(slot.start);
+  add(slot.wall);
+  add(slot.end);
+  add(slot.result);
+  add(slot.word);
+  add(slot.status);
+  add(info.transfers);
+  add(config.current_sense_range_amps);
+  add(config.voltage_divider_resistance_ohms);
+  add(config.voltage_sense_resistance_ohms);
+  add(slot.send);
+  auto append = [&](const MeterTransfer& t)
+  {
+    add(t.address);
+    add(t.word);
+    add(t.begin_ns);
+    add(t.end_ns);
+    add(t.success);
+  };
+  for (const auto& t : info.startup)
+    append(t);
+  for (unsigned i = 0; i < info.transfers; ++i)
+    append(info.scan[i]);
+  packet.size = n;
+  return packet;
+}
+
 void SignedStream::Configure(std::string path)
 {
   if (path.empty() || path.front() != '/' || path.size() >= sizeof(sockaddr_un::sun_path))
@@ -66,13 +120,14 @@ unsigned SignedStream::Slots() noexcept
       return 0;
     }
   }
-  // Three native uint64 words (v3, slots, expiry). Absolute Linux CLOCK_MONOTONIC expiry
+  // Three native uint64 words (version, slots, expiry). Absolute Linux CLOCK_MONOTONIC expiry
   // prevents a queued message from renewing an expired observation
   std::uint64_t request[3]{};
   auto n = recv(m_socket, request, sizeof(request), MSG_TRUNC | MSG_DONTWAIT);
   if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
     return now < m_expiry ? m_slots : 0;
-  if (n != sizeof(request) || request[0] != 3 || request[1] > 12 || request[2] > INT64_MAX)
+  if (n != sizeof(request) || (request[0] != 3 && request[0] != 4) ||
+      request[1] > (request[0] == 4 ? 1U : 12U) || request[2] > INT64_MAX)
   {
     Disconnect();
     return 0;
@@ -83,6 +138,7 @@ unsigned SignedStream::Slots() noexcept
     m_slots = 0;
     return 0;
   }
+  m_trace = request[0] == 4;
   m_expiry = until;
   m_slots = static_cast<unsigned>(request[1]);
   return m_slots;
@@ -96,7 +152,8 @@ void SignedStream::Capture(IAcs37800Device& device,
                            unsigned total,
                            Clock::time_point cutoff,
                            const Sample& raw,
-                           const Sample& filtered) noexcept
+                           const Sample& filtered,
+                           MeterLink link) noexcept
 {
   if (m_socket < 0)
     return;
@@ -132,6 +189,17 @@ void SignedStream::Capture(IAcs37800Device& device,
   else
     end = Clock::now();
   const auto& info = device.GetInfo();
+  if (m_trace)
+  {
+    const auto packet = EncodeMeter(info, config, link,
+                                    {++m_sequence, stamp, channel, ns(start), ns(wall), ns(end),
+                                     result, value.word, filtered.status, ns(Clock::now())});
+    const auto bytes = packet.size * sizeof(packet.words[0]);
+    if (!bytes || send(m_socket, packet.words.data(), bytes, MSG_DONTWAIT | MSG_NOSIGNAL) !=
+                      static_cast<ssize_t>(bytes))
+      Disconnect();
+    return;
+  }
   char line[768];
   const int size = std::snprintf(
       line, sizeof(line),

@@ -75,7 +75,7 @@ TEST(SignedStream, NoReadAfterDeadlineAndPreservesFailures)
   request(Clock::now() + 200ms);
   ASSERT_EQ(stream.Slots(), 3U);
   FixtureDevice device;
-  const Acs37800Config config{30, 2000000, 8200, 4};
+  const Acs37800Config config{30, 2000000, 8200, 4, 1023, std::nullopt};
   for (unsigned i = 0; i < 3; ++i)
   {
     stream.Capture(device, config, 6, 42, i, 3, Clock::now() + (i == 0 ? -1ms : 100ms), {}, {});
@@ -89,6 +89,24 @@ TEST(SignedStream, NoReadAfterDeadlineAndPreservesFailures)
               std::string::npos);
     EXPECT_EQ(std::count(line.begin(), line.end(), ','), 29);
   }
+  EXPECT_EQ(device.reads, 2);
+  const std::uint64_t v4[] = {
+      4, 1,
+      static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     (Clock::now() + 200ms).time_since_epoch())
+                                     .count())};
+  ASSERT_EQ(send(peer, v4, sizeof(v4), MSG_NOSIGNAL), sizeof(v4));
+  ASSERT_EQ(stream.Slots(), 1U);
+  device.info.transfers = 1;
+  device.info.scan[0] = {0x20, 123, 101, 102, true};
+  stream.Capture(device, config, 6, 42, 0, 1, Clock::now() - 1ms, {}, {},
+                 {11, 44, 3, 1, 8, 112, 96});
+  std::uint64_t buf[140]{};
+  ASSERT_EQ(recv(peer, buf, sizeof(buf), MSG_DONTWAIT), (24 + 13 * 5) * 8);
+  EXPECT_EQ(buf[0], 4U);
+  EXPECT_EQ(buf[5], 44U);
+  EXPECT_EQ(buf[16], 1U);
+  EXPECT_EQ(buf[85], 123U);
   EXPECT_EQ(device.reads, 2);
   close(peer);
   EXPECT_EQ(stream.Slots(), 0U);

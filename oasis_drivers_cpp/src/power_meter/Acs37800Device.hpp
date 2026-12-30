@@ -69,6 +69,18 @@ struct Acs37800Diagnostics
   std::uint64_t coherence_retry_exhaustions{0};
 };
 
+/** \brief One attempted bus transfer, in steady clock nanoseconds */
+struct MeterTransfer
+{
+  //! Register address and unmodified 32-bit reply (only on success)
+  std::uint8_t address{};
+  std::uint32_t word{};
+  //! Monotonic brackets around transport, independent of the IC aperture
+  std::int64_t begin_ns{}, end_ns{};
+  //! False on a failed transfer, even when a previous reply was valid
+  bool success{};
+};
+
 /** \brief Read-only device configuration observed during startup */
 struct Acs37800DeviceInfo
 {
@@ -93,6 +105,12 @@ struct Acs37800DeviceInfo
 
   //! Fixed RMS measurement-window duration in milliseconds
   double rms_window_milliseconds;
+  //! Two access checks surrounding the ten startup configuration reads
+  std::array<MeterTransfer, 12> startup{};
+  //! One audit, at most three RMS/power/RMS attempts and a fault read
+  std::array<MeterTransfer, 11> scan{};
+  //! Attempted transfers in scan, including any failure
+  unsigned transfers{};
 };
 
 /** \brief Interface used by the node to sample one physical meter */
@@ -131,6 +149,7 @@ public:
 private:
   std::uint32_t Read(std::uint8_t address);
   void Check(std::uint8_t address);
+  std::uint32_t Trace(std::uint8_t address, MeterTransfer& transfer);
   void VerifyNext();
   std::uint64_t m_scan{};
   std::unique_ptr<II2cRegisterDevice> m_transport;

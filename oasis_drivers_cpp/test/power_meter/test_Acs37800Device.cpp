@@ -536,3 +536,37 @@ TEST(Acs37800Device, EccCannotBeEnrolledOrIgnored)
       }
     }
 }
+
+TEST(Acs37800Device, RetainsOriginalBracketsAndRejectedAttemptsWithoutRereading)
+{
+  auto bus = std::make_unique<FakeRegisterDevice>();
+  auto* fake = bus.get();
+  const auto config = Config();
+  Acs37800Device device(std::move(bus), config, NoSleep);
+  const auto& info = device.GetInfo();
+  ASSERT_EQ(fake->reads.size(), 12U);
+  EXPECT_EQ(info.startup.back().address, 0x30);
+  fake->scripted_reads[0x20] = {4, 5, 6, 6};
+  fake->scripted_reads[0x21] = {0x1ffff, 2};
+  fake->registers[0x2D] = 20;
+  EXPECT_EQ(device.ReadSample().raw_power_register, 2U);
+  ASSERT_EQ(info.transfers, 8U);
+  EXPECT_EQ(fake->reads.size(), 20U);
+  EXPECT_EQ(info.scan[1].word, 4U);
+  EXPECT_EQ(info.scan[2].word, 0x1ffffU);
+  EXPECT_EQ(info.scan[3].word, 5U);
+  EXPECT_EQ(info.scan[7].word, 20U);
+  for (unsigned i = 0; i < info.transfers; ++i)
+  {
+    EXPECT_TRUE(info.scan[i].success);
+    EXPECT_LE(info.scan[i].begin_ns, info.scan[i].end_ns);
+    if (i)
+      EXPECT_LE(info.scan[i - 1].end_ns, info.scan[i].begin_ns);
+  }
+  EXPECT_THROW(device.ReadSample(), std::runtime_error);
+  ASSERT_EQ(info.transfers, 2U);
+  EXPECT_FALSE(info.scan[1].success);
+  EXPECT_FALSE(info.valid);
+  EXPECT_THROW(device.ReadSample(), std::runtime_error);
+  EXPECT_EQ(info.transfers, 0U);
+}

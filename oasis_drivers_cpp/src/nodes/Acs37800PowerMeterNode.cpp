@@ -548,7 +548,9 @@ void Acs37800PowerMeterNode::ObserveSigned(std::int64_t stamp,
     const auto end = std::min(cutoff, due + spacing);
     for (auto& m : m_powerMeters)
       m_signed.Capture(*m.device, m_deviceConfig, m.mux_channel, stamp, slot, slots, end,
-                       m.diagnostic_raw, m.diagnostic_filtered);
+                       m.diagnostic_raw, m.diagnostic_filtered,
+                       {m_epoch, m_sequence, m.filter.Count(), m.parent_i2c_bus,
+                        m.adapter.adapter_number, m_muxAddress, m.i2c_address});
   }
 }
 
