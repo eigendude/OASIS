@@ -15,6 +15,7 @@
 #include "train/tv.hpp"
 
 #include <array>
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <set>
@@ -80,6 +81,9 @@ public:
     {
       m_imageRecovery = declare_parameter<bool>("station_image_recovery", true);
       m_station.emplace(m_scene);
+      m_epoch = create_publisher<std_msgs::msg::String>(prefix + "mount_evidence", 5);
+      cv::FileStorage survey(OASIS::TRAIN::SurveyPath(), cv::FileStorage::READ);
+      m_track = survey["track_sha256"].string();
       m_alignment = create_publisher<std_msgs::msg::String>(prefix + "alignment", 5);
       m_prediction = create_publisher<Stamped>(prefix + "predicted_pose", 5);
       m_mountPose = create_publisher<Stamped>(prefix + "mount_pose", 5);
@@ -431,8 +435,31 @@ private:
     }
   }
 
+  // Signed nanoseconds on the ROS clock. The process generation, map
+  // revision and local mount interval together identify a pose. Source
+  // time alone cannot distinguish a restarted worker or a new map.
+  void Evidence(int64_t entry, const char* mode, size_t corners)
+  {
+    if (!m_epoch->get_subscription_count())
+      return;
+    std::ostringstream out;
+    out << std::setprecision(17) << "v1 " << m_last << ' ' << entry << ' ' << now().nanoseconds()
+        << ' ' << m_generation << ' ' << rclcpp::Time(m_revision).nanoseconds() << ' '
+        << m_station->Revision() << ' ' << m_station->Changing() << ' ' << mode << ' ' << corners
+        << ' ' << m_station->Observed() << ' ' << m_station->Refined() << ' '
+        << (m_track.empty() ? "unknown" : m_track) << " 640 480";
+    for (double v : m_scene.stationK.val)
+      out << ' ' << v;
+    for (int i = 0; i < 5; ++i)
+      out << ' ' << m_scene.stationD.at<double>(i);
+    std_msgs::msg::String msg;
+    msg.data = out.str();
+    m_epoch->publish(msg);
+  }
+
   void Frame(const Image& msg, const Grid& grid)
   {
+    const auto entry = now().nanoseconds();
     if (!m_board || msg.header != grid.header ||
         !(StationDetection(grid) || (m_imageRecovery && StationImageSearch(grid))) ||
         msg.width != 640 || msg.height != 480 || msg.encoding != "bgr8" ||
@@ -474,8 +501,18 @@ private:
       // A rejected full grid is evidence against a stale mount. Only a
       // valid detector miss may use rail-only display support.
       if (!fit && (grid.found || !grid.valid))
+      {
+        m_station->Interrupt();
+        Evidence(entry, "rejected", 0);
         return;
+      }
       const auto mount = m_station->Update(m_last, bgr, fit);
+      Evidence(entry,
+               !mount      ? "missing"
+               : !fit      ? "predicted"
+               : fit->full ? "full"
+                           : "partial",
+               fit ? fit->support.uv.size() : 0);
       if (m_alignment->get_subscription_count())
       {
         // Keep the independent board registration and its schema intact.
@@ -591,6 +628,8 @@ private:
   rclcpp::Subscription<Stamped>::SharedPtr m_originSub, m_boardSub;
   bool m_imageRecovery = false;
   std::optional<StationCalibration> m_station;
+  std::string m_track;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_epoch;
   std::string m_id;
   int64_t m_generation = 0;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_regions;

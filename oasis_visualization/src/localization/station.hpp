@@ -39,12 +39,17 @@ public:
   int RailCount() const { return m_visible.Count(); }
   // Fresh support before updating the projection, including disagreement
   const TRAIN::Rails::Lines& Visible() const { return m_visible; }
-  // Last refinement in ns, zero before convergence
+  // Last independent validation of a multi-exposure board fit, ns
   int64_t Refined() const { return m_refined; }
-  // Number of rails used in that refinement, -1 before convergence
+  // Best sustained rail support this interval, -1 before convergence
   int Quality() const { return m_quality; }
   // Last independent board exposure in ns, zero without a reference
   int64_t Observed() const { return m_observed; }
+  // Local to this calibration generation, increments on reacquisition
+  uint64_t Revision() const { return m_revision; }
+  bool Changing() const { return m_mount.Changing(); }
+  // Negative evidence breaks consecutive support and prediction leases
+  void Interrupt();
 
 private:
   using Lines = TRAIN::Rails::Lines;
@@ -52,6 +57,9 @@ private:
   TRAIN::Lens m_lens;
   StationMount m_mount;
   std::optional<Estimate> m_anchor, m_aligned;
+  std::optional<cv::Affine3d> m_candidate;
+  int m_streak{};
+  uint64_t m_revision{};
   Estimate m_lastMeasurement;
   Lines m_lines, m_visible;
   int64_t m_last{}, m_observed{}, m_refined{};

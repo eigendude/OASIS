@@ -147,7 +147,7 @@ TEST(TrainScene, StationRechecksEachRidgeAtTheSearchLimit)
   EXPECT_NEAR(changed.near->offset, 3, 1.);
 }
 
-TEST(TrainScene, StationCombinesPartialBoardWithOptionalRailsAndExpiresPredictions)
+TEST(TrainScene, StationSeparatesTrackMotionFromTheBoardAndExpiresPredictions)
 {
   using namespace OASIS::LOCALIZATION;
   const Scene scene(SurveyPath());
@@ -170,8 +170,27 @@ TEST(TrainScene, StationCombinesPartialBoardWithOptionalRailsAndExpiresPredictio
   };
   cv::Mat blank = cv::Mat::zeros(480, 640, CV_8UC3);
   const auto partial = observe(pose, false);
-  // Reveal the track in stages. A single appearance cannot change
-  // the solution. Losing the far rail cannot undo a verified upgrade.
+  // Three observations propose a stationary pose. A different fourth
+  // exposure must support it. A blank breaks an unfinished proposal.
+  StationCalibration review(scene);
+  const auto full = observe(pose, true);
+  for (int i = 1; i <= 3; ++i)
+    ASSERT_TRUE(review.Update(i * 33000000LL, blank, full));
+  EXPECT_EQ(review.Refined(), 0);
+  EXPECT_FALSE(review.Update(132000000, blank, {}));
+  for (int i = 5; i <= 7; ++i)
+    ASSERT_TRUE(review.Update(i * 33000000LL, blank, full));
+  EXPECT_EQ(review.Refined(), 0);
+  ASSERT_TRUE(review.Update(264000000, blank, full));
+  EXPECT_EQ(review.Refined(), 264000000);
+  EXPECT_EQ(review.Revision(), 1u);
+  const auto bumped = cv::Affine3d(cv::Vec3d(0, .04, 0), cv::Vec3d(.01, 0, 0)) * pose;
+  ASSERT_TRUE(review.Update(297000000, blank, observe(bumped, true)));
+  EXPECT_EQ(review.Revision(), 2u);
+  EXPECT_EQ(review.Refined(), 0);
+
+  // Reveal the track in stages. A single appearance cannot upgrade
+  // support. Losing a rail cannot undo the stationary observation.
   StationCalibration staged(scene);
   int64_t ns = 0;
   auto next = [&](const cv::Mat& pixels) { return staged.Update(ns += 33000000, pixels, partial); };
@@ -220,10 +239,8 @@ TEST(TrainScene, StationCombinesPartialBoardWithOptionalRailsAndExpiresPredictio
     const auto aligned = locked->pose.inv();
     const auto centre = scene.Contact(.2);
     const auto delta = lens.Project(aligned * centre) - lens.Project(pose * centre);
-    if (mask)
-      EXPECT_NEAR(delta.y, -5, 1.5);
-    else
-      EXPECT_NEAR(delta.y, 0, .01);
+    // A rail-only displacement must remain visible in the residual.
+    EXPECT_NEAR(delta.y, 0, .01);
     EXPECT_GE(locked->covariance(1, 1), partial.camera.covariance(1, 1));
     const auto restored = mount.Update(165000000, image, partial);
     ASSERT_TRUE(restored);
@@ -288,7 +305,7 @@ TEST(TrainScene, StationRevalidatesTheRefinedMountAfterFrameGaps)
   const auto fixed = frame(33, rails, partial);
   ASSERT_TRUE(fixed);
   ASSERT_EQ(mount.Quality(), 2);
-  ASSERT_NE(fixed->pose.matrix, partial.camera.pose.matrix);
+  ASSERT_EQ(fixed->pose.matrix, partial.camera.pose.matrix);
   const auto refined = mount.Refined();
   // A late packet used to draw the provisional angle for two frames
   for (int dt : {300, 33, 33, 367, 33, 33, 233})

@@ -271,9 +271,12 @@ distorted pixels. If more than half miss by over 2 px, that exposure's
 fit becomes the new mount immediately. Smaller bumps can also shift
 the car between adjacent search cells. Compare at least 12 common
 intersections to the same reference. Replace the mount after three
-consistent observations of at least 0.5 px motion with a majority of
-displacements within 0.5 px of their mean. A complete detection replaces
-a partial reference. Changing the map clears the mount.
+consistent fields with at least 0.5 px RMS displacement. A robust
+projective fit needs at least 12 inliers, a strict majority, a minor
+axis RMS of at least 10 px and signal at least twice its residual RMS.
+Consecutive fields must agree within 0.5 px RMS on the same intersections.
+This retains opposing displacements under rotation. A complete detection
+replaces a partial reference. Changing the map clears the mount.
 
 After more than 135 ms without independent support, stop predicting
 and discard unfinished fits and pending motion checks. Keep the last
@@ -285,14 +288,18 @@ stream gap. A displaced board still triggers reacquisition.
 Measure bright ridges with dark shoulders within 14 px of the projected
 J0 to J4 running surfaces on the unpainted image. The near and far lines
 need support spanning half and a quarter of the frame respectively.
-Recheck the supported span within 2.5 px on each exposure. Discard a
-conflicting pair. After three consistent exposures, fit a single rigid
-mount to the measured corners and zero, one or two rails. Each line adds
-two normal distances at the ends of its visible span. A straight rail
-cannot identify position along the track. Weight each rail like one row
-of corners with the ratio of the 2 px and 2.5 px tolerances. Verify the
-result against a majority of the corners in each exposure. Within the
-same fixed interval, repeat the fit only with more supported rails.
+Recompute both lines against the held pose each time. Discard a
+conflicting pair. Straight rails give two normal distances over a
+span. They cannot identify position along the track. Keep residuals
+independent of the wall solution, including during rail movement.
+
+Three consecutive full observations with the same correspondences
+propose a rigid refinement from the mean pixels. Every training corner
+and every corner of a separate fourth exposure must project within 2 px.
+Hold that solution through rail occlusion and support changes. A missed
+or partial print discards an unvalidated proposal. A rejected print
+also cuts the prediction lease. This display refinement confers no
+motion authority and cannot replace the separate controller gates.
 
 Keep the reference covariance. Include the outer products of the
 refinement and the current independent fit's displacement from the
@@ -311,11 +318,22 @@ The predictor cannot publish `pose`, `mount_pose` or twist.
 Station also publishes `alignment` as a space-separated `std_msgs/String`
 on demand. Fields are exposure ns, result (`full`, `partial`, `predicted`
 or `missing`), last measured ns, last refinement ns (zero if absent),
-number of rails used in that refinement (−1 before convergence), conflict
-flag, then near and far residual pairs before updating the projection.
+best rail count sustained for three frames (−1 before convergence),
+conflict flag, then fresh near and far residual pairs against the mount.
 Each pair gives offset at the principal point in pixels down and slope
 in px/px. Unsupported lines use `nan nan`. The separate `registration`
 stream describes only independent checkerboard fits.
+
+The optional Station `mount_evidence` string has a space-separated
+`v1` record with exposure, callback entry, publication, stream generation
+and map revision (ROS ns), local mount revision, pending movement flag,
+mode (full, partial, missing, rejected or predicted), matched corner
+count, last observed and last validated refinement times (ROS ns),
+track SHA-256 or unknown, width, height, row-major K and five distortion
+coefficients. Join it to the stamped independent and stabilized
+covariances and residual streams by exact exposure. A receiver records
+its own receipt time. A missing record, changed generation or previous
+refinement stamp cannot confirm a new installation.
 
 On Precision, the Desk solver joins native `hd/apriltags` and
 `hd/camera_info` in `desk_camera_optical_frame` by exact stamp. Both

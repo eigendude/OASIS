@@ -651,6 +651,46 @@ TEST(WorldCamera, StationSeparatesSmallSustainedBumpsFromCornerNoise)
   EXPECT_EQ(read(.75).pose.matrix, moved.pose.matrix);
 }
 
+TEST(WorldCamera, OpposingShiftsNeedDistributedAndConsecutiveEvidence)
+{
+  const cv::Matx33d k(600, 0, 320, 0, 600, 240, 0, 0, 1);
+  for (int mode : {0, 1, 2})
+  {
+    StationMount mount;
+    auto image = [&](double amplitude)
+    {
+      StationFit fit{
+          {cv::Affine3d(cv::Vec3d(0, 0, .01 * amplitude), cv::Vec3d(0, 0, -.6)), Cov::eye()},
+          {},
+          true};
+      for (int y = 0; y < 6; ++y)
+        for (int x = 0; x < 8; ++x)
+        {
+          const double u = (x - 3.5) * 25, v = (y - 2.5) * 25;
+          fit.support.xyz.emplace_back(.001 * u, .001 * v, 0);
+          const cv::Point2d p(u, v);
+          const auto delta = mode == 0   ? cv::Point2d(-v, u) * .01
+                             : mode == 1 ? p * .01
+                                         : p * (u * .00015);
+          fit.support.uv.emplace_back(cv::Point2d(320, 240) + p + amplitude * delta);
+        }
+      return fit;
+    };
+    const auto start = mount.Update(image(0), k, {});
+    auto noise = image(0);
+    for (int j = 0; j < 8; ++j)
+      noise.support.uv[j].x += 1.4;
+    for (int i = 0; i < 4; ++i)
+      EXPECT_EQ(mount.Update(noise, k, {}).pose.matrix, start.pose.matrix);
+    for (double a : {1., -1., 1., 1.})
+      EXPECT_EQ(mount.Update(image(a), k, {}).pose.matrix, start.pose.matrix);
+    mount.Interrupt();
+    for (int i = 0; i < 2; ++i)
+      EXPECT_EQ(mount.Update(image(1), k, {}).pose.matrix, start.pose.matrix);
+    EXPECT_EQ(mount.Update(image(1), k, {}).pose.matrix, image(1).camera.pose.matrix);
+  }
+}
+
 TEST(WorldCamera, TwistUsesExposureTimesAndResetsAcrossDropouts)
 {
   Velocity velocity;

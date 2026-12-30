@@ -509,6 +509,60 @@ std::optional<StationFit> StationUpperGrid(const cv::Mat& gray,
   return UpperRows(gray, k, distortion, board, 4, boardConsensus);
 }
 
+namespace
+{
+// Compare the complete displacement field. Opposite shifts under roll,
+// zoom or perspective can sum to zero. This small-motion test works in
+// raw pixels and never supplies extrinsics. Large changes use PnP.
+cv::Mat Movement(const Print& fixed, const Print& current, const cv::Mat& previous, int& steps)
+{
+  std::vector<cv::Point2d> a, b;
+  for (size_t i = 0; i < current.xyz.size(); ++i)
+  {
+    const auto it = std::find(fixed.xyz.begin(), fixed.xyz.end(), current.xyz[i]);
+    if (it != fixed.xyz.end())
+    {
+      a.push_back(fixed.uv[it - fixed.xyz.begin()]);
+      b.push_back(current.uv[i]);
+    }
+  }
+  // Minimum partial support and the detector's half-pixel noise floor.
+  // Skip the robust solve entirely during a stationary interval.
+  constexpr double noise = STATION_LIMIT / 4;
+  if (a.size() < 12 || cv::norm(a, b) < noise * std::sqrt(a.size()))
+    return {};
+  cv::Mat mask;
+  const auto h = cv::findHomography(a, b, cv::RANSAC, noise, mask, 64);
+  if (h.empty() || cv::countNonZero(mask) < 12 || 2 * cv::countNonZero(mask) <= int(a.size()))
+    return {};
+  std::vector<cv::Point2d> inliers, observed, predicted, last;
+  for (size_t j = 0; j < a.size(); ++j)
+    if (mask.at<unsigned char>(int(j)))
+    {
+      inliers.push_back(a[j]);
+      observed.push_back(b[j]);
+    }
+  // Require area comparable to the smallest 4 by 3 partial grid.
+  // Its minor-axis RMS is 0.82 pitches, over 10 px even at half scale.
+  cv::Mat covariance, mean;
+  cv::calcCovarMatrix(cv::Mat(inliers).reshape(1), covariance, mean,
+                      cv::COVAR_NORMAL | cv::COVAR_ROWS | cv::COVAR_SCALE);
+  cv::Mat eigen;
+  if (!cv::eigen(covariance, eigen) || eigen.at<double>(1) < 100.)
+    return {};
+  cv::perspectiveTransform(inliers, predicted, h);
+  // Resolve a change above both the fixed floor and twice the observed
+  // residual scatter. Compare successive fields on the same support.
+  const double floor = noise * std::sqrt(inliers.size());
+  if (cv::norm(inliers, predicted) < std::max(floor, 2 * cv::norm(observed, predicted)))
+    return {};
+  if (!previous.empty())
+    cv::perspectiveTransform(inliers, last, previous);
+  steps = !last.empty() && cv::norm(last, predicted) <= floor ? steps + 1 : 1;
+  return h;
+}
+} // namespace
+
 Estimate StationMount::Update(const StationFit& fit,
                               const cv::Matx33d& k,
                               const cv::Mat& distortion)
@@ -526,39 +580,9 @@ Estimate StationMount::Update(const StationFit& fit,
     for (size_t i = 0; i < predicted.size(); ++i)
       if (cv::norm(predicted[i] - fit.support.uv[i]) > STATION_LIMIT)
         ++outside;
-    // A small bump can stay below the absolute reprojection tolerance.
-    // Compare like intersections to cancel fixed survey residuals. Only
-    // promote a coherent half-pixel shift after three consistent frames.
-    // The existing majority test still responds to a large bump at once.
-    cv::Point2d motion{};
-    std::vector<cv::Point2d> shifts;
-    for (size_t i = 0; i < fit.support.xyz.size(); ++i)
-    {
-      const auto& points = m_pixels.xyz;
-      auto it = std::find(points.begin(), points.end(), fit.support.xyz[i]);
-      if (it != points.end())
-      {
-        shifts.push_back(fit.support.uv[i] - m_pixels.uv[it - points.begin()]);
-        motion += shifts.back();
-      }
-    }
-    // At least the minimum partial-grid support must overlap. Require
-    // a strict majority within half a pixel of the same displacement.
-    constexpr double halfPixel = STATION_LIMIT / 4;
-    if (shifts.size() >= 12)
-      motion *= 1. / shifts.size();
-    else
-      motion = {};
-    if (cv::norm(motion) < halfPixel ||
-        2 * std::count_if(shifts.begin(), shifts.end(), [&](const auto& shift)
-                          { return cv::norm(shift - motion) <= halfPixel; }) <=
-            static_cast<int>(shifts.size()))
+    m_change = Movement(m_pixels, fit.support, m_change, m_steps);
+    if (m_change.empty())
       m_steps = 0;
-    else
-    {
-      m_steps = cv::norm(motion - m_shift) <= halfPixel ? m_steps + 1 : 1;
-      m_shift = motion;
-    }
     if (2 * outside <= predicted.size() && m_steps < 3)
     {
       // Keep the shared reference uncertainty. Include the current fit's

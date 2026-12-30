@@ -18,7 +18,7 @@ namespace OASIS::LOCALIZATION
 {
 namespace
 {
-using Lines = TRAIN::Rails::Lines;
+
 // Three distinct exposures reject a one-frame appearance change at
 // acquisition. Never divide the shared registration covariance by three.
 constexpr size_t window = 3;
@@ -40,79 +40,41 @@ bool Compatible(const Print& board, const cv::Affine3d& optical, const TRAIN::Le
   return 2 * inside > board.xyz.size();
 }
 
-// Fit in distorted pixels. A straight head measures two normal distances
-// (offset and roll), never point correspondences along the direction of
-// travel. Do not count the many pixels used to identify one line as
-// independent position observations.
-std::optional<cv::Affine3d> Joint(const std::vector<Print>& boards,
-                                  const Lines& lines,
-                                  const TRAIN::Lens& lens,
-                                  const Estimate& seed)
+// A stationary mount observes the same 48 points. Compress only the
+// pixel readings, keeping the common lens and survey uncertainty intact.
+// The independent fourth exposure must pass the single-frame pixel gate.
+bool Verified(const Print& board, const cv::Affine3d& optical, const TRAIN::Lens& lens)
 {
-  std::vector<cv::Point3d> xyz;
-  std::vector<cv::Point2d> uv;
+  for (size_t i = 0; i < board.xyz.size(); ++i)
+  {
+    const auto p = optical * cv::Vec3d(board.xyz[i]);
+    if (!(p[2] > 0 && cv::norm(lens.Project(p) - board.uv[i]) <= 2.))
+      return false;
+  }
+  return board.xyz.size() == 48;
+}
+
+std::optional<cv::Affine3d> Refine(const std::vector<Print>& boards,
+                                   const TRAIN::Lens& lens,
+                                   const Estimate& seed)
+{
+  const auto& xyz = boards.front().xyz;
+  std::vector<cv::Point2d> mean(xyz.size());
   for (const auto& b : boards)
   {
-    xyz.insert(xyz.end(), b.xyz.begin(), b.xyz.end());
-    uv.insert(uv.end(), b.uv.begin(), b.uv.end());
-  }
-  const size_t corners = xyz.size();
-  for (const auto* line : {&lines.near, &lines.far})
-    if (*line)
-    {
-      xyz.insert(xyz.end(), (*line)->xyz.begin(), (*line)->xyz.end());
-      uv.insert(uv.end(), (*line)->uv.begin(), (*line)->uv.end());
-    }
-
-  auto optical = seed.pose.inv();
-  auto r = optical.rvec(), t = optical.translation();
-  // Give each long supported ridge the influence of one eight-corner
-  // row, split across its two span ends. Scale rail residuals by
-  // the 2 px corner gate versus the 2.5 px ridge half-width. These are
-  // robust fitting weights, not calibrated standard deviations.
-  const double weight = std::sqrt(4. * boards.size()) * 2. / 2.5;
-  // Small correction from an existing rigid solution, bounded iteration
-  // count for the camera worker, stopping below a micrometre / microradian
-  for (int pass = 0; pass < 5; ++pass)
-  {
-    std::vector<cv::Point2d> pixels;
-    cv::Mat jac;
-    cv::projectPoints(xyz, r, t, lens.k, lens.d, pixels, jac);
-    cv::Mat a = jac.colRange(0, 6);
-    cv::Mat b(a.rows, 1, CV_64F);
+    if (xyz != b.xyz || xyz.size() != b.uv.size())
+      return {};
     for (size_t i = 0; i < xyz.size(); ++i)
-    {
-      const auto d = uv[i] - pixels[i];
-      const int row = 2 * static_cast<int>(i);
-      if (i < corners)
-      {
-        b.at<double>(row) = d.x;
-        b.at<double>(row + 1) = d.y;
-        continue;
-      }
-      // Both span ends have the same observed line normal.
-      const auto tangent = uv[i + 1 - (i - corners) % 2] - uv[i - (i - corners) % 2];
-      const auto n = cv::Point2d(-tangent.y, tangent.x) * (weight / cv::norm(tangent));
-      a.row(row + 1) = n.x * a.row(row) + n.y * a.row(row + 1);
-      a.row(row).setTo(0);
-      b.at<double>(row) = 0;
-      b.at<double>(row + 1) = n.dot(d);
-    }
-    Vector step;
-    if (!cv::solve(a, b, step, cv::DECOMP_SVD) || !cv::checkRange(step))
-      return {};
-    r += cv::Vec3d(step[0], step[1], step[2]);
-    t += cv::Vec3d(step[3], step[4], step[5]);
-    if (cv::norm(step) < 1e-6)
-      break;
+      mean[i] += b.uv[i] / double(boards.size());
   }
-  optical = cv::Affine3d(r, t);
-  if (!cv::checkRange(optical.matrix))
-    return {};
+  const auto start = seed.pose.inv();
+  auto r = start.rvec(), t = start.translation();
+  cv::solvePnPRefineLM(xyz, mean, lens.k, lens.d, r, t);
+  const cv::Affine3d optical(r, t);
   for (const auto& board : boards)
-    if (!Compatible(board, optical, lens))
+    if (!Verified(board, optical, lens))
       return {};
-  return optical.inv();
+  return optical;
 }
 } // namespace
 
@@ -138,6 +100,17 @@ StationCalibration::StationCalibration(const TRAIN::Scene& scene)
 {
 }
 
+void StationCalibration::Interrupt()
+{
+  m_observed = 0;
+  m_mount.Interrupt();
+  m_candidate.reset();
+  m_window.clear();
+  m_streak = 0;
+  m_lines = {};
+  m_visible = {};
+}
+
 std::optional<Estimate> StationCalibration::Update(int64_t ns,
                                                    const cv::Mat& bgr,
                                                    const std::optional<StationFit>& fit)
@@ -151,13 +124,13 @@ std::optional<Estimate> StationCalibration::Update(int64_t ns,
     // Expire predictions and unfinished fits. A camera stream gap says
     // nothing about the mounting angle. Keep the calibration as a
     // candidate for the next independent corner and movement checks.
-    m_observed = 0;
-    m_mount.Interrupt();
-    m_window.clear();
-    m_lines = {};
+    Interrupt();
   }
   if (!fit)
   {
+    m_mount.Interrupt();
+    m_streak = 0;
+    m_candidate.reset();
     m_window.clear();
     if (!m_observed)
       return {};
@@ -184,7 +157,10 @@ std::optional<Estimate> StationCalibration::Update(int64_t ns,
   if (!m_anchor || held.pose.matrix != m_anchor->pose.matrix ||
       !Compatible(fit->support, m_aligned->pose.inv(), m_lens))
   {
+    ++m_revision;
     m_refined = 0;
+    m_streak = 0;
+    m_candidate.reset();
     m_anchor = held;
     m_aligned = held;
     m_lines = {};
@@ -192,35 +168,46 @@ std::optional<Estimate> StationCalibration::Update(int64_t ns,
     m_quality = -1;
   }
   m_observed = ns;
-  // Reproject after an upgrade. The first board may put a rail near
-  // the edge of the search even when it is clearly visible.
-  const auto lines = m_rails.StationLines(bgr, m_aligned->pose.inv(), m_lens, m_lines);
-  auto same = [](const auto& a, const auto& b)
-  { return (!a && !b) || (a && b && a->slope == b->slope && a->offset == b->offset); };
-  if (!same(lines.near, m_lines.near) || !same(lines.far, m_lines.far))
-    m_window.clear();
-  m_lines = lines;
-  m_visible = lines;
-  // Settle once, then only upgrade support within this fixed interval.
-  // Occlusion alone cannot undo an alignment verified by the board.
-  if (lines.Count() > m_quality)
+  if (!fit->full || m_mount.Changing())
   {
-    m_window.push_back(fit->support);
-    if (m_window.size() == window)
+    m_candidate.reset();
+    m_window.clear();
+  }
+  else if (!m_refined)
+  {
+    if (m_candidate)
     {
-      if (auto refined = Joint(m_window, lines, m_lens, *m_anchor))
+      if (Verified(fit->support, *m_candidate, m_lens))
       {
-        m_aligned = *m_anchor;
-        m_aligned->pose = *refined;
+        m_aligned->pose = m_candidate->inv();
         m_aligned->covariance += Displacement(*m_anchor, *m_aligned);
-        m_quality = lines.Count();
         m_refined = ns;
-        // Offsets belong to the old optical projection.
         m_lines = {};
+        m_streak = 0;
       }
-      m_window.clear();
+      m_candidate.reset();
+    }
+    else
+    {
+      m_window.push_back(fit->support);
+      if (m_window.size() == window)
+      {
+        m_candidate = Refine(m_window, m_lens, *m_anchor);
+        m_window.clear();
+      }
     }
   }
+  // Compare the railway independently on every exposure. An offset may
+  // reflect track displacement or survey error. Never move W0 to fit it.
+  const auto lines = m_rails.StationLines(bgr, m_aligned->pose.inv(), m_lens, {});
+  m_streak =
+      !lines.conflict && lines.Count() == m_lines.Count() && bool(lines.near) == bool(m_lines.near)
+          ? std::min(m_streak + 1, int(window))
+          : 1;
+  if (m_streak == int(window) && !lines.conflict)
+    m_quality = std::max(m_quality, lines.Count());
+  m_lines = lines;
+  m_visible = lines;
   Estimate result = *m_aligned;
   result.covariance += Displacement(result, fit->camera);
   m_lastMeasurement = result;

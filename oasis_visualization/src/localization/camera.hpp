@@ -83,12 +83,13 @@ public:
   Estimate Update(const StationFit& fit, const cv::Matx33d& k, const cv::Mat& distortion);
   // A gap breaks a run of small shifts without moving the reference
   void Interrupt() { m_steps = 0; }
+  bool Changing() const { return m_steps > 0; }
 
 private:
   std::optional<Estimate> m_reference;
   bool m_full = false;
   Print m_pixels;
-  cv::Point2d m_shift{};
+  cv::Mat m_change; // Short-lived transfer of fixed print pixels
   int m_steps{};
 };
 
