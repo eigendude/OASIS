@@ -81,6 +81,8 @@ def observation(row: Record) -> Estimate:
             raise ValueError("Plane covariance needs explicit source columns")
     else:
         value.unresolved |= {"plane covariance"}
+    if row.get("absolute_covariance") is None:
+        value.unresolved |= {"absolute plane calibration"}
     return value
 
 

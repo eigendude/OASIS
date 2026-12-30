@@ -188,6 +188,8 @@ class World:
                         raise ValueError("Posterior outside original epoch")
             elif (camera, m["epoch"]) in self._epochs:
                 raise ValueError("Reused mount epoch")
+            if self.deadline(m) < m["exposure_ns"]:
+                raise ValueError("Expired physical support")
             compatible(m, m, m["limits"])
             mounts[camera] = m
         else:
@@ -220,6 +222,24 @@ class World:
             return False
         self.accept(json.loads(path.read_bytes()))
         return True
+
+    def deadline(self, mount: Record) -> int:
+        """Effective visual validity is limited by every parent in the path."""
+        stamp: int = mount["exposure_ns"]
+        end: int = min(stamp + mount["limits"]["max_age_ns"], mount["until_ns"])
+        name: str = mount["parent"]
+        while name != "T0":
+            node: Record = self.world["frames"][name]
+            if node.get("stamp_ns") is not None:
+                if (
+                    node["clock"] != mount["stream"]["clock"]
+                    or node["stamp_ns"] > stamp
+                ):
+                    raise ValueError("Parent not valid at exposure")
+                if node.get("until_ns") is not None:
+                    end = min(end, node["until_ns"])
+            name = node["parent"]
+        return end
 
     def confirm(self, row: Record, start_ns: int, now_ns: int) -> Estimate:
         """Return the fresh visual fit in T0 only for this exposure."""
@@ -258,6 +278,8 @@ class World:
             self.quarantined.add(camera)
             raise ValueError("Changed mount or stream")
         validate_mount(self.world, camera, m, world_id=self.world_id)
+        if now_ns > self.deadline(m):
+            raise ValueError("Expired physical support")
         for prior in self.snapshot["mounts"].values():
             for name, definition in m["sources"].items():
                 if prior["sources"].get(name, definition) != definition:

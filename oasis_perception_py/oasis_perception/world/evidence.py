@@ -53,8 +53,9 @@ def transform(xyz_xyzw: list[float]) -> np.ndarray:
 
 def report(value: Estimate) -> Record:
     """Preserve signed components, including when no total is justified."""
-    absolute: np.ndarray | None = value.covariance
+    absolute: np.ndarray | None = value.covariance if value.factors else None
     return value.record() | {
+        "linearization_order": 1,
         "conditional_covariance": (
             value.cross(value).tolist() if value.factors else None
         ),
@@ -104,7 +105,7 @@ class Evidence:
             "T0_from_optical": report(camera),
             "receipt_ns": now_ns,
             "exposure_ns": m["exposure_ns"],
-            "until_ns": m["until_ns"],
+            "until_ns": self.owner.deadline(m),
             "bounds": row.get("bounds"),
         }
         if schema == "oasis.wall/1":
@@ -136,6 +137,7 @@ class Evidence:
             np.array([0.160]), unresolved=frozenset(["wheelbase"])
         )
         body: Estimate = self.route.body(s, span)
+        body.unresolved |= {"higher order rotation coupling on weak axes"}
         j: np.ndarray = body.factors.pop("ds")
         if not np.allclose(transform(row["xyz_xyzw"]), body.mean, atol=1e-8, rtol=0):
             raise ValueError("Inconsistent axle pose")
@@ -212,11 +214,17 @@ class Evidence:
                 ("target", 1),
             )
         ]
+        if not (
+            0 <= pixel.mean[0] < m["identity"]["width"]
+            and 0 <= pixel.mean[1] < m["identity"]["height"]
+        ):
+            raise ValueError("Pixel outside calibration grid")
         lens: Estimate = Estimate.read(m["identity"]["intrinsics"])
         s: Estimate = self.route.constrain(
             row["s_m"], span, feature, camera, lens, pixel
         )
         body: Estimate = self.route.body(s, span)
+        body.unresolved |= {"higher order rotation coupling on weak axes"}
         local: Estimate = camera.inverse().compose(body)
         identity: str = digest(
             {k: row[k] for k in ("vehicle", "branch", "target", "wheelbase", "feature")}

@@ -1072,3 +1072,52 @@ def test_shared_update_and_epoch_anchor(tmp_path: Path) -> None:
         - residual(moved(a, -h), moved(b, -h)).mean
     ) / (2 * h)
     np.testing.assert_allclose(residual(a, b).factors["test"][:, 0], d, atol=1.0e-9)
+
+
+def test_expiring_physical_parent(tmp_path: Path) -> None:
+    from oasis_perception.world.runtime import authority
+
+    world, m = fixture()
+    world["frames"]["wall"].update(stamp_ns=90, clock="ROS", until_ns=106)
+    m.update(
+        world=digest(world),
+        receipt_clock="ROS",
+        limits={"max_age_ns": 20, "translation_m": 0.01, "angle_rad": 0.01},
+    )
+    m["stream"]["clock"] = "ROS"
+    db: Path = tmp_path / "world.db"
+    accept_mount(db, accept_survey(db, None, world), "a", m)
+    with authority(db, world) as owner:
+        fresh: Record = m | {
+            "exposure_ns": 104,
+            "observed_ns": 104,
+            "receipt_ns": 105,
+            "support": "new",
+        }
+        assert owner.deadline(fresh) == 106
+        with pytest.raises(ValueError, match="Expired physical support"):
+            owner.confirm(
+                {"camera": "a", "mount": fresh, "revision": owner.revision}, 101, 107
+            )
+
+
+def test_single_writer_launch() -> None:
+    import runpy
+    from unittest.mock import patch
+
+    pytest.importorskip("launch_ros")
+    from oasis_perception.launch.perception_descriptions import PerceptionDescriptions
+
+    generate = runpy.run_path(str(PACKAGE / "launch/perception_launch.py"))[
+        "generate_launch_description"
+    ]
+    for host in ["oceanplatform", "satellite"]:
+        with patch.dict(
+            generate.__globals__,
+            {"HOST_ID": host, "ZONE_ID": "test", "configure_fastdds": lambda: None},
+        ), patch.object(PerceptionDescriptions, "add_perception_components"):
+            actions = generate().entities
+            assert sum(
+                getattr(action, "node_executable", None) == "world_model"
+                for action in actions
+            ) == int(host == "oceanplatform")
