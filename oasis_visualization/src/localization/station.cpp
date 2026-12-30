@@ -9,6 +9,7 @@
 #include "station.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <opencv2/calib3d.hpp>
@@ -45,13 +46,20 @@ bool Compatible(const Print& board, const cv::Affine3d& optical, const TRAIN::Le
 // The independent fourth exposure must pass the single-frame pixel gate.
 bool Verified(const Print& board, const cv::Affine3d& optical, const TRAIN::Lens& lens)
 {
-  for (size_t i = 0; i < board.xyz.size(); ++i)
+  std::array<double, 48> errors;
+  if (board.xyz.size() != errors.size() || board.uv.size() != errors.size())
+    return false;
+  for (size_t i = 0; i < errors.size(); ++i)
   {
     const auto p = optical * cv::Vec3d(board.xyz[i]);
-    if (!(p[2] > 0 && cv::norm(lens.Project(p) - board.uv[i]) <= 2.))
+    if (!(p[2] > 0))
+      return false;
+    errors[i] = cv::norm(lens.Project(p) - board.uv[i]);
+    if (!(errors[i] <= 2.))
       return false;
   }
-  return board.xyz.size() == 48;
+  std::sort(errors.begin(), errors.end());
+  return (errors[23] + errors[24]) * .5 <= .8;
 }
 
 std::optional<cv::Affine3d> Refine(const std::vector<Print>& boards,
@@ -100,9 +108,27 @@ StationCalibration::StationCalibration(const TRAIN::Scene& scene)
 {
 }
 
+std::string_view StationCalibration::RailStatus() const
+{
+  if (m_visible.conflict)
+    return "conflict";
+  if (m_visible.Count() != 2)
+    return "insufficient";
+  // Evaluate signed vertical residuals at the measured endpoints. An
+  // offset close to zero at the principal point can hide a rotation.
+  for (const auto* line : {&*m_visible.near, &*m_visible.far})
+    for (const auto& p : line->uv)
+      if (!(std::abs(line->offset + line->slope * (p.x - m_lens.k(0, 2))) <= 2.))
+        return "displaced";
+  return "normal_only";
+}
+
 void StationCalibration::Interrupt()
 {
+  // Retain a geometric seed but require a new independent validation.
   m_observed = 0;
+  m_refined = 0;
+  m_quality = -1;
   m_mount.Interrupt();
   m_candidate.reset();
   m_window.clear();
@@ -179,6 +205,7 @@ std::optional<Estimate> StationCalibration::Update(int64_t ns,
     {
       if (Verified(fit->support, *m_candidate, m_lens))
       {
+        m_aligned = m_anchor;
         m_aligned->pose = m_candidate->inv();
         m_aligned->covariance += Displacement(*m_anchor, *m_aligned);
         m_refined = ns;

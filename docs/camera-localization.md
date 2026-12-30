@@ -279,7 +279,7 @@ This retains opposing displacements under rotation. A complete detection
 replaces a partial reference. Changing the map clears the mount.
 
 After more than 135 ms without independent support, stop predicting
-and discard unfinished fits and pending motion checks. Keep the last
+and clear validation, unfinished fits and pending motion checks. Keep the last
 calibration as a candidate. On the next measured board, test the
 reference and the refined projection against the fresh corners before
 using them. This avoids briefly drawing the board-only angle after a
@@ -296,6 +296,7 @@ independent of the wall solution, including during rail movement.
 Three consecutive full observations with the same correspondences
 propose a rigid refinement from the mean pixels. Every training corner
 and every corner of a separate fourth exposure must project within 2 px.
+The median error of each exposure must also be at most 0.8 px.
 Hold that solution through rail occlusion and support changes. A missed
 or partial print discards an unvalidated proposal. A rejected print
 also cuts the prediction lease. This display refinement confers no
@@ -330,7 +331,11 @@ and map revision (ROS ns), local mount revision, pending movement flag,
 mode (full, partial, missing, rejected or predicted), matched corner
 count, last observed and last validated refinement times (ROS ns),
 track SHA-256 or unknown, width, height, row-major K and five distortion
-coefficients. Join it to the stamped independent and stabilized
+coefficients. The final fields give rail status (insufficient, conflict,
+displaced or normal_only), then near and far span endpoints in image X
+or nan. Both endpoints of both rails must agree within 2 px for
+normal_only. Longitudinal and absolute alignment remain unresolved.
+Join it to the stamped independent and stabilized
 covariances and residual streams by exact exposure. A receiver records
 its own receipt time. A missing record, changed generation or previous
 refinement stamp cannot confirm a new installation.
@@ -357,10 +362,17 @@ one corner array. A movable object never supplies a room observation.
 Solve both IPPE branches in local sheet coordinates. Check winding, depth,
 visible face, room half-spaces, inclination when available, image
 residuals and rank. The measured corners retain any survey nonplanarity.
-Cold starts require a resolved mode and a conditional 95% camera-centre
-radius smaller than the print diagonal. This uses a conservative trace
-bound. Reject excessive projection curvature. Keep competing modes in
-`TagReport` and include the remaining branch spread in the covariance.
+Each new tag pose requires two or more distinct fixed references with
+a resolved joint fit. Hallway can solve the same pair on its display
+path if the stamped pose has not arrived. A conflicting single print
+cancels the view. Quiet-force holds expire after 250 ms and moving
+views after 135 ms. A print by itself retains its IPPE modes in
+`TagReport`. Count every canonical family and ID before hamming or
+corner filtering. Remove every copy of a repeated identity while
+retaining independently usable references. A visible TV marker supplies
+only an exclusion region derived from its measured offsets to the panel.
+It cannot initialize or move a room pose. This mask approximates the
+ink plane and cannot detect every reflection or unmarked replay.
 A current compatible quad can confirm a recent mount. Add its displacement
 outer product and never feed that confirmation back into the mount.
 
@@ -392,7 +404,7 @@ tracking lease.
 ### Stamped corner history
 
 Each camera has its own causal CameraMount. Run the independent solver
-first, including on return from a gap. A weak singleton may only confirm
+first, including on return from a gap. A singleton may only confirm
 an unexpired independent observation. Empty packets, negative evidence,
 duplicates and backward time never advance the support clock. Reset on
 map, K or distortion change or a new process. Never match by receipt time.

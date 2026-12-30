@@ -279,7 +279,7 @@ class HallwayRendererTest : public ImageAnnotatorTest
   bool Hallway() const override { return true; }
 };
 
-TEST_F(HallwayRendererTest, RendersTheFirstHandMoveAndHoldsThroughBlankFrames)
+TEST_F(HallwayRendererTest, RendersPairsAndExpiresDuringBlankFrames)
 {
   using namespace OASIS::TRAIN;
   using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
@@ -324,19 +324,20 @@ TEST_F(HallwayRendererTest, RendersTheFirstHandMoveAndHoldsThroughBlankFrames)
     Tags msg;
     msg.header = header(ms);
     if (detected)
-    {
-      auto& d = msg.detections.emplace_back();
-      d.family = "tag36h11";
-      d.id = 5;
-      const auto slot = scene.Find(d.family, d.id).value();
-      for (size_t i = 0; i < 4; ++i)
+      for (int id : {5, 9})
       {
-        const auto p =
-            scene.hallwayK * (*detected * cv::Vec3d(scene.hallwayTags.ptr<double>(4 * slot + i)));
-        d.corners[i].x = p[0] / p[2] + .5;
-        d.corners[i].y = p[1] / p[2] + .5;
+        auto& d = msg.detections.emplace_back();
+        d.family = "tag36h11";
+        d.id = id;
+        const auto slot = scene.Find(d.family, d.id).value();
+        for (size_t i = 0; i < 4; ++i)
+        {
+          const auto p =
+              scene.hallwayK * (*detected * cv::Vec3d(scene.hallwayTags.ptr<double>(4 * slot + i)));
+          d.corners[i].x = p[0] / p[2] + .5;
+          d.corners[i].y = p[1] / p[2] + .5;
+        }
       }
-    }
     tags->publish(msg);
     m_executor.spin_all(1s);
     auto frame = MakeFrame(0);
@@ -369,9 +370,10 @@ TEST_F(HallwayRendererTest, RendersTheFirstHandMoveAndHoldsThroughBlankFrames)
   render(210, &scene.hallway, &scene.hallway);
   const auto moved = cv::Affine3d(cv::Vec3d(0, .02, 0), cv::Vec3d()) * scene.hallway;
   render(277, &moved, &moved);
-  for (int ms = 300; ms <= 1300; ms += 100)
+  render(310, nullptr, &moved);
+  for (int ms = 400; ms <= 1300; ms += 100)
     force(ms, 0.);
-  render(1310, nullptr, &moved);
+  render(1310, nullptr, nullptr);
   force(1400, .8);
   render(1410, nullptr, nullptr);
   render(1477, &scene.hallway, &scene.hallway);

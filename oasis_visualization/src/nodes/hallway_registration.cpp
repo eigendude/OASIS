@@ -80,10 +80,11 @@ private:
     if (stamp <= m_last)
       return "nonmonotonic";
     m_last = stamp;
-    if (trace.duplicate)
+    if ((trace.duplicate || trace.screen) &&
+        std::count_if(corners.begin(), corners.end(), [](const auto& c) { return bool(c); }) < 2)
     {
       m_canPredict = false;
-      return "duplicate";
+      return trace.duplicate ? "duplicate" : "screen";
     }
     trace.outcome = "solver_exception";
     OASIS::LOCALIZATION::Estimate posterior;
@@ -119,6 +120,13 @@ private:
           trace.predicted = true;
         }
       return msg.detections.empty() ? "empty" : "no_geometry";
+    }
+    if (m_mount.State() == OASIS::LOCALIZATION::Registration::Confirmed)
+    {
+      observation.pose = OASIS::LOCALIZATION::Message(posterior);
+      m_prediction->publish(observation);
+      trace.predicted = true;
+      return "confirmed";
     }
     m_previous = pose;
     trace.outcome = "pose_publish_error";

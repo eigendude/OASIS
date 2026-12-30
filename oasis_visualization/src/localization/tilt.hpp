@@ -52,7 +52,8 @@ struct TagReport
   bool ambiguous = false; // Multiple incompatible fits remain plausible
 };
 
-// Fresh visual measurement only. Geometry and gravity rank the alternatives.
+// New poses need distinct sheets. One sheet may return a compatible
+// previous estimate with increased uncertainty, never a new pose.
 // The lens columns are shared one-sigma perturbations of fx, fy, cx, cy in px.
 std::optional<Estimate> RegisterTags(const std::vector<Print>& prints,
                                      const cv::Matx33d& k,

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "train/references.hpp"
 #include "train/registration.hpp"
 
 #include <algorithm>
@@ -43,6 +44,7 @@ public:
   Corners Select(const Scene& scene)
   {
     Corners corners(scene.prints.size());
+    const References refs(scene, m_msg.detections);
     for (const auto& d : m_msg.detections)
     {
       const auto slot = scene.Find(d.family, d.id);
@@ -50,15 +52,20 @@ public:
       tag.slot = slot;
       if (!slot)
         tag.reason = "unknown";
-      else if (d.hamming < 0 || d.hamming > 2)
-        tag.reason = "hamming";
-      else if (!scene.prints[*slot].reference)
-        tag.reason = "nonreference";
-      else if (corners[*slot])
+      else if (refs.Duplicate(*slot))
       {
         tag.reason = "duplicate";
-        duplicate = true;
+        duplicate |= scene.prints[*slot].reference;
       }
+      else if (!scene.prints[*slot].reference)
+        tag.reason = "nonreference";
+      else if (refs.Screen(d))
+      {
+        tag.reason = "screen";
+        screen = true;
+      }
+      else if (d.hamming < 0 || d.hamming > 2)
+        tag.reason = "hamming";
       else
       {
         auto& quad = corners[*slot].emplace();
@@ -169,6 +176,7 @@ public:
   HallwayFit fit; // Exposure-local mapping and prior diagnostics
   const LOCALIZATION::TagReport* report = nullptr; // Current solver only
   std::string_view outcome = "input"; // Terminal gate or publication outcome
+  bool screen = false; // A candidate overlaps a detected display
   bool duplicate = false; // Repeated eligible survey slot in this batch
   bool predicted = false; // A separate prediction was successfully sent
 

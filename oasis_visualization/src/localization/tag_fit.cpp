@@ -277,6 +277,12 @@ std::optional<Estimate> RegisterTags(const Group& prints,
   };
   if (prints.empty())
     return reject("no_geometry");
+  // Callers without a keyed scene cannot assert independent support
+  // by passing the same surveyed corners twice.
+  for (size_t i = 0; i < prints.size(); ++i)
+    for (size_t j = 0; j < i; ++j)
+      if (prints[i].xyz == prints[j].xyz)
+        return reject("duplicate_geometry");
   if (!cv::checkRange(k) || !(k(0, 0) > 0 && k(1, 1) > 0 && tolerance > 0))
     return reject("calibration");
   auto inside = [&](const Estimate& e)
@@ -416,7 +422,7 @@ std::optional<Estimate> RegisterTags(const Group& prints,
       if (!v || std::abs(v->radians - gravity->radians) > 5 * CV_PI / 180)
         return reject("gravity");
     }
-    return finish(best);
+    return reject("needs_second_print");
   }
   if (prints.size() == 2)
   {

@@ -17,6 +17,7 @@
 #include "ros/station_grid.hpp"
 #include "train/desk_camera.hpp"
 #include "train/overlay.hpp"
+#include "train/references.hpp"
 #include "train/registration.hpp"
 
 #include <algorithm>
@@ -934,6 +935,7 @@ private:
     OASIS::TRAIN::Corners corners;
     if (tags)
     {
+      const OASIS::TRAIN::References refs(survey, tags->detections);
       corners.resize(survey.prints.size());
       for (const auto& tag : tags->detections)
       {
@@ -941,12 +943,8 @@ private:
         if (!slot || !survey.prints[*slot].reference || !survey.prints[*slot].valid ||
             tag.hamming < 0 || tag.hamming > 2)
           continue;
-        if (corners[*slot])
-        {
-          // Duplicate keys invalidate this packet for projection reuse
-          corners.clear();
-          break;
-        }
+        if (refs.Duplicate(*slot) || refs.Screen(tag))
+          continue;
         auto& q = corners[*slot].emplace();
         for (size_t j = 0; j < q.size(); ++j)
           q[j] = {tag.corners[j].x - .5, tag.corners[j].y - .5};

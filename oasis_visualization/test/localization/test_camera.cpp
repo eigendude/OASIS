@@ -10,6 +10,7 @@
 #include "localization/exposure.hpp"
 #include "localization/region.hpp"
 #include "localization/tilt.hpp"
+#include "ros/registration_trace.hpp"
 #include "ros/station_grid.hpp"
 #include "train/messages.hpp"
 #include "train/registration.hpp"
@@ -22,6 +23,55 @@
 #include <opencv2/imgproc.hpp>
 
 using namespace OASIS::LOCALIZATION;
+
+TEST(WorldCamera, RejectsAllCopiesBeforeQualityAndRetainsTheOtherKeys)
+{
+  using namespace OASIS::TRAIN;
+  Scene scene(SurveyPath());
+  apriltag_msgs::msg::AprilTagDetectionArray batch;
+  for (int id : {5, 8, 9, 5, 7})
+  {
+    auto& d = batch.detections.emplace_back();
+    d.family = "36h11";
+    d.id = id;
+  }
+  batch.detections[3].family = "tag36h11";
+  batch.detections[3].hamming = 3;
+  for (int pass = 0; pass < 2; ++pass)
+  {
+    RegistrationTrace trace(batch, 1, 0, 0);
+    auto c = trace.Select(scene);
+    EXPECT_TRUE(trace.duplicate);
+    EXPECT_FALSE(c[5]);
+    EXPECT_TRUE(c[8] && c[9]);
+    EXPECT_FALSE(c[7]);
+    std::reverse(batch.detections.begin(), batch.detections.end());
+  }
+}
+
+TEST(WorldCamera, AUniqueRoomIdentityOnTheActiveScreenIsExcluded)
+{
+  using namespace OASIS::TRAIN;
+  Scene scene(SurveyPath());
+  apriltag_msgs::msg::AprilTagDetectionArray batch;
+  const auto ink = TvTagCorners(cv::Affine3d::Identity());
+  for (int id : {5, 7, 8, 9})
+  {
+    auto& d = batch.detections.emplace_back();
+    d.family = "tag36h11";
+    d.id = id;
+    for (int j = 0; j < 4; ++j)
+    {
+      d.corners[j].x = 900 + 500 * ink[j][0] + (id >= 8 ? -700 : 0);
+      d.corners[j].y = 520 - 500 * ink[j][1] - (id == 5 ? 220 : 0);
+    }
+  }
+  RegistrationTrace trace(batch, 1, 0, 0);
+  auto selected = trace.Select(scene);
+  EXPECT_TRUE(trace.screen);
+  EXPECT_FALSE(selected[5] || selected[7]);
+  EXPECT_TRUE(selected[8] && selected[9]);
+}
 
 TEST(WorldCamera, SharedYawMovesDistantPoints)
 {
@@ -100,7 +150,7 @@ TEST(WorldCamera, TagFitUsesInformationAndPropagatesMapError)
   EXPECT_FALSE(DeskTags(prints, k, 3));
 }
 
-TEST(WorldCamera, FalconRegistersOnePrintFromColdAndChecksTheFixedMount)
+TEST(WorldCamera, FalconNeedsTwoPrintsAndMayConfirmAnExistingMount)
 {
   const cv::Matx33d k(690., 0, 960., 0, 689., 550., 0, 0, 1);
   const cv::Affine3d view(cv::Vec3d(.18, .35, .07), cv::Vec3d(.1, -.05, 1.1));
@@ -117,9 +167,8 @@ TEST(WorldCamera, FalconRegistersOnePrintFromColdAndChecksTheFixedMount)
   FalconMount mount;
   EXPECT_FALSE(mount.Observe({}, k, 5., {}));
   const auto single = mount.Observe({left}, k, 5., {});
-  ASSERT_TRUE(single);
-  EXPECT_LT(cv::norm(single->pose.matrix - view.inv().matrix), 1e-6);
-  EXPECT_GT(single->covariance(0, 0), 0);
+  EXPECT_FALSE(single);
+  EXPECT_FALSE(mount.Observe({left, left}, k, 5., {}));
   const auto anchor = mount.Observe({left, right}, k, 5., {});
   ASSERT_TRUE(anchor);
   EXPECT_LT(cv::norm(anchor->pose.matrix - view.inv().matrix), 1e-6);
@@ -150,8 +199,7 @@ TEST(WorldCamera, FalconRegistersOnePrintFromColdAndChecksTheFixedMount)
   auto changed = k;
   changed(0, 2) += 1.;
   const auto updated = mount.Observe({left}, changed, 5., {});
-  ASSERT_TRUE(updated);
-  EXPECT_NE(updated->pose.matrix, anchor->pose.matrix);
+  EXPECT_FALSE(updated);
 }
 
 TEST(WorldCamera, FalconRejectsUnresolvedDistantPlanarBranches)
@@ -256,7 +304,17 @@ TEST(WorldCamera, OcclusionCannotRenewOrCollapseAnAmbiguousVisualEstimate)
   EXPECT_FALSE(mount.Observe({far}, k, 3, {}, 1));
   EXPECT_EQ(mount.Report().modes.front().size(), 2u);
   auto near = tag(.1, .75);
-  auto first = mount.Observe({near}, k, 3, {}, 1000000000);
+  auto pair = [&](double dx)
+  {
+    auto second = tag(dx, .75);
+    for (auto& p : second.xyz)
+      p.x += .4;
+    cv::projectPoints(second.xyz, cv::Vec3d(.1, .48, .02), cv::Vec3d(dx, -.2, .75), k,
+                      cv::noArray(), second.uv);
+    return second;
+  };
+  EXPECT_FALSE(mount.Observe({near}, k, 3, {}, 900000000));
+  auto first = mount.Observe({near, pair(.1)}, k, 3, {}, 1000000000);
   ASSERT_TRUE(first);
   EXPECT_FALSE(mount.Observe({}, k, 3, {}, 1050000000));
   auto shortGap = mount.Predict(1050000000, false, {});
@@ -266,10 +324,11 @@ TEST(WorldCamera, OcclusionCannotRenewOrCollapseAnAmbiguousVisualEstimate)
   EXPECT_FALSE(mount.Predict(1200000000, true, {}));
   EXPECT_FALSE(mount.Predict(1300000000, false, {}));
   auto shifted = tag(.3, .75);
-  auto moved = mount.Observe({shifted}, k, 3, {}, 1400000000);
+  EXPECT_FALSE(mount.Observe({shifted}, k, 3, {}, 1390000000));
+  auto moved = mount.Observe({shifted, pair(.3)}, k, 3, {}, 1400000000);
   ASSERT_TRUE(moved);
   EXPECT_NEAR(cv::norm(moved->pose.translation() - first->pose.translation()), .2, 1e-5);
-  auto conflict = mount.Observe({near, shifted}, k, 3, {}, 1500000000);
+  auto conflict = mount.Observe({near, pair(.3)}, k, 3, {}, 1500000000);
   EXPECT_FALSE(conflict);
   EXPECT_TRUE(mount.Report().ambiguous);
   EXPECT_GT(mount.Report().separation, 0.);

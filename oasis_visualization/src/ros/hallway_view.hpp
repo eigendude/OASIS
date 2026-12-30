@@ -57,7 +57,10 @@ public:
       Accelerations(t);
       RegistrationTrace trace(msg, 0, 0, 0);
       const auto corners = trace.Select(scene);
-      if (msg.header.frame_id != FRAME || !trace.ValidStamp() || trace.duplicate)
+      if (msg.header.frame_id != FRAME || !trace.ValidStamp() ||
+          ((trace.duplicate || trace.screen) &&
+           std::count_if(corners.begin(), corners.end(), [](const auto& c) { return bool(c); }) <
+               2))
         m_view.Cancel(t);
       else
       {
@@ -71,7 +74,6 @@ public:
             break;
           }
         m_view.Observe(scene, t, corners, measured);
-        m_checked = t;
       }
       m_tags.pop_front();
     }
@@ -81,11 +83,9 @@ public:
     if (reply && reply->hallway_valid && m_rejected &&
         Stamp(reply->hallway_observation) <= m_rejected)
       reply->hallway_valid = false;
-    // A fresh multi-print negative stays authoritative. A one-print
-    // display fit can supersede a conditional optical confirmation.
-    if (sample && (sample->single || ns - sample->source > LOCAL_AGE) &&
-        (!reply || !reply->hallway_valid ||
-         Stamp(reply->hallway_observation) <= (sample->single ? m_checked : sample->source)))
+    // Keep the original pair timestamp even when a lone print agrees
+    if (sample && (!reply || ns == sample->source || ns - sample->source > LOCAL_AGE) &&
+        (!reply || !reply->hallway_valid || Stamp(reply->hallway_observation) <= sample->source))
     {
       if (!reply)
       {
@@ -134,7 +134,7 @@ private:
   }
 
   HallwayView m_view;
-  int64_t m_last{}, m_checked{}, m_rejected{};
+  int64_t m_last{}, m_rejected{};
   std::deque<Imu::ConstSharedPtr> m_force;
   std::deque<Tags::ConstSharedPtr> m_tags;
 };

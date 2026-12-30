@@ -13,6 +13,7 @@
 #include "cones/render.hpp"
 #include "desk_camera.hpp"
 #include "raster.hpp"
+#include "train/references.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -457,10 +458,11 @@ void Overlay::Draw(cv::Mat& image,
   Corners measured(m_scene.prints.size());
   if (tags)
   {
+    const References refs(m_scene, tags->detections);
     for (const auto& d : tags->detections)
     {
       const auto slot = m_scene.Find(d.family, d.id);
-      if (!slot || d.hamming < 0 || d.hamming > 2)
+      if (!slot || d.hamming < 0 || d.hamming > 2 || refs.Duplicate(*slot) || refs.Screen(d))
         continue;
       Quad quad;
       for (int j = 0; j < 4; ++j)

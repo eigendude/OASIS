@@ -12,13 +12,13 @@
 #include "localization/tilt.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
+#include "train/references.hpp"
 #include "train/tv.hpp"
 
 #include <array>
 #include <iomanip>
 #include <limits>
 #include <memory>
-#include <set>
 #include <sstream>
 
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
@@ -320,18 +320,20 @@ private:
     {
       std::vector<Print> prints;
       std::vector<std::string> keys;
-      std::set<int> seen;
+      const OASIS::TRAIN::References refs(m_scene, detections.detections);
+      bool rejected = false;
       for (const auto& d : detections.detections)
       {
         const auto slot = m_scene.Find(d.family, d.id);
-        if (!slot || !m_scene.prints[*slot].reference || d.hamming < 0 || d.hamming > 2)
+        if (!slot || !m_scene.prints[*slot].reference)
           continue;
-        if (!seen.insert(int(*slot)).second)
+        if (refs.Duplicate(*slot) || refs.Screen(d))
         {
-          // One identity at two locations cannot identify a lone tag
-          PublishStatus({}, {}, false, true);
-          return;
+          rejected = true;
+          continue;
         }
+        if (d.hamming < 0 || d.hamming > 2)
+          continue;
         const auto it = std::find_if(m_map->entries.begin(), m_map->entries.end(),
                                      [&](const auto& e)
                                      {
@@ -389,16 +391,26 @@ private:
       if (cv::norm(m_scene.w1Plane) > 0)
         walls.push_back(m_scene.w1Plane);
       auto camera = m_cameraMount.Observe(prints, k, limit, gravity, m_last, m_laptop, walls);
-      const auto prediction =
-          prints.empty() ? m_cameraMount.Predict(m_last, m_laptop, gravity) : std::nullopt;
+      const auto prediction = prints.empty() && !rejected
+                                  ? m_cameraMount.Predict(m_last, m_laptop, gravity)
+                                  : std::nullopt;
       if (!camera)
       {
-        PublishStatus(prediction, keys, prediction.has_value(), m_cameraMount.Report().ambiguous);
+        PublishStatus(prediction, keys, prediction.has_value(),
+                      m_cameraMount.Report().ambiguous || rejected);
         if (prediction)
           m_prediction->publish(Registered(detections.header, *prediction));
         return;
       }
 
+      if (m_cameraMount.State() == Registration::Confirmed)
+      {
+        // Do not differentiate a conditional hold or publish it as
+        // an independent exposure.
+        PublishStatus(camera, keys, false, false);
+        m_prediction->publish(Registered(detections.header, *camera));
+        return;
+      }
       // Both estimates share the J1 datum. Condition the independent fit,
       // then add that common covariance once, as for Publish below.
       auto inclination = [&]()
@@ -452,6 +464,13 @@ private:
       out << ' ' << v;
     for (int i = 0; i < 5; ++i)
       out << ' ' << m_scene.stationD.at<double>(i);
+    out << ' ' << m_station->RailStatus();
+    const auto& lines = m_station->Visible();
+    for (const auto* line : {&lines.near, &lines.far})
+      if (*line)
+        out << ' ' << (*line)->uv[0].x << ' ' << (*line)->uv[1].x;
+      else
+        out << " nan nan";
     std_msgs::msg::String msg;
     msg.data = out.str();
     m_epoch->publish(msg);

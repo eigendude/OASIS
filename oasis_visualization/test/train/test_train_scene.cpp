@@ -189,6 +189,20 @@ TEST(TrainScene, StationSeparatesTrackMotionFromTheBoardAndExpiresPredictions)
   EXPECT_EQ(review.Revision(), 2u);
   EXPECT_EQ(review.Refined(), 0);
 
+  StationCalibration median(scene);
+  for (int i = 1; i <= 3; ++i)
+    ASSERT_TRUE(median.Update(i * 33000000LL, blank, full));
+  auto biased = full;
+  for (size_t i = 0; i < biased.support.uv.size(); ++i)
+    biased.support.uv[i].x += i % 2 ? .95 : -.95;
+  ASSERT_TRUE(median.Update(132000000, blank, biased));
+  EXPECT_EQ(median.Refined(), 0);
+  for (int i = 5; i <= 8; ++i)
+    ASSERT_TRUE(median.Update(i * 33000000LL, blank, full));
+  EXPECT_EQ(median.Refined(), 264000000);
+  ASSERT_TRUE(median.Update(600000000, blank, full));
+  EXPECT_EQ(median.Refined(), 0);
+
   // Reveal the track in stages. A single appearance cannot upgrade
   // support. Losing a rail cannot undo the stationary observation.
   StationCalibration staged(scene);
@@ -201,6 +215,7 @@ TEST(TrainScene, StationSeparatesTrackMotionFromTheBoardAndExpiresPredictions)
   for (int i = 0; i < 3; ++i)
     ASSERT_TRUE(next(blank));
   ASSERT_EQ(staged.Quality(), 0);
+  EXPECT_EQ(staged.RailStatus(), "insufficient");
   ASSERT_TRUE(next(both));
   ASSERT_TRUE(next(blank));
   EXPECT_EQ(staged.Quality(), 0);
@@ -210,6 +225,7 @@ TEST(TrainScene, StationSeparatesTrackMotionFromTheBoardAndExpiresPredictions)
   for (int i = 0; i < 3; ++i)
     ASSERT_TRUE(next(both));
   ASSERT_EQ(staged.Quality(), 2);
+  EXPECT_EQ(staged.RailStatus(), "displaced");
   const auto settled = staged.Refined();
   const auto fixed = next(both);
   ASSERT_TRUE(fixed);
@@ -326,6 +342,13 @@ TEST(TrainScene, StationRevalidatesTheRefinedMountAfterFrameGaps)
   const auto resumed = frame(33, blank, partial);
   ASSERT_TRUE(resumed);
   EXPECT_EQ(resumed->pose.matrix, fixed->pose.matrix);
+
+  // Matching camera and track changes preserve rail agreement.
+  auto centered = blank.clone();
+  for (double side : {-.020, .020})
+    PaintRail(centered, scene, pose, lens, side, 0, 0);
+  ASSERT_TRUE(frame(33, centered, partial));
+  EXPECT_EQ(mount.RailStatus(), "normal_only");
 
   // A displacement while frames are missing still invalidates the mount
   const auto moved = observe(.015);

@@ -12,6 +12,7 @@
 #include "train/rails.hpp"
 
 #include <cstdint>
+#include <string_view>
 
 namespace OASIS::LOCALIZATION
 {
@@ -39,6 +40,8 @@ public:
   int RailCount() const { return m_visible.Count(); }
   // Fresh support before updating the projection, including disagreement
   const TRAIN::Rails::Lines& Visible() const { return m_visible; }
+  // Normal agreement only, evaluated across both actual support spans
+  std::string_view RailStatus() const;
   // Last independent validation of a multi-exposure board fit, ns
   int64_t Refined() const { return m_refined; }
   // Best sustained rail support this interval, -1 before convergence
