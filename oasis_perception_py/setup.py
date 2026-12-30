@@ -97,6 +97,7 @@ setuptools.setup(
     install_requires=[],
     entry_points={
         "console_scripts": [
+            "world_model = oasis_perception.nodes.world_model:main",
             "hud_visibility = oasis_perception.nodes.hud_visibility:main",
             "packet_relay = oasis_perception.nodes.packet_relay:main",
             "train_observer = oasis_perception.nodes.train_observer:main",

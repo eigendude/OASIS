@@ -547,6 +547,14 @@ def generate_launch_description() -> LaunchDescription:
         return ld
 
     if HOST_ID == "oceanplatform":
+        # Independent archive owner. Fixed control has no startup dependency.
+        ld.add_action(
+            Node(
+                namespace="/oasis/world",
+                package="oasis_perception_py",
+                executable="world_model",
+            )
+        )
         # Station alone tracks travel on native luminance. Keep the
         # decoded checkerboard and commissioning consumers independent.
         ld.add_action(
