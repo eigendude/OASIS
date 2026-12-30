@@ -713,11 +713,7 @@ class Operation:
                     and now >= self.local_deadline
                 ):
                     raise ValueError("Progress or exposure deadline")
-            if (
-                self.drive
-                and (tracking or kind in ("cruise", "program"))
-                and self.cruise_gap(r)
-            ):
+            if self.drive and (tracking or kind == "cruise") and self.cruise_gap(r):
                 continue
             if r.get("rear_m") is None:
                 self.break_support(t, outage=False)

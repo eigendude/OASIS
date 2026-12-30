@@ -74,6 +74,8 @@ def sample(
         "fused": {
             "state": "recent",
             "observed_ns": t,
+            "track_receipt_ns": t,
+            "status_receipt_ns": t,
             "ns": t,
             "position_m": x % CIRCUIT,
             "velocity_mps": speed,

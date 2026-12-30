@@ -255,3 +255,27 @@ def test_coast_origin(root: Path) -> None:
     for i in range(11):
         tick(d, NS + i * 100000000, 4.75)
     assert "withdraw" in tick(d, 3 * NS, None)
+
+
+def test_program_requires_direct_crossing(root: Path) -> None:
+    """A cruise-only exception must never trigger the next programmed count."""
+    spec: Row = dict(
+        SPEC,
+        end="coast",
+        steps=[
+            dict(SPEC["steps"][0], until_mm=40),
+            {"op": "step", "pwm": 75, "ms": 700},
+        ],
+    )
+    d: Operation = launch(root, spec)
+    t: int = d.departed_ns + 20 * NS
+    assert tick(d, d.departed_ns + 550000000)["index"] == 1
+    rows: list[Row] = [
+        dict(frame(t, 75), sequence=1),
+        dict(frame(t + 66000000), sequence=2, clear=False, quality="missing"),
+        dict(frame(t + 132000000, 24), sequence=3),
+    ]
+    for row in rows:
+        event: Row = tick(d, row["ns"], inputs=[row], view=row)
+        assert "requested" not in event and "crossing" not in event
+    assert d.progress == d.departed_ns

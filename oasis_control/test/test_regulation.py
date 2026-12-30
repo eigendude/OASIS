@@ -359,3 +359,15 @@ def test_exact_publisher_identity() -> None:
     assert join.direct.rows[(2, now)].sequence == 41
     exact(msg, {"publisher_gid": {**gid, "data": b"b" * 16}})
     assert join.direct.snapshot(now)["fault"] == "Changed optical publisher"
+
+
+@pytest.mark.parametrize("stream", ["track", "status"])
+@pytest.mark.parametrize("offset", [1, -10000001])
+def test_receipt_before_control(stream: str, offset: int) -> None:
+    """Unusable evidence must not renew support, even during PWM dwell."""
+    controller: Regulator = Regulator(0.45)
+    fix: Row = optical(NOW)
+    fix[stream + "_receipt_ns"] = NOW + offset
+    with pytest.raises(ValueError, match="receipt"):
+        controller.update(fix, NOW, NOW, 68, NOW, 3.2, 12, NOW, 0.4)
+    assert not controller.seen and controller.rear is None

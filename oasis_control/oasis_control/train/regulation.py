@@ -75,6 +75,12 @@ def supported(x: Row, now: int) -> bool:
         return False
     ns: int = x["ns"]
     stamp: int = x["observed_ns"]
+    # Both callbacks must precede any use, including departure, support
+    # renewal during dwell and the owner's independent change check
+    for key in ("track_receipt_ns", "status_receipt_ns"):
+        receipt: int | None = x.get(key)
+        if type(receipt) is not int or not ns <= receipt <= now:
+            raise ValueError("Invalid velocity receipt")
     ss, sv, vs, vv = x["covariance"]
     if not (
         0 < stamp <= ns <= now

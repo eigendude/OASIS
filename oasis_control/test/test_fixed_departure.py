@@ -46,6 +46,8 @@ def state(d: departure.Direct, t: int, x: float, speed: float = 0) -> Row:
         "fused": {
             "ns": t,
             "observed_ns": t,
+            "track_receipt_ns": t,
+            "status_receipt_ns": t,
             "state": "recent",
             "position_m": x % CIRCUIT,
             "velocity_mps": speed,
