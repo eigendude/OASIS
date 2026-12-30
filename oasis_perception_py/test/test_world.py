@@ -430,6 +430,10 @@ def test_contact_ensemble() -> None:
     model = calibration(spec, world["survey"])
     with pytest.raises(ValueError):
         calibration(spec, "incompatible")
+    with pytest.raises(ValueError):
+        calibration(spec | {"parameter_covariance": None}, world["survey"])
+    with pytest.raises(ValueError):
+        calibration(spec | {"commissioned": False}, world["survey"])
     uv: np.ndarray = np.array([[415.0, 294.0], [245.0, 292.0]])
     results: list[Estimate] = [
         measure(*model, Estimate(p), scalar(0.1072), board) for p in uv

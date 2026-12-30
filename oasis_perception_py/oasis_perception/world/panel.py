@@ -34,7 +34,9 @@ def calibration(spec: Record, survey: str) -> tuple[Estimate, Estimate, Estimate
     if (
         spec["schema"] != "oasis.station.contact/1"
         or survey != spec["survey"]
-        or spec["parameter_order"]
+        or spec.get("commissioned", True) is not True
+        or np.asarray(spec.get("parameter_covariance")).shape != (7, 7)
+        or spec.get("parameter_order")
         != ["rx_rad", "ry_rad", "rz_rad", "tx_m", "ty_m", "tz_m", "offset_m"]
     ):
         raise ValueError("Wrong Station registration")
