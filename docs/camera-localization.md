@@ -246,6 +246,13 @@ miss a four-row pattern within the five visible rows. With recovery
 enabled, try five full-width rows before four. Both require the same
 white margin and independent corner checks.
 
+When the rigid fit stalls from a held mount, the print-plane path
+tries a second initialization on exactly the same intersections.
+It composes small pose updates by visual servoing, then repeats the
+original fit and covariance calculation in distorted pixels. Every
+retained corner must have positive depth and residual at most 2 px.
+Both paths use the same displacement limits relative to the mount.
+
 A planar fit can admit a displaced corner near the boxcar roof.
 If exactly one intersection misses the rigid pose by more than 2 px,
 the print-plane path can exclude that pair and refit once. The remaining

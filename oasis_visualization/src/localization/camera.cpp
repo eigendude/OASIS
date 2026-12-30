@@ -367,6 +367,16 @@ std::optional<StationFit> Station(const cv::Mat& gray,
   auto result = Fit({good}, k, distortion, r, t, STATION_LIMIT);
   if (!result && boardConsensus)
   {
+    // From a held rail alignment the rotation-vector fit can stall even
+    // on a rigid print. Try a compositional update on the same corners
+    // before diagnosing an outlier. Keep the original seed for trimming.
+    auto rotation = r, translation = t;
+    cv::solvePnPRefineVVS(good.xyz, good.uv, k, distortion, rotation, translation);
+    if (cv::checkRange(rotation) && cv::checkRange(translation))
+      result = Fit({good}, k, distortion, rotation, translation, STATION_LIMIT);
+  }
+  if (!result && boardConsensus)
+  {
     // A homography can absorb a displaced corner on the boxcar roof
     // that the rigid pose cannot. Isolate a single residual violation
     // in the original distorted pixels, never peel away a cluster.

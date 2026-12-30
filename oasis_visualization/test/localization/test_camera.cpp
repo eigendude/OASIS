@@ -371,6 +371,26 @@ TEST(WorldCamera, StationRechecksOutliersOnlyOnIndependentPixelSupport)
   EXPECT_FALSE(solve(bgr));
 }
 
+namespace
+{
+cv::Mat UpperRows(const OASIS::TRAIN::Scene& s, const cv::Affine3d& pose, int rows)
+{
+  cv::Mat image(480, 640, CV_8U, cv::Scalar(90));
+  for (int y = 0; y < rows; ++y)
+    for (int x = 0; x < 9; ++x)
+    {
+      std::vector<cv::Point3d> xyz;
+      for (const auto& corner : std::vector<cv::Point>{{0, 0}, {1, 0}, {1, 1}, {0, 1}})
+        xyz.emplace_back(.025 * (x + corner.x - 4.5), .025 * (3.5 - y - corner.y), 0);
+      std::vector<cv::Point2d> projected;
+      cv::projectPoints(xyz, pose.rvec(), pose.translation(), s.stationK, s.stationD, projected);
+      std::vector<cv::Point> cell(projected.begin(), projected.end());
+      cv::fillConvexPoly(image, cell, cv::Scalar((x + y) % 2 ? 200 : 20));
+    }
+  return image;
+}
+} // namespace
+
 TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
 {
   const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
@@ -381,20 +401,32 @@ TEST(WorldCamera, StationCanUseUpperRowsWithoutInventingAHiddenBoard)
   const auto moved =
       cv::Affine3d(cv::Vec3d(.01, .03, .02), cv::Vec3d(.02, .005, 0)) * s.stationFromBoard;
   // Draw only the first four of seven rows, leaving three inner rows
-  for (int y = 0; y < 4; ++y)
-    for (int x = 0; x < 9; ++x)
-    {
-      std::vector<cv::Point3d> xyz;
-      for (const auto& corner : std::vector<cv::Point>{{0, 0}, {1, 0}, {1, 1}, {0, 1}})
-        xyz.emplace_back(.025 * (x + corner.x - 4.5), .025 * (3.5 - y - corner.y), 0);
-      std::vector<cv::Point2d> projected;
-      cv::projectPoints(xyz, moved.rvec(), moved.translation(), s.stationK, s.stationD, projected);
-      std::vector<cv::Point> cell(projected.begin(), projected.end());
-      cv::fillConvexPoly(image, cell, cv::Scalar((x + y) % 2 ? 200 : 20));
-    }
+  image = UpperRows(s, moved, 4);
   auto found = Station(image, s.stationK, s.stationD, reference, moved);
   ASSERT_TRUE(found);
   EXPECT_LT(cv::norm(found->camera.pose.translation() - (board * moved.inv()).translation()), .02);
+}
+
+TEST(WorldCamera, PartialStationFitsAllVisibleCornersFromHeldMount)
+{
+  const OASIS::TRAIN::Scene s(OASIS::TRAIN::SurveyPath());
+  const Estimate board{s.StationBoard(s.board), Cov::zeros()};
+  // Approximate Station poses in board coordinates (rad, m). The retained
+  // rail alignment and a new four-row observation differ in pitch. In T0
+  // the seed is near a half turn and direct refinement can stall.
+  const cv::Affine3d seed(cv::Vec3d(-2.74353, .13396, .05564), cv::Vec3d(.02432, -.04208, .36763));
+  const cv::Affine3d observed(cv::Vec3d(-2.667, .134, .031), cv::Vec3d(.0243, -.0416, .3646));
+  const auto image = UpperRows(s, observed, 5);
+  auto fit = Station(image, s.stationK, s.stationD, board, seed, true);
+  ASSERT_TRUE(fit);
+  EXPECT_FALSE(fit->full);
+  ASSERT_EQ(fit->support.uv.size(), 32u);
+  const auto optical = fit->camera.pose.inv();
+  std::vector<cv::Point2d> pixels;
+  cv::projectPoints(fit->support.xyz, optical.rvec(), optical.translation(), s.stationK, s.stationD,
+                    pixels);
+  for (size_t i = 0; i < pixels.size(); ++i)
+    EXPECT_LE(cv::norm(pixels[i] - fit->support.uv[i]), 2.);
 }
 
 TEST(WorldCamera, PartialStationRechecksRigidSupportAfterPlaneConsensus)
