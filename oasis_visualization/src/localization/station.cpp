@@ -123,6 +123,12 @@ std::string_view StationCalibration::RailStatus() const
   return "normal_only";
 }
 
+bool StationCalibration::Confirmed(int64_t ns, const StationFit& fit) const
+{
+  return m_refined && m_observed == ns && m_last == ns && !Changing() && fit.full &&
+         Verified(fit.support, m_aligned->pose.inv(), m_lens);
+}
+
 void StationCalibration::Interrupt()
 {
   // Retain a geometric seed but require a new independent validation.

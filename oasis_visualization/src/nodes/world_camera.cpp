@@ -450,7 +450,7 @@ private:
   // Signed nanoseconds on the ROS clock. The process generation, map
   // revision and local mount interval together identify a pose. Source
   // time alone cannot distinguish a restarted worker or a new map.
-  void Evidence(int64_t entry, const char* mode, size_t corners)
+  void Evidence(int64_t entry, const char* mode, size_t corners, const StationFit* fit = nullptr)
   {
     if (!m_epoch->get_subscription_count())
       return;
@@ -471,6 +471,7 @@ private:
         out << ' ' << (*line)->uv[0].x << ' ' << (*line)->uv[1].x;
       else
         out << " nan nan";
+    out << ' ' << (fit && m_station->Confirmed(m_last, *fit));
     std_msgs::msg::String msg;
     msg.data = out.str();
     m_epoch->publish(msg);
@@ -531,7 +532,7 @@ private:
                : !fit      ? "predicted"
                : fit->full ? "full"
                            : "partial",
-               fit ? fit->support.uv.size() : 0);
+               fit ? fit->support.uv.size() : 0, fit ? &*fit : nullptr);
       if (m_alignment->get_subscription_count())
       {
         // Keep the independent board registration and its schema intact.

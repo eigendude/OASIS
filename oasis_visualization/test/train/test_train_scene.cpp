@@ -200,7 +200,13 @@ TEST(TrainScene, StationSeparatesTrackMotionFromTheBoardAndExpiresPredictions)
   for (int i = 5; i <= 8; ++i)
     ASSERT_TRUE(median.Update(i * 33000000LL, blank, full));
   EXPECT_EQ(median.Refined(), 264000000);
+  EXPECT_TRUE(median.Confirmed(264000000, full));
+  EXPECT_FALSE(median.Confirmed(264000001, full));
+  // A recent validation cannot clear an inconsistent new exposure.
+  ASSERT_TRUE(median.Update(297000000, blank, biased));
+  EXPECT_FALSE(median.Confirmed(297000000, biased));
   ASSERT_TRUE(median.Update(600000000, blank, full));
+  EXPECT_FALSE(median.Confirmed(600000000, full));
   EXPECT_EQ(median.Refined(), 0);
 
   // Reveal the track in stages. A single appearance cannot upgrade

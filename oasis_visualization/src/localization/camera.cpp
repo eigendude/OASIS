@@ -8,6 +8,7 @@
 
 #include "camera.hpp"
 
+#include "joint.hpp"
 #include "tilt.hpp"
 
 #include <algorithm>
@@ -194,6 +195,75 @@ std::optional<Estimate> Fit(const std::vector<Print>& prints,
   return result;
 }
 } // namespace
+
+std::optional<Estimate> JointCamera(const ExposureEstimate& grid,
+                                    const StationFit& board,
+                                    const ExposureEstimate& batch,
+                                    std::span<const TagSample> tags,
+                                    const cv::Matx33d& k,
+                                    const cv::Mat& distortion)
+{
+  if (grid.id.empty() || batch.id != grid.id || grid.frame != "T0" || batch.frame != grid.frame ||
+      grid.exposure <= 0 || grid.support != grid.exposure || batch.exposure != grid.exposure ||
+      batch.support != grid.exposure || grid.generation <= 0 ||
+      grid.generation != batch.generation || grid.revision <= 0 ||
+      grid.revision != batch.revision || grid.predicted || batch.predicted || !board.full ||
+      board.support.uv.size() != 48 || board.support.xyz.size() != 48)
+    return {};
+
+  std::vector<Print> raw, rectified;
+  for (const auto& tag : tags)
+  {
+    if (!tag.trusted || std::count_if(tags.begin(), tags.end(),
+                                      [&](const TagSample& s) { return s.slot == tag.slot; }) != 1)
+      continue;
+    const auto& p = tag.print;
+    if (p.xyz.size() != 4 || p.uv.size() != 4 || !cv::checkRange(p.uv) || !cv::checkRange(p.xyz))
+      return {};
+    raw.push_back(p);
+    rectified.push_back(p);
+    if (!distortion.empty())
+      cv::undistortPoints(p.uv, rectified.back().uv, k, distortion, cv::noArray(), k);
+  }
+  if (raw.size() < 2)
+    return {};
+  const auto independent = Tags(rectified, k, STATION_LIMIT);
+  if (!independent)
+    return {};
+  // Test each solution against the other raw observations before
+  // optimizing. A compromise cannot conceal two incompatible surveys.
+  auto predicts = [&](const Estimate& e, const Print& p)
+  {
+    const auto view = e.pose.inv();
+    std::vector<cv::Point2d> seen;
+    cv::projectPoints(p.xyz, view.rvec(), view.translation(), k, distortion, seen);
+    std::vector<double> errors;
+    for (size_t i = 0; i < seen.size(); ++i)
+    {
+      const double error = cv::norm(seen[i] - p.uv[i]);
+      if (!((view * cv::Vec3d(p.xyz[i]))[2] > 0 && error <= STATION_LIMIT))
+        return false;
+      errors.push_back(error);
+    }
+    if (errors.size() == 48)
+    {
+      std::sort(errors.begin(), errors.end());
+      return (errors[23] + errors[24]) * .5 <= .8;
+    }
+    return true;
+  };
+  if (!predicts(*independent, board.support))
+    return {};
+  for (const auto& p : raw)
+    if (!predicts(board.camera, p))
+      return {};
+  raw.push_back(board.support);
+  const auto view = board.camera.pose.inv();
+  auto joint = Fit(raw, k, distortion, view.rvec(), view.translation(), STATION_LIMIT);
+  if (!joint || !predicts(*joint, board.support))
+    return {};
+  return joint;
+}
 
 // Preserve uncertainty about an alternative transform in the same T0
 // tangent axes. The two fits share pixels and survey errors.

@@ -8,6 +8,7 @@
 
 #include "localization/camera.hpp"
 #include "localization/exposure.hpp"
+#include "localization/joint.hpp"
 #include "localization/region.hpp"
 #include "localization/tilt.hpp"
 #include "ros/registration_trace.hpp"
@@ -1074,4 +1075,69 @@ TEST(WorldCamera, StationaryCornerHistoryReleasesForLiftAndBump)
   ASSERT_TRUE(bump);
   EXPECT_EQ(mount.State(), Registration::Moving);
   EXPECT_NEAR(bump->pose.translation()[0], .09, .001);
+}
+
+TEST(WorldCamera, JointMeasurementNeedsIndependentAgreementOnTheSameRawExposure)
+{
+  ExposureEstimate exposure;
+  exposure.id = "station";
+  exposure.exposure = exposure.support = 100;
+  exposure.generation = 87;
+  exposure.revision = 73;
+  const cv::Matx33d k(450, 0, 320, 0, 450, 240, 0, 0, 1);
+  const cv::Mat d = (cv::Mat_<double>(1, 5) << -.08, .03, .0001, -.0002, 0.);
+  Estimate wall{cv::Affine3d(cv::Vec3d(CV_PI, 0, 0), cv::Vec3d(0, 0, .57))};
+  const Vector shift(.001, .002, 0, 0, 0, 0);
+  wall.shared = {shift};
+  wall.covariance = shift * shift.t();
+  std::vector<cv::Point3f> pts;
+  for (int y = 0; y < 6; ++y)
+    for (int x = 0; x < 8; ++x)
+      pts.emplace_back(.025 * (x - 3.5), .025 * (y - 2.5), .57);
+  std::vector<cv::Point2f> pixels;
+  cv::projectPoints(pts, cv::Vec3d(), cv::Vec3d(), k, d, pixels);
+  const auto grid = StationGrid(pixels, k, d, wall);
+  ASSERT_TRUE(grid && grid->full);
+  std::vector<TagSample> tags;
+  for (size_t i = 0; i < 4; ++i)
+  {
+    Print p{wall, {}, {}};
+    const cv::Vec3d center(i % 2 ? .18 : -.18, i / 2 ? .12 : -.12, .48 + .04 * i);
+    p.landmark.pose.translation(center);
+    for (auto offset :
+         std::vector<cv::Vec3d>{{-.02, .02, 0}, {.02, .02, 0}, {.02, -.02, 0}, {-.02, -.02, 0}})
+      p.xyz.emplace_back(center + offset);
+    cv::projectPoints(p.xyz, cv::Vec3d(), cv::Vec3d(), k, d, p.uv);
+    tags.push_back({i, true, p});
+  }
+  auto join = [&] { return JointCamera(exposure, *grid, exposure, tags, k, d); };
+  const auto both = join();
+  ASSERT_TRUE(both);
+  EXPECT_LT(cv::norm(both->pose.translation()), 1e-5);
+  ASSERT_EQ(both->shared.size(), 1u);
+  EXPECT_LT(cv::norm(both->shared[0] - shift), 1e-8);
+  auto other = exposure;
+  ++other.generation;
+  EXPECT_FALSE(JointCamera(exposure, *grid, other, tags, k, d));
+  other = exposure;
+  ++other.exposure;
+  ++other.support;
+  EXPECT_FALSE(JointCamera(exposure, *grid, other, tags, k, d));
+  // The tags alone still solve after this common shift, but no longer
+  // agree with the observed print.
+  auto shifted = tags;
+  for (auto& tag : shifted)
+    for (auto& uv : tag.print.uv)
+      uv.x += 4;
+  EXPECT_FALSE(JointCamera(exposure, *grid, exposure, shifted, k, d));
+  exposure.predicted = true;
+  EXPECT_FALSE(join());
+  exposure.predicted = false;
+  tags.push_back({0, false, {}});
+  tags.push_back({1, false, {}});
+  tags[2].trusted = false;
+  EXPECT_FALSE(join());
+  tags[2].trusted = true;
+  tags[2].print.uv[0].x += 6;
+  EXPECT_FALSE(join());
 }

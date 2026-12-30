@@ -4,7 +4,8 @@ MegaPegasus owns the live landmark map in `/oasis/landmark_map`, inside
 `/oasis/perception_container_oceanplatform`. Its baseline is
 [`train.yml.gz`](../oasis_visualization/config/train.yml.gz), loaded through
 the installed `oasis_visualization` package. The [T0 survey](coordinates.md)
-places J1 at (0.128, 0.180, 0.0096) m on the track underside. The
+places J1 at (0.128, 0.180, 0.0096) m in the historical installation
+and (0.128, 0.168, 0.0096) m in the new straight candidate. The
 calibrated rail contact is 0.0192 m above the tabletop. The map,
 camera poses, Train HUD, track survey and scene all use T0.
 The rear wheel may be away from J1 even when the car is parked.
@@ -333,12 +334,26 @@ count, last observed and last validated refinement times (ROS ns),
 track SHA-256 or unknown, width, height, row-major K and five distortion
 coefficients. The final fields give rail status (insufficient, conflict,
 displaced or normal_only), then near and far span endpoints in image X
-or nan. Both endpoints of both rails must agree within 2 px for
+or nan, followed by the current full-board confirmation flag. The
+flag requires an existing validated mount, fresh matching exposure,
+no pending displacement and a new 2 px maximum and 0.8 px median check.
+A steady display can therefore report a failed check. Both endpoints of both rails must agree within 2 px for
 normal_only. Longitudinal and absolute alignment remain unresolved.
 Join it to the stamped independent and stabilized
 covariances and residual streams by exact exposure. A receiver records
 its own receipt time. A missing record, changed generation or previous
 refinement stamp cannot confirm a new installation.
+
+For a source with both raw detections, `JointCamera` accepts one full
+board and a batch of keyed tags. Use one lens, one survey basis and
+the same camera, generation, map revision and exposure. Supply every
+canonical map slot including rejected copies. Mark only initialized,
+fixed, off-screen references trusted. The solver removes all duplicates,
+requires an independent multi-tag solution and checks that each source
+predicts the other before a joint raw-pixel fit. Shared survey columns
+must have the same order. Covariance is conditional on fixed intrinsics.
+This library path has synthetic coverage. Station currently supplies
+only a checkerboard. No second source is inferred from an earlier image.
 
 On Precision, the Desk solver joins native `hd/apriltags` and
 `hd/camera_info` in `desk_camera_optical_frame` by exact stamp. Both

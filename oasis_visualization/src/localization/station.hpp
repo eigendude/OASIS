@@ -44,6 +44,8 @@ public:
   std::string_view RailStatus() const;
   // Last independent validation of a multi-exposure board fit, ns
   int64_t Refined() const { return m_refined; }
+  // Check this full exposure independently of past validation.
+  bool Confirmed(int64_t ns, const StationFit& fit) const;
   // Best sustained rail support this interval, -1 before convergence
   int Quality() const { return m_quality; }
   // Last independent board exposure in ns, zero without a reference
