@@ -576,3 +576,48 @@ def test_expiry_and_restart_boundary(tmp_path: Path) -> None:
     accept_survey(path, key, world)
     assert check(8, 9, 12) is None
     assert session.prior is None
+
+
+def test_wall_observability() -> None:
+    from oasis_perception.world.plane import condition
+    from oasis_perception.world.plane import innovation
+    from oasis_perception.world.plane import predict
+    from oasis_perception.world.plane import transfer
+
+    m: np.ndarray = transform(np.array([0.2, 1.4, 0.8]), np.array([0.7, 0.2, -0.3]))
+    camera: Estimate = Estimate(m, {"test": np.eye(6) * 0.01})
+    plane: Estimate = predict(camera)
+    j: np.ndarray = plane.factors["test"]
+    assert np.linalg.matrix_rank(j) == 3
+    assert not j[:, [0, 2, 4]].any()
+    ext: Estimate = Estimate(
+        transform(np.array([-0.05, 0.001, 0.002]), np.array([0.1, 0.01, 0.03])),
+        {"test": np.eye(6) * 0.002},
+    )
+    target: Estimate = transfer(ext, plane)
+    ref: Estimate = predict(camera.compose(ext.inverse()))
+    np.testing.assert_allclose(target.mean, ref.mean)
+    np.testing.assert_allclose(target.factors["test"], ref.factors["test"], atol=1e-16)
+    for i in range(6):
+
+        def sample(h: float) -> np.ndarray:
+            def pick(a: Estimate) -> Estimate:
+                return moved(
+                    Estimate(a.mean, {"test": a.factors["test"][:, i : i + 1]}), h
+                )
+
+            return transfer(pick(ext), predict(pick(camera))).mean
+
+        np.testing.assert_allclose(
+            (sample(1e-4) - sample(-1e-4)) / 2e-4,
+            target.factors["test"][:, i],
+            atol=5e-11,
+        )
+    with pytest.raises(ValueError):
+        condition(camera, innovation(camera, plane))
+    obs: Estimate = Estimate(plane.mean, {"tape": j}, frozenset(["range scale"]))
+    update: Estimate = condition(camera, innovation(camera, obs))
+    np.testing.assert_allclose(
+        update.cross(update), np.diag([1, 0.5, 1, 0.5, 1, 0.5]) * 1e-4, atol=1e-16
+    )
+    assert update.covariance is None
