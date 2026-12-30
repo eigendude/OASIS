@@ -23,6 +23,7 @@
 using OASIS::PowerMeter::Acs37800Config;
 using OASIS::PowerMeter::Acs37800Device;
 using OASIS::PowerMeter::DecodeActivePower;
+using OASIS::PowerMeter::DecodeLegacyRmsCurrent;
 using OASIS::PowerMeter::DecodeOvercurrent;
 using OASIS::PowerMeter::DecodeRmsCurrent;
 using OASIS::PowerMeter::DecodeRmsVoltage;
@@ -108,16 +109,25 @@ TEST(Acs37800Device, DecodesRmsAndSignedActivePowerFields)
               1.0e-12);
   EXPECT_GT(DecodeRmsVoltage(0x8000U, config), 0.0);
   EXPECT_DOUBLE_EQ(DecodeRmsCurrent(0, config), 0.0);
-  EXPECT_NEAR(DecodeRmsCurrent(0x40000000U, config), 0.5 * 30.0 * 1.19, 1.0e-12);
-  EXPECT_NEAR(DecodeRmsCurrent(0x7FFF0000U, config), 30.0 * 1.19 * 32767.0 / 32768.0, 1.0e-12);
-  EXPECT_LT(DecodeRmsCurrent(0xFFFF0000U, config), 0.0);
-  EXPECT_LT(DecodeRmsCurrent(0x80000000U, config), 0.0);
+  EXPECT_NEAR(DecodeRmsCurrent(0x40000000U, config), 0.25 * 30.0 * 1.19, 1.0e-12);
+  EXPECT_NEAR(DecodeRmsCurrent(0x7FFF0000U, config), 30.0 * 1.19 * 32767.0 / 65536.0, 1.0e-12);
+  EXPECT_LT(DecodeLegacyRmsCurrent(0xFFFF0000U, config), 0.0);
+  EXPECT_LT(DecodeLegacyRmsCurrent(0x80000000U, config), 0.0);
   EXPECT_EQ(DecodeRmsCurrent(0x40001234U, config), DecodeRmsCurrent(0x40000000U, config));
   EXPECT_DOUBLE_EQ(DecodeActivePower(0, config), 0.0);
   EXPECT_GT(DecodeActivePower(0x00007FFFU, config), 0.0);
   EXPECT_LT(DecodeActivePower(0x00008000U, config), 0.0);
   EXPECT_EQ(DecodeRmsVoltage(0xABCD0001U, config), DecodeRmsVoltage(1U, config));
   EXPECT_EQ(DecodeActivePower(0xABCD0001U, config), DecodeActivePower(1U, config));
+}
+
+TEST(Acs37800Device, UsesBipolarReferenceScaleAndRejectsAmbiguousHighBit)
+{
+  const auto config = Config();
+  EXPECT_NEAR(DecodeRmsCurrent(42U << 16, config), 42.0 * 35.7 / 65536, 1e-14);
+  EXPECT_NEAR(DecodeRmsCurrent((235U << 16) | 65535, config), 235.0 * 35.7 / 65536, 1e-14);
+  EXPECT_THROW(DecodeRmsCurrent(0x80000000U, config), std::runtime_error);
+  EXPECT_THROW(DecodeRmsCurrent(0xffffffffU, config), std::runtime_error);
 }
 
 TEST(Acs37800Device, ExtractsOnlyLiveFaultBit)
@@ -192,7 +202,7 @@ TEST(Acs37800Device, ReadsSequentialRegistersAndReturnsPhysicalSample)
   const auto sample = device.ReadSample();
 
   EXPECT_GT(sample.voltage, 0.0);
-  EXPECT_GT(sample.current, 0.0);
+  EXPECT_DOUBLE_EQ(sample.current, 0.25 * 30.0 * 1.19);
   EXPECT_LT(sample.power, 0.0);
   EXPECT_TRUE(sample.overcurrent);
   EXPECT_EQ(sample.status, Status::Ok);
@@ -317,17 +327,29 @@ TEST(Acs37800Device, PreservesUnrelatedRmsConfigFieldsAndWaitsForTwoWindows)
   EXPECT_DOUBLE_EQ(slept_seconds, 2.0 * 1023.0 / 32000.0);
 }
 
-TEST(Acs37800Device, RejectsNegativeRmsCurrentSample)
+TEST(Acs37800Device, RejectsAmbiguousRmsCurrentAndPreservesWords)
 {
   auto transport = std::make_unique<FakeRegisterDevice>();
   transport->registers[OASIS::PowerMeter::ACS37800_SHADOW_CURRENT_CONFIG_REGISTER] =
       CurrentConfig(4);
   transport->registers[OASIS::PowerMeter::ACS37800_SHADOW_RMS_CONFIG_REGISTER] = 0;
   transport->registers[OASIS::PowerMeter::ACS37800_RMS_VOLTAGE_CURRENT_REGISTER] = 0xFFFF0000U;
-  transport->registers[OASIS::PowerMeter::ACS37800_ACTIVE_POWER_REGISTER] = 0;
-  transport->registers[OASIS::PowerMeter::ACS37800_FAULT_STATUS_REGISTER] = 0;
+  transport->registers[OASIS::PowerMeter::ACS37800_ACTIVE_POWER_REGISTER] = 0x12345678U;
+  transport->registers[OASIS::PowerMeter::ACS37800_FAULT_STATUS_REGISTER] = 6U;
   Acs37800Device device(std::move(transport), Config(), NoSleep);
-  EXPECT_THROW(device.ReadSample(), std::runtime_error);
+  try
+  {
+    device.ReadSample();
+    FAIL() << "high bit must invalidate the scan";
+  }
+  catch (const OASIS::PowerMeter::AmbiguousIrms& e)
+  {
+    EXPECT_EQ(e.original.raw_voltage_current_register, 0xffff0000U);
+    EXPECT_EQ(e.original.raw_power_register, 0x12345678U);
+    EXPECT_EQ(e.original.raw_fault_register, 6U);
+    EXPECT_TRUE(e.original.overcurrent);
+    EXPECT_EQ(e.original.status, Status::Error);
+  }
 }
 
 TEST(Acs37800Device, MatchesThirtyAmpRegisterScales)
@@ -338,9 +360,9 @@ TEST(Acs37800Device, MatchesThirtyAmpRegisterScales)
   EXPECT_NEAR(DecodeActivePower(0x7FFF, config), 2608.13137933, 1e-8);
   EXPECT_NEAR(DecodeActivePower(0x8000, config), -2608.21097561, 1e-8);
   EXPECT_NEAR(DecodeRmsVoltage(0xFFFF0001U, config), 0.001111732111, 1e-12);
-  EXPECT_NEAR(DecodeRmsCurrent(0x0001FFFFU, config), 0.001089477539, 1e-12);
-  EXPECT_NEAR(DecodeRmsCurrent(178U << 16U, config) / 3, 0.064642333984, 1e-12);
-  EXPECT_NEAR(DecodeRmsCurrent(179U << 16U, config) / 3, 0.065005493164, 1e-12);
+  EXPECT_NEAR(DecodeLegacyRmsCurrent(0x0001FFFFU, config), 0.001089477539, 1e-12);
+  EXPECT_NEAR(DecodeLegacyRmsCurrent(178U << 16U, config) / 3, 0.064642333984, 1e-12);
+  EXPECT_NEAR(DecodeLegacyRmsCurrent(179U << 16U, config) / 3, 0.065005493164, 1e-12);
   config.current_sense_range_amps = 15;
   EXPECT_NEAR(DecodeActivePower(2, config), 0.079596282215, 1e-12);
 }

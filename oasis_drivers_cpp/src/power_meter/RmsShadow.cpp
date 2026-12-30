@@ -37,7 +37,7 @@ Comparison Compare(const Evidence& e)
   {
     out.code = static_cast<std::uint16_t>(*e.rms >> 16U);
     out.high_bit = (*out.code & 0x8000U) != 0;
-    out.signed_q15_amps = DecodeRmsCurrent(*e.rms, e.config);
+    out.signed_q15_amps = DecodeLegacyRmsCurrent(*e.rms, e.config);
     out.unsigned_q16_amps = *out.code / denominator * e.config.current_sense_range_amps * scale;
     out.in_range = *out.code <= 0.84 * denominator;
     if (e.reported_amps && *e.reported_amps != *out.signed_q15_amps)
@@ -45,7 +45,7 @@ Comparison Compare(const Evidence& e)
   }
   else if ((e.source == Source::PublishedQ15 || e.source == Source::FilteredQ15) && !e.rms &&
            e.reported_amps && std::isfinite(*e.reported_amps) && *e.reported_amps >= 0.0 &&
-           *e.reported_amps <= DecodeRmsCurrent(0x7fff0000U, e.config))
+           *e.reported_amps <= DecodeLegacyRmsCurrent(0x7fff0000U, e.config))
   {
     // Linear rescaling commutes with the original arithmetic mean. This
     // cannot reconstruct a register or a missing member of that mean.

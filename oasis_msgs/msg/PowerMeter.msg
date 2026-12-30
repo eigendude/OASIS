@@ -18,8 +18,9 @@ float64 voltage
 # Voltage variance [V^2], or 0 when unknown
 float64 voltage_variance
 
-# Signed DC current [A]
-# Positive means current flowing in the configured forward direction
+# Current [A]. Source-specific interpretation. ACS37800 reports an RMS
+# magnitude. Legacy topics retain the historical Q15 indication for protection.
+# FeederIndication embeds Q16 values. Neither magnitude carries a sign.
 float64 current
 
 # Current variance [A^2], or 0 when unknown

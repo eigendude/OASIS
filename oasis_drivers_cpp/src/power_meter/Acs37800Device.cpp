@@ -127,11 +127,33 @@ double OASIS::PowerMeter::DecodeRmsVoltage(std::uint32_t raw, const Acs37800Conf
 double OASIS::PowerMeter::DecodeRmsCurrent(std::uint32_t raw, const Acs37800Config& config)
 {
   ValidateAcs37800Config(config);
-  // The signed 16-bit IRMS field cannot represent 0.84 with 16 fractional
-  // bits. Q15 agrees with the 30 A nominal sensitivity of 916.7 LSB/A
+  // Independent low-current DC reversals support Table 19's 16 fractional
+  // bits. The high-bit region remains outside that evidence.
+  const auto field = static_cast<std::uint16_t>(raw >> 16U);
+  if (field & 0x8000U)
+    throw AmbiguousIrms(Sample{raw});
+  return field / Q16_SCALE * config.current_sense_range_amps * RMS_PHYSICAL_SCALE;
+}
+
+double OASIS::PowerMeter::DecodeLegacyRmsCurrent(std::uint32_t raw, const Acs37800Config& config)
+{
+  ValidateAcs37800Config(config);
   const std::int32_t field = SignExtend((raw >> 16U) & 0xFFFFU, 16);
   return static_cast<double>(field) / Q15_SCALE * config.current_sense_range_amps *
          RMS_PHYSICAL_SCALE;
+}
+
+OASIS::PowerMeter::Sample OASIS::PowerMeter::LegacyProtection(const Sample& indication)
+{
+  if (indication.legacy_irms)
+    throw std::invalid_argument("duplicate legacy IRMS conversion");
+  Sample output = indication;
+  output.legacy_irms = true;
+  // Both encodings are identical apart from a power of two for accepted
+  // samples. Preserve independent PACTIVE, validity and the live fault.
+  output.current *= Q16_SCALE / Q15_SCALE;
+  output.current_variance *= (Q16_SCALE / Q15_SCALE) * (Q16_SCALE / Q15_SCALE);
+  return output;
 }
 
 double OASIS::PowerMeter::DecodeActivePower(std::uint32_t raw, const Acs37800Config& config)
@@ -265,10 +287,11 @@ OASIS::PowerMeter::Sample Acs37800Device::ReadSample()
   sample.raw_voltage_current_register = voltage_current;
   sample.raw_power_register = power;
   sample.raw_fault_register = fault;
+  sample.overcurrent = DecodeOvercurrent(fault);
   sample.voltage = DecodeRmsVoltage(voltage_current, m_config);
+  if (voltage_current & 0x80000000U)
+    throw AmbiguousIrms(sample);
   sample.current = DecodeRmsCurrent(voltage_current, m_config);
-  if (sample.current < 0.0)
-    throw std::runtime_error("ACS37800 returned negative irms");
   sample.power = DecodeActivePower(power, m_config);
 
   // OASIS scalar sensor messages use zero to represent unknown variance. The
@@ -276,7 +299,6 @@ OASIS::PowerMeter::Sample Acs37800Device::ReadSample()
   sample.voltage_variance = 0.0;
   sample.current_variance = 0.0;
   sample.power_variance = 0.0;
-  sample.overcurrent = DecodeOvercurrent(fault);
   sample.status = Status::Ok;
   return sample;
 }

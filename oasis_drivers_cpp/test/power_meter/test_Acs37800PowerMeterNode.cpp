@@ -551,14 +551,21 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
   {
     Sample sample;
     sample.voltage = voltage;
-    sample.current = 1.0;
+    sample.current = 0.5;
     sample.power = -voltage * 0.079596282215;
     sample.status = Status::Ok;
     state->scripted_samples.push_back(sample);
   }
-  const auto node = std::make_shared<Acs37800PowerMeterNode>(
-      Options({"filtered_meter"}, 3), std::move(probe), Factory({{"/dev/i2c-22", state}}));
+  auto options = Options({"filtered_meter"}, 3);
+  options.append_parameter_override("publish_irms_q16", true);
+  const auto node = std::make_shared<Acs37800PowerMeterNode>(options, std::move(probe),
+                                                             Factory({{"/dev/i2c-22", state}}));
   const auto observer = std::make_shared<rclcpp::Node>("filter_observer");
+  using V2 = oasis_msgs::msg::FeederIndication;
+  std::vector<V2> indications;
+  const auto measurement =
+      observer->create_subscription<V2>("/filtered_meter/irms_q16/v2", rclcpp::SensorDataQoS(),
+                                        [&](const V2& message) { indications.push_back(message); });
   std::vector<double> voltages;
   std::vector<oasis_msgs::msg::PowerMeter> raw;
   std::vector<oasis_msgs::msg::PowerMeter> means;
@@ -577,7 +584,8 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
   executor.add_node(observer);
   ready.set_value();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  while ((voltages.size() < 3 || raw.size() < 3) && std::chrono::steady_clock::now() < deadline)
+  while ((voltages.size() < 3 || raw.size() < 3 || indications.size() < 3) &&
+         std::chrono::steady_clock::now() < deadline)
     executor.spin_some();
   ASSERT_GE(voltages.size(), 3U);
   EXPECT_DOUBLE_EQ(voltages[0], 1.0);
@@ -585,6 +593,15 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
   EXPECT_DOUBLE_EQ(voltages[2], 2.0);
   ASSERT_GE(raw.size(), 3U);
   EXPECT_EQ(raw[2].header.stamp, means[2].header.stamp);
+  ASSERT_GE(indications.size(), 3U);
+  EXPECT_DOUBLE_EQ(raw[2].current, 1.0);
+  EXPECT_DOUBLE_EQ(means[2].current, 1.0);
+  EXPECT_DOUBLE_EQ(indications[2].raw.current, 0.5);
+  EXPECT_DOUBLE_EQ(indications[2].filtered.current, 0.5);
+  EXPECT_EQ(indications[2].filtered.header.stamp, means[2].header.stamp);
+  EXPECT_EQ(indications[2].filtered.power, means[2].power);
+  EXPECT_EQ(indications[2].mux_channel, 2U);
+  EXPECT_EQ(indications[2].calibration_state, V2::UNKNOWN);
   EXPECT_DOUBLE_EQ(raw[2].power, -0.238788846645);
   EXPECT_DOUBLE_EQ(means[2].power, -0.15919256443);
   (void)direct;

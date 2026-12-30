@@ -49,15 +49,41 @@ TEST(RmsShadow, ExhaustiveFieldsPreserveSignedRejection)
       const auto out = Compare(e);
       ASSERT_EQ(out.original.rms, e.rms);
       ASSERT_EQ(out.code, i);
-      ASSERT_EQ(out.signed_q15_amps, DecodeRmsCurrent(*e.rms, e.config));
+      ASSERT_EQ(out.signed_q15_amps, DecodeLegacyRmsCurrent(*e.rms, e.config));
       ASSERT_EQ(out.unsigned_q16_amps, i / 65536.0 * range * 1.19);
       ASSERT_EQ(out.high_bit, i >= 32768);
       ASSERT_EQ(out.in_range, i <= 55050);
       ASSERT_EQ(out.usable, i < 32768);
       if (out.usable)
-        ASSERT_EQ(*out.signed_q15_amps, *out.unsigned_q16_amps * 2);
+      {
+        Sample v2;
+        v2.current = DecodeRmsCurrent(*e.rms, e.config);
+        v2.current_variance = 0.01;
+        v2.power = -0.125;
+        v2.overcurrent = true;
+        v2.status = Status::Ok;
+        const auto legacy = LegacyProtection(v2);
+        ASSERT_EQ(v2.current, *out.unsigned_q16_amps);
+        ASSERT_EQ(legacy.current, *out.signed_q15_amps);
+        ASSERT_EQ(legacy.current_variance, 0.04);
+        ASSERT_EQ(legacy.power, v2.power);
+        ASSERT_TRUE(legacy.overcurrent);
+      }
     }
   }
+}
+
+TEST(RmsShadow, CompatibilityCannotBeReappliedOrMixed)
+{
+  Sample sample{};
+  sample.current = 0.175;
+  const auto v1 = LegacyProtection(sample);
+  EXPECT_EQ(v1.current, 0.350);
+  EXPECT_THROW(LegacyProtection(v1), std::invalid_argument);
+  SampleMovingAverage avg(3);
+  avg.Update(sample);
+  EXPECT_THROW(avg.Update(v1), std::invalid_argument);
+  EXPECT_EQ(avg.Update(sample).current, 0.175);
 }
 
 TEST(RmsShadow, BoundaryAndFilteredCompatibility)
@@ -73,7 +99,8 @@ TEST(RmsShadow, BoundaryAndFilteredCompatibility)
     EXPECT_EQ(*out.unsigned_q16_amps >= 0.350, code >= 643);
     EXPECT_EQ(*out.unsigned_q16_amps >= 0.175, code >= 322);
     Sample raw{};
-    raw.current = *out.signed_q15_amps;
+    raw.current = *out.unsigned_q16_amps;
+    raw = LegacyProtection(raw);
     auto filtered = avg.Update(raw);
     auto legacy = e;
     legacy.source = Source::FilteredQ15;
@@ -240,11 +267,14 @@ TEST(RmsShadow, ObservationIsPureAfterExistingScan)
   e.rms = a.raw_voltage_current_register;
   e.power = a.raw_power_register;
   e.fault = a.raw_fault_register;
-  e.reported_amps = a.current;
-  EXPECT_TRUE(Compare(e).usable);
+  e.reported_amps = LegacyProtection(a).current;
+  const auto comparison = Compare(e);
+  ASSERT_TRUE(comparison.usable);
+  ASSERT_TRUE(comparison.unsigned_q16_amps);
   EXPECT_EQ(trace->reads, (std::vector<unsigned>{0x20, 0x21, 0x20, 0x2d}));
-  EXPECT_TRUE(a.current >= 0.35);
-  EXPECT_TRUE(*Compare(e).unsigned_q16_amps < 0.35);
+  EXPECT_GE(*e.reported_amps, 0.35);
+  EXPECT_DOUBLE_EQ(*comparison.unsigned_q16_amps, a.current);
+  EXPECT_LT(a.current, 0.35);
   const Sample b = d.ReadSample();
   EXPECT_EQ(a.current, b.current);
   EXPECT_EQ(a.voltage, b.voltage);

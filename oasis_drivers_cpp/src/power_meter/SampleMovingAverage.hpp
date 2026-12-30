@@ -60,6 +60,8 @@ public:
   /** \brief Add a raw sample and return the current component-wise mean */
   Sample Update(const Sample& sample)
   {
+    if (!m_samples.empty() && sample.legacy_irms != m_samples.front().legacy_irms)
+      throw std::invalid_argument("mixed IRMS scales");
     m_samples.push_back(sample);
     if (m_samples.size() > m_length)
       m_samples.pop_front();

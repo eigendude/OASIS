@@ -92,6 +92,7 @@ rosidl_generate_interfaces(
     msg/PoseLandmarksArray.msg
     msg/PowerEvent.msg
     msg/PowerMeter.msg
+    msg/FeederIndication.msg
     msg/PowerMode.msg
     msg/PWMWriteCommand.msg
     msg/RailUncertainty.msg

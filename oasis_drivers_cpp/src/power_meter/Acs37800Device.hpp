@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 namespace OASIS::PowerMeter
@@ -102,6 +103,7 @@ public:
   virtual ~IAcs37800Device() = default;
   //! One register burst on the scan thread. Absent for unsupported devices
   virtual std::optional<std::uint32_t> ReadInstantaneous() { return std::nullopt; }
+  //! Unfiltered indication with Q16 IRMS. Never a v1 safety-channel value
   virtual Sample ReadSample() = 0;
   virtual const Acs37800DeviceInfo& GetInfo() const = 0;
   virtual const Acs37800Diagnostics& GetDiagnostics() const = 0;
@@ -161,7 +163,25 @@ Instantaneous DecodeInstantaneous(std::uint32_t raw, const Acs37800Config& confi
 /** \brief Decode unsigned Q0.16 vrms to RMS line volts */
 double DecodeRmsVoltage(std::uint32_t raw, const Acs37800Config& config);
 
-/** \brief Decode signed Q1.15 irms to feeder amperes */
+/** \brief Decode the historical signed Q15 interpretation, including rejected codes */
+double DecodeLegacyRmsCurrent(std::uint32_t raw, const Acs37800Config& config);
+
+//! One-way compatibility boundary for historical protection and recordings.
+//! Apply only to the device indication or its arithmetic mean.
+Sample LegacyProtection(const Sample& indication);
+
+//! Preserve all three words when the ambiguous upper half invalidates a scan
+struct AmbiguousIrms : public std::runtime_error
+{
+  explicit AmbiguousIrms(const Sample& value)
+    : std::runtime_error("ACS37800 IRMS bit 15 set"), original(value)
+  {
+  }
+  //! Diagnostic words only. Status stays Error
+  Sample original;
+};
+
+/** \brief Decode nonnegative Q16 IRMS to indicated amperes. Reject bit 15 */
 double DecodeRmsCurrent(std::uint32_t raw, const Acs37800Config& config);
 
 /** \brief Decode signed Q1.15 pactive to line watts */

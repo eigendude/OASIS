@@ -22,6 +22,7 @@
 #include <thread>
 #include <vector>
 
+#include <oasis_msgs/msg/feeder_indication.hpp>
 #include <oasis_msgs/msg/power_meter.hpp>
 #include <rclcpp/node.hpp>
 #include <rclcpp/publisher.hpp>
@@ -43,6 +44,7 @@ public:
   ~Acs37800PowerMeterNode() override = default;
 
 private:
+  using Indication = oasis_msgs::msg::FeederIndication;
   struct PowerMeterInstance
   {
     std::string id;
@@ -53,6 +55,7 @@ private:
     std::unique_ptr<OASIS::PowerMeter::IAcs37800Device> device;
     rclcpp::Publisher<oasis_msgs::msg::PowerMeter>::SharedPtr publisher;
     rclcpp::Publisher<oasis_msgs::msg::PowerMeter>::SharedPtr unfiltered;
+    rclcpp::Publisher<Indication>::SharedPtr indication;
     unsigned consecutive_failures{0};
     bool was_disconnected{false};
     OASIS::PowerMeter::SampleMovingAverage filter;
@@ -81,6 +84,8 @@ private:
   DeviceFactory m_deviceFactory;
   std::vector<PowerMeterInstance> m_powerMeters;
   // Join acquisition first and drain the writer before its publishers
+  std::uint64_t m_sequence{0};
+  std::unique_ptr<OASIS::PowerMeter::ScanPublisher> m_indications;
   OASIS::PowerMeter::ScanPublisher m_writer;
   OASIS::PowerMeter::SignedStream m_signed;
   std::jthread m_acquisition;

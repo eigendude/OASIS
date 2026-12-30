@@ -123,6 +123,11 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
     m_signed.Configure(path);
     m_deviceConfig.verify_only = true;
   }
+  if (declare_parameter("publish_irms_q16", false))
+  {
+    m_deviceConfig.verify_only = true;
+    m_indications = std::make_unique<OASIS::PowerMeter::ScanPublisher>();
+  }
   DiscoverPowerMeters();
 
   const auto measurement_period = std::chrono::duration<double>(1.0 / m_publishRateHz);
@@ -133,7 +138,7 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
 
   CreatePublishers();
   // Sharing the container executor can delay even the start of the scan.
-  // The writer remains the only thread that touches DDS publication.
+  // Ordered protection and optional diagnostics use independent writers.
   m_acquisition = std::jthread(
       [this, measurement_period_ns](std::stop_token stop)
       {
@@ -294,6 +299,7 @@ void Acs37800PowerMeterNode::DiscoverPowerMeters()
                              std::move(device),
                              nullptr,
                              nullptr,
+                             nullptr,
                              0,
                              false,
                              OASIS::PowerMeter::SampleMovingAverage(m_filterLength),
@@ -328,6 +334,9 @@ void Acs37800PowerMeterNode::CreatePublishers()
 {
   for (PowerMeterInstance& meter : m_powerMeters)
   {
+    if (m_indications)
+      meter.indication =
+          create_publisher<Indication>(meter.id + "/irms_q16/v2", rclcpp::SensorDataQoS());
     meter.publisher =
         create_publisher<oasis_msgs::msg::PowerMeter>(meter.id, rclcpp::SensorDataQoS());
     meter.unfiltered = create_publisher<oasis_msgs::msg::PowerMeter>(meter.id + "/unfiltered",
@@ -340,6 +349,10 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
   using Message = oasis_msgs::msg::PowerMeter;
   std::vector<std::pair<Message, Message>> scan;
   scan.reserve(m_powerMeters.size());
+  std::vector<Indication> indications;
+  if (m_indications)
+    indications.reserve(m_powerMeters.size());
+  ++m_sequence;
   // Read both feeders before any DDS call. Preserve the actual scan start
   // even when publication of the previous scan is still in progress.
   const rclcpp::Time timestamp = now();
@@ -347,10 +360,12 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
   {
     Sample sample;
     Sample raw_sample;
+    bool words_present = false;
     try
     {
       sample = meter.device->ReadSample();
       raw_sample = sample;
+      words_present = true;
       const double raw_apparent_power = raw_sample.voltage * raw_sample.current;
       if (meter.invariant_monitor.Evaluate(raw_sample, 0.1))
       {
@@ -390,6 +405,11 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
     }
     catch (const std::exception& error)
     {
+      if (const auto* rejected = dynamic_cast<const OASIS::PowerMeter::AmbiguousIrms*>(&error))
+      {
+        raw_sample = rejected->original;
+        words_present = true;
+      }
       ++meter.consecutive_failures;
       meter.filter.Reset();
       const bool disconnected = meter.consecutive_failures >= m_disconnectAfterFailures;
@@ -414,6 +434,12 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
                             meter.consecutive_failures, error.what());
     }
 
+    // The filter and apparent-power diagnostic use v2. Never put v2
+    // amperes onto the existing DDS topics or signed observer v1.
+    const auto indicated = sample;
+    const auto direct = raw_sample;
+    sample = OASIS::PowerMeter::LegacyProtection(indicated);
+    raw_sample = OASIS::PowerMeter::LegacyProtection(direct);
     oasis_msgs::msg::PowerMeter message;
     message.header.stamp = timestamp;
     message.header.frame_id = meter.id;
@@ -437,6 +463,42 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
       raw.current = raw_sample.current;
       raw.power = raw_sample.power;
       raw.overcurrent = raw_sample.overcurrent;
+      raw.current_variance = raw_sample.current_variance;
+    }
+    if (m_indications)
+    {
+      const auto& info = meter.device->GetInfo();
+      auto& out = indications.emplace_back();
+      out.sequence = m_sequence;
+      out.mux_channel = meter.mux_channel;
+      out.range_amperes = m_deviceConfig.current_sense_range_amps;
+      out.filter_length = m_filterLength;
+      out.raw = raw;
+      out.filtered = message;
+      out.filtered.current = indicated.current;
+      out.filtered.current_variance = indicated.current_variance;
+      if (indicated.status == OASIS::PowerMeter::Status::Ok)
+      {
+        out.raw.current = direct.current;
+        out.raw.current_variance = direct.current_variance;
+      }
+      // A high IRMS bit invalidates current, even alongside a live fault.
+      // Keep the original fault indication in this diagnostic record.
+      if (words_present)
+        out.raw.overcurrent = out.filtered.overcurrent = direct.overcurrent;
+      out.words_present = words_present;
+      out.voltage_current_word = direct.raw_voltage_current_register;
+      out.active_power_word = direct.raw_power_register;
+      out.fault_word = direct.raw_fault_register;
+      out.startup_trim = info.current_config_register;
+      out.startup_window = info.rms_readback;
+      if (info.stored_trim)
+      {
+        out.stored_trim = *info.stored_trim;
+        out.calibration_state = out.stored_trim == out.startup_trim
+                                    ? Indication::FACTORY_AT_START
+                                    : Indication::DIFFERENT_AT_START;
+      }
     }
   }
 
@@ -460,6 +522,15 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
           }
         }
       });
+  // The optional best-effort reader cannot stall the ordered writer.
+  // Sequence gaps remain visible even if its queue is saturated.
+  if (m_indications && !m_indications->TrySubmit(
+                           [this, reports = std::move(indications)]()
+                           {
+                             for (std::size_t i = 0; i < reports.size(); ++i)
+                               m_powerMeters[i].indication->publish(reports[i]);
+                           }))
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Q16 diagnostic delivery gap");
   return timestamp.nanoseconds();
 }
 

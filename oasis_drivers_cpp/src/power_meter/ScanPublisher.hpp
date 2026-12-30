@@ -34,6 +34,18 @@ public:
     m_worker.join();
   }
 
+  //! For an independent optional consumer only. Never wait on its queue.
+  [[nodiscard]] bool TrySubmit(std::function<void()> publish)
+  {
+    std::unique_lock lock(m_mutex, std::try_to_lock);
+    if (!lock || m_stopping || m_pending || m_error)
+      return false;
+    m_pending = std::move(publish);
+    lock.unlock();
+    m_changed.notify_one();
+    return true;
+  }
+
   void Submit(std::function<void()> publish)
   {
     std::unique_lock lock(m_mutex);
