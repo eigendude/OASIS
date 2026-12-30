@@ -149,7 +149,7 @@ def describe(
                         writer.writerow(
                             [
                                 group,
-                                key,
+                                key + "_q16" if key.endswith("_ma") else key,
                                 feature,
                                 len(pairs),
                                 np.corrcoef(pairs.T)[0, 1],

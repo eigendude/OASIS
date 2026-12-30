@@ -116,12 +116,27 @@ def test_correlate_exposures_and_controller(tmp_path: Path) -> None:
                 "input", ms, {"digital_buttons": [{"name": "a", "pressed": ms == 100}]}
             )
         sample("traction_voltage", 64, {"data": 2.1})
-        sample("power_meter_0", 60, {"current": 0.12, "status": 0})
-        sample("power_meter_1", 60, {"current": 0.05, "status": 1})
+        sample(
+            "/oasis/station/power/power_meter_0/v3",
+            60,
+            {
+                "current": 0.12,
+                "status": 0,
+                "contract": 3,
+                "epoch_ns": 17,
+                "words_present": True,
+                "filtered": True,
+                "fault_word": 0,
+                "voltage_current_word": 220 << 16,
+                "overcurrent": False,
+            },
+        )
+        sample("power_meter_1", 60, {"current": 0.05, "status": 0})
     rows, _ = analyze(tmp_path, load(tmp_path), output)
     assert rows[0]["motors"] == "01"
     assert rows[0]["speed_mm_s"] == 100
     assert rows[0]["volts"] == 2.1
+    assert rows[0]["irms"] == "ACS37800-IRMS-uQ16/3"
     assert rows[0]["station_ma"] == 120
     assert rows[0]["far_ma"] is None
     assert rows[0]["state"] == "moving"

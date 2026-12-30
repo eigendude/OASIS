@@ -247,7 +247,7 @@ function draw(t){
  while(lo<hi){const m=(lo+hi)>>1;if(data[m][0]<t-hop/2)lo=m+1;else hi=m}
  const r=data[lo];let text=t.toFixed(3)+' s  ·  ';
  if(!r||Math.abs(r[0]-t)>hop*.55)text+='No complete window';
- else text+=r[9]+'  ·  '+r[8]+'  ·  '+fmt(r[1],' Hz')+'  ·  RMS '+fmt(r[2],' dBFS')+'  ·  PWM '+fmt(r[3],' dBFS')+'  ·  '+fmt(r[4],' V')+'  ·  Station '+fmt(r[5],' mA')+'  ·  Far '+fmt(r[6],' mA')+'  ·  '+fmt(r[7],' mm/s')+'  ·  '+r[10]+' ns';
+ else text+=r[9]+'  ·  '+r[8]+'  ·  '+fmt(r[1],' Hz')+'  ·  RMS '+fmt(r[2],' dBFS')+'  ·  PWM '+fmt(r[3],' dBFS')+'  ·  '+fmt(r[4],' V')+'  ·  Q16 Station '+fmt(r[5],' mA')+'  ·  Far '+fmt(r[6],' mA')+'  ·  '+fmt(r[7],' mm/s')+'  ·  '+r[10]+' ns';
  label.textContent=text;
 }
 c.onclick=e=>{player.currentTime=duration*Math.max(0,Math.min(1,(e.offsetX*c.width/c.clientWidth-78)/1000));draw(player.currentTime)};

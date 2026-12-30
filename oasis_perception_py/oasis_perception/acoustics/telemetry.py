@@ -36,7 +36,13 @@ class Telemetry:
             with path.open() as stream:
                 for line in stream:
                     item: Row = json.loads(line)
-                    name: str = item["topic"].rsplit("/", 1)[-1]
+                    topic: str = item["topic"]
+                    name: str = topic.rsplit("/", 1)[-1]
+                    if name == "v3":
+                        name = topic.removesuffix("/v3").rsplit("/", 1)[-1]
+                    elif name in ("power_meter_0", "power_meter_1"):
+                        # Older reports have different current units.
+                        continue
                     msg: Row = item["message"]
                     header: Row = msg.get("header", {}).get("stamp", {})
                     t: int = (
@@ -91,7 +97,17 @@ class Telemetry:
         for i, label in enumerate(("station", "far")):
             row[label + "_ns"], meter = self.nearest(f"power_meter_{i}", stamp)
             row[label + "_ma"] = (
-                meter["current"] * 1000 if meter.get("status") == 0 else None
+                meter["current"] * 1000
+                if meter.get("contract") == 3
+                and meter.get("epoch_ns", 0) > 0
+                and meter.get("status") == 0
+                and meter.get("words_present")
+                and meter.get("filtered") is True
+                and 0 <= meter.get("voltage_current_word", -1) < 2**31
+                and not meter.get("fault_word", 2) & 2
+                and not meter.get("overcurrent", True)
+                and 0 <= meter.get("current", -1) < math.inf
+                else None
             )
         row["input_ns"], _ = self.nearest("input", stamp)
         row["camera_ns"], _ = self.nearest("camera", stamp)
@@ -108,6 +124,7 @@ class Telemetry:
                 not isinstance(value, (int, float)) or not math.isfinite(value)
             ):
                 row[key] = None
+        row["irms"] = "ACS37800-IRMS-uQ16/3"
         return row
 
 
