@@ -31,18 +31,23 @@ def status(root: Path) -> dict[str, Any]:
         return dict(json.loads(client.recv(65536)))
 
 
-if __name__ == "__main__":
-    state: dict[str, Any] = status(Path(sys.argv[1]))
-    print(json.dumps(state))
-    if "--idle" in sys.argv and (
-        state["duty"] != 0
-        or state["programmed"] != 0
-        or abs(state["volts"]) > 0.05
-        or not state["endpoint"]
-        or not 0 <= state["adc_age"] < 0.25
-        or not 0 <= state["feed_age"] < 0.25
-        or state["feed"]["alarm"]
-        or any(
+def idle(state: dict[str, Any]) -> bool:
+    """Require fresh feedback even while a protective stop is latched."""
+    # A revoked meter epoch removes the pair and its age from live status
+    feed: Any = state.get("feed")
+    if not isinstance(feed, dict) or feed.get("alarm") is not False:
+        return False
+    for key in ("duty", "programmed", "volts", "adc_age", "feed_age"):
+        if type(state.get(key)) not in (int, float):
+            return False
+    return (
+        state["duty"] == 0
+        and state["programmed"] == 0
+        and abs(state["volts"]) <= 0.05
+        and state.get("endpoint") is True
+        and 0 <= state["adc_age"] < 0.25
+        and 0 <= state["feed_age"] < 0.25
+        and not any(
             state.get(k)
             for k in (
                 "audio",
@@ -57,5 +62,11 @@ if __name__ == "__main__":
                 "error",
             )
         )
-    ):
+    )
+
+
+if __name__ == "__main__":
+    state: dict[str, Any] = status(Path(sys.argv[1]))
+    print(json.dumps(state))
+    if "--idle" in sys.argv and not idle(state):
         sys.exit("Station is not idle and healthy")
