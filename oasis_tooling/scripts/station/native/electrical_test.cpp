@@ -19,7 +19,7 @@ Packet meter(uint32_t c, int64_t seq, double a = .01, double watts = .02)
   p.sequence = seq;
   p.gid[0] = c + 1;
   p.generation = 17;
-  p.size = 88;
+  p.size = 148;
   p.data[1] = 1;
   auto put = [&](size_t offset, auto val) { std::memcpy(&p.data[offset], &val, sizeof val); };
   auto stamp = seq * 33 * ms;
@@ -28,14 +28,48 @@ Packet meter(uint32_t c, int64_t seq, double a = .01, double watts = .02)
   put(8, uint32_t(stamp % 1000000000));
   put(12, uint32_t(14));
   std::memcpy(&p.data[16], (c & 1) ? "power_meter_1" : "power_meter_0", 14);
+  put(32, 3U);
   put(36, .21);
   put(52, a);
   put(68, watts);
+  p.data[86] = c & 1 ? 6 : 1;
+  p.data[87] = 30;
+  p.data[88] = 3;
+  p.data[89] = 1;
+  p.data[90] = c >= Filter0;
+  p.data[91] = 1;
+  put(92, uint64_t{19});
+  put(100, seq);
+  put(108, seq < 12 ? int64_t{0} : seq - (seq - 1) % 11);
+  put(116, uint32_t(a * 65536 / 35.7 + .5) << 16);
+  put(128, c & 1 ? 0x245015U : 0x23e01fU);
+  put(132, c & 1 ? 0U : 0x1fe0000U);
+  put(136, 0x8c000U);
+  put(140, 0x82000U);
+  put(144, 0x1ffc1ffU);
   return p;
 }
 } // namespace
 int main()
 {
+  auto old = meter(Raw0, 1);
+  old.size = 88;
+  assert(Join{}.accept(old).fault & Invalid);
+  for (auto offset : {32, 86, 87, 91, 128, 144})
+  {
+    auto wrong = meter(Raw0, 1);
+    wrong.data[offset] ^= 1;
+    assert(Join{}.accept(wrong).fault & Invalid);
+  }
+  auto ambiguous = meter(Filter1, 1);
+  ambiguous.data[119] |= 128;
+  ambiguous.data[124] = 2;
+  assert((Join{}.accept(ambiguous).fault & (Invalid | Alarm)) == (Invalid | Alarm));
+  for (uint32_t i = Raw0; i <= Filter1; ++i)
+  {
+    assert(!Join{}.accept(meter(i, 1, 321 * 35.7 / 65536)).fault);
+    assert(Join{}.accept(meter(i, 1, 322 * 35.7 / 65536)).fault & Alarm);
+  }
   Join j;
   for (uint32_t i = Raw0; i <= Filter1; ++i)
     assert(!j.accept(meter(i, 1)).fault);
@@ -109,7 +143,7 @@ int main()
     {
       for (uint32_t c = Raw0; c <= Filter1; ++c)
       {
-        auto r = history.accept(meter(c, k, mode ? .01 : .18, mode ? -.08 : 0));
+        auto r = history.accept(meter(c, k, mode ? .005 : .09, mode ? -.08 : 0));
         if (c == Filter1)
           assert(bool(r.snapshot.flags & Alarm) == (mode ? k >= 29 : k >= 15));
       }

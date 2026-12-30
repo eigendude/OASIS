@@ -70,7 +70,7 @@ def test_passive_conductor(monkeypatch: pytest.MonkeyPatch) -> None:
     assert manager.join.latest.programmed == 46
     assert len(_publisher(node, "traction_sigma").messages) == 1
     assert len(_publisher(node, "rail_uncertainty").messages) == 1
-    batches: list[Any] = _publisher(node, "train_measurements").messages
+    batches: list[Any] = _publisher(node, "train_measurements/v3").messages
     row: dict[str, Any] = json.loads(batches[0].data)["rows"][0]
     assert row["ns"] == info["source_timestamp"]
     assert row["v"] > 0 and row["sag_v"] is row["residual_v"] is None

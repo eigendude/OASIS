@@ -2,16 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Offline metrology, switching and decision-time tests."""
+
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.feeder import Feeder
 from oasis_control.measurement.feeder import decode_rms
 from oasis_control.measurement.feeder import window_moments
 from oasis_control.measurement.feeder_rms import branch_rms
-from oasis_control.measurement.feeder_rms import decode_pair
 from oasis_control.measurement.feeder_rms import possible_rms
 from oasis_control.train.current_replay import Case
 from oasis_control.train.current_replay import Drive
@@ -34,27 +35,24 @@ BASE: Case = Case(
     0.96,
 )
 PAIR: Pair = Pair(
-    55_000_000, 69_000_000, 23_031_250, 55_000_000, (0.375, 0.126), (0.023, 0.013)
+    55_000_000,
+    69_000_000,
+    23_031_250,
+    55_000_000,
+    IRMS,
+    (0.1875, 0.063),
+    (0.023, 0.013),
 )
 
 
 def test_words() -> None:
-    """The two register scales have distinct high-bit treatment."""
-    assert decode_rms(350, 30, 15) == pytest.approx(0.38131713867)
-    assert decode_rms(350, 30, 16) == pytest.approx(0.190658569335)
-    assert decode_rms(32768, 30, 16) == pytest.approx(17.85)
-    with pytest.raises(ValueError):
-        decode_rms(32768, 30, 15)
-    with pytest.raises(ValueError):
-        decode_rms(65536, 30, 16)
+    assert decode_rms(350, 30) == pytest.approx(0.190658569335)
+    for code in (-1, 0x8000, 65535, 65536):
+        with pytest.raises(ValueError):
+            decode_rms(code, 30)
 
 
 def test_vector_scalar_agreement() -> None:
-    """Cross-check the vector observation and the scalar prefix kernel."""
-    for code in (0, 1, 123, 350, 32767):
-        assert decode_pair(code, 35.7) == pytest.approx(
-            tuple(decode_rms(code, 30, k) for k in (15, 16))
-        )
     for x in (-0.2, -0.09, 0.02, 0.19):
         y: float = SENSOR.rms(x, x * x)
         assert float(branch_rms(x, x * x, 1.0, -0.064, 0.023)) == pytest.approx(y)
@@ -139,8 +137,6 @@ def test_causality() -> None:
     with pytest.raises(ValueError):
         predict(ensemble, -59, 12.0, 0, 150000000, 75000000, (PAIR, PAIR))
     with pytest.raises(ValueError):
-        predict(
-            (BASE, replace(BASE, fraction_bits=15)), 59, 12.0, 0, 150000000, 70000000
-        )
+        replace(PAIR, contract="unsupported")
     with pytest.raises(ValueError):
         forecast(BASE, 0, 12.0, 0, 150000000, 70000000)

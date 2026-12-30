@@ -63,9 +63,6 @@ struct Sample
 
   //! Validity and device state for the aggregate sample
   Status status{Status::Error};
-
-  //! True only for the compatibility copy at the v1 publication boundary
-  bool legacy_irms{false};
 };
 
 /** \brief Validate a legal 7-bit I2C address and throw on failure */

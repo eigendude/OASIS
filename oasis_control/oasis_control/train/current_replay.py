@@ -13,6 +13,7 @@ from math import exp
 from math import isfinite
 from math import log
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.feeder import Feeder
 
 
@@ -69,7 +70,6 @@ class Case:
     delay_ns: int = 0
     phase_ns: int = 0
     lag_far_ns: int = 0
-    fraction_bits: int = 16
     brake_visibility: float = 1.0
     edge_fraction: float = 1.0
 
@@ -86,7 +86,6 @@ class Case:
             and self.prior > 0
             and isfinite(self.ripple)
             and self.ripple >= 0
-            and self.fraction_bits in (15, 16)
             and self.delay_ns >= 0
             and (self.contact_ns is None or self.contact_ns >= 0)
             and (self.loss_ns is None or self.loss_ns >= 0)
@@ -98,7 +97,7 @@ class Case:
 class Pair:
     """One unique RAW pair, full availability time, integration bounds and SD.
 
-    The legacy SI path requires established linear Q15 provenance. Intervals
+    The input must carry the IRMS contract. Intervals
     are scenarios for physical integration, not message timestamp deltas.
     Extra residual SDs are in the selected indicated ampere units. A zero
     or missing channel cannot stand in for a missing pair.
@@ -108,7 +107,8 @@ class Pair:
     available_ns: int
     start_ns: int
     end_ns: int
-    q15_a: tuple[float, float]
+    contract: str
+    q16_a: tuple[float, float]
     sd_a: tuple[float, float]
 
     def __post_init__(self) -> None:
@@ -117,9 +117,10 @@ class Pair:
             self.end_ns <= self.start_ns
             or self.end_ns > self.available_ns
             or self.stamp_ns > self.available_ns
-            or len(self.q15_a) != 2
+            or self.contract != IRMS
+            or len(self.q16_a) != 2
             or len(self.sd_a) != 2
-            or any(not isfinite(x) or x < 0 for x in self.q15_a)
+            or any(not isfinite(x) or x < 0 for x in self.q16_a)
             or any(not isfinite(x) or x <= 0 for x in self.sd_a)
         ):
             raise ValueError("invalid or incomplete RMS pair")
@@ -337,11 +338,10 @@ def predict(
     """Recompute from the original prior at each cut, never reuse a posterior.
 
     To avoid duplicated integration support accept only disjoint raw pairs.
-    Extra residuals are independent conditional on the draw. Keep competing
-    register scales in separate calls. Unknown scale weights are external.
+    Extra residuals are independent conditional on the draw.
     """
-    if not 1 <= len(cases) <= 128 or len({c.fraction_bits for c in cases}) != 1:
-        raise ValueError("use one scale and 1 to 128 paired draws")
+    if not 1 <= len(cases) <= 128:
+        raise ValueError("use 1 to 128 paired draws")
     if len(pairs) > 12 or len({p.stamp_ns for p in pairs}) != len(pairs):
         raise ValueError("invalid raw history")
     known: list[Pair] = sorted(
@@ -369,7 +369,7 @@ def predict(
         score: float = log(c.prior)
         for pair, y in zip(active, result.rms_a):
             for j in range(2):
-                obs: float = pair.q15_a[j] * (0.5 if c.fraction_bits == 16 else 1.0)
+                obs: float = pair.q16_a[j]
                 score -= 0.5 * ((obs - y[j]) / pair.sd_a[j]) ** 2
         scores.append(score)
     peak: float = max(scores)

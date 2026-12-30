@@ -20,10 +20,13 @@ from oasis_control.measurement.electrical import MOTOR_DUTY_CYCLE_PER_VOLT
 from oasis_control.measurement.electrical import MOTOR_VOLTAGE_ZERO_EPSILON as ZERO
 from oasis_control.measurement.electrical import bridge_count
 from oasis_control.measurement.electrical import center_mv
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.train import regulation
 from oasis_control.train.programmed import programmed
+from oasis_control.train.protection import MAX_INDICATED_A
 from oasis_control.train.protection import check_branch as check_branch
+from oasis_control.train.protection import meter_values
 
 
 # Same-host bridge admission and independent Uno timeout, in seconds
@@ -77,6 +80,7 @@ def preview(request: Row, equipment: Row) -> Row:
     # Reject missing, misspelled and nonphysical constraints before leasing.
     required: set[str] = {
         "rail_v",
+        "irms",
         "branch_a",
         "branch_v",
         "idle_rms_v",
@@ -87,13 +91,22 @@ def preview(request: Row, equipment: Row) -> Row:
     }
     if (
         set(stops) != required
+        or stops.get("irms") != IRMS
+        or (
+            "policy" in request
+            and (
+                request["policy"].get("irms") != IRMS
+                or not 0 < request["policy"].get("sum_a", 0) <= MAX_INDICATED_A
+            )
+        )
         or not isinstance(request["topology"], str)
         or any(
             type(v) not in (float, int)
             for k, v in stops.items()
-            if k not in ("supply_v", "bandgap")
+            if k not in ("irms", "supply_v", "bandgap")
             and not (k == "idle_rms_v" and v is None)
         )
+        or stops["branch_a"] > MAX_INDICATED_A
         or not request["basis"]
         or not request["topology"]
         or not 0 <= stops["idle_after_s"] < float("inf")
@@ -301,7 +314,7 @@ class Evidence:
             if k == "uno":
                 self.rail(r)
                 continue
-            v: list[float] = r["values"]
+            v: list[float] = meter_values(r)
             for i in range(2):
                 check_branch(
                     i + (4 if k == "raw" else 0),

@@ -13,18 +13,6 @@ import numpy as np
 Field = float | np.ndarray
 
 
-def decode_pair(irms_word: int, full_scale_a: float) -> tuple[float, float]:
-    """Compare installed signed Q15 with unsigned Q16 for one raw high word.
-
-    Supply the effective full scale including device sensitivity correction.
-    This function is inapplicable to ICODES, voltage, power or filtered means.
-    """
-    if not 0 <= irms_word < 65536 or not np.isfinite(full_scale_a) or full_scale_a <= 0:
-        raise ValueError("Need an unsigned 16-bit IRMS field and positive scale")
-    signed: int = irms_word if irms_word < 32768 else irms_word - 65536
-    return signed * full_scale_a / 32768, irms_word * full_scale_a / 65536
-
-
 def branch_rms(
     mean_a: Field,
     second_a2: Field,

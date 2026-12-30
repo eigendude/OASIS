@@ -37,8 +37,8 @@ source "$ws/oasis-depends-lyrical/install/local_setup.bash"
 source "$ws/oasis-lyrical/install/local_setup.bash"
 EOF
 source ./underlay.bash
-colcon --log-base log build --base-paths "$src" "$src/../oasis_drivers_py" "$src/../oasis_perception_py" \
-    --packages-select oasis_control oasis_drivers_py oasis_perception_py \
+colcon --log-base log build --base-paths "$src" "$src/../oasis_msgs" "$src/../oasis_drivers_py" "$src/../oasis_perception_py" \
+    --packages-select oasis_msgs oasis_control oasis_drivers_py oasis_perception_py \
     --merge-install --build-base build --install-base "$dest/install"
 
 mkdir cal
@@ -119,6 +119,7 @@ import sys
 station_camera(int(sys.argv[1]))' "$4"
   printf 'Environment=OASIS_STATION_CAMERA_FPS=%d\n' "$4" >>90-camera.conf
 fi
+test "$(ros2 pkg prefix oasis_msgs)" = "$dest/install"
 test "$(ros2 pkg prefix oasis_control)" = "$dest/install"
 test "$(ros2 pkg prefix oasis_drivers_py)" = "$dest/install"
 python3 -B - "$cv_python" <<'PY'
@@ -130,9 +131,11 @@ import cv2
 import numpy
 import oasis_control
 import oasis_perception
+from oasis_msgs.msg import PowerMeterV3
 from oasis_control.nodes.station_service import StationService
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
 from oasis_control.train.camera import Camera
+assert PowerMeterV3.IRMS_Q16 == 3
 for lib in (oasis_control, oasis_perception, cv2, av, numpy):
     print(lib.__file__)
 for package in (oasis_control, oasis_perception):

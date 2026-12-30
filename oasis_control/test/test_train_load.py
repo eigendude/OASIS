@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.train.load import Consist
 from oasis_control.train.load import MotionFix
@@ -20,7 +21,9 @@ from oasis_control.train.withdrawal import failure_lines
 
 def test_train_and_session_support() -> None:
     train: Consist = Consist(("02", "09"), "heavy", 16, "ballast", "a")
-    q: Passage = Passage(1, train, 106, 32, 3.125, 0.01, 0.5, 0.1, (0.2, 0.3, 0.7))
+    q: Passage = Passage(
+        1, train, 106, 32, 3.125, 0.01, 0.5, 0.1, (0.1, 0.15, 0.7), IRMS
+    )
 
     def compare(p: Passage) -> Reference | None:
         return reference(
@@ -29,16 +32,21 @@ def test_train_and_session_support() -> None:
                 q,
                 replace(q, session=2),
                 replace(q, session=2),
-                replace(q, session=3, load=(0.4, 0.1, 0.8)),
+                replace(q, session=3, load=(0.2, 0.05, 0.8)),
             ],
             speed_radius_m_s=0.03,
             acceleration_radius_m_s2=0.1,
         )
 
     result: Reference | None = compare(q)
-    assert result and result.sessions == (2, 3) and result.mean[0] == pytest.approx(0.3)
-    assert result.covariance[0][1] == pytest.approx(-0.02)
+    assert (
+        result and result.sessions == (2, 3) and result.mean[0] == pytest.approx(0.15)
+    )
+    assert result.covariance[0][1] == pytest.approx(-0.005)
+    assert result.covariance[0][2] == pytest.approx(0.005)
+    assert result.covariance[2][2] == pytest.approx(0.005)
     for other in (
+        replace(q, irms="unknown"),
         replace(q, pwm=-106),
         replace(q, velocity_m_s=0.7),
         replace(q, section=34),
@@ -88,7 +96,8 @@ def test_triggering_reply(tmp_path: Path, power: bool) -> None:
         "power_s": 1,
         "support_s": 0.9,
         "current_pairs": 15,
-        "sum_a": 0.35,
+        "irms": IRMS,
+        "sum_a": 0.175,
         "sum_w": -0.15,
     }
     key: Row = {"resident": "a" * 32, "session": 1, "digest": "b" * 64}
@@ -107,16 +116,31 @@ def test_triggering_reply(tmp_path: Path, power: bool) -> None:
         {
             "ns": cut - 50000000 - (count - i - 1) * 34000000,
             "kind": "raw",
-            "values": [6, 6, 0.125, 0.1 if power else 0.23, 0, -0.2 if power else 0.4],
+            "irms": IRMS,
+            "values": [
+                6,
+                6,
+                0.0625,
+                0.05 if power else 0.115,
+                0,
+                -0.2 if power else 0.4,
+            ],
         }
         for i in range(count)
     ]
-    prior: Row = {"seq": 0, "measurements": {"rows": raw, "overflow": False}}
+    prior: Row = {
+        "seq": 0,
+        "measurements": {"irms": IRMS, "rows": raw, "overflow": False},
+    }
     queued: Row = dict(raw[-1], ns=cut - 5000000, values=[0] * 6)
     final: Row = {
         "seq": 1,
         "event": {"withdraw": reason, "decision_ns": cut - 10000000},
-        "measurements": {"rows": [queued, dict(queued, ns=cut + 1)], "overflow": False},
+        "measurements": {
+            "irms": IRMS,
+            "rows": [queued, dict(queued, ns=cut + 1)],
+            "overflow": False,
+        },
         "result": dict(phase="idle", **key, **owner),
     }
     folder: Path = tmp_path / "1"
@@ -125,7 +149,7 @@ def test_triggering_reply(tmp_path: Path, power: bool) -> None:
     path.write_text("".join(json.dumps(x) + "\n" for x in [header, prior, final]))
     lines: list[str] = failure_lines(tmp_path, ticket)
     assert f"Trigger · {count} pairs" in lines[0] and "1950000000" in lines[0]
-    assert ("-0.200 W" if power else "355.000 mA") in lines[0]
+    assert ("-0.200 W" if power else "177.500 mA") in lines[0]
     assert "After cut · 1 pair" in lines[-1]
     assert not failure_lines(tmp_path, dict(ticket, closed_ns=0))
     assert "unavailable" in failure_lines(tmp_path, dict(ticket, resident="other"))[0]

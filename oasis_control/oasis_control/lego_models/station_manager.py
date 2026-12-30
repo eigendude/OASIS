@@ -35,6 +35,7 @@ from oasis_control.measurement.electrical import MOTOR_VOLTAGE_A_R2
 from oasis_control.measurement.electrical import MOTOR_VOLTAGE_B_R1
 from oasis_control.measurement.electrical import MOTOR_VOLTAGE_B_R2
 from oasis_control.measurement.electrical import MOTOR_VOLTAGE_ZERO_EPSILON
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.scatter import MotorDisplay
 from oasis_control.measurement.scatter import Scatter
 from oasis_control.measurement.support import Branches
@@ -48,6 +49,8 @@ from oasis_control.train.observations import Rail
 from oasis_control.train.programmed import Batch
 from oasis_control.train.programmed import RailJoin
 from oasis_control.train.raw_power import RawPower
+from oasis_drivers.hardware.station_meter import BANKS
+from oasis_drivers.hardware.station_meter import verified_scan
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_drivers.ros.ros_translator import RosTranslator
@@ -58,7 +61,7 @@ from oasis_msgs.msg import AnalogReadings as AnalogReadingsMsg
 from oasis_msgs.msg import AVRConstants as AVRConstantsMsg
 from oasis_msgs.msg import DigitalReading as DigitalReadingMsg
 from oasis_msgs.msg import DigitalWriteCommand as DigitalWriteCommandMsg
-from oasis_msgs.msg import PowerMeter as PowerMeterMsg
+from oasis_msgs.msg import PowerMeterV3 as PowerMeterMsg
 from oasis_msgs.msg import PWMWriteCommand as PWMWriteCommandMsg
 from oasis_msgs.msg import RailUncertainty as RailUncertaintyMsg
 from oasis_msgs.srv import SetAnalogMode as SetAnalogModeSvc
@@ -120,8 +123,8 @@ MAX_MOTOR_VOLTAGE_SKEW_SECS: float = 0.15
 SUBSCRIBE_ANALOG_READINGS = "analog_readings"
 
 SUBSCRIBE_DIGITAL_READING = "digital_reading"
-SUBSCRIBE_POWER_METER_0 = "power_meter_0"
-SUBSCRIBE_POWER_METER_1 = "power_meter_1"
+SUBSCRIBE_POWER_METER_0 = "power_meter_0/v3"
+SUBSCRIBE_POWER_METER_1 = "power_meter_1/v3"
 
 # Service clients
 CLIENT_SET_ANALOG_MODE = "set_analog_mode"
@@ -137,7 +140,7 @@ PUBLISH_MOTOR_PWM_CMD = "pwm_write_cmd"
 # Measurement publishers
 PUBLISH_SUPPLY_VOLTAGE = "supply_voltage"
 PUBLISH_TRACTION_VOLTAGE = "traction_voltage"
-PUBLISH_TRACTION_POWER = "traction_power"
+PUBLISH_TRACTION_POWER = "traction_power/v3"
 
 
 ################################################################################
@@ -240,6 +243,12 @@ class StationManager:
         self.branch_checks: deque[tuple[int, tuple[float, float, float, bool]]] = deque(
             maxlen=64
         )
+        self._meter_epoch: int | None = None
+        self._meter_sequences: dict[int, tuple[int, int]] = {}
+        # All four topics share a scan clock. Bind stamps across the same
+        # eight-stamp window used to join raw and filtered evidence.
+        self._meter_scans: dict[int, int] = {}
+        self._meter_revoked: bool = False
         self._alarm: bool = False
         self._power_meter_0_current: Optional[float] = None
         self._power_meter_1_current: Optional[float] = None
@@ -715,7 +724,7 @@ class StationManager:
         )
         self._support_pub = self._node.create_publisher(
             msg_type=String,
-            topic="train_measurements",
+            topic="train_measurements/v3",
             qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
             event_callbacks=publisher_event_callbacks(),
         )
@@ -730,8 +739,9 @@ class StationManager:
     def measurements(self, views: list[Row]) -> Row:
         """One bounded diagnostic batch per decision, same record for ROS and disk."""
         batch: Row = {
-            "version": 1,
-            "model": "station-01-joint-v1",
+            "version": 3,
+            "irms": IRMS,
+            "model": "station-01-joint-v3",
             "absolute": "unresolved",
             "overflow": len(self.support) == self.support.maxlen,
             "rows": [*self.support, *views],
@@ -902,8 +912,57 @@ class StationManager:
         polled: bool,
     ) -> None:
         begin: float = time.monotonic()
+        branch_id: int = channel % 4
+        ns: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        previous, stamp = self._meter_sequences.get(channel, (0, 0))
+        # Preserve exact duplicates for conflict detection. A changed epoch
+        # or inconsistent scan invalidates pending evidence until restart.
+        if (
+            self._meter_revoked
+            or msg.contract != 3
+            or msg.epoch_ns <= 0
+            or self._meter_epoch not in (None, msg.epoch_ns)
+            or msg.header.frame_id != f"power_meter_{branch_id}"
+            or (msg.mux_channel, msg.range_amperes, *msg.bank) != BANKS[branch_id]
+            or msg.filtered != (channel < 4)
+            or msg.filter_length != 3
+            or msg.sequence < max(1, previous)
+            or ns <= 0
+            or ns < stamp
+            or (msg.sequence == previous) != (ns == stamp)
+            or self._meter_scans.get(ns, msg.sequence) != msg.sequence
+            or (
+                ns not in self._meter_scans
+                and msg.sequence in self._meter_scans.values()
+            )
+            or msg.verified_scan != verified_scan(msg.sequence)
+        ):
+            self._meter_revoked = True
+        if (
+            self._meter_revoked
+            or not msg.words_present
+            or msg.voltage_current_word & 0x80000000
+            or msg.fault_word & 2
+            or msg.overcurrent
+            or msg.status != PowerMeterMsg.STATUS_OK
+            or not 1 <= msg.filter_count <= (3 if msg.filtered else 1)
+        ):
+            self._alarm = True
+            self._power_meter_0_current = self._power_meter_1_current = None
+            self._paired_feed = None
+            self._unpaired.clear()
+            self.pairs.clear()
+            self.raw_power = RawPower()
+            self.branch_checks.append(
+                (channel, (msg.voltage, msg.current, msg.power, False))
+            )
+            return
+        self._meter_epoch = msg.epoch_ns
+        self._meter_sequences[channel] = msg.sequence, ns
+        self._meter_scans[ns] = msg.sequence
+        if len(self._meter_scans) > 8:
+            del self._meter_scans[min(self._meter_scans)]
         if self.join:
-            ns: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
             self.received[channel] = ns, time.time_ns(), info
             pwm: int | None = self.join.preceding(ns)
             index: int = channel % 4
@@ -923,6 +982,11 @@ class StationManager:
                 ns, index, reading, pwm
             )
             if result is not None:
+                result.update(
+                    epoch_ns=msg.epoch_ns,
+                    sequence=msg.sequence,
+                    verified_scan=msg.verified_scan,
+                )
                 self.support.append(result)
                 filtered, raw = self._branches
                 if result["quality"] == "conflict" or filtered.contradicts(raw, ns):
@@ -946,11 +1010,10 @@ class StationManager:
             self._on_power_meter_1(msg)
         else:
             self._on_power_meter_0(msg)
-        stamp: int = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
         self.meters.append(
             (
                 channel,
-                stamp,
+                ns,
                 info["source_timestamp"],
                 info.get("received_timestamp", 0),
                 begin,

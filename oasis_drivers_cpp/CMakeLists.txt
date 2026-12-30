@@ -169,12 +169,6 @@ target_include_directories(power_meter_core
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-# Offline comparison only. No node, publication, runtime option or install.
-add_library(acs37800_rms_shadow STATIC EXCLUDE_FROM_ALL
-  src/power_meter/RmsShadow.cpp
-)
-target_link_libraries(acs37800_rms_shadow PUBLIC power_meter_core)
-
 install(TARGETS power_meter_core
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
@@ -700,11 +694,6 @@ if(BUILD_TESTING)
     power_meter_core
   )
 
-  ament_add_gtest(test_rms_shadow
-    test/power_meter/test_RmsShadow.cpp
-  )
-  target_link_libraries(test_rms_shadow acs37800_rms_shadow)
-
   ament_add_gtest(test_power_meter_core
     test/power_meter/test_PowerMeterCore.cpp
   )
@@ -719,7 +708,20 @@ if(BUILD_TESTING)
     power_meter_core
   )
 
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(APPLE)
+    # Exercise the ROS adapter on the Mac with injected transport only
+    ament_add_gtest(test_acs37800_power_meter_node
+      test/power_meter/test_Acs37800PowerMeterNode.cpp
+      src/nodes/Acs37800PowerMeterNode.cpp
+      src/power_meter/SignedStream.cpp
+    )
+    target_link_libraries(test_acs37800_power_meter_node
+      power_meter_core
+      ${oasis_msgs_TARGETS}
+      rclcpp::rclcpp
+      rclcpp_components::component
+    )
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ament_add_gtest(test_acs37800_power_meter_node
       test/power_meter/test_Acs37800PowerMeterNode.cpp
       test/power_meter/test_SignedStream.cpp

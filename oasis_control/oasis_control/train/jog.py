@@ -19,6 +19,7 @@ from oasis_control.train.feasibility import BAND as BAND
 from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.observations import retain
 from oasis_control.train.protection import ElectricalWindow
+from oasis_control.train.protection import meter_values
 from oasis_control.train.vision import live
 
 
@@ -146,7 +147,7 @@ class Interlock:
         for row in rows:
             t: int = row["ns"]
             if row["kind"] == "raw" and self.issued and t > self.issued:
-                self.guard.observe(t, row["values"])
+                self.guard.observe(t, meter_values(row))
             if row["kind"] == "camera_fault":
                 raise ValueError("Lost Station camera")
             if row["kind"] != "station" or t <= self.start:

@@ -88,12 +88,15 @@ struct Pending
   Rail rail;
   AnalogBatch adc;
   Power feed;
+  uint64_t epoch, scan;
 };
 // One acquisition writer. A session cannot clear a latched issue.
 // Only the copies in the two bounded queues cross thread boundaries.
 class Join
 {
   Snapshot state{};
+  uint64_t epoch = 0;
+  std::array<uint64_t, Channels> scans{};
   std::array<std::array<uint8_t, 32>, Channels> ids{};
   std::array<Pending, 16> rail{}, power{};
   int64_t clock_offset = 0;

@@ -60,8 +60,6 @@ public:
   /** \brief Add a raw sample and return the current component-wise mean */
   Sample Update(const Sample& sample)
   {
-    if (!m_samples.empty() && sample.legacy_irms != m_samples.front().legacy_irms)
-      throw std::invalid_argument("mixed IRMS scales");
     m_samples.push_back(sample);
     if (m_samples.size() > m_length)
       m_samples.pop_front();
@@ -80,8 +78,15 @@ public:
     average.voltage /= count;
     average.current /= count;
     average.power /= count;
+    // The latest variance describes one scan. Temporal covariance
+    // is unavailable, so the uncertainty of a mean remains unknown.
+    if (m_samples.size() > 1)
+      average.voltage_variance = average.current_variance = average.power_variance = 0.0;
     return average;
   }
+
+  //! Number of accepted scans used by the last mean
+  std::size_t Count() const { return m_samples.size(); }
 
   /** \brief Remove all history after failure, disconnect, or device reset */
   void Reset() { m_samples.clear(); }

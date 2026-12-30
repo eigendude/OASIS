@@ -6,19 +6,18 @@ from dataclasses import replace
 
 import pytest
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.train.feeder_epoch import Board
 from oasis_control.train.feeder_epoch import Contract
 from oasis_control.train.feeder_epoch import Observation
-from oasis_control.train.feeder_epoch import Scale
 from oasis_control.train.feeder_epoch import State
 from oasis_control.train.feeder_indication import Audit
 from oasis_control.train.feeder_indication import Scan
-from oasis_control.train.feeder_indication import equivalent
 from oasis_control.train.feeder_indication import fields
 
 
 def sample(b: Board) -> Scan:
-    o = Observation(b, "original", Scale.SHADOW, 0, 100, 104, True, False)
+    o = Observation(b, "original", IRMS, 0, 100, 104, True, False)
     return Scan(o, 322 << 16, 0xFFFF, 16, 98, 105, 1, b)
 
 
@@ -27,7 +26,7 @@ S = (0x23E01F, 33423360, 573440, 532480, 33538559)
 F = (0x245015, 0, 573440, 532480, 33538559)
 B1 = Board("meter1", 1, S, S, "boot", "id", True, 0)
 B6 = Board("meter6", 6, F, F, "boot", "id", True, 0)
-PLAN = Contract((B1, B6), "original", Scale.SHADOW, 10)
+PLAN = Contract((B1, B6), "original", IRMS, 10)
 
 
 def test_indications() -> None:
@@ -40,11 +39,6 @@ def test_indications() -> None:
     assert result.amperes is not None
     assert result.amperes[0] == pytest.approx(0.1754058837890625)
     assert result.scans[0].power_word == 65535
-    assert equivalent({"sum_a": 0.35, "branch_a": 0.35, "sum_w": -0.15}) == {
-        "sum_a": 0.175,
-        "branch_a": 0.175,
-        "sum_w": -0.15,
-    }
 
 
 def test_invalidity_latches_both_channels() -> None:
@@ -57,7 +51,7 @@ def test_invalidity_latches_both_channels() -> None:
         replace(a, post_ns=99),
         replace(a, pre_ns=101),
         replace(a, epoch=replace(a.epoch, corrections=1)),
-        replace(a, epoch=replace(a.epoch, scale=Scale.LEGACY)),
+        replace(a, epoch=replace(a.epoch, scale="unsupported")),
         replace(a, epoch=replace(a.epoch, board=replace(B1, boot="new"))),
         replace(a, epoch=replace(a.epoch, board=replace(B1, locked=False))),
         replace(a, epoch=replace(a.epoch, board=replace(B1, identity="wrong"))),
@@ -84,10 +78,5 @@ def test_trial_requires_a_distinct_epoch_and_no_software_offset() -> None:
     assert Audit(PLAN).observe(pair, 106).amperes is None
 
 
-def test_projection_only_applies_to_original_motor_profile() -> None:
-    projected = equivalent({"branch_a": 0.35})
-    with pytest.raises(ValueError):
-        equivalent(projected)
-    with pytest.raises(ValueError):
-        equivalent({"sum_a": True})
+def test_trim_fields() -> None:
     assert fields(0x23E021) == (33, 496, 4)

@@ -248,7 +248,7 @@ def test_missing_origin_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         Mock(
             return_value={
                 "plan": {"digest": "id", "request": {"operation": "lap"}, "issues": []},
-                "operation_version": 1,
+                "operation_version": 3,
                 "observer": True,
                 "electrical_ready": True,
                 "sources_ready": True,

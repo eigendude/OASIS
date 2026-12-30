@@ -19,6 +19,7 @@ import pytest
 from oasis_control.cli.train import Attendance
 from oasis_control.cli.train import prepare
 from oasis_control.cli.train import select_route
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.train.operation import NS
 from oasis_control.train.operation import Operation
@@ -33,7 +34,8 @@ POLICY: Row = {
     "spread_mm": 1,
     "power_s": 1,
     "current_pairs": 3,
-    "sum_a": 0.4,
+    "irms": IRMS,
+    "sum_a": 0.175,
     "support_s": 0.8,
     "sum_w": -0.2,
     "ignore_s": 1,
@@ -128,8 +130,10 @@ def test_order(case: str) -> None:
     }
     if case == "meter":
         for t in (1, 2):
-            d.electrical(NS + t, [0, 0, 0.3, 0.3, 0, 0])
-        s["inputs"].append({"kind": "raw", "ns": now, "values": [0, 0, 0.3, 0.3, 0, 0]})
+            d.electrical(NS + t, [0, 0, 0.15, 0.15, 0, 0])
+        s["inputs"].append(
+            {"kind": "raw", "ns": now, "irms": IRMS, "values": [0, 0, 0.15, 0.15, 0, 0]}
+        )
     if case == "duplicate":
         s["inputs"].append(row)
     if case == "lost":
@@ -152,11 +156,11 @@ def test_order(case: str) -> None:
 def test_sustained_history() -> None:
     d: Operation = Operation(MOCK)
     d.advance(NS)
-    d.electrical(NS + 10, [0, 0, 0.3, 0.3, 0, 0])
-    d.electrical(NS + 20, [0, 0, 0.3, 0.3, 0, 0])
+    d.electrical(NS + 10, [0, 0, 0.15, 0.15, 0, 0])
+    d.electrical(NS + 20, [0, 0, 0.15, 0.15, 0, 0])
     d.advance(NS + 30)
     with pytest.raises(ValueError, match="current"):
-        d.electrical(NS + 40, [0, 0, 0.3, 0.3, 0, 0])
+        d.electrical(NS + 40, [0, 0, 0.15, 0.15, 0, 0])
 
 
 def test_preview_does_not_cancel_or_renew() -> None:

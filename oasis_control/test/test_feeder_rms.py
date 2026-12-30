@@ -8,15 +8,7 @@ import pytest
 
 from oasis_control.measurement.feeder_rms import MeterReceipt
 from oasis_control.measurement.feeder_rms import branch_rms
-from oasis_control.measurement.feeder_rms import decode_pair
 from oasis_control.measurement.feeder_rms import possible_rms
-
-
-def test_high_bit_and_scale() -> None:
-    assert decode_pair(344, 32.0) == (344 / 1024, 344 / 2048)
-    assert decode_pair(32768, 32.0) == (-32, 16)
-    with pytest.raises(ValueError):
-        decode_pair(-1, 32.0)
 
 
 def test_switched_moments_with_shared_bias() -> None:

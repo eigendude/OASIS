@@ -35,7 +35,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
-#include <oasis_msgs/msg/power_meter.hpp>
+#include <oasis_msgs/msg/power_meter_v3.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
@@ -114,14 +114,15 @@ public:
                                          });
       for (int i = 0; i < 2; ++i)
         m_power[i] = create_subscription<Power>(
-            "/oasis/power_meter_" + std::to_string(i) + "/unfiltered", qos,
+            "/oasis/power_meter_" + std::to_string(i) + "/v3/unfiltered", qos,
             [this, i](const Power& m)
             {
               const auto receipt = now().nanoseconds();
               CheckClock(receipt);
               if (m.header.stamp.sec >= 0 && m.header.stamp.nanosec < 1000000000)
                 m_motion->Meter(i, rclcpp::Time(m.header.stamp).nanoseconds(), receipt, m.power,
-                                m.status == Power::STATUS_OK && !m.overcurrent);
+                                m.contract == Power::IRMS_Q16 && m.epoch_ns && m.words_present &&
+                                    !m.filtered && m.status == Power::STATUS_OK && !m.overcurrent);
             });
     }
     const auto file = std::filesystem::path(SurveyPath()).parent_path() / "side.pgm";
@@ -751,7 +752,7 @@ private:
   const std::string m_mode;
   const bool m_promoted;
   using Scan = std_msgs::msg::UInt32MultiArray;
-  using Power = oasis_msgs::msg::PowerMeter;
+  using Power = oasis_msgs::msg::PowerMeterV3;
   std::shared_ptr<LiveMotion> m_motion;
   rclcpp::Subscription<Scan>::SharedPtr m_scan;
   std::array<rclcpp::Subscription<Power>::SharedPtr, 2> m_power;

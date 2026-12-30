@@ -480,7 +480,7 @@ def idle_sample(t: int) -> Row:
         "camera_progress_ns": t,
         "camera_info_progress_ns": t,
         "view": frame(t, -20),
-        "operation_version": 1,
+        "operation_version": 3,
         "source_evidence": {
             "electrical": {str(i): source(i) for i in range(6)},
             "publication": source(6),

@@ -23,6 +23,7 @@ import pytest
 from oasis_control.cli import attend
 from oasis_control.cli import resident
 from oasis_control.cli import train
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.station_experiment import Experiment
 from oasis_control.train import cruise
@@ -274,7 +275,8 @@ def test_passages(installation: Path, mode: str) -> None:
                 {
                     "kind": "raw",
                     "ns": now - j * NS // 30,
-                    "values": [0, 0, 0.3, 0.3, 0, 0],
+                    "irms": IRMS,
+                    "values": [0, 0, 0.15, 0.15, 0, 0],
                 }
                 for j in (2, 1, 0)
             )
@@ -798,7 +800,7 @@ def test_drive_admission(
     request: Row = cruise.itinerary(installation, key)
     stamp: int = time.time_ns()
     state: Row = {
-        "operation_version": 1,
+        "operation_version": 3,
         "generation": 1,
         "sources_ready": True,
         "resident_available": True,
@@ -1034,7 +1036,7 @@ def test_protected_booking(
                 stop_path=stop,
                 generation=5 if case == "changed generation" else 4,
                 resident_available=True,
-                operation_version=1,
+                operation_version=3,
                 sources_ready=True,
                 observer=True,
                 camera_progress_ns=tick,
@@ -1350,7 +1352,7 @@ def test_pulse_preview(
     request: Row = cruise.itinerary(installation, "drive-j1-reverse-59-150-trial")
     stamp: int = time.time_ns()
     state: Row = {
-        "operation_version": 1,
+        "operation_version": 3,
         "generation": 1,
         "sources_ready": True,
         "resident_available": True,
@@ -1457,7 +1459,7 @@ def test_refused_pulse_sources(
     request: Row = cruise.itinerary(installation, key)
     stamp: int = time.time_ns()
     state: Row = {
-        "operation_version": 1,
+        "operation_version": 3,
         "generation": 1,
         "sources_ready": False,
         "electrical_ready": electrical,

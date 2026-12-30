@@ -36,9 +36,10 @@ from oasis_control.lego_models.station_manager import VSS_R1
 from oasis_control.lego_models.station_manager import VSS_R2
 from oasis_control.lego_models.station_manager import StationManager
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
+from oasis_drivers.hardware.station_meter import BANKS
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
 from oasis_msgs.msg import AnalogReadings as AnalogReadingsMsg
-from oasis_msgs.msg import PowerMeter as PowerMeterMsg
+from oasis_msgs.msg import PowerMeterV3 as PowerMeterMsg
 
 
 class _Publisher:
@@ -740,6 +741,7 @@ def test_conflicting_filtered_half(branch: int, order: tuple[float, float]) -> N
     manager.enable_snapshots()
     for amps in order:
         msg = _power_meter(amps)
+        msg.mux_channel, msg.range_amperes, *msg.bank = BANKS[branch]
         msg.header.frame_id = f"power_meter_{branch}"
         msg.header.stamp.sec = 3
         msg.voltage = 1.0
@@ -759,7 +761,91 @@ def test_conflicting_filtered_half(branch: int, order: tuple[float, float]) -> N
     assert manager.traction_alarm
     evidence: dict[str, Any] = manager.measurements([])
     assert evidence["rows"][-1]["quality"] == "conflict"
-    assert _publisher(node, "train_measurements").messages
+    assert _publisher(node, "train_measurements/v3").messages
+
+
+@pytest.mark.parametrize("branch", [0, 1])
+@pytest.mark.parametrize(
+    "fault", ["contract", "epoch", "restart", "bank", "access", "sequence"]
+)
+def test_meter_fault_revokes_evidence(branch: int, fault: str) -> None:
+    """A delayed report cannot reinstate an invalidated feeder."""
+    manager, _ = _make_initialized_station_manager()
+    manager.enable_snapshots()
+    for seq in (1, 2, 3):
+        msg: PowerMeterMsg = _power_meter(0.1)
+        msg.mux_channel, msg.range_amperes, *msg.bank = BANKS[branch]
+        msg.header.frame_id = f"power_meter_{branch}"
+        msg.header.stamp.sec = seq
+        msg.sequence = seq
+        msg.voltage = 1.0
+        if seq == 2:
+            if fault == "contract":
+                msg.contract = 0
+            elif fault == "epoch":
+                msg.epoch_ns = 0
+            elif fault == "restart":
+                msg.epoch_ns += 1
+            elif fault == "bank":
+                msg.bank[0] += 1
+            elif fault == "sequence":
+                msg.sequence = 1
+            else:
+                msg.verified_scan = 2
+        manager._meter(
+            branch,
+            msg,
+            {
+                "source_timestamp": 31,
+                "received_timestamp": 37,
+                "publication_sequence_number": seq,
+                "reception_sequence_number": seq,
+                "publisher_gid": None,
+            },
+            False,
+        )
+        assert manager.traction_alarm == (seq != 1)
+        assert manager.branch_checks[-1][1][-1] == (seq == 1)
+
+
+@pytest.mark.parametrize("second", [1, 4, 5])
+@pytest.mark.parametrize("fault", ["none", "stamp", "scan"])
+def test_scan_identity_across_streams(second: int, fault: str) -> None:
+    manager, _ = _make_initialized_station_manager()
+    manager.enable_snapshots()
+    # A later filtered reading can arrive ahead of an earlier raw one.
+    for channel, scan in ((0, 1), (0, 2), (second, 1)):
+        msg: PowerMeterMsg = _power_meter(0.1)
+        branch: int = channel % 4
+        msg.mux_channel, msg.range_amperes, *msg.bank = BANKS[branch]
+        msg.header.frame_id = f"power_meter_{branch}"
+        msg.header.stamp.sec = scan
+        msg.sequence = scan
+        msg.filtered = channel < 4
+        msg.filter_count = 1
+        msg.voltage = 1.0
+        if channel and fault == "scan":
+            msg.sequence = 3
+        if channel and fault == "stamp":
+            msg.header.stamp.nanosec = 1
+        manager._meter(
+            channel,
+            msg,
+            {
+                "source_timestamp": 31,
+                "received_timestamp": 37,
+                "publication_sequence_number": scan,
+                "reception_sequence_number": scan,
+                "publisher_gid": None,
+            },
+            False,
+        )
+    assert manager.traction_alarm == (fault != "none")
+    if second == 1 and fault == "none":
+        row: dict[str, Any] = manager.measurements([])["rows"][-1]
+        assert row["sequence"] == 1
+        assert row["epoch_ns"] == msg.epoch_ns
+        assert row["verified_scan"] == 0
 
 
 def test_resolved_publisher_count_is_live() -> None:

@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.train import cruise
 from oasis_control.train import trajectory
@@ -153,7 +154,12 @@ def test_protection(root: Path) -> None:
             d,
             stamp,
             inputs=[
-                {"ns": stamp, "kind": "raw", "values": [0, 0, 0.24, 0.2, 0.1, 0.1]}
+                {
+                    "ns": stamp,
+                    "kind": "raw",
+                    "irms": IRMS,
+                    "values": [0, 0, 0.12, 0.1, 0.1, 0.1],
+                }
             ],
         )
     assert event["withdraw"] == "Sustained current"

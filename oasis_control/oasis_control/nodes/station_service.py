@@ -476,7 +476,7 @@ class StationService:
         if audit is not None:
             audit["checked_ns"] = checked
         return {
-            "operation_version": 1,
+            "operation_version": 3,
             "diagnostics": {
                 "dropped": self.diagnostics.dropped,
                 "failed": self.diagnostics.failed,

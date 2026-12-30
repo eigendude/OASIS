@@ -26,6 +26,7 @@ from oasis_drivers.hardware.config import MCUConfig
 from oasis_drivers.hardware.config import MCUImplementation
 from oasis_drivers.hardware.config import PowerMeterConfig
 from oasis_drivers.hardware.config import Ssd1305DisplayConfig
+from oasis_drivers.hardware.station_meter import BANKS
 
 
 DEFAULT_IMAGE_SIZE: tuple[int, int] = (640, 480)
@@ -342,6 +343,7 @@ def get_host_hardware_config(
                 # not select the physical current range used for SI conversion
                 expected_crs_sns=4,
                 disconnect_after_failures=9,
+                expected_inventory=tuple(value for bank in BANKS for value in bank),
                 filter_length=3,
                 rms_sample_count=1023,
             ),

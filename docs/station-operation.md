@@ -358,8 +358,10 @@ maintenance locks. This check grants no authority.
 The [feeder and window checks](../oasis_control/oasis_control/train/protection.py)
 accept the installed limits. Keep the original dual-feed Motor 01 screens
 in its [profile](../oasis_control/oasis_control/train/drive_profile.py).
-Each raw or filtered branch trips at 0.350 A. Independently, the arithmetic
-mean of 15 successive raw sums trips at 0.350 A across count changes
+Require operation version 3. Both stops and policy carry the
+[IRMS contract](station-measurements.md#historical-current-evidence).
+Each raw or filtered branch trips at 0.175 A. Independently, the arithmetic
+mean of 15 successive raw sums trips at 0.175 A across count changes
 within the one-second history. The signed-power screen checks the whole
 history with at least 0.9 s support against −0.15 W. These are empirical
 screens for concentrated load, distributed load and possible loss of

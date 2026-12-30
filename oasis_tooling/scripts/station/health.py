@@ -23,10 +23,12 @@ from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import Bool
 from std_msgs.msg import Float32
 
+from oasis_drivers.hardware.station_meter import BANKS
+from oasis_drivers.hardware.station_meter import verified_scan
 from oasis_msgs.msg import AnalogReadings
 from oasis_msgs.msg import ConductorState
 from oasis_msgs.msg import PeripheralInput
-from oasis_msgs.msg import PowerMeter
+from oasis_msgs.msg import PowerMeterV3
 from oasis_msgs.msg import PWMWriteCommand
 
 
@@ -38,7 +40,8 @@ def check(mode: str) -> None:
     since: dict[str, int] = {}
     counts: Counter[str] = Counter()
     last: dict[str, int] = {}
-    meter: dict[int, set[str]] = {}
+    meter: dict[tuple[int, int], set[str]] = {}
+    epoch: int | None = None
     stop: bool | None = None
     start: int = time.time_ns()
     camera: str = "station/image_raw/h264"
@@ -46,7 +49,7 @@ def check(mode: str) -> None:
 
     def watch(name: str, kind: type) -> None:
         def receive(msg: Any, info: Any) -> None:
-            nonlocal stop
+            nonlocal stop, epoch
             stamp: int = info["source_timestamp"]
             if hasattr(msg, "header"):
                 stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
@@ -78,15 +81,34 @@ def check(mode: str) -> None:
                 if stop is not None and stop != msg.data:
                     raise RuntimeError("operator stop changed")
                 stop = msg.data
-            elif kind is PowerMeter:
+            elif kind is PowerMeterV3:
+                board: int = int(name.endswith("power_meter_1/v3"))
+                if (
+                    msg.contract != 3
+                    or msg.header.frame_id != f"power_meter_{board}"
+                    or (msg.mux_channel, msg.range_amperes, *msg.bank) != BANKS[board]
+                    or msg.epoch_ns <= 0
+                    or epoch not in (None, msg.epoch_ns)
+                    or msg.sequence <= 0
+                    or msg.verified_scan != verified_scan(msg.sequence)
+                ):
+                    raise RuntimeError(f"{name} incompatible or revoked meter epoch")
+                epoch = msg.epoch_ns
                 ok = (
                     msg.status == 0
+                    and not msg.fault_word & 2
+                    and not msg.voltage_current_word & 0x80000000
+                    and msg.filter_length == 3
+                    and 1 <= msg.filter_count <= 3
+                    and msg.words_present
+                    and msg.filtered
                     and not msg.overcurrent
                     and math.isfinite(msg.current)
                 )
                 if ok:
-                    meter.setdefault(stamp, set()).add(name)
-                    if len(meter[stamp]) == 2:
+                    pair: set[str] = meter.setdefault((stamp, msg.sequence), set())
+                    pair.add(name)
+                    if len(pair) == 2:
                         last["paired"] = stamp
             elif kind is PeripheralInput:
                 if any(b.pressed for b in msg.digital_buttons) or any(
@@ -97,7 +119,7 @@ def check(mode: str) -> None:
             elif kind is FFMPEGPacket:
                 ok = bool(len(msg.data))
             if not ok:
-                if kind is PowerMeter:
+                if kind is PowerMeterV3:
                     counts[name] = 0
                     return
                 raise RuntimeError(f"unsafe reading on {name}")
@@ -129,7 +151,7 @@ def check(mode: str) -> None:
         topics[camera] = FFMPEGPacket
     if mode in ("all", "telemetry"):
         for n in range(2):
-            topics[f"station/power/power_meter_{n}"] = PowerMeter
+            topics[f"station/power/power_meter_{n}/v3"] = PowerMeterV3
     if not topics:
         raise ValueError(mode)
     for name, kind in topics.items():

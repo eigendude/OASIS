@@ -11,6 +11,8 @@ from math import isfinite
 from statistics import covariance
 from statistics import fmean
 
+from oasis_control.measurement.feeder import IRMS
+
 
 @dataclass(frozen=True)
 class Consist:
@@ -49,10 +51,12 @@ class Passage:
     acceleration_m_s2: float
     # Mean indicated branch RMS A and total signed W, over the same pairs
     load: tuple[float, float, float]
+    irms: str
 
     def valid(self) -> bool:
         return (
-            self.train.known()
+            self.irms == IRMS
+            and self.train.known()
             and self.session > 0
             and 0 < abs(self.pwm) <= 255
             and self.section >= 0

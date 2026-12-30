@@ -28,6 +28,7 @@ from oasis_control.train import returning
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.observations import retain
 from oasis_control.train.protection import ElectricalWindow
+from oasis_control.train.protection import meter_values
 from oasis_control.train.regulation import CIRCUIT
 from oasis_control.train.regulation import Regulator
 from oasis_control.train.regulation import supported as speed_support
@@ -628,7 +629,7 @@ class Operation:
         # Electrical evidence always reaches its own protection checks
         for row in s["inputs"]:
             if row["kind"] == "raw" and i and row["ns"] > self.power_start:
-                self.electrical(row["ns"], row["values"])
+                self.electrical(row["ns"], meter_values(row))
 
         if (
             self.regulator

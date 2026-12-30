@@ -30,6 +30,7 @@ import pytest
 
 from oasis_control.input.station_input import StationInput
 from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
 from oasis_control.nodes.station_experiment import Experiment
@@ -83,7 +84,8 @@ REQUEST: Row = {
         "advance_mm": 4,
         "current_pairs": 15,
         "support_s": 0.9,
-        "sum_a": 0.35,
+        "irms": IRMS,
+        "sum_a": 0.175,
         "sum_w": -0.15,
     },
 }

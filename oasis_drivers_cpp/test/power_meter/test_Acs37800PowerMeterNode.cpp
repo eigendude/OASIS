@@ -26,7 +26,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <oasis_msgs/msg/power_meter.hpp>
+#include <oasis_msgs/msg/power_meter_v3.hpp>
 #include <rclcpp/executors/single_threaded_executor.hpp>
 #include <rclcpp/rclcpp.hpp>
 
@@ -68,8 +68,12 @@ struct FakeDeviceState
 class FakeDevice : public IAcs37800Device
 {
 public:
-  explicit FakeDevice(std::shared_ptr<FakeDeviceState> state) : m_state(std::move(state))
+  FakeDevice(std::shared_ptr<FakeDeviceState> state,
+             const OASIS::PowerMeter::Acs37800Config& config)
+    : m_state(std::move(state))
   {
+    m_info.valid = true;
+    m_info.bank = config.expected_bank.value();
     m_info.crs_sns = 4;
     m_info.voltage_multiplier = 2008200.0 / 8200.0;
   }
@@ -143,7 +147,16 @@ protected:
                               std::int64_t filter_length = 3,
                               std::int64_t count = 1023)
   {
+    std::vector<std::int64_t> inventory;
+    for (unsigned i = 0; i < power_meter_ids.size(); ++i)
+    {
+      const bool installed = power_meter_ids.front() == "local_meter";
+      inventory.insert(inventory.end(),
+                       {installed ? (i ? 6 : 1) : int(2 + i), 30, i ? 0x245015 : 0x23e01f,
+                        i ? 0 : 0x1fe0000, 0x8c000, 0x82000, 0x1ffc1ff});
+    }
     return rclcpp::NodeOptions().parameter_overrides({
+        rclcpp::Parameter("expected_inventory", inventory),
         rclcpp::Parameter("boot_config_path", m_config.string()),
         rclcpp::Parameter("i2c_sysfs_root", m_sysfs.string()),
         rclcpp::Parameter("publish_rate_hz", 100.0),
@@ -163,12 +176,12 @@ protected:
   Acs37800PowerMeterNode::DeviceFactory Factory(
       const std::map<std::string, std::shared_ptr<FakeDeviceState>>& states)
   {
-    return [states](const std::string& path, int, const OASIS::PowerMeter::Acs37800Config&)
+    return [states](const std::string& path, int, const OASIS::PowerMeter::Acs37800Config& config)
     {
       const auto state = states.find(path);
       if (state == states.end())
         throw std::runtime_error("missing fake device");
-      return std::make_unique<FakeDevice>(state->second);
+      return std::make_unique<FakeDevice>(state->second, config);
     };
   }
 
@@ -286,20 +299,20 @@ TEST_F(PowerMeterNodeTest, DiscoversByChannelAndPublishesInSharedScanOrder)
   std::vector<std::string> second_frame_ids;
   std::vector<rclcpp::Time> first_timestamps;
   std::vector<rclcpp::Time> second_timestamps;
-  std::vector<oasis_msgs::msg::PowerMeter> first_messages;
-  std::vector<oasis_msgs::msg::PowerMeter> second_messages;
-  const auto first_subscription = observer->create_subscription<oasis_msgs::msg::PowerMeter>(
-      "/channel_2_meter", rclcpp::SensorDataQoS(),
-      [&](const oasis_msgs::msg::PowerMeter& message)
+  std::vector<oasis_msgs::msg::PowerMeterV3> first_messages;
+  std::vector<oasis_msgs::msg::PowerMeterV3> second_messages;
+  const auto first_subscription = observer->create_subscription<oasis_msgs::msg::PowerMeterV3>(
+      "/channel_2_meter/v3", rclcpp::SensorDataQoS(),
+      [&](const oasis_msgs::msg::PowerMeterV3& message)
       {
         first_messages.push_back(message);
         first_voltages.push_back(message.voltage);
         first_frame_ids.push_back(message.header.frame_id);
         first_timestamps.emplace_back(message.header.stamp);
       });
-  const auto second_subscription = observer->create_subscription<oasis_msgs::msg::PowerMeter>(
-      "/channel_3_meter", rclcpp::SensorDataQoS(),
-      [&](const oasis_msgs::msg::PowerMeter& message)
+  const auto second_subscription = observer->create_subscription<oasis_msgs::msg::PowerMeterV3>(
+      "/channel_3_meter/v3", rclcpp::SensorDataQoS(),
+      [&](const oasis_msgs::msg::PowerMeterV3& message)
       {
         second_messages.push_back(message);
         second_voltages.push_back(message.voltage);
@@ -329,8 +342,8 @@ TEST_F(PowerMeterNodeTest, DiscoversByChannelAndPublishesInSharedScanOrder)
   EXPECT_DOUBLE_EQ(second_messages.front().voltage_variance, 0.0);
   EXPECT_DOUBLE_EQ(second_messages.front().current_variance, 0.0);
   EXPECT_DOUBLE_EQ(second_messages.front().power_variance, 0.0);
-  EXPECT_EQ(first_messages.front().status, oasis_msgs::msg::PowerMeter::STATUS_OK);
-  EXPECT_EQ(second_messages.front().status, oasis_msgs::msg::PowerMeter::STATUS_STALE);
+  EXPECT_EQ(first_messages.front().status, oasis_msgs::msg::PowerMeterV3::STATUS_OK);
+  EXPECT_EQ(second_messages.front().status, oasis_msgs::msg::PowerMeterV3::STATUS_STALE);
   (void)first_subscription;
   (void)second_subscription;
 }
@@ -353,14 +366,14 @@ TEST_F(PowerMeterNodeTest, IsolatesReadFailureAndPublishesExplicitError)
       Factory({{"/dev/i2c-22", failed_state}, {"/dev/i2c-23", good_state}}));
 
   const auto observer = std::make_shared<rclcpp::Node>("failure_observer");
-  std::vector<oasis_msgs::msg::PowerMeter> failed_messages;
-  std::vector<oasis_msgs::msg::PowerMeter> good_messages;
-  const auto failed_subscription = observer->create_subscription<oasis_msgs::msg::PowerMeter>(
-      "/power_meter_0", rclcpp::SensorDataQoS(),
-      [&](const oasis_msgs::msg::PowerMeter& message) { failed_messages.push_back(message); });
-  const auto good_subscription = observer->create_subscription<oasis_msgs::msg::PowerMeter>(
-      "/power_meter_1", rclcpp::SensorDataQoS(),
-      [&](const oasis_msgs::msg::PowerMeter& message) { good_messages.push_back(message); });
+  std::vector<oasis_msgs::msg::PowerMeterV3> failed_messages;
+  std::vector<oasis_msgs::msg::PowerMeterV3> good_messages;
+  const auto failed_subscription = observer->create_subscription<oasis_msgs::msg::PowerMeterV3>(
+      "/power_meter_0/v3", rclcpp::SensorDataQoS(),
+      [&](const oasis_msgs::msg::PowerMeterV3& message) { failed_messages.push_back(message); });
+  const auto good_subscription = observer->create_subscription<oasis_msgs::msg::PowerMeterV3>(
+      "/power_meter_1/v3", rclcpp::SensorDataQoS(),
+      [&](const oasis_msgs::msg::PowerMeterV3& message) { good_messages.push_back(message); });
 
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
@@ -382,30 +395,30 @@ TEST_F(PowerMeterNodeTest, IsolatesReadFailureAndPublishesExplicitError)
     EXPECT_DOUBLE_EQ(failed_messages[index].current_variance, 0.0);
     EXPECT_DOUBLE_EQ(failed_messages[index].power_variance, 0.0);
   }
-  EXPECT_EQ(failed_messages.front().status, oasis_msgs::msg::PowerMeter::STATUS_ERROR);
-  EXPECT_EQ(failed_messages[1].status, oasis_msgs::msg::PowerMeter::STATUS_DISCONNECTED);
-  EXPECT_EQ(failed_messages[2].status, oasis_msgs::msg::PowerMeter::STATUS_DISCONNECTED);
+  EXPECT_EQ(failed_messages.front().status, oasis_msgs::msg::PowerMeterV3::STATUS_ERROR);
+  EXPECT_EQ(failed_messages[1].status, oasis_msgs::msg::PowerMeterV3::STATUS_DISCONNECTED);
+  EXPECT_EQ(failed_messages[2].status, oasis_msgs::msg::PowerMeterV3::STATUS_DISCONNECTED);
   EXPECT_DOUBLE_EQ(good_messages.front().voltage, 24.0);
   EXPECT_DOUBLE_EQ(good_messages.front().voltage_variance, 0.0);
   EXPECT_DOUBLE_EQ(good_messages.front().current_variance, 0.0);
   EXPECT_DOUBLE_EQ(good_messages.front().power_variance, 0.0);
-  EXPECT_EQ(good_messages.front().status, oasis_msgs::msg::PowerMeter::STATUS_OK);
+  EXPECT_EQ(good_messages.front().status, oasis_msgs::msg::PowerMeterV3::STATUS_OK);
   EXPECT_EQ(failed_messages.front().header.stamp, good_messages.front().header.stamp);
 
   const std::size_t recovery_start = failed_messages.size();
   failed_state->fail = false;
   const auto recovery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   while (std::none_of(failed_messages.begin() + recovery_start, failed_messages.end(),
-                      [](const oasis_msgs::msg::PowerMeter& message)
-                      { return message.status == oasis_msgs::msg::PowerMeter::STATUS_OK; }) &&
+                      [](const oasis_msgs::msg::PowerMeterV3& message)
+                      { return message.status == oasis_msgs::msg::PowerMeterV3::STATUS_OK; }) &&
          std::chrono::steady_clock::now() < recovery_deadline)
   {
     executor.spin_some();
   }
   const auto recovered =
       std::find_if(failed_messages.begin() + recovery_start, failed_messages.end(),
-                   [](const oasis_msgs::msg::PowerMeter& message)
-                   { return message.status == oasis_msgs::msg::PowerMeter::STATUS_OK; });
+                   [](const oasis_msgs::msg::PowerMeterV3& message)
+                   { return message.status == oasis_msgs::msg::PowerMeterV3::STATUS_OK; });
   ASSERT_NE(recovered, failed_messages.end());
   EXPECT_DOUBLE_EQ(recovered->voltage_variance, 0.0);
   EXPECT_DOUBLE_EQ(recovered->current_variance, 0.0);
@@ -415,7 +428,7 @@ TEST_F(PowerMeterNodeTest, IsolatesReadFailureAndPublishesExplicitError)
   failed_state->fail = true;
   const auto new_failure_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   while ((failed_messages.size() == new_failure_start ||
-          failed_messages.back().status == oasis_msgs::msg::PowerMeter::STATUS_OK) &&
+          failed_messages.back().status == oasis_msgs::msg::PowerMeterV3::STATUS_OK) &&
          std::chrono::steady_clock::now() < new_failure_deadline)
   {
     executor.spin_some();
@@ -423,9 +436,9 @@ TEST_F(PowerMeterNodeTest, IsolatesReadFailureAndPublishesExplicitError)
   ASSERT_GT(failed_messages.size(), new_failure_start);
   const auto failed_again = std::find_if(
       failed_messages.begin() + new_failure_start, failed_messages.end(),
-      [](const auto& msg) { return msg.status != oasis_msgs::msg::PowerMeter::STATUS_OK; });
+      [](const auto& msg) { return msg.status != oasis_msgs::msg::PowerMeterV3::STATUS_OK; });
   ASSERT_NE(failed_again, failed_messages.end());
-  EXPECT_EQ(failed_again->status, oasis_msgs::msg::PowerMeter::STATUS_ERROR);
+  EXPECT_EQ(failed_again->status, oasis_msgs::msg::PowerMeterV3::STATUS_ERROR);
   (void)failed_subscription;
   (void)good_subscription;
 }
@@ -434,8 +447,9 @@ TEST_F(PowerMeterNodeTest, RejectsNoMatchingMeters)
 {
   AddChannel(2, 22);
   auto probe = std::make_unique<FakeI2cDeviceProbe>();
-  EXPECT_THROW(std::make_shared<Acs37800PowerMeterNode>(Options(), std::move(probe), Factory({})),
-               std::runtime_error);
+  EXPECT_THROW(
+      (void)std::make_shared<Acs37800PowerMeterNode>(Options(), std::move(probe), Factory({})),
+      std::runtime_error);
 }
 
 TEST_F(PowerMeterNodeTest, RejectsPowerMeterIdCountMismatch)
@@ -509,8 +523,9 @@ TEST_F(PowerMeterNodeTest, FatalProbeErrorAbortsStartup)
   AddChannel(2, 22);
   auto probe = std::make_unique<FakeI2cDeviceProbe>();
   probe->results["/dev/i2c-22"] = {I2cProbeStatus::Error, "adapter access denied"};
-  EXPECT_THROW(std::make_shared<Acs37800PowerMeterNode>(Options(), std::move(probe), Factory({})),
-               std::runtime_error);
+  EXPECT_THROW(
+      (void)std::make_shared<Acs37800PowerMeterNode>(Options(), std::move(probe), Factory({})),
+      std::runtime_error);
 }
 
 TEST_F(PowerMeterNodeTest, ValidatesWindowBeforeAccessAndPassesItToEachDevice)
@@ -529,12 +544,13 @@ TEST_F(PowerMeterNodeTest, ValidatesWindowBeforeAccessAndPassesItToEachDevice)
     probe->results[path] = {I2cProbeStatus::Present, {}};
   unsigned count = 0;
   const auto node = std::make_shared<Acs37800PowerMeterNode>(
-      Options({"local_meter", "far_meter"}, 3, 491), std::move(probe),
+      Options({"local_meter", "far_meter"}, 3, 1023), std::move(probe),
       [&](const std::string&, int, const OASIS::PowerMeter::Acs37800Config& config)
       {
-        EXPECT_EQ(config.rms_sample_count, 491U);
+        EXPECT_EQ(config.rms_sample_count, 1023U);
+        EXPECT_EQ(config.expected_bank.value()[0], count ? 0x245015U : 0x23e01fU);
         ++count;
-        return std::make_unique<FakeDevice>(std::make_shared<FakeDeviceState>());
+        return std::make_unique<FakeDevice>(std::make_shared<FakeDeviceState>(), config);
       });
   EXPECT_EQ(count, 2U);
 }
@@ -552,29 +568,24 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
     Sample sample;
     sample.voltage = voltage;
     sample.current = 0.5;
+    sample.current_variance = 0.01;
     sample.power = -voltage * 0.079596282215;
     sample.status = Status::Ok;
     state->scripted_samples.push_back(sample);
   }
   auto options = Options({"filtered_meter"}, 3);
-  options.append_parameter_override("publish_irms_q16", true);
   const auto node = std::make_shared<Acs37800PowerMeterNode>(options, std::move(probe),
                                                              Factory({{"/dev/i2c-22", state}}));
   const auto observer = std::make_shared<rclcpp::Node>("filter_observer");
-  using V2 = oasis_msgs::msg::FeederIndication;
-  std::vector<V2> indications;
-  const auto measurement =
-      observer->create_subscription<V2>("/filtered_meter/irms_q16/v2", rclcpp::SensorDataQoS(),
-                                        [&](const V2& message) { indications.push_back(message); });
   std::vector<double> voltages;
-  std::vector<oasis_msgs::msg::PowerMeter> raw;
-  std::vector<oasis_msgs::msg::PowerMeter> means;
-  const auto direct = observer->create_subscription<oasis_msgs::msg::PowerMeter>(
-      "/filtered_meter/unfiltered", rclcpp::SensorDataQoS(),
-      [&](const oasis_msgs::msg::PowerMeter& message) { raw.push_back(message); });
-  const auto subscription = observer->create_subscription<oasis_msgs::msg::PowerMeter>(
-      "/filtered_meter", rclcpp::SensorDataQoS(),
-      [&](const oasis_msgs::msg::PowerMeter& message)
+  std::vector<oasis_msgs::msg::PowerMeterV3> raw;
+  std::vector<oasis_msgs::msg::PowerMeterV3> means;
+  const auto direct = observer->create_subscription<oasis_msgs::msg::PowerMeterV3>(
+      "/filtered_meter/v3/unfiltered", rclcpp::SensorDataQoS(),
+      [&](const oasis_msgs::msg::PowerMeterV3& message) { raw.push_back(message); });
+  const auto subscription = observer->create_subscription<oasis_msgs::msg::PowerMeterV3>(
+      "/filtered_meter/v3", rclcpp::SensorDataQoS(),
+      [&](const oasis_msgs::msg::PowerMeterV3& message)
       {
         voltages.push_back(message.voltage);
         means.push_back(message);
@@ -584,8 +595,7 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
   executor.add_node(observer);
   ready.set_value();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  while ((voltages.size() < 3 || raw.size() < 3 || indications.size() < 3) &&
-         std::chrono::steady_clock::now() < deadline)
+  while ((voltages.size() < 3 || raw.size() < 3) && std::chrono::steady_clock::now() < deadline)
     executor.spin_some();
   ASSERT_GE(voltages.size(), 3U);
   EXPECT_DOUBLE_EQ(voltages[0], 1.0);
@@ -593,15 +603,20 @@ TEST_F(PowerMeterNodeTest, PublishesFilteredValues)
   EXPECT_DOUBLE_EQ(voltages[2], 2.0);
   ASSERT_GE(raw.size(), 3U);
   EXPECT_EQ(raw[2].header.stamp, means[2].header.stamp);
-  ASSERT_GE(indications.size(), 3U);
-  EXPECT_DOUBLE_EQ(raw[2].current, 1.0);
-  EXPECT_DOUBLE_EQ(means[2].current, 1.0);
-  EXPECT_DOUBLE_EQ(indications[2].raw.current, 0.5);
-  EXPECT_DOUBLE_EQ(indications[2].filtered.current, 0.5);
-  EXPECT_EQ(indications[2].filtered.header.stamp, means[2].header.stamp);
-  EXPECT_EQ(indications[2].filtered.power, means[2].power);
-  EXPECT_EQ(indications[2].mux_channel, 2U);
-  EXPECT_EQ(indications[2].calibration_state, V2::UNKNOWN);
+  EXPECT_EQ(raw[2].contract, 3);
+  EXPECT_EQ(raw[2].bank[0], 0x23e01fU);
+  EXPECT_EQ(raw[2].bank, means[2].bank);
+  EXPECT_EQ(raw[2].sequence, means[2].sequence);
+  EXPECT_EQ(raw[2].epoch_ns, means[2].epoch_ns);
+  EXPECT_GT(raw[2].epoch_ns, 0);
+  EXPECT_TRUE(raw[2].words_present);
+  EXPECT_EQ(raw[2].filter_count, 1);
+  EXPECT_EQ(means[0].filter_count, 1);
+  EXPECT_EQ(means[2].filter_count, 3);
+  EXPECT_DOUBLE_EQ(raw[2].current, 0.5);
+  EXPECT_DOUBLE_EQ(means[2].current, 0.5);
+  EXPECT_DOUBLE_EQ(raw[2].current_variance, 0.01);
+  EXPECT_EQ(means[2].mux_channel, 2U);
   EXPECT_DOUBLE_EQ(raw[2].power, -0.238788846645);
   EXPECT_DOUBLE_EQ(means[2].power, -0.15919256443);
   (void)direct;

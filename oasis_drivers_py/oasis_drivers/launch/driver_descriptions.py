@@ -297,7 +297,7 @@ class DriverDescriptions:
             power_meter_ids.append(power_meter_id)
 
         remappings: list[tuple[str, str]] = [
-            (power_meter_id, f"{system_id}/power/{power_meter_id}")
+            (f"{power_meter_id}/v3", f"{system_id}/power/{power_meter_id}/v3")
             for power_meter_id in power_meter_ids
         ]
         composable_nodes.append(

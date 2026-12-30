@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from statistics import fmean
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.train.protection import ElectricalWindow
 
@@ -60,7 +61,9 @@ def describe(path: Path, ticket: Row) -> list[str]:
         or owner.get("diagnostic_loss")
         or owner.get("journal_error")
         or any(
-            r["seq"] != i or r["measurements"]["overflow"]
+            r["seq"] != i
+            or r["measurements"].get("irms") != IRMS
+            or r["measurements"]["overflow"]
             for i, r in enumerate(batches, batches[0]["seq"])
         )
     ):
@@ -83,6 +86,8 @@ def describe(path: Path, ticket: Row) -> list[str]:
             decision = event["decision_ns"]
             inputs = [v for v in raw if since < v["ns"] <= decision]
         for sample in batch["measurements"]["rows"]:
+            if sample["kind"] in ("raw", "filtered") and sample.get("irms") != IRMS:
+                raise ValueError("Incompatible IRMS journal row")
             if sample["kind"] == "raw":
                 if raw and sample["ns"] <= raw[-1]["ns"]:
                     raise ValueError("Invalid pair order")

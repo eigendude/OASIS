@@ -28,7 +28,12 @@ enable_testing()
 add_executable(station-test test.cpp)
 target_link_libraries(station-test PRIVATE station_native station_supervisor Threads::Threads)
 add_test(NAME station-native COMMAND station-test)
-add_library(station_electrical STATIC electrical.cpp)
+set(inventory "${CMAKE_CURRENT_SOURCE_DIR}/../../../../oasis_drivers_py/oasis_drivers/hardware/station_meter.py")
+add_custom_command(OUTPUT meter_inventory.inc COMMAND "${Python3_EXECUTABLE}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/meter_inventory.py" "${inventory}" meter_inventory.inc
+  DEPENDS meter_inventory.py "${inventory}" VERBATIM)
+add_library(station_electrical STATIC electrical.cpp meter_inventory.inc)
+target_include_directories(station_electrical PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(station_electrical PRIVATE -Wall -Wextra -Werror)
 add_executable(station-electrical-replay electrical_replay.cpp)
 target_link_libraries(station-electrical-replay PRIVATE station_electrical)

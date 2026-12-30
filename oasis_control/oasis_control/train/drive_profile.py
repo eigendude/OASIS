@@ -4,8 +4,10 @@
 
 from math import ceil
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.train.observations import FRAME_GAP
+from oasis_control.train.protection import MAX_INDICATED_A
 from oasis_drivers.hardware.station_camera import MODES
 
 
@@ -14,7 +16,7 @@ REST_S: float = 1 / 3
 HISTORY_CAPACITY: int = ceil(max(MODES) * (REST_S + FRAME_GAP)) + 4
 
 
-# Both 0.350 A values are retained screening settings for this installation.
+# Both limits are retained screening settings for this installation.
 # Neither is a component rating or a universal motor stall current. See
 # docs/station-operation.md for provenance and the limits of these checks.
 #
@@ -35,7 +37,8 @@ PROFILE: Row = {
     },
     "stops": {
         "bandgap": [186, 272],
-        "branch_a": 0.35,
+        "irms": IRMS,
+        "branch_a": MAX_INDICATED_A,
         "branch_v": 12.0,
         "idle_after_s": 0.4,
         "idle_rms_v": 0.7745966692414834,
@@ -70,7 +73,8 @@ PROFILE: Row = {
         "settle_s": 1,
         "spread_mm": 2,
         "stall_s": 0.5,
-        "sum_a": 0.35,
+        "irms": IRMS,
+        "sum_a": MAX_INDICATED_A,
         "sum_w": -0.15,
         "support_s": 0.9,
         "travel_mm": [7, 37],

@@ -253,6 +253,17 @@ class _ConductorState:
 
 
 class _PowerMeter:
+    contract = 3
+    epoch_ns = 1
+    words_present = True
+    sequence = 1
+    verified_scan = 0
+    filter_length = 3
+    filter_count = 1
+    filtered = True
+    voltage_current_word = 0
+    fault_word = 0
+    range_amperes = 30
     STATUS_OK: int = 0
     STATUS_STALE: int = 1
     STATUS_DISCONNECTED: int = 2
@@ -971,7 +982,7 @@ def _install_oasis_msgs_stub() -> None:
     _set_module_attr(oasis_msgs_msg_module, "PeripheralInput", _PeripheralInput)
     _set_module_attr(oasis_msgs_msg_module, "PeripheralScan", _PeripheralScan)
     _set_module_attr(oasis_msgs_msg_module, "PWMWriteCommand", _PWMWriteCommand)
-    _set_module_attr(oasis_msgs_msg_module, "PowerMeter", _PowerMeter)
+    _set_module_attr(oasis_msgs_msg_module, "PowerMeterV3", _PowerMeter)
     _set_module_attr(oasis_msgs_msg_module, "ServoWriteCommand", _Message)
     _set_module_attr(oasis_msgs_msg_module, "SerialDevice", _SerialDevice)
     _set_module_attr(oasis_msgs_msg_module, "SerialDeviceScan", _SerialDeviceScan)

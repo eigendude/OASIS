@@ -27,10 +27,10 @@ struct Channel
 constexpr Channel topics[e::Channels] = {
     {"conductor/analog_readings", "oasis_msgs/msg/AnalogReadings"},
     {"rail_scan", "std_msgs/msg/UInt32MultiArray"},
-    {"power_meter_0/unfiltered", "oasis_msgs/msg/PowerMeter"},
-    {"power_meter_1/unfiltered", "oasis_msgs/msg/PowerMeter"},
-    {"station/power/power_meter_0", "oasis_msgs/msg/PowerMeter"},
-    {"station/power/power_meter_1", "oasis_msgs/msg/PowerMeter"},
+    {"power_meter_0/v3/unfiltered", "oasis_msgs/msg/PowerMeterV3"},
+    {"power_meter_1/v3/unfiltered", "oasis_msgs/msg/PowerMeterV3"},
+    {"station/power/power_meter_0/v3", "oasis_msgs/msg/PowerMeterV3"},
+    {"station/power/power_meter_1/v3", "oasis_msgs/msg/PowerMeterV3"},
     {"station/conductor_state", "oasis_msgs/msg/ConductorState"},
     {"rail_uncertainty", "oasis_msgs/msg/RailUncertainty"}};
 struct Record

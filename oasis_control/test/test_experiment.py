@@ -22,6 +22,7 @@ import pytest
 
 from oasis_control.input.station_input import StationInput
 from oasis_control.lego_models.station_manager import StationManager
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.nodes.conductor_manager_telemetrix_node import ConductorManagerNode
 from oasis_control.nodes.station_experiment import Experiment
@@ -35,7 +36,8 @@ from oasis_control.train.programmed import programmed
 
 EQUIPMENT: Row = {"equipment": "fixture"}
 STOPS: Row = {
-    "branch_a": 0.18,
+    "irms": IRMS,
+    "branch_a": 0.175,
     "branch_v": 10.0,
     "rail_v": 3.7,
     "idle_rms_v": 0.5,
@@ -118,6 +120,7 @@ def batch(ns: int, p: int = 0) -> list[Row]:
                 "kind": key,
                 "ns": ns,
                 "quality": "ok",
+                "irms": IRMS,
                 "values": [0.2, 0.2, 0.12, 0.05, -0.08, 0],
             }
         )
@@ -585,3 +588,13 @@ def test_renewal_received_after_worker_deadline() -> None:
     with pytest.raises(ValueError, match="Stale client renewal"):
         seq.renew(1.24, 1.25)
     assert seq.issued == 1.0
+
+
+def test_preview_requires_tagged_limits() -> None:
+    old: Row = dict(STOPS)
+    del old["irms"]
+    for stops in (old, dict(STOPS, irms="other"), dict(STOPS, branch_a=0.35)):
+        with pytest.raises(ValueError):
+            preview(dict(REQUEST, stops=stops), EQUIPMENT)
+    with pytest.raises(ValueError):
+        preview(dict(REQUEST, policy={"sum_a": 0.35}), EQUIPMENT)

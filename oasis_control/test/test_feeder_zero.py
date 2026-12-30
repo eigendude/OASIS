@@ -1,17 +1,17 @@
 # Copyright (C) 2026 Garrett Brown
 # SPDX-License-Identifier: Apache-2.0
 """Paired open evidence, loss of access lock and counterfactual bounds."""
+
 from dataclasses import replace
 from math import sqrt
 
 import pytest
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.train.feeder_epoch import Board
 from oasis_control.train.feeder_epoch import Contract
 from oasis_control.train.feeder_epoch import Observation
-from oasis_control.train.feeder_epoch import Scale
 from oasis_control.train.feeder_epoch import State
-from oasis_control.train.feeder_shadow import translated
 from oasis_control.train.feeder_zero import ZeroEvidence
 from oasis_control.train.feeder_zero import rms_range
 from oasis_control.train.reachability import Interval
@@ -21,7 +21,7 @@ S: tuple[int, ...] = (0x23E01F, 33423360, 573440, 532480, 33538559)
 F: tuple[int, ...] = (0x245015, 0, 573440, 532480, 33538559)
 TRIAL: Board = Board("label-1", 1, S, (0x23E021, *S[1:]), "boot", "s1", True, 1)
 FAR: Board = Board("label-6", 6, F, F, "boot", "s6", True, 0)
-PAIR: Contract = Contract((TRIAL, FAR), "cal", Scale.SHADOW, 10)
+PAIR: Contract = Contract((TRIAL, FAR), "cal", IRMS, 10)
 LIMIT: int = 120_000_000
 ZERO: ZeroEvidence = ZeroEvidence(
     "witness",
@@ -37,7 +37,7 @@ NOW: int = LIMIT + 6
 
 
 def sample(board: Board) -> Observation:
-    return Observation(board, "cal", Scale.SHADOW, 0, NOW - 2, NOW - 1, True, False)
+    return Observation(board, "cal", IRMS, 0, NOW - 2, NOW - 1, True, False)
 
 
 def test_bind_open() -> None:
@@ -91,7 +91,9 @@ def test_bind_open() -> None:
 def test_translation() -> None:
     for rms in (0.0, 0.01, 0.175, 0.35):
         for d in (-0.05, 0.0, 0.07):
-            assert rms_range(rms, Interval(d, d)) == translated(rms, d)
+            assert rms_range(rms, Interval(d, d)) == Interval(
+                abs(rms - abs(d)), rms + abs(d)
+            )
     assert rms_range(0.125, Interval(-0.2, -0.1)) == Interval(0, 0.325)
     assert rms_range(0.125, Interval(-0.25, 0.25), mean_a=Interval(0, 0)) == Interval(
         0.125, sqrt(5) / 8

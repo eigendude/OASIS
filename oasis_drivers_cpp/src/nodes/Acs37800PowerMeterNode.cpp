@@ -8,7 +8,9 @@
 
 #include "Acs37800PowerMeterNode.hpp"
 
+#ifdef __linux__
 #include "power_meter/LinuxI2cDeviceProbe.hpp"
+#endif
 #include "power_meter/RaspberryPiI2cConfig.hpp"
 #include "power_meter/ScanSchedule.hpp"
 
@@ -68,30 +70,34 @@ std::string HexAddress(int address)
   return stream.str();
 }
 
+#ifdef __linux__
 std::unique_ptr<OASIS::PowerMeter::IAcs37800Device> MakeDevice(
     const std::string& path, int address, const OASIS::PowerMeter::Acs37800Config& config)
 {
   return std::make_unique<OASIS::PowerMeter::Acs37800Device>(path, address, config);
 }
 
+#endif
+
 std::uint8_t ToMessageStatus(OASIS::PowerMeter::Status status)
 {
   switch (status)
   {
     case OASIS::PowerMeter::Status::Ok:
-      return oasis_msgs::msg::PowerMeter::STATUS_OK;
+      return oasis_msgs::msg::PowerMeterV3::STATUS_OK;
     case OASIS::PowerMeter::Status::Stale:
-      return oasis_msgs::msg::PowerMeter::STATUS_STALE;
+      return oasis_msgs::msg::PowerMeterV3::STATUS_STALE;
     case OASIS::PowerMeter::Status::Disconnected:
-      return oasis_msgs::msg::PowerMeter::STATUS_DISCONNECTED;
+      return oasis_msgs::msg::PowerMeterV3::STATUS_DISCONNECTED;
     case OASIS::PowerMeter::Status::Error:
-      return oasis_msgs::msg::PowerMeter::STATUS_ERROR;
+      return oasis_msgs::msg::PowerMeterV3::STATUS_ERROR;
   }
 
   throw std::invalid_argument("Unknown power-meter status");
 }
 } // namespace
 
+#ifdef __linux__
 Acs37800PowerMeterNode::Acs37800PowerMeterNode(const rclcpp::NodeOptions& options)
   : Acs37800PowerMeterNode(
         options, std::make_unique<OASIS::PowerMeter::LinuxI2cDeviceProbe>(), MakeDevice)
@@ -104,6 +110,7 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
 {
 }
 
+#endif
 Acs37800PowerMeterNode::Acs37800PowerMeterNode(
     const rclcpp::NodeOptions& options,
     std::unique_ptr<OASIS::PowerMeter::II2cDeviceProbe> probe,
@@ -121,14 +128,11 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
   if (const char* path = std::getenv("OASIS_METER_SIGNED_SOCKET"))
   {
     m_signed.Configure(path);
-    m_deviceConfig.verify_only = true;
-  }
-  if (declare_parameter("publish_irms_q16", false))
-  {
-    m_deviceConfig.verify_only = true;
-    m_indications = std::make_unique<OASIS::PowerMeter::ScanPublisher>();
   }
   DiscoverPowerMeters();
+  m_epoch = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count();
 
   const auto measurement_period = std::chrono::duration<double>(1.0 / m_publishRateHz);
   const auto measurement_period_ns =
@@ -138,7 +142,7 @@ Acs37800PowerMeterNode::Acs37800PowerMeterNode(
 
   CreatePublishers();
   // Sharing the container executor can delay even the start of the scan.
-  // Ordered protection and optional diagnostics use independent writers.
+  // Deliver both reports on a single ordered writer.
   m_acquisition = std::jthread(
       [this, measurement_period_ns](std::stop_token stop)
       {
@@ -201,7 +205,7 @@ void Acs37800PowerMeterNode::ReadConfig()
   if (count < 4 || count > 1023)
     throw std::invalid_argument("rms_sample_count must be in [4, 1023]");
   m_deviceConfig.rms_sample_count = static_cast<unsigned>(count);
-  if (expected_crs_sns < 0)
+  if (expected_crs_sns < 0 || expected_crs_sns > 7)
     throw std::invalid_argument("expected_crs_sns must be in [0, 7]");
   if (disconnect_after_failures <= 0)
     throw std::invalid_argument("disconnect_after_failures must be positive");
@@ -261,6 +265,14 @@ void Acs37800PowerMeterNode::DiscoverPowerMeters()
 
   ValidatePowerMeterIds(adapters.size());
 
+  // One installation row per ID, in increasing mux order. The physical
+  // range cannot be inferred from crs_sns. Require it independently.
+  const auto inventory = declare_parameter<std::vector<std::int64_t>>("expected_inventory",
+                                                                      std::vector<std::int64_t>{});
+  constexpr auto fields = 7U;
+  if (inventory.size() != fields * adapters.size())
+    throw std::invalid_argument("Require mux, IPR and five installation words per meter");
+
   m_powerMeters.reserve(adapters.size());
   for (std::size_t index = 0; index < adapters.size(); ++index)
   {
@@ -268,9 +280,28 @@ void Acs37800PowerMeterNode::DiscoverPowerMeters()
     std::unique_ptr<OASIS::PowerMeter::IAcs37800Device> device;
     try
     {
-      device = m_deviceFactory(adapters[index].device_path, m_powerMeterAddress, m_deviceConfig);
+      const auto* row = inventory.data() + fields * index;
+      if (row[0] != adapters[index].channel || row[1] != m_deviceConfig.current_sense_range_amps)
+        throw std::invalid_argument("observed mux " + std::to_string(adapters[index].channel) +
+                                    ", configured IPR " +
+                                    std::to_string(m_deviceConfig.current_sense_range_amps) +
+                                    " A, inventory expected mux " + std::to_string(row[0]) +
+                                    " and " + std::to_string(row[1]) + " A");
+      auto config = m_deviceConfig;
+      auto& words = config.expected_bank.emplace();
+      for (unsigned i = 0; i < words.size(); ++i)
+      {
+        if (row[i + 2] < 0 || row[i + 2] > UINT32_MAX)
+          throw std::invalid_argument("invalid installation word " + std::to_string(i));
+        words[i] = row[i + 2];
+      }
+      device = m_deviceFactory(adapters[index].device_path, m_powerMeterAddress, config);
       if (!device)
         throw std::runtime_error("device factory returned null");
+      const auto& verified = device->GetInfo();
+      if (!verified.valid || verified.bank != words)
+        throw std::runtime_error("missing or inconsistent locked installation readback on mux " +
+                                 std::to_string(row[0]));
     }
     catch (const std::exception& error)
     {
@@ -278,26 +309,25 @@ void Acs37800PowerMeterNode::DiscoverPowerMeters()
     }
 
     const auto& info = device->GetInfo();
-    RCLCPP_INFO(
-        get_logger(),
-        "Power meter '%s': parent bus %d, mux channel %d, adapter %s, "
-        "address %s, current range %.0f A, crs_sns %u, bypass_n_en=%d, n=%u, "
-        "RMS window=%.6g ms, divider=%.9g ohm, sense=%.9g ohm, "
-        "voltage multiplier=%.9g, filter length=%u, current config=0x%08x, RMS before=0x%08x, RMS "
-        "readback=0x%08x, rate=%.6g Hz, PACTIVE scale=1.42",
-        id.c_str(), mux.parent_bus, adapters[index].channel, adapters[index].device_path.c_str(),
-        HexAddress(m_powerMeterAddress).c_str(), m_deviceConfig.current_sense_range_amps,
-        info.crs_sns, info.bypass_n_en, info.rms_sample_count, info.rms_window_milliseconds,
-        m_deviceConfig.voltage_divider_resistance_ohms,
-        m_deviceConfig.voltage_sense_resistance_ohms, info.voltage_multiplier, m_filterLength,
-        info.current_config_register, info.rms_before, info.rms_readback, m_publishRateHz);
+    RCLCPP_INFO(get_logger(),
+                "Power meter '%s': parent bus %d, mux channel %d, adapter %s, "
+                "address %s, current range %.0f A, crs_sns %u, bypass_n_en=%d, n=%u, "
+                "RMS window=%.6g ms, divider=%.9g ohm, sense=%.9g ohm, "
+                "voltage multiplier=%.9g, filter length=%u, current config=0x%08x, locked RMS "
+                "readback=0x%08x, rate=%.6g Hz, PACTIVE scale=1.42",
+                id.c_str(), mux.parent_bus, adapters[index].channel,
+                adapters[index].device_path.c_str(), HexAddress(m_powerMeterAddress).c_str(),
+                m_deviceConfig.current_sense_range_amps, info.crs_sns, info.bypass_n_en,
+                info.rms_sample_count, info.rms_window_milliseconds,
+                m_deviceConfig.voltage_divider_resistance_ohms,
+                m_deviceConfig.voltage_sense_resistance_ohms, info.voltage_multiplier,
+                m_filterLength, info.bank[0], info.bank[4], m_publishRateHz);
     m_powerMeters.push_back({id,
                              mux.parent_bus,
                              adapters[index].channel,
                              m_powerMeterAddress,
                              adapters[index],
                              std::move(device),
-                             nullptr,
                              nullptr,
                              nullptr,
                              0,
@@ -334,24 +364,18 @@ void Acs37800PowerMeterNode::CreatePublishers()
 {
   for (PowerMeterInstance& meter : m_powerMeters)
   {
-    if (m_indications)
-      meter.indication =
-          create_publisher<Indication>(meter.id + "/irms_q16/v2", rclcpp::SensorDataQoS());
     meter.publisher =
-        create_publisher<oasis_msgs::msg::PowerMeter>(meter.id, rclcpp::SensorDataQoS());
-    meter.unfiltered = create_publisher<oasis_msgs::msg::PowerMeter>(meter.id + "/unfiltered",
-                                                                     rclcpp::SensorDataQoS());
+        create_publisher<oasis_msgs::msg::PowerMeterV3>(meter.id + "/v3", rclcpp::SensorDataQoS());
+    meter.unfiltered = create_publisher<oasis_msgs::msg::PowerMeterV3>(meter.id + "/v3/unfiltered",
+                                                                       rclcpp::SensorDataQoS());
   }
 }
 
 std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
 {
-  using Message = oasis_msgs::msg::PowerMeter;
+  using Message = oasis_msgs::msg::PowerMeterV3;
   std::vector<std::pair<Message, Message>> scan;
   scan.reserve(m_powerMeters.size());
-  std::vector<Indication> indications;
-  if (m_indications)
-    indications.reserve(m_powerMeters.size());
   ++m_sequence;
   // Read both feeders before any DDS call. Preserve the actual scan start
   // even when publication of the previous scan is still in progress.
@@ -426,7 +450,7 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
       sample.voltage_variance = 0.0;
       sample.current_variance = 0.0;
       sample.power_variance = 0.0;
-      sample.overcurrent = false;
+      sample.overcurrent = raw_sample.overcurrent;
       sample.status =
           disconnected ? OASIS::PowerMeter::Status::Disconnected : OASIS::PowerMeter::Status::Error;
       RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
@@ -434,13 +458,22 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
                             meter.consecutive_failures, error.what());
     }
 
-    // The filter and apparent-power diagnostic use v2. Never put v2
-    // amperes onto the existing DDS topics or signed observer v1.
-    const auto indicated = sample;
-    const auto direct = raw_sample;
-    sample = OASIS::PowerMeter::LegacyProtection(indicated);
-    raw_sample = OASIS::PowerMeter::LegacyProtection(direct);
-    oasis_msgs::msg::PowerMeter message;
+    oasis_msgs::msg::PowerMeterV3 message;
+    const auto& info = meter.device->GetInfo();
+    message.contract = Message::IRMS_Q16;
+    message.epoch_ns = info.valid ? m_epoch : 0;
+    message.sequence = m_sequence;
+    message.verified_scan = info.verified_scan;
+    message.mux_channel = meter.mux_channel;
+    message.range_amperes = m_deviceConfig.current_sense_range_amps;
+    message.filter_length = m_filterLength;
+    message.filter_count = meter.filter.Count();
+    message.filtered = true;
+    message.words_present = words_present;
+    message.voltage_current_word = raw_sample.raw_voltage_current_register;
+    message.active_power_word = raw_sample.raw_power_register;
+    message.fault_word = raw_sample.raw_fault_register;
+    message.bank = info.bank;
     message.header.stamp = timestamp;
     message.header.frame_id = meter.id;
     message.voltage = sample.voltage;
@@ -457,48 +490,17 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
       meter.diagnostic_filtered = sample;
     }
     auto& raw = scan.emplace_back(message, message).second;
+    raw.filtered = false;
     if (sample.status == OASIS::PowerMeter::Status::Ok)
     {
+      raw.filter_count = 1;
+      raw.voltage_variance = raw_sample.voltage_variance;
+      raw.power_variance = raw_sample.power_variance;
       raw.voltage = raw_sample.voltage;
       raw.current = raw_sample.current;
       raw.power = raw_sample.power;
       raw.overcurrent = raw_sample.overcurrent;
       raw.current_variance = raw_sample.current_variance;
-    }
-    if (m_indications)
-    {
-      const auto& info = meter.device->GetInfo();
-      auto& out = indications.emplace_back();
-      out.sequence = m_sequence;
-      out.mux_channel = meter.mux_channel;
-      out.range_amperes = m_deviceConfig.current_sense_range_amps;
-      out.filter_length = m_filterLength;
-      out.raw = raw;
-      out.filtered = message;
-      out.filtered.current = indicated.current;
-      out.filtered.current_variance = indicated.current_variance;
-      if (indicated.status == OASIS::PowerMeter::Status::Ok)
-      {
-        out.raw.current = direct.current;
-        out.raw.current_variance = direct.current_variance;
-      }
-      // A high IRMS bit invalidates current, even alongside a live fault.
-      // Keep the original fault indication in this diagnostic record.
-      if (words_present)
-        out.raw.overcurrent = out.filtered.overcurrent = direct.overcurrent;
-      out.words_present = words_present;
-      out.voltage_current_word = direct.raw_voltage_current_register;
-      out.active_power_word = direct.raw_power_register;
-      out.fault_word = direct.raw_fault_register;
-      out.startup_trim = info.current_config_register;
-      out.startup_window = info.rms_readback;
-      if (info.stored_trim)
-      {
-        out.stored_trim = *info.stored_trim;
-        out.calibration_state = out.stored_trim == out.startup_trim
-                                    ? Indication::FACTORY_AT_START
-                                    : Indication::DIFFERENT_AT_START;
-      }
     }
   }
 
@@ -522,15 +524,6 @@ std::int64_t Acs37800PowerMeterNode::PublishMeasurements()
           }
         }
       });
-  // The optional best-effort reader cannot stall the ordered writer.
-  // Sequence gaps remain visible even if its queue is saturated.
-  if (m_indications && !m_indications->TrySubmit(
-                           [this, reports = std::move(indications)]()
-                           {
-                             for (std::size_t i = 0; i < reports.size(); ++i)
-                               m_powerMeters[i].indication->publish(reports[i]);
-                           }))
-    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Q16 diagnostic delivery gap");
   return timestamp.nanoseconds();
 }
 
@@ -559,4 +552,6 @@ void Acs37800PowerMeterNode::ObserveSigned(std::int64_t stamp,
   }
 }
 
+#ifdef __linux__
 RCLCPP_COMPONENTS_REGISTER_NODE(OASIS::ROS::Acs37800PowerMeterNode)
+#endif

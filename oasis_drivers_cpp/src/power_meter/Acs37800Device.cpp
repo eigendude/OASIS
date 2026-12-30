@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -135,27 +136,6 @@ double OASIS::PowerMeter::DecodeRmsCurrent(std::uint32_t raw, const Acs37800Conf
   return field / Q16_SCALE * config.current_sense_range_amps * RMS_PHYSICAL_SCALE;
 }
 
-double OASIS::PowerMeter::DecodeLegacyRmsCurrent(std::uint32_t raw, const Acs37800Config& config)
-{
-  ValidateAcs37800Config(config);
-  const std::int32_t field = SignExtend((raw >> 16U) & 0xFFFFU, 16);
-  return static_cast<double>(field) / Q15_SCALE * config.current_sense_range_amps *
-         RMS_PHYSICAL_SCALE;
-}
-
-OASIS::PowerMeter::Sample OASIS::PowerMeter::LegacyProtection(const Sample& indication)
-{
-  if (indication.legacy_irms)
-    throw std::invalid_argument("duplicate legacy IRMS conversion");
-  Sample output = indication;
-  output.legacy_irms = true;
-  // Both encodings are identical apart from a power of two for accepted
-  // samples. Preserve independent PACTIVE, validity and the live fault.
-  output.current *= Q16_SCALE / Q15_SCALE;
-  output.current_variance *= (Q16_SCALE / Q15_SCALE) * (Q16_SCALE / Q15_SCALE);
-  return output;
-}
-
 double OASIS::PowerMeter::DecodeActivePower(std::uint32_t raw, const Acs37800Config& config)
 {
   ValidateAcs37800Config(config);
@@ -189,70 +169,112 @@ Acs37800Device::Acs37800Device(std::unique_ptr<II2cRegisterDevice> transport,
     throw std::invalid_argument("ACS37800 startup sleep function must not be empty");
   ValidateAcs37800Config(m_config);
 
-  m_info.current_config_register =
-      m_transport->ReadRegister(ACS37800_SHADOW_CURRENT_CONFIG_REGISTER);
-  m_info.crs_sns = (m_info.current_config_register >> CRS_SNS_SHIFT) & CRS_SNS_MASK;
-  m_info.voltage_multiplier = VoltageMultiplier(m_config);
-  if (m_info.crs_sns != m_config.expected_crs_sns)
-  {
-    throw std::runtime_error("ACS37800 crs_sns is " + std::to_string(m_info.crs_sns) +
-                             ", expected " + std::to_string(m_config.expected_crs_sns));
-  }
+  if (!config.expected_bank)
+    throw std::invalid_argument("Missing locked ACS37800 expected bank 0x0B..0x0F");
+  // DS Rev. 4 p. 31. A manifest contains data bits only. Even a
+  // matching readback must never enroll a corrected or invalid word.
+  for (const auto word : *config.expected_bank)
+    if (word >> 26)
+      throw std::invalid_argument("Expected 26-bit ACS37800 data without ECC or reserved bits");
+  m_info.bank = *config.expected_bank;
+  m_info.crs_sns = (m_info.bank[0] >> CRS_SNS_SHIFT) & CRS_SNS_MASK;
+  m_info.voltage_multiplier = VoltageMultiplier(config);
+  m_info.bypass_n_en = (m_info.bank[4] & BYPASS_N_EN_MASK) != 0;
+  m_info.rms_sample_count = (m_info.bank[4] >> RMS_N_SHIFT) & RMS_N_MASK;
+  if (m_info.crs_sns != config.expected_crs_sns)
+    throw std::invalid_argument("Installation crs_sns " + std::to_string(m_info.crs_sns) +
+                                ", expected " + std::to_string(config.expected_crs_sns));
+  if (!m_info.bypass_n_en || m_info.rms_sample_count != config.rms_sample_count)
+    throw std::invalid_argument(
+        "Locked installation window (fixed=" + std::to_string(m_info.bypass_n_en) +
+        ", n=" + std::to_string(m_info.rms_sample_count) +
+        ") cannot supply fixed n=" + std::to_string(config.rms_sample_count));
+  m_info.rms_window_milliseconds = m_info.rms_sample_count * 1000.0 / METROLOGY_SAMPLE_RATE_HZ;
 
-  std::uint32_t rms_config = m_transport->ReadRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER);
-  m_info.rms_before = rms_config;
-  rms_config &= ~(RMS_N_MASK << RMS_N_SHIFT);
-  rms_config |= (m_config.rms_sample_count << RMS_N_SHIFT) | BYPASS_N_EN_MASK;
-  if (config.verify_only)
-  {
-    m_info.stored_trim = m_transport->ReadRegister(0x0B);
-    if (rms_config != m_info.rms_before)
-      throw std::runtime_error("Read-only ACS37800 window mismatch");
-  }
-  else
-    m_transport->WriteRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER, rms_config);
-  std::uint32_t readback = m_transport->ReadRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER);
-  // A matching factory setting can hide a write-protected shadow register.
-  // Retry only an ignored change. SparkFun Example3 documents that the
-  // customer mode bit stays set until a power cycle, even after clearing
-  // the access code. Never write an EEPROM address.
-  if (!config.verify_only && readback == m_info.rms_before && readback != rms_config)
-  {
-    constexpr std::uint8_t accessCode = 0x2F;
-    constexpr std::uint8_t customerMode = 0x30;
-    if ((m_transport->ReadRegister(customerMode) & 1U) == 0U)
-    {
-      try
-      {
-        m_transport->WriteRegister(accessCode, 0x4F70656EU);
-        if ((m_transport->ReadRegister(customerMode) & 1U) == 0U)
-          throw std::runtime_error("ACS37800 customer access unavailable");
-        m_transport->WriteRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER, rms_config);
-      }
-      catch (...)
-      {
-        m_transport->WriteRegister(accessCode, 0U);
-        throw;
-      }
-      m_transport->WriteRegister(accessCode, 0U);
-      readback = m_transport->ReadRegister(ACS37800_SHADOW_RMS_CONFIG_REGISTER);
-    }
-  }
-  m_info.rms_readback = readback;
-  m_info.bypass_n_en = (readback & BYPASS_N_EN_MASK) != 0U;
-  m_info.rms_sample_count = (readback >> RMS_N_SHIFT) & RMS_N_MASK;
-  m_info.rms_window_milliseconds =
-      static_cast<double>(m_info.rms_sample_count) / METROLOGY_SAMPLE_RATE_HZ * 1000.0;
-  if (readback != rms_config)
-    throw std::runtime_error("ACS37800 fixed RMS configuration readback mismatch");
+  Check(0x30);
+  for (unsigned base : {0x0B, 0x1B})
+    for (unsigned i = 0; i < m_info.bank.size(); ++i)
+      Check(base + i);
+  Check(0x30);
 
   // ACS37800-DS Rev. 4 requires 2*n samples before the first fixed-n result is
   // usable. Wait locally so the node cannot publish startup pipeline contents
   sleep(2.0 * static_cast<double>(m_info.rms_sample_count) / METROLOGY_SAMPLE_RATE_HZ);
+  m_info.valid = true;
+}
+
+std::uint32_t Acs37800Device::Read(std::uint8_t address)
+{
+  try
+  {
+    return m_transport->ReadRegister(address);
+  }
+  catch (const std::exception& error)
+  {
+    // A lost transaction can hide power loss, even with identical trim
+    m_info.valid = false;
+    std::ostringstream message;
+    message << "ACS37800 read 0x" << std::hex << unsigned(address)
+            << " failed, epoch invalid: " << error.what();
+    throw std::runtime_error(message.str());
+  }
+}
+
+void Acs37800Device::Check(std::uint8_t address)
+{
+  const auto expected = address == 0x30 ? 0U : m_info.bank[(address & 15U) - 11U];
+  std::uint32_t value;
+  try
+  {
+    value = Read(address);
+  }
+  catch (const std::exception& error)
+  {
+    std::ostringstream message;
+    message << error.what() << ", expected " << (address == 0x30 ? "locked bit 0 = " : "") << "0x"
+            << std::hex << expected;
+    throw std::runtime_error(message.str());
+  }
+  const auto ecc = address < 0x10 ? (value >> 26) & 3U : 0U;
+  if (ecc || (address == 0x30 ? value & 1U : value) != expected)
+  {
+    m_info.valid = false;
+    std::ostringstream message;
+    message << "ACS37800 register 0x" << std::hex << unsigned(address) << " observed 0x" << value
+            << ", expected "
+            << (address == 0x30 ? "customer access bit 0 clear, mask 0x1, value " : "") << "0x"
+            << expected;
+    if (ecc)
+      message << ", EEPROM ECC " << ecc << ", expected 0";
+    message << ". Verify locked installation hardware before restart";
+    throw std::runtime_error(message.str());
+  }
+}
+
+void Acs37800Device::VerifyNext()
+{
+  if (!m_info.valid)
+    throw std::runtime_error("ACS37800 epoch revoked, locked inspection required");
+  // One read per scan. The lock check closes one sweep and opens the
+  // next. A transparent power cycle between reads cannot be excluded.
+  constexpr std::array<std::uint8_t, 11> order{0x30, 0x1B, 0x1F, 0x1C, 0x1D, 0x1E,
+                                               0x0B, 0x0F, 0x0C, 0x0D, 0x0E};
+  const auto index = m_scan++ % order.size();
+  Check(order[index]);
+  if (!index && m_scan > 1)
+    m_info.verified_scan = m_scan;
+}
+
+std::optional<std::uint32_t> Acs37800Device::ReadInstantaneous()
+{
+  if (!m_info.valid)
+    return std::nullopt;
+  return Read(ACS37800_INSTANTANEOUS_VOLTAGE_CURRENT_REGISTER);
 }
 
 OASIS::PowerMeter::Sample Acs37800Device::ReadSample()
 {
+  VerifyNext();
   // No result-ready flag, window counter, or multi-register snapshot is
   // documented. Bracketing pactive with RMS reads reduces the chance of
   // combining visibly different windows, but equal quantized RMS values do
@@ -263,9 +285,9 @@ OASIS::PowerMeter::Sample Acs37800Device::ReadSample()
   for (unsigned attempt = 0; attempt < MAX_COHERENCE_ATTEMPTS; ++attempt)
   {
     ++m_diagnostics.coherent_read_attempts;
-    const std::uint32_t before = m_transport->ReadRegister(ACS37800_RMS_VOLTAGE_CURRENT_REGISTER);
-    power = m_transport->ReadRegister(ACS37800_ACTIVE_POWER_REGISTER);
-    const std::uint32_t after = m_transport->ReadRegister(ACS37800_RMS_VOLTAGE_CURRENT_REGISTER);
+    const std::uint32_t before = Read(ACS37800_RMS_VOLTAGE_CURRENT_REGISTER);
+    power = Read(ACS37800_ACTIVE_POWER_REGISTER);
+    const std::uint32_t after = Read(ACS37800_RMS_VOLTAGE_CURRENT_REGISTER);
     if (before == after)
     {
       voltage_current = after;
@@ -281,7 +303,7 @@ OASIS::PowerMeter::Sample Acs37800Device::ReadSample()
     ++m_diagnostics.coherence_retry_exhaustions;
     throw std::runtime_error("ACS37800 coherence retries exhausted");
   }
-  const std::uint32_t fault = m_transport->ReadRegister(ACS37800_FAULT_STATUS_REGISTER);
+  const std::uint32_t fault = Read(ACS37800_FAULT_STATUS_REGISTER);
 
   Sample sample;
   sample.raw_voltage_current_register = voltage_current;

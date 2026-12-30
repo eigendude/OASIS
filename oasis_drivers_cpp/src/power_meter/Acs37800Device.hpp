@@ -11,6 +11,7 @@
 #include "I2cRegisterDevice.hpp"
 #include "PowerMeterCore.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -48,8 +49,8 @@ struct Acs37800Config
   //! Fixed RMS sample count in [4, 1023] at the 32 kHz metrology rate
   unsigned rms_sample_count{1023};
 
-  //! Verify existing window without enabling customer mode or writing
-  bool verify_only{false};
+  //! Installation readback for EEPROM 0x0B..0x0F and active 0x1B..0x1F
+  std::optional<std::array<std::uint32_t, 5>> expected_bank;
 };
 
 /** \brief Cumulative sampling diagnostics for one device instance */
@@ -71,20 +72,18 @@ struct Acs37800Diagnostics
 /** \brief Read-only device configuration observed during startup */
 struct Acs37800DeviceInfo
 {
-  //! EEPROM trim 0x0B, present only in verify-only mode
-  std::optional<std::uint32_t> stored_trim{};
-  //! Raw register 0x1B shadow configuration value
-  std::uint32_t current_config_register;
+  //! Startup EEPROM and matching active readbacks, 0x0B..0x0F
+  std::array<std::uint32_t, 5> bank{};
+  //! False until locked inspection succeeds, permanently false on fault
+  bool valid{};
+  //! Last complete periodic inspection, in scans (zero at startup)
+  std::uint64_t verified_scan{};
 
   //! crs_sns value decoded from register 0x1B bits 21:19
   unsigned crs_sns;
 
   //! Line-to-input voltage multiplier derived from RISO and RSENSE
   double voltage_multiplier;
-
-  //! Volatile 0x1F before and after programming the fixed sample count
-  std::uint32_t rms_before{};
-  std::uint32_t rms_readback{};
 
   //! Read-back state of bypass_n_en from register 0x1F bit 24
   bool bypass_n_en;
@@ -103,7 +102,7 @@ public:
   virtual ~IAcs37800Device() = default;
   //! One register burst on the scan thread. Absent for unsupported devices
   virtual std::optional<std::uint32_t> ReadInstantaneous() { return std::nullopt; }
-  //! Unfiltered indication with Q16 IRMS. Never a v1 safety-channel value
+  //! Unfiltered indication with Q16 IRMS. Independent signed power
   virtual Sample ReadSample() = 0;
   virtual const Acs37800DeviceInfo& GetInfo() const = 0;
   virtual const Acs37800Diagnostics& GetDiagnostics() const = 0;
@@ -125,14 +124,15 @@ public:
                  SleepFunction sleep);
 
   Sample ReadSample() override;
-  std::optional<std::uint32_t> ReadInstantaneous() override
-  {
-    return m_transport->ReadRegister(ACS37800_INSTANTANEOUS_VOLTAGE_CURRENT_REGISTER);
-  }
+  std::optional<std::uint32_t> ReadInstantaneous() override;
   const Acs37800DeviceInfo& GetInfo() const override { return m_info; }
   const Acs37800Diagnostics& GetDiagnostics() const override { return m_diagnostics; }
 
 private:
+  std::uint32_t Read(std::uint8_t address);
+  void Check(std::uint8_t address);
+  void VerifyNext();
+  std::uint64_t m_scan{};
   std::unique_ptr<II2cRegisterDevice> m_transport;
   Acs37800Config m_config;
   Acs37800DeviceInfo m_info{};
@@ -145,7 +145,7 @@ std::int32_t SignExtend(std::uint32_t value, unsigned width);
 /** \brief Validate physical ACS37800 scaling configuration */
 void ValidateAcs37800Config(const Acs37800Config& config);
 
-//! One 0x2A burst. SI values include factory trim but no field correction
+//! One 0x2A burst. SI values include installed trim but no field correction
 struct Instantaneous
 {
   //! Unmodified register, ICODES in high half and VCODES in low half
@@ -162,13 +162,6 @@ Instantaneous DecodeInstantaneous(std::uint32_t raw, const Acs37800Config& confi
 
 /** \brief Decode unsigned Q0.16 vrms to RMS line volts */
 double DecodeRmsVoltage(std::uint32_t raw, const Acs37800Config& config);
-
-/** \brief Decode the historical signed Q15 interpretation, including rejected codes */
-double DecodeLegacyRmsCurrent(std::uint32_t raw, const Acs37800Config& config);
-
-//! One-way compatibility boundary for historical protection and recordings.
-//! Apply only to the device indication or its arithmetic mean.
-Sample LegacyProtection(const Sample& indication);
 
 //! Preserve all three words when the ambiguous upper half invalidates a scan
 struct AmbiguousIrms : public std::runtime_error

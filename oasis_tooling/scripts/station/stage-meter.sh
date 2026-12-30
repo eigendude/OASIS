@@ -8,6 +8,11 @@ release=$(realpath -e "$1")
 build=$(realpath -e "$2")
 cd "$release"
 test -x train
+# A meter-only overlay cannot upgrade message types in the runtime.
+test -r install/share/oasis_msgs/msg/PowerMeterV3.msg || {
+  echo "Stage a complete PowerMeterV3 release before adding the component" >&2
+  exit 1
+}
 sha256sum --quiet -c SHA256SUMS
 index=install/share/ament_index/resource_index/rclcpp_components
 test ! -e "$index/oasis_drivers_cpp"

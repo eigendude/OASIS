@@ -79,3 +79,15 @@ TEST(ActivePowerInvariantMonitor, CountsOnlyRawViolationsBeforeFiltering)
   EXPECT_TRUE(monitor.Evaluate(MakeSample(1.0, 1.0, 2.0), 0.1));
   EXPECT_EQ(monitor.GetViolationCount(), 1U);
 }
+
+TEST(SampleMovingAverage, PreserveSingleScanVarianceWithoutAssumingIndependence)
+{
+  SampleMovingAverage filter(3);
+  auto scan = MakeSample(1.0, 0.175, -0.15);
+  scan.current_variance = 0.0025;
+  EXPECT_DOUBLE_EQ(filter.Update(scan).current_variance, 0.0025);
+  EXPECT_DOUBLE_EQ(filter.Update(scan).current_variance, 0.0);
+  EXPECT_EQ(filter.Count(), 2U);
+  filter.Reset();
+  EXPECT_EQ(filter.Count(), 0U);
+}

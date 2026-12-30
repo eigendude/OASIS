@@ -29,6 +29,7 @@ listed below. A missing field prevents admission.
 | Field | Meaning |
 | --- | --- |
 | rail_v | Maximum indicated forward differential mean in V |
+| irms | Require `ACS37800-IRMS-uQ16/3` in stops and in any aggregate policy |
 | branch_a, branch_v | Exclusive RMS current stop in A and inclusive RMS voltage maximum in V, each raw and filtered channel |
 | idle_rms_v, idle_after_s | Maximum RMS voltage at zero in V and withdrawal delay in s. Use null voltage only where meter placement precludes that check |
 | supply_v, bandgap | Inclusive two-element indication intervals in V and ADC codes |

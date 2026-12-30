@@ -15,7 +15,9 @@ movement, assigns a recovery or declares a physical failure.
   unknown. Use image exposure time for motion and the original source
   time for legacy observations without headers.
 - Parse each Station ACS37800 power_meter_0 and far power_meter_1 message
-  with `electrical.Meter.parse`. Record rejected rows and overcurrent
+  as `PowerMeterV3` with `electrical.Meter.parse`. Retain the complete
+  [wire evidence](station-measurements.md#version-3). Match epoch, scan
+  sequence and filter kind. Record rejected rows and overcurrent
   indications independently. `paired` matches identical header stamps
   across uneven batches and excludes duplicate keys. Compare input and
   output counts. The two windowed RMS magnitudes give a relative share,

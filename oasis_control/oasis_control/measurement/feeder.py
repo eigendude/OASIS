@@ -8,20 +8,16 @@ from math import isfinite
 from math import sqrt
 
 
-def decode_rms(code: int, range_a: float, fraction_bits: int) -> float:
-    """Decode the upper half of 0x20 in A. Reject invalid legacy words."""
-    if (
-        not isinstance(code, int)
-        or not 0 <= code <= 65535
-        or fraction_bits not in (15, 16)
-    ):
-        raise ValueError("invalid IRMS field")
-    if fraction_bits == 15 and code >= 32768:
-        raise ValueError("negative signed Q15 indication")
-    if not isfinite(range_a) or range_a <= 0:
-        raise ValueError("invalid current range")
-    # Nominal span multiplier, independent of residual installation gain
-    return code * range_a * 1.19 / (1 << fraction_bits)
+IRMS: str = "ACS37800-IRMS-uQ16/3"
+
+
+def decode_rms(code: int, range_a: float) -> float:
+    """Decode unambiguous high halves of register 0x20 into indicated A."""
+    if type(code) is not int or not 0 <= code < 0x8000:
+        raise ValueError("Invalid or ambiguous IRMS field")
+    if range_a not in (15, 30, 90):
+        raise ValueError("Invalid current range")
+    return code / 65536.0 * range_a * 1.19
 
 
 @dataclass(frozen=True)

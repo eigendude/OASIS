@@ -20,6 +20,9 @@ from statistics import correlation
 from statistics import median
 from typing import Any
 
+from oasis_drivers.hardware.station_meter import BANKS
+from oasis_drivers.hardware.station_meter import verified_scan
+
 
 # Duty cycle per volt calibrated from measured 7.00 V. Under load at 7.00 V,
 # in the current train configuration, the voltage sags to around 6.7 V.
@@ -83,9 +86,42 @@ class Meter:
     rms_v: float
     active_w: float
     overcurrent: bool
+    mux: int
+    epoch_ns: int
+    sequence: int
+    filtered: bool
 
     @classmethod
     def parse(cls, row: dict[str, Any]) -> Meter:
+        if (
+            row.get("contract") != 3
+            or row.get("words_present") is not True
+            or type(row.get("filtered")) is not bool
+            or type(row.get("epoch_ns")) is not int
+            or row["epoch_ns"] <= 0
+            or type(row.get("sequence")) is not int
+            or row["sequence"] <= 0
+            or row.get("verified_scan") != verified_scan(row["sequence"])
+            or row.get("filter_length") != 3
+            or row.get("filter_count") not in ((1, 2, 3) if row["filtered"] else (1,))
+            or type(row.get("fault_word")) is not int
+            or not 0 <= row["fault_word"] < 2**32
+            or type(row.get("active_power_word")) is not int
+            or not 0 <= row["active_power_word"] < 2**32
+            or type(row.get("voltage_current_word")) is not int
+            or not 0 <= row["voltage_current_word"] < 2**31
+        ):
+            raise ValueError("Expected valid PowerMeterV3 evidence")
+        bank: tuple[int, ...] = (
+            row.get("mux_channel", -1),
+            row.get("range_amperes", -1),
+            *row.get("bank", ()),
+        )
+        if (
+            bank not in BANKS
+            or row["header"].get("frame_id") != f"power_meter_{BANKS.index(bank)}"
+        ):
+            raise ValueError("Unknown PowerMeterV3 board")
         stamp: dict[str, int] = row["header"]["stamp"]
         sec: int = stamp["sec"]
         ns: int = stamp["nanosec"]
@@ -112,7 +148,11 @@ class Meter:
             row["current"],
             row["voltage"],
             row["power"],
-            row["overcurrent"],
+            row["overcurrent"] or bool(row["fault_word"] & 2),
+            bank[0],
+            row["epoch_ns"],
+            row["sequence"],
+            row["filtered"],
         )
 
 
@@ -123,7 +163,14 @@ class Pair:
 
     def __post_init__(self) -> None:
         """Only readings from the same ADC acquisition are comparable."""
-        if self.station.stamp_ns != self.far.stamp_ns:
+        if (
+            self.station.mux != BANKS[0][0]
+            or self.far.mux != BANKS[1][0]
+            or self.station.stamp_ns != self.far.stamp_ns
+            or self.station.epoch_ns != self.far.epoch_ns
+            or self.station.sequence != self.far.sequence
+            or self.station.filtered != self.far.filtered
+        ):
             raise ValueError("Mismatched meter stamps")
 
     def share(self, station_idle_a: float, far_idle_a: float) -> float | None:

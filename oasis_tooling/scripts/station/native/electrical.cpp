@@ -11,6 +11,8 @@ namespace station::electric
 {
 namespace
 {
+#include "meter_inventory.inc"
+
 // Station emits little-endian XCDR1. Reject any different layout. Never
 // allocate from a wire length. Alignment starts after encapsulation.
 struct Cdr
@@ -146,14 +148,35 @@ uint32_t decode(const Packet& p, Pending& part)
     return analog(in, part.adc, part.stamp) ? 0u : uint32_t(Invalid);
   if (ch <= Filter1)
   {
+    const auto contract = in.get<uint32_t>();
     auto& f = part.feed.meters[ch - Raw0];
     f = {in.get<double>(), in.get<double>(), in.get<double>(),
          in.get<double>(), in.get<double>(), in.get<double>()};
     auto trip = in.get<uint8_t>(), status = in.get<uint8_t>();
-    if (!in.end() || name != (ch % 2 ? "power_meter_1" : "power_meter_0") || status ||
+    const auto mux = in.get<uint8_t>(), range = in.get<uint8_t>();
+    const auto length = in.get<uint8_t>(), count = in.get<uint8_t>();
+    const auto filtered = in.get<uint8_t>(), present = in.get<uint8_t>();
+    part.epoch = in.get<uint64_t>();
+    part.scan = in.get<uint64_t>();
+    const auto verified = in.get<uint64_t>();
+    const auto rms = in.get<uint32_t>();
+    in.get<uint32_t>(); // signed active power, retained in the original packet
+    const auto fault = in.get<uint32_t>();
+    const bool far = ch % 2;
+    const auto& expected = inventory[far];
+    bool bank = mux == expected[0] && range == expected[1];
+    for (unsigned i = 2; i < 7; ++i)
+      if (in.get<uint32_t>() != expected[i])
+        bank = false;
+    uint32_t flags = (trip || (fault & 2)) ? uint32_t(Alarm) : 0u;
+    if (!in.end() || contract != 3 || !bank || !part.epoch || !part.scan ||
+        verified != (part.scan < 12 ? 0 : part.scan - (part.scan - 1) % 11) ||
+        filtered != (ch >= Filter0) || length != 3 || !count || count > (filtered ? 3 : 1) ||
+        present != 1 || (rms & 0x80000000U) || name != (far ? "power_meter_1" : "power_meter_0") ||
+        status ||
         !(f.a >= 0 && f.v >= 0 && std::isfinite(f.w) && std::isfinite(f.v) && std::isfinite(f.a)))
-      return Invalid;
-    return (trip || f.a >= .35 || f.v > 12) ? uint32_t(Alarm) : 0u;
+      return flags | Invalid;
+    return (f.a >= .175 || f.v > 12) ? flags | Alarm : flags;
   }
   if (ch == Conductor)
   {
@@ -208,7 +231,7 @@ uint32_t Join::aggregate(int64_t t, const Power& data)
       amps += x.amps;
     w += x.watts;
   }
-  if (!std::isfinite(w) || (count >= 15 && amps / 15 >= .35) ||
+  if (!std::isfinite(w) || (count >= 15 && amps / 15 >= .175) ||
       (t - history[oldest].stamp >= 900 * ms && w / count < -.15))
     return Alarm;
   for (const auto& m : data.meters)
@@ -276,7 +299,12 @@ uint32_t Join::merge(Pending& x, int64_t t, uint32_t ch)
   else if (ch == Timer)
     match->rail = x.rail;
   else
+  {
+    if (match->mask && match->scan != x.scan)
+      return Pairing;
+    match->scan = x.scan;
     match->feed.meters[ch - Raw0] = x.feed.meters[ch - Raw0];
+  }
   match->mask |= 1u << ch;
   if (match->mask != want)
     return issue;
@@ -341,6 +369,16 @@ Result Join::accept(const Packet& p)
         fault |= Clock;
     }
     fault |= decode(p, part);
+    if (ch >= Raw0 && ch <= Filter1 && !(fault & Invalid))
+    {
+      if (!epoch)
+        epoch = part.epoch;
+      if (epoch != part.epoch)
+        fault |= Publisher;
+      if (scans[ch] && part.scan != scans[ch] + 1)
+        fault |= Sequence;
+      scans[ch] = part.scan;
+    }
     int64_t t = part.stamp;
     if (t <= 0 || t > p.wall)
       fault |= Clock;

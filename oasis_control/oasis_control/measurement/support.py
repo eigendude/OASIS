@@ -19,6 +19,7 @@ from math import isfinite
 from math import sqrt
 from typing import Any
 
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.scatter import Scatter
 
 
@@ -199,7 +200,7 @@ class Branches:
             target: Reading = self.rows[ns][k]
             sources: list[Reading] = [raw.rows[t][k] for t in times]
             if (
-                abs(target.amps - sum(x.amps for x in sources) / 3) > 1e-9
+                abs(target.amps - sum(x.amps for x in sources) / 3) > 5e-10
                 or abs(target.volts - sum(x.volts for x in sources) / 3) > 1e-9
                 or abs(target.watts - sum(x.watts for x in sources) / 3) > 1e-9
             ):
@@ -247,6 +248,7 @@ class Branches:
         result.update(
             ns=ns,
             kind=self.kind,
+            irms=IRMS,
             pwm=pwm,
             pub_ns=(a.published, b.published),
             values=x if valid else None,

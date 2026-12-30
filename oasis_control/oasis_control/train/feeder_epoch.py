@@ -1,15 +1,13 @@
 # Copyright (C) 2026 Garrett Brown
 # SPDX-License-Identifier: Apache-2.0
 """Offline calibration-state audit. No authorization or hardware interface."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
 
-
-class Scale(Enum):
-    LEGACY = "legacy-sQ15"
-    SHADOW = "ACS37800-IRMS-uQ16-shadow/1"
+from oasis_control.measurement.feeder import IRMS
 
 
 class State(Enum):
@@ -46,7 +44,7 @@ class Observation:
 
     board: Board
     calibration: str
-    scale: Scale
+    scale: str
     corrections: int
     scan_ns: int
     received_ns: int
@@ -60,7 +58,7 @@ class Contract:
 
     boards: tuple[Board, Board]
     calibration: str
-    scale: Scale
+    scale: str
     age_limit_ns: int
 
     def inspect(self, observations: tuple[Observation, ...], now_ns: int) -> State:
@@ -70,7 +68,7 @@ class Contract:
             or len(observations) != 2
             or len(self.boards) != 2
             or self.age_limit_ns <= 0
-            or not isinstance(self.scale, Scale)
+            or self.scale != IRMS
         ):
             return State.INCOMPLETE
         if self.boards[0].identity == self.boards[1].identity:
@@ -119,7 +117,7 @@ class Contract:
                 or target.writes != int(changed)
             ):
                 return State.MISMATCH
-            if obs.calibration != self.calibration or obs.scale is not self.scale:
+            if obs.calibration != self.calibration or obs.scale != self.scale:
                 return State.VERSION
             if obs.alarm or not obs.valid:
                 return State.ALARM

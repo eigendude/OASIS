@@ -166,6 +166,8 @@ def prepare(root: Path, key: str, *, resident: bool = False) -> Row:
 
 def pin_sources(state: Row, audit: Row) -> None:
     """Pin samples to existing writers. Counts and live progress still apply."""
+    if state.get("operation_version") != 3:
+        raise RuntimeError("Station IRMS contract mismatch")
     data: Row = state["source_evidence"]
     if data.get("stripe_limit_ns", ADMISSION_NS) != ADMISSION_NS:
         raise RuntimeError("Station admission limit mismatch")
@@ -306,7 +308,7 @@ def _preview(
     plan: Row = s["plan"]
     r: Row = plan["request"]
     if (
-        s.get("operation_version") != 1
+        s.get("operation_version") != 3
         or plan["digest"] != digest
         or r["operation"] != key
         or plan["issues"]
@@ -551,12 +553,12 @@ def check_archive(folder: Path) -> None:
         != {
             "analog",
             "camera",
-            "direct0",
-            "direct1",
+            "direct0.v3",
+            "direct1.v3",
             "info",
-            "joint",
-            "power0",
-            "power1",
+            "joint.v3",
+            "power0.v3",
+            "power1.v3",
             "rail",
             "state",
             "uncertainty",
@@ -1422,7 +1424,7 @@ def main() -> None:
             print(json.dumps({"return_requested": state["session"]}))
             return
         if state["autonomous"]:
-            if state.get("operation_version") != 1 or not state.get("operation"):
+            if state.get("operation_version") != 3 or not state.get("operation"):
                 raise RuntimeError("No routine return available")
             response: Row = send(root, {"action": "park", "session": state["session"]})
             if (

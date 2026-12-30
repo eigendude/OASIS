@@ -131,19 +131,20 @@ int main(int argc, char** argv)
     r.stream.open(dir / (key + ".cdr"), std::ios::binary);
     r.sub =
         node->create_generic_subscription("/oasis/" + topic, type, rclcpp::QoS(64).best_effort(),
-                                          [](std::shared_ptr<rclcpp::SerializedMessage>) {});
+                                          [](std::shared_ptr<const rclcpp::SerializedMessage>) {});
   };
   add("camera", "ffmpeg_image_transport_msgs/msg/FFMPEGPacket", "station/image_raw/h264");
   add("info", "sensor_msgs/msg/CameraInfo", "station/image_raw/h264/camera_info");
   for (std::string i : {"0", "1"})
   {
-    add("direct" + i, "oasis_msgs/msg/PowerMeter", "power_meter_" + i + "/unfiltered");
-    add("power" + i, "oasis_msgs/msg/PowerMeter", "station/power/power_meter_" + i);
+    add("direct" + i + ".v3", "oasis_msgs/msg/PowerMeterV3", "power_meter_" + i + "/v3/unfiltered");
+    add("power" + i + ".v3", "oasis_msgs/msg/PowerMeterV3",
+        "station/power/power_meter_" + i + "/v3");
   }
   add("rail", "std_msgs/msg/UInt32MultiArray", "rail_scan");
   add("analog", "oasis_msgs/msg/AnalogReadings", "conductor/analog_readings");
   add("uncertainty", "oasis_msgs/msg/RailUncertainty", "rail_uncertainty");
-  add("joint", "std_msgs/msg/String", "train_measurements");
+  add("joint.v3", "std_msgs/msg/String", "train_measurements/v3");
   add("state", "oasis_msgs/msg/ConductorState", "station/conductor_state");
   Buffer buffer;
   rclcpp::SerializedMessage data(131072);

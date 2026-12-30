@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Garrett Brown
 # SPDX-License-Identifier: Apache-2.0
-"""Read-only shadow audit of paired 30 A Station feeder indications.
+"""Offline audit of paired 30 A Station feeder indications.
 
 The acquisition owner provides full configuration readbacks on either
 side of a scan. Startup metadata alone is insufficient. A result carries
@@ -10,12 +10,12 @@ its original observations, including all failures. No motion interface.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
+from oasis_control.measurement.feeder import IRMS
+from oasis_control.measurement.feeder import decode_rms
 from oasis_control.train.feeder_epoch import Board
 from oasis_control.train.feeder_epoch import Contract
 from oasis_control.train.feeder_epoch import Observation
-from oasis_control.train.feeder_epoch import Scale
 from oasis_control.train.feeder_epoch import State
 
 
@@ -24,17 +24,6 @@ def fields(trim: int) -> tuple[int, int, int]:
     if type(trim) is not int or not 0 <= trim < 2**32:
         raise ValueError("Invalid trim word")
     return ((trim & 511) ^ 256) - 256, (trim >> 9) & 1023, (trim >> 19) & 7
-
-
-def equivalent(profile: dict[str, Any]) -> dict[str, Any]:
-    """Project a historical v1 profile into the Q16 replay domain once."""
-    result = profile.copy()
-    for key in ("branch_a", "sum_a"):
-        if key in result:
-            if type(result[key]) is not float or result[key] != 0.350:
-                raise ValueError("Expected original Motor 01 v1 0.350 A limit")
-            result[key] /= 2
-    return result
 
 
 @dataclass(frozen=True)
@@ -75,7 +64,7 @@ class Audit:
         self._sequence = 0
 
     def _inspect(self, pair: tuple[Scan, Scan], now_ns: int) -> State:
-        if self.contract.scale is not Scale.SHADOW:
+        if self.contract.scale != IRMS:
             return State.VERSION
         if len(pair) != 2:
             return State.INCOMPLETE
@@ -138,6 +127,6 @@ class Audit:
         # 30 A range with the published amplitude factor. Same arithmetic
         # order as the C++ driver. Health and fault must pass independently.
         def current(scan: Scan) -> float:
-            return (scan.word >> 16) / 65536.0 * 30.0 * 1.19
+            return decode_rms(scan.word >> 16, 30)
 
         return Result(state, pair, (current(a), current(b)))

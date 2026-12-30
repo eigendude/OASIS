@@ -31,13 +31,31 @@ from oasis_control.measurement.timing import Delivery
 from oasis_control.measurement.timing import Position
 from oasis_control.measurement.timing import breakaway
 from oasis_control.measurement.timing import coast
+from oasis_drivers.hardware.station_meter import BANKS
 
 
-def meter(ns: int, current: float) -> Meter:
+def meter(ns: int, current: float, index: int = 0) -> Meter:
     return Meter.parse(
         {
-            "header": {"stamp": {"sec": 0, "nanosec": ns}},
+            "header": {
+                "stamp": {"sec": 0, "nanosec": ns},
+                "frame_id": f"power_meter_{index}",
+            },
+            "mux_channel": BANKS[index][0],
+            "range_amperes": 30,
+            "bank": BANKS[index][2:],
+            "fault_word": 0,
+            "active_power_word": 0,
+            "verified_scan": 0,
+            "filter_length": 3,
+            "filter_count": 1,
             "status": 0,
+            "contract": 3,
+            "words_present": True,
+            "filtered": False,
+            "epoch_ns": 1,
+            "sequence": ns,
+            "voltage_current_word": 0,
             "current": current,
             "voltage": 2.2,
             "power": -0.1,
@@ -47,8 +65,10 @@ def meter(ns: int, current: float) -> Meter:
 
 
 def test_match_exactly_once() -> None:
+    with pytest.raises(ValueError, match="PowerMeterV3"):
+        Meter.parse({"current": 0.25})
     a: list[Meter] = [meter(i, i / 10) for i in (2, 3, 3, 4, 5, 6, 7)]
-    b: list[Meter] = [meter(i, 0.1) for i in (5, 4, 3, 2, 1, 7)]
+    b: list[Meter] = [meter(i, 0.1, 1) for i in (5, 4, 3, 2, 1, 7)]
     pairs = paired(a, b)
     assert [p.station.stamp_ns for p in pairs] == [2, 4, 5, 7]
     assert pairs[0].station.active_w == -0.1

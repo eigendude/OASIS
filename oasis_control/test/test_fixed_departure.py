@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from oasis_control.cli.attend import drive_status
+from oasis_control.measurement.feeder import IRMS
 from oasis_control.measurement.support import Row
 from oasis_control.train import cruise
 from oasis_control.train import departure
@@ -182,7 +183,9 @@ def test_no_acquisition(route: Row, case: str) -> None:
             data["direct"] = {}
         rows: list[Row] = [frame(t)]
         if case == "power":
-            rows.append({"kind": "raw", "ns": t, "values": [0, 0, 0.2, 0.2, 0, 0]})
+            rows.append(
+                {"kind": "raw", "ns": t, "irms": IRMS, "values": [0, 0, 0.1, 0.1, 0, 0]}
+            )
         result = step(
             op,
             rows,
@@ -348,7 +351,14 @@ def test_ramp(route: Row, case: str) -> None:
             now: int = op.departed_ns + 40 * i * MS
             result = step(
                 op,
-                [{"kind": "raw", "ns": now, "values": [0, 0, 0.04, 0.04, -0.17, 0]}],
+                [
+                    {
+                        "kind": "raw",
+                        "ns": now,
+                        "irms": IRMS,
+                        "values": [0, 0, 0.04, 0.04, -0.17, 0],
+                    }
+                ],
                 now,
             )
             if op.terminal:

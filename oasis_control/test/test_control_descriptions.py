@@ -54,14 +54,14 @@ def test_conductor_measurement_remappings_resolve_under_oasis_station() -> None:
     assert f"/{namespace}/{remappings['traction_voltage']}" == (
         "/oasis/station/traction_voltage"
     )
-    assert f"/{namespace}/{remappings['traction_power']}" == (
-        "/oasis/station/traction_power"
+    assert f"/{namespace}/{remappings['traction_power/v3']}" == (
+        "/oasis/station/traction_power/v3"
     )
-    assert f"/{namespace}/{remappings['power_meter_0']}" == (
-        "/oasis/station/power/power_meter_0"
+    assert f"/{namespace}/{remappings['power_meter_0/v3']}" == (
+        "/oasis/station/power/power_meter_0/v3"
     )
-    assert f"/{namespace}/{remappings['power_meter_1']}" == (
-        "/oasis/station/power/power_meter_1"
+    assert f"/{namespace}/{remappings['power_meter_1/v3']}" == (
+        "/oasis/station/power/power_meter_1/v3"
     )
 
 

@@ -65,8 +65,9 @@ TEST(SignedStream, NoReadAfterDeadlineAndPreservesFailures)
   auto request = [peer](Clock::time_point t)
   {
     std::uint64_t words[] = {
-        3, static_cast<std::uint64_t>(
-               std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count())};
+        3, 3,
+        static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count())};
     ASSERT_EQ(send(peer, words, sizeof(words), MSG_NOSIGNAL), sizeof(words));
   };
   request(Clock::now() - 1ms);
@@ -81,6 +82,7 @@ TEST(SignedStream, NoReadAfterDeadlineAndPreservesFailures)
     char buf[768]{};
     ASSERT_GT(recv(peer, buf, sizeof(buf) - 1, MSG_DONTWAIT), 0);
     std::string line(buf);
+    EXPECT_TRUE(line.starts_with("3,"));
     EXPECT_NE(line.find(i == 0   ? ",1,0,0,0,"
                         : i == 1 ? ",0,4294901762,-1,2,"
                                  : ",2,0,0,0,"),
