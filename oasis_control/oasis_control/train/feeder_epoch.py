@@ -153,3 +153,44 @@ class ReplayLatch:
         if active and state not in (State.ORIGINAL, State.VOLATILE):
             self.interruption = state
         return state
+
+
+@dataclass(frozen=True)
+class CommissionedEpoch:
+    """Physical evidence for *both* boards, separate from configuration.
+
+    Identities and adapter numbers are in mux 1,6 order. Power and owner
+    identify uninterrupted witness intervals. Unknown continuity always
+    ends the epoch, even on a matching readback. Reader is V3 system ns.
+    """
+
+    boot: str
+    reader_ns: int
+    power: str
+    owner: str
+    boards: tuple[str, str]
+    adapters: tuple[int, int]
+    installation: str
+
+    def check(self) -> None:
+        """Only the single locked installation is eligible."""
+        if (
+            not all(
+                type(v) is str and v.strip()
+                for v in (self.boot, self.owner, self.power, *self.boards)
+            )
+            or type(self.reader_ns) is not int
+            or self.reader_ns <= 0
+            or len(self.boards) != 2
+            or not all(self.boards)
+            or len(set(self.boards)) != 2
+            or len(self.adapters) != 2
+            or len(set(self.adapters)) != 2
+            or any(type(v) is not int or v < 0 for v in self.adapters)
+            or self.installation != COMMISSIONED
+        ):
+            raise ValueError("Unknown commissioned epoch")
+
+
+# SHA-256 of the two sorted, indented locked register maps, no newline
+COMMISSIONED: str = "7d07b711f95852883079e84f1fcd44ea26583029f8981d6bc927d7b61a781be8"

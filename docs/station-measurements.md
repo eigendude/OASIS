@@ -173,3 +173,99 @@ The Station recorder uses `direct0.v3`, `direct1.v3`, `power0.v3`,
 identity and source, publication and receipt clocks. Keep the recorder
 framing version distinct from the measurement contract. Version native
 playback by the recorded stream and check the embedded type and contract.
+
+## Commissioned residual evidence
+
+Use the optional [local observer](../oasis_drivers_cpp/ACS37800.md#optional-local-observation-protocol-4)
+and the Python modules in [train](../oasis_control/oasis_control/train).
+This is an offline measurement contract. It grants no movement, latch,
+configuration or safety authority. The installed HUD continues to show
+indicated V3 values. Leave controller branches, owner checks, signed power
+history, pickup logic and native playback on their original inputs.
+
+### Source and replay
+
+1. The recording owner preserves every datagram and its local monotonic
+   receipt before validation. Preserve incomplete records on disconnect.
+   Use one externally verified CommissionedEpoch for host boot UUID,
+   reader epoch, power continuity, owner, resolved adapters and distinct
+   physical board identities. Power and owner identify witnessed intervals.
+   A new monitor, bus recovery, unobserved reset, remap or loss of
+   ownership requires a new epoch. The independent monitor supplies
+   continuous coverage, local K, V and a digest of its retained record.
+   A digest alone cannot verify a circuit, environment or physical identity.
+2. The single locked pair in station_meter.BANKS must reproduce SHA-256
+   `7d07b711f95852883079e84f1fcd44ea26583029f8981d6bc927d7b61a781be8`.
+   The original +31 profile remains historical. Never use the legacy
+   volatile audit as an alternative commissioned profile. Packet.decode
+   verifies the startup and rolling reads and retains the packet. A tear
+   invalidates that power tuple. The second RMS and any other successful
+   transfers remain in the evidence. A transport failure revokes the
+   epoch. An optional omission still allows an RMS bound. Neither a
+   matching bracket nor a transfer timestamp identifies a chip aperture.
+3. Use feeder_tape.capture and playback for a lossless JSONL companion
+   to original CDR or an offline String bag. Store each station-residual/1
+   metadata record once and keep the matching source rows. Never republish
+   a retained calibration as a live one. Use reconstruct with independently
+   supplied witness and budget to recompute and verify it before replay.
+   Preserve both clocks and use integer ns. Observe packets in original
+   order with the original evaluation times. The local lease serial and
+   ROS sequence are distinct. Preserve gaps and rejected inputs.
+4. Match each Trace to the corresponding direct and filtered message
+   with Trace.match after Meter.parse decoding. Filter sequences identify
+   the members that must be present to reconstruct the indicated average.
+   Use feeder_tape.comparison to join the raw StationManager electrical
+   row with its publication stamps, receipt and decision clocks. It retains
+   the owner row intact, a link to the original datagrams and derived
+   estimates separately. Keep this comparison outside all decision inputs.
+   Never present retrospective data as available at a past decision.
+
+### Zero admission and use
+
+A trusted independent verifier must cover the interval before, during
+and after the assessment, including B, an idle owner, open feeds, isolated
+motor and all alternate, stored and fixture sources excluded. The software
+has no automatic way to establish this. Zero duty and idle indications
+cannot create a witness. Pass the original Evidence pairs and a reviewed
+OpenWitness and Budget to Residuals. No default lifetime, reference
+accuracy or fallback fit exists. Preserve all candidate and rejection
+records. Inspect a new open interval with feeder_exposure.consistent,
+including the mean covariance and reviewed drift. On disagreement call
+invalidate, retain both records and investigate. Never retry automatically.
+
+The fixed 30 s diagnostic uses the commissioned 30 Hz schedule. Minimum
+22 scans and 22 signed slots per second and maximum 120 ms signed gaps
+including endpoints screen for lost support. Equal-second means are
+winsorized at three normally scaled MADs. Any clipping, constant or
+degenerate bins, unsupported noise or a half shift or endpoint distance
+over 5 mA rejects that board. These preserve the commissioning assessment
+and its rejection behavior. They establish no equipment limit. Endpoint
+distance is the greatest displacement from the fit to either end of the
+ordinary 1, 3 or 5 s block t intervals. The 10 s block enters effective n
+as a sensitivity only. Bin covariance and sample spread describe the
+observations. Coverage under correlated drift remains unknown.
+
+Age starts at the end of assessment. Supply intervening scans through
+review as pending evidence. A new observation must start strictly after
+availability. The applied zero uncertainty radius adds endpoint distance
+and reviewed zero, drift and alias allowances. Carry this shared error
+once across repeated estimates. It does not decrease with the signed
+sample count. Keep sample SD, gain, noise transfer and unknown voltage
+offset separate. No gain adjustment is justified by the current evidence.
+
+Use Residuals.observe and feeder_exposure.summarize on a bounded sequence.
+A signed point is ICODES in A less its board's signed bias. Report the
+arithmetic mean of distinct supported slots with its count. Unknown
+signed aperture mean requires the full reverse-triangle to triangle RMS
+range. Retain noise. The open floor estimates the square root of mean
+indicated square less squared bias when supported. For active power use
+the magnitude of the translation times VRMS as a conditional outer shift.
+One extra code per channel expresses rounding sensitivity. Suppress only
+the dependent estimate if a common-aperture comparison is inconsistent.
+These intervals exclude unknown systematic effects and are conditional on
+matched internal support. The physical terminal power remains unresolved.
+
+Exposure and energy are left-report indices, in A²s and J. Report elapsed
+and included seconds independently. Skip gaps, mismatched calibration,
+missing endpoints and unsupported power. Neither interpolated waveform
+energy nor a motor thermal limit can be obtained from these indices.
