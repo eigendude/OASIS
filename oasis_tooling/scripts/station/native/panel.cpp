@@ -61,23 +61,27 @@ struct Frame
       else
         gray = y;
     }
+    // Keep colour filters in strip coordinates. Fiducial and grip
+    // pixels remain in the native frame, as do both optical rays.
+    static_assert(band + panel_shift_px >= 0 && 370 + panel_shift_px <= height);
     for (int y = band; y < 370; y++)
     {
+      const int row = y + panel_shift_px;
       auto* dest = strip.ptr<Vec3b>(y - band);
       float* val = rg.ptr<float>(y - band);
 #ifdef __aarch64__
       if (format == Format::Bt601Full)
       {
-        auto* chroma = data + area + (y / 2) * (width / 2);
+        auto* chroma = data + area + (row / 2) * (width / 2);
         for (int x = 0; x < width; x += 16)
-          sycc16(data + y * width + x, chroma + x / 2, chroma + area / 4 + x / 2,
+          sycc16(data + row * width + x, chroma + x / 2, chroma + area / 4 + x / 2,
                  strip.ptr<uint8_t>(y - band) + 3 * x, val + x);
         continue;
       }
 #endif
       for (int x = 0; x < width; x++)
       {
-        auto p = pixel(y, x);
+        auto p = pixel(row, x);
         dest[x] = p;
         val[x] = (p[1] + p[2]) * 0.5f;
       }
@@ -255,11 +259,11 @@ void corner(const Frame& f, int c, bool red, Observation& o)
     return;
   double u = c - 9 + num / weights;
   static const Geometry g;
-  auto r = g.ray(u - 46, b + 280);
+  auto r = g.ray(u - 46, b + 280 + panel_shift_px);
   double side = g.origin[1] + r[1] * (107.2 - g.origin[2]) / r[2];
-  if (!(side >= 183 && side <= 205))
+  if (!(side >= track_y_mm + 3 && side <= track_y_mm + 25))
     return;
-  r = g.ray(u, 291.5);
+  r = g.ray(u, 291.5 + panel_shift_px);
   double edge = g.origin[0] + r[0] * (side - g.origin[1]) / r[1];
   bool valid = true;
   if (!isfinite(edge) || !caps(f, g, edge, side, change, valid))
@@ -275,7 +279,7 @@ void corner(const Frame& f, int c, bool red, Observation& o)
   if (valid && context > 3 * 3 * 54 * 21)
   {
     o.u = u;
-    o.v = b + 280;
+    o.v = b + 280 + panel_shift_px;
     o.side_m = side * .001;
     o.s_m = (edge + edge_to_contact_mm[0]) * .001;
     o.grille = red;

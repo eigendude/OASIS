@@ -23,6 +23,14 @@ def flatten(data: Any) -> list[float]:
 
 with Path(sys.argv[2]).open("w") as f:
     print(f'constexpr char registration[] = "{digest}";', file=f)
+    shift: int = spec.get("panel_shift_px", 0)
+    if type(shift) is not int or not 0 <= 240 + shift <= 480 - 130:
+        raise ValueError("Clipped Station colour strip")
+    print(f"constexpr int panel_shift_px = {shift};", file=f)
+    track_y: float = float(spec.get("track_y_mm", 180.0))
+    if track_y not in (168.0, 180.0):
+        raise ValueError("Unknown Station straight")
+    print(f"constexpr double track_y_mm = {track_y};", file=f)
     for key in (
         "K",
         "D",

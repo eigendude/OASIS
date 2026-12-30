@@ -12,7 +12,7 @@ from typing import Any
 from oasis_control.measurement.support import Row
 from oasis_control.train import contact
 from oasis_control.train.station_grade import SURVEY
-
+from oasis_control.train.station_grade import XYZ
 
 # Only this survey supplied the print axis and origin
 BRIDGE: str = "bc58b82c8e9774ce307a1dc05cc27ff60be8e9322cbf3983f01f351e251dbdc5"
@@ -72,6 +72,7 @@ def measurement(sample: Row, sequence: int, publisher: str) -> Row | None:
         and isinstance(publisher, str)
         and publisher
         and sample.get("survey") == SURVEY == BRIDGE
+        and contact.SPEC.get("track_y_mm", 180.0) == XYZ[1][1] * 1000
         and sample.get("registration") == contact.DIGEST
         and g.get("aligned") is True
         and not ("max_px" in g and "worst_px" in g)
@@ -135,7 +136,7 @@ def measurement(sample: Row, sequence: int, publisher: str) -> Row | None:
         and finite(*(p.get(k) for k in ("u_px", "v_px", "side_y_m", "edge_m", "s_m")))
         and 0 <= p["u_px"] < 640
         and 0 <= p["v_px"] < 480
-        and 0.183 <= p["side_y_m"] <= 0.205
+        and XYZ[1][1] + 0.003 <= p["side_y_m"] <= XYZ[1][1] + 0.025
         and p["s_m"] == sample["s_m"]
         and abs(p["edge_m"] + contact.SPEC["edge_to_contact_mm"] * 0.001 - p["s_m"])
         < 1e-9

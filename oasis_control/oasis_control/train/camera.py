@@ -25,9 +25,9 @@ from oasis_perception.motion.edge import locate
 from oasis_perception.motion.geometry import CORNERS
 from oasis_perception.motion.geometry import PITCH_MM
 
+from oasis_control.measurement.station_print import centers as print_centers
 from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.observations import View
-
 
 # Original validated tracker bounds converted to pixels per second.
 # A forward partial exit moves 12 to 50 px in 66.67 ms. Expand the
@@ -187,15 +187,41 @@ class ExitPatch:
 
 
 class Camera:
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self, root: Path, *, registration: dict[str, Any] | None = None
+    ) -> None:
         self.info: dict[str, Any] = json.loads((root / "intrinsics.json").read_text())
+        self.edge: int | None = None
+        self.exit_patch = ExitPatch()
+        self.last_ns: int = 0
+        self.speed_px_s: float = 0
+        self.face: np.ndarray | None = None
+        self.registered_print: bool = registration is not None
+        centers: np.ndarray = (
+            print_centers(registration, self.info)
+            if registration is not None
+            else self._legacy(root)
+        )
+        # Nine samples per square avoid a single bad pixel or reflection
+        offsets: np.ndarray = np.indices((3, 3)).reshape(2, -1).T - 1
+        self.grid: np.ndarray = (centers + offsets * 3).astype(np.float32)
+
+        # locate reads only rows 275 through 382, including the dim fallback.
+        # Keep original row coordinates and reuse the scratch image
+        self.strip: np.ndarray = np.empty((480, 640, 3), np.uint8)
+
+    def _legacy(self, root: Path) -> np.ndarray:
+        def image(name: str) -> np.ndarray:
+            pixels: np.ndarray | None = cv2.imread(str(root / name))
+            if pixels is None:
+                raise ValueError("Unreadable Station calibration image")
+            return pixels
+
         reg: dict[str, Any] = json.loads((root / "registration.json").read_text())
         # The saved inverse maps to one specific panel plane. Refit the
         # camera at that same depth even when the survey default changes.
         face_mm: float = reg["face_mm"]
-        full: SideView = SideView.calibrate(
-            self.info, cv2.imread(str(root / "full.jpg")), face_mm
-        )
+        full: SideView = SideView.calibrate(self.info, image("full.jpg"), face_mm)
         reference: SideView = replace(
             full, inverse=np.array(reg["tracking_pixel_to_board_right_down"])
         )
@@ -213,7 +239,7 @@ class Camera:
             # Fit once at startup. Never adapt the scoring map in motion.
             current = SideView.calibrate(
                 self.info,
-                cv2.imread(str(root / "tilted.jpg")),
+                image("tilted.jpg"),
                 face_mm,
                 top_border=True,
             )
@@ -222,18 +248,13 @@ class Camera:
         elif rows == 4:
             current = SideView.calibrate(
                 self.info,
-                cv2.imread(str(root / "tilted.jpg")),
+                image("tilted.jpg"),
                 face_mm,
                 tilted_from=full,
             )
             self.view = reference.registered_tilt(full, current)
         else:
             raise ValueError("Expected a full print or four-row tilt")
-        self.edge: int | None = None
-        self.exit_patch = ExitPatch()
-        self.last_ns: int = 0
-        self.speed_px_s: float = 0
-        self.face: np.ndarray | None = None
         # Project all cell centers through the actual optics into raw pixels
         w, h = CORNERS
         points: np.ndarray = np.array(
@@ -250,13 +271,7 @@ class Camera:
             np.array(self.info["k"]).reshape(3, 3),
             np.array(self.info["d"]),
         )[0]
-        # Nine samples per square avoid a single bad pixel or reflection
-        offsets: np.ndarray = np.indices((3, 3)).reshape(2, -1).T - 1
-        self.grid: np.ndarray = (centers + offsets * 3).astype(np.float32)
-
-        # locate reads only rows 275 through 382, including the dim fallback.
-        # Keep original row coordinates and reuse the scratch image
-        self.strip: np.ndarray = np.empty((480, 640, 3), np.uint8)
+        return centers
 
     def _check_strip(self) -> None:
         # Require continuous raw coverage of the full edge search and both
@@ -286,6 +301,18 @@ class Camera:
         # upper four rows as a lighting reference, never infer a car on a miss
         contrast: np.ndarray = cells[1::2] - cells[:-1:2]
         reference: float = float(np.median(contrast[: 2 * (CORNERS[0] + 1)]))
+        if self.registered_print:
+            # A partial obstruction is occupied without a local coordinate.
+            # Only Panel supplies a direct physical edge in this revision.
+            if reference < 6:
+                return View(None, None)
+            # The 63rd sample has no partner in the flattened pairs.
+            # Check it against its white neighbour as well.
+            visible: bool = bool(
+                np.all(contrast > reference / 4)
+                and cells[-2] - cells[-1] > reference / 4
+            )
+            return View(None, visible)
         if reference < 6:
             self.exit_patch.remaining = 0
             self.edge = None

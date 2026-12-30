@@ -31,7 +31,6 @@ from oasis_control.train.scheduling import bind
 from oasis_control.train.station_grade import SURVEY
 from oasis_drivers.hardware.station_camera import BINNED_FRAME
 
-
 LEASE: float = 0.25
 BASE: str = "/oasis/station/"
 
@@ -230,14 +229,25 @@ def observe(
     from oasis_control.train.camera import Camera
 
     cv2.setNumThreads(1)
-    detector: Camera = Camera(calibration)
+    pinned: bool = contact.paired(
+        SURVEY, (calibration / "intrinsics.json").read_bytes()
+    )
+    registered: bool = "print_in_T0_mm" in contact.SPEC
+    if registered:
+        from oasis_control.train.station_grade import XYZ
+
+        if contact.SPEC["track_y_mm"] != XYZ[1][1] * 1000:
+            raise ValueError("Station track offset mismatch")
+    if registered and not pinned:
+        raise ValueError("Mismatched Station installation")
+    detector: Camera = (
+        Camera(calibration, registration=contact.SPEC)
+        if registered
+        else Camera(calibration)
+    )
     optical: Optical = Optical()
     physical: Optical = Optical()
-    panel: Panel | None = (
-        Panel(contact.SPEC)
-        if contact.paired(SURVEY, (calibration / "intrinsics.json").read_bytes())
-        else None
-    )
+    panel: Panel | None = Panel(contact.SPEC) if pinned else None
     info: dict[str, Any] = detector.info
     frame: str | None = None
     last: int = 0

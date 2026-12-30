@@ -9,7 +9,6 @@ import numpy as np
 
 from oasis_control.measurement.support import Row
 
-
 # Keep the same reduction axes and rounding as each individual window.
 _CAPS: np.ndarray = np.arange(14, 30)[:, None] + np.arange(6)
 _INSIDE: np.ndarray = np.arange(-55, -27)
@@ -29,6 +28,16 @@ class Panel:
             [1 if (j // 8 + j % 8) % 2 else -1 for j in range(24)]
         )
         self.offset: float = mapping["edge_to_contact_mm"]
+        # Move the fixed-size colour search only. Grid and grip tests
+        # always use raw coordinates, including when the band moves.
+        self.shift: int = mapping.get("panel_shift_px", 0)
+        if type(self.shift) is not int or not 0 <= 240 + self.shift <= 480 - 130:
+            raise ValueError("Clipped Station colour strip")
+        # Same 22 mm guard measured from the surveyed centre of the
+        # Station straight. Older artifacts used the 180 mm bridge.
+        self.track_y: float = mapping.get("track_y_mm", 180.0)
+        if self.track_y not in (168.0, 180.0):
+            raise ValueError("Unknown Station straight")
 
     def grid(self, im: np.ndarray) -> Row:
         """Require saddle polarity as well as convergence at the upper 3 rows."""
@@ -69,9 +78,9 @@ class Panel:
         return self.inverse[:3, :3] @ np.r_[pt, 1.0]
 
     @staticmethod
-    def peaks(im: np.ndarray) -> list[Row]:
+    def peaks(im: np.ndarray, shift: int = 0) -> list[Row]:
         """Screen falling edges in two yellow bands and the red end grille."""
-        blue, green, red = cv.split(im[240:370])
+        blue, green, red = cv.split(im[240 + shift : 370 + shift])
         gray: np.ndarray = cv.addWeighted(red, 0.5, green, 0.5, 0.0, dtype=cv.CV_32F)
 
         def profile(lo: int, hi: int) -> np.ndarray:
@@ -130,8 +139,12 @@ class Panel:
                 continue
             grille: bool = False
             if c < 300:
-                tile: np.ndarray = im[241:255, c - 2 : c + 12].astype(np.float32)
-                base: np.ndarray = im[241:255, c - 31 : c - 15].astype(np.float32)
+                tile: np.ndarray = im[241 + shift : 255 + shift, c - 2 : c + 12].astype(
+                    np.float32
+                )
+                base: np.ndarray = im[
+                    241 + shift : 255 + shift, c - 31 : c - 15
+                ].astype(np.float32)
                 redtile: np.ndarray = (
                     (tile[:, :, 2] > 80)
                     & (tile[:, :, 1] < 0.55 * base[:, :, 1].mean())
@@ -154,10 +167,12 @@ class Panel:
         return cand
 
     @staticmethod
-    def center(im: np.ndarray, u: int) -> float | None:
+    def center(im: np.ndarray, u: int, shift: int = 0) -> float | None:
         """Subpixel centroid of falling gradients along the panel end."""
         line: np.ndarray = (
-            im[286:298, u - 11 : u + 11, 1:].astype(np.float32).mean(axis=(0, 2))
+            im[286 + shift : 298 + shift, u - 11 : u + 11, 1:]
+            .astype(np.float32)
+            .mean(axis=(0, 2))
         )
         g: np.ndarray = cv.GaussianBlur(line[None, :], (7, 1), 1.2)[0]
         wt: np.ndarray = np.maximum(g[1:-3] - g[3:-1], 0)
@@ -174,7 +189,7 @@ class Panel:
         origin: np.ndarray = self.inverse[:3, 3]
         ray: np.ndarray = self.ray(u - 46, v)
         side: float = float(origin[1] + ray[1] * (107.2 - origin[2]) / ray[2])
-        ray = self.ray(u, 291.5)
+        ray = self.ray(u, 291.5 + self.shift)
         edge: float = float(origin[0] + ray[0] * (side - origin[1]) / ray[1])
         return edge, side
 
@@ -191,9 +206,9 @@ class Panel:
     def corner(self, im: np.ndarray, c: int) -> Row | None:
         """Intersect the end edge with the side plane inferred on this frame."""
         y: np.ndarray = cv.addWeighted(
-            im[280:344, c - 65 : c + 34, 1],
+            im[280 + self.shift : 344 + self.shift, c - 65 : c + 34, 1],
             0.5,
-            im[280:344, c - 65 : c + 34, 2],
+            im[280 + self.shift : 344 + self.shift, c - 65 : c + 34, 2],
             0.5,
             0.0,
             dtype=cv.CV_32F,
@@ -219,11 +234,11 @@ class Panel:
         continuation: float = float(y[h - 8 : h - 3, 52:60].mean() - inside)
         bright: float = float(bar[h + 11 : h + 15].mean() - bar[h + 3 : h + 8].mean())
         band: float = float(bar[h + 11 : h + 15].mean() - bar[h + 17 : h + 20].mean())
-        u: float | None = self.center(im, c)
+        u: float | None = self.center(im, c, self.shift)
         if u is None:
             return None
-        edge, side = self.intersection(u, b + 280)
-        if not 183 <= side <= 205:
+        edge, side = self.intersection(u, b + 280 + self.shift)
+        if not self.track_y + 3 <= side <= self.track_y + 25:
             return None
         striped: bool = bool(
             change >= 24
@@ -260,14 +275,18 @@ class Panel:
             passed = bool(
                 passed and cap - grip > 0.22 * change and base - grip > 0.15 * change
             )
-        context: float = float(im[270:324, c + 4 : c + 25].astype(np.float32).mean())
+        context: float = float(
+            im[270 + self.shift : 324 + self.shift, c + 4 : c + 25]
+            .astype(np.float32)
+            .mean()
+        )
         return {
             "striped": striped,
             "caps": guards,
             "cap_px": px.tolist(),
             "outside": context,
             "u_px": u,
-            "v_px": b + 280,
+            "v_px": b + 280 + self.shift,
             "side_y_m": side * 0.001,
             "edge_m": edge * 0.001,
             "s_m": (edge + self.offset) * 0.001,
@@ -280,7 +299,7 @@ class Panel:
         if image.shape != (480, 640, 3) or image.dtype != np.uint8:
             raise ValueError("Unregistered camera buffer")
         grid: Row = self.grid(image)
-        candidates: list[Row] = self.peaks(image)
+        candidates: list[Row] = self.peaks(image, self.shift)
         matches: list[Row] = []
         for p in candidates:
             hit: Row | None = self.corner(image, p["u"])
