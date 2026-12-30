@@ -235,7 +235,7 @@ def test_station_power_meter_parameters_preserve_driver_values() -> None:
         "expected_inventory": [
             1,
             30,
-            0x0023E01F,
+            0x0023E021,
             0x01FE0000,
             0x0008C000,
             0x00082000,

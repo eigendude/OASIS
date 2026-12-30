@@ -42,7 +42,7 @@ Packet meter(uint32_t c, int64_t seq, double a = .01, double watts = .02)
   put(100, seq);
   put(108, seq < 12 ? int64_t{0} : seq - (seq - 1) % 11);
   put(116, uint32_t(a * 65536 / 35.7 + .5) << 16);
-  put(128, c & 1 ? 0x245015U : 0x23e01fU);
+  put(128, c & 1 ? 0x245015U : 0x23e021U);
   put(132, c & 1 ? 0U : 0x1fe0000U);
   put(136, 0x8c000U);
   put(140, 0x82000U);
@@ -55,6 +55,9 @@ int main()
   auto old = meter(Raw0, 1);
   old.size = 88;
   assert(Join{}.accept(old).fault & Invalid);
+  auto factory = meter(Raw0, 1);
+  factory.data[128] = 0x1f; // Station 0x0023E01F before commissioning
+  assert(Join{}.accept(factory).fault & Invalid);
   for (auto offset : {32, 86, 87, 91, 128, 144})
   {
     auto wrong = meter(Raw0, 1);

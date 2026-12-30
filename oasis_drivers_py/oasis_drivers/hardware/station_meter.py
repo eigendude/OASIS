@@ -6,7 +6,7 @@
 # trim change needs a reviewed replacement here after locked cold readback.
 # This is also the build input for native Station evidence validation.
 BANKS: tuple[tuple[int, ...], ...] = (
-    (1, 30, 0x0023E01F, 0x01FE0000, 0x0008C000, 0x00082000, 0x01FFC1FF),
+    (1, 30, 0x0023E021, 0x01FE0000, 0x0008C000, 0x00082000, 0x01FFC1FF),
     (6, 30, 0x00245015, 0, 0x0008C000, 0x00082000, 0x01FFC1FF),
 )
 
