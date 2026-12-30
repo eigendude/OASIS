@@ -20,6 +20,7 @@ from oasis_control.train import jog
 from oasis_control.train import positioning
 from oasis_control.train import production
 from oasis_control.train import regulation
+from oasis_control.train import stripe
 from oasis_control.train import trajectory
 from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.experiment import DISPATCH
@@ -36,6 +37,10 @@ def readonly(path: Path) -> bytes:
 
 
 AMBIENT_SUFFIX: str = "-ambient"
+
+# Only a reviewed fixed-106 installation may pair local geometry with
+# the departure, crossing and stopping policy. No CLI or packet override.
+FIXED_106_STRIPE: str | None = None
 
 # Signed A4 minus A3, median of loaded flying interval means in volts.
 # Motor 01 yellow dual feeder. See station-operation.md for limits.
@@ -199,6 +204,18 @@ def fixed(key: str) -> bool:
     return bool(re.fullmatch(r"drive-\d{3}-\d{1,4}-\d{1,3}(-ambient)?", key))
 
 
+def fixed_view(request: Row, view: Row, now: int) -> Row:
+    """An occupied-only bridge cannot supply the required td5 return."""
+    stream: stripe.Stream = stripe.Stream(request["policy"])
+    if (
+        request["drive"]["pwm"] == 106
+        and view.get("registration_valid") is False
+        and not stream.enabled
+    ):
+        raise ValueError("No reviewed td5 rear stripe for this bridge")
+    return stream.read(view, now)
+
+
 def itinerary(root: Path, key: str) -> Row:
     """Station and worker independently reconstruct the same cruise controls."""
     if key.startswith("drive-station-"):
@@ -225,6 +242,8 @@ def itinerary(root: Path, key: str) -> Row:
         raise ValueError("Noncanonical drive key")
     request: Row = deepcopy(PROFILE)
     check_files(root, request)
+    if pwm == 106 and FIXED_106_STRIPE is not None:
+        request["policy"]["stripe_registration"] = FIXED_106_STRIPE
     maximum: int = q["max_s"]
     ramp: list[int] = [0, 63, 68, 75, 81, 84, 87, 90, 94, 98, 102, 106, 110, 114, 118]
     i: int = ramp.index(pwm)

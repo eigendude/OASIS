@@ -29,6 +29,7 @@ from oasis_control.train import home
 from oasis_control.train import jog
 from oasis_control.train import regulation
 from oasis_control.train import returning
+from oasis_control.train import stripe
 from oasis_control.train.experiment import CLOCK_SHIFT
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
@@ -191,12 +192,15 @@ class Experiment:
         try:
             speed: float = request.get("drive", {}).get("speed_m_s", 0.0)
             entry: Row = request.get("drive", {}).get("entry", {})
+            local_view: Row = state.get("view", {})
+            if cruise.fixed(request.get("operation", "")):
+                local_view = cruise.fixed_view(request, local_view, time.time_ns())
             # A persistent conflict is known before acquisition. Local
             # rest can still authorize a visible fixed-voltage departure.
             if cruise.fixed(request.get("operation", "")) and state.get(
                 "fused", {}
             ).get("conflict"):
-                rear: float | None = state.get("view", {}).get("rear_m")
+                rear: float | None = local_view.get("rear_m")
                 if rear is None or rear * 1000 < request["policy"]["origin_mm"][0]:
                     regulation.supported(state["fused"], time.time_ns())
             if entry:
@@ -223,7 +227,7 @@ class Experiment:
                 if not (mission or local or cruise.fixed(request.get("operation", ""))):
                     raise ValueError("Require resident direction transition")
                 e.direction = -1
-                if not local and state["view"].get("rear_m") is None:
+                if not local and local_view.get("rear_m") is None:
                     departure.origin(state, time.time_ns(), attended=True)
             if local:
                 if intake:
@@ -455,8 +459,14 @@ class Experiment:
                 screen.electrical(row["ns"], row["values"])
 
     def still_at_origin(self, now: int) -> bool:
+        stream: stripe.Stream = stripe.Stream(self.depart["policy"])
+        rows: list[Row] = [
+            stream.read(r, now)
+            for r in self.departure_rows
+            if r["kind"] == "station" and r["ns"] >= self.depart["decision_ns"]
+        ]
         return stationary_departure(
-            self.departure_rows,
+            rows,
             self.depart["policy"],
             self.depart["origin_mm"],
             self.depart["decision_ns"],

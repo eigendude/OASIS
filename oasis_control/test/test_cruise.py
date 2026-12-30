@@ -1494,3 +1494,54 @@ def test_refused_pulse_sources(
         c.args[1]["action"] in ("status", "preview") for c in send.call_args_list
     )
     assert train.source_failure({"sources_ready": True}) == ""
+
+
+def test_bridge_stripe(installation: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Synthetic timing over two archived static panel detections, V1 and D1
+    from oasis_control.train import stripe
+
+    from .test_station_stripe import source
+
+    a: Row = source(14900000000, 20)
+    b: Row = source(14960000000, 21)
+    c: Row = b["contact"]
+    p: Row = c["candidates"][0]
+    p.update(
+        u_px=445.22663516482345,
+        v_px=297.02623180520715,
+        side_y_m=0.1907597382029075,
+        edge_m=0.17487624106821215,
+        s_m=0.175506502926811,
+    )
+    c["s_m"] = p["s_m"]
+    b["stripe"] = stripe.measurement(c, b["sequence"], b["publisher"])
+    key: str = "drive-106-0-2"
+    old: Row = cruise.itinerary(installation, key)
+    now: int = 15 * NS
+    with pytest.raises(ValueError, match="No reviewed"):
+        cruise.fixed_view(old, a, now)
+    monkeypatch.setattr(cruise, "FIXED_106_STRIPE", stripe.DIGEST)
+    request: Row = cruise.itinerary(installation, key)
+    assert cruise.digest(request) != cruise.digest(old)
+    assert (
+        "stripe_registration"
+        not in cruise.itinerary(installation, "drive-118-0-0")["policy"]
+    )
+    assert cruise.fixed_view(request, a, now)["rear_m"] > 0.042
+    assert train.departure_view(a, request["policy"]) == "visible"
+    d: Operation = Operation(request)
+    d.start = d.enter = d.progress = NS
+    d.index = d.route.index(106)
+    first: Row = step(d, [a, b], now)
+    assert "crossing" in first and not d.laps
+    assert first["crossing"]["samples"][0][1] == pytest.approx(62.55, abs=0.1)
+    assert first["crossing"]["samples"][1][1] == pytest.approx(31.0, abs=0.1)
+    assert a.get("rear_m") is b.get("rear_m") is None
+    b["stripe"]["registration"] = "other"
+    failed: Operation = Operation(request)
+    failed.start = failed.enter = failed.progress = NS
+    failed.index = failed.route.index(106)
+    assert "withdraw" in step(failed, [a, b], now) and failed.terminal
+    monkeypatch.setattr(cruise, "FIXED_106_STRIPE", "other")
+    with pytest.raises(ValueError, match="Unpaired"):
+        Operation(cruise.itinerary(installation, key))

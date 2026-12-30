@@ -167,6 +167,27 @@ class Panel:
             else None
         )
 
+    def intersection(self, u: float, v: float) -> tuple[float, float]:
+        """Return the physical edge and side depth in T0 millimetres."""
+        # Top of the black band at rail + 88 mm. The vertical gradient
+        # sample is centered 46 pixels inboard. Its depth changes with yaw
+        origin: np.ndarray = self.inverse[:3, 3]
+        ray: np.ndarray = self.ray(u - 46, v)
+        side: float = float(origin[1] + ray[1] * (107.2 - origin[2]) / ray[2])
+        ray = self.ray(u, 291.5)
+        edge: float = float(origin[0] + ray[0] * (side - origin[1]) / ray[1])
+        return edge, side
+
+    def native_edge(self, measured: Row) -> None:
+        """Recover the omitted edge from native pixels, never from chainage."""
+        if measured["status"] == "observed":
+            peak: Row = measured["candidates"][0]
+            edge, side = self.intersection(peak["u_px"], peak["v_px"])
+            # Agreement to one nanometre is a numerical consistency check.
+            # Native and decoded rays use identical geometry and units.
+            if abs(side * 0.001 - peak["side_y_m"]) < 1e-9:
+                peak["edge_m"] = edge * 0.001
+
     def corner(self, im: np.ndarray, c: int) -> Row | None:
         """Intersect the end edge with the side plane inferred on this frame."""
         y: np.ndarray = cv.addWeighted(
@@ -201,15 +222,9 @@ class Panel:
         u: float | None = self.center(im, c)
         if u is None:
             return None
-        # Top of the black band at rail + 88 mm. The vertical gradient
-        # sample is centered 46 pixels inboard. Its depth changes with yaw
-        origin: np.ndarray = self.inverse[:3, 3]
-        ray: np.ndarray = self.ray(u - 46, b + 280)
-        side: float = float(origin[1] + ray[1] * (107.2 - origin[2]) / ray[2])
+        edge, side = self.intersection(u, b + 280)
         if not 183 <= side <= 205:
             return None
-        ray = self.ray(u, 291.5)
-        edge: float = float(origin[0] + ray[0] * (side - origin[1]) / ray[1])
         striped: bool = bool(
             change >= 24
             and continuation >= 0.52 * change

@@ -25,6 +25,7 @@ from oasis_control.measurement.support import Row
 from oasis_control.train import departure
 from oasis_control.train import positioning
 from oasis_control.train import returning
+from oasis_control.train import stripe
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.observations import retain
 from oasis_control.train.protection import ElectricalWindow
@@ -142,6 +143,16 @@ class Operation:
                 raise ValueError("Invalid continuous route")
             self.route = [0, self.route[1], self.route[1], 0]
         self.policy: Row = request["policy"]
+        self.stripe: stripe.Stream = stripe.Stream(self.policy)
+        if self.stripe.enabled and not (
+            self.fixed
+            and self.drive.get("pwm") == 106
+            and not self.regulator
+            and not self.visits
+            and not self.drive.get("station")
+            and "pulse_ms" not in self.drive
+        ):
+            raise ValueError("Unexpected fixed-drive stripe policy")
         self.legs: list[Row] = request["legs"]
         self.limit: int = (request["seconds"] - 1) * NS
         self.local_rest: float | None = None
@@ -503,6 +514,7 @@ class Operation:
             if self.last_frame and t - self.last_frame > self.policy["gap_s"] * NS:
                 self.break_support(t)
             self.last_frame = t
+            row = self.stripe.read(row, now)
             x: float | None = row.get("rear_m")
             if (
                 self.drive

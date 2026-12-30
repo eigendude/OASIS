@@ -371,6 +371,8 @@ class StationService:
         # network loss from samples superseded before decoding.
         self.view.update(
             sequence=msg.get("sequence"),
+            publisher=msg.get("gid"),
+            receipt_ns=msg["receipt"],
             callback=msg.get("callback"),
             clear=clear if valid else None,
             pipeline_valid=valid,

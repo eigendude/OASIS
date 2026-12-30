@@ -37,6 +37,7 @@ from oasis_control.train import departure
 from oasis_control.train import feasibility
 from oasis_control.train import home
 from oasis_control.train import production
+from oasis_control.train import stripe
 from oasis_control.train.experiment import DISPATCH
 from oasis_control.train.experiment import LEASE
 from oasis_control.train.experiment import ZERO
@@ -354,6 +355,7 @@ def check_program(state: Row, route: Row) -> None:
 
 def departure_view(view: Row, policy: Row) -> str:
     """Describe the current observation. Reassess at the resident zero hold."""
+    view = stripe.Stream(policy).read(view, time.time_ns())
     clear: object = view.get("clear")
     if type(clear) is not bool or (clear and view.get("rear_m") is not None):
         raise ValueError("Invalid departure observation")
@@ -434,8 +436,18 @@ def verify(
     *,
     evidence: Row | None = None,
     registration: str | None = None,
+    previous: stripe.Stream | None = None,
 ) -> float:
     """Require independent fresh parked evidence. Never search under power."""
+    stream: stripe.Stream = stripe.Stream(policy)
+    if previous is not None:
+        if stream.enabled != previous.enabled:
+            raise RuntimeError("Changed stripe policy at rest")
+        stream = previous
+    if stream.enabled and (
+        registration is not None or "station_installation" in policy
+    ):
+        raise RuntimeError("Conflicting rest registration")
     limits: list[float] = policy["park_mm"]
     if registration is not None:
         if (
@@ -465,6 +477,25 @@ def verify(
                 or (session is not None and stamp <= s["stop_ns"])
             ):
                 raise RuntimeError("No fresh direct rear at rest")
+            if stream.enabled:
+                if (
+                    not 0 < s["zero_ns"] < stamp
+                    or (zero is not None and zero != s["zero_ns"])
+                    or now - stamp > policy["gap_s"] * 1e9
+                ):
+                    raise ValueError("Stale or pre-zero stripe")
+                zero = s["zero_ns"]
+                # A repeated status poll is harmless only for the identical
+                # post-zero exposure. Never advance the camera twice
+                if samples and samples[-1][0] == stamp:
+                    v = stripe.Stream(policy).read(v, now)
+                else:
+                    v = stream.read(v, now)
+                row = {
+                    "stripe": v["stripe"],
+                    "contact": v["contact"],
+                    "receipt_ns": v["receipt_ns"],
+                }
             if "station_installation" in policy:
                 if (
                     policy["station_installation"] != home.installation()
@@ -472,10 +503,10 @@ def verify(
                     or (zero is not None and zero != s["zero_ns"])
                 ):
                     raise ValueError("Changed installation or pre-zero rest")
-                stripe, radius = home.stripe(v, now)
+                local_edge, radius = home.stripe(v, now)
                 zero = s["zero_ns"]
-                row = home.observation(v, now, stripe, radius)
-                if not home.registration().inside(stripe, radius):
+                row = home.observation(v, now, local_edge, radius)
+                if not home.registration().inside(local_edge, radius):
                     raise ValueError("Unresolved Station endpoint")
             if registration is not None:
                 if zero is not None and zero != s["zero_ns"]:
@@ -514,7 +545,7 @@ def verify(
                 row is not None
                 and (
                     proof[-1] != row
-                    if registration is not None
+                    if registration is not None or stream.enabled
                     else home.conflicting(proof[-1], row)
                 )
             ):
@@ -981,8 +1012,14 @@ def execute(
                         else 0
                     ),
                     "parked_mm": (
-                        verify(root, request["policy"], msg["session"], evidence=proof)
-                        if drive.mission
+                        verify(
+                            root,
+                            request["policy"],
+                            msg["session"],
+                            evidence=proof,
+                            previous=drive.stripe if drive.stripe.enabled else None,
+                        )
+                        if drive.mission or drive.stripe.enabled
                         else (
                             verify(
                                 root,
@@ -997,6 +1034,8 @@ def execute(
                         )
                     ),
                 }
+                if drive.stripe.enabled:
+                    result.update(registration=stripe.DIGEST, rest_proof=proof)
                 if drive.local is True and drive.local_registration is not None:
                     result.update(
                         registration=drive.local_registration,
@@ -1272,7 +1311,11 @@ def main() -> None:
                             checked, route["drive"], screen_ns
                         ),
                     )
+                display_view: Row = checked.get("view", {})
                 if cruise.fixed(key_drive):
+                    display_view = cruise.fixed_view(
+                        route, display_view, time.time_ns()
+                    )
                     preview_result.update(
                         direction="forward",
                         optical=departure.location(checked, time.time_ns()),
@@ -1286,7 +1329,7 @@ def main() -> None:
                         # Cold previews can precede subscription discovery
                         preview_result["optical_wait"] = str(reason)
                     pose: Row = preview_result.get("optical_origin", {})
-                    local_rear: float | None = checked.get("view", {}).get("rear_m")
+                    local_rear: float | None = display_view.get("rear_m")
                     preview_result["feasibility"] = {
                         "direction": "forward",
                         "source": (
@@ -1331,7 +1374,7 @@ def main() -> None:
                     generation=checked["generation"],
                     digest=checked_plan["digest"],
                     issues=checked_plan["issues"],
-                    rear_m=checked["view"].get("rear_m"),
+                    rear_m=display_view.get("rear_m"),
                 )
                 cruise.check_drive(root, route)
                 if checked_plan["issues"]:

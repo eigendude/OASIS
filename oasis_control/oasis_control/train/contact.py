@@ -39,7 +39,11 @@ def measurement(raw: Row, stamp: int, fit: Row) -> Row:
     # Nearest independent stop for reporting local repeatability only.
     # Endpoint protection uses the worst screen and a separate error charge
     nearby: Row | None = (
-        min(SPEC["residuals"], key=lambda r: abs(r["reference_m"] - float(raw["s_m"])))
+        min(
+            SPEC["residuals"],
+            default=None,
+            key=lambda r: abs(r["reference_m"] - float(raw["s_m"])),
+        )
         if s is not None
         else None
     )

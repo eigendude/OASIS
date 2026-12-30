@@ -25,6 +25,7 @@ from threading import Thread
 from typing import Any
 
 from oasis_control.train import contact
+from oasis_control.train import stripe
 from oasis_control.train.observations import View
 from oasis_control.train.scheduling import bind
 from oasis_control.train.station_grade import SURVEY
@@ -63,9 +64,7 @@ def paired_frame(frame: str, info: dict[str, Any]) -> bool:
 
 # Both readouts use the same optical frame and verified raw pixel mapping.
 # Preserve the separate rectified projection and asset identity of 2L.12.
-BINNED_CALIBRATION: str = (
-    "15424280070ca34dc3e6f324fcd563ae788ca4f89ca11aef95b120e255b06ab9"
-)
+BINNED_CALIBRATION: str = stripe.BINNED
 BINNED_PROJECTION: tuple[float, ...] = (
     454.5288844579618,
     0.0,
@@ -189,6 +188,11 @@ def observe(
                     stamp, sample["s_m"], time.time_ns()
                 )
                 fit["contact"] = contact.measurement(sample, stamp, trend)
+                fit["stripe"] = stripe.measurement(
+                    fit["contact"],
+                    info.get("publication_sequence_number", 0),
+                    writer_id(info.get("publisher_gid")).hex(),
+                )
         if kind == "shared":
             stages = dict(stages or {}, cpu_ns=time.thread_time_ns() - packet_cpu)
         send(
@@ -345,6 +349,7 @@ def observe(
             ):
                 measured = direct.match(stamp)
                 if measured is not None:
+                    panel.native_edge(measured)
                     measured.update(
                         camera_frame=frame, camera_calibration=BINNED_CALIBRATION
                     )
