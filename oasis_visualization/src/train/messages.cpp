@@ -12,10 +12,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 #include <ament_index_cpp/get_package_share_path.hpp>
+#include <nlohmann/json.hpp>
 #include <opencv2/core/quaternion.hpp>
+#include <openssl/evp.h>
 #include <rclcpp/time.hpp>
 
 namespace OASIS::TRAIN
@@ -33,6 +38,60 @@ std::string SurveyPath()
 {
   return (ament_index_cpp::get_package_share_path("oasis_visualization") / "config/train.yml.gz")
       .string();
+}
+
+std::string SceneIdentity(const std::string& file)
+{
+  const auto digest = [](const std::string& path) -> std::string
+  {
+    std::ifstream input(path, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(input), {}};
+    unsigned char raw[EVP_MAX_MD_SIZE];
+    unsigned size{};
+    if (!input || bytes.empty() ||
+        EVP_Digest(bytes.data(), bytes.size(), raw, &size, EVP_sha256(), nullptr) != 1 ||
+        size != 32)
+      throw std::runtime_error("Cannot identify scene " + path);
+    constexpr auto hex = "0123456789abcdef";
+    std::string key;
+    for (unsigned i = 0; i < size; ++i)
+    {
+      key += hex[raw[i] >> 4];
+      key += hex[raw[i] & 15];
+    }
+    return key;
+  };
+  auto key = digest(file);
+  if (const auto path = std::getenv("OASIS_LANDMARKS"); path && *path)
+    key += "/" + digest(path);
+  return key;
+}
+
+std::string StateEvidence(const std::string& identity,
+                          int64_t queryNs,
+                          const State& state,
+                          const Pose& boxcar)
+{
+  using Json = nlohmann::json;
+  const auto& p = boxcar.pose.position;
+  const auto& q = boxcar.pose.orientation;
+  return Json{{"schema", "oasis.boxcar/1"},
+              {"frame", BASE_FRAME},
+              {"installation", identity},
+              {"clock", "ROS"},
+              {"query_ns", queryNs},
+              {"observed_ns", state.observedNs},
+              {"views", state.views},
+              {"state", state.mean.val},
+              {"covariance", state.cov.val},
+              {"xyz_xyzw", {p.x, p.y, p.z, q.x, q.y, q.z, q.w}},
+              {"legacy_covariance", boxcar.covariance},
+              {"absolute_covariance", nullptr},
+              {"bounds", nullptr},
+              {"unresolved",
+               {"state-survey cross covariance", "shared camera and temporal history",
+                "axle geometry and as-built rail"}}}
+      .dump();
 }
 
 std::string DeskPath()

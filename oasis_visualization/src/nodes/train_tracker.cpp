@@ -62,6 +62,7 @@ class TrainTracker final : public rclcpp::Node
 public:
   explicit TrainTracker(const rclcpp::NodeOptions& options)
     : Node("train_tracker", options),
+      m_identity(SceneIdentity(SurveyPath())),
       m_scene(SurveyPath()),
       m_map(StaticScene(m_scene)),
       m_registration(declare_parameter<std::vector<double>>(
@@ -72,6 +73,8 @@ public:
       m_filter(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted),
       m_exact(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted)
   {
+    if (m_identity != SceneIdentity(SurveyPath()))
+      throw std::runtime_error("Scene changed during tracker startup");
     const auto qos = rclcpp::SensorDataQoS();
 #ifdef OASIS_BOUNDED_SHADOW
     const auto sources = declare_parameter<std::vector<std::string>>(
@@ -267,6 +270,8 @@ public:
     if (m_lag)
       m_historical = SceneService("/oasis/scene_at_lagged", true);
     m_world = create_publisher<PoseStamped>("/oasis/boxcar/pose", 3);
+    m_distribution = create_publisher<Camera>("/oasis/boxcar/pose_with_covariance", 3);
+    m_evidence = create_publisher<std_msgs::msg::String>("/oasis/boxcar/state_evidence", 3);
     m_local = create_publisher<Camera>("/oasis/boxcar/j1/pose", 3);
     m_imu = create_publisher<Imu>("/oasis/boxcar/ahrs/imu", 3);
     m_velocity = create_publisher<Twist>("/oasis/boxcar/ahrs/forward_twist", 3);
@@ -782,7 +787,25 @@ private:
     m_imu->publish(imu);
     m_velocity->publish(twist);
     m_track->publish(output.track);
+    // Preserve the existing SceneAt marginal and its source/query pair.
+    // Never substitute the query stamp for a fresh optical observation.
+    if (m_distribution->get_subscription_count())
+    {
+      Camera distribution;
+      distribution.header = output.header;
+      distribution.pose = output.boxcar;
+      m_distribution->publish(distribution);
+    }
+    if (m_evidence->get_subscription_count())
+    {
+      std_msgs::msg::String msg;
+      msg.data = StateEvidence(m_identity, ns, *state, output.boxcar);
+      m_evidence->publish(msg);
+    }
   }
+  const std::string m_identity;
+  rclcpp::Publisher<Camera>::SharedPtr m_distribution;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_evidence;
   Scene m_scene;
   Query::Response m_map;
   const std::vector<double> m_registration;

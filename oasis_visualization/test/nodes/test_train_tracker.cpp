@@ -642,6 +642,30 @@ TEST_F(Production, NativeColorArrivesBeforeVideoAndCannotDuplicate)
   EXPECT_EQ(events, 1);
 }
 
+TEST(BoxcarEvidence, ExactQueryAndExposure)
+{
+  const Scene scene(SurveyPath());
+  const std::string identity = SceneIdentity(SurveyPath());
+  ASSERT_EQ(identity.size(), 64u);
+  State state;
+  state.mean = {-0.002, .4};
+  state.observedNs = 1798660012123456789LL;
+  state.views = 3;
+  state.cov = cv::Matx22d(.0004, -.0001, -.0001, .01);
+  Query::Response reply;
+  SetCar(reply, scene, state);
+  const auto ns = state.observedNs + 100001;
+  const auto data = nlohmann::json::parse(StateEvidence(identity, ns, state, reply.boxcar));
+  EXPECT_EQ(data.at("query_ns"), ns);
+  EXPECT_EQ(data.at("observed_ns"), state.observedNs);
+  EXPECT_EQ(data.at("installation"), identity);
+  EXPECT_EQ(data.at("state").at(0), -.002);
+  EXPECT_EQ(data.at("covariance").at(1), -.0001);
+  EXPECT_EQ(data.at("legacy_covariance"), reply.boxcar.covariance);
+  EXPECT_TRUE(data.at("absolute_covariance").is_null());
+  EXPECT_GT(reply.track.position_m, 0);
+}
+
 TEST(NativeContactWire, ClockIdentityAndBackground)
 {
   const int64_t ns = 1798524701000000123;

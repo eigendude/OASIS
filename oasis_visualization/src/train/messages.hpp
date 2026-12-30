@@ -23,6 +23,14 @@ using Estimate = oasis_msgs::msg::BoxcarEstimate;
 using Survey = oasis_msgs::msg::TrackSurvey;
 using Query = oasis_msgs::srv::SceneAt;
 std::string SurveyPath();
+// Digest the installed scene and optional landmark override in load order.
+std::string SceneIdentity(const std::string& file);
+// One source row for the T0 pose and the matching unwrapped posterior.
+// SI state [m,m/s], row-major covariance. ROS clock times in nanoseconds.
+std::string StateEvidence(const std::string& identity,
+                          int64_t queryNs,
+                          const State& state,
+                          const Pose& boxcar);
 std::string DeskPath();
 std::string FalconPath();
 std::string FalconCameraPath();
