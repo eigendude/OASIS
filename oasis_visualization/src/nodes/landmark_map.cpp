@@ -14,6 +14,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
+#include <std_msgs/msg/string.hpp>
 
 namespace oasis_visualization
 {
@@ -30,11 +31,14 @@ class LandmarkMap final : public rclcpp::Node
 public:
   explicit LandmarkMap(const rclcpp::NodeOptions& options) : Node("landmark_map", options)
   {
+    if (m_identity != OASIS::TRAIN::SceneIdentity(SurveyPath()))
+      throw std::runtime_error("Scene changed during map startup");
     // Numeric overrides have no header. Refuse old launch files explicitly.
     for (const auto& [name, value] : get_node_parameters_interface()->get_parameter_overrides())
       if (name == "desks" || name == "checkerboard" || name.starts_with("tag_") ||
           name.starts_with("t0.tag_") || name == "t0.checkerboard")
         throw std::invalid_argument("Use a T0 room file for prints and t0.desks for furniture");
+    m_source = create_publisher<std_msgs::msg::String>("/oasis/world/map_source", MapQuality());
     m_tags = create_publisher<Map>("/oasis/world/apriltags", MapQuality());
     m_board = create_publisher<Stamped>("/oasis/world/checkerboard", MapQuality());
     m_desks = create_publisher<DeskMap>("/oasis/world/desks", MapQuality());
@@ -121,9 +125,16 @@ private:
     m_board->publish(board);
     m_tags->publish(tags);
     m_desks->publish(desks);
+    std_msgs::msg::String source;
+    source.data =
+        OASIS::TRAIN::MapSource(m_identity, rclcpp::Time(tags.header.stamp).nanoseconds(), m_scene,
+                                *m_j1, get_parameter("t0.desks").as_double_array());
+    m_source->publish(source);
   }
 
+  const std::string m_identity = OASIS::TRAIN::SceneIdentity(SurveyPath());
   const Scene m_scene{SurveyPath()};
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_source;
   const Query::Response m_nominal = StaticScene(m_scene);
   Survey::ConstSharedPtr m_j1;
   rclcpp::Subscription<Survey>::SharedPtr m_survey;

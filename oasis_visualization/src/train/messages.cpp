@@ -67,6 +67,23 @@ std::string SceneIdentity(const std::string& file)
   return key;
 }
 
+std::string MapSource(const std::string& identity,
+                      int64_t stamp,
+                      const Scene& scene,
+                      const Survey& received,
+                      const std::vector<double>& desks)
+{
+  auto nominal = RailSurvey(scene);
+  nominal.header.stamp = received.header.stamp;
+  return nlohmann::json{{"schema", "oasis.map-source/1"},
+                        {"installation", identity},
+                        {"map_ns", stamp},
+                        {"survey_ns", rclcpp::Time(received.header.stamp).nanoseconds()},
+                        {"survey_matches", received == nominal},
+                        {"desks", desks}}
+      .dump();
+}
+
 std::string StateEvidence(const std::string& identity,
                           int64_t queryNs,
                           const State& state,

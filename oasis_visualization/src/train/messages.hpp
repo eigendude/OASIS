@@ -25,6 +25,13 @@ using Query = oasis_msgs::srv::SceneAt;
 std::string SurveyPath();
 // Digest the installed scene and optional landmark override in load order.
 std::string SceneIdentity(const std::string& file);
+// Bind a LandmarkMap publication to its installed scene and full track
+// survey. Stamp and survey publication time are in ROS nanoseconds.
+std::string MapSource(const std::string& identity,
+                      int64_t stamp,
+                      const Scene& scene,
+                      const Survey& received,
+                      const std::vector<double>& desks);
 // One source row for the T0 pose and the matching unwrapped posterior.
 // SI state [m,m/s], row-major covariance. ROS clock times in nanoseconds.
 std::string StateEvidence(const std::string& identity,

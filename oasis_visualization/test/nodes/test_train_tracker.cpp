@@ -642,6 +642,22 @@ TEST_F(Production, NativeColorArrivesBeforeVideoAndCannotDuplicate)
   EXPECT_EQ(events, 1);
 }
 
+TEST(BoxcarEvidence, FullSurveyBinding)
+{
+  const Scene scene(SurveyPath());
+  auto survey = RailSurvey(scene);
+  const auto matches = [&]
+  {
+    return nlohmann::json::parse(MapSource("fixture", 10, scene, survey, {}))
+        .at("survey_matches")
+        .get<bool>();
+  };
+  survey.header.stamp.nanosec = 16;
+  EXPECT_TRUE(matches());
+  survey.center_covariance[1] += 1e-9;
+  EXPECT_FALSE(matches());
+}
+
 TEST(BoxcarEvidence, ExactQueryAndExposure)
 {
   const Scene scene(SurveyPath());
