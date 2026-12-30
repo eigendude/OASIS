@@ -8,14 +8,18 @@
 #
 ################################################################################
 
-"""Append-only offline world revisions. Reading never confirms a camera."""
+"""Append-only world revisions. Reading never confirms a camera."""
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import sqlite3
+from collections.abc import Callable
+from collections.abc import Iterator
 from contextlib import closing
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -120,7 +124,9 @@ def validate_world(world: Record) -> None:
         track(world)
 
 
-def validate_mount(world: Record, camera: str, mount: Record) -> None:
+def validate_mount(
+    world: Record, camera: str, mount: Record, *, world_id: str | None = None
+) -> None:
     identity: Record = mount["identity"]
     strings(
         camera,
@@ -132,7 +138,9 @@ def validate_mount(world: Record, camera: str, mount: Record) -> None:
         mount["support"],
         mount["parent"],
     )
-    if mount["survey"] != world["survey"] or mount["world"] != digest(world):
+    if mount["survey"] != world["survey"] or mount["world"] != (
+        world_id or digest(world)
+    ):
         raise ValueError("Wrong installation")
     resolve(world, mount["parent"])
     positive(identity["width"], identity["height"])
@@ -193,13 +201,19 @@ def validate(snapshot: Record) -> None:
     encode(snapshot)
 
 
-def _history(db: sqlite3.Connection, revision: str | None) -> tuple[str, Record] | None:
+def _history(
+    db: sqlite3.Connection,
+    revision: str | None,
+    visit: Callable[[Record], None] | None = None,
+) -> tuple[str, Record] | None:
     last: tuple[str, Record] | None = None
     for key, raw in db.execute("SELECT id,body FROM revisions ORDER BY rowid"):
         data: Record = json.loads(raw)
         if key != digest(data) or data["parent"] != (last[0] if last else None):
             raise ValueError("Corrupt world history")
         validate(data)
+        if visit is not None:
+            visit(data)
         last = (key, data)
         if revision == key:
             return last
@@ -208,14 +222,16 @@ def _history(db: sqlite3.Connection, revision: str | None) -> tuple[str, Record]
     return last
 
 
-def recover(path: Path) -> tuple[str, Record] | None:
+def recover(
+    path: Path, visit: Callable[[Record], None] | None = None
+) -> tuple[str, Record] | None:
     """Owner startup only. Let SQLite roll back a hot journal before replay."""
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)) as db:
         if not db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='revisions'"
         ).fetchone():
             return None
-        return _history(db, None)
+        return _history(db, None, visit)
 
 
 def replay(path: Path, revision: str | None = None) -> tuple[str, Record]:
@@ -227,13 +243,19 @@ def replay(path: Path, revision: str | None = None) -> tuple[str, Record]:
         return result
 
 
-def _commit(
-    path: Path,
-    parent: str | None,
-    world: Record | None,
-    camera: str = "",
-    mount: Record | None = None,
-) -> str:
+@contextmanager
+def writer(path: Path) -> Iterator[None]:
+    """One owner for the entire runtime, including offline importers."""
+    with Path(str(path.resolve()) + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def append_revision(path: Path, data: Record) -> str:
+    """Called with the writer lock held after verified recovery."""
+    raw: bytes = encode(data)
+    validate(json.loads(raw))
+    key: str = sha256(raw).hexdigest()
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("PRAGMA fullfsync=ON")
@@ -241,7 +263,24 @@ def _commit(
         db.execute(
             "CREATE TABLE IF NOT EXISTS revisions(id TEXT PRIMARY KEY, body BLOB NOT NULL)"
         )
-        last: tuple[str, Record] | None = _history(db, None)
+        last = db.execute(
+            "SELECT id FROM revisions ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        if data["parent"] != (last[0] if last else None):
+            raise ValueError("Stale world revision")
+        db.execute("INSERT INTO revisions VALUES (?,?)", (key, raw))
+        return key
+
+
+def _commit(
+    path: Path,
+    parent: str | None,
+    world: Record | None,
+    camera: str = "",
+    mount: Record | None = None,
+) -> str:
+    with writer(path):
+        last: tuple[str, Record] | None = recover(path) if path.exists() else None
         if parent != (last[0] if last else None):
             raise ValueError("Stale world revision")
         mounts: Record = {}
@@ -266,11 +305,7 @@ def _commit(
             "world": world,
             "mounts": mounts,
         }
-        raw: bytes = encode(data)
-        validate(json.loads(raw))
-        key: str = sha256(raw).hexdigest()
-        db.execute("INSERT INTO revisions VALUES (?,?)", (key, raw))
-        return key
+        return append_revision(path, data)
 
 
 def accept_survey(path: Path, parent: str | None, world: Record) -> str:

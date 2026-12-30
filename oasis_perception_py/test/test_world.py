@@ -621,3 +621,101 @@ def test_wall_observability() -> None:
         update.cross(update), np.diag([1, 0.5, 1, 0.5, 1, 0.5]) * 1e-4, atol=1e-16
     )
     assert update.covariance is None
+
+
+def test_authority(tmp_path: Path) -> None:
+    from oasis_perception.world.runtime import authority
+
+    world, m = fixture()
+    m["stream"]["clock"] = m["receipt_clock"] = "ROS"
+    m["limits"] = {"max_age_ns": 10, "translation_m": 0.02, "angle_rad": 0.02}
+    db: Path = tmp_path / "world.db"
+    decision: Record = {
+        "schema": "oasis.accept/1",
+        "action": "mount",
+        "reviewer": "fixture",
+        "camera": "station",
+        "mount": m,
+        "stamp_ns": 102,
+        "evidence": "test",
+        "clock": "ROS",
+    }
+    with authority(db, world) as owner:
+        with pytest.raises(BlockingIOError):
+            accept_survey(db, owner.revision, world)
+        with pytest.raises(BlockingIOError), authority(db, world):
+            pass
+        first: str = owner.revision
+        decision["parent"] = first
+        partial: Path = tmp_path / "incomplete"
+        partial.write_text(json.dumps(decision))
+        assert not owner.poll()
+        partial.rename(tmp_path / (first + ".json"))
+        assert owner.poll() and not owner.poll()
+        second: str = owner.revision
+        with pytest.raises(ValueError):
+            owner.accept(decision)
+    with authority(db, world) as owner:
+        assert owner.revision == second and not owner.status()["current"]
+        fresh: Record = m | {
+            "support": "second",
+            "exposure_ns": 110,
+            "receipt_ns": 111,
+            "observed_ns": 110,
+        }
+        row: Record = {"camera": "station", "mount": fresh, "revision": second}
+        for start, now in [(110, 112), (105, 109), (106, 121)]:
+            with pytest.raises(ValueError):
+                owner.confirm(row, start, now)
+        assert owner.confirm(row, 105, 112).mean.shape == (4, 4)
+        with pytest.raises(ValueError):
+            owner.confirm(row, 105, 113)
+        refined: str = owner.accept(
+            decision | {"action": "refine", "parent": second, "mount": fresh}
+        )
+        relocated: Record = deepcopy(fresh)
+        relocated.update(
+            support="third", exposure_ns=115, receipt_ns=116, observed_ns=115
+        )
+        relocated["pose"]["mean"][0][3] = 1.0
+        with pytest.raises(ValueError, match="Displaced"):
+            owner.confirm(row | {"mount": relocated, "revision": refined}, 105, 116)
+        assert not owner.status()["priors"]
+        with pytest.raises(ValueError):
+            owner.accept(
+                decision | {"action": "refine", "parent": refined, "mount": relocated}
+            )
+        relocated["epoch"] = "moved"
+        changed: str = owner.accept(decision | {"parent": refined, "mount": relocated})
+        reset: str = owner.accept(
+            decision | {"parent": changed, "action": "rollback", "target": second}
+        )
+        assert owner.snapshot["mounts"]["station"] == m
+        with pytest.raises(ValueError):
+            owner.accept(decision | {"parent": reset, "mount": relocated})
+        with pytest.raises(ValueError):
+            owner.confirm(
+                row
+                | {
+                    "revision": reset,
+                    "mount": fresh
+                    | {
+                        "identity": m["identity"] | {"lens": "other"},
+                        "exposure_ns": 117,
+                        "receipt_ns": 118,
+                    },
+                },
+                116,
+                118,
+            )
+        assert "station" in owner.quarantined
+    updated: Record = world | {"survey": "different", "calibration": "other"}
+    with authority(db, updated) as owner:
+        assert not owner.attached and not owner.status()["priors"]
+        with pytest.raises(ValueError):
+            owner.accept(
+                decision | {"parent": reset, "action": "rollback", "target": second}
+            )
+        owner.accept(decision | {"parent": reset, "action": "survey", "world": updated})
+        assert owner.attached and not owner.snapshot["mounts"]
+    assert replay(db, changed)[1]["mounts"]["station"] == relocated
