@@ -719,3 +719,297 @@ def test_authority(tmp_path: Path) -> None:
         owner.accept(decision | {"parent": reset, "action": "survey", "world": updated})
         assert owner.attached and not owner.snapshot["mounts"]
     assert replay(db, changed)[1]["mounts"]["station"] == relocated
+
+
+def rail_mount(world: Record) -> Record:
+    _, m = fixture()
+    m.update(
+        parent="T0",
+        survey=world["survey"],
+        world=digest(world),
+        receipt_clock="ROS",
+        limits={"max_age_ns": 200000000, "translation_m": 0.01, "angle_rad": 0.01},
+    )
+    m["stream"]["clock"] = "ROS"
+    # Camera registered at J1, with a single common translation
+    pose: Estimate = registered(world, "board")
+    pose.mean = np.array(world["legacy"]["station"])
+    m["pose"] = pose.record()
+    k: np.ndarray = np.array(world["legacy"]["station_k"])
+    lens: Estimate = Estimate(
+        np.r_[k[0, 0], k[1, 1], k[:2, 2], np.ravel(world["legacy"]["station_d"])],
+        unresolved=frozenset(["intrinsics"]),
+    )
+    m["identity"]["intrinsics"] = lens.record()
+    return m
+
+
+def test_runtime_evidence(tmp_path: Path) -> None:
+    from oasis_perception.world.evidence import Evidence
+    from oasis_perception.world.runtime import authority
+    from oasis_perception.world.station import Station
+
+    world: Record = load(SCENE)
+    m: Record = rail_mount(world)
+    db: Path = tmp_path / "world.db"
+    accept_mount(db, accept_survey(db, None, world), "station", m)
+    with authority(db, world) as owner:
+        runtime: Evidence = Evidence(owner, 200)
+        lens: Estimate = Estimate.read(m["identity"]["intrinsics"])
+        cam: Estimate = Estimate.read(m["pose"])
+        feature: Estimate = Estimate(
+            np.array([0.01, 0.0, 0.05]), unresolved=frozenset(["feature"])
+        )
+        span: Estimate = scalar(0.16, 0.0002, "axle")
+        for i, d in enumerate([0.153, 0.155]):
+            t: int = 1000000000 + i * 100000000
+            pix: Estimate = project(
+                cam, runtime.route.body(scalar(d), span).apply(feature), lens
+            )
+            # New exposure noise, common clock and axle terms
+            key: str = f"read/{i}"
+            sources: Record = {
+                k: {"kind": "measurement", "evidence": "test", "columns": n}
+                for k, n in [(key, 2), ("axle", 1), ("clock", 1), ("target", 1)]
+            }
+            row: Record = {
+                "schema": "oasis.feature/1",
+                "camera": "station",
+                "revision": owner.revision,
+                "mount": m
+                | {
+                    "support": key,
+                    "exposure_ns": t,
+                    "observed_ns": t,
+                    "receipt_ns": t + 1,
+                    "until_ns": t + 1000,
+                },
+                "pixel": Estimate(pix.mean, {key: np.eye(2) * 0.1}).record(),
+                "feature": feature.record(),
+                "wheelbase": span.record(),
+                "sources": sources,
+                "vehicle": "fixture",
+                "branch": "straight",
+                "unique": True,
+                "s_m": d,
+                "target": scalar(0.154, 0.0002, "target").record(),
+                "time_error_s": scalar(0, 0.001, "clock").record(),
+                "bounds": {"fixture_m": 0.001},
+            }
+            out: Record = runtime.consume(row, t + 2)
+            assert out["body"]["absolute_covariance"] is None
+            assert np.linalg.norm(out["camera_body_cross"]) > 0
+            with pytest.raises(ValueError):
+                runtime.consume(row, t + 3)
+        np.testing.assert_allclose(out["state"]["mean"], [0.155, 0.02], atol=1e-12)
+        assert out["crossing_after_first_s"]["mean"] == pytest.approx([0.05])
+        assert out["dt"]["factors"]["clock"] == [[0]]
+        assert out["lag_covariance"][0][0] != 0
+        assert out["first_bounds"] == row["bounds"]
+        assert out["state"]["absolute_covariance"] is None
+        assert out["state"]["conditional_covariance"][0][1] != 0
+        station: Station = Station(runtime)
+        source: Record = {
+            "schema": "oasis.map-source/1",
+            "survey_matches": True,
+            "map_ns": 3,
+            "survey_ns": 2,
+            "installation": owner.installation,
+        }
+        with pytest.raises(ValueError):
+            station.bind(source | {"survey_matches": False})
+        station.bind(source)
+        params: str = " ".join(
+            map(str, np.r_[np.ravel(world["legacy"]["station_k"]), lens.mean[4:]])
+        )
+        wire: str = (
+            f"v1 400 401 402 300 3 1 0 full 48 400 1 {world['survey']} 640 480 {params} displaced nan nan nan nan 1"
+        )
+        pose: Record = {
+            "xyz_xyzw": [0, 1, 1, 0, 0, 0, 1],
+            "covariance": (cam.cross(cam) + np.eye(6) * 1e-6).ravel().tolist(),
+        }
+        assert station.push("pose", 400, pose, 404) is None
+        result: Record | None = station.push("support", 400, {"wire": wire}, 405)
+        assert result and not result["current"]
+        # Rear axle at J1 cancels the shared survey translation exactly
+        relative: Estimate = Estimate.read(result["optical_from_body_at_J1"])
+        np.testing.assert_allclose(relative.cross(relative)[:3], 0, atol=1e-17)
+        assert station.push("support", 400, {"wire": wire}, 405) is None
+        # A posterior is never a new visual observation
+        b: Estimate = runtime.route.body(scalar(0.153), scalar(0.16))
+        rotation: np.ndarray = cv.Rodrigues(b.mean[:3, :3])[0].ravel()
+        angle: float = float(np.linalg.norm(rotation))
+        q: np.ndarray = np.r_[rotation * np.sin(angle / 2) / angle, np.cos(angle / 2)]
+        state: Record = {
+            "schema": "oasis.boxcar/1",
+            "installation": owner.installation,
+            "clock": "ROS",
+            "frame": "T0",
+            "query_ns": 500,
+            "observed_ns": 401,
+            "state": [0.153, 0.4],
+            "xyz_xyzw": np.r_[b.mean[:3, 3], q].tolist(),
+            "covariance": [1.0e-6, 2.0e-6, 2.0e-6, 1.0e-4],
+            "unresolved": ["history"],
+        }
+        invalid_rows: list[Record] = [
+            {"installation": "other"},
+            {"observed_ns": 501},
+            {"covariance": [1.0, 2.0, 2.0, 1.0]},
+        ]
+        for invalid in invalid_rows:
+            with pytest.raises(ValueError):
+                runtime.consume(state | invalid, 501)
+        result = runtime.consume(state, 501)
+        assert result and result["pose_state_cross_term"][0][1] != 0
+        assert (
+            result["absolute_covariance"] is None and not result["current_observation"]
+        )
+        with pytest.raises(ValueError):
+            runtime.consume(state, 502)
+
+
+def test_wall_input_and_overlap(tmp_path: Path) -> None:
+    from oasis_perception.world.evidence import Evidence
+    from oasis_perception.world.plane import observation
+    from oasis_perception.world.plane import predict
+    from oasis_perception.world.runtime import authority
+
+    world: Record = load(SCENE)
+    m: Record = rail_mount(world)
+    pose: Estimate = Estimate(
+        np.array(world["legacy"]["hallway"]), unresolved=frozenset(["RGB registration"])
+    ).inverse()
+    m["pose"] = pose.record()
+    m["identity"]["depth"] = {
+        "frame": "ir",
+        "calibration": "depth",
+        "rgb_from_ir": Estimate(
+            np.eye(4), unresolved=frozenset(["extrinsic"])
+        ).record(),
+    }
+    m["stream"]["depth"] = {
+        "boot": "current",
+        "clock": "Cinder ROS Unix",
+        "generation": "new",
+    }
+    db: Path = tmp_path / "world.db"
+    accept_mount(db, accept_survey(db, None, world), "hallway", m)
+    predicted: Estimate = predict(pose)
+    columns: np.ndarray = np.array([[0.0], [0.0], [0.0], [0.001]])
+    obs: Record = {
+        "schema": "oasis.plane/1",
+        "surface": "W0",
+        "valid": True,
+        "reasons": [],
+        "sensor": "hallway",
+        "frame": "ir",
+        "calibration": "depth",
+        "evidence": "fixture",
+        "support": {
+            "count": 10,
+            "extent_m": [[0, 0, 0], [1, 0, 1]],
+            "exposures_ns": [201, 204],
+            "evidence": "fit",
+        },
+        "exposure_ns": 204,
+        "normal": predicted.mean[:3].tolist(),
+        "distance_m": predicted.mean[3] + 0.003,
+        "factors": {"spatial": columns.tolist()},
+        "covariance": (columns @ columns.T).tolist(),
+        "unresolved": ["range scale"],
+    } | m["stream"]["depth"]
+    with pytest.raises(ValueError):
+        observation(obs | {"covariance": (columns @ columns.T * 2).tolist()})
+    with pytest.raises(ValueError):
+        observation(obs | {"support": obs["support"] | {"exposures_ns": [204, 204]}})
+    with authority(db, world) as owner:
+        runtime: Evidence = Evidence(owner, 200)
+        for t in [204, 205]:
+            row: Record = {
+                "revision": owner.revision,
+                "camera": "hallway",
+                "schema": "oasis.wall/1",
+                "mount": m
+                | {
+                    "exposure_ns": t,
+                    "observed_ns": t,
+                    "receipt_ns": t + 1,
+                    "until_ns": 220,
+                    "support": str(t),
+                },
+                "plane": obs
+                | {
+                    "support": obs["support"] | {"exposures_ns": [201, t]},
+                    "exposure_ns": t,
+                },
+                "disjoint_support": True,
+                "same_ros_clock": True,
+            }
+            if t == 204:
+                out: Record = runtime.consume(row, 206)
+                assert out["innovation"]["mean"][2] == pytest.approx(-0.003)
+                assert out["innovation"]["absolute_covariance"] is None
+            else:
+                with pytest.raises(ValueError, match="reused W0"):
+                    runtime.consume(row, 207)
+
+
+def test_ros_archive_without_graph(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    pytest.importorskip("rclpy")
+    from oasis_perception.nodes.world_model import Coordinator
+    from oasis_perception.nodes.world_model import message
+    from oasis_perception.world.runtime import authority
+    from rclpy.serialization import deserialize_message
+    from rclpy.serialization import serialize_message
+    from std_msgs.msg import String
+
+    world: Record = load(SCENE)
+    m: Record = rail_mount(world)
+    db: Path = tmp_path / "world.db"
+    accept_mount(db, accept_survey(db, None, world), "station", m)
+    node: MagicMock = MagicMock()
+    node.get_clock.return_value.now.return_value.nanoseconds = 200
+    node.create_publisher.side_effect = lambda *_: MagicMock()
+    with authority(db, world) as owner:
+        coordinator: Coordinator = Coordinator(node, owner)
+        encoded: bytes = serialize_message(
+            coordinator.geometry.publish.call_args.args[0]
+        )
+        geometry: Record = json.loads(deserialize_message(encoded, String).data)
+        assert (
+            geometry["revision"] == owner.revision and geometry["world"] == owner.world
+        )
+        assert not json.loads(coordinator.priors.publish.call_args.args[0].data)[
+            "current"
+        ]
+        node.get_clock.return_value.now.return_value.nanoseconds = 300
+        fresh: Record = m | {
+            "exposure_ns": 210,
+            "observed_ns": 210,
+            "receipt_ns": 215,
+            "until_ns": 310,
+            "support": "exposure-210",
+        }
+        msg: String = message(
+            {
+                "schema": "oasis.visual/1",
+                "revision": owner.revision,
+                "camera": "station",
+                "mount": fresh,
+            }
+        )
+        coordinator.visual(msg)
+        coordinator.visual(msg)
+        coordinator.visual(String(data="bad json"))
+        assert coordinator.observations.publish.call_count == 1
+        assert (
+            json.loads(coordinator.observations.publish.call_args.args[0].data)[
+                "exposure_ns"
+            ]
+            == 210
+        )
+        assert replay(db)[0] == owner.revision
