@@ -14,13 +14,41 @@ stay fixed in T0 when the track moves.
 ROS and native scene translations use metres, angles use radians.
 Python track geometry uses millimetres.
 
-The straight has 30 pieces and 31 joints. The target for joint n is
-X = 128n mm, Y = 180 mm for n = 0…30. Measure perpendicular to the wall
-to the midpoint between the rails at each seam. Record measured Y minus
-180 mm. Positive means farther from the wall. The 180 mm offset is a
-layout target pending physical verification. A lateral shift, a new
-bridge or a change of grade moves the track within T0. Never refit T0
-from the current J0, a print, or a camera.
+### Station and far bridges, T0-20261230-straight-1
+
+The installation has 30 pieces and 31 joints on the straight. For
+J0…J30 use X = 128n mm and Y = (17 + 8/2) × 8 = 168 mm. The first
+distance is from W0 to the near sleeper edge. The second term adds
+half a sleeper. Record measured centre Y minus 168 mm. Positive values
+mean farther from W0. Never refit T0 from J0, the print or the camera.
+
+| Joints | Sleeper underside, mm |
+| --- | ---: |
+| J77, J0…J4 | 9.6 |
+| J5, J27, J30 | 3.2 |
+| J6…J26 | 0 |
+| J28…J29 | 9.6 |
+
+Add a plate for the sleeper and two for the rail along the surface
+normal. Intersect adjacent planes for the seam. The running centre of
+J30 is (3840.3604, 168.0240, 12.7940) mm. The R40 exit declines at
+2.54168% by nominal chainage. The first 22.5° bend gives J31 underside
+XY = (3962.4587, 192.3586) mm. Its zero underside height and bank
+come from the parent. The turn and return move with the straight for
+closure. Their positions remain provisional outside the new measurements.
+
+Generate into a new directory using
+`python -m oasis_perception.train.installation PARENT DIRECTORY`.
+PARENT is the unmodified December 28 bridge NPZ. Use the matching
+scene and controller exports. The archive datum label preserves the
+old reference. Select the installation by track SHA-256. Changing
+the survey invalidates previous optical registration and controller
+pairings. The generated candidate is uncommissioned.
+
+### Historical layout at Y = 180 mm
+
+The following table describes the December 28 parent for replay.
+Its 180 mm layout target is superseded by the measured clearance.
 
 | Frame | X mm | Y mm | Mount Z mm | Registered rail Z mm | Outgoing inclination |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -112,7 +140,8 @@ each affected seam for new construction until contacts are surveyed again.
 
 The foot keeps the horizontal bearing and XY of the joint, with zero
 height, pitch and roll. T1…T77 use these feet. T0 and its closing alias
-return the wall datum. The foot of J0 is currently (0, 180, 0) mm.
+return the wall datum. The J0 foot is (0, 168, 0) mm on the
+new installation and (0, 180, 0) mm on the historical bridge.
 Only physical J1 and the car need TF children of T0. Obtain the others
 from the survey. `boxcar_j1 = inverse(T0_from_J1) × T0_from_car`.
 With the rear at J1 the local origin of the car is 9.6 mm above J1.
