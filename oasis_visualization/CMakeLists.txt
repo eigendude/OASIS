@@ -175,6 +175,7 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/camera_layer.cpp
   src/train/desk_camera.cpp
   src/train/guide_shadows.cpp
+  src/train/hallway_gpu.cpp
   src/train/hallway_orbit.cpp
   src/train/hallway_view.cpp
   src/train/tv_cabinet.cpp
@@ -185,6 +186,14 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/overlay.cpp
   src/train/rails.cpp
 )
+# Optional on hosts with a GPU OpenCL runtime and C++ bindings
+find_package(OpenCL QUIET)
+find_path(OPENCL_HPP_INCLUDE_DIR CL/opencl.hpp HINTS ${OpenCL_INCLUDE_DIRS})
+if(OpenCL_FOUND AND OPENCL_HPP_INCLUDE_DIR)
+  set_property(SOURCE src/train/hallway_gpu.cpp APPEND PROPERTY COMPILE_DEFINITIONS OASIS_HALLWAY_OPENCL)
+  target_include_directories(depth_pose_visualizer_component PRIVATE ${OPENCL_HPP_INCLUDE_DIR})
+  target_link_libraries(depth_pose_visualizer_component PRIVATE OpenCL::OpenCL)
+endif()
 # Scalar splats store the column product before adding the row term.
 # Keep that rounding in AVX2 too, or a fused operation can move a pixel.
 set_property(SOURCE src/train/hallway_orbit.cpp APPEND PROPERTY COMPILE_OPTIONS

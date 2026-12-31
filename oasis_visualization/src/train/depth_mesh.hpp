@@ -16,6 +16,8 @@
 
 namespace OASIS::TRAIN
 {
+class HallwayGpu;
+
 // Recover conservative optical depth in mm from an unmarked BGR8 Kinect
 // frame if the registered metric packet for this exposure did not arrive.
 cv::Mat DepthFromViridis(const cv::Mat& bgr);
@@ -31,7 +33,8 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
                      const cv::Affine3d& fromT0,
                      const Lens& lens,
                      std::span<const cv::Affine3d> desks,
-                     cv::Mat* objectMm = nullptr);
+                     cv::Mat* objectMm = nullptr,
+                     HallwayGpu* gpu = nullptr);
 
 // Indexed, metre-scale triangles shaded like registered Kinect depth
 class DepthMesh

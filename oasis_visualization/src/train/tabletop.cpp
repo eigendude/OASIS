@@ -7,6 +7,7 @@
  */
 
 #include "depth_mesh.hpp"
+#include "hallway_gpu.hpp"
 #include "hallway_simd.hpp"
 
 #include <algorithm>
@@ -110,7 +111,7 @@ __attribute__((target("avx2"))) int ClassifyLevel(const uint16_t* depth,
 
 // Classify missing pixels from real measurements only. Search by image
 // distance and break ties in favor of the smaller optical Z in mm.
-uint16_t NearestObject(const cv::Mat& samples, const cv::Mat& depth, int x, int y)
+std::span<const cv::Point> SearchOffsets()
 {
   static const auto offsets = []
   {
@@ -124,10 +125,15 @@ uint16_t NearestObject(const cv::Mat& samples, const cv::Mat& depth, int x, int 
     return result;
   }();
 
+  return offsets;
+}
+
+uint16_t NearestObject(const cv::Mat& samples, const cv::Mat& depth, int x, int y)
+{
   int distance = RADIUS * RADIUS;
   int nearest = 0;
   bool object = false;
-  for (auto delta : offsets)
+  for (auto delta : SearchOffsets())
   {
     if (delta.dot(delta) > distance)
       break;
@@ -154,7 +160,8 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
                      const cv::Affine3d& fromT0,
                      const Lens& lens,
                      std::span<const cv::Affine3d> desks,
-                     cv::Mat* objectMm)
+                     cv::Mat* objectMm,
+                     HallwayGpu* gpu)
 {
   if (desks.empty() || depthMm.empty() || depthMm.type() != CV_16U || viridis.type() != CV_8UC3 ||
       depthMm.size() != viridis.size())
@@ -272,6 +279,9 @@ cv::Mat TabletopMask(const cv::Mat& viridis,
   const int width = 2 * RADIUS + 1;
   cv::dilate(samples(bounds), mask(bounds),
              cv::getStructuringElement(cv::MORPH_RECT, {width, width}));
+
+  if (gpu && gpu->Fill(samples, depthMm, bounds, SearchOffsets(), mask, objectMm))
+    return mask;
 
   // Filled colors travel with their supporting samples during an orbit.
   // They never become measurements for foreground clipping.

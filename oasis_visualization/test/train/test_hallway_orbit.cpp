@@ -419,6 +419,55 @@ TEST_F(OrbitTest, KinectGuideEasesInWhileTheEmitterIsStillOffScreen)
   EXPECT_GT(peak, 2.);
 }
 
+TEST_F(OrbitTest, OpenClMatchesDepthTiesGapsAndChangingViews)
+{
+  std::vector<std::string> reports;
+  auto gpu = HallwayGpu::Create([&](bool success, const std::string& message)
+                                { reports.push_back((success ? "" : "error ") + message); });
+  if (!gpu)
+    GTEST_SKIP() << reports.front();
+
+  // A foreground step, equal-depth overlaps and a painted ramp spanning
+  // several source rows. Include print removal and boxcar outline flags.
+  const cv::Rect patch(830, 460, 260, 160);
+  depth(patch).setTo(1800);
+  cv::RNG random(42);
+  random.fill(source(patch), cv::RNG::UNIFORM, 0, 256);
+  for (int y = 470; y < 580; ++y)
+  {
+    paint.mm.row(y).colRange(860, 920).setTo(1200 + (y - 470) * 12);
+    paint.surface.row(y).colRange(870, 900).setTo(HudDepth::Boxcar);
+    paint.surface.row(y).colRange(900, 915).setTo(HudDepth::Print);
+  }
+  HallwayOrbit cpu(scene.hallway, desks, lens);
+  HallwayOrbit accelerated(scene.hallway, desks, lens, gpu);
+  for (double t : {.001, 2., 6.5, 8., 14., 15.9})
+  {
+    auto a = source.clone(), b = source.clone();
+    cpu.Render(a, depth, paint, scene.hallway, t, wall);
+    accelerated.Render(b, depth, paint, scene.hallway, t, wall);
+    EXPECT_EQ(cv::norm(a, b, cv::NORM_INF), 0) << t;
+  }
+
+  // A missing pixel is equally close to the desk and a real object.
+  // The nearest optical depth must win even across cell boundaries.
+  const Lens downLens{{100., 0., 7., 0., 100., 6., 0., 0., 1.}};
+  const cv::Affine3d down(cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1), cv::Vec3d(0, .18, 1));
+  const std::array tops{cv::Affine3d(cv::Matx33d::eye(), cv::Vec3d(0, .18, 0))};
+  cv::Mat z = cv::Mat::zeros(17, 29, CV_16U);
+  z.at<uint16_t>(6, 7) = 980;
+  z.at<uint16_t>(6, 9) = 1000;
+  cv::Mat bgr(z.size(), CV_8UC3, cv::Scalar::all(1)), a, b;
+  const auto mask = TabletopMask(bgr, z, down, downLens, tops, &a);
+  const auto actual = TabletopMask(bgr, z, down, downLens, tops, &b, gpu.get());
+  EXPECT_EQ(cv::norm(mask, actual, cv::NORM_INF), 0);
+  EXPECT_EQ(cv::norm(a, b, cv::NORM_INF), 0);
+  EXPECT_EQ(b.at<uint16_t>(6, 8), 980);
+  ASSERT_EQ(reports.size(), 3u);
+  EXPECT_EQ(reports[1], "orbit reprojection");
+  EXPECT_EQ(reports[2], "tabletop occlusion");
+}
+
 TEST_F(OrbitTest, SensorGroupsAndTailMatchIndividualSplats)
 {
   // A Scene pixel with the same measured depth forces scalar processing

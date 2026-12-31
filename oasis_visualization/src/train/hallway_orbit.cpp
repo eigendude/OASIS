@@ -23,7 +23,7 @@ namespace
 // First spare bit above packed BGR, below the inverse depth sort key
 constexpr uint64_t BOXCAR = uint64_t{1} << 24;
 
-void DrawBoxcarRim(cv::Mat& image, const std::vector<uint64_t>& nearest, cv::Rect body)
+void DrawBoxcarRim(cv::Mat& image, std::span<const uint64_t> nearest, cv::Rect body)
 {
   if (body.empty())
     return;
@@ -183,8 +183,9 @@ struct PoseProjection
 
 HallwayOrbit::HallwayOrbit(const cv::Affine3d& fromT0,
                            std::span<const cv::Affine3d, 3> desks,
-                           const Lens& lens)
-  : m_home(fromT0), m_lens(lens)
+                           const Lens& lens,
+                           std::shared_ptr<HallwayGpu> gpu)
+  : m_gpu(std::move(gpu)), m_home(fromT0), m_lens(lens)
 {
   std::copy(desks.begin(), desks.end(), m_desks.begin());
   for (const auto& desk : m_desks)
@@ -297,10 +298,72 @@ HudView HallwayOrbit::Render(cv::Mat& image,
   const auto toView = view * toWorld;
   const cv::Matx33f rays = lens.k * toView.rotation() * m_lens.k.inv();
   const cv::Vec3f offset = lens.k * toView.translation();
-  const cv::Vec3f step(rays(0, 0), rays(1, 0), rays(2, 0));
   const cv::Matx33f world = toWorld.rotation() * m_lens.k.inv();
   const float eyeY = toWorld.translation()[1];
   const float scale = lens.k(0, 0) / m_lens.k(0, 0);
+  const OrbitProjection projection{rays, offset, world, eyeY, scale, showWall};
+  std::span<uint64_t> pixels;
+  if (m_gpu)
+    pixels = m_gpu->Project(image, depthMm, paint, projection);
+  if (pixels.empty())
+  {
+    ProjectCpu(image, depthMm, paint, projection);
+    pixels = m_nearest;
+  }
+
+  // The opposite faces and open bores are invisible to the source camera
+  if (bridges)
+    bridges->Draw(image, view, lens, {}, {}, pixels);
+  DrawDisplay(image, display, lens.k, view, {}, pixels);
+  if (cabinet)
+    cabinet->Draw(image, display, lens.k, view, {}, pixels);
+  if (cameras)
+    cameras->Draw(image.size(), view, lens, pixels);
+
+  // Finish all reads of the live image before replacing its pixels
+  std::vector<cv::Rect> carRows(image.rows);
+  auto resolve = [&](const cv::Range& rows)
+  {
+    for (int y = rows.start; y < rows.end; ++y)
+    {
+      auto* row = image.ptr<cv::Vec3b>(y);
+      const auto* nearest = pixels.data() + y * image.cols;
+      for (int x = 0; x < image.cols; ++x)
+      {
+        const uint64_t value = nearest[x];
+        row[x] = {static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 8),
+                  static_cast<uint8_t>(value >> 16)};
+        if (value & BOXCAR)
+          carRows[y] |= cv::Rect(x, y, 1, 1);
+      }
+    }
+  };
+  cv::parallel_for_(cv::Range(0, image.rows), resolve);
+  cv::Rect body;
+  for (const auto& row : carRows)
+    body |= row;
+  DrawBoxcarRim(image, pixels, body);
+  DrawOrbitTags(image, tags, view, lens, pixels);
+
+  const PoseProjection pose{depthMm,
+                            rays,
+                            offset,
+                            world,
+                            eyeY,
+                            static_cast<float>(image.cols / m_lens.k(0, 0)),
+                            static_cast<float>((fromT0 * m_center)[2])};
+  for (const auto& person : people)
+    pose.Draw(image, person);
+  return {view, lens};
+}
+
+void HallwayOrbit::ProjectCpu(const cv::Mat& image,
+                              const cv::Mat& depthMm,
+                              const HudDepth& paint,
+                              const OrbitProjection& projection)
+{
+  const auto& [rays, offset, world, eyeY, scale, showWall] = projection;
+  const cv::Vec3f step(rays(0, 0), rays(1, 0), rays(2, 0));
   // Both the measured and virtual lenses can change. Rebuild the
   // column terms once per view and clear all prior depth decisions.
   std::vector<cv::Vec3f> columns(image.cols);
@@ -490,50 +553,5 @@ HudView HallwayOrbit::Render(cv::Mat& image,
     }
   };
   cv::parallel_for_(cv::Range(0, image.rows), project);
-
-  // The opposite faces and open bores are invisible to the source camera
-  if (bridges)
-    bridges->Draw(image, view, lens, {}, {}, m_nearest);
-  DrawDisplay(image, display, lens.k, view, {}, m_nearest);
-  if (cabinet)
-    cabinet->Draw(image, display, lens.k, view, {}, m_nearest);
-  if (cameras)
-    cameras->Draw(image.size(), view, lens, m_nearest);
-
-  // Finish all reads of the live image before replacing its pixels
-  std::vector<cv::Rect> carRows(image.rows);
-  auto resolve = [&](const cv::Range& rows)
-  {
-    for (int y = rows.start; y < rows.end; ++y)
-    {
-      auto* row = image.ptr<cv::Vec3b>(y);
-      const auto* nearest = m_nearest.data() + y * image.cols;
-      for (int x = 0; x < image.cols; ++x)
-      {
-        const uint64_t value = nearest[x];
-        row[x] = {static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 8),
-                  static_cast<uint8_t>(value >> 16)};
-        if (value & BOXCAR)
-          carRows[y] |= cv::Rect(x, y, 1, 1);
-      }
-    }
-  };
-  cv::parallel_for_(cv::Range(0, image.rows), resolve);
-  cv::Rect body;
-  for (const auto& row : carRows)
-    body |= row;
-  DrawBoxcarRim(image, m_nearest, body);
-  DrawOrbitTags(image, tags, view, lens, m_nearest);
-
-  const PoseProjection pose{depthMm,
-                            rays,
-                            offset,
-                            world,
-                            eyeY,
-                            static_cast<float>(image.cols / m_lens.k(0, 0)),
-                            static_cast<float>((fromT0 * m_center)[2])};
-  for (const auto& person : people)
-    pose.Draw(image, person);
-  return {view, lens};
 }
 } // namespace OASIS::TRAIN

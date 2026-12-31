@@ -195,7 +195,7 @@ std::optional<cv::Affine3d> DeskProjection::At(const Scene& scene,
   return optical;
 }
 
-Overlay::Overlay(View view)
+Overlay::Overlay(View view, std::shared_ptr<HallwayGpu> gpu)
   : m_scene(SurveyPath()),
     m_rails(m_scene),
     m_bridges(m_scene),
@@ -203,6 +203,7 @@ Overlay::Overlay(View view)
     m_desk(DeskPath()),
     m_rgbGuide(
         std::make_shared<CameraGuide>(cv::Size(1920, 1080), m_scene.hallwayK, m_scene.w1Plane)),
+    m_gpu(std::move(gpu)),
     m_hallwayTags(m_scene.prints.size()),
     m_landmarks(m_scene.prints.size())
 {
@@ -520,7 +521,7 @@ void Overlay::Draw(cv::Mat& image,
   // Only the camera path persists. Compose this exposure's live surfaces
   // first, then project the mapped prints into the destination view.
   if (turn && !m_orbit && aligned && desks.size() == 3)
-    m_orbit = std::make_shared<HallwayOrbit>(camera, desks.first<3>(), Lens{k});
+    m_orbit = std::make_shared<HallwayOrbit>(camera, desks.first<3>(), Lens{k}, m_gpu);
   cv::Mat depthMm = sourceDepth;
   std::optional<HudDepth> paint;
   if (m_orbit)
@@ -554,8 +555,8 @@ void Overlay::Draw(cv::Mat& image,
     {
       cv::Mat objects, objectMm;
       if (hallway && color.type() == CV_8UC3 && color.size() == image.size())
-        objects =
-            TabletopMask(image, depthMm, camera, Lens{k}, desks, capture ? &objectMm : nullptr);
+        objects = TabletopMask(image, depthMm, camera, Lens{k}, desks,
+                               capture ? &objectMm : nullptr, m_gpu.get());
       deskInverse = m_desk.Draw(image, camera, Lens{k}, desks, hallway ? depthMm : cv::Mat{},
                                 hallway ? 1. : .33, capture);
       if (!objects.empty())

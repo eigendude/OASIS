@@ -64,7 +64,7 @@ public:
     Station,
     Desk
   };
-  explicit Overlay(View view);
+  explicit Overlay(View view, std::shared_ptr<HallwayGpu> gpu = {});
   void SetCones(std::vector<CONES::Fix> cones) { m_cones = std::move(cones); }
   // Physical lens updates are independent of the viewing camera
   void SetHallwayDistortion(const PlumbBob& distortion);
@@ -159,6 +159,7 @@ private:
   std::optional<FisheyeLens> m_falconLens;
   RawCameraLayer m_raw;
   std::string m_assetWarnings;
+  std::shared_ptr<HallwayGpu> m_gpu;
   std::shared_ptr<HallwayOrbit> m_orbit;
   HallwayTags m_hallwayTags{};
   std::vector<Landmark> m_landmarks{};

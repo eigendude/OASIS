@@ -11,6 +11,7 @@
 #include "bridges.hpp"
 #include "camera_layer.hpp"
 #include "depth_mesh.hpp"
+#include "hallway_gpu.hpp"
 #include "hallway_tags.hpp"
 #include "orbit_playback.hpp"
 #include "pose/pose_overlay.hpp"
@@ -51,7 +52,8 @@ public:
 
   HallwayOrbit(const cv::Affine3d& fromT0,
                std::span<const cv::Affine3d, 3> desks,
-               const Lens& lens);
+               const Lens& lens,
+               std::shared_ptr<HallwayGpu> gpu = {});
 
   // Optical from T0 at elapsed seconds. Both endpoints are exactly home.
   cv::Affine3d View(double elapsed, const std::optional<OrbitFocus>& focus = {}) const;
@@ -80,6 +82,11 @@ public:
                  const TvCabinet* cabinet = nullptr);
 
 private:
+  void ProjectCpu(const cv::Mat& image,
+                  const cv::Mat& depthMm,
+                  const HudDepth& paint,
+                  const OrbitProjection& projection);
+  std::shared_ptr<HallwayGpu> m_gpu;
   cv::Affine3d m_home;
   Lens m_lens;
   std::array<cv::Affine3d, 3> m_desks;

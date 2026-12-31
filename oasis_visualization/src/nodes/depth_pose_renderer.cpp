@@ -111,10 +111,21 @@ protected:
       m_falcon = view == "falcon";
       m_station = view == "station";
       using View = OASIS::TRAIN::Overlay::View;
+      std::shared_ptr<OASIS::TRAIN::HallwayGpu> gpu;
+      if (m_hallway && declare_parameter<bool>("hallway_gpu", true))
+        gpu = OASIS::TRAIN::HallwayGpu::Create(
+            [logger = get_logger()](bool success, const std::string& detail)
+            {
+              if (success)
+                RCLCPP_INFO(logger, "Hallway OpenCL active: %s", detail.c_str());
+              else
+                RCLCPP_WARN(logger, "Hallway OpenCL using CPU fallback: %s", detail.c_str());
+            });
       m_scene.emplace(m_laptop    ? View::Desk
                       : m_station ? View::Station
                       : m_hallway ? View::Hallway
-                                  : View::Falcon);
+                                  : View::Falcon,
+                      std::move(gpu));
       if (!m_scene->AssetWarnings().empty())
         RCLCPP_WARN(get_logger(), "%s", m_scene->AssetWarnings().c_str());
       const auto& survey = m_scene->Survey();
