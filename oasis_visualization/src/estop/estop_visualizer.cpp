@@ -125,16 +125,16 @@ Brightness EstopVisualizer::RenderActive(Time now, EstopMode mode) const
   // Fraction of a revolution, reduced before converting to radians
   const double phase = std::fmod(elapsed.count(), config_.period_seconds) / config_.period_seconds;
 
+  // Two pi radians per full cycle
+  const double radians_per_cycle = 2.0 * std::acos(-1.0);
   if (mode == EstopMode::Sweep)
   {
-    // Four pair spacings per cycle. The triangular position moves from
-    // left (-1) to right (+1) and back, sharing one pair's duty with center.
-    const double position = 1.0 - 4.0 * std::abs(phase - 0.5);
+    // Simple harmonic motion in pair spacings from center. Starting at
+    // the left limit gives zero speed at both ends and peak speed at center.
+    const double position = -std::cos(radians_per_cycle * phase);
     return {std::max(0.0, -position), 1.0 - std::abs(position), std::max(0.0, position)};
   }
 
-  // Two pi radians per full center/outer cycle
-  const double radians_per_cycle = 2.0 * std::acos(-1.0);
   if (mode == EstopMode::Helipad)
   {
     // Each half-cycle traverses [0, pi) locally, as in the MCU's

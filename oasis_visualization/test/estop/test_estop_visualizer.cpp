@@ -159,7 +159,7 @@ TEST(EstopVisualizerTest, UsesCalibratedThresholdsDebounceAndPeriod)
   EXPECT_THROW(EstopVisualizer({1.0F, 1.1F, 200ms, 0ms}), std::invalid_argument);
 }
 
-TEST(EstopVisualizerTest, SweepCrossfadesAdjacentPairsAndReversesWithoutPausing)
+TEST(EstopVisualizerTest, SweepSlowsAtEachEndAndMovesFastestThroughCenter)
 {
   EstopConfig config;
   config.period_seconds = EstopConfig::sweep_period_seconds;
@@ -167,15 +167,17 @@ TEST(EstopVisualizerTest, SweepCrossfadesAdjacentPairsAndReversesWithoutPausing)
   const auto render = [&](int ms) { return visualizer.Render(At(ms), EstopMode::Sweep); };
   EXPECT_EQ(render(0), Brightness{});
   visualizer.SetActive(true, At(100));
+  // At one eighth of a cycle the displacement is cos(pi / 4) pair spacings
+  const double offset = std::sqrt(0.5);
   const std::array<Brightness, 8> expected{{
       {1.0, 0.0, 0.0},
-      {0.5, 0.5, 0.0},
+      {offset, 1.0 - offset, 0.0},
       {0.0, 1.0, 0.0},
-      {0.0, 0.5, 0.5},
+      {0.0, 1.0 - offset, offset},
       {0.0, 0.0, 1.0},
-      {0.0, 0.5, 0.5},
+      {0.0, 1.0 - offset, offset},
       {0.0, 1.0, 0.0},
-      {0.5, 0.5, 0.0},
+      {offset, 1.0 - offset, 0.0},
   }};
   for (const int cycle : {0, 1, 107})
     for (std::size_t step = 0; step < expected.size(); ++step)
@@ -184,6 +186,23 @@ TEST(EstopVisualizerTest, SweepCrossfadesAdjacentPairsAndReversesWithoutPausing)
       for (std::size_t i = 0; i < duty.size(); ++i)
         EXPECT_NEAR(duty[i], expected[step][i], 1e-12);
     }
+  // Compare the distance traveled in successive 20 ms display frames
+  const auto position = [&](int t)
+  {
+    const auto duty = render(t);
+    return duty[2] - duty[0];
+  };
+  for (const int turn : {340, 580})
+  {
+    double previous = 0.0;
+    for (int dt = 20; dt <= 120; dt += 20)
+    {
+      EXPECT_NEAR(position(turn - dt), position(turn + dt), 1e-12);
+      const double step = std::abs(position(turn + dt) - position(turn + dt - 20));
+      EXPECT_GT(step, previous);
+      previous = step;
+    }
+  }
   for (int t = 100; t < 580; ++t)
   {
     const auto duty = render(t);
