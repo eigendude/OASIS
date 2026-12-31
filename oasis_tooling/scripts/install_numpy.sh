@@ -37,6 +37,7 @@ install_numpy_without_simd() {
 
   "${NUMPY_INSTALL_COMMAND[@]}" \
     "${NUMPY_PYTHON_BIN}" -m pip install \
+    --upgrade \
     --force-reinstall \
     --break-system-packages \
     --no-binary=numpy \
@@ -46,10 +47,16 @@ install_numpy_without_simd() {
     numpy
 }
 
-echo "Checking NumPy..."
+echo "Checking for NumPy upgrades..."
+
+# Let pip compare the installed version with releases for this Python
+"${NUMPY_INSTALL_COMMAND[@]}" \
+  "${NUMPY_PYTHON_BIN}" -m pip install \
+  --upgrade \
+  --break-system-packages \
+  numpy
 
 if check_numpy; then
-  echo "Using existing NumPy installation."
   exit 0
 else
   numpy_status=$?
@@ -60,29 +67,8 @@ if [[ "${numpy_status}" -eq 132 ]] &&
 then
   echo "NumPy failed with SIGILL on x86-64."
   install_numpy_without_simd
+  check_numpy
 else
-  echo "Installing NumPy..."
-
-  "${NUMPY_INSTALL_COMMAND[@]}" \
-    "${NUMPY_PYTHON_BIN}" -m pip install \
-    --break-system-packages \
-    numpy
-
-  if check_numpy; then
-    exit 0
-  else
-    numpy_status=$?
-  fi
-
-  if [[ "${numpy_status}" -eq 132 ]] &&
-    [[ "$(uname -m)" == "x86_64" ]]
-  then
-    echo "Installed NumPy failed with SIGILL on x86-64."
-    install_numpy_without_simd
-  else
-    echo "NumPy import failed with status ${numpy_status}." >&2
-    exit "${numpy_status}"
-  fi
+  echo "NumPy import failed with status ${numpy_status}." >&2
+  exit "${numpy_status}"
 fi
-
-check_numpy
