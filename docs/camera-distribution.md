@@ -53,30 +53,46 @@ the GPU. Recheck both codecs after changing the link or pixel format.
 
 ## Independent boxcar optical flow
 
-With `OASIS_BOXCAR_OPTICAL=1`, each camera measures the rear axle on the
-survey and tracks texture on the car between registered images. No flow
-worker reads the fused track, a scene query, an overlay or another camera's
-position. These are independent visual outputs. Neither Station motion
-control nor the main estimator subscribes. Satellite's existing bounded
-scene contribution still uses its original stripe evidence.
+In the revised launch, MacBook, Satellite and Falcon provide capture,
+exposure stamps, camera metadata and encoded video. Keep their perception
+launches empty. Leave the Desk survey parameter unset even when the model
+is installed. Verify the actual encoder on each camera. The Falcon Pi 5
+installation uses software libx264. Hardware compression remains open.
 
-| Camera | Flow host | Search pixels and motion plane | Pose |
+With `OASIS_BOXCAR_OPTICAL=1`, the independent workers measure the rear
+axle and follow the car texture between registered images. They have no
+input from a fused track, scene query, overlay or another camera. The
+motion controller and main estimator have no subscription to these
+outputs. Satellite's bounded scene contribution uses its original stripe.
+
+| Camera | Owner | Pixel source | Pose support |
 |---|---|---|---|
-| Desk | Precision | Local HD BGR8 and derived gray | Exact Desk registration |
-| Falcon | Precision | Local HD BGR8 and derived gray on the distorted grid | Exact Falcon registration |
-| Satellite | Precision | Local 720p BGR8, one shared stripe search and derived gray | Exact Satellite registration |
-| Hallway | Precision | Cinder HEVC over Ethernet, NVDEC to NV12, first 1080 rows for flow | Exact Hallway optical pose |
-| Station | MegaPegasus | Shared 640 × 480 BGR8, derived gray | Station mount |
+| Desk | Precision | Shared local 1080p decode | Exact registration |
+| Falcon | Precision | Shared distorted 1080p decode | Exact registration |
+| Satellite | Precision | Shared 720p decode, one stripe search | Exact registration |
+| Hallway | Cinder | Kinect native HD BGR8, independent registered depth | Exact optical pose |
+| Station | Station Pi | Pre-encode full-range Y and native panel result | Current lock required for travel |
 
-The native Desk producer reads the two CoreVideo planes under a read
-lock. Native Hallway reads Kinect BGR and separate metric depth. The
-Station camera host has a DMA-BUF tap. A remote process receives encoded
-packets, not that file descriptor. The new Hallway worker downloads
-decoded NV12 to host memory and reads Y directly there. Its flow uses
-color exposures only. Registered depth keeps its separate role in the
-primary tracker.
+The production remote scalers deliver BGR8 for color consumers. Flow
+derives gray once in this case. When a decoder supplies limited-range NV12,
+flow borrows Y with the original stride and holds its owner for the pair.
+The chroma remains available for color-sensitive searches. A new encoding,
+registration revision or lens breaks continuity. Never introduce a second
+decoder or send raw luma across Wi-Fi to satisfy a flow subscription.
 
-Each worker publishes best-effort String JSON on
+Kinect color and depth are separate native exposures. Compute Hallway
+flow on local color without an HEVC round trip. Preserve the separate
+metric observation. The old optional Desk analyzer locks CoreVideo Y and
+UV. Only the Station Pi uses the synchronized DMA-BUF tap. Both laptops
+encode via VideoToolbox.
+
+Station travel is a [standalone offline candidate](../oasis_tooling/scripts/station/native/travel/README.md).
+MegaPegasus launches no independent Station flow worker. Its checkerboard,
+mount, display and legacy commissioning consumers remain. Preserve local
+control and optical protection. Retiring legacy pixel consumers requires
+a coordinated, exposure-matched measurement handoff with 2L.16.
+
+Each of the four non-Station workers publishes best-effort String JSON on
 `/oasis/boxcar/flow/<camera>` using lowercase camera names. The schema
 is `oasis.boxcar.flow/1`. All stamps use ROS nanoseconds. Exposures
 with no usable camera geometry are skipped. Check exposure coverage
@@ -85,8 +101,7 @@ against the video before interpreting the row counts.
 * `current` records exposure, pose support, registration generation and
   revision (zero when unavailable), native lens, optical from T0 and
   camera pose covariance in T0 metres and radians. `geometry` identifies
-  the compressed survey. A Station hold compares the image to the
-  original mount keyframe with FixedMount and retains its `pose_ns`.
+  the compressed survey. `luminance` identifies borrowed Y or derived gray.
 * The positions in `peaks` are rear chainage, local search scale, score,
   shared allowance and resolved fraction, in that order. Lengths are
   metres. `located` requires eight of twelve columns and rejects a rival
@@ -103,6 +118,16 @@ against the video before interpreting the row counts.
   that scatter with half-pixel and 25 mm/s floors. Neither quantity is a
   calibrated standard deviation. Shared pose, shutter, codec, survey
   and timing effects remain unresolved. Frame pairs reuse pixels.
+* `flow_position_m` blends the current absolute fix with the preceding
+  raw fix moved by the measured displacement, using `flow_weight` at
+  most 0.2. Never feed a blended fix back as the next anchor. Satellite
+  displacement influence is capped at 1 mm and 2% of its absolute scale.
+  `position_displacement_speed_scale_matrix` is row-major for chainage,
+  displacement and velocity (m, m, m/s). For three conditional input
+  scales, the correlation matrix is bounded by 3I. The envelope 3JJᵀ
+  retains the shared motion column and the displacement-speed cross term.
+  It represents sensitivity to those scales. Absolute covariance remains
+  unknown. Never count either endpoint or speed as an independent fix.
 
 ## Satellite visual input
 

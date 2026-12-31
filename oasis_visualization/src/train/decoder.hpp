@@ -19,13 +19,7 @@ namespace OASIS::TRAIN
 class Decoder
 {
 public:
-  // Use the hardware surface selected for this host
-  enum class Backend
-  {
-    Vaapi,
-    Cuda
-  };
-  explicit Decoder(Backend backend = Backend::Vaapi) : m_backend(backend) {}
+  Decoder() = default;
   ~Decoder();
   Decoder(const Decoder&) = delete;
   Decoder& operator=(const Decoder&) = delete;
@@ -34,7 +28,6 @@ public:
   int Range() const { return m_range; }
 
 private:
-  Backend m_backend;
   AVCodecContext* m_codec{};
   int m_range{};
 };

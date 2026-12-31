@@ -123,3 +123,46 @@ TEST_F(FlowTest, NoPairAcrossClockLensCameraOrMapCut)
   }
 }
 } // namespace
+
+TEST_F(FlowTest, MotionAndPositionRetainSharedErrors)
+{
+  auto a = Frame(0), b = Frame(1, .062, 4);
+  flow.Update(a);
+  auto result = flow.Update(b);
+  ASSERT_STREQ(result.status, "tracked");
+  EXPECT_GT(result.weight, 0);
+  EXPECT_LT(result.position, .062);
+  EXPECT_GT(result.position, .058);
+  const auto& m = result.envelope;
+  EXPECT_GT(m(0, 1), 0);
+  EXPECT_NEAR(m(1, 2) * .05, m(1, 1), 1e-12);
+  EXPECT_NEAR(m(2, 2) * .05 * .05, m(1, 1), 1e-12);
+  EXPECT_NEAR(m(0, 2) * .05, m(0, 1), 1e-12);
+  EXPECT_GT(m(0, 0), .024 * .024);
+  auto c = Frame(2, .062, 4);
+  auto next = flow.Update(c);
+  ASSERT_STREQ(next.status, "tracked");
+  EXPECT_NEAR(next.position, .062, .0001);
+}
+
+TEST(FlowPixelsTest, BorrowsPaddedLumaWithoutIncludingChroma)
+{
+  std::vector<uint8_t> data(12 * 6, 149);
+  std::fill(data.begin(), data.begin() + 12 * 4, 23);
+  const auto raw = FlowPixels("nv12", 8, 4, 12, data);
+  const auto y = FlowLuma(raw);
+  ASSERT_EQ(y.size(), cv::Size(8, 4));
+  EXPECT_EQ(y.data, data.data());
+  EXPECT_EQ(y.step[0], 12u);
+  EXPECT_EQ(y.at<uchar>(3, 7), 23);
+  EXPECT_EQ(raw.at<uchar>(4, 0), 149);
+  EXPECT_TRUE(FlowPixels("nv12", 7, 4, 12, data).empty());
+  EXPECT_TRUE(FlowPixels("nv21", 8, 4, 12, data).empty());
+  data.pop_back();
+  EXPECT_TRUE(FlowPixels("nv12", 8, 4, 12, data).empty());
+  data.assign(4 * 24, 91);
+  auto gray = FlowLuma(FlowPixels("bgr8", 8, 4, 24, data));
+  EXPECT_EQ(gray.size(), cv::Size(8, 4));
+  EXPECT_NE(gray.data, data.data());
+  EXPECT_EQ(gray.at<uchar>(3, 7), 91);
+}

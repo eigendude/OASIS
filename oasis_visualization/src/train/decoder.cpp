@@ -30,8 +30,6 @@ cv::Mat Decoder::Read(std::span<const uint8_t> bytes, bool key, bool hevc, int64
 {
   if (bytes.empty() || bytes.size() > 8 * 1024 * 1024)
     return {};
-  const bool cuda = m_backend == Backend::Cuda;
-  const auto format = cuda ? AV_PIX_FMT_CUDA : AV_PIX_FMT_VAAPI;
   if (!m_codec)
   {
     if (!key)
@@ -42,24 +40,20 @@ cv::Mat Decoder::Read(std::span<const uint8_t> bytes, bool key, bool hevc, int64
       throw std::bad_alloc();
     m_codec->thread_count = 1;
     m_codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
-    m_codec->get_format = [](AVCodecContext* ctx, const AVPixelFormat* formats)
+    m_codec->get_format = [](AVCodecContext*, const AVPixelFormat* formats)
     {
-      const auto* device = reinterpret_cast<AVHWDeviceContext*>(ctx->hw_device_ctx->data);
-      const auto target =
-          device->type == AV_HWDEVICE_TYPE_CUDA ? AV_PIX_FMT_CUDA : AV_PIX_FMT_VAAPI;
       for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
-        if (*f == target)
+        if (*f == AV_PIX_FMT_VAAPI)
           return *f;
       return AV_PIX_FMT_NONE;
     };
     if (!codec ||
-        av_hwdevice_ctx_create(&m_codec->hw_device_ctx,
-                               cuda ? AV_HWDEVICE_TYPE_CUDA : AV_HWDEVICE_TYPE_VAAPI, nullptr,
-                               nullptr, 0) < 0 ||
+        av_hwdevice_ctx_create(&m_codec->hw_device_ctx, AV_HWDEVICE_TYPE_VAAPI, nullptr, nullptr,
+                               0) < 0 ||
         avcodec_open2(m_codec, codec, nullptr) < 0)
     {
       Reset();
-      throw std::runtime_error("Cannot open hardware decoder");
+      throw std::runtime_error("Cannot open VAAPI decoder");
     }
   }
   auto release = [](AVFrame* p) { av_frame_free(&p); };
@@ -83,11 +77,11 @@ cv::Mat Decoder::Read(std::span<const uint8_t> bytes, bool key, bool hevc, int64
   int read = avcodec_receive_frame(m_codec, gpu.get());
   if (read == AVERROR(EAGAIN))
     return {};
-  if (read < 0 || gpu->format != format || gpu->pts != ns || gpu->width != 1920 ||
+  if (read < 0 || gpu->format != AV_PIX_FMT_VAAPI || gpu->pts != ns || gpu->width != 1920 ||
       gpu->height != 1080 || !gpu->hw_frames_ctx)
   {
     Reset();
-    throw std::runtime_error("Expected low-delay HD hardware frame with matching PTS");
+    throw std::runtime_error("Expected low-delay HD VAAPI frame with matching PTS");
   }
   const auto* frames = reinterpret_cast<const AVHWFramesContext*>(gpu->hw_frames_ctx->data);
   // NV12 has one full luma plane followed by half as many chroma rows.
@@ -98,7 +92,7 @@ cv::Mat Decoder::Read(std::span<const uint8_t> bytes, bool key, bool hevc, int64
       (height != gpu->height && height != 1088))
   {
     Reset();
-    throw std::runtime_error("Unexpected Hardware NV12 allocation");
+    throw std::runtime_error("Unexpected VAAPI NV12 allocation");
   }
   // Transfer directly into independently owned storage. Pending frames
   // can outlive this decoder, including across a keyframe reset.
@@ -119,7 +113,7 @@ cv::Mat Decoder::Read(std::span<const uint8_t> bytes, bool key, bool hevc, int64
   if (av_hwframe_transfer_data(cpu.get(), gpu.get(), 0) < 0)
   {
     Reset();
-    throw std::runtime_error("Hardware NV12 transfer failed");
+    throw std::runtime_error("VAAPI NV12 transfer failed");
   }
   m_range = gpu->color_range;
   // Only a padded surface needs compaction. The luma never moves.

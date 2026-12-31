@@ -119,9 +119,9 @@ target_link_libraries(satellite_measurement PUBLIC hallway_measurement)
 add_executable(satellite_optical src/nodes/satellite_optical.cpp)
 target_link_libraries(satellite_optical PRIVATE satellite_measurement
   ${sensor_msgs_TARGETS} ${std_msgs_TARGETS})
-add_executable(boxcar_flow src/nodes/boxcar_flow.cpp src/train/decoder.cpp)
+add_executable(boxcar_flow src/nodes/boxcar_flow.cpp)
 target_link_libraries(boxcar_flow PRIVATE satellite_measurement
-  ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${ffmpeg_image_transport_msgs_TARGETS} PkgConfig::VIDEO)
+  ${sensor_msgs_TARGETS} ${std_msgs_TARGETS})
 install(TARGETS satellite_optical boxcar_flow DESTINATION lib/${PROJECT_NAME})
 
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp

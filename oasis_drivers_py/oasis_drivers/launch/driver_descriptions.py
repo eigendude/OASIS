@@ -110,14 +110,6 @@ class DriverDescriptions:
                 "image_transport/h265",
             ],
         }
-        if HOST_ID == "macbook" and zone_id == "desk":
-            # Camera-only installs can still serve video without a train survey
-            try:
-                share: str = get_package_share_directory("oasis_visualization")
-            except KeyError:  # ament PackageNotFoundError
-                pass
-            else:
-                parameters["desk_survey"] = str(Path(share) / "config/train.yml.gz")
         if config.hevc_bit_rate is not None:
             parameters["image_raw.enable_pub_plugins"].remove("image_transport/h265")
             parameters["native_hevc_bit_rate"] = config.hevc_bit_rate

@@ -417,14 +417,8 @@ def test_macbook_alias_hosts_one_camera_in_perception_container(
     assert params["device_uid"] == ""
     assert params["frame_id"] == "desk_camera_optical_frame"
     assert params["image_raw.compressed.jpeg_quality"] == 80
-    find_share.assert_called_once_with("oasis_visualization")
-    if has_survey:
-        assert (
-            params["desk_survey"]
-            == "/install/share/oasis_visualization/config/train.yml.gz"
-        )
-    else:
-        assert "desk_survey" not in params
+    find_share.assert_not_called()
+    assert "desk_survey" not in params
     assert params["native_hevc_bit_rate"] == 150_000_000
     assert params["image_raw.enable_pub_plugins"] == [
         "image_transport/raw",

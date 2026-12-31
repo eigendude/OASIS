@@ -7,14 +7,11 @@
  */
 
 #include "flow_writer.hpp"
-#include "train/decoder.hpp"
 #include "train/messages.hpp"
-#include "train/mount.hpp"
 #include "train/registration.hpp"
 
 #include <filesystem>
 
-#include <ffmpeg_image_transport_msgs/msg/ffmpeg_packet.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -37,8 +34,6 @@ struct Input
 
 Input Describe(const std::string& id)
 {
-  if (id == "station")
-    return {1, "camera", 640, 480};
   if (id == "hallway")
     return {2, "kinect2_rgb_optical_frame", 1920, 1080};
   if (id == "falcon")
@@ -50,12 +45,11 @@ Input Describe(const std::string& id)
 
 cv::Mat Reference(uint8_t source)
 {
-  if (source != 1 && source != 4)
+  if (source != 4)
     return {};
   const auto dir = std::filesystem::path(SurveyPath()).parent_path();
-  auto image =
-      cv::imread((dir / (source == 1 ? "side.pgm" : "end.pgm")).string(), cv::IMREAD_GRAYSCALE);
-  if (image.size() != (source == 1 ? cv::Size(52, 26) : cv::Size(15, 39)))
+  auto image = cv::imread((dir / "end.pgm").string(), cv::IMREAD_GRAYSCALE);
+  if (image.size() != cv::Size(15, 39))
     throw std::runtime_error("Missing boxcar panel reference");
   return image;
 }
@@ -68,13 +62,12 @@ class FlowNode final : public rclcpp::Node
   using Image = sensor_msgs::msg::Image;
   using Info = sensor_msgs::msg::CameraInfo;
   using Camera = geometry_msgs::msg::PoseWithCovarianceStamped;
-  using Packet = ffmpeg_image_transport_msgs::msg::FFMPEGPacket;
   using Text = std_msgs::msg::String;
 
   struct Pending
   {
-    cv::Mat pixels; // BGR8, or owned NV12 from Hallway
-    Image::ConstSharedPtr owner; // Keeps a borrowed BGR buffer alive
+    cv::Mat pixels; // Native grid BGR8 or NV12
+    Image::ConstSharedPtr owner; // Owns both planes of a borrowed image
     Info::ConstSharedPtr info; // Calibration at this exposure
     Camera::ConstSharedPtr pose; // Direct fixed-camera observation
     Text::ConstSharedPtr registration; // Independent laptop or Falcon fix
@@ -86,21 +79,19 @@ public:
   {
     auto qos = rclcpp::SensorDataQoS().keep_last(16);
     const std::string prefix = "/oasis/" + m_id + "/";
-    m_info = create_subscription<Info>(
-        prefix + (m_input.bit == 1 ? "image_raw/h264/camera_info" : "hd/camera_info"), qos,
-        [this](Info::ConstSharedPtr msg)
-        {
-          if (auto* frame = Get(msg->header))
-            frame->info = msg;
-        });
-    if (m_input.bit == 1 || m_input.bit == 2)
-      m_pose = create_subscription<Camera>(
-          prefix + (m_input.bit == 1 ? "mount_pose" : "optical_pose"), qos,
-          [this](Camera::ConstSharedPtr msg)
-          {
-            if (auto* frame = Get(msg->header, BASE_FRAME))
-              frame->pose = msg;
-          });
+    m_info = create_subscription<Info>(prefix + "hd/camera_info", qos,
+                                       [this](Info::ConstSharedPtr msg)
+                                       {
+                                         if (auto* frame = Get(msg->header))
+                                           frame->info = msg;
+                                       });
+    if (m_input.bit == 2)
+      m_pose = create_subscription<Camera>(prefix + "optical_pose", qos,
+                                           [this](Camera::ConstSharedPtr msg)
+                                           {
+                                             if (auto* frame = Get(msg->header, BASE_FRAME))
+                                               frame->pose = msg;
+                                           });
     else
       m_registration = create_subscription<Text>(prefix + "registration", qos,
                                                  [this](Text::ConstSharedPtr msg)
@@ -112,44 +103,23 @@ public:
                                                        frame->registration = msg;
                                                  });
 
-    if (m_input.bit == 2)
-      m_packet = create_subscription<Packet>(
-          prefix + "hd/image_color/h265", rclcpp::QoS(8),
-          [this](Packet::ConstSharedPtr msg)
+    m_image = create_subscription<Image>(
+        prefix + (m_input.bit == 2 ? "hd/image_color" : "hd/image_raw"), qos,
+        [this](Image::ConstSharedPtr msg)
+        {
+          if (msg->width != unsigned(m_input.width) || msg->height != unsigned(m_input.height))
+            return;
+          auto pixels =
+              FlowPixels(msg->encoding, m_input.width, m_input.height, msg->step, msg->data);
+          if (pixels.empty())
+            return;
+          if (auto* frame = Get(msg->header))
           {
-            auto* frame = Get(msg->header);
-            if (!frame || !msg->encoding.starts_with("hevc") || msg->width != 1920 ||
-                msg->height != 1080)
-              return;
             frame->receipt = now().nanoseconds();
-            try
-            {
-              frame->pixels = m_decoder.Read(msg->data, msg->flags & 1, true,
-                                             rclcpp::Time(msg->header.stamp).nanoseconds());
-            }
-            catch (const std::exception& error)
-            {
-              m_flow.Reset();
-              RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", error.what());
-            }
-          });
-    else
-      m_image = create_subscription<Image>(
-          prefix + (m_input.bit == 1 ? "sd/image_raw" : "hd/image_raw"), qos,
-          [this](Image::ConstSharedPtr msg)
-          {
-            if (msg->encoding != "bgr8" || msg->width != unsigned(m_input.width) ||
-                msg->height != unsigned(m_input.height) || msg->step < 3 * msg->width ||
-                msg->data.size() != size_t(msg->step) * msg->height)
-              return;
-            if (auto* frame = Get(msg->header))
-            {
-              frame->receipt = now().nanoseconds();
-              frame->owner = msg;
-              frame->pixels = cv::Mat(m_input.height, m_input.width, CV_8UC3,
-                                      const_cast<uchar*>(msg->data.data()), msg->step);
-            }
-          });
+            frame->owner = msg;
+            frame->pixels = pixels;
+          }
+        });
     m_timer = create_wall_timer(5ms, [this] { Drain(); });
   }
 
@@ -180,8 +150,6 @@ private:
     if (t < m_clock)
     {
       m_flow.Reset();
-      m_decoder.Reset();
-      m_mount = {};
       m_pending.clear();
       m_last = 0;
     }
@@ -192,9 +160,8 @@ private:
       const auto ns = it->first;
       const auto& frame = it->second;
       const bool ready = !frame.pixels.empty() && frame.info && (frame.registration || frame.pose);
-      // Wait for the checkerboard solution before testing a Station hold.
       // Age an unmatched half by exposure, including normal codec delay.
-      if (!ready && t - ns < (m_input.bit == 1 ? 350000000 : 300000000) && m_pending.size() < 16)
+      if (!ready && t - ns < 300000000 && m_pending.size() < 16)
         break;
       if (t - ns > 3000000000LL || !Process(ns, frame))
         m_flow.Reset();
@@ -222,15 +189,7 @@ private:
     if (!cv::checkRange(lens.k) || !cv::checkRange(lens.d) || lens.k(0, 0) < 100 ||
         lens.k(1, 1) < 100)
       return false;
-    cv::Mat gray;
-    if (m_input.bit == 2)
-      gray = frame.pixels.rowRange(0, m_input.height);
-    else
-      cv::cvtColor(frame.pixels, gray, cv::COLOR_BGR2GRAY);
-    int64_t generation = 0, revision = 0, poseNs = ns;
-    if (m_input.bit == 1 && (cv::norm(lens.k - m_scene.stationK) > .1 ||
-                             cv::norm(cv::Mat(lens.d).reshape(1, 1), m_scene.stationD) > .0001))
-      return false;
+    int64_t generation = 0, revision = 0;
     if (frame.registration)
     {
       RegistrationGate gate;
@@ -252,30 +211,17 @@ private:
       lens.optical = Transform(pose).inv();
       lens.covariance = cv::Matx<double, 6, 6>(pose.covariance.data());
     }
-    else if (m_input.bit == 1)
-    {
-      double shift;
-      auto held = m_mount.Hold(ns, gray, shift);
-      if (!held || held->k != lens.k || held->d != lens.d)
-        return false;
-      lens = *held;
-      poseNs = m_anchor;
-    }
     else
       return false;
     if (!cv::checkRange(lens.optical.matrix) || !ValidCovariance(lens.covariance))
       return false;
-    if (m_input.bit == 1 && frame.pose)
-    {
-      m_mount.Confirm(ns, lens, gray);
-      m_anchor = ns;
-    }
     OpticalEvent event;
     event.ns = ns;
     event.source = m_input.bit;
     event.receipt = frame.receipt;
-    m_vision.Measure(event, lens, m_input.bit == 1 ? gray : frame.pixels);
-    m_flow.Write({event, lens, generation, revision, poseNs, gray});
+    m_vision.Measure(event, lens, frame.pixels);
+    m_flow.Write({event, lens, generation, revision, ns, FlowLuma(frame.pixels),
+                  frame.pixels.type() == CV_8UC1 ? frame.owner : nullptr});
     return true;
   }
 
@@ -284,12 +230,9 @@ private:
   Scene m_scene{SurveyPath()};
   Vision m_vision{m_scene, Reference(m_input.bit)};
   FlowWriter m_flow{*this, m_scene, m_id, SatelliteGeometry(SurveyPath())};
-  Decoder m_decoder{Decoder::Backend::Cuda};
-  FixedMount m_mount;
-  int64_t m_anchor{}, m_last{}, m_clock{};
+  int64_t m_last{}, m_clock{};
   std::map<int64_t, Pending> m_pending;
   rclcpp::Subscription<Image>::SharedPtr m_image;
-  rclcpp::Subscription<Packet>::SharedPtr m_packet;
   rclcpp::Subscription<Info>::SharedPtr m_info;
   rclcpp::Subscription<Camera>::SharedPtr m_pose;
   rclcpp::Subscription<Text>::SharedPtr m_registration;

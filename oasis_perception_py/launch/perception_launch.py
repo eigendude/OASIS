@@ -459,7 +459,7 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     add_registration_detector(ld, nodes, "satellite")
     add_gpu_pose(nodes, "satellite", "hd", "heavy", hevc_options, scene=True)
     if optical:
-        for camera in ("desk", "falcon", "hallway"):
+        for camera in ("desk", "falcon"):
             ld.add_action(boxcar_flow(camera))
         # Satellite shares its existing stripe search with its own flow worker
         ld.add_action(
@@ -541,68 +541,14 @@ def generate_launch_description() -> LaunchDescription:
 
     composable_nodes: list[ComposableNode] = []
 
-    if HOST_ID == "satellite":
-        composable_nodes.append(
-            ComposableNode(
-                namespace="/oasis",
-                package="oasis_perception_cpp",
-                plugin="oasis_perception::ImagePreviewPublisher",
-                name="satellite_preview",
-                parameters=[
-                    {
-                        "topics": ["satellite/image_raw"],
-                        "enable_video": True,
-                        "max_height": 128,
-                    }
-                ],
-            )
-        )
-
-    if HOST_ID == "macbook":
-        # Keep the separate Hallway relay for remote video consumers
-        ld.add_action(
-            Node(
-                namespace="/oasis/macbook/demo/hallway",
-                package="oasis_perception_py",
-                executable="pose_landmarker",
-                name="demo_pose_hallway",
-                output="screen",
-                # The Mac Metal pose delegate retains an IOSurface per frame.
-                # Video encoding and decoding use independent hardware paths.
-                parameters=[
-                    {
-                        "image_transport": "compressed",
-                        "lazy_input": True,
-                        "use_gpu": False,
-                    }
-                ],
-                remappings=[("image", "/oasis/hallway/sd/image_color")],
-            )
-        )
-
-        # Keep the JPEG pose worker idle until a video reader connects
-        ld.add_action(
-            Node(
-                namespace="/oasis/macbook/demo/hallway",
-                package="image_transport",
-                executable="republish",
-                name="demo_video_hallway",
-                parameters=[
-                    {
-                        "in_transport": "compressed",
-                        "pose_image.enable_pub_plugins": [
-                            "image_transport/h264",
-                            "image_transport/h265",
-                        ],
-                    }
-                ],
-                remappings=[("in", "pose_image"), ("out", "pose_image")],
-            )
-        )
+    # Camera hosts only publish the original encoded image and metadata.
+    # Keep analysis and preview production off the wireless uplinks.
+    if HOST_ID in ("macbook", "satellite", "falcon"):
+        return ld
 
     if HOST_ID == "oceanplatform":
-        if os.environ.get("OASIS_BOXCAR_OPTICAL", "1") == "1":
-            ld.add_action(boxcar_flow("station"))
+        # Station alone tracks travel on native luminance. Keep the
+        # decoded checkerboard and commissioning consumers independent.
         ld.add_action(
             Node(
                 namespace="/oasis/train_hud",
@@ -771,6 +717,8 @@ def generate_launch_description() -> LaunchDescription:
             )
             composable_nodes.append(hallway_encoder())
             if HOST_ID == "nas":
+                if os.environ.get("OASIS_BOXCAR_OPTICAL", "1") == "1":
+                    ld.add_action(boxcar_flow("hallway"))
                 composable_nodes.append(world_camera("hallway"))
                 composable_nodes.append(
                     ComposableNode(

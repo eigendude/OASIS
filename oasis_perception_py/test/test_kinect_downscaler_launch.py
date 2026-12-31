@@ -53,7 +53,14 @@ def test_hallway_downscaler_uses_separate_sd_color_calibration(
         generate: Callable[[], LaunchDescription] = runpy.run_path(str(launch_path))[
             "generate_launch_description"
         ]
-        generate()
+        with patch.dict(os.environ, OASIS_BOXCAR_OPTICAL="1"):
+            description: LaunchDescription = generate()
+    flow: list[Node] = [
+        action
+        for action in description.entities
+        if isinstance(action, Node) and action.node_executable == "boxcar_flow"
+    ]
+    assert len(flow) == int(host_id == "nas")
 
     container.assert_called_once()
     components: list[ComposableNode] = container.call_args.args[2]

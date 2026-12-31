@@ -54,6 +54,7 @@ public:
                     {"k", lens.k.val},
                     {"d", lens.d.val},
                     {"fisheye", lens.fisheye},
+                    {"luminance", frame.owner ? "nv12-y" : "bgr8-gray"},
                     {"width", frame.gray.cols},
                     {"height", frame.gray.rows}};
     auto peaks = Json::array();
@@ -81,6 +82,9 @@ public:
     if (e.from)
     {
       row["previous"] = m_prior;
+      row["flow_position_m"] = result.position;
+      row["flow_weight"] = result.weight;
+      row["position_displacement_speed_scale_matrix"] = result.envelope.val;
       row["velocity_mps"] = e.speed;
       row["sensitivity_mps"] = e.speedScale;
       row["displacement_m"] = e.speed * ((e.ns - e.from) * 1e-9);

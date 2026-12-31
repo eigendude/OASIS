@@ -305,7 +305,7 @@ def test_precision_packet_relays(mode: str) -> None:
         call.kwargs["parameters"][0]["camera"]
         for call in actions.call_args_list
         if call.kwargs["executable"] == "boxcar_flow"
-    ] == (["desk", "falcon", "hallway"] if mode == "1" else [])
+    ] == (["desk", "falcon"] if mode == "1" else [])
     assert len(satellite) == int(mode == "1")
     if satellite:
         assert satellite[0].kwargs["package"] == "oasis_visualization"
@@ -447,7 +447,7 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
         call.kwargs["parameters"][0]["camera"]
         for call in actions.call_args_list
         if call.kwargs["executable"] == "boxcar_flow"
-    ] == (["station"] if mode == "1" else [])
+    ] == []
     assert all(
         call.kwargs["executable"] not in ("station_h264", "packet_relay")
         for call in actions.call_args_list
@@ -519,72 +519,17 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
         assert f"{topic}:=station/{topic}" in detector.remap_rules
 
 
-def test_satellite_loads_preview_into_camera_container() -> None:
+@pytest.mark.parametrize("host", ["macbook", "satellite", "falcon"])
+def test_capture_hosts_leave_processing_to_precision(host: str) -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
     with (
-        patch.dict(launch.__globals__, HOST_ID="satellite", ZONE_ID="satellite"),
-        patch(
-            "oasis_perception.launch.perception_descriptions.LoadComposableNodes"
-        ) as load,
-        patch(
-            "oasis_perception.launch.perception_descriptions.ComposableNodeContainer"
-        ) as container,
-    ):
-        launch()
-    container.assert_not_called()
-    load.assert_called_once()
-    assert (
-        load.call_args.kwargs["target_container"]
-        == "/oasis/perception_container_satellite"
-    )
-    nodes: list[ComposableNode] = load.call_args.kwargs["composable_node_descriptions"]
-    assert len(nodes) == 1
-    preview: Any = get_composable_node_load_request(nodes[0], LaunchContext())
-    assert preview.plugin_name == "oasis_perception::ImagePreviewPublisher"
-    assert preview.node_namespace == "/oasis"
-    options: dict[str, Any] = {p.name: p.value for p in preview.parameters}
-    assert list(options["topics"].string_array_value) == ["satellite/image_raw"]
-    assert options["enable_video"].bool_value
-    assert options["max_height"].integer_value == 128
-
-
-def test_macbook_leaves_desk_processing_to_precision() -> None:
-    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
-    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
-    with (
-        patch.dict(launch.__globals__, HOST_ID="macbook", ZONE_ID="desk"),
+        patch.dict(launch.__globals__, HOST_ID=host, ZONE_ID=host),
         patch.object(PerceptionDescriptions, "add_perception_components") as container,
     ):
-        launch()
-    container.assert_called_once()
-    assert container.call_args.args[1] == "macbook"
-    nodes: list[ComposableNode] = container.call_args.args[2]
-    assert not nodes
-
-
-def test_macbook_hallway_pose_relay() -> None:
-    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
-    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
-    namespace: str = "/oasis/macbook/demo/hallway"
-    node = Mock(wraps=launch.__globals__["Node"])
-    with patch.dict(launch.__globals__, HOST_ID="macbook", ZONE_ID="desk", Node=node):
-        launch()
-    actions = {
-        call.kwargs["executable"]: call.kwargs
-        for call in node.call_args_list
-        if call.kwargs.get("namespace") == namespace
-    }
-    pose = actions["pose_landmarker"]["parameters"][0]
-    assert pose["lazy_input"] and not pose["use_gpu"]
-    video = actions["republish"]
-    assert video["remappings"] == [("in", "pose_image"), ("out", "pose_image")]
-    params = video["parameters"][0]
-    assert params["in_transport"] == "compressed"
-    assert params["pose_image.enable_pub_plugins"] == [
-        "image_transport/h264",
-        "image_transport/h265",
-    ]
+        description: LaunchDescription = launch()
+    container.assert_not_called()
+    assert not description.entities
 
 
 def test_wireless_relay_tracks_matched_readers() -> None:

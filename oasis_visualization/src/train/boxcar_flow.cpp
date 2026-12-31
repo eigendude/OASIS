@@ -109,6 +109,32 @@ bool Match(const cv::Mat& a,
 }
 } // namespace
 
+cv::Mat FlowPixels(std::string_view encoding,
+                   int width,
+                   int height,
+                   size_t stride,
+                   const std::vector<uint8_t>& data)
+{
+  const bool nv12 = encoding == "nv12";
+  if ((!nv12 && encoding != "bgr8") || width <= 0 || height <= 0 || width > 8192 || height > 8192 ||
+      (nv12 && (width % 2 || height % 2)) || stride < size_t(width) * (nv12 ? 1 : 3) ||
+      stride > 65536)
+    return {};
+  const int rows = nv12 ? height + height / 2 : height;
+  if (data.size() != stride * rows)
+    return {};
+  return cv::Mat(rows, width, nv12 ? CV_8UC1 : CV_8UC3, const_cast<uint8_t*>(data.data()), stride);
+}
+
+cv::Mat FlowLuma(const cv::Mat& pixels)
+{
+  if (pixels.type() == CV_8UC1)
+    return pixels.rowRange(0, pixels.rows * 2 / 3);
+  cv::Mat gray;
+  cv::cvtColor(pixels, gray, cv::COLOR_BGR2GRAY);
+  return gray;
+}
+
 FlowResult BoxcarFlow::Update(FlowFrame& frame)
 {
   FlowResult out;
@@ -141,8 +167,9 @@ FlowResult BoxcarFlow::Update(FlowFrame& frame)
   // Python flow's 110 mm maximum travel. Do not cross a calibration cut.
   if (e.ns <= a.ns || e.ns - a.ns >= 250000000 || e.source != a.source ||
       frame.generation != old.generation || frame.revision != old.revision ||
-      frame.gray.size() != old.gray.size() || lens.k != old.lens.k || lens.d != old.lens.d ||
-      lens.fisheye != old.lens.fisheye || std::abs(Delta(peak.s, s, m_scene.Length())) >= .110)
+      bool(frame.owner) != bool(old.owner) || frame.gray.size() != old.gray.size() ||
+      lens.k != old.lens.k || lens.d != old.lens.d || lens.fisheye != old.lens.fisheye ||
+      std::abs(Delta(peak.s, s, m_scene.Length())) >= .110)
     return out;
   const auto before = m_projection.Hull(s, old.lens);
   const auto current = m_projection.Hull(s, lens);
@@ -176,6 +203,27 @@ FlowResult BoxcarFlow::Update(FlowFrame& frame)
   // errors are shared. Never divide the scatter by the number of corners.
   e.speedScale = std::max(.025, std::max(.5, out.scatter) / (scale * dt));
   e.support = static_cast<int>(out.matches.size());
+  // Share a single displacement between the position update and velocity.
+  // Weight inverse to the combined conditional and shared scales. Limit
+  // transport to one fifth of the update. Never reuse a blended anchor.
+  const double prev = a.peaks[0].scale + a.peaks[0].shared;
+  const double absolute = peak.scale + peak.shared;
+  const double relative = e.speedScale * dt + a.peaks[0].shared + peak.shared;
+  double w = std::min(.2, absolute / (absolute + prev + relative));
+  const double residual = Delta(s + ds, peak.s, m_scene.Length());
+  // Maintain Satellite's existing 1 mm and 2% visual influence limits
+  if (e.source == 32 && residual != 0)
+    w = std::min(w, std::min(.001, .02 * absolute) / std::abs(residual));
+  out.position = std::fmod(peak.s + w * residual + m_scene.Length(), m_scene.Length());
+  out.weight = w;
+  // Three scaled input columns in order [current, previous, LK]. For
+  // any correlation matrix R of these errors, R <= 3 I by its trace.
+  // The same LK column carries displacement into all three outputs,
+  // preserving perfect displacement/speed correlation. These input
+  // scales do not bound unknown shutter, codec or calibration bias.
+  const cv::Matx33d j((1 - w) * absolute, w * prev, w * relative, 0, 0, relative, 0, 0,
+                      relative / dt);
+  out.envelope = 3. * (j * j.t());
   out.status = "tracked";
   return out;
 }

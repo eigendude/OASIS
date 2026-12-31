@@ -33,6 +33,7 @@ class SatelliteOptical final : public rclcpp::Node
   struct Frame
   {
     Image::ConstSharedPtr image;
+    cv::Mat pixels;
     Info::ConstSharedPtr info;
     std::string registration;
     int64_t receipt{};
@@ -49,12 +50,15 @@ public:
         {
           if (image->header.stamp.sec < 0 || image->header.stamp.nanosec >= 1000000000 ||
               image->header.frame_id != SATELLITE_FRAME || image->width != 1280 ||
-              image->height != 720 || image->encoding != "bgr8" || image->step < 3840 ||
-              image->data.size() != 720ULL * image->step)
+              image->height != 720)
+            return;
+          auto pixels = FlowPixels(image->encoding, 1280, 720, image->step, image->data);
+          if (pixels.empty())
             return;
           const auto ns = rclcpp::Time(image->header.stamp).nanoseconds();
           auto& frame = m_frames[ns];
           frame.image = image;
+          frame.pixels = pixels;
           frame.receipt = now().nanoseconds();
           Join(ns);
         });
@@ -122,16 +126,14 @@ private:
     event.ns = ns;
     event.receipt = frame.receipt;
     event.ready = stamp;
-    cv::Mat pixels(720, 1280, CV_8UC3, const_cast<unsigned char*>(frame.image->data.data()),
-                   frame.image->step);
+    const auto& pixels = frame.pixels;
     m_vision.Measure(event, *lens, pixels);
     event.done = now().nanoseconds();
     Text message;
     message.data = SatelliteWire(event, *lens, frame.registration, m_geometry);
     m_output->publish(message);
-    cv::Mat gray;
-    cv::cvtColor(pixels, gray, cv::COLOR_BGR2GRAY);
-    m_flow.Write({event, *lens, pose->generation, pose->revision, ns, gray});
+    m_flow.Write({event, *lens, pose->generation, pose->revision, ns, FlowLuma(pixels),
+                  pixels.type() == CV_8UC1 ? frame.image : nullptr});
   }
   Scene m_scene{SurveyPath()};
   Vision m_vision{m_scene, {}};
