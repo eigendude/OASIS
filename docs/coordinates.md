@@ -139,6 +139,11 @@ python -m oasis_perception.train.export_scene "$CHILD" "$STATE" "$CHILD/train.ym
 | Child train.yml.gz | 3f2a0af51be37bb5f6a7c554abc36008b08df827931019b59162de5c9a30f6a9 |
 | Child rail.json | ea2b4b43ca54b5c35d9c395496d9dfdd3725409b3b9980ae62371c7d5dcdf302 |
 
+The listed child was exported with NumPy 2.5.1 and OpenCV 5.1.0.
+OpenCV 4.14 can read this file but writes a different YAML directive.
+Even identical matrix values cannot substitute for the installation
+digest. Preserve the compressed scene alongside the NPZ.
+
 The renderer uses the child digest to show the surveyed return
 supports. Historical scenes keep the earlier selection. Rebuild native
 Scene users together. Run the StationReturn test once against the
