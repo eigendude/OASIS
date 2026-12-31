@@ -723,7 +723,8 @@ void Overlay::Draw(cv::Mat& image,
   }
   // Use the actual source transform, never just the orbit launch fallback.
   // Resolve on a per-exposure copy before handing off the deferred draw.
-  if (orbit && reply && reply->hallway_valid && sourceDepth.size() == image.size())
+  const bool metric = sourceDepth.type() == CV_16U && sourceDepth.size() == image.size();
+  if (orbit && reply && reply->hallway_valid && metric)
     for (auto& print : prints)
       AttachWallPrint(print, sourceDepth, camera, Lens{k});
 
@@ -736,7 +737,7 @@ void Overlay::Draw(cv::Mat& image,
       [this, image, depthMm, camera, k, orbit, path = m_orbit, orbitSeconds, people, display,
        prints = std::move(prints), focus, cameras = std::move(cameras), paint = std::move(paint),
        guides = std::array{m_rgbGuide, m_falconGuide, m_deskLaptop.guide, m_satelliteLaptop.guide},
-       hallway, cones = m_cones, aligned]() mutable -> std::optional<HudView>
+       hallway, cones = m_cones, aligned, metric]() mutable -> std::optional<HudView>
   {
     (void)guides; // CameraView and Kinect borrow their physical guides
     auto* ink = paint ? &*paint : nullptr;
@@ -745,6 +746,7 @@ void Overlay::Draw(cv::Mat& image,
       auto view = path->Render(image, depthMm, *ink, camera, *orbitSeconds, m_scene.hallwayBoard,
                                people, display, prints, &m_bridges, focus, &cameras,
                                m_tvCabinet ? &*m_tvCabinet : nullptr);
+      view.orbit.emplace(camera, *orbitSeconds, metric, std::move(prints));
       CONES::Draw(image, view.fromT0, view.lens, cones);
       return view;
     }

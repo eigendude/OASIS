@@ -8,6 +8,7 @@
 
 #include "apriltag/tag_overlay.hpp"
 #include "ros/landmarks.hpp"
+#include "ros/wall_prints.hpp"
 #include "train/overlay.hpp"
 
 #include <bit>
@@ -182,16 +183,31 @@ TEST_F(WallPrintTest, DeferredDrawUsesOnlyThisExposureAndMap)
   ASSERT_TRUE(poses);
   Overlay renderer(Overlay::View::Hallway);
   renderer.SetHallwayTags(*poses);
+  bool expected = false;
   auto draw = [&](const cv::Mat& ranges, double elapsed)
   {
     auto image = source.clone();
     Overlay::Finish finish;
     renderer.Draw(image, &reply, nullptr, 1., {}, ranges, desks, {}, elapsed, {}, {}, {}, {},
                   &finish);
-    EXPECT_TRUE(finish());
+    const auto result = finish();
+    EXPECT_TRUE(result);
+    if (result)
+    {
+      EXPECT_EQ(result->orbit.has_value(), elapsed > 0.);
+      if (result->orbit)
+      {
+        const auto& frame = *result->orbit;
+        EXPECT_EQ(frame.metric, !ranges.empty());
+        EXPECT_EQ(frame.seconds, elapsed);
+        EXPECT_LT(cv::norm(frame.sourceFromT0.matrix - pose.inv().matrix), 1e-9);
+        EXPECT_EQ(frame.prints.at(*scene.Find("tag36h11", 8)).attached, expected && frame.metric);
+      }
+    }
     return image;
   };
   const auto live = draw(depth, 0.);
+  expected = true;
   const auto missing = draw({}, 6.);
   const auto attached = draw(depth, 6.);
   EXPECT_EQ(cv::norm(draw({}, 6.), missing, cv::NORM_INF), 0.);
@@ -204,10 +220,36 @@ TEST_F(WallPrintTest, DeferredDrawUsesOnlyThisExposureAndMap)
   const auto moved = ReadTags(map);
   ASSERT_TRUE(moved);
   renderer.SetHallwayTags(*moved);
+  expected = false;
   EXPECT_GT(cv::norm(draw(depth, 6.), attached, cv::NORM_L1), 50000.);
   renderer.SetHallwayTags(*poses);
+  expected = true;
   EXPECT_EQ(cv::norm(draw(depth, 6.), attached, cv::NORM_INF), 0.);
   EXPECT_EQ(cv::norm(draw(depth, 0.), live, cv::NORM_INF), 0.);
+}
+
+TEST_F(WallPrintTest, TraceIdentifiesDepthPoseAndFallbackOnTheDeliveredFrame)
+{
+  constexpr int64_t stamp = 1798059404926590970;
+  OrbitPrints frame{pose.inv(), 6., false, {tag}};
+  const auto read = [&](int64_t observation)
+  { return nlohmann::json::parse(WallPrintTrace(stamp, observation, frame).data); };
+  EXPECT_EQ(read(0)["prints"][0]["state"], "no_pose");
+  EXPECT_EQ(read(stamp)["prints"][0]["state"], "no_metric");
+  frame.metric = true;
+  EXPECT_EQ(read(stamp)["prints"][0]["state"], "optical");
+  ASSERT_TRUE(AttachWallPrint(frame.prints.front(), depth, frame.sourceFromT0, lens));
+  const auto result = read(stamp - 100);
+  EXPECT_EQ(result["exposure_ns"], stamp);
+  EXPECT_EQ(result["observation_ns"], stamp - 100);
+  EXPECT_EQ(result["source_from_t0"].size(), 16u);
+  const auto& print = result["prints"][0];
+  EXPECT_EQ(print["state"], "attached");
+  EXPECT_EQ(print["id"], 8);
+  EXPECT_EQ(print["corners_t0_m"][0][1], frame.prints.front()[0][1]);
+  frame.prints.front() = tag;
+  frame.prints.front().info.television = true;
+  EXPECT_EQ(read(stamp)["prints"][0]["state"], "tv");
 }
 
 TEST_F(WallPrintTest, DestinationClipsRealForegroundOnSupportedPrint)

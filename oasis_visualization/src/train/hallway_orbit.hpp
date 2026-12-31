@@ -24,11 +24,21 @@
 
 namespace OASIS::TRAIN
 {
+// Display-only state delivered with the pixels, never localization input
+struct OrbitPrints
+{
+  cv::Affine3d sourceFromT0; // Actual RGB view, including launch fallback
+  double seconds; // Elapsed turn time in (0, DURATION)
+  bool metric; // Registered depth matched the preview exposure
+  HallwayTags prints; // Resolved T0 corners in metres before occlusion
+};
+
 // Exact projection used for a rendered frame, including virtual zoom
 struct HudView
 {
   cv::Affine3d fromT0;
   Lens lens;
+  std::optional<OrbitPrints> orbit{}; // Present only after an orbit draw
 };
 
 // A single revolution of the rectified optical camera around T0's vertical.

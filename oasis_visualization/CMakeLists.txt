@@ -192,6 +192,7 @@ set_property(SOURCE src/train/hallway_orbit.cpp APPEND PROPERTY COMPILE_OPTIONS
 target_compile_features(depth_pose_visualizer_component PRIVATE cxx_std_20)
 target_include_directories(depth_pose_visualizer_component PRIVATE src)
 target_link_libraries(depth_pose_visualizer_component PRIVATE
+  nlohmann_json::nlohmann_json
   cone_network
   assimp::assimp
   apriltag::apriltag
@@ -421,7 +422,7 @@ if(BUILD_TESTING)
     test/train/test_metric.cpp test/train/test_tv.cpp test/train/test_tv_cabinet.cpp)
   if(TARGET test_train_scene)
     target_compile_definitions(test_train_scene PRIVATE CONE_MATCH_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/cones/match.txt" CONE_MODEL_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/cones/cones.txt")
-    target_link_libraries(test_train_scene cone_network depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
+    target_link_libraries(test_train_scene cone_network nlohmann_json::nlohmann_json depth_pose_visualizer_component ${apriltag_msgs_TARGETS})
   endif()
 
   ament_add_gtest(test_hallway_native test/train/test_hallway_native.cpp

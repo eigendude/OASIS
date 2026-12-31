@@ -15,6 +15,7 @@
 #include "ros/hallway_view.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
+#include "ros/wall_prints.hpp"
 #include "train/desk_camera.hpp"
 #include "train/overlay.hpp"
 #include "train/references.hpp"
@@ -162,6 +163,7 @@ protected:
       {
         declare_parameter<bool>("follow_boxcar", true);
         const auto qos = rclcpp::SensorDataQoS();
+        m_wallPrints = create_publisher<std_msgs::msg::String>("~/view/wall_prints", qos);
         m_eye = create_publisher<ViewPose>("~/view/pose", qos);
         m_eyeInfo = create_publisher<Info>("~/view/camera_info", qos);
         m_panel = create_publisher<ViewPose>("~/view/desk_pose", qos);
@@ -311,6 +313,11 @@ private:
       msg.pose = OASIS::TRAIN::Distribution(pose, cv::Matx33d::zeros(), 0.).pose;
       publisher->publish(msg);
     };
+    if (view->orbit && m_wallPrints->get_subscription_count())
+      m_wallPrints->publish(OASIS::TRAIN::WallPrintTrace(
+          CaptureTime(image.header.stamp).count(),
+          scene && scene->hallway_valid ? CaptureTime(scene->hallway_observation.stamp).count() : 0,
+          *view->orbit));
     if (m_eye->get_subscription_count())
       publish(m_eye, view->fromT0.inv());
     if (desk && m_panel->get_subscription_count())
@@ -1360,6 +1367,7 @@ private:
     }
   }
 
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_wallPrints;
   ViewPublisher m_eye, m_panel, m_ship;
   rclcpp::Publisher<Info>::SharedPtr m_eyeInfo;
   std::optional<OASIS::TRAIN::Overlay> m_scene;

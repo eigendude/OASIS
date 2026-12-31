@@ -523,3 +523,22 @@ screen mask for the picture and case, including during orbit. Foreground
 depth hides both. The housing remains visible if video expires. Without a
 pose neither layer is drawn. If the asset fails to load, the HUD warns and
 continues with the screen alone.
+
+### Hallway wall print diagnostics
+
+Subscribe to `~/view/wall_prints` on the Hallway annotator with sensor
+QoS for one JSON string per rendered virtual view. Match `exposure_ns`
+exactly to the annotated image, view pose and view CameraInfo. The first
+home frame uses live drawing. The turn diagnostic starts on the first
+virtual projection. `seconds` is turn time, `observation_ns` the physical
+pose source stamp or zero on launch fallback and `source_from_t0` the
+row-major 4 by 4 transform to the RGB optical frame in metres. `metric`
+means the renderer received exact registered depth for this image.
+
+Each entry in `prints` gives the family, ID, state and four resolved
+`corners_t0_m` in detector order before clipping. State `attached` uses
+local W0 depth. State `optical` retains calibrated geometry when a mount
+or patch lacks support. States `no_metric` and `no_pose` also retain
+calibrated geometry. State `tv` follows the separate TV drawing path.
+An `invalid` print has no drawable corners. These are display coordinates
+only. Keep physical landmarks and their uncertainty on the map topics.
