@@ -40,7 +40,8 @@ cv::Mat PrintForeground(const cv::Mat& depthMm,
                         const cv::Rect& bounds,
                         const std::array<cv::Point2d, 4>& corners,
                         const cv::Vec4d& z,
-                        cv::Mat* printMm)
+                        cv::Mat* printMm,
+                        double maxFraction)
 {
   // In a rectified view inverse optical depth varies linearly across
   // the plane. Fit all four corners, including the measured pixel bias.
@@ -74,7 +75,9 @@ cv::Mat PrintForeground(const cv::Mat& depthMm,
         printMm->at<uint16_t>(y, x) = cv::saturate_cast<uint16_t>(mm);
       if (!depth[x])
         continue;
-      const double margin = PrintMarginMm(mm);
+      double margin = PrintMarginMm(mm);
+      if (maxFraction < 1.)
+        margin = std::min(margin, maxFraction * mm);
       if (depth[x] + margin < mm)
         hidden[x] = 255;
       else if (printMm && depth[x] <= mm + margin)

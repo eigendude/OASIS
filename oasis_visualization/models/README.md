@@ -453,9 +453,24 @@ before the first detection of an individual print. The installed survey
 supplies the initial corners. Updates from
 [`/oasis/world/apriltags`](../../docs/camera-localization.md#map-topics)
 and the desk map take effect together at matching T0 revision stamps.
-During a turn the renderer projects the calibrated corners directly into
-the virtual camera, including prints outside the Kinect image. It clips
-the pattern against foreground in that view and draws the payload
+The same rigid map update moves the nominal physical corners and their
+Hallway optical corrections together. Only the latter supply camera rays.
+
+During a turn the renderer uses a separate copy for each exposure.
+For prints still mounted on W0 it measures the wall around the optical
+footprint in the matching rectified HD depth. Four quadrants of a band
+6 to 18 pixels outside the ink must agree. The renderer intersects the
+calibrated rays with a plane parallel to W0 at the local median offset.
+This preserves each source pixel while changing its virtual parallax.
+It leaves the depth image, map, optical pose and live pixel filter alone.
+The virtual foreground allowance can only shrink, to at most 25 mm
+normal to the supported plane. It still uses the tighter optical limit
+at grazing angles.
+
+Without a valid pose, matching metric depth or adequate support the
+renderer keeps the calibrated corners, including prints outside the
+Kinect image. Depth recovered from the preview cannot move a print.
+The virtual camera clips the pattern against foreground and draws the payload
 left to right on both sides. Labels stay upright at a fixed pixel size
 and move above or below nearby prints to keep them separate.
 [ID 7](../../docs/camera-localization.md#paper-below-the-swivel-tv) follows

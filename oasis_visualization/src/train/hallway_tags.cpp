@@ -12,7 +12,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <vector>
+
+#include <opencv2/imgproc.hpp>
 
 namespace OASIS::TRAIN
 {
@@ -22,6 +25,7 @@ struct Print
 {
   int id;
   bool television;
+  double maxFraction = 1.; // Bound the foreground margin as a fraction of Z
   std::string family;
   Quad corners; // Projected pixel centres in detector order
   cv::Vec4d z; // Corresponding optical depths in metres
@@ -57,6 +61,113 @@ cv::Rect HallwayLabelBounds(
   return label;
 }
 
+bool AttachWallPrint(TagCorners& tag,
+                     const cv::Mat& depthMm,
+                     const cv::Affine3d& fromT0,
+                     const Lens& lens)
+{
+  // A relocated or tilted mount must not snap back to its old wall.
+  // The micrometre slack covers roundoff in the map pose conversion.
+  if (!(cv::norm(tag.physical[1] - tag.physical[0]) > 0) || !tag.info.valid ||
+      tag.info.television || tag.info.surface != "W0" || tag.attached || depthMm.type() != CV_16U ||
+      depthMm.empty() ||
+      !std::all_of(tag.physical.begin(), tag.physical.end(),
+                   [](const auto& p) { return std::abs(p[1]) < 1e-6; }))
+    return false;
+
+  // One native pixel spans about three HD pixels. Leave two samples clear
+  // of paper, then measure the next four on all sides of the ink.
+  constexpr int gap = 6, radius = 18;
+  std::array<cv::Point, 4> polygon;
+  cv::Point2d center;
+  for (int i = 0; i < 4; ++i)
+  {
+    const auto p = fromT0 * tag[i];
+    if (!(p[2] >= .6 && p[2] <= 4.5))
+      return false;
+    const auto pixel = lens.Project(p);
+    if (!(pixel.x > radius && pixel.x < depthMm.cols - radius - 1 && pixel.y > radius &&
+          pixel.y < depthMm.rows - radius - 1))
+      return false;
+    polygon[i] = pixel;
+    center += pixel * .25;
+  }
+  if (!cv::isContourConvex(polygon))
+    return false;
+  const auto tile =
+      cv::boundingRect(polygon) + cv::Size(2 * radius, 2 * radius) - cv::Point(radius, radius);
+  cv::Mat mask = cv::Mat::zeros(tile.size(), CV_8U);
+  for (auto& p : polygon)
+    p -= tile.tl();
+  cv::fillConvexPoly(mask, polygon, 1);
+  cv::Mat outer, inner;
+  cv::dilate(mask, outer, cv::Mat::ones(2 * radius + 1, 2 * radius + 1, CV_8U));
+  cv::dilate(mask, inner, cv::Mat::ones(2 * gap + 1, 2 * gap + 1, CV_8U));
+
+  // For each registered RGB ray, Y = eyeY + optical_Z * rayY.
+  // Balance the four quadrants so a torn edge cannot pull the estimate.
+  const auto toT0 = fromT0.inv();
+  const auto eye = toT0.translation();
+  const auto rays = toT0.rotation() * lens.k.inv();
+  std::array<std::vector<double>, 4> sides;
+  std::array<size_t, 4> area{};
+  for (int y = 0; y < tile.height; ++y)
+    for (int x = 0; x < tile.width; ++x)
+    {
+      if (!outer.at<uchar>(y, x) || inner.at<uchar>(y, x))
+        continue;
+      const int u = x + tile.x, v = y + tile.y;
+      const int quadrant = (u >= center.x) + 2 * (v >= center.y);
+      ++area[quadrant];
+      const int mm = depthMm.at<uint16_t>(v, u);
+      if (mm >= 600 && mm <= 4500)
+        sides[quadrant].push_back(eye[1] +
+                                  .001 * mm * (rays(1, 0) * u + rays(1, 1) * v + rays(1, 2)));
+    }
+  auto median = [](auto& samples)
+  {
+    auto mid = samples.begin() + samples.size() / 2;
+    std::nth_element(samples.begin(), mid, samples.end());
+    return *mid;
+  };
+  std::array<double, 4> offsets;
+  for (size_t i = 0; i < sides.size(); ++i)
+  {
+    auto& samples = sides[i];
+    // Require majority coverage and at least four native footprints.
+    // Reject mixed surfaces above 16 mm median absolute deviation.
+    if (samples.size() < 36 || samples.size() * 2 <= area[i])
+      return false;
+    offsets[i] = median(samples);
+    for (auto& y : samples)
+      y = std::abs(y - offsets[i]);
+    if (median(samples) > .016)
+      return false;
+  }
+  std::sort(offsets.begin(), offsets.end());
+  const double y = (offsets[1] + offsets[2]) * .5;
+  // Display gates in metres. Allow the varying returns on the oblique
+  // end of W0, but reject a step across the patch or a different layer.
+  if (offsets.back() - offsets.front() > .055 || std::abs(y) > .075)
+    return false;
+
+  // Keep W0's normal. A local depth gradient at high incidence can be
+  // multipath. Intersect each optical ray with the same parallel plane
+  // so the real camera sees exactly its original calibrated quadrilateral.
+  auto points = tag.points;
+  for (auto& p : points)
+  {
+    const auto ray = p - eye;
+    // Front-facing intersection, at least 0.3 m from the source in Y
+    if (!(ray[1] < -.3))
+      return false;
+    p = eye + ray * ((y - eye[1]) / ray[1]);
+  }
+  tag.points = points;
+  tag.attached = true;
+  return true;
+}
+
 void DrawOrbitTags(cv::Mat& image,
                    std::span<const TagCorners> tags,
                    const cv::Affine3d& view,
@@ -73,6 +184,16 @@ void DrawOrbitTags(cv::Mat& image,
       continue;
     p.id = tags[i].info.id;
     p.television = tags[i].info.television;
+    if (tags[i].attached)
+    {
+      // The supported wall no longer needs the full survey allowance.
+      // Cap it at 25 mm normal to W0. Along a destination ray, the
+      // fractional difference in Z equals that in distance to the eye
+      // along Y. Preserve the existing stricter cap at grazing angles.
+      const double normal = std::abs(view.inv().translation()[1] - tags[i][0][1]);
+      if (normal > .025)
+        p.maxFraction = .025 / normal;
+    }
     p.family = tags[i].info.family;
     for (int j = 0; j < 4; ++j)
     {
@@ -113,7 +234,8 @@ void DrawOrbitTags(cv::Mat& image,
     auto local = p.corners;
     for (auto& point : local)
       point -= cv::Point2d(p.bounds.tl());
-    const auto hidden = PrintForeground(depth, cv::Rect({}, depth.size()), local, p.z);
+    const auto hidden =
+        PrintForeground(depth, cv::Rect({}, depth.size()), local, p.z, nullptr, p.maxFraction);
     if (p.family != "tag36h11")
     {
       if (!cv::countNonZero(hidden))

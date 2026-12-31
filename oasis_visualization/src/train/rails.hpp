@@ -37,11 +37,13 @@ double PrintMarginMm(double mm);
 
 // Foreground mask in the print's bounding box. Corners are full-frame
 // pixels in matching order with the four optical depths in metres.
+// maxFraction can further limit the margin as a fraction of optical Z.
 cv::Mat PrintForeground(const cv::Mat& depthMm,
                         const cv::Rect& bounds,
                         const std::array<cv::Point2d, 4>& corners,
                         const cv::Vec4d& z,
-                        cv::Mat* printMm = nullptr);
+                        cv::Mat* printMm = nullptr,
+                        double maxFraction = 1.);
 
 // Tessellate once in metres. Reproject the whole loop at each exposure.
 class Rails

@@ -11,8 +11,10 @@
 #include "train/overlay.hpp"
 
 #include <bit>
+#include <filesystem>
 
 #include <gtest/gtest.h>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
 using namespace OASIS::TRAIN;
@@ -71,6 +73,161 @@ protected:
   cv::Mat depth = cv::Mat::zeros(source.size(), CV_16U);
   HudDepth paint{source.size()};
 };
+
+// IR exposure 1798059404926590970, registered by Kinect2 CPU into the
+// rectified RGB grid. The 100 x 120 tile includes the full 18 px collar.
+// Optical pose from 1798059404914836341, converted to the fixed T0.
+class WallPrintTest : public OrbitTest
+{
+protected:
+  const cv::Affine3d pose{cv::Matx44d(-.79738798332,
+                                      .10002701006,
+                                      -.59511931687,
+                                      4.17982747668,
+                                      .60346630413,
+                                      .13068676071,
+                                      -.78660624861,
+                                      1.88397779679,
+                                      -.00090765538,
+                                      -.98636482492,
+                                      -.16457098264,
+                                      .52479805486,
+                                      0,
+                                      0,
+                                      0,
+                                      1)};
+  TagCorners tag;
+
+  void SetUp() override
+  {
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "hallway_w0_8.png";
+    const auto raw = cv::imread(path.string(), cv::IMREAD_UNCHANGED);
+    ASSERT_EQ(raw.type(), CV_16U);
+    ASSERT_EQ(raw.size(), cv::Size(100, 120));
+    raw.copyTo(depth(cv::Rect(1400, 350, 100, 120)));
+    const auto slot = scene.Find("tag36h11", 8);
+    ASSERT_TRUE(slot);
+    tag.info = scene.prints[*slot];
+    for (int j = 0; j < 4; ++j)
+    {
+      tag[j] = cv::Vec3d(scene.hallwayTags.ptr<double>(4 * *slot + j));
+      tag.physical[j] = cv::Vec3d(scene.tags.ptr<double>(4 * *slot + j));
+    }
+  }
+};
+
+TEST_F(WallPrintTest, UsesLocalWallWithoutChangingSourcePixelsOrSurvey)
+{
+  const auto original = tag;
+  const auto before = depth.clone();
+  ASSERT_TRUE(AttachWallPrint(tag, depth, pose.inv(), lens));
+  EXPECT_EQ(tag.physical, original.physical);
+  EXPECT_EQ(cv::norm(before, depth, cv::NORM_INF), 0.);
+  EXPECT_TRUE(tag.attached);
+  for (int j = 0; j < 4; ++j)
+  {
+    EXPECT_NEAR(tag[j][1], .050, .009);
+    EXPECT_NEAR(tag[j][1], tag[0][1], 1e-9);
+    EXPECT_NEAR(
+        cv::norm(lens.Project(pose.inv() * tag[j]) - lens.Project(pose.inv() * original[j])), 0.,
+        1e-7);
+  }
+  // Oblique rays require a substantial X change, not just a Y shift
+  EXPECT_GT(tag[0][0] - original[0][0], .07);
+  // The ink itself cannot drag the estimate toward a vehicle or reflection
+  depth(cv::Rect(1445, 400, 15, 20)).setTo(1000);
+  auto other = original;
+  ASSERT_TRUE(AttachWallPrint(other, depth, pose.inv(), lens));
+  EXPECT_EQ(other.points, tag.points);
+}
+
+TEST_F(WallPrintTest, RejectsUnsupportedOrMovedSurfaces)
+{
+  auto unchanged = [&](TagCorners trial, const cv::Mat& z)
+  {
+    const auto old = trial.points;
+    EXPECT_FALSE(AttachWallPrint(trial, z, pose.inv(), lens));
+    EXPECT_EQ(old, trial.points);
+    EXPECT_FALSE(trial.attached);
+  };
+  unchanged(tag, {});
+  unchanged(tag, source);
+  auto other = tag;
+  other.info.television = true;
+  unchanged(other, depth);
+  other = tag;
+  other.info.surface = "W1";
+  unchanged(other, depth);
+  other = tag;
+  other.physical[0][1] += .025;
+  unchanged(other, depth);
+  other = tag;
+  other.info.valid = false;
+  unchanged(other, depth);
+  depth.colRange(1453, 1500).setTo(0);
+  unchanged(tag, depth);
+  depth.colRange(1453, 1500).setTo(1600);
+  unchanged(tag, depth);
+}
+
+TEST_F(WallPrintTest, DeferredDrawUsesOnlyThisExposureAndMap)
+{
+  auto reply = StaticScene(scene);
+  reply.hallway_valid = true;
+  reply.hallway = Distribution(pose, cv::Matx33d::zeros(), 0);
+  Map map;
+  map.header.frame_id = "T0";
+  map.entries = reply.tags;
+  const auto poses = ReadTags(map);
+  ASSERT_TRUE(poses);
+  Overlay renderer(Overlay::View::Hallway);
+  renderer.SetHallwayTags(*poses);
+  auto draw = [&](const cv::Mat& ranges, double elapsed)
+  {
+    auto image = source.clone();
+    Overlay::Finish finish;
+    renderer.Draw(image, &reply, nullptr, 1., {}, ranges, desks, {}, elapsed, {}, {}, {}, {},
+                  &finish);
+    EXPECT_TRUE(finish());
+    return image;
+  };
+  const auto live = draw(depth, 0.);
+  const auto missing = draw({}, 6.);
+  const auto attached = draw(depth, 6.);
+  EXPECT_EQ(cv::norm(draw({}, 6.), missing, cv::NORM_INF), 0.);
+  // An updated mount off W0 must stop using the local surface. Even a
+  // tiny change that leaves the optical projection essentially identical
+  // must release the attachment.
+  for (auto& entry : map.entries)
+    if (entry.id == 8)
+      entry.pose.pose.position.y += .00001;
+  const auto moved = ReadTags(map);
+  ASSERT_TRUE(moved);
+  renderer.SetHallwayTags(*moved);
+  EXPECT_GT(cv::norm(draw(depth, 6.), attached, cv::NORM_L1), 50000.);
+  renderer.SetHallwayTags(*poses);
+  EXPECT_EQ(cv::norm(draw(depth, 6.), attached, cv::NORM_INF), 0.);
+  EXPECT_EQ(cv::norm(draw(depth, 0.), live, cv::NORM_INF), 0.);
+}
+
+TEST_F(WallPrintTest, DestinationClipsRealForegroundOnSupportedPrint)
+{
+  ASSERT_TRUE(AttachWallPrint(tag, depth, pose.inv(), lens));
+  // Look perpendicular to the wall from 2 m, with a 40 mm occluder
+  const auto center = (tag[0] + tag[1] + tag[2] + tag[3]) * .25;
+  const cv::Affine3d eye(cv::Matx33d(-1, 0, 0, 0, 0, -1, 0, -1, 0), center + cv::Vec3d(0, 2, 0));
+  const Lens k{cv::Matx33d(800, 0, 160, 0, 800, 120, 0, 0, 1)};
+  cv::Mat image(240, 320, CV_8UC3, cv::Scalar::all(80));
+  std::vector<uint64_t> z(image.total(), uint64_t{std::bit_cast<uint32_t>(1.f / 2.f)} << 32);
+  for (int y = 0; y < image.rows; ++y)
+    for (int x = 0; x < 160; ++x)
+      z[y * image.cols + x] = uint64_t{std::bit_cast<uint32_t>(1.f / 1.96f)} << 32;
+  const auto before = image.clone();
+  DrawOrbitTags(image, std::span(&tag, 1), eye.inv(), k, z);
+  const cv::Rect near(115, 80, 45, 80), far(160, 80, 45, 80);
+  EXPECT_EQ(cv::norm(image(near), before(near), cv::NORM_INF), 0.);
+  EXPECT_GT(cv::norm(image(far), before(far), cv::NORM_INF), 100.);
+}
 
 TEST_F(OrbitTest, WorldTranslationPreservesTheOrbitAndTrainFraming)
 {

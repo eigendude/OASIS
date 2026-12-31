@@ -245,7 +245,10 @@ Overlay::Overlay(View view)
       if (m_scene.prints[i].curled)
         m_hallwayTags[i].info.valid = true;
       for (size_t j = 0; j < 4; ++j)
+      {
+        m_hallwayTags[i].physical[j] = cv::Vec3d(m_scene.tags.ptr<double>(4 * i + j));
         m_hallwayTags[i][j] = cv::Vec3d(m_scene.hallwayTags.ptr<double>(4 * i + j));
+      }
     }
   }
 }
@@ -382,7 +385,10 @@ void Overlay::SetHallwayTags(const LOCALIZATION::TagPoses& poses)
       continue;
     const auto fromSurvey = found->second * Transform(nominal.tags[i].pose).inv();
     for (size_t j = 0; j < 4; ++j)
+    {
+      m_hallwayTags[i].physical[j] = fromSurvey * cv::Vec3d(m_scene.tags.ptr<double>(4 * i + j));
       m_hallwayTags[i][j] = fromSurvey * cv::Vec3d(m_scene.hallwayTags.ptr<double>(4 * i + j));
+    }
   }
   m_landmarks.assign(m_scene.prints.size(), {});
 }
@@ -532,8 +538,9 @@ void Overlay::Draw(cv::Mat& image,
 
   auto cameras = aligned ? Cameras(reply, time, desks) : CameraLayer{};
   const bool orbit = m_orbit && orbitSeconds.value_or(0.) > 0;
-  if (hallway && (m_orbit || !cameras.Empty()) &&
-      (depthMm.type() != CV_16U || depthMm.size() != image.size()))
+  // Palette recovery is for appearance and ordinary occlusion only. Keep
+  // the original metric argument separate for print reconstruction.
+  if (hallway && (depthMm.type() != CV_16U || depthMm.size() != image.size()))
     depthMm = DepthFromViridis(image);
   if (orbit || !cameras.Empty())
     paint.emplace(image.size());
@@ -714,6 +721,12 @@ void Overlay::Draw(cv::Mat& image,
     Mesh(image, camera * Transform(reply->boxcar), Lens{adjusted}, hallway ? depthMm : cv::Mat{},
          capture, orbit);
   }
+  // Use the actual source transform, never just the orbit launch fallback.
+  // Resolve on a per-exposure copy before handing off the deferred draw.
+  if (orbit && reply && reply->hallway_valid && sourceDepth.size() == image.size())
+    for (auto& print : prints)
+      AttachWallPrint(print, sourceDepth, camera, Lens{k});
+
   if (orbit)
     cameras.kinect.emplace(camera, *m_rgbGuide, downward);
 

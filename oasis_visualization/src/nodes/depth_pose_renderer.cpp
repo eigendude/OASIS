@@ -1178,13 +1178,12 @@ private:
                                                                    *boardInT0, pose->inv()))
             camera = candidate;
         }
-        // Recover depth, if needed, before the skeleton modifies Viridis
+        // Pass only measured Z. Overlay owns any appearance-only palette
+        // fallback and must know when registered depth is unavailable.
         cv::Mat ranges;
         if (depth && depth->header.stamp == image->header.stamp)
           ranges = cv::Mat(depth->height, depth->width, CV_16U,
                            const_cast<unsigned char*>(depth->data.data()), depth->step);
-        else if (m_hallway)
-          ranges = OASIS::TRAIN::DepthFromViridis(pixels);
         const auto drawPeople = [&]()
         {
           if (overlay)
