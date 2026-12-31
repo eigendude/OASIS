@@ -37,7 +37,7 @@ code{font-size:13px;color:var(--sub);overflow-wrap:anywhere}
 <div class="selectors">
 <label>Compare <select id="from"></select></label>
 <label>with <select id="site"></select></label>
-<button id="camera">Camera step</button><button id="rail">Track shift</button><button id="light">Aux change</button>
+<button id="camera">Camera step</button><button id="rail">Track shift</button><button id="light">Aux change</button><button id="pos">New 120 mm</button>
 </div>
 <div class="grid">
 <div>
@@ -71,12 +71,25 @@ code{font-size:13px;color:var(--sub);overflow-wrap:anywhere}
 <p id="bounds"></p>
 </section>
 <section class="grid">
+<div>
+<h2>120 mm load study · J0 joint</h2>
+<svg id="curve" style="width:100%;display:block" height="185" role="img" aria-label="Peak running-head residuals at hypothetical J0 rises between 0 and 3 mm"></svg>
+<div class="keys"><b class="mint">Near head</b><b class="peach">Far head</b><span>Dashed line · 2 px limit</span></div>
+<label>Hypothetical rise <output id="riseText"></output><input type="range" id="rise" min="0" max="300" value="219"></label>
+</div>
+<div><h2>What the sleepers predict</h2>
+<p>Preserving both adjacent chord lengths gives a 2.19 mm rise in the sleeper-only model. The far head then exceeds the limit 78 times.</p>
+<div id="loadRead" class="readout" aria-live="polite"></div>
+<p id="loadReason" class="minor"></p>
+<div class="selectors"><button id="baseLoad">No change</button><button id="sleeperLoad">Sleeper prediction</button></div>
+</div></section>
+<section class="grid">
 <div><h2>Reference design · synthetic only</h2>
 <div class="selectors"><select aria-label="Unresolved modes" id="design"></select></div>
 <div id="designLine"></div>
 <p class="minor">The example uses 0.1 mm local and 0.2 mm common effects. These illustrative budgets do not qualify a physical site.</p></div>
 <div><h2>Why the series is on hold</h2>
-<p>The first fixed lock retired after 47 pairs. Separate locks cannot fill its gaps. On the sealed clear block, all 45 pairs failed the original gate. All 45 passed the revised proposal on the same images. No independent confirmation follows from that replay.</p>
+<p>The first fixed lock retired after 47 pairs. Separate locks cannot fill its gaps. On the sealed clear block, all 45 pairs failed the original gate. All 45 passed the revised proposal on the same images. The next independent clear passed 45/45. Its lock retired at the first complete 120 mm pair.</p>
 <p class="minor">Absolute uncertainty remains unresolved. No release or motion authority.</p></div></section>
 </main>
 <script>
@@ -106,7 +119,7 @@ function render(){
  label('caption','First native exposure · '+s.first+' ns · Actual mark '+s.reference.wheel_x_mm+' mm · '+s.reference.role);
  label('pairs',s.registered+' / 45');label('full',s.stats.full+' / 90');label('error',num(s.stats.mae_mm)+' mm');label('miss',num(s.stats.uncovered_mm)+' mm');
  const z=s.comparisons.joint;
- label('verdict',(z&&z.prefix<45?'First rejected pair '+(z.prefix+1)+'. '+Object.entries(z.failures).map(([k,v])=>v+' × '+k.replace('[[1, 32]]',' near U32').replace('[[0, 72]]',' far U72').replace('[]','')).join(', ')+'. ':'All sampled pairs passed this geometry check. ')+(s.comparisons.fixed?'Frozen p120 lock passed '+s.comparisons.fixed.passed+' / 45 in diagnostic replay.':'Temporal pilot only. No new placement.'));
+ label('verdict',(z&&z.prefix<45?'First rejected pair '+(z.prefix+1)+'. '+Object.entries(z.failures).map(([k,v])=>v+' × '+k.replace('[[1, 32]]',' near U32').replace('[[0, 72]]',' far U72').replace('[]','')).join(', ')+'. ':'All sampled pairs passed this geometry check. ')+(s.comparisons.fixed?'Frozen p120 lock passed '+s.comparisons.fixed.passed+' / 45 in diagnostic replay.':$('site').value==='pos1'?'Retired on pair 1. Five exposed near-head columns exceeded 2 px on both paths throughout.':'Temporal pilot only. No new placement.'));
  label('identity','Contact '+s.contact.slice(0,12)+' · Lock '+s.lock.revision.slice(0,12));plot()
 }
 function plot(){
@@ -127,6 +140,29 @@ function choose(a,b){$('from').value=a;$('site').value=b;$('mark').value=2;rende
 function design(){const r=D.summary.synthetic[+$('design').value];label('designLine',r.action==='hold'?'Hold. No subset meets the stated bound and conditioning limit.':r.sites.length+' placements · '+(8-r.sites.length)+' avoided'+(r.sites.length?' · '+r.sites.join(', ')+' mm · worst radius '+num(r.bound_mm)+' mm':''))}
 for(const id of ['from','site','before','now','board','heads','mark'])$(id).onchange=render;
 $('frame').oninput=plot;$('route').onchange=plot;$('design').onchange=design;
-$('camera').onclick=()=>choose('fresh','lateral');$('rail').onclick=()=>choose('p120','p144end');$('light').onclick=()=>choose('p144r','p144lit');
+$('pos').onclick=()=>{choose('p120','pos1');$('mark').value=0;render()};$('camera').onclick=()=>choose('fresh','lateral');$('rail').onclick=()=>choose('p120','p144end');$('light').onclick=()=>choose('p144r','p144lit');
 choose('fresh','lateral');$('design').value=2;design()
+function loadCurve(){
+ const sweep=D.load.sensitivity.sweep.slice(500,801), index=+$('rise').value, point=sweep[index];
+ const svg=$('curve'), w=svg.clientWidth, x=i=>34+(w-49)*i/300, y=v=>158-v*36;
+ let art='';
+ for(let i=0;i<5;i++){
+   art+='<text x="4" y="'+(y(i)+4)+'" fill="#acbec8" font-size="12">'+i+(i===4?' px':'')+'</text>'+
+     '<path d="M34 '+y(i)+' H'+x(300)+'" stroke="'+(i===2?'#ddd':'#354451')+'" stroke-dasharray="'+(i===2?'5 4':'none')+'"/>';
+ }
+ for(let i=0;i<=300;i+=100)art+='<text x="'+x(i)+'" y="178" fill="#acbec8" font-size="12" text-anchor="middle">'+i/100+'</text>';
+ art+='<path d="M'+x(index)+' 14 V158" stroke="#cdd8de"/>';
+ for(const [k,color] of [['near_px','#75e9d1'],['far_px','#ffba71']]){
+   art+='<polyline fill="none" stroke-width="2.5" stroke="'+color+'" points="'+sweep.map((r,i)=>x(i)+','+y(r[k])).join(' ')+'"/>'+
+     '<circle cx="'+x(index)+'" cy="'+y(point[k])+'" r="4" fill="'+color+'"/>';
+ }
+ svg.innerHTML=art;
+ label('riseText',num(point.rise_mm,2)+' mm');
+ label('loadRead','Near '+num(point.near_px)+' px · Far '+num(point.far_px)+' px');
+ label('loadReason',(Math.max(point.near_px,point.far_px)>2?'A running head exceeds the limit.':'Both heads fit at this trial value. Selecting it from these data would reuse the test observations.')+' Load response and persistent displacement remain confounded. Hold.');
+}
+$('rise').oninput=loadCurve;
+$('baseLoad').onclick=()=>{$('rise').value=0;loadCurve()};
+$('sleeperLoad').onclick=()=>{$('rise').value=219;loadCurve()};
+window.addEventListener('resize',loadCurve); loadCurve();
 </script></html>

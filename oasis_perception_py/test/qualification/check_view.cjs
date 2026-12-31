@@ -16,14 +16,22 @@ const path = require("node:path");
     const root = process.argv[2];
     await page.goto(pathToFileURL(path.join(root, "index.html")).href);
     assert.deepEqual(errors, []);
-    assert.equal(await page.locator("#site option").count(), 24);
+    assert.equal(await page.locator("#site option").count(), 25);
     assert.match(await page.innerText("#miss"), /0.283/);
     await page.screenshot({ path: path.join(root,"view.png"), fullPage:true });
+    assert.match(await page.innerText("#loadRead"), /2.079/);
+    await page.click("#baseLoad");
+    assert.match(await page.innerText("#loadRead"), /3.595/);
+    await page.locator("#rise").fill("200");
+    assert.match(await page.innerText("#loadReason"), /reuse/);
+    await page.click("#sleeperLoad");
     const camera = await page.innerText("#wall");
     await page.click("#rail");
     assert.notEqual(camera, await page.innerText("#wall"));
     assert.match(await page.innerText("#verdict"), /0 \/ 45/);
     await page.click("#light");
+    await page.click("#pos");
+    assert.match(await page.innerText("#verdict"), /Retired on pair 1/);
     await page.selectOption("#route", {index: 1});
     await page.evaluate(() => {
       for (const option of document.querySelectorAll("#site option")) {
@@ -43,7 +51,7 @@ const path = require("node:path");
     await page.setViewportSize({width: 375, height: 890});
     assert.equal(await page.evaluate(() => document.body.scrollWidth),375);
     assert.deepEqual(errors, []);
-    console.log("24 blocks, both paths, scenarios and mobile width verified");
+    console.log("25 blocks, both paths, scenarios and mobile width verified");
   } finally {
     await browser.close();
   }

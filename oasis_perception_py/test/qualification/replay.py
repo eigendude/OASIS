@@ -24,11 +24,13 @@ from typing import Any
 import numpy as np
 from history import histories
 from history import world
+from loading import run as load_study
 from oasis_perception.qualification.codec import Record
 from oasis_perception.qualification.codec import decode
 from oasis_perception.qualification.codec import digest
 from oasis_perception.qualification.design import MARKS
 from oasis_perception.qualification.design import SITES
+from oasis_perception.qualification.design import basis
 from oasis_perception.qualification.design import design
 from oasis_perception.qualification.exports import PATHS
 from oasis_perception.qualification.exports import lines
@@ -121,6 +123,49 @@ def experiments() -> list[Record]:
     ]
 
 
+def held_challenge(blocks: Record) -> Record:
+    """Compare reduced nominal designs on untouched roles. Never adjust a reading."""
+    tags: list[str] = "p120 p128e p144d p160 p176 p192 p208 p144end".split()
+    test: list[int] = [1, 3, 5, 7]
+    train: list[int] = [0, 2, 4, 6]
+    for i, tag in enumerate(tags):
+        ref: Record = blocks[tag]["reference"]
+        check(
+            ref["wheel_x_mm"] == MARKS[i]
+            and ref["role"]
+            == ("fit" if i in train else "held" if i != 7 else "repeat"),
+            "Original assignments",
+        )
+    # Each physical position contributes once, irrespective of exposure count.
+    y: np.ndarray = np.array([blocks[tag]["stats"]["bias_mm"] for tag in tags])
+    examples: Record = {}
+    for label, rows, order in (
+        ("constant", [0], 1),
+        ("affine", [0, 6], 2),
+        ("quadratic", [0, 2, 6], 3),
+        ("four_fit_quadratic", train, 3),
+    ):
+        h: np.ndarray = basis(["bias", "scale", "bow"][:order])
+        check(
+            set(rows) <= set(train) and np.linalg.matrix_rank(h[rows]) == order,
+            "Invalid diagnostic fit",
+        )
+        discrepancy: np.ndarray = y[test] - h[test] @ np.linalg.pinv(h[rows]) @ y[rows]
+        examples[label] = {
+            "fit": [tags[i] for i in rows],
+            "observed_minus_predicted_mm": dict(
+                zip((tags[i] for i in test), discrepancy.tolist(), strict=True)
+            ),
+            "interior_peak_mm": float(np.abs(discrepancy[:3]).max()),
+            "return_abs_mm": float(abs(discrepancy[3])),
+        }
+    return {
+        "warning": "Mixed registrations. Retain failures. Nominal alignment only. No correction or qualification.",
+        "examples": examples,
+        "return_change_mm": float(y[7] - y[2]),
+    }
+
+
 def save(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
 
@@ -211,6 +256,111 @@ def run(train: Path, state: Path, output: Path) -> None:
         == decode((sealed / "results/pilot/checker.json").read_bytes()),
         "Second pilot regression",
     )
+    second: Path = v / "20261231T065821Z-Station-stationary-v2"
+    check(
+        sha256((second / "SHA256SUMS").read_bytes()).hexdigest()
+        == "6ca9d6f926443e62e1b96b7eca1c99bcd04499a2d4e5fa6d46bf6d463610390f",
+        "Stationary v2 seal",
+    )
+    rejected: Path = second / "rejected/qual070401/bursts/pos1"
+    reports["missing_joins"] = json.loads(json.dumps(scan(rejected, ["pos1"])))
+    check(
+        reports["missing_joins"]["sites"]["pos1"]["joined"] == 43, "Incomplete capture"
+    )
+    second_rows: dict[str, list[Record]] = {}
+    errors: dict[str, dict[str, list[float]]] = {}
+    for name in ("clear", "pos1"):
+        root2: Path = second / "results" / name
+        reports["v2_" + name] = json.loads(
+            json.dumps(scan(second / "bursts" / name, [name]))
+        )
+        check(
+            reports["v2_" + name] == decode((root2 / "checker.json").read_bytes()),
+            "Stationary v2 " + name,
+        )
+        second_rows[name] = lines(root2 / "measurements.jsonl")
+        check(
+            len(second_rows[name]) == 45
+            and all(
+                valid(r["observed"]) == (name == "clear")
+                and r["retired"] == (name == "pos1")
+                for r in second_rows[name]
+            ),
+            "Original retirement",
+        )
+        errors[name] = {
+            route: [
+                float(x["signed_px"])
+                for r in second_rows[name]
+                for x in r["diagnostic"][route]["rails"]
+                if x["state"] == "visible"
+            ]
+            for route in PATHS
+        }
+    for route in PATHS:
+        check(
+            all(
+                sum(
+                    x["state"] == "visible"
+                    and x["head"] == "near"
+                    and x["U"] in [572, 582, 592, 602, 612]
+                    and abs(x["signed_px"]) > 2
+                    for x in r["diagnostic"][route]["rails"]
+                )
+                == 5
+                for r in second_rows["pos1"]
+            ),
+            "Persistent near-head failure",
+        )
+    fit: Record = decode((second / "post/feasibility.json").read_bytes())
+    for block_name, paths in errors.items():
+        check(
+            sum(map(len, paths.values())) == fit[block_name]["exposed"],
+            "Exposed population",
+        )
+        check(
+            np.isclose(
+                min(min(a) for a in paths.values()),
+                fit[block_name]["negative"][-1],
+                rtol=0,
+                atol=1e-10,
+            )
+            and np.isclose(
+                max(max(a) for a in paths.values()),
+                fit[block_name]["positive"][-1],
+                rtol=0,
+                atol=1e-10,
+            ),
+            "Exposed extremes",
+        )
+    incompatibility: float = fit["clear"]["lower_Y"] - fit["pos1"]["upper_Y"]
+    check(
+        incompatibility > 0 and min(fit["both"]["yaw_free_px"]) > 2,
+        "Shared fit changed",
+    )
+    check(
+        all(
+            (second / "results/clear" / file).read_bytes()
+            == (second / "results/pos1" / file).read_bytes()
+            for file in ("candidate.json", "lock.json", "base.json")
+        ),
+        "Changed v2 lock",
+    )
+    clear["stationary_v2"] = {
+        "passed": 45,
+        "registered_at_120": 0,
+        "initial_joins": 43,
+        "first_failure_ns": str(second_rows["pos1"][0]["ns"]),
+        "max_px": {
+            k: {r: max(map(abs, a)) for r, a in paths.items()}
+            for k, paths in errors.items()
+        },
+        "Y_gap_mm": incompatibility,
+        "diagnostic": fit,
+        "qualified": False,
+    }
+    deformation: Record = load_study(second, state / "2L.17e/transfer/v1")
+    save(output / "loading.json", deformation)
     reports["all_diagnostic"] = full
     save(output / "checker.json", reports)
     view: Record = {}
@@ -222,7 +372,9 @@ def run(train: Path, state: Path, output: Path) -> None:
     }
     earlier: Record = decode((state / "2L.17c/review/series.json").read_bytes())
     samples: Record = {}
-    seen: set[int] = set(clear_keys)
+    seen: set[int] = set(clear_keys) | {r["ns"] for r in second_rows["clear"]}
+    check(len(seen) == 90, "Reused clear frames")
+    datasets["pos1"] = []
     luma: dict[str, str] = {}
     head = ledger.append(
         head,
@@ -247,17 +399,46 @@ def run(train: Path, state: Path, output: Path) -> None:
         [],
     )
     facts.append(head)
-    for tag in [*sorted(full["sites"]), "pilot", "sealed_pilot"]:
-        name: str = "pilot" if tag == "sealed_pilot" else tag
+    second_files: list[Path] = [
+        second / "SHA256SUMS",
+        second / "post/feasibility.json",
+        second / "post/separation.json",
+        second / "results/clear/measurements.jsonl",
+        second / "bursts/clear/live/clear.bin",
+        second / "bursts/clear/live/packets.jsonl",
+        second / "bursts/pos1/live/packets.jsonl",
+        rejected / "live/pos1.bin",
+        rejected / "live/packets.jsonl",
+    ]
+    head = ledger.append(
+        head,
+        "observation",
+        {
+            "source": "v2 independent clear and incomplete attempt",
+            "files": {
+                str(p.relative_to(train)): sha256(p.read_bytes()).hexdigest()
+                for p in second_files
+            },
+            "clear": second_rows["clear"],
+            "rejections": reports["missing_joins"],
+        },
+        [],
+    )
+    facts.append(head)
+    for tag in [*sorted(full["sites"]), "pilot", "sealed_pilot", "pos1"]:
+        name = "pilot" if tag == "sealed_pilot" else tag
         root: Path = (
             sealed
             if tag == "sealed_pilot"
             else pilot if tag == "pilot" else u / "measured"
         )
+        session: bool = name in ("pilot", "pos1")
+        if name == "pos1":
+            root = second
         folder: Path = root / "results" / name
-        side: Path = root / "bursts/pilot" if name == "pilot" else root / "reader"
+        side: Path = root / "bursts" / name if session else root / "reader"
         sidecar: Path = side / "results" / (name + "-optical.jsonl")
-        block: Record = replay(folder, sidecar, name == "pilot")
+        block: Record = replay(folder, sidecar, session)
         records: list[Record] = block["rows"]
         if tag in earlier:
             old: Record = earlier[tag]
@@ -275,7 +456,7 @@ def run(train: Path, state: Path, output: Path) -> None:
         check(len(stamps) == 45 and not stamps & seen, "Duplicate original")
         seen.update(stamps)
         measured: list[Record] = [r[k] for r in records for k in PATHS]
-        if name != "pilot":
+        if not session:
             datasets["all"].extend(measured)
             datasets["geometry"].extend(
                 r[k] for r in records if r["valid"] for k in PATHS
@@ -287,9 +468,7 @@ def run(train: Path, state: Path, output: Path) -> None:
         else:
             datasets[tag].extend(measured)
         comparisons: Record = comparison(block, tag, u, track, lateral)
-        obs: Path = folder / (
-            "measurements.jsonl" if name == "pilot" else "observed.jsonl"
-        )
+        obs: Path = folder / ("measurements.jsonl" if session else "observed.jsonl")
         files: list[Path] = [
             sidecar,
             obs,
@@ -299,7 +478,7 @@ def run(train: Path, state: Path, output: Path) -> None:
             folder / "base.json",
             side / "live" / (name + ".bin"),
         ]
-        if name != "pilot":
+        if not session:
             files.append(folder / "quarantine.jsonl")
             quarantine: list[Record] = lines(files[-1])
             check(
@@ -330,7 +509,7 @@ def run(train: Path, state: Path, output: Path) -> None:
                 "original": lines(sidecar),
                 "files": sources,
                 "owner": lines(obs),
-                "signed": lines(files[-1]) if name != "pilot" else [],
+                "signed": lines(files[-1]) if not session else [],
                 "comparisons": comparisons,
                 "world": prior["revision"],
             },
@@ -376,9 +555,7 @@ def run(train: Path, state: Path, output: Path) -> None:
         samples[tag] = block["registered"]
     ordered: list[str] = sorted(view, key=lambda tag: int(view[tag]["first"]))
     fixed: list[int] = [
-        view[t]["comparisons"]["fixed"]["prefix"]
-        for t in ordered
-        if not t.endswith("pilot")
+        view[t]["comparisons"]["fixed"]["prefix"] for t in ordered if t in full["sites"]
     ]
     first: int = next(i for i, n in enumerate(fixed) if n < 45)
     gaps: Record = {k: series_gaps(report) for k, report in reports.items()}
@@ -406,6 +583,8 @@ def run(train: Path, state: Path, output: Path) -> None:
         "decision": "hold",
         "reason": "No accepted common physical series",
         "placements_saved": 0,
+        "loading": digest(deformation),
+        "held_challenge": held_challenge(view),
         "synthetic": experiments(),
         "stress": benchmark(),
         "x_only_fresh": decode((state / "2L.17c/review/positions.json").read_bytes())[
@@ -425,14 +604,22 @@ def run(train: Path, state: Path, output: Path) -> None:
         "Ledger round trip",
     )
     (output / "HEAD").write_text(head + "\n")
-    check(ledger.audit(head, train) > 0, "No archive links")
+    check(
+        ledger.audit(head, train) == 211 and len(seen) == 1215,
+        "Unexpected archive population",
+    )
     save(output / "history.json", history)
     save(output / "results.json", summary)
     save(output / "blocks.json", {k: view[k] for k in ordered})
     template: Path = Path(__file__).with_name("review.html")
     if template.is_file():
         payload: str = json.dumps(
-            {"blocks": {k: view[k] for k in ordered}, "summary": summary, "luma": luma},
+            {
+                "blocks": {k: view[k] for k in ordered},
+                "summary": summary,
+                "luma": luma,
+                "load": deformation["groups"]["closed"],
+            },
             allow_nan=False,
         ).replace("<", "\\u003c")
         (output / "index.html").write_text(
