@@ -33,6 +33,16 @@ bool adjacent(const Sample& a, const Sample& b)
 {
   const auto& u = a.e;
   const auto& v = b.e;
+  // Reject clock steps and intervals outside one reported frame slot.
+  // At 1.5 periods the nearest slot count becomes ambiguous.
+  if (u.frame_us != v.frame_us && (u.frame_us <= 0 || v.frame_us <= 0))
+    return false;
+  const auto period = std::max(u.frame_us, v.frame_us);
+  if (period < 0 || period > 100000)
+    return false;
+  for (const auto dt : {v.sensor_ns - u.sensor_ns, v.header_ns - u.header_ns})
+    if (dt <= 0 || dt > 100000000 || (period && (dt <= 500 * period || dt >= 1500 * period)))
+      return false;
   return a.lock == b.lock && u.generation == v.generation && v.ordinal - u.ordinal == 1 &&
          v.sequence - u.sequence == 1 && v.sensor_ns > u.sensor_ns &&
          v.sensor_ns - u.sensor_ns <= 100000000 && v.header_ns > u.header_ns &&
@@ -100,6 +110,7 @@ std::optional<Motion> Tracker::update(const std::optional<Sample>& sample)
   cv::calcOpticalFlowPyrLK(left, right, points, moved, forward, err, {15, 15}, 2);
   cv::calcOpticalFlowPyrLK(right, left, moved, back, reverse, rev, {15, 15}, 2);
   Motion m{};
+  m.attempted = points.size();
   std::vector<double> shifts;
   for (size_t i = 0; i < points.size(); ++i)
   {
@@ -109,11 +120,31 @@ std::optional<Motion> Tracker::update(const std::optional<Sample>& sample)
     const auto round = cv::norm(p - back[i]);
     if (!(round < .8 && cv::Rect2f(panel).contains(q) && std::abs(p.y - q.y) < 1.5))
       continue;
+    // A periodic patch can close both ways at the wrong stripe. Check
+    // disjoint peaks at least a half-window away along the travel axis.
+    // Keep 15x15 LK support and reject a second peak within 10 percent.
+    const cv::Point center(cvRound(q.x), cvRound(q.y));
+    cv::Mat patch, scores;
+    cv::getRectSubPix(left, {15, 15}, p, patch);
+    cv::matchTemplate(right.rowRange(center.y - 7, center.y + 8), patch, scores,
+                      cv::TM_CCOEFF_NORMED);
+    const int peak = center.x - 7;
+    const float match = scores.at<float>(0, peak);
+    if (!(match > 0))
+      continue;
+    bool unique = true;
+    for (int j = 0; j < scores.cols; ++j)
+      if (std::abs(j - peak) >= 8 && scores.at<float>(0, j) >= .9f * match)
+        unique = false;
+    if (!unique)
+      continue;
+    m.reverse.push_back({rev[i], back[i].x + a.x, back[i].y + a.y});
     // Account for the motion of the patch origin in the native frame.
     m.features.push_back({p.x + a.x, p.y + a.y, q.x + b.x, q.y + b.y, err[i], round});
     shifts.push_back(q.x - p.x + (b.x - a.x));
   }
-  if (shifts.size() < 4)
+  // Losing a majority is ambiguous even if four survivors agree
+  if (shifts.size() < 4 || shifts.size() * 2 <= points.size())
     return {};
   const double dx = median(shifts);
   std::vector<double> errors;
@@ -122,6 +153,11 @@ std::optional<Motion> Tracker::update(const std::optional<Sample>& sample)
   const auto scatter = median(errors);
   if (!(scatter < .8 && std::abs(b.panel.u - a.panel.u - dx) < 1.5))
     return {};
+  // Enforce one motion population. Reject a stationary subgroup when
+  // the measured panel moved beyond the existing agreement tolerance.
+  for (double x : shifts)
+    if (std::abs(x - dx) >= 1.5 || (std::abs(b.panel.u - a.panel.u) >= 1.5 && std::abs(x) < .8))
+      return {};
   const double side = .5 * (a.panel.side_m + b.panel.side_m);
   const double origin = edge(a.panel.u, side);
   const double ds = edge(a.panel.u + dx, side) - origin;

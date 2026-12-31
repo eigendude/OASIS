@@ -66,7 +66,7 @@ int main()
   require(!t.update(a));
   auto sub = t.update(view(1, 2, 3));
   require(sub && std::abs(sub->dx_px - 2) < .1);
-  for (int n = 0; n < 11; ++n)
+  for (int n = 0; n < 13; ++n)
   {
     Tracker cut;
     require(!cut.update(a));
@@ -103,6 +103,12 @@ int main()
       case 9:
         ++bad.e.dropped;
         break;
+      case 11:
+        bad.e.header_ns += 110000000;
+        break;
+      case 12:
+        bad.e.frame_us = 33333;
+        break;
       case 10:
         bad.e.sensor_ns += 110000000;
         break;
@@ -114,6 +120,31 @@ int main()
   auto still = t.update(view(5, 0, 0));
   require(still && std::abs(still->displacement_m) < 1e-6);
 
+  auto periodic = *a;
+  for (int y = 0; y < periodic.rows; ++y)
+    for (int x = 0; x < periodic.cols; ++x)
+      periodic.luma[y * periodic.cols + x] = ((x / 4 + y / 4) % 2) * 255;
+  Tracker rival;
+  require(!rival.update(periodic));
+  periodic.e = b->e;
+  require(!rival.update(periodic));
+  Tracker gap;
+  auto anchor = *a;
+  anchor.e.frame_us = 33333;
+  require(!gap.update(anchor));
+  auto skipped = *b;
+  skipped.e.frame_us = 33333;
+  skipped.e.sensor_ns += 33333000;
+  skipped.e.header_ns += 33333000;
+  require(!gap.update(skipped));
+  Tracker background;
+  require(!background.update(a));
+  require(!background.update(view(1, 0, 3)));
+  Tracker reverse;
+  require(!reverse.update(b));
+  auto negative = reverse.update(view(2, 0, 0));
+  require(negative && negative->displacement_m > 0 &&
+          negative->features.size() == negative->reverse.size());
   Channel channel;
   std::optional<Motion> result;
   Image buffer{};

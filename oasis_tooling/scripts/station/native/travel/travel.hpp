@@ -31,6 +31,10 @@ struct Motion
   int64_t lock;
   // Sensor pixels x0, y0, x1, y1, forward residual, return distance
   std::vector<std::array<double, 6>> features;
+  // Same order as features, reverse patch errors and return pixel x,y
+  std::vector<std::array<double, 3>> reverse;
+  // Count before correspondence and occlusion checks
+  size_t attempted;
   double dt_s, dx_px, scatter_m, displacement_m, velocity_mps;
   // Sensitivity to a shared displacement perturbation in metres, ordered
   // [displacement, velocity]. Absolute covariance remains unresolved.
