@@ -93,6 +93,15 @@ class Track:
             ):
                 raise ValueError("Expected a closed survey with shared seam")
 
+    def grade(self, piece: int) -> Estimate:
+        """Outgoing running rise per nominal arc length, a dimensionless ratio."""
+        if not 0 <= piece < len(self.distances) - 1:
+            raise IndexError(piece)
+        start, end = self.contacts[piece : piece + 2]
+        dz: Estimate = difference(end.select([2]), start.select([2]))
+        length: float = float(self.distances[piece + 1] - self.distances[piece])
+        return propagate(dz.mean / length, (dz, np.array([[1.0 / length]])))
+
     def at(self, s: Estimate) -> tuple[Estimate, Estimate]:
         """Periodic cubic Hermite plan and linear grade and bank."""
         d: float = float(s.mean[0] % self.distances[-1])
