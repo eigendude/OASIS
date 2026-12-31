@@ -21,7 +21,7 @@ NUMPY_INSTALL_COMMAND=(sudo env PIP_ROOT_USER_ACTION=ignore)
 if [[ "${OSTYPE}" == "darwin"* ]]; then
   if ! "${NUMPY_PYTHON_BIN}" -c \
     'import sys; sys.exit(sys.prefix == sys.base_prefix)'; then
-    echo 'ERROR: load the OASIS Python environment before installing NumPy' >&2
+    echo 'ERROR: load the OASIS Python environment before installing NumPy and SciPy' >&2
     exit 1
   fi
   NUMPY_INSTALL_COMMAND=(env)
@@ -47,20 +47,17 @@ install_numpy_without_simd() {
     numpy
 }
 
-echo "Checking for NumPy upgrades..."
+echo "Checking for NumPy and SciPy upgrades..."
 
-# Let pip compare the installed version with releases for this Python
+# Resolve compatible NumPy and SciPy releases together
 "${NUMPY_INSTALL_COMMAND[@]}" \
   "${NUMPY_PYTHON_BIN}" -m pip install \
   --upgrade \
   --break-system-packages \
-  numpy
+  numpy scipy
 
-if check_numpy; then
-  exit 0
-else
-  numpy_status=$?
-fi
+numpy_status=0
+check_numpy || numpy_status=$?
 
 if [[ "${numpy_status}" -eq 132 ]] &&
   [[ "$(uname -m)" == "x86_64" ]]
@@ -68,7 +65,11 @@ then
   echo "NumPy failed with SIGILL on x86-64."
   install_numpy_without_simd
   check_numpy
-else
+elif [[ "${numpy_status}" -ne 0 ]]; then
   echo "NumPy import failed with status ${numpy_status}." >&2
   exit "${numpy_status}"
 fi
+
+# Load a compiled SciPy module against the selected NumPy
+"${NUMPY_PYTHON_BIN}" -c \
+  'import scipy.linalg; print(scipy.__version__, scipy.__file__)'
