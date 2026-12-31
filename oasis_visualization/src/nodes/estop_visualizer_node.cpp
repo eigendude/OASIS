@@ -24,10 +24,12 @@ EstopVisualizerNode::EstopVisualizerNode(const rclcpp::NodeOptions& options)
   const auto mode = declare_parameter<std::string>("mode", "discovery", startup);
   if (mode == "helipad")
     mode_ = EstopMode::Helipad;
+  else if (mode == "sweep")
+    mode_ = EstopMode::Sweep;
   else if (mode == "mapped")
     mode_ = EstopMode::Mapped;
   else if (mode != "discovery")
-    throw std::invalid_argument("mode must be discovery, mapped or helipad");
+    throw std::invalid_argument("mode must be discovery, mapped, helipad or sweep");
 
   EstopConfig config;
   config.press_volts = declare_parameter("press_volts", config.press_volts, startup);
@@ -36,10 +38,11 @@ EstopVisualizerNode::EstopVisualizerNode(const rclcpp::NodeOptions& options)
       std::chrono::milliseconds(declare_parameter("debounce_ms", config.debounce.count(), startup));
   config.stale_after = std::chrono::milliseconds(
       declare_parameter("stale_after_ms", config.stale_after.count(), startup));
-  config.period_seconds = declare_parameter(
-      "period_seconds",
-      mode_ == EstopMode::Helipad ? EstopConfig::helipad_period_seconds : config.period_seconds,
-      startup);
+  if (mode_ == EstopMode::Helipad)
+    config.period_seconds = EstopConfig::helipad_period_seconds;
+  else if (mode_ == EstopMode::Sweep)
+    config.period_seconds = EstopConfig::sweep_period_seconds;
+  config.period_seconds = declare_parameter("period_seconds", config.period_seconds, startup);
   visualizer_ = std::make_unique<EstopVisualizer>(config);
   stale_after_ = config.stale_after;
 
@@ -48,11 +51,13 @@ EstopVisualizerNode::EstopVisualizerNode(const rclcpp::NodeOptions& options)
   const bool uses_mapping = mode_ != EstopMode::Discovery;
   if (uses_mapping && mapped.size() != Brightness{}.size())
     throw std::invalid_argument(
-        "mapped and helipad modes require left, center and right BCM offsets");
+        "mapped, helipad and sweep modes require left, center and right BCM offsets");
 
   gpio_ = MakeBcmGpioLines();
   output_ = std::make_unique<LedOutput>(*gpio_, verified,
                                         uses_mapping ? mapped : std::vector<std::int64_t>{});
+  if (declare_parameter("start_active", false, startup))
+    visualizer_->SetActive(true, std::chrono::steady_clock::now());
   RCLCPP_INFO(get_logger(), "%s mode, %zu verified GPIOs", mode.c_str(), verified.size());
 
   // At 50 Hz, 25 samples cover the default 500 ms freshness limit. Keep both

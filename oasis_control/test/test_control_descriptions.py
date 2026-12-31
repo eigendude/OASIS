@@ -106,7 +106,7 @@ def test_estop_launch_uses_only_airlab_leds_and_ir_topic() -> None:
     assert ("ir_volts", "airlab/ir_volts") in node.kwargs["remappings"]
     assert node.kwargs["parameters"] == [
         {
-            "mode": "helipad",
+            "mode": "sweep",
             "verified_gpios": [27, 24, 17],
             "mapped_gpios": [27, 24, 17],
             "press_volts": 1.8,

@@ -159,6 +159,59 @@ TEST(EstopVisualizerTest, UsesCalibratedThresholdsDebounceAndPeriod)
   EXPECT_THROW(EstopVisualizer({1.0F, 1.1F, 200ms, 0ms}), std::invalid_argument);
 }
 
+TEST(EstopVisualizerTest, SweepCrossfadesAdjacentPairsAndReversesWithoutPausing)
+{
+  EstopConfig config;
+  config.period_seconds = EstopConfig::sweep_period_seconds;
+  EstopVisualizer visualizer(config);
+  const auto render = [&](int ms) { return visualizer.Render(At(ms), EstopMode::Sweep); };
+  EXPECT_EQ(render(0), Brightness{});
+  visualizer.SetActive(true, At(100));
+  const std::array<Brightness, 8> expected{{
+      {1.0, 0.0, 0.0},
+      {0.5, 0.5, 0.0},
+      {0.0, 1.0, 0.0},
+      {0.0, 0.5, 0.5},
+      {0.0, 0.0, 1.0},
+      {0.0, 0.5, 0.5},
+      {0.0, 1.0, 0.0},
+      {0.5, 0.5, 0.0},
+  }};
+  for (const int cycle : {0, 1, 107})
+    for (std::size_t step = 0; step < expected.size(); ++step)
+    {
+      const auto duty = render(100 + 480 * cycle + 60 * step);
+      for (std::size_t i = 0; i < duty.size(); ++i)
+        EXPECT_NEAR(duty[i], expected[step][i], 1e-12);
+    }
+  for (int t = 100; t < 580; ++t)
+  {
+    const auto duty = render(t);
+    EXPECT_NEAR(duty[0] + duty[1] + duty[2], 1.0, 1e-12);
+    EXPECT_EQ(duty[0] * duty[2], 0.0);
+  }
+}
+
+TEST(EstopVisualizerTest, TapFadesFromCurrentSweepPositionAndNextTapStartsLeft)
+{
+  EstopVisualizer visualizer({1.8F, 2.1F, 40ms, 500ms, EstopConfig::sweep_period_seconds});
+  visualizer.SetActive(true, At(0));
+  Sample(visualizer, 0.8F, 30);
+  Sample(visualizer, 0.8F, 70);
+  Sample(visualizer, 2.9F, 100);
+  Sample(visualizer, 2.9F, 140);
+  const auto before = visualizer.Render(At(420), EstopMode::Sweep);
+  ASSERT_EQ(Sample(visualizer, 2.9F, 420), TapGesture::SingleTap);
+  const auto faded = visualizer.Render(At(520), EstopMode::Sweep);
+  for (std::size_t i = 0; i < faded.size(); ++i)
+    EXPECT_NEAR(faded[i], 0.5 * before[i], 1e-12);
+  EXPECT_EQ(visualizer.Render(At(620), EstopMode::Sweep), Brightness{});
+  Sample(visualizer, 0.8F, 700);
+  Sample(visualizer, 0.8F, 740);
+  ASSERT_EQ(Sample(visualizer, 2.9F, 1090), TapGesture::SingleTap);
+  EXPECT_EQ(visualizer.Render(At(1090), EstopMode::Sweep), (Brightness{1.0, 0.0, 0.0}));
+}
+
 TEST(EstopVisualizerTest, HelipadPulsesBothOuterPairsThenCenterAtTheMcuCadence)
 {
   EstopConfig config;

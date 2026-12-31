@@ -264,7 +264,7 @@ class ControlDescriptions:
             output="screen",
             parameters=[
                 {
-                    "mode": "helipad",
+                    "mode": "sweep",
                     "verified_gpios": list(panel.pair_gpios),
                     "mapped_gpios": list(panel.pair_gpios),
                     "press_volts": panel.press_volts,

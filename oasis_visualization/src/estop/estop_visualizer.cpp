@@ -8,6 +8,7 @@
 
 #include "estop/estop_visualizer.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -52,10 +53,7 @@ TapGesture EstopVisualizer::Update(float volts, Time sampled, Time now)
     if (elapsed >= double_tap_window)
     {
       first_press_.reset();
-      if (active_)
-        fade_from_ = Render(now, EstopMode::Helipad);
-      active_ = !active_;
-      animation_start_ = now;
+      SetActive(!active_, now);
       gesture = TapGesture::SingleTap;
     }
   }
@@ -83,6 +81,17 @@ bool EstopVisualizer::ConfirmPress(float volts, Time sampled)
   return pressed_;
 }
 
+void EstopVisualizer::SetActive(bool active, Time now)
+{
+  if (active == active_)
+    return;
+  active_ = active;
+  if (active)
+    animation_start_ = now;
+  else
+    stopped_at_ = now;
+}
+
 Brightness EstopVisualizer::Render(Time now, bool mapped) const
 {
   return Render(now, mapped ? EstopMode::Mapped : EstopMode::Discovery);
@@ -92,19 +101,37 @@ Brightness EstopVisualizer::Render(Time now, EstopMode mode) const
 {
   if (now < animation_start_)
     return {};
+  if (active_)
+    return RenderActive(now, mode);
+
+  // Fade the last visible frame linearly over the MCU's landed fade time
+  constexpr auto fade_duration = std::chrono::milliseconds(200);
+  if ((mode != EstopMode::Helipad && mode != EstopMode::Sweep) || !stopped_at_ ||
+      now < *stopped_at_ || now - *stopped_at_ >= fade_duration)
+    return {};
+
+  const std::chrono::duration<double> elapsed = now - *stopped_at_;
+  const double remaining = 1.0 - elapsed / fade_duration;
+  auto duty = RenderActive(*stopped_at_, mode);
+  for (double& level : duty)
+    level *= remaining;
+  return duty;
+}
+
+Brightness EstopVisualizer::RenderActive(Time now, EstopMode mode) const
+{
   const std::chrono::duration<double> elapsed = now - animation_start_;
-  if (!active_)
-  {
-    // Match the MCU helipad's linear landed fade from its last duty levels
-    constexpr auto fade_duration = std::chrono::milliseconds(200);
-    if (mode != EstopMode::Helipad || elapsed >= fade_duration)
-      return {};
-    const double remaining = 1.0 - elapsed / fade_duration;
-    return {fade_from_[0] * remaining, fade_from_[1] * remaining, fade_from_[2] * remaining};
-  }
 
   // Fraction of a revolution, reduced before converting to radians
   const double phase = std::fmod(elapsed.count(), config_.period_seconds) / config_.period_seconds;
+
+  if (mode == EstopMode::Sweep)
+  {
+    // Four pair spacings per cycle. The triangular position moves from
+    // left (-1) to right (+1) and back, sharing one pair's duty with center.
+    const double position = 1.0 - 4.0 * std::abs(phase - 0.5);
+    return {std::max(0.0, -position), 1.0 - std::abs(position), std::max(0.0, position)};
+  }
 
   // Two pi radians per full center/outer cycle
   const double radians_per_cycle = 2.0 * std::acos(-1.0);

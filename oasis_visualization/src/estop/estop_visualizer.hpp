@@ -25,7 +25,9 @@ enum class EstopMode
   // Crossfade the outer pairs against the center
   Mapped,
   // Pulse both outer pairs together, then the center, with successive half-sines
-  Helipad
+  Helipad,
+  // Sweep from left to right and back, blending adjacent pairs
+  Sweep
 };
 
 /** Mutually exclusive results from processing a fresh voltage sample */
@@ -43,6 +45,9 @@ struct EstopConfig
 {
   // Seconds per full center/outer cycle, from HelipadEffect::kGuidancePeriodMs
   static constexpr double helipad_period_seconds{1.2};
+
+  // Four 120 ms transitions per round trip, six 50 Hz frames per pair
+  static constexpr double sweep_period_seconds{0.48};
 
   // Finite voltage below which a released sensor starts a press
   float press_volts{1.0F};
@@ -69,12 +74,15 @@ public:
 
   /** Return each resolved gesture once. Both timestamps use monotonic time */
   TapGesture Update(float volts, Time sampled, Time now);
+  /** Set the indication at a monotonic timestamp without simulating IR input */
+  void SetActive(bool active, Time now);
   bool Active() const { return active_; }
   Brightness Render(Time now, EstopMode mode) const;
   Brightness Render(Time now, bool mapped) const;
 
 private:
   bool ConfirmPress(float volts, Time sampled);
+  Brightness RenderActive(Time now, EstopMode mode) const;
 
   EstopConfig config_;
   bool pressed_{false};
@@ -83,7 +91,7 @@ private:
   std::optional<Time> edge_start_;
   std::optional<Time> first_press_;
   Time animation_start_{};
-  // Helipad duty fractions at the last stop, used throughout its fade
-  Brightness fade_from_{};
+  // Freeze the animation at this instant throughout a stop fade
+  std::optional<Time> stopped_at_;
 };
 } // namespace OASIS::Visualization
