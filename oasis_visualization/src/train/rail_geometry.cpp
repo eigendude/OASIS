@@ -28,6 +28,10 @@ Rails::Rails(const Scene& scene)
   // quarter intervals. The one-row ends meet at each J, including J0.
   // Trace the rails at twice that resolution.
   constexpr int spans = 8;
+  // Station turn 1 adds surveyed tabletop supports at J73 through J76.
+  // A historical nominal height alone cannot identify a physical stack.
+  constexpr auto stationTurn = "82df62189e373a4999d15475155ee4b2adfe829083510337bef37134750d01a1";
+  const int firstReturn = scene.trackRevision == stationTurn ? 73 : scene.JointCount() - 2;
   // One stud either side of a tie center, in metres
   constexpr double halfWidth = .008;
   for (int i = 0; i < scene.JointCount() - 1; ++i)
@@ -59,7 +63,7 @@ Rails::Rails(const Scene& scene)
       {
         // Only these supports are known relative to the tabletop.
         // The four structural girder spans are separate models.
-        if (j == 0 && (i == scene.JointCount() - 2 || i <= 5))
+        if (j == 0 && (i >= firstReturn || i <= 5))
           section.support = scene.Joint(i).translation()[2];
         section.feature = j == 0 ? Feature::Joint : Feature::RailroadTie;
         const cv::Vec3d along(across[1], -across[0], 0);

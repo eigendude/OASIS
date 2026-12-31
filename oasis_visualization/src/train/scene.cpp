@@ -37,6 +37,7 @@ Scene::Scene(const std::string& file)
   if (fs["frame"].string() != BASE_FRAME || fs["format"].string() != "oasis.train/2" ||
       fs["datum"].string() != "wall-180mm" || fs["joint_origin"].string() != "underside")
     throw std::runtime_error("Expected a T0 train survey, format oasis.train/2");
+  trackRevision = fs["track_sha256"].string();
   fs["rails"] >> m_rails;
   fs["contact_covariance"] >> contactCovariance;
   cv::Mat residual;

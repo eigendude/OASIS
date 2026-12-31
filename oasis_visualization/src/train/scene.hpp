@@ -87,6 +87,7 @@ public:
   cv::Matx33d Covariance(double s, bool inWorld) const;
 
   cv::Affine3d fromPrint; // T0 from archived print survey, metres
+  std::string trackRevision; // SHA256 of the originating T0 survey
   cv::Mat contactCovariance; // All 79 XYZ blocks including cross terms, m^2
   cv::Affine3d hallway; // Rectified Hallway optical frame from T0
   cv::Affine3d board, station; // Surveyed print and nominal camera in T0
