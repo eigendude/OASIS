@@ -72,6 +72,8 @@ void Join(const Settings& settings)
   // Start association and check status later so USB stays responsive
   WiFi.setTimeout(0);
   WiFi.begin(settings.ssid, settings.password);
+  // Keep the USB-powered radio awake for Door's once-per-second uptime ping
+  WiFi.noLowPowerMode();
 }
 
 void Disconnect()

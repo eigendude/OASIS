@@ -128,7 +128,7 @@ elseif (OASIS_MCU_PROFILE STREQUAL lab)
   # Door's LEGO Air Quality Lab uses the Uno WiFi Rev2
   set(ARDUINO_VARIANT unowifi)
 
-  # With Wi-Fi connected, Telemetrix uses 22,920 bytes of flash.
+  # With Wi-Fi connected, Telemetrix uses 23,016 bytes of flash.
   # At report time, 736 data, 66 heap and 182 stack leave 5,160 bytes free.
 
   set(ENABLE_AIR_QUALITY OFF)

@@ -63,6 +63,13 @@ number and 9,600 baud for fallback. Both links carry Telemetrix. Only the
 link that completed RESET receives 1 Hz reports. The same ROS node owns
 both links and replays configuration on each switch.
 
+Opening the mEDBG serial port resets this Uno. Wait two seconds after
+opening before probing the board. Repeated immediate attempts can keep
+resetting the MCU before it joins Wi-Fi. Door retries a missing Wi-Fi
+uptime reply once within the 1.5 s deadline. A brief TCP break may
+reconnect directly over Wi-Fi. A longer outage brings up USB while
+the board rejoins the network.
+
 #### Provision Wi-Fi on Door
 
 Bootstrap the Arduino libraries, build and flash the lab Telemetrix image.

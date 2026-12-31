@@ -80,7 +80,8 @@ class _SerialBoard(telemetrix_aio.TelemetrixAIO):
                 telemetrix_aio_instance=self,
                 close_loop_on_error=self.close_loop_on_shutdown,
             )
-            await asyncio.sleep(self.arduino_wait)
+            # Opening mEDBG resets the Uno. Let NINA start before probing USB.
+            await asyncio.sleep(2.0 if self.wifi is not None else self.arduino_wait)
         await self._send_command([private_constants.PrivateConstants.ARE_U_THERE])
         reply: int | list[int] = await asyncio.wait_for(self.serial_port.read(3), 1.0)
         if reply != [
@@ -103,6 +104,8 @@ class TelemetrixBridge:
     HANDSHAKE_ATTEMPTS = 3
     HANDSHAKE_RETRY_DELAY_S = 1.0
     SHUTDOWN_TIMEOUT_S = 2.0
+    # Retry the read-only query halfway through Door's 1.5 s Wi-Fi deadline
+    WIFI_UPTIME_RETRY_S = 0.75
 
     # Telemetrix callback data indices
     CB_PIN_MODE = 0
@@ -811,6 +814,18 @@ class TelemetrixBridge:
                 await self._board._send_command(
                     [TelemetrixConstants.GET_UPTIME_COMMAND]
                 )
+                # A lost reply can coexist with live memory reports. Keep the
+                # same waiter and deadline, as reopening USB resets the Uno.
+                if self._wifi is not None and isinstance(
+                    self._board.serial_port, WifiStream
+                ):
+                    await asyncio.wait(
+                        [asyncio.wrap_future(waiter)], timeout=self.WIFI_UPTIME_RETRY_S
+                    )
+                    if not waiter.done():
+                        await self._board._send_command(
+                            [TelemetrixConstants.GET_UPTIME_COMMAND]
+                        )
             except Exception as exc:
                 if not waiter.done():
                     waiter.set_exception(exc)
