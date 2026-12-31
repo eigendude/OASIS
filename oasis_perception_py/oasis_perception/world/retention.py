@@ -141,30 +141,35 @@ class History:
             )
         ):
             raise ValueError("Expected a conditional observational posterior")
-        summary: Record = {
-            k: full[k]
-            for k in (
-                "frame",
-                "clock",
-                "installation",
-                "revision",
-                "association",
-                "query_ns",
-                "observed_ns",
-                "anchor_ns",
-                "prediction",
-                "views",
-                "state",
-                "xyz_xyzw",
-                "current_observation",
-                "absolute_covariance",
-                "bounds",
-            )
-        }
-        summary.update(
-            schema="oasis.world.query/1",
-            conditional_covariance=full["covariance"],
-            unresolved=full["unresolved"],
-            evidence_sha256=self.save(full),
+        return summary(full, self.save(full))
+
+
+def summary(full: Record, key: str, schema: str = "oasis.world.query/1") -> Record:
+    """Marginal with a store-specific reference to the complete evidence."""
+    result: Record = {
+        k: full[k]
+        for k in (
+            "frame",
+            "clock",
+            "installation",
+            "revision",
+            "association",
+            "query_ns",
+            "observed_ns",
+            "anchor_ns",
+            "prediction",
+            "views",
+            "state",
+            "xyz_xyzw",
+            "current_observation",
+            "absolute_covariance",
+            "bounds",
         )
-        return summary
+    }
+    result.update(
+        schema=schema,
+        conditional_covariance=full["covariance"],
+        unresolved=full["unresolved"],
+        evidence_sha256=key,
+    )
+    return result

@@ -194,6 +194,8 @@ class Window:
         _positive(start_ns)
         _names(revision)
         self.policy: Policy = policy
+        self.optimized: bool = True
+        self.withdrawals: int = 0
         self.revision: str = revision
         self.start: int = start_ns
         self.now: int = start_ns
@@ -207,6 +209,7 @@ class Window:
         """Invalidate all affected edges on a bump, occlusion or stream cut."""
         old: str | None = self.epochs.pop(camera, None)
         if old is not None:
+            self.withdrawals += 1
             self.retired.add((camera, old))
             self.rows = {k: r for k, r in self.rows.items() if r.end.camera != camera}
             self._solution = None
@@ -245,6 +248,7 @@ class Window:
         """Tombstone the source exposure, including its two incident pairs."""
         self.advance(now)
         self._check(t)
+        self.withdrawals += 1
         self.withdrawn[t.key] = t.stamp_ns
         self.rows = {k: r for k, r in self.rows.items() if t.key not in k}
         self._solution = None
@@ -330,7 +334,12 @@ class Window:
             selected: list[Reading] = self._supported()
             if not selected:
                 return None
-            self._solution = fit(selected, self.policy)
+            if self.optimized:
+                from .accelerated import supported
+
+                self._solution = supported(selected, self.policy)
+            else:
+                self._solution = fit(selected, self.policy)
         sol: Trajectory = self._solution
         if (
             now - sol.anchor_ns > self.policy.blind_ns

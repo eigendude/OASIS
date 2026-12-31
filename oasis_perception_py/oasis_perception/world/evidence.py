@@ -142,7 +142,9 @@ class Evidence:
             full: Record = row["fusion"]
             s_v = Estimate.read(full["state"])
             span_fused = Estimate.read(full["wheelbase"])
-            total = self.route.body(s_v.select([0]), span_fused)
+            from .accelerated import body as axle_pose
+
+            total = axle_pose(self.route, s_v, span_fused)
             total.unresolved |= {"higher order rotation coupling on weak axes"}
             if (
                 row["revision"] != self.revision

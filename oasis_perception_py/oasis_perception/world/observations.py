@@ -15,17 +15,23 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import Protocol
 
 from .archive import Record
 from .archive import digest
 from .archive import encode
 from .archive import positive
 from .fusion import Fusion
-from .retention import History
 from .travel import Columns
 from .travel import Exposure
 from .travel import Provenance
 from .travel import Reading
+
+
+class ReceiptSink(Protocol):
+    """A durable ID or None while explicitly staged for asynchronous commit."""
+
+    def save(self, record: Record) -> str | None: ...
 
 
 def _check_digest(key: str) -> None:
@@ -93,7 +99,7 @@ class StationObserver:
     def __init__(
         self,
         tracker: Fusion,
-        history: History,
+        history: ReceiptSink,
         basis: Record,
         *,
         offset_m: float,

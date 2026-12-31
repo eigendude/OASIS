@@ -147,17 +147,27 @@ class Fusion:
         if solution is None or solution.joint.size < 2:
             return None
         observed: int = solution.observed_ns
-        if now > observed:
-            solution = solution.predict(now)
-        state: Estimate = solution.state(now)
-        pose: Estimate = self.runtime.route.body(state.select([0]), self.wheelbase)
+        if self.window.optimized:
+            from .accelerated import body
+            from .accelerated import terminal
+
+            state, weights = terminal(solution, now)
+            pose = body(self.runtime.route, state, self.wheelbase)
+            knots = solution.times + ((now,) if now > observed else ())
+        else:
+            if now > observed:
+                solution = solution.predict(now)
+            state = solution.state(now)
+            weights = solution.weights[-2:]
+            pose = self.runtime.route.body(state.select([0]), self.wheelbase)
+            knots = solution.times
         pose.unresolved |= {"higher order rotation coupling on weak axes"}
         views: int = 0
         history: list[Record] = []
         sources: dict[str, str] = {}
         # Preserve each deterministic input magnitude and its signed gain.
         # Absolute errors and approximation residuals remain unresolved.
-        for r, weight in zip(solution.rows, solution.weights[-2:].T, strict=True):
+        for r, weight in zip(solution.rows, weights.T, strict=True):
             if r.end.stamp_ns == observed:
                 views |= self.active[r.end.camera][2]
             history.append(
@@ -206,6 +216,6 @@ class Fusion:
                 "residual_chi2": solution.nis,
                 "residual_rank": solution.rank,
                 "density_m2_s3": solution.policy.density,
-                "knot_ns": list(solution.times),
+                "knot_ns": list(knots),
             },
         }

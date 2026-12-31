@@ -232,3 +232,6 @@ query raising `smoothing.Conflict` and keep its evidence for review.
    continuously renewed window. Its identity is never refreshed.
    Call `history.query(tracker, now_ns)` for the observational result.
    Never feed this view into controller, release or admission decisions.
+
+For scheduled output and independent local storage see
+[bounded observational world queries](world-stream.md).
