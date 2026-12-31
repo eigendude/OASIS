@@ -270,6 +270,9 @@ fi
 echo "Updating Arduino library index..."
 "${ARDUINO_CLI_BIN}" lib update-index
 
+# The lab profile uses the Uno WiFi Rev2 radio and HMAC-SHA256
+"${ARDUINO_CLI_BIN}" lib install "WiFiNINA@2.1.1" "Arduino_SpiNINA@0.0.2" "Crypto@0.4.0"
+
 INSTALLED_ESP32_SERVO_LIBRARY_VERSION="$(
   "${ARDUINO_CLI_BIN}" lib list |
     awk '$1 == "ESP32Servo" { print $2 }'

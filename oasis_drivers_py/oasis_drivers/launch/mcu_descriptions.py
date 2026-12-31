@@ -71,6 +71,7 @@ class MCUDescriptions:
         avr_com_port: str,
         reset_pwm_pin: int = -1,
         baud_rate: int = 115200,
+        wifi_port: int = 0,
     ) -> None:
         telemetrix_node: Node = Node(
             namespace=ROS_NAMESPACE,
@@ -84,6 +85,12 @@ class MCUDescriptions:
                     "com_port": avr_com_port,
                     "reset_pwm_pin": reset_pwm_pin,
                     "baud_rate": baud_rate,
+                    # Allow one full ping period of wireless jitter
+                    **(
+                        {"wifi_port": wifi_port, "ping_timeout_s": 1.5}
+                        if wifi_port
+                        else {}
+                    ),
                 },
             ],
             remappings=telemetrix_remaps(mcu_name),

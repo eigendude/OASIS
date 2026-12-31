@@ -55,6 +55,7 @@ from oasis_drivers.telemetrix.telemetrix_config_cache import TelemetrixConfigCac
 from oasis_drivers.telemetrix.telemetrix_config_store import TelemetrixConfigStore
 from oasis_drivers.telemetrix.telemetrix_types import AnalogMode
 from oasis_drivers.telemetrix.telemetrix_types import DigitalMode
+from oasis_drivers.telemetrix.wifi_listener import WifiListener
 from oasis_msgs.msg import AnalogReading as AnalogReadingMsg
 from oasis_msgs.msg import AnalogReadings as AnalogReadingsMsg
 from oasis_msgs.msg import AVRConstants as AVRConstantsMsg
@@ -96,6 +97,7 @@ NODE_NAME = "telemetrix_bridge"
 # ROS parameters
 PARAM_COM_PORT = "com_port"
 PARAM_BAUD_RATE = "baud_rate"
+PARAM_WIFI_PORT = "wifi_port"
 PARAM_CACHE_PATH = "cache_path"
 PARAM_RESET_PWM_PIN = "reset_pwm_pin"
 PARAM_PING_PERIOD_S = "ping_period_s"
@@ -182,6 +184,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         super().__init__(NODE_NAME)
         self.declare_parameter(PARAM_COM_PORT, DEFAULT_COM_PORT)
         self.declare_parameter(PARAM_BAUD_RATE, TelemetrixBridge.BAUD_RATE)
+        self.declare_parameter(PARAM_WIFI_PORT, 0)
         self.declare_parameter(PARAM_CACHE_PATH, "")
         self.declare_parameter(PARAM_RESET_PWM_PIN, -1)
         self.declare_parameter(PARAM_PING_PERIOD_S, DEFAULT_PING_PERIOD_S)
@@ -193,6 +196,15 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         self._baud_rate: int = int(self.get_parameter(PARAM_BAUD_RATE).value)
         # Hold ownership even while the bridge reconnects
         self._serial_owner: socket.socket | None = claim_serial_port(self._com_port)
+        self._wifi: WifiListener | None = None
+        wifi_port: int = int(self.get_parameter(PARAM_WIFI_PORT).value)
+        if wifi_port:
+            try:
+                self._wifi = WifiListener.configured(wifi_port)
+            except (OSError, ValueError) as exc:
+                self.get_logger().warning(
+                    f"Using USB only, Wi-Fi listener unavailable: {exc}"
+                )
         configured_cache_path: str = str(self.get_parameter(PARAM_CACHE_PATH).value)
         ping_period_s: float = float(self.get_parameter(PARAM_PING_PERIOD_S).value)
         self._ping_timeout_s: float = float(
@@ -215,7 +227,9 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         self._config_cache.load(self.get_logger())
         self._motor_window: MotorWindow = MotorWindow()
         self._command_gate: TelemetrixCommandGate = TelemetrixCommandGate()
-        self._bridge = TelemetrixBridge(self, self._com_port, self._baud_rate)
+        self._bridge = TelemetrixBridge(
+            self, self._com_port, self._baud_rate, self._wifi
+        )
         self._initialized: bool = False
         self._ping_failed: bool = False
         self._connected: bool = False
@@ -422,7 +436,12 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         self._start_reconnect_thread(reason="initialization")
 
     def _on_ping_timer(self) -> None:
+        wifi_ready: bool = self._wifi is not None and self._wifi.poll()
         if self._reconnecting:
+            return
+
+        if wifi_ready:
+            self._start_reconnect_thread(reason="paired Wi-Fi connection")
             return
 
         if not self._initialized:
@@ -472,6 +491,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         self._motor_window = MotorWindow()
         self.get_logger().info("Beginning persisted Telemetrix config replay")
         self._last_uptime_ms = None
+        self._ping = None
         self._reconnect_thread = threading.Thread(
             target=self._reconnect_worker, args=(reason,), daemon=True
         )
@@ -491,7 +511,9 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             while rclpy.ok() and not self._stopping.is_set():
                 bridge: Optional[TelemetrixBridge] = None
                 try:
-                    bridge = TelemetrixBridge(self, self._com_port, self._baud_rate)
+                    bridge = TelemetrixBridge(
+                        self, self._com_port, self._baud_rate, self._wifi
+                    )
                     ok: bool = bridge.initialize_with_retries()
                     if not ok:
                         self.get_logger().warning(
@@ -638,6 +660,8 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         self._command_gate.fail_deferred(
             RuntimeError("Telemetrix bridge destroyed before command execution")
         )
+        if self._wifi is not None:
+            self._wifi.close()
         super().destroy_node()
 
     def _on_digital_write_cmd(

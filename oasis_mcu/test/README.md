@@ -58,8 +58,36 @@ disables all optional features and keeps the standard Telemetrix thread,
 task scheduler and LED heartbeat.
 
 The [Door bridge](../../oasis_drivers_py/oasis_drivers/hardware/hosts.py)
-uses the mEDBG serial number and 9,600 baud. The firmware starts reporting
-at 1 Hz after the Telemetrix handshake's RESET command.
+prefers a paired TCP connection from the Uno. It keeps the mEDBG serial
+number and 9,600 baud for fallback. Both links carry Telemetrix. Only the
+link that completed RESET receives 1 Hz reports. The same ROS node owns
+both links and replays configuration on each switch.
+
+#### Provision Wi-Fi on Door
+
+Bootstrap the Arduino libraries, build and flash the lab Telemetrix image.
+Unprovisioned boards work over USB. To pair the installed board, stop
+`oasis_drivers.service` on Door, then run the following from the OASIS
+checkout on Door. Restore the previously running service afterward.
+
+```sh
+python3 oasis_mcu/scripts/provision_lab_wifi.py OASIS OASIS-faster
+```
+
+The first argument is the Uno's 2.4 GHz SSID. The second names Door's
+NetworkManager profile with the same passphrase. The script provisions
+EEPROM bytes 64–200 with the WLAN settings, Door's WLAN IPv4 address
+and a separate board key. The passphrase is readable in EEPROM. Keep
+EEPROM dumps private and erase the record before retiring the board.
+Reprovision after a credential or Door IP change, or after an EEPROM erase.
+
+Door binds TCP port 31335 on that address. It checks a fresh 32-byte
+challenge using HMAC-SHA256 and the pairing key in the owner-only file
+`~/.config/oasis/telemetrix-31335.key`. The board initiates the connection.
+Use this on the trusted LAN only. Telemetrix frames use plain TCP after
+the board identity check.
+
+#### Check both transports
 
 With exclusive serial ownership, check board ID 1, firmware 5.0.0 and
 feature mask zero. Compare complete memory packets at idle and during
@@ -67,7 +95,15 @@ loopback traffic. Check increasing uptime, exact echoed bytes and the
 SRAM sum, then confirm idle CPU returns to baseline. The USB programmer
 can verify flash even when the UART drops bytes at 115,200 baud.
 
-With `oasis_drivers.service` running, leave the serial port to the bridge.
+With the service stopped, USB command 69 returns report 27 with NINA
+connection status, four IPv4 octets and a pairing flag. With the service
+running, leave the serial port to the bridge. Check the bridge journal for
+the Wi-Fi peer and verify its TCP connection with `ss -tn`. A link loss can
+cause a brief reporting gap during the USB handshake and a second gap
+when Wi-Fi returns. For a reconnect test, close TCP with reports enabled.
+Check that the next connection stays quiet after pairing until RESET,
+apart from direct command replies. Verify that only `lab_bridge_door`
+publishes telemetry.
 Match `/oasis/lab/mcu_memory` and `/oasis/lab/system_telemetry` by header
 stamp. Check CPU, used bytes and blank temperature on the LEGO Air Quality
 Lab row beneath Door. Air quality measurements come from `airlab`.

@@ -11,6 +11,10 @@
 
 #include "telemetrix_memory.hpp"
 
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+#include "profiles/lab/lab_link.hpp"
+#endif
+
 #include "telemetrix_reports.hpp"
 #include "utils/memory_utils.hpp"
 
@@ -108,7 +112,11 @@ void TelemetrixMemory::ScanMemory()
 #endif
   };
   static_assert(sizeof(reportMessage) == length + 1, "memory report length");
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+  LabLink::WriteReport(reportMessage, sizeof(reportMessage));
+#else
   Serial.write(reportMessage, sizeof(reportMessage));
+#endif
 }
 
 void TelemetrixMemory::ResetData()

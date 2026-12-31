@@ -223,6 +223,9 @@ class MCUConfig:
     # Telemetrix UART baud rate, matching the firmware's Serial.begin()
     baud_rate: int = 115200
 
+    # TCP port for a paired board connecting back to this host, zero for USB only
+    wifi_port: int = 0
+
 
 @dataclass(frozen=True)
 class PowerMeterConfig:

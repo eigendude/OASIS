@@ -156,4 +156,5 @@ class DriverNodes:
                 mcu.serial_port,
                 mcu.reset_pwm_pin,
                 mcu.baud_rate,
+                mcu.wifi_port,
             )

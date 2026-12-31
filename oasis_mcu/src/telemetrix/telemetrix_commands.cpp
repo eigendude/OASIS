@@ -11,6 +11,10 @@
 
 #include "telemetrix_commands.hpp"
 
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+#include "profiles/lab/lab_link.hpp"
+#endif
+
 #include "motor_pwm_watchdog.hpp"
 #include "scheduler/task_scheduler.hpp"
 #include "telemetrix_cpu_fan.hpp"
@@ -134,6 +138,22 @@ static const command_descriptor commandTable[] = {
     (&TelemetrixCommands::set_effect),
 };
 
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+bool wifiCommand = false;
+#endif
+
+void WriteReply(const uint8_t* data, size_t size)
+{
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+  if (wifiCommand)
+  {
+    LabLink::Write(data, size);
+    return;
+  }
+#endif
+  Serial.write(data, size);
+}
+
 uint8_t ReadCommandByte()
 {
   while (!Serial.available())
@@ -161,7 +181,17 @@ void TelemetrixCommands::RegisterServer(TelemetrixServer* server)
 
 void TelemetrixCommands::GetNextCommand()
 {
-  // If there is no command waiting, then return
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+  uint8_t networkCommand;
+  uint8_t length;
+  if (LabLink::ReadCommand(networkCommand, commandBuffer, length))
+  {
+    wifiCommand = true;
+    Dispatch(networkCommand, length);
+    wifiCommand = false;
+    return;
+  }
+#endif
   if (!Serial.available())
     return;
 
@@ -184,6 +214,21 @@ void TelemetrixCommands::GetNextCommand()
     if (i < sizeof(commandBuffer))
       commandBuffer[i] = value;
   }
+  Dispatch(command, dataLength);
+  m_inCommand = false;
+}
+
+void TelemetrixCommands::Dispatch(uint8_t command, uint8_t dataLength)
+{
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+  if (!wifiCommand && command == GET_WIFI_STATUS && dataLength == 0)
+  {
+    LabLink::WriteStatus();
+    return;
+  }
+  if (command == RESET)
+    LabLink::SelectReports(wifiCommand);
+#endif
   if (dataLength <= sizeof(commandBuffer) && command < sizeof(commandTable) / sizeof(*commandTable))
   {
     const bool wrongMotorLength = (MotorPwmWatchdog::HandlesPin(commandBuffer[0]) ||
@@ -195,16 +240,13 @@ void TelemetrixCommands::GetNextCommand()
     else
       commandTable[command].command_func();
   }
-
-  // Release reporters
-  m_inCommand = false;
 }
 
 void TelemetrixCommands::serial_loopback()
 {
   const uint8_t loop_back_buffer[3] = {2, static_cast<uint8_t>(SERIAL_LOOP_BACK), commandBuffer[0]};
 
-  Serial.write(loop_back_buffer, 3);
+  WriteReply(loop_back_buffer, 3);
 }
 
 void TelemetrixCommands::set_pin_mode()
@@ -269,7 +311,7 @@ void TelemetrixCommands::get_firmware_version()
   const uint8_t report_message[5] = {4, FIRMWARE_REPORT, FIRMWARE_MAJOR, FIRMWARE_MINOR,
                                      FIRMWARE_PATCH};
 
-  Serial.write(report_message, 5);
+  WriteReply(report_message, 5);
 
   // Synchronize input to avoid interleaving for the early part of the handshake
   Serial.flush();
@@ -279,7 +321,7 @@ void TelemetrixCommands::are_you_there()
 {
   const uint8_t report_message[3] = {2, I_AM_HERE, ARDUINO_ID};
 
-  Serial.write(report_message, 3);
+  WriteReply(report_message, 3);
 
   // Synchronize input to avoid interleaving for the early part of the handshake
   Serial.flush();
@@ -297,7 +339,7 @@ void TelemetrixCommands::get_uptime()
       static_cast<uint8_t>(uptime_ms & 0xFF),
   };
 
-  Serial.write(report_message, 6);
+  WriteReply(report_message, 6);
 }
 
 void TelemetrixCommands::servo_attach()
@@ -836,7 +878,7 @@ void TelemetrixCommands::stepper_is_running()
 void TelemetrixCommands::get_features()
 {
   uint8_t report_message[3] = {2, FEATURES, m_server->Features()};
-  Serial.write(report_message, 3);
+  WriteReply(report_message, 3);
 }
 
 void TelemetrixCommands::set_memory_reporting_interval()

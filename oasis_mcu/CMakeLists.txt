@@ -128,8 +128,8 @@ elseif (OASIS_MCU_PROFILE STREQUAL lab)
   # Door's LEGO Air Quality Lab uses the Uno WiFi Rev2
   set(ARDUINO_VARIANT unowifi)
 
-  # Telemetrix with the scheduler and heartbeat uses 8,308 bytes of flash.
-  # At report time, 469 bytes of data and 44 bytes of stack leave 5,631 free.
+  # With Wi-Fi connected, Telemetrix uses 22,920 bytes of flash.
+  # At report time, 736 data, 66 heap and 182 stack leave 5,160 bytes free.
 
   set(ENABLE_AIR_QUALITY OFF)
   set(ENABLE_ANALOG OFF)
@@ -277,6 +277,7 @@ list(APPEND ARDUINO_LIBRARIES_SEARCH_PATHS_EXTRA
 if (DEFINED ENV{HOME})
   list(APPEND ARDUINO_LIBRARIES_SEARCH_PATHS_EXTRA
     "$ENV{HOME}/Arduino"
+    "$ENV{HOME}/Documents/Arduino"
   )
 endif()
 
@@ -558,6 +559,23 @@ set(TELEMETRIX_LIBRARIES
   TaskScheduler
 )
 
+if (OASIS_MCU_PROFILE STREQUAL lab)
+  # Auto-discovery pulls in the legacy WiFi shield and its SPI headers.
+  # Select the NINA driver and only the megaAVR-compatible hash sources.
+  find_arduino_library(WiFiNINA NINA_DIR)
+  find_arduino_library(Crypto CRYPTO_DIR)
+  file(GLOB NINA_SOURCES "${NINA_DIR}/src/*.cpp" "${NINA_DIR}/src/utility/*.cpp")
+  list(APPEND TELEMETRIX_SOURCES
+    src/telemetrix/profiles/lab/lab_link.cpp
+    ${NINA_SOURCES}
+    ${CRYPTO_DIR}/src/Crypto.cpp
+    ${CRYPTO_DIR}/src/Hash.cpp
+    ${CRYPTO_DIR}/src/SHA256.cpp
+  )
+  list(APPEND TELEMETRIX_LIBRARIES Arduino_SpiNINA SPI EEPROM)
+  list(APPEND TELEMETRIX_INCLUDES "${NINA_DIR}/src" "${CRYPTO_DIR}/src")
+endif()
+
 if (ENABLE_AIR_QUALITY)
   list(APPEND TELEMETRIX_DEFINITIONS
     -DENABLE_AIR_QUALITY=1
@@ -715,7 +733,7 @@ if (ENABLE_STEPPER)
 endif()
 
 add_library(oasis_mcu_telemetrix ${TELEMETRIX_SOURCES})
-target_include_directories(oasis_mcu_telemetrix PRIVATE ${TELEMETRIX_PROFILE_DIR})
+target_include_directories(oasis_mcu_telemetrix PRIVATE ${TELEMETRIX_PROFILE_DIR} ${TELEMETRIX_INCLUDES})
 
 target_compile_definitions(oasis_mcu_telemetrix PRIVATE ${TELEMETRIX_DEFINITIONS})
 

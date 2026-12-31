@@ -90,6 +90,7 @@
 #define GET_UPTIME 66
 #define CONFIGURE_EFFECT 67
 #define SET_EFFECT 68
+#define GET_WIFI_STATUS 69
 
 // Maximum length of a command in bytes
 #define MAX_COMMAND_LENGTH 30
@@ -103,7 +104,7 @@ class TelemetrixCommands
 public:
   static void RegisterServer(TelemetrixServer* server);
 
-  // Retrieve the next command from the serial link
+  // Retrieve the next command from the active link
   static void GetNextCommand();
 
   // Returns true if a command is currently incoming on the serial link
@@ -329,6 +330,8 @@ public:
   static void i2c_mpu6050_end();
 
 private:
+  static void Dispatch(uint8_t command, uint8_t dataLength);
+
   // Registered server. Caller must call RegisterServer().
   static TelemetrixServer* m_server;
 

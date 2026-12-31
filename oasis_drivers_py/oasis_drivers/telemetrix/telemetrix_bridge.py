@@ -38,6 +38,8 @@ from oasis_drivers.telemetrix.telemetrix_callback import TelemetrixCallback
 from oasis_drivers.telemetrix.telemetrix_constants import TelemetrixConstants
 from oasis_drivers.telemetrix.telemetrix_types import AnalogMode
 from oasis_drivers.telemetrix.telemetrix_types import DigitalMode
+from oasis_drivers.telemetrix.wifi_listener import WifiListener
+from oasis_drivers.telemetrix.wifi_listener import WifiStream
 
 
 # TODO: Upstream feature flag
@@ -54,20 +56,33 @@ def _to_coroutine(awaitable: Awaitable[_T]) -> Coroutine[Any, Any, _T]:
 
 
 class _SerialBoard(telemetrix_aio.TelemetrixAIO):
-    """Use the configured baud rate where TelemetrixAIO hardcodes 115200."""
+    """Prefer a paired Wi-Fi stream, otherwise open USB at the configured baud rate."""
 
     baud_rate: int
+    wifi: WifiListener | None
+
+    async def shutdown(self) -> None:
+        try:
+            await super().shutdown()
+        finally:
+            if isinstance(self.serial_port, WifiStream):
+                await self.serial_port.close()
 
     async def _manual_open(self) -> None:
-        self.serial_port = telemetrix_aio.TelemetrixAioSerial(
-            self.com_port,
-            self.baud_rate,
-            telemetrix_aio_instance=self,
-            close_loop_on_error=self.close_loop_on_shutdown,
-        )
-        await asyncio.sleep(self.arduino_wait)
+        stream: WifiStream | None = self.wifi.take() if self.wifi else None
+        if stream is not None:
+            self.serial_port = stream
+            self.com_port = f"Wi-Fi TCP from {stream.peer}"
+        else:
+            self.serial_port = telemetrix_aio.TelemetrixAioSerial(
+                self.com_port,
+                self.baud_rate,
+                telemetrix_aio_instance=self,
+                close_loop_on_error=self.close_loop_on_shutdown,
+            )
+            await asyncio.sleep(self.arduino_wait)
         await self._send_command([private_constants.PrivateConstants.ARE_U_THERE])
-        reply: list[int] = await asyncio.wait_for(self.serial_port.read(3), 1.0)
+        reply: int | list[int] = await asyncio.wait_for(self.serial_port.read(3), 1.0)
         if reply != [
             2,
             private_constants.PrivateConstants.I_AM_HERE_REPORT,
@@ -102,13 +117,18 @@ class TelemetrixBridge:
     CPU_FAN_MAX: int = 0xFFFF  # CPU fan PWM uses 2-byte duty cycle
 
     def __init__(
-        self, callback: TelemetrixCallback, com_port: str, baud_rate: int = BAUD_RATE
+        self,
+        callback: TelemetrixCallback,
+        com_port: str,
+        baud_rate: int = BAUD_RATE,
+        wifi: WifiListener | None = None,
     ) -> None:
         # Construction parameters
         self._callback = callback
         self._scan_clock: ScanClock = ScanClock()
         self._com_port = com_port
         self._baud_rate: int = baud_rate
+        self._wifi: WifiListener | None = wifi
 
         # Initialize asyncio event loop for running bridge in a new thread
         self._loop: asyncio.AbstractEventLoop = asyncio.new_event_loop()
@@ -129,7 +149,7 @@ class TelemetrixBridge:
             from oasis_drivers.serial.inherited import RetainedBoard
 
             impl = RetainedBoard
-        elif self._baud_rate != self.BAUD_RATE:
+        elif self._wifi is not None or self._baud_rate != self.BAUD_RATE:
             impl = _SerialBoard
         board = impl(
             com_port=self._com_port,
@@ -143,6 +163,7 @@ class TelemetrixBridge:
 
         if isinstance(board, _SerialBoard):
             board.baud_rate = self._baud_rate
+            board.wifi = self._wifi
 
         # Install custom report handlers
         board.report_dispatch.update(

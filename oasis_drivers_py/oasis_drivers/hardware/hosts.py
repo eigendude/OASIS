@@ -150,6 +150,7 @@ def get_host_hardware_config(
         return HostHardwareConfig(
             mcu=MCUConfig(
                 node_name="lab",
+                wifi_port=31335,
                 baud_rate=9600,
                 implementation=MCUImplementation.TELEMETRIX,
                 serial_port=(

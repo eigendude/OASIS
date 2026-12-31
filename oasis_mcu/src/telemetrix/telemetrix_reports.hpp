@@ -41,6 +41,7 @@
 #define IMU_6_AXIS_REPORT 24
 #define UPTIME_REPORT 25
 #define ANALOG_BATCH_REPORT 26
+#define WIFI_STATUS_REPORT 27
 
 // Input pin reporting control sub commands (modify_reporting)
 #define REPORTING_DISABLE_ALL 0

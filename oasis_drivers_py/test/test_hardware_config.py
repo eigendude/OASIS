@@ -295,6 +295,7 @@ def test_door_uses_only_the_lab_uno() -> None:
     assert hardware.mcu.implementation is MCUImplementation.TELEMETRIX
     assert hardware.mcu.node_name == "lab"
     assert hardware.mcu.baud_rate == 9600
+    assert hardware.mcu.wifi_port == 31335
     assert hardware.mcu.serial_port == (
         "/dev/serial/by-id/usb-ATMEL_mEDBG_CMSIS-DAP_FAB7FF60FC852AF484FD-if01"
     )
@@ -305,7 +306,13 @@ def test_door_uses_only_the_lab_uno() -> None:
     options: Mapping[str, Any] = node.call_args.kwargs
     assert options["name"] == "lab_bridge_door"
     assert options["parameters"] == [
-        {"com_port": hardware.mcu.serial_port, "baud_rate": 9600, "reset_pwm_pin": -1}
+        {
+            "com_port": hardware.mcu.serial_port,
+            "baud_rate": 9600,
+            "wifi_port": 31335,
+            "ping_timeout_s": 1.5,
+            "reset_pwm_pin": -1,
+        }
     ]
     assert ("mcu_telemetry", "lab/system_telemetry") in options["remappings"]
 
