@@ -292,6 +292,21 @@ def add_desk_camera(ld: LaunchDescription, nodes: list[ComposableNode]) -> None:
         )
 
 
+def boxcar_flow(camera: str) -> Node:
+    """Track the boxcar on this host using only the named camera."""
+    return Node(
+        namespace="/oasis/boxcar",
+        name=f"flow_{camera}",
+        package="oasis_visualization",
+        executable="boxcar_flow",
+        parameters=[{"camera": camera}],
+        additional_env={"OPENCV_FOR_THREADS_NUM": "2"},
+        output="screen",
+        respawn=True,
+        respawn_delay=2.0,
+    )
+
+
 def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     stream: str = LaunchConfiguration("falcon_stream").perform(context)
     mode: str = os.environ.get("OASIS_BOXCAR_OPTICAL", "1")
@@ -444,6 +459,9 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     add_registration_detector(ld, nodes, "satellite")
     add_gpu_pose(nodes, "satellite", "hd", "heavy", hevc_options, scene=True)
     if optical:
+        for camera in ("desk", "falcon", "hallway"):
+            ld.add_action(boxcar_flow(camera))
+        # Satellite shares its existing stripe search with its own flow worker
         ld.add_action(
             Node(
                 namespace="/oasis/vision",
@@ -583,6 +601,8 @@ def generate_launch_description() -> LaunchDescription:
         )
 
     if HOST_ID == "oceanplatform":
+        if os.environ.get("OASIS_BOXCAR_OPTICAL", "1") == "1":
+            ld.add_action(boxcar_flow("station"))
         ld.add_action(
             Node(
                 namespace="/oasis/train_hud",

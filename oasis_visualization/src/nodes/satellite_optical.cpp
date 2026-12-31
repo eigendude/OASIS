@@ -6,12 +6,14 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "flow_writer.hpp"
 #include "train/messages.hpp"
 #include "train/satellite.hpp"
 
 #include <algorithm>
 #include <map>
 
+#include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
@@ -91,6 +93,7 @@ private:
     {
       m_frames.clear();
       m_last = 0;
+      m_flow.Reset();
     }
     m_clock = stamp;
     while (!m_frames.empty() && (m_frames.size() > 12 || m_frames.begin()->first <= m_last ||
@@ -110,7 +113,10 @@ private:
     const auto lens = SatelliteLens(*pose, cv::Matx33d(frame.info->k.data()),
                                     cv::Vec<double, 5>(frame.info->d.data()));
     if (!lens)
+    {
+      m_flow.Reset();
       return;
+    }
     OpticalEvent event;
     event.source = SATELLITE;
     event.ns = ns;
@@ -123,10 +129,14 @@ private:
     Text message;
     message.data = SatelliteWire(event, *lens, frame.registration, m_geometry);
     m_output->publish(message);
+    cv::Mat gray;
+    cv::cvtColor(pixels, gray, cv::COLOR_BGR2GRAY);
+    m_flow.Write({event, *lens, pose->generation, pose->revision, ns, gray});
   }
   Scene m_scene{SurveyPath()};
   Vision m_vision{m_scene, {}};
   const std::string m_geometry = SatelliteGeometry(SurveyPath());
+  FlowWriter m_flow{*this, m_scene, "satellite", m_geometry};
   std::map<int64_t, Frame> m_frames;
   int64_t m_last{}, m_clock{};
   rclcpp::Subscription<Image>::SharedPtr m_images;

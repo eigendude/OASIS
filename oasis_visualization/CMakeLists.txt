@@ -113,13 +113,16 @@ target_link_libraries(metric_publisher_component PRIVATE metric_depth
 rclcpp_components_register_nodes(metric_publisher_component "oasis_visualization::MetricPublisher")
 install(TARGETS metric_publisher_component LIBRARY DESTINATION lib)
 
-add_library(satellite_measurement STATIC src/train/satellite.cpp)
+add_library(satellite_measurement STATIC src/train/satellite.cpp src/train/boxcar_flow.cpp)
 set_target_properties(satellite_measurement PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(satellite_measurement PUBLIC hallway_measurement)
 add_executable(satellite_optical src/nodes/satellite_optical.cpp)
 target_link_libraries(satellite_optical PRIVATE satellite_measurement
   ${sensor_msgs_TARGETS} ${std_msgs_TARGETS})
-install(TARGETS satellite_optical DESTINATION lib/${PROJECT_NAME})
+add_executable(boxcar_flow src/nodes/boxcar_flow.cpp src/train/decoder.cpp)
+target_link_libraries(boxcar_flow PRIVATE satellite_measurement
+  ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${ffmpeg_image_transport_msgs_TARGETS} PkgConfig::VIDEO)
+install(TARGETS satellite_optical boxcar_flow DESTINATION lib/${PROJECT_NAME})
 
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp
   src/nodes/optical_input.cpp src/nodes/native_feed.cpp src/train/decoder.cpp)
@@ -451,6 +454,8 @@ if(BUILD_TESTING)
   ament_add_gtest(test_metric_depth test/depth/test_metric.cpp)
   target_link_libraries(test_metric_depth metric_depth)
 
+  ament_add_gtest(test_boxcar_flow test/train/test_boxcar_flow.cpp)
+  target_link_libraries(test_boxcar_flow satellite_measurement)
   ament_add_gtest(test_satellite test/train/test_satellite.cpp)
   target_link_libraries(test_satellite satellite_measurement)
 

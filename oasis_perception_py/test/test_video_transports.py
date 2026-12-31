@@ -301,6 +301,11 @@ def test_precision_packet_relays(mode: str) -> None:
         for call in actions.call_args_list
         if call.kwargs["executable"] == "satellite_optical"
     ]
+    assert [
+        call.kwargs["parameters"][0]["camera"]
+        for call in actions.call_args_list
+        if call.kwargs["executable"] == "boxcar_flow"
+    ] == (["desk", "falcon", "hallway"] if mode == "1" else [])
     assert len(satellite) == int(mode == "1")
     if satellite:
         assert satellite[0].kwargs["package"] == "oasis_visualization"
@@ -438,6 +443,11 @@ def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
         patch.object(PerceptionDescriptions, "add_perception_components") as container,
     ):
         launch()
+    assert [
+        call.kwargs["parameters"][0]["camera"]
+        for call in actions.call_args_list
+        if call.kwargs["executable"] == "boxcar_flow"
+    ] == (["station"] if mode == "1" else [])
     assert all(
         call.kwargs["executable"] not in ("station_h264", "packet_relay")
         for call in actions.call_args_list

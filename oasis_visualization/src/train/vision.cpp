@@ -303,7 +303,7 @@ void Vision::RecoverStation(const cv::Mat& image,
   }
 }
 
-Peak Vision::Rear(const Sample& sample, const V& eye, const Lens& lens, const cv::Mat& nv12) const
+Peak Vision::Rear(const Sample& sample, const V& eye, const Lens& lens, const cv::Mat& image) const
 {
   // The marked rear wall is 1 mm behind the axle center. Search the
   // calibrated bridge directly, independent of a Station detection.
@@ -311,7 +311,8 @@ Peak Vision::Rear(const Sample& sample, const V& eye, const Lens& lens, const cv
   const auto& pose = sample.pose;
   if (eye[0] >= -std::abs(eye[1]))
     return {};
-  const int rows = nv12.rows * 2 / 3;
+  const bool bgr = image.type() == CV_8UC3;
+  const int rows = bgr ? image.rows : image.rows * 2 / 3;
   Moments all, detail;
   for (int j = 0; j < 39; j++)
   {
@@ -319,10 +320,11 @@ Peak Vision::Rear(const Sample& sample, const V& eye, const Lens& lens, const cv
     for (int i = 0; i < 15; i++)
     {
       const cv::Point uv = lens.Pixel(pose * V(-mm, (15 - 2 * i) * mm, (118 - 2 * j) * mm));
-      if (uv.x < 0 || uv.y < 0 || uv.x >= nv12.cols || uv.y >= rows)
+      if (uv.x < 0 || uv.y < 0 || uv.x >= image.cols || uv.y >= rows)
         return {};
       const double red =
-          nv12.at<uchar>(uv) + 1.402 * (nv12.at<uchar>(rows + uv.y / 2, uv.x | 1) - 128.);
+          bgr ? image.at<cv::Vec3b>(uv)[2]
+              : image.at<uchar>(uv) + 1.402 * (image.at<uchar>(rows + uv.y / 2, uv.x | 1) - 128.);
       row.Add(red, m_reference.at<uchar>(j, i));
     }
     all.Merge(row, false);

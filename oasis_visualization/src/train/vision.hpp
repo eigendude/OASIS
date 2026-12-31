@@ -51,9 +51,11 @@ public:
   Probes Stripe(double s, const Lens& lens, const cv::Mat& image) const;
   Corridor Occupancy(double s, const Lens& lens, const cv::Mat& depth) const;
 
-private:
+  // Eight projected corners of the side panels on the native pixel grid
   using Outline = std::vector<cv::Point2f>;
   Outline Hull(double s, const Lens& lens) const;
+
+private:
   // Rigid axle chord at one position on the fixed survey
   struct Sample
   {
