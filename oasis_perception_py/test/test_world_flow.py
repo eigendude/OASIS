@@ -470,3 +470,43 @@ def test_exposure_centroid_and_clock_correlation() -> None:
     assert "shutter" in sol.joint.unresolved
     assert sol.state(NS).factors["blur"][0, 0] == pytest.approx(-0.4 * 0.00032)
     assert abs(sol.change(NS, stamp(1).stamp_ns).factors["blur"][0, 0]) < 1.0e-12
+
+
+def test_exact_registration_expiry_and_renewal(tmp_path: Path) -> None:
+    from oasis_perception.world.evidence import Evidence
+    from oasis_perception.world.runtime import authority
+    from oasis_perception.world.survey import load
+
+    spec = load(
+        Path(__file__).resolve().parents[2] / "oasis_visualization/config/train.yml.gz"
+    )
+    with authority(tmp_path / "db", spec) as owner:
+        tracker = Evidence(owner, NS - 1).fusion(
+            POLICY, "unit/0", Estimate(np.array([0.160]))
+        )
+        for i in (0, 1):
+            t = stamp(i).stamp_ns
+            tracker.bind(
+                "station",
+                "E",
+                survey=owner.survey,
+                confirmed_ns=t,
+                until_ns=t + 100000000,
+                now=t,
+                view=1,
+            )
+        # Exact evidence for the earlier valid exposure is delivered late.
+        tracker.insert(anchor(0), t)
+        tracker.insert(pair(0), t)
+        assert tracker.solve(t + 99999999)
+        assert tracker.solve(t + 100000000) is None
+        with pytest.raises(ValueError):
+            tracker.bind(
+                "station",
+                "E",
+                survey=owner.survey,
+                confirmed_ns=t,
+                until_ns=t + 200000000,
+                now=t + 100000000,
+                view=1,
+            )

@@ -81,7 +81,7 @@ class Fusion:
         if not owner.attached or owner.revision != self.window.revision:
             raise ValueError("Obsolete world")
         for camera, (_, until, _) in list(self.active.items()):
-            if now > until or camera in owner.quarantined:
+            if now >= until or camera in owner.quarantined:
                 self.cut(camera)
 
     def bind(
@@ -104,10 +104,15 @@ class Fusion:
         if (
             camera in self.runtime.owner.quarantined
             or survey != self.runtime.owner.survey
-            or not self.window.start < confirmed_ns <= now <= until_ns
+            or not self.window.start < confirmed_ns <= now < until_ns
             or view not in (0, 1, 2, 4, 8, 16)
         ):
             raise ValueError("Inactive registration")
+        if self.window.epochs.get(camera) == epoch:
+            first, _, old_view = self.active[camera]
+            if view != old_view:
+                raise ValueError("Changed camera source")
+            confirmed_ns = min(first, confirmed_ns)
         self.window.bind(camera, epoch)
         self.active[camera] = (confirmed_ns, until_ns, view)
 
@@ -129,12 +134,16 @@ class Fusion:
         self._guard(now)
         self.window.retract(endpoint, now)
 
+    def solve(self, now: int) -> Trajectory | None:
+        """Guard queries for direct trajectory and passage consumers too."""
+        self._guard(now)
+        return self.window.solve(now)
+
     def query(self, now: int) -> Record | None:
         """Return the conditional state and compatible T0 pose at ROS time."""
         from .evidence import report
 
-        self._guard(now)
-        solution: Trajectory | None = self.window.solve(now)
+        solution: Trajectory | None = self.solve(now)
         if solution is None or solution.joint.size < 2:
             return None
         observed: int = solution.observed_ns

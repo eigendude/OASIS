@@ -23,7 +23,7 @@ infer the vehicle, lap index or branch from nearest distance alone.
 2. After independent fresh exact confirmation, call
    `tracker.bind(camera, epoch, survey=..., confirmed_ns=..., until_ns=...,
    now=..., view=...)`. Use the first supported exposure for `confirmed_ns`.
-   Renew only continuous support. The epoch binds the original boot, camera,
+   Renew only continuous support. The expiry is exclusive. The epoch binds the original boot, camera,
    lens, producer, generation, calibration, mount, registration, placement,
    vehicle, branch and continuity segment. Retain exact immutable evidence
    locators in `uid` and epoch, including producer and source counters.
@@ -69,7 +69,7 @@ infer the vehicle, lap index or branch from nearest distance alone.
    current query time and residual statistic. `runtime.consume` understands
    the extension and the older posterior. Publish at most one posterior for
    a query time in a given stream. Keep alternate histories separate.
-   A single instant supports position only via `tracker.window.solve(now_ns)`.
+   A single instant supports position only via `tracker.solve(now_ns)`.
    An expired or unanchored stream supplies no current estimate.
 
 ## Numerical interpretation
