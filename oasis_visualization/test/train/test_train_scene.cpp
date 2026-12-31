@@ -11,6 +11,7 @@
 #include "localization/station.hpp"
 #include "train/messages.hpp"
 #include "train/overlay.hpp"
+#include "train/station_rim.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1069,6 +1070,14 @@ TEST(TrainOverlay, HallwayRendersOnlyValidCarOverDepth)
   SetCar(reply, scene, state);
   hallway.Draw(pixels, &reply, nullptr, 10.);
   const cv::Rect car(1520, 440, 95, 95);
+  // Observation provenance must not propagate the Station palette.
+  reply.track.cameras = reply.track.STATION;
+  auto fromStation = cv::Mat(pixels.size(), pixels.type(), cv::Scalar(71, 44, 28));
+  hallway.Draw(fromStation, &reply, nullptr, 10.);
+  EXPECT_EQ(cv::norm(fromStation, pixels, cv::NORM_INF), 0.);
+  cv::Mat turquoise;
+  cv::inRange(pixels(car), cv::Scalar(208, 224, 64), cv::Scalar(208, 224, 64), turquoise);
+  EXPECT_GT(cv::countNonZero(turquoise), 0);
   EXPECT_GT(cv::norm(pixels(car), original(car), cv::NORM_INF), 50.);
   original(car).copyTo(pixels(car));
   EXPECT_EQ(cv::norm(pixels, original, cv::NORM_INF), 0.);
@@ -1623,4 +1632,71 @@ TEST(TrainOverlay, ObliqueViewKeepsBothLampFacesInFrontOfCabinet)
   EXPECT_GT(red[2], 3 * red[1]);
   EXPECT_GT(green[1], 3 * green[2]);
   EXPECT_GT(green[1], 85);
+}
+
+TEST(StationInset, StateRequiresCurrentImageAndIndependentPhysicalEvidence)
+{
+  const int64_t ns = 1000000000;
+  StationObserver observer;
+  cv::Mat blank(480, 640, CV_8UC3, cv::Scalar::all(18));
+  cv::Mat panel = blank.clone();
+  panel(cv::Rect(132, 201, 306, 173)).setTo(cv::Scalar(12, 110, 165));
+  for (int y : {291, 355})
+    panel(cv::Rect(132, y - 5, 306, 10)).setTo(cv::Scalar::all(9));
+  for (int x : {182, 347})
+    panel(cv::Rect(x, 255, 21, 27)).setTo(cv::Scalar::all(25));
+  const auto direct = observer.Observe(panel, ns);
+  ASSERT_EQ(direct.kind, Sight::Direct);
+  EXPECT_EQ(Interpret(direct, ns, Localization::Measured), Outline::Localized);
+  EXPECT_EQ(Interpret(direct, ns, Localization::Absent), Outline::None);
+  EXPECT_EQ(Interpret(direct, ns + 1, Localization::Measured), Outline::None);
+  for (const auto& [state, color] :
+       std::vector<std::pair<Localization, cv::Vec3b>>{{Localization::Conflict, {48, 59, 255}},
+                                                       {Localization::Measured, {118, 230, 0}},
+                                                       {Localization::Unavailable, {0, 214, 255}}})
+  {
+    cv::Mat actual = panel.clone();
+    DrawStationSight(actual, direct, ns, state, direct.silhouette);
+    cv::Mat expected = panel.clone(), rim;
+    cv::dilate(direct.silhouette, rim, RimBrush());
+    cv::subtract(rim, direct.silhouette, rim);
+    expected.setTo(cv::Scalar(color), rim);
+    EXPECT_EQ(cv::norm(expected, actual, cv::NORM_INF), 0.);
+  }
+  auto conflict = panel.clone();
+  DrawStationSight(conflict, direct, ns, Localization::Measured,
+                   cv::Mat::zeros(panel.size(), CV_8U));
+  auto expected = panel.clone();
+  PaintImageSight(expected, direct, ns, Localization::Conflict);
+  EXPECT_EQ(cv::norm(expected, conflict, cv::NORM_INF), 0.);
+  // Attenuate below the direct contrast test without moving either texture.
+  cv::Mat dim;
+  panel.convertTo(dim, CV_8U, .08);
+  auto prediction = observer.Observe(dim, ns + 66000000);
+  ASSERT_EQ(prediction.kind, Sight::Associated);
+  EXPECT_EQ(Interpret(prediction, prediction.exposureNs, Localization::Measured),
+            Outline::Prediction);
+  EXPECT_EQ(Interpret(prediction, prediction.exposureNs, Localization::Conflict), Outline::None);
+  EXPECT_EQ(observer.Observe(dim, ns + 135000001).kind, Sight::Expired);
+  EXPECT_EQ(observer.Observe(panel, ns + 160000000).kind, Sight::Direct);
+  EXPECT_EQ(observer.Observe(blank, ns + 190000000).kind, Sight::Unknown);
+  EXPECT_EQ(observer.Observe(panel, ns + 190000000).kind, Sight::Unknown);
+  EXPECT_EQ(observer.Observe(panel, ns + 220000000).kind, Sight::Direct);
+}
+
+TEST(StationInset, RegistrationOutcomesRemainDistinct)
+{
+  const auto sample = [](const std::string& mode, const std::string& rail)
+  {
+    return ReadStationSupport("v1 71 72 73 5 8 6 0 " + mode +
+                              " 8 71 1 survey 640 480 500 0 310 0 510 290 0 0 1 0 0 0 0 0 " + rail +
+                              " nan nan nan nan 0");
+  };
+  EXPECT_FALSE(ReadStationSupport("v2 71 rejected"));
+  ASSERT_TRUE(sample("full", "normal_only"));
+  EXPECT_EQ(sample("full", "normal_only")->state, Localization::Measured);
+  EXPECT_EQ(sample("missing", "insufficient")->state, Localization::Unavailable);
+  EXPECT_EQ(sample("predicted", "normal_only")->state, Localization::Unavailable);
+  EXPECT_EQ(sample("rejected", "insufficient")->state, Localization::Conflict);
+  EXPECT_EQ(sample("partial", "displaced")->state, Localization::Conflict);
 }

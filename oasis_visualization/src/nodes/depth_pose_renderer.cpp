@@ -20,6 +20,7 @@
 #include "train/overlay.hpp"
 #include "train/references.hpp"
 #include "train/registration.hpp"
+#include "train/station_rim.hpp"
 
 #include <algorithm>
 #include <array>
@@ -143,6 +144,7 @@ protected:
               // Never project a buffered fix against a replacement landmark
               m_cameras.clear();
               m_stationPredictions.clear();
+              m_support.clear();
             });
       if (!m_laptop)
       {
@@ -422,6 +424,7 @@ private:
         m_tags.reset();
         m_camera.reset();
         m_stationPrediction.reset();
+        m_stationEvidence.reset();
         m_info.reset();
         m_deskInput.pose.reset();
         m_deskInput.info.reset();
@@ -445,6 +448,7 @@ private:
         m_detections.clear();
         m_cameras.clear();
         m_stationPredictions.clear();
+        m_support.clear();
         m_calibrations.clear();
         m_deskInput.Reset(CaptureTime(m_tagRevision));
         m_satelliteInput.Reset(CaptureTime(m_tagRevision));
@@ -592,8 +596,22 @@ private:
         m_camera = create_subscription<Camera>(topic, rclcpp::SensorDataQoS(), receive(false));
         // A prediction can only be used on its own exposure
         if (m_station)
+        {
+          m_stationEvidence = create_subscription<std_msgs::msg::String>(
+              "/oasis/station/mount_evidence", 5,
+              [this](const std_msgs::msg::String& message)
+              {
+                if (auto support = OASIS::TRAIN::ReadStationSupport(message.data))
+                {
+                  std::lock_guard lock(m_mutex);
+                  m_support.push_front(*support);
+                  if (m_support.size() > OVERLAY_HISTORY)
+                    m_support.pop_back();
+                }
+              });
           m_stationPrediction = create_subscription<Camera>("/oasis/station/predicted_pose",
                                                             rclcpp::SensorDataQoS(), receive(true));
+        }
       }
       if (m_laptop)
       {
@@ -1018,6 +1036,7 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Camera::ConstSharedPtr camera, candidate;
+      bool measuredMount = false;
       Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo, satelliteInfo;
       std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose, satellitePose;
       Board::ConstSharedPtr board;
@@ -1106,6 +1125,7 @@ private:
         {
           board = Closest(m_boards, image->header, 0ms, 0ms);
           boardInT0 = m_boardInT0;
+          measuredMount = camera != nullptr;
           if (!camera)
           {
             auto world = image->header;
@@ -1228,7 +1248,7 @@ private:
           m_scene->SetDeskCamera(lidPose ? std::optional(lidPose->optical) : std::nullopt,
                                  lens.value_or(OASIS::TRAIN::Lens{}));
         }
-        if (!m_scene || m_station)
+        if (!m_scene)
           drawPeople();
         const auto poses =
             desks ? std::span<const cv::Affine3d>(*desks) : std::span<const cv::Affine3d>{};
@@ -1236,16 +1256,50 @@ private:
           DrawLaptop(pixels, image->header, camera, info, tags, poses);
         else if (m_station)
         {
-          if (image->header.frame_id == "camera" && boardInT0 && camera &&
-              OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
+          const auto ns = CaptureTime(image->header.stamp).count();
+          auto sight = m_observer.Observe(pixels, ns);
+          drawPeople();
+          using OASIS::TRAIN::Localization;
+          auto location = Localization::Unavailable;
+          cv::Mat projection;
+          if (image->header.frame_id == "camera" && boardInT0 && camera)
           {
-            if (const auto pose = OASIS::LOCALIZATION::ReadPose(camera->pose.pose))
-              m_scene->DrawStation(pixels, pose->inv(), m_scene->Survey().StationBoard(*boardInT0),
-                                   SampleScene(image->header).get(),
-                                   board ? OASIS::LOCALIZATION::StationPixels(*board)
-                                         : std::vector<cv::Point2f>{},
-                                   poses);
+            const auto pose = OASIS::LOCALIZATION::ReadPose(camera->pose.pose);
+            if (pose && OASIS::TRAIN::ValidCovariance(
+                            cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
+            {
+              const auto reply = SampleScene(image->header);
+              m_scene->DrawStation(
+                  pixels, pose->inv(), m_scene->Survey().StationBoard(*boardInT0), reply.get(),
+                  board ? OASIS::LOCALIZATION::StationPixels(*board) : std::vector<cv::Point2f>{},
+                  poses, &projection);
+              if (reply && reply->boxcar_valid && measuredMount &&
+                  reply->boxcar_observation.stamp == image->header.stamp &&
+                  reply->track.header.stamp == image->header.stamp &&
+                  (reply->track.cameras & reply->track.STATION) &&
+                  OASIS::LOCALIZATION::ReadPose(reply->boxcar.pose) &&
+                  OASIS::TRAIN::ValidCovariance(
+                      cv::Matx<double, 6, 6>(reply->boxcar.covariance.data())))
+                location = Localization::Measured;
+            }
+            else
+              location = Localization::Conflict;
           }
+          {
+            std::lock_guard lock(m_mutex);
+            bool verified = false;
+            for (const auto& sample : m_support)
+            {
+              if (sample.ns != ns)
+                continue;
+              if (sample.state == Localization::Conflict)
+                location = Localization::Conflict;
+              verified |= sample.state == Localization::Measured;
+            }
+            if (!verified && location == Localization::Measured)
+              location = Localization::Unavailable;
+          }
+          OASIS::TRAIN::DrawStationSight(pixels, sight, ns, location, projection);
         }
         else if (m_scene)
         {
@@ -1381,6 +1435,9 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_wallPrints;
   ViewPublisher m_eye, m_panel, m_ship;
   rclcpp::Publisher<Info>::SharedPtr m_eyeInfo;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr m_stationEvidence;
+  std::deque<OASIS::TRAIN::StationSupport> m_support;
+  OASIS::TRAIN::StationObserver m_observer;
   std::optional<OASIS::TRAIN::Overlay> m_scene;
   std::optional<ConePipeline> m_cones;
   rclcpp::Service<Trigger>::SharedPtr m_turn;

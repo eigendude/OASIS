@@ -620,7 +620,24 @@ the usual corner count, span, phase, rigid fit and majority agreement
 within 2 px. This check uses no predicted pose or future sample, adds
 no corner marks and never updates the camera or tracker. An explicit
 detector result always takes precedence. Without verified support the
-inset shows the unannotated camera image.
+renderer omits world projections. A separate observer can still locate the
+body in the raw image. It checks stripe edges, side and roof support at
+the displayed exposure. This path never updates the tracker or authorizes
+a measurement.
+
+Only the Station RGB view uses these outline states. Solid green
+(`#00E676`) requires a direct sighting, consistent projection, measured
+mount and rail support, and a valid same-exposure Station observation in
+the scene. Solid yellow (`#FFD600`) marks an image sighting lacking a
+confirmed physical position. A current image match to a prior sighting
+can draw dashed yellow with age for at most 135 ms from the direct
+sighting. It cannot extend that deadline. Solid red (`#FF3B30`) marks a
+direct sighting in conflict with the projection or registration. Explicit
+absence, expiration and insufficient image evidence draw nothing.
+
+An overlapping projected mesh preserves the usual outline. Otherwise
+the observer outlines the visible body approximately. It cannot infer
+hidden wheels, couplers or motor identity. Other views retain turquoise.
 
 The nominal Station pose in the static scene describes the original survey.
 The inset defaults to `/oasis/station/sd/train_image`. Select the Station

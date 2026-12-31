@@ -84,12 +84,14 @@ public:
                    const cv::Affine3d& boardInT0,
                    const Query::Response* scene,
                    const std::vector<cv::Point2f>& corners,
-                   std::span<const cv::Affine3d> desks = {});
+                   std::span<const cv::Affine3d> desks = {},
+                   cv::Mat* stationMask = nullptr);
   void DrawTrack(cv::Mat& pixels,
                  const cv::Affine3d& fromT0,
                  const Lens& lens,
                  const Query::Response* scene,
-                 std::span<const cv::Affine3d> desks = {});
+                 std::span<const cv::Affine3d> desks = {},
+                 cv::Mat* stationMask = nullptr);
   // A Hallway producer can hand the destination pass to one ordered
   // consumer. Keep this overlay and borrowed pixel / person storage alive
   // through completion. The result describes that exposure's virtual eye.
@@ -138,7 +140,8 @@ private:
             const Lens& lens,
             const cv::Mat& depthMm = {},
             HudDepth* capture = nullptr,
-            bool orbit = false);
+            bool orbit = false,
+            cv::Mat* stationMask = nullptr);
   // Last optical-from-T0 transform supported by the survey
   std::optional<cv::Affine3d> m_falcon;
   // Source time of the last agreeing pair for that exact transform

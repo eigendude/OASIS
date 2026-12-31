@@ -399,13 +399,14 @@ void Overlay::DrawStation(cv::Mat& image,
                           const cv::Affine3d& boardInT0,
                           const Query::Response* reply,
                           const std::vector<cv::Point2f>& corners,
-                          std::span<const cv::Affine3d> desks)
+                          std::span<const cv::Affine3d> desks,
+                          cv::Mat* stationMask)
 {
   if (image.cols != 640 || image.rows != 480)
     return;
   const Lens lens{m_scene.stationK, cv::Vec<double, 5>(m_scene.stationD.ptr<double>())};
   DrawStationBoard(image, fromT0 * boardInT0, lens, corners);
-  DrawTrack(image, fromT0, lens, reply, desks);
+  DrawTrack(image, fromT0, lens, reply, desks, stationMask);
   CONES::Plan(image, m_scene, m_cones);
 }
 
@@ -413,7 +414,8 @@ void Overlay::DrawTrack(cv::Mat& image,
                         const cv::Affine3d& fromT0,
                         const Lens& lens,
                         const Query::Response* reply,
-                        std::span<const cv::Affine3d> desks)
+                        std::span<const cv::Affine3d> desks,
+                        cv::Mat* stationMask)
 {
   const auto cameras =
       Cameras(reply, reply ? rclcpp::Time(reply->header.stamp).seconds() : 0., desks);
@@ -423,7 +425,7 @@ void Overlay::DrawTrack(cv::Mat& image,
   auto* capture = paint ? &*paint : nullptr;
   m_rails.Draw(image, fromT0, lens, {}, capture);
   if (reply && reply->boxcar_valid)
-    Mesh(image, fromT0 * Transform(reply->boxcar), lens, {}, capture);
+    Mesh(image, fromT0 * Transform(reply->boxcar), lens, {}, capture, false, stationMask);
   if (paint)
     m_raw.Draw(cameras, image, *paint, fromT0, lens);
   CONES::Draw(image, fromT0, lens, m_cones);
@@ -778,7 +780,8 @@ void Overlay::Mesh(cv::Mat& image,
                    const Lens& lens,
                    const cv::Mat& depthMm,
                    HudDepth* capture,
-                   bool orbit)
+                   bool orbit,
+                   cv::Mat* stationMask)
 {
   const auto origin = optical.translation();
   if (origin[2] < .15)
@@ -897,6 +900,14 @@ void Overlay::Mesh(cv::Mat& image,
       modelMm.copyTo(capture->mm(bounds), coverage > 0);
       capture->surface(bounds).setTo(HudDepth::Boxcar, coverage > 0);
     }
+  }
+  // The annotated Station view preserves the camera pixels and colours
+  // this exact projected silhouette only after comparing the image evidence.
+  if (m_view == View::Station && stationMask)
+  {
+    *stationMask = cv::Mat::zeros(image.size(), CV_8U);
+    cv::compare(coverage, 0, (*stationMask)(bounds), cv::CMP_GT);
+    return;
   }
   cv::addWeighted(layer, .92, roi, .08, 0, roi);
   if (!rim.empty())
