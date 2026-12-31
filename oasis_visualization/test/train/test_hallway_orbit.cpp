@@ -142,6 +142,62 @@ TEST_F(WallPrintTest, UsesLocalWallWithoutChangingSourcePixelsOrSurvey)
   EXPECT_EQ(other.points, tag.points);
 }
 
+// Cinder OpenCL image_depth_rect, 1798683054820828953 ns. The raw patch
+// crosses the oblique wall and its dropout at the Station end.
+TEST_F(WallPrintTest, GrazingViewUsesConsistentBackingAndPreservesForeground)
+{
+  const cv::Affine3d live(cv::Matx44d(-.79275553638, .09980307429, -.60131356703, 4.18108077544,
+                                      .60953834432, .13189084433, -.78170826526, 1.87021741129,
+                                      .00129086599, -.98622723119, -.1653909977, .5194725018, 0, 0,
+                                      0, 1));
+  const auto path = std::filesystem::path(__FILE__).parent_path() / "hallway_w0_gpu.png";
+  const auto raw = cv::imread(path.string(), cv::IMREAD_UNCHANGED);
+  ASSERT_EQ(raw.type(), CV_16U);
+  ASSERT_EQ(raw.size(), cv::Size(170, 140));
+  depth.setTo(0);
+  raw.copyTo(depth(cv::Rect(1360, 335, 170, 140)));
+  const auto old = tag;
+  const auto before = depth.clone();
+  ASSERT_TRUE(AttachWallPrint(tag, depth, live.inv(), lens, &paint));
+  EXPECT_EQ(cv::norm(before, depth, cv::NORM_INF), 0.);
+  EXPECT_GT(tag.wallPixels, 4000);
+  EXPECT_EQ(cv::countNonZero((paint.mm != 0) & (depth == 0)), 0);
+
+  // Count surviving pattern pixels at the original six-and-a-half second
+  // view using the same resolved corners with and without wall support.
+  HallwayOrbit path3d(live.inv(), desks, lens);
+  auto visible = [&](const HudDepth& backing)
+  {
+    cv::Mat image(source.size(), CV_8UC3, cv::Scalar(90, 80, 70));
+    path3d.Render(image, depth, backing, live.inv(), 6.494203515, wall, {}, {}, std::span(&tag, 1));
+    cv::Mat white;
+    cv::inRange(image, cv::Scalar::all(255), cv::Scalar::all(255), white);
+    return cv::countNonZero(white);
+  };
+  const int clipped = visible(HudDepth(source.size()));
+  const int supported = visible(paint);
+  EXPECT_GT(supported, clipped * 1.5);
+
+  // A projected object, near return and a 40 mm step toward the camera
+  // must retain ownership even inside an otherwise supported footprint.
+  const auto mm = paint.mm.at<uint16_t>(408, 1446);
+  const auto uv = cv::Point(1446, 408);
+  EXPECT_GT(mm, 0);
+  HudDepth layers(source.size());
+  layers.mm.at<uint16_t>(uv) = 1300;
+  layers.surface.at<uchar>(uv) = HudDepth::Boxcar;
+  depth(cv::Rect(1440, 413, 5, 5)).setTo(1250);
+  const cv::Rect step(1446, 415, 5, 5);
+  depth(step).setTo(mm - 80); // ray Y is about -0.51 m per optical metre
+  auto other = old;
+  ASSERT_TRUE(AttachWallPrint(other, depth, live.inv(), lens, &layers));
+  EXPECT_EQ(other.points, tag.points);
+  EXPECT_EQ(layers.mm.at<uint16_t>(uv), 1300);
+  EXPECT_EQ(layers.surface.at<uchar>(uv), HudDepth::Boxcar);
+  EXPECT_EQ(cv::countNonZero(layers.mm(cv::Rect(1440, 413, 5, 5))), 0);
+  EXPECT_EQ(cv::countNonZero(layers.mm(step)), 0);
+}
+
 TEST_F(WallPrintTest, RejectsUnsupportedOrMovedSurfaces)
 {
   auto unchanged = [&](TagCorners trial, const cv::Mat& z)

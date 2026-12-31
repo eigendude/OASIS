@@ -32,6 +32,99 @@ struct Print
   cv::Rect bounds; // Clipped pattern and stroke, excluding the label
 };
 
+
+// At oblique incidence a continuous strip of measured wall can fold
+// across its own print in the destination Z buffer. Resolve only that
+// strip on the print's display plane. No change to metric depth, color,
+// source rays or destination clipping.
+struct WallStrip
+{
+  cv::Point2d center;
+  cv::Matx33d rays;
+  double eyeY;
+  double planeY;
+
+  double RayY(int x, int y) const { return rays(1, 0) * x + rays(1, 1) * y + rays(1, 2); }
+
+  int Draw(const cv::Mat& depth, const cv::Mat& collar, cv::Rect tile, HudDepth& paint) const
+  {
+    if (paint.mm.size() != depth.size() || paint.surface.size() != depth.size())
+      return 0;
+    // Fit the horizontal drift of T0 Y in metres per source pixel.
+    // The print cannot vote. Both halves must explain the same slope.
+    struct Fit
+    {
+      double xx{}, xy{}, yy{};
+      int valid{}, used{};
+    };
+    Fit halves[2]{};
+    for (int y = tile.y; y < tile.br().y; ++y)
+      for (int x = tile.x; x < tile.br().x; ++x)
+      {
+        if (!collar.at<uchar>(y - tile.y, x - tile.x))
+          continue;
+        const int mm = depth.at<uint16_t>(y, x);
+        if (mm < 600 || mm > 4500)
+          continue;
+        auto& f = halves[y >= center.y];
+        ++f.valid;
+        const double u = x - center.x, delta = eyeY + .001 * mm * RayY(x, y) - planeY;
+        if (std::abs(delta) > .055) // same maximum step as the attachment
+          continue;
+        ++f.used;
+        f.xx += u * u;
+        f.xy += u * delta;
+        f.yy += delta * delta;
+      }
+    for (const auto& f : halves)
+    {
+      // Require 90% coverage of valid readings and <= 10 mm RMS.
+      if (f.xx <= 0 || 10 * f.used < 9 * f.valid ||
+          f.yy - f.xy * f.xy / f.xx > .010 * .010 * f.used)
+        return 0;
+    }
+    const auto& a = halves[0];
+    const auto& b = halves[1];
+    const double slope = (a.xy + b.xy) / (a.xx + b.xx);
+    // Only resolve a drift larger than the normal occlusion cap. Reject
+    // disagreement of more than 10 mm at the horizontal edge of the fit.
+    const double half = tile.width * .5;
+    if (std::abs(slope) * half < .025 || std::abs(a.xy / a.xx - b.xy / b.xx) * half > .010)
+      return 0;
+
+    // At grazing incidence samples farther along W0 project across
+    // the paper. Limit the strip to twice the measured half-width and
+    // fade out over the final third of the original half-width.
+    const auto bounds = (tile + cv::Size(tile.width, 0) - cv::Point(tile.width / 2, 0)) &
+                        cv::Rect({}, depth.size());
+    int count = 0;
+    for (int y = bounds.y; y < bounds.br().y; ++y)
+      for (int x = bounds.x; x < bounds.br().x; ++x)
+      {
+        const auto mm = depth.at<uint16_t>(y, x);
+        auto& display = paint.mm.at<uint16_t>(y, x);
+        if (display || mm < 600 || mm > 4500)
+          continue;
+        const double u = x - center.x, ray = RayY(x, y);
+        const double delta = eyeY + .001 * mm * ray - planeY;
+        // Only wall inliers. Never fill holes, move a foreground return
+        // outside this 18 mm band, or extrapolate past a 75 mm shift.
+        if (ray >= 0 || std::abs(delta - slope * u) > .018 || std::abs(delta) > .075)
+          continue;
+        const double wx = (2 * half - std::abs(u)) / (half / 3);
+        const double wy = (tile.height * .5 - std::abs(y - center.y)) / (tile.height / 6.);
+        const double weight = std::clamp(std::min(wx, wy), 0., 1.);
+        const int z = cvRound(mm - weight * 1000 * delta / ray);
+        if (z >= 600 && z <= 4500 && z != mm)
+        {
+          display = z;
+          paint.surface.at<uchar>(y, x) = HudDepth::Print;
+          ++count;
+        }
+      }
+    return count;
+  }
+};
 } // namespace
 
 cv::Rect HallwayLabelBounds(
@@ -64,7 +157,8 @@ cv::Rect HallwayLabelBounds(
 bool AttachWallPrint(TagCorners& tag,
                      const cv::Mat& depthMm,
                      const cv::Affine3d& fromT0,
-                     const Lens& lens)
+                     const Lens& lens,
+                     HudDepth* backing)
 {
   // A relocated or tilted mount must not snap back to its old wall.
   // The micrometre slack covers roundoff in the map pose conversion.
@@ -165,6 +259,9 @@ bool AttachWallPrint(TagCorners& tag,
   }
   tag.points = points;
   tag.attached = true;
+  if (backing)
+    tag.wallPixels =
+        WallStrip{center, rays, eye[1], y}.Draw(depthMm, outer - inner, tile, *backing);
   return true;
 }
 

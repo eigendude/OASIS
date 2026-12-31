@@ -467,6 +467,15 @@ The virtual foreground allowance can only shrink, to at most 25 mm
 normal to the supported plane. It still uses the tighter optical limit
 at grazing angles.
 
+At oblique incidence a slope in the registered wall can place the
+neighboring wall in front of its own print. For a resolved lateral drift
+exceeding 25 mm over half the measured tile, check the upper and lower
+collar fits separately. Only coherent returns within 18 mm of that trend
+share the local plane in the temporary display layer. The correction
+tapers at the boundary. Holes, existing geometry and distinct foreground
+depths keep their original treatment. This is a local display model.
+It supplies no calibration or range correction.
+
 Without a valid pose, matching metric depth or adequate support the
 renderer keeps the calibrated corners, including prints outside the
 Kinect image. Depth recovered from the preview cannot move a print.
@@ -540,5 +549,7 @@ Each entry in `prints` gives the family, ID, state and four resolved
 local W0 depth. State `optical` retains calibrated geometry when a mount
 or patch lacks support. States `no_metric` and `no_pose` also retain
 calibrated geometry. State `tv` follows the separate TV drawing path.
-An `invalid` print has no drawable corners. These are display coordinates
+An `invalid` print has no drawable corners. The `wall_pixels` count is the
+number of source depths adjusted in the temporary backing layer. It can
+be zero for an attached print on a flat wall. These are display coordinates
 only. Keep physical landmarks and their uncertainty on the map topics.

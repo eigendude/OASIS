@@ -21,6 +21,7 @@ struct TagCorners
   PrintInfo info;
   // Mapped physical corners in T0 metres, independent of optical residuals
   std::array<cv::Vec3d, 4> physical{};
+  int wallPixels{}; // Measured W0 samples sharing the display plane, zero without support
   bool attached{}; // This draw uses locally supported wall depth
   cv::Vec3d& operator[](size_t i) { return points[i]; }
   const cv::Vec3d& operator[](size_t i) const { return points[i]; }
@@ -36,11 +37,13 @@ cv::Rect HallwayLabelBounds(cv::Size frame,
 
 // Lift the mapped optical rays onto the local W0 surface for one orbit
 // frame. Only use registered rectified RGB Z in mm from this exposure.
+// Optional backing takes only supported source samples in the display layer.
 // On insufficient support the optical corners are left untouched.
 bool AttachWallPrint(TagCorners& tag,
                      const cv::Mat& depthMm,
                      const cv::Affine3d& fromT0,
-                     const Lens& lens);
+                     const Lens& lens,
+                     HudDepth* backing = nullptr);
 
 // Draw the frame's resolved prints in the virtual camera. The upper
 // 32 bits of each destination sample contain inverse optical metres.

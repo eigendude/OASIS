@@ -46,6 +46,7 @@ inline std_msgs::msg::String WallPrintTrace(int64_t exposure,
     prints.push_back({{"family", tag.info.family},
                       {"id", tag.info.id},
                       {"state", state},
+                      {"wall_pixels", tag.wallPixels},
                       {"corners_t0_m", std::move(corners)}});
   }
   std_msgs::msg::String result;

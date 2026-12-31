@@ -726,7 +726,7 @@ void Overlay::Draw(cv::Mat& image,
   const bool metric = sourceDepth.type() == CV_16U && sourceDepth.size() == image.size();
   if (orbit && reply && reply->hallway_valid && metric)
     for (auto& print : prints)
-      AttachWallPrint(print, sourceDepth, camera, Lens{k});
+      AttachWallPrint(print, sourceDepth, camera, Lens{k}, capture);
 
   if (orbit)
     cameras.kinect.emplace(camera, *m_rgbGuide, downward);
