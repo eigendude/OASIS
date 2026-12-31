@@ -10,8 +10,11 @@ submissions. Use the already computed native panel observation and the
 same exposure's packed I420 image. Only the separate, reviewed lock
 monitor may supply a positive lock revision for that exposure. No current
 lock means no travel evidence. The caller must handle invalidation at the
-source. A future integration must pass the 96 × 96 Y crop to a bounded
-nonblocking queue and run Tracker on a separate worker. Never let a slow
+source. The single-producer Channel copies only the 96 × 96 Y crop.
+Call offer once per exposure after submission. Poll from a separate worker.
+A full slot drops the incoming sample and cuts the next pair. Empty polls
+clear the output. Consumers must independently check age and lock validity
+at use, including after a stall. Never let a slow
 consumer retain the DMA mapping, camera request or ring slot. Do not
 start another reader or run the detector a second time.
 

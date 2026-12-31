@@ -61,6 +61,7 @@ int main()
   require(q[0] > 0 && q[1] == q[2] && std::abs(q[0] * q[3] - q[1] * q[2]) < 1e-18);
   std::cout << "3 px " << m->displacement_m << " m " << m->velocity_mps << " m/s\n";
   require(!t.update(b));
+  require(!t.update(view(2, 4, 4)));
   require(!t.update({}));
   require(!t.update(a));
   auto sub = t.update(view(1, 2, 3));
@@ -112,4 +113,29 @@ int main()
   require(!t.update(view(4, 0, 0)));
   auto still = t.update(view(5, 0, 0));
   require(still && std::abs(still->displacement_m) < 1e-6);
+
+  Channel channel;
+  std::optional<Motion> result;
+  Image buffer{};
+  auto submit = [&](int i, int64_t lock)
+  {
+    const auto s = *view(i, 0, 0);
+    buffer.e = s.e;
+    for (int y = 0; y < s.rows; ++y)
+      std::memcpy(buffer.pixels.data() + (s.y + y) * width + s.x, s.luma.data() + y * s.cols,
+                  s.cols);
+    const bool ok = channel.offer(buffer, s.panel, lock);
+    buffer.pixels.fill(0);
+    return ok;
+  };
+  require(!channel.poll(result) && !result);
+  require(submit(0, 1));
+  require(!submit(0, 0)); // withdrawal during a consumer stall
+  require(channel.poll(result) && !result);
+  require(submit(1, 1) && channel.poll(result) && !result);
+  require(submit(2, 1) && channel.poll(result) && result && result->from.sequence == 2);
+  require(!channel.poll(result) && !result);
+  require(submit(3, 0) && channel.poll(result) && !result);
+  require(submit(4, 1) && channel.poll(result) && !result);
+  require(submit(5, 1) && channel.poll(result) && result);
 }

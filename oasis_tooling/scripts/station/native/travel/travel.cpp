@@ -58,7 +58,7 @@ double edge(double u, double side)
 }
 } // namespace
 
-std::optional<Sample> crop(const Image& image, const Observation& panel, int64_t lock)
+std::optional<Sample> crop(const Image& image, const Observation& panel, int64_t lock) noexcept
 {
   if (!supported(image.e, panel, lock))
     return {};
@@ -75,6 +75,11 @@ std::optional<Motion> Tracker::update(const std::optional<Sample>& sample)
   auto prior = std::exchange(previous, std::nullopt);
   if (!sample || !supported(sample->e, sample->panel, sample->lock) ||
       sample->x != int(sample->panel.u) - 74 || sample->y != 246 + panel_shift_px)
+    return {};
+  // A duplicate or clock regression cannot become a replacement anchor.
+  if (prior && prior->e.generation == sample->e.generation &&
+      (sample->e.sequence <= prior->e.sequence || sample->e.ordinal <= prior->e.ordinal ||
+       sample->e.sensor_ns <= prior->e.sensor_ns || sample->e.header_ns <= prior->e.header_ns))
     return {};
   previous = sample;
   if (!prior || !adjacent(*prior, *sample))
@@ -138,5 +143,32 @@ std::optional<Motion> Tracker::update(const std::optional<Sample>& sample)
   const double q = std::pow(step * std::max(1., 1.4826 * scatter), 2);
   m.scale_matrix = {q, q / m.dt_s, q / m.dt_s, q / (m.dt_s * m.dt_s)};
   return m;
+}
+
+bool Channel::offer(const Image& image, const Observation& panel, int64_t lock) noexcept
+{
+  if (ready.load(std::memory_order_acquire))
+  {
+    missed = true;
+    return false;
+  }
+  slot = crop(image, panel, lock);
+  cut = std::exchange(missed, false);
+  ready.store(true, std::memory_order_release);
+  return true;
+}
+
+bool Channel::poll(std::optional<Motion>& motion)
+{
+  motion.reset();
+  if (!ready.load(std::memory_order_acquire))
+    return false;
+  const auto sample = slot;
+  const bool reset = cut;
+  ready.store(false, std::memory_order_release);
+  if (reset)
+    tracker = {};
+  motion = tracker.update(sample);
+  return true;
 }
 } // namespace station::travel
