@@ -70,12 +70,17 @@ def test_grid_has_no_motion_or_fallback_authority() -> None:
     assert camera.observe(im).rear is None
 
 
-def test_band_relocation_preserves_raw_rays_and_rejects_clipping() -> None:
+@pytest.mark.parametrize("initial", [None, -11, -19])
+def test_band_relocation_preserves_raw_rays_and_rejects_clipping(
+    initial: int | None,
+) -> None:
     from oasis_control.measurement.panel import Panel
     from oasis_control.train import contact
 
-    base: Panel = Panel(contact.SPEC)
-    shift: int = -19
+    base: Panel = Panel(
+        contact.SPEC if initial is None else dict(contact.SPEC, panel_shift_px=initial)
+    )
+    shift: int = -19 if base.shift != -19 else 0
     spec: Row = dict(contact.SPEC, panel_shift_px=shift)
     moved: Panel = Panel(spec)
     assert moved.shift == shift
@@ -85,8 +90,11 @@ def test_band_relocation_preserves_raw_rays_and_rejects_clipping() -> None:
     # Translate a synthetic camera principal point and the search strip
     # together. The two rays must meet the same body in T0.
     k: np.ndarray = np.array(spec["K"])
-    k[1, 2] += shift
+    # Both the fixed gradient row and the measured band move by the
+    # change from the original strip, which can already be displaced.
+    delta: int = shift - base.shift
+    k[1, 2] += delta
     moved = Panel(dict(spec, K=k))
-    assert moved.intersection(510.0, 298.0 + shift) == pytest.approx(
+    assert moved.intersection(510.0, 298.0 + delta) == pytest.approx(
         base.intersection(510.0, 298.0)
     )
