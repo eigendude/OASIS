@@ -38,6 +38,7 @@ struct StationSight
   int columns{};
   double stripeY{};
   double association{};
+  bool endOnly{};
 };
 
 // Measure the long dark course, its two shoulders, the lower course and
@@ -185,6 +186,86 @@ inline StationSight StationPanel(const cv::Mat& signal, int64_t ns)
   return result;
 }
 
+// A handrail crosses each border before or after the striped panel. At the
+// two ends of the SD view its foreshortening and lean are different. Use
+// independent silhouettes at quarter resolution, with the dark space above
+// and below the rail in each template. This is image evidence only.
+inline cv::Mat EndShape(bool right)
+{
+  cv::Mat model = cv::Mat::zeros(24, right ? 14 : 20, CV_8U);
+  const std::vector<cv::Point> leftView{{11, 3}, {15, 3}, {15, 5}, {5, 20}, {0, 20}, {4, 12}};
+  const std::vector<cv::Point> rightView{{5, 4}, {8, 4}, {11, 20}, {6, 20}, {4, 6}};
+  cv::fillConvexPoly(model, right ? rightView : leftView, 255);
+  cv::blur(model, model, {3, 3});
+  return model;
+}
+
+inline StationSight StationEnd(const cv::Mat& signal, int64_t ns, const StationSight& previous)
+{
+  static const cv::Mat leftModel = EndShape(false), rightModel = EndShape(true);
+  StationSight best;
+  best.exposureNs = ns;
+  for (bool right : {false, true})
+  {
+    const cv::Rect roi(right ? 480 : 0, 288, 160, 128);
+    cv::Mat small;
+    cv::resize(signal(roi), small, {40, 32}, 0, 0, cv::INTER_AREA);
+    const cv::Mat& model = right ? rightModel : leftModel;
+    double peak = 0;
+    cv::Rect region;
+    cv::Mat shape;
+    bool clipped = false;
+    for (int d = 0; d <= (right ? 6 : 12); d += right ? 3 : 4)
+    {
+      auto part = model.colRange(right ? 0 : d, right ? model.cols - d : model.cols);
+      // A cropped rail must actually meet the image boundary.
+      const int w = d ? part.cols + 1 : small.cols;
+      const int x = right ? small.cols - w : 0;
+      cv::Mat response;
+      cv::matchTemplate(small.colRange(x, x + w), part, response, cv::TM_CCOEFF_NORMED);
+      cv::Point pos;
+      double score;
+      cv::minMaxLoc(response, nullptr, &score, nullptr, &pos);
+      if (!(score >= .70 && score > peak))
+        continue;
+      pos.x += x;
+      const cv::Rect area(pos, part.size());
+      const cv::Mat patch = small(area);
+      double foreground = cv::mean(patch, part > 175)[0],
+             background = cv::mean(patch, part < 25)[0];
+      if (foreground - background < 35)
+        continue;
+      shape = (part > 90) & (patch > (foreground + background) / 2);
+      region = area;
+      peak = score;
+      clipped = !right && d == 12;
+    }
+    if (shape.empty() || cv::countNonZero(shape) < 16)
+      continue;
+    if (best.kind != Sight::Unknown)
+    {
+      StationSight ambiguous;
+      ambiguous.exposureNs = ns;
+      ambiguous.kind = Sight::Ambiguous;
+      return ambiguous;
+    }
+    // An isolated tip can persist after departure in compressed images.
+    // Show it only on the next exposure after a direct left-hand rail.
+    if (clipped && !(previous.endOnly && previous.panel.x < 80 && previous.observedNs < ns &&
+                     ns - previous.observedNs <= 135000000))
+      continue;
+    best.kind = clipped ? Sight::Associated : Sight::Direct;
+    best.endOnly = true;
+    best.observedNs = clipped ? previous.observedNs : ns;
+    best.association = peak;
+    best.silhouette = cv::Mat::zeros(signal.size(), CV_8U);
+    const cv::Rect rect(roi.tl() + region.tl() * 4, region.size() * 4);
+    cv::resize(shape, best.silhouette(rect), rect.size(), 0, 0, cv::INTER_NEAREST);
+    best.panel = cv::boundingRect(best.silhouette);
+  }
+  return best;
+}
+
 class StationObserver
 {
 public:
@@ -203,6 +284,19 @@ public:
     cv::extractChannel(bgr, signal, 2);
     cv::blur(signal, signal, {5, 3});
     auto sight = StationPanel(signal, ns);
+    if (sight.kind == Sight::Unknown || (sight.kind == Sight::Ambiguous && sight.columns < 6))
+    {
+      auto end = StationEnd(signal, ns, m_reference);
+      if (end.kind != Sight::Unknown)
+      {
+        if (end.kind != Sight::Direct)
+        {
+          Clear();
+          return end;
+        }
+        sight = end;
+      }
+    }
     if (sight.kind == Sight::Direct)
     {
       m_reference = sight;

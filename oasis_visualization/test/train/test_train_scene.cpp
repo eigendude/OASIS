@@ -1700,3 +1700,49 @@ TEST(StationInset, RegistrationOutcomesRemainDistinct)
   EXPECT_EQ(sample("rejected", "insufficient")->state, Localization::Conflict);
   EXPECT_EQ(sample("partial", "displaced")->state, Localization::Conflict);
 }
+
+TEST(StationInset, EndRailingRequiresFreshSupportAndCannotSupplyAWorldFix)
+{
+  const int64_t ns = 1000000000;
+  cv::Mat clear(480, 640, CV_8UC3, cv::Scalar::all(15));
+  auto left = clear.clone();
+  auto right = clear.clone();
+  const cv::Scalar yellow(18, 110, 172);
+  cv::fillConvexPoly(
+      left, std::vector<cv::Point>{{45, 312}, {61, 312}, {61, 321}, {21, 381}, {1, 381}, {17, 349}},
+      yellow);
+  cv::fillConvexPoly(
+      right, std::vector<cv::Point>{{610, 316}, {622, 316}, {634, 381}, {614, 381}, {606, 324}},
+      yellow);
+  for (const auto& frame : {left, right})
+  {
+    StationObserver observer;
+    auto s = observer.Observe(frame, ns);
+    ASSERT_EQ(s.kind, Sight::Direct);
+    EXPECT_TRUE(s.endOnly);
+    EXPECT_EQ(s.columns, 0);
+    EXPECT_EQ(Interpret(s, ns, Localization::Measured), Outline::Image);
+    EXPECT_EQ(Interpret(s, ns, Localization::Conflict), Outline::Conflict);
+    EXPECT_EQ(Interpret(s, ns, Localization::Absent), Outline::None);
+    EXPECT_EQ(Interpret(s, ns + 1, Localization::Measured), Outline::None);
+    auto actual = frame.clone(), expected = frame.clone();
+    DrawStationSight(actual, s, ns, Localization::Measured,
+                     cv::Mat(frame.size(), CV_8U, cv::Scalar(255)));
+    PaintImageSight(expected, s, ns, Localization::Unavailable);
+    EXPECT_EQ(cv::norm(expected, actual, cv::NORM_INF), 0.);
+  }
+  StationObserver observer;
+  cv::Mat both;
+  cv::max(left, right, both);
+  EXPECT_EQ(observer.Observe(both, ns).kind, Sight::Ambiguous);
+  auto tip = clear.clone();
+  left(cv::Rect(48, 0, 32, 480)).copyTo(tip(cv::Rect(0, 0, 32, 480)));
+  EXPECT_EQ(observer.Observe(tip, ns + 1).kind, Sight::Unknown);
+  ASSERT_EQ(observer.Observe(left, ns + 2).kind, Sight::Direct);
+  const auto last = observer.Observe(tip, ns + 66000000);
+  EXPECT_EQ(last.kind, Sight::Associated);
+  EXPECT_EQ(last.observedNs, ns + 2);
+  EXPECT_EQ(observer.Observe(tip, ns + 100000000).kind, Sight::Unknown);
+  EXPECT_EQ(observer.Observe(right, ns + 110000000).kind, Sight::Direct);
+  EXPECT_EQ(observer.Observe(tip, ns + 120000000).kind, Sight::Unknown);
+}

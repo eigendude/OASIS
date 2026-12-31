@@ -84,7 +84,7 @@ inline Outline Interpret(const StationSight& s, int64_t exposure, Localization l
   switch (location)
   {
     case Localization::Measured:
-      return Outline::Localized;
+      return s.endOnly ? Outline::Image : Outline::Localized;
     case Localization::Conflict:
       return Outline::Conflict;
     default:
@@ -146,6 +146,11 @@ inline void DrawStationSight(cv::Mat& image,
 {
   if (Interpret(sight, exposure, location) == Outline::None)
     return;
+  if (sight.endOnly)
+  {
+    PaintImageSight(image, sight, exposure, location);
+    return;
+  }
   if (!projection.empty() && projection.size() == image.size())
   {
     const auto overlap = (cv::boundingRect(projection) & sight.panel).area();
