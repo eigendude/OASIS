@@ -233,3 +233,56 @@ accepted result just by loading it.
 
 See [replay and evidence](station-revalidation-evidence.md) and
 [owner integration](station-revalidation-integration.md).
+
+## Reusing boxcar evidence across motor swaps
+
+[Motor evidence review](../oasis_perception_py/oasis_perception/qualification/motor.py)
+is an offline extension to decision. It cannot grant a release, permit
+motion, commission a replacement motor or populate an operating registration.
+It consumes trusted owner exports. Digests bind content, they do not verify
+physical truth or identify hardware on their own.
+
+For the nine-unit study Garrett changes the complete motor and retains
+the yellow car. No motor parts are carried over. Keep the physical IDs
+on the unit and the recorded assembly, including the actual coupler state.
+The original comparison had its swinging rear coupler. Removal changes
+the overhang and visibility hypotheses. Do not change earlier labels.
+Motor 06 has a separate incident history. A part number is insufficient.
+
+* The lens identity covers sensor mode, K, distortion and crop. The camera
+  component covers the wall reference and mount pose. Preserve new epochs,
+  writer and clock checks from the underlying registration.
+* The railway component includes the survey, grade, gauge, shape and current
+  placement. A changed load may expose an unverified deformation. Keep the
+  independent checks on both heads and the full sensing aperture.
+* The boxcar identity covers the reference geometry, assumed axle relations
+  and optical feature. The mount component identifies the installed unit,
+  wheel set, mounting, heading, coupler and load. A setup event has a
+  distinct installation ID even on reinstallation of the same motor.
+* Electrical identity adds pickups, polarity, wiring, meters, driver and
+  conditioning. Retain temperature, wear, usage and prior incidents in
+  condition. Every setup starts without verified electrical or dynamic
+  eligibility, even after a successful geometry comparison.
+
+Start with a reviewed physical certificate. The policy is independently
+bound to its digest and boxcar, with approved metric intervals and source
+IDs. Compare the new unit to these intervals in SI, including systematic
+and setup uncertainty. Use the independently identified inventory record
+and a disjoint setup observation of wheel centres, both contact heights,
+body fiducials and extents. Avoid inferring the axle offset from the same
+body ray it will calibrate. A calibrated setup view can supply several
+dimensions at once. Check hidden coordinates with an independent datum.
+Represent extent as positive distance to the relevant end. The mount ID
+retains the actual wheel set and side placement, irrespective of equivalence.
+
+A missing or insufficiently resolved dimension yields an observation list.
+A conflict, expired installation, hidden systematic or failed underlying
+review holds transfer. Geometry within the original envelope can go to
+review. Preserve the whole witness, dependency graph, expiry and decision
+together, with evidence withdrawn on loss of any anchor. Revalidate on a
+new setup, camera generation or restart. Never import the original dynamics,
+cooling credit, clock deadlines or authority into a new run.
+
+This extension preserves the original eight stripe roles. A different
+experimental direct-contact design has no stripe certificate through this
+interface. Its own evidence and assessment stay in Train until reviewed.
