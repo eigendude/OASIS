@@ -2,7 +2,7 @@
 
 See [native Desk optical measurements](desk-optical.md) for the MacBook
 pre-encode producer, registration and fallback contract. The Desk launch
-uses the installed train survey. Satellite remains video-only.
+uses the installed train survey. Satellite supplies a delayed [visual boxcar input](camera-distribution.md#satellite-visual-input) on Precision.
 
 On macOS 14 or newer, the MacBook drivers launch starts
 `avfoundation_camera --container` as `/oasis/perception_container_macbook`.

@@ -113,6 +113,14 @@ target_link_libraries(metric_publisher_component PRIVATE metric_depth
 rclcpp_components_register_nodes(metric_publisher_component "oasis_visualization::MetricPublisher")
 install(TARGETS metric_publisher_component LIBRARY DESTINATION lib)
 
+add_library(satellite_measurement STATIC src/train/satellite.cpp)
+set_target_properties(satellite_measurement PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(satellite_measurement PUBLIC hallway_measurement)
+add_executable(satellite_optical src/nodes/satellite_optical.cpp)
+target_link_libraries(satellite_optical PRIVATE satellite_measurement
+  ${sensor_msgs_TARGETS} ${std_msgs_TARGETS})
+install(TARGETS satellite_optical DESTINATION lib/${PROJECT_NAME})
+
 add_library(train_tracker_component SHARED src/nodes/train_tracker.cpp
   src/nodes/optical_input.cpp src/nodes/native_feed.cpp src/train/decoder.cpp)
 # A tracker-only retrofit can use the producer wire directly on hosts
@@ -123,7 +131,7 @@ if(OASIS_BOUNDED_SHADOW)
   target_compile_definitions(train_tracker_component PRIVATE OASIS_BOUNDED_SHADOW=1)
 endif()
 target_link_libraries(train_tracker_component PRIVATE
-  train_scene metric_depth rclcpp_components::component ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS}
+  satellite_measurement metric_depth rclcpp_components::component ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS}
   ${ffmpeg_image_transport_msgs_TARGETS} ${std_msgs_TARGETS} Threads::Threads PkgConfig::VIDEO)
 rclcpp_components_register_node(train_tracker_component
   PLUGIN "oasis_visualization::TrainTracker" EXECUTABLE train_optical)
@@ -442,6 +450,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_metric_depth test/depth/test_metric.cpp)
   target_link_libraries(test_metric_depth metric_depth)
+
+  ament_add_gtest(test_satellite test/train/test_satellite.cpp)
+  target_link_libraries(test_satellite satellite_measurement)
 
   ament_add_gtest(test_train_tracker test/nodes/test_train_tracker.cpp
     ENV "ROS_AUTOMATIC_DISCOVERY_RANGE=OFF" "ROS_STATIC_PEERS=" "ROS_DOMAIN_ID=108")

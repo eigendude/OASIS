@@ -296,6 +296,15 @@ def test_precision_packet_relays(mode: str) -> None:
         if call.kwargs["executable"] == "train_observer"
     ]
     assert len(observers) == (0 if mode == "1" else 1)
+    satellite: list[Any] = [
+        call
+        for call in actions.call_args_list
+        if call.kwargs["executable"] == "satellite_optical"
+    ]
+    assert len(satellite) == int(mode == "1")
+    if satellite:
+        assert satellite[0].kwargs["package"] == "oasis_visualization"
+        assert satellite[0].kwargs["namespace"] == "/oasis/vision"
     relays: dict[str, dict[str, str]] = {
         call.kwargs["name"]: dict(call.kwargs["remappings"])
         for call in actions.call_args_list

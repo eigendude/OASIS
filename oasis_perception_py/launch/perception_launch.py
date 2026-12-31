@@ -443,6 +443,17 @@ def launch_vision(context: LaunchContext) -> list[LaunchDescription]:
     add_mac_camera(ld, nodes, "satellite", "satellite/image_raw/h265", 1280, 720)
     add_registration_detector(ld, nodes, "satellite")
     add_gpu_pose(nodes, "satellite", "hd", "heavy", hevc_options, scene=True)
+    if optical:
+        ld.add_action(
+            Node(
+                namespace="/oasis/vision",
+                package="oasis_visualization",
+                executable="satellite_optical",
+                output="screen",
+                respawn=True,
+                respawn_delay=2.0,
+            )
+        )
     if relay:
         if stream != "h264":
             raise ValueError("Falcon optical tracking requires the original H.264 feed")

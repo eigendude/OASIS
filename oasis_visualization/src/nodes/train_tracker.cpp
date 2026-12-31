@@ -13,6 +13,7 @@
 #include "optical_input.hpp"
 #include "train/live_motion.hpp"
 #include "train/optical_trace.hpp"
+#include "train/satellite.hpp"
 #include "train/smoother.hpp"
 
 #include <algorithm>
@@ -232,6 +233,36 @@ public:
       }
     m_station = inputCamera("/oasis/station/mount_pose", 0);
     m_desk = inputCamera("/oasis/desk/pose", 4);
+    m_satelliteStatus =
+        create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/satellite", qos);
+    m_satelliteInput = create_subscription<std_msgs::msg::String>(
+        "/vision/optical/satellite", qos,
+        [this](const std_msgs::msg::String& message)
+        {
+          const auto receipt = now().nanoseconds();
+          CheckClock(receipt);
+          const auto sample = ReadSatellite(message.data, m_geometry, receipt);
+          if (!sample || !m_satellite.Add(*sample))
+            return;
+          if (m_satelliteStatus->get_subscription_count())
+          {
+            const auto& event = sample->event;
+            auto view = m_filter.At(event.ns);
+            std::optional<double> shift;
+            if (view)
+              shift = m_satellite.Apply(m_filter, m_scene.Length(), event.ns, *view);
+            std::ostringstream row;
+            row << std::setprecision(17) << event.ns << ' ' << receipt << ' ' << event.count << ' '
+                << (shift  ? "used"
+                    : view ? "held"
+                           : "no-track")
+                << ' ' << shift.value_or(0.);
+            TraceState(row, view);
+            std_msgs::msg::String status;
+            status.data = row.str();
+            m_satelliteStatus->publish(status);
+          }
+        });
     m_service = SceneService("/oasis/scene_at", false);
     if (m_lag)
       m_historical = SceneService("/oasis/scene_at_lagged", true);
@@ -311,7 +342,12 @@ private:
               SetCar(*reply, m_scene, it->second);
           }
           else if (auto estimate = m_filter.At(stamp.nanoseconds()))
+          {
+            // Only modify the requested scene copy. The primary observation,
+            // causal track and saved lagged estimates remain independent.
+            m_satellite.Apply(m_filter, m_scene.Length(), stamp.nanoseconds(), *estimate);
             SetCar(*reply, m_scene, *estimate);
+          }
           reply->falcon_valid =
               CameraAt(m_cameras, stamp.seconds(), reply->falcon, reply->falcon_observation);
           reply->hallway_valid = CameraAt(m_hallwayHistory, stamp.seconds(), reply->hallway,
@@ -467,6 +503,7 @@ private:
 #endif
       m_previews.clear();
       m_snapshots.clear();
+      m_satellite = {};
       if (m_shadow)
         ResetComparator();
       m_published = 0;
@@ -757,6 +794,10 @@ private:
   rclcpp::Subscription<Scan>::SharedPtr m_scan;
   std::array<rclcpp::Subscription<Power>::SharedPtr, 2> m_power;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_motionStatus;
+  const std::string m_geometry = SatelliteGeometry(SurveyPath());
+  SatelliteHistory m_satellite;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr m_satelliteInput;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_satelliteStatus;
   OpticalHistory m_filter, m_exact;
   std::unique_ptr<NativeFeed> m_feed;
 #ifdef OASIS_BOUNDED_SHADOW

@@ -941,7 +941,7 @@ private:
         return;
       optical = camera->inv();
     }
-    // Satellite has no independent train observation or Desk projection history.
+    // Satellite contributes through the tracker, never Desk projection history.
     // Use only its own exact-exposure fix and the shared scene at that stamp.
     if (m_satellite)
     {
