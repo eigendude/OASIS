@@ -215,7 +215,8 @@ def fit(observations: list[Reading], policy: Policy) -> Trajectory:
     ):
         raise ValueError("Disconnected support")
     if (
-        actual[-1] - max(anchors) > policy.blind_ns
+        actual[0] < anchors[0]
+        or actual[-1] - anchors[-1] > policy.blind_ns
         or any(
             t.start and t.end.stamp_ns - t.start.stamp_ns > policy.gap_ns for t in rows
         )

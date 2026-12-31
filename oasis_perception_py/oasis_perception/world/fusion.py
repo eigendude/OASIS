@@ -154,6 +154,7 @@ class Fusion:
         pose.unresolved |= {"higher order rotation coupling on weak axes"}
         views: int = 0
         history: list[Record] = []
+        sources: dict[str, str] = {}
         # Preserve each deterministic input magnitude and its signed gain.
         # Absolute errors and approximation residuals remain unresolved.
         for r, weight in zip(solution.rows, solution.weights[-2:].T, strict=True):
@@ -169,6 +170,11 @@ class Fusion:
                     "unresolved": sorted(r.unresolved),
                 }
             )
+            if r.provenance is not None:
+                key = r.provenance.digest
+                history[-1]["source_sha256"] = key
+                if key not in sources:
+                    sources[key] = r.provenance.payload.decode("utf-8")
         cov: np.ndarray = pose.cross(pose)
         return {
             "schema": "oasis.boxcar/1",
@@ -196,6 +202,7 @@ class Fusion:
                 "body": report(pose),
                 "state_pose_cross": state.cross(pose).tolist(),
                 "observations": history,
+                "source_evidence_utf8": sources,
                 "residual_chi2": solution.nis,
                 "residual_rank": solution.rank,
                 "density_m2_s3": solution.policy.density,

@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field
+from hashlib import sha256
 from math import isfinite
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -115,6 +117,20 @@ class Exposure:
 
 
 @dataclass(frozen=True)
+class Provenance:
+    """Opaque immutable local evidence, shared by rows from one intake."""
+
+    payload: bytes
+    digest: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        if type(self.payload) is not bytes or not self.payload:
+            raise ValueError("Missing source evidence")
+        self.payload.decode("utf-8")
+        object.__setattr__(self, "digest", sha256(self.payload).hexdigest())
+
+
+@dataclass(frozen=True)
 class Reading:
     """An independently supported scalar after exact registration.
 
@@ -131,6 +147,7 @@ class Reading:
     factors: Columns
     unresolved: frozenset[str]
     bounds: Mapping[str, float]
+    provenance: Provenance | None = None
 
     def __post_init__(self) -> None:
         a, b = self.start, self.end
@@ -164,6 +181,10 @@ class Reading:
     @property
     def key(self) -> tuple[Key, ...]:
         return tuple(t.key for t in self.endpoints)
+
+
+def _order(row: Reading) -> tuple[int, bool]:
+    return row.endpoints[0].stamp_ns, row.start is not None
 
 
 class Window:
@@ -268,6 +289,36 @@ class Window:
         self._solution = None
         return r.key in self.rows
 
+    def _supported(self) -> list[Reading]:
+        """Latest forward-supported segment, reconstructed in exposure time.
+
+        Absolute rows precede edges starting at the same instant. An edge
+        covers both knots and cannot bridge a blind interval backwards.
+        The covered end can be later than the next row's start when views
+        overlap. Removal can revoke support, never grant earlier support.
+        Delayed originals can close a gap, even after a provisional loss.
+        """
+        selected: list[Reading] = []
+        anchor: int = 0
+        through: int = 0
+        for row in sorted(self.rows.values(), key=_order):
+            start: int = row.endpoints[0].stamp_ns
+            if (
+                start - through > self.policy.gap_ns
+                or start - anchor > self.policy.blind_ns
+            ):
+                selected.clear()
+                through = 0
+            if row.start is None:
+                anchor = start
+            elif not selected:
+                continue
+            selected.append(row)
+            through = max(through, row.end.stamp_ns)
+        if self.now - anchor > self.policy.blind_ns:
+            return []
+        return selected
+
     def solve(self, now: int) -> Trajectory | None:
         """Only the latest contiguous component may support a current query."""
         from .smoothing import fit
@@ -276,27 +327,8 @@ class Window:
         if not self.rows:
             return None
         if self._solution is None:
-            stamps: list[int] = sorted(
-                {t.stamp_ns for r in self.rows.values() for t in r.endpoints}
-            )
-            first: int = stamps[0]
-            for a, b in zip(stamps, stamps[1:]):
-                if b - a > self.policy.gap_ns:
-                    first = b
-            anchors = sorted(r.end.stamp_ns for r in self.rows.values() if not r.start)
-            if not anchors:
-                return None
-            first = max(first, anchors[0] - self.policy.blind_ns)
-            for a, b in zip(anchors, anchors[1:]):
-                if b - a > self.policy.blind_ns:
-                    first = max(first, b)
-            selected: list[Reading] = [
-                r for r in self.rows.values() if r.endpoints[0].stamp_ns >= first
-            ]
-            if not any(
-                r.start is None and now - r.end.stamp_ns <= self.policy.blind_ns
-                for r in selected
-            ):
+            selected: list[Reading] = self._supported()
+            if not selected:
                 return None
             self._solution = fit(selected, self.policy)
         sol: Trajectory = self._solution

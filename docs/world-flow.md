@@ -104,3 +104,131 @@ The full joint body covariance includes cross terms with the track and
 wheelbase. The fixed-s terms in older vehicle evidence are a decomposition
 only. Do not add them again to the joint result. Keep conditional fields,
 absolute nulls and original bounds visible to observational consumers.
+
+## Recovery and late evidence
+
+For each association the window replays original rows in exposure time,
+absolute fixes before edges **starting** at the same time. A valid segment
+starts at a retained absolute fix. Both endpoints of a displacement must
+be inside it. The interval between successive absolute fixes must stay
+within `blind_ns`. Successive observed knots must stay within `gap_ns`.
+Both limits include equality. A supported overlapping pair can carry
+observation coverage to its end, but never extends the absolute deadline.
+One camera can supply absolute support for another on a common confirmed
+route. Cutting one camera removes only its rows and their support.
+
+After a gap, one new absolute instant gives position alone. A compatible
+second instant can come from a fresh fix or an edge starting at or after
+recovery. Even at initial acquisition, an edge ending at the first fix
+cannot establish earlier continuity. No historical flow can become
+eligible just because a row ages out, is evicted, or is withdrawn.
+Earlier rows remain available within the lag and row budget. Genuinely
+delayed originals can move the start earlier when they prove the same
+continuity. Removing that proof revokes its contribution again. This
+rule depends on the surviving evidence, independent of delivery order
+and how often the trajectory was queried. If all supporting earlier
+fixes are lost, the window may conservatively lose velocity.
+
+`Fusion.solve` exposes a single supported position at its original time.
+`Fusion.query` withholds the two-component posterior until velocity is
+observable. Repeating a query cannot add a measurement. A registration
+expiry is exclusive, separate from the inclusive support intervals.
+
+## Compact local queries
+
+Use `world.retention.History(directory, max_entries=..., max_bytes=...)`
+as a context manager on a single serialized writer. Give it a dedicated
+local evidence directory. `history.query(tracker, now_ns)` calls the
+guarded query once and withholds the result if the joint state is
+unavailable. It commits the canonical full reply before returning a small
+`oasis.world.query/1` dictionary for owner review. No ROS schema changes.
+The compact record carries the conditional 2×2 marginal, T0 pose mean,
+query, observation and anchor times, association, unresolved terms,
+null absolute covariance and a SHA-256 content reference. It is a
+posterior. Never insert it into a measurement window.
+
+`history.load(reply["evidence_sha256"])` verifies and returns a fresh
+copy of the full record. This includes pose covariance, cross terms,
+original source bounds, clocks and signed factors. Rows can share one
+immutable UTF-8 provenance object. The full record embeds each supplied
+object once under its digest, so a snapshot is independently readable
+after any separately retained intake record expires. The SQLite file
+persists across restarts. It never restores camera validity or motion.
+
+Limits apply to distinct snapshots and their compressed payload bytes.
+SQLite indexes, page allocation and transient journals are additional.
+Evict oldest records first. Duplicate queries do not renew the retention
+order. A missing or evicted reference raises KeyError. Failed integrity
+checks or an oversized record raise ValueError. Do not substitute a more
+recent result for a missing reference. Storage failures propagate to the
+observational owner and do not permit an unbacked compact result.
+
+## Station adapter after validation
+
+The local `StationObserver` in `world/observations.py` is downstream of
+the native owner. Call the owner's additive `Intake.read_view` once per
+delivery. It returns the exact receipt and validated mapping together,
+or None on withdrawal. The receipt contains original bytes, SHA-256,
+integer receipt and use ns. The observer checks canonical byte identity.
+There is no wire change, decoder, subscriber or publisher in the observer.
+
+```python
+validated = intake.read_view(packet, publisher, received_ns, used_ns)
+if validated is None:
+    observer.accept(None, None, used_ns)
+else:
+    receipt, view = validated
+    observer.accept(receipt, view, used_ns)  # Diagnostic by default
+```
+
+Keep both calls in one serialized review step. If evaluation is deferred,
+supply its actual later time to the observer. Never call both `read` and
+`read_view` for one delivery. The receipt-only API advances the same intake
+state and does not expose the mapping. Keep proof lifetime and retirement
+with the native owner. After a withdrawal even an accepted pair needs
+its exact predecessor in this observer. A valid endpoint with no measured
+motion supplies no edge. Neither a missing pair nor a rejected observation
+implies zero velocity. In the following offline composition, withhold any
+query raising `smoothing.Conflict` and keep its evidence for review.
+
+1. Pin the basis to the full accepted camera, track, calibration, survey,
+   placement, generation and boot. Use a new owner and timeline after a
+   world revision or route change. Use `fixture=True` only with synthetic
+   identities. The supplied `offset_m` is the confirmed unwrapped contact
+   origin of the selected branch. Carry its uncertain part on common
+   columns. Never infer a branch from the nearest predicted position.
+2. Create one `StationObserver(tracker, history, basis, offset_m=...)`
+   per binding. Its default is diagnostic. Use
+   `observer.accept(receipt, view, now_ns)` once at actual use time.
+   Never replay an accepted sensor time or renew validity from archive.
+   A withdrawal is `observer.accept(None, None, now_ns)`. It cuts Station
+   and retains a withdrawal reference. The original rejection reason and
+   unsupported bytes stay with the owner, since None supplies neither.
+   A mismatched view or failed write also cuts Station and propagates an
+   error. Continue guarding deadlines independently on every query.
+3. A separately reviewed external model may pin a `Calibration` at
+   construction and supply `Weights` per packet. Validate credentials,
+   supporting measurements and the ordered basis outside this arithmetic
+   layer. Model digests identify that evidence. Strings alone establish
+   no calibration quality. Each evaluation is bound to that exact packet
+   and model validity. Use corrected exposure clocks in seconds, with
+   unresolved timing effects explicit. Here the nominal synchronized time
+   is the validated integer header. Apply no additional mean clock shift
+   inside the adapter. Supply a separate time model upstream if needed.
+4. `Noise` carries signed physical corrections in metres, nonnegative
+   input bounds and unresolved terms. For each endpoint the image block
+   is named `pixels/` followed by the SHA-256 of the canonical endpoint.
+   Contacts use the terminal block. Edges use both, retaining signs.
+   Use the contact and displacement derivative rows of a jointly
+   calibrated optical model. Never infer amplitudes from LK scatter,
+   corner count, the one-pixel experiment or delete-one columns. Omit
+   displacement qualification to use only calibrated contacts. A flow
+   lacking either the exact predecessor or an external likelihood is
+   diagnostic. The packet velocity and rear coordinates never add rows.
+5. A successful receipt preserves the original bytes, clocks, identity,
+   model references and deadline in local history. A rejected or missing
+   predecessor cannot be synthesized. A fresh terminal contact can start
+   a segment. Evidence admitted before expiry can remain historical in a
+   continuously renewed window. Its identity is never refreshed.
+   Call `history.query(tracker, now_ns)` for the observational result.
+   Never feed this view into controller, release or admission decisions.
