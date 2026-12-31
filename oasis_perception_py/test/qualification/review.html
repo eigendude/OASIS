@@ -1,0 +1,132 @@
+<!-- Copyright (C) 2026 Garrett Brown
+     This file is part of OASIS - https://github.com/eigendude/OASIS
+     SPDX-License-Identifier: Apache-2.0 -->
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Station | Optical revalidation</title>
+<style>
+:root{color-scheme:dark;--ink:#edf4f3;--sub:#acbec8;--a:#75e9d1;--b:#ffba71;--bad:#ff9a92;--edge:#354451}
+*{box-sizing:border-box}body{margin:0;background:#101921;color:var(--ink);font:15px/1.52 system-ui;font-variant-numeric:tabular-nums}
+main{max-width:1200px;margin:auto;padding:26px 32px 48px}
+header,.line,.selectors,.keys{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,39px);font-weight:600;letter-spacing:-.04em}h2{font-size:19px;letter-spacing:-.02em}
+section{padding:20px 0;border-top:1px solid var(--edge);margin-top:20px}
+small,.minor,label,p{color:var(--sub)}small,.minor{font-size:13px}small{letter-spacing:.1em;font-weight:600}
+b,strong,output{color:var(--ink)}.hold{color:var(--b);font-size:14px;letter-spacing:.04em}
+.grid{display:grid;grid-template-columns:1.24fr 1fr;gap:28px}
+#image{width:100%;height:auto;display:block;border-radius:6px;margin:12px 0 8px}
+select,button{padding:6px 10px;background:#21313e;color:var(--ink);border:1px solid #506573;border-radius:5px;font:inherit}
+button{cursor:pointer}button:hover,select:hover{border-color:var(--a)}.selectors{justify-content:flex-start;margin-top:10px}
+.keys{justify-content:flex-start;font-size:13px}.mint{color:var(--a)}.peach{color:var(--b)}input{accent-color:#67dbc7}input[type=range]{width:100%}
+.readout{padding:10px 0;border-bottom:1px solid var(--edge)}.readout strong{font-size:19px;font-weight:550}
+.nums{margin-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.nums b{font-size:25px;display:block;font-weight:550}.nums span{font-size:13px;color:var(--sub)}
+#chart{display:block;width:100%;margin:10px 0 0}#verdict{min-height:4.5em;margin-top:12px}
+#design{max-width:100%}#designLine{min-height:48px;margin-top:12px}.dot{fill:var(--a)}
+code{font-size:13px;color:var(--sub);overflow-wrap:anywhere}
+@media(max-width:840px){main{padding:18px}.grid{grid-template-columns:1fr;gap:18px}.selectors{gap:8px}.readout strong{font-size:17px}}
+</style>
+<main>
+<header><div><small>STATION &nbsp; / &nbsp; MOTOR 01 &nbsp; / &nbsp; 2L.20</small>
+<h1>Can the wheel marks transfer?</h1></div><strong class="hold">HOLD · 0 placements credited</strong></header>
+<p>Archived stationary observations · J76 · Offline evidence only</p>
+<section>
+<div class="selectors">
+<label>Compare <select id="from"></select></label>
+<label>with <select id="site"></select></label>
+<button id="camera">Camera step</button><button id="rail">Track shift</button><button id="light">Aux change</button>
+</div>
+<div class="grid">
+<div>
+<canvas id="image" width="640" height="480" aria-label="First native luma image with projected band edges, wall grid and rail lines"></canvas>
+<div class="keys">
+<label class="peach"><input id="before" type="checkbox" checked> Previous projection</label>
+<label class="mint"><input id="now" type="checkbox" checked> Selected projection</label>
+<label><input id="board" type="checkbox" checked> Wall grid</label>
+<label><input id="heads" type="checkbox" checked> Rail heads</label></div>
+<p class="minor" id="caption"></p>
+</div>
+<div>
+<div class="readout line"><span>Wall grid shift · px</span><strong id="wall"></strong></div>
+<div class="readout line"><span>Track shift X, Y · mm</span><strong id="track"></strong></div>
+<div class="readout line"><span>Omitted sleeper peak</span><strong id="omitted"></strong></div>
+<div class="readout line"><label>Wheel X <select id="mark"></select></label><strong id="uv"></strong></div>
+<p class="minor">Circles mark nominal band edges at 107.2 mm height. Projections are predictions. The highlighted mark can differ from the actual wheel position.</p>
+<div class="nums">
+<span>Geometry · pairs<b id="pairs"></b></span><span>Full containment · paths<b id="full"></b></span>
+<span>Nominal error · mean absolute<b id="error"></b></span><span>Peak uncovered reference<b id="miss"></b></span>
+</div>
+<p id="verdict"></p><code id="identity"></code>
+</div></div>
+</section>
+<section>
+<div class="line"><h2>Signed rear relative to the wheel reference</h2>
+<label>Path <select id="route"><option>Native</option><option>Decoded</option></select></label></div>
+<svg id="chart" viewBox="0 0 910 158" role="img" aria-label="Rear residual and conditional interval by archived pair"></svg>
+<div class="keys"><span class="mint">● Accepted pair</span><span class="peach">× Rejected pair</span><span>Shaded band · conditional wheel box</span><span>Vertical line · conditional reading interval</span></div>
+<label>Inspect pair <output id="pair"></output><input type="range" min="1" max="45" value="1" id="frame"></label>
+<p id="bounds"></p>
+</section>
+<section class="grid">
+<div><h2>Reference design · synthetic only</h2>
+<div class="selectors"><select aria-label="Unresolved modes" id="design"></select></div>
+<div id="designLine"></div>
+<p class="minor">The example uses 0.1 mm local and 0.2 mm common effects. These illustrative budgets do not qualify a physical site.</p></div>
+<div><h2>Why the series is on hold</h2>
+<p>The first fixed lock retired after 47 pairs. Separate locks cannot fill its gaps. On the sealed clear block, all 45 pairs failed the original gate. All 45 passed the revised proposal on the same images. No independent confirmation follows from that replay.</p>
+<p class="minor">Absolute uncertainty remains unresolved. No release or motion authority.</p></div></section>
+</main>
+<script>
+"use strict";
+const D=/*EVIDENCE*/,B=D.blocks,$=id=>document.getElementById(id),num=(v,n=3)=>v.toFixed(n),label=(id,s)=>$(id).textContent=s;
+const marks=[120,128,144,160,176,192,208,144],median=arr=>{const a=arr.sort((x,y)=>x-y);return (a[a.length/2-1]+a[a.length/2])/2};
+for(const k of Object.keys(B))for(const id of ['from','site'])$(id).add(new Option(k,k));
+marks.forEach((m,i)=>$('mark').add(new Option(m+' mm'+(i===7?' return':''),i)));
+D.summary.synthetic.forEach((r,i)=>$('design').add(new Option(i===5?'Eight local discrepancies':r.case.join(' + ')||'No unresolved modes',i)));
+function render(){
+ const old=B[$('from').value],s=B[$('site').value],i=+$('mark').value;
+ const ctx=$('image').getContext('2d'),img=ctx.createImageData(640,480),arr=atob(D.luma[$('site').value]);
+ for(let n=0;n<arr.length;n++){const j=4*n;img.data[j]=img.data[j+1]=img.data[j+2]=arr.charCodeAt(n);img.data[j+3]=255}
+ ctx.putImageData(img,0,0);
+ function line(points,color,dash){ctx.beginPath();ctx.strokeStyle=color;ctx.setLineDash(dash);ctx.lineWidth=1.8;points.forEach(([x,y],j)=>j?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.stroke()}
+ for(const [key,m,c,dash] of [['before',old,'#ffad4d',[5,3]],['now',s,'#48ffde',[]]]){
+  if(!$(key).checked)continue;
+  if($('heads').checked)m.heads.forEach(h=>line(h,c,dash));
+  if($('board').checked)for(const [x,y] of m.grid){line([[x-3,y],[x+3,y]],c,[]);line([[x,y-3],[x,y+3]],c,[])}
+  line(m.projections.slice(0,7).map(p=>p.uv),c,dash);
+  m.projections.forEach((p,j)=>{ctx.beginPath();ctx.arc(...p.uv,j===i?9:3,0,Math.PI*2);ctx.lineWidth=2;ctx.setLineDash([]);ctx.strokeStyle=c;ctx.stroke()})
+ }
+ const point=s.projections[i],signed=(v,n)=>v.map(x=>(x>0?'+':'')+num(x,n)).join(', ');
+ label('wall',signed([0,1].map(j=>median(s.grid.map((p,n)=>p[j]-old.grid[n][j]))),2));
+ label('track',signed([0,1].map(j=>s.lock.xyz_mm[j]-old.lock.xyz_mm[j]),3));
+ label('uv',point.uv.map(x=>num(x,1)).join(', ')+' px');label('omitted',num(s.lock.held_out_px)+' px');
+ label('caption','First native exposure · '+s.first+' ns · Actual mark '+s.reference.wheel_x_mm+' mm · '+s.reference.role);
+ label('pairs',s.registered+' / 45');label('full',s.stats.full+' / 90');label('error',num(s.stats.mae_mm)+' mm');label('miss',num(s.stats.uncovered_mm)+' mm');
+ const z=s.comparisons.joint;
+ label('verdict',(z&&z.prefix<45?'First rejected pair '+(z.prefix+1)+'. '+Object.entries(z.failures).map(([k,v])=>v+' × '+k.replace('[[1, 32]]',' near U32').replace('[[0, 72]]',' far U72').replace('[]','')).join(', ')+'. ':'All sampled pairs passed this geometry check. ')+(s.comparisons.fixed?'Frozen p120 lock passed '+s.comparisons.fixed.passed+' / 45 in diagnostic replay.':'Temporal pilot only. No new placement.'));
+ label('identity','Contact '+s.contact.slice(0,12)+' · Lock '+s.lock.revision.slice(0,12));plot()
+}
+function plot(){
+ const s=B[$('site').value],j=$('route').selectedIndex+1,k=+$('frame').value-1;
+ const center=1000*s.reference.rear_m,[lo,hi]=s.reference.bounds_m.map(x=>1000*x);
+ const x=i=>58+i*18.7,y=v=>62-16*v;
+ let a='<rect x="48" width="846" y="'+y(hi-center)+'" height="'+16*(hi-lo)+'" fill="#354655"/>';
+ for(const q of [2,0,-2,-4])a+='<text x="35" y="'+(y(q)+4)+'" text-anchor="end" fill="#bbcdd7" font-size="12">'+q+'</text><path stroke="#627585" d="M48 '+y(q)+'H894"/>';
+ a+='<text x="12" y="13" fill="#bbcdd7" font-size="12">mm</text><rect x="'+(x(k)-8)+'" y="6" width="16" height="144" fill="#fff" opacity=".12"/>';
+ s.data.forEach((r,i)=>{const u=x(i),v=y(r[j]-center),c=r[0]?'#75e9d1':'#ffba71';
+ a+='<path stroke="'+c+'" d="M'+u+' '+(v-16*3.858836079462492)+'V'+(v+16*2.0614291341713082)+'"/>';
+ a+=r[0]?'<circle class="dot" cx="'+u+'" cy="'+v+'" r="3.5"/>':'<path stroke="'+c+'" stroke-width="2.5" d="M'+(u-4)+' '+(v-4)+'l8 8m-8 0l8 -8"/>'});
+ $('chart').innerHTML=a;
+ const r=s.data[k],v=r[j];label('pair',(k+1)+' / 45 · '+(r[0]?'geometry passed':'geometry rejected'));
+ label('bounds','Rear '+num(v)+' mm · error '+num(v-center)+' mm · interval ['+num(v-2.0614291341713082)+', '+num(v+3.858836079462492)+'] mm · wheel box ['+num(lo)+', '+num(hi)+'] mm · peak rail error '+(s.peak_px[k]===null?'withheld':num(s.peak_px[k])+' px'))
+}
+function choose(a,b){$('from').value=a;$('site').value=b;$('mark').value=2;render()}
+function design(){const r=D.summary.synthetic[+$('design').value];label('designLine',r.action==='hold'?'Hold. No subset meets the stated bound and conditioning limit.':r.sites.length+' placements · '+(8-r.sites.length)+' avoided'+(r.sites.length?' · '+r.sites.join(', ')+' mm · worst radius '+num(r.bound_mm)+' mm':''))}
+for(const id of ['from','site','before','now','board','heads','mark'])$(id).onchange=render;
+$('frame').oninput=plot;$('route').onchange=plot;$('design').onchange=design;
+$('camera').onclick=()=>choose('fresh','lateral');$('rail').onclick=()=>choose('p120','p144end');$('light').onclick=()=>choose('p144r','p144lit');
+choose('fresh','lateral');$('design').value=2;design()
+</script></html>

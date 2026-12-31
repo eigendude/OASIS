@@ -320,3 +320,24 @@ def test_release_separation() -> None:
     assert assess(b, f)["action"] == "automatic"
     f["ids"]["epoch"] = "other"
     assert assess(b, f)["action"] == "hold"
+
+
+def test_interrupted_write_and_lost_external_file(tmp_path: Path) -> None:
+    from hashlib import sha256
+
+    file: Path = tmp_path / "observations"
+    file.write_bytes(b"original")
+    log: Ledger = Ledger(tmp_path / "evidence.sqlite")
+    event: Record = {"files": {file.name: sha256(file.read_bytes()).hexdigest()}}
+    head: str = log.append(GENESIS, "observation", event, [])
+    with closing(sqlite3.connect(log.path)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM events")
+        # Uncommitted writer exits
+    assert log.audit(head, tmp_path) == 1
+    file.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        log.audit(head, tmp_path)
+    file.unlink()
+    with pytest.raises(FileNotFoundError):
+        log.audit(head, tmp_path)

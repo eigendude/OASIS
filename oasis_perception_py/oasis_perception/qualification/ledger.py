@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from hashlib import file_digest
 from hashlib import sha256
 from pathlib import Path
 
@@ -53,6 +54,26 @@ def history(db: sqlite3.Connection, head: str) -> tuple[dict[str, Record], set[s
         if row["kind"] != "revoke" and revoked.intersection(row["dependencies"]):
             revoked.add(key)
     return rows, revoked
+
+
+def original_files(value: Record, root: Path | None) -> None:
+    """Resolve external pins only within an explicitly chosen offline archive."""
+    files: Record = value.get("files", {})
+    if not files:
+        return
+    if root is None:
+        raise ValueError("Missing evidence archive")
+    for name, pin in files.items():
+        file: Path = (root / name).resolve(strict=True)
+        check(
+            file.is_relative_to(root.resolve()) and file.is_file(),
+            "Unexpected archive path",
+        )
+        with file.open("rb") as stream:
+            check(
+                file_digest(stream, "sha256").hexdigest() == pin,
+                "Evidence digest " + name,
+            )
 
 
 class Ledger:
@@ -154,7 +175,23 @@ class Ledger:
         with closing(sqlite3.connect(self.path)) as db:
             return history(db, head)
 
-    def evaluate(self, head: str, now_ns: int, start_ns: int, epoch: str) -> Record:
+    def audit(self, head: str, root: Path) -> int:
+        """Reopen every linked original, including historical and retired rows."""
+        rows, _ = self.read(head)
+        total: int = 0
+        for row in rows.values():
+            original_files(row["value"], root)
+            total += len(row["value"].get("files", {}))
+        return total
+
+    def evaluate(
+        self,
+        head: str,
+        now_ns: int,
+        start_ns: int,
+        epoch: str,
+        root: Path | None = None,
+    ) -> Record:
         """Use only the latest selection and subsequent verification."""
         try:
             rows, revoked = self.read(head)
@@ -176,6 +213,14 @@ class Ledger:
                 "No current unrevoked evidence",
             )
             if selected and current:
+                pending: list[str] = [current]
+                checked: set[str] = set()
+                while pending:
+                    key = pending.pop()
+                    if key not in checked:
+                        original_files(rows[key]["value"], root)
+                        pending.extend(rows[key]["dependencies"])
+                        checked.add(key)
                 return decision(
                     rows[selected]["value"],
                     rows[current]["value"],
