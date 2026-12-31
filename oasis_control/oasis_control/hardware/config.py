@@ -55,7 +55,7 @@ class MCUManagerConfig:
 class EstopPanelConfig:
     """Decorative IR-operated LED panel wiring and calibration"""
 
-    # Verified BCM transistor inputs in provisional left, center, right order
+    # Verified BCM transistor inputs in left, center, right order
     pair_gpios: tuple[int, int, int]
 
     # IR voltage below which a press may start, less than release_volts
