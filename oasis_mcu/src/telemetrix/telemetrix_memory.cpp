@@ -21,7 +21,7 @@ using namespace OASIS;
 
 void TelemetrixMemory::ScanMemory()
 {
-#if defined(ARDUINO_AVR_UNO)
+#if defined(ARDUINO_AVR_UNO) || defined(ARDUINO_AVR_UNO_WIFI_REV2)
   // Learn the unloaded polling rate before the host configures effects
   if (m_load.BlockComplete())
     m_load.Observe(micros());
@@ -71,7 +71,7 @@ void TelemetrixMemory::ScanMemory()
   // byte 19 = low order byte of free heap
   //
   // Uno byte 20 = estimated CPU percent or 255 during warmup
-#if defined(ARDUINO_AVR_UNO)
+#if defined(ARDUINO_AVR_UNO) || defined(ARDUINO_AVR_UNO_WIFI_REV2)
   constexpr uint8_t length = 20;
 #else
   constexpr uint8_t length = 19;
@@ -103,7 +103,7 @@ void TelemetrixMemory::ScanMemory()
       static_cast<uint8_t>((static_cast<uint32_t>(freeHeap) >> 16) & 0xFF),
       static_cast<uint8_t>((freeHeap >> 8) & 0xFF),
       static_cast<uint8_t>(freeHeap & 0xFF),
-#if defined(ARDUINO_AVR_UNO)
+#if defined(ARDUINO_AVR_UNO) || defined(ARDUINO_AVR_UNO_WIFI_REV2)
       m_load.Sample(),
 #endif
   };
@@ -114,5 +114,11 @@ void TelemetrixMemory::ScanMemory()
 void TelemetrixMemory::ResetData()
 {
   m_reportTimer.Reset();
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+  // The bridge ends its handshake with RESET. Door has no peripheral
+  // manager to request samples, so start 1 Hz reporting at that point.
+  SetReportingInterval(1000);
+#else
   SetReportingInterval(0);
+#endif
 }

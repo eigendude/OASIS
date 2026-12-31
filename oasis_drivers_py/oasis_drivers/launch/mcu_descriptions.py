@@ -70,6 +70,7 @@ class MCUDescriptions:
         mcu_name: str,
         avr_com_port: str,
         reset_pwm_pin: int = -1,
+        baud_rate: int = 115200,
     ) -> None:
         telemetrix_node: Node = Node(
             namespace=ROS_NAMESPACE,
@@ -82,6 +83,7 @@ class MCUDescriptions:
                 {
                     "com_port": avr_com_port,
                     "reset_pwm_pin": reset_pwm_pin,
+                    "baud_rate": baud_rate,
                 },
             ],
             remappings=telemetrix_remaps(mcu_name),

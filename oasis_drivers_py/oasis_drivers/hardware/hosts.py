@@ -146,6 +146,18 @@ def get_host_hardware_config(
                 ),
             ),
         )
+    if host_id == "door":
+        return HostHardwareConfig(
+            mcu=MCUConfig(
+                node_name="lab",
+                baud_rate=9600,
+                implementation=MCUImplementation.TELEMETRIX,
+                serial_port=(
+                    "/dev/serial/by-id/"
+                    "usb-ATMEL_mEDBG_CMSIS-DAP_FAB7FF60FC852AF484FD-if01"
+                ),
+            ),
+        )
     if host_id == "falcon":
         return HostHardwareConfig(
             cameras=(

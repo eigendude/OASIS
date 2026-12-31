@@ -841,8 +841,9 @@ void TelemetrixCommands::get_features()
 
 void TelemetrixCommands::set_memory_reporting_interval()
 {
-  const uint32_t intervalMs = (commandBuffer[0] << 24) + (commandBuffer[1] << 16) +
-                              (commandBuffer[2] << 8) + commandBuffer[3];
+  const uint32_t intervalMs = (static_cast<uint32_t>(commandBuffer[0]) << 24) |
+                              (static_cast<uint32_t>(commandBuffer[1]) << 16) |
+                              (static_cast<uint32_t>(commandBuffer[2]) << 8) | commandBuffer[3];
 
   TelemetrixMemory* memory = m_server->GetMemory();
   memory->SetReportingInterval(intervalMs);

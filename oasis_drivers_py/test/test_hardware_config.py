@@ -78,6 +78,7 @@ def test_falcon_hardware_preserves_camera_and_ahrs_configuration(
 
     assert hardware.mcu is not None
     assert hardware.mcu.node_name == "engineer"
+    assert hardware.mcu.baud_rate == 115200
     assert hardware.mcu.implementation is MCUImplementation.TELEMETRIX
     assert hardware.mcu.serial_port == "/dev/ttyACM0"
 
@@ -284,9 +285,33 @@ def test_normalize_macbook_hostname(hostname: str) -> None:
     assert normalize_hostname(hostname) == "office_macbook_pro"
 
 
-@pytest.mark.parametrize("host_id", ["door", "unknown"])
-def test_hosts_without_driver_hardware_are_empty(host_id: str) -> None:
-    hardware: HostHardwareConfig = get_host_hardware_config(host_id, "zone")
+def test_door_uses_only_the_lab_uno() -> None:
+    hardware: HostHardwareConfig = get_host_hardware_config("door", "zone")
+
+    assert hardware.cameras == ()
+    assert hardware.ahrs is None
+    assert hardware.power_meter is None
+    assert hardware.mcu is not None
+    assert hardware.mcu.implementation is MCUImplementation.TELEMETRIX
+    assert hardware.mcu.node_name == "lab"
+    assert hardware.mcu.baud_rate == 9600
+    assert hardware.mcu.serial_port == (
+        "/dev/serial/by-id/usb-ATMEL_mEDBG_CMSIS-DAP_FAB7FF60FC852AF484FD-if01"
+    )
+    assert hardware.mcu.reset_pwm_pin == -1
+
+    with patch("oasis_drivers.launch.mcu_descriptions.Node") as node:
+        DriverNodes.add_mcu(LaunchDescription(), "door", hardware.mcu)
+    options: Mapping[str, Any] = node.call_args.kwargs
+    assert options["name"] == "lab_bridge_door"
+    assert options["parameters"] == [
+        {"com_port": hardware.mcu.serial_port, "baud_rate": 9600, "reset_pwm_pin": -1}
+    ]
+    assert ("mcu_telemetry", "lab/system_telemetry") in options["remappings"]
+
+
+def test_unknown_host_has_no_driver_hardware() -> None:
+    hardware: HostHardwareConfig = get_host_hardware_config("unknown", "zone")
 
     assert hardware.cameras == ()
     assert hardware.ahrs is None

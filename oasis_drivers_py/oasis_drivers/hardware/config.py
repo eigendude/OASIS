@@ -220,6 +220,9 @@ class MCUConfig:
     # PWM output forced off at reconnect, or -1 to restore all outputs
     reset_pwm_pin: int = -1
 
+    # Telemetrix UART baud rate, matching the firmware's Serial.begin()
+    baud_rate: int = 115200
+
 
 @dataclass(frozen=True)
 class PowerMeterConfig:

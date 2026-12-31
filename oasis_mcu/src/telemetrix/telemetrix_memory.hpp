@@ -24,7 +24,7 @@ public:
   void SetReportingInterval(uint32_t intervalMs)
   {
     m_reportIntervalMs = intervalMs;
-#if defined(ARDUINO_AVR_UNO)
+#if defined(ARDUINO_AVR_UNO) || defined(ARDUINO_AVR_UNO_WIFI_REV2)
     m_load.RestartWindow();
 #endif
   }
@@ -34,7 +34,7 @@ public:
   void ResetData();
 
 private:
-#if defined(ARDUINO_AVR_UNO)
+#if defined(ARDUINO_AVR_UNO) || defined(ARDUINO_AVR_UNO_WIFI_REV2)
   CpuLoad m_load;
 #endif
 

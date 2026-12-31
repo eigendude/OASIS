@@ -53,6 +53,29 @@ def _to_coroutine(awaitable: Awaitable[_T]) -> Coroutine[Any, Any, _T]:
     return cast(Coroutine[Any, Any, _T], awaitable)
 
 
+class _SerialBoard(telemetrix_aio.TelemetrixAIO):
+    """Use the configured baud rate where TelemetrixAIO hardcodes 115200."""
+
+    baud_rate: int
+
+    async def _manual_open(self) -> None:
+        self.serial_port = telemetrix_aio.TelemetrixAioSerial(
+            self.com_port,
+            self.baud_rate,
+            telemetrix_aio_instance=self,
+            close_loop_on_error=self.close_loop_on_shutdown,
+        )
+        await asyncio.sleep(self.arduino_wait)
+        await self._send_command([private_constants.PrivateConstants.ARE_U_THERE])
+        reply: list[int] = await asyncio.wait_for(self.serial_port.read(3), 1.0)
+        if reply != [
+            2,
+            private_constants.PrivateConstants.I_AM_HERE_REPORT,
+            self.arduino_instance_id,
+        ]:
+            raise RuntimeError("Unexpected Telemetrix board identity")
+
+
 class TelemetrixBridge:
     """
     Bridge to Telemetrix server running on a microcontroller.
@@ -78,11 +101,14 @@ class TelemetrixBridge:
     PWM_MAX: int = (1 << 10) - 1  # Max 10-bit value is 1023
     CPU_FAN_MAX: int = 0xFFFF  # CPU fan PWM uses 2-byte duty cycle
 
-    def __init__(self, callback: TelemetrixCallback, com_port: str) -> None:
+    def __init__(
+        self, callback: TelemetrixCallback, com_port: str, baud_rate: int = BAUD_RATE
+    ) -> None:
         # Construction parameters
         self._callback = callback
         self._scan_clock: ScanClock = ScanClock()
         self._com_port = com_port
+        self._baud_rate: int = baud_rate
 
         # Initialize asyncio event loop for running bridge in a new thread
         self._loop: asyncio.AbstractEventLoop = asyncio.new_event_loop()
@@ -103,6 +129,8 @@ class TelemetrixBridge:
             from oasis_drivers.serial.inherited import RetainedBoard
 
             impl = RetainedBoard
+        elif self._baud_rate != self.BAUD_RATE:
+            impl = _SerialBoard
         board = impl(
             com_port=self._com_port,
             arduino_instance_id=self.ARDUINO_INSTANCE_ID,
@@ -112,6 +140,9 @@ class TelemetrixBridge:
             shutdown_on_exception=True,
             close_loop_on_shutdown=False,
         )
+
+        if isinstance(board, _SerialBoard):
+            board.baud_rate = self._baud_rate
 
         # Install custom report handlers
         board.report_dispatch.update(

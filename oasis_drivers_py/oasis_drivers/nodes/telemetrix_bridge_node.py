@@ -95,6 +95,7 @@ NODE_NAME = "telemetrix_bridge"
 
 # ROS parameters
 PARAM_COM_PORT = "com_port"
+PARAM_BAUD_RATE = "baud_rate"
 PARAM_CACHE_PATH = "cache_path"
 PARAM_RESET_PWM_PIN = "reset_pwm_pin"
 PARAM_PING_PERIOD_S = "ping_period_s"
@@ -180,6 +181,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         # Initialize rclpy.node.NODE
         super().__init__(NODE_NAME)
         self.declare_parameter(PARAM_COM_PORT, DEFAULT_COM_PORT)
+        self.declare_parameter(PARAM_BAUD_RATE, TelemetrixBridge.BAUD_RATE)
         self.declare_parameter(PARAM_CACHE_PATH, "")
         self.declare_parameter(PARAM_RESET_PWM_PIN, -1)
         self.declare_parameter(PARAM_PING_PERIOD_S, DEFAULT_PING_PERIOD_S)
@@ -188,6 +190,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
 
         # Initialize members
         self._com_port: str = str(self.get_parameter(PARAM_COM_PORT).value)
+        self._baud_rate: int = int(self.get_parameter(PARAM_BAUD_RATE).value)
         # Hold ownership even while the bridge reconnects
         self._serial_owner: socket.socket | None = claim_serial_port(self._com_port)
         configured_cache_path: str = str(self.get_parameter(PARAM_CACHE_PATH).value)
@@ -212,7 +215,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
         self._config_cache.load(self.get_logger())
         self._motor_window: MotorWindow = MotorWindow()
         self._command_gate: TelemetrixCommandGate = TelemetrixCommandGate()
-        self._bridge = TelemetrixBridge(self, self._com_port)
+        self._bridge = TelemetrixBridge(self, self._com_port, self._baud_rate)
         self._initialized: bool = False
         self._ping_failed: bool = False
         self._connected: bool = False
@@ -488,7 +491,7 @@ class TelemetrixBridgeNode(rclpy.node.Node, TelemetrixCallback):
             while rclpy.ok() and not self._stopping.is_set():
                 bridge: Optional[TelemetrixBridge] = None
                 try:
-                    bridge = TelemetrixBridge(self, self._com_port)
+                    bridge = TelemetrixBridge(self, self._com_port, self._baud_rate)
                     ok: bool = bridge.initialize_with_retries()
                     if not ok:
                         self.get_logger().warning(

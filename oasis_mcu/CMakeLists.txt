@@ -125,22 +125,25 @@ elseif (OASIS_MCU_PROFILE STREQUAL engineer)
   set(ENABLE_SPI OFF)
   set(ENABLE_STEPPER OFF)
 elseif (OASIS_MCU_PROFILE STREQUAL lab)
-  # Building lab
+  # Door's LEGO Air Quality Lab uses the Uno WiFi Rev2
   set(ARDUINO_VARIANT unowifi)
+
+  # Telemetrix with the scheduler and heartbeat uses 8,308 bytes of flash.
+  # At report time, 469 bytes of data and 44 bytes of stack leave 5,631 free.
 
   set(ENABLE_AIR_QUALITY OFF)
   set(ENABLE_ANALOG OFF)
   set(ENABLE_ANALOG_BATCH OFF)
-  set(ENABLE_BLUEFRUIT ON)
+  set(ENABLE_BLUEFRUIT OFF)
   set(ENABLE_CPU_FAN OFF)
   set(ENABLE_DHT OFF)
-  set(ENABLE_DIAGNOSTICS ON)
+  set(ENABLE_DIAGNOSTICS OFF)
   set(ENABLE_DIGITAL OFF)
   set(ENABLE_EFFECTS OFF)
   set(ENABLE_I2C OFF)
   set(ENABLE_IMU OFF)
   set(ENABLE_ONE_WIRE OFF)
-  set(ENABLE_SERVO ON)
+  set(ENABLE_SERVO OFF)
   set(ENABLE_SONAR OFF)
   set(ENABLE_SPI OFF)
   set(ENABLE_STEPPER OFF)
@@ -300,6 +303,10 @@ message(STATUS "Arduino board: ${ARDUINO_BOARD}")
 message(STATUS "Arduino board architecture: ${ARDUINO_BOARD_BUILD_ARCH}")
 message(STATUS "C compiler: ${CMAKE_C_COMPILER}")
 message(STATUS "C++ compiler: ${CMAKE_CXX_COMPILER}")
+
+if (OASIS_MCU_PROFILE STREQUAL lab AND NOT ARDUINO_BOARD_IDENTIFIER STREQUAL "megaavr.uno2018")
+  message(FATAL_ERROR "The lab profile needs an Uno WiFi Rev2. Use a clean build directory.")
+endif()
 
 if (OASIS_MCU_PROFILE STREQUAL police)
   if (CMAKE_C_COMPILER MATCHES "\\{.*\\}")

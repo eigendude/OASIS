@@ -29,7 +29,7 @@ before and after interval replay and a reporting pause.
 
 ### Uno resource reports
 
-Both Uno profiles append a CPU estimate to the six big-endian 24-bit
+The Uno profiles append a CPU estimate to the six big-endian 24-bit
 fields in Telemetrix memory report 21. The last byte is 0–100 percent
 or 255 while the first timing block fills. The scheduler continuously
 polls. The estimate measures lost polling capacity relative to the fastest
@@ -48,6 +48,29 @@ includes the byte at SP. The HUD shows total minus the gap.
 Check both `/oasis/conductor/system_telemetry` and
 `/oasis/engineer/system_telemetry` at the display. Legacy packets
 still provide RAM. Temperature and missing CPU readings are NaN.
+
+### Door Uno WiFi Rev2
+
+Door and MegaPegasus select `-DOASIS_MCU_PROFILE=lab`. Use a fresh build
+directory and check `megaavr.uno2018`, ATmega4809 and 6,144 bytes of SRAM.
+The classic Uno simulator above targets a different chip. The lab profile
+disables all optional features and keeps the standard Telemetrix thread,
+task scheduler and LED heartbeat.
+
+The [Door bridge](../../oasis_drivers_py/oasis_drivers/hardware/hosts.py)
+uses the mEDBG serial number and 9,600 baud. The firmware starts reporting
+at 1 Hz after the Telemetrix handshake's RESET command.
+
+With exclusive serial ownership, check board ID 1, firmware 5.0.0 and
+feature mask zero. Compare complete memory packets at idle and during
+loopback traffic. Check increasing uptime, exact echoed bytes and the
+SRAM sum, then confirm idle CPU returns to baseline. The USB programmer
+can verify flash even when the UART drops bytes at 115,200 baud.
+
+With `oasis_drivers.service` running, leave the serial port to the bridge.
+Match `/oasis/lab/mcu_memory` and `/oasis/lab/system_telemetry` by header
+stamp. Check CPU, used bytes and blank temperature on the LEGO Air Quality
+Lab row beneath Door. Air quality measurements come from `airlab`.
 
 ### Conductor analog batches
 

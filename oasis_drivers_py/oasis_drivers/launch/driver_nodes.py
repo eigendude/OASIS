@@ -155,4 +155,5 @@ class DriverNodes:
                 mcu.node_name,
                 mcu.serial_port,
                 mcu.reset_pwm_pin,
+                mcu.baud_rate,
             )

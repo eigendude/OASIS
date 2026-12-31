@@ -33,7 +33,13 @@ using namespace OASIS;
 
 void TelemetrixServer::Setup()
 {
+#if defined(ARDUINO_AVR_UNO_WIFI_REV2)
+  // Door's mEDBG lost bytes at 115200. A report and uptime reply total
+  // 27 bytes per second, well below the 960 bytes/s available at 8N1.
+  Serial.begin(9600);
+#else
   Serial.begin(115200);
+#endif
 
 #if defined(ENABLE_CPU_FAN)
   static TelemetrixCPUFan cpuFan;
