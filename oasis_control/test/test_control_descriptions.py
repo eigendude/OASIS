@@ -107,6 +107,7 @@ def test_estop_launch_uses_only_airlab_leds_and_ir_topic() -> None:
     assert node.kwargs["parameters"] == [
         {
             "mode": "sweep",
+            "period_seconds": 0.96,
             "verified_gpios": [27, 24, 17],
             "mapped_gpios": [27, 24, 17],
             "press_volts": 1.8,

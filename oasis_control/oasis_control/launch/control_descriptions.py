@@ -265,6 +265,8 @@ class ControlDescriptions:
             parameters=[
                 {
                     "mode": "sweep",
+                    # Seconds per round trip, 24 frames each way at 50 Hz
+                    "period_seconds": 0.96,
                     "verified_gpios": list(panel.pair_gpios),
                     "mapped_gpios": list(panel.pair_gpios),
                     "press_volts": panel.press_volts,
