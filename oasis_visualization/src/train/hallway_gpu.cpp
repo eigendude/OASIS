@@ -15,6 +15,10 @@
 #define CL_HPP_ENABLE_EXCEPTIONS
 #define CL_HPP_TARGET_OPENCL_VERSION 120
 #define CL_HPP_MINIMUM_OPENCL_VERSION 120
+#include <chrono>
+#include <cstring>
+#include <thread>
+
 #include <CL/opencl.hpp>
 #endif
 
@@ -27,6 +31,43 @@ std::string Description(const cl::Error& error)
 {
   return std::string(error.what()) + " (" + std::to_string(error.err()) + ")";
 }
+
+// Reuse page-backed device storage across frames and changing tile sizes.
+// The CPU writes each source exactly once before handing it to the queue.
+class StagingBuffer
+{
+public:
+  const cl::Buffer& Buffer() const { return m_buffer; }
+
+  const cl::Buffer& Reserve(const cl::Context& context, size_t bytes)
+  {
+    if (bytes > m_capacity)
+    {
+      m_buffer = cl::Buffer(context, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR, bytes);
+      m_capacity = bytes;
+    }
+    return m_buffer;
+  }
+
+  const cl::Buffer& Upload(const cl::CommandQueue& queue, const void* data, size_t bytes)
+  {
+    Reserve(queue.getInfo<CL_QUEUE_CONTEXT>(), bytes);
+    void* target =
+        queue.enqueueMapBuffer(m_buffer, CL_TRUE, CL_MAP_WRITE_INVALIDATE_REGION, 0, bytes);
+    std::memcpy(target, data, bytes);
+    queue.enqueueUnmapMemObject(m_buffer, target);
+    return m_buffer;
+  }
+
+  const cl::Buffer& Upload(const cl::CommandQueue& queue, const cv::Mat& image)
+  {
+    return Upload(queue, image.data, image.total() * image.elemSize());
+  }
+
+private:
+  cl::Buffer m_buffer;
+  size_t m_capacity{};
+};
 
 // Each pass owns its command queue. Disable only the affected pass on
 // failure, so no partial output is used and a lost device is not retried
@@ -51,7 +92,17 @@ struct Pass
   {
     cl_uint i = 0;
     (kernel.setArg(i++, args), ...);
-    queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(grid.width, grid.height));
+    cl::Event done;
+    queue.enqueueNDRangeKernel(kernel, cl::NullRange, cl::NDRange(grid.width, grid.height),
+                               cl::NullRange, nullptr, &done);
+    queue.flush();
+    // The Intel runtime repeatedly yields during a blocking wait. Bound
+    // polling to one check per 0.2 ms, under 1% of a 30 Hz frame period.
+    cl_int status;
+    while ((status = done.getInfo<CL_EVENT_COMMAND_EXECUTION_STATUS>()) > CL_COMPLETE)
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    if (status < CL_COMPLETE)
+      throw cl::Error(status, "kernel execution");
   }
 
   void Ready(const HallwayGpu::Report& report, const char* name)
@@ -103,21 +154,20 @@ public:
     {
       Unmap();
       const size_t bytes = image.total() * sizeof(uint64_t);
-      if (bytes != m_bytes)
-      {
-        m_nearest = cl::Buffer(m_context, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR, bytes);
-        m_bytes = bytes;
-      }
-      m_orbit.queue.enqueueFillBuffer(m_nearest, cl_ulong{0}, 0, bytes);
+      const auto& colors = m_colors.Upload(m_orbit.queue, image);
+      const auto& ranges = m_ranges.Upload(m_orbit.queue, depth);
+      const auto& ink = m_ink.Upload(m_orbit.queue, paint.mm);
+      const auto& surfaces = m_surfaces.Upload(m_orbit.queue, paint.surface);
+      const auto& nearest = m_nearest.Reserve(m_context, bytes);
+      m_orbit.queue.enqueueFillBuffer(nearest, cl_ulong{0}, 0, bytes);
       // Pack the wall rejection ray into the fourth projection lane
       auto column = [&](int i) -> cl_float4
       { return {p.rays(0, i), p.rays(1, i), p.rays(2, i), p.world(1, i)}; };
       const cl_float4 shift{p.offset[0], p.offset[1], p.offset[2], p.eyeY};
-      m_orbit.Run(image.size(), Input(image), Input(depth), Input(paint.mm), Input(paint.surface),
-                  m_nearest, column(0), column(1), column(2), shift, p.scale, WALL_Y,
-                  static_cast<int>(p.showWall));
+      m_orbit.Run(image.size(), colors, ranges, ink, surfaces, nearest, column(0), column(1),
+                  column(2), shift, p.scale, WALL_Y, static_cast<int>(p.showWall));
       m_pixels = static_cast<uint64_t*>(
-          m_orbit.queue.enqueueMapBuffer(m_nearest, CL_TRUE, CL_MAP_READ | CL_MAP_WRITE, 0, bytes));
+          m_orbit.queue.enqueueMapBuffer(nearest, CL_TRUE, CL_MAP_READ | CL_MAP_WRITE, 0, bytes));
       m_orbit.Ready(m_report, "orbit reprojection");
       return {m_pixels, image.total()};
     }
@@ -141,11 +191,13 @@ public:
     try
     {
       static_assert(sizeof(cv::Point) == sizeof(cl_int2));
-      const cl::Buffer search(m_context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
-                              offsets.size_bytes(), const_cast<cv::Point*>(offsets.data()));
+      const auto& search = m_search.Upload(m_table.queue, offsets.data(), offsets.size_bytes());
+      const auto& codes = m_codes.Upload(m_table.queue, samples);
+      const auto& ranges = m_depth.Upload(m_table.queue, depth);
+      const auto& candidates = m_candidates.Upload(m_table.queue, mask);
       const size_t bytes = bounds.area() * sizeof(uint16_t);
-      const cl::Buffer result(m_context, CL_MEM_WRITE_ONLY, bytes);
-      m_table.Run(bounds.size(), Input(samples), Input(depth), Input(mask), search,
+      const auto& result = m_result.Reserve(m_context, bytes);
+      m_table.Run(bounds.size(), codes, ranges, candidates, search,
                   static_cast<int>(offsets.size()), samples.cols, samples.rows, bounds.x, bounds.y,
                   result);
       // Read a complete tile before modifying either CPU fallback input
@@ -166,19 +218,11 @@ public:
   }
 
 private:
-  // Own the source bytes before enqueueing, even if a later command
-  // throws and the CPU renderer immediately starts modifying the image
-  cl::Buffer Input(const cv::Mat& mat) const
-  {
-    return cl::Buffer(m_context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
-                      mat.total() * mat.elemSize(), mat.data);
-  }
-
   void Unmap()
   {
     if (m_pixels)
     {
-      m_orbit.queue.enqueueUnmapMemObject(m_nearest, m_pixels);
+      m_orbit.queue.enqueueUnmapMemObject(m_nearest.Buffer(), m_pixels);
       m_pixels = nullptr;
     }
   }
@@ -186,8 +230,8 @@ private:
   cl::Context m_context;
   Pass m_orbit, m_table;
   Report m_report;
-  cl::Buffer m_nearest;
-  size_t m_bytes{};
+  StagingBuffer m_colors, m_ranges, m_ink, m_surfaces, m_nearest;
+  StagingBuffer m_search, m_codes, m_depth, m_candidates, m_result;
   uint64_t* m_pixels{};
 };
 } // namespace
