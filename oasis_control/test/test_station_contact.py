@@ -17,9 +17,6 @@ from oasis_control.train import jog
 from oasis_control.train import station_grade
 
 
-NOW: int = 100_000_000_000
-
-
 def physical(t: int, mm: float | None) -> Row:
     s: float | None = mm * 0.001 if mm is not None else None
     raw: Row = {
@@ -37,6 +34,9 @@ def physical(t: int, mm: float | None) -> Row:
         "track_survey": station_grade.SURVEY,
         "contact": contact.measurement(raw, t, fit),
     }
+
+
+NOW: int = 100_000_000_000
 
 
 def trial(direction: str) -> Row:
@@ -363,3 +363,32 @@ def test_invalid_admission_clock(source: object) -> None:
         feasibility.evaluate({"view": view}, trial("forward"), NOW)["status"]
         == "blocked"
     )
+
+
+@pytest.mark.parametrize("direction", ["forward", "reverse"])
+@pytest.mark.parametrize(
+    "key",
+    ["placement_estimate_m", "worst_single_stop_elision_m", "worst_validation_frame_m"],
+)
+@pytest.mark.parametrize(
+    "value", [None, False, -0.001, "0", float("inf"), float("nan")]
+)
+def test_incomplete_allowance(
+    monkeypatch: pytest.MonkeyPatch, direction: str, key: str, value: object
+) -> None:
+    op: feasibility.Movement = feasibility.Movement(direction)
+    x: float = 144 if direction == "forward" else 224
+    captured: Row = physical(NOW, x)
+    monkeypatch.setitem(contact.SPEC, key, value)
+    for present in (True, False):
+        if not present:
+            monkeypatch.delitem(contact.SPEC, key)
+        screen: Row = op.bridge(x, 59, 150, None)
+        assert screen["status"] == "blocked" and screen["conditional_mm"] == []
+        assert screen["required_mm"] is None and key in screen["limiting"]
+        with pytest.raises(ValueError, match=key):
+            feasibility.require(screen)
+        assert (
+            feasibility.evaluate({"view": captured}, trial(direction), NOW)["status"]
+            == "blocked"
+        )

@@ -21,6 +21,32 @@ from oasis_control.train.track import JOINTS
 from oasis_control.train.track import LENGTH
 
 
+def _contact_allowance(spec: Row) -> float:
+    """Use only the direct-contact registration's own endpoint evidence."""
+    keys: tuple[str, ...] = (
+        "placement_estimate_m",
+        "worst_single_stop_elision_m",
+        "worst_validation_frame_m",
+    )
+    mm: list[float] = []
+    for key in keys:
+        value: object = spec.get(key)
+        message: str = f"Missing or invalid Station contact allowance {key}"
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(message)
+        try:
+            term: float = 1000.0 * value
+        except OverflowError as error:
+            raise ValueError(message) from error
+        if not isfinite(term) or term < 0 or (not mm and term == 0):
+            raise ValueError(message)
+        mm.append(term)
+    total: float = mm[0] + max(mm[1:])
+    if not isfinite(total):
+        raise ValueError("Invalid Station contact allowance total")
+    return total
+
+
 # Registered stripe branch and the two *different* survey constructions
 # in Datasets/Train/Track/README.md. The stripe is not the axle.
 BAND: tuple[int, int] = (-25, 105)
@@ -156,13 +182,16 @@ class Movement:
         # Preserve the existing panel noise floor in those same units.
         # Add the hand alignment estimate and worst independent stop
         # deletion separately. These are engineering allowances only
-        shared: float = 1000 * (
-            contact.SPEC["placement_estimate_m"]
-            + max(
-                contact.SPEC["worst_single_stop_elision_m"],
-                contact.SPEC["worst_validation_frame_m"],
+        try:
+            shared: float = _contact_allowance(contact.SPEC)
+        except ValueError as error:
+            return dict(
+                result,
+                status="blocked",
+                limiting=str(error),
+                conditional_mm=[],
+                shared_allowance_mm=None,
             )
-        )
         endpoint: float = max(NOISE_MM * SCALE, 3 * (sigma or 0.0)) + shared
         required: float = (powered + timing + coast + mechanical) * SCALE + 2 * endpoint
         start, finish = (1000 * x for x in station_grade.level_straight(1))
