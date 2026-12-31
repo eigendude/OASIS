@@ -27,12 +27,14 @@ from .archive import validate_sources
 from .factors import Estimate
 from .factors import root
 from .factors import stack
+from .fusion import Fusion
 from .rail import Track
 from .rail import crossing
 from .rail import difference
 from .rail import speed
 from .runtime import World
 from .survey import track
+from .travel import Policy
 
 
 def transform(xyz_xyzw: list[float]) -> np.ndarray:
@@ -86,6 +88,10 @@ class Evidence:
         self.previous: dict[str, Sample] = {}
         self.planes: dict[str, int] = {}
 
+    def fusion(self, policy: Policy, association: str, wheelbase: Estimate) -> Fusion:
+        """Open one observational timeline for the validated measurement owner."""
+        return Fusion(self, policy, association, wheelbase)
+
     def consume(self, row: Record, now_ns: int) -> Record:
         """Never infer a visual observation from a prediction or a replay."""
         if self.revision != self.owner.revision or not self.owner.attached:
@@ -131,11 +137,43 @@ class Evidence:
         root(c)
         if state.shape != (2,) or not np.isfinite(state).all():
             raise ValueError("Invalid track state")
+        extension: Record = {}
+        if "fusion" in row:
+            full: Record = row["fusion"]
+            s_v = Estimate.read(full["state"])
+            span_fused = Estimate.read(full["wheelbase"])
+            total = self.route.body(s_v.select([0]), span_fused)
+            total.unresolved |= {"higher order rotation coupling on weak axes"}
+            if (
+                row["revision"] != self.revision
+                or not self.start < row["anchor_ns"] <= row["observed_ns"]
+                or row["prediction"] != (query > row["observed_ns"])
+                or row["current_observation"] is not False
+                or not np.array_equal(s_v.mean, state)
+                or not np.allclose(c, s_v.cross(s_v), atol=1e-14, rtol=1e-10)
+                or not np.allclose(
+                    total.cross(total).ravel(),
+                    row["legacy_covariance"],
+                    atol=1e-14,
+                    rtol=1e-10,
+                )
+                or not np.allclose(
+                    s_v.cross(total), full["state_pose_cross"], atol=1e-14, rtol=1e-10
+                )
+            ):
+                raise ValueError("Inconsistent world posterior")
+            extension = {
+                "body": report(total),
+                "state": report(s_v),
+                "state_pose_cross": s_v.cross(total).tolist(),
+            }
         # Unit sensitivity is a derivative only, never a stochastic source
         s: Estimate = Estimate(state[:1], {"ds": np.ones((1, 1))})
         span: Estimate = Estimate(
             np.array([0.160]), unresolved=frozenset(["wheelbase"])
         )
+        if extension:
+            span = span_fused
         body: Estimate = self.route.body(s, span)
         body.unresolved |= {"higher order rotation coupling on weak axes"}
         j: np.ndarray = body.factors.pop("ds")
@@ -148,6 +186,7 @@ class Evidence:
             "input": row,
             "receipt_ns": now_ns,
             "current_observation": False,
+            **extension,
             "body_at_fixed_s": report(body),
             "dpose_ds": j.ravel().tolist(),
             "pose_state_term": (j @ j.T * c[0, 0]).tolist(),
