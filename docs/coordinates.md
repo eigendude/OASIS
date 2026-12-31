@@ -93,6 +93,59 @@ The nominal checkerboard wall plane is X–Z with the face normal along +Y.
 Keep the [individual optical fits](coordinate-migration.md#checkerboard)
 separate from this architectural reference.
 
+### Station return, T0-20261230-station-turn-1
+
+The child of the 168 mm straight changes only the J76 underside.
+J73–J75 are 3.2 mm above tabletop, J76 is 6.4 mm and J77 and J0
+are 9.6 mm. J78 repeats J0. Preserve the J27–J30 bridge and all
+original plan coordinates. The legacy wall datum label stays fixed.
+
+| Outgoing joint | Underside mm | Running top mm | Grade per nominal arc |
+|---|---:|---:|---:|
+| J73, J74 | 3.2 | 12.8 | 0 |
+| J75 | 3.2 | 12.8 | +2.54416% |
+| J76 | 6.4 | 15.997083 | +2.54880% |
+| J77, J0 | 9.6 | 19.2 | 0 |
+
+Each piece rises 3.2 mm over a nominal 40π mm arc. At J76 the
+rail-top point has to lie on both inclined planes. This changes its
+height and all three affected contact XY coordinates. Recompute both
+end frames. Dividing the previous single rise in half misses this
+effect. No optical observation of the return is assumed.
+
+The inherited bedding and plate model adds 0.6436 mm² at J76 and
+0.0072 mm² between J76 and J77. The shared plate contribution is
+already present at other supports. Reuse it once. For fixed nominal
+lengths, the [world track](../oasis_perception_py/oasis_perception/world/rail.py)
+grade covariance is D Czz Dᵀ, where row i of D has −1/Lᵢ at i and
++1/Lᵢ at i+1. This is conditional on the inherited registration,
+rail-top construction approximation and unresolved model errors.
+
+Generate in separate directories. BASE is the previous bridge NPZ,
+CONFIG supplies the matching room, boxcar and Hallway data, STATE is
+the retained survey input directory and REFERENCE is the parent scene.
+
+```sh
+python -m oasis_perception.train.installation "$BASE" "$PARENT"
+python -m oasis_perception.train.station_turn "$PARENT/track.npz" "$CHILD"
+cp "$CONFIG/room.json" "$CONFIG/boxcar.npz" "$CONFIG/hallway_corners.json" "$CHILD/"
+python -m oasis_perception.train.export_scene "$CHILD" "$STATE" "$CHILD/train.yml.gz" --reference "$REFERENCE"
+```
+
+| Composition input | SHA256 |
+|---|---|
+| Parent track.npz | 6d17fcef937cebacbf295b4580f436770383c99eaa6bc3a444f6d5566993f246 |
+| Child track.npz | 82df62189e373a4999d15475155ee4b2adfe829083510337bef37134750d01a1 |
+| Child train.yml.gz | 3f2a0af51be37bb5f6a7c554abc36008b08df827931019b59162de5c9a30f6a9 |
+| Child rail.json | ea2b4b43ca54b5c35d9c395496d9dfdd3725409b3b9980ae62371c7d5dcdf302 |
+
+The renderer uses the child digest to show the surveyed return
+supports. Historical scenes keep the earlier selection. Rebuild native
+Scene users together. Run the StationReturn test once against the
+historical installation and once with OASIS_TEST_RETURN_SCENE set to
+the child scene. Keep historical controller observations bound to their
+own survey. Release configuration and optical approval are separate.
+
 ## Three orientations
 
 1. **Mounting pose** — Jn is the underside center at the start of the

@@ -1,10 +1,9 @@
 # T0 world archive and correlated measurements
 
-This is an offline library and review format. No node opens an archive
-automatically. A survey, a camera calibration and an operational
-authorization are separate records. A successful replay always reports
-`current=false`. The ROS graph, physical installation, detector, controller,
-protection and deployment remain unchanged.
+The [MegaPegasus world model](world-runtime.md) uses this archive.
+The offline reader can replay any intact revision. A survey, a camera
+calibration and an operational authorization are separate records. Replay
+always reports `current=false`.
 
 ## Read and reproduce
 
@@ -138,17 +137,9 @@ The conditional model excludes unknown systematic error. Independent
 calibration sessions and physical measurements are needed for absolute
 coverage. Never narrow a protective allowance from a replay.
 
-## Additive integration proposal
+## Runtime
 
-Keep the current ROS messages and topic names. A sibling
-`/oasis/boxcar/pose_with_covariance` could carry the existing T0
-PoseWithCovarianceStamped from SetCar at the exact legacy stamp.
-That matrix remains conditional. It cannot recover lost correlations.
-A separate versioned evidence record should key world and calibration
-digests, source boot, publisher generation, integer exposure and query,
-frame, branch, validity and support. Carry the signed factor blocks,
-basis generation, covariance order, unknowns, bias and bounds separately.
-Bind camera, rail, vehicle and projection consumers to that record.
-Archive publisher and receipt identities alongside it. Never infer
-independence from two ROS messages or two services. No interface change
-is made here.
+The [runtime contract and propagation matrix](world-runtime.md) describe
+the additive boxcar and world evidence interfaces. The offline Session
+above is useful for review. The writer caches one verified revision and
+checks each visual exposure independently.
