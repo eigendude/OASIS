@@ -501,7 +501,7 @@ private:
       else
       {
         // No detector pixels enter this fit. Search for visible corners
-        // near the current mount projection.
+        // near the last accepted print projection.
         cv::Mat gray;
         cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
         fit = Station(gray, m_scene.stationK, m_scene.stationD, board, m_stationSeed,
@@ -561,7 +561,10 @@ private:
         m_prediction->publish(Registered(msg.header, *mount));
         return;
       }
-      m_stationSeed = mount->pose.inv() * board.pose;
+      // Seed only the next image search. A held mount can disagree with
+      // the current print after partial reacquisition. The observed
+      // pixels must still pass Station and the independent mount checks.
+      m_stationSeed = fit->camera.pose.inv() * board.pose;
       m_mountPose->publish(Registered(msg.header, *mount));
       Publish(msg.header, fit->camera);
       if (m_registration->get_subscription_count())
