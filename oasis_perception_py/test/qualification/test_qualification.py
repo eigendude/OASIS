@@ -20,9 +20,12 @@ from typing import Any
 
 import numpy as np
 import pytest
+from compatibility import record
+from compatibility import verify
 from oasis_perception.qualification.codec import Record
 from oasis_perception.qualification.codec import decode
 from oasis_perception.qualification.codec import digest
+from oasis_perception.qualification.codec import encode
 from oasis_perception.qualification.continuity import impacted
 from oasis_perception.qualification.continuity import opportunities
 from oasis_perception.qualification.design import SITES
@@ -30,6 +33,7 @@ from oasis_perception.qualification.design import basis
 from oasis_perception.qualification.design import design
 from oasis_perception.qualification.design import verify_plan
 from oasis_perception.qualification.geometry import transfer
+from oasis_perception.qualification.invalidation import Barrier
 from oasis_perception.qualification.ledger import GENESIS
 from oasis_perception.qualification.ledger import Ledger
 from oasis_perception.qualification.review import SHAPE
@@ -341,3 +345,63 @@ def test_interrupted_write_and_lost_external_file(tmp_path: Path) -> None:
     file.unlink()
     with pytest.raises(FileNotFoundError):
         log.audit(head, tmp_path)
+
+
+def test_compatibility() -> None:
+    verify(decode(encode(record())))
+
+
+def test_invalidation_barrier() -> None:
+    data: Record = record()
+    r: Record = assess(data["certificate"], data["inputs"]["reuse"])
+    b: Record = data["binding"]
+    gate: Barrier = Barrier(b, r, data["links"])
+    cut: Record = data["events"][0]
+    stale: Record = deepcopy(cut)
+    stale["body"]["binding"]["epoch"] = "previous"
+    stale["event"] = digest(stale["body"])
+    assert gate.consume(stale, 202, lambda event: False)["status"] == "stale"
+    assert gate.eligible(202, "test_ns", r["registration"])
+
+    def remove(body: Record) -> bool:
+        assert not gate.eligible(203, "test_ns", r["registration"])
+        return body["evidence"] == ["e1", "e2"]
+
+    ack: Record = gate.consume(cut, 203, remove)
+    assert gate.consume(cut, 204, lambda event: False) == ack
+    assert gate.eligible(399, "test_ns", r["registration"])
+    assert not gate.eligible(400, "test_ns", r["registration"])
+    assert not gate.eligible(399, "test_ns", r["registration"])
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["gap", "partial", "digest", "scope", "nack", "conflict", "wrong_clock", "history"],
+)
+def test_invalidation_conflict(fault: str) -> None:
+    data: Record = record()
+    r: Record = assess(data["certificate"], data["inputs"]["reuse"])
+    gate: Barrier = Barrier(data["binding"], r, data["links"])
+    cut: Record = data["events"][0]
+    body: Record = cut["body"]
+    if fault == "gap":
+        body["sequence"] = 2
+    if fault == "partial":
+        body["evidence"].pop()
+    if fault == "scope":
+        body["scope"] = "camera"
+    if fault == "conflict":
+        gate.consume(cut, 202, lambda _: True)
+        body["decision"] = "other"
+    if fault == "wrong_clock":
+        body["binding"]["review_clock"] = "other"
+    if fault == "history":
+        cut = data["events"][2]
+        cut["body"]["sequence"] = 1
+        cut["event"] = digest(cut["body"])
+        gate.consume(cut, 205, lambda _: True)
+    else:
+        cut["event"] = "malformed" if fault == "digest" else digest(body)
+        with pytest.raises(ValueError):
+            gate.consume(cut, 203, lambda _: fault != "nack")
+    assert not gate.eligible(210, "test_ns", r["registration"])
