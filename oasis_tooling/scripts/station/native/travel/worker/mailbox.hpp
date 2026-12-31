@@ -22,6 +22,10 @@ extern "C"
                     int mode,
                     int first_row,
                     Tick expires_mono_ns);
+  // Opt-in combined mode with the 128 x 12 luma supplement at (512,448)
+  // for two held sleeper tips. Use a separate binding for this layout.
+  int station_stage_tips(
+      void* storage, const void* image, const void* record, int first_row, Tick expires_mono_ns);
   // Publish only after releasing the ring slot. A true result needs one
   // nonblocking wake. Retire on failed wake and close the producer descriptor.
   bool station_publish(void* storage);

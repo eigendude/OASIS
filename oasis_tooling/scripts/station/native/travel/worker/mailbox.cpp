@@ -23,12 +23,18 @@ Tick load(const Tick& v)
   return __atomic_load_n(&v, __ATOMIC_ACQUIRE);
 }
 
-// All selected strips are multiples of 16 bytes. Unaligned vector access
-// permits an arbitrary integer panel centre on arm64.
+// The standalone freestanding build cannot import libc memcpy
 void copy(Byte* dst, const Byte* src, int bytes)
 {
-  for (int i = 0; i < bytes; i += 16)
+#if __STDC_HOSTED__
+  __builtin_memcpy(dst, src, bytes);
+#else
+  int i = 0;
+  for (; i + 16 <= bytes; i += 16)
     __builtin_memcpy(dst + i, src + i, 16);
+  for (; i < bytes; ++i)
+    dst[i] = src[i];
+#endif
 }
 } // namespace
 
@@ -60,8 +66,13 @@ void station_retire(void* storage)
   __atomic_store_n(&static_cast<Mail*>(storage)->version, 0, __ATOMIC_RELEASE);
 }
 
-int station_stage(
-    void* storage, const void* image, const void* record, int mode, int first, Tick expires)
+static int stage(bool tips,
+                 void* storage,
+                 const void* image,
+                 const void* record,
+                 int mode,
+                 int first,
+                 Tick expires)
 {
   auto& m = *static_cast<Mail*>(storage);
   Tick version = load(m.version);
@@ -87,7 +98,7 @@ int station_stage(
   auto& s = m.slots[m.next];
   s.version = version;
   s.expires = expires;
-  copy(s.packet, src, header);
+  // The matching header is already in the record. Restore on take.
   copy(s.packet + imageSize, row, 512);
   auto y = s.packet + header;
   src += header;
@@ -107,6 +118,12 @@ int station_stage(
       copy(y + start, src + start, 111 * 320);
     }
     count = 138 * 320 + 278 * 640 + 222 * 320;
+    if (tips)
+    {
+      for (int j = 448; j < 460; ++j)
+        copy(y + j * 640 + 512, src + j * 640 + 512, 128);
+      count += 12 * 128;
+    }
   }
   if ((mode & 1) && (!(mode & 2) || first < 170 || first + 96 > 448))
   {
@@ -116,14 +133,43 @@ int station_stage(
     {
       for (int j = first; j < first + 96; ++j)
       {
-        int off = j * 640 + int(u) - 74;
-        copy(y + off, src + off, 96);
+        const int left = int(u) - 74;
+        const int right = left + 96;
+        auto span = [&](int start, int end)
+        {
+          if (start < end)
+          {
+            int off = j * 640 + start;
+            copy(y + off, src + off, end - start);
+            count += end - start;
+          }
+        };
+        if (!(mode & 2) || j < 32 || (j >= 448 && (!tips || j >= 460)))
+          span(left, right);
+        else if (j < 170)
+        {
+          span(left, right < 160 ? right : 160);
+          span(left > 480 ? left : 480, right);
+        }
+        else if (j >= 448)
+          span(left, right < 512 ? right : 512);
       }
-      count += 96 * 96;
     }
   }
   m.staged = m.next;
-  return count + header + 512;
+  return count + 512;
+}
+
+int station_stage(
+    void* storage, const void* image, const void* record, int mode, int first, Tick expires)
+{
+  return stage(false, storage, image, record, mode, first, expires);
+}
+
+int station_stage_tips(
+    void* storage, const void* image, const void* record, int first, Tick expires)
+{
+  return stage(true, storage, image, record, 3, first, expires);
 }
 
 bool station_publish(void* storage)
@@ -146,7 +192,9 @@ const Byte* station_take(void* storage)
     return nullptr;
   m.active = index;
   __atomic_store_n(&m.pending, 0, __ATOMIC_RELEASE);
-  return m.slots[index].packet;
+  auto* packet = m.slots[index].packet;
+  copy(packet, packet + imageSize, header);
+  return packet;
 }
 
 bool station_current(void* storage, Tick now)

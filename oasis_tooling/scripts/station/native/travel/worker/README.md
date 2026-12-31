@@ -8,4 +8,17 @@ The descriptor-based Attachment owns one thread and a private wake pair. Its cal
 
 A mode 1 record exposes only the 96 by 96 panel ROI on an eligible center. Mode 2 exposes the wall and rail apertures for the reviewed monitor. Mode 3 includes both. Cross-check projected support and the calibrated crop origin before using a layout. Other pixels are unspecified. Reject invalid formats and unsupported geometry upstream. Use a new binding and new support audit on any calibration change. The rail kernel implements only the signed site measurement with the frozen 2L.16 projection, weights and Gaussian table. Apply all original visibility, seam, wall, sleeper, closure and pair checks separately. The external study tests equivalence against retained images. No error thresholds are built into the queue.
 
+The staging functions return bytes actually copied on the producer. The
+512-byte record already contains the validated 256-byte exposure header.
+The consumer restores that exact header in private storage before returning
+the packed image. This moves 256 bytes of copying past release. It leaves
+the packet layout and total storage unchanged. The producer copies a
+shared pixel once even when a travel aperture crosses a monitor boundary.
+
+The separate station_stage_tips entry point adds a 128 by 12 luma strip
+at pixel (512,448) to combined mode. Only use it with a dedicated layout
+and independently checked support. It does not enable any new measurement
+in the reader. Absent strips must be marked unavailable, even when old
+bytes remain in a reused slot. Never mix layouts within an attachment.
+
 Run CMake, then CTest in the build directory. Enable STATION_COMPONENTS to build the separate comparison tool. Give it exactly 45 original packed lateral archive frames as one file. The echo test includes an acknowledgement for timing only. Production never waits for that response. cross.sh takes an empty output directory and CLANGXX and LLD paths. It emits the freestanding kernels without the POSIX attachment or any host libraries.

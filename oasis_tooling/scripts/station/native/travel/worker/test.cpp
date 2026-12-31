@@ -29,14 +29,14 @@ int main()
   std::memcpy(row.data() + 256, &u, 8);
   auto stage = [&](int mode) { return station_stage(m, frame.data(), row.data(), mode, 235, 100); };
   require(!station_take(m) && !station_publish(m));
-  require(stage(1) == 9216 + 768 && !station_take(m));
+  require(stage(1) == 9216 + 512 && !station_take(m));
   auto offset = 256 + 235 * 640 + 246;
   frame[offset] = 55;
   require(station_publish(m));
   auto a = station_take(m);
   require(a && a[offset] == 17 && !station_take(m));
   require(station_current(m, 99) && !station_current(m, 100));
-  require(stage(3) == 293888 && station_publish(m));
+  require(stage(3) == 293632 && station_publish(m));
   require(!stage(3) && !station_current(m, 5));
   station_release(m);
   require(station_take(m)[offset] == 55 && !station_current(m, 5));

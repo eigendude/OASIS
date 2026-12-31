@@ -79,8 +79,22 @@ public:
   // The producer already holds a complete validated image and record.
   void stage(const void* im, const void* record, int mode, int first, ::Tick expires) noexcept
   {
-    if (enabled)
-      staged = station_stage(memory.get(), im, record, mode, first, expires) > 0;
+    stageBytes(im, record, mode, first, expires, false);
+  }
+
+  // Producer bytes including the record. The optional tip layout requires
+  // combined mode. Keep the same layout for the life of the attachment.
+  int stageBytes(
+      const void* im, const void* record, int mode, int first, ::Tick expires, bool tips) noexcept
+  {
+    if (!enabled)
+      return 0;
+    const int count =
+        tips && mode == 3
+            ? station_stage_tips(memory.get(), im, record, first, expires)
+            : station_stage(memory.get(), im, record, tips ? 0 : mode, first, expires);
+    staged = count > 0;
+    return count;
   }
 
   void released() noexcept
