@@ -405,3 +405,102 @@ def test_invalidation_conflict(fault: str) -> None:
         with pytest.raises(ValueError):
             gate.consume(cut, 203, lambda _: fault != "nack")
     assert not gate.eligible(210, "test_ns", r["registration"])
+
+
+def test_owner_applies_withdrawal(tmp_path: Path) -> None:
+    """Real owner cuts and retraction with the owner's synthetic flow rows."""
+    import runpy
+
+    pytest.importorskip("cv2")
+    from compatibility import route
+    from oasis_perception.qualification.invalidation import event
+    from oasis_perception.world.evidence import Evidence
+    from oasis_perception.world.factors import Estimate
+    from oasis_perception.world.runtime import authority
+    from oasis_perception.world.survey import load
+
+    tests: Path = Path(__file__).resolve().parents[1]
+    examples: Record = runpy.run_path(str(tests / "test_world_flow.py"))
+    anchor, pair, stamp = (examples[n] for n in ("anchor", "pair", "stamp"))
+    t: int = examples["NS"]
+    now: int = t + 110000000
+    spec = load(tests.parents[1] / "oasis_visualization/config/train.yml.gz")
+    with authority(tmp_path / "fixture.db", spec) as owner:
+        base, fresh = samples()
+        for item in (base, fresh):
+            item["ids"]["world"] = owner.revision
+            item["until_ns"] = 2 * t
+        fresh["ids"]["epoch"] = stamp(1).epoch
+        base["binding"] = bind(base)
+        fresh["binding"] = bind(fresh)
+        fresh["qualification"] = digest(base)
+        for block in ("proposal", "confirmation", "clear", "occupied"):
+            fresh[block]["binding"] = fresh["binding"]
+        for cell in fresh["cells"].values():
+            cell["binding"] = fresh["binding"]
+        review: Record = decision(base, fresh, t, 1, stamp(1).epoch)
+        assert review["action"] == "automatic"
+        binding, _ = route(review)
+        clock: str = binding["review_clock"]
+        active: str = binding["registration"]
+        tracker = Evidence(owner, t - 1).fusion(
+            examples["POLICY"], binding["association"], Estimate(np.array([0.16]))
+        )
+        tracker.bind(
+            binding["camera"],
+            binding["epoch"],
+            survey=owner.survey,
+            confirmed_ns=t,
+            until_ns=2 * t,
+            now=t,
+        )
+        for reading in (anchor(0), anchor(1), anchor(2), pair(0), pair(1)):
+            assert tracker.insert(reading, now)
+        keys: list[str] = [stamp(i).pixels for i in range(3)]
+        mount: str = fresh["ids"]["mount_revision"]
+        gate: Barrier = Barrier(
+            binding, review, {keys[1]: ("endpoint", [keys[1]]), mount: ("camera", keys)}
+        )
+        assert gate.eligible(now, clock, active) and tracker.query(now) is not None
+
+        def apply(body: Record) -> bool:
+            assert not gate.eligible(now, clock, active)
+            if body["scope"] == "endpoint":
+                assert body["evidence"] == [stamp(1).pixels]
+                tracker.retract(stamp(1), now)
+            else:
+                assert body["scope"] == "camera"
+                tracker.cut(body["binding"]["camera"])
+            return True
+
+        for seq, (dependency, scope, evidence) in enumerate(
+            ((keys[1], "endpoint", [keys[1]]), (mount, "camera", keys)), 1
+        ):
+            withdrawal: Record = event(
+                binding,
+                seq,
+                digest({"withdraw": dependency}),
+                dependency,
+                scope,
+                evidence,
+                now,
+            )
+            ack: Record = gate.consume(decode(encode(withdrawal)), now, apply)
+            assert ack["status"] == "applied"
+            if seq == 1:
+                assert gate.eligible(now, clock, active)
+                remaining = tracker.solve(now)
+                assert remaining is not None and len(remaining.rows) == 2
+                with pytest.raises(ValueError):
+                    tracker.insert(pair(0), now)
+        assert not gate.eligible(now, clock, active)
+        assert tracker.query(now) is None
+        with pytest.raises(ValueError):
+            tracker.bind(
+                binding["camera"],
+                binding["epoch"],
+                survey=owner.survey,
+                confirmed_ns=now,
+                until_ns=2 * t,
+                now=now,
+            )
