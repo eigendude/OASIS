@@ -588,6 +588,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
 endif()
 
+# Bounded local capture has no ROS graph or train dependency
+add_library(spu_reader STATIC src/imu/spu/Reader.cpp src/imu/spu/Decode.cpp)
+if(APPLE)
+  target_link_libraries(spu_reader PUBLIC "-framework IOKit" "-framework CoreFoundation")
+endif()
+add_executable(spu_record src/nodes/SpuRecord.cpp)
+target_link_libraries(spu_record PRIVATE spu_reader)
+install(TARGETS spu_record DESTINATION lib/${PROJECT_NAME})
+
 #
 # zupt_detector
 #
@@ -595,6 +604,16 @@ endif()
 add_library(zupt_detector_core
   src/localization/ZuptDetector.cpp
 )
+
+add_library(laptop_core STATIC src/localization/Laptop.cpp)
+target_link_libraries(laptop_core PUBLIC Eigen3::Eigen zupt_detector_core)
+add_executable(mac_sensors src/nodes/MacSensors.cpp)
+target_link_libraries(mac_sensors PRIVATE spu_reader laptop_core
+  ${oasis_msgs_TARGETS} ${geometry_msgs_TARGETS} ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS} rclcpp::rclcpp)
+add_executable(laptop_replay src/nodes/LaptopReplay.cpp)
+target_link_libraries(laptop_replay PRIVATE laptop_core)
+install(TARGETS mac_sensors laptop_replay DESTINATION lib/${PROJECT_NAME})
 
 add_library(zupt_detector_component SHARED
   src/nodes/ZuptDetectorNode.cpp
@@ -762,6 +781,8 @@ if(BUILD_TESTING)
     ${tf2_msgs_TARGETS}
   )
 
+  ament_add_gtest(test_laptop test/localization/test_Laptop.cpp)
+  target_link_libraries(test_laptop laptop_core spu_reader)
   ament_add_gtest(test_zupt_detector
     test/localization/test_ZuptDetector.cpp
   )

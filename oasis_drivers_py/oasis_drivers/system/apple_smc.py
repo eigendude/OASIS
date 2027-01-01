@@ -170,10 +170,21 @@ class _IntelCoreSensors(_SMCSensors):
     _scale = 1.0 / 256
 
 
+class _IntelFans(_SMCSensors):
+    # Satellite reports the tachometer as unsigned 14.2 fixed point in rpm
+    _service = b"AppleSMC"
+    _type = b"fpe2"
+    _format = struct.Struct(">H")
+    _scale = 0.25
+
+
 @cache
-def _fan_sensors() -> _M2CoreSensors:
-    # Actual tachometer readings, distinct from target and maximum speeds
-    return _M2CoreSensors((b"F0Ac", b"F1Ac"))
+def _fan_sensors() -> _SMCSensors:
+    # Type and width checks in _find_sensors also apply under Rosetta
+    keys: tuple[bytes, ...] = (b"F0Ac", b"F1Ac")
+    if isinstance(_cpu_sensors(), _IntelCoreSensors):
+        return _IntelFans(keys)
+    return _M2CoreSensors(keys)
 
 
 def read_fan_rpm() -> dict[str, float]:

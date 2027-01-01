@@ -472,3 +472,14 @@ def test_local_loader_restores_child_discovery(
     adapter.get_ros_node.assert_called_once_with(context)
     assert os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "SUBNET"
     assert os.environ["ROS_STATIC_PEERS"] == "peer"
+
+
+def test_mac_sensor_discovery_preserves_camera_identity() -> None:
+    desk: HostHardwareConfig = get_host_hardware_config("macbook", "desk")
+    sat: HostHardwareConfig = get_host_hardware_config("satellite", "satellite")
+    studio: HostHardwareConfig = get_host_hardware_config("datacenter", "datacenter")
+    assert desk.mac_sensors and sat.mac_sensors and studio.mac_sensors
+    assert not studio.cameras
+    assert desk.cameras[0].camera_frame_id == "desk_camera_optical_frame"
+    assert sat.cameras[0].camera_frame_id == "satellite_camera_optical_frame"
+    assert not get_host_hardware_config("unknown", "desk").mac_sensors

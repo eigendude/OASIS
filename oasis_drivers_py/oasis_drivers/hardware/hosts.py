@@ -233,8 +233,12 @@ def get_host_hardware_config(
                 enable_partial_updates=True,
             ),
         )
+    if host_id == "datacenter":
+        return HostHardwareConfig(mac_sensors=True)
+
     if host_id == "satellite":
         return HostHardwareConfig(
+            mac_sensors=True,
             cameras=(
                 CameraConfig(
                     implementation=CameraImplementation.AVFOUNDATION,
@@ -247,6 +251,7 @@ def get_host_hardware_config(
 
     if host_id == "macbook":
         return HostHardwareConfig(
+            mac_sensors=True,
             microphone_card=MACBOOK_MIC,
             cameras=(
                 CameraConfig(

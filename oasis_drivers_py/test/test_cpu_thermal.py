@@ -316,3 +316,9 @@ def test_package_pressure_across_cpus_and_resets(tmp_path: Path) -> None:
     assert monitor.update(normal) == normal
     a.write_text("5")
     assert monitor.update(CpuThermal()) == CpuThermal(None, "HOT")
+
+
+def test_intel_tachometer_uses_unsigned_quarter_rpm() -> None:
+    sensor: type[apple_smc._IntelFans] = apple_smc._IntelFans
+    assert sensor._format.unpack(bytes.fromhex("7084"))[0] * sensor._scale == 7201.0
+    assert sensor._type == b"fpe2"

@@ -8,6 +8,7 @@
 #
 ################################################################################
 
+import os
 import sys
 
 from launch.actions import OpaqueFunction
@@ -50,6 +51,23 @@ def generate_launch_description() -> LaunchDescription:
                 name=f"gpu_monitor_{config.HOST_ID}",
                 executable=sys.executable,
                 arguments=["-m", "oasis_drivers.nodes.gpu_monitor_node"],
+                output="screen",
+            )
+        )
+
+    if (
+        hardware.mac_sensors
+        and sys.platform == "darwin"
+        and os.environ.get("OASIS_MAC_SENSORS") == "1"
+    ):
+        if config.HOST_ID != "macbook":
+            Drivers.add_room_observer(ld, config.HOST_ID)
+        ld.add_action(
+            Node(
+                package="oasis_drivers_cpp",
+                executable="mac_sensors",
+                namespace=f"/oasis/{config.HOST_ID}",
+                parameters=[{"host": config.HOST_ID, "lid_poll_hz": 15}],
                 output="screen",
             )
         )

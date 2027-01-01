@@ -392,3 +392,6 @@ class HostHardwareConfig:
 
     # ALSA card ID or Core Audio selector for the fixed microphone
     microphone_card: str | None = None
+
+    # Enable discovery without asserting the presence of a particular sensor
+    mac_sensors: bool = False
