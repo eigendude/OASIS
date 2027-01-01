@@ -1,4 +1,4 @@
-MediaPipe 1.4.0 ships SQLite archives with incompatible string_view
+MediaPipe ships SQLite archives with incompatible string_view
 symbols on Linux and macOS. Omit only the semantic retriever and its
 public bindings. Keep UniversalEmbedder and vision.
 

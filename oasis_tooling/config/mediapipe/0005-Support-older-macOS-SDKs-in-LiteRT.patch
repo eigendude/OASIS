@@ -13,7 +13,7 @@ diff --git a/WORKSPACE b/WORKSPACE
          "@//third_party:litert_internal_fbs_fix.diff",
 +        "@//third_party:litert_macos.diff",
      ],
-     sha256 = "46fdf6dd79025a8b28e68f9c1610b1d08003e32b806aed55c0bb1b01db727757",
+     sha256 = "673186b396949f603680fbb84842afad0ad6bfe5017a679ffe4d981141b927b8",
 @@ -950,4 +951,5 @@ http_archive(
      patches = [
          "@//third_party:litert_lm.diff",

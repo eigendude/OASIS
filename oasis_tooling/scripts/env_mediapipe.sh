@@ -19,7 +19,7 @@ set -o nounset
 #
 
 # Version
-MEDIAPIPE_VERSION="1.4.0"
+MEDIAPIPE_VERSION="1.5.0"
 
 # URL
 MEDIAPIPE_URL="https://github.com/google-ai-edge/mediapipe.git"

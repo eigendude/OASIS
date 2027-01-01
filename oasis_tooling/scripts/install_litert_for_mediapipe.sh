@@ -11,21 +11,22 @@
 
 set -euo pipefail
 
-# MediaPipe's pinned LiteRT archive contains Git LFS pointers for the GPU
-# plugins. Check the object ID before replacing a working installation.
-litert_commit="f3c8f18acbf1563e0f8f91d1d0b69f872d45202b"
+# Match the LiteRT revision in MediaPipe's WORKSPACE. The source archive
+# contains Git LFS pointers for the GPU plugins. Verify the object ID
+# before replacing a working installation.
+litert_commit="e12b78b3e474e4e6f35cb9d15258d3f4b6d9c765"
 
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)
     platform="macos_arm64"
     library="libLiteRtMetalAccelerator.dylib"
-    digest="5531feca4ff0e2c67628e09d635a6f79da74534e88b7a3d262efa5dcda59e95d"
+    digest="ae0d4d300aacf702deb1fa0f9e02bf7afda42baeff51490e134bec9bf83f8fbc"
     checksum=(shasum -a 256)
     ;;
   Linux-x86_64)
     platform="linux_x86_64"
     library="libLiteRtWebGpuAccelerator.so"
-    digest="b67f193ae6eb8ad3a15349f54aba696c97d6f981c92bc2eb1096cbe9e2835b25"
+    digest="c4343e7fa26a382432a48add27339f7a4b5d30502b3cca65a474bf6bcfc22d1e"
     checksum=(sha256sum)
     ;;
   *) exit 0 ;;
