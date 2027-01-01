@@ -438,9 +438,13 @@ cannot supply a camera pose.
 An agreeing single fixed print can keep a stationary view visible.
 Three corners must remain within 0.5 px of their original locations.
 A passing object can disturb the fourth, but all four must still lie
-within 3 px of their projected locations. A displaced single print
-cancels the view. It cannot choose a new pose. A resolved pair can
-update the camera immediately. Without established quiet, the local
+within 3 px of their projected locations. One special case counts as
+missing ink. If one edge remains fixed and the endpoints of the opposite
+edge jump more than 0.5 px to opposite sides of its original line,
+the detector may have followed a passing object. The quad must still
+be in frame and preserve its winding. A coherent shift cancels the view.
+A single print cannot choose a new pose. A resolved pair can update
+the camera immediately. Without established quiet, the local
 camera lasts at most 135 ms.
 
 This projection exists only in the annotator. It retains the original

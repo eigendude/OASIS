@@ -30,6 +30,40 @@ const double FORCE_CHANGE = 6 * std::sqrt(2.) * 2 * 9.80665 / 819.;
 
 using Camera = LOCALIZATION::Estimate;
 
+// Half-pixel detector floor on the rectified RGB grid
+constexpr double CORNER_FLOOR = .5;
+
+// A foreground boundary can cut across one edge of the paper. If the
+// opposite edge stayed fixed and the two ends of this edge jumped to
+// opposite sides of its original line, treat the detection as missing.
+// A coherent shift, a flipped print or an invalid quad must still veto.
+bool ClippedEdge(const Quad& anchor, const Quad& now)
+{
+  for (size_t i = 0; i < 4; ++i)
+  {
+    const auto& p = now[i];
+    if (!(p.x >= 0 && p.x < 1920 && p.y >= 0 && p.y < 1080))
+      return false;
+    const auto turn = [i](const Quad& q)
+    { return (q[(i + 1) % 4] - q[i]).cross(q[(i + 2) % 4] - q[i]); };
+    if (!(turn(anchor) * turn(now) > 0))
+      return false;
+  }
+  for (size_t i = 0; i < 4; ++i)
+  {
+    const size_t j = (i + 1) % 4, k = (i + 2) % 4, l = (i + 3) % 4;
+    if (cv::norm(now[k] - anchor[k]) > CORNER_FLOOR || cv::norm(now[l] - anchor[l]) > CORNER_FLOOR)
+      continue;
+    const auto edge = anchor[j] - anchor[i];
+    const double a = edge.cross(now[i] - anchor[i]);
+    const double b = edge.cross(now[j] - anchor[j]);
+    // Cross products are signed normal displacements times edge length
+    if (a * b < 0 && std::min(std::abs(a), std::abs(b)) > CORNER_FLOOR * cv::norm(edge))
+      return true;
+  }
+  return false;
+}
+
 } // namespace
 
 void HallwayView::Cancel(int64_t ns)
@@ -76,6 +110,9 @@ void HallwayView::Observe(const Scene& scene,
   if (count == 1)
   {
     const auto& quad = *corners[slot];
+    if (m_camera && quiet && m_camera->stationary && m_anchor[slot] &&
+        ClippedEdge(*m_anchor[slot], quad))
+      return;
     if (agrees && quiet && m_camera->stationary)
     {
       // Compare with the original pixels, never a sliding reference.
@@ -86,7 +123,7 @@ void HallwayView::Observe(const Scene& scene,
         m_anchor[slot] = quad;
       size_t displaced = 0;
       for (size_t i = 0; i < quad.size(); ++i)
-        if (cv::norm(quad[i] - (*m_anchor[slot])[i]) > .5)
+        if (cv::norm(quad[i] - (*m_anchor[slot])[i]) > CORNER_FLOOR)
           ++displaced;
       if (displaced <= 1)
         return;

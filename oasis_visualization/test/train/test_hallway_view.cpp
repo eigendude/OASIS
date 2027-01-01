@@ -135,6 +135,26 @@ TEST_F(HallwayViewTest, OneClippedCornerDoesNotReleaseThePair)
   EXPECT_FALSE(view.At(10010 * MS));
 }
 
+TEST_F(HallwayViewTest, ClippedEdgeIsMissingEvidenceButACoherentShiftCancels)
+{
+  Acquire();
+  auto five = See(home, {5});
+  auto& q = *five[scene.Find("tag36h11", 5).value()];
+  // Changes in rectified pixels on tag 5 just before it disappeared
+  const Quad delta{{{.033, -.099}, {-.023, -.061}, {-.037, -1.758}, {.278, 6.253}}};
+  for (size_t i = 0; i < q.size(); ++i)
+    q[i] += delta[i];
+  view.Observe(scene, 277 * MS, five, {});
+  view.Force(300 * MS, UP, COV);
+  view.Observe(scene, 344 * MS, See(home, {}), {});
+  ASSERT_TRUE(view.At(344 * MS));
+  EXPECT_EQ(view.At(344 * MS)->source, 210 * MS);
+  EXPECT_EQ(view.RejectedThrough(), 0);
+  q[2].y += 2 * 1.758;
+  view.Observe(scene, 410 * MS, five, {});
+  EXPECT_FALSE(view.At(410 * MS));
+}
+
 TEST_F(HallwayViewTest, LatchesMovementAndSensorLossUntilVisualReacquisition)
 {
   for (int reason = 0; reason < 5; ++reason)
