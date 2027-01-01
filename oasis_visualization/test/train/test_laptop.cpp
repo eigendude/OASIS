@@ -317,4 +317,185 @@ TEST(Articulated, PhysicalReplay)
   }
   EXPECT_TRUE(in.eof() && out.good() && view && frames > 0);
 }
+
+// Offline three-way comparison on a single presentation clock. The lens
+// in column one is a camera measurement. Its base is drawn only when a
+// separate hinge bracket is available at that exposure.
+TEST(Articulated, WindowReplay)
+{
+  const auto* tape = std::getenv("OASIS_WINDOW_TAPE");
+  if (!tape)
+    GTEST_SKIP();
+  const auto* path = std::getenv("OASIS_WINDOW_BGR");
+  ASSERT_NE(path, nullptr);
+  std::ifstream in(tape);
+  std::ofstream out(path, std::ios::binary);
+  ASSERT_TRUE(in && out);
+
+  Overlay renderer(Overlay::View::Hallway);
+  DeskModel model(MacBookPath());
+  const cv::Size size(544, 736);
+  // Fit a single perspective to the full trajectory. Include excursions
+  // from every method, including a poor prediction near visual dropout.
+  const cv::Size survey(4096, 4096);
+  cv::Rect extent;
+  const cv::Scalar ink(247, 243, 234), soft(198, 177, 159), strip(43, 32, 23);
+  const cv::Scalar colors[] = {{92, 185, 252}, {253, 182, 115}, {188, 227, 83}};
+  const char* labels[] = {"01   Camera only", "02   Original fusion", "03   Window + ZUPT"};
+  const char* notes[] = {"Last lens fix   /   base inferred at fix",
+                         "Two visual fixes   /   inertial replay",
+                         "Robust velocity   /   arrival correction"};
+  std::optional<T> view;
+  V anchor;
+  int frames{};
+  int64_t display{}, prior{};
+  double elapsed{}, reading{};
+  int hasAngle{};
+  for (int pass = 0; pass < 2; ++pass)
+  {
+    // Leave space for the header and telemetry strip, with 16 px padding
+    const double f = pass ? std::min(512000. / extent.width, 273000. / extent.height) : 1000.;
+    const double cx = pass ? 272 - (extent.x + .5 * extent.width - 2048) * f / 1000 : 2048;
+    const double cy = pass ? 232 - (extent.y + .5 * extent.height - 2048) * f / 1000 : 2048;
+    const Lens lens{R(f, 0, cx, 0, f, cy, 0, 0, 1)};
+    prior = 0;
+    in.clear();
+    in.seekg(0);
+    while (in >> display)
+    {
+      ASSERT_TRUE(in >> elapsed >> hasAngle);
+      ASSERT_GT(display, prior);
+      prior = display;
+      if (hasAngle)
+        ASSERT_TRUE(in >> reading);
+      cv::Mat frame(size.height, 3 * size.width, CV_8UC3, cv::Scalar(30, 21, 14));
+      for (int j = 0; j < 3; ++j)
+      {
+        auto tile = frame(cv::Rect(j * size.width, 0, size.width, size.height));
+        auto print = [&](const std::string& text, int y, double scale, cv::Scalar color)
+        {
+          cv::putText(tile, text, {22, y}, cv::FONT_HERSHEY_SIMPLEX, scale, color, 1, cv::LINE_AA);
+        };
+        int valid{};
+        ASSERT_TRUE(in >> valid);
+        double age{};
+        if (valid)
+        {
+          int64_t stamp{}, fix{}, lid{};
+          double a{}, spread{}, angular{};
+          int rest{};
+          std::string evidence;
+          V base, optical, velocity, acceleration;
+          R attitude, rotation;
+          ASSERT_TRUE(in >> stamp >> fix >> lid >> a >> spread >> angular >> rest >> evidence);
+          for (auto* v : {&base, &optical})
+            for (double& x : v->val)
+              ASSERT_TRUE(in >> x);
+          for (auto* r : {&attitude, &rotation})
+            for (double& x : r->val)
+              ASSERT_TRUE(in >> x);
+          if (j)
+            for (auto* v : {&velocity, &acceleration})
+              for (double& x : v->val)
+                ASSERT_TRUE(in >> x);
+
+          age = (display - fix) * 1e-6;
+          ASSERT_GE(display, stamp);
+          ASSERT_LE(age, 200.);
+          if (j)
+          {
+            ASSERT_LE(display - stamp, 40000000);
+            ASSERT_LE(display - lid, 100000000);
+          }
+          Laptop s{Laptop::Time(stamp), Laptop::Time(fix), Laptop::Time(lid),    1,
+                   "macbook-shadow",    T(attitude, base), T(rotation, optical), a};
+          ASSERT_TRUE(s.Valid());
+          // Verify the independently supplied lens against the GLB anchor
+          ASSERT_LT(cv::norm(s.optical.matrix - (s.Panel() * T(marker, model.anchor)).matrix),
+                    1e-5);
+          if (!view)
+          {
+            anchor = base;
+            const V ahead = attitude * V(0, 0, 1);
+            const V eye = .55 * ahead + .36 * (attitude * V(1, 0, 0)) + V(0, 0, .38);
+            const V forward = cv::normalize(.07 * ahead + V(0, 0, .105) - eye);
+            const V right = cv::normalize(forward.cross(V(0, 0, 1)));
+            const V down = forward.cross(right);
+            view = T(R(right[0], down[0], forward[0], right[1], down[1], forward[1], right[2],
+                       down[2], forward[2]),
+                     eye)
+                       .inv() *
+                   T(R::eye(), -anchor);
+          }
+          const auto viewport = pass ? size : survey;
+          const auto bounds = model.base.Bounds(viewport, *view * s.base, lens) |
+                              model.panel.Bounds(viewport, *view * s.Panel(), lens);
+          ASSERT_FALSE(bounds.empty());
+          if (!pass)
+          {
+            extent |= bounds;
+            continue;
+          }
+          ASSERT_GE(bounds.y, 80);
+          ASSERT_LE(bounds.br().y, 385);
+          ASSERT_GT(bounds.x, 0);
+          ASSERT_LT(bounds.br().x, size.width);
+          renderer.SetDeskCamera(s.optical, nativeLens, s);
+          auto layer = renderer.Cameras(nullptr, 1.);
+          ASSERT_FALSE(layer.cameras.empty());
+          ASSERT_LT(cv::norm(layer.cameras.front().partInT0.matrix - s.base.matrix), 1e-7);
+          layer.DrawLive(tile, {}, HudDepth(size), *view, lens);
+          cv::rectangle(tile, {0, 385, size.width, 351}, strip, cv::FILLED);
+          print(cv::format("Base Z  %+.1f mm    /    %s", (base[2] - anchor[2]) * 1000,
+                           evidence.c_str()),
+                414, .61, colors[j]);
+          auto line = [&](const char* key, const V& v, int y)
+          {
+            print(cv::format("%-13s  %+.2f    %+.2f    %+.2f", key, v[0], v[1], v[2]), y, .54, ink);
+          };
+          line("Hinge mm", base * 1000., 449);
+          line("Base deg", s.base.rvec() * (180. / CV_PI), 476);
+          line("Lens mm", optical * 1000., 509);
+          line("Lens deg", s.optical.rvec() * (180. / CV_PI), 536);
+          if (j)
+          {
+            line("V mm/s", velocity * 1000., 570);
+            line("A mm/s2", acceleration * 1000., 597);
+          }
+          else
+            print("Velocity and acceleration unobserved", 582, .55, soft);
+          print(cv::format("Lens spread    %.1f mm    %.2f deg", spread * 1000.,
+                           angular * 180. / CV_PI),
+                632, .56, soft);
+          print(cv::format("Fix %.0f ms    /    ZUPT %s", age, j ? (rest ? "ON" : "off") : "n/a"),
+                663, .60, rest ? colors[j] : ink);
+          cv::line(tile, {22, 679}, {521, 679}, soft, 1);
+          cv::line(tile, {22, 679}, {22 + cvRound(age / 200. * 499), 679}, colors[j], 3);
+        }
+        else
+        {
+          print("Pose withdrawn", 227, .85, soft);
+          print("Waiting for fresh joint support", 265, .55, soft);
+          print("No correction", 662, .57, soft);
+        }
+        cv::rectangle(tile, {0, 0, size.width, 80}, strip, cv::FILLED);
+        cv::line(tile, {0, 2}, {543, 2}, colors[j], 4);
+        cv::line(tile, {0, 4}, {0, 735}, cv::Scalar(69, 55, 47));
+        print(labels[j], 39, .82, colors[j]);
+        print(notes[j], 67, .54, soft);
+        print(j == 0   ? cv::format("Mac14,9    +%06.2f s    /    T0", elapsed)
+              : j == 1 ? (hasAngle ? cv::format("LAS 7    %.2f deg nominal", reading)
+                                   : "LAS 7    unavailable")
+                       : "Rotation vectors    /    conditional spread",
+              715, .53, soft);
+      }
+      if (!pass)
+        continue;
+      out.write(reinterpret_cast<const char*>(frame.data), frame.total() * frame.elemSize());
+      ++frames;
+    }
+    ASSERT_TRUE(in.eof() && view && !extent.empty());
+  }
+  EXPECT_TRUE(in.eof() && out.good() && view && frames > 0);
+}
 } // namespace

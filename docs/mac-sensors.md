@@ -1,6 +1,6 @@
 # Mac sensor acquisition and laptop pose
 
-[Offline sensor and pose viewer](mac-sensors.html) · [Desk and Satellite cameras](macbook-camera.md) · [Visual measurements](camera-localization.md) · [ZUPT](ekf/ZUPT.md)
+[MacBook fixed-lag comparison](mac-fusion.md) · [Offline sensor and pose viewer](mac-sensors.html) · [Desk and Satellite cameras](macbook-camera.md) · [Visual measurements](camera-localization.md) · [ZUPT](ekf/ZUPT.md)
 
 ## Opt-in discovery
 
