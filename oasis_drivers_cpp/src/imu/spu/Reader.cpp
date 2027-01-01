@@ -27,7 +27,8 @@
 
 namespace OASIS::SPU
 {
-Reader::Reader(std::string only, unsigned hz) : m_thread(&Reader::Run, this, std::move(only), hz)
+Reader::Reader(std::string only, unsigned hz, bool inspectLid)
+  : m_thread(&Reader::Run, this, std::move(only), hz, inspectLid)
 {
 }
 Reader::~Reader()
@@ -162,7 +163,7 @@ struct Device
 };
 } // namespace
 
-void Reader::Run(const std::string& only, unsigned lidHz)
+void Reader::Run(const std::string& only, unsigned lidHz, bool inspectLid)
 {
   mach_timebase_info_data_t timebase{};
   mach_timebase_info(&timebase);
@@ -379,12 +380,22 @@ void Reader::Run(const std::string& only, unsigned lidHz)
         auto& device = *entry.second;
         if (device.identity.product != "las")
           continue;
-        uint8_t bytes[8] = {1};
-        CFIndex n = sizeof(bytes);
-        auto status = IOHIDDeviceGetReport(device.hid, kIOHIDReportTypeInput, 1, bytes, &n);
-        device.Emit(status ? "error" : "poll", status, 1, bytes, status ? 0 : n);
-        if (status)
-          nextLid = now + seconds(3);
+        // Optional standalone descriptor investigation only. ID 6 is
+        // output-only and must never be sent. Preserve successes and
+        // failures separately without interpreting the vendor codes.
+        for (uint8_t id : {1, 2, 3, 4, 5, 7, 8})
+        {
+          if (id != 1 && !inspectLid)
+            break;
+          uint8_t bytes[64] = {id};
+          CFIndex n = sizeof(bytes);
+          auto status = IOHIDDeviceGetReport(device.hid, kIOHIDReportTypeInput, id, bytes, &n);
+          if (!status && (n < 0 || n > static_cast<CFIndex>(sizeof(bytes))))
+            status = kIOReturnOverrun;
+          device.Emit(status ? "error" : "poll", status, id, bytes, status ? 0 : n);
+          if (status)
+            nextLid = now + seconds(3);
+        }
       }
     }
     // Wake at the earlier of the next requested poll and the shutdown
@@ -400,7 +411,7 @@ void Reader::Run(const std::string& only, unsigned lidHz)
   }
 }
 #else
-void Reader::Run(const std::string& only, unsigned)
+void Reader::Run(const std::string& only, unsigned, bool)
 {
   Report r;
   r.product = only;

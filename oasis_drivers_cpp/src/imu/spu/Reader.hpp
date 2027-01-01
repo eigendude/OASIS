@@ -36,7 +36,7 @@ struct Report
 class Reader
 {
 public:
-  explicit Reader(std::string only = {}, unsigned lidHz = 0);
+  explicit Reader(std::string only = {}, unsigned lidHz = 0, bool inspectLid = false);
   ~Reader();
   Reader(const Reader&) = delete;
   Reader& operator=(const Reader&) = delete;
@@ -44,7 +44,7 @@ public:
   void Stop();
 
 private:
-  void Run(const std::string& only, unsigned lidHz);
+  void Run(const std::string& only, unsigned lidHz, bool inspectLid);
   void Push(Report report);
   std::atomic<bool> m_stop{};
   std::mutex m_mutex;

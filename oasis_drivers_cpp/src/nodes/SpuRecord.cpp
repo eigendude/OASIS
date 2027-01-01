@@ -25,8 +25,12 @@ int main(int argc, char** argv)
   // Bounded recording only, up to five minutes
   if (parsed.ec != std::errc{} || parsed.ptr != end || !secondsToRead || secondsToRead > 300)
     return 2;
-  OASIS::SPU::Reader reader(argc >= 3 && std::string_view(argv[2]) != "all" ? argv[2] : "",
-                            argc == 4 && std::string_view(argv[3]) == "poll" ? 15 : 0);
+  const std::string only = argc >= 3 && std::string_view(argv[2]) != "all" ? argv[2] : "";
+  const std::string_view mode = argc == 4 ? argv[3] : "";
+  const bool inspect = mode == "inspect" && only == "las";
+  if (!mode.empty() && mode != "poll" && !inspect)
+    return 2;
+  OASIS::SPU::Reader reader(only, inspect ? 5 : mode == "poll" ? 15 : 0, inspect);
   const auto until = steady_clock::now() + seconds(secondsToRead);
   std::cout << "product,event,registry,generation,sequence,lost,status,id,source,receipt,numer,"
                "denom,wall,stamp,bracket,valid,hex\n";
