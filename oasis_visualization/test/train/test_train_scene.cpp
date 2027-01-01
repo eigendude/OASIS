@@ -1830,6 +1830,32 @@ TEST(StationInset, FaceEdgesDoNotFollowTheGrilleOrPreviousImage)
 }
 
 
+TEST(StationInset, AClippedCabAndRailingKeepTheirSupportedCorners)
+{
+  const cv::Scalar paint(25, 118, 180);
+  for (bool flip : {false, true})
+  {
+    cv::Mat frame(480, 640, CV_8UC3, cv::Scalar::all(9));
+    // Only the raised part reaches the frame boundary at roof height.
+    // A little paint from the side precedes the outer railing.
+    frame(cv::Rect(0, 189, 172, 189)).setTo(paint);
+    frame(cv::Rect(0, 165, 37, 24)).setTo(paint);
+    frame(cv::Rect(172, 297, 14, 15)).setTo(paint);
+    frame(cv::Rect(196, 312, 10, 63)).setTo(paint);
+    frame(cv::Rect(201, 312, 20, 19)).setTo(paint);
+    if (flip)
+      cv::flip(frame, frame, 1);
+    auto mask = StationBody(frame, {flip ? 500 : 30, 200, 110, 160}, 284).Fit();
+    ASSERT_FALSE(mask.empty());
+    if (flip)
+      cv::flip(mask, mask, 1);
+    EXPECT_NEAR(cv::boundingRect(mask).y, 165, 3);
+    EXPECT_NEAR(cv::boundingRect(mask).br().x, 221, 3);
+    EXPECT_NE(mask.at<uchar>(173, 16), 0);
+    EXPECT_EQ(mask.at<uchar>(173, 65), 0);
+  }
+}
+
 TEST(StationInset, AClippedRailNeedsDarkSpaceAboveTheGrip)
 {
   for (bool right : {false, true})

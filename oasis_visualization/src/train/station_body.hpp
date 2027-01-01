@@ -86,7 +86,8 @@ public:
       const int foot = std::clamp(base + std::clamp(base - middle, -18, 18), 0, m_signal.cols - 1);
       std::vector<cv::Point> points{
           {top, m_y - 56}, {middle, m_y - 14}, {base, m_y + 21}, {foot, bottom}};
-      if (auto rail = Railing(base, direction, bottom))
+      if (auto rail =
+              Railing(base, direction, bottom, east ? left == 0 : right + 1 == m_signal.cols))
       {
         points.pop_back();
         points.insert(points.end(), rail->begin(), rail->end());
@@ -178,15 +179,21 @@ private:
     const int y2 = median(east.size() > 3 ? east : deck);
     // Outer corner of the visible top plane, inset only where a
     // supported edge occurs inside the face. No cap extrapolation.
-    const int x1 = std::min(
+    int x1 = std::min(
         middle,
         std::min(
             left + 32,
             std::find_if(deck.begin(), deck.end(), [&](cv::Point p) { return p.y <= y1 + 4; })->x));
-    const int x2 = std::max(
-        middle, std::max(right - 32, std::find_if(deck.rbegin(), deck.rend(),
-                                                  [&](cv::Point p) { return p.y <= y2 + 4; })
-                                         ->x));
+    int x2 = std::max(middle,
+                      std::max(right - 32, std::find_if(deck.rbegin(), deck.rend(),
+                                                        [&](cv::Point p) { return p.y <= y2 + 4; })
+                                               ->x));
+    // When the cap reaches a cropped side it can hide the outer deck
+    // corner. Expand the deck only to the supported cap sample.
+    if (raised && left == 0 && cap.front().x < 2)
+      x1 = std::min(x1, cap.front().x);
+    if (raised && right == m_signal.cols - 1 && cap.back().x >= right - 1)
+      x2 = std::max(x2, cap.back().x);
     outline.emplace_back(left, m_y - 68);
     outline.emplace_back(x1, y1);
     if (raised && cap.front().x >= x1 && cap.back().x <= x2)
@@ -217,7 +224,10 @@ private:
     return m_y + 62;
   }
 
-  std::optional<std::vector<cv::Point>> Railing(int base, int step, int bottom) const
+  std::optional<std::vector<cv::Point>> Railing(int base,
+                                                int step,
+                                                int bottom,
+                                                bool oppositeClipped) const
   {
     // Require paint continuously down at least half a course pitch.
     // A horizontal track clip alone cannot extend a side.
@@ -250,8 +260,19 @@ private:
       std::sort(d.begin(), d.end());
       return base + d[2] * step;
     };
-    int x1 = outer(0), x2 = outer(points.size() - 5);
-    int y = m_y + points.front().y, end = m_y + points.back().y;
+    size_t first = 0;
+    if (oppositeClipped)
+    {
+      // In a crop, the regular face band can protrude into the first
+      // rows. Use the first supported outer rail in the top half.
+      for (size_t k = 1; k + 5 <= points.size() / 2 && k + 16 <= points.size() &&
+                         points.back().y - points[k].y >= 35;
+           ++k)
+        if ((outer(k) - outer(first)) * step > 4)
+          first = k;
+    }
+    int x1 = outer(first), x2 = outer(points.size() - 5);
+    int y = m_y + points[first].y, end = m_y + points.back().y;
     return std::vector<cv::Point>{
         {base, std::max(y, m_y + 22)}, {x1, y}, {x2, end}, {x2, std::max(bottom, end)}};
   }
