@@ -8,6 +8,7 @@
 
 #include "train/overlay.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -210,5 +211,110 @@ TEST(Articulated, HallwayLiveAndOrbit)
   }
   if (path)
     EXPECT_TRUE(stream.good());
+}
+
+// Offline physical comparisons use one common hinge position for the two
+// attitude-only estimates. Never substitute a stale camera or default pose.
+TEST(Articulated, PhysicalReplay)
+{
+  const auto* tape = std::getenv("OASIS_PHYSICAL_TAPE");
+  if (!tape)
+    GTEST_SKIP();
+  const auto* path = std::getenv("OASIS_PHYSICAL_BGR");
+  ASSERT_NE(path, nullptr);
+  std::ifstream in(tape);
+  std::ofstream out(path, std::ios::binary);
+  ASSERT_TRUE(in && out);
+  Overlay renderer(Overlay::View::Hallway);
+  DeskModel model(MacBookPath());
+  const cv::Size size(480, 510);
+  const Lens lens{R(450, 0, 240, 0, 450, 231, 0, 0, 1)};
+  const cv::Scalar ink(242, 238, 232), soft(192, 176, 158);
+  const cv::Scalar colors[] = {{82, 176, 249}, {244, 196, 92}, {164, 230, 110}};
+  const char* labels[] = {"01    Integrated gyro", "02    Gyro + gravity", "03    Visual + IMU"};
+  const char* notes[] = {"Common visual hinge position", "Tilt feedback / common hinge",
+                         "Predicted hinge and lens"};
+  std::optional<T> view;
+  int frames{};
+  int64_t stamp{}, fix{}, lid{};
+  double elapsed{}, reading{}, a{};
+  int valid{};
+  while (in >> stamp >> elapsed >> reading >> valid)
+  {
+    ASSERT_TRUE(std::isfinite(elapsed) && std::isfinite(reading));
+    cv::Mat frame(size.height, 3 * size.width, CV_8UC3, cv::Scalar(32, 23, 17));
+    R attitude[3];
+    V hinge, measured;
+    double spread{};
+    if (valid)
+    {
+      ASSERT_TRUE(in >> fix >> lid >> a >> spread);
+      for (auto& p : {&hinge, &measured})
+        for (auto& x : p->val)
+          ASSERT_TRUE(in >> x);
+      for (auto& r : attitude)
+        for (auto& x : r.val)
+          ASSERT_TRUE(in >> x);
+      if (!view)
+      {
+        const V ahead = attitude[2] * V(0, 0, 1);
+        // A shared tracking view makes vertical travel visible in the T0 readouts.
+        const V eye = .55 * ahead + .36 * (attitude[2] * V(1, 0, 0)) + V(0, 0, .38);
+        const V forward = cv::normalize(.07 * ahead + V(0, 0, .09) - eye);
+        const V right = cv::normalize(forward.cross(V(0, 0, 1)));
+        const V down = forward.cross(right);
+        view = T(R(right[0], down[0], forward[0], right[1], down[1], forward[1], right[2], down[2],
+                   forward[2]),
+                 eye)
+                   .inv();
+      }
+    }
+    for (int j = 0; j < 3; ++j)
+    {
+      auto tile = frame(cv::Rect(j * size.width, 0, size.width, size.height));
+      auto print = [&](const std::string& text, int y, double scale, cv::Scalar color)
+      { cv::putText(tile, text, {22, y}, cv::FONT_HERSHEY_SIMPLEX, scale, color, 1, cv::LINE_AA); };
+      if (valid)
+      {
+        Laptop s{Laptop::Time(stamp),
+                 Laptop::Time(fix),
+                 Laptop::Time(lid),
+                 1,
+                 "macbook-shadow",
+                 T(attitude[j], j == 2 ? measured : hinge),
+                 {},
+                 a};
+        s.optical = s.Panel() * T(marker, model.anchor);
+        ASSERT_TRUE(s.Valid());
+        renderer.SetDeskCamera(s.optical, nativeLens, s);
+        auto layer = renderer.Cameras(nullptr, 1.);
+        ASSERT_FALSE(layer.cameras.empty());
+        ASSERT_LT(cv::norm(layer.cameras.front().partInT0.matrix - s.base.matrix), 1e-7);
+        layer.DrawLive(tile, {}, HudDepth(size), *view * T(R::eye(), -hinge), lens);
+        const double tilt = std::acos(std::clamp(attitude[j](2, 1), -1., 1.)) * 180 / CV_PI;
+        const double diff = cv::norm(T(attitude[2].t() * attitude[j]).rvec()) * 180 / CV_PI;
+        cv::rectangle(tile, {0, 408, size.width, 102}, cv::Scalar(38, 29, 23), cv::FILLED);
+        print(cv::format("Tilt %5.2f deg      Lens Z %+.3f m", tilt, s.optical.translation()[2]),
+              440, .58, ink);
+        print(j == 2 ? cv::format("Fix age %.0f ms    Spread %.2f m", (stamp - fix) * 1e-6, spread)
+                     : cv::format("Attitude vs 03     %.2f deg", diff),
+              469, .52, colors[j]);
+      }
+      else
+        print("Pose withdrawn", 253, .7, soft);
+      cv::rectangle(tile, {0, 0, size.width, 74}, cv::Scalar(38, 29, 23), cv::FILLED);
+      cv::line(tile, {0, 1}, {479, 1}, colors[j], 3);
+      cv::line(tile, {0, 4}, {0, 509}, cv::Scalar(69, 55, 47));
+      print(labels[j], 34, .76, colors[j]);
+      print(notes[j], 60, .52, soft);
+      print(j == 0   ? cv::format("Mac14,9    /    %6.2f s", elapsed)
+            : j == 1 ? cv::format("LAS 7    /    %.2f deg nominal", reading)
+                     : "T0    /    Conditional calibration",
+            496, .50, soft);
+    }
+    out.write(reinterpret_cast<const char*>(frame.data), frame.total() * frame.elemSize());
+    ++frames;
+  }
+  EXPECT_TRUE(in.eof() && out.good() && view && frames > 0);
 }
 } // namespace
