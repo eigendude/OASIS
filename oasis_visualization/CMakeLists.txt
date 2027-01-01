@@ -99,7 +99,7 @@ target_link_libraries(metric_depth PUBLIC ZLIB::ZLIB PkgConfig::ZSTD)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(nlohmann_json REQUIRED)
 target_sources(train_scene PRIVATE src/train/native_wire.cpp src/train/station_shadow.cpp
-  src/train/station_diagnosis.cpp src/train/station_search.cpp)
+  src/train/station_diagnosis.cpp src/train/station_search.cpp src/train/station_track.cpp)
 target_link_libraries(train_scene PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto)
 add_executable(station_localization src/nodes/station_localization.cpp)
 target_link_libraries(station_localization PRIVATE train_scene nlohmann_json::nlohmann_json ${std_msgs_TARGETS})

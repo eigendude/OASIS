@@ -345,6 +345,10 @@ TEST_F(Production, StationGridJoinsOnlyItsOwnExposureAndCannotReplaceTheMount)
   EXPECT_EQ(measured.station_evidence, grid.dump());
   EXPECT_EQ(measured.pose, pose.pose);
   EXPECT_EQ(SceneAt(t).station, pose.pose);
+  auto first = row;
+  station->publish(first);
+  executor.spin_all(1s);
+  EXPECT_EQ(snapshot().received, measured.received);
   row.status = State::PREDICTED;
   row.published = row.header.stamp = rclcpp::Time(now);
   station->publish(row);
@@ -366,6 +370,14 @@ TEST_F(Production, StationGridJoinsOnlyItsOwnExposureAndCannotReplaceTheMount)
   send();
   EXPECT_EQ(snapshot().status, State::UNAVAILABLE);
   EXPECT_TRUE(snapshot().station_evidence.empty());
+  // A late, same-stamp withdrawal must survive an old valid retransmit.
+  row = first;
+  OASIS::ROOM::History::Withdraw(row);
+  station->publish(row);
+  station->publish(first);
+  executor.spin_all(1s);
+  EXPECT_EQ(snapshot().status, State::UNAVAILABLE);
+  EXPECT_EQ(SceneAt(t).station, OASIS::TRAIN::Pose{});
 }
 
 TEST(CameraHistory, DelayedMeasurementsCoverTransportButMissesEndTheInterval)
@@ -437,6 +449,9 @@ TEST(CameraHistory, SourceAgeCovarianceWithdrawalAndMapChange)
 TEST_F(Production, StationLensFollowsOnlyTheExactT0Registration)
 {
   using Image = sensor_msgs::msg::Image;
+  using Room = OASIS::ROOM::State;
+  auto station = node->create_publisher<Room>("/oasis/station/localization", 10);
+  auto map = node->create_publisher<Camera>("/oasis/world/j1", OASIS::LOCALIZATION::MapQuality());
   auto poses = node->create_publisher<Camera>("/oasis/station/mount_pose", 5);
   auto video = node->create_publisher<Image>("/oasis/station/sd/image_raw", 5);
   auto cal = node->create_publisher<Info>("/oasis/station/image_raw/h264/camera_info", 5);
@@ -455,12 +470,17 @@ TEST_F(Production, StationLensFollowsOnlyTheExactT0Registration)
   ASSERT_TRUE(Spin(
       [&]
       {
-        return poses->get_subscription_count() && video->get_subscription_count() &&
+        return map->get_subscription_count() && station->get_subscription_count() &&
+               poses->get_subscription_count() && video->get_subscription_count() &&
                cal->get_subscription_count() && trace->get_publisher_count();
       }));
   // Let Collect enable per-exposure diagnostics
   ASSERT_NO_FATAL_FAILURE(Feed(0));
   rows.clear();
+  pose.header.frame_id = "T0";
+  const auto revision = pose.header.stamp = rclcpp::Time(now);
+  map->publish(pose);
+  executor.spin_all(1s);
   Image frame;
   info.header.frame_id = frame.header.frame_id = "camera";
   info.width = frame.width = 640;
@@ -480,7 +500,22 @@ TEST_F(Production, StationLensFollowsOnlyTheExactT0Registration)
     frame.header.stamp = info.header.stamp = rclcpp::Time(now);
     video->publish(frame);
     cal->publish(info);
-    poses->publish(pose);
+    if (i == 3)
+    {
+      // Lose mount_pose. The exact measured room path alone must wake
+      // the Station worker, without promoting a grid to train authority.
+      Room c;
+      c.camera = "station";
+      c.map_revision = c.generation = revision;
+      c.observation = c.published = c.header.stamp = pose.header.stamp;
+      c.header.frame_id = "T0";
+      c.valid_until = rclcpp::Time(now + 135000000);
+      c.pose = pose.pose;
+      c.status = Room::MOUNT;
+      station->publish(c);
+    }
+    else
+      poses->publish(pose);
     if (i == 1)
       continue;
     ASSERT_TRUE(Spin([&] { return !rows.empty(); }));

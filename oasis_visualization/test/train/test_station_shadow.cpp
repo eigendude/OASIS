@@ -14,6 +14,7 @@
 #include "train/station_diagnosis.hpp"
 #include "train/station_queue.hpp"
 #include "train/station_shadow.hpp"
+#include "train/station_track.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -732,4 +733,89 @@ TEST(StationRelay, RepeatedRoomRowsCannotResurrectAMeasurement)
     history.Apply(scene);
     EXPECT_EQ(scene.station, Pose{});
   }
+}
+
+TEST(StationTrack, ImmediateCausalUseLateExactAndStickyRetirement)
+{
+  StationBinding b = binding;
+  b.replay = false;
+  b.origin = std::string(64, 'd');
+  b.map = "1";
+  auto j = Wire();
+  auto metric = j["replay_contact"];
+  j.erase("replay_contact");
+  metric.update({{"origin", b.origin},
+                 {"map", b.map},
+                 {"room", b.room},
+                 {"mount", b.mount},
+                 {"lens", b.lens},
+                 {"crop", b.crop},
+                 {"pixels", b.pixels},
+                 {"support_ns", ns},
+                 {"rail_valid", true},
+                 {"motion_qualified", true}});
+  j["metric_contact"] = metric;
+  const auto raw = j.dump();
+  EXPECT_THROW(StationTrack(binding, "survey"), std::invalid_argument);
+  EXPECT_THROW(StationTrack(b, "other"), std::invalid_argument);
+  for (int i = 0; i < 10; ++i)
+  {
+    OpticalHistory history(10);
+    StationTrack owner(b, "survey");
+    EXPECT_EQ(owner.Contact(history, raw, "writer", ns + 100, 1100, 1), "selected");
+    ASSERT_EQ(owner.Pending(), 1u);
+    ASSERT_TRUE(history.At(ns));
+    EXPECT_NEAR(history.At(ns)->mean[0], .001, 1e-8);
+    EXPECT_EQ(owner.Contact(history, raw, "writer", ns + 110, 1110, 1), "duplicate");
+    EXPECT_EQ(history.Size(), 1u);
+    if (i == 0)
+    {
+      auto exact = PeakAt(ns, 1, .003);
+      EXPECT_TRUE(history.Insert(exact));
+      owner.Exact(ns);
+      EXPECT_FALSE(history.Insert(exact));
+      owner.Reset(history);
+      ASSERT_EQ(history.Size(), 1u);
+      EXPECT_NEAR(history.At(ns)->mean[0], .003, 1e-8);
+      EXPECT_EQ(owner.Pending(), 0u);
+      continue;
+    }
+    if (i == 1)
+      owner.Advance(history, ns + 120, 250001001);
+    if (i == 2)
+      owner.Camera(history, 1, 2, ns, true);
+    if (i == 3)
+      owner.Camera(history, 1, 3, ns, false);
+    if (i == 4)
+      owner.Advance(history, ns + 99, 1120);
+    if (i == 5)
+      owner.Reset(history);
+    if (i == 6)
+      EXPECT_EQ(owner.Contact(history, raw, "other", ns + 120, 1120, 1), "identity");
+    if (i == 7)
+      EXPECT_EQ(owner.Contact(history, raw, "writer", ns + 120, 1120, 2), "identity");
+    if (i == 8)
+    {
+      auto changed = j;
+      changed["metric_contact"]["rear_m"] = .02;
+      EXPECT_EQ(owner.Contact(history, changed.dump(), "writer", ns + 120, 1120, 1), "conflict");
+    }
+    if (i == 9)
+    {
+      auto alias = j;
+      alias["exposure_ns"] = ns + 1;
+      alias["metric_contact"]["support_ns"] = ns + 1;
+      EXPECT_EQ(owner.Contact(history, alias.dump(), "writer", ns + 120, 1120, 1), "alias");
+    }
+    EXPECT_EQ(history.Size(), 0u);
+    EXPECT_EQ(owner.Pending(), 0u);
+    EXPECT_NE(owner.Contact(history, raw, "writer", ns + 130, 250001002, 1), "selected");
+    EXPECT_FALSE(history.At(ns));
+  }
+  StationTrack unbound;
+  OpticalHistory untouched(10);
+  EXPECT_EQ(unbound.Contact(untouched, raw, "writer", ns + 3, 100, 1), "unbound");
+  StationTrack owner(b, "survey");
+  EXPECT_EQ(owner.Contact(untouched, Wire().dump(), "writer", ns + 3, 100, 1), "replay");
+  EXPECT_EQ(untouched.Size(), 0u);
 }

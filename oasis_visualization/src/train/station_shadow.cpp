@@ -23,6 +23,17 @@ bool Digest(std::string_view s)
 }
 } // namespace
 
+void ValidateStationBinding(const StationBinding& k)
+{
+  if (!k.session || !k.camera.generation || k.camera.publisher.empty() ||
+      !Digest(k.camera.calibration) || k.detector.empty() || k.clock.empty() ||
+      k.videoWriter.empty() || k.lens.empty() || k.crop.empty() || k.pixels.empty() ||
+      k.survey.empty() || k.map.empty() || k.stock.empty() || !k.room || !k.mount ||
+      (!k.model.empty() && !Digest(k.model)) || (!k.origin.empty() && !Digest(k.origin)) ||
+      (k.replay && !k.origin.empty()))
+    throw std::invalid_argument("Unbound Station identity");
+}
+
 StationShadow::StationShadow(StationBinding b, const OpticalHistory& initial)
   : m_binding(std::move(b)),
     m_combined(initial),
@@ -30,14 +41,8 @@ StationShadow::StationShadow(StationBinding b, const OpticalHistory& initial)
     m_native(initial),
     m_latest(initial.Latest())
 {
-  const auto& k = m_binding;
-  if (!k.session || !k.camera.generation || k.camera.publisher.empty() ||
-      !Digest(k.camera.calibration) || k.detector.empty() || k.clock.empty() ||
-      k.videoWriter.empty() || k.lens.empty() || k.crop.empty() || k.pixels.empty() ||
-      k.survey.empty() || k.map.empty() || k.stock.empty() || !k.room || !k.mount ||
-      (!k.model.empty() && !Digest(k.model)) || (!k.origin.empty() && !Digest(k.origin)) ||
-      (k.replay && !k.origin.empty()) ||
-      std::ranges::any_of(initial.m_log,
+  ValidateStationBinding(m_binding);
+  if (std::ranges::any_of(initial.m_log,
                           [](const auto& item) { return item.second.event.provisional; }))
     throw std::invalid_argument("Unbound Station shadow or provisional seed");
 }

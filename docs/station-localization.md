@@ -180,3 +180,31 @@ separate status and measured fields describe acceptance. A contradictory
 replacement of a consumed measured mount retires the bound tracker, even
 if the derivative has already been emitted. A late native grid correction
 alone preserves an independent measured mount.
+
+## Tracker and room owner
+
+TrainTracker shares the existing room contact subscription. At startup
+the read-only station_binding path defaults to empty. Leave it empty
+for the current grid-only Station. A future reviewed live binding uses
+the fields above except result_writer, with map as the decimal J1
+revision in ns. A change of map, room generation, source, or clock
+rollback retires the binding. A manager restart requires a fresh review.
+
+[StationTrack](../oasis_visualization/src/train/station_track.cpp)
+applies a qualified packet in the callback, before the grid join.
+The causal filter and scene queries see one provisional Station slot
+per exposure. The steady and Unix clocks both enforce 250 ms.
+An exact decoded event replaces that slot and replays subsequent state.
+Only the exact-only log publishes observations. Already issued snapshots
+remain historical. A later camera withdrawal invalidates the room pose
+and removes pending previews. It cannot recall an already published
+exact observation. With a binding active, optical/v3 station rows record
+exposure, version, decision, steady receipt, application and query ns.
+The query measures local availability. Measure remote consumption
+separately.
+
+The reliable mount and reliable localization copy can wake the same
+Station optical worker. Require the measured T0 exposure including a
+valid pose and covariance. A held camera or predicted rail fit cannot
+replace that input. An explicit same-stamp producer withdrawal or
+disagreement closes the room entry even if a duplicate arrives later.

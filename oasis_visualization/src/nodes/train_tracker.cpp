@@ -16,6 +16,7 @@
 #include "train/optical_trace.hpp"
 #include "train/satellite.hpp"
 #include "train/smoother.hpp"
+#include "train/station_track.hpp"
 
 #include <algorithm>
 #include <array>
@@ -203,7 +204,7 @@ public:
     auto inputCamera = [this, qos](const std::string& topic, size_t input)
     {
       return create_subscription<Camera>(
-          topic, qos,
+          topic, input == 0 ? rclcpp::QoS(5).reliable() : rclcpp::QoS(qos),
           [this, input](Camera::ConstSharedPtr c)
           {
             CheckClock(now().nanoseconds());
@@ -236,6 +237,33 @@ public:
             });
       }
     m_station = inputCamera("/oasis/station/mount_pose", 0);
+    const auto binding = declare_parameter<std::string>("station_binding", "", Startup());
+    if (!binding.empty())
+    {
+      auto b = LoadStationBinding(binding);
+      if (!m_promoted || b.stock != get_parameter("rolling_stock").as_string())
+        throw std::invalid_argument("Station stock mismatch");
+      m_stationTrack = StationTrack(std::move(b), m_scene.trackRevision);
+    }
+    m_room.StationInputs([this](const auto& bytes, const auto& info, int64_t wall, int64_t map)
+                         { StationContact(bytes, info, wall, map); },
+                         [this](const OASIS::ROOM::State& c)
+                         {
+                           using namespace OASIS::ROOM;
+                           const auto ns = Ns(c.header.stamp);
+                           m_stationTrack.Camera(m_filter, Ns(c.map_revision), Ns(c.generation), ns,
+                                                 c.status == OASIS::ROOM::State::UNAVAILABLE);
+                           if (c.status != OASIS::ROOM::State::MOUNT || Ns(c.observation) != ns)
+                             return;
+                           // Same measured pose on the reliable room channel. Pose() uses
+                           // emplace by exposure so either delivery can wake the existing job.
+                           auto pose = std::make_shared<Camera>();
+                           pose->header = c.header;
+                           pose->pose = c.pose;
+                           if (ValidCamera(*pose))
+                             m_inputs[0]->Pose(pose, false);
+                         },
+                         [this] { m_stationTrack.Reset(m_filter); });
     m_desk = inputCamera("/oasis/desk/pose", 4);
     m_satelliteStatus =
         create_publisher<std_msgs::msg::String>("/oasis/boxcar/optical/satellite", qos);
@@ -450,10 +478,48 @@ private:
     msg.data = out.str();
     m_shadowTrace->publish(msg);
   }
+  static int64_t SteadyNs()
+  {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  }
+
+  void StationContact(const std::string& raw,
+                      const rclcpp::MessageInfo& info,
+                      int64_t wall,
+                      int64_t map)
+  {
+    if (!m_stationTrack.Bound())
+      return;
+    const auto rx = SteadyNs();
+    CheckClock(wall);
+    std::ostringstream writer;
+    writer << std::hex << std::setfill('0');
+    for (auto byte : info.get_rmw_message_info().publisher_gid.data)
+      writer << std::setw(2) << int(byte);
+    const auto reason = m_stationTrack.Contact(m_filter, raw, writer.str(), wall, SteadyNs(), map);
+    const auto applied = SteadyNs();
+    const auto t = m_stationTrack.Exposure();
+    // Immediate causal query. Exact observations and the lagged history
+    // stay independent. The 33 ms public publisher retains its cadence.
+    const auto current = m_filter.At(wall);
+    const auto consumed = SteadyNs();
+    if (m_trace->get_subscription_count())
+    {
+      std::ostringstream trace;
+      trace << "station " << t << ' ' << m_stationTrack.Version() << ' ' << reason << ' ' << rx
+            << ' ' << applied << ' ' << consumed;
+      TraceState(trace, current);
+      Trace(trace.str());
+    }
+  }
+
   void CheckClock(int64_t current)
   {
     if (current < m_epoch)
     {
+      m_stationTrack.Reset(m_filter);
       if (m_motion)
         m_motion->Clear();
       m_filter = OpticalHistory(m_scene.Length(), m_registration, m_motion, m_promoted, m_promoted);
@@ -479,6 +545,8 @@ private:
         input->Clear();
     }
     m_epoch = current;
+    if (m_stationTrack.Bound())
+      m_stationTrack.Advance(m_filter, current, SteadyNs());
     // Do not let an unresolved registration survive the 250 ms optical
     // freshness horizon. A delayed exact result can still enter history.
     while (!m_previews.empty() && current - m_previews.begin()->first > 250000000)
@@ -524,6 +592,16 @@ private:
       for (const auto& measurement : input->Drain())
       {
         const auto& e = measurement.primary;
+        if (e.source == 1)
+        {
+          const auto c = m_room.StationAt(e.ns);
+          if (OASIS::ROOM::Ns(c.header.stamp) == e.ns && c.status != OASIS::ROOM::State::MOUNT)
+          {
+            if (tracing)
+              Trace("station-withheld " + std::to_string(e.ns));
+            continue;
+          }
+        }
         if (m_shadow && (!e.provisional || !m_promoted))
           Compare(measurement.alternate ? *measurement.alternate : e, current);
         if (e.provisional && !m_promoted)
@@ -541,6 +619,8 @@ private:
     const bool stale = current - e.ns > (e.provisional ? 250000000 : 3000000000LL);
     const bool revision = m_filter.Find(e.ns, e.source) != nullptr;
     const bool inserted = !stale && m_filter.Insert(e);
+    if (inserted && e.source == 1 && !e.provisional)
+      m_stationTrack.Exact(e.ns);
 #ifdef OASIS_BOUNDED_SHADOW
     if (inserted && m_native)
       m_native->Legacy(e);
@@ -781,6 +861,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr m_satelliteInput;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_satelliteStatus;
   OpticalHistory m_filter, m_exact;
+  StationTrack m_stationTrack;
   std::unique_ptr<NativeFeed> m_feed;
 #ifdef OASIS_BOUNDED_SHADOW
   std::unique_ptr<NativeShadow> m_native;

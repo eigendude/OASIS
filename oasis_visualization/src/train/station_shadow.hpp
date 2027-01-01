@@ -31,6 +31,8 @@ struct StationBinding
   std::string origin; // Fresh independently verified origin digest for live use
 };
 
+void ValidateStationBinding(const StationBinding& binding);
+
 // Independent exposure key. Sequence zero is valid after a restart.
 struct StationFrame
 {
