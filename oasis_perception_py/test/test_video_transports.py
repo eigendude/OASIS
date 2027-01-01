@@ -430,13 +430,39 @@ def test_precision_packet_relays(mode: str) -> None:
     )
 
 
+def test_external_station_renderer_omits_only_the_inset() -> None:
+    path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
+    launch: Any = runpy.run_path(str(path))["generate_launch_description"]
+
+    def requests(external: str) -> list[Any]:
+        with (
+            patch.dict(os.environ, OASIS_EXTERNAL_STATION_RENDERER=external),
+            patch.dict(launch.__globals__, HOST_ID="oceanplatform", ZONE_ID="train"),
+            patch.object(
+                PerceptionDescriptions, "add_perception_components"
+            ) as container,
+        ):
+            launch()
+        return [
+            get_composable_node_load_request(node, LaunchContext())
+            for node in container.call_args.args[2]
+        ]
+
+    current: list[Any] = requests("0")
+    names: list[str] = [node.node_name for node in current]
+    assert names.count("station_renderer") == 1
+    assert requests("1") == [n for n in current if n.node_name != "station_renderer"]
+
+
 @pytest.mark.parametrize("mode", ["0", "shadow", "1"])
 def test_station_uses_vaapi_and_preserves_checkerboard_input(mode: str) -> None:
     path: Path = Path(__file__).parents[1] / "launch" / "perception_launch.py"
     launch: Any = runpy.run_path(str(path))["generate_launch_description"]
     actions: Mock = Mock(wraps=launch.__globals__["Node"])
     with (
-        patch.dict(os.environ, OASIS_BOXCAR_OPTICAL=mode),
+        patch.dict(
+            os.environ, OASIS_BOXCAR_OPTICAL=mode, OASIS_EXTERNAL_STATION_RENDERER="0"
+        ),
         patch.dict(
             launch.__globals__, HOST_ID="oceanplatform", ZONE_ID="train", Node=actions
         ),

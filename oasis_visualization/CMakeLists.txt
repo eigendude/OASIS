@@ -231,8 +231,12 @@ rclcpp_components_register_node(depth_pose_visualizer_component
   PLUGIN "oasis_visualization::DepthPoseRenderer"
   EXECUTABLE depth_pose_renderer_node
 )
+# Allow an independently supervised Station inset to reuse the decoded SD topic.
+rclcpp_components_register_node(depth_pose_visualizer_component
+  PLUGIN "oasis_visualization::ImageAnnotator"
+  EXECUTABLE station_renderer_node
+)
 rclcpp_components_register_nodes(depth_pose_visualizer_component
-  "oasis_visualization::ImageAnnotator"
   "oasis_visualization::HallwayRegistration"
 )
 install(TARGETS depth_pose_visualizer_component LIBRARY DESTINATION lib)

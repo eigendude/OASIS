@@ -38,6 +38,11 @@ from oasis_drivers.launch.fastdds import configure as configure_fastdds
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
 
+def _compose_station_renderer() -> bool:
+    """Only the external unit or this container may publish the Station inset."""
+    return os.environ.get("OASIS_EXTERNAL_STATION_RENDERER") != "1"
+
+
 ################################################################################
 # Smarthome parameters
 ################################################################################
@@ -657,25 +662,28 @@ def generate_launch_description() -> LaunchDescription:
             )
         )
 
-        composable_nodes.append(
-            ComposableNode(
-                namespace="/oasis/station/sd",
-                package="oasis_visualization",
-                plugin="oasis_visualization::ImageAnnotator",
-                name="station_renderer",
-                remappings=[("image", "image_raw")],
-                parameters=[
-                    {
-                        "scene_view": "station",
-                        "presentation_delay_ms": 67,
-                        "train_image.enable_pub_plugins": ["image_transport/raw"],
-                    }
-                ],
-                # Share the decoder's native frames with the other SD readers
-                # through DDS to avoid duplicate exposures.
-                extra_arguments=[{"use_intra_process_comms": False}],
+        # A separate visualization unit can own this one publisher.
+        # Keep the decoder, tracker, camera and preview in the container.
+        if _compose_station_renderer():
+            composable_nodes.append(
+                ComposableNode(
+                    namespace="/oasis/station/sd",
+                    package="oasis_visualization",
+                    plugin="oasis_visualization::ImageAnnotator",
+                    name="station_renderer",
+                    remappings=[("image", "image_raw")],
+                    parameters=[
+                        {
+                            "scene_view": "station",
+                            "presentation_delay_ms": 67,
+                            "train_image.enable_pub_plugins": ["image_transport/raw"],
+                        }
+                    ],
+                    # Share the decoder's native frames with the other SD readers
+                    # through DDS to avoid duplicate exposures.
+                    extra_arguments=[{"use_intra_process_comms": False}],
+                )
             )
-        )
 
         composable_nodes.append(
             ComposableNode(
