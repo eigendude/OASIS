@@ -420,8 +420,9 @@ fit from at least two distinct fixed prints. The swivel TV's ID 7
 cannot supply a camera pose.
 
 An agreeing single fixed print can keep a stationary view visible.
-The annotator checks the projection and allows each corner to move
-at most 0.5 px from its original location. A displaced single print
+Three corners must remain within 0.5 px of their original locations.
+A passing object can disturb the fourth, but all four must still lie
+within 3 px of their projected locations. A displaced single print
 cancels the view. It cannot choose a new pose. A resolved pair can
 update the camera immediately. Without established quiet, the local
 camera lasts at most 135 ms.

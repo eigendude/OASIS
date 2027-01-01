@@ -93,14 +93,46 @@ TEST_F(HallwayViewTest, QuietHoldStillChecksTheOriginalCorners)
   for (int i = 3; i <= 12; ++i)
     view.Force(i * 100 * MS, UP, COV);
   auto five = See(home, {5});
-  auto& corner = five[scene.Find("tag36h11", 5).value()]->front();
-  corner.x += .3;
+  auto& quad = *five[scene.Find("tag36h11", 5).value()];
+  quad[0].x += .3;
+  quad[1].x += .3;
   view.Observe(scene, 1210 * MS, five, {});
   ASSERT_TRUE(view.At(1210 * MS));
   EXPECT_EQ(view.At(1210 * MS)->source, 210 * MS);
-  corner.x += .3;
+  quad[0].x += .3;
+  quad[1].x += .3;
   view.Observe(scene, 1277 * MS, five, {});
   EXPECT_FALSE(view.At(1277 * MS));
+}
+
+TEST_F(HallwayViewTest, OneClippedCornerDoesNotReleaseThePair)
+{
+  Acquire();
+  // Rectified pixel changes from the last joint exposure during a walk
+  // across the Kinect. The two prints reappeared separately.
+  const auto partial = [&](int id, const Quad& delta)
+  {
+    auto corners = See(home, {id});
+    auto& q = *corners[scene.Find("tag36h11", id).value()];
+    for (size_t i = 0; i < q.size(); ++i)
+      q[i] += delta[i];
+    return corners;
+  };
+  const auto nine = partial(9, {{{-.295, .225}, {.201, .514}, {.293, -.353}, {-.119, -.247}}});
+  auto five = partial(5, {{{-.330, -.131}, {-.108, -.030}, {-.245, -.409}, {1.163, 1.758}}});
+  view.Observe(scene, 277 * MS, nine, {});
+  ASSERT_TRUE(view.At(277 * MS));
+  view.Force(300 * MS, UP, COV);
+  view.Observe(scene, 344 * MS, five, {});
+  for (int i = 4; i <= 100; ++i)
+    view.Force(i * 100 * MS, UP, COV);
+  ASSERT_TRUE(view.At(10000 * MS));
+  EXPECT_EQ(view.At(10000 * MS)->source, 210 * MS);
+  EXPECT_EQ(view.RejectedThrough(), 0);
+  // Even one corner outside the full projection gate is a conflict
+  five[scene.Find("tag36h11", 5).value()]->back().x += 4;
+  view.Observe(scene, 10010 * MS, five, {});
+  EXPECT_FALSE(view.At(10010 * MS));
 }
 
 TEST_F(HallwayViewTest, LatchesMovementAndSensorLossUntilVisualReacquisition)

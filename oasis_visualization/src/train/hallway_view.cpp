@@ -79,13 +79,16 @@ void HallwayView::Observe(const Scene& scene,
     if (agrees && quiet && m_camera->stationary)
     {
       // Compare with the original pixels, never a sliding reference.
-      // A half-pixel detector floor suppresses corner jitter at rest.
+      // Partial occlusion can pull one corner off its edge. Keep the
+      // three other corners within the half-pixel detector floor. All
+      // four must still pass the absolute projection check above.
       if (!m_anchor[slot])
         m_anchor[slot] = quad;
-      double peak = 0;
+      size_t displaced = 0;
       for (size_t i = 0; i < quad.size(); ++i)
-        peak = std::max(peak, cv::norm(quad[i] - (*m_anchor[slot])[i]));
-      if (peak <= .5)
+        if (cv::norm(quad[i] - (*m_anchor[slot])[i]) > .5)
+          ++displaced;
+      if (displaced <= 1)
         return;
     }
     // A singleton can disprove stationarity. It cannot replace the
