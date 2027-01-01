@@ -380,8 +380,11 @@ residuals and rank. The measured corners retain any survey nonplanarity.
 Each new tag pose requires two or more distinct fixed references with
 a resolved joint fit. Hallway can solve the same pair on its display
 path if the stamped pose has not arrived. A conflicting single print
-cancels the view. Quiet-force holds expire after 250 ms and moving
-views after 135 ms. A print by itself retains its IPPE modes in
+cancels the view. The [Hallway HUD](../oasis_visualization/models/README.md#moving-and-covering-the-kinect)
+can keep drawing a pair acquired at rest while specific force stays
+quiet. Without that evidence its local view expires after 135 ms.
+The display hold never extends a camera prediction or supplies a fix
+to the tracker. A print by itself retains its IPPE modes in
 `TagReport`. Count every canonical family and ID before hamming or
 corner filtering. Remove every copy of a repeated identity while
 retaining independently usable references. A visible TV marker supplies

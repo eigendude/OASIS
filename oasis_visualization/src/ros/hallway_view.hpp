@@ -83,8 +83,12 @@ public:
     if (reply && reply->hallway_valid && m_rejected &&
         Stamp(reply->hallway_observation) <= m_rejected)
       reply->hallway_valid = false;
-    // Keep the original pair timestamp even when a lone print agrees
-    if (sample && (!reply || ns == sample->source || ns - sample->source > LOCAL_AGE) &&
+    // SceneAt may lack a pair already resolved here. Depth and RGB have
+    // different exposure times, so cover the first depth frame too.
+    // Preserve a fresh interpolated scene and every newer observation.
+    if (sample &&
+        (!reply || ns == sample->source || ns - sample->source > LOCAL_AGE ||
+         (sample->stationary && !reply->hallway_valid)) &&
         (!reply || !reply->hallway_valid || Stamp(reply->hallway_observation) <= sample->source))
     {
       if (!reply)

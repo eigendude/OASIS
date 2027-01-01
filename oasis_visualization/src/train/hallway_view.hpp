@@ -21,6 +21,7 @@ public:
   {
     LOCALIZATION::Estimate camera; // T0 from optical, metres and radians
     int64_t source; // Original visual exposure, ROS ns, never a hold time
+    bool stationary; // Continuous quiet force established before the pair
   };
 
   // Call in exposure order. Preserve every intervening 10 Hz force sample.
@@ -39,6 +40,5 @@ private:
   Corners m_anchor;
   std::optional<cv::Vec3d> m_up;
   int64_t m_force{}, m_quietSince{}, m_rejected{};
-  bool m_hold{};
 };
 } // namespace OASIS::TRAIN

@@ -52,13 +52,13 @@ protected:
   }
 };
 
-TEST_F(HallwayViewTest, QuietForceDoesNotRenewVisualSupport)
+TEST_F(HallwayViewTest, QuietHoldSurvivesOcclusionWithoutRenewingVisualSupport)
 {
   Acquire();
   const auto empty = See(home, {});
   const auto paper = See(home, {7});
   const auto five = See(home, {5});
-  for (int64_t i = 3; i <= 4; ++i)
+  for (int64_t i = 3; i <= 150; ++i)
   {
     const int64_t ns = i * 100 * MS;
     view.Force(ns, UP + cv::Vec3d(0, .02 * (i % 2), 0), COV);
@@ -70,8 +70,37 @@ TEST_F(HallwayViewTest, QuietForceDoesNotRenewVisualSupport)
     EXPECT_GT(sample->camera.covariance(0, 0), camera.covariance(0, 0));
   }
   EXPECT_EQ(view.RejectedThrough(), 0);
-  view.Force(500 * MS, UP, COV);
-  EXPECT_FALSE(view.At(500 * MS));
+  // A silent IMU must still release the pose on the first stale depth frame
+  EXPECT_TRUE(view.At(15200 * MS));
+  EXPECT_FALSE(view.At(15200 * MS + 1));
+  EXPECT_EQ(view.RejectedThrough(), 15200 * MS + 1);
+}
+
+TEST_F(HallwayViewTest, AQuietIntervalCannotStartFromAnOldPair)
+{
+  view.Force(100 * MS, UP, COV);
+  view.Observe(scene, 110 * MS, See(home, {5, 9}), camera);
+  view.Force(200 * MS, UP, COV);
+  EXPECT_TRUE(view.At(245 * MS));
+  EXPECT_FALSE(view.At(245 * MS + 1));
+  view.Force(300 * MS, UP, COV);
+  EXPECT_FALSE(view.At(300 * MS));
+}
+
+TEST_F(HallwayViewTest, QuietHoldStillChecksTheOriginalCorners)
+{
+  Acquire();
+  for (int i = 3; i <= 12; ++i)
+    view.Force(i * 100 * MS, UP, COV);
+  auto five = See(home, {5});
+  auto& corner = five[scene.Find("tag36h11", 5).value()]->front();
+  corner.x += .3;
+  view.Observe(scene, 1210 * MS, five, {});
+  ASSERT_TRUE(view.At(1210 * MS));
+  EXPECT_EQ(view.At(1210 * MS)->source, 210 * MS);
+  corner.x += .3;
+  view.Observe(scene, 1277 * MS, five, {});
+  EXPECT_FALSE(view.At(1277 * MS));
 }
 
 TEST_F(HallwayViewTest, LatchesMovementAndSensorLossUntilVisualReacquisition)

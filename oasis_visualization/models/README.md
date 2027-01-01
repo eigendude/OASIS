@@ -397,7 +397,10 @@ The live view uses the Hallway camera in the scene reply. When that
 reply misses the 40 ms deadline, the latest local
 `/oasis/hallway/optical_pose` at or before the depth exposure can
 supply the camera for 135 ms. An explicit negative still rules out that
-ordinary fallback. Only a valid boxcar estimate for the requested
+ordinary fallback. The annotator also checks fixed prints locally.
+A pair acquired at rest can supply the display from the first depth
+exposure at or after the pair, even when the scene service has no
+camera estimate. Only a valid boxcar estimate for the requested
 exposure can draw the car.
 
 ### Moving and covering the Kinect
@@ -412,18 +415,16 @@ The annotator checks every causal `/oasis/hallway/imu` sample against
 the starting specific force vector in the optical frame. Two consistent
 samples establish quiet. Invalid data, a gap over 200 ms or a change
 over 0.203 m/s² cancels the hold and interrupts an orbit. Quiet alone
-cannot restore a lost view. Point the Kinect at a fixed room print to
-reacquire it. The swivel TV's ID 7 cannot supply a camera pose.
+cannot restore a lost view. Acquisition and recovery require a resolved
+fit from at least two distinct fixed prints. The swivel TV's ID 7
+cannot supply a camera pose.
 
-A visible fixed tag can update the display on the first displaced
-exposure, even before the next 10 Hz accelerometer sample. Each corner
-has a 0.5 px allowance against the original image to reject jitter.
-The single-print fit uses the rectified survey and both planar solutions.
-It can draw a less precise view than the tracker accepts. On a tie,
-the last orientation may select a nearby branch for two RGB intervals
-after motion. Unresolved fits withdraw the view. Fixed corner offsets
-from the last joint observation reduce jumps when switching to one
-print. The corrected fit must still agree with the raw corners.
+An agreeing single fixed print can keep a stationary view visible.
+The annotator checks the projection and allows each corner to move
+at most 0.5 px from its original location. A displaced single print
+cancels the view. It cannot choose a new pose. A resolved pair can
+update the camera immediately. Without established quiet, the local
+camera lasts at most 135 ms.
 
 This projection exists only in the annotator. It retains the original
 visual time and expands the camera uncertainty with age. No estimate

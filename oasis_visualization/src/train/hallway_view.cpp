@@ -36,7 +36,6 @@ void HallwayView::Cancel(int64_t ns)
 {
   m_camera.reset();
   m_anchor.clear();
-  m_hold = false;
   m_rejected = std::max(m_rejected, ns);
 }
 
@@ -77,7 +76,7 @@ void HallwayView::Observe(const Scene& scene,
   if (count == 1)
   {
     const auto& quad = *corners[slot];
-    if (agrees && quiet && m_hold)
+    if (agrees && quiet && m_camera->stationary)
     {
       // Compare with the original pixels, never a sliding reference.
       // A half-pixel detector floor suppresses corner jitter at rest.
@@ -109,25 +108,24 @@ void HallwayView::Observe(const Scene& scene,
   }
   if (m_camera && !agrees)
     m_rejected = std::max(m_rejected, ns - 1);
-  m_camera = Sample{*camera, ns};
+  m_camera = Sample{*camera, ns, quiet};
   m_anchor = corners;
-  m_hold = quiet;
 }
 
 std::optional<HallwayView::Sample> HallwayView::At(int64_t ns)
 {
   if (!m_camera || ns < m_camera->source)
     return {};
-  // Quiet acceleration does not bound yaw or translation. Apply the
-  // fixed-camera 250 ms prediction lease even with fresh inertial data.
-  if (ns - m_camera->source > 250'000'000)
+  // A stationary display uses the uninterrupted force interval. Neither
+  // the IMU nor an agreeing singleton advances the visual source time.
+  const bool expired = m_camera->stationary ? !m_up || ns < m_force || ns - m_force > FORCE_AGE
+                                            : ns - m_camera->source > IMAGE_AGE;
+  if (expired)
   {
     Cancel(ns);
     return {};
   }
-  if (m_hold && (!m_up || ns < m_force || ns - m_force > FORCE_AGE))
-    Cancel(ns);
-  if (!m_camera || (!m_hold && ns - m_camera->source > IMAGE_AGE) || m_camera->source < m_rejected)
+  if (m_camera->source < m_rejected)
     return {};
   auto result = *m_camera;
   LOCALIZATION::ExposureHistory::Expand(result.camera, ns - result.source, false);

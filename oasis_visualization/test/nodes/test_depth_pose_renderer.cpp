@@ -279,7 +279,7 @@ class HallwayRendererTest : public ImageAnnotatorTest
   bool Hallway() const override { return true; }
 };
 
-TEST_F(HallwayRendererTest, RendersPairsAndExpiresDuringBlankFrames)
+TEST_F(HallwayRendererTest, HoldsAQuietPairThroughMissingSceneAndBlankFrames)
 {
   using namespace OASIS::TRAIN;
   using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
@@ -292,6 +292,15 @@ TEST_F(HallwayRendererTest, RendersPairsAndExpiresDuringBlankFrames)
   View::ConstSharedPtr eye;
   auto views = m_camera->create_subscription<View>("image_annotator/view/pose", qos,
                                                    [&](View::ConstSharedPtr msg) { eye = msg; });
+  // The tracker can lack the very pair solved locally by the display
+  auto service = m_camera->create_service<Query>(
+      "scene_at",
+      [](Query::Request::SharedPtr request, Query::Response::SharedPtr reply)
+      {
+        reply->header = request->exposure;
+        reply->header.frame_id = BASE_FRAME;
+        reply->hallway_valid = false;
+      });
   Connect();
   ASSERT_TRUE(SpinUntil(
       [&]
@@ -373,7 +382,7 @@ TEST_F(HallwayRendererTest, RendersPairsAndExpiresDuringBlankFrames)
   render(310, nullptr, &moved);
   for (int ms = 400; ms <= 1300; ms += 100)
     force(ms, 0.);
-  render(1310, nullptr, nullptr);
+  render(1310, nullptr, &moved);
   force(1400, .8);
   render(1410, nullptr, nullptr);
   render(1477, &scene.hallway, &scene.hallway);
