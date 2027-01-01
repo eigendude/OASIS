@@ -48,6 +48,7 @@
 #include <image_transport/image_transport.hpp>
 #include <oasis_msgs/msg/camera_tilt.hpp>
 #include <oasis_msgs/msg/combined_pose_array.hpp>
+#include <oasis_msgs/msg/laptop_state.hpp>
 #include <oasis_msgs/msg/pose_landmarks_array.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -55,6 +56,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
@@ -176,6 +178,7 @@ protected:
       if (m_hallway)
       {
         declare_parameter<bool>("follow_boxcar", true);
+        m_articulated = declare_parameter<bool>("articulated_laptops", false);
         const auto qos = rclcpp::SensorDataQoS();
         m_wallPrints = create_publisher<std_msgs::msg::String>("~/view/wall_prints", qos);
         m_eye = create_publisher<ViewPose>("~/view/pose", qos);
@@ -364,11 +367,17 @@ private:
   {
     using History = OASIS::TRAIN::DeskHistory;
     rclcpp::Subscription<Info>::SharedPtr info;
+    OASIS::TRAIN::LaptopHistory articulated;
+    std::map<History::Time, cv::Affine3d> bases;
+    std::map<History::Time, double> angles;
     std::deque<Info::ConstSharedPtr> calibrations;
 
     void Reset(History::Time revision = {})
     {
       (void)revision;
+      articulated = {};
+      bases.clear();
+      angles.clear();
       calibrations.clear();
     }
 
@@ -414,6 +423,65 @@ private:
     return clients.size() != 1 || clients.front().node_name() != "kodi_megapegasus";
   }
 
+  void SubscribeLaptops()
+  {
+    m_lidSub = create_subscription<Joint>(
+        "/oasis/macbook/lid", rclcpp::SensorDataQoS(),
+        [this](const Joint& msg)
+        {
+          if (msg.header.frame_id != "macbook_base" || msg.name.size() != 1 ||
+              msg.name.front() != "macbook_hinge" || msg.position.size() != 1)
+            return;
+          std::lock_guard lock(m_mutex);
+          auto& history = m_deskInput.angles;
+          const auto t = CaptureTime(msg.header.stamp);
+          if (t >= CaptureTime(m_tagRevision))
+            history.insert_or_assign(t, msg.position.front());
+          while (history.size() > 128)
+            history.erase(history.begin());
+        });
+    m_stateSub = create_subscription<State>(
+        "/oasis/macbook/laptop_state", rclcpp::SensorDataQoS(),
+        [this](const State& s)
+        {
+          auto base = OASIS::LOCALIZATION::ReadPose(s.base.pose);
+          auto optical = OASIS::LOCALIZATION::ReadPose(s.optical.pose);
+          auto panel = OASIS::LOCALIZATION::ReadPose(s.panel);
+          if (!base || !optical || !panel || s.header.frame_id != OASIS::TRAIN::BASE_FRAME ||
+              !OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(s.base.covariance.data())) ||
+              !OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(s.optical.covariance.data())))
+            return;
+          OASIS::TRAIN::Laptop sample{CaptureTime(s.header.stamp),
+                                      CaptureTime(s.visual_stamp),
+                                      CaptureTime(s.lid_stamp),
+                                      s.generation,
+                                      s.calibration,
+                                      *base,
+                                      *optical,
+                                      s.opening};
+          if (!sample.Valid() || cv::norm(sample.Panel().matrix - panel->matrix) > 1e-6)
+            return;
+          std::lock_guard lock(m_mutex);
+          if (sample.visual >= CaptureTime(m_tagRevision))
+            m_deskInput.articulated.Add(sample);
+        });
+    m_baseSub = create_subscription<Camera>(
+        "/oasis/satellite/independent_base_pose", rclcpp::SensorDataQoS(),
+        [this](const Camera& s)
+        {
+          auto base = OASIS::LOCALIZATION::ReadPose(s.pose.pose);
+          if (!base || s.header.frame_id != OASIS::TRAIN::BASE_FRAME ||
+              !OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(s.pose.covariance.data())))
+            return;
+          std::lock_guard lock(m_mutex);
+          auto& history = m_satelliteInput.bases;
+          if (CaptureTime(s.header.stamp) >= CaptureTime(m_tagRevision))
+            history.insert_or_assign(CaptureTime(s.header.stamp), *base);
+          while (history.size() > 32)
+            history.erase(history.begin());
+        });
+  }
+
   void UpdateSubscriptions()
   {
     if (!Requested())
@@ -428,6 +496,9 @@ private:
         m_stationPrediction.reset();
         m_stationEvidence.reset();
         m_info.reset();
+        m_lidSub.reset();
+        m_stateSub.reset();
+        m_baseSub.reset();
         m_deskInput.info.reset();
         m_satelliteInput.info.reset();
         m_roomSub.reset();
@@ -497,6 +568,8 @@ private:
         if (m_hallway)
           m_satelliteInput.info =
               subscribe("/oasis/satellite/hd/camera_info", m_satelliteInput.calibrations);
+        if (m_hallway && m_articulated)
+          SubscribeLaptops();
       }
       if (m_hallway)
       {
@@ -964,6 +1037,8 @@ private:
       std::string stationTrace;
       Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo, satelliteInfo;
       std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose, satellitePose;
+      std::optional<OASIS::TRAIN::Laptop> articulated;
+      std::optional<OASIS::TRAIN::BaseReference> satelliteBase;
       Board::ConstSharedPtr board;
       std::optional<cv::Affine3d> boardInT0;
       int64_t stationMapNs{};
@@ -1104,8 +1179,63 @@ private:
           m_lastImage = now;
           std::tie(lidPose, lidInfo) = m_deskInput.At(m_room.At("desk", now.count()));
           if (m_hallway)
+          {
             std::tie(satellitePose, satelliteInfo) =
                 m_satelliteInput.At(m_room.At("satellite", now.count()));
+            if (m_articulated)
+            {
+              // The room owner can withdraw a camera between two inertial
+              // samples. Require current coverage and its original visual
+              // exposure from the same retained camera generation.
+              auto measured = [this](const char* name, std::chrono::nanoseconds source)
+              {
+                const auto row = m_room.At(name, source.count());
+                return row.status == OASIS::ROOM::State::MEASURED &&
+                       CaptureTime(row.header.stamp) == source &&
+                       CaptureTime(row.observation) == source;
+              };
+              if (lidPose && lidInfo && OASIS::TRAIN::ReadDeskLens(*lidInfo) &&
+                  measured("desk", lidPose->source))
+              {
+                if (auto sample = m_deskInput.articulated.At(now);
+                    sample && sample->visual == lidPose->source)
+                {
+                  articulated = sample;
+                  lidPose->optical = sample->optical;
+                }
+                else if (now - lidPose->source <= 67ms)
+                {
+                  auto it = m_deskInput.angles.upper_bound(lidPose->source);
+                  if (it != m_deskInput.angles.begin())
+                  {
+                    const auto& [stamp, angle] = *std::prev(it);
+                    if (now - stamp <= 100ms)
+                      if (auto exact =
+                              m_deskInput.At(m_room.At("desk", lidPose->source.count())).first)
+                      {
+                        articulated = m_scene->DeskFromAngle(*exact, stamp, angle);
+                        if (articulated)
+                          lidPose = exact;
+                      }
+                  }
+                }
+              }
+              if (satellitePose && satelliteInfo &&
+                  OASIS::TRAIN::ReadLaptopLens(*satelliteInfo, true) &&
+                  now - satellitePose->source <= 67ms &&
+                  measured("satellite", satellitePose->source))
+              {
+                auto found = m_satelliteInput.bases.find(satellitePose->source);
+                if (found != m_satelliteInput.bases.end())
+                {
+                  satelliteBase = OASIS::TRAIN::BaseReference{found->first, found->second};
+                  satellitePose =
+                      m_satelliteInput.At(m_room.At("satellite", satellitePose->source.count()))
+                          .first;
+                }
+              }
+            }
+          }
         }
         if (m_hallway)
         {
@@ -1171,11 +1301,11 @@ private:
                 satelliteInfo ? OASIS::TRAIN::ReadLaptopLens(*satelliteInfo, true) : std::nullopt;
             m_scene->SetSatelliteCamera(satellitePose ? std::optional(satellitePose->optical)
                                                       : std::nullopt,
-                                        calibration.value_or(OASIS::TRAIN::Lens{}));
+                                        calibration.value_or(OASIS::TRAIN::Lens{}), satelliteBase);
           }
           const auto lens = lidInfo ? OASIS::TRAIN::ReadDeskLens(*lidInfo) : std::nullopt;
           m_scene->SetDeskCamera(lidPose ? std::optional(lidPose->optical) : std::nullopt,
-                                 lens.value_or(OASIS::TRAIN::Lens{}));
+                                 lens.value_or(OASIS::TRAIN::Lens{}), articulated);
         }
         if (!m_scene)
           drawPeople();
@@ -1448,6 +1578,12 @@ private:
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera, m_stationPrediction;
   rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo;
+  using Joint = sensor_msgs::msg::JointState;
+  rclcpp::Subscription<Joint>::SharedPtr m_lidSub;
+  using State = oasis_msgs::msg::LaptopState;
+  bool m_articulated{};
+  rclcpp::Subscription<State>::SharedPtr m_stateSub;
+  rclcpp::Subscription<Camera>::SharedPtr m_baseSub;
   LaptopInput m_deskInput, m_satelliteInput;
   std::chrono::nanoseconds m_lastImage{};
   std::deque<Info::ConstSharedPtr> m_rgbCalibrations, m_falconCalibrations;

@@ -101,6 +101,10 @@ approximation. The kit examples and detailed meshes are unnecessary.
 
 ### Desk MacBook Pro
 
+The [optional articulated view](../../docs/mac-sensors.md#hallway) uses
+the measured opening and a supported base when available. Both laptops
+keep the visual-only behavior below as the default and fallback.
+
 [Desk-Mac14-9.glb](Desk-Mac14-9.glb) contains 7,188 triangles. Its
 312.6 × 221.2 mm closed footprint follows the 14-inch M2 Pro kit.
 The [hinge solver](../src/train/desk_camera.cpp) replaces the sample

@@ -290,9 +290,9 @@ void Overlay::Laptop::Append(CameraLayer& layer, cv::Vec3d tint) const
 {
   if (!optical || !model)
     return;
-  if (const auto fit = DeskPlacement::Solve(*optical, model->anchor))
+  if (const auto fit = measured ? measured : DeskPlacement::Solve(*optical, model->anchor))
   {
-    // The panel follows the level hinge. Only the guide carries optical roll.
+    // Both bodies and the guide share one exposure, including orbit views
     auto& lid = layer.cameras.emplace_back(&model->panel, *optical, guide.get(), tint);
     lid.inT0 = fit->panel;
     lid.part = &model->base;
@@ -300,13 +300,40 @@ void Overlay::Laptop::Append(CameraLayer& layer, cv::Vec3d tint) const
   }
 }
 
-void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens)
+std::optional<OASIS::TRAIN::Laptop> Overlay::DeskFromAngle(const DeskHistory::Sample& visual,
+                                                           DeskHistory::Time lid,
+                                                           double angle) const
 {
+  if (!m_deskLaptop.model)
+    return {};
+  return OASIS::TRAIN::Laptop::FromAngle(visual.source, visual.optical, lid, angle,
+                                         m_deskLaptop.model->anchor);
+}
+
+void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical,
+                            const Lens& lens,
+                            const std::optional<OASIS::TRAIN::Laptop>& state)
+{
+  m_deskLaptop.measured.reset();
+  if (state && state->Valid())
+  {
+    m_deskLaptop.measured = DeskPlacement{state->base, state->Panel()};
+    m_deskLaptop.Update(state->optical, lens, {1920, 1080}, m_scene.w1Plane);
+    return;
+  }
   m_deskLaptop.Update(optical, lens, {1920, 1080}, m_scene.w1Plane);
 }
 
-void Overlay::SetSatelliteCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens)
+void Overlay::SetSatelliteCamera(const std::optional<cv::Affine3d>& optical,
+                                 const Lens& lens,
+                                 const std::optional<BaseReference>& independentBase)
 {
+  m_satelliteLaptop.measured.reset();
+  if (optical && independentBase && m_satelliteLaptop.model)
+    if (auto inferred =
+            OASIS::TRAIN::Laptop::Infer(independentBase->exposure, *optical, independentBase->pose,
+                                        m_satelliteLaptop.model->anchor))
+      m_satelliteLaptop.measured = DeskPlacement{inferred->base, inferred->Panel()};
   m_satelliteLaptop.Update(optical, lens, {1280, 720}, m_scene.w1Plane);
 }
 

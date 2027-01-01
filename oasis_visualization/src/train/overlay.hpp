@@ -10,6 +10,7 @@
 
 #include "cones/cones.hpp"
 #include "hallway_orbit.hpp"
+#include "laptop.hpp"
 #include "messages.hpp"
 #include "pose/pose_overlay.hpp"
 #include "rails.hpp"
@@ -67,8 +68,15 @@ public:
   void SetHallwayDistortion(const PlumbBob& distortion);
   void SetFalconLens(const std::optional<FisheyeLens>& lens);
   // Replace or clear each laptop independently for the current exposure
-  void SetDeskCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens);
-  void SetSatelliteCamera(const std::optional<cv::Affine3d>& optical, const Lens& lens);
+  std::optional<OASIS::TRAIN::Laptop> DeskFromAngle(const DeskHistory::Sample& visual,
+                                                    DeskHistory::Time lid,
+                                                    double angle) const;
+  void SetDeskCamera(const std::optional<cv::Affine3d>& optical,
+                     const Lens& lens,
+                     const std::optional<OASIS::TRAIN::Laptop>& state = {});
+  void SetSatelliteCamera(const std::optional<cv::Affine3d>& optical,
+                          const Lens& lens,
+                          const std::optional<BaseReference>& independentBase = {});
   CameraLayer Cameras(const Query::Response* reply,
                       double time,
                       std::span<const cv::Affine3d> desks = {}) const;
@@ -115,6 +123,7 @@ private:
   struct Laptop
   {
     std::optional<DeskModel> model;
+    std::optional<DeskPlacement> measured;
     std::optional<cv::Affine3d> optical;
     Lens lens{};
     std::shared_ptr<const CameraGuide> guide;
