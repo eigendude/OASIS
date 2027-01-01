@@ -21,7 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # Version parameters
 #
 
-BAZELISK_VERSION="1.30.0"
+BAZELISK_VERSION="1.31.0"
 
 #
 # Install dependencies
@@ -95,14 +95,14 @@ if [[ "${OSTYPE}" == "darwin"* ]]; then
 
   # The universal release contains both arm64 and x86_64 executables
   BAZELISK_ASSET="bazelisk-darwin"
-  BAZELISK_SHA256="7d0447135f7bbcee2905654544f94c25eeec4f70ba61fb898238f54e9b3b26c6"
+  BAZELISK_SHA256="359439fc9be58f341eb0071a61b62b3afce94cb4482b85bd917dc92c2eaf2656"
   SHA256_COMMAND=(shasum -a 256)
 else
   BAZELISK_ASSET="bazelisk-linux-${ARCH}"
   SHA256_COMMAND=(sha256sum)
   case "${ARCH}" in
-    amd64) BAZELISK_SHA256="a248ae2b2b62b5baebb748f6fba7203bff1a27e5d01b55399a8406744cb539e8" ;;
-    arm64) BAZELISK_SHA256="b2bcc040c213b44586b121bda6d983c35df121b917c3a7a66fb16f2fa0df1a4f" ;;
+    amd64) BAZELISK_SHA256="37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1" ;;
+    arm64) BAZELISK_SHA256="202bd85dfd6b427187ffa0cf4892dbae7796ddd37a66f69c75519260492c4aaf" ;;
     *) echo "No native Bazelisk release for Linux architecture '${ARCH}'" >&2; exit 1 ;;
   esac
 fi
