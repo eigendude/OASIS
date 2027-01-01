@@ -57,6 +57,7 @@ struct State
   R panel = R::Identity(); // Panel to T0, same origin as base
   Stamp visual{}, lid{}; // Actual sensor support, Unix ns
   double opening{}, rate{}; // Corrected opening, rad and rad/s
+  bool inertialQuiet{}; // Detector alone cannot certify rest
   bool rateValid{}, rest{}; // Finite difference available and corroborated rest
   V velocity = V::Zero(), omega = V::Zero(); // T0 m/s and base rad/s
   V ba = V::Zero(), bg = V::Zero(); // Base bias estimates in m/s^2 and rad/s
@@ -68,7 +69,7 @@ struct State
 class Tracker
 {
 public:
-  explicit Tracker(Calibration calibration);
+  explicit Tracker(Calibration calibration, bool useZupt = true);
   void Reset();
   bool Observe(const Pose& camera);
   std::optional<State> Update(Frame sample);
@@ -78,6 +79,7 @@ private:
   void ClearFix();
   void Advance(State& s, const Frame& f);
   Calibration m_c;
+  bool m_useZupt{}; // Disable quiet corrections for paired replay comparisons
   Localization::ZuptDetector m_detector;
   std::deque<Frame> m_frames;
   std::deque<Pose> m_fixes;

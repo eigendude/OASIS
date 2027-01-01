@@ -593,6 +593,11 @@ add_library(spu_reader STATIC src/imu/spu/Reader.cpp src/imu/spu/Decode.cpp)
 if(APPLE)
   target_link_libraries(spu_reader PUBLIC "-framework IOKit" "-framework CoreFoundation")
 endif()
+option(OASIS_MAC_SPU_EXPERIMENT "Build the standalone Mac14,9 interval experiment" OFF)
+if(APPLE AND OASIS_MAC_SPU_EXPERIMENT)
+  add_executable(spu_experiment src/nodes/SpuExperiment.cpp)
+  target_link_libraries(spu_experiment PRIVATE spu_reader)
+endif()
 add_executable(spu_record src/nodes/SpuRecord.cpp)
 target_link_libraries(spu_record PRIVATE spu_reader)
 install(TARGETS spu_record DESTINATION lib/${PROJECT_NAME})
@@ -612,7 +617,7 @@ target_link_libraries(mac_sensors PRIVATE spu_reader laptop_core
   ${oasis_msgs_TARGETS} ${geometry_msgs_TARGETS} ${sensor_msgs_TARGETS}
   ${std_msgs_TARGETS} rclcpp::rclcpp)
 add_executable(laptop_replay src/nodes/LaptopReplay.cpp)
-target_link_libraries(laptop_replay PRIVATE laptop_core)
+target_link_libraries(laptop_replay PRIVATE laptop_core spu_reader)
 install(TARGETS mac_sensors laptop_replay DESTINATION lib/${PROJECT_NAME})
 
 add_library(zupt_detector_component SHARED

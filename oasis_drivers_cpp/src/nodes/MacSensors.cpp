@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -239,7 +240,7 @@ private:
       m_tracker->Reset();
     m_pending.clear();
     m_pair.Clear();
-    m_lidTime = 0;
+    m_lids.clear();
     m_last = 0;
     if (m_rest)
       Constraint(now().nanoseconds(), false);
@@ -315,8 +316,16 @@ private:
       return;
     }
     m_imu->publish(imu);
-    f.lidTime = m_lidTime;
-    f.opening = m_angle;
+    // A newer poll can arrive before an older batch of IMU samples.
+    // Use the latest hinge evidence no later than the sample itself.
+    for (auto it = m_lids.rbegin(); it != m_lids.rend(); ++it)
+      if (it->time <= t)
+      {
+        f.lidTime = it->time;
+        f.opening = it->opening;
+        m_polled = it->polled;
+        break;
+      }
     auto result = m_tracker->Update(f);
     if (result)
       Publish(*result);
@@ -367,11 +376,12 @@ private:
         joint.position = {*angle};
         m_joint->publish(joint);
         // Receipt-timed evidence needs explicit timing calibration
-        if ((r.valid || (m_receiptLid && r.event == "poll")) && r.stamp > m_lidTime)
+        if ((r.valid || (m_receiptLid && r.event == "poll")) &&
+            (m_lids.empty() || r.stamp > m_lids.back().time))
         {
-          m_polled = !r.valid;
-          m_angle = *angle;
-          m_lidTime = r.stamp;
+          m_lids.push_back({r.stamp, *angle, !r.valid});
+          while (m_lids.size() > 16)
+            m_lids.pop_front();
         }
       }
       else if (r.product == "las" && r.event == "input" && r.id == 1)
@@ -415,9 +425,16 @@ private:
   std::optional<Tracker> m_tracker;
   std::map<Stamp, Pose> m_pending;
   std::vector<uint8_t> m_source;
-  Stamp m_lidTime{}, m_last{};
+  struct Lid
+  {
+    Stamp time{};
+    double opening{};
+    bool polled{};
+  };
+  std::deque<Lid> m_lids;
+  Stamp m_last{};
   uint64_t m_lost{};
-  double m_angle{}, m_force{}, m_rotation{};
+  double m_force{}, m_rotation{};
   bool m_rest{}, m_receiptLid{}, m_polled{};
   Pub<Raw> m_wire;
   Pub<Estimate> m_state;

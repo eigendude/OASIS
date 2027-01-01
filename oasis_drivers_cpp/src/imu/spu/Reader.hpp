@@ -32,11 +32,19 @@ struct Report
   std::vector<uint8_t> data; // Original report or descriptor on open
 };
 
+enum class LidReports
+{
+  Nominal,
+  Paired,
+  Inspect
+};
+
 // One run loop owns all devices. No system reporting properties are set.
 class Reader
 {
 public:
   explicit Reader(std::string only = {}, unsigned lidHz = 0, bool inspectLid = false);
+  Reader(std::string only, unsigned lidHz, LidReports reports);
   ~Reader();
   Reader(const Reader&) = delete;
   Reader& operator=(const Reader&) = delete;
@@ -44,7 +52,7 @@ public:
   void Stop();
 
 private:
-  void Run(const std::string& only, unsigned lidHz, bool inspectLid);
+  void Run(const std::string& only, unsigned lidHz, LidReports reports);
   void Push(Report report);
   std::atomic<bool> m_stop{};
   std::mutex m_mutex;

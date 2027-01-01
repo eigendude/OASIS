@@ -8,6 +8,7 @@
 
 #include "Decode.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <numbers>
@@ -44,36 +45,56 @@ std::optional<double> Opening(const Report& r)
 }
 void Pairing::Clear()
 {
-  m_missed += m_a.has_value() + m_w.has_value();
-  m_a.reset();
-  m_w.reset();
+  m_missed += m_a.size() + m_w.size();
+  m_a.clear();
+  m_w.clear();
+  m_lastA = m_lastW = 0;
 }
 std::optional<Pair> Pairing::Add(const Report& r)
 {
   if (r.product != "accel" && r.product != "gyro")
     return {};
-  if (!r.valid || r.event != "input" || r.status || r.id || !MotionWords(r.data))
+  if (r.event == "open" || r.event == "remove" || r.event == "unavailable")
+  {
+    Clear();
+    return {};
+  }
+  const auto words = MotionWords(r.data);
+  auto& last = r.product == "accel" ? m_lastA : m_lastW;
+  if (!r.valid || r.event != "input" || r.status || r.id || !words || r.stamp <= last)
   {
     Clear();
     ++m_missed;
     return {};
   }
+  last = r.stamp;
   auto& target = r.product == "accel" ? m_a : m_w;
-  if (target)
-    ++m_missed;
-  target = r;
-  if (!m_a || !m_w)
-    return {};
-  // Refuse more than half the observed 8000 us registry interval of skew
-  if (std::abs(m_a->stamp - m_w->stamp) > 4000000)
+  // Mac14,9 delivers bursts of roughly eight samples at 800 Hz. Allow
+  // 40 ms of backlog without folding a burst into its final sample.
+  target.push_back({r.stamp, *words});
+  while (target.size() > 32 || target.back().time - target.front().time > 40000000)
   {
-    (m_a->stamp < m_w->stamp ? m_a : m_w).reset();
+    target.pop_front();
     ++m_missed;
-    return {};
   }
-  Pair pair{m_a->stamp, m_w->stamp, *MotionWords(m_a->data), *MotionWords(m_w->data)};
-  m_a.reset();
-  m_w.reset();
-  return pair;
+  while (!m_a.empty() && !m_w.empty())
+  {
+    const auto a = m_a.front(), w = m_w.front();
+    auto& older = a.time < w.time ? m_a : m_w;
+    const auto newer = std::max(a.time, w.time);
+    const auto delta = std::abs(a.time - w.time);
+    // Skip an unmatched prefix if a closer sample already exists.
+    // Retain the 4 ms maximum inter-sensor timing error.
+    if (delta > 4000000 || (older.size() > 1 && std::abs(older[1].time - newer) < delta))
+    {
+      older.pop_front();
+      ++m_missed;
+      continue;
+    }
+    m_a.pop_front();
+    m_w.pop_front();
+    return Pair{a.time, w.time, a.words, w.words};
+  }
+  return {};
 }
 } // namespace OASIS::SPU

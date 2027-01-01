@@ -10,6 +10,7 @@
 #include "Reader.hpp"
 
 #include <array>
+#include <deque>
 #include <optional>
 #include <span>
 
@@ -33,7 +34,13 @@ public:
   void Clear();
 
 private:
-  std::optional<Report> m_a, m_w;
+  struct Sample
+  {
+    int64_t time{};
+    std::array<int32_t, 3> words{};
+  };
+  std::deque<Sample> m_a, m_w;
+  int64_t m_lastA{}, m_lastW{};
   uint64_t m_missed{};
 };
 } // namespace OASIS::SPU

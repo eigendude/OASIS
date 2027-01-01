@@ -6,9 +6,11 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "imu/spu/Decode.hpp"
 #include "localization/Laptop.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -61,12 +63,99 @@ Calibration Load(std::istream& in)
   return c;
 }
 
-void Replay(Tracker& tracker, std::istream& in)
+// Pair raw reports before applying any calibration. Reuse exactly the
+// online matcher. Only a complete, single-generation segment may produce
+// replay input. Keep the original CSV for clock and quality evidence.
+template<class T>
+T Integer(std::string_view s, int base = 10)
+{
+  T v{};
+  const auto end = s.data() + s.size();
+  auto rc = std::from_chars(s.data(), end, v, base);
+  if (rc.ec != std::errc{} || rc.ptr != end)
+    throw std::runtime_error("Malformed SPU integer");
+  return v;
+}
+void Pairs(std::istream& in)
+{
+  using namespace OASIS::SPU;
+  Pairing pairs;
+  std::string line;
+  if (!std::getline(in, line) ||
+      line != "product,event,registry,generation,sequence,lost,status,id,source,receipt,numer,"
+              "denom,wall,stamp,bracket,valid,hex")
+    throw std::runtime_error("Expected spu_record CSV");
+  uint64_t seq{}, accel{}, gyro{};
+  std::cout << "receipt,accel,gyro,ax,ay,az,gx,gy,gz\n";
+  while (std::getline(in, line))
+  {
+    std::istringstream row(line);
+    std::array<std::string, 16> fields;
+    for (auto& field : fields)
+      if (!std::getline(row, field, ','))
+        throw std::runtime_error("Short SPU row");
+    if (Integer<uint64_t>(fields[4]) != ++seq || Integer<uint64_t>(fields[5]) != 0)
+      throw std::runtime_error("Discontinuous SPU capture");
+    Report r;
+    r.product = fields[0];
+    if (r.product != "accel" && r.product != "gyro")
+      continue;
+    r.event = fields[1];
+    r.generation = Integer<uint64_t>(fields[3]);
+    r.status = Integer<uint32_t>(fields[6]);
+    auto& generation = r.product == "accel" ? accel : gyro;
+    if (!r.status && r.event == "open" && !generation && r.generation)
+    {
+      generation = r.generation;
+      continue;
+    }
+    if (!generation || generation != r.generation || r.event != "input" || r.status ||
+        fields[15] != "1" || fields[7] != "0")
+      throw std::runtime_error("Unsupported, invalid or restarted motion service");
+    r.valid = true;
+    r.stamp = Integer<int64_t>(fields[13]);
+    r.wall = Integer<int64_t>(fields[12]);
+    std::string data;
+    if (!std::getline(row, data) || data.size() != 44 || r.stamp <= 0 || r.wall < r.stamp)
+      throw std::runtime_error("Invalid motion report");
+    for (size_t i = 0; i < data.size(); i += 2)
+      r.data.push_back(Integer<uint8_t>(std::string_view(data).substr(i, 2), 16));
+    if (auto pair = pairs.Add(r))
+    {
+      std::cout << r.wall << ',' << pair->accel << ',' << pair->gyro;
+      for (auto words : {pair->a, pair->w})
+        for (int32_t n : words)
+          std::cout << ',' << n;
+      std::cout << '\n';
+    }
+  }
+  if (!in.eof())
+    throw std::runtime_error("SPU read failure");
+  pairs.Clear();
+  std::cerr << "Unpaired reports: " << pairs.Missed() << '\n';
+}
+
+void Replay(Tracker& tracker, std::istream& in, bool detail)
 {
   std::cout << std::setprecision(17)
             << "stamp,event,generation,accepted,visual_z_m,camera_z_m,base_z_m,opening_rad,"
                "velocity_z_mps,stationary,tilt_rad,pose_trace_m2,visual_stamp,lid_stamp,"
-               "force_x_mps2,force_y_mps2,force_z_mps2,omega_x_rads,omega_y_rads,omega_z_rads\n";
+               "force_x_mps2,force_y_mps2,force_z_mps2,omega_x_rads,omega_y_rads,omega_z_rads";
+  if (detail)
+  {
+    for (auto name : {"base", "optical"})
+    {
+      for (auto label : {"x_m", "y_m", "q_x", "q_y", "q_z", "q_w"})
+        std::cout << ',' << name << '_' << label;
+      for (int i = 0; i < 36; i++)
+        std::cout << ',' << name << "_cov_" << i;
+    }
+    for (auto name : {"gyro_bias_rads", "accel_bias_mps2"})
+      for (char axis : {'x', 'y', 'z'})
+        std::cout << ',' << name << '_' << axis;
+    std::cout << ",inertial_quiet";
+  }
+  std::cout << '\n';
   std::string row;
   while (std::getline(in, row))
   {
@@ -113,6 +202,22 @@ void Replay(Tracker& tracker, std::istream& in)
       for (auto v : {f.force, f.gyro})
         for (double x : v)
           std::cout << ',' << x;
+      if (detail && s)
+      {
+        for (const auto* pose : {&s->base, &s->optical})
+        {
+          std::cout << ',' << pose->p.x() << ',' << pose->p.y();
+          const Eigen::Quaterniond q(pose->r);
+          for (double x : q.coeffs())
+            std::cout << ',' << x;
+          for (int i = 0; i < 36; i++)
+            std::cout << ',' << pose->cov(i / 6, i % 6);
+        }
+        for (auto v : {s->bg, s->ba})
+          for (double x : v)
+            std::cout << ',' << x;
+        std::cout << ',' << s->inertialQuiet;
+      }
     }
     else
       throw std::runtime_error("Unknown replay event");
@@ -127,11 +232,19 @@ int main(int argc, char** argv)
 {
   try
   {
-    if (argc != 3)
-      throw std::runtime_error("Usage: laptop_replay CALIBRATION EVENTS");
+    if (argc == 3 && std::string_view(argv[1]) == "--pairs")
+    {
+      std::ifstream input(argv[2]);
+      Pairs(input);
+      return std::cout ? 0 : 1;
+    }
+    const std::string_view mode = argc == 4 ? argv[3] : "";
+    if ((argc != 3 && argc != 4) || (!mode.empty() && mode != "--poses" && mode != "--no-zupt"))
+      throw std::runtime_error(
+          "Usage: laptop_replay --pairs RECORDING or CALIBRATION EVENTS [--poses|--no-zupt]");
     std::ifstream calibration(argv[1]), events(argv[2]);
-    Tracker tracker(Load(calibration));
-    Replay(tracker, events);
+    Tracker tracker(Load(calibration), mode != "--no-zupt");
+    Replay(tracker, events, !mode.empty());
     return std::cout ? 0 : 1;
   }
   catch (const std::exception& ex)

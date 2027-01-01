@@ -28,9 +28,14 @@ int main(int argc, char** argv)
   const std::string only = argc >= 3 && std::string_view(argv[2]) != "all" ? argv[2] : "";
   const std::string_view mode = argc == 4 ? argv[3] : "";
   const bool inspect = mode == "inspect" && only == "las";
-  if (!mode.empty() && mode != "poll" && !inspect)
+  const bool paired = mode == "paired" && (only.empty() || only == "las");
+  if (!mode.empty() && mode != "poll" && !inspect && !paired)
     return 2;
-  OASIS::SPU::Reader reader(only, inspect ? 5 : mode == "poll" ? 15 : 0, inspect);
+  using OASIS::SPU::LidReports;
+  const auto reports = paired    ? LidReports::Paired
+                       : inspect ? LidReports::Inspect
+                                 : LidReports::Nominal;
+  OASIS::SPU::Reader reader(only, paired ? 20 : inspect ? 5 : mode == "poll" ? 15 : 0, reports);
   const auto until = steady_clock::now() + seconds(secondsToRead);
   std::cout << "product,event,registry,generation,sequence,lost,status,id,source,receipt,numer,"
                "denom,wall,stamp,bracket,valid,hex\n";

@@ -28,7 +28,11 @@
 namespace OASIS::SPU
 {
 Reader::Reader(std::string only, unsigned hz, bool inspectLid)
-  : m_thread(&Reader::Run, this, std::move(only), hz, inspectLid)
+  : Reader(std::move(only), hz, inspectLid ? LidReports::Inspect : LidReports::Nominal)
+{
+}
+Reader::Reader(std::string only, unsigned hz, LidReports reports)
+  : m_thread(&Reader::Run, this, std::move(only), hz, reports)
 {
 }
 Reader::~Reader()
@@ -163,7 +167,7 @@ struct Device
 };
 } // namespace
 
-void Reader::Run(const std::string& only, unsigned lidHz, bool inspectLid)
+void Reader::Run(const std::string& only, unsigned lidHz, LidReports reports)
 {
   mach_timebase_info_data_t timebase{};
   mach_timebase_info(&timebase);
@@ -385,8 +389,10 @@ void Reader::Run(const std::string& only, unsigned lidHz, bool inspectLid)
         // failures separately without interpreting the vendor codes.
         for (uint8_t id : {1, 2, 3, 4, 5, 7, 8})
         {
-          if (id != 1 && !inspectLid)
+          if (id != 1 && reports == LidReports::Nominal)
             break;
+          if (reports == LidReports::Paired && id != 1 && id != 7)
+            continue;
           uint8_t bytes[64] = {id};
           CFIndex n = sizeof(bytes);
           auto status = IOHIDDeviceGetReport(device.hid, kIOHIDReportTypeInput, id, bytes, &n);
@@ -411,7 +417,7 @@ void Reader::Run(const std::string& only, unsigned lidHz, bool inspectLid)
   }
 }
 #else
-void Reader::Run(const std::string& only, unsigned, bool)
+void Reader::Run(const std::string& only, unsigned, LidReports)
 {
   Report r;
   r.product = only;

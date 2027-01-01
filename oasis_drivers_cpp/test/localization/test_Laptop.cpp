@@ -52,6 +52,48 @@ Pose Camera(const Frame& f, const V& hinge = V::Zero(), const R& base = level)
   p.cov = Cov::Identity() * 1e-10;
   return p;
 }
+TEST(Spu, BufferedReportsPreserveAllSourcePairs)
+{
+  Pairing pairing;
+  Report sample;
+  sample.valid = true;
+  sample.event = "input";
+  sample.data.resize(22);
+  for (int i = 0; i < 8; ++i)
+  {
+    sample.product = "accel";
+    sample.stamp = origin + 1250000 * i;
+    sample.data[6] = i;
+    EXPECT_FALSE(pairing.Add(sample));
+  }
+  for (int i = 0; i < 8; ++i)
+  {
+    sample.product = "gyro";
+    sample.stamp = origin + 1250000 * i + 500;
+    sample.data[6] = 10 + i;
+    auto p = pairing.Add(sample);
+    ASSERT_TRUE(p);
+    EXPECT_EQ(p->a[0], i);
+    EXPECT_EQ(p->w[0], 10 + i);
+    EXPECT_EQ(p->gyro - p->accel, 500);
+  }
+  EXPECT_EQ(pairing.Missed(), 0u);
+  EXPECT_FALSE(pairing.Add(sample));
+  EXPECT_EQ(pairing.Missed(), 1u);
+  pairing.Clear();
+  sample.product = "accel";
+  for (int i = 0; i < 40; ++i)
+  {
+    sample.stamp = origin + i * 1250000;
+    EXPECT_FALSE(pairing.Add(sample));
+  }
+  EXPECT_EQ(pairing.Missed(), 9u);
+  sample.product = "gyro";
+  sample.stamp = origin + 10 * 1250000;
+  ASSERT_TRUE(pairing.Add(sample));
+  EXPECT_EQ(pairing.Missed(), 11u);
+}
+
 TEST(Spu, WireBoundariesAndOneUsePairs)
 {
   Report r;
@@ -120,6 +162,20 @@ TEST(Laptop, LidOnlyWithDelayedVisionAndTyping)
     ASSERT_TRUE(s);
     EXPECT_EQ(s->rest, i == 101);
   }
+}
+TEST(Laptop, ReplayCanSeparateQuietEvidenceFromVelocityCorrections)
+{
+  Tracker tracker(Fixture(), false);
+  std::optional<State> s;
+  for (int i = 0; i <= 100; i++)
+  {
+    s = tracker.Update(At(i, 1.));
+    if (i >= 5 && i % 5 == 0)
+      ASSERT_TRUE(tracker.Observe(Camera(At(i - 5, 1.))));
+  }
+  ASSERT_TRUE(s && s->inertialQuiet);
+  EXPECT_FALSE(s->rest);
+  EXPECT_TRUE(s->ba.isZero() && s->bg.isZero());
 }
 TEST(Laptop, ConstantSpeedDeskVetoAndLapse)
 {

@@ -54,7 +54,7 @@ double Spread(const Pose& p, int start)
 }
 } // namespace
 
-Tracker::Tracker(Calibration c) : m_c(c), m_detector(c.detector)
+Tracker::Tracker(Calibration c, bool useZupt) : m_c(c), m_useZupt(useZupt), m_detector(c.detector)
 {
   const auto& d = c.detector;
   for (double v :
@@ -251,7 +251,8 @@ std::optional<State> Tracker::Update(Frame f)
   auto decision = m_detector.Update(Seconds(f.time - m_detectorOrigin), {w.x(), w.y(), w.z()},
                                     {l.x(), l.y(), l.z()});
   // Never hold the visual rest witness beyond two nominal camera periods
-  s.rest = decision && decision->stationary && m_lastQuiet > 0 && f.time - m_lastQuiet <= 135000000;
+  s.inertialQuiet = decision && decision->stationary;
+  s.rest = m_useZupt && s.inertialQuiet && m_lastQuiet > 0 && f.time - m_lastQuiet <= 135000000;
   if (s.rest)
   {
     s.velocity.setZero();
