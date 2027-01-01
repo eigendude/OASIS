@@ -44,7 +44,7 @@ ESP32_PACKAGE_INDEX_URL="https://espressif.github.io/arduino-esp32/package_esp32
 ESP32_CORE_VERSION="4.0.0"
 
 # Version of the ESP32 Servo library to use
-ESP32_SERVO_LIBRARY_VERSION="3.2.1"
+ESP32_SERVO_LIBRARY_VERSION="6.0.0"
 
 ################################################################################
 # Environment paths
