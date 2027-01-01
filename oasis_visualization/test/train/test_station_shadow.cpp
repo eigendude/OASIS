@@ -9,6 +9,7 @@
 #include "localization/camera.hpp"
 #include "localization/station_features.hpp"
 #include "ros/camera_history.hpp"
+#include "ros/station_display.hpp"
 #include "ros/station_result.hpp"
 #include "train/station_diagnosis.hpp"
 #include "train/station_queue.hpp"
@@ -568,3 +569,167 @@ TEST(StationReplay, PreserveOriginalHUDGateAndExplainIndependentFailures)
             Localization::Unavailable);
 }
 } // namespace
+
+TEST(StationRelay, SameExposureOrWithhold)
+{
+  using namespace OASIS::ROOM;
+  using D = StationDisplay;
+  OASIS::ROOM::State c;
+  c.camera = "station";
+  c.header.frame_id = BASE_FRAME;
+  c.header.stamp = c.published = c.map_revision = c.generation = c.received = c.observation =
+      rclcpp::Time(ns);
+  c.valid_until = rclcpp::Time(ns + 135000000);
+  c.status = OASIS::ROOM::State::MOUNT;
+  c.station_grid = OASIS::ROOM::State::GRID_CONFLICT;
+  c.pose.pose.orientation.w = 1.;
+  for (int i = 0; i < 6; ++i)
+    c.pose.covariance[7 * i] = .001;
+  StationDetail p;
+  p.support = {ns, Localization::Unavailable, ns, ns, 1};
+  p.mode = "partial";
+  p.observed = ns;
+  p.validLens = true;
+  p.rail = "insufficient";
+  auto check = [&](bool direct = false, bool predict = false)
+  {
+    return SelectStationDisplay(c, ns, p.support.mapNs, direct ? &c.pose : nullptr, predict,
+                                p.support.state, p);
+  };
+  EXPECT_EQ(check(), D::Relayed);
+  EXPECT_EQ(check(true), D::Direct);
+  EXPECT_EQ(check(false, true), D::Conflict);
+  EXPECT_EQ(StationLocation(ns, true, true, ns, ns, true, p.support.state),
+            Localization::Unavailable);
+  EXPECT_EQ(SelectStationDisplay(c, ns + 1, ns, nullptr, false, p.support.state, p), D::Conflict);
+  EXPECT_EQ(SelectStationDisplay(c, ns, ns, nullptr, false, {}, p), D::Missing);
+  p.support.generationNs++;
+  EXPECT_EQ(check(), D::Conflict);
+  p.support.generationNs--;
+  p.observed--;
+  EXPECT_EQ(check(), D::Missing);
+  p.observed++;
+  auto direct = c.pose;
+  direct.pose.orientation.w = -1.;
+  auto pose = [&] { return SelectStationDisplay(c, ns, ns, &direct, false, p.support.state, p); };
+  EXPECT_EQ(pose(), D::Direct);
+  direct.pose.position.x += .000001;
+  EXPECT_EQ(pose(), D::Conflict);
+  direct = c.pose;
+  direct.covariance[7] += .00001;
+  EXPECT_EQ(pose(), D::Conflict);
+  p.support.state = Localization::Conflict;
+  // A rail veto alone does not erase an independent direct board fit.
+  EXPECT_EQ(check(true), D::Direct);
+  EXPECT_EQ(check(), D::Missing);
+  p.changing = true;
+  EXPECT_EQ(check(true), D::Conflict);
+  p.changing = false;
+  p.support.state = Localization::Unavailable;
+  c.map_revision = rclcpp::Time(ns - 1);
+  EXPECT_EQ(check(true), D::Conflict);
+  c.map_revision = rclcpp::Time(ns);
+  c.valid_until = rclcpp::Time(ns - 1);
+  EXPECT_EQ(check(true), D::Withdrawn);
+  c.valid_until = rclcpp::Time(ns + 134999999);
+  c.pose.covariance[0] = -1.;
+  EXPECT_EQ(check(), D::Withdrawn);
+  c.pose.covariance[0] = .001;
+  c.generation = c.map_revision = rclcpp::Time(ns - 1);
+  p.support.generationNs = p.support.mapNs = ns - 1;
+  p.observed--;
+  c.status = OASIS::ROOM::State::PREDICTED;
+  c.observation = rclcpp::Time(ns - 1);
+  p.mode = "predicted";
+  p.rail = "normal_only";
+  EXPECT_EQ(check(false, true), D::Missing);
+  c.station_grid = OASIS::ROOM::State::GRID_ALIGNED;
+  EXPECT_EQ(check(false, true), D::AlignedPrediction);
+  c.status = OASIS::ROOM::State::UNAVAILABLE;
+  EXPECT_EQ(check(true), D::Withdrawn);
+}
+
+TEST(StationRelay, NeverPromoteAnUnverifiedMount)
+{
+  const auto p =
+      ReadStationDetail("v1 100 112 114 90 80 1 0 partial 35 100 0 survey 640 480 "
+                        "448 0 310 0 454 203 0 0 1 0 0 0 0 .03 normal_only 17 600 32 602 0");
+  ASSERT_TRUE(p);
+  StationChecks c;
+  c.summary = Localization::Measured;
+  c.map = 80;
+  c.exposure = 100;
+  c.generation = 90;
+  c.survey = "survey";
+  c.lens = p->lens;
+  using L = Localization;
+  using OASIS::ROOM::CheckedStationSupport;
+  EXPECT_EQ(CheckedStationSupport(c, p), L::Measured);
+  EXPECT_EQ(CheckedStationSupport(c, {}), L::Unavailable);
+  c.generation++;
+  EXPECT_EQ(CheckedStationSupport(c, p), L::Conflict);
+  c.generation--;
+  c.survey = "different";
+  EXPECT_EQ(CheckedStationSupport(c, p), L::Conflict);
+  c.survey = "survey";
+  (*c.lens)[0] += .2;
+  EXPECT_EQ(CheckedStationSupport(c, p), L::Conflict);
+  c.lens.reset();
+  EXPECT_EQ(CheckedStationSupport(c, p), L::Unavailable);
+  c.lens = p->lens;
+  c.summary.reset();
+  EXPECT_FALSE(CheckedStationSupport(c, p));
+  c.summary = L::Unavailable;
+  EXPECT_EQ(CheckedStationSupport(c, p), L::Unavailable);
+  c.conflictingCopies = true;
+  EXPECT_EQ(CheckedStationSupport(c, p), L::Conflict);
+}
+
+TEST(StationRelay, RepeatedRoomRowsCannotResurrectAMeasurement)
+{
+  using Camera = OASIS::ROOM::State;
+  using OASIS::ROOM::History;
+  Camera c;
+  c.camera = "station";
+  c.header.frame_id = BASE_FRAME;
+  c.header.stamp = c.observation = c.received = c.published = rclcpp::Time(ns);
+  c.map_revision = c.generation = rclcpp::Time(ns - 2);
+  c.valid_until = rclcpp::Time(ns + 135000000);
+  c.status = Camera::MOUNT;
+  c.pose.pose.orientation.w = 1.;
+  for (int i = 0; i < 6; ++i)
+    c.pose.covariance[7 * i] = .001;
+  for (int variant = 0; variant < 4; ++variant)
+  {
+    History history;
+    history.Map(c.map_revision);
+    ASSERT_TRUE(history.Add(c));
+    auto update = c;
+    update.station_grid = Camera::GRID_CONFLICT;
+    ASSERT_TRUE(history.Annotate(update));
+    EXPECT_EQ(history.At("station", ns).status, Camera::MOUNT);
+    if (variant == 0)
+      History::Withdraw(update);
+    else if (variant == 1)
+      update.pose.pose.position.x += .001;
+    else if (variant == 2)
+      update.received = rclcpp::Time(ns + 1);
+    else
+      update.valid_until = rclcpp::Time(ns + 1);
+    ASSERT_TRUE(history.Annotate(update));
+    EXPECT_FALSE(history.Add(c));
+    ASSERT_TRUE(history.Annotate(c));
+    EXPECT_EQ(history.At("station", ns).status, Camera::UNAVAILABLE);
+    auto rail = c;
+    rail.status = Camera::PREDICTED;
+    rail.observation = rclcpp::Time(ns - 1);
+    rail.valid_until = rclcpp::Time(ns + 134999999);
+    rail.station_grid = Camera::GRID_ALIGNED;
+    ASSERT_TRUE(history.Annotate(rail));
+    EXPECT_EQ(history.Snapshot(c.header.stamp).cameras[4].status, Camera::UNAVAILABLE);
+    Query::Response scene;
+    scene.header.stamp = c.header.stamp;
+    history.Apply(scene);
+    EXPECT_EQ(scene.station, Pose{});
+  }
+}

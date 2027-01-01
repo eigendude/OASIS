@@ -151,3 +151,32 @@ units, loaded hashes and independent supervision. Do not restart the renderer
 or controller to recover a diagnostic observer. Rollback cannot restore an
 invalidated origin. Keep a protective withdrawal latched. Seal source,
 identities, raw evidence, test results and postflight per transaction.
+
+## Exact Station display joins
+
+[SelectStationDisplay](../oasis_visualization/src/ros/station_display.hpp)
+selects a delivery of the original pose. Call it at the image deadline
+with the local room history, exact direct measurements and the original
+mount record. A matching map, generation, observation, covariance and
+expiry are required to recover a missed direct message. An older room
+prediction cannot replace a measurement. A direct and relayed disagreement
+withdraws the projection. A grid disagreement alone still permits an
+independently measured board. Repeated room packets cannot restore a
+withdrawn measurement. An aligned rail prediction can only be released
+with its original source, publication and receipt stamps.
+
+Use CheckedStationSupport separately with the installed track identity
+and lens. It can veto existing eligibility. It cannot grant support from
+a camera, stale sample or missing record. Apply StationLocation and the
+full existing contour checks afterward. The release HUD needs a separate
+integration of these helpers. No change to subscription topology follows
+from building the library.
+
+Camera records may include the original room writer, source_status,
+published_ns, room_receipt_ns, grid_receipt_ns, source_pose_m_xyzw
+(T0 translation in metres then quaternion x, y, z, w) and source_covariance
+(row-major 6 × 6, metres and radians). These are raw wire values. Only the
+separate status and measured fields describe acceptance. A contradictory
+replacement of a consumed measured mount retires the bound tracker, even
+if the derivative has already been emitted. A late native grid correction
+alone preserves an independent measured mount.

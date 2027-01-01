@@ -87,15 +87,26 @@ public:
     return true;
   }
 
-  // Late onboard evidence is a correction to the exact Station exposure.
-  // It can withdraw rail-only support, never revise a measured mount.
+  // A grid annotation can withdraw rail support but cannot move the
+  // measured mount. An explicit MP withdrawal closes that exposure.
   bool Annotate(const State& evidence)
   {
+    if (evidence.camera != "station" || evidence.header.frame_id != TRAIN::BASE_FRAME)
+      return false;
     auto& rows = m_rows["station"];
     for (auto it = rows.rbegin(); it != rows.rend(); ++it)
       if (it->header.stamp == evidence.header.stamp && it->map_revision == evidence.map_revision &&
           it->generation == evidence.generation)
       {
+        // Room subscribers may see the same exposure twice. A new
+        // pose or explicit denial is not merely a grid annotation.
+        if (it->status == State::MOUNT &&
+            (evidence.status != State::MOUNT || evidence.received != it->received ||
+             evidence.observation != it->observation || evidence.pose != it->pose ||
+             evidence.valid_until != it->valid_until || evidence.published != it->published))
+          Withdraw(*it);
+        if (it->status == State::PREDICTED && evidence.status == State::UNAVAILABLE)
+          Withdraw(*it);
         it->station_grid = evidence.station_grid;
         it->station_received = evidence.station_received;
         it->station_evidence = evidence.station_evidence;
@@ -103,7 +114,8 @@ public:
         // packet at this same exposure, with its original deadline
         if (it->status == State::UNAVAILABLE && evidence.status == State::PREDICTED &&
             evidence.station_grid == State::GRID_ALIGNED && evidence.received == it->received &&
-            Supported(evidence))
+            it->observation == evidence.observation && it->published == evidence.published &&
+            Ns(it->observation) < Ns(it->header.stamp) && Supported(evidence))
           *it = evidence;
         return true;
       }

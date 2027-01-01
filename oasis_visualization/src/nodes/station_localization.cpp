@@ -108,12 +108,13 @@ public:
     m_evidence = create_subscription<Text>("/oasis/station/mount_evidence", qos,
                                            [this](const Text& msg, const rclcpp::MessageInfo& info)
                                            { Evidence(msg.data, Writer(info)); });
-    m_poses = create_subscription<Camera>("/oasis/world/cameras", qos,
-                                          [this](const Camera& camera)
-                                          {
-                                            if (camera.camera == "station")
-                                              Pose(camera, Tick());
-                                          });
+    m_poses =
+        create_subscription<Camera>("/oasis/world/cameras", qos,
+                                    [this](const Camera& camera, const rclcpp::MessageInfo& info)
+                                    {
+                                      if (camera.camera == "station")
+                                        Pose(camera, Tick(), Writer(info));
+                                    });
     if (m_tracker)
       m_results = create_subscription<ROOM::StationResult>(
           "/oasis/station/search_result", qos,
@@ -168,7 +169,7 @@ private:
     std::optional<TRAIN::StationImage> pending;
     std::string resultDigest;
     std::optional<TRAIN::StationDetail> detail;
-    std::string evidenceWriter;
+    std::string evidenceWriter, roomWriter;
     bool disagreement{};
   };
   void Emit(Json data)
@@ -425,7 +426,7 @@ private:
     }
   }
 
-  void Pose(const Camera& camera, int64_t rx)
+  void Pose(const Camera& camera, int64_t rx, const std::string& writer)
   {
     const auto t = ROOM::Ns(camera.header.stamp);
     const auto wall = now().nanoseconds();
@@ -450,12 +451,18 @@ private:
     auto* r = Find(t);
     if (!r)
       return;
-    if (r->camera &&
-        (camera.generation != r->camera->generation ||
-         camera.map_revision != r->camera->map_revision || camera.received != r->camera->received))
+    if (r->camera && (camera.generation != r->camera->generation ||
+                      camera.map_revision != r->camera->map_revision ||
+                      camera.received != r->camera->received || r->roomWriter != writer))
       r->conflict = true;
     if (!r->conflict && !m_history.Add(camera) && !m_history.Annotate(camera))
       return Emit({{"kind", "unmatched-camera"}, {"ns", t}, {"rx", rx}});
+    // A decoded contact may already have consumed this board fit.
+    // Retire that binding even when there is no pending derivative.
+    if (r->camera && r->camera->status == Camera::MOUNT &&
+        m_history.At("station", t).status != Camera::MOUNT)
+      r->conflict = true;
+    r->roomWriter = writer;
     r->camera = camera;
     r->poseRx = rx;
     if (r->conflict)
@@ -473,7 +480,16 @@ private:
     const auto state = m_history.At("station", ns);
     const bool valid =
         !r.conflict && state.header.stamp == c.header.stamp && state.status != Camera::UNAVAILABLE;
+    const auto& xyz = c.pose.pose.position;
+    const auto& q = c.pose.pose.orientation;
     Emit({{"kind", "camera"},
+          {"writer", r.roomWriter},
+          {"source_status", c.status},
+          {"published_ns", ROOM::Ns(c.published)},
+          {"room_receipt_ns", ROOM::Ns(c.received)},
+          {"grid_receipt_ns", ROOM::Ns(c.station_received)},
+          {"source_pose_m_xyzw", {xyz.x, xyz.y, xyz.z, q.x, q.y, q.z, q.w}},
+          {"source_covariance", c.pose.covariance},
           {"reasons", TRAIN::StationReasons(Checks(r, ns), r.detail)},
           {"ns", ns},
           {"rx", r.poseRx},
