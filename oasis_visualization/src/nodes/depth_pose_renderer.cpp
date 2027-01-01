@@ -11,6 +11,7 @@
 #include "localization/station.hpp"
 #include "pose/pose_overlay.hpp"
 #include "render/render_stage.hpp"
+#include "ros/falcon_zupt.hpp"
 #include "ros/guide_calibration.hpp"
 #include "ros/hallway_view.hpp"
 #include "ros/landmarks.hpp"
@@ -164,6 +165,7 @@ protected:
                 m_deskInput.Reset(CaptureTime(msg.header.stamp));
                 m_satelliteInput.Reset(CaptureTime(msg.header.stamp));
                 m_hallwayDisplay = {};
+                m_rest = {};
                 m_shipSamples.clear();
                 m_shipFix.reset();
               }
@@ -439,7 +441,9 @@ private:
         m_color.reset();
         m_tilt.reset();
         m_accel.reset();
+        m_zupt.reset();
         std::lock_guard lock(m_mutex);
+        m_rest = {};
         m_playback = {};
         m_hallwayDisplay = {};
         m_lastFix = {};
@@ -483,7 +487,15 @@ private:
                                            });
         };
         m_rgbInfo = subscribe("/oasis/hallway/hd/camera_info", m_rgbCalibrations);
-        if (!m_falcon)
+        if (m_falcon)
+          m_zupt = create_subscription<Zupt>("/oasis/falcon/zupt", rclcpp::QoS(100).reliable(),
+                                             [this](const Zupt& msg)
+                                             {
+                                               std::lock_guard lock(m_mutex);
+                                               m_rest.Observe(CaptureTime(msg.header.stamp),
+                                                              OASIS::TRAIN::FalconStationary(msg));
+                                             });
+        else
           m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations);
         auto laptop =
             [this, &subscribe](LaptopInput& input, const char* poseTopic, const char* infoTopic)
@@ -1036,6 +1048,7 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Camera::ConstSharedPtr camera, candidate;
+      std::optional<OASIS::TRAIN::StationaryInterval::Window> rest;
       bool measuredMount = false;
       Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo, satelliteInfo;
       std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose, satellitePose;
@@ -1103,6 +1116,8 @@ private:
         }
         desks = m_deskPoses;
         overlay = DisplayPose(image->header);
+        if (m_falcon)
+          rest = m_rest.At(CaptureTime(image->header.stamp));
         // Falcon can verify a projection with a late observation, but
         // never use a future detection or skip over an explicit miss.
         if (m_laptop || m_station)
@@ -1306,8 +1321,8 @@ private:
           if (mappedTags)
             m_scene->SetHallwayTags(*mappedTags);
           auto scene = m_hallway ? HallwayScene(image->header) : SampleScene(image->header);
-          // Without the stamped scene only exact Falcon pixels can be used
-          if (m_falcon && !scene && tags && tags->header.stamp != image->header.stamp)
+          // A stationary window also gives Draw the exact exposure time
+          if (m_falcon && !scene && !rest && tags && tags->header.stamp != image->header.stamp)
             tags.reset();
           std::vector<cv::Point2f> points;
           if (board)
@@ -1366,7 +1381,7 @@ private:
                         orbitSeconds,
                         overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
                                              : std::span<const OASIS::POSE::Person>{},
-                        display, downward, focus, m_hallway ? &finish : nullptr);
+                        display, downward, focus, m_hallway ? &finish : nullptr, rest);
           if (m_hallway)
           {
             // Keep the borrowed depth, TV and people buffers attached to
@@ -1460,6 +1475,9 @@ private:
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera, m_stationPrediction;
   rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo;
+  using Zupt = geometry_msgs::msg::TwistWithCovarianceStamped;
+  rclcpp::Subscription<Zupt>::SharedPtr m_zupt;
+  OASIS::TRAIN::StationaryInterval m_rest;
   rclcpp::Subscription<Camera>::SharedPtr m_shipPose;
   std::optional<std::chrono::nanoseconds> m_shipFix;
   std::deque<Camera::ConstSharedPtr> m_shipSamples;

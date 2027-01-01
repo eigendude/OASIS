@@ -50,6 +50,22 @@ Falcon blends 33% mesh and 67%
 rectified camera color once per covered pixel. The board, track, tags,
 car and pose strokes are drawn over the result.
 
+### Falcon during occlusion
+
+Falcon normally requires a scene fix or a pair of agreeing fixed
+prints within 750 ms. To keep drawing during a longer obstruction
+or a scene timeout, the renderer checks the stamped measurements on
+`/oasis/falcon/zupt`. Both the original camera observation and the
+confirming pair must fall in the same uninterrupted stationary period
+as the image. The zero twist alone cannot distinguish motion. The
+detector reports stationary variance on all six axes when at rest.
+
+Motion, a sample gap over 135 ms, a clock reset or conflicting prints
+end the extension. A single print or the movable TV cannot start it.
+ZUPT cannot detect every smooth displacement. Only the local projection
+persists. Each image uses new camera pixels and any car must come from
+that image’s scene reply.
+
 ## Camera models in train views
 
 Each registered view draws the other visible cameras. A virtual Hallway

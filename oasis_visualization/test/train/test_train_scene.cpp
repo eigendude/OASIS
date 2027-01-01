@@ -9,6 +9,7 @@
 #include "apriltag/tag_overlay.hpp"
 #include "localization/camera.hpp"
 #include "localization/station.hpp"
+#include "ros/falcon_zupt.hpp"
 #include "train/messages.hpp"
 #include "train/overlay.hpp"
 #include "train/station_rim.hpp"
@@ -827,12 +828,68 @@ TEST(TrainScene, AnyConsistentPairVerifiesFalcon)
             OASIS::APRILTAG::LabelBounds({640, 480}, 1, print));
 }
 
-TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
+TEST(TrainOverlay, FalconRequiresStampedStationaryCovariance)
 {
-  // Full survey fix followed by only tag 0 and 3 in dim light. The
-  // detector is 300 ms behind the image presented for each scene query.
-  Overlay renderer(Overlay::View::Falcon);
-  Query::Response reply;
+  geometry_msgs::msg::TwistWithCovarianceStamped msg;
+  msg.header.frame_id = "imu_link";
+  EXPECT_FALSE(FalconStationary(msg));
+  for (size_t i = 0; i < 6; ++i)
+    msg.twist.covariance[i * 7] = .0036;
+  EXPECT_TRUE(FalconStationary(msg));
+  for (size_t i = 0; i < 6; ++i)
+  {
+    msg.twist.covariance[i * 7] = 1.e6;
+    EXPECT_FALSE(FalconStationary(msg));
+    msg.twist.covariance[i * 7] = .0036;
+  }
+  msg.twist.twist.angular.z = .1;
+  EXPECT_FALSE(FalconStationary(msg));
+  msg.twist.twist.angular.z = 0.;
+  msg.header.frame_id = "camera_link";
+  EXPECT_FALSE(FalconStationary(msg));
+}
+
+TEST(TrainOverlay, StationaryIntervalEndsOnMotionStaleInputOrClockReset)
+{
+  using namespace std::chrono_literals;
+  StationaryInterval rest;
+  EXPECT_FALSE(rest.At(1s));
+  for (int i = 0; i <= 300; ++i)
+    rest.Observe(1s + i * 10ms, true);
+  ASSERT_TRUE(rest.At(4s));
+  EXPECT_EQ(rest.At(4s)->since, 1s);
+  EXPECT_FALSE(rest.At(1s));
+  EXPECT_TRUE(rest.At(4135ms));
+  EXPECT_FALSE(rest.At(4136ms));
+  rest.Observe(4200ms, true);
+  ASSERT_TRUE(rest.At(4200ms));
+  EXPECT_EQ(rest.At(4200ms)->since, 4200ms);
+  rest.Observe(4210ms, false);
+  rest.Observe(4220ms, true);
+  EXPECT_TRUE(rest.At(4209ms));
+  EXPECT_FALSE(rest.At(4215ms));
+  ASSERT_TRUE(rest.At(4220ms));
+  EXPECT_EQ(rest.At(4220ms)->since, 4220ms);
+  rest.Observe(4210ms, true);
+  EXPECT_FALSE(rest.At(4220ms));
+}
+
+namespace
+{
+void AddPrint(apriltag_msgs::msg::AprilTagDetectionArray& tags, int id, Quad quad)
+{
+  auto& d = tags.detections.emplace_back();
+  d.family = "tag36h11";
+  d.id = id;
+  for (size_t i = 0; i < 4; ++i)
+  {
+    d.corners[i].x = quad[i].x;
+    d.corners[i].y = quad[i].y;
+  }
+}
+
+void FalconPair(Query::Response& reply, apriltag_msgs::msg::AprilTagDetectionArray& tags)
+{
   reply.falcon_valid = true;
   // Recorded camera pose expressed in T0, in radians and metres
   reply.falcon = Distribution(cv::Affine3d(cv::Vec3d(-1.30513603, 1.23429243, -1.08359062),
@@ -840,20 +897,20 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
                               cv::Matx33d::zeros(), 0);
   reply.falcon_observation.stamp.sec = 10;
 
+
+  AddPrint(tags, 0, {{{1272, 655}, {1374, 741}, {1404, 464}, {1289, 452}}});
+  AddPrint(tags, 3, {{{778.3, 500.5}, {797.9, 501}, {798, 480.7}, {777.7, 480}}});
+}
+} // namespace
+
+TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
+{
+  // Full survey fix followed by only tag 0 and 3 in dim light. The
+  // detector is 300 ms behind the image presented for each scene query.
+  Overlay renderer(Overlay::View::Falcon);
+  Query::Response reply;
   apriltag_msgs::msg::AprilTagDetectionArray tags;
-  const auto print = [&](int id, Quad quad)
-  {
-    auto& d = tags.detections.emplace_back();
-    d.family = "tag36h11";
-    d.id = id;
-    for (size_t i = 0; i < 4; ++i)
-    {
-      d.corners[i].x = quad[i].x;
-      d.corners[i].y = quad[i].y;
-    }
-  };
-  print(0, {{{1272, 655}, {1374, 741}, {1404, 464}, {1289, 452}}});
-  print(3, {{{778.3, 500.5}, {797.9, 501}, {798, 480.7}, {777.7, 480}}});
+  FalconPair(reply, tags);
   const cv::Mat raw(1080, 1920, CV_8UC3, cv::Scalar::all(42));
   const auto frame = [&](unsigned ms, unsigned detected)
   {
@@ -895,7 +952,7 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
   EXPECT_EQ(cv::norm(frame(1250, 950), full, cv::NORM_INF), 0.);
   EXPECT_EQ(cv::norm(frame(1251, 951), raw, cv::NORM_INF), 0.);
   // Even a matching sheet cannot renew the pose alongside tag 0
-  print(7, {{{1005, 487}, {1027, 487}, {1027, 456}, {1007, 457}}});
+  AddPrint(tags, 7, {{{1005, 487}, {1027, 487}, {1027, 456}, {1007, 457}}});
   EXPECT_EQ(cv::norm(frame(1255, 955), raw, cv::NORM_INF), 0.);
   tags.detections.back() = distant;
   EXPECT_EQ(cv::norm(frame(1260, 500), raw, cv::NORM_INF), 0.);
@@ -910,6 +967,51 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
   EXPECT_EQ(cv::norm(frame(1600, 1300), raw, cv::NORM_INF), 0.);
   tags.detections.clear();
   EXPECT_EQ(cv::norm(frame(1700, 1400), raw, cv::NORM_INF), 0.);
+}
+
+TEST(TrainOverlay, StationaryFalconKeepsOnlyAPairVerifiedInThisRun)
+{
+  using namespace std::chrono_literals;
+  Overlay renderer(Overlay::View::Falcon);
+  Query::Response reply;
+  apriltag_msgs::msg::AprilTagDetectionArray tags;
+  FalconPair(reply, tags);
+  reply.falcon_observation.frame_id = BASE_FRAME;
+  tags.header.stamp = reply.falcon_observation.stamp;
+  const cv::Mat raw(1080, 1920, CV_8UC3, cv::Scalar::all(42));
+  const cv::Rect board(1120, 609, 64, 180);
+  const auto visible = [&](std::chrono::milliseconds t, std::chrono::milliseconds since,
+                           bool timeout = false, bool noTags = false)
+  {
+    auto image = raw.clone();
+    const rclcpp::Time exposure(std::chrono::nanoseconds(t).count());
+    reply.header.stamp = exposure;
+    renderer.Draw(image, timeout ? nullptr : &reply, noTags ? nullptr : &tags, exposure.seconds(),
+                  {}, {}, {}, {}, {}, {}, {}, {}, {}, nullptr,
+                  StationaryInterval::Window{since, t});
+    return cv::norm(image(board), raw(board), cv::NORM_INF) > 80.;
+  };
+  ASSERT_TRUE(visible(10300ms, 9s));
+  reply.falcon_valid = false;
+  tags.detections.clear();
+  EXPECT_TRUE(visible(12s, 9s));
+  EXPECT_TRUE(visible(14s, 9s, true, true));
+  EXPECT_FALSE(visible(15s, 11s, true, true));
+  EXPECT_FALSE(reply.falcon_valid);
+  EXPECT_EQ(reply.falcon_observation.stamp.sec, 10);
+
+  FalconPair(reply, tags);
+  reply.falcon_observation.stamp.sec = 16;
+  tags.header.stamp.sec = 16;
+  ASSERT_TRUE(visible(16300ms, 11s));
+  reply.falcon_valid = false;
+  tags.detections.resize(1);
+  tags.header.stamp.sec = 17;
+  EXPECT_TRUE(visible(17s, 11s));
+  tags.detections.front().corners.front().x += 20.;
+  tags.header.stamp.sec = 18;
+  EXPECT_FALSE(visible(18s, 11s, true));
+  EXPECT_FALSE(visible(19s, 11s, true, true));
 }
 
 TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)

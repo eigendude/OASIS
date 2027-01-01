@@ -15,6 +15,7 @@
 #include "rails.hpp"
 #include "registration.hpp"
 #include "ros/landmarks.hpp"
+#include "stationary_interval.hpp"
 
 #include <array>
 #include <chrono>
@@ -109,7 +110,8 @@ public:
             const Display& display = {},
             std::optional<double> downward = {},
             const std::optional<OrbitFocus>& focus = {},
-            Finish* deferred = nullptr);
+            Finish* deferred = nullptr,
+            const std::optional<StationaryInterval::Window>& rest = {});
   const Scene& Survey() const { return m_scene; }
   const std::optional<HudView>& Projection() const { return m_projection; }
   bool Orbiting() const { return bool(m_orbit); }
@@ -146,6 +148,8 @@ private:
   std::optional<cv::Affine3d> m_falcon;
   // Source time of the last agreeing pair for that exact transform
   std::optional<std::chrono::nanoseconds> m_verifiedAt;
+  // Source time of the SceneAt camera observation, never the RPC time
+  std::optional<std::chrono::nanoseconds> m_observedAt;
   std::optional<HudView> m_projection;
   std::vector<CONES::Fix> m_cones;
   Scene m_scene;

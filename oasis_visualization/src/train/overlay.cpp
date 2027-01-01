@@ -444,7 +444,8 @@ void Overlay::Draw(cv::Mat& image,
                    const Display& display,
                    std::optional<double> downward,
                    const std::optional<OrbitFocus>& focus,
-                   Finish* deferred)
+                   Finish* deferred,
+                   const std::optional<StationaryInterval::Window>& rest)
 {
   if (deferred)
     *deferred = {};
@@ -456,6 +457,7 @@ void Overlay::Draw(cv::Mat& image,
   {
     m_landmarks.assign(m_scene.prints.size(), {});
     m_falcon.reset();
+    m_observedAt.reset();
     m_verifiedAt.reset();
   }
   m_time = time;
@@ -490,11 +492,21 @@ void Overlay::Draw(cv::Mat& image,
     if (!m_falcon || m_falcon->matrix != camera.matrix)
       m_verifiedAt.reset();
     m_falcon = camera;
+    m_observedAt.reset();
+    if (reply->falcon_observation.frame_id == BASE_FRAME)
+    {
+      const auto observed = rclcpp::Time(reply->falcon_observation.stamp);
+      const auto age = rclcpp::Time(reply->header.stamp) - observed;
+      if (observed.nanoseconds() > 0 && age.nanoseconds() >= 0 &&
+          std::chrono::nanoseconds(age.nanoseconds()) <= FALCON_TAG_AGE)
+        m_observedAt = std::chrono::nanoseconds(observed.nanoseconds());
+    }
   }
-  if (!hallway && reply && tags)
+  if (!hallway && (reply || rest) && tags)
   {
     using Ns = std::chrono::nanoseconds;
-    const Ns exposure{rclcpp::Time(reply->header.stamp).nanoseconds()};
+    const Ns exposure =
+        reply ? Ns{rclcpp::Time(reply->header.stamp).nanoseconds()} : rest->exposure;
     const Ns detected{rclcpp::Time(tags->header.stamp).nanoseconds()};
     if (m_falcon && detected <= exposure && exposure - detected <= FALCON_TAG_AGE)
     {
@@ -509,7 +521,7 @@ void Overlay::Draw(cv::Mat& image,
             m_landmarks[i].visible = true;
       }
       // A missing print cannot renew the last pair's exposure deadline
-      if (m_verifiedAt && exposure - *m_verifiedAt <= FALCON_TAG_AGE)
+      if (reply && m_verifiedAt && exposure - *m_verifiedAt <= FALCON_TAG_AGE)
       {
         aligned = true;
         camera = *m_falcon;
@@ -518,6 +530,17 @@ void Overlay::Draw(cv::Mat& image,
     // A delayed observation can verify a transform, never supply pixels
     if (detected != exposure)
       measured.assign(m_scene.prints.size(), {});
+  }
+
+  // Extend only the local projection. Both the optical observation and
+  // the corroborating pair must belong to this same stationary interval.
+  // The actual scene still controls the car and other moving objects.
+  if (m_view == View::Falcon && !aligned && rest && m_falcon && m_verifiedAt && m_observedAt &&
+      rest->since <= *m_observedAt && *m_observedAt <= rest->exposure &&
+      rest->since <= *m_verifiedAt && *m_verifiedAt <= rest->exposure)
+  {
+    aligned = true;
+    camera = *m_falcon;
   }
 
   // Only the camera path persists. Compose this exposure's live surfaces
