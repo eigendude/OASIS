@@ -94,6 +94,31 @@ TEST(Spu, BufferedReportsPreserveAllSourcePairs)
   EXPECT_EQ(pairing.Missed(), 11u);
 }
 
+TEST(Spu, HalfPeriodPhasePreservesOrderThroughJitter)
+{
+  Pairing pairing;
+  Report sample;
+  sample.valid = true;
+  sample.event = "input";
+  sample.data.resize(22);
+  for (int i = 0; i < 8; i++)
+  {
+    sample.product = "accel";
+    sample.stamp = origin + 2500000 * i;
+    ASSERT_FALSE(pairing.Add(sample));
+  }
+  for (int i = 0; i < 8; i++)
+  {
+    sample.product = "gyro";
+    sample.stamp = origin + 2500000 * i + 1250000 + (i % 2 ? -500 : 500);
+    const auto pair = pairing.Add(sample);
+    ASSERT_TRUE(pair);
+    EXPECT_EQ(pair->accel, origin + 2500000 * i);
+    EXPECT_EQ(pair->gyro, sample.stamp);
+  }
+  EXPECT_EQ(pairing.Missed(), 0u);
+}
+
 TEST(Spu, WireBoundariesAndOneUsePairs)
 {
   Report r;

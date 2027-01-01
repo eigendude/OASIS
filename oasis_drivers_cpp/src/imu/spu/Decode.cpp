@@ -83,9 +83,13 @@ std::optional<Pair> Pairing::Add(const Report& r)
     auto& older = a.time < w.time ? m_a : m_w;
     const auto newer = std::max(a.time, w.time);
     const auto delta = std::abs(a.time - w.time);
-    // Skip an unmatched prefix if a closer sample already exists.
-    // Retain the 4 ms maximum inter-sensor timing error.
-    if (delta > 4000000 || (older.size() > 1 && std::abs(older[1].time - newer) < delta))
+    // With half-period phasing, sub-tick jitter alternates which sample
+    // appears closest. Preserve one-to-one order in that case. Drop the
+    // leading sample only for a clear (at least twofold) improvement or
+    // a breach of the independent 4 ms limit.
+    const bool closer =
+        older.size() > 1 && delta > 0 && std::abs(older[1].time - newer) <= delta / 2;
+    if (delta > 4000000 || closer)
     {
       older.pop_front();
       ++m_missed;
