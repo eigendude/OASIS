@@ -591,6 +591,7 @@ endif()
 # Bounded local capture has no ROS graph or train dependency
 add_library(spu_reader STATIC src/imu/spu/Reader.cpp src/imu/spu/Decode.cpp)
 if(APPLE)
+  target_sources(spu_reader PRIVATE src/imu/spu/Lease.cpp)
   target_link_libraries(spu_reader PUBLIC "-framework IOKit" "-framework CoreFoundation")
 endif()
 option(OASIS_MAC_SPU_EXPERIMENT "Build the standalone Mac14,9 interval experiment" OFF)
@@ -616,6 +617,20 @@ add_executable(mac_sensors src/nodes/MacSensors.cpp)
 target_link_libraries(mac_sensors PRIVATE spu_reader laptop_core
   ${oasis_msgs_TARGETS} ${geometry_msgs_TARGETS} ${sensor_msgs_TARGETS}
   ${std_msgs_TARGETS} rclcpp::rclcpp)
+if(HAVE_AVFOUNDATION_CAPTURE_SDK)
+  find_package(apriltag REQUIRED)
+  find_package(OpenCV REQUIRED COMPONENTS core imgproc video calib3d)
+  target_compile_definitions(mac_sensors PRIVATE OASIS_LAPTOP_VISION)
+  target_sources(mac_sensors PRIVATE
+    src/camera/desk/LaptopVision.cpp
+    "${vision_root}/localization/camera.cpp"
+    "${vision_root}/localization/tilt.cpp"
+    "${vision_root}/localization/tag_fit.cpp"
+    "${vision_root}/localization/mount.cpp"
+    "${vision_root}/localization/region.cpp")
+  target_link_libraries(mac_sensors PRIVATE desk_measurement apriltag::apriltag ${OpenCV_LIBRARIES})
+endif()
+install(FILES config/macbook_motion.yaml DESTINATION share/${PROJECT_NAME}/config)
 add_executable(laptop_replay src/nodes/LaptopReplay.cpp)
 target_link_libraries(laptop_replay PRIVATE laptop_core spu_reader)
 install(TARGETS mac_sensors laptop_replay DESTINATION lib/${PROJECT_NAME})

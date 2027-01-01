@@ -31,6 +31,18 @@ std::optional<std::array<int32_t, 3>> MotionWords(std::span<const uint8_t> bytes
   }
   return words;
 }
+std::optional<double> FineOpening(const Report& r)
+{
+  if (r.product != "las" || r.status || r.id != 7 || r.event != "poll" || r.data.size() != 5 ||
+      r.data.front() != 7)
+    return {};
+  uint32_t code{};
+  for (int i = 4; i > 0; --i)
+    code = code * 256 + r.data[i];
+  if (code > 18000)
+    return {};
+  return code * (std::numbers::pi / 18000.);
+}
 std::optional<double> Opening(const Report& r)
 {
   // Sensor page 0x8a, input report 1, 9 bits in [0,360] degrees.

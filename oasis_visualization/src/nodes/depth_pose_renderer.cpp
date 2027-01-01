@@ -56,6 +56,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -179,6 +180,9 @@ protected:
       {
         declare_parameter<bool>("follow_boxcar", true);
         m_articulated = declare_parameter<bool>("articulated_laptops", false);
+        if (m_articulated)
+          m_laptopStatus =
+              create_publisher<std_msgs::msg::String>("~/view/macbook", rclcpp::SensorDataQoS());
         const auto qos = rclcpp::SensorDataQoS();
         m_wallPrints = create_publisher<std_msgs::msg::String>("~/view/wall_prints", qos);
         m_eye = create_publisher<ViewPose>("~/view/pose", qos);
@@ -370,6 +374,7 @@ private:
     OASIS::TRAIN::LaptopHistory articulated;
     std::map<History::Time, cv::Affine3d> bases;
     std::map<History::Time, double> angles;
+    std::map<History::Time, cv::Matx33d> attitudes;
     std::deque<Info::ConstSharedPtr> calibrations;
 
     void Reset(History::Time revision = {})
@@ -378,6 +383,7 @@ private:
       articulated = {};
       bases.clear();
       angles.clear();
+      attitudes.clear();
       calibrations.clear();
     }
 
@@ -425,6 +431,23 @@ private:
 
   void SubscribeLaptops()
   {
+    m_attitudeSub = create_subscription<Attitude>(
+        "/oasis/macbook/imu/relative", rclcpp::SensorDataQoS(),
+        [this](const Attitude& m)
+        {
+          if (m.header.frame_id != "macbook_base" || m.orientation_covariance[0] < 0)
+            return;
+          geometry_msgs::msg::Pose p;
+          p.orientation = m.orientation;
+          if (auto transform = OASIS::LOCALIZATION::ReadPose(p))
+          {
+            std::lock_guard lock(m_mutex);
+            auto& rows = m_deskInput.attitudes;
+            rows.insert_or_assign(CaptureTime(m.header.stamp), transform->rotation());
+            while (rows.size() > 128)
+              rows.erase(rows.begin());
+          }
+        });
     m_lidSub = create_subscription<Joint>(
         "/oasis/macbook/lid", rclcpp::SensorDataQoS(),
         [this](const Joint& msg)
@@ -497,6 +520,7 @@ private:
         m_stationEvidence.reset();
         m_info.reset();
         m_lidSub.reset();
+        m_attitudeSub.reset();
         m_stateSub.reset();
         m_baseSub.reset();
         m_deskInput.info.reset();
@@ -1038,6 +1062,9 @@ private:
       Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo, satelliteInfo;
       std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose, satellitePose;
       std::optional<OASIS::TRAIN::Laptop> articulated;
+      std::optional<cv::Matx33d> relative;
+      double relativeAngle{};
+      std::chrono::nanoseconds relativeStamp{}, relativeLid{};
       std::optional<OASIS::TRAIN::BaseReference> satelliteBase;
       Board::ConstSharedPtr board;
       std::optional<cv::Affine3d> boardInT0;
@@ -1217,6 +1244,25 @@ private:
                         if (articulated)
                           lidPose = exact;
                       }
+                  }
+                }
+              }
+              // No room transform is inferred from an IMU. In an optical
+              // outage display the two measured bodies in an isolated inset.
+              if (!articulated && !lidPose)
+              {
+                auto a = m_deskInput.angles.upper_bound(now);
+                auto b = m_deskInput.attitudes.upper_bound(now);
+                if (a != m_deskInput.angles.begin() && b != m_deskInput.attitudes.begin())
+                {
+                  --a;
+                  --b;
+                  if (now - a->first <= 100ms && now - b->first <= 40ms)
+                  {
+                    relative = b->second;
+                    relativeStamp = b->first;
+                    relativeAngle = a->second;
+                    relativeLid = a->first;
                   }
                 }
               }
@@ -1472,16 +1518,52 @@ private:
             // Keep the borrowed depth, TV and people buffers attached to
             // this image until projection ends. The view travels with the
             // pixels through synchronous image_transport publication.
+            cv::Mat detail;
+            if (relative)
+              detail = m_scene->DeskDetail(*relative, relativeAngle);
+            std::string status;
+            if (m_laptopStatus && m_laptopStatus->get_subscription_count())
+            {
+              status = std::to_string(CaptureTime(image->header.stamp).count()) + " ";
+              if (articulated)
+                status += (articulated->generation ? "fused " : "encoder ") +
+                          std::to_string(articulated->visual.count()) + " " +
+                          std::to_string(articulated->lid.count()) + " " +
+                          std::to_string(articulated->opening);
+              else if (!detail.empty())
+                status += "relative " + std::to_string(relativeStamp.count()) + " " +
+                          std::to_string(relativeLid.count()) + " " + std::to_string(relativeAngle);
+              else
+                status += lidPose ? "camera" : "withdrawn";
+            }
             m_projection->Submit(
                 [this, finish = std::move(finish), image = std::move(image), depth, screen, overlay,
-                 scene, lidPose, orbiting = m_scene->Orbiting()]() mutable
+                 scene, lidPose, detail, status, rgb, orbiting = m_scene->Orbiting()]() mutable
                 {
                   const auto view = finish ? finish() : std::optional<OASIS::TRAIN::HudView>{};
+                  if (!detail.empty() && image->width >= 640 && image->height >= 480)
+                  {
+                    cv::Mat dst(image->height, image->width, CV_8UC3, image->data.data(),
+                                image->step);
+                    auto region =
+                        dst(cv::Rect(dst.cols - detail.cols - 18, 18, detail.cols, detail.rows));
+                    if (rgb)
+                      cv::cvtColor(detail, region, cv::COLOR_BGR2RGB);
+                    else
+                      detail.copyTo(region);
+                  }
                   m_delivery->Submit(
-                      [this, image = std::move(image), scene, lidPose, view, orbiting]() mutable
+                      [this, image = std::move(image), scene, lidPose, view, orbiting,
+                       status]() mutable
                       {
                         PublishView(*image, scene.get(), lidPose, view, orbiting);
                         m_output.publish(std::move(image));
+                        if (!status.empty())
+                        {
+                          std_msgs::msg::String m;
+                          m.data = status;
+                          m_laptopStatus->publish(m);
+                        }
                       });
                 });
             continue;
@@ -1581,6 +1663,9 @@ private:
   using Joint = sensor_msgs::msg::JointState;
   rclcpp::Subscription<Joint>::SharedPtr m_lidSub;
   using State = oasis_msgs::msg::LaptopState;
+  using Attitude = sensor_msgs::msg::Imu;
+  rclcpp::Subscription<Attitude>::SharedPtr m_attitudeSub;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_laptopStatus;
   bool m_articulated{};
   rclcpp::Subscription<State>::SharedPtr m_stateSub;
   rclcpp::Subscription<Camera>::SharedPtr m_baseSub;

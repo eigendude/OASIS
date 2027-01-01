@@ -26,11 +26,24 @@ struct Observation
   std::vector<Eigen::Matrix<double, 6, 1>> shared; // Ordered common columns, m and rad
 };
 
+// Gravity and integrated gyro only. The heading is relative to startup.
+// No absolute position, world frame or stationary decision is implied.
+class RelativeAttitude
+{
+public:
+  std::optional<R> Update(Stamp t, const V& force, const V& rate);
+
+private:
+  Stamp m_time{};
+  R m_rotation = R::Identity();
+};
+
 struct WindowOptions
 {
   bool corrections{}; // Apply only corroborated quiet updates
   bool gyro{true}, force{true}, hinge{true}; // Independent replay ablations
   bool regression{true}; // Fit velocity from a window rather than a single anchor
+  bool adaptive{}; // Prefer the latest hinge anchor during articulation
   Stamp encoderDelay{}; // Sensitivity scenario only, ns of causal lookback
 };
 
@@ -46,7 +59,8 @@ enum MotionFlag : uint32_t
   Ambiguous = 64,
   Unsupported = 128,
   Rejected = 256,
-  ConstantSpeed = 512
+  ConstantSpeed = 512,
+  SingleAnchor = 1024
 };
 
 // Candidate veto fields are separate from the original RestVeto mask.
@@ -77,7 +91,7 @@ struct Solution
   double pixelRate{}; // Largest median matched image displacement per window, px/s
 };
 
-// Shadow-only fixed-lag local linear smoother. Reuse Tracker for source
+// Visualization-only fixed-lag local linear smoother. Reuse Tracker for source
 // validation, exposure bracketing, geometry and strict withdrawal. No
 // propagated legacy pose or rest decision enters the window objective.
 class Window

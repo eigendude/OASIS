@@ -310,6 +310,48 @@ std::optional<OASIS::TRAIN::Laptop> Overlay::DeskFromAngle(const DeskHistory::Sa
                                          m_deskLaptop.model->anchor);
 }
 
+cv::Mat Overlay::DeskDetail(const cv::Matx33d& attitude, double opening) const
+{
+  const auto& model = m_deskLaptop.model;
+  if (!model || !(opening >= 0 && opening <= CV_PI) || !cv::checkRange(attitude) ||
+      cv::norm(attitude.t() * attitude - cv::Matx33d::eye()) > 1e-6 ||
+      cv::determinant(attitude) < 0)
+    return {};
+  using T = cv::Affine3d;
+  using V = cv::Vec3d;
+  using R = cv::Matx33d;
+  const T body(attitude);
+  const T panel = body * T(V(CV_PI / 2 - opening, 0, 0));
+  CameraLayer layer;
+  auto& lid = layer.cameras.emplace_back(&model->panel,
+                                         panel * T(R(-1, 0, 0, 0, -1, 0, 0, 0, 1), model->anchor),
+                                         nullptr, V(178, 255, 78));
+  lid.inT0 = panel;
+  lid.part = &model->base;
+  lid.partInT0 = body;
+  const V eye(.41, -.68, .38);
+  const V forward = cv::normalize(V(0, -.07, .08) - eye);
+  const V right = cv::normalize(forward.cross(V(0, 0, 1)));
+  const V down = forward.cross(right);
+  const T view = T(R(right[0], down[0], forward[0], right[1], down[1], forward[1], right[2],
+                     down[2], forward[2]),
+                   eye)
+                     .inv();
+  const cv::Size size(264, 194);
+  const Lens lens{R(360, 0, 132, 0, 360, 98, 0, 0, 1)};
+  cv::Mat tile(size, CV_8UC3, cv::Scalar(31, 23, 17));
+  layer.DrawLive(tile, {}, HudDepth(size), view, lens);
+  const cv::Scalar accent(178, 255, 78);
+  cv::line(tile, {0, 0}, {0, size.height - 1}, accent, 4);
+  cv::putText(tile, "MACBOOK", {14, 22}, cv::FONT_HERSHEY_SIMPLEX, .50, {239, 239, 239}, 1,
+              cv::LINE_AA);
+  cv::putText(tile, cv::format("%.2f deg", opening * 180 / CV_PI), {162, 22},
+              cv::FONT_HERSHEY_SIMPLEX, .49, accent, 1, cv::LINE_AA);
+  cv::putText(tile, "RELATIVE   /   NO ROOM FIX", {14, 181}, cv::FONT_HERSHEY_SIMPLEX, .44,
+              {207, 195, 179}, 1, cv::LINE_AA);
+  return tile;
+}
+
 void Overlay::SetDeskCamera(const std::optional<cv::Affine3d>& optical,
                             const Lens& lens,
                             const std::optional<OASIS::TRAIN::Laptop>& state)

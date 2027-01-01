@@ -20,6 +20,9 @@ namespace OASIS::SPU
 std::optional<std::array<int32_t, 3>> MotionWords(std::span<const uint8_t> bytes);
 std::optional<double> Opening(const Report& report);
 
+// Mac14,9 polled LAS 7. Hundredths of a degree, converted to radians.
+std::optional<double> FineOpening(const Report& report);
+
 struct Pair
 {
   int64_t accel{}, gyro{}; // Separate source Unix ns

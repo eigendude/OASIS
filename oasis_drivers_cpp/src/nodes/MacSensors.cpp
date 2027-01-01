@@ -7,7 +7,13 @@
  */
 
 #include "imu/spu/Decode.hpp"
-#include "localization/Laptop.hpp"
+#include "localization/LaptopWindow.hpp"
+#ifdef OASIS_LAPTOP_VISION
+#include "camera/desk/LaptopVision.hpp"
+#include "imu/spu/Lease.hpp"
+
+#include <sys/sysctl.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -116,8 +122,9 @@ public:
     m_calibration = declare_parameter<std::string>("calibration", "");
     if (!m_calibration.empty())
       Configure();
-    m_reader = std::make_unique<OASIS::SPU::Reader>("", hz);
-    m_drain = create_wall_timer(5ms, [this] { Drain(); });
+    m_reader = std::make_unique<OASIS::SPU::Reader>(
+        "", hz, m_window ? OASIS::SPU::LidReports::Paired : OASIS::SPU::LidReports::Nominal);
+    m_drain = create_wall_timer(2ms, [this] { Drain(); });
     m_status = create_wall_timer(1s, [this] { Health(); });
     RCLCPP_INFO(get_logger(), "Discovering built-in sensors on %s", m_host.c_str());
   }
@@ -168,6 +175,27 @@ private:
     m_rotation = value("angular_rate_per_code");
     if (!std::isfinite(m_force) || !m_force || !std::isfinite(m_rotation) || !m_rotation)
       throw std::invalid_argument("Missing signed IMU scales");
+#ifdef OASIS_LAPTOP_VISION
+    auto survey = declare_parameter<std::string>("visualization_survey", "");
+    if (!survey.empty())
+    {
+      char model[128]{};
+      size_t len = sizeof(model);
+      if (m_host != "macbook" || sysctlbyname("hw.model", model, &len, nullptr, 0) ||
+          std::string_view(model) != "Mac14,9" || !m_receiptLid ||
+          get_parameter("lid_poll_hz").as_int() < 15)
+        throw std::invalid_argument("Missing Mac14,9 hardware or timing calibration");
+      m_static = Triple("gyro_offset_rads");
+      if (!m_static.allFinite())
+        throw std::invalid_argument("Invalid gyro correction");
+      m_window.emplace(m_c, WindowOptions{.corrections = true, .adaptive = true});
+      m_vision = std::make_unique<Vision>(*this, survey);
+      if (declare_parameter<bool>("enable_spu_intervals", false))
+        for (auto name : {"accel", "gyro", "als-temp"})
+          m_leases.try_emplace(name, name);
+      return;
+    }
+#endif
     m_tracker.emplace(m_c);
   }
   void StartImu()
@@ -177,6 +205,11 @@ private:
     m_state = create_publisher<Estimate>("laptop_state", rclcpp::SensorDataQoS());
     m_flag = create_publisher<Flag>("zupt_flag", rclcpp::QoS(1).reliable().transient_local());
     m_zupt = create_publisher<Twist>("zupt", rclcpp::QoS(50).reliable().durability_volatile());
+    if (m_window)
+    {
+      m_attitude = create_publisher<Imu>("imu/relative", rclcpp::SensorDataQoS());
+      return;
+    }
     const std::string zone = m_host == "macbook" ? "desk" : m_host;
     m_pose = create_subscription<Camera>(
         "/oasis/" + zone + "/pose", rclcpp::QoS(10),
@@ -238,10 +271,14 @@ private:
   {
     if (m_tracker)
       m_tracker->Reset();
+    if (m_window)
+      m_window->Reset();
     m_pending.clear();
     m_pair.Clear();
     m_lids.clear();
     m_last = 0;
+    m_relative = {};
+    m_headingStamp = 0;
     if (m_rest)
       Constraint(now().nanoseconds(), false);
   }
@@ -252,7 +289,8 @@ private:
     m.header.stamp = rclcpp::Time(s.base.time);
     m.visual_stamp = rclcpp::Time(s.visual);
     m.lid_stamp = rclcpp::Time(s.lid);
-    m.generation = m_tracker->Generation();
+    m.generation = m_window ? m_window->Generation() : m_tracker->Generation();
+    ++m_published;
     m.calibration = m_calibration;
     m.base = Geometry(s.base);
     m.optical = Geometry(s.optical);
@@ -316,6 +354,25 @@ private:
       return;
     }
     m_imu->publish(imu);
+    ++m_pairs;
+    f.gyro -= m_static;
+    if (m_attitude)
+    {
+      const V force = m_c.mount * f.force, rate = m_c.mount * f.gyro;
+      auto rotation = m_relative.Update(t, force, rate);
+      // Propagate every tick and decimate only the diagnostic view.
+      if (rotation && t - m_headingStamp >= 9000000)
+      {
+        Imu relative;
+        relative.header = imu.header;
+        relative.header.frame_id = m_host + "_base";
+        relative.orientation = Geometry(V::Zero(), *rotation).orientation;
+        relative.linear_acceleration = Vector(force);
+        relative.angular_velocity = Vector(rate);
+        m_attitude->publish(relative);
+        m_headingStamp = t;
+      }
+    }
     // A newer poll can arrive before an older batch of IMU samples.
     // Use the latest hinge evidence no later than the sample itself.
     for (auto it = m_lids.rbegin(); it != m_lids.rend(); ++it)
@@ -326,6 +383,14 @@ private:
         m_polled = it->polled;
         break;
       }
+    if (m_window)
+    {
+      auto result = m_window->Update(f, now().nanoseconds());
+      if (result)
+        Publish(result->pose);
+      Constraint(t, result && result->pose.rest);
+      return;
+    }
     auto result = m_tracker->Update(f);
     if (result)
       Publish(*result);
@@ -365,7 +430,19 @@ private:
         flag.data = r.data[0] != 0;
         m_shell->publish(flag);
       }
-      if (auto angle = OASIS::SPU::Opening(r))
+      auto angle = OASIS::SPU::Opening(r);
+      if (m_window && r.product == "las")
+      {
+        if (auto fine = OASIS::SPU::FineOpening(r))
+        {
+          angle = fine;
+          m_fine = r.stamp;
+          ++m_fineCount;
+        }
+        else if (angle && r.stamp - m_fine <= 100000000)
+          continue;
+      }
+      if (angle)
       {
         if (!m_joint)
           m_joint = create_publisher<Joint>("lid", rclcpp::SensorDataQoS());
@@ -373,7 +450,9 @@ private:
         joint.header.frame_id = m_host + "_base";
         joint.header.stamp = rclcpp::Time(r.stamp);
         joint.name = {m_host + "_hinge"};
-        joint.position = {*angle};
+        joint.position = {*angle + (m_window ? m_c.zero : 0.)};
+        if (joint.position[0] < 0 || joint.position[0] > std::numbers::pi)
+          continue;
         m_joint->publish(joint);
         // Receipt-timed evidence needs explicit timing calibration
         if ((r.valid || (m_receiptLid && r.event == "poll")) &&
@@ -386,10 +465,45 @@ private:
       }
       else if (r.product == "las" && r.event == "input" && r.id == 1)
         Invalidate();
-      if (m_tracker)
+      if (m_tracker || m_window)
         if (auto pair = m_pair.Add(r))
           Motion(*pair);
     }
+#ifdef OASIS_LAPTOP_VISION
+    if (m_vision)
+      if (auto visual = m_vision->Take())
+      {
+        ++m_images;
+        m_tags += visual->count;
+        m_age = visual->arrival - visual->stamp;
+        m_cost = visual->detected - visual->arrival;
+        m_solve = visual->complete - visual->detected;
+        auto receipt = now().nanoseconds();
+        if (!visual->fix || receipt - visual->stamp > 200000000)
+        {
+          if (m_visible)
+          {
+            m_window->Reset();
+            if (m_rest)
+              Constraint(receipt, false);
+          }
+          m_visible = false;
+        }
+        else
+        {
+          ++m_fits;
+          m_visible = true;
+          visual->fix->available = receipt;
+          if (m_last && m_window->Observe(*visual->fix))
+            if (auto result = m_window->Corrected())
+            {
+              ++m_immediate;
+              Publish(result->pose);
+              Constraint(result->pose.base.time, result->pose.rest);
+            }
+        }
+      }
+#endif
     if (m_last)
     {
       const auto age = now().nanoseconds() - m_last;
@@ -403,6 +517,25 @@ private:
     out << m_host << " lost=" << m_lost << " unpaired=" << m_pair.Missed()
         << " calibration=" << m_calibration;
     const auto stamp = now().nanoseconds();
+#ifdef OASIS_LAPTOP_VISION
+    for (auto& [name, lease] : m_leases)
+    {
+      auto it = m_stats.find(name);
+      if (it == m_stats.end())
+        continue;
+      if (it->second.event == "remove" || it->second.event == "unavailable")
+      {
+        lease.Release();
+        continue;
+      }
+      if (!it->second.status)
+        lease.Check(m_reader->Receiving(name, name == "als-temp" ? 2500ms : 800ms));
+    }
+#endif
+    out << " paired=" << m_pairs << " fine=" << m_fineCount << " frames=" << m_images
+        << " tags=" << m_tags << " fits=" << m_fits << " immediate=" << m_immediate
+        << " states=" << m_published << " image_age_ns=" << m_age << " extract_ns=" << m_cost
+        << " solve_ns=" << m_solve;
     for (const auto& [name, h] : m_stats)
       out << " " << name << "=" << h.event << "/" << h.status << " samples=" << h.samples
           << " age_ns=" << stamp - h.last << " delay_ns=" << h.delay;
@@ -423,6 +556,15 @@ private:
   OASIS::SPU::Pairing m_pair;
   Calibration m_c;
   std::optional<Tracker> m_tracker;
+  std::optional<Window> m_window;
+  V m_static = V::Zero();
+  Stamp m_fine{}, m_age{}, m_cost{}, m_solve{};
+  uint64_t m_pairs{}, m_images{}, m_tags{}, m_fits{}, m_immediate{}, m_published{}, m_fineCount{};
+  bool m_visible{};
+#ifdef OASIS_LAPTOP_VISION
+  std::unique_ptr<Vision> m_vision;
+  std::map<std::string, OASIS::SPU::Lease> m_leases;
+#endif
   std::map<Stamp, Pose> m_pending;
   std::vector<uint8_t> m_source;
   struct Lid
@@ -439,7 +581,9 @@ private:
   Pub<Raw> m_wire;
   Pub<Estimate> m_state;
   Pub<Joint> m_joint;
-  Pub<Imu> m_imu, m_linear;
+  Pub<Imu> m_imu, m_linear, m_attitude;
+  RelativeAttitude m_relative;
+  Stamp m_headingStamp{};
   Pub<Flag> m_flag, m_shell, m_power;
   Pub<Twist> m_zupt;
   Pub<Info> m_health;
@@ -450,6 +594,10 @@ private:
 
 int main(int argc, char** argv)
 {
+#ifdef OASIS_LAPTOP_VISION
+  if (argc == 4 && std::string_view(argv[1]) == "--spu-watch")
+    return OASIS::SPU::Lease::Watch(argv[2], argv[3]);
+#endif
   rclcpp::init(argc, argv);
   try
   {

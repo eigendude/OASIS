@@ -160,6 +160,28 @@ TEST(Spu, WireBoundariesAndOneUsePairs)
   r.status = 1;
   EXPECT_FALSE(Opening(r));
 }
+TEST(Laptop, FineLidRejectsStaleLayouts)
+{
+  Report r;
+  r.product = "las";
+  r.event = "poll";
+  r.id = 7;
+  r.data = {7, 0x27, 0x23, 0, 0};
+  ASSERT_TRUE(FineOpening(r));
+  EXPECT_NEAR(*FineOpening(r), 89.99 * pi / 180, 1e-12);
+  r.data.back() = 1;
+  EXPECT_FALSE(FineOpening(r));
+  r.data.back() = 0;
+  r.data.front() = 1;
+  EXPECT_FALSE(FineOpening(r));
+  r.data.front() = 7;
+  r.status = 1;
+  EXPECT_FALSE(FineOpening(r));
+  r.status = 0;
+  r.data.pop_back();
+  EXPECT_FALSE(FineOpening(r));
+}
+
 TEST(Laptop, LidOnlyWithDelayedVisionAndTyping)
 {
   Tracker tracker(Fixture());
@@ -474,6 +496,50 @@ TEST(LaptopWindow, BoundedReplayAndLeaseAtDelivery)
   EXPECT_FALSE(w.Update(At(123), At(128).time));
   EXPECT_THROW(Window(Fixture(), {.encoderDelay = 201000000}), std::invalid_argument);
 }
+TEST(LaptopWindow, RelativeHeadingNeverBridgesOutages)
+{
+  RelativeAttitude estimate;
+  auto a = estimate.Update(origin, At(0).force, V::Zero());
+  ASSERT_TRUE(a);
+  EXPECT_LT((*a - level).norm(), 1e-9);
+  auto b = estimate.Update(origin + 10000000, At(0).force, V::UnitY());
+  ASSERT_TRUE(b);
+  EXPECT_NEAR(Eigen::AngleAxisd(b->transpose() * level).angle(), .01, 1e-7);
+  EXPECT_FALSE(estimate.Update(origin + 100000000, V::Zero(), V::Zero()));
+  auto c = estimate.Update(origin + 110000000, At(0).force, V::Zero());
+  ASSERT_TRUE(c);
+  EXPECT_LT((*c - level).norm(), 1e-9);
+}
+TEST(LaptopWindow, ArticulationFallsBackAndRecovers)
+{
+  Window w(QuietCalibration(), {.corrections = true, .adaptive = true});
+  auto frame = [](int i)
+  {
+    auto f = At(i);
+    if (i >= 40)
+      f.opening += .02;
+    return f;
+  };
+  for (int i = 0; i <= 115; ++i)
+  {
+    if (i >= 16 && (i - 16) % 5 == 0)
+    {
+      ASSERT_TRUE(w.Observe(Image(frame(i - 16))));
+      auto a = w.Corrected();
+      ASSERT_TRUE(a);
+      if (i >= 46 && i <= 81)
+      {
+        EXPECT_TRUE(a->flags & SingleAnchor);
+        EXPECT_FALSE(a->pose.rest);
+      }
+      if (i > 95 || i <= 36)
+        EXPECT_FALSE(a->flags & SingleAnchor);
+    }
+    auto f = frame(i);
+    w.Update(f, f.time + 1000);
+  }
+}
+
 TEST(LaptopWindow, CorrectOnArrivalWithoutLearningTwice)
 {
   Window w(QuietCalibration(), {.corrections = true});

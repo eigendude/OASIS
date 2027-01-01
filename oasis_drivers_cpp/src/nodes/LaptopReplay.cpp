@@ -236,7 +236,9 @@ void Compare(const Calibration& calibration,
 {
   WindowOptions options;
   const bool original = method == "original";
-  const bool immediate = method == "instant";
+  const bool immediate = method == "instant" || method == "adaptive" || method == "instant-single";
+  options.adaptive = method == "adaptive";
+  options.regression = method != "instant-single";
   if (method == "zupt" || immediate)
     options.corrections = true;
   else if (method == "no-force")

@@ -1,0 +1,37 @@
+# Copyright (C) 2027 Garrett Brown
+# SPDX-License-Identifier: Apache-2.0
+# Mac14,9 only. Effective single-attitude fit from the 20270101T061117Z
+# static segment. Angle trim includes optical and survey offsets.
+# Activation also requires an explicit local visualization_survey path.
+/oasis/macbook/mac_sensors:
+  ros__parameters:
+    host: macbook
+    lid_poll_hz: 30
+    calibration: Mac14-9-static-20270101-061117-v1
+    calibration_host: macbook
+    calibrated_lid_receipt: true
+    panel_lens_m: [0.0, 0.2104, 0.0]
+    hinge_to_imu_m: [0.0, 0.0, 0.0]
+    base_from_imu: [0.9997822713041354, -5.75726719777096e-05, 0.02086640053606941, -0.02086639531555868, 8.983463840500869e-05, 0.9997822690347496, -5.943466217123951e-05, -0.9999999943075626, 8.861374469348556e-05]
+    panel_from_optical: [-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0]
+    specific_force_per_code: -0.000153754999079634
+    angular_rate_per_code: 2.663161090079238e-07
+    gyro_offset_rads: [-0.0009405857859419007, -0.0034442084522286563, 0.0013271838168248658]
+    enable_spu_intervals: true
+    mechanical_zero_rad: 0.045596920810554664
+    angle_error_rad: 0.02
+    force_error_mps2: 0.3
+    rate_error_rads: 0.01
+    sync_error_s: 0.05
+    rest_speed_mps: 0.04
+    rest_rate_rads: 0.04
+    gyro_enter_threshold_rads: 0.01
+    gyro_exit_threshold_rads: 0.025
+    accel_enter_threshold_mps2: 0.09
+    accel_exit_threshold_mps2: 0.2
+    min_stationary_sec: 0.35
+    min_moving_sec: 0.025
+    stationary_linear_velocity_sigma_mps: 0.02
+    stationary_angular_velocity_sigma_rads: 0.01
+    moving_linear_variance_mps2: 1.0
+    moving_angular_variance_rads2: 1.0

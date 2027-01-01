@@ -34,6 +34,16 @@ Laptop Sample(double opening, V turn, V anchor)
   return a;
 }
 
+TEST(Articulated, RelativeViewDoesNotCreateWorldPose)
+{
+  Overlay renderer(Overlay::View::Hallway);
+  auto a = renderer.DeskDetail(level, 1.55);
+  auto b = renderer.DeskDetail(level, 1.2);
+  ASSERT_FALSE(a.empty() || b.empty());
+  EXPECT_GT(cv::norm(a.rowRange(33, 162), b.rowRange(33, 162)), 100.);
+  EXPECT_TRUE(renderer.DeskDetail(level, 4.).empty());
+  EXPECT_TRUE(renderer.Cameras(nullptr, 1.).cameras.empty());
+}
 TEST(Articulated, ExposureInterpolationMovesTheLensAboutTheHinge)
 {
   const DeskModel model(MacBookPath());

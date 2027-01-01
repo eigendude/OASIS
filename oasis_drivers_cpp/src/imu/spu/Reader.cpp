@@ -54,9 +54,19 @@ void Reader::Push(Report row)
     m_queue.pop_front();
     ++m_lost;
   }
+  if (row.event == "input" && !row.status)
+    m_activity[row.product] = std::chrono::steady_clock::now();
+  else if (row.event == "remove" || row.event == "open")
+    m_activity.erase(row.product);
   row.sequence = ++m_sequence;
   row.lost = m_lost;
   m_queue.push_back(std::move(row));
+}
+bool Reader::Receiving(const std::string& product, std::chrono::milliseconds limit)
+{
+  std::lock_guard lock(m_mutex);
+  auto it = m_activity.find(product);
+  return it != m_activity.end() && std::chrono::steady_clock::now() - it->second < limit;
 }
 std::deque<Report> Reader::Drain()
 {

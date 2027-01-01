@@ -117,6 +117,8 @@ public:
             Finish* deferred = nullptr);
   const Scene& Survey() const { return m_scene; }
   const std::optional<HudView>& Projection() const { return m_projection; }
+  // A screen-space inspection view, never a surveyed camera or a cone.
+  cv::Mat DeskDetail(const cv::Matx33d& attitude, double opening) const;
   bool Orbiting() const { return bool(m_orbit); }
 
 private:

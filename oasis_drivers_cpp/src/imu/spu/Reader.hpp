@@ -8,8 +8,10 @@
 
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -50,6 +52,8 @@ public:
   Reader& operator=(const Reader&) = delete;
   std::deque<Report> Drain();
   void Stop();
+  // Check at HID arrival, independent of wall time, consumer backlog and drains.
+  bool Receiving(const std::string& product, std::chrono::milliseconds limit);
 
 private:
   void Run(const std::string& only, unsigned lidHz, LidReports reports);
@@ -57,6 +61,7 @@ private:
   std::atomic<bool> m_stop{};
   std::mutex m_mutex;
   std::deque<Report> m_queue;
+  std::map<std::string, std::chrono::steady_clock::time_point> m_activity;
   uint64_t m_sequence{}, m_lost{};
   std::thread m_thread;
 };

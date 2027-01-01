@@ -84,6 +84,38 @@ V SharedDelta(const Observation& a,
 }
 } // namespace
 
+std::optional<R> RelativeAttitude::Update(Stamp t, const V& force, const V& rate)
+{
+  if (!force.allFinite() || !rate.allFinite() || t <= 0 || t <= m_time)
+  {
+    m_time = 0;
+    return {};
+  }
+  const bool level = std::abs(force.norm() - gravity) < .3;
+  if (!m_time || t - m_time > imuLease)
+  {
+    if (!level)
+      return {};
+    // Zero heading is local to this uninterrupted acquisition. In the
+    // model, X runs along the hinge and Y points up at a level desk.
+    m_rotation =
+        Eigen::Quaterniond::FromTwoVectors(force.normalized(), V::UnitY()).toRotationMatrix();
+    m_rotation = Turn(V::UnitX() * (std::numbers::pi / 2.)) * m_rotation;
+  }
+  else
+  {
+    const double dt = Seconds(t - m_time);
+    m_rotation = m_rotation * Turn(rate * dt);
+    if (level)
+    {
+      const V tilt = (m_rotation * force.normalized()).cross(V::UnitZ());
+      m_rotation = Turn(-std::expm1(-dt / .6) * tilt) * m_rotation;
+    }
+  }
+  m_time = t;
+  return m_rotation;
+}
+
 Window::Window(Calibration calibration, WindowOptions options)
   : m_c(std::move(calibration)), m_options(options), m_support(m_c, false), m_detector(m_c.detector)
 {
@@ -222,7 +254,7 @@ void Window::Fit()
   for (auto& knot : m_knots)
   {
     const double dt = Seconds(knot.base.time - last.base.time);
-    if (dt < -.30)
+    if (last.base.time - knot.base.time > 300000000)
       continue;
     const V nonlinear = world * (knot.step.position - last.step.position - dt * last.step.speed);
     const auto delta =
@@ -232,7 +264,15 @@ void Window::Fit()
   m_velocity.setZero();
   // A single fix provides no velocity evidence
   m_slopeError = V::Constant(.30);
-  if (m_options.regression && rows.size() >= 4 && rows.front().dt <= -.12)
+  // Panel motion during the fit or since the last exposure can bias a
+  // velocity fit through the delayed encoder. Keep all quiet witnesses.
+  if (m_options.adaptive &&
+      (std::abs(m_lidRate) > .08 || std::abs(m_angle + m_c.zero - last.step.angle) > .005 ||
+       std::any_of(rows.begin(), rows.end(), [&](const auto& r)
+                   { return std::abs(r.knot->step.angle - last.step.angle) > .005; })))
+    m_visualFlags |= SingleAnchor;
+  if (m_options.regression && !(m_visualFlags & SingleAnchor) && rows.size() >= 4 &&
+      rows.front().dt <= -.12)
   {
     V shift = V::Zero();
     double weight = 0, variance = 0, mean = 0;

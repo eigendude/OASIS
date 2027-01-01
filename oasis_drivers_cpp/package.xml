@@ -15,6 +15,7 @@
 
   <build_depend condition="$OASIS_PLATFORM != 'Darwin'">liblttng-ust-dev</build_depend>
 
+  <depend condition="$OASIS_PLATFORM == 'Darwin' and $OASIS_MANAGED_DEPS != 'ON'">apriltag</depend>
   <depend>camera_info_manager</depend>
   <depend condition="$OASIS_PLATFORM == 'Darwin'">ffmpeg_image_transport_msgs</depend>
   <depend condition="$OASIS_PLATFORM == 'Darwin' and $OASIS_MANAGED_DEPS != 'ON'">libopencv-dev</depend>
