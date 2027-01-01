@@ -1856,6 +1856,69 @@ TEST(StationInset, AClippedCabAndRailingKeepTheirSupportedCorners)
   }
 }
 
+TEST(StationInset, SparseReflectionsCannotRemoveOrDuplicateTheCab)
+{
+  for (bool flip : {false, true})
+  {
+    const cv::Scalar yellow(25, 118, 180);
+    cv::Mat frame(480, 640, CV_8UC3, cv::Scalar::all(9));
+    frame(cv::Rect(105, 197, 306, 182)).setTo(yellow);
+    frame(cv::Rect(225, 171, 70, 26)).setTo(yellow);
+    const auto draw = [&]()
+    {
+      cv::Mat view;
+      if (flip)
+        cv::flip(frame, view, 1);
+      else
+        view = frame;
+      auto mask = StationBody(view, {flip ? 270 : 150, 200, 220, 170}, 291).Fit();
+      if (flip && !mask.empty())
+        cv::flip(mask, mask, 1);
+      return mask;
+    };
+    auto clear = draw();
+    ASSERT_FALSE(clear.empty());
+    ASSERT_NE(clear.at<uchar>(178, 258), 0);
+    // A single bright fitting over a lower deck, far from the raised cab.
+    frame(cv::Rect(135, 168, 6, 12)).setTo(yellow);
+    auto glint = draw();
+    ASSERT_FALSE(glint.empty());
+    EXPECT_NE(glint.at<uchar>(178, 258), 0);
+    EXPECT_EQ(glint.at<uchar>(178, 137), 0);
+    // Substantial competing evidence must not be joined into a false roof.
+    frame(cv::Rect(135, 168, 36, 28)).setTo(yellow);
+    auto competing = draw();
+    ASSERT_FALSE(competing.empty());
+    EXPECT_EQ(competing.at<uchar>(178, 200), 0);
+  }
+}
+
+TEST(StationInset, BoundedPaintingMatchesTheWholeFrameAtEveryBorder)
+{
+  for (int x : {0, 2, 197, 601})
+    for (int y : {0, 3, 302, 429})
+    {
+      StationSight s;
+      s.kind = Sight::Direct;
+      s.observedNs = s.exposureNs = 300000000;
+      s.panel = {x + 10, y + 8, 20, 31};
+      s.silhouette = cv::Mat::zeros(480, 640, CV_8U);
+      s.silhouette(cv::Rect(x, y, 39, 51)).setTo(255);
+      s.silhouette(cv::Rect(x + 5, y + 14, 17, 8)).setTo(0);
+      for (auto state : {Localization::Unavailable, Localization::Measured, Localization::Conflict})
+      {
+        cv::Mat actual(480, 640, CV_8UC3, cv::Scalar(4, 66, 107));
+        auto expected = actual.clone();
+        cv::Mat rim;
+        cv::dilate(s.silhouette, rim, RimBrush());
+        cv::subtract(rim, s.silhouette, rim);
+        PaintStationRim(expected, rim, Interpret(s, s.exposureNs, state), 0);
+        PaintImageSight(actual, s, s.exposureNs, state);
+        EXPECT_EQ(cv::norm(actual, expected, cv::NORM_INF), 0);
+      }
+    }
+}
+
 TEST(StationInset, AClippedRailNeedsDarkSpaceAboveTheGrip)
 {
   for (bool right : {false, true})

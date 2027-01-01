@@ -169,7 +169,23 @@ private:
       std::nth_element(v.begin(), half, v.end(), [](auto a, auto b) { return a.y < b.y; });
       return half->y;
     };
-    // Reject sparse cap responses or a broad white background
+    // A few bright samples beyond the cab can invalidate its whole
+    // width. Trim a sparse outer return only when separated by over
+    // half a course pitch. Keep internal gaps from the dark fittings.
+    if (cap.size() >= 10 && cap.back().x - cap.front().x >= 115)
+    {
+      const auto isolated = [](auto edge)
+      {
+        for (int i = 1; i < 5; ++i)
+          if (std::abs(edge[i].x - edge[i - 1].x) > 32)
+            return i;
+        return 0;
+      };
+      const int leading = isolated(cap.begin());
+      const int trailing = isolated(cap.rbegin());
+      cap.resize(cap.size() - trailing);
+      cap.erase(cap.begin(), cap.begin() + leading);
+    }
     const bool raised = cap.size() >= 10 && cap.back().x - cap.front().x < 115;
     const int middle = (left + right) / 2;
     std::vector<cv::Point> west, east;

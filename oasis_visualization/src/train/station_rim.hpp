@@ -193,10 +193,18 @@ inline void PaintImageSight(cv::Mat& image,
   const auto state = Interpret(sight, exposure, location);
   if (state == Outline::None || sight.silhouette.size() != image.size())
     return;
+  // The roof and end railings can extend beyond the identification
+  // panel. Bound direct painting by the actual mask and brush radius.
+  // The association age label can extend farther, so keep its full canvas.
+  const auto bounds = state == Outline::Prediction
+                          ? cv::Rect({}, image.size())
+                          : RimBounds(cv::boundingRect(sight.silhouette), image.size());
+  const auto body = sight.silhouette(bounds);
   cv::Mat rim;
-  cv::dilate(sight.silhouette, rim, RimBrush());
-  cv::subtract(rim, sight.silhouette, rim);
-  PaintStationRim(image, rim, state, exposure - sight.observedNs);
+  cv::dilate(body, rim, RimBrush());
+  cv::subtract(rim, body, rim);
+  auto canvas = image(bounds);
+  PaintStationRim(canvas, rim, state, exposure - sight.observedNs);
 }
 // Preserve the existing four-fifths panel gate. A hollow projection or
 // a much larger one can pass it despite disagreeing with the visible body.
