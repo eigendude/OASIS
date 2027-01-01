@@ -9,6 +9,19 @@ import numpy as np
 
 from oasis_control.measurement.support import Row
 
+
+def stripe_windows(mapping: Row) -> tuple[int, ...]:
+    """Use the predetermined aperture, independent of observed contrast."""
+    rows: list[int] = mapping.get("stripe_window_rows", [280] * 640)
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 640
+        or any(type(i) is not int or i not in (277, 280) for i in rows)
+    ):
+        raise ValueError("Invalid Station stripe windows")
+    return tuple(rows)
+
+
 # Keep the same reduction axes and rounding as each individual window.
 _CAPS: np.ndarray = np.arange(14, 30)[:, None] + np.arange(6)
 _INSIDE: np.ndarray = np.arange(-55, -27)
@@ -38,6 +51,8 @@ class Panel:
         self.track_y: float = mapping.get("track_y_mm", 180.0)
         if self.track_y not in (168.0, 180.0):
             raise ValueError("Unknown Station straight")
+
+        self.windows: tuple[int, ...] = stripe_windows(mapping)
 
     def grid(self, im: np.ndarray) -> Row:
         """Require saddle polarity as well as convergence at the upper 3 rows."""
@@ -205,10 +220,11 @@ class Panel:
 
     def corner(self, im: np.ndarray, c: int) -> Row | None:
         """Intersect the end edge with the side plane inferred on this frame."""
+        window: int = self.windows[c]
         y: np.ndarray = cv.addWeighted(
-            im[280 + self.shift : 344 + self.shift, c - 65 : c + 34, 1],
+            im[window + self.shift : window + 64 + self.shift, c - 65 : c + 34, 1],
             0.5,
-            im[280 + self.shift : 344 + self.shift, c - 65 : c + 34, 2],
+            im[window + self.shift : window + 64 + self.shift, c - 65 : c + 34, 2],
             0.5,
             0.0,
             dtype=cv.CV_32F,
@@ -237,7 +253,7 @@ class Panel:
         u: float | None = self.center(im, c, self.shift)
         if u is None:
             return None
-        edge, side = self.intersection(u, b + 280 + self.shift)
+        edge, side = self.intersection(u, b + window + self.shift)
         if not self.track_y + 3 <= side <= self.track_y + 25:
             return None
         striped: bool = bool(
@@ -286,7 +302,7 @@ class Panel:
             "cap_px": px.tolist(),
             "outside": context,
             "u_px": u,
-            "v_px": b + 280 + self.shift,
+            "v_px": b + window + self.shift,
             "side_y_m": side * 0.001,
             "edge_m": edge * 0.001,
             "s_m": (edge + self.offset) * 0.001,

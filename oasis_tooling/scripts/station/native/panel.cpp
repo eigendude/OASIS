@@ -32,8 +32,11 @@ struct Frame
   const uint8_t* data;
   Format format;
   Mat gray = Mat(180, width, CV_8U), strip = Mat(130, width, CV_8UC3), rg = Mat(130, width, CV_32F);
+  Mat calibrated = Mat();
   Vec3b pixel(int y, int x) const
   {
+    if (!calibrated.empty())
+      return calibrated.at<Vec3b>(y, x);
     const int p = y * width + x;
     if (format == Format::Bgr)
       return Vec3b(data + 3 * p);
@@ -61,6 +64,21 @@ struct Frame
       else
         gray = y;
     }
+    // The Motor Study references used full-range Y, Cr, Cb with nearest
+    // chroma expansion. Keep original luma for the independent grid.
+    if (calibrated_ycrcb && format == Format::Bt601Full)
+    {
+      auto* in = const_cast<uint8_t*>(data);
+      Mat planes[3] = {Mat(height, width, CV_8U, in), Mat(), Mat()};
+      for (int i = 1; i <= 2; ++i)
+      {
+        Mat src(height / 2, width / 2, CV_8U, in + area + (2 - i) * area / 4);
+        resize(src, planes[i], planes[0].size(), 0, 0, INTER_NEAREST);
+      }
+      Mat ycrcb;
+      merge(planes, 3, ycrcb);
+      cvtColor(ycrcb, calibrated, COLOR_YCrCb2BGR);
+    }
     // Keep colour filters in strip coordinates. Fiducial and grip
     // pixels remain in the native frame, as do both optical rays.
     static_assert(band + panel_shift_px >= 0 && 370 + panel_shift_px <= height);
@@ -70,7 +88,7 @@ struct Frame
       auto* dest = strip.ptr<Vec3b>(y - band);
       float* val = rg.ptr<float>(y - band);
 #ifdef __aarch64__
-      if (format == Format::Bt601Full)
+      if (!calibrated_ycrcb && format == Format::Bt601Full)
       {
         auto* chroma = data + area + (row / 2) * (width / 2);
         for (int x = 0; x < width; x += 16)
@@ -209,9 +227,10 @@ bool caps(const Frame& f, const Geometry& g, double edge, double side, float cha
 }
 void corner(const Frame& f, int c, bool red, Observation& o)
 {
+  const int base = stripe_window_rows[c];
   float bar[64], d[61];
   for (int i = 0; i < 64; i++)
-    bar[i] = f.mean(280 + i, 1, c - 65, 38);
+    bar[i] = f.mean(base + i, 1, c - 65, 38);
   for (int i = 0; i < 61; i++)
     d[i] = bar[i] - bar[i + 3];
   auto score = [&](int i) { return d[i] + 0.6f * d[i + 15] - 0.6f * d[i + 10]; };
@@ -224,7 +243,8 @@ void corner(const Frame& f, int c, bool red, Observation& o)
   for (int i = -3; i <= 3; i++)
   {
     float w = max(0.f, d[j + i]);
-    num += w * i;
+    // The reference uses the double-precision dot product for the centroid.
+    num += calibrated_ycrcb ? double(w) * i : w * i;
     sum += w;
   }
   if (!sum)
@@ -239,7 +259,7 @@ void corner(const Frame& f, int c, bool red, Observation& o)
     return s / n;
   };
   float change = avg(-8, 5) - avg(2, 6);
-  float continuation = f.mean(280 + h - 8, 5, c - 13, 8) - f.mean(280 + h + 3, 5, c - 13, 8);
+  float continuation = f.mean(base + h - 8, 5, c - 13, 8) - f.mean(base + h + 3, 5, c - 13, 8);
   if (change < 24 || continuation < 0.52 * change || avg(11, 4) - avg(3, 5) < 0.15 * change ||
       avg(11, 4) - avg(17, 3) < 0.08 * change)
     return;
@@ -252,14 +272,14 @@ void corner(const Frame& f, int c, bool red, Observation& o)
   for (int i = 0; i < 18; i++)
   {
     float w = max(0.f, line.at<float>(i + 1) - line.at<float>(i + 3));
-    num += i * w;
+    num += calibrated_ycrcb ? double(w) * i : i * w;
     weights += w;
   }
   if (!weights)
     return;
   double u = c - 9 + num / weights;
   static const Geometry g;
-  auto r = g.ray(u - 46, b + 280 + panel_shift_px);
+  auto r = g.ray(u - 46, b + base + panel_shift_px);
   double side = g.origin[1] + r[1] * (107.2 - g.origin[2]) / r[2];
   if (!(side >= track_y_mm + 3 && side <= track_y_mm + 25))
     return;
@@ -279,7 +299,7 @@ void corner(const Frame& f, int c, bool red, Observation& o)
   if (valid && context > 3 * 3 * 54 * 21)
   {
     o.u = u;
-    o.v = b + 280 + panel_shift_px;
+    o.v = b + base + panel_shift_px;
     o.side_m = side * .001;
     o.s_m = (edge + edge_to_contact_mm[0]) * .001;
     o.grille = red;

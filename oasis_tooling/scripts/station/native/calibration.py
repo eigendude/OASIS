@@ -7,6 +7,26 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+from typing import TextIO
+
+
+def emit_strip(spec: dict[str, Any], f: TextIO) -> None:
+    """Pin the photometric conversion and aperture used for the reference exposures."""
+    conversion: str = spec.get("native_color", "station-8bit")
+    if conversion not in ("station-8bit", "opencv-ycrcb-full"):
+        raise ValueError("Invalid Station native color conversion")
+    use_cv: str = str(conversion == "opencv-ycrcb-full").lower()
+    print(f"constexpr bool calibrated_ycrcb = {use_cv};", file=f)
+    rows: list[int] = spec.get("stripe_window_rows", [280] * 640)
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 640
+        or any(type(i) is not int or i not in (277, 280) for i in rows)
+    ):
+        raise ValueError("Invalid Station stripe windows")
+    values_rows: str = ", ".join(map(str, rows))
+    print(f"constexpr int stripe_window_rows[] = {{{values_rows}}};", file=f)
+
 
 raw: bytes = Path(sys.argv[1]).read_bytes()
 digest: str = hashlib.sha256(raw).hexdigest()
@@ -31,6 +51,7 @@ with Path(sys.argv[2]).open("w") as f:
     if track_y not in (168.0, 180.0):
         raise ValueError("Unknown Station straight")
     print(f"constexpr double track_y_mm = {track_y};", file=f)
+    emit_strip(spec, f)
     for key in (
         "K",
         "D",
