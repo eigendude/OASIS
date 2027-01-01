@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "station_body.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -200,6 +202,66 @@ inline cv::Mat EndShape(bool right)
   return model;
 }
 
+// At the image boundary, the oblique end railing may be narrower than
+// a quarter-resolution template cell. Check a contrast step from the
+// edge into the dark rail aperture, and require an extended upright
+// ending above the running rail. A single bright rail stud is too short.
+inline cv::Mat StationTip(const cv::Mat& signal, bool right)
+{
+  const int edge = right ? signal.cols - 1 : 0;
+  const int inward = right ? -1 : 1;
+  std::vector<cv::Point> contour;
+  // The upright occupies the upper part of the existing end search band.
+  // Compare against the unoccupied opening one grip width inward.
+  for (int y = 300; y < 376; ++y)
+  {
+    auto row = signal.ptr<uchar>(y);
+    int dark = row[edge + inward * 38];
+    int extent = 0;
+    for (int x = 0; x < 34; ++x)
+      if (row[edge + inward * x] > dark + 38)
+        extent = x + 1;
+    if (extent >= 3 && extent < 33 && row[edge] > dark + 30)
+      contour.emplace_back(extent, y);
+  }
+  // Require two illuminated bands over at least a third of a course
+  // pitch. The left end points into view, the right away from it.
+  if (contour.size() < 22 || contour.front().y < 305 || contour.front().y > 329 ||
+      contour.back().y - contour.front().y < 25 || contour.back().y > 370)
+    return {};
+  const int start = contour.front().y;
+  int wide = 0, narrow = 0;
+  for (auto [x, y] : contour)
+  {
+    if (y < start + 15 && x >= (right ? 6 : 20))
+      ++wide;
+    if (y >= start + 15 && x >= (right ? 3 : 7))
+      ++narrow;
+  }
+  if (wide < 6 || narrow < 8)
+    return {};
+  // As in the full template, the grip needs dark space above it.
+  // A hand against the aperture can produce the same horizontal
+  // step. Test vertical contrast independently at the same border.
+  int bright = 0, above = 0;
+  for (const auto& point : contour)
+    bright += signal.at<uchar>(point.y, edge);
+  constexpr int band = 16; // Four cells of the end template
+  for (int dy = 1; dy <= band; ++dy)
+    above += signal.at<uchar>(start - dy, edge);
+  if (bright / int(contour.size()) - above / band < 35)
+    return {};
+  cv::Mat mask = cv::Mat::zeros(signal.size(), CV_8U);
+  std::vector<cv::Point> hull;
+  for (auto& p : contour)
+    p.x = edge + inward * (p.x - 1);
+  contour.emplace_back(edge, contour.back().y);
+  contour.emplace_back(edge, start);
+  cv::convexHull(contour, hull);
+  cv::fillConvexPoly(mask, hull, 255);
+  return mask;
+}
+
 inline StationSight StationEnd(const cv::Mat& signal, int64_t ns, const StationSight& previous)
 {
   static const cv::Mat leftModel = EndShape(false), rightModel = EndShape(true);
@@ -240,7 +302,11 @@ inline StationSight StationEnd(const cv::Mat& signal, int64_t ns, const StationS
       peak = score;
       clipped = !right && d == 12;
     }
-    if (shape.empty() || cv::countNonZero(shape) < 16)
+    const bool matched = !shape.empty() && cv::countNonZero(shape) >= 16;
+    cv::Mat tip;
+    if (clipped || !matched)
+      tip = StationTip(signal, right);
+    if (!matched && tip.empty())
       continue;
     if (best.kind != Sight::Unknown)
     {
@@ -248,6 +314,15 @@ inline StationSight StationEnd(const cv::Mat& signal, int64_t ns, const StationS
       ambiguous.exposureNs = ns;
       ambiguous.kind = Sight::Ambiguous;
       return ambiguous;
+    }
+    if (!tip.empty())
+    {
+      best.kind = Sight::Direct;
+      best.endOnly = true;
+      best.observedNs = ns;
+      best.silhouette = std::move(tip);
+      best.panel = cv::boundingRect(best.silhouette);
+      continue;
     }
     // An isolated tip can persist after departure in compressed images.
     // Show it only on the next exposure after a direct left-hand rail.
@@ -299,6 +374,14 @@ public:
     }
     if (sight.kind == Sight::Direct)
     {
+      // Refine the visible perimeter without changing which columns
+      // identify the vehicle or where the association patches sample.
+      if (!sight.endOnly)
+      {
+        auto mask = StationBody(bgr, sight.panel, sight.stripeY).Fit();
+        if (!mask.empty())
+          sight.silhouette = std::move(mask);
+      }
       m_reference = sight;
       m_signal = signal;
       return sight;

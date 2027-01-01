@@ -28,6 +28,8 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <future>
 #include <limits>
@@ -142,6 +144,7 @@ protected:
               m_boardInT0 = map.header.frame_id == OASIS::TRAIN::BASE_FRAME
                                 ? OASIS::LOCALIZATION::ReadPose(map.pose.pose)
                                 : std::nullopt;
+              m_stationMapNs = CaptureTime(map.header.stamp).count();
               // Never project a buffered fix against a replacement landmark
               m_cameras.clear();
               m_stationPredictions.clear();
@@ -619,6 +622,7 @@ private:
                   m_support.push_front(*support);
                   if (m_support.size() > OVERLAY_HISTORY)
                     m_support.pop_back();
+                  m_ready.notify_one();
                 }
               });
           m_stationPrediction = create_subscription<Camera>("/oasis/station/predicted_pose",
@@ -1040,6 +1044,14 @@ private:
 
   void RenderFrames()
   {
+    // Optional, single-use local audit. Measure the existing image path
+    // without creating a second subscriber or persisting camera pixels.
+    const char* path = m_station ? std::getenv("OASIS_STATION_RENDER_TRACE") : nullptr;
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> audit(
+        path ? std::fopen(path, "wx") : nullptr, &std::fclose);
+    // Stop collecting after five minutes even if supervision disconnects
+    const auto auditEnd = Clock::now() + 5min;
+    std::deque<int64_t> publishedStamps;
     while (true)
     {
       Image::UniquePtr image;
@@ -1050,10 +1062,12 @@ private:
       Camera::ConstSharedPtr camera, candidate;
       std::optional<OASIS::TRAIN::StationaryInterval::Window> rest;
       bool measuredMount = false;
+      std::string stationTrace;
       Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo, satelliteInfo;
       std::optional<OASIS::TRAIN::DeskHistory::Sample> lidPose, satellitePose;
       Board::ConstSharedPtr board;
       std::optional<cv::Affine3d> boardInT0;
+      int64_t stationMapNs{};
       Image::ConstSharedPtr depth, color;
       std::optional<double> downward;
       std::optional<OASIS::LOCALIZATION::DeskPoses> desks;
@@ -1089,9 +1103,13 @@ private:
           const auto& exposure = m_imagesByDeadline.front().image->header;
           auto world = exposure;
           world.frame_id = OASIS::TRAIN::BASE_FRAME;
-          if (now < until && ((!Closest(m_cameras, world, 0ms, 0ms) &&
-                               !Closest(m_stationPredictions, world, 0ms, 0ms)) ||
-                              !Closest(m_boards, exposure, 0ms, 0ms)))
+          const auto support = OASIS::TRAIN::StationSupportAt(
+              m_support, CaptureTime(exposure.stamp).count(), m_stationMapNs);
+          const bool measured = Closest(m_cameras, world, 0ms, 0ms) != nullptr;
+          if (now < until &&
+              OASIS::TRAIN::AwaitStationEvidence(
+                  measured, Closest(m_stationPredictions, world, 0ms, 0ms) != nullptr,
+                  Closest(m_boards, exposure, 0ms, 0ms) != nullptr, support))
           {
             m_ready.wait_until(lock, until);
             continue;
@@ -1140,6 +1158,7 @@ private:
         {
           board = Closest(m_boards, image->header, 0ms, 0ms);
           boardInT0 = m_boardInT0;
+          stationMapNs = m_stationMapNs;
           measuredMount = camera != nullptr;
           if (!camera)
           {
@@ -1275,7 +1294,8 @@ private:
           auto sight = m_observer.Observe(pixels, ns);
           drawPeople();
           using OASIS::TRAIN::Localization;
-          auto location = Localization::Unavailable;
+          bool invalidMount = false;
+          Query::Response::SharedPtr stationScene;
           cv::Mat projection;
           if (image->header.frame_id == "camera" && boardInT0 && camera)
           {
@@ -1283,38 +1303,81 @@ private:
             if (pose && OASIS::TRAIN::ValidCovariance(
                             cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
             {
-              const auto reply = SampleScene(image->header);
+              stationScene = SampleScene(image->header);
+              const auto& reply = stationScene;
               m_scene->DrawStation(
                   pixels, pose->inv(), m_scene->Survey().StationBoard(*boardInT0), reply.get(),
                   board ? OASIS::LOCALIZATION::StationPixels(*board) : std::vector<cv::Point2f>{},
                   poses, &projection);
-              if (reply && reply->boxcar_valid && measuredMount &&
-                  reply->boxcar_observation.stamp == image->header.stamp &&
-                  reply->track.header.stamp == image->header.stamp &&
-                  (reply->track.cameras & reply->track.STATION) &&
-                  OASIS::LOCALIZATION::ReadPose(reply->boxcar.pose) &&
-                  OASIS::TRAIN::ValidCovariance(
-                      cv::Matx<double, 6, 6>(reply->boxcar.covariance.data())))
-                location = Localization::Measured;
             }
             else
-              location = Localization::Conflict;
+              invalidMount = true;
           }
+          std::optional<Localization> support;
           {
             std::lock_guard lock(m_mutex);
-            bool verified = false;
-            for (const auto& sample : m_support)
-            {
-              if (sample.ns != ns)
-                continue;
-              if (sample.state == Localization::Conflict)
-                location = Localization::Conflict;
-              verified |= sample.state == Localization::Measured;
-            }
-            if (!verified && location == Localization::Measured)
-              location = Localization::Unavailable;
+            if (stationMapNs == m_stationMapNs)
+              support = OASIS::TRAIN::StationSupportAt(m_support, ns, stationMapNs);
           }
-          OASIS::TRAIN::DrawStationSight(pixels, sight, ns, location, projection);
+          const auto& scene = stationScene;
+          const bool validScene = scene && scene->boxcar_valid &&
+                                  OASIS::LOCALIZATION::ReadPose(scene->boxcar.pose) &&
+                                  OASIS::TRAIN::ValidCovariance(
+                                      cv::Matx<double, 6, 6>(scene->boxcar.covariance.data()));
+          const auto location =
+              invalidMount ? Localization::Conflict
+                           : OASIS::TRAIN::StationLocation(
+                                 ns, measuredMount, validScene,
+                                 scene ? CaptureTime(scene->boxcar_observation.stamp).count() : 0,
+                                 scene ? CaptureTime(scene->track.header.stamp).count() : 0,
+                                 scene && (scene->track.cameras & scene->track.STATION), support);
+          const auto paint =
+              OASIS::TRAIN::DrawStationSight(pixels, sight, ns, location, projection);
+          if (audit)
+          {
+            const auto bounds =
+                sight.silhouette.empty() ? cv::Rect{} : cv::boundingRect(sight.silhouette);
+            // Input stamp and direct support stamp (ns), sight and output
+            // enums, visible rectangle (px), measured mount, mount support
+            // enum (-1 missing), scene validity and contributing view mask
+            stationTrace = std::to_string(ns) + " " + std::to_string(sight.observedNs) + " " +
+                           std::to_string(int(sight.kind)) + " " + std::to_string(int(paint)) +
+                           " " + std::to_string(bounds.x) + " " + std::to_string(bounds.y) + " " +
+                           std::to_string(bounds.width) + " " + std::to_string(bounds.height) +
+                           " " + std::to_string(measuredMount) + " " +
+                           std::to_string(support ? int(*support) : -1) + " " +
+                           std::to_string(validScene) + " " +
+                           std::to_string(scene ? scene->track.cameras : 0);
+            // Map, board, camera and scene present, last observation and
+            // track stamps (ns), end-only flag and later evidence check.
+            // Recheck a previous stamp in the existing short histories
+            // to distinguish a late arrival from a display decision.
+            // Nothing read here can change the current or prior paint.
+            int64_t previous = 0;
+            bool exactPose = false;
+            std::optional<Localization> later;
+            publishedStamps.push_back(ns);
+            if (publishedStamps.size() > OVERLAY_HISTORY / 4)
+            {
+              previous = publishedStamps.front();
+              publishedStamps.pop_front();
+              std::lock_guard lock(m_mutex);
+              if (stationMapNs == m_stationMapNs)
+              {
+                later = OASIS::TRAIN::StationSupportAt(m_support, previous, stationMapNs);
+                for (const auto& measured : m_cameras)
+                  if (CaptureTime(measured->header.stamp).count() == previous)
+                    exactPose = true;
+              }
+            }
+            stationTrace +=
+                " " + std::to_string(bool(boardInT0)) + " " + std::to_string(bool(board)) + " " +
+                std::to_string(bool(camera)) + " " + std::to_string(bool(scene)) + " " +
+                std::to_string(scene ? CaptureTime(scene->boxcar_observation.stamp).count() : 0) +
+                " " + std::to_string(scene ? CaptureTime(scene->track.header.stamp).count() : 0) +
+                " " + std::to_string(sight.endOnly) + " " + std::to_string(previous) + " " +
+                std::to_string(exactPose) + " " + std::to_string(later ? int(*later) : -1);
+          }
         }
         else if (m_scene)
         {
@@ -1422,6 +1485,23 @@ private:
         const auto exposure = CaptureTime(image->header.stamp);
         const auto drawn = Clock::now();
         m_output.publish(std::move(image));
+        if (audit)
+        {
+          const auto sent = Clock::now();
+          const auto nanos = [](auto duration)
+          { return std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count(); };
+          // Output stamp, callback-to-send and render durations (ns),
+          // then host wall clock just after publication (ns)
+          if (sent >= auditEnd ||
+              std::fprintf(audit.get(), "%s %lld %lld %lld %lld\n", stationTrace.c_str(),
+                           static_cast<long long>(exposure.count()),
+                           static_cast<long long>(nanos(sent - queued)),
+                           static_cast<long long>(nanos(sent - started)),
+                           static_cast<long long>(
+                               nanos(std::chrono::system_clock::now().time_since_epoch()))) < 0 ||
+              std::fflush(audit.get()) != 0)
+            audit.reset();
+        }
         if (m_timing && m_timing->get_subscription_count())
         {
           const auto sent = Clock::now();
@@ -1452,6 +1532,7 @@ private:
   rclcpp::Publisher<Info>::SharedPtr m_eyeInfo;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr m_stationEvidence;
   std::deque<OASIS::TRAIN::StationSupport> m_support;
+  int64_t m_stationMapNs{};
   OASIS::TRAIN::StationObserver m_observer;
   std::optional<OASIS::TRAIN::Overlay> m_scene;
   std::optional<ConePipeline> m_cones;

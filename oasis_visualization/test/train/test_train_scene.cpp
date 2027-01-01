@@ -1797,6 +1797,114 @@ TEST(StationInset, StateRequiresCurrentImageAndIndependentPhysicalEvidence)
   EXPECT_EQ(observer.Observe(panel, ns + 220000000).kind, Sight::Direct);
 }
 
+TEST(StationInset, EvidenceMayFollowPoseButMustMatchMapAndExposure)
+{
+  constexpr int64_t ns = 1000000000;
+  constexpr int64_t map = 1000000;
+  std::deque<StationSupport> history;
+  const auto support = [&] { return StationSupportAt(history, ns, map); };
+  const auto qualified = [&] { return StationLocation(ns, true, true, ns, ns, true, support()); };
+  // Pose and board have arrived, but only yesterday's evidence is ready
+  history.push_front({ns - 1, Localization::Measured, map, 2, 1});
+  history.push_front({ns, Localization::Measured, map - 1, 2, 1});
+  EXPECT_TRUE(AwaitStationEvidence(true, false, true, support()));
+  EXPECT_EQ(qualified(), Localization::Unavailable);
+  EXPECT_FALSE(AwaitStationEvidence(false, true, true, support()));
+  history.push_front({ns, Localization::Measured, map, 2, 1});
+  EXPECT_FALSE(AwaitStationEvidence(true, false, true, support()));
+  EXPECT_EQ(qualified(), Localization::Measured);
+  EXPECT_EQ(StationLocation(ns, false, true, ns, ns, true, support()), Localization::Unavailable);
+  EXPECT_EQ(StationLocation(ns, true, false, ns, ns, true, support()), Localization::Unavailable);
+  EXPECT_EQ(StationLocation(ns, true, true, ns - 1, ns, true, support()),
+            Localization::Unavailable);
+  EXPECT_EQ(StationLocation(ns, true, true, ns, ns + 1, true, support()),
+            Localization::Unavailable);
+  EXPECT_EQ(StationLocation(ns, true, true, ns, ns, false, support()), Localization::Unavailable);
+  history.push_front({ns, Localization::Measured, map, 2, 2});
+  EXPECT_EQ(qualified(), Localization::Conflict);
+  history.pop_front();
+  history.push_back({ns, Localization::Conflict, map, 2, 1});
+  EXPECT_EQ(qualified(), Localization::Conflict);
+}
+
+TEST(StationInset, MeshCannotMoveOrSubstituteForTheVisibleCar)
+{
+  StationSight direct;
+  direct.kind = Sight::Direct;
+  direct.observedNs = direct.exposureNs = 100;
+  direct.panel = {120, 180, 300, 200};
+  direct.silhouette = cv::Mat::zeros(480, 640, CV_8U);
+  direct.silhouette(direct.panel).setTo(255);
+  const auto render = [&](Localization state, const cv::Mat& mesh)
+  {
+    cv::Mat canvas = cv::Mat::zeros(480, 640, CV_8UC3);
+    DrawStationSight(canvas, direct, 100, state, mesh);
+    return canvas;
+  };
+  cv::Mat good = cv::Mat::zeros(480, 640, CV_8U);
+  good(direct.panel + cv::Point(8, 0)).setTo(255);
+  ASSERT_TRUE(StationAgreement(direct, good));
+  const auto yellow = render(Localization::Unavailable, {});
+  EXPECT_EQ(cv::norm(yellow, render(Localization::Unavailable, good), cv::NORM_INF), 0);
+  const auto green = render(Localization::Measured, direct.silhouette);
+  EXPECT_EQ(cv::norm(green, render(Localization::Measured, good), cv::NORM_INF), 0);
+  cv::Mat hollow = cv::Mat::zeros(good.size(), CV_8U);
+  cv::rectangle(hollow, direct.panel, cv::Scalar(255), 3);
+  const auto conflict = render(Localization::Conflict, {});
+  EXPECT_FALSE(StationAgreement(direct, hollow));
+  EXPECT_EQ(cv::norm(conflict, render(Localization::Measured, hollow), cv::NORM_INF), 0);
+  EXPECT_FALSE(StationAgreement(direct, cv::Mat(good.size(), CV_8U, cv::Scalar(255))));
+  direct.kind = Sight::Associated;
+  direct.observedNs = 80;
+  EXPECT_EQ(cv::norm(render(Localization::Unavailable, good), render(Localization::Unavailable, {}),
+                     cv::NORM_INF),
+            0);
+}
+
+TEST(StationInset, FaceEdgesDoNotFollowTheGrilleOrPreviousImage)
+{
+  StationObserver observer;
+  int64_t ns = 1000000000;
+  for (auto color : {cv::Scalar(25, 118, 180), cv::Scalar(76, 22, 131), cv::Scalar(92, 41, 98)})
+  {
+    for (int x : {70, 99, 143, 205})
+    {
+      cv::Mat im(480, 640, CV_8UC3, cv::Scalar(100, 45, 80));
+      im.rowRange(260, 480).setTo(cv::Scalar::all(9));
+      const cv::Rect body(x, 197, 306, 182);
+      im(body).setTo(color);
+      for (int y : {291, 355})
+        im(cv::Rect(x, y - 5, 306, 10)).setTo(cv::Scalar::all(8));
+      im(cv::Rect(x, 321, 66, 14)).setTo(cv::Scalar::all(10));
+      im(cv::Rect(x + 120, 171, 70, 26)).setTo(color);
+      const auto hit = observer.Observe(im, ns += 33000000);
+      ASSERT_EQ(hit.kind, Sight::Direct);
+      const auto box = cv::boundingRect(hit.silhouette);
+      EXPECT_NEAR(box.x, x, 4);
+      EXPECT_NEAR(box.br().x, body.br().x, 4);
+      EXPECT_NEAR(box.y, 171, 4);
+      EXPECT_NEAR(box.br().y, body.br().y, 4);
+    }
+  }
+  const cv::Mat blank(480, 640, CV_8UC3, cv::Scalar::all(9));
+  EXPECT_EQ(observer.Observe(blank, ns + 33000000).kind, Sight::Unknown);
+}
+
+
+TEST(StationInset, AClippedRailNeedsDarkSpaceAboveTheGrip)
+{
+  for (bool right : {false, true})
+  {
+    cv::Mat red(480, 640, CV_8U, cv::Scalar(10));
+    const int x = right ? 640 - 24 : 0;
+    red(cv::Rect(x, 316, 24, 36)).setTo(100);
+    EXPECT_FALSE(StationTip(red, right).empty());
+    // Wide foreground covers the aperture and the top of the grip.
+    red(cv::Rect(right ? 590 : 0, 280, 50, 36)).setTo(100);
+    EXPECT_TRUE(StationTip(red, right).empty());
+  }
+}
+
 TEST(StationInset, RegistrationOutcomesRemainDistinct)
 {
   const auto sample = [](const std::string& mode, const std::string& rail)
