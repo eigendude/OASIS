@@ -17,6 +17,7 @@ project(oasis_msgs)
 
 find_package(ament_cmake REQUIRED)
 find_package(apriltag_msgs REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
@@ -47,6 +48,8 @@ rosidl_generate_interfaces(
     msg/BoundingBox.msg
     msg/BoxcarEstimate.msg
     msg/CalibrationStatus.msg
+    msg/LaptopState.msg
+    msg/SpuReport.msg
     msg/CameraScene.msg
     msg/CameraTilt.msg
     msg/CheckerboardDetection.msg
@@ -141,6 +144,7 @@ rosidl_generate_interfaces(
     srv/WoLCommand.srv
   DEPENDENCIES
     apriltag_msgs
+    builtin_interfaces
     geometry_msgs
     nav_msgs
     sensor_msgs
