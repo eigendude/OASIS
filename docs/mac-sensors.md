@@ -18,8 +18,8 @@ supply extra measurements. External USB and Bluetooth devices, attached
 displays and their light sensors are outside this match. Legacy built-in
 AppleLMUController, the power manager clamshell bit and SMC channels have
 separate discovery paths. A desktop needs no laptop device. Missing sensors
-produce no substitute values. No firmware, power or global reporting
-properties are set. Removal or a wake/clock discontinuity causes teardown
+produce no substitute values. The ordinary driver changes no firmware, power or
+global reporting properties. Removal or a wake/clock discontinuity causes teardown
 and rediscovery. A silent but successfully opened HID may remain silent.
 An open event establishes access only.
 
@@ -75,12 +75,15 @@ A gap in a best-effort subscriber can exceed the local FIFO loss count.
 | las | 32 / 138 | MagAlpha MA781. ID 1 followed by a 9-bit little-endian angle. Reject outside the laptop range 0–180 degrees. See the input ID survey below. |
 | devmotion6 | 65292 / 5 | 108 opaque bytes. Candidate derived motion service. No known quaternion, gravity, bias, rate, quality, axis or reset convention. |
 | cma | 65292 / 1 | Five opaque bytes. Activity-related patterns are under study. Never grants rest or a second motion observation. |
-| als-temp | 65280 / 5 | TI TMP108 matching metadata. 14 opaque bytes. No verified thermal sample or IMU thermal coupling. |
+| als-temp | 65280 / 5 | TI TMP108 matching metadata. 14 opaque bytes. 1 Hz inputs with targeted activation. No verified thermal scale or IMU thermal coupling. |
 
 For a bounded, read-only inspection, run `spu_record 8 las inspect`.
 This selects only LAS, polls the input IDs below at 5 Hz and preserves
 each response separately. ID 6 is output-only and is never requested.
-The normal recorder and ROS node poll only ID 1 when configured.
+Ordinary polling and the ROS node request only ID 1. For an offline
+comparison, `spu_record 30 all paired` reads ID 1 then 7 at 20 Hz. These
+are sequential read completions, without a hardware conversion time.
+Never count them as independent observations.
 
 | LAS ID | HID usage | Declared width in bits | One observed input in hex, including ID |
 | --- | --- | ---: | --- |
@@ -129,6 +132,243 @@ cannot validate an Apple fused payload. This driver uses its own
 [IOHIDDevice](https://developer.apple.com/documentation/iokit/iohiddevice_h_user-space)
 implementation and does not copy the reporting changes. Native macOS SDK
 headers mark CMMotionManager and CMMotionActivityManager unavailable.
+
+### Bounded Mac14,9 activation
+
+The normal driver and recorder never write reporting properties. There is
+a separate, uninstalled Darwin build target behind
+`-DOASIS_MAC_SPU_EXPERIMENT=ON`. It is specific to the tested host
+configuration. The passive reader continues to discover by capability.
+
+In an authorized quiet window, inventory both AppleSPUHIDDriver and
+AppleSPUHIDDevice. Keep per-boot registry IDs, built-in and transport
+flags, usage pairs, intervals, power and reporting keys (including
+absence), restriction state, debug event counts and Mach timestamps.
+Retain a passive baseline with a separate unprivileged recorder extending
+through cleanup. Exclude another writer or any existing target stream.
+Never infer exclusive ownership from a visible interval of zero.
+The Mac14,9 tests found the following.
+
+* Both timestamped IOHIDDevice and ordinary report callbacks using
+  manager discovery could open the endpoints. Without activation the
+  second reader got 25 ALS, 5 LAS and 4 CMA inputs in five seconds and
+  zero motion inputs. Raw motion appeared in the unchanged first reader
+  when a different process set **only** the driver `ReportInterval`
+  in microseconds. This is shared service state. A device-open result,
+  the device's visible 8000 µs value and a successful write alone cannot
+  establish a stream. No elevated account or security changes were needed.
+* The separate tool takes `spu_experiment PRODUCT DRIVER_ID HZ SECONDS`.
+  Use the exact local **driver** entry, never an ID copied from a trace.
+  It checks hardware, class, identity, native usage and non-root access,
+  listens first, refuses unknown or nonzero intervals and bounds duration
+  to 1–180 seconds. Accel and gyro requests are 50/100/200/400/800 Hz.
+  The devmotion6 diagnostic also accepts 125 Hz. The separate als-temp
+  experiment allows only 1 Hz. No other service is writable.
+* A second process in its own process group rechecks the original
+  interval and acknowledges readiness before the write. Normal exit
+  restores it explicitly. Timeout or an unexpected disconnect invokes
+  watchdog restoration. Unexpected readback prevents overwriting a
+  different visible value. The registry can continue to show **zero**
+  during delivery, so an invisible concurrent writer cannot be ruled out
+  in software. Never depend on process close or assume persistence across
+  a reboot. Simultaneous loss of both helpers or service removal needs
+  independent inspection.
+* Check return codes and registry identities after cleanup. Watch for
+  continuing input in the independent recorder, and compare successive
+  driver `DebugState` counts and last-event times until stable. Allow for
+  delayed shutdown. Check ALS, LAS and CMA continue and have no new
+  errors. In an abrupt parent-termination test the watchdog restored
+  zero after 30 accel events and a subsequent five-second recording
+  contained 25 ALS, 5 LAS, 4 CMA and no IMU inputs.
+* `SensorPropertyReportingState` and `SensorPropertyPowerState` had
+  no readable originals on the targets. No trial set either. No feature
+  or output reports, client seizures, persistent helpers or firmware
+  changes are part of the experiment. Stop if the initial conditions,
+  restoration or coordination requirements cannot be established.
+
+The [Rust implementation](https://docs.rs/macbook-motion/latest/src/macbook_motion/lib.rs.html)
+also writes those two keys and a 20000 µs interval to every SPU driver.
+It uses usage matching, an ordinary report callback and a cached gyro
+when emitting acceleration. Its write loop does not verify each result
+or restore originals. As with the other three references, neither the
+broad writes nor its sample alignment are necessary to reproduce the raw
+signals here. The [registry setter](https://developer.apple.com/documentation/iokit/1514882-ioregistryentrysetcfproperty?language=objc)
+acts on the selected entry. Scope and effective rates above are from
+measurements on this machine.
+
+### MacBook physical observations, 2027-01-01 UTC
+
+This local Mac14,9 run used macOS 27.0.1 (26A434). Scope is the
+built-in SPU on this boot. The Intel laptop and desktop were outside
+the activation experiment. Their independent discovery and calibration
+remain unchanged. Never carry over a registry ID, scale or alignment
+between computers.
+
+| Requested Hz | Accel / gyro Hz | Median callback lag ms, A / G | Median nearest separation ms | Accepted pairs | Source gaps A / G |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 49.996 / 49.996 | 4.03 / 4.02 | 5.00 | 0 | 0 / 0 |
+| 100 | 99.99 / 99.99 | 4.02 / 2.78 | 3.75 | 495 | 0 / 0 |
+| 200 | 199.88 / 199.98 | 8.12 / 5.52 | 2.50 | 993 | 1 / 0 |
+| 400 | 399.96 / 399.96 | 6.84 / 6.83 | <0.001 | 1984 | 0 / 0 |
+| 800 | 799.53 / 799.93 | 5.81 / 5.81 | <0.001 | 3968 | 1 / 0 |
+
+These are short, separate five-second runs, with unmatched start and
+end samples. Gaps exceed 1.5 requested periods. Rates use first to last
+source timestamp. A gap need not indicate a dropped report. Consecutive
+LE16 prefixes advanced by 16/8/4/2/1 modulo 65536, including across the
+long timestamp gaps. The lag is HID timestamp to callback, excluding
+unknown sensor filtering and conversion. At 400 Hz p95 was 9.61/9.55 ms.
+Prefer **400 Hz for the next shadow experiment** given close timing,
+headroom and half the input volume of 800 Hz. The one-sample cache lost
+burst members. On these same traces the bounded matcher recovered 1984
+of 1988 gyro reports at 400 Hz and 3968 of 3968 at 800 Hz. Do not widen
+the timing gate to rescue the out-of-phase 50 Hz run.
+
+The separate 17 s quiet run (200 Hz) had 3400 accel and 3392 gyro
+reports. Accel means were (−25.9, 178.6, −63780.7) counts, sample SD
+(41.3, 61.6, 48.8) and step GCD 1. Gyro means were (−3532, −12933,
+4984) counts, SD (5243, 5008, 6710), step GCD 4000. Under the candidate
+Q16 scale these are −0.054, −0.197 and +0.076 deg/s at rest, with
+0.061 deg/s observed steps. The accel norm was 0.9732 nominal g.
+Per-axis SD describes scatter within this run. The means differ across
+runs and include unknown alignment, bias and filtering. Neither these
+SDs nor the code steps bound accuracy.
+
+* **devmotion6** exposed input ID 0, 108 bytes, no output or feature
+  reports. No fused payload arrived. The driver event counts changed
+  at about 50, 100 and 200/s for matching requests and about 200/s
+  for 125 and 400 Hz requests. The last event occurred 9.98–10.00 s
+  after restoring zero. At 400 Hz both CoreHID and IOHIDDevice matched
+  the expected devices and received 2400 accelerometer reports each,
+  but no devmotion6 reports. Element callbacks supplied neither stream.
+  The cached accel element time advanced while the corresponding
+  devmotion6 time remained zero. Direct input reads returned 0xe00002c7
+  on both working raw devices and devmotion6. The registry listed motion
+  restriction metadata and Allowed. These results separate driver activity
+  from HID delivery. They cannot identify an entitlement, OS filter or
+  vendor format as the cause. No mapped quaternion, fused gravity or
+  independent Apple motion estimate is available.
+* **LAS** delivered 26 nominal timestamped reports in 26 seconds.
+  Polling separately returned 521 pairs, median separation 0.462 ms.
+  At one rest position ID 1 stayed at 89° and ID 7 spanned 8881–8900.
+  The nominal hundredth-degree interpretation remains a research input.
+* **ALS** delivered 130 × 122 bytes at 5.009 Hz, median lag 0.647 ms.
+  Five candidate LE32 fields at offsets 20–36 varied over 564–574,
+  487–495, 752–763, 816–826 and 623–630. Their optical meanings remain
+  unverified. **als-temp** produced five 14-byte reports at 0.999 Hz
+  after a 1 s interval request for a thermal bias check. The four bytes
+  starting at offset 2 stayed 00 40 1c 00. No temperature conversion
+  or compensation follows from this run.
+* **CMA** yielded 39 five-byte records with interarrival times from
+  0.033 to 2563 ms in source time. Do not interpret those bursts as a
+  uniform sample clock or a motion label. **wakehint** remained silent.
+  Neither service was configured. There was no induced sleep, wake or
+  change to the working ambient-light or lid configuration.
+
+### Guided measurements and comparison
+
+One user session captured the sweep and desk travel in separate runs.
+There is no continuous trajectory across the priority pause. See the
+local evidence at `~/Datasets/Train/Vision/20270101T061117Z-Mac-motion/`.
+Open `index.html` beside its MP4s for synchronized Hallway playback.
+
+**LAS 7 carries finer codes.** The guided sweep produced 790 sequential
+ID 1/7 pairs at about 20 Hz. The 96 distinct codes (86.31°–116.52°)
+matched all 21 observed integer values to within 0.5°. At the first
+pause, 12 codes averaged 88.916° with 0.027° SD. The next pause gave
+100.624° with 0.035° SD. At the end the mean was 90.032° with 0.034°
+SD. Independent withheld lens fits changed by approximately 12.08°
+between the first two pauses versus 11.71° on the fine code. Relative
+to the initial pause the final changes were 1.10° and 1.12°.
+The starting angle was not reproduced exactly.
+
+The fit lost tags at the widest opening. The seventh-frame checks have
+a 3.50 s gap, and the rendered pose withdraws for 3.08 s. Comparing
+training fits with the angle signal, the best lag in a ±250 ms search
+put LAS about 140 ms later, with a 0.63° clipped RMS residual. Residuals
+after this shift had opposite median signs during opening and closing
+(−0.67° and +1.57°). Camera filtering, varying support, hand motion and
+base disturbances remain confounded. No lag correction was applied to
+the scored replay. This supports the nominal scale and direction.
+Independent subdegree accuracy, mechanical zero, absolute hysteresis
+and repeatability at a fixed physical stop remain unresolved. Do not
+replace the default encoder or calibrate an absolute zero from this.
+
+**The fixed-lid interval did not verify a base rotation.** Independent
+camera rotation differences during the base cue peaked at about 0.19°.
+The strongest raw disturbance occurred during lid manipulation with
+poor optical support. The separately supported base tilt, horizontal
+axis signs, gyro alignment, sensor position and sensor-to-camera lever
+remain unresolved. No inferred movement is used as truth.
+
+**Vertical travel was observable.** With ID 1 fixed at 90°, held-out
+median lens heights went from 247.97 to 354.82 to 246.53 mm in T0.
+The rising and falling portions fitted +32.7 and −38.3 mm/s across
+six withheld fits each. Specific-force magnitude impulses relative
+to the pre-lift baseline were +37.9, −35.7, −33.1 and +37.4 mm/s
+around the four transitions. The signs support the vertical force
+hypothesis over short windows. These are conditional comparisons, with
+timing, vibration and survey error. Do not infer absolute desk height
+accuracy or identify constant velocity from an IMU alone.
+
+### Held-out lens residuals
+
+Median 3D distance in mm and rotation in degrees on common support.
+These compare predictions with unused exposures from the same Desk
+camera. The quiet run supplied the initial scale and effective alignment.
+The guided scores are an exploratory second split after the first split
+left no common desk support. Camera age and gaps determine coverage.
+
+| Method | Quiet, 73/102 | Lid run, 126/137 | Base and desk run, 154/310 |
+| --- | ---: | ---: | ---: |
+| Latest available visual pose | 3.0 / 0.057 | 13.4 / 0.296 | 2.7 / 0.050 |
+| Visual anchor plus current hinge | 3.0 / 0.070 | 13.4 / 0.257 | 2.7 / 0.068 |
+| Open-loop IMU plus hinge | 355 / 0.068 | 8138 / 1.022 | 22531 / 1.468 |
+| Gyro plus gravity, visual hinge position | 3.0 / 0.062 | 15.4 / 0.260 | 2.6 / 0.580 |
+| Shadow visual-inertial | 2.8 / 0.069 | 16.3 / 0.268 | 2.6 / 0.067 |
+| Shadow with ZUPT enabled | 2.8 / 0.069 | 16.3 / 0.268 | 2.6 / 0.067 |
+| Apple fused | unavailable | unavailable | unavailable |
+
+The lens errors have wide tails. In the lid recording the shadow 95th
+percentile was 56.4 mm versus 27.2 mm with the camera alone. Velocity
+from consecutive noisy hinge positions can amplify a jump during
+extrapolation. At the edges of lost visual support the rendered lens
+estimate reached −0.017 and +0.553 m in T0. Those excursions are
+estimator failures. Keep this path shadow-only. The median desk results
+do not demonstrate a positional improvement. Open-loop apparent travel
+was already 0.80 m in 16.96 s at rest. Integrating the separate 72.96 s
+recording diverged by hundreds of metres. The last two seconds still
+had approximately (0.018, 0.029, −0.060) deg/s residual rate in the
+provisional base axes after the earlier mean bias correction.
+
+**ZUPT must remain guarded.** A separate replay through the actual
+IMU-only detector used each recording's first two seconds as a fixed
+gravity and rate reference. During 39.7–41.2 s of upward travel all
+samples were classified quiet. The first held-out departure over 12 mm
+occurred at 39.39 s, with the detector clearing at 42.01 s, about 2.62 s
+later. It stayed nonquiet during the measured descent and reentered at
+47.36 s. These are conditional events on this trace. They do not
+establish a population false-positive rate or delay from physical onset.
+
+On the separate quiet trace the IMU-only detector entered after 351 ms
+and remained quiet for 97.7% of the post-initialization interval. The
+full tracker asserted zero stationary updates on all three recordings,
+including all 3321 supported quiet poses. The visual spread and freshness
+conditions cannot certify rest here. Bias learning did not converge or
+even begin. With and without ZUPT the outputs were byte-identical,
+including a replay using all eligible visual inputs. Withholding 500 ms
+of available visual updates in the desk recording caused 176 additional
+withdrawals and the next supported estimate at 5.523 s, about 23 ms
+past the imposed gap. This is an artificial dropout in real samples.
+
+The Hallway fixture takes `OASIS_PHYSICAL_TAPE` and
+`OASIS_PHYSICAL_BGR` under the `Articulated.PhysicalReplay` test.
+It renders the existing Mac14,9 articulated asset from the three measured
+replay paths. The first two panels use a common visual hinge position for
+attitude comparison, with open-loop translation reported separately.
+The third shows the shadow prediction, visual age and conditional
+position spread. It preserves stale-pose withdrawal. There is no
+change to the production camera display, GLB or Satellite calibration.
 
 ## Shadow localization
 
@@ -304,6 +544,23 @@ Run `laptop_replay CALIBRATION EVENTS >comparison.csv` and open the
 Select a trace and scrub or zoom. Click a point's time to inspect the
 nearest source row. The viewer uses integer nanoseconds before differencing.
 It does not align unrelated sessions.
+
+For raw captures, `laptop_replay --pairs RECORDING.csv` uses the online
+one-to-one matcher before any conversion to SI. Preserve both source
+times and the receipt of the completing report. Reject discontinuous
+captures and motion service changes. Discard partial output on failure.
+Per-stream queues retain up to 32 samples or 40 ms. The inter-sensor
+limit remains 4 ms. Retain a short history of angles to select the last
+observation at or before each sample even if polling overtook an IMU
+batch. Unmatched samples never become repeated values.
+
+Append `--poses` for both pose quaternions (XYZW), XY translations
+alongside the existing Z columns, both full row-major 6×6 covariances,
+bias estimates and the inertial quiet indication before visual checks.
+Append `--no-zupt` instead for the same detailed output without applying
+quiet corrections or learning biases. Unavailable poses have no such
+fields. Compare on identical input and common support. Inertial quiet
+alone cannot confirm zero base velocity.
 
 The replay calibration is whitespace-separated numeric SI data in order
 of lens vector, lever vector, base-from-IMU matrix, panel-from-optical
