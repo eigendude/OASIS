@@ -73,6 +73,9 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
       fi
 
       echo "Uninstalling ${SERVICE_FILE}"
+      if [[ "${SERVICE_FILE}" == oasis_i915.service ]]; then
+        sudo rm -f /usr/local/libexec/oasis-i915.py
+      fi
 
       if [[ "${SERVICE_FILE}" == "oasis_drivers@.service" ]]; then
         for instance in camera bridge; do

@@ -1,0 +1,22 @@
+[Unit]
+Description=Read Intel graphics and compute engine busy counters
+ConditionPathExists=/sys/bus/event_source/devices/i915
+PartOf=oasis_gpu.service
+Before=oasis_gpu.service
+
+[Service]
+DynamicUser=yes
+AmbientCapabilities=CAP_PERFMON
+CapabilityBoundingSet=CAP_PERFMON
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+PrivateNetwork=yes
+RuntimeDirectory=oasis-i915
+ExecStart=/usr/bin/python3 -IS /usr/local/libexec/oasis-i915.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

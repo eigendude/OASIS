@@ -273,6 +273,11 @@ if [[ "${OSTYPE}" != "darwin"* ]]; then
         continue
       fi
 
+      # Keep the isolated perf helper root-owned and outside the ROS overlay
+      if [[ "${SERVICE_FILE}" == oasis_i915.service ]]; then
+        sudo install -D -m 0644 "${STACK_DIRECTORY}/oasis_drivers_py/oasis_drivers/system/i915.py" /usr/local/libexec/oasis-i915.py
+      fi
+
       # Install systemd service
       echo "Installing ${SERVICE_FILE}"
       sudo install -m 0644 "${SYSTEMD_SERVICE}" "${SYSTEMD_SERVICE_DIRECTORY}"

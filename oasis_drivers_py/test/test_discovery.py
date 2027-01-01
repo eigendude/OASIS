@@ -38,6 +38,7 @@ def driver_actions(hostname: str) -> list[dict[str, Any]]:
         patch.dict(os.environ, env),
         patch.object(SmarthomeConfig, "HOSTNAME", hostname),
         patch("launch.actions.OpaqueFunction", side_effect=dict),
+        patch("launch_ros.actions.Node", side_effect=dict),
         patch("oasis_drivers.launch.driver_descriptions.Node", side_effect=dict),
         patch(
             "oasis_drivers.launch.driver_descriptions.ComposableNodeContainer",
@@ -51,6 +52,13 @@ def driver_actions(hostname: str) -> list[dict[str, Any]]:
         ]
         generate()
         return [call.args[0] for call in add_action.call_args_list]
+
+
+@pytest.mark.parametrize("platform,expected", [("darwin", 1), ("linux", 0)])
+def test_native_gpu_publisher(platform: str, expected: int) -> None:
+    with patch("sys.platform", platform):
+        actions: list[dict[str, Any]] = driver_actions("datacenter")
+    assert sum(a.get("name") == "gpu_monitor_datacenter" for a in actions) == expected
 
 
 def test_falcon_peer_scopes() -> None:

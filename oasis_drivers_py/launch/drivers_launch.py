@@ -8,8 +8,11 @@
 #
 ################################################################################
 
+import sys
+
 from launch.actions import OpaqueFunction
 from launch.launch_description import LaunchDescription
+from launch_ros.actions import Node
 from launch_ros.descriptions import ComposableNode
 
 from oasis_drivers.hardware.config import HostHardwareConfig
@@ -40,6 +43,16 @@ def generate_launch_description() -> LaunchDescription:
 
     Drivers.add_agent_monitor(ld, config.HOST_ID)
     Drivers.add_system_monitor(ld, config.HOST_ID)
+    if sys.platform == "darwin":
+        # Linux runs the sampler under systemd
+        ld.add_action(
+            Node(
+                name=f"gpu_monitor_{config.HOST_ID}",
+                executable=sys.executable,
+                arguments=["-m", "oasis_drivers.nodes.gpu_monitor_node"],
+                output="screen",
+            )
+        )
 
     if config.HOSTNAME == "megapegasus":
         Drivers.add_usbc_detector(ld, config.HOST_ID, config.HOSTNAME)

@@ -1,0 +1,15 @@
+[Unit]
+Description=OASIS GPU utilization
+After=network.target oasis_drivers.service
+PartOf=oasis_drivers.service
+
+[Service]
+User=ubuntu
+Environment=RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+Environment=ROS2_DISTRO=@ROS2_DISTRO@
+ExecStart=/bin/bash -c 'source "$HOME/Documents/oasis/ros-ws/oasis-$ROS2_DISTRO/install/setup.bash" && exec python3 -m oasis_drivers.launch.fastdds python3 -m oasis_drivers.nodes.gpu_monitor_node'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
